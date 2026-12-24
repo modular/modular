@@ -87,6 +87,7 @@ from .ffn_layer_gemv import (
     ffn_layer_gemv_dispatch,
 )
 from .ffn_mega import FFN_NUM_CORES
+from qaic_max.dma import DMAPointer, DMAPointerSource
 from qaic_max.qshim import INVALID_UDMA_HANDLE
 from std.math import ceildiv
 
@@ -94,13 +95,45 @@ comptime _TILE_ROWS: Int = 32
 comptime _MXFP6_CHUNK_K: Int = MXFP6_NUM_ELEMENTS_PER_CHUNK // MXFP6_BLOCK_SIZE
 
 
+comptime GEMMA4_SHARED_GEMV_MAX_ROWS: Int = 16
+"""The most rows, decode or prefill, the Gemma 4 shared MLP runs as one GEMV
+launch. Above it the HMX matmul's flat cost beats the GEMV's per-row cost,
+even with the two extra launches."""
+
+
 @inline(.always)
 def _round_up(x: Int, m: Int) -> Int:
     return (x + m - 1) // m * m
 
 
+def check_route_ffn_modes[
+    one_row: Bool,
+    split_combine: Bool,
+    early_p1: Bool,
+    early_p2: Bool,
+    route_only: Bool,
+]():
+    """Fails compilation for a `gemma4_moe_route_ffn_body` mode combination
+    it can't run.
+
+    Parameters:
+        one_row: Whether the caller only ever passes one row.
+        split_combine: Whether the caller combines the routed rows.
+        early_p1: Whether phase 1's first window is issued early.
+        early_p2: Whether phase 2's transfers are issued early.
+        route_only: Whether the body stops after the gather.
+    """
+    comptime assert one_row or not early_p1, "the early round is one-row only"
+    comptime assert not (route_only and one_row), "route_only is multi-row"
+    comptime assert (
+        one_row and split_combine
+    ) or not early_p2, "the early phase 2 is one-row and split only"
+
+
 @inline(.never)
 def gemma4_moe_route_ffn_body[
+    S: DMAPointerSource,
+    //,
     num_cores: Int,
     E: Int,
     TOP_K: Int,
@@ -112,6 +145,7 @@ def gemma4_moe_route_ffn_body[
     early_p2: Bool = False,
     act_s: ffn_act_type = ffn_gelu_tanh,
     act_e: ffn_act_type = ffn_gelu_tanh,
+    route_only: Bool = False,
 ](
     c: Pointer[Float16, MutUnsafeAnyOrigin],
     residual_out: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -135,12 +169,12 @@ def gemma4_moe_route_ffn_body[
     gamma_ffn: Pointer[Float16, MutUnsafeAnyOrigin],
     gamma_exp: Pointer[Float16, MutUnsafeAnyOrigin],
     router_scale: Pointer[Float16, MutUnsafeAnyOrigin],
-    router_w: Pointer[Float16, MutUnsafeAnyOrigin],
+    router_w: DMAPointer[Float16, _],
     per_expert_scale: Pointer[Float16, MutUnsafeAnyOrigin],
-    W_sgu: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_sdn: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_egu: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_edn: Pointer[UInt8, MutUnsafeAnyOrigin],
+    W_sgu: DMAPointer[UInt8, S],
+    W_sdn: DMAPointer[UInt8, S],
+    W_egu: DMAPointer[UInt8, S],
+    W_edn: DMAPointer[UInt8, S],
     root: Float16,
     num_rows: Int,
     hidden: Int,
@@ -167,11 +201,11 @@ def gemma4_moe_route_ffn_body[
     router weight transfer, issued by `route_front_issue_weights` (one-row
     path only). With `early_p2` (one-row path with `split_combine` only)
     each worker issues its phase 2 transfers as soon as its phase 1 tiles
-    are done."""
-    comptime assert one_row or not early_p1, "the early round is one-row only"
-    comptime assert (
-        one_row and split_combine
-    ) or not early_p2, "the early phase 2 is one-row and split only"
+    are done. With `route_only` (multi-row only) it returns once the gather
+    has filled `expert_in`, and the caller runs the feed-forward."""
+    check_route_ffn_modes[
+        one_row, split_combine, early_p1, early_p2, route_only
+    ]()
     var total_tokens = num_rows * TOP_K
     var leg_s = _round_up(inter, _TILE_ROWS)
     var leg_e = _round_up(moe_dim, _TILE_ROWS)
@@ -278,6 +312,8 @@ def gemma4_moe_route_ffn_body[
             expert_in, expert_x, token_expert_order, total_tokens, hidden
         )
         global_barrier[num_cores]()
+        comptime if route_only:
+            return
         _layer_phase1[num_cores](
             gu_s,
             gu_e,
@@ -1492,6 +1528,7 @@ struct Gemma4MoeRouteFFN:
             loss_scale_recip_s=loss_scale_recip_shared,
             loss_scale_recip_e=loss_scale_recip_moe,
             num_cores=FFN_NUM_CORES,
+            shared_gemv_max_rows=GEMMA4_SHARED_GEMV_MAX_ROWS,
         ](
             ctx,
             c.to_tile_tensor[DType.float16]()

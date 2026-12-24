@@ -22,7 +22,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParams, MHAKVCacheParams
-from max.nn.outputs import ReturnLogits
+from max.nn.legacy.outputs import ReturnLogits
 from max.nn.quant_config import QuantConfig
 from max.pipelines.lib import (
     MAXModelConfig,
@@ -36,7 +36,7 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 logger = logging.getLogger("max.pipelines")
@@ -160,7 +160,7 @@ class MambaConfig(ArchConfigWithKVCache):
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """The checkpoint's hidden layer count."""
         num_layers = getattr(
             huggingface_config, "num_hidden_layers", None
@@ -170,7 +170,7 @@ class MambaConfig(ArchConfigWithKVCache):
 
     @staticmethod
     def calculate_max_seq_len(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The longest sequence that fits the state cache."""
@@ -216,13 +216,22 @@ class MambaConfig(ArchConfigWithKVCache):
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig | None = None,
         *,
         max_seq_len: int,
     ) -> Self:
-        """Builds the config from the pipeline and HF configs."""
+        """Builds the config from the pipeline and HF configs.
+
+        Raises:
+            ValueError: If the pipeline echoes the prompt, which Mamba
+                doesn't implement.
+        """
         model_config = model_config or pipeline_config.model
+        if model_config.enable_echo:
+            raise ValueError(
+                "Mamba model does not currently implement enable echo."
+            )
         quantization_encoding = _select_quantization_encoding(
             model_config, cls.DEFAULT_ENCODING
         )
@@ -291,7 +300,7 @@ class MambaConfig(ArchConfigWithKVCache):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: dict[str, WeightData],
         return_logits: ReturnLogits,
     ) -> None:

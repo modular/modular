@@ -202,7 +202,10 @@ struct PoolInner {
 /// A fixed-size priority thread pool.
 struct PriorityPool {
     inner: Mutex<PoolInner>,
-    cv: Condvar,
+    /// Wakes workers. Kept apart from `idle` so `submit`'s `notify_one`
+    /// cannot land on `wait_until_idle` and leave the job queued.
+    work: Condvar,
+    idle: Condvar,
     seq: AtomicU64,
     inflight: AtomicUsize,
     workers: Mutex<Vec<JoinHandle<()>>>,
@@ -215,7 +218,8 @@ impl PriorityPool {
                 queue: BTreeMap::new(),
                 shutting_down: false,
             }),
-            cv: Condvar::new(),
+            work: Condvar::new(),
+            idle: Condvar::new(),
             seq: AtomicU64::new(0),
             inflight: AtomicUsize::new(0),
             workers: Mutex::new(Vec::new()),
@@ -242,7 +246,7 @@ impl PriorityPool {
             .unwrap()
             .queue
             .insert((priority, seq), Job { task });
-        self.cv.notify_one();
+        self.work.notify_one();
     }
 
     fn worker(self: Arc<Self>) {
@@ -256,14 +260,17 @@ impl PriorityPool {
                     if inner.shutting_down {
                         break None;
                     }
-                    inner = self.cv.wait(inner).unwrap();
+                    inner = self.work.wait(inner).unwrap();
                 }
             };
             match job {
                 Some(job) => {
                     (job.task)();
+                    // Under the lock, or a `wait_until_idle` between its check
+                    // and its wait misses the wakeup and sleeps forever.
+                    let _inner = self.inner.lock().unwrap();
                     self.inflight.fetch_sub(1, Ordering::AcqRel);
-                    self.cv.notify_all(); // wake wait_until_idle
+                    self.idle.notify_all();
                 }
                 None => return,
             }
@@ -277,13 +284,13 @@ impl PriorityPool {
     fn wait_until_idle(&self) {
         let mut inner = self.inner.lock().unwrap();
         while !inner.queue.is_empty() || self.inflight.load(Ordering::Acquire) > 0 {
-            inner = self.cv.wait(inner).unwrap();
+            inner = self.idle.wait(inner).unwrap();
         }
     }
 
     fn shutdown(&self) {
         self.inner.lock().unwrap().shutting_down = true;
-        self.cv.notify_all();
+        self.work.notify_all();
         let handles: Vec<JoinHandle<()>> = std::mem::take(&mut *self.workers.lock().unwrap());
         for h in handles {
             drop(h.join());
@@ -1921,5 +1928,36 @@ mod tests {
             Ok(DIRECT_IO_ALIGN.min(3 * DIRECT_IO_ALIGN - off))
         });
         assert_eq!(calls.get(), 3);
+    }
+
+    /// One thread submits while another waits for idle, in lockstep, so the
+    /// end of each job lands at every point of the waiter's check and sleep.
+    #[test]
+    fn wait_until_idle_wakes_when_the_last_job_ends() {
+        const ROUNDS: usize = 200_000;
+        let (finished, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let pool = PriorityPool::new(1);
+            let step = Arc::new(std::sync::Barrier::new(2));
+            let submitter = {
+                let (pool, step) = (Arc::clone(&pool), Arc::clone(&step));
+                std::thread::spawn(move || {
+                    for _ in 0..ROUNDS {
+                        step.wait();
+                        pool.submit(PRIO_WRITE, Box::new(|| {}));
+                    }
+                })
+            };
+            for _ in 0..ROUNDS {
+                step.wait();
+                pool.wait_until_idle();
+            }
+            submitter.join().expect("the submitter finishes");
+            pool.wait_until_idle();
+            pool.shutdown();
+            finished.send(()).expect("the test is waiting");
+        });
+        done.recv_timeout(std::time::Duration::from_secs(120))
+            .expect("wait_until_idle missed the wakeup for a finished job");
     }
 }

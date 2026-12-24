@@ -38,6 +38,9 @@ from ..rope_split_store import (
     _quant_store_i8_mxblock,
     _rope_one_head,
     mxint8_block,
+    mxint8_row_bytes,
+    mxint8_row_pitch,
+    mxint8_row_stride,
 )
 from ..softmax.exp import exp_approx_fp32, rcp_approx_fp32
 from ..utils import DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
@@ -336,7 +339,11 @@ def qsa_store_index_key_stage[
         return
     for t in range(first, rows, step):
         var b = _qsa_batch_of(row_offsets, batch, t)
-        var abs_pos = Int(cache_lengths[b]) + t - Int(row_offsets[b])
+        var abs_pos = (
+            Int(cache_lengths.unsafe_offset(b)[])
+            + t
+            - Int(row_offsets.unsafe_offset(b)[])
+        )
         var dst = _qsa_cache_row[DType.float16](
             blocks,
             lut,
@@ -388,7 +395,11 @@ def qsa_store_index_key_i8_stage[
     var scale = F16Ptr(unsafe_from_address=slot + HD * 3)
     for t in range(first, rows, step):
         var b = _qsa_batch_of(row_offsets, batch, t)
-        var abs_pos = Int(cache_lengths[b]) + t - Int(row_offsets[b])
+        var abs_pos = (
+            Int(cache_lengths.unsafe_offset(b)[])
+            + t
+            - Int(row_offsets.unsafe_offset(b)[])
+        )
         _copy(tid, Int(xin), Int(idx_qk) + (t * row_len + key_col) * 2, HD * 2)
         _quant_store_i8_mxblock[BS=mxint8_block[HD]()](
             xin, 0, codes, 0, scale, 0, HD
@@ -424,7 +435,7 @@ def qsa_store_index_key_i8_stage[
 @inline(.never)
 @__llvm_metadata(`llvm.hexagon_hvx`)
 def qsa_rope_store_stage[
-    num_cores: Int, n_q: Int, HD: Int
+    num_cores: Int, n_q: Int, HD: Int, KV_I8: Bool = False
 ](
     qkv: F16Ptr,
     freqs: F16Ptr,
@@ -443,12 +454,20 @@ def qsa_rope_store_stage[
 ):
     """`rope_split_store_paged_ragged_device` (`interleaved=False`, full-width
     rope, one KV head) for the decode kernel: the work items are (row, q
-    head) and (row, K and V), dealt to the HVX threads core by core."""
+    head) and (row, K and V), dealt to the HVX threads core by core. With
+    `KV_I8` each K and V row goes out as int8 codes then fp16 scales (one row,
+    one DMA)."""
+    comptime assert not KV_I8 or HD % 128 == 0, "int8 KV needs head_dim % 128"
     comptime ROW = (n_q + 2) * HD
     comptime Q = n_q * HD
     comptime ITEMS = n_q + 1
     comptime HEAD_BYTES = HD * 2
-    comptime SLOT = 3 * HEAD_BYTES
+    comptime RB = mxint8_row_bytes[HD]() if KV_I8 else 0
+    comptime RP = mxint8_row_pitch[HD]() if KV_I8 else 0
+    comptime RS = mxint8_row_stride[HD]() if KV_I8 else 0
+    # x, f, y, then the K and V rows (codes, scales), `RP` apart.
+    comptime CODES_AT = 3 * HEAD_BYTES
+    comptime SLOT = CODES_AT + 2 * RP if KV_I8 else 3 * HEAD_BYTES
     comptime assert (
         _ROPE_STORE_BASE + HVX_BESIDE_HMX * SLOT
         <= DRAGONFLY_VTCM_BYTES - (256 << 10)
@@ -489,21 +508,61 @@ def qsa_rope_store_stage[
             _copy(tid, Int(q_out) + (t * Q + h * HD) * 2, Int(y), HEAD_BYTES)
         else:
             var page, in_page = divmod(pos, page_size)
-            var at = (
-                Int(lut.unsafe_load(b * lut_stride + page)) * blk_stride
-                + in_page * HD
-            )
-            var hk = _dma(
-                tid, Int(kv_blocks) + (k_off + at) * 2, Int(y), HEAD_BYTES
-            )
-            var hv = _dma(
-                tid,
-                Int(kv_blocks) + (v_off + at) * 2,
-                Int(qkv) + (t * ROW + (n_q + 1) * HD) * 2,
-                HEAD_BYTES,
-            )
-            _ = DMAOps.wait(hk)
-            _ = DMAOps.wait(hv)
+            var block = Int(lut.unsafe_load(b * lut_stride + page))
+            comptime if KV_I8:
+                var v_src = _dma(
+                    tid,
+                    Int(f),
+                    Int(qkv) + (t * ROW + (n_q + 1) * HD) * 2,
+                    HEAD_BYTES,
+                )
+                _ = DMAOps.wait(v_src)
+                var kc = I8Ptr(unsafe_from_address=slot + CODES_AT)
+                var vc = I8Ptr(unsafe_from_address=slot + CODES_AT + RP)
+                _quant_store_i8_mxblock[BS=mxint8_block[HD]()](
+                    y,
+                    0,
+                    kc,
+                    0,
+                    F16Ptr(unsafe_from_address=Int(kc) + HD),
+                    0,
+                    HD,
+                )
+                _quant_store_i8_mxblock[BS=mxint8_block[HD]()](
+                    f,
+                    0,
+                    vc,
+                    0,
+                    F16Ptr(unsafe_from_address=Int(vc) + HD),
+                    0,
+                    HD,
+                )
+                var row_at = (
+                    block * (2 * num_layers * page_size * RS)
+                    + (layer_idx * page_size + in_page) * RS
+                )
+                var hk = _dma(tid, Int(kv_blocks) + row_at, Int(kc), RB)
+                var hv = _dma(
+                    tid,
+                    Int(kv_blocks) + row_at + num_layers * page_size * RS,
+                    Int(vc),
+                    RB,
+                )
+                _ = DMAOps.wait(hk)
+                _ = DMAOps.wait(hv)
+            else:
+                var at = block * blk_stride + in_page * HD
+                var hk = _dma(
+                    tid, Int(kv_blocks) + (k_off + at) * 2, Int(y), HEAD_BYTES
+                )
+                var hv = _dma(
+                    tid,
+                    Int(kv_blocks) + (v_off + at) * 2,
+                    Int(qkv) + (t * ROW + (n_q + 1) * HD) * 2,
+                    HEAD_BYTES,
+                )
+                _ = DMAOps.wait(hk)
+                _ = DMAOps.wait(hv)
 
 
 @inline(.always)

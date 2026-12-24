@@ -57,7 +57,7 @@ def _remap_one(
     if page_idx >= lut_cols:
         return Int32(-1)
     var tok_in_page = t % page_size
-    var block_id = lut[bi * lut_cols + page_idx]
+    var block_id = lut.unsafe_offset(bi * lut_cols + page_idx)[]
     if block_id >= invalid_block_id:
         return Int32(-1)
     return Int32(Int(block_id) * page_size + tok_in_page)
@@ -156,9 +156,9 @@ struct PagedKVRemap[page_size: Int](SparseIndexRemap):
     comptime enabled = True
     """Physical rows are written."""
 
-    var physical_out: MutPointer[Int32, MutUntrackedOrigin]
+    var physical_out: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     """Flat output buffer, laid out like the logical indices."""
-    var lut: ImmPointer[UInt32, ImmUntrackedOrigin]
+    var lut: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin]
     """Row-major `[lut_rows, lut_cols]` page lookup table."""
     var lut_cols: Int32
     """Logical pages per batch entry."""
@@ -188,9 +188,9 @@ struct PagedKVRemap[page_size: Int](SparseIndexRemap):
                 cache's page count.
         """
         self.physical_out = physical_out.unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
-        self.lut = lut.as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.lut = lut.as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         self.lut_cols = Int32(lut_cols)
         self.lut_rows = Int32(lut_rows)
         self.invalid_block_id = invalid_block_id
@@ -218,7 +218,7 @@ struct PagedKVRemap[page_size: Int](SparseIndexRemap):
             batch: Batch entry the slot's row belongs to.
             logical: The slot's logical token position, or `-1`.
         """
-        self.physical_out[idx] = _remap_one(
+        self.physical_out.unsafe_offset(idx)[] = _remap_one(
             logical,
             UInt32(batch),
             self.lut,
@@ -262,7 +262,7 @@ def _remap_scale_one(
     var page_idx = t // page_size
     if page_idx >= lut_cols:
         return Int32(-1)
-    var block_id = lut[bi * lut_cols + page_idx]
+    var block_id = lut.unsafe_offset(bi * lut_cols + page_idx)[]
     if block_id >= invalid_block_id:
         return Int32(-1)
     return bitcast[DType.int32, 1](
@@ -293,11 +293,11 @@ struct PagedKVScaleRemap[page_size: Int, top_k: Int](SparseIndexRemap):
     comptime enabled = True
     """Physical and scale rows are written."""
 
-    var physical_out: MutPointer[Int32, MutUntrackedOrigin]
+    var physical_out: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     """Flat output buffer, `[rows, 2 * top_k]`."""
-    var lut: ImmPointer[UInt32, ImmUntrackedOrigin]
+    var lut: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin]
     """Row-major `[lut_rows, lut_cols]` value page lookup table."""
-    var scales_lut: ImmPointer[UInt32, ImmUntrackedOrigin]
+    var scales_lut: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin]
     """Row-major `[lut_rows, lut_cols]` scale page lookup table."""
     var lut_cols: Int32
     """Logical pages per batch entry in `lut`."""
@@ -342,11 +342,11 @@ struct PagedKVScaleRemap[page_size: Int, top_k: Int](SparseIndexRemap):
             scale_rows_per_block: Rows between consecutive scale blocks.
         """
         self.physical_out = physical_out.unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
-        self.lut = lut.as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.lut = lut.as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         self.scales_lut = scales_lut.as_imm().unsafe_origin_cast[
-            ImmUntrackedOrigin
+            ImmUnsafeUntrackedOrigin
         ]()
         self.lut_cols = Int32(lut_cols)
         self.scales_lut_cols = Int32(scales_lut_cols)
@@ -383,7 +383,7 @@ struct PagedKVScaleRemap[page_size: Int, top_k: Int](SparseIndexRemap):
         var out = self.physical_out.unsafe_offset(
             row * 2 * Self.top_k + (idx - row * Self.top_k)
         )
-        out[0] = _remap_one(
+        out[] = _remap_one(
             logical,
             UInt32(batch),
             self.lut,
@@ -392,7 +392,7 @@ struct PagedKVScaleRemap[page_size: Int, top_k: Int](SparseIndexRemap):
             Self.page_size,
             self.invalid_block_id,
         )
-        out[Self.top_k] = _remap_scale_one(
+        out.unsafe_offset(Self.top_k)[] = _remap_scale_one(
             logical,
             UInt32(batch),
             self.scales_lut,
@@ -419,7 +419,10 @@ def _find_batch_for_row(
     """
     var ru = UInt32(r)
     for b in range(num_batches):
-        if ru >= row_offsets[b] and ru < row_offsets[b + 1]:
+        if (
+            ru >= row_offsets.unsafe_offset(b)[]
+            and ru < row_offsets.unsafe_offset(b + 1)[]
+        ):
             return UInt32(b)
     return UInt32(0)
 
@@ -455,8 +458,8 @@ def _paged_sparse_kv_index_remap_row_offs_kernel(
     var c = tid - r * _indices_stride
     var loff = r * _logical_stride0 + c * _logical_stride1
     var batch_u32 = _find_batch_for_row(r, row_offsets, _num_batches)
-    physical_out[tid] = _remap_one(
-        logical[loff],
+    physical_out.unsafe_offset(tid)[] = _remap_one(
+        logical.unsafe_offset(loff)[],
         batch_u32,
         lut,
         _lut_cols,
@@ -517,8 +520,8 @@ def paged_sparse_kv_logical_to_physical_indices_from_row_offsets_dispatch[
             var batch_u32 = _find_batch_for_row(
                 r, input_row_offsets, num_batches
             )
-            physical_out[i] = _remap_one(
-                logical[loff],
+            physical_out.unsafe_offset(i)[] = _remap_one(
+                logical.unsafe_offset(loff)[],
                 batch_u32,
                 lut,
                 lut_cols,
@@ -623,8 +626,8 @@ def _sparse_selection_rows_kernel[
     R: SparseIndexRemap
 ](
     remap: R,
-    positions: ImmPointer[Int32, ImmUntrackedOrigin],
-    row_offsets: ImmPointer[UInt32, ImmUntrackedOrigin],
+    positions: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
+    row_offsets: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     num_slots: Int32,
     top_k: Int32,
     num_batches: Int32,
@@ -683,8 +686,8 @@ def sparse_selection_rows[
         comptime kernel = _sparse_selection_rows_kernel[R]
         gpu_ctx.enqueue_function[kernel](
             remap,
-            positions.unsafe_origin_cast[ImmUntrackedOrigin](),
-            row_offsets.unsafe_origin_cast[ImmUntrackedOrigin](),
+            positions.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+            row_offsets.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             Int32(num_slots),
             Int32(top_k),
             Int32(num_batches),

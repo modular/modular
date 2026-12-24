@@ -21,11 +21,12 @@ from layout import (
     row_major,
     UNKNOWN_VALUE,
 )
-from layout.layout import Layout, blocked_product
+from layout.layout import Layout, blocked_product, row_major_nested
 from layout.tile_tensor import (
     _IndexOrSlice,
     _IndexOrSliceLike,
     _subscript_static_offset,
+    stack_allocation,
 )
 from layout.swizzle import Swizzle
 from layout.tensor_engine import TensorOps
@@ -82,6 +83,35 @@ def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
 
 
+def test_stack_allocation_padded_layout() raises:
+    # (2, 4):(6, 1) has 8 elements but spans 10 offsets (0..9), so the buffer
+    # must hold `static_cosize` elements. Sizing it by the element count makes
+    # the writes to t[1, 2] and t[1, 3] overflow it (ASan reports them).
+    comptime padded = Layout(Coord(Idx[2], Idx[4]), Coord(Idx[6], Idx[1]))
+    comptime assert type_of(padded).static_cosize == 10
+
+    var t = stack_allocation[DType.float32](padded)
+    for i in range(2):
+        for j in range(4):
+            t[i, j] = Float32(i * 4 + j)
+    for i in range(2):
+        for j in range(4):
+            assert_equal(t[i, j], Float32(i * 4 + j))
+
+
+def test_stack_allocation_broadcast_layout() raises:
+    # (4):(0) maps every element to offset 0, so it spans one element.
+    comptime broadcast = Layout(Coord(Idx[4]), Coord(Idx[0]))
+    comptime assert type_of(broadcast).static_cosize == 1
+
+    var t = stack_allocation[DType.float32](broadcast)
+    for i in range(4):
+        t[i] = Float32(i)
+    # Every element aliases offset 0, so each one reads the last value written.
+    for i in range(4):
+        assert_equal(t[i], Float32(3))
+
+
 def test_distribute() raises:
     comptime thread_layout = row_major(Idx[2], Idx[2])
 
@@ -110,7 +140,7 @@ def test_distribute() raises:
 
     var expected = [0, 4, 1, 5, 8, 12, 9, 13, 2, 6, 3, 7, 10, 14, 11, 15]
     for i in range(16):
-        assert_equal(ptr[i], UInt32(expected[i]))
+        assert_equal(ptr.unsafe_offset(i)[], UInt32(expected[i]))
 
 
 def test_distribute_with_swizzle() raises:
@@ -162,16 +192,16 @@ def test_distribute_with_swizzle() raises:
 
     # Verify that thread assignments are swizzled correctly
     # Thread 0 writes starting at offset 0
-    assert_equal(ptr[0], 0)
+    assert_equal(ptr[], 0)
 
     # Thread 1 writes starting at offset 1
-    assert_equal(ptr[1], 1)
+    assert_equal(ptr.unsafe_offset(1)[], 1)
 
     # Thread 2 writes starting at swizzled offset 5 (from base 4)
-    assert_equal(ptr[5], 2)
+    assert_equal(ptr.unsafe_offset(5)[], 2)
 
     # Thread 3 writes starting at swizzled offset 4 (from base 5)
-    assert_equal(ptr[4], 3)
+    assert_equal(ptr.unsafe_offset(4)[], 3)
 
 
 def test_distribute_swizzle_vs_no_swizzle() raises:
@@ -231,7 +261,10 @@ def test_distribute_swizzle_vs_no_swizzle() raises:
     # Verify that the two arrays are different (swizzle changes layout)
     var differ = False
     for i in range(16):
-        if ptr_no_swizzle[i] != ptr_with_swizzle[i]:
+        if (
+            ptr_no_swizzle.unsafe_offset(i)[]
+            != ptr_with_swizzle.unsafe_offset(i)[]
+        ):
             differ = True
             break
     assert_true(differ, "Swizzle should produce different memory layout")
@@ -544,6 +577,24 @@ def test_slice_3d() raises:
 #     assert_equal(sliced[(Idx[1], Idx[1])], Float32(10))
 
 
+def test_make_dynamic_nested() raises:
+    """`make_dynamic` on a nested layout keeps the nesting and matches
+    `Layout.make_dynamic`."""
+    var data = Array[Int32, 30](fill_with=lambda i: Int32(i))
+    var layout = row_major_nested(Coord(Coord(Idx[2], Idx[3]), Idx[5]))
+    var dynamic = TileTensor(data, layout).make_dynamic[DType.int64]()
+    # Assigning across the two types checks that they are the same.
+    var expected: type_of(layout.make_dynamic[DType.int64]()) = dynamic.layout
+    var shape = expected.shape_coord()
+    comptime assert type_of(shape).ParamListType[0].is_tuple
+    comptime assert not type_of(shape).all_dims_known
+    assert_equal(shape[0][0].value(), 2)
+    assert_equal(shape[0][1].value(), 3)
+    assert_equal(shape[1].value(), 5)
+    # Index 5 of mode `(2, 3)` is its last element, `(1, 2)`.
+    assert_equal(dynamic[5, 4], Int32(29))
+
+
 def test_slice_dynamic() raises:
     """Test subscript slicing with runtime bounds."""
     var data_2d = Array[Int32, 16](fill_with=lambda i: Int32(i))
@@ -750,7 +801,7 @@ def test_distribute_runtime_dims() raises:
     # Same expected layout as the all-static test.
     var expected = [0, 4, 1, 5, 8, 12, 9, 13, 2, 6, 3, 7, 10, 14, 11, 15]
     for i in range(16):
-        assert_equal(ptr[i], UInt32(expected[i]))
+        assert_equal(ptr.unsafe_offset(i)[], UInt32(expected[i]))
 
 
 def test_distribute_with_offset_runtime_dims() raises:
@@ -784,7 +835,7 @@ def test_distribute_with_offset_runtime_dims() raises:
 
     var expected = [0, 4, 1, 5, 8, 12, 9, 13, 2, 6, 3, 7, 10, 14, 11, 15]
     for i in range(16):
-        assert_equal(ptr[i], UInt32(expected[i]))
+        assert_equal(ptr.unsafe_offset(i)[], UInt32(expected[i]))
 
 
 def test_indexing() raises:
@@ -956,7 +1007,7 @@ def test_linear_idx_type_small_static_layout() raises:
     comptime TensorType = TileTensor[
         .float32,
         RowMajorLayout[ComptimeInt[4], ComptimeInt[4]],
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ]
     comptime assert TensorType.linear_idx_type == .int32
 
@@ -964,7 +1015,7 @@ def test_linear_idx_type_small_static_layout() raises:
 def test_linear_idx_type_dynamic_layout_generic() raises:
     """Dynamic layouts in GENERIC address space use int64."""
     comptime TensorType = TileTensor[
-        .float32, RowMajorLayout[Int, ComptimeInt[4]], MutUntrackedOrigin
+        .float32, RowMajorLayout[Int, ComptimeInt[4]], MutUnsafeUntrackedOrigin
     ]
     # Not all dims known -> falls through to address_space check -> GENERIC -> int64
     comptime assert TensorType.linear_idx_type == .int64
@@ -975,7 +1026,7 @@ def test_linear_idx_type_shared_address_space() raises:
     comptime TensorType = TileTensor[
         .float32,
         RowMajorLayout[ComptimeInt[4], ComptimeInt[4]],
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.shared,
     ]
     comptime assert TensorType.linear_idx_type == .int32

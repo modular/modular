@@ -81,6 +81,14 @@ trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
     plugin.
     """
 
+    comptime HostRegisterFlags: UInt32 = 0
+    """The registration flags this vendor's host registration supports.
+
+    A set that lists `RawPluginHostRegister` declares its own, for checks
+    before the call. The loaded plugin reports its fixed set through the
+    group's `supported_flags`, which can differ for an out-of-tree plugin.
+    """
+
     @staticmethod
     def has[G: HALSymbolGroup]() -> Bool:
         """Reports whether this set lists the optional group `G`.

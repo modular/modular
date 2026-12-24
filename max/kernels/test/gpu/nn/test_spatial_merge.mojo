@@ -122,9 +122,9 @@ def test_spatial_merge(ctx: DeviceContext) raises:
         # Verify batch 0 (4 output patches × 4 spatial positions × 4 features).
         for out_patch in range(4):
             for spatial_pos in range(4):
-                var expected_input_patch = batch0_expected[
+                var expected_input_patch = batch0_expected.unsafe_offset(
                     out_patch * 4 + spatial_pos
-                ]
+                )[]
                 for feat in range(hidden_size):
                     var output_idx = (
                         out_patch * C_out + spatial_pos * hidden_size + feat
@@ -166,9 +166,9 @@ def test_spatial_merge(ctx: DeviceContext) raises:
         # Verify batch 1 (2 output patches × 4 spatial positions × 4 features)
         for out_patch in range(2):
             for spatial_pos in range(4):
-                var expected_input_patch = batch1_expected[
+                var expected_input_patch = batch1_expected.unsafe_offset(
                     out_patch * 4 + spatial_pos
-                ]
+                )[]
                 for feat in range(hidden_size):
                     var output_idx = (
                         batch1_start
@@ -281,7 +281,9 @@ def test_spatial_merge_no_out_of_bounds(ctx: DeviceContext) raises:
     with output_device.map_to_host() as output_host:
         for patch in range(num_merged_patches):
             for pos in range(merge_size * merge_size):
-                var expected_input_patch = expected[patch * 4 + pos]
+                var expected_input_patch = expected.unsafe_offset(
+                    patch * 4 + pos
+                )[]
                 for feat in range(hidden_size):
                     var idx = patch * C_out + pos * hidden_size + feat
                     assert_equal(

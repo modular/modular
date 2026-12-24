@@ -12,10 +12,15 @@
 # ===----------------------------------------------------------------------=== #
 """Selected-token attention for the Qwen3.8 QSA layer at decode, on HVX."""
 
-from std.math import ceildiv, iota
+from std.math import align_up, ceildiv, iota
 
 from qaic_max.sync import _syncht, sync_hvx_and_dma_threads
-from qaic_max.target import is_hvx, npu_core_idx, npu_thread_idx
+from qaic_max.target import (
+    HVX_VECTOR_SIZE,
+    is_hvx,
+    npu_core_idx,
+    npu_thread_idx,
+)
 
 from ..attention.fa_decode_hvx_ragged_paged import (
     _dec_accum_chunk,
@@ -25,12 +30,14 @@ from ..attention.fa_decode_hvx_ragged_paged import (
     _dec_qk_packed,
     _dec_softmax,
 )
+from ..attention.fa_decode_hvx_ragged_paged_quantised import _mxblock_row
 from ..attention.msa_prefill import _msa_submit_selected_tile
 from ..attention.qsa.block_score import (
     QSA_SCORE_DMA_THREAD,
     QSA_SCORE_NUM_HVX_THREADS,
 )
 from ..glm53.dsa_decode_core import _dma, _vt
+from ..rope_split_store import mxint8_block, mxint8_row_pitch
 from ..glm53.layer_trace import (
     ST_QL_ATTN_BLOCKS,
     ST_QL_ATTN_MERGE,
@@ -40,6 +47,7 @@ from ..softmax.exp import exp_approx, exp_approx_fp32, rcp_approx_fp32
 from ..softmax.reduce import reduce_max
 from qaic_max.dma import DMAOps
 from .vtcm_map import RESIDENT_BASE
+from ..utils import DRAGONFLY_NUM_CORES
 
 comptime _F32P = Pointer[Float32, MutUnsafeAnyOrigin]
 comptime _F16P = Pointer[Float16, MutUnsafeAnyOrigin]
@@ -57,6 +65,10 @@ comptime _LUT_WORDS = 8208
 """Page-table words one row's VTCM copy holds (`_MSA_MAX_PAGES_PER_SEQ`)."""
 comptime _MAX_CORES = 16
 """Partials per head in the m / l tables."""
+comptime _GATHER_KEYS = 64 if DRAGONFLY_NUM_CORES < 16 else (1 << 20)
+"""Keys one K/V gather submits before it waits: at most 2 * 64 descriptors in
+flight (a K and a V run per key) on AI200's 515-key slice; AI100 submits its
+whole slice at once."""
 
 comptime _MERGE_UNITS = 8
 """Row slices one pass of the merge stage loads, merges and stores together."""
@@ -113,8 +125,27 @@ def _masked_max(sp: _F32P, key_begin: Int, valid: Int) -> Float32:
 
 @inline(.never)
 @__llvm_metadata(`llvm.hexagon_hvx`)
+def _widen_fused_rows[D: Int, BS: Int](out_f16: _F16P, in8: _U8P, rows: Int):
+    """Widens `rows` fused int8 rows of `in8` (`mxint8_row_pitch` apart: the
+    `D` codes, then their fp16 scales) into `out_f16 [rows][D]`, each block
+    times its scale (`_mxblock_row`, the MHA int8 read's math)."""
+    comptime RP = mxint8_row_pitch[D]()
+    for r in range(rows):
+        var row = in8.unsafe_offset(r * RP)
+        # The vector load spans the pad to the next row: lanes past the
+        # row's scales are never selected.
+        var sv = (
+            row.unsafe_offset(D)
+            .unsafe_bitcast[Float16]()
+            .unsafe_load[width=64, alignment=HVX_VECTOR_SIZE](0)
+        )
+        _mxblock_row[D=D, BS=BS](out_f16.unsafe_offset(r * D), row, sv, 0)
+
+
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
 def _attn_parts[
-    n_q: Int, D: Int, PARTS: Int
+    n_q: Int, D: Int, PARTS: Int, KV_I8: Bool = False
 ](
     q: _F16P,
     k: _F16P,
@@ -127,16 +158,28 @@ def _attn_parts[
     tid: Int,
     scale: Float32,
     tile_rows: Int,
+    kr: _U8P = _U8P.unsafe_dangling(),
+    vr: _U8P = _U8P.unsafe_dangling(),
 ):
     """HVX thread `tid`'s 32-key parts `p = tid, tid + _NT, ...` of the core's
     tile, for all `n_q` heads: init each part's (m, l, O) state, then packed
-    QK, softmax and PV over its live keys."""
+    QK, softmax and PV over its live keys. With `KV_I8` a part first widens
+    its rows of the fused int8 tiles `kr`, `vr` into `k`, `v`."""
     comptime D_VEC = D // 64
     for p in range(tid, PARTS, _NT):
         _dec_init_state[D, D_VEC, PARTS](n_q, p, pm, pl, pv)
         var nk = min(n - _KEY_GROUP * p, _KEY_GROUP)
         if nk > 0:
             var kb = _KEY_GROUP * p
+            comptime if KV_I8:
+                comptime BS = mxint8_block[D]()
+                comptime RP = mxint8_row_pitch[D]()
+                _widen_fused_rows[D, BS](
+                    k.unsafe_offset(kb * D), kr.unsafe_offset(kb * RP), nk
+                )
+                _widen_fused_rows[D, BS](
+                    v.unsafe_offset(kb * D), vr.unsafe_offset(kb * RP), nk
+                )
             comptime for g in range(n_q):
                 var spg = sp.unsafe_offset(g * tile_rows)
                 _ = _dec_qk_packed[D, D_VEC, 0](
@@ -179,8 +222,8 @@ def _attn_combine[
             pm, pl, g * PARTS, M, L, w
         )
         if tid == 0:
-            out_m[g * _MAX_CORES + core] = M
-            out_l[g * _MAX_CORES + core] = L
+            out_m.unsafe_offset(g * _MAX_CORES + core)[] = M
+            out_l.unsafe_offset(g * _MAX_CORES + core)[] = L
         for vi in range(tid, D_VEC, _NT):
             var acc = _dec_accum_chunk[NPART=PARTS, PART_STRIDE=D](
                 pv, g * PARTS, vi, w
@@ -193,7 +236,7 @@ def _attn_combine[
 
 @always_inline
 def _gather_row[
-    D: Int
+    D: Int, KV_I8: Bool = False
 ](
     thread_id: UInt32,
     t: Int,
@@ -218,7 +261,8 @@ def _gather_row[
 ):
     """DMA thread only: row `t`'s selected ids, page table and q into the VTCM
     at `o_ids`, `o_lut`, `o_q`, then its `n` K and V rows into `o_k`, `o_v`,
-    waiting for every copy it issues."""
+    waiting for every copy it issues. With `KV_I8` the rows are fused MXINT8
+    rows, `mxint8_row_pitch` apart."""
     var tid = Int(thread_id)
     var pages = min(cl // page_size + 1, _LUT_WORDS)
     var h_ids = _dma(tid, o_ids, Int(selection) + (t * width + lo) * 4, n * 4)
@@ -227,26 +271,42 @@ def _gather_row[
     _ = DMAOps.wait(h_ids)
     _ = DMAOps.wait(h_lut)
     _ = DMAOps.wait(h_q)
-    var h_kv = _msa_submit_selected_tile[D, 1](
-        thread_id,
-        ImmPointer[Float16, ImmUntrackedOrigin](
-            unsafe_from_address=Int(kv_blocks)
-        ),
-        ImmPointer[UInt32, ImmUntrackedOrigin](unsafe_from_address=o_lut),
-        ImmPointer[Int32, ImmUntrackedOrigin](unsafe_from_address=o_ids),
-        page_size,
-        0,
-        layer_idx,
-        num_layers,
-        n,
-        MutPointer[UInt8, MutUntrackedOrigin](unsafe_from_address=o_k),
-        MutPointer[UInt8, MutUntrackedOrigin](unsafe_from_address=o_v),
-        ImmPointer[Float16, ImmUntrackedOrigin].unsafe_dangling(),
-        ImmPointer[UInt32, ImmUntrackedOrigin].unsafe_dangling(),
-        MutPointer[Float16, MutUntrackedOrigin].unsafe_dangling(),
-        MutPointer[Float16, MutUntrackedOrigin].unsafe_dangling(),
-    )
-    _ = DMAOps.wait(h_kv)
+    # In `_GATHER_KEYS`-key chunks, each waited: a whole 4-core slice (515
+    # keys) could put up to 1030 K/V descriptors in flight at once.
+    comptime ROW = mxint8_row_pitch[D]() if KV_I8 else D * 2
+    comptime kv_dtype = DType.int8 if KV_I8 else DType.float16
+    for c in range(0, n, _GATHER_KEYS):
+        var ids = ImmPointer[Int32, ImmUnsafeUntrackedOrigin](
+            unsafe_from_address=o_ids + c * 4
+        )
+        var k_dst = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
+            unsafe_from_address=o_k + c * ROW
+        )
+        var v_dst = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
+            unsafe_from_address=o_v + c * ROW
+        )
+        var h_kv = _msa_submit_selected_tile[D, 1, KV_I8](
+            thread_id,
+            ImmPointer[Scalar[kv_dtype], ImmUnsafeUntrackedOrigin](
+                unsafe_from_address=Int(kv_blocks)
+            ),
+            ImmPointer[UInt32, ImmUnsafeUntrackedOrigin](
+                unsafe_from_address=o_lut
+            ),
+            ids,
+            page_size,
+            0,
+            layer_idx,
+            num_layers,
+            min(_GATHER_KEYS, n - c),
+            k_dst,
+            v_dst,
+            ImmPointer[Float16, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
+            ImmPointer[UInt32, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
+            MutPointer[Float16, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+            MutPointer[Float16, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        )
+        _ = DMAOps.wait(h_kv)
 
 
 @inline(.never)
@@ -255,6 +315,7 @@ def qsa_attn_decode_partial_stage[
     n_q: Int,
     head_dim: Int,
     width: Int,
+    KV_I8: Bool = False,
 ](
     q: _F16P,
     kv_blocks: _F16P,
@@ -271,9 +332,11 @@ def qsa_attn_decode_partial_stage[
     page_size: Int,
 ):
     """Each core's partial of every decode row's selected attention (row `t` is
-    sequence `t`): gathers its slice of the selection's K and V into VTCM."""
+    sequence `t`): gathers its slice of the selection's K and V into VTCM. With
+    `KV_I8` the rows are fused int8 and each HVX thread widens its parts."""
     comptime D = head_dim
     comptime assert D % 64 == 0 and n_q <= 4 and num_cores <= _MAX_CORES
+    comptime assert not KV_I8 or D % 128 == 0, "int8 KV needs head_dim % 128"
     comptime FULL = (width - 3) // 4
     comptime KEYS_MAX = _per_core_const[num_cores, FULL]() + (width - 4 * FULL)
     comptime PARTS = ceildiv(KEYS_MAX, _KEY_GROUP)
@@ -284,7 +347,9 @@ def qsa_attn_decode_partial_stage[
     comptime PV_BYTES = (n_q * PARTS * D * 4 + 2047) // 2048 * 2048
     comptime O_META = _BASE
     comptime O_IDS = O_META + 2048
-    comptime O_Q = O_IDS + 2048
+    # A core's ids: up to `KEYS_MAX` (515 with 4 cores at a full selection,
+    # past the 2048 bytes of 512).
+    comptime O_Q = O_IDS + align_up(KEYS_MAX * 4, 2048)
     comptime O_SP = O_Q + 2 * QSTRIDE
     comptime O_PM = O_SP + SP_BYTES
     comptime O_PL = O_PM + 2 * 512
@@ -293,11 +358,18 @@ def qsa_attn_decode_partial_stage[
     comptime O_K = (O_LUT + _LUT_WORDS * 4 + 2047) // 2048 * 2048
     comptime KT_BYTES = TILE * D * 2
     comptime O_V = O_K + 2 * KT_BYTES
+    # The int8 raw tiles: fused rows (codes, scales) at their aligned pitch.
+    comptime KR_BYTES = (
+        align_up(TILE * mxint8_row_pitch[head_dim](), 2048) if KV_I8 else 0
+    )
+    comptime O_KR = O_V + 2 * KT_BYTES
+    comptime O_VR = O_KR + 2 * KR_BYTES
+    comptime O_END = O_VR + 2 * KR_BYTES
     comptime assert n_q * PARTS * 4 <= 512, "state scalars fit"
     comptime assert KEYS_MAX <= TILE
     comptime assert 2 * _META_ROWS * 4 <= 2048, "the row metadata fits"
     comptime assert (
-        O_V + 2 * KT_BYTES <= RESIDENT_BASE
+        O_END <= RESIDENT_BASE
     ), "the selected attention's VTCM reaches the resident slots"
 
     var thread_id = UInt32(npu_thread_idx())
@@ -312,6 +384,8 @@ def qsa_attn_decode_partial_stage[
     var k_vt = _F16P(unsafe_from_address=_vt(O_K))
     var v_vt = _F16P(unsafe_from_address=_vt(O_V))
     var q_vt = _F16P(unsafe_from_address=_vt(O_Q))
+    var kr_vt = _U8P(unsafe_from_address=_vt(O_KR))
+    var vr_vt = _U8P(unsafe_from_address=_vt(O_VR))
     var sp = _F32P(unsafe_from_address=_vt(O_SP))
     var pm = _F32P(unsafe_from_address=_vt(O_PM))
     var pl = _F32P(unsafe_from_address=_vt(O_PL))
@@ -333,19 +407,19 @@ def qsa_attn_decode_partial_stage[
         sync_hvx_and_dma_threads(thread_id)
         if dma:
             var lo = 0
-            var n = _core_range[num_cores](Int(meta[0]), core, lo)
+            var n = _core_range[num_cores](Int(meta[]), core, lo)
             if n > 0:
-                _gather_row[D](
+                _gather_row[D, KV_I8](
                     thread_id,
                     base,
                     n,
                     lo,
-                    Int(meta[_META_ROWS]),
+                    Int(meta.unsafe_offset(_META_ROWS)[]),
                     _vt(O_IDS),
                     _vt(O_LUT),
                     _vt(O_Q),
-                    _vt(O_K),
-                    _vt(O_V),
+                    _vt(O_KR if KV_I8 else O_K),
+                    _vt(O_VR if KV_I8 else O_V),
                     selection,
                     kv_lut,
                     q,
@@ -363,19 +437,25 @@ def qsa_attn_decode_partial_stage[
             var nxt = cur ^ 1
             if dma and r + 1 < m:
                 var lo = 0
-                var n = _core_range[num_cores](Int(meta[r + 1]), core, lo)
+                var n = _core_range[num_cores](
+                    Int(meta.unsafe_offset(r + 1)[]), core, lo
+                )
                 if n > 0:
-                    _gather_row[D](
+                    _gather_row[D, KV_I8](
                         thread_id,
                         base + r + 1,
                         n,
                         lo,
-                        Int(meta[_META_ROWS + r + 1]),
+                        Int(meta.unsafe_offset(_META_ROWS + r + 1)[]),
                         _vt(O_IDS),
                         _vt(O_LUT),
                         _vt(O_Q) + nxt * QSTRIDE,
-                        _vt(O_K) + nxt * KT_BYTES,
-                        _vt(O_V) + nxt * KT_BYTES,
+                        (_vt(O_KR) + nxt * KR_BYTES) if KV_I8 else (
+                            _vt(O_K) + nxt * KT_BYTES
+                        ),
+                        (_vt(O_VR) + nxt * KR_BYTES) if KV_I8 else (
+                            _vt(O_V) + nxt * KT_BYTES
+                        ),
                         selection,
                         kv_lut,
                         q,
@@ -389,8 +469,10 @@ def qsa_attn_decode_partial_stage[
                     )
             if hvx:
                 var lo = 0
-                var n = _core_range[num_cores](Int(meta[r]), core, lo)
-                _attn_parts[n_q, D, PARTS](
+                var n = _core_range[num_cores](
+                    Int(meta.unsafe_offset(r)[]), core, lo
+                )
+                _attn_parts[n_q, D, PARTS, KV_I8](
                     q_vt.unsafe_offset(cur * (QSTRIDE // 2)),
                     k_vt.unsafe_offset(cur * (TILE * D)),
                     v_vt.unsafe_offset(cur * (TILE * D)),
@@ -402,6 +484,8 @@ def qsa_attn_decode_partial_stage[
                     tid,
                     scale,
                     TILE,
+                    kr_vt.unsafe_offset(cur * KR_BYTES),
+                    vr_vt.unsafe_offset(cur * KR_BYTES),
                 )
                 if r > 0:
                     var prow = partials.unsafe_offset(
@@ -484,8 +568,8 @@ def _merge_slice[
         var in_h1 = d.ge(SIMD[DType.int32, 32]((h0 + 1) * D))
         var acc = SIMD[DType.float32, 32](0)
         for j in range(NC):
-            var w0 = SIMD[DType.float32, 32](wb[h0 * 32 + j])
-            var w1 = SIMD[DType.float32, 32](wb[h1 * 32 + j])
+            var w0 = SIMD[DType.float32, 32](wb.unsafe_offset(h0 * 32 + j)[])
+            var w1 = SIMD[DType.float32, 32](wb.unsafe_offset(h1 * 32 + j)[])
             acc += ostg.unsafe_load[width=32, alignment=128](
                 j * 64 + 32 * half
             ) * (in_h1.select(w1, w0))
@@ -574,7 +658,7 @@ def qsa_attn_decode_merge_gate_stage[
                         thread_id,
                         _U8P(unsafe_from_address=prow + (base + seg0) * 4),
                         _U8P(unsafe_from_address=slot + O_OSTG + seg0 * 4),
-                        UInt32(_MAX_CORES),
+                        UInt32(num_cores),
                         UInt32(seg1 * 4),
                         UInt32(256),
                         UInt32(Q * 4),

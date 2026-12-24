@@ -45,12 +45,22 @@ _GROUPED_BLOCK_SCALED_GEMM_B200_TESTS = [
 
 _EXTRA_DEPS = {
     "test_batched_matmul.mojo": ["//max:max_mojo"],
+    "test_matmul_sm100_fused_bias_residual_dispatch.mojo": [
+        "//max:max_mojo",
+        "//max:nn",
+    ],
+    "test_matmul_sm100_swiglu_pdl.mojo": [
+        "//max:max_mojo",
+        "//max:nn",
+    ],
     "test_cublaslt_scaled_mxfp8_matmul.mojo": ["//max:max_mojo"],
     "test_cublaslt_scaled_nvfp4_matmul.mojo": ["//max:max_mojo"],
     "test_matmul.mojo": ["//max:max_mojo"],
 }
 
 _EXTRA_CONSTRAINTS = {
+    # tcgen05.mma B reuse (.collector::b) exists only on Rubin.
+    "test_tma_pair_mma_b_reuse_sm107.mojo": ["//:rubin_gpu"],
     "test_amd_matmul_asm.mojo": ["//:amd_gpu"],
     "test_apple_gpu_matmul.mojo": ["//:apple_gpu"],
     # Apple M5 W4A16 (NVFP4) — covers all three dispatch paths (fused in-register
@@ -90,16 +100,18 @@ _EXTRA_CONSTRAINTS = {
     "test_mixed_gemv_store_epilogue.mojo": ["//:b200_gpu"],
     "test_gemv_tma.mojo": select({
         "//:h100_gpu": ["//:h100_gpu"],
-        "//:b200_gpu": ["//:b200_gpu"],
+        "//:sm10x_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     "test_grouped_matmul.mojo": select({
         "//:h100_gpu": ["//:h100_gpu"],
-        "//:b200_gpu": ["//:b200_gpu"],
+        "//:sm10x_gpu": [],
         "//:amd_gpu": ["//:amd_gpu"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     "test_grouped_matmul_small_k.mojo": ["//:b200_gpu"],
+    "test_matmul_sm100_fused_bias_residual_dispatch.mojo": ["//:sm10x_gpu"],
+    "test_matmul_sm100_swiglu_pdl.mojo": ["//:sm10x_gpu"],
     "test_grouped_matmul_pdl.mojo": ["//:b200_gpu"],
     "test_grouped_matmul_rowwise_scaled_fp8.mojo": select({
         # FIXME: MOCO-4405 — Metal compile exceeds the 900s ceiling since the
@@ -272,18 +284,18 @@ _EXTRA_CONSTRAINTS = {
     "test_naive_blockwise_fp8_matmul.mojo": select({
         "//:mi355_gpu": ["//:mi355_gpu"],
         "//:h100_gpu": ["//:h100_gpu"],
-        "//:b200_gpu": ["//:b200_gpu"],
+        "//:sm10x_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     "test_batched_matmul_dynamic_scaled_fp8_naive.mojo": select({
         "//:mi355_gpu": ["//:mi355_gpu"],
         "//:h100_gpu": ["//:h100_gpu"],
-        "//:b200_gpu": ["//:b200_gpu"],
+        "//:sm10x_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     "test_cublaslt_scaled_mxfp8_matmul.mojo": ["//:b200_gpu"],
     "test_cublaslt_scaled_nvfp4_matmul.mojo": select({
-        "//:b200_gpu": ["//:b200_gpu"],
+        "//:sm10x_gpu": [],
         "//:gb10_gpu": ["//:gb10_gpu"],
         "//:rtx5090_gpu": ["//:rtx5090_gpu"],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -304,7 +316,7 @@ _EXTRA_CONSTRAINTS = {
         "//:mi355_gpu",
         "//:has_multi_gpu",
     ],
-    "test_gemm_mma_cpasync.mojo": ["//:b200_gpu"],
+    "test_gemm_mma_cpasync.mojo": ["//:sm10x_gpu"],
 } | {
     # Grouped GEMM infra tests - work on any NVIDIA GPU with 32-thread warps
     src: ["//:nvidia_gpu"]
@@ -342,9 +354,15 @@ _PDL_CONTRACT_GUARD_TESTS = [
     "test_gemm_mma_cpasync_epilogue_pdl_race.mojo",
 ]
 
+# They capture device graphs, which the HAL DeviceContext cannot yet (DRIV-309).
+_REQUIRES_DEVICE_GRAPHS = [
+    "test_grouped_matmul_nvfp4_pdl_order.mojo",
+    "test_grouped_matmul_rowwise_scaled_fp8.mojo",
+    "test_matmul_sm100_splitk_parallel_graph.mojo",
+]
+
 _B200_TESTS = [
     "test_matmul_sm100_bf16_decode_band.mojo",
-    "test_matmul_sm100_swiglu_pdl.mojo",
     "test_bulk_mma_pair_cta_sm100.mojo",
     "test_mma_ws_partial_sm100.mojo",
     "test_tma_mma_sm100.mojo",
@@ -412,6 +430,7 @@ _B200_TESTS = [
     "test_matmul_sm100_block_scaled_mxfp8_small_bn.mojo",
     "test_matmul_sm100_block_scaled_mxfp8_small_bn_2sm.mojo",
     "test_block_scaled_matmul_mxfp8_dispatch.mojo",
+    "test_block_scaled_matmul_splitk_graph.mojo",
     "test_block_scaled_matmul_block_diagonal.mojo",
     "test_matmul_sm100_block_scaled_fp4_small_bn.mojo",
     "test_matmul_sm100_block_scaled_fp4_small_bn_2sm.mojo",
@@ -428,7 +447,6 @@ _B200_TESTS = [
     "test_matmul_sm100_block_scaled_mxfp8_small_bn_with_weight_prefetch.mojo",
     "test_matmul_sm100_1sm_bf16_bias.mojo",
     "test_matmul_sm100_2sm_bf16_bias.mojo",
-    "test_matmul_sm100_fused_bias_residual_dispatch.mojo",
     "test_matmul_sm100_epilogue_pdl_race.mojo",
     "test_gemm_mma_cpasync_epilogue_pdl_race.mojo",
     "test_block_scaled_matmul_epilogue_pdl_race.mojo",
@@ -608,11 +626,10 @@ _GPU_MEMORY = {
             ] else []
         ) + (
             ["postsubmit"] if src in _PDL_CONTRACT_GUARD_TESTS else []
+        ) + (
+            ["requires-device-graphs"] if src in _REQUIRES_DEVICE_GRAPHS else []
         ),
-        target_compatible_with = [
-            "//:has_gpu",
-            "//:b200_gpu",
-        ],
+        target_compatible_with = ["//:b200_gpu"],
         deps = [
             "//max:internal_utils",
             "//max:linalg",
@@ -641,7 +658,7 @@ _GPU_MEMORY = {
         target_compatible_with = select({
             "//:mi355_gpu": ["//:mi355_gpu"],
             "//:h100_gpu": ["//:h100_gpu"],
-            "//:b200_gpu": ["//:b200_gpu"],
+            "//:sm10x_gpu": [],
             "//conditions:default": ["@platforms//:incompatible"],
         }),
         deps = [
@@ -688,10 +705,7 @@ _W4A8_BLOCK_SCALED_B200_TESTS = [
         },
         main = src,
         tags = ["gpu"],
-        target_compatible_with = [
-            "//:has_gpu",
-            "//:b200_gpu",
-        ],
+        target_compatible_with = ["//:b200_gpu"],
         deps = [
             "//max:internal_utils",
             "//max:linalg",
@@ -718,10 +732,7 @@ _W4A8_BLOCK_SCALED_B200_TESTS = [
             "gpu",
             "manual",  # Smoke tests are for quick local validation, not CI
         ],
-        target_compatible_with = [
-            "//:has_gpu",
-            "//:b200_gpu",
-        ],
+        target_compatible_with = ["//:b200_gpu"],
         deps = [
             "//max:internal_utils",
             "//max:linalg",
@@ -746,10 +757,7 @@ _W4A8_BLOCK_SCALED_B200_TESTS = [
         tags = [
             "gpu",
         ],
-        target_compatible_with = [
-            "//:has_gpu",
-            "//:b200_gpu",
-        ],
+        target_compatible_with = ["//:b200_gpu"],
         deps = [
             "//max:internal_utils",
             "//max:linalg",
@@ -760,6 +768,43 @@ _W4A8_BLOCK_SCALED_B200_TESTS = [
         ],
     )
     for src in _GROUPED_BLOCK_SCALED_GEMM_B200_TESTS
+]
+
+# The MXFP8 dispatch test at Inkling 2's expert shapes (48 experts, gate/up and
+# down), which take their own tiles.
+[
+    mojo_test(
+        name = "test_grouped_matmul_mxfp8_decode_dispatch_inkling2_k{}.mojo.test".format(k),
+        size = "large",
+        srcs = ["test_grouped_matmul_mxfp8_decode_dispatch.mojo"],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+            "-D",
+            "E=48",
+            "-D",
+            "N=4608",
+            "-D",
+            "K={}".format(k),
+        ],
+        exec_properties = {
+            "test.resources:gpu-memory": "4",
+        },
+        tags = [
+            "gpu",
+        ],
+        target_compatible_with = ["//:b200_gpu"],
+        deps = [
+            "//max:internal_utils",
+            "//max:linalg",
+            "//max:max_mojo",
+            "//max:structured_kernels",
+            "@mojo//:std",
+            "@mojo//:test_utils",
+        ],
+    )
+    for k in [
+        4608,
+        2304,
+    ]
 ]
 
 # Explicit rule for the SwiGLU+NVFP4 interleave test — needs //max:shmem
@@ -773,10 +818,7 @@ mojo_test(
         "test.resources:gpu-memory": "4",
     },
     tags = ["gpu"],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:linalg",
@@ -800,10 +842,7 @@ mojo_test(
         "test.resources:gpu-memory": "3",
     },
     tags = ["gpu"],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:linalg",
@@ -829,10 +868,7 @@ mojo_test(
         "test.resources:gpu-memory": "3",
     },
     tags = ["gpu"],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:linalg",
@@ -855,10 +891,7 @@ mojo_test(
         "test.resources:gpu-memory": "2",
     },
     tags = ["gpu"],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:linalg",
@@ -889,6 +922,29 @@ mojo_test(
     ],
 )
 
+# The dispatch cases reach the portable kernel only with this define.
+mojo_test(
+    name = "test_portable_matmul_gpu.mojo.test",
+    size = "large",
+    srcs = ["test_portable_matmul_gpu.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        "-D",
+        "MODULAR_ENABLE_PORTABLE_MATMUL=true",
+    ],
+    exec_properties = {
+        "test.resources:gpu-memory": DEFAULT_GPU_MEMORY,
+    },
+    tags = ["gpu"],
+    target_compatible_with = ["//:has_gpu"],
+    deps = [
+        "//max:internal_utils",
+        "//max:linalg",
+        "//max:structured_kernels",
+        "@mojo//:std",
+        "@mojo//:test_utils",
+    ],
+)
+
 [
     mojo_test(
         name = src + ".test",
@@ -905,6 +961,8 @@ mojo_test(
                 "test_blockwise_fp8_matmul_nvidia_bench.mojo",  # perf bench, local-only
                 "test_blockwise_fp8_grouped_matmul_amd_bench.mojo",  # perf bench, local-only
             ] else []
+        ) + (
+            ["requires-device-graphs"] if src in _REQUIRES_DEVICE_GRAPHS else []
         ),
         target_compatible_with = ["//:has_gpu"] + _EXTRA_CONSTRAINTS.get(src, []),
         deps = [
@@ -922,6 +980,7 @@ mojo_test(
             "test_w4a8_grouped_shapes.mojo",
             "test_matmul_sm100_bf16_dit_band_dispatch.mojo",
             "test_matmul_pdl_race.mojo",
+            "test_portable_matmul_gpu.mojo",
             "test_grouped_matmul_swiglu_nvfp4_interleave.mojo",
             "test_grouped_matmul_swiglu_nvfp4_dispatch.mojo",
             "test_fused_silu_mxfp8_interleave.mojo",

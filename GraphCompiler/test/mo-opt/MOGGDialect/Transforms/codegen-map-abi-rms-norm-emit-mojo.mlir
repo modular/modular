@@ -25,11 +25,11 @@
 // CHECK-NEXT:    comptime [[AL:.*]] = algorithm.rowwise_types.Context[params].element_alignment[DType.bfloat16, w]()
 // CHECK-NEXT:    var [[X:.*]] = builtin_kernels.elementwise.Cast.elementwise[out_dtype = DType.float32](tile)
 // CHECK-NEXT:    var [[NX:.*]] = builtin_kernels.elementwise.Mul.elementwise[dtype = DType.float32]([[X]], [[INV]].slice[w]())
-// CHECK-NEXT:    var [[G:.*]] = managed_tensor_slice.simd_load_from_tensor_pointer[{{.*}}simd_width = w, element_alignment = [[AL]]]
+// CHECK-NEXT:    var [[G:.*]] = extensibility.simd_load_from_tile[{{.*}}simd_width = w, element_alignment = [[AL]]]
 // CHECK-NEXT:    var [[GF:.*]] = builtin_kernels.elementwise.Cast.elementwise[out_dtype = DType.float32]([[G]])
 // CHECK-NEXT:    var [[Y:.*]] = builtin_kernels.elementwise.Mul.elementwise[dtype = DType.float32]([[NX]], [[GF]])
 // CHECK-NEXT:    var [[OUT:.*]] = builtin_kernels.elementwise.Cast.elementwise[out_dtype = DType.bfloat16]([[Y]])
-// CHECK-NEXT:    managed_tensor_slice.simd_store_into_tensor_pointer[{{.*}}simd_width = w, element_alignment = [[AL]]]({{.*}}[[OUT]]
+// CHECK-NEXT:    extensibility.simd_store_into_tile[{{.*}}element_alignment = [[AL]]]({{.*}}[[OUT]]
 // CHECK:       [[ROW]].elementwise([[EW]], [[LOAD]])
 // CHECK:       builtin_primitives.primitives._rowwise[builtin_kernels.monoids.ReduceSum[dtype = DType.float32, W = 1], DType.bfloat16, DType.float32, axis = 1, num_phases = 2, computationally_expensive = True, dtype_size = 2]
 // CHECK-NOT:   def __{{.*}}(arg

@@ -28,14 +28,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
-from laguna_parity import HEAD_DIM, HIDDEN_SIZE, MAX_LENGTH, VOCAB_SIZE
 from laguna_spec_fixtures import hf_config, target_config
 from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.laguna_modulev3.dflash import DFlashLaguna
 from max.pipelines.architectures.laguna_modulev3.dflash_config import (
     DFlashLagunaConfig,
@@ -54,6 +53,7 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
 )
 from max.pipelines.speculative import SpeculativeConfig
 from max.tensor import default_device, default_dtype
+from tiny_laguna import HEAD_DIM, HIDDEN_SIZE, MAX_LENGTH, VOCAB_SIZE
 
 TESTDATA = Path(__file__).parents[1] / "dflash_laguna_modulev3" / "testdata"
 DRAFTS = 7
@@ -125,9 +125,8 @@ def build_module() -> _SpecDecodeModule:
     devices = [DeviceRef.CPU()]
     target = target_config(
         ModelOutputConfig(
-            return_logits=ReturnLogits.VARIABLE,
-            return_hidden_states=ReturnHiddenStates.SELECTED_LAYERS,
-            target_layer_ids=tuple(TAPS),
+            logit_row_kind=LogitRows.VERIFY,
+            taps=(TapSpec(tuple(TAPS), rows=LogitRows.ALL, per_device=True),),
         )
     )
     # The pairing stamps every leaf with its method and the block's width.
@@ -175,7 +174,7 @@ def build_module() -> _SpecDecodeModule:
             include_signal_buffers=True,
             target_config=target,
             draft_config=draft_config,
-            hidden_states=ReturnHiddenStates.SELECTED_LAYERS,
+            tap=TapSpec(tuple(TAPS), rows=LogitRows.ALL, per_device=True),
             # As the pairing compiles a one-device module whose adapter
             # names no signal-buffer slot: the trace declares none.
             trace_owns_signal_buffers=True,

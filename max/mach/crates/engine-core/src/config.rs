@@ -69,12 +69,6 @@ pub enum MetadataResidency {
 pub struct DispatchMetadataSchema {
     pub fields: SmallVec<[DispatchMetadataField; 4]>,
     pub residency: MetadataResidency,
-    /// How [`DispatchMetadataField::NumPartitions`] is sized.
-    pub partition_policy: PartitionPolicy,
-    /// The model's kernels never read this record; they pick their own split.
-    /// It stays a graph input but adds no field to a decode capture key, and
-    /// `NumPartitions` stages as 1, so eager and replay feed it the same bytes.
-    pub unread: bool,
 }
 
 /// How the host tier allocates its pinned staging.
@@ -114,27 +108,6 @@ pub struct HostTierConfig {
     pub disk_workers: Option<usize>,
 }
 
-/// The rule a group's [`DispatchMetadataField::NumPartitions`] follows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PartitionPolicy {
-    /// `engine_kv::dispatch::compute_num_partitions`, or MLA decode's curve
-    /// for a group with `num_q_heads`.
-    #[default]
-    Legacy,
-    /// SM100 decode over a split K/V cache (key wider than value), whose
-    /// kernel launches exactly the metadata count: a port of
-    /// `mha_split_kv_decode_num_partitions`
-    /// (`max/kernels/src/nn/attention/gpu/nvidia/sm100/dispatch.mojo`),
-    /// bounded by the group's sliding window.
-    Ladder512,
-    /// A kernel that sizes its own split and reads no host count: AMD sparse
-    /// MLA decode (`attention.mla.graph.decode.paged.sparse` derives it from the
-    /// batch and top-k width, `amd_mla_decode_dispatch_scalars` in
-    /// `mha_decode_partition_heuristic.mojo`). The field holds 1, so it never
-    /// moves with the cache length and decode keys only on the batch size.
-    SelfSized,
-}
-
 impl DispatchMetadataSchema {
     /// The standard split-K flash-attention record:
     /// `[batch_size, q_max_seq_len, num_partitions, max_cache_valid_len]`.
@@ -144,8 +117,6 @@ impl DispatchMetadataSchema {
         Self {
             fields: SmallVec::from_slice(&[BatchSize, QMaxSeqLen, NumPartitions, MaxCacheValidLen]),
             residency: MetadataResidency::Host,
-            partition_policy: PartitionPolicy::Legacy,
-            unread: false,
         }
     }
 
@@ -161,8 +132,6 @@ impl DispatchMetadataSchema {
         Self {
             fields: SmallVec::from_slice(&Self::MLA_FIELDS),
             residency: MetadataResidency::Device,
-            partition_policy: PartitionPolicy::Legacy,
-            unread: false,
         }
     }
 
@@ -185,8 +154,6 @@ impl DispatchMetadataSchema {
         Self {
             fields: SmallVec::from_slice(&[BatchSize, MaxCacheValidLen]),
             residency: MetadataResidency::Device,
-            partition_policy: PartitionPolicy::Legacy,
-            unread: false,
         }
     }
 
@@ -402,16 +369,10 @@ impl Dcp {
 /// how its pages replicate across tensor parallelism.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KvAttn {
-    /// `q_heads` and the causal `mask_window`, when the cache record carries
-    /// them; the mask does not size storage.
-    Mha {
-        q_heads: Option<NonZeroUsize>,
-        mask_window: Option<NonZeroUsize>,
-    },
+    /// Key and value heads sharded across tensor parallelism.
+    Mha,
     /// One latent per token (`num_kv_heads` 1) that every device replicates.
-    /// `q_heads` counts all devices and drives the split-K fan-out; read it
-    /// through [`KVCacheConfig::q_heads_per_device`].
-    Mla { q_heads: NonZeroUsize },
+    Mla,
     /// An MSA indexer's key cache (MAX's `MSAIndexKVCacheParams`): one key
     /// head every device of an attention replica holds whole.
     MsaIndex,
@@ -436,23 +397,6 @@ pub enum KvQuant {
     /// Another group's quantization scales, paged with it, so it may use a
     /// dtype no attention cache does.
     Scales,
-}
-
-impl KvAttn {
-    pub const MHA: Self = Self::Mha {
-        q_heads: None,
-        mask_window: None,
-    };
-
-    /// # Panics
-    /// On zero heads.
-    #[must_use]
-    pub const fn mla(q_heads: usize) -> Self {
-        let Some(q_heads) = NonZeroUsize::new(q_heads) else {
-            panic!("MLA reads at least one query head");
-        };
-        Self::Mla { q_heads }
-    }
 }
 
 /// Per-cache-type KV cache parameters. A model with uniform attention
@@ -553,25 +497,6 @@ impl KVCacheConfig {
         }
     }
 
-    /// The MLA latent's query heads across all devices, or `None` for any
-    /// other attention.
-    #[must_use]
-    pub fn num_q_heads(&self) -> Option<usize> {
-        match self.attn {
-            KvAttn::Mla { q_heads } => Some(q_heads.get()),
-            KvAttn::Mha { .. } | KvAttn::MsaIndex => None,
-        }
-    }
-
-    /// An MHA group's recorded causal mask window in tokens.
-    #[must_use]
-    pub fn mha_attention_mask_window(&self) -> Option<usize> {
-        match self.attn {
-            KvAttn::Mha { mask_window, .. } => mask_window.map(NonZeroUsize::get),
-            KvAttn::Mla { .. } | KvAttn::MsaIndex => None,
-        }
-    }
-
     /// Whether every device of an attention replica of `tp_degree` devices
     /// holds the same pages of this group, so one shard serves them all: an
     /// MLA latent or an MSA index key head, unless decode context parallelism
@@ -581,7 +506,7 @@ impl KVCacheConfig {
     /// same decision.
     #[must_use]
     pub fn replicated_across_tp(&self, tp_degree: usize) -> bool {
-        matches!(self.attn, KvAttn::Mla { .. } | KvAttn::MsaIndex)
+        matches!(self.attn, KvAttn::Mla | KvAttn::MsaIndex)
             && tp_degree > 1
             && self.dcp() == Dcp::Off
     }
@@ -695,27 +620,6 @@ impl KVCacheConfig {
         }
     }
 
-    /// Q heads on one device: the MLA latent's [`KvAttn::Mla`] heads split by
-    /// the TP degree. `None` when the group's kernel does not read a Q head
-    /// count.
-    ///
-    /// # Panics
-    /// If the head count does not divide the device count: a degree that did
-    /// not would shard heads unevenly, and no MLA kernel accepts that.
-    #[must_use]
-    pub fn q_heads_per_device(&self, n_devices: usize) -> Option<usize> {
-        self.num_q_heads().map(|q| {
-            assert!(
-                q.is_multiple_of(n_devices),
-                "num_q_heads ({q}) must divide the device count ({n_devices})",
-            );
-            // A DCP group attends every head its TP ranks own over each
-            // rank's share of the positions, so a device runs `dcp_size`
-            // ranks' worth of heads.
-            q / n_devices * self.dcp().size()
-        })
-    }
-
     /// Verify the public fields hold usable values. The fields are `pub`,
     /// so a hand-built config (embedder, test fixture) can carry
     /// values that would fault deeper in the stack; validate once at
@@ -783,22 +687,17 @@ impl KVCacheConfig {
             }
             _ => {}
         }
-        // MLA needs both a Q-head count and a host-readable fan-out. Other
-        // device records must match the self-partitioning kernel's layout.
-        let mla = matches!(self.attn, KvAttn::Mla { .. });
+        // MLA reads its fan-out from a device record. Other device records
+        // must match the self-partitioning kernel's layout.
+        let mla = matches!(self.attn, KvAttn::Mla);
         let has_num_partitions = self
             .dispatch_metadata
             .fields
             .contains(&DispatchMetadataField::NumPartitions);
-        if self.dispatch_metadata.partition_policy == PartitionPolicy::Ladder512
-            && (self.dispatch_metadata.residency != MetadataResidency::Host || !has_num_partitions)
-        {
-            return Err(KVCacheConfigError::Ladder512WithoutHostNumPartitions);
-        }
         match self.dispatch_metadata.residency {
             MetadataResidency::Device => {
                 if has_num_partitions && !mla {
-                    return Err(KVCacheConfigError::MlaSchemaMissingQHeads);
+                    return Err(KVCacheConfigError::NumPartitionsSchemaOnNonMla);
                 }
                 if !has_num_partitions && mla {
                     return Err(KVCacheConfigError::MlaSchemaMissingNumPartitions);
@@ -812,7 +711,7 @@ impl KVCacheConfig {
             }
             MetadataResidency::Host => {
                 if mla {
-                    return Err(KVCacheConfigError::QHeadsOnMhaSchema);
+                    return Err(KVCacheConfigError::MlaOnHostSchema);
                 }
             }
         }
@@ -868,16 +767,12 @@ pub enum KVCacheConfigError {
     RebuiltGroupNotWindow,
     /// An MLA group on a device-resident schema whose field list omits
     /// [`DispatchMetadataField::NumPartitions`]. The group reserves no
-    /// `mla_num_partitions` slot and nothing computes the fan-out its Q head
-    /// count was declared for.
+    /// `mla_num_partitions` slot for the fan-out its kernels read.
     MlaSchemaMissingNumPartitions,
     /// A device-resident schema that declares
-    /// [`DispatchMetadataField::NumPartitions`], so meant for MLA, on a group
-    /// that is not [`KvAttn::Mla`]. The dispatch heuristic selects on that
-    /// field alone, so the group would silently take the flash-attention
-    /// curve off `num_kv_heads` -- which is 1 for MLA, because one latent is
-    /// cached per token.
-    MlaSchemaMissingQHeads,
+    /// [`DispatchMetadataField::NumPartitions`], which only MLA's record
+    /// does, on a group that is not [`KvAttn::Mla`].
+    NumPartitionsSchemaOnNonMla,
     /// A device-resident schema without `NumPartitions` on a non-MLA group
     /// that is not [`DispatchMetadataSchema::device_batch_cache_length`], the
     /// one device record without a fan-out that a kernel reads.
@@ -894,13 +789,9 @@ pub enum KVCacheConfigError {
     /// interleave does not divide a rank's device page rows, so a logical
     /// page would not land in rows 0 to `rows - 1` of each rank's page.
     PageSizeNotDcpInterleaveDivisible,
-    /// An MLA group on a host-resident (MHA) schema, whose heuristic reads
-    /// `num_kv_heads`. The caller expected the MLA curve and did not get it.
-    QHeadsOnMhaSchema,
-    /// [`PartitionPolicy::Ladder512`] on a schema that is not host-resident
-    /// or has no [`DispatchMetadataField::NumPartitions`]: the policy sizes
-    /// the host record's count, and nothing else carries it to the kernel.
-    Ladder512WithoutHostNumPartitions,
+    /// An MLA group on a host-resident (MHA) schema: MLA's kernels read a
+    /// device record.
+    MlaOnHostSchema,
     /// The model's page size is not a multiple of `tokens_per_slot`, so a
     /// page would hold a fractional storage slot.
     PageSizeNotDivisible,
@@ -927,24 +818,20 @@ impl std::fmt::Display for KVCacheConfigError {
                 f.write_str("a private or replayed group must be a sliding window")
             }
             Self::MlaSchemaMissingNumPartitions => f.write_str(
-                "a device-resident dispatch schema with num_q_heads must declare \
-                 NumPartitions; the MLA fan-out is computed into that field",
+                "an MLA group's device-resident dispatch schema must declare \
+                 NumPartitions; its kernels read the fan-out from that field",
             ),
-            Self::MlaSchemaMissingQHeads => f.write_str(
+            Self::NumPartitionsSchemaOnNonMla => f.write_str(
                 "a device-resident dispatch schema that declares NumPartitions \
-                 requires num_q_heads; the split-K heuristic selects on it",
+                 is MLA's, on a group that is not MLA",
             ),
             Self::UnknownDeviceSchema => f.write_str(
                 "a device-resident dispatch schema without NumPartitions must be \
                  the supported record [BatchSize, MaxCacheValidLen]",
             ),
-            Self::QHeadsOnMhaSchema => f.write_str(
-                "num_q_heads applies only to a device-resident dispatch schema; \
-                 a host-resident group's heuristic reads num_kv_heads",
-            ),
-            Self::Ladder512WithoutHostNumPartitions => f.write_str(
-                "the Ladder512 partition policy needs a host-resident dispatch \
-                 schema that declares NumPartitions",
+            Self::MlaOnHostSchema => f.write_str(
+                "an MLA group needs a device-resident dispatch schema; \
+                 a host-resident one is MHA's",
             ),
             Self::InvalidDcp { size, interleave } => write!(
                 f,
@@ -991,7 +878,7 @@ impl Default for KVCacheConfig {
             tokens_per_slot: NonZeroUsize::MIN,
             stride_alignment: None,
             storage: KvStorage::FULL,
-            attn: KvAttn::MHA,
+            attn: KvAttn::Mha,
             quant: KvQuant::None,
         }
     }
@@ -1110,6 +997,7 @@ pub fn check_synthetic_acceptance(
 #[derive(Clone, Debug, PartialEq)]
 pub struct SamplerConfig {
     pub temperature: f32,
+    /// [`Self::NO_TOP_K`] is none.
     pub top_k: i64,
     pub top_p: f32,
     /// Drops every token whose probability is below `min_p` times the top
@@ -1129,7 +1017,7 @@ impl Default for SamplerConfig {
     fn default() -> Self {
         Self {
             temperature: 0.0,
-            top_k: 50_000,
+            top_k: Self::NO_TOP_K,
             top_p: 1.0,
             min_p: 0.0,
             seed: 42,
@@ -1150,12 +1038,15 @@ pub fn entropy_seed() -> u64 {
 }
 
 impl SamplerConfig {
+    /// The `top_k` that keeps every token, as MAX spells it.
+    pub const NO_TOP_K: i64 = -1;
+
     /// Verify the resolved sampling parameters are usable by the sampler.
     ///
     /// The bounds match the eager GPU sampler's contract: `temperature` finite
-    /// and `>= 0` (`0` selects the greedy/argmax fast path), `top_k > 0`,
-    /// `top_p` finite in `(0, 1]`, `min_p` finite in `[0, 1]` (MAX's bound),
-    /// and `repetition_penalty` finite and
+    /// and `>= 0` (`0` selects the greedy/argmax fast path), `top_k > 0` or
+    /// [`Self::NO_TOP_K`], `top_p` finite in `(0, 1]`, `min_p` finite in
+    /// `[0, 1]` (MAX's bound), and `repetition_penalty` finite and
     /// `> 0` (MAX's bound: no upper limit). A boot setting or a
     /// per-request override that resolves outside these bounds is rejected at
     /// the engine boundary rather than faulting deeper in the sampler.
@@ -1176,7 +1067,7 @@ impl SamplerConfig {
                 thinking_temperature: t,
             });
         }
-        if self.top_k <= 0 {
+        if self.top_k <= 0 && self.top_k != Self::NO_TOP_K {
             return Err(SamplerConfigError::InvalidTopK { top_k: self.top_k });
         }
         if !self.top_p.is_finite() || self.top_p <= 0.0 || self.top_p > 1.0 {
@@ -1310,7 +1201,7 @@ pub enum SamplerConfigError {
     InvalidTemperature { temperature: f32 },
     /// `thinking_temperature` was negative or non-finite.
     InvalidThinkingTemperature { thinking_temperature: f32 },
-    /// `top_k` was not strictly positive.
+    /// `top_k` was neither positive nor [`SamplerConfig::NO_TOP_K`].
     InvalidTopK { top_k: i64 },
     /// `top_p` was non-finite or outside `(0, 1]`.
     InvalidTopP { top_p: f32 },
@@ -1334,7 +1225,9 @@ impl std::fmt::Display for SamplerConfigError {
                 f,
                 "thinking_temperature must be finite and >= 0, got {thinking_temperature}"
             ),
-            Self::InvalidTopK { top_k } => write!(f, "top_k must be > 0, got {top_k}"),
+            Self::InvalidTopK { top_k } => {
+                write!(f, "top_k must be > 0, or -1 for no limit, got {top_k}")
+            }
             Self::InvalidTopP { top_p } => {
                 write!(f, "top_p must be finite and in (0, 1], got {top_p}")
             }

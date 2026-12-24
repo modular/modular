@@ -24,11 +24,11 @@ from max import tree
 from max.dtype import DType
 from max.graph import DeviceRef, TensorType
 from max.nn import Module
+from max.pipelines.lib.output_tail import TailOutputs
 from max.pipelines.lib.role_contracts import (
     BlockDiffusionInputs,
     BlockDiffusionOutputs,
-    DecoderInputs,
-    DecoderOutputs,
+    RowDecoderInputs,
     VisionInputs,
 )
 from max.tensor import Tensor, default_dtype, defaults
@@ -56,7 +56,7 @@ def _module_dtype(config: DiffusionGemmaForBlockDiffusionConfig) -> DType:
     return config.dtype
 
 
-class DiffusionGemmaEncoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
+class DiffusionGemmaEncoder(Module[[RowDecoderInputs[Tensor]], TailOutputs]):
     """Runs the causal encoder tower with the shared semantic input tree."""
 
     graph_name = "DiffusionGemmaEncoder"
@@ -64,6 +64,7 @@ class DiffusionGemmaEncoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
     input_layout = (
         "tokens",
         "return_n_logits",
+        "logit_rows",
         "input_row_offsets",
         "vision",
         "kv",
@@ -97,25 +98,20 @@ class DiffusionGemmaEncoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
             ),
         )
 
-    def forward(self, inputs: DecoderInputs[Tensor]) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs[Tensor]) -> TailOutputs:
         """Runs text and image rows, retaining the existing KV layout."""
         assert inputs.vision is not None
         sliding_kv, global_kv = unflatten_kv(
             self.kv_params, tuple(tree.leaves(inputs.kv)), self.mesh
         )
-        output = self.model(
+        return self.model(
             inputs.tokens,
             sliding_kv,
             global_kv,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
             inputs.vision.embeddings,
             inputs.vision.scatter_indices,
-        )
-        return DecoderOutputs(
-            next_token_logits=output[0],
-            logits=output[1] if len(output) == 3 else None,
-            logit_offsets=output[2] if len(output) == 3 else None,
         )
 
 

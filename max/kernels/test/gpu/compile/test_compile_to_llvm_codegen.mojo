@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from max.gpu import thread_idx
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import A100, MI355X
 from max.gpu.host.compile import _compile_code
 from max.gpu.memory import external_memory
 
@@ -28,12 +28,13 @@ def test_array_offset():
         p: ImmPointer[Float32, p_origin, address_space=.shared],
         idx: Int,
     ):
-        output[] = p[idx]
+        output[] = p.unsafe_offset(idx)[]
 
     # CHECK: getelementptr inbounds [4 x i8], ptr addrspace(3) %1, i{{[0-9]+}} %{{.*}}
     print(
         _compile_code[
-            kernel[MutUntrackedOrigin, ImmUntrackedOrigin], emission_kind=.llvm
+            kernel[MutUnsafeUntrackedOrigin, ImmUnsafeUntrackedOrigin],
+            emission_kind=.llvm,
         ]()
     )
 
@@ -50,9 +51,9 @@ def test_case_thread_id_nvidia():
     # CHECK-COUNT-1: call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
     print(
         _compile_code[
-            kernel[MutUntrackedOrigin],
+            kernel[MutUnsafeUntrackedOrigin],
             emission_kind=.llvm,
-            target=get_gpu_target["sm_80"](),
+            target=A100,
         ]()
     )
 
@@ -69,9 +70,9 @@ def test_case_thread_id_mi355x():
     # CHECK-COUNT-1: call i32 @llvm.amdgcn.workitem.id.x()
     print(
         _compile_code[
-            kernel[MutUntrackedOrigin],
+            kernel[MutUnsafeUntrackedOrigin],
             emission_kind=.llvm,
-            target=get_gpu_target["mi355x"](),
+            target=MI355X,
         ]()
     )
 
@@ -94,9 +95,11 @@ def test_dynamic_shared_mem():
         var dynamic_sram_ptr_2 = external_memory[
             Float32, address_space=.shared, alignment=4
         ]()
-        output[] = dynamic_sram_ptr_1[0] + dynamic_sram_ptr_2[1]
+        output[] = dynamic_sram_ptr_1[] + dynamic_sram_ptr_2.unsafe_offset(1)[]
 
-    print(_compile_code[kernel[MutUntrackedOrigin], emission_kind=.llvm]())
+    print(
+        _compile_code[kernel[MutUnsafeUntrackedOrigin], emission_kind=.llvm]()
+    )
 
 
 def main():

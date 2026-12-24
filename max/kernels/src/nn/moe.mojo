@@ -345,7 +345,7 @@ def moe_create_indices_kernel[
                 if write_start:
                     expert_start_indices[group] = g_offset
                     if case .some(scales_offset) = scales_offset_p:
-                        scales_offset[group] = (
+                        scales_offset.unsafe_offset(group)[] = (
                             aligned_g_offset // _scale_alignment
                             - g_offset // _scale_alignment
                         )
@@ -410,10 +410,12 @@ def moe_create_indices_kernel[
                 token_expert_order[pos] = UInt32(i)
                 restore_token_order[i] = pos.cast[restore_type]()
                 comptime if slot_layout:
-                    slot_token_p.unsafe_value()[pos] = Int32(i // slot_stride)
-                    slot_weight_p.unsafe_value()[
+                    slot_token_p.unsafe_value().unsafe_offset(pos)[] = Int32(
+                        i // slot_stride
+                    )
+                    slot_weight_p.unsafe_value().unsafe_offset(
                         pos
-                    ] = slot_weights_in_p.unsafe_value()[i]
+                    )[] = slot_weights_in_p.unsafe_value().unsafe_offset(i)[]
             barrier()
 
             comptime if slot_layout:
@@ -430,7 +432,9 @@ def moe_create_indices_kernel[
                     var first = Int(group_aligned[g])
                     var rows = Int(align_up(count, _scale_alignment))
                     for r in range(lane, rows, WARP_SIZE):
-                        scale_slot_p.unsafe_value()[first + r] = (
+                        scale_slot_p.unsafe_value().unsafe_offset(
+                            first + r
+                        )[] = (
                             Int32(start) + Int32(r) if UInt32(r) < count else 0
                         )
                 # The next chunk reseeds `counts` and the group arrays.
@@ -443,7 +447,7 @@ def moe_create_indices_kernel[
                 Int(scale_rows),
                 block_threads,
             ):
-                scale_slot_p.unsafe_value()[r] = 0
+                scale_slot_p.unsafe_value().unsafe_offset(r)[] = 0
 
         comptime if not slot_layout:
             if compact:
@@ -454,7 +458,7 @@ def moe_create_indices_kernel[
                 ):
                     expert_start_indices[g] = totals[1]
                     if case .some(scales_offset) = scales_offset_p:
-                        scales_offset[g] = totals[2]
+                        scales_offset.unsafe_offset(g)[] = totals[2]
 
         if tid == 0:
             expert_usage_stats[0] = max_count
@@ -485,8 +489,8 @@ def _moe_histogram_kernel[
     block_threads: Int,
     experts_per_thread: Int,
 ](
-    cta_counts: MutPointer[UInt32, MutUntrackedOrigin],
-    topk_ids: ImmPointer[Scalar[input_type], ImmUntrackedOrigin],
+    cta_counts: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    topk_ids: ImmPointer[Scalar[input_type], ImmUnsafeUntrackedOrigin],
     total_tokens_i32: Int32,
     num_experts_i32: Int32,
 ):
@@ -538,14 +542,14 @@ def _moe_scatter_kernel[
     experts_per_thread: Int,
     _scale_alignment: UInt32 = 128,
 ](
-    token_expert_order: MutPointer[UInt32, MutUntrackedOrigin],
-    expert_start_indices: MutPointer[UInt32, MutUntrackedOrigin],
-    restore_token_order: MutPointer[UInt32, MutUntrackedOrigin],
-    expert_ids: MutPointer[Int32, MutUntrackedOrigin],
-    expert_usage_stats: MutPointer[UInt32, MutUntrackedOrigin],
-    scales_offset_p: Optional[MutPointer[UInt32, MutUntrackedOrigin]],
-    cta_counts: ImmPointer[UInt32, ImmUntrackedOrigin],
-    topk_ids: ImmPointer[Scalar[input_type], ImmUntrackedOrigin],
+    token_expert_order: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    expert_start_indices: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    restore_token_order: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    expert_ids: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    expert_usage_stats: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    scales_offset_p: Optional[MutPointer[UInt32, MutUnsafeUntrackedOrigin]],
+    cta_counts: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    topk_ids: ImmPointer[Scalar[input_type], ImmUnsafeUntrackedOrigin],
     total_tokens_i32: Int32,
     num_experts_i32: Int32,
     num_ctas_i32: Int32,
@@ -643,8 +647,8 @@ def _moe_scatter_kernel[
                 aligned_start += align_up(n, _scale_alignment)
             start += n
         if block_idx.x == 0 and tid == 0:
-            expert_usage_stats[0] = max_count
-            expert_usage_stats[1] = UInt32(num_experts)
+            expert_usage_stats[] = max_count
+            expert_usage_stats.unsafe_offset(1)[] = UInt32(num_experts)
         barrier()
 
         var begin = block_idx.x * _MULTI_CTA_TOKENS_PER_CTA
@@ -964,7 +968,11 @@ comptime _FINALIZE_SMALL_WORK = 64 * 1024
 @inline(.always)
 def _moe_finalize_mut_ptr[
     dtype: DType
-](t: TileTensor[dtype, ...],) -> MutPointer[Scalar[dtype], MutUntrackedOrigin]:
+](
+    t: TileTensor[dtype, ...],
+) -> MutPointer[
+    Scalar[dtype], MutUnsafeUntrackedOrigin
+]:
     """The mutable generic-address-space pointer behind a tile tensor.
 
     The gather kernel takes dense row-major rows, so its launch rebuilds the
@@ -975,7 +983,7 @@ def _moe_finalize_mut_ptr[
     return (
         t.unsafe_ptr()
         .unsafe_mut_cast[True]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         .unsafe_address_space_cast[.generic]()
     )
 
@@ -986,13 +994,13 @@ def _moe_finalize_imm_ptr[
 ](
     t: TileTensor[mut=False, dtype, ...],
 ) -> ImmPointer[
-    Scalar[dtype], ImmUntrackedOrigin
+    Scalar[dtype], ImmUnsafeUntrackedOrigin
 ]:
     """The immutable generic-address-space pointer behind a tile tensor."""
     comptime assert t.is_row_major, "moe.finalize tensors must be row-major"
     return (
         t.unsafe_ptr()
-        .unsafe_origin_cast[ImmUntrackedOrigin]()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         .unsafe_address_space_cast[.generic]()
     )
 
@@ -1017,15 +1025,17 @@ def moe_finalize_gather_kernel[
     block_threads: Int,
     bounded: Bool,
 ](
-    output: TileTensor[out_type, OutputLayoutType, MutUntrackedOrigin],
-    down: TileTensor[down_type, DownLayoutType, ImmUntrackedOrigin],
+    output: TileTensor[out_type, OutputLayoutType, MutUnsafeUntrackedOrigin],
+    down: TileTensor[down_type, DownLayoutType, ImmUnsafeUntrackedOrigin],
     restore_order: TileTensor[
-        .uint32, RestoreOrderLayoutType, ImmUntrackedOrigin
+        .uint32, RestoreOrderLayoutType, ImmUnsafeUntrackedOrigin
     ],
     router_weight: TileTensor[
-        weight_type, RouterWeightLayoutType, ImmUntrackedOrigin
+        weight_type, RouterWeightLayoutType, ImmUnsafeUntrackedOrigin
     ],
-    valid_rows: TileTensor[.uint32, ValidRowsLayoutType, ImmUntrackedOrigin],
+    valid_rows: TileTensor[
+        .uint32, ValidRowsLayoutType, ImmUnsafeUntrackedOrigin
+    ],
 ):
     """Sums one token's top-k `down` rows per thread, top-k known at compile
     time.
@@ -1610,7 +1620,9 @@ def group_limited_router_kernel[
         bias_type, ExpertBiasLayoutType, ImmAnyOrigin, Engine=ExpertBiasEngine
     ],
     routed_scaling_factor: Float32,
-    packed_p: Optional[MutPointer[Scalar[scores_type], MutUntrackedOrigin]],
+    packed_p: Optional[
+        MutPointer[Scalar[scores_type], MutUnsafeUntrackedOrigin]
+    ],
     scores_input_fn: ScoresInputFnType,
 ):
     """A manually fused MoE router with the group-limited strategy. It divides all
@@ -1729,16 +1741,17 @@ def group_limited_router_kernel[
         # score for the group. Store the two scores in shared memory.
 
         if tid_in_group == 0 or tid_in_group == 1:
-            shared_mem[2 * thread_group_id + tid_in_group] = TopK_2(
-                u=sorted_group.u, p=thread_group_id
-            )
+            shared_mem.unsafe_offset(
+                2 * thread_group_id + tid_in_group
+            )[] = TopK_2(u=sorted_group.u, p=thread_group_id)
         barrier()
 
         # The first warp finds the `topk_group` groups with the highest scores.
         if warp_id == 0:
             if tid < n_groups:
                 var group_scores = (
-                    shared_mem[2 * tid].u + shared_mem[2 * tid + 1].u
+                    shared_mem.unsafe_offset(2 * tid)[].u
+                    + shared_mem.unsafe_offset(2 * tid + 1)[].u
                 )
                 thd_topk2 = TopK_2(u=group_scores, p=tid)
             else:
@@ -1749,29 +1762,29 @@ def group_limited_router_kernel[
             )
 
             if tid < topk_group:
-                selected_group[tid] = Int32(sorted_group_id.p)
+                selected_group.unsafe_offset(tid)[] = Int32(sorted_group_id.p)
 
         # Check if this group is selected
         barrier()
         var selected_group_smem_offset: Int32 = -1
 
         comptime for i in range(topk_group):
-            if selected_group[i] == Int32(thread_group_id):
+            if selected_group.unsafe_offset(i)[] == Int32(thread_group_id):
                 selected_group_smem_offset = Int32(i * n_experts_per_tok)
 
         if selected_group_smem_offset >= 0:
             # Store the selected group's top `n_experts_per_tok` experts in
             # shared memory.
             if tid_in_group < n_experts_per_tok:
-                shared_mem[
+                shared_mem.unsafe_offset(
                     selected_group_smem_offset + Int32(tid_in_group)
-                ] = sorted_group
+                )[] = sorted_group
 
         # Now, we use the first warp to find the global top `n_experts_per_tok` experts.
         barrier()
         if warp_id == 0:
             if tid < topk_group * n_experts_per_tok:
-                thd_topk2 = shared_mem[tid]
+                thd_topk2 = shared_mem.unsafe_offset(tid)[]
             else:
                 thd_topk2 = TopK_2[scores_type]()
 
@@ -1808,8 +1821,12 @@ def group_limited_router_kernel[
                 comptime if packed:
                     var out = packed_p.unsafe_value()
                     var row = Int(token_idx) * 2 * n_experts_per_tok
-                    out[row + Int(tid)] = selected.cast[scores_type]()
-                    out[row + n_experts_per_tok + Int(tid)] = original_weight
+                    out.unsafe_offset(row + Int(tid))[] = selected.cast[
+                        scores_type
+                    ]()
+                    out.unsafe_offset(
+                        row + n_experts_per_tok + Int(tid)
+                    )[] = original_weight
 
 
 @inline(.always)
@@ -1903,7 +1920,7 @@ def router_group_limited[
     routed_scaling_factor: Float32,
     context: DeviceContext,
     packed_p: Optional[
-        MutPointer[Scalar[scores_type], MutUntrackedOrigin]
+        MutPointer[Scalar[scores_type], MutUnsafeUntrackedOrigin]
     ] = None,
 ) raises:
     """
@@ -2083,7 +2100,9 @@ def _block_top_k[
     var sorted_val = _warp_bitonic_sort[num_lanes=WARP_SIZE](val)
 
     if lane_id < n_experts_per_tok:
-        shared_mem_phase1[warp_id * n_experts_per_tok + lane_id] = sorted_val
+        shared_mem_phase1.unsafe_offset(
+            warp_id * n_experts_per_tok + lane_id
+        )[] = sorted_val
 
     barrier()
 
@@ -2097,16 +2116,16 @@ def _block_top_k[
         # trailing lanes would read past shared_mem_phase1 into
         # shared_mem_phase2's backing memory, which nothing has written yet.
         if warp_id < num_phase2_warps and tid < phase1_candidates:
-            val2 = shared_mem_phase1[tid]
+            val2 = shared_mem_phase1.unsafe_offset(tid)[]
         else:
             val2 = padding
 
         var sorted_val2 = _warp_bitonic_sort[num_lanes=WARP_SIZE](val2)
 
         if warp_id < num_phase2_warps and lane_id < n_experts_per_tok:
-            shared_mem_phase2[
+            shared_mem_phase2.unsafe_offset(
                 warp_id * n_experts_per_tok + lane_id
-            ] = sorted_val2
+            )[] = sorted_val2
 
         barrier()
 
@@ -2117,13 +2136,13 @@ def _block_top_k[
         comptime if skip_phase2:
             # Wide-wavefront path: warp 0 reads the phase-1 survivors.
             if lane_id < phase1_candidates:
-                val3 = shared_mem_phase1[lane_id]
+                val3 = shared_mem_phase1.unsafe_offset(lane_id)[]
             else:
                 val3 = padding
         else:
             # Narrow-warp path: warp 0 reads the phase-2 survivors.
             if lane_id < phase2_candidates:
-                val3 = shared_mem_phase2[lane_id]
+                val3 = shared_mem_phase2.unsafe_offset(lane_id)[]
             else:
                 val3 = padding
 
@@ -2478,8 +2497,10 @@ def single_group_router_kernel[
                 comptime if packed:
                     var out = packed_p.unsafe_value()
                     var row = token_idx * 2 * n_experts_per_tok
-                    out[row + lane] = selected.cast[scores_type]()
-                    out[row + n_experts_per_tok + lane] = weight
+                    out.unsafe_offset(row + lane)[] = selected.cast[
+                        scores_type
+                    ]()
+                    out.unsafe_offset(row + n_experts_per_tok + lane)[] = weight
 
 
 @__llvm_metadata(
@@ -3238,11 +3259,11 @@ def router_gemv_partials_warp_kernel[
     num_threads: Int,
 ](
     partials: TileTensor[
-        mut=True, accum_type, PartialsLayoutType, MutUntrackedOrigin
+        mut=True, accum_type, PartialsLayoutType, MutUnsafeUntrackedOrigin
     ],
-    hidden: TileTensor[hidden_type, HiddenLayoutType, ImmUntrackedOrigin],
+    hidden: TileTensor[hidden_type, HiddenLayoutType, ImmUnsafeUntrackedOrigin],
     gate_weight: TileTensor[
-        weight_type, GateWeightLayoutType, ImmUntrackedOrigin
+        weight_type, GateWeightLayoutType, ImmUnsafeUntrackedOrigin
     ],
 ):
     """Writes the partials of `router_gemv_partials_kernel` for a few tokens.
@@ -3528,7 +3549,7 @@ def sigmoid_gemv_group_limited_router[
     routed_scaling_factor: Float32,
     context: DeviceContext,
     packed_p: Optional[
-        MutPointer[Scalar[weight_type], MutUntrackedOrigin]
+        MutPointer[Scalar[weight_type], MutUnsafeUntrackedOrigin]
     ] = None,
 ) raises:
     """Runs the sigmoid group-limited MoE router, computing its gate GEMV.
@@ -4054,17 +4075,17 @@ def topk_router_kernel[
     num_threads: Int,
 ](
     expert_indices: MutTileTensor[
-        .int32, ExpertIndicesLayoutType, MutUntrackedOrigin
+        .int32, ExpertIndicesLayoutType, MutUnsafeUntrackedOrigin
     ],
     expert_weights: MutTileTensor[
-        dtype, ExpertWeightsLayoutType, MutUntrackedOrigin
+        dtype, ExpertWeightsLayoutType, MutUnsafeUntrackedOrigin
     ],
-    logits: ImmTileTensor[dtype, LogitsLayoutType, ImmUntrackedOrigin],
+    logits: ImmTileTensor[dtype, LogitsLayoutType, ImmUnsafeUntrackedOrigin],
     expert_bias: ImmTileTensor[
-        bias_type, ExpertBiasLayoutType, ImmUntrackedOrigin
+        bias_type, ExpertBiasLayoutType, ImmUnsafeUntrackedOrigin
     ],
     expert_scale: ImmTileTensor[
-        scale_type, ExpertScaleLayoutType, ImmUntrackedOrigin
+        scale_type, ExpertScaleLayoutType, ImmUnsafeUntrackedOrigin
     ],
     routed_scaling_factor: Float32,
 ):
@@ -4665,9 +4686,9 @@ def eplb_remap_kernel[
             if i < num_log:
                 # logcnt only matters for the round-robin path.
                 comptime if max_replicas > 1:
-                    smem_cnt[i] = Int32(logcnt[Lidx, i][0])
+                    smem_cnt.unsafe_offset(i)[] = Int32(logcnt[Lidx, i][0])
                 comptime for r in range(max_replicas):
-                    smem_phy[i * max_replicas + r] = Int32(
+                    smem_phy.unsafe_offset(i * max_replicas + r)[] = Int32(
                         log2phy[Lidx, i, r][0]
                     )
         barrier()
@@ -4683,11 +4704,11 @@ def eplb_remap_kernel[
             comptime if max_replicas == 1:
                 # Pure permutation: cnt is always 1, r is always 0.
                 # No cnt lookup, no modulo, no hash.
-                var phy = Int32(smem_phy[log])
+                var phy = Int32(smem_phy.unsafe_offset(log)[])
                 phy_idx.store((n, k), phy)
             else:
                 # Permutation + round-robin replica picker.
-                var cnt = Int(smem_cnt[log])
+                var cnt = Int(smem_cnt.unsafe_offset(log)[])
                 var pos: UInt32 = UInt32(n) * UInt32(K) + UInt32(k)
 
                 comptime if hash_decorrelate:
@@ -4695,7 +4716,9 @@ def eplb_remap_kernel[
                     pos = pos ^ (UInt32(log) * HASH_C)
 
                 var r = Int(pos % UInt32(cnt))
-                var phy = Int32(smem_phy[log * max_replicas + r])
+                var phy = Int32(
+                    smem_phy.unsafe_offset(log * max_replicas + r)[]
+                )
                 phy_idx.store((n, k), phy)
 
 

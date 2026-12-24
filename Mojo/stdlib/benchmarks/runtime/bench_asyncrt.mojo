@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 from std.benchmark import Bench, BenchConfig, Bencher, BenchId, keep
 
-from std.runtime._asyncrt import TaskGroup, Task
+from std.runtime._asyncrt import ForkJoin
 
 from std.utils.lock import BlockingScopedLock, BlockingSpinLock
 
@@ -61,18 +61,20 @@ def bench_single_thread[State: LockedCounter](mut b: Bencher) raises:
 
 
 def bench_contended[State: LockedCounter](mut b: Bencher):
-    @inline(.never)
-    __async def do_some_math(mut state: State):
-        for _ in range(100):
-            state.step()
-
     @inline(.always)
     def call_fn():
         var state = State()
-        var tg = TaskGroup()
-        for _ in range(10000):
-            tg.create_task(do_some_math(state))
-        tg.wait()
+
+        @inline(.never)
+        def do_some_math(_i: Int) {mut state}:
+            for _ in range(100):
+                state.step()
+
+        comptime count = 10000
+        var group = ForkJoin(count, do_some_math)
+        for i in range(count):
+            group.start(i)
+        group.wait()
         _ = state^
 
     b.iter(call_fn)

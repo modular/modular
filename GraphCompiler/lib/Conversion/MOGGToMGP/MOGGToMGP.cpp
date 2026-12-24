@@ -1316,6 +1316,17 @@ LogicalResult MOGraphLowering::lower(MO::SignalBuffersCreateOp createOp) {
   Value execChain = loweringState.getCurrentExecuteChain();
   execChain = opLoweringState.getGuardChain(execChain);
 
+  // Collective kernels write directly into their peers' signal buffers.
+  if (createOp.getBuffers().size() > 1) {
+    auto peerChain = loweringState.getInitChain();
+    auto peerAccess =
+        MGP::DeviceEnablePeerAccessOp::create(initBuilder, loc, peerChain);
+    loweringState.setInitChain(peerAccess.getOutChain());
+  }
+
+  SmallVector<
+      std::pair<MGP::MGPBufferBuilder *, TypedValue<MGP::DeviceContextType>>>
+      devicesToSync;
   for (Value result : createOp.getBuffers()) {
     auto resTensorType = MO::castFromTensorLike(result.getType());
     DeviceRefAttr device = MO::getDeviceOrDefault(resTensorType);
@@ -1325,6 +1336,7 @@ LogicalResult MOGraphLowering::lower(MO::SignalBuffersCreateOp createOp) {
     //===--- Init region: alloc -> zero -> Lamport sentinel -> cache. ---===//
     TypedValue<MGP::DeviceContextType> initDevCtx =
         loweringState.getInitDevice(device);
+    devicesToSync.emplace_back(&bufferBuilder, initDevCtx);
     auto initChain = loweringState.getInitChain();
     uint64_t alignment =
         M::Driver::getPreferredAlignment(device.getLabel().str());
@@ -1370,6 +1382,15 @@ LogicalResult MOGraphLowering::lower(MO::SignalBuffersCreateOp createOp) {
     opLoweringState.createOutputTensor(result, execChain, cachedBuffer,
                                        *tensorSpecOr);
   }
+
+  // Each memset is ordered only on its own device's stream, but collective
+  // kernels also write into their peers' buffers. Every device must finish
+  // its initialization before any collective launches.
+  Value syncChain = loweringState.getInitChain();
+  for (auto [bufferBuilder, initDevCtx] : devicesToSync)
+    syncChain = bufferBuilder->sync(initBuilder, loc, initContext, initDevCtx,
+                                    syncChain);
+  loweringState.setInitChain(syncChain);
 
   return success();
 }
@@ -1975,7 +1996,7 @@ fuseAndConvertToAsync(mlir::MLIRContext *ctx, Location loc,
   fusedRegion.setInOutSignatureAttr(InOutSignatureAttr::get(ctx, sig));
 
   // Forward the affinity device ordinal (set only on GPU launches) so the
-  // emitter can choose an affinity-aware create_task.
+  // emitter can pin the task to a NUMA-affine worker.
   Block &body = fusedRegion.getBody().front();
   SmallVector<Value> taskHandles;
   body.walk([&](MOGG::CallOp callStub) {

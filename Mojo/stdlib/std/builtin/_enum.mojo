@@ -350,7 +350,9 @@ trait __Enum(EnumLike):
     def __get_enum_storage(
         ref self,
     ) -> ref[self] Scalar[__enum_discriminant_dtype(Self._EnumCases.length)]:
-        comptime assert (
+        # An enum without cases stores no discriminant, but it has no values,
+        # so nothing reads its storage.
+        comptime assert Self._EnumCases.length == 0 or (
             size_of[Self]() == size_of[Self._EnumStorage]()
             and align_of[Self]() == align_of[Self._EnumStorage]()
         ), "an 'enum' must have its discriminant as its only field"
@@ -401,7 +403,9 @@ trait __Union(EnumLike):
     ) -> ref[self] __UnionStorage[Self._enum_case_types]:
         """Returns the storage field, the union's only field."""
         comptime Storage = __UnionStorage[Self._enum_case_types]
-        comptime assert (
+        # A union without cases stores no `__UnionStorage`, but it has no
+        # values, so nothing reads its storage.
+        comptime assert Storage._Cases.length == 0 or (
             size_of[Self]() == size_of[Storage]()
             and align_of[Self]() == align_of[Storage]()
         ), "a 'union' must have its storage as its only field"

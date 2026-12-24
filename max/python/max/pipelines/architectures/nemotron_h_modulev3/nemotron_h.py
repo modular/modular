@@ -42,11 +42,16 @@ from max.nn.kv_cache import (
     RecurrentStateInputsPerDevice,
 )
 from max.nn.norm import RMSNorm
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
-from max.pipelines.speculative.driver import gather_verify_prefix
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, NamedMapping
 
@@ -73,13 +78,17 @@ def _distributed_state(
     """Builds one state tensor per leaf from each device's pool.
 
     Each device's pool holds the state of its own Mamba heads, so the pools
-    are sharded on their channel axis. The pool rows of each request are the
-    same on every device, so they take the replicated token placement.
+    are sharded on their channel axis. The pool rows of each request, and the
+    in-forward checkpoint rows and tokens, are the same on every device, so
+    they take the replicated token placement.
     """
     leaves: list[RecurrentLeafInputs[Tensor, Tensor]] = []
     for index in range(len(per_device[0].leaves)):
         pools = [device.leaves[index].pool for device in per_device]
         spec = (None, TP) + (None,) * (pools[0].rank - 2)
+        checkpoint_rows = [
+            device.leaves[index].checkpoint_row_ids for device in per_device
+        ]
         leaves.append(
             RecurrentLeafInputs(
                 pool=cache_tensor(pools, NamedMapping(mapping.mesh, spec)),
@@ -90,9 +99,23 @@ def _distributed_state(
                     ],
                     mapping,
                 ),
+                checkpoint_row_ids=cache_tensor(
+                    [rows for rows in checkpoint_rows if rows is not None],
+                    mapping,
+                )
+                if checkpoint_rows[0] is not None
+                else None,
             )
         )
-    return RecurrentStateInputsPerDevice(leaves=tuple(leaves))
+    tokens = [device.checkpoint_tokens for device in per_device]
+    return RecurrentStateInputsPerDevice(
+        leaves=tuple(leaves),
+        checkpoint_tokens=cache_tensor(
+            [t for t in tokens if t is not None], mapping
+        )
+        if tokens[0] is not None
+        else None,
+    )
 
 
 class NemotronHBlock(Module[..., Tensor]):
@@ -123,15 +146,12 @@ class NemotronHBlock(Module[..., Tensor]):
         return h + mixed
 
 
-class NemotronHBackbone(
-    Module[..., tuple[Tensor, tuple[Tensor, ...], tuple[Any, ...]]]
-):
+class NemotronHBackbone(Module[..., tuple[Tensor, tuple[Any, ...]]]):
     """Embedding, then the hybrid layer stack. Returns pre-norm hidden states."""
 
     def __init__(self, config: NemotronHConfig, attn_params: KVCacheParams):
         self.embeddings = Embedding(config.vocab_size, dim=config.hidden_size)
         self.layer_kinds = tuple(config.layer_kinds)
-        self.target_layer_ids = config.target_layer_ids
         layers: list[NemotronHBlock] = []
         w4a4_mixers = config.w4a4_mixers()
         for i, kind in enumerate(self.layer_kinds):
@@ -167,10 +187,11 @@ class NemotronHBackbone(
         kv_collection: PagedCacheValues,
         state: RecurrentStateInputsPerDevice[Tensor, Tensor],
         input_row_offsets: Tensor,
+        recorder: TapRecorder,
         capture_rows: Tensor | None = None,
         update_state: Tensor | None = None,
         verify_width: Tensor | None = None,
-    ) -> tuple[Tensor, tuple[Tensor, ...], tuple[MambaReplayCapture, ...]]:
+    ) -> tuple[Tensor, tuple[MambaReplayCapture, ...]]:
         """Runs the layer stack.
 
         Args:
@@ -179,6 +200,7 @@ class NemotronHBackbone(
             state: The Mamba state to run on. Only its first two leaves, the
                 convolution and SSM pools, are read.
             input_row_offsets: The ragged row offsets of the sequences.
+            recorder: Records each layer's output the taps read.
             capture_rows: The token rows to capture each Mamba layer's replay
                 inputs of. Required when the config sets
                 ``capture_mamba_replay``.
@@ -191,12 +213,11 @@ class NemotronHBackbone(
                 ``capture_mamba_replay``.
 
         Returns:
-            The final pre-norm hidden states, the hidden states selected by
-            ``target_layer_ids`` and each Mamba layer's captured replay inputs.
+            The final pre-norm hidden states and each Mamba layer's captured
+            replay inputs.
         """
         h = self.embeddings(tokens)
         replays: list[MambaReplayCapture] = []
-        captures: dict[int, Tensor] = {}
         query_start_loc = F.cast(input_row_offsets, DType.int32)
         # In the order NemotronHConfig.construct_kv_params declares them.
         conv, ssm = state.leaves[:2]
@@ -212,17 +233,12 @@ class NemotronHBackbone(
         for index, (kind, layer) in enumerate(
             zip(self.layer_kinds, self.layers, strict=True)
         ):
-            if index in self.target_layer_ids:
-                captures[index] = h
             if kind is LayerKind.ATTENTION:
                 h = layer(h, kv_collection, input_row_offsets)
-                continue
-            # The blocks of each other kind share one subgraph, and each call
-            # resolves its own layer's weights. Attention layers bake their
-            # KV-cache layer index in as a constant, so they can't share a
-            # subgraph.
-            call: Callable[..., Any] = as_subgraph(layer, name=kind.value)
-            if kind is LayerKind.MAMBA:
+            elif kind is LayerKind.MAMBA:
+                # Attention bakes its KV layer index in as a constant, so only
+                # the other kinds share a subgraph, each call using its weights.
+                call: Callable[..., Any] = as_subgraph(layer, name=kind.value)
                 # Every layer's rows go into the shared subgraph with the
                 # layer index, and the layer slices its own rows there.
                 access = MambaStateAccess(
@@ -231,6 +247,9 @@ class NemotronHBackbone(
                     ssm_pool=ssm.pool,
                     ssm_rows=ssm.live_row_ids,
                     layer=F.constant(mamba_idx, DType.int64, device=CPU()),
+                    checkpoint_tokens=state.checkpoint_tokens,
+                    conv_checkpoint_rows=conv.checkpoint_row_ids,
+                    ssm_checkpoint_rows=ssm.checkpoint_row_ids,
                 )
                 if layer.capture_replay:
                     assert capture_rows is not None, (
@@ -259,60 +278,66 @@ class NemotronHBackbone(
                     )
                 mamba_idx += 1
             else:
-                h = call(h)
-        if len(self.layers) in self.target_layer_ids:
-            captures[len(self.layers)] = h
-        return (
-            h,
-            tuple(captures[index] for index in self.target_layer_ids),
-            tuple(replays),
-        )
+                h = as_subgraph(layer, name=kind.value)(h)
+            h = recorder(index, h)
+        return h, tuple(replays)
 
 
-class NemotronH(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
+class NemotronH(Module[[RowDecoderInputs[Tensor]], TailOutputs]):
     """Nemotron-H for causal language modeling, registered as the decoder."""
 
     # The graph keeps the input order it had before registration, which the
     # bare MEFs Mach boots from its registry are compiled with.
-    input_layout = ("tokens", "return_n_logits", "input_row_offsets", "kv")
+    input_layout = (
+        "tokens",
+        "return_n_logits",
+        "logit_rows",
+        "input_row_offsets",
+        "kv",
+    )
 
     def __init__(self, config: NemotronHConfig) -> None:
         if any(
-            i < 0 or i > len(config.layer_kinds)
-            for i in config.target_layer_ids
+            layer >= len(config.layer_kinds)
+            for tap in config.taps
+            for layer in tap.layers
         ):
             raise ValueError(
-                "Nemotron-H hidden-state layer ids must be between 0 and the layer count"
+                "Nemotron-H hidden-state layer ids must be below the layer count"
             )
-        if (
-            config.return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS
-            and not config.target_layer_ids
+        # The outputs hold one copy, so a per-device last-row tap would
+        # silently drop every device but the first.
+        if any(
+            tap.per_device and tap.rows is LogitRows.LAST for tap in config.taps
         ):
-            raise ValueError("Selected hidden states require target_layer_ids")
-        if config.return_hidden_states == ReturnHiddenStates.LAST_PER_DEVICE:
             raise ValueError(
                 "Nemotron-H cannot return per-device hidden states: its"
-                " ModuleV3 outputs hold one copy, so LAST_PER_DEVICE would"
-                " silently drop every device but the first. Use LAST."
+                " outputs hold one copy, so a per-device tap would silently"
+                " drop every device but the first."
             )
         self.kv_params = config.kv_params
-        self.return_logits = config.return_logits
-        self.return_hidden_states = config.return_hidden_states
+        self.taps = config.taps
         attn_params = config.kv_params.child(ATTN_CACHE_KEY, MHAKVCacheParams)
         self.backbone = NemotronHBackbone(config, attn_params)
         self.lm_head = quantized_linear(config, "lm_head")
 
-    def _logits(self, h: Tensor) -> Tensor:
-        logits = self.lm_head(self.backbone.norm_f(h))
-        # Gather the vocabulary before selecting the sampler's device.
-        logits = F.allgather(logits, tensor_axis=-1)
-        return logits.cast(DType.float32)
+    def logits_head(self) -> LogitsHead:
+        """Returns the final norm and the projection of its rows."""
+
+        def project(x: Tensor) -> Tensor:
+            # Gather the vocabulary before the tail selects the sampler's
+            # device.
+            return F.allgather(self.lm_head(x), tensor_axis=-1)
+
+        return LogitsHead(norm=self.backbone.norm_f, project=project)
 
     def _place(
         self, tokens: Tensor, input_row_offsets: Tensor
     ) -> tuple[Tensor, Tensor]:
         """Replicates the single-device tokens and offsets across the mesh."""
         mesh = self.backbone.norm_f.weight.mesh
+        if input_row_offsets.is_distributed:
+            return F.distributed_broadcast(tokens, mesh), input_row_offsets
         if mesh.num_devices > 1:
             # Device graph capture records each device's stream on its own,
             # and a peer copy makes one stream wait on another, which
@@ -323,22 +348,12 @@ class NemotronH(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
             )
         return tokens.to(mesh), input_row_offsets.to(mesh)
 
-    def forward(self, inputs: DecoderInputs[Tensor]) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs[Tensor]) -> TailOutputs:
         """Runs the decoder stack over the tokens."""
         tokens = inputs.tokens
-        return_n_logits = inputs.return_n_logits
+        logit_rows = inputs.logit_rows
         input_row_offsets = inputs.input_row_offsets
         kv_inputs = tree.leaves(inputs.kv)
-        if self.return_logits == ReturnLogits.VARIABLE:
-            # Only `verify` builds the variable-logits range, from a host
-            # count. This graph's count would land on the device, which
-            # `F.range` rejects.
-            raise NotImplementedError(
-                "Nemotron-H returns a variable number of logits only from"
-                " its speculative verify pass"
-            )
-        del return_n_logits
-        row_offsets = input_row_offsets
         tokens, input_row_offsets = self._place(tokens, input_row_offsets)
         kv_tree = self.kv_params.unflatten_kv_inputs(
             iter(kv_input_values(kv_inputs))
@@ -355,9 +370,8 @@ class NemotronH(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
         )
         outputs, _, _ = self._run(
             tokens,
-            None,
+            logit_rows,
             input_row_offsets,
-            row_offsets,
             kv_collection,
             state,
             None,
@@ -367,20 +381,20 @@ class NemotronH(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
     def verify(
         self,
         tokens: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         kv_collection: PagedCacheValues,
         state: RecurrentStateInputsPerDevice[Tensor, Tensor],
         capture_rows: Tensor,
         update_state: Tensor,
         verify_width: Tensor,
-        verify_lengths: Tensor | None = None,
-    ) -> tuple[ModuleV3Outputs, Tensor, tuple[MambaReplayCapture, ...]]:
+    ) -> tuple[TailOutputs, Tensor, tuple[MambaReplayCapture, ...]]:
         """Runs a speculative verify pass on the given Mamba state.
 
         Args:
             tokens: The single-device merged tokens, ``[tokens]``.
-            return_n_logits: How many tokens of logits each request returns.
+            logit_rows: The rows to project, in this replica's local row
+                space. A per-row verify passes each request's own prefix rows.
             input_row_offsets: The single-device ragged offsets.
             kv_collection: The attention layers' cache, on the mesh.
             state: The Mamba state the verify runs on.
@@ -392,29 +406,21 @@ class NemotronH(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
             verify_width: The verify's ``[0..K]`` width operand, zero-length on
                 a per-row export's context step; required when the config sets
                 ``capture_mamba_replay``.
-            verify_lengths: Each request's merged draft count, or ``None``
-                for the fixed-``K`` window. Given, each request's logits
-                gather its own ``1 + k_r`` verified prefix rows.
 
         Returns:
             The model outputs, the selected hidden states as one tensor
             placed on the mesh, and each Mamba layer's replay inputs.
         """
-        row_offsets = input_row_offsets
         tokens, input_row_offsets = self._place(tokens, input_row_offsets)
         outputs, hidden, replays = self._run(
             tokens,
-            # A host tensor, as the logit range below needs.
-            return_n_logits[0],
+            logit_rows,
             input_row_offsets,
-            row_offsets,
             kv_collection,
             state,
             capture_rows,
             update_state,
             verify_width,
-            verify_lengths,
-            return_n_logits,
         )
         assert hidden is not None, "a verify pass returns hidden states"
         return outputs, hidden, replays
@@ -422,116 +428,35 @@ class NemotronH(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
     def _run(
         self,
         tokens: Tensor,
-        count: Tensor | None,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
-        row_offsets: Tensor,
         kv_collection: PagedCacheValues,
         state: RecurrentStateInputsPerDevice[Tensor, Tensor],
         capture_rows: Tensor | None,
         update_state: Tensor | None = None,
         verify_width: Tensor | None = None,
-        verify_lengths: Tensor | None = None,
-        return_n_logits: Tensor | None = None,
     ) -> tuple[
-        ModuleV3Outputs,
+        TailOutputs,
         Tensor | None,
         tuple[MambaReplayCapture, ...],
     ]:
-        mesh = self.backbone.norm_f.weight.mesh
-        h, captures, replays = self.backbone(
+        recorder = TapRecorder(self.taps)
+        h, replays = self.backbone(
             tokens,
             kv_collection,
             state,
             input_row_offsets,
+            recorder,
             capture_rows,
             update_state,
             verify_width,
         )
-
-        # One projection and one gather serve both outputs when ALL logits
-        # are requested: the head runs once on the full hidden states and the
-        # last rows are gathered for the sampler. For other modes the head
-        # runs once on just the rows the sampler needs.
-        logits: Tensor | None = None
-        offsets: Tensor | None = None
-        last: Tensor
-        if self.return_logits == ReturnLogits.ALL:
-            logits = self._logits(h)
-            last = F.gather(
-                logits, input_row_offsets[1:] - 1, axis=0
-            ).local_shards[0]
-            logits = logits.local_shards[0]
-            offsets = row_offsets
-        elif self.return_logits == ReturnLogits.VARIABLE:
-            assert count is not None, "variable logits need a host count"
-            if verify_lengths is None:
-                distance = F.range(
-                    count,
-                    0,
-                    -1,
-                    out_dim="return_n_logits_range",
-                    dtype=DType.int64,
-                    device=mesh,
-                )
-                indices = (
-                    input_row_offsets[1:].unsqueeze(-1) - distance
-                ).reshape((-1,))
-                rows = F.gather(h, indices, axis=0)
-                offsets = F.range(
-                    0,
-                    indices.shape[0] + count,
-                    count,
-                    out_dim="logit_offsets",
-                    dtype=DType.int64,
-                    device=mesh,
-                ).local_shards[0]
-            else:
-                assert return_n_logits is not None, (
-                    "per-row logits need the host count tensor"
-                )
-                # A per-row verify gathers each request's own ``1 + k_r``
-                # prefix rows. Data parallelism is refused for this model, so
-                # the batch is one replica of one TP mesh.
-                rows, variable_offsets = gather_verify_prefix(
-                    h,
-                    input_row_offsets,
-                    verify_lengths,
-                    return_n_logits,
-                    mesh,
-                )
-                offsets = variable_offsets.local_shards[0]
-            logits = self._logits(rows).local_shards[0]
-            # The last token of each request is the final row of its window
-            # (`distance` ends at 1 on the fixed-K arm; the per-row arm
-            # repeats the last row), so the head need not run on it again.
-            # Only `verify` reaches this branch and it reads only `logits`, so
-            # `next_token_logits` aliases the whole window: its shape here is
-            # `[B * count, V]`, not `[B, V]`. A reader that needs the last rows
-            # takes rows `count - 1, 2 * count - 1, ...` of `logits`.
-            last = logits
-        else:
-            last = self._logits(
-                F.gather(h, input_row_offsets[1:] - 1, axis=0)
-            ).local_shards[0]
-
-        hidden = None
-        if self.return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS:
-            hidden = F.concat(captures, axis=-1)
-        elif self.return_hidden_states == ReturnHiddenStates.ALL:
-            hidden = h
-        elif self.return_hidden_states == ReturnHiddenStates.ALL_NORMALIZED:
-            hidden = self.backbone.norm_f(h)
-        elif self.return_hidden_states == ReturnHiddenStates.LAST:
-            hidden = F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        return (
-            ModuleV3Outputs(
-                next_token_logits=last,
-                logits=logits,
-                logit_offsets=offsets,
-                hidden_states=hidden.local_shards[0]
-                if hidden is not None
-                else None,
-            ),
-            hidden,
-            replays,
+        outputs = unified_tail(
+            h,
+            logit_rows,
+            recorder,
+            self.logits_head(),
+            input_row_offsets=input_row_offsets,
         )
+        hidden = outputs.hidden_states[0] if outputs.hidden_states else None
+        return outputs, hidden, replays

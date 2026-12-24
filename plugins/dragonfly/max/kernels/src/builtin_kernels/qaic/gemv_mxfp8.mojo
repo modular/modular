@@ -38,7 +38,7 @@ format-independent; only the per-chunk work is new code:
   path at all.
 """
 
-from std.math import align_up, ceildiv
+from std.math import align_up, ceildiv, max, min
 from std.memory import stack_allocation
 from std.utils import StaticTuple
 
@@ -52,6 +52,7 @@ from qaic_max.target import (
 )
 
 from .mxfp8 import (
+    MXFP8_GRID_EXPONENT,
     MXFP8_INPUT_VECS_PER_SCALE_VEC,
     MXFP8_MAX_SCALE_BYTE,
     MXFP8_MIN_FOLDED_SCALE_BYTE,
@@ -65,6 +66,7 @@ from .mxfp6 import (
     HVX_FP16_VECTOR_LEN,
     NUM_SWIZZLED_SCALE_HVX_VECS_PER_CHUNK,
     SwizzledScales,
+    mx_block_scales_f32,
     swizzle_fp16_scales,
 )
 from .gemv import gemv_no_epilogue
@@ -314,6 +316,9 @@ def _gemv_accumulate_mxfp8[
             (Int(buf) & (HVX_VECTOR_SIZE - 1)) == 0,
             "_gemv_accumulate_mxfp8[aligned]: chunk buffer not 128-B aligned",
         )
+    comptime if scale_once and aligned and k == _CHUNK_K:
+        _gemv_accumulate_mxfp8_fold[1](acc_slot, buf, a, 0, num_chunks)
+        return
     var acc = acc_slot.unsafe_load[width=_LANES](0)
     comptime PAIRS_PER_CHUNK = _CHUNK_K // 2
     for c in range(num_chunks):
@@ -323,6 +328,142 @@ def _gemv_accumulate_mxfp8[
             a.unsafe_offset(c * PAIRS_PER_CHUNK),
         )
     acc_slot.unsafe_store[width=_LANES](0, acc)
+
+
+comptime MXFP8_FOLD_MAX_ROWS: Int = 2
+"""Most rows one scale-once fold decodes for; more spill the register file
+and overflow thread 0's ~27 KB stack."""
+
+
+@inline(.always)
+def _gemv_chunk_mxfp8_fold[
+    M: Int
+](
+    mut acc: StaticTuple[SIMD[.float32, _LANES], M],
+    src: Pointer[UInt8, MutUnsafeAnyOrigin],
+    a: Pointer[Int32, MutUnsafeAnyOrigin],
+    a_row_pairs: Int,
+):
+    """`_gemv_chunk_mxfp8_once` for `M` rows, decoded once for all and with
+    several blocks interleaved; each row's sum is the one-row's, bit for bit
+    (row `m`'s activation is `m * a_row_pairs` on)."""
+    var scale_bytes = _chunk_vec[True](src, 0)
+    debug_assert(
+        Bool(scale_bytes.reduce_min() >= MXFP8_MIN_FOLDED_SCALE_BYTE)
+        and Bool(scale_bytes.reduce_max() <= MXFP8_MAX_SCALE_BYTE),
+        "MXFP8 block scale outside the range the decode covers",
+    )
+    var scales = mx_block_scales_f32[MXFP8_GRID_EXPONENT](scale_bytes)
+    # Blocks folded together: their partials are independent chains of
+    # dependent multiply-accumulates, so with few rows several blocks run
+    # interleaved to cover the multiply-accumulate latency.
+    comptime G = max(1, NUM_SWIZZLED_SCALE_HVX_VECS_PER_CHUNK // M)
+    comptime HALVES = 2 if G == NUM_SWIZZLED_SCALE_HVX_VECS_PER_CHUNK else 1
+    comptime for grp in range(NUM_SWIZZLED_SCALE_HVX_VECS_PER_CHUNK // G):
+        comptime i0 = grp * G
+        comptime half0 = 0 if HALVES == 2 else (
+            i0 * 2
+        ) // NUM_SWIZZLED_SCALE_HVX_VECS_PER_CHUNK
+        var aw = StaticTuple[SIMD[.int32, _HALF_LANES], M * HALVES]()
+        comptime for m in range(M):
+            comptime for h in range(HALVES):
+                aw[m * HALVES + h] = a.unsafe_offset(
+                    m * a_row_pairs
+                ).unsafe_load[width=_HALF_LANES]((half0 + h) * _HALF_LANES)
+        var part = StaticTuple[SIMD[.float32, _LANES], M * G]()
+        comptime for k in range(M * G):
+            part[k] = SIMD[.float32, _LANES](0)
+        comptime for q in range(MXFP8_INPUT_VECS_PER_SCALE_VEC):
+            comptime for gi in range(G):
+                comptime i = i0 + gi
+                var decoded = _e4m3_bytes_to_fp16(
+                    _chunk_vec[True](
+                        src,
+                        MXFP8_NUM_SCALES_PER_CHUNK
+                        + HVX_VECTOR_SIZE
+                        * (MXFP8_INPUT_VECS_PER_SCALE_VEC * i + q),
+                    )
+                )
+                comptime for t in range(MXFP8_OUTPUT_VECS_PER_INPUT_VEC):
+                    comptime pair = (
+                        i * MXFP8_INPUT_VECS_PER_SCALE_VEC + q
+                    ) * MXFP8_OUTPUT_VECS_PER_INPUT_VEC + t
+                    comptime word_idx = pair % _HALF_LANES
+                    comptime h = pair // _HALF_LANES - half0
+                    var weight = rebind[SIMD[.float16, _LANES]](
+                        decoded.slice[
+                            HVX_FP16_VECTOR_LEN, offset=HVX_FP16_VECTOR_LEN * t
+                        ]()
+                    )
+                    comptime for m in range(M):
+                        part[gi * M + m] = fmac_sf_hf[.float16, _LANES](
+                            part[gi * M + m],
+                            splat_word_hf(
+                                extract_word[word_idx](aw[m * HALVES + h])
+                            ),
+                            weight,
+                        )
+        comptime for gi in range(G):
+            comptime for m in range(M):
+                acc[m] = acc[m] + part[gi * M + m] * scales[i0 + gi]
+
+
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def _gemv_accumulate_mxfp8_fold[
+    M: Int
+](
+    acc_slot: Pointer[Float32, MutUnsafeAnyOrigin],
+    buf: Pointer[UInt8, MutUnsafeAnyOrigin],
+    a: Pointer[Int32, MutUnsafeAnyOrigin],
+    a_row_pairs: Int,
+    num_chunks: Int,
+):
+    """Folds `num_chunks` chunks into `M <= MXFP8_FOLD_MAX_ROWS` rows'
+    accumulators, row `m`'s `_LANES` floats past row `m - 1`'s. `hexagon_hvx`
+    is load-bearing (heavily unrolled HVX body in a runtime loop)."""
+    comptime assert (
+        1 <= M <= MXFP8_FOLD_MAX_ROWS
+    ), "_gemv_accumulate_mxfp8_fold: M exceeds the register file"
+    debug_assert(
+        (Int(buf) & (HVX_VECTOR_SIZE - 1)) == 0,
+        "_gemv_accumulate_mxfp8_fold: chunk buffer not 128-B aligned",
+    )
+    var acc = StaticTuple[SIMD[.float32, _LANES], M]()
+    comptime for m in range(M):
+        acc[m] = acc_slot.unsafe_load[width=_LANES](m * _LANES)
+    comptime PAIRS_PER_CHUNK = _CHUNK_K // 2
+    for c in range(num_chunks):
+        _gemv_chunk_mxfp8_fold[M](
+            acc,
+            buf.unsafe_offset(c * _CHUNK_BYTES),
+            a.unsafe_offset(c * PAIRS_PER_CHUNK),
+            a_row_pairs,
+        )
+    comptime for m in range(M):
+        acc_slot.unsafe_store[width=_LANES](m * _LANES, acc[m])
+
+
+@inline(.always)
+def _fold_mxfp8_rows[
+    M: Int
+](
+    acc_slot: Pointer[Float32, MutUnsafeAnyOrigin],
+    buf: Pointer[UInt8, MutUnsafeAnyOrigin],
+    a: Pointer[Int32, MutUnsafeAnyOrigin],
+    a_row_pairs: Int,
+    num_chunks: Int,
+):
+    """`_gemv_accumulate_mxfp8_fold` for `M` rows in passes of
+    `MXFP8_FOLD_MAX_ROWS`; a row's sum does not depend on `M`."""
+    comptime for g in range(ceildiv(M, MXFP8_FOLD_MAX_ROWS)):
+        comptime rows = min(MXFP8_FOLD_MAX_ROWS, M - g * MXFP8_FOLD_MAX_ROWS)
+        _gemv_accumulate_mxfp8_fold[rows](
+            acc_slot.unsafe_offset(g * MXFP8_FOLD_MAX_ROWS * _LANES),
+            buf,
+            a.unsafe_offset(g * MXFP8_FOLD_MAX_ROWS * a_row_pairs),
+            a_row_pairs,
+            num_chunks,
+        )
 
 
 @inline(.always)
@@ -431,7 +572,7 @@ def _standalone_prologue[
                     0,
                 )
         for k in range(K, k_padded):
-            a_f16[k] = 0
+            a_f16.unsafe_offset(k)[] = 0
     return handle
 
 
@@ -566,7 +707,7 @@ def gemv_mxfp8_impl[
             )
             _ = DMAOps.wait(ha)
             for k in range(K, k_padded):
-                a_f16[k] = 0
+                a_f16.unsafe_offset(k)[] = 0
     sync_hvx_threads(UInt32(thread_id))
     var a_pairs = a_vtcm.unsafe_bitcast[Int32]()
 
@@ -641,7 +782,7 @@ def gemv_mxfp8_impl[
             else:
                 for r in range(N - row0):
                     var val = rows[r].cast[.float16]()
-                    C[row0 + r] = epilogue[1, .float16](
+                    C.unsafe_offset(row0 + r)[] = epilogue[1, .float16](
                         0, row0 + r, SIMD[.float16, 1](val)
                     )[0]
     comptime if norm_a:
@@ -724,7 +865,7 @@ def _gemv_chunk_mxfp8_batched[
 ](
     mut acc: StaticTuple[SIMD[.float32, _LANES], M],
     src: Pointer[UInt8, MutUnsafeAnyOrigin],
-    stage: Pointer[Int32, MutUntrackedOrigin],
+    stage: Pointer[Int32, MutUnsafeUntrackedOrigin],
 ):
     """Accumulates one chunk into all `M` query rows' 32-row accumulators.
     `gemv_mxfp6._gemv_chunk_batched`'s MXFP8 counterpart. The only thing that
@@ -737,8 +878,8 @@ def _gemv_chunk_mxfp8_batched[
 
     The scale vectors and the code input vectors are runtime loops, one
     input vector a step, for the reason `gemv_mxfp6._gemv_chunk_batched`
-    gives: with more of the chunk in one block, the hoisted activation
-    splats spill and can overflow the thread stack."""
+    gives: the hoisted activation splats spill and can overflow the thread
+    stack. Aligned scale-once full chunks take the fold path instead."""
     var scale_bytes = _chunk_vec[aligned](src, 0)
     debug_assert(
         Bool(scale_bytes.reduce_min() >= MXFP8_MIN_FOLDED_SCALE_BYTE)
@@ -829,6 +970,9 @@ def _gemv_accumulate_mxfp8_batched[
             (Int(buf) & (HVX_VECTOR_SIZE - 1)) == 0,
             "_gemv_accumulate_mxfp8_batched[aligned]: buffer not 128-B aligned",
         )
+    comptime if scale_once and aligned and k == _CHUNK_K:
+        _fold_mxfp8_rows[M](acc_slot, buf, a, a_row_pairs, num_chunks)
+        return
     var acc = StaticTuple[SIMD[.float32, _LANES], M]()
     comptime for m in range(M):
         acc[m] = acc_slot.unsafe_load[width=_LANES](m * _LANES)
@@ -970,7 +1114,7 @@ def gemv_mxfp8_batched_impl[
         _ = DMAOps.wait(ha)
         for m in range(M):
             for k in range(K, k_padded):
-                a_f16[m * row_stride + k] = 0
+                a_f16.unsafe_offset(m * row_stride + k)[] = 0
     sync_hvx_threads(UInt32(thread_id))
     var a_pairs = a_vtcm.unsafe_bitcast[Int32]()
     var a_row_pairs = a_row_bytes // 4
@@ -1043,9 +1187,9 @@ def gemv_mxfp8_batched_impl[
                 else:
                     for r in range(N - row0):
                         var val = rows[r].cast[.float16]()
-                        C[m * N + row0 + r] = epilogue[1, .float16](
-                            m, row0 + r, SIMD[.float16, 1](val)
-                        )[0]
+                        C.unsafe_offset(m * N + row0 + r)[] = epilogue[
+                            1, .float16
+                        ](m, row0 + r, SIMD[.float16, 1](val))[0]
 
 
 @inline(.always)
@@ -1223,7 +1367,7 @@ def _prestaged_store_tile[
             )
         else:
             for r in range(N - row0):
-                C[m * N + row0 + r] = rows[r].cast[.float16]()
+                C.unsafe_offset(m * N + row0 + r)[] = rows[r].cast[.float16]()
 
 
 @inline(.always)

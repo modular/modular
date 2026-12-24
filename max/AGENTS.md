@@ -147,6 +147,11 @@ every field and carries a worked registration example in its docstring. Check
 `--custom-architectures` is the escape hatch for a package that is not merged
 yet: it imports the module you point at and reads its `ARCHITECTURES` list.
 
+Build new architectures and features on ModuleV3 (`max.nn.Module`), never on
+`max.nn.legacy`. Architectures still on the legacy `Module` are moving to
+`max_private/legacy_architectures/` until production leaves them. Never import
+from that directory or copy code out of it.
+
 ## Testing Guidelines
 
 Invoke the `presubmit-test-policy` skill before adding a test here. Committed
@@ -363,7 +368,13 @@ When investigating model issues or comparing configurations between models:
 1. Implement operation in `//max/python/max/graph/ops/`
 2. Add C++ binding if needed in `//max/python/max/_core/`
 3. Write comprehensive tests
-4. Update documentation
+4. Update the existing documentation: the operation's docstring (the Python
+   API reference is generated from it) and any guide page that covers the
+   operation. New public docs pages need a DOCS ticket in a commit message
+   after `END_PUBLIC` (for example, `Related to DOCS-1234.`). Search Linear
+   for one that asks for the page, and ask the user when there is none.
+   The DOCS-ticket check reads the commit messages, not the branch name,
+   PR title, or description.
 
 ### Working with Weights
 

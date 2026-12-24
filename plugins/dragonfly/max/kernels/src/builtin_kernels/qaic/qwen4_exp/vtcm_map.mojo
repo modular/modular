@@ -22,6 +22,7 @@ from ..glm53.layer_trace import DRAGONFLY_STAMP_VTCM_RESERVE
 from ..grouped_matmul_ragged.grouped_gemv_mxfp6 import (
     grouped_gemv_mxfp6_vtcm_bytes,
 )
+from ..qshmem_allreduce import _AR_SLOT_BYTES, _QSHMEM_AR_MAX_RANKS
 from ..state_space.decode_core import (
     DECODE_CORE_T4_CORES,
     _window_floats,
@@ -46,8 +47,11 @@ comptime _CORE_SCALE: Int = ceildiv(16, DRAGONFLY_NUM_CORES)
 comptime RESIDENT_MAX_ROWS: Int = 8
 """Decode rows the activation slots hold (`HC_DECODE_MAX_ROWS`)."""
 comptime RESIDENT_ALIGN: Int = 2048
-comptime QSHMEM_CORE0_TCM_BYTES: Int = 2 * 1024 * 1024
-"""Core 0's qshmem allreduce slots, [0, 2 MiB) of its VTCM."""
+comptime QSHMEM_CORE0_TCM_BYTES: Int = _QSHMEM_AR_MAX_RANKS * Int(
+    _AR_SLOT_BYTES
+)
+"""Core 0's qshmem allreduce slots, the front of its VTCM: 2 MiB on AI100,
+4 MiB on AI200."""
 comptime LANE_N_PREFETCH_BYTES: Int = 2 * 1024 * 1024
 """Lane N's shared-expert gate and up prefetch (`2 * _SHARED_PREFETCH_BYTES`
 in its `moe_layer.mojo`), directly below the stamp reserve."""
@@ -225,7 +229,9 @@ def vtcm_map_check():
 
 
 @always_inline
-def resident_slot[T: AnyType, slot: Int]() -> Pointer[T, MutUntrackedOrigin]:
+def resident_slot[
+    T: AnyType, slot: Int
+]() -> Pointer[T, MutUnsafeUntrackedOrigin]:
     """The slot at offset `slot` of this core's VTCM (one of the `*_SLOT`
     constants)."""
     vtcm_map_check()
@@ -243,7 +249,7 @@ def resident_slot[T: AnyType, slot: Int]() -> Pointer[T, MutUntrackedOrigin]:
         qshim_get_base_vtcm_addr()
         .unsafe_offset(slot)
         .unsafe_bitcast[T]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
 
 

@@ -43,12 +43,6 @@ comptime dir_separator = "/"
 """The directory separator character for path operations."""
 
 
-@doc_hidden
-@deprecated(use=dir_separator)
-comptime DIR_SEPARATOR = dir_separator
-"""Alias for `dir_separator`."""
-
-
 def cwd() raises -> Path:
     """Gets the current directory.
 

@@ -32,6 +32,17 @@ vision tower, which the base artifact serves ([Vision](#vision)).
   K3 architecture declares `checkpoints_recurrent_state`, so the export
   records `engine_config.prefix_caching: true`. A request holds a successor
   state beside its live one, which doubles the recurrent bytes above.
+- **In-forward checkpoints.** Without DSpark, an export on gfx950 declares
+  the KDA conv and recurrent leaves `written` (`G = 1` and `G = 32`, two
+  slots): the prefill forward writes the state at the branch point and the
+  prompt-end page boundary itself, so the engine does not cut the prompt's
+  last forward at a page boundary to land those rungs
+  ([in-forward checkpoints](../recurrent-state.md#in-forward-checkpoints)).
+  Admission then prices `1 + C = 3` state pages per leaf instead of 2:
+  the live page and one per slot, which the successor shares. A DSpark
+  export declares `none` and keeps the cut, since the verify ops write no
+  checkpoints. The declaration is temporary: it exists while the recurrent
+  kernels move to writing checkpoints inside the forward.
 
 ## Weights
 

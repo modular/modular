@@ -642,7 +642,7 @@ struct MLA_SM100_Decode_QKV_FP8_Layout_G[
                     var lse_ptr = rebind[
                         MutPointer[Scalar[Self.AccumType], origin=MutAnyOrigin]
                     ](lse_accum_split_ptr.value())
-                    lse_ptr[lse_offset] = partial_lse
+                    lse_ptr.unsafe_offset(lse_offset)[] = partial_lse
             else:
                 var head_idx = decode_head_tile[Self.config]() * Self.BM + row
                 if warp_in_wg == 0 and head_idx < Self.config.num_q_heads:
@@ -664,7 +664,7 @@ struct MLA_SM100_Decode_QKV_FP8_Layout_G[
                     var lse_ptr = rebind[
                         MutPointer[Scalar[Self.AccumType], origin=MutAnyOrigin]
                     ](lse_accum_split_ptr.value())
-                    lse_ptr[lse_offset] = partial_lse
+                    lse_ptr.unsafe_offset(lse_offset)[] = partial_lse
 
         # Output store epilogue (TMEM -> registers -> SMEM).
         #
@@ -711,7 +711,7 @@ struct MLA_SM100_Decode_QKV_FP8_Layout_G[
         comptime iters_per_mma_round_LG = 4 // blocks_per_stage_LG
 
         comptime for mma_round_lg in range(num_mma_pv_rounds_LG):
-            corr_done_bars.mbar_base[mma_round_lg].wait(0)
+            corr_done_bars.mbar_base.unsafe_offset(mma_round_lg)[].wait(0)
             tcgen05_fence_after()
 
             # PV MMA writes round 1 at TMEM offset BN_PV/2 (= 128); reading
@@ -1027,10 +1027,10 @@ struct MLA_SM100_Decode_QKV_FP8_Layout_G[
 
         # 2 corr_done slots match the 2 MMA PV rounds (depth/BN_PV = 2).
         o_cons.wait()
-        _ = corr_done_bars.mbar_base[0].arrive()
+        _ = corr_done_bars.mbar_base[].arrive()
         o_cons.release()
         o_cons.wait()
-        _ = corr_done_bars.mbar_base[1].arrive()
+        _ = corr_done_bars.mbar_base.unsafe_offset(1)[].arrive()
         o_cons.release()
 
     @staticmethod
@@ -1333,7 +1333,7 @@ struct MLA_SM100_Decode_QKV_FP8_Layout_G[
         if warp_idx < 4:
             warpgroup_reg_alloc[num_reg_softmax]()
             Self.Softmax_Layout_G[num_sp_stages=Self.num_stages,](
-                ptr_tmem_addr[0],
+                ptr_tmem_addr[],
                 s_bars,
                 p_bars,
                 p_smem.as_unsafe_any_origin(),
@@ -1353,7 +1353,7 @@ struct MLA_SM100_Decode_QKV_FP8_Layout_G[
         elif warp_idx >= 4 and warp_idx < 8:
             warpgroup_reg_alloc[num_reg_correction]()
             Self.Correction_Layout_G(
-                ptr_tmem_addr[0],
+                ptr_tmem_addr[],
                 o_bars,
                 c_bars,
                 corr_done_bars,
@@ -1374,7 +1374,7 @@ struct MLA_SM100_Decode_QKV_FP8_Layout_G[
                 )
             elif warp_idx == 9:
                 Self.mmaQK(
-                    ptr_tmem_addr[0],
+                    ptr_tmem_addr[],
                     q_smem.as_unsafe_any_origin(),
                     kv_smem.as_unsafe_any_origin(),
                     mbar_q,
@@ -1384,7 +1384,7 @@ struct MLA_SM100_Decode_QKV_FP8_Layout_G[
                 )
             elif warp_idx == 10:
                 Self.mmaPV(
-                    ptr_tmem_addr[0],
+                    ptr_tmem_addr[],
                     kv_smem.as_unsafe_any_origin(),
                     p_smem.as_unsafe_any_origin(),
                     p_bars,
@@ -1407,7 +1407,7 @@ struct MLA_SM100_Decode_QKV_FP8_Layout_G[
         if warp_idx == 9:
             tcgen05_release_allocation_lock[Int32(Self.config.cta_group)]()
             tcgen05_dealloc[Int32(Self.config.cta_group)](
-                ptr_tmem_addr[0], Self.config.sm100_tmem_cols
+                ptr_tmem_addr[], Self.config.sm100_tmem_cols
             )
 
     # Load: TMA Q (FP8) and TMA KV (FP8). Cloned from the Layout E sibling;

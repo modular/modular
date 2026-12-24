@@ -28,10 +28,7 @@ modular_cc_test(
     name = "MetadataStreamTests",
     size = "small",
     srcs = ["MetadataStreamTests.cpp"],
-    target_compatible_with = select({
-        "//:linux_x86_64": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:linux_x86_64"],
     deps = [
         "@nixl_upstream//:nixl_api_headers",
         "@nixl_upstream//:nixl_stream",

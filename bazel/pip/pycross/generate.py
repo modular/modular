@@ -57,7 +57,7 @@ _DEFAULT_PYTHON_VERSION_PLATFORMS = frozenset(
 
 # Force the @multiple label, mainly for adding extra constraints to targets
 _FORCE_MULTIPLE = {
-    "aiperf",
+    "agentx-harness",
     "sglang",
     "vllm",
 }
@@ -116,7 +116,7 @@ _ALLOWED_DUPLICATE_PACKAGES = (
         "transformers",  # MAX pins 5.12.x; sglang pins 5.6.0; vllm 0.33.0 needs >=5.16.1
         "vllm",
         "sglang",
-        # aiperf (SemiAnalysis fork) pins different versions for these.
+        # agentx-harness (an aiperf fork) pins different versions for these.
         "datasets",
         "mteb",
         "plotly",
@@ -281,6 +281,18 @@ def _main(uv_lock: str, output_path: str) -> None:
             if name.lower() in direct_deps
         ),
         targets=targets,
+        gpu_platforms="\n".join(
+            sorted(
+                {
+                    '    ("{}-unknown-linux-gnu", [{}]),'.format(
+                        platform.arch,
+                        ", ".join(f'"{v}"' for v in platform.gpu_vendors),
+                    )
+                    for platform in ALL_PLATFORMS
+                    if platform.gpu_vendors
+                }
+            )
+        ),
         repositories="\n".join(
             download.render() for download in sorted(all_downloads)
         ),

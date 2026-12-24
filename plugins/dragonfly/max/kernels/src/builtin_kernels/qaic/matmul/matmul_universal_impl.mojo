@@ -15,7 +15,7 @@ from std.memory import bitcast
 from std.sys import masked_store
 from std.sys.intrinsics import llvm_intrinsic
 from qaic_max.target import HVX_VECTOR_SIZE, num_hvx_threads
-from qaic_max.dma import DMAOps
+from qaic_max.dma import DMAOps, DMAPointer, UINT16_MAX_U32
 from qaic_max.qshim import (
     QShim2DUdmaDescAttrs,
     QShimUdmaDescCommonAttrs,
@@ -87,10 +87,11 @@ def _dma_b[
     b_mxfp6_fixed_grid: Bool = False,
     b_mxfp4: Bool = False,
     b_mxfp8: Bool = False,
+    b_packed_2d_dma: Bool = False,
 ](
     is_hmx: Bool,
     thread_id: UInt32,
-    B_dev: ImmPointer[UInt8, _],
+    B_dev: DMAPointer[UInt8, _],
     pc: Int,
     jc: Int,
     kc: Int,
@@ -106,7 +107,10 @@ def _dma_b[
     K×N, or N×K when b_transposed) — the caller later croutonizes dst.
     b_packed=True: B_dev is a tile-major crouton grid (fixed KC×NC tiles ordered
     (p, j)); linear-copy the (pc, jc) crouton tile straight into dst, ready for
-    HMX. `num_n_tiles` is the total N-tile count (grid stride).
+    HMX. `num_n_tiles` is the total N-tile count (grid stride). With
+    `b_packed_2d_dma`, the tile is read as equal rows that fit one native 2-D
+    descriptor, not as one row that `submit_2d` splits into a linear
+    descriptor per 64 KiB.
     b_mxfp6=True, b_mxfp6_fixed_grid=False (per-tile mini-tensor scheme,
     `test_matmul_mxfp6.mojo`'s own fixture format): B_dev is a tile-major grid
     of the SAME (p, j) tiles, each one independently MXFP6-compressed (per
@@ -269,16 +273,29 @@ def _dma_b[
             0,
         )
     elif b_packed:
-        var tile_bytes = UInt32(kc * nc * 2)
-        var off = (pc * num_n_tiles + jc) * kc * nc * 2
+        var tile_bytes = kc * nc * 2
+        var off = (pc * num_n_tiles + jc) * tile_bytes
+        var rows = 1
+        var row_bytes = tile_bytes
+        comptime if b_packed_2d_dma:
+            # The tile is contiguous but wider than a descriptor's 16-bit width
+            # field. Read as equal rows, it takes one native 2-D descriptor; as
+            # one row, `submit_2d` splits it into a linear descriptor per
+            # 64 KiB, and each submit holds up the HMX thread.
+            while (
+                row_bytes > Int(UINT16_MAX_U32)
+                and row_bytes % (2 * HVX_VECTOR_SIZE) == 0
+            ):
+                row_bytes //= 2
+                rows *= 2
         return DMAOps.submit_2d(
             thread_id,
             B_dev.unsafe_offset(off),
             dst,
-            UInt32(1),
-            tile_bytes,
-            tile_bytes,
-            tile_bytes,
+            UInt32(rows),
+            UInt32(row_bytes),
+            UInt32(row_bytes),
+            UInt32(row_bytes),
             0,
         )
     elif b_transposed:
@@ -490,7 +507,7 @@ def _prepack_b_into_scratch[
                     for r in range(nc_curr_real, nc_curr_padded):
                         var row_base = r * kc
                         for c in range(kc):
-                            pad_ptr[row_base + c] = Float16(0)
+                            pad_ptr.unsafe_offset(row_base + c)[] = Float16(0)
             sync_threads(thread_id)
 
         # HVX shuffle → Bc_crouton_stage, zeroing a partial last k-tile's
@@ -743,12 +760,12 @@ def _croutonize_b_tile_generic[
                 for n in range(nc_curr):
                     var rb = n * kc
                     for c in range(kc_valid, kc):
-                        pad_ptr[rb + c] = Float16(0)
+                        pad_ptr.unsafe_offset(rb + c)[] = Float16(0)
             else:
                 # [K, N] lane at row stride nc_curr: the pad rows are one
                 # contiguous span.
                 for i in range(kc_valid * nc_curr, kc * nc_curr):
-                    pad_ptr[i] = Float16(0)
+                    pad_ptr.unsafe_offset(i)[] = Float16(0)
         sync_threads(thread_id)
     comptime if b_transposed:
         var nc = Int(bc_wt_tile.y_dim)
@@ -835,10 +852,10 @@ def _decompress_mxfp6_b_tile_generic[
     cannot call the comptime-parameterized
     `decompress_tensor_mxfp6_to_fp16_multi_thread_kernel` (its N/K params must
     be compile-time constants) — this is that function's per-tile, runtime-dim
-    equivalent: each fiber's full chunks are split round-robin across the 4 HVX
-    threads, and thread 0 handles the fiber's <=1 partial chunk. A fiber's
-    partial-chunk remainder is always exactly one of {0, 1024, 2048, 3072}
-    elements, because `kc` is always a multiple of HMX_K=32 (so `kc*32 mod
+    equivalent: (fiber, full chunk) pairs are dealt round-robin across the
+    HVX threads, and each fiber's <=1 partial chunk goes to thread
+    `fiber % NUM_HVX`. A fiber's partial-chunk remainder is always exactly one
+    of {0, 1024, 2048, 3072} elements, because `kc` is always a multiple of HMX_K=32 (so `kc*32 mod
     4096` is `(kc mod 128) * 32`, and `kc mod 128` ∈ {0, 32, 64, 96}) — the
     three explicit branches below cover every reachable case. The remainder
     set is width-independent (all three formats pack 4096 elements per chunk),
@@ -875,17 +892,25 @@ def _decompress_mxfp6_b_tile_generic[
             fiber_bytes = get_compressed_k_d32_size(nc, kc)
     var num_full_chunks, remainder = divmod(k_d32, ELEMS_PER_CHUNK)
 
-    for fiber in range(nc // 32):
+    var num_fibers = nc // 32
+    # Full chunks go round-robin over (fiber, chunk), so a tile of one-chunk
+    # fibers (K = 128) still spreads over every thread.
+    for i in range(Int(thread_id), num_fibers * num_full_chunks, NUM_HVX):
+        var fiber, c = divmod(i, num_full_chunks)
         var src = Bc_compressed.unsafe_offset(fiber * fiber_bytes)
         var dst = Bc_crouton.unsafe_bitcast[Float16]().unsafe_offset(
             fiber * k_d32
         )
-        for c in range(Int(thread_id), num_full_chunks, NUM_HVX):
-            _decompress_mx_chunk[b_mxfp4, b_mxfp8, False, ELEMS_PER_CHUNK](
-                dst.unsafe_offset(c * ELEMS_PER_CHUNK),
-                src.unsafe_offset(c * CHUNK_BYTES),
-            )
-        if remainder != 0 and thread_id == UInt32(0):
+        _decompress_mx_chunk[b_mxfp4, b_mxfp8, False, ELEMS_PER_CHUNK](
+            dst.unsafe_offset(c * ELEMS_PER_CHUNK),
+            src.unsafe_offset(c * CHUNK_BYTES),
+        )
+    for fiber in range(num_fibers):
+        var src = Bc_compressed.unsafe_offset(fiber * fiber_bytes)
+        var dst = Bc_crouton.unsafe_bitcast[Float16]().unsafe_offset(
+            fiber * k_d32
+        )
+        if remainder != 0 and fiber % NUM_HVX == Int(thread_id):
             var psrc = src.unsafe_offset(num_full_chunks * CHUNK_BYTES)
             var pdst = dst.unsafe_offset(num_full_chunks * ELEMS_PER_CHUNK)
             if remainder == 1024:
@@ -995,11 +1020,12 @@ def _dma_b_ring_tile[
     b_mxfp6_fixed_grid: Bool,
     b_mxfp4: Bool,
     b_mxfp8: Bool,
+    b_packed_2d_dma: Bool = False,
 ](
     is_hmx: Bool,
     thread_id: UInt32,
-    B_dev: ImmPointer[UInt8, _],
-    b_scratch: ImmPointer[UInt8, _],
+    B_dev: DMAPointer[UInt8, _],
+    b_scratch: DMAPointer[UInt8, _],
     vtcm: MatmulGenericVtcm,
     seq: Int,
     count: Int,
@@ -1029,7 +1055,7 @@ def _dma_b_ring_tile[
         seq % _B_RING_DEPTH,
     )
     comptime if b_packed:
-        return _dma_b[b_transposed, True](
+        return _dma_b[b_transposed, True, b_packed_2d_dma=b_packed_2d_dma](
             is_hmx,
             thread_id,
             b_scratch,
@@ -1092,10 +1118,11 @@ def run_matmul_generic_batch[
     b_mxfp4: Bool = False,
     b_mxfp8: Bool = False,
     a_crouton: Bool = False,
+    b_packed_2d_dma: Bool = False,
 ](
     vtcm: MatmulGenericVtcm,
     A_dev: ImmPointer[UInt8, _],
-    B_dev: ImmPointer[UInt8, _],
+    B_dev: DMAPointer[UInt8, _],
     m_idx: Int,
     n_start: Int,
     count: Int,
@@ -1110,7 +1137,7 @@ def run_matmul_generic_batch[
     N_pad: Int,
     thread_id: UInt32,
     is_hmx: Bool,
-    b_scratch: ImmPointer[UInt8, _],
+    b_scratch: DMAPointer[UInt8, _],
     num_n_tiles: Int,
     k_rot: Int = 0,
     nk_slots: Int = 1,
@@ -1257,6 +1284,7 @@ def run_matmul_generic_batch[
             b_mxfp6_fixed_grid,
             b_mxfp4,
             b_mxfp8,
+            b_packed_2d_dma,
         ](
             is_hmx,
             thread_id,
@@ -1320,7 +1348,7 @@ def run_matmul_generic_batch[
                     for r in range(mc_rows):
                         var rb = r * KC
                         for c in range(kc_valid, KC):
-                            a_pad_ptr[rb + c] = Scalar[dtype](0)
+                            a_pad_ptr.unsafe_offset(rb + c)[] = Scalar[dtype](0)
                 sync_threads(thread_id)
 
             _croutonize_a_tile_generic(
@@ -1370,6 +1398,7 @@ def run_matmul_generic_batch[
                         b_mxfp6_fixed_grid,
                         b_mxfp4,
                         b_mxfp8,
+                        b_packed_2d_dma,
                     ](
                         is_hmx,
                         thread_id,

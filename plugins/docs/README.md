@@ -44,6 +44,7 @@ each term to its names in the code.
 | MAX hooks                    | `MaxPlugin`, `MaxPluginHooks`                                             | `max/mojo/max/_plugin/_trait.mojo`                          |
 | Layout hooks                 | `LayoutPluginHooks`                                                       | `max/kernels/src/layout/_plugin/_trait.mojo`                |
 | Driver hooks                 | The driver members of `MaxPluginHooks`, such as `enqueue` and `ArgPacker` | `max/mojo/max/_plugin/_trait.mojo`                          |
+| Dump hooks                   | The `dump_form_names` and `dump_form` members of `MaxPluginHooks`         | `max/mojo/max/_plugin/_trait.mojo`                          |
 | Target                       | `TargetAcceleratorCollection`, `GPUInfo`, `#kgen.target`                  | `targets.mojo` in a plugin                                  |
 | Compiler plugin              | Codegen backend plugin, the `M_KGEN_*` entry points                       | `Mojo/` in a plugin                                         |
 | MAX driver                   | HAL: the Mojo `hal/` package and the `M_driver_*` C interface             | `max/mojo/max/_driver/max_license/hal/`, `SDK/include/HAL/` |

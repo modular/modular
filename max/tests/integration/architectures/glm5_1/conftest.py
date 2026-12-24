@@ -62,7 +62,7 @@ def kv_dtype(request: pytest.FixtureRequest) -> DType:
 
 
 def _finalize_config(cfg: GlmMoeDsaConfig) -> None:
-    """Recompute derived fields after :meth:`PretrainedConfig.update`."""
+    """Recompute derived fields after :meth:`PreTrainedConfig.update`."""
     cfg.qk_head_dim = cfg.qk_nope_head_dim + cfg.qk_rope_head_dim
     # HF ``GlmMoeDsaRotaryEmbedding`` reads ``config.head_dim`` (not hidden_size // n_heads).
     cfg.head_dim = cfg.qk_rope_head_dim

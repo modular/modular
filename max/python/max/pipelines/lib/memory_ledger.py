@@ -50,7 +50,7 @@ import gc
 import logging
 import os
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -107,7 +107,7 @@ def measuring_disabled() -> bool:
 
 
 @contextlib.contextmanager
-def measuring_off() -> Iterator[None]:
+def measuring_off() -> Generator[None]:
     """Turns measuring off for a block.
 
     A tool that builds a pipeline only to record its graphs sizes the cache
@@ -897,7 +897,7 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
         max_seq_len_fitting_in_cache,
     )
 
-    from .memory_plan import vision_cache_plan
+    from .memory_plan import apply_single_alloc_cap, vision_cache_plan
 
     config = pipeline.pipeline_config
     devices: list[Device] = list(pipeline._devices)
@@ -960,10 +960,7 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
 
     def carve(cache_bytes: int) -> tuple[int, Any]:
         """The KV bytes and vision cache plan ``cache_bytes`` leaves."""
-        # One buffer per device; a device caps its largest allocation.
-        cache_bytes = min(
-            cache_bytes, sum(d.max_single_alloc_size for d in devices)
-        )
+        cache_bytes = apply_single_alloc_cap(params, devices, cache_bytes)
         vision_bytes, vision = vision_cache_plan(
             config, plan.vision_cache_plan, cache_bytes, len(devices)
         )
@@ -992,6 +989,9 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
             params=params,
             available_cache_memory=kv_bytes,
             model_name=model_name,
+            # The manager prefills in chunks of this length, or
+            # encodes a prompt whole when it is None.
+            max_num_input_tokens=config.runtime.max_num_input_tokens,
         )
         length = max_length
         if capacity is not None and capacity < max_length:

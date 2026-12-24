@@ -50,32 +50,43 @@ comptime POISONS = 4
 1 drops Q's scale, 2 stores K one position late, 3 ropes with the lane's own
 half for its partner, 4 skips the last token."""
 
-comptime In[T: DType] = Pointer[Scalar[T], ImmUntrackedOrigin]
-comptime Out[T: DType] = Pointer[Scalar[T], MutUntrackedOrigin]
+comptime In[T: DType] = Pointer[Scalar[T], ImmUnsafeUntrackedOrigin]
+comptime Out[T: DType] = Pointer[Scalar[T], MutUnsafeUntrackedOrigin]
 comptime Piece = SIMD[DType.bfloat16, VEC]
 
 
-@fieldwise_init
-struct QkArgs[cache_dtype: DType, freq_dtype: DType = DType.float32](
-    DevicePassable, ImplicitlyCopyable
-):
-    """`qk_norm_rope_store`'s operands, one kernel parameter."""
+struct QkArgs[
+    cache_dtype: DType,
+    freq_dtype: DType = DType.float32,
+    *,
+    qkv_origin: ImmOrigin,
+    q_out_origin: MutOrigin,
+    freqs_origin: ImmOrigin,
+    offsets_origin: ImmOrigin,
+    cache_lengths_origin: ImmOrigin,
+    lut_origin: ImmOrigin,
+    k_rows_origin: MutOrigin,
+    v_rows_origin: MutOrigin,
+](DevicePassable, ImplicitlyCopyable):
+    """`qk_norm_rope_store`'s operands, one kernel parameter. Each operand
+    keeps its own origin, so the arguments borrow the buffers they point
+    into."""
 
-    var qkv: In[DType.bfloat16]
+    var qkv: ImmPointer[BFloat16, Self.qkv_origin]
     """The projection, `qkv_stride` elements a token."""
-    var q_out: Out[DType.bfloat16]
+    var q_out: MutPointer[BFloat16, Self.q_out_origin]
     """The roped Q `[tokens, n_q * HEAD_DIM]`."""
-    var freqs: In[Self.freq_dtype]
+    var freqs: ImmPointer[Scalar[Self.freq_dtype], Self.freqs_origin]
     """Interleaved (cos, sin) pairs `[positions, HEAD_DIM]`."""
-    var offsets: In[DType.uint32]
+    var offsets: ImmPointer[UInt32, Self.offsets_origin]
     """Ragged row offsets `[batch + 1]`."""
-    var cache_lengths: In[DType.uint32]
-    var lut: In[DType.uint32]
+    var cache_lengths: ImmPointer[UInt32, Self.cache_lengths_origin]
+    var lut: ImmPointer[UInt32, Self.lut_origin]
     """The page table, `lut_cols` pages a sequence."""
-    var k_rows: Out[Self.cache_dtype]
+    var k_rows: MutPointer[Scalar[Self.cache_dtype], Self.k_rows_origin]
     """This layer's key plane: rows of `n_kv * HEAD_DIM`, `page_rows` rows
     from one page to the next."""
-    var v_rows: Out[Self.cache_dtype]
+    var v_rows: MutPointer[Scalar[Self.cache_dtype], Self.v_rows_origin]
     var qkv_stride: Int64
     var tokens: Int64
     var batch: Int64
@@ -87,10 +98,131 @@ struct QkArgs[cache_dtype: DType, freq_dtype: DType = DType.float32](
 
     comptime device_type: AnyType = Self
 
+    def __init__(
+        out self,
+        qkv: ImmPointer[BFloat16, Self.qkv_origin],
+        q_out: MutPointer[BFloat16, Self.q_out_origin],
+        freqs: ImmPointer[Scalar[Self.freq_dtype], Self.freqs_origin],
+        offsets: ImmPointer[UInt32, Self.offsets_origin],
+        cache_lengths: ImmPointer[UInt32, Self.cache_lengths_origin],
+        lut: ImmPointer[UInt32, Self.lut_origin],
+        k_rows: MutPointer[Scalar[Self.cache_dtype], Self.k_rows_origin],
+        v_rows: MutPointer[Scalar[Self.cache_dtype], Self.v_rows_origin],
+        qkv_stride: Int64,
+        tokens: Int64,
+        batch: Int64,
+        lut_cols: Int64,
+        page_rows: Int64,
+        eps: Float32,
+        q_scale: Float32,
+    ) __accesses(
+        none Self.qkv_origin,
+        none Self.q_out_origin,
+        none Self.freqs_origin,
+        none Self.offsets_origin,
+        none Self.cache_lengths_origin,
+        none Self.lut_origin,
+        none Self.k_rows_origin,
+        none Self.v_rows_origin,
+    ):
+        """Takes the key and value planes from two caches."""
+        self.qkv = qkv
+        self.q_out = q_out
+        self.freqs = freqs
+        self.offsets = offsets
+        self.cache_lengths = cache_lengths
+        self.lut = lut
+        self.k_rows = k_rows
+        self.v_rows = v_rows
+        self.qkv_stride = qkv_stride
+        self.tokens = tokens
+        self.batch = batch
+        self.lut_cols = lut_cols
+        self.page_rows = page_rows
+        self.eps = eps
+        self.q_scale = q_scale
+
+    def __init__[
+        qkv_o: ImmOrigin,
+        q_out_o: MutOrigin,
+        freqs_o: ImmOrigin,
+        offsets_o: ImmOrigin,
+        cache_lengths_o: ImmOrigin,
+        lut_o: ImmOrigin,
+        kv_o: MutOrigin,
+    ](
+        out self: QkArgs[
+            Self.cache_dtype,
+            Self.freq_dtype,
+            qkv_origin=qkv_o,
+            q_out_origin=q_out_o,
+            freqs_origin=freqs_o,
+            offsets_origin=offsets_o,
+            cache_lengths_origin=cache_lengths_o,
+            lut_origin=lut_o,
+            k_rows_origin=kv_o,
+            v_rows_origin=kv_o,
+        ],
+        qkv: ImmPointer[BFloat16, qkv_o],
+        q_out: MutPointer[BFloat16, q_out_o],
+        freqs: ImmPointer[Scalar[Self.freq_dtype], freqs_o],
+        offsets: ImmPointer[UInt32, offsets_o],
+        cache_lengths: ImmPointer[UInt32, cache_lengths_o],
+        lut: ImmPointer[UInt32, lut_o],
+        kv_rows: MutPointer[Scalar[Self.cache_dtype], kv_o],
+        v_offset: Int,
+        qkv_stride: Int64,
+        tokens: Int64,
+        batch: Int64,
+        lut_cols: Int64,
+        page_rows: Int64,
+        eps: Float32,
+        q_scale: Float32,
+    ) __accesses(
+        none qkv_o,
+        none q_out_o,
+        none freqs_o,
+        none offsets_o,
+        none cache_lengths_o,
+        none lut_o,
+        none kv_o,
+    ):
+        """Borrows the key and value planes from one cache allocation.
+
+        The planes occupy disjoint regions but share the cache's origin.
+        `v_offset` is the distance in elements from the start of the key
+        plane to the start of the value plane.
+        """
+        self.qkv = qkv
+        self.q_out = q_out
+        self.freqs = freqs
+        self.offsets = offsets
+        self.cache_lengths = cache_lengths
+        self.lut = lut
+        self.k_rows = kv_rows
+        self.v_rows = kv_rows.unsafe_offset(v_offset)
+        self.qkv_stride = qkv_stride
+        self.tokens = tokens
+        self.batch = batch
+        self.lut_cols = lut_cols
+        self.page_rows = page_rows
+        self.eps = eps
+        self.q_scale = q_scale
+
     def _to_device_type(
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         encoder.encode_fields[Self](self, target)
+
+    @staticmethod
+    @__name(t"qk_norm_rope_store_q{n_q}_kv{n_kv}_p{poison}")
+    def kernel[n_q: Int, n_kv: Int, page_size: Int, poison: Int](a: Self):
+        """The launch's kernel, over these operands' own origins: a kernel
+        takes a concrete type, and this one is the caller's."""
+        var i = Int(block_idx.x) * THREADS + Int(thread_idx.x)
+        # Whole warps fall past the end, so the shuffles see full warps.
+        if i < qk_lanes[n_q, n_kv](Int(a.tokens) - Int(poison == 4)):
+            qk_lane[n_q, n_kv, page_size, poison](a, i)
 
 
 @always_inline
@@ -108,7 +240,7 @@ def head_norm(x: Piece, eps: Float32) -> Piece:
 
 
 @always_inline
-def _batch_of(offsets: In[DType.uint32], batch: Int, token: Int) -> Int:
+def _batch_of(offsets: ImmPointer[UInt32, _], batch: Int, token: Int) -> Int:
     """The sequence holding `token`: the last offset at or below it."""
 
     return max(
@@ -131,16 +263,14 @@ def qk_lanes[n_q: Int, n_kv: Int](tokens: Int) -> Int:
 
 @always_inline
 def qk_lane[
-    cache_dtype: DType,
-    freq_dtype: DType,
-    //,
     n_q: Int,
     n_kv: Int,
     page_size: Int,
     poison: Int,
-](a: QkArgs[cache_dtype, freq_dtype], i: Int):
+](a: QkArgs, i: Int):
     """Lane `i`'s 8 channels of its (token, head) row. Every lane of a
     token's warps must call it: the norm and RoPE shuffle across them."""
+    comptime cache_dtype = type_of(a).cache_dtype
     comptime heads = n_q + 2 * n_kv
     comptime half = HEAD_DIM // 2
     var row = i // LANES
@@ -192,31 +322,12 @@ def qk_lane[
         )
 
 
-@__name(t"qk_norm_rope_store_q{n_q}_kv{n_kv}_p{poison}")
-def _qk_kernel[
-    cache_dtype: DType,
-    freq_dtype: DType,
-    //,
-    n_q: Int,
-    n_kv: Int,
-    page_size: Int,
-    poison: Int,
-](a: QkArgs[cache_dtype, freq_dtype]):
-    var i = Int(block_idx.x) * THREADS + Int(thread_idx.x)
-    # Whole warps fall past the end, so the shuffles see full warps.
-    if i < qk_lanes[n_q, n_kv](Int(a.tokens) - Int(poison == 4)):
-        qk_lane[n_q, n_kv, page_size, poison](a, i)
-
-
 def qk_norm_rope_store[
-    cache_dtype: DType,
-    freq_dtype: DType,
-    //,
     n_q: Int,
     n_kv: Int,
     page_size: Int,
     poison: Int = 0,
-](a: QkArgs[cache_dtype, freq_dtype], ctx: DeviceContext) raises:
+](a: QkArgs, ctx: DeviceContext) raises:
     """Writes the roped Q and stores the roped K and the V.
 
     The projection's rows and the Q output are 16-byte aligned. `poison`
@@ -226,13 +337,8 @@ def qk_norm_rope_store[
     if lanes == 0:
         return
     ctx.enqueue_function[
-        _qk_kernel[
-            cache_dtype=cache_dtype,
-            freq_dtype=freq_dtype,
-            n_q=n_q,
-            n_kv=n_kv,
-            page_size=page_size,
-            poison=poison,
+        type_of(a).kernel[
+            n_q=n_q, n_kv=n_kv, page_size=page_size, poison=poison
         ]
     ](
         a,

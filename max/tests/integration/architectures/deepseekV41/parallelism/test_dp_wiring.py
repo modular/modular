@@ -35,7 +35,7 @@ from max.graph import DeviceRef, TensorType
 from max.nn.ep.init import payload_types
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import KVCacheInputs
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.deepseekV41.batch_processor import (
     DeepseekV41BatchProcessor,
 )
@@ -72,8 +72,8 @@ def _interface_config() -> V41Config:
 
 
 def _model_config(
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN,
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+    logit_row_kind: LogitRows = LogitRows.LAST,
+    taps: tuple[TapSpec, ...] = (),
 ) -> DeepseekV41Config:
     text = text_config()
     kv = build_kv_params(
@@ -88,8 +88,8 @@ def _model_config(
         max_seq_len=256,
         **DeepseekV41Config.resolve_text_fields(text),
     )
-    config.return_logits = return_logits
-    config.return_hidden_states = return_hidden_states
+    config.logit_row_kind = logit_row_kind
+    config.taps = taps
     return config
 
 
@@ -365,15 +365,15 @@ def test_module_requires_ep_with_dp() -> None:
         )
 
 
-def test_module_dp_serves_next_token_logits_only() -> None:
-    config = _model_config(return_logits=ReturnLogits.ALL)
+def test_module_dp_refuses_verify_row_logits() -> None:
+    config = _model_config(logit_row_kind=LogitRows.VERIFY)
     kv = build_kv_params(
         _interface_config(),
         KVCacheConfig(kv_cache_page_size=128),
         [DeviceRef.CPU()],
     )
     mesh = DeviceMesh((CPU(),) * 4, (4,), ("dp",))
-    with pytest.raises(ValueError, match="next-token logits only"):
+    with pytest.raises(ValueError, match="verify-row logit outputs"):
         DeepseekV41(
             config,
             kv,

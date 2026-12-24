@@ -152,8 +152,8 @@ trait IndexerTopk:
         in_dtype: DType, RB: RowBound
     ](
         ctx: DeviceContext,
-        scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-        out_idxs: MutPointer[Int32, MutAnyOrigin],
+        scores: ImmPointer[Scalar[in_dtype], _],
+        out_idxs: MutPointer[Int32, _],
         n: Int,
         k: Int,
         rows: Int,
@@ -202,8 +202,8 @@ struct BlockSplitTopk[deterministic: Bool = True](IndexerTopk):
         in_dtype: DType, RB: RowBound
     ](
         ctx: DeviceContext,
-        scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-        out_idxs: MutPointer[Int32, MutAnyOrigin],
+        scores: ImmPointer[Scalar[in_dtype], _],
+        out_idxs: MutPointer[Int32, _],
         n: Int,
         k: Int,
         rows: Int,
@@ -233,7 +233,7 @@ struct BlockSplitTopk[deterministic: Bool = True](IndexerTopk):
 def _store_block_max[
     dtype: DType, //, block_size: Int, lane_keys: Int
 ](
-    block_max: MutPointer[Float32, MutUntrackedOrigin],
+    block_max: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     num_blocks: Int32,
     value: Scalar[dtype],
     row: Int32,
@@ -278,7 +278,7 @@ def _store_block_max[
 def _block_kept_score[
     dtype: DType, //, block_size: Int, lane_keys: Int
 ](
-    keep: ImmPointer[UInt8, ImmUntrackedOrigin],
+    keep: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
     num_blocks: Int32,
     value: Scalar[dtype],
     row: Int32,
@@ -360,7 +360,9 @@ def _fill_pattern_kernel(
                     alignment=4
                 ](pattern)
         for i in range(done + tid, Int(bytes), stride):
-            dst[i] = UInt8((pattern >> UInt32(8 * (i % 4))) & 0xFF)
+            dst.unsafe_offset(i)[] = UInt8(
+                (pattern >> UInt32(8 * (i % 4))) & 0xFF
+            )
 
 
 def _enqueue_fill_pattern(
@@ -418,10 +420,12 @@ def _pin_kept_block_kernel[
 
     with PDL():
         # Floor division: a token before the first key pins nothing.
-        var pinned = ((Int(positions[row]) + 1) // Int(ratio) - 1) // block_size
-        live[row] = Int32(clamp(pinned + 1, 0, n))
+        var pinned = (
+            (Int(positions.unsafe_offset(row)[]) + 1) // Int(ratio) - 1
+        ) // block_size
+        live.unsafe_offset(row)[] = Int32(clamp(pinned + 1, 0, n))
         if pinned >= 0 and pinned < n:
-            block_max[row * n + pinned] = inf[DType.float32]()
+            block_max.unsafe_offset(row * n + pinned)[] = inf[DType.float32]()
 
 
 def _drop_dead_kept_blocks_kernel(
@@ -440,14 +444,15 @@ def _drop_dead_kept_blocks_kernel(
         return
 
     with PDL():
-        var b = Int(ids[i])
+        var b = Int(ids.unsafe_offset(i)[])
         if b < 0:
             return
         var row = i // Int(top_k)
         if not (
-            block_max[row * Int(num_blocks) + b] > neg_inf[DType.float32]()
+            block_max.unsafe_offset(row * Int(num_blocks) + b)[]
+            > neg_inf[DType.float32]()
         ):
-            ids[i] = -1
+            ids.unsafe_offset(i)[] = -1
 
 
 # Threads per row expanding kept block ids into flags.
@@ -470,9 +475,9 @@ def _expand_kept_blocks_kernel(
 
     with PDL():
         for j in range(thread_idx.x, k, _EXPAND_THREADS):
-            var b = Int(ids[row * k + j])
+            var b = Int(ids.unsafe_offset(row * k + j)[])
             if b >= 0 and b < n:
-                keep[row * n + b] = 1
+                keep.unsafe_offset(row * n + b)[] = 1
 
 
 struct BlockTopKScoreHook[block_size: Int](IndexerScoreHook):
@@ -499,19 +504,19 @@ struct BlockTopKScoreHook[block_size: Int](IndexerScoreHook):
     comptime enabled = True
     """Always runs."""
 
-    var block_max: MutPointer[Float32, MutUntrackedOrigin]
+    var block_max: MutPointer[Float32, MutUnsafeUntrackedOrigin]
     """Window scratch, `[max_rows, num_blocks]` float32."""
     var num_blocks: Int32
     """Blocks per row."""
     var max_rows: Int32
     """Rows the scratch holds; caps the score window."""
-    var live: MutPointer[Int32, MutUntrackedOrigin]
+    var live: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     """Window scratch, `[max_rows]` int32 live block counts."""
-    var ids: MutPointer[Int32, MutUntrackedOrigin]
+    var ids: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     """Kept block ids output, `[tokens, top_k]`."""
     var top_k: Int32
     """Blocks kept per row."""
-    var positions: ImmPointer[Int32, ImmUntrackedOrigin]
+    var positions: ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
     """Position of each query token, `[tokens]`."""
     var ratio: Int32
     """Tokens per key."""
@@ -540,13 +545,17 @@ struct BlockTopKScoreHook[block_size: Int](IndexerScoreHook):
             positions: Position of each query token, `[tokens]`.
             ratio: Tokens per key.
         """
-        self.block_max = block_max.unsafe_origin_cast[MutUntrackedOrigin]()
+        self.block_max = block_max.unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ]()
         self.num_blocks = Int32(num_blocks)
         self.max_rows = Int32(max_rows)
-        self.live = live.unsafe_origin_cast[MutUntrackedOrigin]()
-        self.ids = ids.unsafe_origin_cast[MutUntrackedOrigin]()
+        self.live = live.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+        self.ids = ids.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         self.top_k = Int32(top_k)
-        self.positions = positions.unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.positions = positions.unsafe_origin_cast[
+            ImmUnsafeUntrackedOrigin
+        ]()
         self.ratio = Int32(ratio)
 
     def window_rows(self) -> Int:
@@ -614,12 +623,12 @@ struct BlockTopKScoreHook[block_size: Int](IndexerScoreHook):
         )
         persistent_topk_block_split(
             ctx,
-            self.block_max.as_imm().as_unsafe_any_origin(),
-            ids.as_unsafe_any_origin(),
+            self.block_max.as_imm(),
+            ids,
             Int(self.num_blocks),
             k,
             rows,
-            Optional(RowBoundsPtr(self.live.as_imm().as_unsafe_any_origin())),
+            Optional(RowBoundsPtr(self.live.as_imm())),
         )
         ctx.enqueue_function[_drop_dead_kept_blocks_kernel](
             self.block_max.as_imm().as_unsafe_any_origin(),
@@ -691,11 +700,11 @@ struct BlockTopKMaskScoreHook[block_size: Int](IndexerScoreHook):
     comptime enabled = True
     """Always runs."""
 
-    var ids: ImmPointer[Int32, ImmUntrackedOrigin]
+    var ids: ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
     """Kept block ids, `[tokens, top_k]`."""
     var top_k: Int32
     """Ids per row."""
-    var keep: MutPointer[UInt8, MutUntrackedOrigin]
+    var keep: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
     """Window flag scratch, `[max_rows, num_blocks]`."""
     var num_blocks: Int32
     """Blocks per row; keys past the last block are dropped."""
@@ -719,9 +728,9 @@ struct BlockTopKMaskScoreHook[block_size: Int](IndexerScoreHook):
             num_blocks: Blocks per row.
             max_rows: Rows the scratch holds, at least 1.
         """
-        self.ids = ids.unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.ids = ids.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         self.top_k = Int32(top_k)
-        self.keep = keep.unsafe_origin_cast[MutUntrackedOrigin]()
+        self.keep = keep.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         self.num_blocks = Int32(num_blocks)
         self.max_rows = Int32(max_rows)
 
@@ -823,7 +832,7 @@ struct _IndexerSink[R: SparseIndexRemap, write_logical: Bool](TopkSink):
         write_logical: Whether the logical index is written at all.
     """
 
-    var logical: MutPointer[Int32, MutUntrackedOrigin]
+    var logical: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     """Flat logical output, `[rows, top_k]`."""
     var remap: Self.R
     """Second output derived from each logical index."""
@@ -833,7 +842,7 @@ struct _IndexerSink[R: SparseIndexRemap, write_logical: Bool](TopkSink):
     @inline(.always)
     def __init__(
         out self,
-        logical: MutPointer[Int32, MutAnyOrigin],
+        logical: MutPointer[Int32, _],
         remap: Self.R,
         batch: Int,
     ):
@@ -844,7 +853,7 @@ struct _IndexerSink[R: SparseIndexRemap, write_logical: Bool](TopkSink):
             remap: Second output derived from each logical index.
             batch: Batch entry of the row.
         """
-        self.logical = logical.unsafe_origin_cast[MutUntrackedOrigin]()
+        self.logical = logical.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         self.remap = remap
         self.batch = batch
 
@@ -857,14 +866,14 @@ struct _IndexerSink[R: SparseIndexRemap, write_logical: Bool](TopkSink):
             col: Selected key position, or `-1`.
         """
         comptime if Self.write_logical:
-            self.logical[idx] = col
+            self.logical.unsafe_offset(idx)[] = col
         self.remap.store(idx, self.batch, col)
 
 
 @inline(.always)
 def _locate_row(
-    row_offsets: ImmPointer[UInt32, ImmUntrackedOrigin],
-    cache_lengths: ImmPointer[UInt32, ImmUntrackedOrigin],
+    row_offsets: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    cache_lengths: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     batch_size: Int,
     token: Int,
 ) -> Tuple[Int, Int, Int, Int]:
@@ -886,7 +895,7 @@ def _locate_row(
     comptime CH = 4
     comptime SPAN = CH * WARP_SIZE
     var batch_idx = 0
-    var q_start = Int(row_offsets[0])
+    var q_start = Int(row_offsets[])
     var q_end = 0
     var cache_len = 0
     for base in range(0, batch_size, SPAN):
@@ -895,8 +904,8 @@ def _locate_row(
         comptime for c in range(CH):
             var b = base + c * WARP_SIZE + lane
             if b < batch_size:
-                ends[c] = row_offsets[b + 1]
-                lens[c] = cache_lengths[b]
+                ends[c] = row_offsets.unsafe_offset(b + 1)[]
+                lens[c] = cache_lengths.unsafe_offset(b)[]
         var ended = 0
         comptime for c in range(CH):
             var b = base + c * WARP_SIZE + lane
@@ -948,9 +957,9 @@ struct _IndexerRowBound[
     comptime Sink = _IndexerSink[Self.R, Self.write_logical]
     """Writes the logical indices and their remap."""
 
-    var row_offsets: ImmPointer[UInt32, ImmUntrackedOrigin]
+    var row_offsets: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin]
     """Ragged query row offsets, `batch_size + 1` entries."""
-    var cache_lengths: ImmPointer[UInt32, ImmUntrackedOrigin]
+    var cache_lengths: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin]
     """Per-batch cached-prefix length."""
     var batch_size: Int32
     """Number of batch entries."""
@@ -977,9 +986,11 @@ struct _IndexerRowBound[
             first_row: Token index of the launch's row 0.
             remap: Remap output, already advanced to the launch's row 0.
         """
-        self.row_offsets = row_offsets.unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.row_offsets = row_offsets.unsafe_origin_cast[
+            ImmUnsafeUntrackedOrigin
+        ]()
         self.cache_lengths = cache_lengths.unsafe_origin_cast[
-            ImmUntrackedOrigin
+            ImmUnsafeUntrackedOrigin
         ]()
         self.batch_size = Int32(batch_size)
         self.first_row = Int32(first_row)
@@ -987,7 +998,7 @@ struct _IndexerRowBound[
 
     @inline(.always)
     def row(
-        self, row: Int, out_idxs: MutPointer[Int32, MutAnyOrigin]
+        self, row: Int, out_idxs: MutPointer[Int32, _]
     ) -> Tuple[Int, Self.Sink]:
         """Returns the live key count of launch row `row` and its sink.
 
@@ -1033,17 +1044,17 @@ struct _CPIndexerSink[
 
     var inner: _IndexerSink[Self.R, Self.write_logical]
     """Writes the logical index and its remap."""
-    var row_scores: ImmPointer[Scalar[Self.in_dtype], ImmUntrackedOrigin]
+    var row_scores: ImmPointer[Scalar[Self.in_dtype], ImmUnsafeUntrackedOrigin]
     """The row's scores, indexed by column."""
-    var out_scores: MutPointer[BFloat16, MutUntrackedOrigin]
+    var out_scores: MutPointer[BFloat16, MutUnsafeUntrackedOrigin]
     """Flat score output, `[rows, top_k]`."""
 
     @inline(.always)
     def __init__(
         out self,
         inner: _IndexerSink[Self.R, Self.write_logical],
-        row_scores: ImmPointer[Scalar[Self.in_dtype], ImmUntrackedOrigin],
-        out_scores: MutPointer[BFloat16, MutUntrackedOrigin],
+        row_scores: ImmPointer[Scalar[Self.in_dtype], ImmUnsafeUntrackedOrigin],
+        out_scores: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
     ):
         """Creates the sink for one row.
 
@@ -1065,8 +1076,10 @@ struct _CPIndexerSink[
             col: Selected key column, or `-1`.
         """
         self.inner.store(idx, col)
-        self.out_scores[idx] = (
-            self.row_scores[Int(col)].cast[DType.bfloat16]() if col
+        self.out_scores.unsafe_offset(idx)[] = (
+            self.row_scores.unsafe_offset(Int(col))[].cast[
+                DType.bfloat16
+            ]() if col
             >= 0 else neg_inf[DType.bfloat16]()
         )
 
@@ -1102,9 +1115,9 @@ struct _CPIndexerRowBound[
     comptime Sink = _CPIndexerSink[Self.R, Self.write_logical, Self.in_dtype]
     """Writes the logical indices, their remap and their scores."""
 
-    var row_offsets: ImmPointer[UInt32, ImmUntrackedOrigin]
+    var row_offsets: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin]
     """Ragged query row offsets, `batch_size + 1` entries."""
-    var cache_lengths: ImmPointer[UInt32, ImmUntrackedOrigin]
+    var cache_lengths: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin]
     """Per-batch cached-prefix length, global."""
     var batch_size: Int32
     """Number of batch entries."""
@@ -1112,13 +1125,13 @@ struct _CPIndexerRowBound[
     """Token index of the launch's row 0 (the score window's first row)."""
     var remap: Self.R
     """Remap output, already advanced to the launch's row 0."""
-    var cp_rank: ImmPointer[Int32, ImmUntrackedOrigin]
+    var cp_rank: ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
     """This rank, one `int32` on the device."""
-    var scores: ImmPointer[Scalar[Self.in_dtype], ImmUntrackedOrigin]
+    var scores: ImmPointer[Scalar[Self.in_dtype], ImmUnsafeUntrackedOrigin]
     """The launch's score buffer, row 0 first."""
     var scores_stride: Int32
     """Columns per score buffer row."""
-    var out_scores: MutPointer[BFloat16, MutUntrackedOrigin]
+    var out_scores: MutPointer[BFloat16, MutUnsafeUntrackedOrigin]
     """Score output, already advanced to the launch's row 0."""
 
     @inline(.always)
@@ -1147,21 +1160,25 @@ struct _CPIndexerRowBound[
             scores_stride: Columns per score buffer row.
             out_scores: Score output, advanced to the launch's row 0.
         """
-        self.row_offsets = row_offsets.unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.row_offsets = row_offsets.unsafe_origin_cast[
+            ImmUnsafeUntrackedOrigin
+        ]()
         self.cache_lengths = cache_lengths.unsafe_origin_cast[
-            ImmUntrackedOrigin
+            ImmUnsafeUntrackedOrigin
         ]()
         self.batch_size = Int32(batch_size)
         self.first_row = Int32(first_row)
         self.remap = remap
         self.cp_rank = cp_rank
-        self.scores = scores.unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.scores = scores.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         self.scores_stride = Int32(scores_stride)
-        self.out_scores = out_scores.unsafe_origin_cast[MutUntrackedOrigin]()
+        self.out_scores = out_scores.unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ]()
 
     @inline(.always)
     def row(
-        self, row: Int, out_idxs: MutPointer[Int32, MutAnyOrigin]
+        self, row: Int, out_idxs: MutPointer[Int32, _]
     ) -> Tuple[Int, Self.Sink]:
         """Returns the local live key count of launch row `row` and its sink.
 
@@ -1539,7 +1556,7 @@ def mla_indexer_ragged_float8_paged_cp[
         NoScoreHook(),
         scores_budget_bytes,
         None,
-        cp_rank.unsafe_origin_cast[ImmUntrackedOrigin](),
+        cp_rank.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         output_scores.unsafe_ptr().as_unsafe_any_origin(),
     )
 
@@ -1556,13 +1573,13 @@ comptime MXFP4IndexKCache = PagedKVCache[
     DType.uint8,
     _MXFP4_INDEX_KV_PARAMS,
     _,
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
     DefaultEngine[element_width=1],
     ImmAnyOrigin,
     DefaultEngine[element_width=1],
     ImmAnyOrigin,
     DefaultEngine[element_width=1],
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
     DefaultEngine[element_width=1],
     scale_dtype_=DType.uint32,
     quantization_granularity_=MXFP4_INDEX_VALUE_BYTES,
@@ -1579,7 +1596,7 @@ read it unchanged.
 def _mxfp4_index_k_cache[
     page_size: Int
 ](
-    base: MutPointer[UInt8, MutUntrackedOrigin],
+    base: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
     num_pages: Int64,
     page_stride: Int64,
     lookup_table: TileTensor[.uint32, ...],
@@ -1682,7 +1699,7 @@ def mxfp4_index_k_cache[
     return _mxfp4_index_k_cache[page_size](
         cache.unsafe_ptr()
         .unsafe_mut_cast[True]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         .unsafe_address_space_cast[.generic](),
         Int64(cache.dim[0]()),
         page_stride,
@@ -2451,10 +2468,8 @@ def _mla_indexer_paged_impl[
             )
             Topk.select(
                 ctx,
-                scores_buf.unsafe_ptr().as_imm().as_unsafe_any_origin(),
-                output_indices.unsafe_ptr()
-                .unsafe_offset(chunk_begin * top_k)
-                .as_unsafe_any_origin(),
+                scores_buf.unsafe_ptr().as_imm(),
+                output_indices.unsafe_ptr().unsafe_offset(chunk_begin * top_k),
                 max_num_keys,
                 top_k,
                 chunk_rows,
@@ -2472,10 +2487,8 @@ def _mla_indexer_paged_impl[
             )
             Topk.select(
                 ctx,
-                scores_buf.unsafe_ptr().as_imm().as_unsafe_any_origin(),
-                output_indices.unsafe_ptr()
-                .unsafe_offset(chunk_begin * top_k)
-                .as_unsafe_any_origin(),
+                scores_buf.unsafe_ptr().as_imm(),
+                output_indices.unsafe_ptr().unsafe_offset(chunk_begin * top_k),
                 max_num_keys,
                 top_k,
                 chunk_rows,

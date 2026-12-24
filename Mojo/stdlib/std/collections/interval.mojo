@@ -297,7 +297,7 @@ struct _IntervalNode[
           and collection operations.
     """
 
-    comptime _PointerType = Optional[Pointer[Self, MutUntrackedOrigin]]
+    comptime _PointerType = Optional[Pointer[Self, MutUnsafeUntrackedOrigin]]
 
     var interval: Interval[Self.T]
     """The interval contained in this node."""
@@ -322,19 +322,19 @@ struct _IntervalNode[
 
     def left(
         ref self,
-    ) -> ref[self._left] Optional[Pointer[Self, MutUntrackedOrigin]]:
+    ) -> ref[self._left] Optional[Pointer[Self, MutUnsafeUntrackedOrigin]]:
         """Returns a reference to the left child pointer."""
         return self._left
 
     def right(
         ref self,
-    ) -> ref[self._right] Optional[Pointer[Self, MutUntrackedOrigin]]:
+    ) -> ref[self._right] Optional[Pointer[Self, MutUnsafeUntrackedOrigin]]:
         """Returns a reference to the right child pointer."""
         return self._right
 
     def parent(
         ref self,
-    ) -> ref[self._parent] Optional[Pointer[Self, MutUntrackedOrigin]]:
+    ) -> ref[self._parent] Optional[Pointer[Self, MutUnsafeUntrackedOrigin]]:
         """Returns a reference to the parent pointer."""
         return self._parent
 
@@ -461,7 +461,7 @@ struct IntervalTree[
     """
 
     comptime _IntervalNodePointer = Optional[
-        Pointer[_IntervalNode[Self.T, Self.U], MutUntrackedOrigin]
+        Pointer[_IntervalNode[Self.T, Self.U], MutUnsafeUntrackedOrigin]
     ]
 
     var _root: Self._IntervalNodePointer
@@ -482,7 +482,7 @@ struct IntervalTree[
 
     @staticmethod
     def _del_helper(
-        node: Pointer[_IntervalNode[Self.T, Self.U], MutUntrackedOrigin],
+        node: Pointer[_IntervalNode[Self.T, Self.U], MutUnsafeUntrackedOrigin],
     ):
         if case .some(left) = node[].left():
             Self._del_helper(left)
@@ -659,7 +659,7 @@ struct IntervalTree[
         # Allocate memory for a new node and initialize it with the interval
         # and data
         var new_node: Pointer[
-            _IntervalNode[Self.T, Self.U], MutUntrackedOrigin
+            _IntervalNode[Self.T, Self.U], MutUnsafeUntrackedOrigin
         ] = alloc(Layout[_IntervalNode[Self.T, Self.U]].single()).unsafe_leak()
         new_node.unsafe_write(_IntervalNode(interval, data))
         self._len += 1

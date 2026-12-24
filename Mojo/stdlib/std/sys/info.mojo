@@ -889,6 +889,14 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
         return self._is_nvidia_gpu_any[_sm_100x_archs]()
 
     @inline(.nodebug)
+    def _is_sm_103x(self) -> Bool:
+        return self._is_nvidia_gpu_any[_sm_103x_archs]()
+
+    @inline(.nodebug)
+    def _is_sm_107x(self) -> Bool:
+        return self._is_nvidia_gpu_any[_sm_107x_archs]()
+
+    @inline(.nodebug)
     def _is_sm_110x(self) -> Bool:
         return self._is_nvidia_gpu_any[_sm_110x_archs]()
 
@@ -1049,6 +1057,16 @@ def _is_sm_9x() -> Bool:
 @inline(.nodebug)
 def _is_sm_100x() -> Bool:
     return CompilationTarget.current()._is_sm_100x()
+
+
+@inline(.nodebug)
+def _is_sm_103x() -> Bool:
+    return CompilationTarget.current()._is_sm_103x()
+
+
+@inline(.nodebug)
+def _is_sm_107x() -> Bool:
+    return CompilationTarget.current()._is_sm_107x()
 
 
 @inline(.nodebug)

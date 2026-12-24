@@ -51,6 +51,7 @@ TEST_F(DriverPluginTest, OptionalGroups) {
   EXPECT_FALSE(tensor_map_group.present());
   EXPECT_FALSE(current_context_group.present());
   EXPECT_FALSE(host_func_group.present());
+  EXPECT_FALSE(queue_priority_group.present());
 }
 
 // The dragonfly manifest marks its groups optional for other builds of the
@@ -244,6 +245,15 @@ struct DriverPluginMemoryTest : DriverPluginContextTest {
     uint64_t addr = 0;
     EXPECT_SUCCESS(memory_property(mem, "address", &addr));
     return addr;
+  }
+
+  // Whether copies of pinned memory run as copy commands on the stream, so
+  // they land without a synchronize.
+  bool inBandCopies() {
+    bool inBand = false;
+    EXPECT_SUCCESS(queue_property(
+        q, M_DRIVER_DRAGONFLY_QUEUE_PROPERTY_IN_BAND_COPIES, &inBand));
+    return inBand;
   }
 
   M_driver_queue_t q = nullptr;
@@ -693,9 +703,10 @@ TEST_F(DriverPluginExecuteTest, HostCopiesWaitForQueuedDispatches) {
 }
 
 // The HAL DeviceContext wraps a copy's device address for the call and frees
-// the wrap right after. That free must not land the copy into pinned memory,
-// which would make the host wait for the whole queue on every such copy.
-TEST_F(DriverPluginExecuteTest, FreeingAWrapLeavesDeferredCopiesPending) {
+// the wrap right after. The copy into pinned memory still lands by the next
+// synchronize. `DriverPluginQshmemTest.FreeingAWrapLeavesDeferredCopiesPending`
+// covers a copy that is deferred rather than in band.
+TEST_F(DriverPluginExecuteTest, CopyFromAFreedWrapLands) {
   std::vector<uint32_t> input(kNumElements);
   for (uint32_t i = 0; i < kNumElements; ++i)
     input[i] = 100 * (i + 1);
@@ -719,9 +730,6 @@ TEST_F(DriverPluginExecuteTest, FreeingAWrapLeavesDeferredCopiesPending) {
   M_driver_memory_view wrapView{wrap, /*offset=*/0, kSize};
   EXPECT_SUCCESS(queue_copy_from_device(q, host, &wrapView));
   EXPECT_SUCCESS(memory_free_sync(contexts[0], wrap));
-  // The copy lands by the next synchronize, not before.
-  EXPECT_EQ(0xDEADBEEF, host[0]);
-
   EXPECT_SUCCESS(queue_synchronize(q));
   for (uint32_t core = 0; core < kNumCores; ++core)
     EXPECT_EQ(input[core] + 1, host[core]) << "core " << core;
@@ -1420,6 +1428,286 @@ TEST_F(DriverPluginExecuteTest, CrossDeviceCopiesKeepSubmissionOrder) {
     EXPECT_SUCCESS(memory_free_sync(contexts[1], mem));
 }
 
+// Copies between pinned host memory and device buffers run as copy commands
+// on the queue's stream. These cases skip with QAIC_ASYNC_D2H=0.
+struct DriverPluginInBandCopyTest : DriverPluginExecuteTest {
+  void SetUp() override {
+    DriverPluginExecuteTest::SetUp();
+    if (this->HasFatalFailure() || this->IsSkipped())
+      return;
+    if (!inBandCopies())
+      GTEST_SKIP() << "in-band host copies are off";
+    inBandCopyCount = reinterpret_cast<uint64_t (*)()>(
+        dlsym(soHandle, "M_driver_dragonfly_in_band_copy_count"));
+    ASSERT_NE(inBandCopyCount, nullptr);
+    std::string funcName("spin_increment");
+    ASSERT_SUCCESS(function_load(contexts[0], bundle, funcName.c_str(),
+                                 funcName.size(), &spin));
+    ASSERT_SUCCESS(
+        event_create(contexts[0], M_DRIVER_EVENT_FLAG_CPU_VISIBLE, &event));
+    for (M_driver_memory_t *mem : {&in, &out, &other})
+      ASSERT_SUCCESS(memory_alloc_sync(contexts[0], kSize, mem));
+    for (uint32_t i = 0; i < kNumElements; ++i) {
+      input[i] = 100 * (i + 1);
+      fresh[i] = 7000 + i;
+    }
+    M_driver_memory_view inView{in, /*offset=*/0, kSize};
+    ASSERT_SUCCESS(copy_to_device_sync(contexts[0], &inView, input.data()));
+  }
+
+  void TearDown() override {
+    for (M_driver_memory_t mem : {in, out, other})
+      if (mem != nullptr)
+        EXPECT_SUCCESS(memory_free_sync(contexts[0], mem));
+    if (event != nullptr)
+      EXPECT_SUCCESS(event_destroy(contexts[0], event));
+    if (spin != nullptr)
+      EXPECT_SUCCESS(function_unload(contexts[0], spin));
+    DriverPluginExecuteTest::TearDown();
+  }
+
+  // Launches out[core] = in[core] + 1, which reads `in` only after a busy
+  // loop of about a second.
+  M_driver_status_t launchSpin() {
+    uint64_t outAddr = address(out), inAddr = address(in);
+    const uint8_t kinds[] = {M_DRIVER_DRAGONFLY_ARG_KIND_BUFFER,
+                             M_DRIVER_DRAGONFLY_ARG_KIND_BUFFER,
+                             M_DRIVER_DRAGONFLY_ARG_KIND_INLINE};
+    uint32_t trips = kSpinTrips;
+    return execute(q, spin, npuConfig(kCoreMask, kinds),
+                   {&outAddr, &inAddr, &trips}, {8, 8, sizeof(trips)});
+  }
+
+  // Whether the queue's work so far is still running.
+  bool queueBusy() {
+    bool ready = true;
+    EXPECT_SUCCESS(queue_record_event(q, event));
+    EXPECT_SUCCESS(is_event_ready(contexts[0], event, &ready));
+    return !ready;
+  }
+
+  uint32_t *allocPinned(M_driver_context_t context, uint64_t size,
+                        M_driver_memory_t *pinned) {
+    uint64_t hostAddress = 0;
+    EXPECT_SUCCESS(memory_alloc_pinned(context, size, pinned));
+    EXPECT_SUCCESS(memory_property(*pinned, "host_address", &hostAddress));
+    return reinterpret_cast<uint32_t *>(hostAddress);
+  }
+
+  std::vector<uint32_t> readWords(M_driver_memory_t mem) {
+    std::vector<uint8_t> bytes = read(mem, kSize);
+    std::vector<uint32_t> words(kNumElements);
+    std::memcpy(words.data(), bytes.data(), kSize);
+    return words;
+  }
+
+  static constexpr uint32_t kSpinTrips = 1u << 26;
+
+  uint64_t (*inBandCopyCount)() = nullptr;
+  M_driver_function_t spin = nullptr;
+  M_driver_event_t event = nullptr;
+  M_driver_memory_t in = nullptr, out = nullptr, other = nullptr;
+  std::vector<uint32_t> input = std::vector<uint32_t>(kNumElements);
+  std::vector<uint32_t> fresh = std::vector<uint32_t>(kNumElements);
+};
+
+// A copy of pinned memory into a buffer returns while a queued launch that
+// reads the buffer still runs. That launch reads the old bytes and a later
+// one the new bytes.
+TEST_F(DriverPluginInBandCopyTest, CopyToDeviceFollowsQueuedLaunch) {
+  M_driver_memory_t pinned = nullptr;
+  uint32_t *host = allocPinned(contexts[0], kSize, &pinned);
+  std::copy(fresh.begin(), fresh.end(), host);
+  M_driver_memory_view inView{in, /*offset=*/0, kSize};
+
+  uint64_t before = inBandCopyCount();
+  ASSERT_SUCCESS(launchSpin());
+  EXPECT_SUCCESS(queue_copy_to_device(q, &inView, host));
+  EXPECT_TRUE(queueBusy()) << "the copy waited for the launch";
+  EXPECT_SUCCESS(increment(q, other, in));
+  EXPECT_SUCCESS(queue_synchronize(q));
+  EXPECT_EQ(before + 1, inBandCopyCount());
+
+  std::vector<uint32_t> first = readWords(out), second = readWords(other);
+  for (uint32_t core = 0; core < kNumCores; ++core) {
+    EXPECT_EQ(input[core] + 1, first[core])
+        << "core " << core << ": the copy ran ahead of the queued launch";
+    EXPECT_EQ(fresh[core] + 1, second[core])
+        << "core " << core << ": the later launch ran ahead of the copy";
+  }
+  EXPECT_SUCCESS(memory_free_pinned(contexts[0], pinned));
+}
+
+// A copy into pinned memory returns while the launch that writes its source
+// still runs, and a launch that overwrites the source afterwards doesn't
+// change what the copy reads.
+TEST_F(DriverPluginInBandCopyTest, CopyToHostFollowsQueuedLaunch) {
+  M_driver_memory_t pinned = nullptr;
+  uint32_t *host = allocPinned(contexts[0], kSize, &pinned);
+  std::fill(host, host + kNumElements, 0xDEADBEEF);
+  M_driver_memory_view outView{out, /*offset=*/0, kSize};
+  M_driver_memory_view otherView{other, /*offset=*/0, kSize};
+  ASSERT_SUCCESS(copy_to_device_sync(contexts[0], &otherView, fresh.data()));
+
+  uint64_t before = inBandCopyCount();
+  ASSERT_SUCCESS(launchSpin());
+  EXPECT_SUCCESS(queue_copy_from_device(q, host, &outView));
+  EXPECT_TRUE(queueBusy()) << "the copy waited for the launch";
+  // The event above covers the copy.
+  EXPECT_SUCCESS(increment(q, out, other));
+  EXPECT_SUCCESS(event_synchronize(contexts[0], event));
+  EXPECT_EQ(before + 1, inBandCopyCount());
+  for (uint32_t core = 0; core < kNumCores; ++core)
+    EXPECT_EQ(input[core] + 1, host[core]) << "core " << core;
+
+  EXPECT_SUCCESS(queue_synchronize(q));
+  std::vector<uint32_t> overwritten = readWords(out);
+  for (uint32_t core = 0; core < kNumCores; ++core) {
+    EXPECT_EQ(input[core] + 1, host[core]) << "core " << core;
+    EXPECT_EQ(fresh[core] + 1, overwritten[core]) << "core " << core;
+  }
+  EXPECT_SUCCESS(memory_free_pinned(contexts[0], pinned));
+}
+
+// Pinned memory freed right after a copy stays valid until the copy is done:
+// the device still reads the source of one copy and writes the destination of
+// the other.
+TEST_F(DriverPluginInBandCopyTest, PinnedFreedWithCopiesInFlight) {
+  M_driver_memory_t source = nullptr, destination = nullptr;
+  uint32_t *sourceHost = allocPinned(contexts[0], kSize, &source);
+  uint32_t *destinationHost = allocPinned(contexts[0], kSize, &destination);
+  std::copy(fresh.begin(), fresh.end(), sourceHost);
+  M_driver_memory_view outView{out, /*offset=*/0, kSize};
+  M_driver_memory_view otherView{other, /*offset=*/0, kSize};
+
+  ASSERT_SUCCESS(launchSpin());
+  EXPECT_SUCCESS(queue_copy_to_device(q, &otherView, sourceHost));
+  EXPECT_SUCCESS(queue_copy_from_device(q, destinationHost, &outView));
+  EXPECT_SUCCESS(memory_free_pinned(contexts[0], source));
+  EXPECT_SUCCESS(memory_free_pinned(contexts[0], destination));
+  EXPECT_TRUE(queueBusy()) << "a free waited for the launch";
+
+  // A block freed too early would serve these allocations, and the fill would
+  // then reach the device or be overwritten by it.
+  constexpr uint32_t kFill = 0x0BADF00D;
+  std::vector<M_driver_memory_t> later(8, nullptr);
+  std::vector<uint32_t *> laterHost;
+  for (M_driver_memory_t &mem : later) {
+    laterHost.push_back(allocPinned(contexts[0], kSize, &mem));
+    std::fill(laterHost.back(), laterHost.back() + kNumElements, kFill);
+  }
+  EXPECT_SUCCESS(queue_synchronize(q));
+  EXPECT_EQ(fresh, readWords(other));
+  for (uint32_t *host : laterHost)
+    EXPECT_EQ(std::vector<uint32_t>(kNumElements, kFill),
+              std::vector<uint32_t>(host, host + kNumElements));
+  for (M_driver_memory_t mem : later)
+    EXPECT_SUCCESS(memory_free_pinned(contexts[0], mem));
+}
+
+// One pinned block feeds a buffer on each of two SoCs and is freed at once,
+// as serve stages a step's inputs. A copy that follows a copy between the
+// SoCs still lands in order.
+TEST_F(DriverPluginInBandCopyTest, PinnedBlockFeedsTwoSoCs) {
+  if (contexts.size() < 2)
+    GTEST_SKIP() << "Need two devices";
+  M_driver_queue_t remote = nullptr;
+  ASSERT_SUCCESS(queue_create(contexts[1], &remote));
+  M_driver_memory_t remoteBuf = nullptr, pinned = nullptr, landed = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[1], kSize, &remoteBuf));
+  uint32_t *host = allocPinned(contexts[0], kSize, &pinned);
+  uint32_t *landedHost = allocPinned(contexts[1], kSize, &landed);
+  std::copy(fresh.begin(), fresh.end(), host);
+  M_driver_memory_view otherView{other, /*offset=*/0, kSize};
+  M_driver_memory_view outView{out, /*offset=*/0, kSize};
+  M_driver_memory_view remoteView{remoteBuf, /*offset=*/0, kSize};
+
+  uint64_t before = inBandCopyCount();
+  ASSERT_SUCCESS(launchSpin());
+  EXPECT_SUCCESS(queue_copy_to_device(q, &otherView, host));
+  EXPECT_SUCCESS(queue_copy_to_device(remote, &remoteView, host));
+  EXPECT_SUCCESS(memory_free_pinned(contexts[0], pinned));
+  EXPECT_SUCCESS(queue_synchronize(remote));
+  std::vector<uint32_t> remoteWords(kNumElements, 0);
+  EXPECT_SUCCESS(
+      copy_from_device_sync(contexts[1], remoteWords.data(), &remoteView));
+  EXPECT_EQ(fresh, remoteWords);
+
+  // The launch's output goes to the other SoC and from there to the host.
+  EXPECT_SUCCESS(
+      queue_copy_inter_device(remote, &remoteView, &outView, contexts[0]));
+  EXPECT_SUCCESS(queue_copy_from_device(remote, landedHost, &remoteView));
+  EXPECT_SUCCESS(queue_synchronize(remote));
+  EXPECT_SUCCESS(queue_synchronize(q));
+  EXPECT_EQ(before + 3, inBandCopyCount());
+  EXPECT_EQ(fresh, readWords(other));
+  for (uint32_t core = 0; core < kNumCores; ++core)
+    EXPECT_EQ(input[core] + 1, landedHost[core]) << "core " << core;
+
+  EXPECT_SUCCESS(memory_free_pinned(contexts[1], landed));
+  EXPECT_SUCCESS(memory_free_sync(contexts[1], remoteBuf));
+  EXPECT_SUCCESS(queue_destroy(contexts[1], remote));
+}
+
+// Only pinned host memory goes in band: the host may reuse pageable memory
+// as soon as the copy returns.
+TEST_F(DriverPluginInBandCopyTest, PageableCopiesStayOutOfBand) {
+  M_driver_memory_view otherView{other, /*offset=*/0, kSize};
+  uint64_t before = inBandCopyCount();
+  EXPECT_SUCCESS(queue_copy_to_device(q, &otherView, fresh.data()));
+  std::vector<uint32_t> result(kNumElements, 0);
+  EXPECT_SUCCESS(queue_copy_from_device(q, result.data(), &otherView));
+  EXPECT_EQ(fresh, result);
+  EXPECT_EQ(before, inBandCopyCount());
+}
+
+// Many copies in a row, so the command buffers and semaphores of finished
+// copies have to be reclaimed as the queue goes.
+TEST_F(DriverPluginInBandCopyTest, ManyCopiesBackToBack) {
+  constexpr uint32_t kRounds = 2000;
+  M_driver_memory_t source = nullptr, destination = nullptr;
+  uint32_t *sourceHost = allocPinned(contexts[0], kSize, &source);
+  uint32_t *destinationHost = allocPinned(contexts[0], kSize, &destination);
+  M_driver_memory_view otherView{other, /*offset=*/0, kSize};
+  uint64_t before = inBandCopyCount();
+  for (uint32_t round = 1; round <= kRounds; ++round) {
+    sourceHost[0] = round;
+    ASSERT_SUCCESS(queue_copy_to_device(q, &otherView, sourceHost));
+    ASSERT_SUCCESS(queue_copy_from_device(q, destinationHost, &otherView));
+    ASSERT_SUCCESS(queue_synchronize(q));
+    ASSERT_EQ(round, destinationHost[0]);
+  }
+  EXPECT_EQ(before + 2 * kRounds, inBandCopyCount());
+  EXPECT_SUCCESS(memory_free_pinned(contexts[0], source));
+  EXPECT_SUCCESS(memory_free_pinned(contexts[0], destination));
+}
+
+// A copy much larger than a kernel's buffers, each way.
+TEST_F(DriverPluginInBandCopyTest, LargeCopyRoundTrips) {
+  constexpr uint64_t kLargeBytes = 256ull << 20;
+  M_driver_memory_t source = nullptr, destination = nullptr, large = nullptr;
+  auto *sourceHost = reinterpret_cast<uint8_t *>(
+      allocPinned(contexts[0], kLargeBytes, &source));
+  auto *destinationHost = reinterpret_cast<uint8_t *>(
+      allocPinned(contexts[0], kLargeBytes, &destination));
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], kLargeBytes, &large));
+  for (uint64_t i = 0; i < kLargeBytes; ++i)
+    sourceHost[i] = static_cast<uint8_t>(i ^ (i >> 8) ^ (i >> 16));
+  std::memset(destinationHost, 0, kLargeBytes);
+  M_driver_memory_view largeView{large, /*offset=*/0, kLargeBytes};
+
+  uint64_t before = inBandCopyCount();
+  EXPECT_SUCCESS(queue_copy_to_device(q, &largeView, sourceHost));
+  EXPECT_SUCCESS(queue_copy_from_device(q, destinationHost, &largeView));
+  EXPECT_SUCCESS(queue_synchronize(q));
+  EXPECT_EQ(before + 2, inBandCopyCount());
+  EXPECT_EQ(0, std::memcmp(sourceHost, destinationHost, kLargeBytes));
+
+  EXPECT_SUCCESS(memory_free_sync(contexts[0], large));
+  EXPECT_SUCCESS(memory_free_pinned(contexts[0], source));
+  EXPECT_SUCCESS(memory_free_pinned(contexts[0], destination));
+}
+
 // Collectives that follow copies between SoCs start, round after round. A
 // copy signals the destination queue's submission counter from the source
 // SoC's scheduler thread while the destination's own thread signals it for
@@ -1589,6 +1877,76 @@ TEST_F(DriverPluginExecuteTest, MappingBudget) {
   EXPECT_STRNE(message, "");
 
   EXPECT_SUCCESS(memory_free_sync(contexts[0], big));
+}
+
+// A deferred argument's allocation is recorded as a DEFERRED_MAP descriptor:
+// it takes no room in a core's mapping budget, and it counts as written, so a
+// pending copy from it lands before the launch.
+TEST_F(DriverPluginExecuteTest, DeferredBufferArgument) {
+  // Past the 3584 MiB per-core mapping budget, so mapping it would fail.
+  constexpr uint64_t kHugeSize = 4096ull << 20;
+  M_driver_memory_t huge = nullptr, in = nullptr, out = nullptr,
+                    copied = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], kHugeSize, &huge));
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], kSize, &in));
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], kSize, &out));
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], kSize, &copied));
+  std::vector<uint32_t> input(kNumElements);
+  for (uint32_t i = 0; i < kNumElements; ++i)
+    input[i] = 100 * (i + 1);
+  M_driver_memory_view inView{in, /*offset=*/0, kSize};
+  M_driver_memory_view copiedView{copied, /*offset=*/0, kSize};
+  ASSERT_SUCCESS(copy_to_device_sync(contexts[0], &inView, input.data()));
+  ASSERT_SUCCESS(copy_to_device_sync(contexts[0], &copiedView, input.data()));
+
+  uint64_t hugeAddr = address(huge), inAddr = address(in);
+  uint64_t outAddr = address(out), copiedAddr = address(copied);
+  constexpr uint8_t kBuffer = M_DRIVER_DRAGONFLY_ARG_KIND_BUFFER;
+  constexpr uint8_t kDeferred = M_DRIVER_DRAGONFLY_ARG_KIND_BUFFER_DEFERRED;
+  const uint8_t deferredKinds[] = {kBuffer, kBuffer, kDeferred};
+
+  // `increment` never reads its third argument, so the huge buffer rides
+  // along as an argument the launch leaves unmapped for the kernel to map.
+  EXPECT_EQ(kDriverStatusMappingBudgetExceeded,
+            execute(q, function, npuConfig(), {&outAddr, &inAddr, &hugeAddr},
+                    {8, 8, 8}));
+  EXPECT_SUCCESS(execute(q, function, npuConfig(kCoreMask, deferredKinds),
+                         {&outAddr, &inAddr, &hugeAddr}, {8, 8, 8}));
+  EXPECT_SUCCESS(queue_synchronize(q));
+  M_driver_memory_view outView{out, /*offset=*/0, kSize};
+  std::vector<uint32_t> words(kNumElements, 0);
+  EXPECT_SUCCESS(queue_copy_from_device(q, words.data(), &outView));
+  EXPECT_SUCCESS(queue_synchronize(q));
+  for (uint32_t core = 0; core < kNumCores; ++core)
+    EXPECT_EQ(input[core] + 1, words[core]) << "core " << core;
+
+  // A pending copy from the deferred argument's buffer lands before the
+  // launch, because the kernel may write through a mapping of it. An in-band
+  // copy runs ahead of the launch on the stream; a deferred copy into pinned
+  // memory lands before the launch rather than at the next synchronize.
+  const bool inBand = inBandCopies();
+  M_driver_memory_t pinned = nullptr;
+  ASSERT_SUCCESS(memory_alloc_pinned(contexts[0], kSize, &pinned));
+  uint64_t hostAddress = 0;
+  ASSERT_SUCCESS(memory_property(pinned, "host_address", &hostAddress));
+  auto *pending = reinterpret_cast<uint32_t *>(hostAddress);
+  std::fill(pending, pending + kNumElements, 0xDEADBEEF);
+  EXPECT_SUCCESS(queue_copy_from_device(q, pending, &copiedView));
+  if (!inBand)
+    EXPECT_EQ(0xDEADBEEF, pending[0]);
+  EXPECT_SUCCESS(execute(q, function, npuConfig(kCoreMask, deferredKinds),
+                         {&outAddr, &inAddr, &copiedAddr}, {8, 8, 8}));
+  if (!inBand) {
+    for (uint32_t core = 0; core < kNumCores; ++core)
+      EXPECT_EQ(input[core], pending[core]) << "core " << core;
+  }
+  EXPECT_SUCCESS(queue_synchronize(q));
+  for (uint32_t core = 0; core < kNumCores; ++core)
+    EXPECT_EQ(input[core], pending[core]) << "core " << core;
+
+  EXPECT_SUCCESS(memory_free_pinned(contexts[0], pinned));
+  for (M_driver_memory_t mem : {huge, in, out, copied})
+    EXPECT_SUCCESS(memory_free_sync(contexts[0], mem));
 }
 
 // The other plugins reject unknown event flags and report a null event as
@@ -1974,6 +2332,9 @@ TEST_F(DriverPluginQshmemTest, MallocRegistersPluginMemory) {
   EXPECT_EQ(M_DRIVER_STATUS_INVALID_ARG,
             qshmem.alloc(comms[0], 0, M_DRIVER_DRAGONFLY_QSHMEM_DATA, nullptr));
 
+  auto *inBandCopyCount = reinterpret_cast<uint64_t (*)()>(
+      dlsym(soHandle, "M_driver_dragonfly_in_band_copy_count"));
+  ASSERT_NE(inBandCopyCount, nullptr);
   constexpr uint64_t kDataBytes = 4096;
   auto data =
       qshmem.allocate(comms, kDataBytes, M_DRIVER_DRAGONFLY_QSHMEM_DATA);
@@ -1990,6 +2351,25 @@ TEST_F(DriverPluginQshmemTest, MallocRegistersPluginMemory) {
     ASSERT_SUCCESS(queue_copy_to_device(queues[rank], &view, written.data()));
     ASSERT_SUCCESS(queue_copy_from_device(queues[rank], read.data(), &view));
     EXPECT_EQ(written, read) << "rank " << rank;
+
+    // A symmetric buffer takes no copy command, so copies of pinned memory
+    // reach it the way pageable ones do.
+    M_driver_memory_t pinned = nullptr;
+    ASSERT_SUCCESS(memory_alloc_pinned(contexts[rank], kDataBytes, &pinned));
+    uint64_t hostAddress = 0;
+    ASSERT_SUCCESS(memory_property(pinned, "host_address", &hostAddress));
+    auto *host = reinterpret_cast<uint8_t *>(hostAddress);
+    std::fill(host, host + kDataBytes, 0x3c);
+    uint64_t inBandBefore = inBandCopyCount();
+    ASSERT_SUCCESS(queue_copy_to_device(queues[rank], &view, host));
+    std::fill(host, host + kDataBytes, 0);
+    ASSERT_SUCCESS(queue_copy_from_device(queues[rank], host, &view));
+    ASSERT_SUCCESS(queue_synchronize(queues[rank]));
+    EXPECT_EQ(std::vector<uint8_t>(kDataBytes, 0x3c),
+              std::vector<uint8_t>(host, host + kDataBytes))
+        << "rank " << rank;
+    EXPECT_EQ(inBandBefore, inBandCopyCount());
+    EXPECT_SUCCESS(memory_free_pinned(contexts[rank], pinned));
 
     // An interior address resolves into the buffer too.
     M_driver_memory_t interior = nullptr;
@@ -2016,6 +2396,54 @@ TEST_F(DriverPluginQshmemTest, MallocRegistersPluginMemory) {
         memory_wrap(contexts[rank], address, 4096, /*owning=*/false, &stale));
     EXPECT_SUCCESS(memory_free_sync(contexts[rank], signals[rank]));
   }
+}
+
+// The HAL DeviceContext wraps a copy's device address for the call and frees
+// the wrap right after. A symmetric buffer takes no copy command, so its copy
+// into pinned memory is deferred, and the free must leave it pending: landing
+// it would make the host wait for the whole queue on every such copy.
+TEST_F(DriverPluginQshmemTest, FreeingAWrapLeavesDeferredCopiesPending) {
+  auto comms = qshmem.init(contexts);
+  ASSERT_FALSE(HasFailure());
+  constexpr uint64_t kDataBytes = 4096;
+  auto data =
+      qshmem.allocate(comms, kDataBytes, M_DRIVER_DRAGONFLY_QSHMEM_DATA);
+  ASSERT_FALSE(HasFailure());
+
+  std::vector<uint8_t> written(kDataBytes);
+  for (uint64_t i = 0; i < kDataBytes; ++i)
+    written[i] = static_cast<uint8_t>(i * 7 + 1);
+  M_driver_memory_view view{data[0], /*offset=*/0, kDataBytes};
+  ASSERT_SUCCESS(queue_copy_to_device(queues[0], &view, written.data()));
+
+  M_driver_memory_t pinned = nullptr;
+  ASSERT_SUCCESS(memory_alloc_pinned(contexts[0], kDataBytes, &pinned));
+  uint64_t hostAddress = 0;
+  ASSERT_SUCCESS(memory_property(pinned, "host_address", &hostAddress));
+  auto *host = reinterpret_cast<uint8_t *>(hostAddress);
+  std::fill(host, host + kDataBytes, 0xee);
+
+  uint64_t address = 0;
+  ASSERT_SUCCESS(memory_property(data[0], "address", &address));
+  M_driver_memory_t wrap = nullptr;
+  ASSERT_SUCCESS(memory_wrap(contexts[0], address, kDataBytes,
+                             /*owning=*/false, &wrap));
+  M_driver_memory_view wrapView{wrap, /*offset=*/0, kDataBytes};
+  EXPECT_SUCCESS(queue_copy_from_device(queues[0], host, &wrapView));
+  EXPECT_SUCCESS(memory_free_sync(contexts[0], wrap));
+  // A deferred copy lands by the next synchronize, not before.
+  EXPECT_EQ(0xee, host[0]);
+
+  EXPECT_SUCCESS(queue_synchronize(queues[0]));
+  EXPECT_EQ(written, std::vector<uint8_t>(host, host + kDataBytes));
+
+  EXPECT_SUCCESS(memory_free_pinned(contexts[0], pinned));
+  for (size_t rank = 0; rank < comms.size(); ++rank)
+    EXPECT_SUCCESS(memory_free_sync(contexts[rank], data[rank]));
+  for (M_driver_status_t finalized : DragonflyQshmem::onEachRank(
+           static_cast<uint32_t>(comms.size()),
+           [&](uint32_t rank) { return qshmem.finalize(comms[rank]); }))
+    EXPECT_EQ(M_DRIVER_STATUS_SUCCESS, finalized);
 }
 
 // A context finalizes the communicators and frees the symmetric buffers still

@@ -615,7 +615,9 @@ fn a_source_pins_only_the_pages_the_admission_copies() {
     let held = (0..8).filter(|p| peer.get(window, *p).is_some()).count();
     assert!(held > 2, "the source holds {held} window pages");
     let len = u32::try_from(t.len()).expect("len");
-    let copied = ps.sims[0].eng.peer_pages_copied(&keys, len, None, &peer);
+    let copied = ps.sims[0]
+        .eng
+        .peer_pages_copied(&keys, len, None, &peer, false);
     let on = |l| copied.iter().filter(|(leaf, _)| *leaf == l).count();
     assert_eq!((on(full), on(window)), (8, 2));
 }
@@ -1038,7 +1040,7 @@ fn an_import_never_copies_over_or_from_a_page_whose_copy_is_pending() {
 }
 
 #[test]
-fn an_import_copies_nothing_with_the_flag_off_or_in_a_recurrent_pool() {
+fn an_import_copies_nothing_with_the_flag_off() {
     let t = prompt(35, 6, 5);
     let first = prompt(35, 4, 3);
     let mut ps = two();
@@ -1046,34 +1048,41 @@ fn an_import_copies_nothing_with_the_flag_off_or_in_a_recurrent_pool() {
     seed(&mut ps, 1, &first);
     let a = import(&mut ps, 0, 1, &t);
     assert_eq!((a.cached_tokens, a.peer_copies.len()), (0, 0));
+}
 
-    // A rung's state travels with no transfer: no reuse, so no probe, and a
-    // presence handed in anyway claims nothing.
+/// In a recurrent pool an import copies a peer's paged pages and never a
+/// rung: the transfer writes the live rows, so the copied prefix need not end
+/// on one, and the peer's rungs stay where they are.
+#[test]
+fn an_import_into_a_recurrent_pool_copies_paged_pages_and_no_rung() {
     let ts = TestSpec::new()
         .full("kv", 1)
         .recurrent_pair("conv", 1, "state", 2);
     let mut ps = PeerSim::new(&ts, 40, 2);
     let t = prompt(36, 8, 5);
     seed(&mut ps, 1, &t);
-    assert!(!ps.sims[0].eng.import_reuse(true));
-    let a = import(&mut ps, 0, 1, &t);
-    assert_eq!((a.cached_tokens, a.peer_copies.len()), (0, 0));
     let keys = ps.sims[0].eng.chain_keys(&t, &[], 8);
     let engines: Vec<&Engine> = ps.sims.iter().map(|s| &s.eng).collect();
     let peer = probe_peers(&engines, 0, &keys);
-    let adm = Admit {
-        id: r(2),
-        tokens: &t,
-        media: &[],
-        through: t.len() as u32 - 1,
-        presence: None,
-        peer: Some(&peer),
-    };
-    let b = ps.sims[0]
+    assert!(
+        (1..=2).any(|l| (0..8).any(|p| peer.present(LeafId(l), p))),
+        "the peer holds rungs an import could have copied"
+    );
+    let len = u32::try_from(t.len()).expect("len");
+    let copied = ps.sims[0]
         .eng
-        .try_admit(&adm, AdmitCtx::import(true))
-        .unwrap();
-    assert_eq!((b.cached_tokens, b.peer_copies.len()), (0, 0));
+        .peer_pages_copied(&keys, len, None, &peer, true);
+    assert_eq!(copied.len(), 8);
+    assert!(copied.iter().all(|(leaf, _)| *leaf == KV));
+    let a = import(&mut ps, 0, 1, &t);
+    assert_eq!(a.cached_tokens, 8 * PAGE as u32);
+    assert_eq!(a.peer_copies.len(), 8);
+    assert!(a.peer_copies.iter().all(|c| c.leaf == KV));
+    let rec = &ps.sims[0].eng.request(r(1)).unwrap().rec[0];
+    assert!(rec.restore_from.is_none());
+    ps.apply_step(0);
+    ps.complete_fences();
+    ps.check().unwrap();
 }
 
 #[test]

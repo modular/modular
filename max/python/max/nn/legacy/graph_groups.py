@@ -28,7 +28,12 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 from max.graph import BufferType, TensorType, TensorValue
-from max.nn._graph_group import CollectiveRegions, EPPayload, GraphGroup
+from max.nn._graph_group import (
+    CollectiveRegions,
+    DebugOutputs,
+    EPPayload,
+    GraphGroup,
+)
 from typing_extensions import TypeVar
 
 __all__ = [
@@ -36,6 +41,7 @@ __all__ = [
     "BlockDiffusionGraphInputs",
     "CollectiveRegions",
     "ConvStates",
+    "DebugOutputs",
     "DecoderGraphInputs",
     "DecoderGraphScratch",
     "DecoderOutputs",
@@ -406,12 +412,13 @@ class Logits(GraphGroup[LogitsName, _TensorT]):
 
 
 class HiddenStates(GraphGroup[str, tuple[_TensorT, ...]]):
-    """Hidden states a decoder returns, keyed by the mode that selected them.
+    """Hidden states a decoder returns.
 
-    The group holds one entry. Its key is the decoder's
-    :class:`~max.nn.legacy.ReturnHiddenStates` value, such as ``"last"`` or
-    ``"all"``, and its value is a tuple of tensors, such as one per device
-    under ``"last_per_device"``. On a pipeline stage before the last,
+    A unified tail keys each entry by its tap's declaration, such as
+    ``"tap:layers=31:final_norm=1:rows=last:per_device=1"``, so a serving
+    engine reads a tap by what it carries rather than by a mode. A legacy
+    decoder keys its one entry by the mode's value, such as ``"last"`` or
+    ``"all"``. On a pipeline stage before the last,
     :func:`~max.pipelines.lib.pipeline_parallel.stage_outputs` keys the
     entry ``"stage_boundary"``, with the leaves of what the stage's decoder
     returned as its value.
@@ -420,7 +427,7 @@ class HiddenStates(GraphGroup[str, tuple[_TensorT, ...]]):
     kind = "hidden_states"
 
     def tensors(self) -> tuple[_TensorT, ...]:
-        """Returns the hidden states, whichever mode key they sit under.
+        """Returns the hidden states of a group with one entry.
 
         Returns:
             The tuple of tensors stored under the group's one key.

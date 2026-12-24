@@ -32,7 +32,7 @@ from qaic_max.sync import sync_threads
 from ._device import DRAGONFLY
 from .topk import _core_row_range
 from .utils import DoubleBufferState, DRAGONFLY_NUM_CORES
-from qaic_max.dma import DMAOps
+from qaic_max.dma import DMAOps, DMAPointer
 from .softmax.exp import pred
 from .softmax.reduce import reduce_add, reduce_tuple
 from .softmax.only_softmax import get_unroll_factor
@@ -388,8 +388,8 @@ def rms_norm_impl[
     multiply_before_cast: Bool = True,
 ](
     input_device_ddr: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
-    output_device_ddr: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
-    gamma_device_ddr: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    output_device_ddr: DMAPointer[Scalar[dtype], _],
+    gamma_device_ddr: DMAPointer[Scalar[dtype], _],
     num_rows: Int,
     length: Int,
     eps: Float32,
@@ -824,6 +824,7 @@ def _rms_norm_row_local_impl[
     multiply_before_cast: Bool = True,
     tile_rows_cap: Int = 0,
     has_norm1: Bool = True,
+    vtcm_tail_reserve_bytes: Int = 0,
 ](
     output: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     residual_output: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
@@ -879,9 +880,14 @@ def _rms_norm_row_local_impl[
     var g2_vtcm = vtcm.alloc(length)
     var scalar_vtcm = vtcm.alloc(1)
 
-    var region_stride = (
-        vtcm.remaining() // NUM_TILE_REGIONS // HVX_VECTOR_SIZE
-    ) * (HVX_VECTOR_SIZE // elem_size)
+    comptime assert (
+        vtcm_tail_reserve_bytes >= 0
+    ), "rms_norm row-local: the VTCM tail reserve cannot be negative"
+    var available = vtcm.remaining() - vtcm_tail_reserve_bytes
+    assert available >= 0, "rms_norm row-local: VTCM tail reserve is too large"
+    var region_stride = (available // NUM_TILE_REGIONS // HVX_VECTOR_SIZE) * (
+        HVX_VECTOR_SIZE // elem_size
+    )
 
     assert region_stride >= length, "rms_norm row-local: row too wide for VTCM"
 
@@ -1020,6 +1026,7 @@ def rms_norm_fused_residual_add_kernel[
     num_cores: Int,
     multiply_before_cast: Bool = True,
     tile_rows_cap: Int = 0,
+    vtcm_tail_reserve_bytes: Int = 0,
 ](
     output: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     residual_output: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
@@ -1039,6 +1046,7 @@ def rms_norm_fused_residual_add_kernel[
         num_cores=num_cores,
         multiply_before_cast=multiply_before_cast,
         tile_rows_cap=tile_rows_cap,
+        vtcm_tail_reserve_bytes=vtcm_tail_reserve_bytes,
     ](
         output,
         residual_output,
@@ -1217,6 +1225,7 @@ def rms_norm_fused_residual_scale_norm_kernel[
     num_cores: Int,
     multiply_before_cast: Bool = True,
     tile_rows_cap: Int = 0,
+    vtcm_tail_reserve_bytes: Int = 0,
 ](
     output: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     residual_output: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
@@ -1237,6 +1246,7 @@ def rms_norm_fused_residual_scale_norm_kernel[
         num_cores=num_cores,
         multiply_before_cast=multiply_before_cast,
         tile_rows_cap=tile_rows_cap,
+        vtcm_tail_reserve_bytes=vtcm_tail_reserve_bytes,
     ](
         output,
         residual_output,

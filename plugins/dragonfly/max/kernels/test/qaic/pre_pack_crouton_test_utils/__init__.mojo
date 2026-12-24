@@ -38,14 +38,17 @@ from qaic_max.qshim import (
 )
 from qaic_max.hmx import (
     QAicHMXDims,
-    hmx_sync_hvx_and_dma_threads,
-    hmx_sync_hvx_and_hmx_threads,
     HMX_ALIGNMENT,
 )
 from builtin_kernels.qaic.tile.hmx_crouton import (
     hmx_cm_matmul_rhs_to_crouton_16b,
     hmx_rm_matmul_rhs_to_crouton_16b,
 )
+from builtin_kernels.qaic.matmul.matmul_universal_impl import (
+    CONVERT_REPLICATION,
+    NUM_CROUTON_HVX,
+)
+from qaic_max.sync import sync_threads
 
 
 @inline(.always)
@@ -176,6 +179,9 @@ def pre_pack_crouton_b_npu_kernel[
     var nsp_id = Int(npu_core_idx())
     var thread_id = UInt32(npu_thread_idx())
 
+    # The HMX thread issues the DMAs, so every phase ends in a barrier over
+    # all threads: on AI200 the HMX and DMA threads differ, and the HVX+HMX
+    # and HVX+DMA barriers each leave one launched thread out.
     var hmx_tid = UInt32(hmx_thread_id())
     var is_hmx = thread_id == hmx_tid
 
@@ -226,7 +232,7 @@ def pre_pack_crouton_b_npu_kernel[
                 UInt32(nc_curr_tile * 2),  # dst stride = packed nc_curr
             )
             _ = qshim_udma_wait(h)
-        hmx_sync_hvx_and_dma_threads(thread_id)
+        sync_threads(thread_id)
 
         # Phase 2: HVX shuffle with per-tile bc_wt (y_dim=nc_curr_tile).
         var bc_wt_tile = QAicHMXDims(
@@ -236,14 +242,17 @@ def pre_pack_crouton_b_npu_kernel[
             d_dim=Int32(0),
             elem_size=Int32(0),
         )
-        if not is_hmx:
-            _ = hmx_rm_matmul_rhs_to_crouton_16b(
-                Bc_crouton_stage,
-                Bc_raw_stage,
-                Pointer(to=bc_wt_tile).unsafe_bitcast[UInt8](),
-                Int32(thread_id),
-            )
-        hmx_sync_hvx_and_hmx_threads(thread_id)
+        # The library's converter split: AI200's DMA thread is not an HVX
+        # shard, and its 8 HVX shards run on the first 4 threads.
+        if thread_id < UInt32(NUM_CROUTON_HVX):
+            comptime for rep in range(CONVERT_REPLICATION):
+                _ = hmx_rm_matmul_rhs_to_crouton_16b(
+                    Bc_crouton_stage,
+                    Bc_raw_stage,
+                    Pointer(to=bc_wt_tile).unsafe_bitcast[UInt8](),
+                    Int32(Int(thread_id) + rep * NUM_CROUTON_HVX),
+                )
+        sync_threads(thread_id)
 
         # Phase 3: linear DMA crouton (kc × nc_curr_tile) → B_dst slot start.
         if is_hmx:
@@ -259,7 +268,7 @@ def pre_pack_crouton_b_npu_kernel[
                 Pointer(to=status),
             )
             _ = qshim_udma_wait(h)
-        hmx_sync_hvx_and_dma_threads(thread_id)
+        sync_threads(thread_id)
 
         tile_id += num_cores
 
@@ -294,6 +303,9 @@ def pre_pack_crouton_b_transposed_npu_kernel[
     var nsp_id = Int(npu_core_idx())
     var thread_id = UInt32(npu_thread_idx())
 
+    # The HMX thread issues the DMAs, so every phase ends in a barrier over
+    # all threads: on AI200 the HMX and DMA threads differ, and the HVX+HMX
+    # and HVX+DMA barriers each leave one launched thread out.
     var hmx_tid = UInt32(hmx_thread_id())
     var is_hmx = thread_id == hmx_tid
 
@@ -345,7 +357,7 @@ def pre_pack_crouton_b_transposed_npu_kernel[
                 UInt32(kc * 2),
             )
             _ = qshim_udma_wait(h)
-        hmx_sync_hvx_and_dma_threads(thread_id)
+        sync_threads(thread_id)
 
         # Phase 1b: zero-fill rows [nc_curr_real, nc_curr_padded).
         # Single HVX thread (0) handles it via scalar stores — simple
@@ -356,8 +368,8 @@ def pre_pack_crouton_b_transposed_npu_kernel[
                 for r in range(nc_curr_real, nc_curr_padded):
                     var row_base = r * kc
                     for c in range(kc):
-                        pad_ptr[row_base + c] = Float16(0)
-        hmx_sync_hvx_and_hmx_threads(thread_id)
+                        pad_ptr.unsafe_offset(row_base + c)[] = Float16(0)
+        sync_threads(thread_id)
 
         # Phase 2: HVX cm shuffle with per-tile bc_wt (y_dim padded).
         var bc_wt_tile = QAicHMXDims(
@@ -367,14 +379,17 @@ def pre_pack_crouton_b_transposed_npu_kernel[
             d_dim=Int32(0),
             elem_size=Int32(0),
         )
-        if not is_hmx:
-            _ = hmx_cm_matmul_rhs_to_crouton_16b(
-                Bc_crouton_stage,
-                Bc_raw_stage,
-                Pointer(to=bc_wt_tile).unsafe_bitcast[UInt8](),
-                Int32(thread_id),
-            )
-        hmx_sync_hvx_and_hmx_threads(thread_id)
+        # The library's converter split: AI200's DMA thread is not an HVX
+        # shard, and its 8 HVX shards run on the first 4 threads.
+        if thread_id < UInt32(NUM_CROUTON_HVX):
+            comptime for rep in range(CONVERT_REPLICATION):
+                _ = hmx_cm_matmul_rhs_to_crouton_16b(
+                    Bc_crouton_stage,
+                    Bc_raw_stage,
+                    Pointer(to=bc_wt_tile).unsafe_bitcast[UInt8](),
+                    Int32(Int(thread_id) + rep * NUM_CROUTON_HVX),
+                )
+        sync_threads(thread_id)
 
         # Phase 3: linear DMA crouton (kc × nc_curr_padded) → B_dst.
         if is_hmx:
@@ -390,6 +405,6 @@ def pre_pack_crouton_b_transposed_npu_kernel[
                 Pointer(to=status),
             )
             _ = qshim_udma_wait(h)
-        hmx_sync_hvx_and_dma_threads(thread_id)
+        sync_threads(thread_id)
 
         tile_id += num_cores

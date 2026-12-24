@@ -98,7 +98,7 @@ def _publish_and_enter(
 ):
     """READY to every peer, then wait for every peer's READY."""
     var signals_any = signals.as_unsafe_any_origin()
-    header[_SP_HDR_A2A_PROGRESS] = _AR_PROGRESS_SLOT_PUBLISHED
+    header.unsafe_offset(_SP_HDR_A2A_PROGRESS)[] = _AR_PROGRESS_SLOT_PUBLISHED
     for p in range(n_pes):
         if p == pe:
             continue
@@ -108,13 +108,15 @@ def _publish_and_enter(
             QSHMEM_SIGNAL_SET,
             Int32(p),
         )
-        header[_SP_HDR_A2A_PROGRESS] = _AR_PROGRESS_READY_SENT_BASE + UInt32(p)
+        header.unsafe_offset(
+            _SP_HDR_A2A_PROGRESS
+        )[] = _AR_PROGRESS_READY_SENT_BASE + UInt32(p)
     for p in range(n_pes):
         if p == pe:
             continue
-        header[
+        header.unsafe_offset(
             _SP_HDR_A2A_PROGRESS
-        ] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
+        )[] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
         _qshmem_wait_until_retry(
             signals.unsafe_offset(
                 _SP_A2A_SIGNAL_READY_BASE + p
@@ -137,7 +139,9 @@ def _send_done(
         QSHMEM_SIGNAL_SET,
         Int32(p),
     )
-    header[_SP_HDR_A2A_PROGRESS] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(p)
+    header.unsafe_offset(
+        _SP_HDR_A2A_PROGRESS
+    )[] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(p)
 
 
 @inline(.always)
@@ -148,9 +152,9 @@ def _wait_all_done(
     for p in range(n_pes):
         if p == pe:
             continue
-        header[
+        header.unsafe_offset(
             _SP_HDR_A2A_PROGRESS
-        ] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
+        )[] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
         _qshmem_wait_until_retry(
             signals.unsafe_offset(
                 _SP_A2A_SIGNAL_DONE_BASE + p
@@ -158,7 +162,7 @@ def _wait_all_done(
             QSHMEM_CMP_GE,
             seq,
         )
-    header[_SP_HDR_A2A_PROGRESS] = _AR_PROGRESS_GETS_DONE
+    header.unsafe_offset(_SP_HDR_A2A_PROGRESS)[] = _AR_PROGRESS_GETS_DONE
 
 
 @inline(.always)
@@ -211,9 +215,9 @@ def qshmem_vision_rope_a2a_fwd_kernel(
 
     var seq: UInt32 = 0
     if is_lead:
-        seq = header[_SP_HDR_A2A_SEQ] + 1
-        header[_SP_HDR_A2A_SEQ] = seq
-        header[_SP_HDR_A2A_PROGRESS] = _AR_PROGRESS_ENTER
+        seq = header.unsafe_offset(_SP_HDR_A2A_SEQ)[] + 1
+        header.unsafe_offset(_SP_HDR_A2A_SEQ)[] = seq
+        header.unsafe_offset(_SP_HDR_A2A_PROGRESS)[] = _AR_PROGRESS_ENTER
 
     var in_bytes = align_up(5 * width * 2, HVX_VECTOR_SIZE)
     var cs_bytes = align_up(width * 2, HVX_VECTOR_SIZE)
@@ -365,7 +369,9 @@ def qshmem_vision_rope_a2a_fwd_kernel(
         var p = (pe + j) % n_pes
         var v = sp_valid_rows(p, rows_per_rank, total_rows)
         if v > 0:
-            header[_SP_HDR_A2A_PROGRESS] = _AR_PROGRESS_GET_BASE + UInt32(p)
+            header.unsafe_offset(
+                _SP_HDR_A2A_PROGRESS
+            )[] = _AR_PROGRESS_GET_BASE + UInt32(p)
             var landing = blocks.unsafe_offset(p * block_bytes)
             _sp_get_chunked(
                 landing,
@@ -397,7 +403,7 @@ def qshmem_vision_rope_a2a_fwd_kernel(
     if has_prev:
         for t in range(3):
             _wait(prev[t])
-    header[_SP_HDR_A2A_PROGRESS] = _AR_PROGRESS_DONE
+    header.unsafe_offset(_SP_HDR_A2A_PROGRESS)[] = _AR_PROGRESS_DONE
 
 
 @inline(.never)
@@ -424,9 +430,9 @@ def qshmem_vision_a2a_rev_kernel(
     var out_row_bytes = n_pes * row_bytes
     var my_rows = sp_valid_rows(pe, rows_per_rank, total_rows)
 
-    var seq = header[_SP_HDR_A2A_SEQ] + 1
-    header[_SP_HDR_A2A_SEQ] = seq
-    header[_SP_HDR_A2A_PROGRESS] = _AR_PROGRESS_ENTER
+    var seq = header.unsafe_offset(_SP_HDR_A2A_SEQ)[] + 1
+    header.unsafe_offset(_SP_HDR_A2A_SEQ)[] = seq
+    header.unsafe_offset(_SP_HDR_A2A_PROGRESS)[] = _AR_PROGRESS_ENTER
 
     var handles = Array[UInt32, _QSHMEM_AR_MAX_RANKS](fill=0)
     var pending = Array[Bool, _QSHMEM_AR_MAX_RANKS](fill=False)
@@ -467,7 +473,9 @@ def qshmem_vision_a2a_rev_kernel(
     for j in range(1, n_pes):
         var p = (pe + j) % n_pes
         if my_rows > 0:
-            header[_SP_HDR_A2A_PROGRESS] = _AR_PROGRESS_GET_BASE + UInt32(p)
+            header.unsafe_offset(
+                _SP_HDR_A2A_PROGRESS
+            )[] = _AR_PROGRESS_GET_BASE + UInt32(p)
             var landing = blocks.unsafe_offset(p * block_bytes)
             _sp_get_chunked(
                 landing,
@@ -497,13 +505,13 @@ def qshmem_vision_a2a_rev_kernel(
             i, SIMD[DType.uint8, HVX_VECTOR_SIZE](0)
         )
     for i in range(vec_bytes, tail_bytes):
-        tail[i] = 0
+        tail.unsafe_offset(i)[] = 0
 
     _wait_all_done(header, signals, seq, pe, n_pes)
     for p in range(n_pes):
         if pending[p]:
             _wait(handles[p])
-    header[_SP_HDR_A2A_PROGRESS] = _AR_PROGRESS_DONE
+    header.unsafe_offset(_SP_HDR_A2A_PROGRESS)[] = _AR_PROGRESS_DONE
 
 
 def _enqueue[

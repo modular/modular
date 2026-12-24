@@ -153,11 +153,11 @@ python3 max/kernels/test/gpu/fuzz/fuzz.py --target topk_topp_sampling_dist \
     --oracle ref --no-build --budget 24
 ```
 
-The sampler targets carry a dtype axis because speculative decoding runs them
-at both precisions: `float32` under `draft_proposal: argmax` and `bfloat16`
-under `draft_proposal: sampled`, which switches `sampling_logits_dtype` for the
-whole sampling path. The in-source default is `float32`, so the bfloat16 arm
-only gets covered when it is built explicitly.
+The sampler targets carry a dtype axis because models hand the samplers
+logits at both precisions: `bfloat16` from a bfloat16 head, and `float32`
+from a head that runs float32 math after its matmul, such as a softcap. The
+in-source default is `float32`, so the bfloat16 arm only gets covered when it
+is built explicitly.
 
 | Define          | Target                    | Effect                                    |
 |-----------------|---------------------------|-------------------------------------------|

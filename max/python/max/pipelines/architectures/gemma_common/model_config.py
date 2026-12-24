@@ -23,7 +23,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParamInterface, MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
+from max.nn.legacy.outputs import ReturnLogits, legacy_modes
 from max.nn.quant_config import QuantConfig
 from max.nn.rope_scaling import LinearScalingParams
 from max.pipelines.kv_cache import cache_dtype_for_encoding
@@ -46,7 +46,7 @@ from max.pipelines.modeling.config_enums import (
     supported_encoding_dtype,
 )
 from max.pipelines.weights.quant import parse_quant_config
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 
@@ -156,11 +156,11 @@ class Gemma3Config(
     """The resolved quantization encoding the model runs with."""
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """Retrieves the number of hidden layers from the HuggingFace configuration.
 
         Args:
-            huggingface_config: The HuggingFace model configuration object (:obj:`transformers.AutoConfig`).
+            huggingface_config: The HuggingFace model configuration object (:obj:`transformers.PreTrainedConfig`).
 
         Returns:
             The number of hidden layers specified in the configuration's text config.
@@ -170,7 +170,7 @@ class Gemma3Config(
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -229,7 +229,7 @@ class Gemma3Config(
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         max_seq_len: int,
     ) -> Self:
@@ -343,7 +343,7 @@ class Gemma3Config(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
         return_logits: ReturnLogits | ModelOutputConfig,
         quant_config: QuantConfig | None = None,
@@ -364,7 +364,9 @@ class Gemma3Config(
             quant_config: Scaled quantization configuration (optional).
         """
         if isinstance(return_logits, ModelOutputConfig):
-            return_logits = return_logits.return_logits
+            return_logits = legacy_modes(
+                return_logits.logit_row_kind, return_logits.taps
+            )[0]
             quant_config = parse_quant_config(
                 huggingface_config,
                 state_dict,

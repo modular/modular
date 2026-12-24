@@ -57,6 +57,12 @@ replay reads as its second output. The ring records and the fold contract
 are the unfused ops' own, so the rollback is unchanged; every other config
 keeps the four-launch chain, byte for byte.
 
+With in-forward checkpoints (:class:`KdaLayerCheckpoints`, when the cache
+declares the KDA leaves written) the plain forward's conv and ``kda_decode``
+run as their ``_checkpoint`` ops, which also write each requested window
+and state into a checkpoint row on every arm a batch can take. A verify
+writes none, so a speculative graph never declares them.
+
 Both gate-lower-bound arms are kept (not scoped out): the
 "original" arm (``gate_lower_bound is None``, the kernel's own per-head
 ``-exp(A_log) * softplus(pre)``) and the "safe" arm
@@ -81,9 +87,19 @@ from typing import NamedTuple
 from max import functional as F
 from max.driver import accelerator_architecture_name
 from max.dtype import DType
-from max.graph import BufferValue, Dim, TensorType, TensorValue, ops
+from max.graph import (
+    BufferValue,
+    DeviceRef,
+    Dim,
+    TensorType,
+    TensorValue,
+    ops,
+)
 from max.nn import Linear, Module
 from max.nn._graph_ops.state_space import gated_delta_conv1d_verify_fwd
+from max.nn._graph_ops.state_space.checkpoints import (
+    layer_checkpoint_operands,
+)
 from max.nn._graph_ops.state_space.kimi_delta import (
     STATE_LAYOUT,
     KdaGateMode,
@@ -150,7 +166,30 @@ def _kda_decode(
     pin_fma: bool,
     input_mode: str = "activated",
     activation_dtype: DType | None = None,
+    checkpoint_tokens: Tensor | None = None,
+    checkpoint_rows: Tensor | None = None,
+    checkpoint_layer: int | None = None,
 ) -> TensorValue:
+    """Runs ``kda_decode``, or ``kda_decode_checkpoint`` with checkpoints.
+
+    With ``checkpoint_tokens``, the leaf's whole ``checkpoint_rows`` table
+    and this layer's row of it, ``checkpoint_layer`` (see
+    :func:`~max.nn._graph_ops.state_space.checkpoints.layer_checkpoint_operands`),
+    the op also writes each requested row state, after the row's first ``t``
+    tokens, into its checkpoint row of ``state_pool``, on whichever arm the
+    batch takes; each ``t`` is a multiple of 32 below the row's length, or
+    the op traps.
+    """
+    row_ids = ops.cast(TensorValue(recurrent_row_id), DType.int32)
+    checkpoint_inputs = layer_checkpoint_operands(
+        "kda_decode",
+        None if checkpoint_tokens is None else TensorValue(checkpoint_tokens),
+        None if checkpoint_rows is None else TensorValue(checkpoint_rows),
+        None
+        if checkpoint_layer is None
+        else ops.constant(checkpoint_layer, DType.uint32, DeviceRef.CPU()),
+        row_ids.shape[0],
+    )
     values: list[TensorValue | BufferValue] = [
         TensorValue(q),
         TensorValue(k),
@@ -161,7 +200,8 @@ def _kda_decode(
         TensorValue(dt_bias),
         ops.cast(TensorValue(input_row_offsets), DType.int32),
         BufferValue(state_pool),
-        ops.cast(TensorValue(recurrent_row_id), DType.int32),
+        row_ids,
+        *checkpoint_inputs,
     ]
     # Under TP this runs once per device, so the output takes `q`'s device.
     local_out_type = TensorType(
@@ -187,7 +227,7 @@ def _kda_decode(
         parameters["input_mode"] = input_mode
         parameters["activation_dtype"] = activation_dtype
     out = ops.inplace_custom(
-        "kda_decode",
+        "kda_decode" + ("_checkpoint" if checkpoint_inputs else ""),
         device=TensorValue(q).device,
         values=values,
         out_types=[local_out_type],
@@ -476,9 +516,32 @@ class KdaVerifyBinding:
         self.captures = captures
 
 
-class KimiK3KDAAttention(
-    Module[[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor], Tensor]
-):
+class KdaLayerCheckpoints(NamedTuple):
+    """One KDA layer's in-forward checkpoint operands.
+
+    Present when the cache declares the KDA leaves
+    :class:`~max.nn.kv_cache.CheckpointWritten`
+    (:func:`~..state_cache.kda_in_forward_checkpoints`). Temporary, as that
+    declaration is: it exists while the recurrent kernels move to writing
+    checkpoints inside the forward.
+
+    The row tables are each leaf's whole ``[num_kda_layers, batch_size, C]``
+    table, which the ops read at ``layer``: a per-layer slice would cost a
+    copy launch per layer and step, decode steps included.
+    """
+
+    tokens: Tensor
+    """int32 ``[batch_size, C]`` token offsets into each row, ascending,
+    ``-1`` for none."""
+    conv_rows: Tensor
+    """uint32 conv pool rows that take each checkpoint's window."""
+    recurrent_rows: Tensor
+    """uint32 recurrent pool rows that take each checkpoint's state."""
+    layer: int
+    """This layer's row of ``conv_rows`` and ``recurrent_rows``."""
+
+
+class KimiK3KDAAttention(Module[..., Tensor]):
     """One KDA layer; see the module docstring."""
 
     def __init__(
@@ -761,6 +824,8 @@ class KimiK3KDAAttention(
         state_pool: Tensor,
         recurrent_row_id: Tensor,
         input_row_offsets: Tensor,
+        *,
+        checkpoints: KdaLayerCheckpoints | None = None,
     ) -> Tensor:
         """Runs the KDA attention over ``x``.
 
@@ -776,13 +841,29 @@ class KimiK3KDAAttention(
                 sequence.
             input_row_offsets: ``[batch_size + 1]`` exclusive prefix sums.
 
+            checkpoints: The step's in-forward checkpoints: the conv and the
+                recurrence also write each requested window and state into
+                its checkpoint row, on every arm a plain forward routes a
+                batch to.
+
             Under TP, both pools are sharded on axis 1 like the heads they hold.
             A verify's ring (``verify_binding``) is sharded the same way.
 
         Returns:
             ``[total_seq_len, hidden_size]``.
+
+        Raises:
+            ValueError: If ``checkpoints`` come with a verify binding: the
+                verify ops write none, so a speculative graph declares the
+                KDA leaves without them.
         """
         binding = self.verify_binding
+        if checkpoints is not None and binding is not None:
+            raise ValueError(
+                "Kimi K3 KDA: the verify ops write no in-forward checkpoints,"
+                " so a speculative graph must declare the KDA state without"
+                " them"
+            )
         total_seq_len = x.shape[0]
         inner = self.num_heads * self.head_dim
         mesh = self.q_proj.weight.mesh
@@ -829,7 +910,20 @@ class KimiK3KDAAttention(
         conv_weight = self._conv_weight()
         if binding is None:
             qkv = kimi_short_conv_qkv(
-                qkv, conv_weight, conv_pool, conv_row_id, input_row_offsets
+                qkv,
+                conv_weight,
+                conv_pool,
+                conv_row_id,
+                input_row_offsets,
+                checkpoint_tokens=None
+                if checkpoints is None
+                else checkpoints.tokens,
+                checkpoint_rows=None
+                if checkpoints is None
+                else checkpoints.conv_rows,
+                checkpoint_layer=None
+                if checkpoints is None
+                else checkpoints.layer,
             )
         else:
             conv_out, window = kimi_short_conv_qkv_verify(
@@ -958,6 +1052,15 @@ class KimiK3KDAAttention(
                 pin_fma=self.pin_fma,
                 input_mode="conv_raw" if fused_decode else "activated",
                 activation_dtype=x.dtype if fused_decode else None,
+                checkpoint_tokens=None
+                if checkpoints is None
+                else checkpoints.tokens,
+                checkpoint_rows=None
+                if checkpoints is None
+                else checkpoints.recurrent_rows,
+                checkpoint_layer=None
+                if checkpoints is None
+                else checkpoints.layer,
             )
         else:
             o = kda_verify_ring(

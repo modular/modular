@@ -1562,6 +1562,40 @@ def KGEN_StructFieldTypeByNameAttr : KGEN_ExprAttr<"StructFieldTypeByName",
 }
 
 //===----------------------------------------------------------------------===//
+// Struct field default reflection
+//===----------------------------------------------------------------------===//
+
+def KGEN_StructFieldHasDefaultAttr : KGEN_ExprAttr<"StructFieldHasDefault",
+    "struct_field_has_default",
+    [DeclareAttrInterfaceMethods<ContextuallyEvaluatedAttrInterface,
+                                 ["evaluateWithContext"]>]> {
+  let summary = "Check whether a struct field has a declared default.";
+  let parameters = (ins
+    "TypedAttr":$typeValue,
+    "TypedAttr":$fieldIndex,
+    AttributeSelfTypeParameter<"", "IntegerType">:$type
+  );
+  let assemblyFormat = "`<` custom<TypeParamValue>($typeValue) `,` $fieldIndex `>`";
+}
+
+def KGEN_StructFieldDefaultAttr : KGEN_ExprAttr<"StructFieldDefault",
+    "struct_field_default",
+    [DeclareAttrInterfaceMethods<ContextuallyEvaluatedAttrInterface,
+                                 ["evaluateWithContext"]>]> {
+  let summary = "Get a struct field's declared default.";
+  let description = [{
+    The default expression is evaluated with the parameters of the queried
+    struct. The field must have a declared default.
+  }];
+  let parameters = (ins
+    "TypedAttr":$typeValue,
+    "TypedAttr":$fieldIndex,
+    AttributeSelfTypeParameter<"", "Type">:$type
+  );
+  let assemblyFormat = "`<` custom<TypeParamValue>($typeValue) `,` $fieldIndex `>`";
+}
+
+//===----------------------------------------------------------------------===//
 // StructFieldOffsetByIndexAttr
 //===----------------------------------------------------------------------===//
 
@@ -2657,6 +2691,10 @@ def KGEN_PropositionChainAttr
     /// Whether `operand` is the constant that decides a chain of `kind`.
     static bool isDecidingConstant(PropositionChainKind kind,
                                    TypedAttr operand);
+
+    /// Rewrite `proposition` into the equivalent value-level `and`/`or`
+    /// operators, recursing through chains and negation.
+    static TypedAttr getLogicalForm(TypedAttr proposition);
   }];
 }
 
@@ -3608,7 +3646,8 @@ def KGEN_CastToBuiltinAttr : KGEN_ExprAttr<"CastToBuiltin", "cast_to_builtin"> {
 // SIMDAttr
 //===----------------------------------------------------------------------===//
 
-def KGEN_SIMDAttr : KGEN_ExprAttr<"SIMD", "simd"> {
+def KGEN_SIMDAttr : KGEN_ExprAttr<"SIMD", "simd",
+    [DeclareAttrInterfaceMethods<ParameterAttrInterface, ["isLessThan"]>]> {
   let summary = "A SIMD vector attribute.";
   let description = [{
     The `#kgen.simd` attribute represents a constant SIMD vector value. It
@@ -3646,9 +3685,15 @@ def KGEN_SIMDAttr : KGEN_ExprAttr<"SIMD", "simd"> {
                                         "SIMDType":$type), [{
       return get(ArrayRef(value), type);
     }]>,
-    AttrBuilderWithInferredContext<(ins "uint64_t":$intVal, "SIMDType":$type)>
+    AttrBuilderWithInferredContext<(ins "uint64_t":$intVal, "SIMDType":$type)>,
+    // Builds a SIMD of `values.size()` elements with the dtype of the values.
+    AttrBuilder<(ins "ArrayRef<DTypeValue>":$values), [{
+      assert(!values.empty() && "a SIMD attribute needs at least one value");
+      return get($_ctxt, values,
+                 SIMDType::get($_ctxt, values.size(),
+                               values.front().getDType()));
+    }]>
   ];
-
 
   let extraClassDeclaration = [{
     /// Create a "zero" value initialized to 0, 0.0, false, etc.  NOTE: This can
@@ -3658,6 +3703,9 @@ def KGEN_SIMDAttr : KGEN_ExprAttr<"SIMD", "simd"> {
 
     /// Create a bool scalar simd attr.
     static SIMDAttr getScalarBool(MLIRContext *ctx, bool value);
+
+    /// Create an index scalar simd attr.
+    static SIMDAttr getScalarIndex(MLIRContext *ctx, int64_t value);
 
     /// Returns true/false for the simd literal. It *asserts* the simd value has
     /// a scalar<bool> type.

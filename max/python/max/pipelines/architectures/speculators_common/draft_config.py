@@ -15,7 +15,7 @@
 A speculators DSpark checkpoint (such as
 ``RedHatAI/gemma-4-31B-it-speculator.dspark``) has no top-level
 ``model_type`` (MAX's raw-JSON config fallback wraps it in a
-``PretrainedConfig``), DSpark fields at the top level, and the llama-style
+``PreTrainedConfig``), DSpark fields at the top level, and the llama-style
 draft block geometry nested under ``transformer_layer_config``. Nothing here
 is model-specific — all geometry parses from the checkpoint config, so every
 unified speculators-DSpark architecture shares this module.
@@ -38,7 +38,7 @@ from max.pipelines.lib.config import (
     SpeculativeConfig,
 )
 from max.pipelines.speculative import artifact_draft_window
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 logger = logging.getLogger("max.pipelines")
@@ -476,7 +476,7 @@ class DSparkSpeculatorsDraftArchConfig:
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """Returns the checkpoint's ``max_position_embeddings``."""
@@ -497,7 +497,7 @@ class DSparkSpeculatorsDraftArchConfig:
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

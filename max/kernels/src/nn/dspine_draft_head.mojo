@@ -79,8 +79,8 @@ def batched_dot_fp32_gpu(
         var b_col = b_base.unsafe_offset(col * _k)
         var acc = Scalar[DType.float32](0)
         for ki in range(_k):
-            acc += a_row[ki] * b_col[ki]
-        c_base[row * _n + col] = acc
+            acc += a_row.unsafe_offset(ki)[] * b_col.unsafe_offset(ki)[]
+        c_base.unsafe_offset(row * _n + col)[] = acc
         t += stride
     launch_dependent_grids()
 

@@ -71,6 +71,7 @@ modular_py_binary(
         ":inference_server_harness",
         ":reasoning_parser_selection",
         requirement("click"),
+        requirement("huggingface-hub"),
         requirement("pydantic"),
         requirement("pyyaml"),
         "//max/python/max/_entrypoints:pipelines",

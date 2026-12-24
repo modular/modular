@@ -61,6 +61,32 @@ def test_cast() raises:
         SIMD[.bool, 4](False, True, False, True),
     )
 
+    # A cast to bool compares with zero, so 2 and 256 cast to True. The
+    # black_box calls keep the casts from folding at compile time.
+    assert_equal(
+        black_box(SIMD[.int32, 4](0, 2, 256, -1)).cast[.bool](),
+        SIMD[.bool, 4](False, True, True, True),
+    )
+    assert_equal(
+        black_box(SIMD[.uint8, 4](0, 2, 128, 255)).cast[.bool](),
+        SIMD[.bool, 4](False, True, True, True),
+    )
+    var n = nan[DType.float32]()
+    assert_equal(
+        black_box(SIMD[.float32, 4](-0.0, 0.5, n, -12)).cast[.bool](),
+        SIMD[.bool, 4](False, True, True, True),
+    )
+    assert_equal(
+        black_box(SIMD[.bool, 4](False, True, False, True)).cast[.float32](),
+        SIMD[.float32, 4](0, 1, 0, 1),
+    )
+    assert_equal(
+        black_box(SIMD[.bool, 4](False, True, False, True)).cast[.int8](),
+        SIMD[.int8, 4](0, 1, 0, 1),
+    )
+    comptime folded = SIMD[.int32, 4](0, 2, 256, -1).cast[.bool]()
+    assert_equal(folded, SIMD[.bool, 4](False, True, True, True))
+
     var b: UInt16 = 128
     assert_equal(Int(b.cast[.uint8]()), 128)
     assert_equal(Int(b.cast[.uint16]()), 128)
@@ -1682,6 +1708,53 @@ def test_reduce() raises:
             assert_equal(x4b.reduce_or[4](), x4b)
             assert_equal(x8b.reduce_or[8](), x8b)
             assert_equal(SIMD[.bool, 2](False, False).reduce_or(), False)
+
+            # reduce_min
+            x8b = SIMD[.bool, 8](
+                False, False, True, True, False, True, False, True
+            )
+            x4b = SIMD[.bool, 4](False, False, False, True)
+            x2b = SIMD[.bool, 2](False, False)
+            x1b = Scalar[.bool](False)
+            assert_equal(x8b.reduce_min(), x1b)
+            assert_equal(x4b.reduce_min(), x1b)
+            assert_equal(x2b.reduce_min(), x1b)
+            assert_equal(x1b.reduce_min(), x1b)
+            assert_equal(x8b.reduce_min[2](), x2b)
+            assert_equal(x4b.reduce_min[2](), x2b)
+            assert_equal(x2b.reduce_min[2](), x2b)
+            assert_equal(x8b.reduce_min[4](), x4b)
+            assert_equal(x4b.reduce_min[4](), x4b)
+            assert_equal(x8b.reduce_min[8](), x8b)
+            assert_equal(SIMD[.bool, 2](True, True).reduce_min(), True)
+
+            # reduce_max
+            x8b = SIMD[.bool, 8](
+                False, False, True, True, False, True, False, True
+            )
+            x4b = SIMD[.bool, 4](False, True, True, True)
+            x2b = SIMD[.bool, 2](True, True)
+            x1b = Scalar[.bool](True)
+            assert_equal(x8b.reduce_max(), x1b)
+            assert_equal(x4b.reduce_max(), x1b)
+            assert_equal(x2b.reduce_max(), x1b)
+            assert_equal(x1b.reduce_max(), x1b)
+            assert_equal(x8b.reduce_max[2](), x2b)
+            assert_equal(x4b.reduce_max[2](), x2b)
+            assert_equal(x2b.reduce_max[2](), x2b)
+            assert_equal(x8b.reduce_max[4](), x4b)
+            assert_equal(x4b.reduce_max[4](), x4b)
+            assert_equal(x8b.reduce_max[8](), x8b)
+            assert_equal(SIMD[.bool, 2](False, False).reduce_max(), False)
+
+            comptime comptime_min = SIMD[.bool, 4](
+                True, False, True, True
+            ).reduce_min()
+            comptime comptime_max = SIMD[.bool, 4](
+                False, True, False, False
+            ).reduce_max()
+            assert_equal(comptime_min, False)
+            assert_equal(comptime_max, True)
 
         comptime if dtype.is_integral():
             # reduce_and

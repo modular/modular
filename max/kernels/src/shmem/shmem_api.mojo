@@ -411,7 +411,7 @@ def shmem_n_pes() -> c_int:
 
 def shmem_malloc[
     dtype: DType
-](size: Int) raises -> MutPointer[Scalar[dtype], MutUntrackedOrigin]:
+](size: Int) raises -> MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]:
     """Collectively allocate symmetric memory.
 
     Parameters:
@@ -454,7 +454,7 @@ def shmem_malloc[
 def shmem_calloc[
     dtype: DType
 ](count: Int, size: Int = Int(size_of[dtype]())) raises -> MutPointer[
-    Scalar[dtype], MutUntrackedOrigin
+    Scalar[dtype], MutUnsafeUntrackedOrigin
 ]:
     """Collectively allocate a zeroed block of symmetric memory.
 
@@ -499,7 +499,7 @@ def shmem_calloc[
 
 def shmem_free[
     dtype: DType, //
-](ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin]):
+](ptr: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]):
     """Collectively deallocate symmetric memory.
 
     Parameters:

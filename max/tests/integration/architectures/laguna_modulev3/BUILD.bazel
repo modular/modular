@@ -6,21 +6,26 @@ package(default_visibility = [
     "//oss/modular/max/tests:__subpackages__",
 ])
 
+# The real checkpoint configs the config/shape tests read. Each belongs to one
+# target so they are not duplicated into several.
+filegroup(
+    name = "checkpoint_configs",
+    srcs = glob(["testdata/*.json"]),
+)
+
 modular_py_test(
     name = "laguna_modulev3",
     size = "medium",
     srcs = glob(
         ["test_*.py"],
-        exclude = [
-            "test_logits_parity*.py",
-            "test_moe_gate_gpu.py",
-        ],
+        exclude = ["test_moe_gate_gpu.py"],
     ),
-    data = ["//max/tests/integration/architectures/laguna:checkpoint_configs"],
+    data = [":checkpoint_configs"],
     imports = ["."],
-    # Importing max.pipelines.architectures.laguna pulls in the heavy
-    # max.pipelines import chain, which times out during pytest collection on
-    # contended macOS BuildBuddy workers; see the graph architecture's tests.
+    # Several tests compile small CPU graphs; the rest are pure-Python.
+    # Importing the architecture pulls in the heavy max.pipelines import
+    # chain, which times out during pytest collection on contended macOS
+    # BuildBuddy workers, so skip macOS.
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
         "//conditions:default": [],
@@ -29,40 +34,29 @@ modular_py_test(
         "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
-        "//max/python/max/engine",
         "//max/python/max/graph",
         "//max/python/max/nn",
         "//max/python/max/nn/kv_cache",
-        "//max/python/max/nn/legacy",
         "//max/python/max/pipelines/architectures",
-        "//max/python/max/pipelines/architectures/laguna",
         "//max/python/max/pipelines/architectures/laguna_modulev3",
         "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/weights",
         requirement("numpy"),
         requirement("torch"),
+        requirement("transformers"),
     ],
 )
 
 modular_py_library(
-    name = "laguna_parity",
+    name = "tiny_laguna",
     testonly = True,
-    srcs = ["laguna_parity.py"],
-    data = ["//max/tests/integration/architectures/laguna:checkpoint_configs"],
+    srcs = ["tiny_laguna.py"],
+    data = [":checkpoint_configs"],
     imports = ["."],
     deps = [
-        "//max/python/max:tree",
         "//max/python/max/driver",
-        "//max/python/max/engine",
         "//max/python/max/graph",
-        "//max/python/max/nn/kv_cache",
-        "//max/python/max/nn/legacy",
         "//max/python/max/pipelines/architectures",
-        "//max/python/max/pipelines/architectures/laguna",
-        "//max/python/max/pipelines/architectures/laguna_modulev3",
-        "//max/python/max/pipelines/lib",
-        "//max/tests/integration/test_common:mocks",
-        "//max/tests/integration/test_common:simple_kv_cache",
-        requirement("numpy"),
         requirement("torch"),
     ],
 )
@@ -70,10 +64,7 @@ modular_py_library(
 modular_py_test(
     name = "laguna_modulev3_gpu",
     size = "large",
-    srcs = [
-        "test_logits_parity.py",
-        "test_moe_gate_gpu.py",
-    ],
+    srcs = ["test_moe_gate_gpu.py"],
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },
@@ -85,7 +76,6 @@ modular_py_test(
     precompile_mefs = True,
     tags = ["gpu"],
     deps = [
-        ":laguna_parity",
         "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
@@ -93,19 +83,4 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/laguna_modulev3",
         requirement("torch"),
     ],
-)
-
-modular_py_test(
-    name = "laguna_modulev3_nvfp4_gpu",
-    size = "large",
-    srcs = ["test_logits_parity_nvfp4.py"],
-    exec_properties = {
-        "test.resources:gpu-memory": "8",
-    },
-    # The NVFP4 grouped MoE matmul is SM100-only.
-    gpu_constraints = ["//:b200_gpu"],
-    imports = ["."],
-    precompile_mefs = True,
-    tags = ["gpu"],
-    deps = [":laguna_parity"],
 )

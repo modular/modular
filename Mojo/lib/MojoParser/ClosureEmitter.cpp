@@ -121,7 +121,7 @@ static LogicalResult emitForwardingCall(ImplicitLocOpBuilder &builder,
   }
 
   ExprDest dest(EC_ReturnValue);
-  if (!calleeSig.isAsync() && calleeSig.hasMemoryOnlyResult())
+  if (calleeSig.hasMemoryOnlyResult())
     dest = ExprDest(MLValue(arguments.back()), EC_ReturnValue);
 
   SyntheticNode syntheticExpr(declScope.getLoc());
@@ -165,30 +165,18 @@ static LogicalResult emitForwardingCall(ImplicitLocOpBuilder &builder,
   // surfaces as a failed call with the matcher's diagnostic -- propagate.
   if (!callResult)
     return failure();
-  if (!calleeSig.isAsync()) {
-    Value ret;
-    if (auto regRet = callResult.getIfSRValue()) {
-      ret = regRet;
-      if (ret.getType() != resultType)
-        ret = RebindOp::create(builder, resultType, regRet);
-    } else if (calleeSig.isRefResult()) {
-      ret = callResult.getIfMLValue();
-      assert(ret); // We must be forwarding a MLValue.
-    }
 
-    IREmitter::emitNormalReturn(builder, ret);
-    return success();
+  Value ret;
+  if (auto regRet = callResult.getIfSRValue()) {
+    ret = regRet;
+    if (ret.getType() != resultType)
+      ret = RebindOp::create(builder, resultType, regRet);
+  } else if (calleeSig.isRefResult()) {
+    ret = callResult.getIfMLValue();
+    assert(ret); // We must be forwarding a MLValue.
   }
 
-  // Handle async calls.
-  ExprDest awaitDest(MLValue(arguments.back()), EC_SynthesizedMethod);
-  if (!emitter.emitNamedMethodCall(
-          "__await__",
-          CallOperands(CallSyntax::kMethodCallSynthetic, &syntheticExpr,
-                       std::move(awaitDest), {{callResult, &syntheticExpr}})))
-    return failure();
-
-  IREmitter::emitNormalReturn(builder);
+  IREmitter::emitNormalReturn(builder, ret);
   return success();
 }
 
@@ -444,7 +432,7 @@ addClosureSelfArgToFunctionSignature(Type closureType, ArgConvention convention,
       ctx, oldFnMetadata.getNumImplicitOriginDecls(),
       oldFnMetadata.getCaptureOrigins(),
       oldFnMetadata.getDefinesInteriorOrigins(),
-      oldFnMetadata.getNestedOriginAccess(), oldFnMetadata.getAccessSets());
+      oldFnMetadata.getNestedOriginAccessExpr(), oldFnMetadata.getAccessSets());
   return FuncTypeGeneratorType::get(
       sig.getInputParamTypes(),
       FunctionType::get(ctx, signatureInputs, sig.getResults()), argConventions,
@@ -924,7 +912,7 @@ static FnTypeGeneratorType prependImplicitOriginDecl(FnTypeGeneratorType sig) {
   FnOriginMetadataAttr newMeta = FnOriginMetadataAttr::get(
       sig.getContext(), oldMeta.getNumImplicitOriginDecls() + 1,
       oldMeta.getCaptureOrigins(), oldMeta.getDefinesInteriorOrigins(),
-      oldMeta.getNestedOriginAccess(), oldMeta.getAccessSets());
+      oldMeta.getNestedOriginAccessExpr(), oldMeta.getAccessSets());
   return FnTypeGeneratorType::get(sig.getInputParamTypes(), sig.getValues(),
                                   sig.getArgConventions(), sig.getFnEffects(),
                                   newMeta, sig.getParamListAttrs(),

@@ -27,9 +27,9 @@ from std.memory import unsafe_stack_allocation
 
 
 def convolution_tiled_2D_const_mem_kernel(
-    N: ImmPointer[Float32, ImmUntrackedOrigin],
-    F: ImmPointer[Float32, ImmUntrackedOrigin],
-    P: MutPointer[Float32, MutUntrackedOrigin],
+    N: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    F: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    P: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     width_dev: Int32,
     height_dev: Int32,
 ):
@@ -65,9 +65,11 @@ def convolution_tiled_2D_const_mem_kernel(
     var ty = thread_idx.y
 
     if row >= 0 and row < height and col >= 0 and col < width:
-        N_s[ty * IN_TILE_DIM + tx] = N[row * width + col]
+        N_s.unsafe_offset(ty * IN_TILE_DIM + tx)[] = N.unsafe_offset(
+            row * width + col
+        )[]
     else:
-        N_s[ty * IN_TILE_DIM + tx] = Float32(0.0)
+        N_s.unsafe_offset(ty * IN_TILE_DIM + tx)[] = Float32(0.0)
 
     barrier()
 
@@ -89,9 +91,12 @@ def convolution_tiled_2D_const_mem_kernel(
                     var tile_idx = (tileRow + fRow) * IN_TILE_DIM + (
                         tileCol + fCol
                     )
-                    Pvalue += F[fRow * FILTER_WIDTH + fCol] * N_s[tile_idx]
+                    Pvalue += (
+                        F.unsafe_offset(fRow * FILTER_WIDTH + fCol)[]
+                        * N_s.unsafe_offset(tile_idx)[]
+                    )
 
-            P[row * width + col] = Pvalue
+            P.unsafe_offset(row * width + col)[] = Pvalue
 
 
 def convolution_tiled_2d_const_mem(
@@ -175,15 +180,16 @@ def cpu_2d_conv(
     """
     for row, col in product(range(height), range(width)):
         var out = row * width + col
-        outarr[out] = 0.0
+        outarr.unsafe_offset(out)[] = 0.0
         for dr, dc in product(range(-r, r + 1), range(-r, r + 1)):
             var nr = row + dr
             var fr = dr + r
             var nc = col + dc
             var fc = dc + r
             if 0 <= nr and nr < height and 0 <= nc and nc < width:
-                outarr[out] += (
-                    h_filter[fr * filter_width + fc] * inarr[nr * width + nc]
+                outarr.unsafe_offset(out)[] += (
+                    h_filter.unsafe_offset(fr * filter_width + fc)[]
+                    * inarr.unsafe_offset(nr * width + nc)[]
                 )
 
 

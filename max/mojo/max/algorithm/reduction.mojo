@@ -431,10 +431,7 @@ def reduce[
 
 
 @inline(.always)
-def _simd_max[
-    dtype: DType,
-    simd_width: SIMDLength,
-](x: SIMD[dtype, simd_width]) -> Scalar[dtype]:
+def _simd_max[dtype: DType](x: SIMD[dtype, _]) -> Scalar[dtype]:
     """Computes the max element in a simd vector and is
     compatible with the function signature expected by reduce_fn in reduce."""
     return x.reduce_max()
@@ -513,9 +510,7 @@ def min[dtype: DType](src: Span[Scalar[dtype], _]) raises -> Scalar[dtype]:
 
 
 @inline(.always)
-def _simd_sum[
-    dtype: DType, simd_width: SIMDLength
-](x: SIMD[dtype, simd_width]) -> Scalar[dtype]:
+def _simd_sum[dtype: DType](x: SIMD[dtype, _]) -> Scalar[dtype]:
     """Computes the sum of elements in a simd vector and is
     compatible with the function signature expected by reduce_fn in reduce."""
     return x.reduce_add()

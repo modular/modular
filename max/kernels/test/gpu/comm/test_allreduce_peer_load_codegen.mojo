@@ -25,7 +25,8 @@ from std.testing import assert_equal
 from comm.allreduce import _load_peers_rotated
 from max.gpu import thread_idx
 from max.gpu.sync import barrier
-from max.gpu.host.compile import _compile_code, get_gpu_target
+from max.gpu.host.compile import _compile_code
+from max.gpu.host.info import MI355X
 
 comptime NGPUS = 8
 comptime WIDTH = 8
@@ -34,14 +35,14 @@ comptime WIDTH = 8
 comptime PEER_STRIDE = 256
 comptime PEER_STRIDE_BYTES = PEER_STRIDE * 2
 
-comptime PeerPtr = ImmPointer[BFloat16, ImmUntrackedOrigin]
+comptime PeerPtr = ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin]
 
 
 def rotated_peer_sum[
     start: Int
 ](
     peer_bases: Array[PeerPtr, NGPUS],
-    dst: MutPointer[Float32, MutUntrackedOrigin],
+    dst: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     var peers = Array[PeerPtr, NGPUS](
         fill_with_unrolled=lambda [i](): peer_bases[i].unsafe_offset(
@@ -91,9 +92,7 @@ def _peer_load_order(asm: String) raises -> List[Int]:
 
 
 def test_rotated_issue_order[start: Int]() raises:
-    var asm = _compile_code[
-        rotated_peer_sum[start], target=get_gpu_target["mi355x"]()
-    ]().asm
+    var asm = _compile_code[rotated_peer_sum[start], target=MI355X]().asm
     var order = _peer_load_order(asm)
     assert_equal(len(order), NGPUS, String("peer loads:\n", asm))
     for i in range(NGPUS):

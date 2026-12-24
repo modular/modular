@@ -38,7 +38,7 @@ use engine_core::{
     phase,
     phase::Phase,
     pipeline_artifact::{CaptureConfig, HostInputMode},
-    ready_batch::SpecStepPlan,
+    ready_batch::{LogitRowsBuffer, SpecStepPlan, StagedRows},
     watermark::{StepInput, WatermarkBinding, WatermarkLayout},
 };
 use engine_kv::{InputSource, KvInput};
@@ -109,6 +109,12 @@ pub struct PlannedInputSet {
     /// the width the step verifies, so its drafts, bitmask and distributions
     /// stage K wide.
     per_row_width: Option<usize>,
+    /// The rows the artifact declares its head gathers, `None` when the
+    /// graph gathers none.
+    row_kind: Option<StagedRows>,
+    /// The rows gathered for the next step, sized at load from the slot's
+    /// bound so the fill never allocates.
+    logit_rows: LogitRowsBuffer,
 }
 
 /// The records a step aligned to a captured shape stages on every replica,
@@ -147,7 +153,7 @@ struct Input {
 enum Store {
     /// Wired once at load. `Some` when this set owns the buffer (a signal
     /// buffer); the EP counters belong to the EP handshake.
-    Fixed(#[allow(dead_code)] Option<TensorHandle>),
+    Fixed(Option<TensorHandle>),
     /// A view of the unified KV arena, wired at load and again when the
     /// arena moves ([`PlannedInputSet::rewire_kv`]).
     Kv(KvView),
@@ -679,6 +685,17 @@ impl PlannedInputSet {
         let per_row_width = (inputs.iter())
             .find(|input| input.field == Field::DraftScores)
             .map(|input| input.static_width);
+        // Sized once here: a step's row fill reuses this allocation.
+        // `all` is refused at boot; the conversion keeps staging unable to meet it.
+        let row_kind = plan
+            .row_kind
+            .map(StagedRows::try_from)
+            .transpose()
+            .map_err(String::from)?;
+        let logit_rows_bound = (plan.inputs.iter())
+            .find(|slot| slot.field == Field::LogitRows)
+            .and_then(|slot| slot.max_shape.as_deref())
+            .map_or(0, elements);
         Ok(Self {
             map,
             stager,
@@ -694,6 +711,8 @@ impl PlannedInputSet {
             lookback_depth,
             in_flight: Vec::new(),
             per_row_width,
+            row_kind,
+            logit_rows: LogitRowsBuffer::with_capacity(logit_rows_bound),
         })
     }
 
@@ -1058,6 +1077,18 @@ impl PlannedInputSet {
         wired.clear();
     }
 
+    /// The decoder's signal buffers in slot order, which is device order:
+    /// the ones a broadcasting overlap feed takes after its replica bounds.
+    pub(crate) fn feed_signals(&self) -> Vec<&TensorHandle> {
+        (self.inputs.iter())
+            .filter(|input| input.field == Field::Signal)
+            .filter_map(|input| match &input.store {
+                Store::Fixed(tensor) => tensor.as_ref(),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The staged buffers the overlap feed writes through: the token input
     /// and a fused graph's draft input on device 0, then the draft scores a
     /// per-row verify's plan declares, then each cache-length input
@@ -1211,6 +1242,8 @@ impl PlannedInputSet {
             lookback_depth,
             in_flight,
             per_row_width,
+            row_kind,
+            logit_rows,
             ..
         } = self;
         let trims = (inputs.iter()).any(|input| input.field == Field::ReplaySkip);
@@ -1231,6 +1264,13 @@ impl PlannedInputSet {
         let mut staged_now: SmallVec<[usize; 16]> = SmallVec::new();
         let mut fill = None;
         let sampling = row_sampling(inputs, batch);
+        let step = StepStaging {
+            records,
+            at_shape: at_shape.as_ref(),
+            derived,
+            drafts_width,
+            per_row_graph: per_row_width.is_some(),
+        };
         {
             let mut st = stager.begin(rt);
             for (n, input) in inputs.iter().enumerate() {
@@ -1253,20 +1293,13 @@ impl PlannedInputSet {
                     continue;
                 }
                 let _phase = phase_of(input.field);
-                if let Some(Staged { shape, bytes }) = stage(
-                    input,
-                    batch,
-                    unified,
-                    sampling.as_ref(),
-                    &StepStaging {
-                        records,
-                        at_shape: at_shape.as_ref(),
-                        derived,
-                        drafts_width,
-                        per_row_graph: per_row_width.is_some(),
-                    },
-                )
-                .map(|staged| pinned(pins, input.slot, staged))
+                let staged = if input.field == Field::LogitRows {
+                    Some(stage_logit_rows(batch, *row_kind, logit_rows))
+                } else {
+                    stage(input, batch, unified, sampling.as_ref(), &step)
+                };
+                if let Some(Staged { shape, bytes }) =
+                    staged.map(|staged| pinned(pins, input.slot, staged))
                     && !matches!(bytes, Bytes::Empty)
                 {
                     st.put_bytes(input.slot, &shape, bytes.as_slice());
@@ -1303,19 +1336,12 @@ impl PlannedInputSet {
                 }
                 Store::Host { .. } => {
                     let _phase = phase_of(input.field);
-                    if let Some(staged) = stage(
-                        input,
-                        batch,
-                        unified,
-                        sampling.as_ref(),
-                        &StepStaging {
-                            records,
-                            at_shape: at_shape.as_ref(),
-                            derived,
-                            drafts_width,
-                            per_row_graph: per_row_width.is_some(),
-                        },
-                    ) {
+                    let staged = if input.field == Field::LogitRows {
+                        Some(stage_logit_rows(batch, *row_kind, logit_rows))
+                    } else {
+                        stage(input, batch, unified, sampling.as_ref(), &step)
+                    };
+                    if let Some(staged) = staged {
                         input.write_host(rt, map, pinned(pins, input.slot, staged));
                     }
                 }
@@ -1640,6 +1666,10 @@ impl ShapeTarget for PlannedForward<'_> {
 impl OverlapForward for PlannedForward<'_> {
     fn feed_destinations(&self) -> Option<Vec<&TensorHandle>> {
         self.inputs.feed_destinations()
+    }
+
+    fn feed_signals(&self) -> Vec<&TensorHandle> {
+        self.inputs.feed_signals()
     }
 
     fn launch(
@@ -2067,6 +2097,20 @@ struct StepStaging<'a> {
     per_row_graph: bool,
 }
 
+/// The rows `batch`'s head gathers, filled into the set's reused buffer.
+fn stage_logit_rows<'a>(
+    batch: &ReadyBatch,
+    kind: Option<StagedRows>,
+    rows: &'a mut LogitRowsBuffer,
+) -> Staged<'a> {
+    let kind = kind.expect("a plan with a logit_rows input records its kind");
+    let rows = rows.fill(batch, kind, batch.spec_plan.verify_width() + 1);
+    Staged {
+        shape: SmallVec::from_slice(&[i64::try_from(rows.len()).expect("row count fits i64")]),
+        bytes: Bytes::Borrowed(as_bytes(rows)),
+    }
+}
+
 /// The bytes `input` takes for `batch`, or `None` for a slot wired once.
 /// `sampling` holds the batch's rows' sampling, for a plan that takes it.
 // One arm per field of the table; splitting it would scatter the table.
@@ -2241,6 +2285,8 @@ fn stage<'a>(
             one(le(&[batch.spec_plan.verify_width() as i64 + 1]), 1)
         }
         Field::ReturnNLogits => one(le(&[batch.return_n_logits()]), 1),
+        // The row gather fills the set's reused buffer outside this table.
+        Field::LogitRows => unreachable!("the row gather fills the set's reused buffer"),
         Field::DataParallelSplits if splits.is_empty() => one(le(&[0i64, rows]), 2),
         Field::DataParallelSplits => {
             let bounds: SmallVec<[i64; 9]> = splits.iter().map(|&s| s as i64).collect();
@@ -2539,6 +2585,7 @@ fn stage<'a>(
         | Field::AllHiddenStates
         | Field::AllNormalizedHiddenStates
         | Field::SelectedLayerHiddenStates
+        | Field::HiddenStateTap
         | Field::StageBoundaryOutputs
         | Field::ConvStates
         | Field::SparseIndexRows
@@ -2549,7 +2596,8 @@ fn stage<'a>(
         | Field::NextDraftScores
         | Field::VerifyLengths
         | Field::NextDraftProbs
-        | Field::NextWatermarkState => unreachable!("an output field in an input plan"),
+        | Field::NextWatermarkState
+        | Field::DebugOutput => unreachable!("an output field in an input plan"),
         // The previous step's draft scores, staged at the width the export
         // fixed; a step without a carrier stages zeros at that width.
         Field::DraftScores => {
@@ -3008,6 +3056,7 @@ mod tests {
             PipelineArtifact,
             test_support::{graphs, temp_artifact, write_artifact},
         },
+        ready_batch::{LogitRows, SpecStepPlan},
         test_util::FakeBridge,
     };
     use engine_kv::{LayoutBounds, UnifiedKvCache};
@@ -4047,23 +4096,46 @@ mod tests {
         n_devices: usize,
         data_parallel_degree: usize,
     ) -> (DecoderPlan, FakeBridge, UnifiedKv) {
+        // Offsets carry one more entry than the batch; a plain decoder's LAST
+        // rows are bounded by the batch.
+        let bound = |name: &str| {
+            if name == "input_row_offsets_len" {
+                17
+            } else {
+                16
+            }
+        };
         let dims = engine_batch::tree::leaves(tree)
             .into_iter()
             .flat_map(|(_, tensor)| tensor.shape.iter())
             .filter_map(|dim| match dim {
-                engine_batch::Dim::Symbolic(name) => Some((name.clone(), 16)),
+                engine_batch::Dim::Symbolic(name) => Some((name.clone(), bound(name))),
                 engine_batch::Dim::Static(_) => None,
             })
             .collect();
-        let plan = DecoderPlan::new(
+        staging_fixture_bounded(tree, &dims, caches, n_devices, data_parallel_degree, None)
+    }
+
+    /// [`staging_fixture_on`] with the per-step dim bounds an export
+    /// declares, and the logit rows it declares if the graph gathers any.
+    fn staging_fixture_bounded(
+        tree: &Node,
+        dims: &std::collections::BTreeMap<String, i64>,
+        caches: &serde_json::Value,
+        n_devices: usize,
+        data_parallel_degree: usize,
+        logit_rows: Option<LogitRows>,
+    ) -> (DecoderPlan, FakeBridge, UnifiedKv) {
+        let plan = DecoderPlan::gathering(
             tree,
             None,
-            &dims,
+            dims,
             &Resources {
                 data_parallel_degree,
                 n_devices,
                 compute: engine_batch::Compute::Gpus,
             },
+            logit_rows,
         )
         .expect("plan");
         let dir = write_artifact(
@@ -4084,7 +4156,6 @@ mod tests {
                 draft_query_len: 0,
             },
             256 << 20,
-            FakeBridge::SM_COUNT,
         )
         .expect("cache");
         let mut rt = FakeBridge::new().with_completion_flags().with_host_pads();
@@ -4363,7 +4434,7 @@ mod tests {
             {"name": "batch", "kind": "ragged_batch", "children": [
                 {"name": "tokens", "dtype": ids, "shape": ["total_seq_len"], "device": "gpu:0"},
                 {"name": "row_offsets", "dtype": "uint32", "shape": ["batch_size"], "device": "gpu:0"},
-                {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+                {"name": "return_n_logits", "dtype": "int64", "shape": ["return_n_logits"], "device": "cpu:0"}
             ]},
             {"name": "spec", "kind": "spec_decode", "children": [
                 {"name": "draft_tokens", "dtype": ids, "shape": ["batch_size", 2], "device": "gpu:0"},
@@ -4522,7 +4593,7 @@ mod tests {
             {"name": "batch", "kind": "ragged_batch", "children": [
                 {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
                 {"name": "row_offsets", "dtype": "uint32", "shape": ["batch_size"], "device": "gpu:0"},
-                {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+                {"name": "return_n_logits", "dtype": "int64", "shape": ["return_n_logits"], "device": "cpu:0"}
             ]},
             {"name": "spec", "kind": "spec_decode", "children": [
                 {"name": "draft_tokens", "dtype": "int64", "shape": ["batch_size", K], "device": "gpu:0"},
@@ -4575,6 +4646,108 @@ mod tests {
         (ids, shape)
     }
 
+    /// A fixture whose only input of interest is a VERIFY export's
+    /// `logit_rows` leaf on `device`, bounded at 9 rows.
+    fn logit_rows_fixture(device: &str) -> (PlannedInputSet, FakeBridge) {
+        let tree: Node = serde_json::from_value(serde_json::json!([
+            {"name": "batch", "kind": "ragged_batch", "children": [
+                {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "cpu:0"},
+                {"name": "row_offsets", "dtype": "uint32", "shape": ["input_row_offsets_len"], "device": "cpu:0"},
+                {"name": "logit_rows", "dtype": "int32", "shape": ["logit_rows"], "device": device}
+            ]}
+        ]))
+        .expect("tree");
+        let dims = std::collections::BTreeMap::from([
+            ("total_seq_len".to_string(), 64),
+            ("input_row_offsets_len".to_string(), 4),
+            ("logit_rows".to_string(), 9),
+        ]);
+        let (plan, mut rt, kv) = staging_fixture_bounded(
+            &tree,
+            &dims,
+            &serde_json::json!([]),
+            1,
+            1,
+            Some(LogitRows::Verify),
+        );
+        let set = PlannedInputSet::new(8, 0, &plan, &mut rt, &kv, None, false).expect("set");
+        (set, rt)
+    }
+
+    /// Updates the set with a verify step of width `k` over a batch of one
+    /// request per row offset and returns the staged `logit_rows`.
+    fn staged_logit_rows(
+        set: &mut PlannedInputSet,
+        rt: &mut FakeBridge,
+        row_offsets: &[u32],
+        k: usize,
+    ) -> Vec<u8> {
+        update_with_verify_step(set, rt, row_offsets, k);
+        set.host_bytes(Field::LogitRows)
+            .expect("the graph declares the rows")
+            .to_vec()
+    }
+
+    fn update_with_verify_step(
+        set: &mut PlannedInputSet,
+        rt: &mut FakeBridge,
+        row_offsets: &[u32],
+        k: usize,
+    ) {
+        let mut batch = ReadyBatch {
+            row_offsets: row_offsets.iter().copied().collect(),
+            spec_plan: SpecStepPlan::Verify { k },
+            ..ReadyBatch::default()
+        };
+        for id in 1..row_offsets.len() as u64 {
+            batch.sequences.push(engine_core::SequenceInfo {
+                id: engine_core::RequestId(id),
+                ..Default::default()
+            });
+        }
+        set.update(rt, &batch);
+    }
+
+    /// The recorded kind, not the `logit_rows` bound, picks the rows staged,
+    /// laid out as MAX's `build_logit_rows` does, into one buffer the set
+    /// sized at load: a narrower step rewrites the front and keeps the
+    /// allocation.
+    #[test]
+    fn the_recorded_kind_fills_one_set_owned_buffer() {
+        let (mut set, mut rt) = logit_rows_fixture("cpu:0");
+        assert_eq!(set.logit_rows.capacity(), 9, "sized from the slot's bound");
+        let rows = staged_logit_rows(&mut set, &mut rt, &[0, 2, 5, 6], 2);
+        assert_eq!(&rows[..36], le(&[1i32, 0, 1, 2, 3, 4, 5, 5, 5]).as_slice());
+        let rows = staged_logit_rows(&mut set, &mut rt, &[0, 1, 2], 1);
+        assert_eq!(&rows[..16], le(&[0i32, 0, 1, 1]).as_slice());
+        assert_eq!(set.logit_rows.capacity(), 9, "the fill kept the allocation");
+    }
+
+    /// The production layout, a device input, stages the same rows into the
+    /// stager and sizes the buffer from the slot's bound at load.
+    #[test]
+    fn a_device_logit_rows_input_stages_the_rows_into_the_stager() {
+        let (mut set, mut rt) = logit_rows_fixture("gpu:0");
+        update_with_verify_step(&mut set, &mut rt, &[0, 2, 5, 6], 2);
+        let (slot, device) = {
+            let input = (set.inputs.iter())
+                .find(|input| input.field == Field::LogitRows)
+                .expect("the graph declares the rows");
+            let Store::Staged { device, .. } = &input.store else {
+                panic!("the rows are a device input");
+            };
+            (input.staged_slot, *device)
+        };
+        let view = set
+            .stager
+            .staged_view(slot, device)
+            .expect("the rows staged a view");
+        assert_eq!(
+            &rt.device_bytes(view)[..36],
+            le(&[1i32, 0, 1, 2, 3, 4, 5, 5, 5]).as_slice()
+        );
+    }
+
     /// A per-row graph binds the export's K-wide drafts on a context step
     /// too, zeroed: its producer reads K + 1 logits rows per request
     /// whatever the step verifies, so a zero-width staging would rebind its
@@ -4615,7 +4788,7 @@ mod tests {
         let budget = set
             .host_bytes(Field::ReturnNLogits)
             .expect("the graph declares the budget");
-        assert_eq!(budget, 1_i64.to_le_bytes());
+        assert_eq!(&budget[..8], 1_i64.to_le_bytes());
     }
 
     /// A per-row verify step at a narrowed width stages the K-wide drafts
@@ -4657,7 +4830,7 @@ mod tests {
             .host_bytes(Field::ReturnNLogits)
             .expect("the graph declares the budget");
         assert_eq!(
-            budget,
+            &budget[..8],
             3_i64.to_le_bytes(),
             "the budget follows the chosen width"
         );
@@ -4778,6 +4951,9 @@ mod tests {
         let mut rt = rt.with_execute_recording();
         crate::artifact::test_fixtures::install_collective_init_outputs(&rt, 2);
         let regions = engine_rt::collective_init::run_collective_init(&mut rt, "init.mef", 2)
+            .expect("the group's setup")
+            .expect("a group with regions")
+            .wrap_regions(&mut rt)
             .expect("the group's regions");
         // Wrapped device-major: data, signal, tcm on device 0, then device 1.
         let wrapped: Vec<u32> = (rt.wrap_device_memory_calls().iter())
@@ -4810,6 +4986,9 @@ mod tests {
         let mut rt = rt.with_execute_recording();
         crate::artifact::test_fixtures::install_collective_init_outputs(&rt, 1);
         let regions = engine_rt::collective_init::run_collective_init(&mut rt, "init.mef", 1)
+            .expect("the group's setup")
+            .expect("a group with regions")
+            .wrap_regions(&mut rt)
             .expect("the group's regions");
         let set = PlannedInputSet::new(8, 0, &plan, &mut rt, &kv, None, false).expect("set");
         let Err(why) = set.with_collective_regions(&mut rt, &plan, regions) else {

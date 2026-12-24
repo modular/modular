@@ -61,6 +61,20 @@ DeviceGraphBuilder::finalizeRecordingStream(
   return std::optional<DeviceGraphNode>(std::nullopt);
 }
 
+SMPartition::~SMPartition() = default;
+
+bool DeviceGraphBuilder::supportsSMPartitions() const { return false; }
+
+ErrorOr<SMPartitionSplit> DeviceGraphBuilder::splitSMs(uint32_t /*smCount*/) {
+  return Error("SM partitions are not supported on this backend");
+}
+
+ErrorOrSuccess DeviceGraphBuilder::setPartition(SMPartitionRef partition) {
+  if (partition)
+    return Error("SM partitions are not supported on this backend");
+  return success();
+}
+
 ErrorOr<DeviceBufferRef> DeviceGraphBuilder::createBuffer(size_t numBytes,
                                                           bool isHost) {
   if (!memoryPool)

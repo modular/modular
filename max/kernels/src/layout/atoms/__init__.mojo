@@ -78,8 +78,9 @@ generic code.
 Each instruction family is a submodule: `layout.atoms.pointer` for plain
 pointer loads and stores, `layout.atoms.cp_async` for `cp.async`,
 `layout.atoms.b200.cp_async` for the B200 bulk copy `cp.async.bulk`,
-`layout.atoms.tmem` for Blackwell Tensor Memory, and `layout.atoms.mbarrier`
-for the mbarrier waits and arms that barrier routes share.
+`layout.atoms.tmem` for Blackwell Tensor Memory, `layout.atoms.fma` for the
+multiply-accumulate every target has, and `layout.atoms.mbarrier` for the
+mbarrier waits and arms that barrier routes share.
 
 You can import these APIs from the `layout.atoms` package:
 
@@ -93,12 +94,11 @@ from layout.atoms import BarrierPhase
 from layout.atoms import commit_batch, wait_batches, wait_issues
 from layout.atoms import OperandMap, Synchronous, same_engine
 from layout.atoms import AddressEncoding, IndexLayout, index_layout
-from layout.atoms import registers_map, run_map, vector_map
+from layout.atoms import broadcast_map, registers_map, run_map, vector_map
 ```
 """
 
 from layout import ImmTileTensor, MutTileTensor
-from layout.atoms.engine_ids import ENGINE_SYNCHRONOUS
 from layout.coord import DynamicCoord
 from layout.layout import Layout, TensorLayout
 from layout.tensor_engine import TensorEngine
@@ -228,7 +228,7 @@ def index_layout(
     }
 
 
-struct OperandMap(Equatable, TrivialRegisterPassable, Writable):
+struct OperandMap(Equatable, ImplicitlyCopyable, RegisterPassable, Writable):
     """The part of an instruction's index map the hardware fixes for one
     operand.
 
@@ -372,6 +372,26 @@ def registers_map(values: Int, lanes: Int = 1) -> OperandMap:
         index_layout(
             (values, 1 << INDEX_VALUE), lanes=(lanes, 1 << INDEX_LANE)
         ),
+        0,
+        1,
+    }
+
+
+def broadcast_map(values: Int, lanes: Int = 1) -> OperandMap:
+    """Returns a register operand whose values all read one register: value
+    `v` of lane `l` is register 0 of thread `l`.
+
+    Args:
+        values: The values one issue holds.
+        lanes: The threads that issue the instruction together: 1 for a
+            per-thread instruction, 32 for a warp-collective one.
+
+    Returns:
+        A map whose value mode has stride 0, and that fixes every lane.
+    """
+    return {
+        AddressEncoding.REGISTERS,
+        index_layout((values, 0), lanes=(lanes, 1 << INDEX_LANE)),
         0,
         1,
     }
@@ -747,9 +767,6 @@ def wait_batches[E: HasGroups, pending: Int = 0]():
 
 struct Synchronous(AsyncEngine):
     """No routes: the results are ready when the atom returns."""
-
-    comptime ID = ENGINE_SYNCHRONOUS
-    """This engine's id in the atom catalogs' rows: the one engine table."""
 
     comptime in_order = True
     """Each operation completes before the next issues."""

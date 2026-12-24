@@ -24,6 +24,7 @@ def take_lambda_param[t: def(Int) thin -> Int]():
 def take_lambda_arg(T: Some[def(Int) -> Int]):
     pass
 
+
 def take_lambda_va_list(T: Some[def(*x: Int) -> Int]):
     pass
 
@@ -58,6 +59,18 @@ def take_raising_lambda[E: AnyType](f: Some[def(Int) raises E -> Int]):
     pass
 
 
+def infer_result[T: AnyType](f: Some[def() -> T]):
+    pass
+
+
+def infer_raising_result[T: AnyType, E: AnyType](f: Some[def() raises E -> T]):
+    pass
+
+
+def make_string() raises Int -> String:
+    return ""
+
+
 # An untyped `*x` is a homogeneous variadic or a pack, depending on the
 # contextual type. It takes its element convention from the declaration, and
 # an untyped `var **kw` takes its dictionary type from the contextual type.
@@ -87,8 +100,17 @@ def take_raising_lambda[E: AnyType](f: Some[def(Int) raises E -> Int]):
 # `Error`, and a lambda without `raises` throws `Never`.
 # CHECK: lit.call @"inflated$def(::SIMD[DType.int, 1]) raises thin -> ::SIMD[DType.int, 1]|{{.*}}"::@"__init__()"
 # CHECK: lit.call @lambda_infer::@"take_raising_lambda[
-# CHECK: lit.call @"inflated$def(::SIMD[DType.int, 1]) raises Never thin -> ::SIMD[DType.int, 1]|{{.*}}"::@"__init__()"
+# CHECK: lit.call @"inflated$def(::SIMD[DType.int, 1]) raises ::Never thin -> ::SIMD[DType.int, 1]|{{.*}}"::@"__init__()"
 # CHECK: lit.call @lambda_infer::@"take_raising_lambda[
+
+# `T` is unresolved, so the contextual type cannot give the lambda its result
+# type. The lambda takes `Int` from its body, which infers `T`.
+# CHECK: lit.call @lambda_infer::@"infer_result[{{.*}}]<:!AnyType !Int,
+
+# The body also gives the lambda its error type, which infers `E`: a call to
+# `make_string` throws `Int`, and a body that does not raise throws `Never`.
+# CHECK: lit.call @lambda_infer::@"infer_raising_result[{{.*}}]<:!AnyType !String, :!AnyType !Int,
+# CHECK: lit.call @lambda_infer::@"infer_raising_result[{{.*}}]<:!AnyType !Int, :!AnyType !Never,
 
 # The lambda passed as a thin function parameter captures nothing, so it folds
 # to a plain function.
@@ -97,6 +119,7 @@ def take_raising_lambda[E: AnyType](f: Some[def(Int) raises E -> Int]):
 # CHECK-NEXT: %[[SUM:.*]] = lit.call tail @std::@builtin::@stubs::@SIMD::@"__add__(::SIMD[$0, $1],::SIMD[$0, $1])"{{.*}}(%0, %[[ONE]])
 # CHECK-NEXT: %[[RET:.*]] = kgen.rebind %[[SUM]] : !Int to !alias_Int1
 # CHECK-NEXT: lit.return %[[RET]] : !alias_Int1
+
 
 # CHECK-LABEL: lit.fn @"`lambda_{{[0-9]+}}[LITImmOrigin,::Origin[False, $0]](::SIMD[DType.int, 1]*)`
 # CHECK-SAME: (%x: !lit.ref<!lit.struct<#VariadicList <{{.*}}:!AnyType !Int, {{.*}}> imm_mem|pos_vararg) -> !Int
@@ -123,6 +146,10 @@ def infer():
     take_raising_lambda(lambda (x) raises: x)
     take_raising_lambda(lambda (x): x)
 
+    infer_result(lambda: 1)
+    infer_raising_result(lambda: make_string())
+    infer_raising_result(lambda: 1)
+
 
 # Lambda uses reduced from the standard library.
 
@@ -137,6 +164,7 @@ def take[To: Movable, //, F: def(var String) -> To](f: F) -> Int:
 def convention_from_context():
     _ = take(lambda (s: String) -> String: s)
 
+
 # COM: A lambda passed as a parameter whose type uses a parameter inferred from a
 # COM: later argument.
 
@@ -147,6 +175,7 @@ def apply[T: Copyable, //, f: def(T) thin -> Int](x: T) -> Int:
 
 def param_inferred_from_argument():
     _ = apply[lambda (v: Int) -> Int: v](1)
+
 
 # COM: As above, where an origin parameter is inferred only from a lambda's
 # COM: result type (`_to_string_list`).
@@ -162,13 +191,14 @@ def apply_spans[
     return 0
 
 
-def origin_inferred_from_lambda[origin: ImmOrigin](
-    items: List[StringSpan[origin]],
-):
+def origin_inferred_from_lambda[
+    origin: ImmOrigin
+](items: List[StringSpan[origin]],):
     _ = apply_spans[
         lambda (v: StringSpan[origin]) -> Int: 0,
         lambda (v: StringSpan[origin]) -> StringSpan[origin]: v,
     ](items)
+
 
 # COM: A lambda as the default value of an argument whose type is an inferred
 # COM: parameter (`Span.map_reduce`).
@@ -185,9 +215,7 @@ def default_argument():
 
 
 # COM: An untyped argument with a result type that names an enclosing origin.
-def apply_span[
-    o: ImmOrigin, //, f: def(StringSpan[o]) thin -> StringSpan[o]
-]():
+def apply_span[o: ImmOrigin, //, f: def(StringSpan[o]) thin -> StringSpan[o]]():
     pass
 
 

@@ -31,8 +31,8 @@ comptime written_value: Float32 = 7.0
 
 
 def write_kernel(
-    unused: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    unused: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     """Writes `written_value` to `output` and never reads `unused`."""
     _ = unused

@@ -100,7 +100,7 @@ struct Inner_matmul_default(InnerMatmulKernel, Movable):
             comptime for idx1 in range(kernel_cols // simd_size):
                 comptime alignment = align_of[SIMD[c_type, simd_size]]()
 
-                var a_val = a_ptr[idx0 * K]
+                var a_val = a_ptr.unsafe_offset(idx0 * K)[]
                 var b_val = b_ptr.unsafe_load[
                     width=simd_size, alignment=alignment
                 ](idx1 * simd_size)

@@ -53,13 +53,14 @@ from .recurrence import gated_delta_recurrence_fwd_npu
 
 
 @extensibility.register("gated_delta_conv1d_fwd", DRAGONFLY)
-struct GatedDeltaConv1dFwd[write_state: Bool = True]:
+struct GatedDeltaConv1dFwd[write_state: Bool = True, silu: Bool = False]:
     """Causal depthwise conv1d over a ragged batch.
 
     Mutates the `[max_slots, conv_dim, kernel_size-1]` conv-state pool in
     place at slot `slot_idx[batch_item]`; the only graph output is the
     per-token conv output. The pool dtype is independent of the working
     dtype.
+    With `silu`, each output is SiLU of the fp32 convolution sum.
     """
 
     @staticmethod
@@ -180,7 +181,9 @@ struct GatedDeltaConv1dFwd[write_state: Bool = True]:
         comptime if KERNEL_SIZE == 4:
             if conv_dim % lanes == 0:
                 gated_delta_conv1d_fwd_npu[
-                    KERNEL_SIZE=KERNEL_SIZE, WRITE_STATE=Self.write_state
+                    KERNEL_SIZE=KERNEL_SIZE,
+                    WRITE_STATE=Self.write_state,
+                    SILU=Self.silu,
                 ](
                     out_ptr,
                     in_ptr,
@@ -195,7 +198,9 @@ struct GatedDeltaConv1dFwd[write_state: Bool = True]:
                 )
                 return
         gated_delta_conv1d_fwd_scalar_npu[
-            KERNEL_SIZE=KERNEL_SIZE, WRITE_STATE=Self.write_state
+            KERNEL_SIZE=KERNEL_SIZE,
+            WRITE_STATE=Self.write_state,
+            SILU=Self.silu,
         ](
             out_ptr,
             in_ptr,

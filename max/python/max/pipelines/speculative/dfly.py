@@ -26,7 +26,7 @@ registration.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Generic, Protocol
@@ -54,6 +54,7 @@ from .block_driver import (
     SampledDraftSampler,
     replica_samplers,
 )
+from .draft_scores import top_token_logit
 from .driver import DraftCache
 from .spec_input_types import draft_probs_rows_name
 from .unified_graph_ops import join_replica_rows
@@ -66,11 +67,13 @@ __all__ = [
     "MLPHiddenCorrection",
     "MTPFusion",
     "ReplicaDraw",
+    "SlotScore",
     "block_sparse_rows",
     "capturing_taps",
     "checkpoint_dfly_keys",
     "flatten_requests",
     "gather_source_selections",
+    "head_free_score",
     "layer_slot",
     "mlp_hidden_correction",
     "narrow_draft_config",
@@ -79,6 +82,7 @@ __all__ = [
     "replica_rows",
     "requests_of",
     "resolve_block_rows",
+    "scored_draw",
     "serial_block_head",
     "serial_corrected_head",
     "source_rows",
@@ -426,6 +430,53 @@ def mlp_hidden_correction(
     )
 
 
+SlotScore = Callable[[TensorValue], TensorValue]
+"""Scores one drafted slot from the logits its draw read."""
+
+
+def head_free_score(logits: TensorValue) -> TensorValue:
+    """Scores a slot by the top token's log-odds in its logits.
+
+    The head-free source reads no hidden state: it scores the logits the
+    draw read, so the score and the pick share one vocabulary pass.
+    """
+    return TensorValue(top_token_logit(logits))
+
+
+def scored_draw(
+    logits: Callable[[Tensor], TensorValue],
+    sampler: DraftSampler,
+    score: SlotScore | None,
+) -> Callable[[Tensor, int], TensorValue | tuple[TensorValue, TensorValue]]:
+    """Returns the serial head's draw hook over one logits function.
+
+    The draw samples each slot from ``logits(corrected)``. With a
+    ``score`` it returns the ids beside the score that read the very same
+    logits, so the pick and the score share one vocabulary pass.
+    """
+
+    def draw(
+        corrected: Tensor, step: int
+    ) -> TensorValue | tuple[TensorValue, TensorValue]:
+        values = logits(corrected)
+        picked = sampler.sample_next(values, step)
+        if score is None:
+            return picked
+        return picked, score(values)
+
+    return draw
+
+
+def _slot_columns(
+    tokens: list[TensorValue], scores: list[TensorValue]
+) -> TensorValue | tuple[TensorValue, TensorValue]:
+    """Concatenates the block's picked tokens, beside their slot scores."""
+    drafts = ops.concat(tokens, axis=-1)
+    if not scores:
+        return drafts
+    return drafts, ops.concat(scores, axis=-1)
+
+
 def serial_corrected_head(
     *,
     block_hs: Tensor,
@@ -435,7 +486,8 @@ def serial_corrected_head(
     embed: Callable[[TensorValue], Tensor],
     logits: Callable[[Tensor], TensorValue],
     block_size: int,
-) -> TensorValue:
+    score: SlotScore | None = None,
+) -> TensorValue | tuple[TensorValue, TensorValue]:
     """Drafts the block's tokens one corrected slot at a time.
 
     Slot ``k`` corrects its hidden state with the embedding of the
@@ -443,6 +495,10 @@ def serial_corrected_head(
     scores through the target's head and samples. The correction
     component is a hook: the MLP component above, or a model's own
     with an attentive term beside it.
+
+    The score reads the same logits the sampler draws from. Set, the head
+    returns the ``[batch, block_size - 1]`` slots beside their float32
+    scores; unset, the tokens alone.
     """
     hidden_size = block_hs.shape[-1]
     batch_size = accepted.next_tokens.shape[0]
@@ -452,13 +508,20 @@ def serial_corrected_head(
         [batch_size, block_size, hidden_size]
     )
     previous = accepted.next_tokens
+    draw = scored_draw(logits, sampler, score)
     tokens = []
+    scores = []
     for k in range(1, block_size):
         corrected = correct(states[:, k], embed(previous))
-        picked = sampler.sample_next(logits(corrected), k - 1)
+        drawn = draw(corrected, k - 1)
+        if isinstance(drawn, tuple):
+            picked, slot_score = drawn
+            scores.append(ops.unsqueeze(slot_score, axis=-1))
+        else:
+            picked = drawn
         tokens.append(ops.unsqueeze(picked, axis=-1))
         previous = picked
-    return ops.concat(tokens, axis=-1)
+    return _slot_columns(tokens, scores)
 
 
 def serial_block_head(
@@ -468,10 +531,12 @@ def serial_block_head(
     prepare: Callable[[Tensor, Accepted], object],
     correct: Callable[[object, Tensor, Tensor, int], Tensor],
     embed: Callable[[TensorValue], Tensor],
-    draw: Callable[[Tensor, int], TensorValue],
+    draw: Callable[
+        [Tensor, int], TensorValue | tuple[TensorValue, TensorValue]
+    ],
     block_size: int,
     replica_requests: Tensor | None = None,
-) -> TensorValue:
+) -> TensorValue | tuple[TensorValue, TensorValue]:
     """Drafts the block's tokens one corrected slot at a time.
 
     ``draw(corrected, step)`` returns the step's picked token per request,
@@ -480,6 +545,9 @@ def serial_block_head(
     replica's rows, so the hooks take and return per-replica rows: ``embed``
     cuts its replica's rows out of the picked tokens and ``draw`` picks each
     replica's tokens from its own rows.
+
+    A draw that also scores its slot returns ``(ids, scores)``, and the
+    head joins those columns beside the tokens.
 
     The model's state is explicit: ``prepare`` builds the state slot 0
     seeds the loop with; ``correct(state, hidden, embeds, slot)``
@@ -499,12 +567,18 @@ def serial_block_head(
     state = prepare(states, accepted)
     previous = accepted.next_tokens
     tokens = []
+    scores = []
     for k in range(1, block_size):
         corrected = correct(state, states[:, k], embed(previous), k)
-        picked = draw(corrected, k - 1)
+        drawn = draw(corrected, k - 1)
+        if isinstance(drawn, tuple):
+            picked, slot_score = drawn
+            scores.append(ops.unsqueeze(slot_score, axis=-1))
+        else:
+            picked = drawn
         tokens.append(ops.unsqueeze(picked, axis=-1))
         previous = picked
-    return ops.concat(tokens, axis=-1)
+    return _slot_columns(tokens, scores)
 
 
 class ReplicaDraw:
@@ -514,6 +588,10 @@ class ReplicaDraw:
     each replica scores its own rows over the vocabulary-parallel head and
     samples them with its share of the driver's sampler, and only the
     picked ids join on device 0, where the next slot's embed reads them.
+
+    With a ``score``, each replica also scores its own rows from that same
+    logits tensor, and the scores join beside the ids on device 0 in row
+    order.
     """
 
     def __init__(
@@ -522,11 +600,13 @@ class ReplicaDraw:
         batch: BlockBatch,
         head_weight: Tensor,
         batch_size: DimLike,
+        score: SlotScore | None = None,
     ) -> None:
         self._sampler = sampler
         self._batch = batch
         self._head_weight = head_weight
         self._batch_size = batch_size
+        self._score = score
         self._rows = [
             draft_probs_rows_name(replica)
             for replica in range(batch.data_parallel_degree)
@@ -535,9 +615,15 @@ class ReplicaDraw:
             sampler, [], batch, "dfly_draw_rows", self._rows
         )
 
-    def __call__(self, corrected: Tensor, step: int) -> TensorValue:
-        """Returns the step's picked token per request, on device 0."""
+    def __call__(
+        self, corrected: Tensor, step: int
+    ) -> TensorValue | tuple[TensorValue, TensorValue]:
+        """Returns the step's picked token per request, on device 0.
+
+        With a score, returns the ids beside the step's float32 scores.
+        """
         picked = []
+        scores = []
         for logits, local, rows in zip(
             replica_logits(corrected, self._head_weight),
             self._samplers,
@@ -545,11 +631,20 @@ class ReplicaDraw:
             strict=True,
         ):
             value = TensorValue(logits)
-            picked.append(
-                local.sample_next(value.rebind([rows, value.shape[1]]), step)
-            )
-        return join_replica_rows(
+            view = value.rebind([rows, value.shape[1]])
+            picked.append(local.sample_next(view, step))
+            if self._score is not None:
+                scores.append(ops.unsqueeze(self._score(view), axis=-1))
+        drafts = join_replica_rows(
             picked, self._batch.devices, self._batch.signal_buffers
+        ).rebind([self._batch_size])
+        if not scores:
+            return drafts
+        return drafts, ops.squeeze(
+            join_replica_rows(
+                scores, self._batch.devices, self._batch.signal_buffers
+            ),
+            axis=-1,
         ).rebind([self._batch_size])
 
     def adopt_distributions(self) -> None:
@@ -723,7 +818,7 @@ _SinkT = TypeVar("_SinkT", bound=_CaptureSink)
 @contextmanager
 def capturing_taps(
     layers: Sequence[_SinkT],
-) -> Iterator[dict[_SinkT, list[Tensor]]]:
+) -> Generator[dict[_SinkT, list[Tensor]]]:
     """Captures what each of ``layers`` publishes on its capture sink.
 
     The recorded values are whatever the layer's ``selection_capture``
@@ -876,6 +971,9 @@ class DFlyProposer(Generic[_DraftT, _TargetT]):
     samples_from_anchor = False
     supports_zero_draft_rows = False
     draft_cache = DraftCache.TARGET
+    confidence_outputs = False
+    """Set by the factory under a per-row verify, so ``head`` returns the
+    drafts beside their head-free scores."""
 
     def __init__(self, draft: _DraftT, target: _TargetT) -> None:
         self.draft = draft

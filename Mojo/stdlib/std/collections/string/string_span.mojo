@@ -55,32 +55,6 @@ from std.python import ConvertibleToPython, Python, PythonObject
 from std.format._utils import _write_hex
 
 
-@deprecated(use=StringSpan)
-comptime StringSlice = StringSpan
-"""Deprecated: The former name of `StringSpan`.
-
-Use `StringSpan` instead.
-"""
-
-
-@deprecated(use=StringSpan)
-comptime ImmStringSpan = StringSpan[_]
-"""Deprecated: An immutable `StringSpan`.
-
-`StringSpan` is always immutable. Use `StringSpan` instead.
-
-Parameters:
-    origin: The origin of the string data.
-"""
-
-
-@deprecated(use=StringSpan)
-comptime ImmStringSlice = StringSpan
-"""Deprecated: The former name of `ImmStringSpan`.
-
-Use `StringSpan` instead.
-"""
-
 comptime StaticString = StringSpan[ImmStaticOrigin]
 """An immutable static string span.
 
@@ -1135,12 +1109,14 @@ struct StringSpan[origin: ImmOrigin](
 
     def _interleave(self, val: StringSpan) -> String:
         var res = String(
-            capacity_bytes=val.byte_length() * self.count_codepoints()
+            capacity_bytes=val.byte_length() * (self.count_codepoints() + 1)
             + self.byte_length()
         )
         for codepoint in self.codepoint_slices():
             res += val
             res += codepoint
+        # As in Python, `val` also goes after the last codepoint.
+        res += val
         return res^
 
     def _strip[forward: Bool](self, chars: StringSpan) -> Self:
@@ -2257,8 +2233,8 @@ struct StringSpan[origin: ImmOrigin](
         """Returns the number of non-overlapping occurrences of substring
         `substr` in the string.
 
-        If sub is empty, returns the number of empty strings between characters
-        which is the length of the string plus one.
+        If `substr` is empty, returns the number of empty strings between
+        codepoints, which is the number of codepoints in the string plus one.
 
         Args:
             substr: The substring to count.
@@ -2267,7 +2243,7 @@ struct StringSpan[origin: ImmOrigin](
             The number of occurrences of `substr`.
         """
         if not substr:
-            return self.byte_length() + 1
+            return self.count_codepoints() + 1
 
         var res = 0
         var offset = 0

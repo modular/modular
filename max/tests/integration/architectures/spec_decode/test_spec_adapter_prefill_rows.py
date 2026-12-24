@@ -46,6 +46,7 @@ PREFILL_ROW_PAIRS = {
     ("Qwen3_5ForConditionalGeneration_ModuleV3", "dflash2"),
     ("DeepseekV41ForCausalLM", "dspark"),
     ("DeepseekV41ForCausalLM", "dfly"),
+    ("Glm5NextForConditionalGeneration_ModuleV3", "mtp"),
     ("GlmMoeDsaForCausalLM", "mtp"),
     ("MistralLarge4ForConditionalGeneration_ModuleV3", "dspark"),
     ("NemotronHForCausalLM_ModuleV3", "dspark"),
@@ -54,7 +55,6 @@ PREFILL_ROW_PAIRS = {
     ("HYV4VLForConditionalGeneration_ModuleV3", "dfly"),
     ("HYV4FlashForConditionalGeneration_ModuleV3", "dfly"),
     ("LlamaForCausalLM", "eagle"),
-    ("KimiK25ForConditionalGeneration", "dflash"),
     ("InklingForConditionalGeneration", "mtp"),
     ("Inkling2ForConditionalGeneration_ModuleV3", "dspark"),
     ("KimiK3ForConditionalGeneration_ModuleV3", "dspark"),
@@ -289,3 +289,44 @@ def test_kimi_k3_takes_prefill_rows_where_the_gfx950_chunk_pipeline_runs(
     assert (
         spec_adapters.verify_takes_prefill_rows(arch, "dspark", config) is takes
     )
+
+
+@pytest.mark.parametrize(
+    ("api", "gpu", "lower_bound", "pool_dtype", "takes"),
+    [
+        # Every layout: the answer reads no head count.
+        ("hip", "gfx950", -5.0, DType.float32, True),
+        # The chunk pipeline takes a float32 pool and the bounded gate only.
+        ("hip", "gfx950", -5.0, DType.bfloat16, False),
+        ("hip", "gfx950", None, DType.float32, False),
+        ("hip", "gfx942", -5.0, DType.float32, False),
+        ("cuda", "sm_90a", -5.0, DType.float32, False),
+    ],
+)
+def test_glm_5_3_flash_takes_prefill_rows_where_the_gfx950_chunk_pipeline_runs(
+    monkeypatch: pytest.MonkeyPatch,
+    api: str,
+    gpu: str,
+    lower_bound: float | None,
+    pool_dtype: DType,
+    takes: bool,
+) -> None:
+    """Its KDA layers commit a prompt row on the gfx950 chunk pipeline too.
+
+    The MTP adapter declares both prompt-row facts there; DFly's target never
+    does, so its mixed step verifies nothing.
+    """
+    monkeypatch.setattr(kimi_delta, "accelerator_api", lambda: api)
+    monkeypatch.setattr(
+        kimi_delta, "accelerator_architecture_name", lambda: gpu
+    )
+    config = SimpleNamespace(
+        linear_head_dim=128,
+        linear_lower_bound=lower_bound,
+        state_pool_dtype=pool_dtype,
+    )
+    arch = "Glm5NextForConditionalGeneration_ModuleV3"
+    assert spec_adapters.verify_takes_prefill_rows(arch, "mtp", config) is takes
+    assert spec_adapters.verify_commits_long_rows(arch, "mtp")
+    assert not spec_adapters.verify_takes_prefill_rows(arch, "dfly", config)
+    assert not spec_adapters.verify_commits_long_rows(arch, "dfly")

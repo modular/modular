@@ -26,7 +26,9 @@ scores.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import dataclasses
+from collections.abc import Callable, Sequence
+from typing import TypeVar
 
 from max import functional as F
 from max import tree
@@ -37,8 +39,8 @@ from max.nn import Module, ModuleDict, as_subgraph
 from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
 from max.nn.common_layers.linear import ColumnParallelLinear
-from max.nn.common_layers.lm_head import gather_replica_rows
 from max.nn.common_layers.mesh_axis import DP, TP
+from max.nn.common_layers.moe_exchange import SupportsInputMapping
 from max.nn.common_layers.rotary_embedding import RotaryEmbedding
 from max.nn.ep import EPBuffers
 from max.nn.ep_config import EPConfig
@@ -47,13 +49,18 @@ from max.nn.kv_cache import (
     KVCacheParamInterface,
     RecurrentStateInputsPerDevice,
 )
-from max.pipelines.lib import ModuleV3Outputs
 from max.pipelines.lib.data_parallel import (
     DataParallelBatch,
-    gather_last_tokens,
     is_data_parallel,
     replica_mapping,
     split_replicas,
+)
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
 )
 from max.pipelines.lib.role_contracts import VisionInputs
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
@@ -71,7 +78,14 @@ from .layers.kda import KdaStateAccess, KimiDeltaAttention
 from .layers.mlp import build_mlp
 from .layers.norm import MultiplyBeforeCastRMSNorm
 from .layers.sparse_mla import Glm5NextSparseMLA
-from .logits import project_to_logits
+from .layers.verify_capture import (
+    KdaVerifyOperands,
+    VerifyOperands,
+    append_captures,
+    bound_verify,
+    verify_operands,
+)
+from .logits import glm_logits_head
 from .model_config import Glm5NextConfig
 from .state_cache import (
     CONV_LEAF_ID,
@@ -203,7 +217,7 @@ def _check_data_parallel_experts(
         )
 
 
-class Glm5NextTextModel(Module[..., Tensor | tuple[Tensor, ...]]):
+class Glm5NextTextModel(Module[..., TailOutputs | tuple[Tensor, ...]]):
     """Embedding, the hybrid layer stack and the head."""
 
     def __init__(
@@ -217,6 +231,7 @@ class Glm5NextTextModel(Module[..., Tensor | tuple[Tensor, ...]]):
         self.mesh = config.mesh
         self.ep_config = ep_config
         self.data_parallel = config.data_parallel_degree > 1
+        self.taps = tuple(config.taps)
         if self.data_parallel:
             _check_data_parallel_experts(config, ep_config)
         # A pipeline stage builds only its layers, under their global names;
@@ -294,6 +309,7 @@ class Glm5NextTextModel(Module[..., Tensor | tuple[Tensor, ...]]):
         self,
         tokens: Tensor,
         input_row_offsets: Tensor,
+        logit_rows: LogitRowsArg,
         mla: PagedCacheValues,
         indexer: PagedCacheValues,
         state: list[RecurrentStateInputsPerDevice[TensorValue, BufferValue]],
@@ -301,7 +317,7 @@ class Glm5NextTextModel(Module[..., Tensor | tuple[Tensor, ...]]):
         vision: VisionInputs[Tensor] | None = None,
         data_parallel: DataParallelBatch | None = None,
         boundary: Sequence[Tensor] | None = None,
-    ) -> Tensor | tuple[Tensor, ...]:
+    ) -> TailOutputs | tuple[Tensor, ...]:
         """Returns the logits at each request's last token.
 
         Under data parallelism the logits come back in batch order: the
@@ -323,18 +339,35 @@ class Glm5NextTextModel(Module[..., Tensor | tuple[Tensor, ...]]):
         if not self.last:
             return self.boundary_output(streams)
         h = self.collapse(streams)
-        last = gather_last_tokens(h, input_row_offsets)
-        if self.data_parallel:
-            # The vocab-sharded head needs every replica's rows on every
-            # device.
-            last = gather_replica_rows(last)
-        return project_to_logits(
-            last,
+        if self.data_parallel and self.taps:
+            raise ValueError(
+                "data parallelism serves logits only; the joined rows"
+                f" carry no tap, got {self.taps}"
+            )
+        return unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(self.taps),
+            self.logits_head(),
+            rows=self.config,
+            input_row_offsets=input_row_offsets,
+        )
+
+    def logits_head(
+        self,
+        *,
+        replica: Callable[[Tensor], list[Tensor]] | None = None,
+    ) -> LogitsHead:
+        """Returns the head that norms rows and projects them to logits.
+
+        ``replica`` scores a data-parallel verify's normed rows.
+        """
+        return glm_logits_head(
             self.norm,
             self.lm_head,
-            self.mesh,
             self.config.vocab_size,
             None,
+            replica=replica,
         )
 
     def embed(
@@ -465,11 +498,13 @@ class Glm5NextTextModel(Module[..., Tensor | tuple[Tensor, ...]]):
         recurrent_pool, recurrent_rows = state_leaf(
             state, RECURRENT_LEAF_ID, mapping, head_sharded=True
         )
-        if not subgraphs:
-            # The recurrence reads int32 rows. Cast once here, every layer's
-            # row is a static slice of the table, which costs no kernel; a
-            # per-layer cast costs one each.
-            recurrent_rows = cast_per_device(recurrent_rows, DType.int32)
+        # The recurrence reads int32 rows, so cast the table once here. A
+        # static slice of the cast table costs no kernel. A cast in each
+        # layer costs one kernel per layer.
+        recurrent_rows = cast_per_device(recurrent_rows, DType.int32)
+        if subgraphs:
+            # Each layer gets its own row of this table, so cast it once too.
+            conv_rows = cast_per_device(conv_rows, DType.uint32)
         tail_pool, tail_rows = state_leaf(
             state, TAIL_RING_LEAF_ID, mapping, head_sharded=False
         )
@@ -516,18 +551,19 @@ class Glm5NextTextModel(Module[..., Tensor | tuple[Tensor, ...]]):
             else:
                 position = kda_position
                 kda_position += 1
+                access = KdaStateAccess(
+                    conv_pool=conv_pool,
+                    conv_rows=conv_rows,
+                    recurrent_pool=recurrent_pool,
+                    recurrent_rows=recurrent_rows,
+                    layer=F.constant(position, DType.int64, device=CPU()),
+                    position=position,
+                    checkpoint_tokens=ckpt_tokens,
+                    conv_checkpoint_rows=conv_ckpt_rows,
+                    recurrent_checkpoint_rows=recurrent_ckpt_rows,
+                )
                 attn_args = (
-                    KdaStateAccess(
-                        conv_pool=conv_pool,
-                        conv_rows=conv_rows,
-                        recurrent_pool=recurrent_pool,
-                        recurrent_rows=recurrent_rows,
-                        layer=F.constant(position, DType.int64, device=CPU()),
-                        position=None if subgraphs else position,
-                        checkpoint_tokens=ckpt_tokens,
-                        conv_checkpoint_rows=conv_ckpt_rows,
-                        recurrent_checkpoint_rows=recurrent_ckpt_rows,
-                    ),
+                    _own_rows(access, position) if subgraphs else access,
                     input_row_offsets,
                 )
             # Layers of one kind share a subgraph: the schedule fixes both the
@@ -540,7 +576,11 @@ class Glm5NextTextModel(Module[..., Tensor | tuple[Tensor, ...]]):
             # subgraph of its own.
             first = "_first" if pending is None else ""
             call = (
-                as_subgraph(layer, name=f"glm5_next_{layer_type}_{moe}{first}")
+                _layer_call(
+                    layer,
+                    f"glm5_next_{layer_type}_{moe}{first}",
+                    None if layer_type == SPARSE_ATTENTION else position,
+                )
                 if subgraphs
                 else layer
             )
@@ -550,7 +590,124 @@ class Glm5NextTextModel(Module[..., Tensor | tuple[Tensor, ...]]):
         return write_back(streams, *pending)
 
 
-class Glm5Next(Module[..., ModuleV3Outputs | tuple[Tensor, ...]]):
+_MLP = TypeVar("_MLP", bound=SupportsInputMapping)
+
+
+def _layer_slice(table: Tensor, position: int) -> Tensor:
+    """Returns row ``position`` of each device's table, as a one-row table."""
+    return F.call_on_mesh(
+        lambda shard: shard[position : position + 1],
+        table.mesh,
+        out_specs=table.mapping,
+    )(table)
+
+
+def _own_rows(access: KdaStateAccess, position: int) -> KdaStateAccess:
+    """Returns ``access`` with only the rows of the layer at ``position``.
+
+    A shared layer body would gather and cast its rows of each table on
+    every call. A static slice in the caller costs no kernel, and the body
+    reads row 0.
+
+    Raises:
+        ValueError: If a ``*_rows`` table still holds more than one row.
+    """
+
+    def own(table: Tensor | None) -> Tensor | None:
+        return None if table is None else _layer_slice(table, position)
+
+    sliced = dataclasses.replace(
+        access,
+        conv_rows=_layer_slice(access.conv_rows, position),
+        recurrent_rows=_layer_slice(access.recurrent_rows, position),
+        layer=F.constant(0, DType.int64, device=CPU()),
+        position=0,
+        conv_checkpoint_rows=own(access.conv_checkpoint_rows),
+        recurrent_checkpoint_rows=own(access.recurrent_checkpoint_rows),
+    )
+    # Every layer would read layer 0's row of a table left whole.
+    for field in dataclasses.fields(sliced):
+        table = getattr(sliced, field.name)
+        if (
+            field.name.endswith("_rows")
+            and table is not None
+            and table.shape[0] != 1
+        ):
+            raise ValueError(
+                f"KdaStateAccess.{field.name} needs one row in a shared "
+                f"layer body, got shape {table.shape}"
+            )
+    return sliced
+
+
+def _layer_call(
+    layer: Glm5NextDecoderLayer[_MLP], name: str, kda_position: int | None
+) -> Callable[
+    [Tensor, tuple[object, ...], EPBuffers | None, Pending | None],
+    tuple[Tensor, Pending],
+]:
+    """Returns ``layer`` as a call of the subgraph ``name``.
+
+    A KDA layer at ``kda_position`` gets its own rows of the verify ring
+    table, as it does for the state pools. Under a verify, the call passes
+    the binding's tensors into the body. The body returns its captures, and
+    the call appends them to the binding's lists. A value that the body
+    appends itself cannot leave the body.
+    """
+    attention = layer.self_attn
+    assert isinstance(attention, KimiDeltaAttention | Glm5NextSparseMLA)
+    binding = bound_verify(attention)
+    if binding is None:
+        return as_subgraph(layer, name=name)
+    operands = verify_operands(binding)
+    if isinstance(operands, KdaVerifyOperands):
+        assert kda_position is not None
+        operands = operands._replace(
+            ring_rows=_layer_slice(operands.ring_rows, kda_position)
+        )
+    # The layer's own type gives the two-value return. With ``verify`` it
+    # also returns its captures, so the result is narrowed below.
+    call: Callable[
+        [
+            Tensor,
+            tuple[object, ...],
+            EPBuffers | None,
+            Pending | None,
+            VerifyOperands,
+        ],
+        object,
+    ] = as_subgraph(layer, name=name)
+
+    def verified(
+        streams: Tensor,
+        attn_args: tuple[object, ...],
+        ep: EPBuffers | None,
+        pending: Pending | None,
+    ) -> tuple[Tensor, Pending]:
+        out, out_pending, captures = _verified_result(
+            call(streams, attn_args, ep, pending, operands)
+        )
+        append_captures(binding, captures)
+        return out, out_pending
+
+    return verified
+
+
+def _verified_result(result: object) -> tuple[Tensor, Pending, object]:
+    """Narrows a verified layer call's result to its declared types.
+
+    The captures stay untyped: ``append_captures`` narrows them.
+    """
+    assert isinstance(result, tuple) and len(result) == 3
+    out, (y, post, comb), captures = result
+    assert isinstance(out, Tensor)
+    assert isinstance(y, Tensor)
+    assert isinstance(post, Tensor)
+    assert isinstance(comb, Tensor)
+    return out, (y, post, comb), captures
+
+
+class Glm5Next(Module[..., TailOutputs | tuple[Tensor, ...]]):
     """GLM-5.3-Flash with the flattened cache inputs unpacked."""
 
     def __init__(
@@ -568,7 +725,7 @@ class Glm5Next(Module[..., ModuleV3Outputs | tuple[Tensor, ...]]):
     def forward(
         self,
         tokens: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         *variadic_args: Tensor,
         vision: VisionInputs[Tensor] | None = None,
@@ -576,7 +733,7 @@ class Glm5Next(Module[..., ModuleV3Outputs | tuple[Tensor, ...]]):
         host_input_row_offsets: Tensor | None = None,
         data_parallel_splits: Tensor | None = None,
         boundary: Sequence[Tensor] | None = None,
-    ) -> ModuleV3Outputs | tuple[Tensor, ...]:
+    ) -> TailOutputs | tuple[Tensor, ...]:
         """Runs the language graph over the batch's tokens and images.
 
         Under data parallelism it also takes the batch's host row offsets
@@ -584,7 +741,6 @@ class Glm5Next(Module[..., ModuleV3Outputs | tuple[Tensor, ...]]):
         A pipeline stage after the first starts from ``boundary``; a stage
         before the last returns its own streams in place of the outputs.
         """
-        del return_n_logits
         mesh = self.config.mesh
         assert mesh is not None
         tokens = replicate(tokens, mesh)
@@ -624,6 +780,7 @@ class Glm5Next(Module[..., ModuleV3Outputs | tuple[Tensor, ...]]):
         outputs = self.language_model(
             tokens,
             input_row_offsets,
+            logit_rows,
             collection(MLA_CACHE_KEY),
             collection(INDEXER_CACHE_KEY),
             state,
@@ -635,5 +792,5 @@ class Glm5Next(Module[..., ModuleV3Outputs | tuple[Tensor, ...]]):
         if not self.language_model.last:
             assert isinstance(outputs, tuple)
             return outputs
-        assert isinstance(outputs, Tensor)
-        return ModuleV3Outputs(next_token_logits=outputs)
+        assert isinstance(outputs, TailOutputs)
+        return outputs

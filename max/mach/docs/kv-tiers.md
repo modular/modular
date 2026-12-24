@@ -32,11 +32,14 @@ A second backend serves the same seam in process: the **host/disk tier**
 (`engine-host-tier` crate, `HostTierStore` under the same `LeafTier`),
 activated by `--host-offload-max-gb` (with prefix caching on, and never
 beside `--dkv-endpoint`: one tier serves a cache). It stages committed pages
-in pinned host memory the engine owns and a disk last level, and reloads them
-on a prefix hit — a hybrid's recurrent state included, every rung as it
-publishes. dKV holds rungs only under `--dkv-recurrent-state`, and then not a
-generated rung a deeper one of the same request supersedes: the pool asks the
-backend which rungs it takes (`LeafTier::rung_saves`) and plans only those.
+in pinned host memory the engine owns, on its GPUs' NUMA nodes when a
+placement applies
+([GPU memory](gpu-memory.md#numa-placement-of-pinned-host-memory)), and a disk
+last level, and reloads them on a prefix hit — a hybrid's recurrent state
+included, every rung as it publishes. dKV holds rungs only under
+`--dkv-recurrent-state`, and then not a generated rung a deeper one of the same
+request supersedes: the pool asks the backend which rungs it takes
+(`LeafTier::rung_saves`) and plans only those.
 No tier gets an exact-end tail's pages: their key hangs off the tail slot,
 which no lookup asks for, so save-before-evict skips them. The disk
 level is on unless `--disk-offload-max-gb 0` turns it
@@ -94,8 +97,12 @@ served.
 A second seam, `engine_kv::KvTransferConnector`, carries prefill/decode
 disaggregation: request-addressed hand-off of one request's paged leaves between
 engines. An exporter pins the request's pages under a lease; an importer admits
-the request without a prefix hit, lands the transfer into its own pages and
-commits them. See [Prefill/decode disaggregation](disaggregation.md).
+the request, lands the transfer into its own pages and commits them. With
+`--disagg-import-reuse` the importer first claims the prefix it holds, and a
+tier that serves imports (the in-process host/disk tier, never dKV) loads the
+prefix pages it holds while the transfer reads the rest; its lookup is asked
+inline, bounded by `INLINE_LOOKUP_HASHES` pages. See
+[Prefill/decode disaggregation](internal/disaggregation.md#which-pages-move).
 
 Both seams share one release rule. Every site that frees a request's pages
 (`release`, `preempt`) detaches once into a `KvLease` and hands a clone to every

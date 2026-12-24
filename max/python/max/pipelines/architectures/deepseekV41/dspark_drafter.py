@@ -357,11 +357,10 @@ class DSparkDrafter(Module[..., Tensor]):
             head_weight: The target's LM head weight.
 
         Returns:
-            ``[b * block_size, vocab]`` float32, request-major. The GEMM
-            runs in bfloat16 and widens after, so the draft logits round
-            the same way as the target's bfloat16 LM head; the vocab-axis
-            allgather splits the same element-wise dot products across
-            ranks, changing no element's rounding.
+            ``[b * block_size, vocab]`` in the head's dtype, request-major.
+            The draft logits round the same way as the target's LM head; the
+            vocab-axis allgather splits the same element-wise dot products
+            across ranks, changing no element's rounding.
         """
         normed = self.norm(hidden)
         out = normed @ head_weight.T
@@ -370,7 +369,7 @@ class DSparkDrafter(Module[..., Tensor]):
             for p in head_weight.placements
         ):
             out = F.allgather(out, tensor_axis=-1).local_shards[0]
-        return out.cast(DType.float32)
+        return out
 
     def draft(
         self,
@@ -393,7 +392,7 @@ class DSparkDrafter(Module[..., Tensor]):
 
         Returns:
             ``([b, block_size]`` int32 draft ids, ``[b, block_size, vocab]``
-            float32 biased logits).
+            biased logits).
         """
         sample = _greedy if sampler is None else sampler
         block_size = self.block_size
@@ -407,7 +406,8 @@ class DSparkDrafter(Module[..., Tensor]):
         drafted: list[Tensor] = []
         biased: list[Tensor] = []
         for i in range(block_size):
-            step = logits[:, i] + self.markov_head.bias_float32(current)
+            _, bias = self.markov_head(current)
+            step = logits[:, i] + bias.cast(logits.dtype)
             biased.append(step)
             current = sample(step, i).cast(DType.int32)
             drafted.append(current)

@@ -214,7 +214,8 @@ def test_a_per_row_context_step_matches_the_flag_off_context_step(
 def test_sequential_per_row_width_is_k_once_drafts_pack(
     session: InferenceSession,
 ) -> None:
-    """A row may merge K drafts on a narrowed step, so the width is K there."""
+    """A row may merge K drafts on a narrowed step, so the width is K there,
+    and a context step that packs none reads zero."""
     model = session.load(
         sequential_step_graph(
             RecordingProposer(), per_row=True, observe_batch_fields=True
@@ -234,7 +235,8 @@ def test_sequential_per_row_width_is_k_once_drafts_pack(
             scores=scores,
             coeffs=coeffs,
         )
-        assert len(outputs[-1]) == width
+        # The driver's stored builder, read on the device.
+        assert int(outputs[-1]) == width
         assert outputs[-1].dtype == np.int64
 
 

@@ -192,8 +192,7 @@ def test_core_thread_mask_reads_one_core() raises:
 
 
 def test_thread_mask_roundtrip_and_options() raises:
-    """`get`/`set_thread_mask` round-trip and the unit/scratchpad options
-    stick."""
+    """`get`/`set_thread_mask` round-trip."""
     var mask = BitSet[MAX_THREADS]()
     mask.set(0)
     mask.set(MAX_THREADS // 2)
@@ -205,18 +204,6 @@ def test_thread_mask_roundtrip_and_options() raises:
     assert_true(got.test(0))
     assert_true(got.test(MAX_THREADS // 2))
     assert_true(got.test(MAX_THREADS - 1))
-
-    # Defaults, then flips.
-    assert_true(config.get_vector_unit_usage())
-    assert_true(config.get_matrix_unit_usage())
-    assert_equal(config.get_near_compute_scratchpad_usage(), 0)
-
-    config.set_vector_unit_usage(False)
-    config.set_matrix_unit_usage(False)
-    config.set_near_compute_scratchpad_usage(2048)
-    assert_false(config.get_vector_unit_usage())
-    assert_false(config.get_matrix_unit_usage())
-    assert_equal(config.get_near_compute_scratchpad_usage(), 2048)
 
 
 def main() raises:

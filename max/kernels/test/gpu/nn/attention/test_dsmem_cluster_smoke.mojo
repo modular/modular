@@ -86,7 +86,9 @@ def dsmem_smoke_kernel[
     # Phase 1: each CTA writes its own rank-distinct pattern.
     if thread_idx.x == 0:
         comptime for i in range(W):
-            smem[i] = UInt32(BASE) + me * UInt32(RANK_STRIDE) + UInt32(i)
+            smem.unsafe_offset(i)[] = (
+                UInt32(BASE) + me * UInt32(RANK_STRIDE) + UInt32(i)
+            )
 
     # Publish the writes to the whole cluster (release + acquire).
     cluster_sync()
@@ -97,7 +99,7 @@ def dsmem_smoke_kernel[
         comptime for r in range(P):
             var v = load_cluster_smem[.uint32, W](smem, UInt32(r))
             comptime for w in range(W):
-                output[(me_i * P + r) * W + w] = v[w]
+                output.unsafe_offset((me_i * P + r) * W + w)[] = v[w]
 
     # All peers must finish reading before any CTA exits and reclaims its smem.
     cluster_sync()

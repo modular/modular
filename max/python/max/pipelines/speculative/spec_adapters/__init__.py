@@ -40,7 +40,7 @@ from max import tree
 from max.driver import Buffer, Device
 from max.graph import BufferType, TensorType, Value
 from max.nn.legacy.layer import Module
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import TapSpec
 from max.pipelines.context import TextContext
 
 from ..block_driver import BlockBatch, BlockProposer
@@ -119,7 +119,6 @@ VerifyFn = Callable[[SequentialBatch | BlockBatch], Verified[Any]]
 _TARGET_ADAPTERS: Mapping[str, str] = {
     "BeamForCausalLM_ModuleV3": ".beam_modulev3.spec_adapters",
     "DeepseekV3ForCausalLM": ".deepseekV3_common.spec_adapters",
-    "DeepseekV4ForCausalLM": ".deepseekV4.spec_adapters",
     # DFly2's adapter module holds the call, since it depends on the
     # DSpark trunk's.
     "DeepseekV41ForCausalLM": ".deepseekV41.dfly_spec_adapters",
@@ -142,7 +141,6 @@ _TARGET_ADAPTERS: Mapping[str, str] = {
     ),
     "Inkling2ForConditionalGeneration_ModuleV3": ".inkling2.spec_adapters",
     "InklingForConditionalGeneration": ".inkling.spec_adapters",
-    "KimiK25ForConditionalGeneration": ".kimik2_5.spec_adapters",
     "KimiK3ForConditionalGeneration_ModuleV3": (
         ".kimi_k3_modulev3.dspark.spec_adapters"
     ),
@@ -256,7 +254,7 @@ def verify_for(
     target_arch: str,
     target: Module,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
     method: str,
 ) -> VerifyFn:
@@ -266,14 +264,14 @@ def verify_for(
         target_arch: The target checkpoint's architecture name.
         target: The module the target's pipeline model built.
         target_config: The config it was built from.
-        hidden_states: The hidden states it was built to return.
+        tap: The hidden-state tap the target was built to return.
         draft_config: The config the draft was built from.
         method: The speculative method the driver builds, which selects
             the target's per-method adapter when it has one (the dfly
             verify, say, over the trunk's DSpark form).
     """
     return _adapter(target_arch, method).verify(
-        target, target_config, hidden_states, draft_config
+        target, target_config, tap, draft_config
     )
 
 
@@ -711,8 +709,23 @@ def block_proposer(
 ) -> BlockProposer[Any, Any] | None:
     """Returns the proposer of a draft that runs on its target's own state.
 
-    ``None`` for every other draft, which its method's proposer runs.
+    ``None`` for every other draft, which its method's proposer runs. The
+    route refuses the ``head`` score source unless the method wires a
+    checkpoint confidence head, so the rule lives here, not in each
+    proposer.
+
+    Raises:
+        ValueError: If the config asks for the ``head`` score source and the
+            method's drafter wires no confidence head.
     """
+    route_error = draft_score_source_route_error(
+        wired_head=wires_head_score(
+            target_arch, speculative.speculative_method or ""
+        ),
+        score_source=speculative.draft_score_source,
+    )
+    if route_error is not None:
+        raise ValueError(route_error)
     return _adapter(target_arch, speculative.speculative_method).block_proposer(
         verify, draft, draft_config, speculative
     )

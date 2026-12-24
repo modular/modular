@@ -208,6 +208,31 @@ mo.graph @update_param_declare_rhs<D1>() {
   mo.output
 }
 
+// CHECK-LABEL: mo.graph @fold_prop_chain_operands
+// CHECK-SAME:  <[[D0:.*]], [[D1:.*]]>() {
+mo.graph @fold_prop_chain_operands<D0, D1>() {
+  // Dimensions are nonnegative, so D0 == -1 drops out of the disjunction.
+  // CHECK-NEXT: kgen.param.declare {{.*}}#kgen.prop_chain<or, [lt(:scalar<si64> [[D1]], 4), lt(:scalar<si64> [[D0]], 8)]>
+  kgen.param.declare CH: !mo.chain = <apply(:(!kgen.scalar<bool>) -> !mo.chain "mo.assert"{message = "non-deciding" : !kgen.string}, #kgen.prop_chain<or, [lt(:scalar<si64> D1, 4), identical(:scalar<si64> D0, -1), lt(:scalar<si64> D0, 8)]>)>
+  mo.output
+}
+
+// CHECK-LABEL: mo.graph @fold_decided_prop_chain
+// CHECK-SAME:  <[[D0:.*]]>(
+// CHECK-SAME:    %[[IN:.*]]: !mo.tensor<[], f32>
+mo.graph @fold_decided_prop_chain<D0 -> O0, O1>(
+  %in: !mo.tensor<[], f32>
+) -> !mo.tensor<[O0, O1], f32> {
+  kgen.param.declare P0: scalar<si64> = <cond(#kgen.prop_chain<or, [lt(:scalar<si64> D0, 4), le(:scalar<si64> 0, D0)]>, D0, 7)> // D0
+  kgen.param.declare P1: scalar<si64> = <cond(#kgen.prop_chain<and, [lt(:scalar<si64> D0, 4), identical(:scalar<si64> D0, -1)]>, D0, 7)> // 7
+
+  // CHECK-NEXT: %[[OUT:.*]] = mo.static.broadcast_to(%[[IN]])
+  // CHECK-SAME: : !mo.tensor<[], f32> -> !mo.tensor<[[[D0]], 7], f32>
+  %out = mo.static.broadcast_to(%in) : !mo.tensor<[], f32> -> !mo.tensor<[P0, P1], f32>
+
+  mo.output<P0, P1> %out : !mo.tensor<[P0, P1], f32>
+}
+
 // NOTE this ensures the pass can handle out-of-order ops. The test is somewhat
 // contrived, but once we have general SSA->Parameter conversion (e.g., scalar
 // input in llama2 that gets used in shape computation), the pass would have to

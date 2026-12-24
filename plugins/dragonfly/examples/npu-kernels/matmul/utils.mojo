@@ -44,7 +44,7 @@ def static_alloc[
     *,
     alignment: Int = align_of[type](),
     name: StringSpan[ImmStaticOrigin],
-]() -> Pointer[type, MutUntrackedOrigin]:
+]() -> Pointer[type, MutUnsafeUntrackedOrigin]:
     return {
         kgen_pointer = __mlir_op.`pop.global_alloc`[
             name=_get_kgen_string[name](),
@@ -104,11 +104,13 @@ struct MulticastOps:
 
         comptime for i in range(num_nsps):
             if i == Int(root_nsp):
-                offsets[i] = Pointer[
+                offsets.unsafe_offset(i)[] = Pointer[
                     UInt32, MutUnsafeAnyOrigin
                 ].unsafe_dangling()
             else:
-                offsets[i] = Pointer(to=offset).as_unsafe_any_origin()
+                offsets.unsafe_offset(i)[] = Pointer(
+                    to=offset
+                ).as_unsafe_any_origin()
 
         return qshim_multicast_xfer(
             thread_id,
@@ -138,11 +140,13 @@ struct MulticastOps:
         comptime for i in range(num_nsps):
             var offset = vtcm_offsets.get[i]()
             if i == Int(root_nsp):
-                offsets[i] = Pointer[
+                offsets.unsafe_offset(i)[] = Pointer[
                     UInt32, MutUnsafeAnyOrigin
                 ].unsafe_dangling()
             else:
-                offsets[i] = Pointer(to=offset).as_unsafe_any_origin()
+                offsets.unsafe_offset(i)[] = Pointer(
+                    to=offset
+                ).as_unsafe_any_origin()
 
         return qshim_multicast_xfer(
             thread_id,

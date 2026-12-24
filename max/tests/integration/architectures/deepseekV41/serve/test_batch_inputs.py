@@ -31,7 +31,7 @@ import numpy as np
 import pytest
 from max.driver import CPU, Buffer, Usage
 from max.dtype import DType
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures.deepseekV41.batch_processor import (
     DeepseekV41BatchProcessor,
     decoder_row_count,
@@ -77,7 +77,7 @@ def _processor() -> DeepseekV41BatchProcessor:
             ),
         ),
         devices=[CPU()],
-        return_logits=ReturnLogits.LAST_TOKEN,
+        logit_row_kind=LogitRows.LAST,
         max_batch_size=8,
         max_seq_len=64,
         max_batch_input_tokens=64,

@@ -12,8 +12,9 @@
 # ===----------------------------------------------------------------------=== #
 """Goldens for the token-level DSA indexer on dragonfly (`kpool` 1).
 
-The GPU's indexer (`deepseekV3_2/layers/indexer.py`, `Indexer.__call__` at
-`index_kpool == 1`) on the same fp16 key (after its LayerNorm) and query:
+The GPU's indexer (`deepseekV3_2_modulev3/layers/indexer.py`,
+`Indexer.forward` at `index_kpool == 1`) on the same fp16 key (after its
+LayerNorm) and query:
 RoPE on the leading 64 channels of the key and of every query head
 (interleaved pairs, position `cache_length + i`), one key per token, the
 score `sum_h relu(q[t, h] . k[s]) * w[t, h]` with `w = weights_proj(x) *

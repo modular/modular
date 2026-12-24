@@ -36,11 +36,11 @@ comptime BLOCK_SIZE = 256
 
 
 def bfs_kernel(
-    coo_src: ImmPointer[UInt32, ImmUntrackedOrigin],
-    coo_dst: ImmPointer[UInt32, ImmUntrackedOrigin],
+    coo_src: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    coo_dst: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     num_edges_dev: Int32,
-    level: MutPointer[UInt32, MutUntrackedOrigin],
-    new_vertex_visited: MutPointer[UInt32, MutUntrackedOrigin],
+    level: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    new_vertex_visited: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     curr_level: UInt32,
 ):
     """BFS kernel: edge-centric traversal using COO graph."""
@@ -49,11 +49,11 @@ def bfs_kernel(
     var edge = block_idx.x * block_dim.x + thread_idx.x
 
     if edge < num_edges:
-        var vertex = Int(coo_src[edge])
-        if level[vertex] == curr_level - 1:
-            var neighbor = Int(coo_dst[edge])
-            if level[neighbor] == UNVISITED:
-                level[neighbor] = curr_level
+        var vertex = Int(coo_src.unsafe_offset(edge)[])
+        if level.unsafe_offset(vertex)[] == curr_level - 1:
+            var neighbor = Int(coo_dst.unsafe_offset(edge)[])
+            if level.unsafe_offset(neighbor)[] == UNVISITED:
+                level.unsafe_offset(neighbor)[] = curr_level
                 _ = Atomic.fetch_add(new_vertex_visited, UInt32(1))
 
 

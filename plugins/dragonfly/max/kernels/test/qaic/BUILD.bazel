@@ -103,6 +103,8 @@ _QSHMEM4_TESTS = [
     "test_fused_batch_mxfp6_ffn.mojo",
     "test_fused_gemv_allreduce.mojo",
     "test_fused_norm_fold.mojo",
+    "test_gemma4_moe_allreduce_chunks.mojo",
+    "test_qshmem_allgather_concat_4pe.mojo",
     "test_qshmem_allgather_hier_4pe.mojo",
     "test_qshmem_collectives_4pe.mojo",
     "test_qshmem_ep_4pe.mojo",
@@ -110,6 +112,7 @@ _QSHMEM4_TESTS = [
     "test_qshmem_qccl_mixed.mojo",
     "test_qshmem_sp_4pe.mojo",
     "test_qshmem_put_allreduce_in_kernel.mojo",
+    "test_qshmem_put_mixed_entry_round.mojo",
     "test_qshmem_two_groups.mojo",
     "test_glm53_prefill_allreduce.mojo",
 ]
@@ -118,6 +121,14 @@ _QSHMEM4_TESTS = [
 _EIGHT_RANK_TESTS = [
     "test_qshmem_put_allreduce_in_kernel.mojo",
     "test_glm53_prefill_allreduce.mojo",
+]
+
+# The deferred-KV tests whose 4-rank cases (their own `_tp4` targets below,
+# selected by `DRAGONFLY_DEFERRED_TP4`) import the shared qshmem test utils;
+# their default targets stay one-device.
+_DEFERRED_TP4_TESTS = [
+    "test_fused_attn_mxfp6_deferred.mojo",
+    "test_gemma4_moe_layer_deferred.mojo",
 ]
 
 # The rank-generic qshmem tests, rebuilt at 8 ranks with
@@ -134,6 +145,11 @@ _MANUAL_TESTS = [
     # Prints timings; nothing to check.
     "bench_transpose.mojo",
     "test_hvx_hmx_barrier.mojo",
+    # 4-5 GiB of live device allocations: a KV pool larger than one launch
+    # can map (that is what they test), so run them by hand on an idle
+    # device, not under `//...`.
+    "test_fa_deferred_kv_large.mojo",
+    "test_rope_deferred_kv_large.mojo",
     # MXFP8 / MXFP4 GEMV leaves: block scale once per block, aligned loads (R18).
     "test_mx_leaf_scale_once.mojo",
     "test_fa_sparse_decode_fatal.mojo",
@@ -411,7 +427,7 @@ mojo_library(
         ) + (
             [":sparse_test_utils"] if src in _SPARSE_HELPER_CONSUMERS else []
         ) + (
-            [":qshmem_test_utils"] if src in _QSHMEM4_TESTS else []
+            [":qshmem_test_utils"] if src in _QSHMEM4_TESTS or src in _DEFERRED_TP4_TESTS else []
         ) + (
             [":msa_test_utils"] if src in _MSA_TEST_UTILS_CONSUMERS else []
         ) + (
@@ -571,6 +587,25 @@ mojo_dragonfly_test(
     ]
 ]
 
+# The same at the Qwen3.8 TP8 shape (hidden 2560, moe_dim 80): its 96-wide leg
+# in a 128-wide gate|up tile leaves a pad-only pass with no K trips.
+mojo_dragonfly_test(
+    name = "bench_ffn_mega_trace_fp16_pad_only.mojo.test",
+    srcs = [_FFN_TRACE_BENCH],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _TEST_COPTS[_FFN_TRACE_BENCH] + [
+        "-D",
+        "FFN_TRACE_HIDDEN=2560",
+        "-D",
+        "FFN_TRACE_MOE_DIM=80",
+    ],
+    env = {"FFN_TRACE_FORMAT": "fp16"},
+    tags = ["manual"],
+    deps = _KERNEL_TEST_DEPS + [
+        ":ffn_moe_mtrace",
+        ":pre_pack_crouton_test_utils",
+    ],
+)
+
 # test_qshmem_ep_4pe at a decode-sized config; the default target runs
 # gemma4's 2048-token prefill chunk. The shared qshmem set is built once per
 # process, so each config needs a process of its own.
@@ -698,6 +733,87 @@ test_suite(
     visibility = ["//plugins/dragonfly:__subpackages__"],
 )
 
+# The deferred-KV fused launches with the collective inside, across four
+# ranks: deferred vs pointer on the same ranks, `DRAGONFLY_DEFERRED_TP4`
+# picking the case. The default targets above run the same files' one-device
+# cases.
+[
+    mojo_dragonfly_test(
+        name = name,
+        srcs = [src],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+        env = {"DRAGONFLY_DEFERRED_TP4": case},
+        qaic_device_count = 4,
+        tags = [
+            "exclusive",
+            "manual",
+        ],
+        deps = _KERNEL_TEST_DEPS + [":qshmem_test_utils"],
+    )
+    for src, name, case in [
+        (
+            "test_fused_attn_mxfp6_deferred.mojo",
+            "test_fused_attn_mxfp6_deferred_tp4.mojo.test",
+            "attn",
+        ),
+        (
+            "test_fused_attn_mxfp6_deferred.mojo",
+            "test_fused_attn_mxfp6_deferred_norm_tp4.mojo.test",
+            "attn_norm",
+        ),
+        (
+            "test_fused_attn_mxfp6_deferred.mojo",
+            "test_fused_attn_mxfp6_deferred_b2_tp4.mojo.test",
+            "attn_b2",
+        ),
+        (
+            "test_fused_attn_mxfp6_deferred.mojo",
+            "test_fused_attn_mxfp6_deferred_norm_b2_tp4.mojo.test",
+            "attn_norm_b2",
+        ),
+        (
+            "test_fused_attn_mxfp6_deferred.mojo",
+            "test_fused_attn_mxfp6_deferred_b4_tp4.mojo.test",
+            "attn_b4",
+        ),
+        (
+            "test_fused_attn_mxfp6_deferred.mojo",
+            "test_fused_attn_mxfp6_deferred_norm_b4_tp4.mojo.test",
+            "attn_norm_b4",
+        ),
+        (
+            "test_fused_attn_mxfp6_deferred.mojo",
+            "test_fused_attn_mxfp6_deferred_b4_keqv_tp4.mojo.test",
+            "attn_b4_keqv",
+        ),
+        (
+            "test_fused_attn_mxfp6_deferred.mojo",
+            "test_fused_attn_mxfp6_deferred_norm_b4_keqv_tp4.mojo.test",
+            "attn_norm_b4_keqv",
+        ),
+        (
+            "test_fused_attn_mxfp6_deferred.mojo",
+            "test_fused_attn_mxfp6_deferred_b4_large_tp4.mojo.test",
+            "attn_b4_large",
+        ),
+        (
+            "test_gemma4_moe_layer_deferred.mojo",
+            "test_gemma4_moe_layer_deferred_tp4.mojo.test",
+            "layer",
+        ),
+        (
+            "test_gemma4_moe_layer_deferred.mojo",
+            "test_gemma4_moe_layer_group_deferred_tp4.mojo.test",
+            "group",
+        ),
+        (
+            "test_gemma4_moe_layer_deferred.mojo",
+            "test_gemma4_moe_layer_b2_deferred_tp4.mojo.test",
+            "layer_b2",
+        ),
+    ]
+]
+
 # The 8-rank tests, for a nightly run on a host with 8 devices. A remote
 # executor holds fewer, so `//plugins/dragonfly/ci:nightly` cannot
 # schedule them.
@@ -728,7 +844,7 @@ test_suite(
         ) + (
             [":sparse_test_utils"] if src in _SPARSE_HELPER_CONSUMERS else []
         ) + (
-            [":qshmem_test_utils"] if src in _QSHMEM4_TESTS else []
+            [":qshmem_test_utils"] if src in _QSHMEM4_TESTS or src in _DEFERRED_TP4_TESTS else []
         ) + (
             [":msa_test_utils"] if src in _MSA_TEST_UTILS_CONSUMERS else []
         ) + (
@@ -840,6 +956,7 @@ dragonfly_py_test(
         "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
         requirement("numpy"),
     ],
 )

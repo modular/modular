@@ -20,6 +20,7 @@ from max import functional as F
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
 from max.pipelines.lib import CheckpointRole, WeightEntry, WeightTransform
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
+from max.pipelines.lib.pipeline_parallel import stage_layers
 from max.pipelines.modeling.config_enums import supported_encoding_dtype
 from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
@@ -91,10 +92,14 @@ class Gemma4AssistantModuleV3DraftArchConfig(Gemma4AssistantConfig):
         )
         devices = [ref.to_device() for ref in sliding.devices]
         mesh = DeviceMesh(tuple(devices), (len(devices),), ("tp",))
+        # A pipeline stage's caches hold only its own layers, so the
+        # assistant finds the last sliding and full layers among those.
+        layer_types = list(target_text.layer_types)
+        layers = stage_layers(context.pipeline_config, len(layer_types))
         with F.lazy(), default_dtype(config.dtype), default_device(mesh):
             draft = Gemma4AssistantModuleV3(
                 config,
-                list(target_text.layer_types),
+                layer_types[layers.start : layers.stop],
                 sliding,
                 full,
                 mesh,

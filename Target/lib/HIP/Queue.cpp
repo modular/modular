@@ -22,18 +22,17 @@
 
 using M::Target::HIP::hipErrorStatus;
 
-DriverResult<M_driver_queue_t> M_driver_queue::create(M_driver_context &ctx) {
+DriverResult<M_driver_queue_t> M_driver_queue::create(M_driver_context &ctx,
+                                                      int priority) {
   M_driver_device &dev = ctx.getDevice();
   if (auto preamble = dev.deviceMethodPreamble(); !preamble)
     return tl::unexpected(preamble.error());
 
   HIPApi &hip = dev.getDriver().hip();
 
-  int constexpr kDefaultHipPriority = 0;
-
   hipStream_t stream;
   if (hipError_t r = hip.hipStreamCreateWithPriority(
-          &stream, hipStreamNonBlocking, kDefaultHipPriority);
+          &stream, hipStreamNonBlocking, priority);
       r != hipSuccess)
     return tl::unexpected(
         hipErrorStatus(&dev.getDriver(), r, "hipStreamCreateWithPriority"));

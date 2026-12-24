@@ -64,12 +64,6 @@ comptime MojoPythonTypeObjects = _Global[
 that Mojo type to this CPython interpreter instance."""
 
 
-@doc_hidden
-@deprecated(use=MojoPythonTypeObjects)
-comptime MOJO_PYTHON_TYPE_OBJECTS = MojoPythonTypeObjects
-"""Alias for `MojoPythonTypeObjects`."""
-
-
 def _register_py_type_object(
     type_id: StaticString, var type_obj: PythonObject
 ) raises:
@@ -580,7 +574,7 @@ struct PythonTypeBuilder(Copyable):
     var basicsize: Int
     """The required allocation size to hold an instance of this type as a Python object."""
 
-    var _slots: Dict[Int, Optional[Pointer[NoneType, MutUntrackedOrigin]]]
+    var _slots: Dict[Int, Optional[Pointer[NoneType, MutUnsafeUntrackedOrigin]]]
     """Dictionary of Python type slots that define the behavior of the type, mapping slot number to function pointer."""
 
     var methods: List[PyMethodDef]
@@ -1490,7 +1484,7 @@ def _py_function_fastcall_wrapper[
     func: def(*args: *PyArgs) raises thin -> RetType,
 ](
     py_self_ptr: PyObjectPtr,
-    args: Pointer[PyObjectPtr, MutUntrackedOrigin],
+    args: Pointer[PyObjectPtr, MutUnsafeUntrackedOrigin],
     nargs: Py_ssize_t,
 ) abi(.c) -> PyObjectPtr:
     """Builds a `METH_FASTCALL`-shaped wrapper around a non-kwargs user Python
@@ -1541,7 +1535,7 @@ def _py_method_typed_fastcall_wrapper[
     ) raises thin -> RetType,
 ](
     py_self_ptr: PyObjectPtr,
-    args: Pointer[PyObjectPtr, MutUntrackedOrigin],
+    args: Pointer[PyObjectPtr, MutUnsafeUntrackedOrigin],
     nargs: Py_ssize_t,
 ) abi(.c) -> PyObjectPtr:
     try:
@@ -1562,7 +1556,7 @@ def _py_method_fastcall_wrapper[
     method: def(self_: PythonObject, *args: *PyArgs) raises thin -> RetType,
 ](
     py_self_ptr: PyObjectPtr,
-    args: Pointer[PyObjectPtr, MutUntrackedOrigin],
+    args: Pointer[PyObjectPtr, MutUnsafeUntrackedOrigin],
     nargs: Py_ssize_t,
 ) abi(.c) -> PyObjectPtr:
     try:
@@ -1602,7 +1596,7 @@ def _dispatch_python_object_function[
     //,
     func: def(*args: *PyArgs) raises thin -> RetType,
 ](
-    args: Pointer[PyObjectPtr, MutUntrackedOrigin],
+    args: Pointer[PyObjectPtr, MutUnsafeUntrackedOrigin],
     nargs: Int,
 ) raises -> PythonObject:
     check_arguments_arity(PyArgs.length, nargs)
@@ -1631,7 +1625,7 @@ def _dispatch_python_object_method[
     method: def(self_: SelfArg, *args: *PyArgs) raises thin -> RetType,
 ](
     self_arg: SelfArg,
-    args: Pointer[PyObjectPtr, MutUntrackedOrigin],
+    args: Pointer[PyObjectPtr, MutUnsafeUntrackedOrigin],
     nargs: Int,
 ) raises -> PythonObject:
     check_arguments_arity(PyArgs.length, nargs)

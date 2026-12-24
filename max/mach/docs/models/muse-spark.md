@@ -25,8 +25,7 @@ them, both BF16 with page size 128:
 | 0     | 46     | 16       | 64       | 2048           |
 | 1     | 16     | 16       | 64       | full attention |
 
-The artifact records the layout, and the MHA cache record carries the
-query head count, which keys the depth-64 dense split in the capture key.
+The artifact records the layout.
 
 ## Weights
 
@@ -82,10 +81,7 @@ artifact's `weight_loader` section records for every graph.
 
 The engine reads the devices, batch and prefill sizing, the EP degree and
 the KV cache from the artifact. Capture is on by default; the flag states
-the recipe. A graph that does not capture fails the boot, and so does a
-group the kernel's depth-64 warp-specialized route serves outside the split
-model on a device that model covers (see
-[depth-64 capture split](../kv-cache.md#depth-64-capture-split)).
+the recipe. A graph that does not capture fails the boot.
 The engine stops on 200001 (`<|end_of_text|>`) and 200008 (`<|eot|>`).
 
 ## Vision

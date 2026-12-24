@@ -151,6 +151,20 @@ Then serve it as the fixture above, with the checkpoint's snapshot as
 and the decode rows' DFly2 verify share one step, instead of a separate
 verify step after each chunk.
 
+### Per-row verify
+
+The DFly2 export also takes `--per-row-verify` beside a width list,
+`--num-speculative-tokens 1,3,5`: the graph scores each of the drafter's five
+drafted slots from the target's head logits, head-free, and picks each row's
+own prefix on the device, K = 5 the ladder's top. It also takes
+`--adaptive-speculative-min-batch-size 8`: the export builds one graph per
+allowed width at each batch size from the floor up, and the 906 graphs of
+floor 1 ran out of device memory, while the 568 of floor 8 fit. The layout
+stays TP8: the model refuses data parallelism with or without the flag. The
+flag is opt-in and off by default, and without it the artifact records no
+`per_row_verify`. It acts at a width below K, which the width list supplies
+here ([per-row verify](../speculative-decoding.md#per-row-verify)).
+
 ## dKV
 
 Hy4 attaches the [dKV](../dkv.md) external KV tier through the artifact boot
@@ -179,7 +193,10 @@ share with `g1_pool` `paged`, `g1_pool_reason` `Listed`, and
 `declared_page_bytes` 4,096 for the fixture. A prompt sent after an engine
 restart reads its prefix from the store, and
 `max.kv.prefix_hit_tokens{source="tier"}` grows by the prompt's whole pages. A
-re-export changes the share key, so its engine does not read the old share.
+re-export keeps the share key unless the checkpoint revision, the MAX version,
+the export settings or the KV cache records change, and a new engine image
+always changes it
+([the pipeline artifact boot](../dkv.md#the-pipeline-artifact-boot)).
 
 dKV and the host tier exclude each other: drop `--host-offload-max-gb` and
 `--disk-offload-max-gb` from the serving flags when the engine takes

@@ -96,13 +96,13 @@ struct Deque[ElementType: Movable](
     # Fields
     # ===-------------------------------------------------------------------===#
 
-    var _data: Pointer[Self.ElementType, MutUntrackedOrigin]
+    var _data: Pointer[Self.ElementType, MutUnsafeUntrackedOrigin]
     """The underlying storage for the deque."""
 
-    var _head: Int
+    var _head: Int = 0
     """The index of the head: points the first element of the deque."""
 
-    var _tail: Int
+    var _tail: Int = 0
     """The index of the tail: points behind the last element of the deque."""
 
     var _capacity: Int
@@ -175,8 +175,6 @@ struct Deque[ElementType: Movable](
         self._data = alloc(
             Layout[Self.ElementType](length=deque_capacity)
         ).unsafe_leak()
-        self._head = 0
-        self._tail = 0
         self._min_capacity = min_deque_capacity
         self._maxlen = max_deque_len
         self._shrink = shrink
@@ -209,8 +207,6 @@ struct Deque[ElementType: Movable](
         self._data = alloc(
             Layout[Self.ElementType](length=deque_capacity)
         ).unsafe_leak()
-        self._head = 0
-        self._tail = 0
         self._min_capacity = Self.default_capacity
         self._maxlen = -1
         self._shrink = True
@@ -239,11 +235,10 @@ struct Deque[ElementType: Movable](
         # `Deinitable`. `copy`'s capacities are already powers of two,
         # so no renormalization is needed.
         self._capacity = copy._capacity
+        self._head = 0
         self._data = alloc(
             Layout[Self.ElementType](length=copy._capacity)
         ).unsafe_leak()
-        self._head = 0
-        self._tail = 0
         self._min_capacity = copy._min_capacity
         self._maxlen = copy._maxlen
         self._shrink = copy._shrink

@@ -56,6 +56,13 @@ typedef enum M_driver_dragonfly_arg_kind_t {
   /// as a 64-bit DMA address. The buffer is mapped as HSV39 on parts that
   /// support it, and as HSV32 on the others.
   M_DRIVER_DRAGONFLY_ARG_KIND_DMA_BUFFER = 5,
+  /// Like M_DRIVER_DRAGONFLY_ARG_KIND_BUFFER: `args[i]` points at a 64-bit
+  /// device address inside a live allocation, and `arg_sizes[i]` must be 8.
+  /// The launch does not map the allocation; the kernel maps regions of it
+  /// itself, so it takes no room in a core's mapping budget. The argument
+  /// still counts as written, so a deferred copy from it to the host lands
+  /// before the launch.
+  M_DRIVER_DRAGONFLY_ARG_KIND_BUFFER_DEFERRED = 6,
 } M_driver_dragonfly_arg_kind_t;
 
 /// The cores, threads and argument kinds of a launch. Bits for cores or
@@ -88,6 +95,18 @@ M_driver_status_t M_driver_dragonfly_queue_execute(
 /// reads around the work they measure.
 M_DRIVER_API_EXPORT
 uint64_t M_driver_dragonfly_kernel_launch_count(void);
+
+/// A queue property, read into a `bool`: whether the queue runs copies
+/// between pinned host memory and device buffers as copy commands on its
+/// stream. False with QAIC_ASYNC_D2H=0.
+#define M_DRIVER_DRAGONFLY_QUEUE_PROPERTY_IN_BAND_COPIES                       \
+  "dragonfly_in_band_host_copies"
+
+/// Returns the copies between pinned host memory and device buffers that this
+/// plugin has submitted as copy commands on a queue's stream, on any device
+/// in the process so far. They aren't in the kernel launch count.
+M_DRIVER_API_EXPORT
+uint64_t M_driver_dragonfly_in_band_copy_count(void);
 
 #ifdef __cplusplus
 }

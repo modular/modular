@@ -15,14 +15,15 @@
 A model's contract file builds its pairing once and hands the fixture to
 each case here. The cases pin the shared contracts: one capture record
 per step, a sampled pairing that stages, and the layout answers the
-route reads. A model adds no case of its own unless
-it pins a behaviour no shared case covers.
+route reads. A model with a per-row verify also runs ``PER_ROW_CASES``,
+kept out of ``CONTRACT_CASES`` so each model opts in. A model adds no
+case of its own unless it pins a behaviour no shared case covers.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Protocol
 
 import numpy as np
@@ -108,11 +109,20 @@ class DFlyContractFixture(Protocol):
 
     The model's own fixture builder names how its pairing runs; the
     cases read only this surface, so a second model adds a builder and
-    no case copy.
+    no case copy. The per-row members are read only by the opt-in
+    ``PER_ROW_CASES``.
     """
 
     num_drafts: int
     """How many drafts one step proposes per request."""
+
+    merged_rows_marker: bool
+    """Whether the per-row arm also declares ``merged_rows``.
+
+    The model's contract file reads ``merged_rows_marker(arch, "dfly")``;
+    a route whose signature already pins the merged extent leaves it
+    false.
+    """
 
     def capture_record(self) -> Mapping[str, object]:
         """One step's capture record, as the engine records it."""
@@ -124,6 +134,17 @@ class DFlyContractFixture(Protocol):
 
     def layout_error(self, layout: str) -> str | None:
         """Why the layout cannot serve this pairing, else ``None``."""
+        ...
+
+    def pairing_signature(
+        self, layout: str, *, per_row: bool
+    ) -> tuple[Sequence[str], Sequence[str]]:
+        """The declared input and output leaf paths of this layout's pairing.
+
+        ``per_row`` asks the factory for the per-row arm, as the export
+        does, so a build the factory cannot wire raises here and the
+        cases pin its flag by building it.
+        """
         ...
 
 
@@ -157,3 +178,53 @@ CONTRACT_CASES = (
     ("ep2", lambda fixture: check_layout_served(fixture, "ep2")),
 )
 """The shared cases, by name. A model's contract file runs each."""
+
+PER_ROW_INPUTS = ("spec.draft_scores", "spec.draft_score_coeffs")
+"""The inputs a per-row verify declares: one score per drafted slot and
+the coefficients the acceptance calibrator reads."""
+
+PER_ROW_OUTPUTS = ("spec.next_draft_scores", "spec.verify_lengths")
+"""The outputs a per-row verify returns after the drafts."""
+
+MERGED_ROWS = "batch_context_merged_rows.merged_rows"
+"""The marker a per-row block route declares when nothing else pins the
+merged extent."""
+
+
+def _leaf_names(paths: Sequence[str]) -> set[str]:
+    """Leaf names without the container indices a traced argument adds."""
+    names: set[str] = set()
+    for path in paths:
+        parts = path.split(".")
+        while parts[0].isdigit():
+            parts.pop(0)
+        names.add(".".join(parts))
+    return names
+
+
+def check_per_row_pairing(fixture: DFlyContractFixture, layout: str) -> None:
+    """The per-row arm declares its inputs, outputs and marker; the
+    flag-off arm declares none of them."""
+    inputs, outputs = fixture.pairing_signature(layout, per_row=True)
+    declared_inputs = _leaf_names(inputs)
+    declared = declared_inputs | _leaf_names(outputs)
+    for name in PER_ROW_INPUTS + PER_ROW_OUTPUTS:
+        assert name in declared, f"the per-row {layout} pairing declares {name}"
+    if fixture.merged_rows_marker:
+        assert MERGED_ROWS in declared_inputs, (
+            f"the per-row {layout} pairing declares {MERGED_ROWS}"
+        )
+    inputs, outputs = fixture.pairing_signature(layout, per_row=False)
+    declared = _leaf_names(inputs) | _leaf_names(outputs)
+    for name in PER_ROW_INPUTS + PER_ROW_OUTPUTS + (MERGED_ROWS,):
+        assert name not in declared, (
+            f"the flag-off {layout} pairing declares no {name}"
+        )
+
+
+PER_ROW_CASES = (
+    ("per_row_tp2", lambda fixture: check_per_row_pairing(fixture, "tp2")),
+    ("per_row_dp2", lambda fixture: check_per_row_pairing(fixture, "dp2")),
+)
+"""The opt-in per-row cases, by name. A model that exports a per-row
+verify runs each; the rest keep them out of ``CONTRACT_CASES``."""

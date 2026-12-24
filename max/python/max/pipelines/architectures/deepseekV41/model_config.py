@@ -39,7 +39,7 @@ from max.driver import Buffer, accelerator_api
 from max.dtype import DType
 from max.graph import BufferType, DeviceRef, TensorType
 from max.nn.kv_cache import KVCacheParamInterface, spec_decode_cache_slack
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import TapSpec
 from max.nn.quant_config import (
     InputScaleSpec,
     QuantConfig,
@@ -52,6 +52,7 @@ from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
+    LogitRowsConfig,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.lib.utils import upper_bounded_default
@@ -61,7 +62,7 @@ from max.pipelines.modeling.config_enums import (
 )
 from max.pipelines.speculative.config import SpeculativeMethod
 from max.pipelines.speculative.spec_adapters import served_spec_methods
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from . import interface
@@ -539,7 +540,7 @@ class EngramTableFormat(Enum):
 
 
 @dataclass(kw_only=True)
-class DeepseekV41Config(ArchConfigWithKVCache):
+class DeepseekV41Config(LogitRowsConfig, ArchConfigWithKVCache):
     """Configuration for DeepSeek-V4.1-Flash models (ModuleV3).
 
     Core dimensions mirror ``text_config`` in the published ``config.json``.
@@ -566,8 +567,8 @@ class DeepseekV41Config(ArchConfigWithKVCache):
     raw_checkpoint_weights: bool = False
     """Declare stored checkpoint tensors; weight-only transforms run in init."""
     routed_expert_format: RoutedExpertFormat = RoutedExpertFormat.NVFP4
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the decoder returns, one output each."""
     max_batch_rows: int = 0
     artifact_export: bool = False
     """``PipelineConfig.artifact_export``: the pipeline is built for a
@@ -745,7 +746,7 @@ class DeepseekV41Config(ArchConfigWithKVCache):
 
     @classmethod
     def estimate_vision_cache_entry_bytes(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> int:
         """Returns the bytes of one largest image span's bf16 embeddings.
 
@@ -760,7 +761,7 @@ class DeepseekV41Config(ArchConfigWithKVCache):
 
     @classmethod
     def get_vision_cache_row_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> tuple[int, DType] | None:
         """Returns the row of one image span position: text width, bf16.
 
@@ -773,7 +774,7 @@ class DeepseekV41Config(ArchConfigWithKVCache):
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -788,7 +789,7 @@ class DeepseekV41Config(ArchConfigWithKVCache):
         this re-reads them into the interface's ``V41Config`` view.
         ``V41Config.from_hf`` takes a JSON mapping (the shape
         ``to_dict`` produces, with registered sub-configs serialized back
-        to nested dicts), so the live ``PretrainedConfig`` is normalized
+        to nested dicts), so the live ``PreTrainedConfig`` is normalized
         with ``to_dict`` first.
 
         A speculative configuration resolves to its method and draft width,
@@ -836,7 +837,7 @@ class DeepseekV41Config(ArchConfigWithKVCache):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The longest sequence that fits the KV cache."""
@@ -847,7 +848,9 @@ class DeepseekV41Config(ArchConfigWithKVCache):
         )
 
     @classmethod
-    def resolve_text_fields(cls, text_config: AutoConfig) -> dict[str, Any]:
+    def resolve_text_fields(
+        cls, text_config: PreTrainedConfig
+    ) -> dict[str, Any]:
         """Flattens the ``text_config`` fields this config resolves, verbatim.
 
         Returns the kwargs :meth:`initialize` merges with the fields it

@@ -255,11 +255,11 @@ void OriginPrinter::print(raw_ostream &os, TypedAttr param,
   if (auto originUnion = dyn_cast<OriginUnionAttr>(param)) {
     if (originUnion.getNumOperands() == 0) {
       if (originUnion.getType().isMutableKnown(true))
-        os << "MutUntrackedOrigin";
+        os << "MutUnsafeUntrackedOrigin";
       else if (originUnion.getType().isMutableKnown(false))
-        os << "ImmUntrackedOrigin";
+        os << "ImmUnsafeUntrackedOrigin";
       else {
-        os << "UntrackedOrigin[";
+        os << "UnsafeUntrackedOrigin[";
         printParam(os, originUnion.getType().getIsMutable());
         os << "]";
       }
@@ -687,6 +687,51 @@ void LIT::printOriginAccessSets(AsmPrinter &p,
   p << ']';
 }
 
+TypedAttr LIT::getNestedOriginAccessConstant(MLIRContext *ctx,
+                                             NestedOriginAccess access) {
+  if (access == NestedOriginAccess::Unrestricted)
+    return {};
+  return IntegerAttr::get(IntegerType::get(ctx, 32),
+                          static_cast<uint32_t>(access));
+}
+
+ParseResult LIT::parseOptionalNestedOriginAccess(AsmParser &p,
+                                                 TypedAttr &access) {
+  if (succeeded(p.parseOptionalKeyword("no_nested_origin_exclusivity")))
+    access = getNestedOriginAccessConstant(p.getContext(),
+                                           NestedOriginAccess::ReadOnly);
+  else if (succeeded(p.parseOptionalKeyword("no_nested_origin_access")))
+    access = getNestedOriginAccessConstant(p.getContext(),
+                                           NestedOriginAccess::ReadNone);
+  else if (succeeded(p.parseOptionalKeyword("nested_origin_access")))
+    return failure(
+        p.parseLParen() ||
+        parseParamValue(p, access, IntegerType::get(p.getContext(), 32)) ||
+        p.parseRParen());
+  return success();
+}
+
+void LIT::printNestedOriginAccess(AsmPrinter &p, FnOriginMetadataAttr metadata,
+                                  bool leadingSpace) {
+  auto expression = metadata.getNestedOriginAccessExpr();
+  if (!expression)
+    return;
+  if (leadingSpace)
+    p << ' ';
+  if (isa<IntegerAttr>(expression)) {
+    auto access = metadata.getNestedOriginAccess();
+    if (access != NestedOriginAccess::Unrestricted) {
+      p << (access == NestedOriginAccess::ReadOnly
+                ? "no_nested_origin_exclusivity"
+                : "no_nested_origin_access");
+      return;
+    }
+  }
+  p << "nested_origin_access(";
+  printParamValue(p, expression);
+  p << ')';
+}
+
 bool LIT::isEmptyOriginSet(TypedAttr attr) {
   if (!attr)
     return true;
@@ -707,13 +752,7 @@ void LIT::printFnType(AsmPrinter &p, FuncType signature) {
   }
   if (signature.getDefinesInteriorOrigins())
     p << "defines_interior_origins";
-  if (metadata.getNestedOriginAccess() != NestedOriginAccess::Unrestricted) {
-    if (signature.getDefinesInteriorOrigins())
-      p << ' ';
-    p << (metadata.getNestedOriginAccess() == NestedOriginAccess::ReadOnly
-              ? "no_nested_origin_exclusivity"
-              : "no_nested_origin_access");
-  }
+  printNestedOriginAccess(p, metadata, signature.getDefinesInteriorOrigins());
 
   PogListAttr argListAttr = signature.getArgListAttrs();
   PassingKindPrinter passingKindPrinter(p, argListAttr, '|');
@@ -1292,8 +1331,10 @@ TypedAttr LIT::buildAssumptions(ArrayRef<TypedAttr> propositions,
   if (propositions.empty())
     return SIMDAttr::getScalarBool(ctx, true);
   if (propositions.size() == 1)
-    return getCanonicalAttr(propositions.front());
-  return ParamOperatorAttr::get(POC::And, propositions);
+    return PropositionChainAttr::getLogicalForm(propositions.front());
+  return ParamOperatorAttr::get(
+      POC::And,
+      llvm::map_to_vector(propositions, PropositionChainAttr::getLogicalForm));
 }
 
 TypedAttr LIT::buildAssumptions(ArrayRef<ConstraintAttr> constraints,
@@ -1308,7 +1349,7 @@ TypedAttr LIT::conjoinAssumptions(TypedAttr lhs, TypedAttr rhs) {
     return lhs;
   if (isTriviallyTrueProposition(lhs))
     return rhs;
-  return ParamOperatorAttr::get(POC::And, {lhs, rhs});
+  return buildAssumptions({lhs, rhs}, lhs.getContext());
 }
 
 TypedAttr LIT::conjoinAssumptions(TypedAttr assumptions,
@@ -1320,7 +1361,7 @@ TypedAttr LIT::conjoinAssumptions(TypedAttr assumptions,
   SmallVector<TypedAttr> operands{assumptions};
   for (ConstraintAttr constraint : constraints)
     operands.push_back(constraint.getProposition());
-  return ParamOperatorAttr::get(POC::And, operands);
+  return buildAssumptions(operands, assumptions.getContext());
 }
 
 bool LIT::isPropositionPrecluded(TypedAttr proposition, TypedAttr assumptions) {
@@ -1328,94 +1369,11 @@ bool LIT::isPropositionPrecluded(TypedAttr proposition, TypedAttr assumptions) {
   return isPropositionImplied(negated, assumptions).isTrue();
 }
 
-/// Recover a boolean conditional even when the scalar proposition is extracted
-/// from a conditional returning the builtin `Bool` struct.
-std::optional<BooleanConditional> LIT::getBooleanConditional(TypedAttr value) {
-  StructExtractAttr extract;
-  TypedAttr inner = getCanonicalAttr(value);
-  if ((extract = dyn_cast<StructExtractAttr>(inner)))
-    inner = extract.getStructValue();
-
-  auto op = dyn_cast<ParamOperatorAttr>(inner);
-  if (!op || op.getOpcode() != POC::Cond)
-    return std::nullopt;
-
-  ArrayRef<TypedAttr> operands = op.getOperands();
-  assert(operands.size() == 3 && "cond should have 3 operands");
-  auto [condition, thenValue, elseValue] =
-      BooleanConditional{operands[0], operands[1], operands[2]};
-  if (extract) {
-    thenValue = StructExtractAttr::get(thenValue, extract.getField(),
-                                       extract.getType());
-    elseValue = StructExtractAttr::get(elseValue, extract.getField(),
-                                       extract.getType());
-  }
-  return BooleanConditional{condition, thenValue, elseValue};
-}
-
-/// Rewrite cond(a, b, a) patterns to and(a, b) for constraint propositions.
-/// This handles patterns from "and"/"or" operators to make constraints
-/// decomposable:
-///   cond(a, b, a) -> and(a, b)  // from "a and b"
-///   cond(a, a, b) -> or(a, b)   // from "a or b"
-/// Also distributes struct field extraction through cond operations:
-///   struct.extract(cond(a, b, c), field) ->
-///     and/or(struct.extract(b, field), struct.extract(c, field))
-/// Recursively processes nested cond operations to handle "a and b and c", and
-/// conds under logical operators to handle "not (a and b)".
-TypedAttr LIT::deShortCircuitCond(TypedAttr value) {
-  assert(isScalarOf<KGENDType::kBool>(value.getType()) &&
-         "expected scalar<bool>");
-
-  auto cond = getBooleanConditional(value);
-  if (!cond) {
-    auto op = dyn_cast<ParamOperatorAttr>(getCanonicalAttr(value));
-    if (!op || (op.getOpcode() != POC::And && op.getOpcode() != POC::Or &&
-                op.getOpcode() != POC::Xor))
-      return value;
-    bool changed = false;
-    SmallVector<TypedAttr> operands;
-    for (TypedAttr operand : op.getOperands()) {
-      TypedAttr rewritten = operand;
-      if (isScalarOf<KGENDType::kBool>(operand.getType()))
-        rewritten = deShortCircuitCond(operand);
-      changed |= rewritten != operand;
-      operands.push_back(rewritten);
-    }
-    if (!changed)
-      return value;
-    return SugarAttr::getPreserved(
-        value, ParamOperatorAttr::get(op.getOpcode(), operands));
-  }
-  auto [condOrig, trueVal, falseVal] = *cond;
-
-  POC opcode;
-  if (condOrig == falseVal) {
-    opcode = POC::And;
-  } else if (condOrig == trueVal) {
-    opcode = POC::Or;
-  } else {
-    // Not a pattern we recognize. Return unchanged.
-    return value;
-  }
-
-  // Recursively rewrite nested conds in all operands.
-  trueVal = deShortCircuitCond(trueVal);
-  falseVal = deShortCircuitCond(falseVal);
-
-  TypedAttr logicalOp = ParamOperatorAttr::get(opcode, {trueVal, falseVal});
-  // Use Preserved sugar to indicate this is an internal transformation for
-  // preserving nested sugar.
-  return SugarAttr::getPreserved(value, logicalOp);
-}
-
 ConstraintAttr LIT::buildBranchAssumption(TypedAttr cond, bool invertCondition,
                                           Location loc) {
-  // Convert `x and y` to `x & y` so we get better canonicalization.
-  TypedAttr branchCondition = deShortCircuitCond(cond);
   if (invertCondition)
-    branchCondition = ParamOperatorAttr::getNot(branchCondition);
-  return ConstraintAttr::get(branchCondition, loc, /*message=*/StringAttr());
+    cond = ParamOperatorAttr::getNot(cond);
+  return ConstraintAttr::get(cond, loc, /*message=*/StringAttr());
 }
 
 void LIT::appendComptimeBranchAssumptions(
@@ -1442,18 +1400,33 @@ void LIT::appendComptimeBranchAssumptions(
   }
 }
 
-/// Read short-circuit `and`/`or` conditionals in `prop` as logical operators,
-/// which is sound for implication even though evaluation must short-circuit.
-static TypedAttr getImplicationForm(TypedAttr prop) {
-  if (!isScalarOf<KGENDType::kBool>(prop.getType()))
-    return getCanonicalAttr(prop);
-  return getCanonicalAttr(deShortCircuitCond(prop));
-}
-
-TriBool LIT::isPropositionImplied(TypedAttr proposition, TypedAttr assumption) {
-  assert(assumption && "an assumption set is never null");
-  switch (testClause(getImplicationForm(assumption),
-                     getImplicationForm(proposition))) {
+/// Check whether the assumptions prove or refute `goal`. For a conditional,
+/// check only the selected arm when the assumptions decide the guard.
+static TriBool testGoal(TypedAttr facts, TypedAttr goal) {
+  goal = getCanonicalAttr(goal);
+  if (auto chain = dyn_cast<PropositionChainAttr>(goal)) {
+    bool isAnd = chain.getKind() == PropositionChainKind::And;
+    TriBool result = TriBool::fromBool(isAnd);
+    for (TypedAttr operand : chain.getOperands()) {
+      TriBool value = testGoal(facts, operand);
+      result = isAnd ? result & value : result | value;
+      if (isAnd ? result.isFalse() : result.isTrue())
+        return result;
+    }
+    if (result.isDefinite())
+      return result;
+  } else if (auto cond = dyn_cast<ParamOperatorAttr>(goal);
+             cond && cond.getOpcode() == POC::Cond &&
+             isScalarOf<KGENDType::kBool>(cond.getType())) {
+    auto operands = cond.getOperands();
+    TriBool guard = testGoal(facts, operands[0]);
+    if (guard.isDefinite())
+      return testGoal(facts, operands[guard.isTrue() ? 1 : 2]);
+    TriBool negated = testGoal(facts, ParamOperatorAttr::getNot(operands[0]));
+    if (negated.isDefinite())
+      return testGoal(facts, operands[negated.isTrue() ? 2 : 1]);
+  }
+  switch (testClause(facts, PropositionChainAttr::getLogicalForm(goal))) {
   case ClauseInsertResult::Redundant:
     return TriBool::yes();
   case ClauseInsertResult::Contradiction:
@@ -1462,6 +1435,12 @@ TriBool LIT::isPropositionImplied(TypedAttr proposition, TypedAttr assumption) {
     return TriBool::unknown();
   }
   llvm_unreachable("unhandled ClauseInsertResult");
+}
+
+TriBool LIT::isPropositionImplied(TypedAttr proposition, TypedAttr assumption) {
+  assert(assumption && "an assumption set is never null");
+  return testGoal(PropositionChainAttr::getLogicalForm(assumption),
+                  proposition);
 }
 
 void LIT::forEachConformsToInProposition(
@@ -1474,12 +1453,16 @@ void LIT::forEachConformsToInProposition(
       callback(ct);
   };
 
-  // Canonical AND is flattened to a single n-ary node, so iterate its
-  // operands directly. Otherwise treat the proposition itself as a single
-  // candidate.
+  // Both forms of conjunction are already flat.
   if (auto op = sugarDynCast<ParamOperatorAttr>(proposition);
       op && op.getOpcode() == POC::And) {
     for (TypedAttr operand : op.getOperands())
+      visit(operand);
+    return;
+  }
+  if (auto chain = sugarDynCast<PropositionChainAttr>(proposition);
+      chain && chain.getKind() == PropositionChainKind::And) {
+    for (TypedAttr operand : chain.getOperands())
       visit(operand);
     return;
   }

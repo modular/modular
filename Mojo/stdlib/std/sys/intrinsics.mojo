@@ -144,7 +144,7 @@ def gather[
     """
 
     comptime if size == 1:
-        return Pointer[Scalar[dtype], MutUntrackedOrigin](
+        return Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(base[0])
         ).unsafe_load[invariant=invariant]() if mask else SIMD[dtype, size](
             passthrough[0]
@@ -154,7 +154,7 @@ def gather[
         var result = SIMD[dtype, size]()
 
         comptime for i in range(size):
-            result[i] = Pointer[Scalar[dtype], MutUntrackedOrigin](
+            result[i] = Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(base[i])
             ).unsafe_load[invariant=invariant]() if mask[i] else Scalar[dtype](
                 passthrough[i]
@@ -246,7 +246,7 @@ def scatter[
 
     comptime if size == 1:
         if mask:
-            var ptr = Pointer[Scalar[dtype], MutUntrackedOrigin](
+            var ptr = Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(base[0])
             )
             ptr.unsafe_store(value[0])
@@ -268,12 +268,12 @@ def scatter[
 
 
 comptime _PrefetchPluginHookFnType[address_space: AddressSpace] = def(
-    Pointer[NoneType, ImmUntrackedOrigin, address_space=address_space]
+    Pointer[NoneType, ImmUnsafeUntrackedOrigin, address_space=address_space]
 ) thin -> None
 """Plugin-hook signature for `PluginHooks.prefetch_fn`; keep in sync with `prefetch`."""
 
 
-struct PrefetchLocality(TrivialRegisterPassable):
+enum PrefetchLocality(Equatable, Hashable, TrivialRegisterPassable):
     """The prefetch locality.
 
     The locality, rw, and cache type correspond to LLVM prefetch intrinsic's
@@ -281,113 +281,61 @@ struct PrefetchLocality(TrivialRegisterPassable):
     [LLVM prefetch locality](https://llvm.org/docs/LangRef.html#llvm-prefetch-intrinsic))
     """
 
-    var value: Int32
-    """The prefetch locality to use. It should be a value in [0, 3]."""
-    comptime none = PrefetchLocality(0)
+    case none
     """No locality."""
-    comptime low = PrefetchLocality(1)
+    case low
     """Low locality."""
-    comptime medium = PrefetchLocality(2)
+    case medium
     """Medium locality."""
-    comptime high = PrefetchLocality(3)
+    case high
     """Extremely local locality (keep in cache)."""
 
-    @deprecated(use=none)
-    comptime NONE = Self.none
-    """Deprecated: The former name of `none`."""
-
-    @deprecated(use=low)
-    comptime LOW = Self.low
-    """Deprecated: The former name of `low`."""
-
-    @deprecated(use=medium)
-    comptime MEDIUM = Self.medium
-    """Deprecated: The former name of `medium`."""
-
-    @deprecated(use=high)
-    comptime HIGH = Self.high
-    """Deprecated: The former name of `high`."""
-
-    @inline(.nodebug)
-    def __init__(out self, value: Int):
-        """Constructs a prefetch locality option.
-
-        Args:
-            value: An integer value representing the locality. Should be a value
-                   in the range `[0, 3]`.
-        """
-        self.value = Int32(value)
+    def _llvm_value(self) -> Int32:
+        """Returns the `llvm.prefetch` operand for this option."""
+        match self:
+            case .none:
+                return 0
+            case .low:
+                return 1
+            case .medium:
+                return 2
+            case .high:
+                return 3
 
 
-struct PrefetchRW(TrivialRegisterPassable):
+enum PrefetchRW(Equatable, Hashable, TrivialRegisterPassable):
     """Prefetch read or write."""
 
-    var value: Int32
-    """The read-write prefetch. It should be in [0, 1]."""
-    comptime read = PrefetchRW(0)
+    case read
     """Read prefetch."""
-    comptime write = PrefetchRW(1)
+    case write
     """Write prefetch."""
 
-    @deprecated(use=read)
-    comptime READ = Self.read
-    """Deprecated: The former name of `read`."""
-
-    @deprecated(use=write)
-    comptime WRITE = Self.write
-    """Deprecated: The former name of `write`."""
-
-    @inline(.nodebug)
-    def __init__(out self, value: Int):
-        """Constructs a prefetch read-write option.
-
-        Args:
-            value: An integer value representing the prefetch read-write option
-                   to be used. Should be a value in the range `[0, 1]`.
-        """
-        self.value = Int32(value)
-
-    @inline(.always)
-    def __eq__(self, other: Self) -> Bool:
-        """Checks if two prefetch read-write options are equal.
-
-        Args:
-            other: The option to compare with.
-
-        Returns:
-            True if the two prefetch read-write options are equal and False otherwise.
-        """
-        return self.value == other.value
+    def _llvm_value(self) -> Int32:
+        """Returns the `llvm.prefetch` operand for this option."""
+        match self:
+            case .read:
+                return 0
+            case .write:
+                return 1
 
 
 # LLVM prefetch cache type
-struct PrefetchCache(TrivialRegisterPassable):
+enum PrefetchCache(Equatable, Hashable, TrivialRegisterPassable):
     """Prefetch cache type."""
 
-    var value: Int32
-    """The cache prefetch. It should be in [0, 1]."""
-    comptime instruction = PrefetchCache(0)
+    case instruction
     """The instruction prefetching option."""
-    comptime data = PrefetchCache(1)
+    case data
     """The data prefetching option."""
 
-    @deprecated(use=instruction)
-    comptime INSTRUCTION = Self.instruction
-    """Deprecated: The former name of `instruction`."""
-
-    @deprecated(use=data)
-    comptime DATA = Self.data
-    """Deprecated: The former name of `data`."""
-
-    @inline(.nodebug)
-    def __init__(out self, value: Int):
-        """Constructs a prefetch option.
-
-        Args:
-            value: An integer value representing the prefetch cache option to be
-                   used. Should be a value in the range `[0, 1]`.
-        """
-        self.value = Int32(value)
+    def _llvm_value(self) -> Int32:
+        """Returns the `llvm.prefetch` operand for this option."""
+        match self:
+            case .instruction:
+                return 0
+            case .data:
+                return 1
 
 
 struct PrefetchOptions(Defaultable, TrivialRegisterPassable):
@@ -544,14 +492,18 @@ def prefetch[
         _prefetch(
             addr.unsafe_bitcast[NoneType]()
             .as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin]()
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         )
     else:
+        # `llvm.prefetch` needs constant operands, even at -O0.
+        comptime rw = params.rw._llvm_value()
+        comptime locality = params.locality._llvm_value()
+        comptime cache = params.cache._llvm_value()
         llvm_intrinsic["llvm.prefetch", NoneType](
             addr.unsafe_bitcast[NoneType](),
-            params.rw.value,
-            params.locality.value,
-            params.cache.value,
+            rw,
+            locality,
+            cache,
         )
 
 

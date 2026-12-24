@@ -39,7 +39,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import MultiKVCacheParams
 from max.nn.legacy.graph_groups import BatchContext, StaticBuffers
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures import register_all_models
 from max.pipelines.architectures.deepseekV41 import (
     model as dsv41_model,
@@ -100,6 +100,7 @@ from max.pipelines.lib.config.config import _required_argument_changes
 from max.pipelines.lib.interfaces.batch_processor import (
     modulev3_ragged_kv_symbolic_inputs,
 )
+from max.pipelines.lib.output_tail import build_logit_rows
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _driver_call,
     _SpecDecodeModule,
@@ -364,68 +365,65 @@ def test_check_engram_host_ram_skips_when_capacity_unknown(
     dsv41_model._check_engram_host_ram("engram_table_0_weight", 1 << 50)
 
 
-@pytest.mark.parametrize(
-    "mode", [ReturnLogits.LAST_TOKEN, ReturnLogits.ALL, ReturnLogits.VARIABLE]
-)
-def test_output_modes_use_ragged_offsets(
-    mode: ReturnLogits, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("tap_count", [1, 2])
+def test_final_taps_read_the_pre_norm_hidden_state(
+    tap_count: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     model = object.__new__(DeepseekV41)
-    config = object.__new__(DeepseekV41Config)
-    config.return_logits = mode
-    config.return_hidden_states = ReturnHiddenStates.NONE
-    model.config = config
     model.dp = 1
-    monkeypatch.setattr(model, "head", lambda x: x, raising=False)
-    monkeypatch.setattr(model, "norm", lambda x: x, raising=False)
-    hidden = Tensor.from_dlpack(np.arange(20, dtype=np.float32).reshape(5, 4))
-    offsets = Tensor.from_dlpack(np.array([0, 2, 5], np.uint32))
-    count = Tensor.from_dlpack(np.array([2], np.int64))
-    output = model._outputs(hidden, offsets, count)
-    np.testing.assert_array_equal(
-        output.next_token_logits.to_numpy(), hidden.to_numpy()[[1, 4]]
+    model.mesh = DeviceMesh((CPU(),), (1,), ("tp",))
+    taps = (TapSpec((-1,), rows=LogitRows.LAST),) * tap_count
+    model.__dict__["config"] = SimpleNamespace(
+        taps=taps, logit_row_kind=LogitRows.LAST
     )
-    if mode == ReturnLogits.ALL:
-        assert output.logits is not None and output.logit_offsets is not None
-        np.testing.assert_array_equal(
-            output.logits.to_numpy(), hidden.to_numpy()
-        )
-        np.testing.assert_array_equal(
-            output.logit_offsets.to_numpy(), [0, 2, 5]
-        )
-    elif mode == ReturnLogits.VARIABLE:
-        assert output.logits is not None and output.logit_offsets is not None
-        np.testing.assert_array_equal(
-            output.logits.to_numpy(), hidden.to_numpy()[[0, 1, 3, 4]]
-        )
-        np.testing.assert_array_equal(
-            output.logit_offsets.to_numpy(), [0, 2, 4]
-        )
-    else:
-        assert output.logits is None
-
-
-def test_last_hidden_states_are_pre_final_norm(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    model = object.__new__(DeepseekV41)
-    config = object.__new__(DeepseekV41Config)
-    config.return_logits = ReturnLogits.LAST_TOKEN
-    config.return_hidden_states = ReturnHiddenStates.LAST
-    model.config = config
-    model.dp = 1
     monkeypatch.setattr(model, "head", lambda x: x, raising=False)
     monkeypatch.setattr(model, "norm", lambda x: 2 * x, raising=False)
     hidden = Tensor.from_dlpack(np.arange(20, dtype=np.float32).reshape(5, 4))
-    offsets = Tensor.from_dlpack(np.array([0, 2, 5], np.uint32))
-    count = Tensor.from_dlpack(np.array([1], np.int64))
-    output = model._outputs(hidden, offsets, count)
-    assert output.hidden_states is not None
+    offsets = np.array([0, 2, 5], np.uint32)
+    logit_rows = build_logit_rows(offsets, LogitRows.LAST)
+    output = model._outputs(
+        hidden,
+        Tensor.from_dlpack(logit_rows),
+        row_offsets=Tensor.from_dlpack(offsets),
+    )
     raw = hidden.to_numpy()[[1, 4]]
-    # LAST returns the pre-final-norm rows, not the normalized ones.
-    np.testing.assert_array_equal(output.hidden_states.to_numpy(), raw)
-    # The head still consumes the normalized rows.
-    np.testing.assert_array_equal(output.next_token_logits.to_numpy(), 2 * raw)
+    assert len(output.hidden_states) == tap_count
+    for tap in output.hidden_states:
+        # The tap skips the final norm; the head reads the normalized rows.
+        np.testing.assert_array_equal(tap.to_numpy(), raw)
+    np.testing.assert_array_equal(output.logits.to_numpy(), 2 * raw)
+
+
+@pytest.mark.parametrize(
+    ("kind", "count", "selected"),
+    [
+        (LogitRows.ALL, 1, [0, 1, 2, 3, 4]),
+        (LogitRows.VERIFY, 2, [0, 1, 3, 4]),
+    ],
+)
+def test_all_and_verify_rows_follow_the_ragged_offsets(
+    kind: LogitRows,
+    count: int,
+    selected: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = object.__new__(DeepseekV41)
+    model.dp = 1
+    model.mesh = DeviceMesh((CPU(),), (1,), ("tp",))
+    model.__dict__["config"] = SimpleNamespace(taps=(), logit_row_kind=kind)
+    monkeypatch.setattr(model, "head", lambda x: x, raising=False)
+    monkeypatch.setattr(model, "norm", lambda x: 2 * x, raising=False)
+    hidden = Tensor.from_dlpack(np.arange(20, dtype=np.float32).reshape(5, 4))
+    offsets = np.array([0, 2, 5], np.uint32)
+    logit_rows = build_logit_rows(offsets, kind, count=count)
+    output = model._outputs(
+        hidden,
+        Tensor.from_dlpack(logit_rows),
+        row_offsets=Tensor.from_dlpack(offsets),
+    )
+    np.testing.assert_array_equal(
+        output.logits.to_numpy(), 2 * hidden.to_numpy()[selected]
+    )
 
 
 def test_config_selects_modulev3_without_new_shim(tmp_path: Path) -> None:
@@ -544,7 +542,7 @@ def test_real_trunk_traces_symbolic_rows_and_batch(
         )
     input_types = list(
         modulev3_ragged_kv_symbolic_inputs(
-            kv_params=kv, device_refs=[DeviceRef.CPU()]
+            kv_params=kv, device_refs=[DeviceRef.CPU()], logit_rows=True
         )
     )
     input_types.extend(
@@ -675,7 +673,7 @@ def test_trunk_gates_read_the_checkpoint_norm_eps(
     )
     input_types = list(
         modulev3_ragged_kv_symbolic_inputs(
-            kv_params=kv, device_refs=[DeviceRef.CPU()]
+            kv_params=kv, device_refs=[DeviceRef.CPU()], logit_rows=True
         )
     )
     input_types.extend(
@@ -814,7 +812,9 @@ def test_real_trunk_traces_tensor_parallel_virtual_sm100(
             == text.o_groups * text.o_lora_rank // tp
         )
         inputs = list(
-            modulev3_ragged_kv_symbolic_inputs(kv_params=kv, device_refs=refs)
+            modulev3_ragged_kv_symbolic_inputs(
+                kv_params=kv, device_refs=refs, logit_rows=True
+            )
         )
         inputs.extend(
             kind for _, kind in extra_inputs(interface, refs, artifact=raw)
@@ -948,7 +948,7 @@ def test_real_fused_dspark_named_history_virtual_sm100(
                     include_signal_buffers=True,
                     target_config=config,
                     draft_config=config,
-                    hidden_states=ReturnHiddenStates.SELECTED_LAYERS,
+                    tap=TapSpec((2,), rows=LogitRows.ALL, per_device=True),
                     trace_owns_signal_buffers=True,
                 ),
             )

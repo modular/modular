@@ -1,0 +1,52 @@
+# ===----------------------------------------------------------------------=== #
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions:
+# https://llvm.org/LICENSE.txt
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ===----------------------------------------------------------------------=== #
+
+# COM: Verify that the elements of SIMD vectors with sub-byte dtypes show the
+# COM: correct values. These vectors are packed densely in memory, so each
+# COM: element is a bitfield. The 16-lane bool vector makes sure that elements
+# COM: after the first byte are correct.
+
+# TODO(MOTO-1007): Remove this once we have a fix for asan.
+# UNSUPPORTED: asan
+
+# RUN: %debug \
+# RUN:   -X -b \
+# RUN:   -X -o -X 'b simd_packed.mojo:29' \
+# RUN:   -X -o -X 'run' \
+# RUN:   -X -o -X 'frame variable b4 b16 u4 u2 u1' \
+# RUN:   '%S/Inputs/simd_packed.mojo' | FileCheck %s
+
+# CHECK: b4 = ([0] = True, [1] = False, [2] = True, [3] = True)
+
+# CHECK:      b16 = {
+# CHECK-NEXT:   [0] = True
+# CHECK-NEXT:   [1] = False
+# CHECK-NEXT:   [2] = True
+# CHECK-NEXT:   [3] = False
+# CHECK-NEXT:   [4] = False
+# CHECK-NEXT:   [5] = False
+# CHECK-NEXT:   [6] = False
+# CHECK-NEXT:   [7] = False
+# CHECK-NEXT:   [8] = False
+# CHECK-NEXT:   [9] = False
+# CHECK-NEXT:   [10] = False
+# CHECK-NEXT:   [11] = False
+# CHECK-NEXT:   [12] = False
+# CHECK-NEXT:   [13] = True
+# CHECK-NEXT:   [14] = False
+# CHECK-NEXT:   [15] = True
+# CHECK-NEXT: }
+
+# CHECK: u4 = ([0] = 1, [1] = 2, [2] = 3, [3] = 15)
+# CHECK: u2 = ([0] = 0, [1] = 1, [2] = 2, [3] = 3)
+# CHECK: u1 = ([0] = 1, [1] = 0, [2] = 1, [3] = 1)

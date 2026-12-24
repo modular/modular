@@ -62,16 +62,16 @@ comptime SENTINEL = Scalar[out_type](7777.0)
 
 
 def publish_late(
-    a_dst: MutPointer[Scalar[in_type], MutUntrackedOrigin],
-    a_src: MutPointer[Scalar[in_type], MutUntrackedOrigin],
+    a_dst: MutPointer[Scalar[in_type], MutUnsafeUntrackedOrigin],
+    a_src: MutPointer[Scalar[in_type], MutUnsafeUntrackedOrigin],
     a_len_i: Int32,
-    scales_dst: MutPointer[Float32, MutUntrackedOrigin],
-    scales_src: MutPointer[Float32, MutUntrackedOrigin],
+    scales_dst: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    scales_src: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     scales_len_i: Int32,
-    offsets_dst: MutPointer[UInt32, MutUntrackedOrigin],
-    offsets_src: MutPointer[UInt32, MutUntrackedOrigin],
-    ids_dst: MutPointer[Int32, MutUntrackedOrigin],
-    ids_src: MutPointer[Int32, MutUntrackedOrigin],
+    offsets_dst: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    offsets_src: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    ids_dst: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    ids_src: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     num_groups_i: Int32,
 ):
     """Releases dependents at once, then publishes the operands late."""
@@ -81,22 +81,22 @@ def publish_late(
     var tid = block_idx.x * block_dim.x + thread_idx.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(a_len_i), stride):
-        a_dst[i] = a_src[i]
+        a_dst.unsafe_offset(i)[] = a_src.unsafe_offset(i)[]
     for i in range(tid, Int(scales_len_i), stride):
-        scales_dst[i] = scales_src[i]
+        scales_dst.unsafe_offset(i)[] = scales_src.unsafe_offset(i)[]
     for i in range(tid, num_groups + 1, stride):
-        offsets_dst[i] = offsets_src[i]
+        offsets_dst.unsafe_offset(i)[] = offsets_src.unsafe_offset(i)[]
     for i in range(tid, num_groups, stride):
-        ids_dst[i] = ids_src[i]
+        ids_dst.unsafe_offset(i)[] = ids_src.unsafe_offset(i)[]
 
 
-def stamp_around_wait(times: MutPointer[UInt64, MutUntrackedOrigin]):
+def stamp_around_wait(times: MutPointer[UInt64, MutUnsafeUntrackedOrigin]):
     """Records the device clock before and after this grid's own wait."""
     var before = global_perf_counter_ns()
     wait_on_dependent_grids()
     var after = global_perf_counter_ns()
-    times[0] = before
-    times[1] = after
+    times[] = before
+    times.unsafe_offset(1)[] = after
 
 
 def _random_buffer[

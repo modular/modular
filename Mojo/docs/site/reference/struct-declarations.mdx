@@ -96,8 +96,14 @@ struct Outer:
 
 ## Fields
 
-Declare each field with `var` and a type annotation. Fields can't have
-default values. All fields must be initialized in `__init__()`:
+Declare each field with `var` and a type annotation or a default value.
+If you omit the annotation, Mojo infers the field's type from the default.
+A default is a compile-time expression that can refer to the struct's
+parameters, but not to instance fields or initializer arguments. Mojo
+applies defaults before an ordinary `__init__()` body runs. Copy and move
+initializers do not receive field defaults.
+
+An ordinary initializer must initialize any fields without defaults:
 
 ```mojo
 struct Color:
@@ -109,11 +115,11 @@ struct Color:
         (self.r, self.g, self.b) = (r, g, b)
 ```
 
-Every field requires a type annotation:
+Fields without a default require a type annotation:
 
 ```mojo
 struct Unsound:
-    var x  # Error: struct field declaration must have a type
+    var x  # Error: field has neither a type nor a default value
 ```
 
 Field types must be concrete, not traits. A struct parameter
@@ -132,6 +138,30 @@ def main():
     print(g.item)       # 42
 ```
 
+### Field defaults
+
+A field default must be a parameter expression. It can refer to the struct's
+parameters, but not to other fields or initializer arguments. Mojo inserts
+defaults at the start of manually written ordinary `__init__()` methods.
+Explicit copy and move initializers do not receive field defaults.
+
+With the [`@fieldwise_init`](/docs/reference/decorators/fieldwise-init/)
+decorator, initializer arguments follow field declaration order. If a
+required field follows a defaulted field, the first defaulted field and all
+subsequent fields are keyword-only. Otherwise, all fields are
+positional-or-keyword:
+
+```mojo
+@fieldwise_init
+struct Options:
+    var retries: Int = 3
+    var name: String
+
+def main():
+    var defaults = Options(name="batch")
+    var custom = Options(retries=5, name="batch")
+```
+
 ### Synthesized initializers
 
 The `@fieldwise_init` decorator synthesizes an `__init__()`
@@ -148,6 +178,10 @@ def main():
     var color = Color(255, 0, 0)
     print(color.r, color.g, color.b)  # 255 0 0
 ```
+
+The arguments follow field declaration order. If a required field follows a
+defaulted field, the first defaulted field and all subsequent fields are
+keyword-only. Otherwise, all fields are positional-or-keyword.
 
 Synthesis fails if any field is non-copyable and non-movable:
 
@@ -502,6 +536,60 @@ methods and general-purpose helpers.
 *Dunder methods* (double-underscored names) let a struct work with
 operators, built-in functions, and lifecycle events: `__init__()`,
 `__add__()`, `__str__()`, and so on.
+
+### Callable structs
+
+You can call instances of a struct that defines a `__call__()` method
+like you'd call functions.
+
+The following example defines a `Polynomial` struct that represents a
+single-variable polynomial of any degree. By initializing an instance with
+its coefficients, you can then call it to evaluate the polynomial at a given
+value:
+
+```mojo
+struct Polynomial:
+    var coefficients: List[Float64]  # Lowest power first
+
+    def __init__(out self, var coefficients: List[Float64]):
+        self.coefficients = coefficients^
+
+    def __call__(self, x: Float64) -> Float64:
+        var result = 0.0
+        for coefficient in reversed(self.coefficients):
+            result = result * x + coefficient
+        return result
+
+def main():
+    var p = Polynomial([1.0, 0.0, 2.0])  # 1 + 2x²
+    print(p(3.0))  # 19.0
+    print(p(0.5))  # 1.5
+```
+
+The `__call__()` method uses both its argument and the coefficients
+stored in the instance to evaluate the polynomial.
+
+Adding a `def` conformance to `Polynomial` allows it to be passed to
+generic functions expecting a callable value. You can declare
+the matching function type in the struct's conformance list as you
+see in the following:
+
+```mojo
+struct Polynomial(def(Float64) -> Float64):
+    ...same as before...
+
+def compute_n(f: Some[def(Float64) -> Float64], n: Int) -> List[Float64]:
+    return [f(Float64(index)) for index in range(n)]
+```
+
+The `compute_n()` function accepts a `Polynomial` instance just as it
+accepts a freestanding function with the same function type:
+
+```mojo
+def main():
+    var p = Polynomial([1.0, 0.0, 2.0])  # 1 + 2x²
+    print(compute_n(p, 5)) # [1.0, 3.0, 9.0, 19.0, 33.0]
+```
 
 ## Instance creation with initializers
 

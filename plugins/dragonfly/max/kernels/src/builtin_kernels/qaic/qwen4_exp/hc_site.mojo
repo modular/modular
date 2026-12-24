@@ -141,8 +141,10 @@ comptime _TOKEN_BLOCK: Int = 8
 """Tokens of the prefill passes' inject block: `hc = 4` fp16 gains per token
 make a 64-byte transfer, the DMA's alignment."""
 comptime HC_DECODE_MAX_ROWS: Int = 8
-"""Rows up to which `hc_write_body` splits columns over the workers (decode);
-more rows split tokens."""
+"""Rows up to which the HC read takes the decode GEMV arm."""
+comptime HC_WRITE_MAX_ROWS: Int = 32
+"""Rows up to which `hc_write_body` splits stream rows over the workers
+(decode); more rows split tokens."""
 comptime _SILU_CHUNK: Int = 8192
 """fp16 elements per transfer of the prefill silu pass."""
 comptime _UP_COLS: Int = 2 * _COL_GROUP
@@ -322,7 +324,9 @@ def _hc_write_cols(
     worker's columns; `hs_v` and `out_v` are `[rows * hc, cols]`."""
     for t in range(rows):
         for c in range(hc):
-            var g = SIMD[DType.float16, _COL_GROUP](gains[t * hc + c])
+            var g = SIMD[DType.float16, _COL_GROUP](
+                gains.unsafe_offset(t * hc + c)[]
+            )
             var at = (t * hc + c) * cols
             for j in range(0, cols, _COL_GROUP):
                 out_v.unsafe_store[width=_COL_GROUP](
@@ -347,7 +351,7 @@ def _hc_inject_dots(
                 normed.unsafe_load[width=_VEC_W](k),
                 wj.unsafe_load[width=_VEC_W](k),
             )
-        dots[j] = reduce_add(acc)[0].cast[DType.float16]()
+        dots.unsafe_offset(j)[] = reduce_add(acc)[0].cast[DType.float16]()
 
 
 @always_inline
@@ -355,8 +359,10 @@ def _gains(gains: F16Ptr, count: Int, inv_hc: Float16):
     """`gains[i] = 2 * sigmoid(gains[i] / hc)`, the write's injection weight
     from the inject dots."""
     for i in range(count):
-        var z = Float32(gains[i] * inv_hc)
-        gains[i] = Float16(2.0) * _sigmoid_f32(z).cast[DType.float16]()
+        var z = Float32(gains.unsafe_offset(i)[] * inv_hc)
+        gains.unsafe_offset(i)[] = (
+            Float16(2.0) * _sigmoid_f32(z).cast[DType.float16]()
+        )
 
 
 @always_inline
@@ -860,12 +866,12 @@ def _hc_norm_phase[
     var o = mine.unsafe_offset(2 * row_bytes).unsafe_bitcast[Float16]()
     var first = Int(npu_core_idx()) + effective_num_cores * tid
     for r in range(first, rows * hc, workers):
-        var h_x = DMAOps.submit_linear(
+        _ = DMAOps.submit_linear(
             UInt32(tid),
             hs.unsafe_offset(r * hidden).unsafe_bitcast[UInt8](),
             UInt32(hidden * 2),
             x.unsafe_bitcast[UInt8](),
-            True,
+            False,
             0,
         )
         var h_w = DMAOps.submit_linear(
@@ -874,9 +880,8 @@ def _hc_norm_phase[
             UInt32(hidden * 2),
             w.unsafe_bitcast[UInt8](),
             True,
-            0,
+            1,
         )
-        _ = DMAOps.wait(h_x)
         _ = DMAOps.wait(h_w)
         _hc_norm_row(o, x, w, hidden, eps)
         _ = DMAOps.wait(
@@ -1023,7 +1028,7 @@ def _hc_mix_phase[
     var u_v = mine.unsafe_bitcast[Float16]()
     var n_v = mine.unsafe_offset(plane).unsafe_bitcast[Float16]()
     var m_v = mine.unsafe_offset(2 * plane).unsafe_bitcast[Float16]()
-    var h_u = DMAOps.submit_2d_unsafe(
+    _ = DMAOps.submit_2d_unsafe(
         UInt32(tid),
         mix_up.unsafe_offset(col0).unsafe_bitcast[UInt8](),
         u_v.unsafe_bitcast[UInt8](),
@@ -1031,7 +1036,7 @@ def _hc_mix_phase[
         UInt32(cols * 2),
         UInt32(cols * 2),
         UInt32(hidden * 2),
-        True,
+        False,
         0,
     )
     var h_n = DMAOps.submit_2d_unsafe(
@@ -1043,9 +1048,8 @@ def _hc_mix_phase[
         UInt32(cols * 2),
         UInt32(hidden * 2),
         True,
-        0,
+        1,
     )
-    _ = DMAOps.wait(h_u)
     _ = DMAOps.wait(h_n)
     _hc_mix_cols(m_v, u_v, n_v, rows, hc, cols, Float16(1.0) / Float16(hc))
     _ = DMAOps.wait(
@@ -1064,7 +1068,7 @@ def _hc_mix_phase[
 
 
 @inline(.never)
-def _hc_write_cols_phase[
+def _hc_write_rows_phase[
     num_cores: Int
 ](
     out_hs: F16Ptr,
@@ -1075,59 +1079,52 @@ def _hc_write_cols_phase[
     hidden: Int,
     hc: Int,
 ):
-    """Decode write: every stream gains the block output times its injection
-    weight, workers over runs of `_COL_GROUP` columns of every stream. HVX
-    threads only."""
+    """Decode write: workers take contiguous runs of whole stream rows, so
+    each worker does one linear load of `hs`, `y` and `inject` and one
+    linear store. The per-thread stride is fixed at `HC_WRITE_MAX_ROWS`
+    rows (back-to-back calls with no barrier must not share buffers).
+    HVX threads only."""
     var tid = Int(npu_thread_idx())
     if tid >= NUM_COMPUTE_THREADS:
         return
     var effective_num_cores = min(num_cores, Int(npu_num_cores()))
     var workers = effective_num_cores * NUM_COMPUTE_THREADS
-    var groups = split_range(
-        Int(npu_core_idx()) + effective_num_cores * tid,
-        hidden // _COL_GROUP,
-        workers,
+    var run = split_range(
+        Int(npu_core_idx()) + effective_num_cores * tid, rows * hc, workers
     )
-    var col0 = groups[0] * _COL_GROUP
-    var cols = (groups[1] - groups[0]) * _COL_GROUP
-    if cols <= 0:
+    var s0 = run[0]
+    var n = run[1] - run[0]
+    if n <= 0:
         return
-    var max_cols = ceildiv(hidden // _COL_GROUP, workers) * _COL_GROUP
-    var plane = _vtcm(rows * hc * max_cols * 2)
-    var per_thread = (
-        2 * plane + _vtcm(rows * max_cols * 2) + _vtcm(rows * hc * 2)
-    )
+    var max_n = ceildiv(HC_WRITE_MAX_ROWS * hc, workers)
+    var hs_bytes = _vtcm(max_n * hidden * 2)
+    var y_bytes = _vtcm((ceildiv(max_n, hc) + 1) * hidden * 2)
+    var stride = hs_bytes + y_bytes + _vtcm(HC_WRITE_MAX_ROWS * hc * 2)
     var vtcm = VTCMAllocator()
-    var mine = vtcm.alloc(NUM_COMPUTE_THREADS * per_thread).unsafe_offset(
-        tid * per_thread
+    var mine = vtcm.alloc(NUM_COMPUTE_THREADS * stride).unsafe_offset(
+        tid * stride
     )
     var hs_v = mine.unsafe_bitcast[Float16]()
-    var o_v = mine.unsafe_offset(plane).unsafe_bitcast[Float16]()
-    var y_v = mine.unsafe_offset(2 * plane).unsafe_bitcast[Float16]()
-    var gains = mine.unsafe_offset(
-        2 * plane + _vtcm(rows * max_cols * 2)
-    ).unsafe_bitcast[Float16]()
-    var h_hs = DMAOps.submit_2d_unsafe(
+    var y_v = mine.unsafe_offset(hs_bytes).unsafe_bitcast[Float16]()
+    var gains = mine.unsafe_offset(hs_bytes + y_bytes).unsafe_bitcast[Float16]()
+    var t0 = s0 // hc
+    var ny = (s0 + n - 1) // hc - t0 + 1
+    # A run can pass one descriptor's 64 KiB at low core counts.
+    _ = DMAOps.submit_linear_copy(
         UInt32(tid),
-        hs.unsafe_offset(col0).unsafe_bitcast[UInt8](),
+        hs.unsafe_offset(s0 * hidden).unsafe_bitcast[UInt8](),
+        n * hidden * 2,
         hs_v.unsafe_bitcast[UInt8](),
-        UInt32(rows * hc),
-        UInt32(cols * 2),
-        UInt32(cols * 2),
-        UInt32(hidden * 2),
-        True,
         0,
+        requires_handle=False,
     )
-    var h_y = DMAOps.submit_2d_unsafe(
+    _ = DMAOps.submit_linear_copy(
         UInt32(tid),
-        y.unsafe_offset(col0).unsafe_bitcast[UInt8](),
+        y.unsafe_offset(t0 * hidden).unsafe_bitcast[UInt8](),
+        ny * hidden * 2,
         y_v.unsafe_bitcast[UInt8](),
-        UInt32(rows),
-        UInt32(cols * 2),
-        UInt32(cols * 2),
-        UInt32(hidden * 2),
-        True,
         0,
+        requires_handle=False,
     )
     var h_g = DMAOps.submit_linear(
         UInt32(tid),
@@ -1135,23 +1132,25 @@ def _hc_write_cols_phase[
         UInt32(rows * hc * 2),
         gains.unsafe_bitcast[UInt8](),
         True,
-        0,
+        1,
     )
-    _ = DMAOps.wait(h_hs)
-    _ = DMAOps.wait(h_y)
     _ = DMAOps.wait(h_g)
-    _gains(gains, rows * hc, Float16(1.0) / Float16(hc))
-    _hc_write_cols(o_v, hs_v, y_v, gains, rows, hc, cols)
+    _gains(gains.unsafe_offset(s0), n, Float16(1.0) / Float16(hc))
+    for i in range(n):
+        var g = SIMD[DType.float16, _COL_GROUP](gains.unsafe_offset(s0 + i)[])
+        var yr = ((s0 + i) // hc - t0) * hidden
+        for j in range(0, hidden, _COL_GROUP):
+            hs_v.unsafe_store[width=_COL_GROUP](
+                i * hidden + j,
+                hs_v.unsafe_load[width=_COL_GROUP](i * hidden + j)
+                + y_v.unsafe_load[width=_COL_GROUP](yr + j) * g,
+            )
     _ = DMAOps.wait(
-        DMAOps.submit_2d_unsafe(
+        DMAOps.submit_linear_copy(
             UInt32(tid),
-            o_v.unsafe_bitcast[UInt8](),
-            out_hs.unsafe_offset(col0).unsafe_bitcast[UInt8](),
-            UInt32(rows * hc),
-            UInt32(cols * 2),
-            UInt32(hidden * 2),
-            UInt32(cols * 2),
-            True,
+            hs_v.unsafe_bitcast[UInt8](),
+            n * hidden * 2,
+            out_hs.unsafe_offset(s0 * hidden).unsafe_bitcast[UInt8](),
             0,
         )
     )
@@ -1195,12 +1194,12 @@ def _hc_norm_local_phase[
     var x = mine.unsafe_bitcast[Float16]()
     var w = mine.unsafe_offset(row_bytes).unsafe_bitcast[Float16]()
     for r in range(tid, rows * hc, NUM_COMPUTE_THREADS):
-        var h_x = DMAOps.submit_linear(
+        _ = DMAOps.submit_linear(
             UInt32(tid),
             hs.unsafe_offset(r * hidden).unsafe_bitcast[UInt8](),
             UInt32(hidden * 2),
             x.unsafe_bitcast[UInt8](),
-            True,
+            False,
             0,
         )
         var h_w = DMAOps.submit_linear(
@@ -1209,9 +1208,8 @@ def _hc_norm_local_phase[
             UInt32(hidden * 2),
             w.unsafe_bitcast[UInt8](),
             True,
-            0,
+            1,
         )
-        _ = DMAOps.wait(h_x)
         _ = DMAOps.wait(h_w)
         _hc_norm_row(slot.unsafe_offset(r * hidden), x, w, hidden, eps)
     sync_hvx_threads(UInt32(tid))
@@ -1362,7 +1360,9 @@ def _hc_up_mix_phase[
                             a.unsafe_load[width=_VEC_W](k),
                             b.unsafe_load[width=_VEC_W](k),
                         )
-                    dst[j] = reduce_add(acc)[0].cast[DType.float16]()
+                    dst.unsafe_offset(j)[] = reduce_add(acc)[0].cast[
+                        DType.float16
+                    ]()
         for r in range(rows * hc):
             var src = slot.unsafe_offset(r * hidden + col0 + j0)
             var dst = n_v.unsafe_offset(r * cc)
@@ -1437,12 +1437,12 @@ def _hc_norm_inject_rows[
     var nblocks = ceildiv(rows, _TOKEN_BLOCK)
     if first >= nblocks:
         return
-    var h_w = DMAOps.submit_linear(
+    _ = DMAOps.submit_linear(
         UInt32(tid),
         w_norm.unsafe_bitcast[UInt8](),
         UInt32(width * 2),
         w.unsafe_bitcast[UInt8](),
-        True,
+        False,
         0,
     )
     var h_wi = DMAOps.submit_linear_copy(
@@ -1450,7 +1450,7 @@ def _hc_norm_inject_rows[
         w_inject.unsafe_bitcast[UInt8](),
         hc * width * 2,
         wi.unsafe_bitcast[UInt8](),
-        0,
+        1,
     )
     if pipe:
         # The first token's load goes out before the weights are waited.
@@ -1464,7 +1464,6 @@ def _hc_norm_inject_rows[
             True,
             0,
         )
-        _ = DMAOps.wait(h_w)
         _ = DMAOps.wait(h_wi)
         var par = 0
         var st0 = False
@@ -1481,7 +1480,7 @@ def _hc_norm_inject_rows[
                 _ = DMAOps.wait(h_blk)
                 blk_out = False
             for i in range(_TOKEN_BLOCK * hc):
-                blk[i] = Float16(0)
+                blk.unsafe_offset(i)[] = Float16(0)
             for i in range(nt):
                 # Prefetch the next token of this worker's stream into the
                 # other `x` buffer (its last reader finished last iteration).
@@ -1564,13 +1563,12 @@ def _hc_norm_inject_rows[
         if blk_out:
             _ = DMAOps.wait(h_blk)
         return
-    _ = DMAOps.wait(h_w)
     _ = DMAOps.wait(h_wi)
     for b in range(first, nblocks, workers):
         var t0 = b * _TOKEN_BLOCK
         var nt = min(_TOKEN_BLOCK, rows - t0)
         for i in range(_TOKEN_BLOCK * hc):
-            blk[i] = Float16(0)
+            blk.unsafe_offset(i)[] = Float16(0)
         for i in range(nt):
             _ = DMAOps.wait(
                 DMAOps.submit_linear(
@@ -1777,12 +1775,12 @@ def _hc_mix_rows[
         var st1 = False
         var h_st0: UInt32 = 0
         var h_st1: UInt32 = 0
-        var h_u = DMAOps.submit_linear(
+        _ = DMAOps.submit_linear(
             UInt32(tid),
             up.unsafe_offset(first * width).unsafe_bitcast[UInt8](),
             UInt32(width * 2),
             mine,
-            True,
+            False,
             0,
         )
         var h_n = DMAOps.submit_linear(
@@ -1791,21 +1789,20 @@ def _hc_mix_rows[
             UInt32(width * 2),
             mine.unsafe_offset(stack),
             True,
-            0,
+            1,
         )
         var t = first
         while t < rows:
             var t_next = t + workers
-            var h_u2: UInt32 = 0
             var h_n2: UInt32 = 0
             if t_next < rows:
                 var nset = mine.unsafe_offset((1 - par) * set_bytes)
-                h_u2 = DMAOps.submit_linear(
+                _ = DMAOps.submit_linear(
                     UInt32(tid),
                     up.unsafe_offset(t_next * width).unsafe_bitcast[UInt8](),
                     UInt32(width * 2),
                     nset,
-                    True,
+                    False,
                     0,
                 )
                 h_n2 = DMAOps.submit_linear(
@@ -1816,9 +1813,8 @@ def _hc_mix_rows[
                     UInt32(width * 2),
                     nset.unsafe_offset(stack),
                     True,
-                    0,
+                    1,
                 )
-            _ = DMAOps.wait(h_u)
             _ = DMAOps.wait(h_n)
             # The `mixed` row buffer of this set is free once its store ran.
             if par == 0 and st0:
@@ -1851,7 +1847,6 @@ def _hc_mix_rows[
             else:
                 h_st1 = h_s
                 st1 = True
-            h_u = h_u2
             h_n = h_n2
             par = 1 - par
             t = t_next
@@ -1861,12 +1856,12 @@ def _hc_mix_rows[
             _ = DMAOps.wait(h_st1)
         return
     for t in range(first, rows, workers):
-        var h_u = DMAOps.submit_linear(
+        _ = DMAOps.submit_linear(
             UInt32(tid),
             up.unsafe_offset(t * width).unsafe_bitcast[UInt8](),
             UInt32(width * 2),
             u_v.unsafe_bitcast[UInt8](),
-            True,
+            False,
             0,
         )
         var h_n = DMAOps.submit_linear(
@@ -1875,9 +1870,8 @@ def _hc_mix_rows[
             UInt32(width * 2),
             n_v.unsafe_bitcast[UInt8](),
             True,
-            0,
+            1,
         )
-        _ = DMAOps.wait(h_u)
         _ = DMAOps.wait(h_n)
         _hc_mix_row_wide(m_v, u_v, n_v, hc, hidden, inv_hc)
         _ = DMAOps.wait(
@@ -1935,20 +1929,20 @@ def _hc_write_rows[
     for b in range(first, nblocks, workers):
         var t0 = b * _TOKEN_BLOCK
         var nt = min(_TOKEN_BLOCK, rows - t0)
-        var h_g = DMAOps.submit_linear(
+        _ = DMAOps.submit_linear(
             UInt32(tid),
             inject.unsafe_offset(t0 * hc).unsafe_bitcast[UInt8](),
             UInt32(_TOKEN_BLOCK * hc * 2),
             gains.unsafe_bitcast[UInt8](),
-            True,
+            False,
             0,
         )
-        var h_hs = DMAOps.submit_linear(
+        _ = DMAOps.submit_linear(
             UInt32(tid),
             hs.unsafe_offset(t0 * width).unsafe_bitcast[UInt8](),
             UInt32(width * 2),
             hs_v.unsafe_bitcast[UInt8](),
-            True,
+            False,
             0,
         )
         var h_y = DMAOps.submit_linear(
@@ -1957,28 +1951,27 @@ def _hc_write_rows[
             UInt32(hidden * 2),
             y_v.unsafe_bitcast[UInt8](),
             True,
-            0,
+            1,
         )
-        _ = DMAOps.wait(h_g)
-        _gains(gains, _TOKEN_BLOCK * hc, inv_hc)
         var st0 = False
         var st1 = False
         var h_st0: UInt32 = 0
         var h_st1: UInt32 = 0
         for i in range(nt):
             var par = i & 1
-            _ = DMAOps.wait(h_hs)
             _ = DMAOps.wait(h_y)
+            if i == 0:
+                _gains(gains, _TOKEN_BLOCK * hc, inv_hc)
             if i + 1 < nt:
                 var np = par ^ 1
-                h_hs = DMAOps.submit_linear(
+                _ = DMAOps.submit_linear(
                     UInt32(tid),
                     hs.unsafe_offset((t0 + i + 1) * width).unsafe_bitcast[
                         UInt8
                     ](),
                     UInt32(width * 2),
                     hs_v.unsafe_offset(np * width).unsafe_bitcast[UInt8](),
-                    True,
+                    False,
                     0,
                 )
                 h_y = DMAOps.submit_linear(
@@ -1989,7 +1982,7 @@ def _hc_write_rows[
                     UInt32(hidden * 2),
                     y_v.unsafe_offset(np * hidden).unsafe_bitcast[UInt8](),
                     True,
-                    0,
+                    1,
                 )
             # The store that last read this `o` buffer (token i - 2) is done
             # before the buffer is rewritten.
@@ -2075,7 +2068,7 @@ def hc_read_decode_body[
     comptime if mxfp8:
         # The column-sliced streaming read (`rows` is the same on every core).
         debug_assert(
-            rows <= HC_DECODE_MAX_ROWS, "the stream read takes up to 8 rows"
+            rows <= HCS_MAX_ROWS, "the stream read takes up to 24 rows"
         )
         hc_read_decode_stream_body[
             num_cores,
@@ -2268,10 +2261,10 @@ def hc_write_body[
     hc: Int,
 ):
     """`out_hs[t, c] = hs[t, c] + 2 * sigmoid(inject[t, c] / hc) * y[t]`.
-    Columns over the workers up to `HC_DECODE_MAX_ROWS` rows, tokens above.
+    Stream rows over the workers up to `HC_WRITE_MAX_ROWS` rows, tokens above.
     No barrier at the end; `out_hs` aliases nothing else."""
-    if rows <= HC_DECODE_MAX_ROWS:
-        _hc_write_cols_phase[num_cores](out_hs, hs, y, inject, rows, hidden, hc)
+    if rows <= HC_WRITE_MAX_ROWS:
+        _hc_write_rows_phase[num_cores](out_hs, hs, y, inject, rows, hidden, hc)
     else:
         _hc_write_rows[num_cores](out_hs, hs, y, inject, rows, hidden, hc, 0)
 
@@ -2283,6 +2276,12 @@ def hc_write_body[
 comptime HCS_PASS_ROWS: Int = 4
 """Rows one pass of the streaming body's scratch holds (137,216 of the 160 KiB
 `NORMED_SLOT`; 5 rows no longer fit). Wider batches run several passes."""
+comptime HCS_MAX_ROWS: Int = 24
+"""Most rows one streaming read takes (6 passes): the weights land once and
+every pass reuses them, so a launch's rows read them once between them."""
+comptime hc_once_for[lwf: Int]: Bool = (lwf & WF_DENSE_MX8) != 0
+"""Whether a layer kernel built for the `w_fmt` slice `lwf` reads and writes its
+HC sites once over all of a launch's rows (MXFP8 weights), not per row group."""
 comptime HCS_DBG_NO_MC: Int = 1
 """`dbg` bit: skip the multicast exchanges (the gathered data stays zero),
 to separate a weight-stream fault from an exchange fault. Results are wrong."""
@@ -2355,6 +2354,27 @@ def _hcs_vt[slot: Int]() -> Int:
 def _hcs_ptr[slot: Int]() -> U8Ptr:
     """This core's resident slot at `slot` as a mutable byte pointer."""
     return resident_slot[UInt8, slot]().unsafe_origin_cast[MutUnsafeAnyOrigin]()
+
+
+comptime _HCS_NHANDLES: Int = _HCS_LT * _HCS_DPIECES + _HC * _HCS_UPIECES
+"""DMA handles of one site's weight copies: `W_down` tiles, then UP streams."""
+
+
+@always_inline
+def _hcs_handles() -> U32Ptr:
+    """The DMA thread's handle store, in VTCM past the scratch (`_HCS_O_END`):
+    4 cores make the handles 144 B, too large to build or copy on that thread.
+    The last words of `NORMED_SLOT` hold `moe_layer._shared_handles`, which
+    asserts that the two ranges are disjoint.
+    """
+    comptime assert (
+        align_up(_HCS_O_END, HVX_VECTOR_SIZE) + 4 * _HCS_NHANDLES
+        <= NORMED_SLOT_BYTES
+    ), "the HC stream handles leave NORMED_SLOT"
+    return U32Ptr(
+        unsafe_from_address=_hcs_vt[NORMED_SLOT]()
+        + align_up(_HCS_O_END, HVX_VECTOR_SIZE)
+    )
 
 
 @always_inline
@@ -2457,6 +2477,11 @@ def _hcs_gemv_tile[
             ]().unsafe_store[width=_HALF_LANES, alignment=HVX_VECTOR_SIZE](0, v)
 
 
+def _hcs_last_load[load_mask: Int, bit: Int]() -> Bool:
+    """Returns whether load `bit` is the last one `load_mask` issues."""
+    return ((load_mask & 31) >> (bit + 1)) == 0
+
+
 @inline(.never)
 def _hcs_dma_role[
     site: Int,
@@ -2492,9 +2517,10 @@ def _hcs_dma_role[
     comptime if stop <= 0:
         # Stage 0: pointer setup only.
         return
-    var h_hsk: UInt32 = 0
+    # One queue: only the last load takes a handle (ordered), covering the rest.
+    var h_ld: UInt32 = 0
     comptime if (load_mask & 1) != 0:
-        h_hsk = DMAOps.submit_2d_unsafe(
+        h_ld = DMAOps.submit_2d_unsafe(
             t,
             hs.unsafe_offset(kslice).unsafe_bitcast[UInt8](),
             U8Ptr(unsafe_from_address=scratch + _HCS_O_HSK),
@@ -2502,22 +2528,19 @@ def _hcs_dma_role[
             UInt32(HCS_K_SLICE * 2),
             UInt32(HCS_K_SLICE * 2),
             UInt32(K * 2),
-            True,
-            0,
+            _hcs_last_load[load_mask, 0](),
+            UInt32(1) if _hcs_last_load[load_mask, 0]() else UInt32(0),
         )
-    var h_wnk: UInt32 = 0
     comptime if (load_mask & 2) != 0:
-        h_wnk = DMAOps.submit_linear(
+        h_ld = DMAOps.submit_linear_burst(
             t,
             norm_w.unsafe_offset(kslice).unsafe_bitcast[UInt8](),
-            UInt32(HCS_K_SLICE * 2),
+            HCS_K_SLICE * 2,
             U8Ptr(unsafe_from_address=scratch + _HCS_O_WNK),
-            True,
-            0,
+            _hcs_last_load[load_mask, 1](),
         )
-    var h_wik: UInt32 = 0
     comptime if (load_mask & 4) != 0:
-        h_wik = DMAOps.submit_2d_unsafe(
+        h_ld = DMAOps.submit_2d_unsafe(
             t,
             w_inject.unsafe_offset(kslice).unsafe_bitcast[UInt8](),
             U8Ptr(unsafe_from_address=scratch + _HCS_O_WIK),
@@ -2525,12 +2548,11 @@ def _hcs_dma_role[
             UInt32(HCS_K_SLICE * 2),
             UInt32(HCS_K_SLICE * 2),
             UInt32(K * 2),
-            True,
-            0,
+            _hcs_last_load[load_mask, 2](),
+            UInt32(1) if _hcs_last_load[load_mask, 2]() else UInt32(0),
         )
-    var h_hsb: UInt32 = 0
     comptime if (load_mask & 8) != 0:
-        h_hsb = DMAOps.submit_2d_unsafe(
+        h_ld = DMAOps.submit_2d_unsafe(
             t,
             hs.unsafe_offset(core * HCS_COLS).unsafe_bitcast[UInt8](),
             U8Ptr(unsafe_from_address=scratch + _HCS_O_HSB),
@@ -2538,12 +2560,11 @@ def _hcs_dma_role[
             UInt32(HCS_COLS * 2),
             UInt32(HCS_COLS * 2),
             UInt32(hidden * 2),
-            True,
-            0,
+            _hcs_last_load[load_mask, 3](),
+            UInt32(1) if _hcs_last_load[load_mask, 3]() else UInt32(0),
         )
-    var h_wnb: UInt32 = 0
     comptime if (load_mask & 16) != 0:
-        h_wnb = DMAOps.submit_2d_unsafe(
+        h_ld = DMAOps.submit_2d_unsafe(
             t,
             norm_w.unsafe_offset(core * HCS_COLS).unsafe_bitcast[UInt8](),
             U8Ptr(unsafe_from_address=scratch + _HCS_O_WNB),
@@ -2551,19 +2572,11 @@ def _hcs_dma_role[
             UInt32(HCS_COLS * 2),
             UInt32(HCS_COLS * 2),
             UInt32(hidden * 2),
-            True,
-            0,
+            _hcs_last_load[load_mask, 4](),
+            UInt32(1) if _hcs_last_load[load_mask, 4]() else UInt32(0),
         )
-    comptime if (load_mask & 1) != 0:
-        _ = DMAOps.wait(h_hsk)
-    comptime if (load_mask & 2) != 0:
-        _ = DMAOps.wait(h_wnk)
-    comptime if (load_mask & 4) != 0:
-        _ = DMAOps.wait(h_wik)
-    comptime if (load_mask & 8) != 0:
-        _ = DMAOps.wait(h_hsb)
-    comptime if (load_mask & 16) != 0:
-        _ = DMAOps.wait(h_wnb)
+    comptime if (load_mask & 31) != 0:
+        _ = DMAOps.wait(h_ld)
     ls_publish(ls_line(flags, _HCS_F_LOAD))
     comptime if stop <= 1:
         # Stage 1: loads waited and published.
@@ -2594,10 +2607,9 @@ def _hcs_dma_role[
     # queued behind them.
     var site_base = _hcs_vt[site]()
     # No aggregate of 64 bytes or more is built or copied on this thread: the
-    # handles live in two small tuples and the addresses are computed per
-    # copy, so no vector memcpy or fill can be emitted on the DMA thread.
-    var h_dn = StaticTuple[UInt32, _HCS_LT * _HCS_DPIECES]()
-    var h_up = StaticTuple[UInt32, _HC * _HCS_UPIECES]()
+    # handles live in VTCM and the addresses are computed per copy, so no
+    # vector memcpy or fill can be emitted on the DMA thread.
+    var hh = _hcs_handles()
     comptime if prefetched or (dbg & HCS_DBG_NO_W) != 0:
         # The weights are in the landing area already (`hcs_prefetch_begin`,
         # waited by this thread before the read) or skipped by `dbg`.
@@ -2609,43 +2621,49 @@ def _hcs_dma_role[
         var up_tile = _HCS_UCH * MX8_CHUNK_BYTES
         comptime for i in range(_HCS_LT):
             comptime for q in range(_HCS_DPIECES):
-                h_dn[i * _HCS_DPIECES + q] = DMAOps.submit_linear_copy(
-                    t,
-                    U8Ptr(
-                        unsafe_from_address=Int(w_down)
-                        + i * down_tile
-                        + own_down
-                        + q * _HCS_PIECE
+                hh.unsafe_store(
+                    i * _HCS_DPIECES + q,
+                    DMAOps.submit_linear_copy(
+                        t,
+                        U8Ptr(
+                            unsafe_from_address=Int(w_down)
+                            + i * down_tile
+                            + own_down
+                            + q * _HCS_PIECE
+                        ),
+                        min(
+                            _HCS_PIECE,
+                            _HCS_DCH * MX8_CHUNK_BYTES - q * _HCS_PIECE,
+                        ),
+                        U8Ptr(
+                            unsafe_from_address=site_base
+                            + i * _HCS_DCH * MX8_CHUNK_BYTES
+                            + q * _HCS_PIECE
+                        ),
+                        0,
                     ),
-                    min(
-                        _HCS_PIECE,
-                        _HCS_DCH * MX8_CHUNK_BYTES - q * _HCS_PIECE,
-                    ),
-                    U8Ptr(
-                        unsafe_from_address=site_base
-                        + i * _HCS_DCH * MX8_CHUNK_BYTES
-                        + q * _HCS_PIECE
-                    ),
-                    0,
                 )
         comptime for s in range(_HC):
             var tile0 = s * (hidden // _TILE_ROWS) + core * _HCS_UT
             comptime for q in range(_HCS_UPIECES):
-                h_up[s * _HCS_UPIECES + q] = DMAOps.submit_linear_copy(
-                    t,
-                    U8Ptr(
-                        unsafe_from_address=Int(w_up)
-                        + tile0 * up_tile
-                        + q * _HCS_PIECE
+                hh.unsafe_store(
+                    _HCS_LT * _HCS_DPIECES + s * _HCS_UPIECES + q,
+                    DMAOps.submit_linear_copy(
+                        t,
+                        U8Ptr(
+                            unsafe_from_address=Int(w_up)
+                            + tile0 * up_tile
+                            + q * _HCS_PIECE
+                        ),
+                        min(_HCS_PIECE, _HCS_UT * up_tile - q * _HCS_PIECE),
+                        U8Ptr(
+                            unsafe_from_address=site_base
+                            + HCS_DOWN_BYTES
+                            + s * _HCS_UT * up_tile
+                            + q * _HCS_PIECE
+                        ),
+                        0,
                     ),
-                    min(_HCS_PIECE, _HCS_UT * up_tile - q * _HCS_PIECE),
-                    U8Ptr(
-                        unsafe_from_address=site_base
-                        + HCS_DOWN_BYTES
-                        + s * _HCS_UT * up_tile
-                        + q * _HCS_PIECE
-                    ),
-                    0,
                 )
         comptime assert (
             HCS_DOWN_BYTES + _HC * _HCS_UT * _HCS_UCH * MX8_CHUNK_BYTES
@@ -2653,11 +2671,15 @@ def _hcs_dma_role[
         ), "an HC stream copy leaves the landing area"
         comptime for i in range(_HCS_LT):
             comptime for q in range(_HCS_DPIECES):
-                _ = DMAOps.wait(h_dn[i * _HCS_DPIECES + q])
+                _ = DMAOps.wait(hh.unsafe_load(i * _HCS_DPIECES + q))
             ls_publish(ls_line(flags, _HCS_F_W + i))
         comptime for s in range(_HC):
             comptime for q in range(_HCS_UPIECES):
-                _ = DMAOps.wait(h_up[s * _HCS_UPIECES + q])
+                _ = DMAOps.wait(
+                    hh.unsafe_load(
+                        _HCS_LT * _HCS_DPIECES + s * _HCS_UPIECES + q
+                    )
+                )
             ls_publish(ls_line(flags, _HCS_F_W + _HCS_LT + s))
 
     comptime if stamp_base >= 0:
@@ -2733,12 +2755,12 @@ def _hcs_hvx_role[
         if tid == 0:
             # Zeroed lanes the gathers and the UP GEMV read but nothing writes.
             for i in range(pb // 4):
-                part[i] = 0
+                part.unsafe_offset(i)[] = 0
             for i in range(HVX_VECTOR_SIZE // 4):
-                ss[core * (HVX_VECTOR_SIZE // 4) + i] = 0
+                ss.unsafe_offset(core * (HVX_VECTOR_SIZE // 4) + i)[] = 0
             var la = lowa
             for i in range(rows * _HCS_LOWA):
-                la[i] = 0
+                la.unsafe_offset(i)[] = 0
     comptime if (dbg & HCS_DBG_NO_W) != 0 and (load_mask & 0x40) != 0:
         # No weight stream: give the GEMVs valid MXFP8 bytes. Byte 100 is an in-
         # range block scale (95..134, `_gemv_chunk_mxfp8`'s debug_assert fires
@@ -2746,13 +2768,15 @@ def _hcs_hvx_role[
         if tid == 0:
             var wp = U8Ptr(unsafe_from_address=_hcs_vt[site]())
             for i in range(HCS_SITE_BYTES):
-                wp[i] = 100
+                wp.unsafe_offset(i)[] = 100
     comptime if (dbg & HCS_DBG_NO_MC) != 0 and (load_mask & 0x80) != 0:
         if tid == 0:
             for i in range(DRAGONFLY_NUM_CORES * (HVX_VECTOR_SIZE // 4)):
-                ss[i] = 0
+                ss.unsafe_offset(i)[] = 0
             for i in range(DRAGONFLY_NUM_CORES * pb // 4):
-                F32Ptr(unsafe_from_address=scratch + _HCS_O_LOW)[i] = 0
+                F32Ptr(unsafe_from_address=scratch + _HCS_O_LOW).unsafe_offset(
+                    i
+                )[] = 0
     sync_hvx_threads(UInt32(tid))
     ls_wait(ls_line(flags, _HCS_F_LOAD), 1)
     comptime if stop <= 1:
@@ -2761,7 +2785,7 @@ def _hcs_hvx_role[
 
     # Sum of squares of this core's K slice (one stream's columns).
     for r in range(tid, rows, nh):
-        ss[core * (HVX_VECTOR_SIZE // 4) + r] = _hcs_sumsq(
+        ss.unsafe_offset(core * (HVX_VECTOR_SIZE // 4) + r)[] = _hcs_sumsq(
             hsk.unsafe_offset(r * HCS_K_SLICE), HCS_K_SLICE
         )
     sync_hvx_threads(UInt32(tid))
@@ -2779,9 +2803,13 @@ def _hcs_hvx_role[
                 var tot = Float32(0)
                 for c in range(cores):
                     if (c * HCS_K_SLICE) // hidden == s:
-                        tot += ss[c * (HVX_VECTOR_SIZE // 4) + r]
+                        tot += ss.unsafe_offset(
+                            c * (HVX_VECTOR_SIZE // 4) + r
+                        )[]
                 var mean = tot / Float32(hidden)
-                inv[r * hc + s] = Float32(1.0) / sqrt(mean + eps)
+                inv.unsafe_offset(r * hc + s)[] = Float32(1.0) / sqrt(
+                    mean + eps
+                )
     sync_hvx_threads(UInt32(tid))
     var my_stream = (core * HCS_K_SLICE) // hidden
     for r in range(tid, rows, nh):
@@ -2790,7 +2818,7 @@ def _hcs_hvx_role[
             hsk.unsafe_offset(r * HCS_K_SLICE),
             wnk,
             HCS_K_SLICE,
-            inv[r * hc + my_stream],
+            inv.unsafe_offset(r * hc + my_stream)[],
         )
     for item in range(tid, rows * hc, nh):
         var s = item % hc
@@ -2799,14 +2827,14 @@ def _hcs_hvx_role[
             hsb.unsafe_offset(item * HCS_COLS),
             wnb.unsafe_offset(s * HCS_COLS),
             HCS_COLS,
-            inv[item],
+            inv.unsafe_offset(item)[],
         )
     sync_hvx_threads(UInt32(tid))
     # The inject dots of this K slice, summed over cores with the DOWN sums.
     for item in range(tid, rows * hc, nh):
         var r = item // hc
         var j = item % hc
-        part[rows * lowrank + item] = _hcs_dot(
+        part.unsafe_offset(rows * lowrank + item)[] = _hcs_dot(
             nk.unsafe_offset(r * HCS_K_SLICE),
             wik.unsafe_offset(j * HCS_K_SLICE),
             HCS_K_SLICE,
@@ -2858,7 +2886,9 @@ def _hcs_hvx_role[
     sync_hvx_threads(UInt32(tid))
     if core == 0 and tid == 0:
         for item in range(rows * hc):
-            inject[item] = red[rows * lowrank + item].cast[DType.float16]()
+            inject.unsafe_offset(item)[] = red.unsafe_offset(
+                rows * lowrank + item
+            )[].cast[DType.float16]()
         _syncht()
     for r in range(tid, rows, nh):
         _hcs_cast_silu(
@@ -2904,6 +2934,7 @@ def _hcs_hvx_role[
         return
 
     # Mix this core's columns and store them.
+    var h_mix: UInt32 = 0
     for r in range(tid, rows, nh):
         _hc_mix_cols(
             mix.unsafe_offset(r * HCS_COLS),
@@ -2914,18 +2945,19 @@ def _hcs_hvx_role[
             HCS_COLS,
             inv_hc,
         )
-        _ = DMAOps.wait(
-            DMAOps.submit_linear(
-                UInt32(tid),
-                mix.unsafe_offset(r * HCS_COLS).unsafe_bitcast[UInt8](),
-                UInt32(HCS_COLS * 2),
-                x.unsafe_offset(r * hidden + core * HCS_COLS).unsafe_bitcast[
-                    UInt8
-                ](),
-                True,
-                0,
-            )
+        # Row stores stay in flight; the last one's handle covers them all.
+        var last_row = r + nh >= rows
+        h_mix = DMAOps.submit_linear_burst(
+            UInt32(tid),
+            mix.unsafe_offset(r * HCS_COLS).unsafe_bitcast[UInt8](),
+            HCS_COLS * 2,
+            x.unsafe_offset(r * hidden + core * HCS_COLS).unsafe_bitcast[
+                UInt8
+            ](),
+            last_row,
         )
+    if tid < rows:
+        _ = DMAOps.wait(h_mix)
 
 
 @always_inline
@@ -3006,8 +3038,8 @@ def hc_read_decode_stream_body[
     lowrank: Int,
 ):
     """`hc_read_decode_body`'s MXFP8 arm, column-sliced and streamed (see the
-    section comment), `rows <= HC_DECODE_MAX_ROWS`."""
-    debug_assert(rows <= HC_DECODE_MAX_ROWS, "more rows than the decode cap")
+    section comment), `rows <= HCS_MAX_ROWS`."""
+    debug_assert(rows <= HCS_MAX_ROWS, "more rows than the stream read takes")
     var first = min(rows, HCS_PASS_ROWS)
     _hcs_pass[
         num_cores, eps, site, stamp_base, dbg, prefetched, stop, load_mask
@@ -3024,43 +3056,39 @@ def hc_read_decode_stream_body[
         hc,
         lowrank,
     )
-    var rest = rows - first
-    if rest > 0:
-        # Weights stay in the landing area; only the activations are redone.
-        # Unstamped: its time lands in the caller's read stage (stage order).
+    # Weights stay in the landing area; only the activations are redone.
+    # Unstamped: its time lands in the caller's read stage (stage order).
+    var done = first
+    while done < rows:
+        var n = min(HCS_PASS_ROWS, rows - done)
         _hcs_pass[num_cores, eps, site, -1, dbg, True, stop, load_mask](
-            x.unsafe_offset(first * hidden),
-            inject.unsafe_offset(first * hc),
-            hs.unsafe_offset(first * hc * hidden),
+            x.unsafe_offset(done * hidden),
+            inject.unsafe_offset(done * hc),
+            hs.unsafe_offset(done * hc * hidden),
             norm_w,
             w_down,
             w_up,
             w_inject,
-            rest,
+            n,
             hidden,
             hc,
             lowrank,
         )
+        done += n
 
 
 @fieldwise_init
 struct HcsPrefetch(TrivialRegisterPassable):
-    """The DMA handles of `hcs_prefetch_begin` (this core's `W_down` tiles
-    and `W_up` stream slices), and whether any was issued."""
+    """Whether `hcs_prefetch_begin` issued this core's `W_down` tiles and `W_up`
+    stream slices; their handles are in VTCM (`_hcs_handles`)."""
 
-    var dn: StaticTuple[UInt32, _HCS_LT * _HCS_DPIECES]
-    var up: StaticTuple[UInt32, _HC * _HCS_UPIECES]
     var issued: Bool
 
     @staticmethod
     @always_inline
     def none() -> Self:
         """No prefetch in flight."""
-        return Self(
-            StaticTuple[UInt32, _HCS_LT * _HCS_DPIECES](),
-            StaticTuple[UInt32, _HC * _HCS_UPIECES](),
-            False,
-        )
+        return Self(False)
 
 
 @inline(.never)
@@ -3070,20 +3098,21 @@ def hcs_prefetch_begin[
     """DMA thread: starts this core's slices of `W_down` and `W_up` into the
     landing area, for a following `hc_read_decode_stream_body[prefetched]`
     (site B, during the mixer's allreduce)."""
-    var res = HcsPrefetch.none()
-    if Int(npu_thread_idx()) != dma_thread_id() or rows > HC_DECODE_MAX_ROWS:
-        return res
+    if Int(npu_thread_idx()) != dma_thread_id() or rows > HCS_MAX_ROWS:
+        return HcsPrefetch.none()
     comptime assert site == HCS_SLOT, "not the landing area"
     var t = UInt32(dma_thread_id())
     var core = Int(npu_core_idx())
     var site_base = _hcs_vt[site]()
     var kslice = core * HCS_K_SLICE
+    var hh = _hcs_handles()
     var down_tile = (_HC * hidden // _CHUNK_K) * MX8_CHUNK_BYTES
     var own_down = (kslice // _CHUNK_K) * MX8_CHUNK_BYTES
     var up_tile = _HCS_UCH * MX8_CHUNK_BYTES
+    # Copies are one descriptor each; only the last takes a handle (ordered).
     comptime for i in range(_HCS_LT):
         comptime for q in range(_HCS_DPIECES):
-            res.dn[i * _HCS_DPIECES + q] = DMAOps.submit_linear_copy(
+            _ = DMAOps.submit_linear(
                 t,
                 U8Ptr(
                     unsafe_from_address=Int(w_down)
@@ -3091,18 +3120,25 @@ def hcs_prefetch_begin[
                     + own_down
                     + q * _HCS_PIECE
                 ),
-                min(_HCS_PIECE, _HCS_DCH * MX8_CHUNK_BYTES - q * _HCS_PIECE),
+                UInt32(
+                    min(
+                        _HCS_PIECE,
+                        _HCS_DCH * MX8_CHUNK_BYTES - q * _HCS_PIECE,
+                    )
+                ),
                 U8Ptr(
                     unsafe_from_address=site_base
                     + i * _HCS_DCH * MX8_CHUNK_BYTES
                     + q * _HCS_PIECE
                 ),
+                False,
                 0,
             )
     comptime for s in range(_HC):
         var tile0 = s * (hidden // _TILE_ROWS) + core * _HCS_UT
         comptime for q in range(_HCS_UPIECES):
-            res.up[s * _HCS_UPIECES + q] = DMAOps.submit_linear_copy(
+            comptime last = s == _HC - 1 and q == _HCS_UPIECES - 1
+            var h = DMAOps.submit_linear_burst(
                 t,
                 U8Ptr(
                     unsafe_from_address=Int(w_up)
@@ -3116,10 +3152,11 @@ def hcs_prefetch_begin[
                     + s * _HCS_UT * up_tile
                     + q * _HCS_PIECE
                 ),
-                0,
+                last,
             )
-    res.issued = True
-    return res
+            comptime if last:
+                hh.unsafe_store(0, h)
+    return HcsPrefetch(True)
 
 
 @inline(.never)
@@ -3129,7 +3166,5 @@ def hcs_prefetch_wait(pf: HcsPrefetch):
     return at once."""
     if Int(npu_thread_idx()) != dma_thread_id() or not pf.issued:
         return
-    comptime for i in range(_HCS_LT * _HCS_DPIECES):
-        _ = DMAOps.wait(pf.dn[i])
-    comptime for s in range(_HC * _HCS_UPIECES):
-        _ = DMAOps.wait(pf.up[s])
+    var hh = _hcs_handles()
+    _ = DMAOps.wait(hh.unsafe_load(0))

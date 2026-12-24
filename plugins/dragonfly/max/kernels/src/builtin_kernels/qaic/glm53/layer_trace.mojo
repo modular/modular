@@ -409,9 +409,9 @@ def glm53_stamp_open(tail: Pointer[UInt8, MutUnsafeAnyOrigin]):
         var cycle = read_cycle_counter()
         var utimer = _read_utimer()
         var state = _state()
-        state[_STATE_WORD_COUNT] = 0
-        state[_STATE_WORD_TAIL] = UInt32(Int(tail))
-        state[_STATE_WORD_LIVE] = _LIVE_KEY
+        state.unsafe_offset(_STATE_WORD_COUNT)[] = 0
+        state.unsafe_offset(_STATE_WORD_TAIL)[] = UInt32(Int(tail))
+        state.unsafe_offset(_STATE_WORD_LIVE)[] = _LIVE_KEY
         var slot = _slot(Int(tail))
         slot.unsafe_offset(1)[] = cycle
         slot.unsafe_offset(3)[] = UInt64(Int(npu_core_idx())) | (
@@ -427,12 +427,12 @@ def glm53_stamp(id: Int):
     comptime if DRAGONFLY_LAYER_STAMP:
         var cycle = read_cycle_counter()
         var state = _state()
-        if state[_STATE_WORD_LIVE] != _LIVE_KEY:
+        if state.unsafe_offset(_STATE_WORD_LIVE)[] != _LIVE_KEY:
             return
-        var n = Int(state[_STATE_WORD_COUNT])
-        state[_STATE_WORD_COUNT] = UInt32(n + 1)
+        var n = Int(state.unsafe_offset(_STATE_WORD_COUNT)[])
+        state.unsafe_offset(_STATE_WORD_COUNT)[] = UInt32(n + 1)
         if n < GLM53_TRACE_SLOT_WORDS - GLM53_TRACE_HDR_WORDS:
-            _slot(Int(state[_STATE_WORD_TAIL])).unsafe_offset(
+            _slot(Int(state.unsafe_offset(_STATE_WORD_TAIL)[])).unsafe_offset(
                 GLM53_TRACE_HDR_WORDS + n
             )[] = (UInt64(id) << 56) | (cycle & 0x00FFFFFFFFFFFFFF)
 
@@ -445,8 +445,10 @@ def glm53_stamp_close():
         var cycle = read_cycle_counter()
         var utimer = _read_utimer()
         var state = _state()
-        var slot = _slot(Int(state[_STATE_WORD_TAIL]))
-        slot.unsafe_offset(0)[] = UInt64(state[_STATE_WORD_COUNT])
+        var slot = _slot(Int(state.unsafe_offset(_STATE_WORD_TAIL)[]))
+        slot.unsafe_offset(0)[] = UInt64(
+            state.unsafe_offset(_STATE_WORD_COUNT)[]
+        )
         slot.unsafe_offset(2)[] = cycle
         slot.unsafe_offset(6)[] = utimer
-        state[_STATE_WORD_LIVE] = 0
+        state.unsafe_offset(_STATE_WORD_LIVE)[] = 0

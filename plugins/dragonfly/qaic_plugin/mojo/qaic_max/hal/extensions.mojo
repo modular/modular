@@ -75,7 +75,7 @@ def _comm_dtype[dtype: DType]() -> UInt32:
         return _QAIC_INT32_I_TYPE
 
 
-comptime DragonflyCommHandle = OpaquePointer[MutUntrackedOrigin]
+comptime DragonflyCommHandle = OpaquePointer[MutUnsafeUntrackedOrigin]
 """A rank's communicator, owned by the plugin context it runs on."""
 
 
@@ -94,7 +94,7 @@ struct DragonflyCollectives(HALSymbolGroup):
     var dragonfly_comm_get: HALFunction[
         "M_driver_dragonfly_comm_get",
         def(
-            contexts: ImmPointer[ContextHandle, ImmUntrackedOrigin],
+            contexts: ImmPointer[ContextHandle, ImmUnsafeUntrackedOrigin],
             n_ranks: UInt32,
             rank: UInt32,
             comm: OutParam[DragonflyCommHandle, _],
@@ -128,7 +128,7 @@ struct DragonflyCollectives(HALSymbolGroup):
         def(
             queue: QueueHandle,
             comm: DragonflyCommHandle,
-            dsts: Pointer[UInt64, ImmUntrackedOrigin],
+            dsts: Pointer[UInt64, ImmUnsafeUntrackedOrigin],
             n_ranks: UInt32,
             dtype: UInt32,
             count: UInt64,
@@ -152,7 +152,7 @@ struct DragonflyCollectives(HALSymbolGroup):
             self.dragonfly_comm_get.get()(
                 contexts.unsafe_ptr()
                 .as_imm()
-                .unsafe_origin_cast[ImmUntrackedOrigin](),
+                .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
                 UInt32(n_ranks),
                 UInt32(rank),
                 OutParam[DragonflyCommHandle](to=comm),
@@ -234,7 +234,7 @@ struct DragonflyCollectives(HALSymbolGroup):
                 comm,
                 dsts.unsafe_ptr()
                 .as_imm()
-                .unsafe_origin_cast[ImmUntrackedOrigin](),
+                .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
                 UInt32(n_ranks),
                 _comm_dtype[dtype](),
                 UInt64(count),
@@ -243,7 +243,7 @@ struct DragonflyCollectives(HALSymbolGroup):
         )
 
 
-comptime DragonflyQshmemCommHandle = OpaquePointer[MutUntrackedOrigin]
+comptime DragonflyQshmemCommHandle = OpaquePointer[MutUnsafeUntrackedOrigin]
 """A rank's qshmem communicator, owned by the plugin context it runs on."""
 
 comptime DRAGONFLY_QSHMEM_UNIQUE_ID_BYTES = 128
@@ -274,14 +274,14 @@ struct DragonflyQshmem(HALSymbolGroup):
         "M_driver_dragonfly_qshmem_get_unique_id",
         def(
             context: ContextHandle,
-            unique_id: Pointer[UInt8, MutUntrackedOrigin],
+            unique_id: Pointer[UInt8, MutUnsafeUntrackedOrigin],
         ) thin abi(.c) -> PluginResultCode,
     ]
     var dragonfly_qshmem_comm_init: HALFunction[
         "M_driver_dragonfly_qshmem_comm_init",
         def(
             context: ContextHandle,
-            unique_id: ImmPointer[UInt8, ImmUntrackedOrigin],
+            unique_id: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
             rank: UInt32,
             n_ranks: UInt32,
             comm: OutParam[DragonflyQshmemCommHandle, _],
@@ -319,7 +319,7 @@ struct DragonflyQshmem(HALSymbolGroup):
         self,
         driver: RawDriver,
         context: ContextHandle,
-        unique_id: Pointer[UInt8, MutUntrackedOrigin],
+        unique_id: Pointer[UInt8, MutUnsafeUntrackedOrigin],
     ) raises HALError:
         """Writes a new group ID, `DRAGONFLY_QSHMEM_UNIQUE_ID_BYTES` bytes, to
         `unique_id`. One rank makes it and hands it to every rank."""
@@ -333,7 +333,7 @@ struct DragonflyQshmem(HALSymbolGroup):
         self,
         driver: RawDriver,
         context: ContextHandle,
-        unique_id: ImmPointer[UInt8, ImmUntrackedOrigin],
+        unique_id: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
         rank: Int,
         n_ranks: Int,
     ) raises HALError -> DragonflyQshmemCommHandle:
@@ -399,8 +399,12 @@ struct DragonflyProfiling(HALSymbolGroup):
             context: ContextHandle,
             level: UInt32,
             type: UInt32,
-            file_name_prefix: OptionalReg[ImmPointer[Int8, ImmUntrackedOrigin]],
-            profiling_dir: OptionalReg[ImmPointer[Int8, ImmUntrackedOrigin]],
+            file_name_prefix: OptionalReg[
+                ImmPointer[Int8, ImmUnsafeUntrackedOrigin]
+            ],
+            profiling_dir: OptionalReg[
+                ImmPointer[Int8, ImmUnsafeUntrackedOrigin]
+            ],
         ) thin abi(.c) -> PluginResultCode,
     ]
     var dragonfly_profiling_stop: HALFunction[
@@ -420,8 +424,10 @@ struct DragonflyProfiling(HALSymbolGroup):
         context: ContextHandle,
         level: UInt32,
         type: UInt32,
-        file_name_prefix: OptionalReg[ImmPointer[Int8, ImmUntrackedOrigin]],
-        profiling_dir: OptionalReg[ImmPointer[Int8, ImmUntrackedOrigin]],
+        file_name_prefix: OptionalReg[
+            ImmPointer[Int8, ImmUnsafeUntrackedOrigin]
+        ],
+        profiling_dir: OptionalReg[ImmPointer[Int8, ImmUnsafeUntrackedOrigin]],
     ) raises HALError:
         """Starts a session collecting `type`, the SDK's
         `QAicProfilingTypeEnum`. Work submitted before the start stays out of
@@ -477,11 +483,14 @@ struct DragonflyArgKind(TrivialRegisterPassable):
     """Like `BUFFER`, for an argument the kernel only reads."""
     comptime DMA_BUFFER = Self(value=5)
     """Like `BUFFER`, for a `DMAPointer`: HSV39 where supported."""
+    comptime BUFFER_DEFERRED = Self(value=6)
+    """Like `BUFFER`, for a buffer the launch does not map; the kernel maps
+    regions of it itself."""
 
 
 struct DragonflyLaunch[
-    masks_origin: ImmOrigin = ImmUntrackedOrigin,
-    arg_kinds_origin: ImmOrigin = ImmUntrackedOrigin,
+    masks_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
+    arg_kinds_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
 ](Copyable, Movable):
     """The cores, threads and argument kinds of a launch
     (`M_driver_dragonfly_launch_t`).

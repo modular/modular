@@ -454,8 +454,11 @@ LITLowerer::lowerStructDecl(StructDeclOp structDecl,
   info.isClosureStorage = structDecl.getSymName().ends_with("::__storage");
   info.loc = structDecl.getLoc();
 
-  // Collect the struct fields.
+  // Keep defaults on the generator so they survive erasing the field ops
+  // without becoming part of the layout. For `var x: Int = Self.n + 1`,
+  // instances share the expression; reflection binds `n` for each instance.
   SmallVector<StructDefFieldAttr> fieldDecls;
+  SmallVector<NamedAttribute> fieldDefaults;
   for (auto [idx, field] : llvm::enumerate(structDecl.getFieldDecls())) {
     info.fields.emplace_back(field.getNameAttr(), field.getType());
     structDecls.fieldIndices.try_emplace({structName, field.getNameAttr()},
@@ -463,6 +466,8 @@ LITLowerer::lowerStructDecl(StructDeclOp structDecl,
     TypedAttr fieldTypeValue = TypeParamAttr::get(field.getType(), typeType);
     fieldDecls.push_back(StructDefFieldAttr::get(
         field.getNameAttr(), fieldTypeValue, field.getAnnotations()));
+    if (TypedAttr init = field.getInitValueAttr())
+      fieldDefaults.emplace_back(field.getNameAttr(), init);
   }
 
   // Create struct-generator.
@@ -481,7 +486,9 @@ LITLowerer::lowerStructDecl(StructDeclOp structDecl,
   OpBuilder b(structDecl->getContext());
   auto structGen = StructGeneratorOp::create(
       b, info.loc, structName, /*sym_visibility=*/nullptr, info.decls,
-      structInstType, typeType, structDecl.getAnnotations());
+      structInstType, typeType, structDecl.getAnnotations(),
+      fieldDefaults.empty() ? DictionaryAttr()
+                            : b.getDictionaryAttr(fieldDefaults));
   Block *structGenBody = b.createBlock(&structGen.getRegion());
 
   for (Operation &member : llvm::make_early_inc_range(
@@ -2465,11 +2472,7 @@ static Value lowerOp(RefPackConcatOp op, RefPackConcatOpAdaptor adaptor,
 static Value lowerVersionOp(Operation *op, int64_t number, LITTypeLowerer &b) {
   return ParamConstantOp::create(
       b, op->getLoc(),
-      KGEN::SIMDAttr::get(
-          KGEN::DTypeValue(number, KGENDType::index),
-          SIMDType::get(
-              /*size=*/1,
-              DTypeConstantAttr::get(op->getContext(), KGENDType::index))));
+      KGEN::SIMDAttr::getScalarIndex(op->getContext(), number));
 }
 
 // lit.mojo.version.major => kgen.param.constant : scalar<index>

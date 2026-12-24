@@ -102,10 +102,7 @@ modular_rust_test(
     crate_features = ["mach"],
     data = [TEST_TABLES],
     env = TEST_TABLES_ENV,
-    target_compatible_with = _TSAN_INCOMPATIBLE + select({
-        _WITH_MACH: [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = _TSAN_INCOMPATIBLE + [_WITH_MACH],
 )
 
 modular_rust_test(
@@ -115,10 +112,7 @@ modular_rust_test(
     crate_features = ["mach"],
     data = [TEST_TABLES],
     env = TEST_TABLES_ENV,
-    target_compatible_with = _TSAN_INCOMPATIBLE + select({
-        _WITH_MACH: [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = _TSAN_INCOMPATIBLE + [_WITH_MACH],
 )
 
 modular_py_library(
@@ -200,10 +194,7 @@ config_setting(
         args = ["$(rootpaths %s)" % library],
         data = [library],
         env = {"LIMIT_MB": limit_mb},
-        target_compatible_with = select({
-            ":opt": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }) + NO_SANITIZER_COMPATIBLE_WITH + _TSAN_INCOMPATIBLE,
+        target_compatible_with = [":opt"] + NO_SANITIZER_COMPATIBLE_WITH + _TSAN_INCOMPATIBLE,
     )
     for name, library, limit_mb in [
         # 15.4 MB on Linux x86-64.

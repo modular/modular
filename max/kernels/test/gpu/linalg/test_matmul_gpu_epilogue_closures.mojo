@@ -63,7 +63,7 @@ def test_epilogues[
     var c_ref = TileTensor(c_ref_dev, row_major(m, Idx[N]))
     var c = TileTensor(c_dev, row_major(m, Idx[N]))
     var null_c_ptr: Optional[
-        MutPointer[Scalar[dtype], MutUntrackedOrigin]
+        MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]
     ] = None
     var c_shape_only = TileTensor(
         null_c_ptr._unsafe_nullable(), row_major(m, Idx[N])

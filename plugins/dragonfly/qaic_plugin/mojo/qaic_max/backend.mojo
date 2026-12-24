@@ -79,6 +79,16 @@ def _hvx_exp_per_register(x: SIMD) -> type_of(x):
         return rebind[type_of(x)](lo.join(hi))
 
 
+@inline(.always)
+def _bf16_via_fp32[op: _UnaryMathPluginHookFnType](x: SIMD) -> type_of(x):
+    """Runs a float32 hook on a bfloat16 vector.
+
+    HVX has no bfloat16 arithmetic, so the math runs in float32 and the
+    result rounds back to bfloat16.
+    """
+    return op(x.cast[.float32]()).cast[x.dtype]()
+
+
 def _stack_allocation[
     count: Int,
     T: AnyType,
@@ -86,7 +96,7 @@ def _stack_allocation[
     name: Optional[StaticString],
     alignment: Int,
     address_space: AddressSpace,
-]() -> Pointer[T, MutUntrackedOrigin, address_space=address_space]:
+]() -> Pointer[T, MutUnsafeUntrackedOrigin, address_space=address_space]:
     comptime assert (
         address_space == AddressSpace.shared
     ), "QAIC Backend only handles SHARED address space stack allocation"
@@ -102,7 +112,7 @@ def _stack_allocation[
             count=count.__mlir_index__(),
             memoryType=__mlir_attr.`#pop.global_alloc_addr_space<gpu_shared>`,
             _type=Pointer[
-                T, MutUntrackedOrigin, address_space=address_space
+                T, MutUnsafeUntrackedOrigin, address_space=address_space
             ]._mlir_kgen_pointer_type,
             alignment=alignment.__mlir_index__(),
         ]()
@@ -179,16 +189,18 @@ def _qaic_unary_math_fn[
     comptime hvx_registers = (dtype == .float32 and width % 32 == 0) or (
         dtype == .float16 and width % 64 == 0
     )
+    comptime bf16_registers = (dtype == .bfloat16 and width % 32 == 0)
     comptime floating = dtype.is_floating_point()
     comptime match op:
         case .tanh:
             return comptime (_MathFn(hvx_math.tanh) if hvx else _MathFn(None))
         case .exp:
-            return comptime (
-                _MathFn(_hvx_exp_per_register) if hvx_registers else _MathFn(
-                    _llvm_exp
-                )
-            )
+            comptime if hvx_registers:
+                return comptime (_MathFn(_hvx_exp_per_register))
+            elif bf16_registers:
+                return comptime (_MathFn(_bf16_via_fp32[_hvx_exp_per_register]))
+            else:
+                return comptime (_MathFn(_llvm_exp))
         case .round:
             return comptime (
                 _MathFn(hvx_math.round) if floating else _MathFn(None)
@@ -199,10 +211,6 @@ def _qaic_unary_math_fn[
 
 struct QAICBackendHooks[target: CompilationTarget](PluginHooks):
     comptime device_kind = TargetDeviceKind.other("qaic", True)
-
-    # TODO(DRIV-154): QAIC is 32-bit, so a pointer is half the host's width.
-    # Needs DragonflyDeviceTypeEncoder to encode for that.
-    comptime encode_device_types_with_host_layout = True
 
     comptime unary_math_fn[
         op: _UnaryMathOp, dtype: DType, width: Int
@@ -217,7 +225,9 @@ struct QAICBackendHooks[target: CompilationTarget](PluginHooks):
             /,
             name: Optional[StaticString],
             alignment: Int,
-        ]() thin -> Pointer[T, MutUntrackedOrigin, address_space=address_space]
+        ]() thin -> Pointer[
+            T, MutUnsafeUntrackedOrigin, address_space=address_space
+        ]
     ] = _stack_allocation[
         address_space=address_space, ...
     ] if address_space == AddressSpace.shared else None

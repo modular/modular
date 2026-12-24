@@ -97,7 +97,7 @@ def block_reduce[
     var lane_idx = lane_id()
 
     if lane_idx == 0:
-        m2_shared[warp_id] = warp_m2
+        m2_shared.unsafe_offset(warp_id)[] = warp_m2
     barrier()
 
     if warp_id == 0:
@@ -106,16 +106,16 @@ def block_reduce[
         # Only read lanes corresponding to active warps to avoid
         # reading uninitialized shared memory.
         if lane_idx < ufloordiv(block_dim.x, WARP_SIZE):
-            block_m2 = m2_shared[lane_idx]
+            block_m2 = m2_shared.unsafe_offset(lane_idx)[]
 
         # On some GPUs, the warp-level reduction implicitly requires all lanes
         # to participate in the reduction. Otherwise, we would get deadlocks.
         block_m2 = warp.lane_group_sum[num_lanes=max_warps_per_block](block_m2)
 
         if lane_idx == 0:
-            m2_broadcast[0] = block_m2
+            m2_broadcast[] = block_m2
     barrier()
-    return m2_broadcast[0]
+    return m2_broadcast[]
 
 
 @inline(.always)
@@ -149,8 +149,8 @@ def block_reduce_dual_sum[
     var lane_idx = lane_id()
 
     if lane_idx == 0:
-        shared0[warp_id] = warp_sum0
-        shared1[warp_id] = warp_sum1
+        shared0.unsafe_offset(warp_id)[] = warp_sum0
+        shared1.unsafe_offset(warp_id)[] = warp_sum1
     barrier()
 
     if warp_id == 0:
@@ -158,8 +158,8 @@ def block_reduce_dual_sum[
         var block_sum1 = Scalar[dtype](0)
 
         if lane_idx < ufloordiv(block_dim.x, WARP_SIZE):
-            block_sum0 = shared0[lane_idx]
-            block_sum1 = shared1[lane_idx]
+            block_sum0 = shared0.unsafe_offset(lane_idx)[]
+            block_sum1 = shared1.unsafe_offset(lane_idx)[]
 
         block_sum0 = warp.lane_group_sum[num_lanes=max_warps_per_block](
             block_sum0
@@ -169,10 +169,10 @@ def block_reduce_dual_sum[
         )
 
         if lane_idx == 0:
-            broadcast0[0] = block_sum0
-            broadcast1[0] = block_sum1
+            broadcast0[] = block_sum0
+            broadcast1[] = block_sum1
     barrier()
-    return (broadcast0[0], broadcast1[0])
+    return (broadcast0[], broadcast1[])
 
 
 # using numerically stable Welford online algorithm to compute single pass mean and variance
@@ -278,16 +278,16 @@ def welford_block_all_reduce[
     barrier()
 
     if lane_idx == 0:
-        mean_shared[warp_idx] = warp_mean
-        m2_shared[warp_idx] = warp_m2
-        count_shared[warp_idx] = warp_count
+        mean_shared.unsafe_offset(warp_idx)[] = warp_mean
+        m2_shared.unsafe_offset(warp_idx)[] = warp_m2
+        count_shared.unsafe_offset(warp_idx)[] = warp_count
     barrier()
 
     if warp_idx == 0:
         if thread_idx.x < ufloordiv(block_dim.x, WARP_SIZE):
-            warp_mean = mean_shared[lane_idx]
-            warp_m2 = m2_shared[lane_idx]
-            warp_count = count_shared[lane_idx]
+            warp_mean = mean_shared.unsafe_offset(lane_idx)[]
+            warp_m2 = m2_shared.unsafe_offset(lane_idx)[]
+            warp_count = count_shared.unsafe_offset(lane_idx)[]
         else:
             warp_mean = Scalar[dtype](0)
             warp_m2 = Scalar[dtype](0)
@@ -300,16 +300,16 @@ def welford_block_all_reduce[
             warp_mean, warp_m2, warp_count, block_mean, block_m2, block_count
         )
         if lane_idx == 0:
-            mean_broadcast[0] = block_mean
-            m2_broadcast[0] = block_m2
-            count_broadcast[0] = block_count
+            mean_broadcast[] = block_mean
+            m2_broadcast[] = block_m2
+            count_broadcast[] = block_count
 
     barrier()
 
     welford_combine(
-        mean_broadcast[0],
-        m2_broadcast[0],
-        count_broadcast[0],
+        mean_broadcast[],
+        m2_broadcast[],
+        count_broadcast[],
         res_mean,
         res_m2,
         res_count,
@@ -1173,7 +1173,18 @@ def rms_norm_gpu[
             comptime sw_wide = simd_width * 2
             comptime widen_ok = sm_version == "CDNA4"
             var enough_rows = select_rows >= 8 * sm_count
-            if widen_ok and enough_rows and cols % sw_wide == 0:
+            if (
+                sm_version == "sm_107a"
+                and enough_rows
+                and _wt_exact[simd_width, 4]()
+                and _wt_exact[simd_width, 5]()
+            ):
+                # Where both four- and five-chunk exact tilings fit (e.g.
+                # hidden 5120), five chunks put the row in four warps instead
+                # of five, reducing the block barrier's participants and
+                # allowing more resident blocks per SM.
+                _launch_warp_tiling[simd_width, 5]()
+            elif widen_ok and enough_rows and cols % sw_wide == 0:
                 _launch_warp_tiling[sw_wide, 1]()
             elif not enough_rows_to_chunk:
                 _launch_warp_tiling[simd_width, 1]()

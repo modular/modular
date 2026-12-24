@@ -24,9 +24,9 @@ from std.sys import (
     simd_width_of,
 )
 from std.sys.info import (
+    CompilationTarget,
     _accelerator_arch,
     _is_amd_mi250x,
-    _is_sm_100x,
     size_of,
 )
 from max.gpu.compute.mma import ld_matrix, mma
@@ -51,9 +51,8 @@ from max.gpu import (
 from max.gpu.sync import barrier, schedule_barrier
 from max.gpu.host import (
     DeviceContext,
-    get_gpu_target,
+    default_accelerator,
 )
-from max.gpu.host.info import B200
 from max.gpu.memory import async_copy, external_memory
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
@@ -304,7 +303,7 @@ def _gemv_kernel_impl[
                 out = compute_fn[c_type, 1, alignment=1](
                     reverse_idx[transpose_b](global_warp_id, 0), out
                 )
-            c[global_warp_id] = out
+            c.unsafe_offset(global_warp_id)[] = out
 
     comptime if pdl_level > PDLLevel.OFF:
         launch_dependent_grids()
@@ -2746,15 +2745,15 @@ def _gevm_kernel_impl[
     # Every block computes warp size length of output values
     for i in range(ceildiv(_k, warps_per_block)):
         var row = i * warps_per_block + warp_id
-        var lhs = a[row]
-        var rhs = b[row * _n + col]
+        var lhs = a.unsafe_offset(row)[]
+        var rhs = b.unsafe_offset(row * _n + col)[]
         accum += lhs.cast[accum_type]() * rhs.cast[accum_type]()
 
-    x_shared[lane_id * warps_per_block + warp_id] = accum
+    x_shared.unsafe_offset(lane_id * warps_per_block + warp_id)[] = accum
     barrier()
 
     var total = warp.lane_group_sum[num_lanes=warps_per_block](
-        x_shared[thread_idx.x]
+        x_shared.unsafe_offset(thread_idx.x)[]
     )
 
     if lane_id % warps_per_block == 0:
@@ -2768,7 +2767,7 @@ def _gevm_kernel_impl[
                 out = compute_fn[c_type, 1, alignment=1](
                     (0, global_warp_id), out
                 )
-            c[global_warp_id] = out
+            c.unsafe_offset(global_warp_id)[] = out
 
     comptime if pdl_level > PDLLevel.OFF:
         launch_dependent_grids()
@@ -3021,7 +3020,8 @@ def _is_amd_small_m_gemv[
     ), "GEMV exceeds AMD/HIP grid.y limit"
     return (
         a_type == b_type
-        and static_K % simd_width_of[a_type, target=get_gpu_target()]() == 0
+        and static_K % simd_width_of[a_type, target=default_accelerator()]()
+        == 0
         and (
             (
                 a_type == .float32
@@ -3058,7 +3058,7 @@ def _amd_small_m_static_k_threads[
     `_gemv_gpu_dispatch_impl` still decides per M and N whether the stage
     runs at all.
     """
-    comptime simd_width = simd_width_of[a_type, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[a_type, target=default_accelerator()]()
     comptime default_num_threads = 256
     comptime gfx950_bf16_num_threads = 128
     comptime if static_K > 0 and static_K % (
@@ -4727,7 +4727,9 @@ struct _MmaCpAsyncGmemLoaderA[
     """Producer warp pair (warps 0-1) for activation tiles."""
 
     comptime LOAD_THREADS = 64
-    comptime VEC_ELEMS = simd_width_of[Self.a_type, target=get_gpu_target()]()
+    comptime VEC_ELEMS = simd_width_of[
+        Self.a_type, target=default_accelerator()
+    ]()
     comptime VEC_BYTES = Self.VEC_ELEMS * size_of[Self.a_type]()
     comptime vec_per_iter = (Self.tile_m * Self.tile_k) // (
         Self.VEC_ELEMS * Self.LOAD_THREADS
@@ -4869,7 +4871,9 @@ struct _MmaCpAsyncGmemLoaderB[
     """Producer warp pair (warps 2-3) for weight tiles."""
 
     comptime LOAD_THREADS = 64
-    comptime VEC_ELEMS = simd_width_of[Self.b_type, target=get_gpu_target()]()
+    comptime VEC_ELEMS = simd_width_of[
+        Self.b_type, target=default_accelerator()
+    ]()
     comptime VEC_BYTES = Self.VEC_ELEMS * size_of[Self.b_type]()
     comptime vec_per_iter = (Self.tile_n * Self.tile_k) // (
         Self.VEC_ELEMS * Self.LOAD_THREADS
@@ -5144,10 +5148,16 @@ struct _MmaCpAsyncMmaComputer[
         var m0 = self.lane_idx // 4
         var n0 = (self.lane_idx % 4) * 2
 
-        smem_epi[base_off + m0 * Self.tile_n + n0] = self.acc[0]
-        smem_epi[base_off + m0 * Self.tile_n + n0 + 1] = self.acc[1]
-        smem_epi[base_off + (m0 + 8) * Self.tile_n + n0] = self.acc[2]
-        smem_epi[base_off + (m0 + 8) * Self.tile_n + n0 + 1] = self.acc[3]
+        smem_epi.unsafe_offset(base_off + m0 * Self.tile_n + n0)[] = self.acc[0]
+        smem_epi.unsafe_offset(
+            base_off + m0 * Self.tile_n + n0 + 1
+        )[] = self.acc[1]
+        smem_epi.unsafe_offset(
+            base_off + (m0 + 8) * Self.tile_n + n0
+        )[] = self.acc[2]
+        smem_epi.unsafe_offset(
+            base_off + (m0 + 8) * Self.tile_n + n0 + 1
+        )[] = self.acc[3]
 
         named_barrier[Int32(Self.COMPUTE_THREADS)](Int32(1))
 
@@ -5161,11 +5171,11 @@ struct _MmaCpAsyncMmaComputer[
 
                 var total = Scalar[Self.accum_type](0)
                 comptime for w in range(4):
-                    total += smem_epi[
+                    total += smem_epi.unsafe_offset(
                         w * Self.tile_m * Self.tile_n
                         + m_idx * Self.tile_n
                         + n_idx
-                    ]
+                    )[]
 
                 if (
                     self.cta_m + m_idx < self.gemm_m
@@ -5194,7 +5204,7 @@ struct _MmaCpAsyncMmaComputer[
                             out = compute_fn[Self.c_type, 1, alignment=1](
                                 (out_row, out_col), out
                             )
-                        self.out_ptr[out_off] = out
+                        self.out_ptr.unsafe_offset(out_off)[] = out
 
 
 struct _MmaCpAsyncSmem[
@@ -5505,7 +5515,9 @@ def _gemm_mma_cpasync_kernel_impl[
     var _gemm_k = Int(gemm_k)
     var _gemm_n = Int(gemm_n)
     var _batch_size = Int(batch_size)
-    comptime assert _is_sm_100x(), "gemm_mma_cpasync requires B200 (sm_100x)"
+    comptime assert (
+        CompilationTarget.current()._has_blackwell_tcgen05()
+    ), "gemm_mma_cpasync requires an sm_10x GPU"
     comptime assert tile_m == 16, "tile_m must be 16 for m16n8k16 MMA"
     comptime assert tile_n == 8, "tile_n must be 8 for m16n8k16 MMA"
     comptime assert tile_k % 64 == 0, "tile_k must be a multiple of 64"
@@ -5513,7 +5525,7 @@ def _gemm_mma_cpasync_kernel_impl[
 
     comptime LOAD_THREADS = 64
     comptime COMPUTE_THREADS = 128
-    comptime VEC_ELEMS = simd_width_of[a_type, target=get_gpu_target()]()
+    comptime VEC_ELEMS = simd_width_of[a_type, target=default_accelerator()]()
     comptime VEC_BYTES = VEC_ELEMS * size_of[a_type]()
 
     var tid = thread_idx.x
@@ -5877,8 +5889,8 @@ def _gemm_mma_cpasync_impl[
         DType.float32,
     ), "c_type must be bfloat16 or float32"
     comptime assert (
-        ctx.default_device_info.compute == B200.gpu_info().compute
-    ), "This kernel is only supported on SM100"
+        ctx.target._has_blackwell_tcgen05()
+    ), "This kernel is only supported on sm_10x GPUs"
 
     comptime tile_m = 16
     comptime tile_n = 8
@@ -5887,7 +5899,10 @@ def _gemm_mma_cpasync_impl[
         (tile_m + tile_n) * tile_k * size_of[a_type]()
         + 2 * size_of[SharedMemBarrier]()
     )
-    comptime stage_cnt = _MMA_CPASYNC_SMEM_BYTES // per_stage
+    comptime smem_bytes = (
+        ctx.default_device_info.shared_memory_per_multiprocessor - 1024
+    )
+    comptime stage_cnt = smem_bytes // per_stage
 
     logger.info("------ Dispatching gemm_mma_cpasync ------")
     logger.info(
@@ -6002,9 +6017,6 @@ def _gemm_mma_cpasync_impl[
                 compute_fn,
                 ctx,
             )
-
-
-comptime _MMA_CPASYNC_SMEM_BYTES = B200.gpu_info().shared_memory_per_multiprocessor - 1024
 
 
 @inline(.always)

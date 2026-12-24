@@ -191,7 +191,9 @@ def kernel_pv_chain[
     comptime _smem_total = _V_SLOT_ROWS * _V_SUB_COLS
     var i = tid
     while i < _smem_total:
-        v_smem._storage[i] = src_v_subtile_ptr[i]
+        v_smem._storage.unsafe_offset(i)[] = src_v_subtile_ptr.unsafe_offset(
+            i
+        )[]
         i += 64
     barrier()
 
@@ -225,7 +227,7 @@ def kernel_pv_chain[
                 var key = i_k * _MMA_K + key_half + f
                 var q = j_n * _MMA_N + q_lane
                 var src_idx = key * cfg.q_block_size + q
-                frag[f] = src_p_ptr[src_idx]
+                frag[f] = src_p_ptr.unsafe_offset(src_idx)[]
             p_v[i_k, j_n, 0] = rebind[p_v.ElementType](frag)
 
     # ---- Accumulator + mma_PV ---------------------------------------------
@@ -248,7 +250,7 @@ def kernel_pv_chain[
             var frag = o_v[n, m, 0]
             comptime for k_local in range(16):
                 var idx = lid * _per_lane + (n * _OW + m) * 16 + k_local
-                dump_ptr[idx] = frag[k_local]
+                dump_ptr.unsafe_offset(idx)[] = frag[k_local]
 
 
 # --------------------------------------------------------------------------- #

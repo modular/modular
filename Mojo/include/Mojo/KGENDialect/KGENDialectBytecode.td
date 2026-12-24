@@ -624,6 +624,15 @@ def SIMDSplatAttr : DialectAttribute<(attr
   TypedAttr:$arg, ConcreteType<"SIMDType">:$type
 )>;
 
+def StructFieldDefaultAttr : DialectAttribute<(attr
+  TypedAttr:$typeValue, TypedAttr:$fieldIndex, Type:$type
+)>;
+
+def StructFieldHasDefaultAttr : DialectAttribute<(attr
+  TypedAttr:$typeValue, TypedAttr:$fieldIndex,
+  ConcreteType<"IntegerType">:$type
+)>;
+
 def KGENDialectAttributes : DialectAttributes<"kgen"> {
   let elems = [
     ConstraintAttr,
@@ -711,7 +720,9 @@ def KGENDialectAttributes : DialectAttributes<"kgen"> {
     UntaggedUnionAttr,
     ParamsBindingArrayAttr,
     TypeTreeRecAttr,
-    PropositionChainAttr
+    PropositionChainAttr,
+    StructFieldDefaultAttr,
+    StructFieldHasDefaultAttr
   ];
 }
 

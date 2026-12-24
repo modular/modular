@@ -772,6 +772,21 @@ llvm::Expected<lldb_private::ChildTypeInfo> MojoTypeSystem::GetChildAtIndex(
         if (const std::optional<MojoTypeDataLayout> &layout =
                 impl->dataLayoutContext->getOrCalculate(eltType)) {
           child.name = std::string(llvm::formatv("[{0}]", idx));
+          // Vector elements narrower than a byte are packed densely, with
+          // element 0 in the least significant bits of the first byte. A
+          // scalar uses a full byte.
+          KGENDType dtype = *kgenDTypeOpt;
+          if (!simdType.isScalar() && (dtype.isBool() || dtype.isInt())) {
+            unsigned bitWidth =
+                dtype.isBool() ? 1 : dtype.getIntegerWidthInBits();
+            if (bitWidth < CHAR_BIT) {
+              child.byte_size = 1;
+              child.byte_offset = (int32_t)(idx * bitWidth / CHAR_BIT);
+              child.bitfield_bit_size = bitWidth;
+              child.bitfield_bit_offset = idx * bitWidth % CHAR_BIT;
+              return withType(createCompilerType(eltType));
+            }
+          }
           child.byte_size = layout->getByteSize();
           child.byte_offset = (int32_t)idx * (int32_t)child.byte_size;
           return withType(createCompilerType(eltType));
@@ -1011,8 +1026,7 @@ MojoTypeSystem::createPOPArrayType(lldb::opaque_compiler_type_t elementType,
 
 /// This looks up the specified name in the indicated decl and returns a match
 /// if one exists, or null if not.
-static LIT::OpASTDecl *lookupSingleMember(LIT::OpASTDecl &decl,
-                                          StringAttr name) {
+static LIT::ASTDecl *lookupSingleMember(LIT::OpASTDecl &decl, StringAttr name) {
   // Mark the decl as fully resolved so we can look up into it.  This is pretty
   // unfortunate, should we resolve the decl instead?
   auto oldResolvedness = decl.resolvedness;
@@ -1025,7 +1039,7 @@ static LIT::OpASTDecl *lookupSingleMember(LIT::OpASTDecl &decl,
     return nullptr;
   assert(existingDecls.size() == 1 &&
          "We expect one single decl with a given name");
-  return cast<LIT::OpASTDecl>(existingDecls[0]);
+  return existingDecls[0];
 }
 
 LIT::OpASTDecl *
@@ -1041,7 +1055,7 @@ MojoTypeSystem::getOrCreatePackageDecl(StringRef name,
   // its decl.
   if (auto decl =
           lookupSingleMember(parent, StringAttr::get(getMLIRContext(), name)))
-    return decl;
+    return cast<LIT::OpASTDecl>(decl);
 
   auto moduleBuilder = parent.getDeclEndBuilder();
   auto packageName = StringAttr::get(sharedState.getContext(), name);
@@ -1154,7 +1168,7 @@ MojoTypeSystem::getOrCreateModuleDecl(StringRef moduleName,
   // its decl.
   if (auto decl = lookupSingleMember(
           parent, StringAttr::get(getMLIRContext(), moduleName)))
-    return decl;
+    return cast<LIT::OpASTDecl>(decl);
 
   // We create a fake empty file so that parser diagnostics can be emitted if
   // we are doing something wrong when creating the decls. Otherwise, we hit
@@ -1223,7 +1237,7 @@ MojoTypeSystem::getOrCreateStructDecl(StringRef structName,
   // We first check if the struct already exists, in which case we just return
   // its decl.
   if (auto decl = lookupSingleMember(*parentDecl, name))
-    return decl;
+    return cast<LIT::OpASTDecl>(decl);
 
   OpBuilder builder = parentDecl->getDeclEndBuilder();
   auto newStruct = LIT::StructDeclOp::create(
@@ -1241,9 +1255,7 @@ MojoTypeSystem::addFieldToStruct(LIT::StructASTDecl *structDecl,
   OpBuilder builder = structDecl->getDeclEndBuilder();
   auto newField = LIT::StructFieldOp::create(
       builder, getSharedState().translateLocation(structDecl->getLoc()), name,
-      mlir::Type::getFromOpaquePointer(type), LIT::DocStringAttr(),
-      /*isDocHidden=*/false, /*allowLegacyAnyOrigin=*/false,
-      /*annotations=*/ArrayAttr());
+      mlir::Type::getFromOpaquePointer(type));
   auto *fieldDecl = &getSharedState().declResolver->addDecl(
       newField, structDecl->getLoc(), name, structDecl, {}, {}, -1);
   impl->dataLayoutContext->invalidateCache(structDecl->getToolingType());

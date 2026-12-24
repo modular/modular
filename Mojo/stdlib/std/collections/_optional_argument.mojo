@@ -414,6 +414,36 @@ struct _OptionalArgument[T: AnyType, present: Bool](
         unsafe_forget_deinit(self^)
         return default^
 
+    # TODO(MOCO-5645): Accept a closure that `raises E` once overload
+    # inference no longer crashes on a contextual `.member` argument such as
+    # `or_else(.single(x))`.
+    def or_else(
+        deinit self, default_with: Some[def() -> Self.T]
+    ) -> Self.T where conforms_to(Self.T, Movable):
+        """Returns the contained value, or the result of calling
+        `default_with` if there is none.
+
+        Unlike the overload that takes a value, this one computes the fallback
+        only when no value is present.
+
+        Args:
+            default_with: A closure that returns the value to use if no value
+                is present. Not called if a value is present.
+
+        Returns:
+            The contained value or the result of `default_with`.
+
+        Constraints:
+            `T` must be `Movable`, because the contained value is moved out
+            and returned.
+        """
+        comptime if Self.present:
+            return self^._take_value()
+        # SAFETY: `present` is false, so the storage is an empty tuple and
+        # there is no value to destroy.
+        unsafe_forget_deinit(self^)
+        return default_with()
+
     def map[
         To: Movable,
         //,

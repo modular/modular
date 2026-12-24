@@ -34,7 +34,8 @@ from max.gpu.compute.arch.tcgen05 import (
     tcgen05_dealloc,
     tcgen05_release_allocation_lock,
 )
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import DeviceContext
+from max.gpu.host.info import B200
 from max.gpu.host.compile import _compile_code
 
 comptime NUM_LANES = 128
@@ -47,7 +48,7 @@ comptime AccumLayout = TileLayout(
     stride=coord[1, TMEM_NUM_LANES],
 )
 comptime AccumTile = TileTensor[
-    .float32, type_of(AccumLayout), MutUntrackedOrigin, Engine=TMemEngine
+    .float32, type_of(AccumLayout), MutUnsafeUntrackedOrigin, Engine=TMemEngine
 ]
 
 
@@ -67,7 +68,8 @@ def tmem_atom_kernel[
     barrier()
 
     var tile = AccumTile(
-        TMemStorage[.float32, MutUntrackedOrigin](smem_addr[]), AccumLayout
+        TMemStorage[.float32, MutUnsafeUntrackedOrigin](smem_addr[]),
+        AccumLayout,
     )
     var row = tile[Int(warp_id()) * WARP_SIZE :, :][:1, :]
     var lane = Int(warp_id()) * WARP_SIZE + Int(lane_id())
@@ -102,8 +104,8 @@ def tmem_atom_kernel[
 
 def test_codegen_issues_the_atom_shape() raises:
     var asm = _compile_code[
-        tmem_atom_kernel[output_origin=MutUntrackedOrigin],
-        target=get_gpu_target["sm_100a"](),
+        tmem_atom_kernel[output_origin=MutUnsafeUntrackedOrigin],
+        target=B200,
     ]().asm
     # Each direction is two issues of the atom's `x16` instruction, never
     # one `x32`.

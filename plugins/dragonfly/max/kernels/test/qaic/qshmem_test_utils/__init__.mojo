@@ -57,7 +57,7 @@ def qshmem_test_contexts[
     comptime Ctx = DeviceContext[default_qaic_accelerator()]
 
     def make_ctx(i: Int) raises -> Ctx:
-        return DeviceContext.qaic(i)
+        return Ctx(device_id=i, api="qaic")
 
     var ctxs = Array[Ctx, n](fill_with=make_ctx)
     return DeviceContextArray[n, default_qaic_accelerator()](ctxs^)
@@ -100,8 +100,8 @@ def _ep_add_expert_kernel(
     var buf = vtcm.alloc[Float16](CHUNK_ROWS * hidden)
     for e in range(local):
         var expert = Float16(first_expert + e)
-        var row = Int(starts[e])
-        var end = Int(starts[e + 1])
+        var row = Int(starts.unsafe_offset(e)[])
+        var end = Int(starts.unsafe_offset(e + 1)[])
         while row < end:
             var nelems = min(CHUNK_ROWS, end - row) * hidden
             _ = DMAOps.wait(
@@ -121,7 +121,7 @@ def _ep_add_expert_kernel(
                     + SIMD[DType.float16, WIDTH](expert),
                 )
             for i in range(vec_elems, nelems):
-                buf[i] = buf[i] + expert
+                buf.unsafe_offset(i)[] = buf.unsafe_offset(i)[] + expert
             _ = DMAOps.wait(
                 DMAOps.submit_linear_copy(
                     UInt32(0),

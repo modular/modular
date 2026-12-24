@@ -44,7 +44,7 @@ boot's prefill budget is that less a full batch of K + 1 verify tokens.
   `static_init` static buffers on the NUMA nodes of the engine's GPUs, and
   refuses to start when the host or the container's memory limit lacks room
   for them
-  ([NUMA placement](../gpu-memory.md#numa-placement-of-static-buffers)).
+  ([NUMA placement](../gpu-memory.md#numa-placement-of-pinned-host-memory)).
   A cold boot takes tens of minutes before the pool is sized.
 - Prefix caching is on: the window leaf is request-private, and a hit
   rebuilds the request's own window ([prefix caching](#prefix-caching)). The
@@ -75,7 +75,11 @@ boot's prefill budget is that less a full batch of K + 1 verify tokens.
   artifact records `adaptive_verify_widths` and
   `adaptive_verify_min_batch_size`, and the controller chooses among those
   widths by measured decode throughput
-  ([per-row verify](../speculative-decoding.md#per-row-verify)).
+  ([per-row verify](../speculative-decoding.md#per-row-verify)). The
+  export also needs the `decoder_replay: false` overlay, because it
+  refuses `--per-row-verify` over decoder replay; the DFly2 drafter's
+  per-row export takes no min-batch floor, as [its section](#dfly2-drafter)
+  says.
 
 The smoke rows `deepseek-ai/DeepSeek-V4.1-Flash-1017`,
 `nvidia/DeepSeek-V4.1-Flash-1017-NVFP4`, `__dep8` and `__artifact_vision`
@@ -329,6 +333,18 @@ off, so the engine serves it off with no flag. The TP4 lane serves the same
 line with the TP4 artifact. The drafter rides the same devices as the
 target, and its rows name the target's own cache, so the engine sizes no
 pool for it.
+
+### Per-row verify
+
+The DFly2 export takes `--per-row-verify` beside
+`--num-speculative-tokens 1,3,5`, and its `text_config` needs a
+`decoder_replay: false` overlay: the export refuses `--per-row-verify` over
+decoder replay. Add no `--adaptive-speculative-min-batch-size` floor; the
+DFly2 export was measured without one. The graph scores each drafted slot
+from the target's own head logits, head-free, because the drafter carries
+no `lm_head`; the artifact records `adaptive_verify_widths`, and the
+controller chooses among those widths by measured decode throughput
+([per-row verify](../speculative-decoding.md#per-row-verify)).
 
 ## Limits
 

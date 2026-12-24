@@ -16,7 +16,7 @@ from std.math import ceildiv, iota
 from std.sys.info import simd_width_of
 
 from std.math import isfinite
-from std.utils.numerics import neg_inf
+from std.utils.numerics import get_accum_type, neg_inf
 import max.gpu.primitives.block as block
 from max.algorithm.functional import elementwise
 from max.gpu import block_idx, thread_idx
@@ -114,11 +114,13 @@ def apply_penalties_to_logits[
         var token = Int(compressed_frequency_data[idx[0], 0])
         # skip padding tokens
         if token >= 0:
+            # Penalize at float32 or wider, so a narrow logit is rounded once.
+            comptime accum_type = get_accum_type[logit_type]()
             var count = compressed_frequency_data[idx[0], 1][0].cast[
-                logit_type
+                accum_type
             ]()
 
-            var logit = logits[batch_id, token][0]
+            var logit = logits[batch_id, token][0].cast[accum_type]()
 
             if logit > 0:
                 debug_assert(
@@ -127,16 +129,16 @@ def apply_penalties_to_logits[
                     "repetition_penalty must be finite and > 0, was ",
                     repetition_penalty_val[0],
                 )
-                logit = logit / repetition_penalty_val.cast[logit_type]()
+                logit = logit / repetition_penalty_val.cast[accum_type]()
             else:
-                logit = logit * repetition_penalty_val.cast[logit_type]()
+                logit = logit * repetition_penalty_val.cast[accum_type]()
 
             logit -= (
-                frequency_penalty_val[0].cast[logit_type]() * count
-                + presence_penalty_val[0].cast[logit_type]()
+                frequency_penalty_val[0].cast[accum_type]() * count
+                + presence_penalty_val[0].cast[accum_type]()
             )
 
-            logits[batch_id, token] = logit
+            logits[batch_id, token] = logit.cast[logit_type]()
 
     var dispatch_shape = Coord(Int(compressed_frequency_data.dim[0]()))
     elementwise[
@@ -214,12 +216,16 @@ def apply_masked_penalties_to_logits[
         var logit = logits[row, token][0]
         if logit == neg_inf[logit_type]():
             return
-        var count = compressed_frequency_data[idx[0], 1][0].cast[logit_type]()
-        logit -= (
-            frequency_penalty_val.cast[logit_type]() * count
-            + presence_penalty_val.cast[logit_type]()
-        )
-        logits[row, token] = logit
+        # Penalize at float32 or wider, so a narrow logit is rounded once.
+        comptime accum_type = get_accum_type[logit_type]()
+        var count = compressed_frequency_data[idx[0], 1][0].cast[accum_type]()
+        logits[row, token] = (
+            logit.cast[accum_type]()
+            - (
+                frequency_penalty_val.cast[accum_type]() * count
+                + presence_penalty_val.cast[accum_type]()
+            )
+        ).cast[logit_type]()
 
     var dispatch_shape = Coord(Int(compressed_frequency_data.dim[0]()))
     elementwise[

@@ -795,20 +795,14 @@ pub(crate) fn build_synthetic_prefill_batch(token_count: usize, cache_length: us
 /// drafts; `None` is a plain greedy decode step.
 ///
 /// A verify step's rows sample at `temperature=1.0`, for EVERY spec capture
-/// warmup, whatever the graph's acceptance mode. Greedy rows default to
-/// `temperature=0`, which the sampler resolves to `effective_top_k=1`. On a
-/// stochastic-acceptance graph that would bake `nn.topk`'s allocating
-/// `topk_gpu` fallback (`adjusted_max_k < 10`) forever into the captured
-/// graph, and mid-graph allocation is illegal under device graph capture.
-/// `temperature=1.0` keeps the default `top_k=50_000`
-/// (`SamplerConfig::default`), clearing the allocation-free FI kernel's
-/// `adjusted_max_k >= 10` dispatch threshold
-/// (`nn/topk.mojo::fused_token_sampling_gpu`), so capture always records that
-/// kernel. Every subsequent replay's real per-row top-k still flows through as
-/// a genuine input to the same captured kernel (the per-row tensors are
-/// refreshed in place before each replay) -- including per-row values under 10,
-/// exactly as already happens today in eager execution whenever any other row
-/// in the same batch has a larger top-k.
+/// warmup, whatever the graph's acceptance mode. A captured sampling kernel
+/// keeps the `max_k` it was recorded with, and gives it to every replayed row
+/// without a top-k limit. Greedy rows default to `temperature=0`, which the
+/// sampler resolves to `effective_top_k=1`, so a capture over them could replay
+/// such a row as greedy. `temperature=1.0` keeps the default of no limit
+/// (`SamplerConfig::default`). Every replay's real per-row top-k still flows
+/// through as a genuine input to the captured kernel (the per-row tensors are
+/// refreshed in place before each replay).
 ///
 /// Unconditional because it is also correct for a greedy-acceptance graph:
 /// `greedy_acceptance_sampler` never reads the temperature/top-k/seed inputs
@@ -1171,13 +1165,8 @@ mod tests {
 
         let mut rt = FakeBridge::new();
         let (layout, bounds) = (layout(Shape::default()), bounds());
-        let cache = engine_kv::UnifiedKvCache::stand_in_from_layout(
-            &layout,
-            &bounds,
-            256 << 20,
-            FakeBridge::SM_COUNT,
-        )
-        .expect("the fixture plans");
+        let cache = engine_kv::UnifiedKvCache::stand_in_from_layout(&layout, &bounds, 256 << 20)
+            .expect("the fixture plans");
         cache.allocate(&mut rt).expect("the fake arena allocates");
         (UnifiedKv::new(cache), rt)
     }
@@ -1274,13 +1263,7 @@ mod tests {
                 let pool = huge_pages * 442_368;
                 // Shapes with more leaves need more huge pages to plan at all.
                 let (layout, bounds) = (layout(shape), bounds());
-                let plans = engine_kv::UnifiedKvCache::from_layout(
-                    &layout,
-                    &bounds,
-                    pool,
-                    engine_core::test_util::FakeBridge::SM_COUNT,
-                )
-                .is_ok();
+                let plans = engine_kv::UnifiedKvCache::from_layout(&layout, &bounds, pool).is_ok();
                 if !plans {
                     continue;
                 }
@@ -1370,11 +1353,10 @@ mod tests {
         let (greedy, _) = synthetic_decode(&[3], 64, 1, None);
         let (nongreedy, _) = synthetic_decode(&[3], 64, 3, Some(2));
         // Asserted first so it stays live independently of the per-row checks
-        // below: under 10, capture bakes `nn/topk.mojo`'s allocating branch in.
-        assert!(
-            crate::spec_runtime::sampling_params_from_batch(&nongreedy).max_k >= 10,
-            "capture warmup must clear nn/topk.mojo's adjusted_max_k >= 10 FI \
-                 dispatch threshold",
+        // below: a replayed row without a top-k limit takes the captured `max_k`.
+        assert_eq!(
+            crate::spec_runtime::sampling_params_from_batch(&nongreedy).max_k,
+            engine_core::SamplerConfig::NO_TOP_K,
         );
         assert_eq!(nongreedy.spec_plan, SpecStepPlan::Verify { k: 2 });
         assert_eq!(greedy.spec_plan, SpecStepPlan::Plain);

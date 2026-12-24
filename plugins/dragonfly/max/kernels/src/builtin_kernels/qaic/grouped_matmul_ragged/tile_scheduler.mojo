@@ -90,8 +90,8 @@ struct QAICGroupedMatmulRaggedScheduler[sched_mc: Int](TrivialRegisterPassable):
             multiple of 32 (HMX_M). Typical values: 128–512.
     """
 
-    var expert_start_indices: Pointer[UInt32, MutUntrackedOrigin]
-    var expert_ids: Pointer[Int32, MutUntrackedOrigin]
+    var expert_start_indices: Pointer[UInt32, MutUnsafeUntrackedOrigin]
+    var expert_ids: Pointer[Int32, MutUnsafeUntrackedOrigin]
     var num_active_experts: Int
     # Mutable per-NSP scheduling state.
     var current_iter: Int32
@@ -104,10 +104,10 @@ struct QAICGroupedMatmulRaggedScheduler[sched_mc: Int](TrivialRegisterPassable):
         expert_ids: Pointer[Int32, MutUnsafeAnyOrigin],
         num_active_experts: Int,
     ):
-        self.expert_start_indices = Pointer[UInt32, MutUntrackedOrigin](
+        self.expert_start_indices = Pointer[UInt32, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(expert_start_indices)
         )
-        self.expert_ids = Pointer[Int32, MutUntrackedOrigin](
+        self.expert_ids = Pointer[Int32, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(expert_ids)
         )
         self.num_active_experts = num_active_experts
@@ -139,7 +139,8 @@ struct QAICGroupedMatmulRaggedScheduler[sched_mc: Int](TrivialRegisterPassable):
 
             var e = Int(self.current_group_idx)
             var M_e = Int(
-                self.expert_start_indices[e + 1] - self.expert_start_indices[e]
+                self.expert_start_indices.unsafe_offset(e + 1)[]
+                - self.expert_start_indices.unsafe_offset(e)[]
             )
             var num_m_tiles_e = ceildiv(M_e, Self.sched_mc)
             var next_cumsum = Int(self.current_cumulative_tiles) + num_m_tiles_e
@@ -152,13 +153,14 @@ struct QAICGroupedMatmulRaggedScheduler[sched_mc: Int](TrivialRegisterPassable):
 
         var e = Int(self.current_group_idx)
         var local_tile = tile_idx - Int(self.current_cumulative_tiles)
-        var row_base = Int(self.expert_start_indices[e])
+        var row_base = Int(self.expert_start_indices.unsafe_offset(e)[])
         var M_e = Int(
-            self.expert_start_indices[e + 1] - self.expert_start_indices[e]
+            self.expert_start_indices.unsafe_offset(e + 1)[]
+            - self.expert_start_indices.unsafe_offset(e)[]
         )
         var a_row_start = row_base + local_tile * Self.sched_mc
         var m_count = min(Self.sched_mc, M_e - local_tile * Self.sched_mc)
-        var expert_id = Int(self.expert_ids[e])
+        var expert_id = Int(self.expert_ids.unsafe_offset(e)[])
 
         if m_count <= 0 or expert_id < 0:
             return WorkInfo(a_row_start, 0, expert_id, False, False)

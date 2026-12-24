@@ -84,7 +84,7 @@ def host_cast_fp8_to_bf16[
     """Cast fp8 -> bf16 element-by-element on the host. Lossless: every
     fp8 e4m3 value is exactly representable in bf16."""
     for i in range(size):
-        dst[i] = src[i].cast[bf16_t]()
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[].cast[bf16_t]()
 
 
 # ===-----------------------------------------------------------------------===#
@@ -150,18 +150,18 @@ def execute_tail_stress_test[
 
     # Zero everything, then set the controlled non-zero entries.
     for i in range(q_size):
-        qp[i] = zero
+        qp.unsafe_offset(i)[] = zero
     for i in range(k_size):
-        kp[i] = zero
+        kp.unsafe_offset(i)[] = zero
     for i in range(v_size):
-        vp[i] = zero
+        vp.unsafe_offset(i)[] = zero
 
     # Q[b, s, h, dim0] = peak_q for every (s, h); all other dims 0.
     for b in range(batch_size):
         for s in range(seq_len):
             for h in range(num_q_heads):
                 var base = head_dim * (h + num_q_heads * (s + seq_len * b))
-                qp[base] = q_peak
+                qp.unsafe_offset(base)[] = q_peak
 
     # K[b, key0, h, dim0] = peak_k (PEAK key); K[b, key j>0, :] stays 0
     # (TAIL keys -> score 0). V[b, key0, :] = 0 (peak contributes nothing
@@ -170,13 +170,13 @@ def execute_tail_stress_test[
         for h in range(kv_num_heads):
             # Peak key index 0.
             var k0_base = head_dim * (h + kv_num_heads * (0 + num_keys * b))
-            kp[k0_base] = k_peak
+            kp.unsafe_offset(k0_base)[] = k_peak
             # V[peak] already 0 from the zero-fill above.
             # Tail keys j = 1 .. num_keys-1.
             for j in range(1, num_keys):
                 var v_base = head_dim * (h + kv_num_heads * (j + num_keys * b))
                 for d in range(head_dim):
-                    vp[v_base + d] = one
+                    vp.unsafe_offset(v_base + d)[] = one
 
     # ---- Host: cast fp8 -> bf16 (lossless) for the reference inputs ----
     var q_bf16_host = ctx.enqueue_create_host_buffer[bf16_dtype](q_size)

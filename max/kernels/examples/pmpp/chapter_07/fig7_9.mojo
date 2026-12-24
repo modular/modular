@@ -26,9 +26,9 @@ from std.itertools import product
 
 
 def convolution_2D_const_mem_kernel(
-    N: ImmPointer[Float32, ImmUntrackedOrigin],
-    F: ImmPointer[Float32, ImmUntrackedOrigin],
-    P: MutPointer[Float32, MutUntrackedOrigin],
+    N: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    F: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    P: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     r_dev: Int32,
     width_dev: Int32,
     height_dev: Int32,
@@ -63,10 +63,11 @@ def convolution_2D_const_mem_kernel(
             if inRow >= 0 and inRow < height and inCol >= 0 and inCol < width:
                 # Access filter from constant/global memory
                 Pvalue += (
-                    F[fRow * (2 * r + 1) + fCol] * N[inRow * width + inCol]
+                    F.unsafe_offset(fRow * (2 * r + 1) + fCol)[]
+                    * N.unsafe_offset(inRow * width + inCol)[]
                 )
 
-    P[outRow * width + outCol] = Pvalue
+    P.unsafe_offset(outRow * width + outCol)[] = Pvalue
 
 
 def convolution_2d_const_mem(
@@ -151,15 +152,16 @@ def cpu_2d_conv(
     """
     for row, col in product(range(height), range(width)):
         var out = row * width + col
-        outarr[out] = 0.0
+        outarr.unsafe_offset(out)[] = 0.0
         for dr, dc in product(range(-r, r + 1), range(-r, r + 1)):
             var nr = row + dr
             var fr = dr + r
             var nc = col + dc
             var fc = dc + r
             if 0 <= nr and nr < height and 0 <= nc and nc < width:
-                outarr[out] += (
-                    h_filter[fr * filter_width + fc] * inarr[nr * width + nc]
+                outarr.unsafe_offset(out)[] += (
+                    h_filter.unsafe_offset(fr * filter_width + fc)[]
+                    * inarr.unsafe_offset(nr * width + nc)[]
                 )
 
 

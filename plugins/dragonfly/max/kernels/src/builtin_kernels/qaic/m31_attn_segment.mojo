@@ -92,9 +92,9 @@ from .utils import DRAGONFLY_NUM_CORES, global_barrier
 @always_inline
 def _imm[
     T: AnyType
-](p: Pointer[T, MutUnsafeAnyOrigin]) -> ImmPointer[T, ImmUntrackedOrigin]:
+](p: Pointer[T, MutUnsafeAnyOrigin]) -> ImmPointer[T, ImmUnsafeUntrackedOrigin]:
     """The read-only untracked view the decode entry takes."""
-    return p.as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
+    return p.as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
 
 
 @inline(.never)
@@ -294,7 +294,7 @@ def _m31attn_ar2_chunks(
     if tid >= _AR_NUM_COMPUTE_THREADS:
         return
     var header2 = qsh_data2.unsafe_bitcast[UInt32]()
-    var chunk = Int(header2[1]) // 2
+    var chunk = Int(header2.unsafe_offset(1)[]) // 2
     var done = 0
     while done < payload:
         var cnt = payload - done
@@ -594,7 +594,7 @@ def m31_attn_segment_kernel[
             _imm(q_out),
             _imm(kv_blocks),
             _imm(kv_scales),
-            attn_out.unsafe_origin_cast[MutUntrackedOrigin](),
+            attn_out.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             _imm(row_offsets),
             _imm(cache_lengths),
             _imm(kv_lut),

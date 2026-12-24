@@ -43,6 +43,7 @@ from max.engine import CompileOnlyModel, InferenceSession, Model
 from max.graph import BufferType, DeviceRef, Dim, TensorType, TensorValue, Type
 from max.graph.weights import SafetensorWeights
 from max.nn import Module
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures import register_all_models
 from max.pipelines.architectures.dspine_modulev3 import (
     DSpineDraft,
@@ -56,10 +57,6 @@ from max.pipelines.architectures.qwen3_5_modulev3 import (
 from max.pipelines.lib import KVCacheConfig, PipelineConfig
 from max.pipelines.lib.interfaces.batch_processor import (
     BatchProcessorRuntime,
-)
-from max.pipelines.lib.interfaces.pipeline_model import (
-    ReturnHiddenStates,
-    ReturnLogits,
 )
 from max.pipelines.lib.memory_plan import MemoryPlan
 from max.pipelines.lib.module_registration import device_mesh
@@ -142,14 +139,13 @@ def _assert_sampled_sender_edges(graph: FusedGraph) -> None:
         draw = _producer_value(token.operands[1])
         draw_op = _defining_op(draw)
         assert mlir.StringAttr(draw_op.attributes["symbol"]).value == (
-            "sampler.gumbel_argmax_from_probs"
+            "sampler.fused_token_sampling_with_dist"
         )
-        mass = _producer_value(scatter.operands[1])
-        assert mass == _producer_value(draw_op.operands[1])
+        # The proposal is the distribution the draw returns with its token.
+        assert _producer_value(scatter.operands[1]) == draw_op.results[1]
         if previous_draw is not None:
-            softmax = _defining_op(mass)
-            tempered = _defining_op(_producer_value(softmax.operands[0]))
-            row = _defining_op(_producer_value(tempered.operands[0]))
+            # The draw's logits are the head's row for the previous sender.
+            row = _defining_op(_producer_value(draw_op.operands[5]))
             assert row.name == "mo.gather_nd"
             assert _producer_value(row.operands[1]) == previous_draw
         previous_draw = draw
@@ -241,11 +237,12 @@ class _SampledHead(Module[..., tuple[Tensor, Tensor]]):
         proposer = driver._proposer
         assert isinstance(proposer, DSpineProposer)
         draft = proposer.drafter
-        # The driver passes top-k and top-p through, but draft draws use neither.
+        # Draft draws apply the request's top-k and top-p; -1 and 1 keep every
+        # candidate, so each draw is the head's full tempered softmax.
         sampler = SampledDraftSampler(
             seed=TensorValue(seeds),
             temperature=TensorValue(temperatures),
-            top_k=TensorValue(F.ones_like(anchors)),
+            top_k=TensorValue(F.full_like(anchors, -1)),
             top_p=TensorValue(F.ones_like(temperatures)),
             vocab_size=draft.config.vocab_size,
             rows=anchors.shape[0],
@@ -436,8 +433,8 @@ def test_load_model_builds_the_fused_pair(tmp_path: Path) -> None:
         footprint=0,
         planned_max_length=MAX_LENGTH,
     )
-    model.return_logits = ReturnLogits.VARIABLE
-    model.return_hidden_states = ReturnHiddenStates.SELECTED_LAYERS
+    model.logit_row_kind = LogitRows.VERIFY
+    model.taps = ()
     model.compiled_modules = {}
     model.weight_naming = {}
     model._weight_loads = []
@@ -450,11 +447,10 @@ def test_load_model_builds_the_fused_pair(tmp_path: Path) -> None:
         BatchProcessorRuntime(
             pipeline_config=config,
             devices=[device],
-            return_logits=ReturnLogits.VARIABLE,
+            logit_row_kind=LogitRows.VERIFY,
             max_batch_size=1,
             max_seq_len=MAX_LENGTH,
             max_batch_input_tokens=MAX_LENGTH,
-            return_hidden_states=ReturnHiddenStates.SELECTED_LAYERS,
         ),
     )
     fused = model.load_model(session)

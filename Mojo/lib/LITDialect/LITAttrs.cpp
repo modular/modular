@@ -123,10 +123,54 @@ FnOriginMetadataAttr::get(MLIRContext *ctx, size_t numImplicitOriginDecls,
                           TypedAttr captureOrigins, bool definesInteriorOrigins,
                           NestedOriginAccess nestedOriginAccess,
                           ArrayRef<OriginAccessSetAttr> accessSets) {
+  return get(
+      ctx, numImplicitOriginDecls, captureOrigins, definesInteriorOrigins,
+      getNestedOriginAccessConstant(ctx, nestedOriginAccess), accessSets);
+}
+
+FnOriginMetadataAttr
+FnOriginMetadataAttr::get(MLIRContext *ctx, size_t numImplicitOriginDecls,
+                          TypedAttr captureOrigins, bool definesInteriorOrigins,
+                          TypedAttr nestedOriginAccessExpr,
+                          ArrayRef<OriginAccessSetAttr> accessSets) {
   if (!captureOrigins)
     captureOrigins = OriginSetAttr::get(ctx, {});
   return Base::get(ctx, numImplicitOriginDecls, captureOrigins,
-                   definesInteriorOrigins, nestedOriginAccess, accessSets);
+                   definesInteriorOrigins, nestedOriginAccessExpr, accessSets);
+}
+
+FnOriginMetadataAttr FnOriginMetadataAttr::getChecked(
+    function_ref<InFlightDiagnostic()> emitError, MLIRContext *ctx,
+    size_t numImplicitOriginDecls, TypedAttr captureOrigins,
+    bool definesInteriorOrigins, TypedAttr nestedOriginAccessExpr,
+    ArrayRef<OriginAccessSetAttr> accessSets) {
+  if (!captureOrigins)
+    captureOrigins = OriginSetAttr::get(ctx, {});
+  return Base::getChecked(emitError, ctx, numImplicitOriginDecls,
+                          captureOrigins, definesInteriorOrigins,
+                          nestedOriginAccessExpr, accessSets);
+}
+
+LogicalResult FnOriginMetadataAttr::verify(
+    function_ref<InFlightDiagnostic()> emitError, size_t, TypedAttr, bool,
+    TypedAttr nestedOriginAccessExpr, ArrayRef<OriginAccessSetAttr>) {
+  if (!nestedOriginAccessExpr)
+    return success();
+  if (!nestedOriginAccessExpr.getType().isSignlessInteger(32))
+    return emitError() << "nested-origin access expression must have type i32";
+  if (auto constant =
+          dyn_cast<IntegerAttr>(getCanonicalAttr(nestedOriginAccessExpr)))
+    if (!symbolizeNestedOriginAccess(constant.getValue().getZExtValue()))
+      return emitError() << "invalid nested-origin access mode";
+  return success();
+}
+
+NestedOriginAccess FnOriginMetadataAttr::getNestedOriginAccess() const {
+  if (auto expression = getNestedOriginAccessExpr())
+    if (auto constant = dyn_cast<IntegerAttr>(getCanonicalAttr(expression)))
+      return symbolizeNestedOriginAccess(constant.getValue().getZExtValue())
+          .value_or(NestedOriginAccess::Unrestricted);
+  return NestedOriginAccess::Unrestricted;
 }
 
 SmallVector<VariadicKind>
@@ -209,7 +253,7 @@ FnOriginMetadataAttr::addCaptureOrigins(TypedAttr origins) {
       OriginSetUnionAttr::get(origins, type)};
   return get(getContext(), getNumImplicitOriginDecls(),
              OriginSetAttr::get(getContext(), originUnion),
-             getDefinesInteriorOrigins(), getNestedOriginAccess(),
+             getDefinesInteriorOrigins(), getNestedOriginAccessExpr(),
              getAccessSets());
 }
 
@@ -238,7 +282,7 @@ bool FnOriginMetadataAttr::equals(FnMetadataAttrInterface otherMetadata) const {
 
   return getNumImplicitOriginDecls() == other.getNumImplicitOriginDecls() &&
          getCaptureOrigins() == other.getCaptureOrigins() &&
-         getNestedOriginAccess() == other.getNestedOriginAccess() &&
+         getNestedOriginAccessExpr() == other.getNestedOriginAccessExpr() &&
          getDefinesInteriorOrigins() == other.getDefinesInteriorOrigins() &&
          getAccessSets() == other.getAccessSets();
 }
@@ -1077,6 +1121,22 @@ TypedAttr LIT::StructExtractAttr::get(MLIRContext *context,
       }
       return result;
     }
+  }
+
+  // Extract the field from each arm so `Bool` and scalar booleans use the same
+  // short-circuit folding rules.
+  if (auto cond = sugarDynCastIfPresent<ParamOperatorAttr>(structValue);
+      cond && cond.getOpcode() == POC::Cond &&
+      isScalarOf<KGENDType::kBool>(resultType)) {
+    TypedAttr result = ParamOperatorAttr::get(
+        POC::Cond, {cond.getOperand(0),
+                    get(context, cond.getOperand(1), field, resultType),
+                    get(context, cond.getOperand(2), field, resultType)});
+    if (auto sugarWrapper = dyn_cast<SugarAttr>(structValue))
+      result = SugarAttr::getPreserved(
+          Base::get(context, sugarWrapper.getSugared(), field, resultType),
+          result);
+    return result;
   }
 
   // Fold valueless struct operands for convenience.

@@ -27,7 +27,7 @@ from max.gpu.host import (
     DeviceBuffer,
     DeviceContext,
     DeviceMulticastBuffer,
-    get_gpu_target,
+    default_accelerator,
     HostBuffer,
 )
 from std.testing import assert_almost_equal, assert_true
@@ -74,7 +74,7 @@ def reducescatter_test[
     comptime assert axis < rank
     comptime assert axis >= 0
     comptime assert rank <= 2, "Only up to 2D supported currently"
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
 
     var num_elements = Int(shape.product())
 

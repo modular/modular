@@ -13,7 +13,7 @@
 """GLM-5.3-Flash's k-pooled DSA indexer on dragonfly (AI100).
 
 Target: AI100 (aic100). Mirrors the B200 op chain glm5_next runs
-(`deepseekV3_2/layers/indexer.py`, `Indexer._select_pooled`) op for op, with
+(`glm5_next/layers/indexer.py`, `PooledIndexer.forward`) op for op, with
 the indexer's numerics changed from FP8 to int8 keys and fp16 queries:
 
 ```text
@@ -1011,11 +1011,13 @@ def _sync_lines() -> Int:
     """The scorer's ring counters, one kernel global the core's threads
     share."""
     comptime Line = SIMD[DType.uint32, _LINE // 4]
-    var lines: Pointer[Line, MutUntrackedOrigin] = {
+    var lines: Pointer[Line, MutUnsafeUntrackedOrigin] = {
         kgen_pointer = __mlir_op.`pop.global_alloc`[
             name=_get_kgen_string["glm53_indexer_sync", "._aic_syncpoint"](),
             count=_RING_LINES.__mlir_index__(),
-            _type=Pointer[Line, MutUntrackedOrigin]._mlir_kgen_pointer_type,
+            _type=Pointer[
+                Line, MutUnsafeUntrackedOrigin
+            ]._mlir_kgen_pointer_type,
             alignment=_LINE.__mlir_index__(),
         ]()
     }

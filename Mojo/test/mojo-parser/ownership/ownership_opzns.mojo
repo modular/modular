@@ -120,6 +120,99 @@ struct MemoryMovableCopyable(ImplicitlyCopyable):
         pass
 
 
+# An overwritten materialized default needs neither materialization nor a dtor.
+# CHECK-LABEL: lit.struct.decl @MaterializedDefault
+struct MaterializedDefault:
+    var field: MemExample
+
+    # CHECK-LABEL: lit.fn @"__init__{{.*}}MaterializedDefault
+    # CHECK-NOT: lit.materialize_into
+    # CHECK-NOT: @MemExample::@"__deinit__
+    # CHECK: lit.call {{.*}}@MemExample::@"__init__
+    # CHECK-NOT: lit.materialize_into
+    # CHECK-NOT: @MemExample::@"__deinit__
+    # CHECK: hlcf.return
+    def __init__(out self):
+        __mlir_op.`lit.materialize_into`[value=MemExample()](
+            __get_mvalue_as_litref(self.field)
+        )
+        self.field = MemExample()
+
+    # A default used before replacement must still be materialized and destroyed.
+    # CHECK-LABEL: lit.fn @"__init__(::Bool)"
+    # CHECK: [[FIELD:%.*]] = lit.ref.struct.ger %self[field]
+    # CHECK-NEXT: lit.materialize_into [[FIELD]]
+    # CHECK: lit.call {{.*}}@MemExample::@"noop
+    # CHECK: lit.call {{.*}}@MemExample::@"__deinit__
+    # CHECK: lit.call {{.*}}@MemExample::@"__init__
+    def __init__(out self, used: Bool):
+        __mlir_op.`lit.materialize_into`[value=MemExample()](
+            __get_mvalue_as_litref(self.field)
+        )
+        self.field.noop()
+        self.field = MemExample()
+
+    def update(mut self):
+        # expected-warning @+1 {{assignment to 'self.field' was never used}}
+        __mlir_op.`lit.materialize_into`[value=MemExample()](
+            __get_mvalue_as_litref(self.field)
+        )
+        self.field = MemExample()
+
+
+struct RegisterMaterializedDefault(TrivialRegisterPassable):
+    var field: Int
+    var other: Int
+
+    def __init__(out self):
+        __mlir_op.`lit.materialize_into`[value=Int(1)](
+            __get_mvalue_as_litref(self.field)
+        )
+        self.field = 2
+        self.other = 3
+
+
+def materialized_out(out result: MaterializedDefault):
+    result = MaterializedDefault()
+    # expected-warning @+1 {{assignment to 'result.field' was never used}}
+    __mlir_op.`lit.materialize_into`[value=MemExample()](
+        __get_mvalue_as_litref(result.field)
+    )
+    result.field = MemExample()
+
+
+# CHECK-LABEL: lit.fn @"unused_materialized
+# CHECK-NOT: lit.materialize_into
+# CHECK-NOT: @MemExample::@"__deinit__
+# CHECK: hlcf.return
+def unused_materialized():
+    var _unused: MemExample
+    __mlir_op.`lit.materialize_into`[value=MemExample()](
+        __get_mvalue_as_litref(_unused)
+    )
+
+
+@fieldwise_init
+struct LinearField(Deinitable where False, Movable where False):
+    var x: Int
+
+
+# CHECK-LABEL: lit.struct.decl @LinearMaterializedDefault
+struct LinearMaterializedDefault(Deinitable where False, Movable where False):
+    var field: LinearField
+
+    # CHECK-LABEL: lit.fn @"__init__{{.*}}LinearMaterializedDefault
+    # CHECK-NOT: lit.materialize_into
+    # CHECK: lit.call {{.*}}@LinearField::@"__init__
+    # CHECK-NOT: lit.materialize_into
+    # CHECK: hlcf.return
+    def __init__(out self):
+        __mlir_op.`lit.materialize_into`[value=LinearField(1)](
+            __get_mvalue_as_litref(self.field)
+        )
+        self.field = LinearField(2)
+
+
 struct SharedToken(RegisterPassable):
     var id: Int
 
@@ -131,7 +224,7 @@ struct SharedToken(RegisterPassable):
 # doesn't move it out first
 # CHECK-LABEL: lit.fn @"discard_shared_token
 def discard_shared_token(
-    p: Pointer[mut=True, SharedToken, MutUntrackedOrigin, address_space=.shared]
+    p: Pointer[mut=True, SharedToken, MutUnsafeUntrackedOrigin, address_space=.shared]
 ):
     # CHECK: [[SRC:%[^ ]+]] = lit.ref.assume_referent_lifetime {{.*}} <take_ownership>
     # CHECK-NEXT: lit.ownership.use [[SRC]]

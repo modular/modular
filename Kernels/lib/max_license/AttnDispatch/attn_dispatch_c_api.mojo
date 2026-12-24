@@ -29,7 +29,7 @@ from nn.attention.gpu.attn_dispatch import (
     attn_dispatch_resolve,
 )
 
-comptime _BytePtr = Pointer[UInt8, MutUntrackedOrigin]
+comptime _BytePtr = Pointer[UInt8, MutUnsafeUntrackedOrigin]
 
 # Offsets into `MAttnDispatchDesc`.
 comptime _DESC_STRUCT_SIZE = 0
@@ -83,7 +83,7 @@ def _read_desc(base: _BytePtr) raises -> AttnDispatchDesc:
     if kind_address == 0:
         raise Error("MAttnDispatchDesc.kind is null")
     var kind = String(
-        unsafe_from_utf8_ptr=Pointer[UInt8, ImmUntrackedOrigin](
+        unsafe_from_utf8_ptr=Pointer[UInt8, ImmUnsafeUntrackedOrigin](
             unsafe_from_address=kind_address
         )
     )
@@ -131,7 +131,7 @@ def _store_error(message: String, buffer: _BytePtr, capacity: Int):
 
 @export
 def attn_dispatch_resolve_c(
-    device_ctx: OpaquePointer[MutUntrackedOrigin],
+    device_ctx: OpaquePointer[MutUnsafeUntrackedOrigin],
     desc: _BytePtr,
     batch_size: Int64,
     q_max_seq_len: Int64,

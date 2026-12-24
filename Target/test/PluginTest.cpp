@@ -197,6 +197,25 @@ TEST_F(DriverPluginDeviceTest, PropertyArch) {
   }
 }
 
+// A plugin that asks for runtime sub-allocation says where blocks start.
+TEST_F(DriverPluginDeviceTest, SuballocationReportsAnAlignment) {
+  for (M_driver_device_t device : devices) {
+    int64_t suballocation = 0;
+    M_driver_status_t suballocationStatus = device_property(
+        device, M_DRIVER_DEVICE_PROPERTY_RUNTIME_SUBALLOCATION, &suballocation);
+    if (suballocationStatus == M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME)
+      continue;
+    ASSERT_SUCCESS(suballocationStatus);
+    if (suballocation == 0)
+      continue;
+    uint64_t alignment = 0;
+    ASSERT_SUCCESS(device_property(
+        device, M_DRIVER_DEVICE_PROPERTY_ALLOCATION_ALIGNMENT, &alignment));
+    EXPECT_NE(alignment, 0u);
+    EXPECT_EQ(alignment & (alignment - 1), 0u) << "got " << alignment;
+  }
+}
+
 TEST_F(DriverPluginContextTest, ContextMemoryInfo) {
   for (M_driver_context_t context : contexts) {
     uint64_t freeBytes = 0;
@@ -1021,6 +1040,25 @@ TEST_F(DriverPluginQueueTest, QueueLaunchHostFunc) {
   }
 }
 
+TEST_F(DriverPluginContextTest, QueuePriorityRangeAndCreate) {
+  if (!queue_priority_group.present())
+    GTEST_SKIP() << "plugin does not export queue priorities";
+  for (M_driver_context_t context : contexts) {
+    int32_t least = 0;
+    int32_t greatest = 0;
+    ASSERT_SUCCESS(context_queue_priority_range(context, &least, &greatest));
+    EXPECT_GE(least, greatest);
+
+    for (int32_t prio : {least, 0, greatest}) {
+      M_driver_queue_t pq = nullptr;
+      ASSERT_SUCCESS(queue_create_with_priority(context, prio, &pq));
+      ASSERT_NE(pq, nullptr);
+      ASSERT_SUCCESS(queue_synchronize(pq));
+      ASSERT_SUCCESS(queue_destroy(context, pq));
+    }
+  }
+}
+
 // A plugin whose extension set offers host pointers answers "host_reachable"
 // for every allocation, and pinned memory is always reachable. Which device
 // allocations are reachable is the plugin's choice, so the case checks only
@@ -1603,7 +1641,7 @@ TEST_F(DriverPluginContextTest, BytesToAllocationEndRefusesRegisteredHost) {
   ASSERT_NE(range.data, nullptr);
   M_driver_memory_t registered = nullptr;
   ASSERT_SUCCESS(
-      host_register(context, range.data, kHostRegisterBytes, &registered));
+      host_register(context, range.data, kHostRegisterBytes, 0, &registered));
   auto cleanup =
       llvm::scope_exit([&] { host_unregister(context, registered); });
   uint64_t bytes = 0;
@@ -1616,7 +1654,7 @@ TEST_F(DriverPluginContextTest, HostRegisterRefusesOverlap) {
   if (host_register == nullptr)
     GTEST_SKIP() << "plugin does not export host registration";
   ASSERT_NE(host_unregister, nullptr)
-      << "a plugin exports both host registration symbols or neither";
+      << "a plugin exports every host registration symbol or none";
 
   constexpr size_t kHalf = kHostRegisterBytes / 2;
   for (M_driver_context_t context : contexts) {
@@ -1624,15 +1662,16 @@ TEST_F(DriverPluginContextTest, HostRegisterRefusesOverlap) {
     ASSERT_NE(range.data, nullptr);
     M_driver_memory_t registered = nullptr;
     ASSERT_SUCCESS(
-        host_register(context, range.data, kHostRegisterBytes, &registered));
+        host_register(context, range.data, kHostRegisterBytes, 0, &registered));
     M_driver_memory_t refused = nullptr;
-    EXPECT_NE(host_register(context, range.data, kHostRegisterBytes, &refused),
-              M_DRIVER_STATUS_SUCCESS);
-    EXPECT_NE(host_register(context, range.bytes() + kHalf, kHalf, &refused),
+    EXPECT_NE(
+        host_register(context, range.data, kHostRegisterBytes, 0, &refused),
+        M_DRIVER_STATUS_SUCCESS);
+    EXPECT_NE(host_register(context, range.bytes() + kHalf, kHalf, 0, &refused),
               M_DRIVER_STATUS_SUCCESS);
     ASSERT_SUCCESS(host_unregister(context, registered));
     ASSERT_SUCCESS(
-        host_register(context, range.data, kHostRegisterBytes, &registered));
+        host_register(context, range.data, kHostRegisterBytes, 0, &registered));
     ASSERT_SUCCESS(host_unregister(context, registered));
   }
 }
@@ -1652,7 +1691,7 @@ TEST_F(DriverPluginContextTest, HostRegisterCopyRoundTrip) {
 
     M_driver_memory_t registered = nullptr;
     ASSERT_SUCCESS(
-        host_register(context, range.data, kHostRegisterBytes, &registered));
+        host_register(context, range.data, kHostRegisterBytes, 0, &registered));
     M_driver_queue_t queue = nullptr;
     ASSERT_SUCCESS(queue_create(context, &queue));
     M_driver_memory_t memory = nullptr;
@@ -1681,16 +1720,35 @@ TEST_F(DriverPluginContextTest, HostRegisterRejectsBadArgs) {
   AlignedHostRange range;
   ASSERT_NE(range.data, nullptr);
   M_driver_memory_t registered = nullptr;
-  EXPECT_EQ(host_register(nullptr, range.data, kHostRegisterBytes, &registered),
-            M_DRIVER_STATUS_BAD_CONTEXT);
   EXPECT_EQ(
-      host_register(contexts[0], nullptr, kHostRegisterBytes, &registered),
+      host_register(nullptr, range.data, kHostRegisterBytes, 0, &registered),
+      M_DRIVER_STATUS_BAD_CONTEXT);
+  EXPECT_EQ(
+      host_register(contexts[0], nullptr, kHostRegisterBytes, 0, &registered),
       M_DRIVER_STATUS_INVALID_ARG);
-  EXPECT_EQ(host_register(contexts[0], range.data, 0, &registered),
+  EXPECT_EQ(host_register(contexts[0], range.data, 0, 0, &registered),
             M_DRIVER_STATUS_INVALID_ARG);
-  EXPECT_EQ(host_register(contexts[0], range.data, kHostRegisterBytes, nullptr),
-            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(
+      host_register(contexts[0], range.data, kHostRegisterBytes, 0, nullptr),
+      M_DRIVER_STATUS_INVALID_ARG);
   EXPECT_EQ(host_unregister(contexts[0], nullptr), M_DRIVER_STATUS_BAD_MEMORY);
+}
+
+TEST_F(DriverPluginContextTest, HostRegisterRejectsUnreportedFlags) {
+  if (!host_register_group.present())
+    GTEST_SKIP() << "plugin does not export host registration";
+  uint32_t supported = ~0u;
+  EXPECT_EQ(memory_host_register_flags(nullptr, &supported),
+            M_DRIVER_STATUS_BAD_DEVICE);
+  EXPECT_EQ(memory_host_register_flags(devices[0], nullptr),
+            M_DRIVER_STATUS_INVALID_ARG);
+  ASSERT_SUCCESS(memory_host_register_flags(devices[0], &supported));
+  AlignedHostRange range;
+  ASSERT_NE(range.data, nullptr);
+  M_driver_memory_t registered = nullptr;
+  EXPECT_EQ(memory_host_register(contexts[0], range.data, kHostRegisterBytes,
+                                 ~supported, &registered),
+            M_DRIVER_STATUS_UNSUPPORTED);
 }
 
 namespace {
@@ -2502,8 +2560,8 @@ TEST_F(DriverPluginDmaBufTest, RefusesSpansItCannotExport) {
   AlignedHostRange range;
   ASSERT_NE(range.data, nullptr);
   M_driver_memory_t registered = nullptr;
-  ASSERT_SUCCESS(
-      host_register(contexts[0], range.data, kHostRegisterBytes, &registered));
+  ASSERT_SUCCESS(host_register(contexts[0], range.data, kHostRegisterBytes, 0,
+                               &registered));
   EXPECT_EQ(exportSpan(registered, 0, page, &fd), M_DRIVER_STATUS_INVALID_ARG);
   EXPECT_EQ(fd, -1);
   EXPECT_SUCCESS(host_unregister(contexts[0], registered));

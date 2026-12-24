@@ -427,6 +427,7 @@ modular_py_test(
         "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
+        "//max/python/max/nn:core",
         "//max/python/max/pipelines/architectures/mistral_large4_modulev3",
         requirement("numpy"),
         requirement("torch"),
@@ -479,7 +480,7 @@ modular_py_test(
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
-        "//max/python/max/nn/legacy",
+        "//max/python/max/nn:core",
         "//max/python/max/pipelines/architectures/mistral_large4_modulev3",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",
@@ -529,4 +530,21 @@ modular_py_test(
 filegroup(
     name = "py_srcs",
     srcs = glob(["**/*.py"]),
+)
+
+# Guards the Mistral Large 4 head's op order: gather, cast, then soft cap on
+# the first copy, and decode and verify reaching one tail. Traced on CPU, no compile.
+modular_py_test(
+    name = "test_output_tail_order",
+    srcs = ["test_output_tail_order.py"],
+    deps = [
+        requirement("numpy"),
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/pipelines/architectures/mistral_large4_modulev3",
+        "//max/python/max/pipelines/lib",
+    ],
 )

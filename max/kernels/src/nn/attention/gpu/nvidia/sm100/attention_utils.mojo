@@ -95,7 +95,7 @@ comptime LocalTensor[
         shape_types=layout.shape_types,
         stride_types=layout.stride_types,
     ],
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
     Engine=Engine,
     address_space=.local,
 ]
@@ -3304,7 +3304,9 @@ comptime VPipeline = StagedPipeline[_, 1]
 comptime KVPipeline = StagedPipeline
 
 
-struct TMADestination[dtype: DType, smem_elems: Int](TrivialRegisterPassable):
+struct TMADestination[dtype: DType, smem_elems: Int](
+    ImplicitlyCopyable, RegisterPassable
+):
     """Pairs a shared memory TileTensor with a barrier for TMA operations.
 
     The stored TileTensor uses a flat `row_major[smem_elems]()` layout.
@@ -3878,10 +3880,12 @@ struct MBarPipeline[number_of_stages: Int](TrivialRegisterPassable):
     @inline(.always)
     def init[*, num_producer: UInt32 = 1, num_consumer: UInt32 = 1](self):
         comptime for i in range(Self.number_of_stages):
-            self.mbar[i].init(Int32(Int(num_producer)))
+            self.mbar.unsafe_offset(i)[].init(Int32(Int(num_producer)))
 
         comptime for i in range(Self.number_of_stages):
-            self.mbar[i + Self.number_of_stages].init(Int32(Int(num_consumer)))
+            self.mbar.unsafe_offset(i + Self.number_of_stages)[].init(
+                Int32(Int(num_consumer))
+            )
 
     @staticmethod
     @inline(.always)
@@ -4134,42 +4138,6 @@ def apply_mask[
             )
             srow[frag_col] = result[0]
             srow[frag_col + 1] = result[1]
-
-
-@inline(.always)
-def clusters_per_wave[cluster_size: Int, sm_count: Int]() -> Int:
-    """Number of size-`cluster_size` thread-block clusters that fit on the target
-    Blackwell datacenter GPU in ONE wave, honoring GPC co-residency.
-
-    A cluster's CTAs must all live inside a single GPC, so a size-`C` cluster
-    occupies `C` SMs within one GPC and only `floor(gpc_sm / C)` such clusters
-    fit per GPC. The usable count is therefore *below* the flat `sm_count / C`;
-    it is the per-GPC histogram `sum_g floor(gpc_sm[g] / C)`. GPC layout is not
-    queryable (neither `DeviceAttribute` nor `GPUInfo` exposes it), so it is
-    hardcoded per chip; the whole expression folds at comptime since both
-    parameters are comptime.
-
-    B200 (148 SMs) has 11 GPCs with an irregular layout -- three 20s, four 18s,
-    one 10, three 2s (`2x` the pair counts `10,10,10,9,9,9,9,5,1,1,1`). B300 /
-    Blackwell Ultra (160 SMs) is the full die with 8 GPCs of a UNIFORM 20 SMs
-    each, so the histogram collapses to `8 * (20 // C)`.
-
-    Non-increasing in `cluster_size`, so scanning candidate sizes largest-first
-    yields the largest that fits. Only B200 (148) and B300 (160) are modeled;
-    the `else` branch is a comptime error on any other chip.
-    """
-    comptime C = cluster_size
-    comptime match sm_count:
-        case 148:
-            # B200: irregular 11-GPC layout -- three 20s, four 18s, one 10, three 2s.
-            return 3 * (20 // C) + 4 * (18 // C) + (10 // C) + 3 * (2 // C)
-        case 160:
-            # B300 / Blackwell Ultra: uniform 8 GPCs x 20 SMs.
-            return 8 * (20 // C)
-        case _:
-            comptime assert (
-                False
-            ), "clusters_per_wave: only B200 (148) / B300 (160) modeled"
 
 
 @inline(.always)
@@ -4534,9 +4502,13 @@ struct FA4MiscMBars[
     def init(self, *, lane_idx: Int32):
         comptime if Self.size < WARP_SIZE:
             if lane_idx < Int32(Self.size):
-                self.mbar_base[lane_idx].init(Self._init_count(lane_idx))
+                self.mbar_base.unsafe_offset(lane_idx)[].init(
+                    Self._init_count(lane_idx)
+                )
         elif Self.size == WARP_SIZE:
-            self.mbar_base[lane_idx].init(Self._init_count(lane_idx))
+            self.mbar_base.unsafe_offset(lane_idx)[].init(
+                Self._init_count(lane_idx)
+            )
         else:
             comptime assert Self.size <= 2 * WARP_SIZE, String(
                 "Total barrier count = ",
@@ -4545,14 +4517,16 @@ struct FA4MiscMBars[
                 2 * WARP_SIZE,
             )
             # Wave 1: first 32 barriers (all lanes participate).
-            self.mbar_base[lane_idx].init(Self._init_count(lane_idx))
+            self.mbar_base.unsafe_offset(lane_idx)[].init(
+                Self._init_count(lane_idx)
+            )
             # Wave 2: remaining barriers past index 32. Use `_init_count` (not a
             # hardcoded 1) so a count != 1 barrier that lands past index 32 — the
             # split-K publish barrier (count=P) — is initialized correctly.
             if lane_idx < Int32(Self.size - WARP_SIZE):
-                self.mbar_base[Int32(WARP_SIZE) + lane_idx].init(
-                    Self._init_count(Int32(WARP_SIZE) + lane_idx)
-                )
+                self.mbar_base.unsafe_offset(
+                    Int32(WARP_SIZE) + lane_idx
+                )[].init(Self._init_count(Int32(WARP_SIZE) + lane_idx))
 
     # S pipeline type: 1 producer sub-stage, num_pv_stages consumer sub-stages
     comptime SPipelineProducer = RolePipeline[1, True, 1, Self.num_pv_stages]

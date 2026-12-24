@@ -54,11 +54,11 @@ def _check(
             ctx.compile_function[transpose_kernel](),
             output_dev.unsafe_ptr()
             .unsafe_offset(out_pad)
-            .unsafe_origin_cast[MutUntrackedOrigin](),
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             input_dev.unsafe_ptr()
             .unsafe_offset(in_pad)
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             batch,
             rows,
             cols,

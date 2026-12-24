@@ -22,7 +22,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParamInterface, MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.quant_config import QuantConfig
 from max.nn.rope_scaling import LinearScalingParams
 from max.pipelines.kv_cache import cache_dtype_for_encoding
@@ -42,7 +42,7 @@ from max.pipelines.modeling.config_enums import (
     supported_encoding_dtype,
 )
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from .kv_cache_params import hybrid_swa_full_kv_params
@@ -137,8 +137,11 @@ class Gemma3Config(
     interleaved_rope_weights: bool
     """True if the rope weights are in interleaved complex format."""
 
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    """Whether to return the last token, all logits, or a variable number of logits."""
+    logit_row_kind: LogitRows = LogitRows.LAST
+    """The rows of the batch's hidden states the head projects."""
+
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the decoder returns, one output each."""
 
     kv_params: KVCacheParamInterface
     """KV cache parameters."""
@@ -159,11 +162,11 @@ class Gemma3Config(
         return [DeviceRef.from_device(device) for device in self.mesh.devices]
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """Retrieves the number of hidden layers from the HuggingFace configuration.
 
         Args:
-            huggingface_config: The HuggingFace model configuration object (:obj:`transformers.AutoConfig`).
+            huggingface_config: The HuggingFace model configuration object (:obj:`transformers.PreTrainedConfig`).
 
         Returns:
             The number of hidden layers specified in the configuration's text config.
@@ -173,7 +176,7 @@ class Gemma3Config(
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -232,7 +235,7 @@ class Gemma3Config(
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         max_seq_len: int,
     ) -> Self:
@@ -352,7 +355,7 @@ class Gemma3Config(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
         outputs: ModelOutputConfig,
         *,
@@ -384,7 +387,8 @@ class Gemma3Config(
             self,
             tie_word_embeddings=tie_word_embeddings,
             quant_config=quant_config,
-            return_logits=outputs.return_logits,
+            logit_row_kind=outputs.logit_row_kind,
+            taps=tuple(outputs.taps),
         )
 
 

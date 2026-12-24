@@ -93,7 +93,7 @@ def to_aic_jit_ptr(p: ImmPointer[UInt8, _]) -> AicJitPtr:
 
 def qshim_create_thread_sync_point[
     thread_mask: Int32, name: StaticString = "_sync_point"
-]() -> Pointer[QShimThreadSyncStruct, MutUntrackedOrigin]:
+]() -> Pointer[QShimThreadSyncStruct, MutUnsafeUntrackedOrigin]:
     """Creates a `QShimThreadSyncStruct` in kernel global memory.
 
     Allocates the sync struct using `pop.global_alloc` with an initializer
@@ -120,7 +120,7 @@ def qshim_create_thread_sync_point[
             name=_get_kgen_string[name, "._aic_syncpoint"](),
             count=Int(1).__mlir_index__(),
             _type=Pointer[
-                QShimThreadSyncStruct, MutUntrackedOrigin
+                QShimThreadSyncStruct, MutUnsafeUntrackedOrigin
             ]._mlir_kgen_pointer_type,
             alignment=Int(4).__mlir_index__(),
             initializer=QShimThreadSyncStruct(thread_mask=thread_mask, data=0),
@@ -230,7 +230,7 @@ def qshim_linear_udma_submit[
         var status: UInt32 = 0
 
         # Start async DMA transfer
-        var handle = qshim_linear_udma_submit[MutUntrackedOrigin](
+        var handle = qshim_linear_udma_submit[MutUnsafeUntrackedOrigin](
             thread_id,
             to_aic_jit_ptr(src_ptr),
             1024,  # Transfer 1KB

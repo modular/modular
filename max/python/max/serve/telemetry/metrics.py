@@ -19,7 +19,7 @@ import abc
 import functools
 import logging
 import time
-from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
+from collections.abc import AsyncGenerator, Callable, Generator, Mapping
 from contextlib import (
     AbstractAsyncContextManager,
     AbstractContextManager,
@@ -1358,7 +1358,7 @@ class MetricClient(abc.ABC):
         ...
 
     @contextmanager
-    def transaction(self) -> Iterator[None]:
+    def transaction(self) -> Generator[None]:
         """Group a burst of measurements into a single flush.
 
         A caller that knows it is about to emit many measurements at once

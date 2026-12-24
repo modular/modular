@@ -328,8 +328,7 @@ static SIMDAttr foldSIMDReduceOpImpl(Attribute operand, OpFn op,
       accumResult = res;
     }
   }
-  return SIMDAttr::get(DTypeValue(accumResult, dtype),
-                       SIMDType::get(operand.getContext(), 1, dtype));
+  return SIMDAttr::get(operand.getContext(), DTypeValue(accumResult, dtype));
 }
 
 /// Return true if the function type `OpFn` is a function whose first argument

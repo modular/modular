@@ -28,13 +28,15 @@ from std.memory import ThinAllocation, alloc, dealloc
 # and Copyable checks in method bodies resolve after the struct is defined.
 struct MTuple[T: ImplicitlyCopyable & Deinitable](ImplicitlyCopyable, Writable):
     comptime Element = Variant[Self.T, Self]
-    var _data: Pointer[Self.Element, MutUntrackedOrigin]
+    var _data: Pointer[Self.Element, MutUnsafeUntrackedOrigin]
     var _len: Int
     var _cap: Int
 
     @always_inline
     def __init__(out self):
-        self._data = Pointer[Self.Element, MutUntrackedOrigin].unsafe_dangling()
+        self._data = Pointer[
+            Self.Element, MutUnsafeUntrackedOrigin
+        ].unsafe_dangling()
         self._len = 0
         self._cap = 0
 
@@ -56,7 +58,7 @@ struct MTuple[T: ImplicitlyCopyable & Deinitable](ImplicitlyCopyable, Writable):
                 )
         else:
             self._data = Pointer[
-                Self.Element, MutUntrackedOrigin
+                Self.Element, MutUnsafeUntrackedOrigin
             ].unsafe_dangling()
 
     def __deinit__(deinit self):

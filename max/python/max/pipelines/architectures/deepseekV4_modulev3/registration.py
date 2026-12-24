@@ -22,10 +22,11 @@ from max import tree
 from max.graph.weights import WeightData
 from max.pipelines.lib import MAXModelConfig, PipelineConfig
 from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.output_tail import LogitRowsArg, TailOutputs
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 from .deepseekV4 import DeepseekV4
@@ -70,19 +71,21 @@ class RegisteredDeepseekV4Config(DeepseekV4Config):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
         outputs: ModelOutputConfig,
     ) -> Self:
         """Sets what the config reads off the loaded checkpoint."""
-        del outputs
+        config = DeepseekV4Config.finalize(
+            self, huggingface_config, state_dict, outputs
+        )
         set_checkpoint_dtypes(
-            self,
+            config,
             huggingface_config,
             norm_dtype=state_dict["norm.weight"].dtype,
             embed_dtype=state_dict["embed.weight"].dtype,
         )
-        return self
+        return config
 
 
 class RegisteredDeepseekV4Decoder(DeepseekV4):
@@ -92,6 +95,7 @@ class RegisteredDeepseekV4Decoder(DeepseekV4):
     input_layout: ClassVar[tuple[str, ...]] = (
         "tokens",
         "return_n_logits",
+        "logit_rows",
         "input_row_offsets",
         "kv",
     )
@@ -106,22 +110,20 @@ class RegisteredDeepseekV4Decoder(DeepseekV4):
 
     def forward(
         self,
-        tokens: Tensor | DecoderInputs,
-        return_n_logits: Tensor | None = None,
+        tokens: Tensor | RowDecoderInputs,
+        logit_rows: LogitRowsArg | None = None,
         input_row_offsets: Tensor | None = None,
         *rest: Tensor,
-    ) -> DecoderOutputs:
+    ) -> TailOutputs:
         """Rebuilds the trunk's positional call from the role fields."""
         if isinstance(tokens, Tensor):
-            assert return_n_logits is not None
+            assert logit_rows is not None
             assert input_row_offsets is not None
-            return super().forward(
-                tokens, return_n_logits, input_row_offsets, *rest
-            )
+            return super().forward(tokens, logit_rows, input_row_offsets, *rest)
         inputs = tokens
         return super().forward(
             inputs.tokens,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
             *tree.leaves(inputs.kv),
         )

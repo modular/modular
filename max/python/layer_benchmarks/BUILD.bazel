@@ -227,7 +227,10 @@ modular_py_test(
         requirement("torch"),
     ],
     imports = ["."],
-    tags = ["gpu"],
+    tags = [
+        "gpu",
+        "requires-device-graphs",
+    ],
     deps = _HARNESS_TEST_DEPS,
 )
 

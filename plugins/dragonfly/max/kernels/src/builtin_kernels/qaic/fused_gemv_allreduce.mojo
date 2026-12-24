@@ -94,7 +94,9 @@ from .qshmem_allreduce import (
     _AR_DATA_BUF_BYTES,
     _AR_TCM_BUF_BYTES,
     _AR2_DATA_BUF_BYTES,
+    _ar_active,
     _ar_desc,
+    _ar_region_descs,
     _ar_require_ranks,
     _ar_sync_header_nbytes,
     _qshmem_allreduce_state_for_rank,
@@ -116,6 +118,7 @@ def gemv_allreduce_kernel[
     fold_gelu: Bool = True,
     w_mxfp6: Bool = False,
     unroll: Int = 8,
+    with_allreduce: Bool = True,
 ](
     C: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     A: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
@@ -129,7 +132,8 @@ def gemv_allreduce_kernel[
     """Projects `A @ W^T` into `C`, then allreduces `C` across every rank.
 
     `W` is bytes: `[N, K]` `dtype` elements, or the MXFP6 fixed grid when
-    `w_mxfp6`.
+    `w_mxfp6`. Without `with_allreduce` (one rank) the collective regions go
+    unread.
     """
     comptime if w_mxfp6:
         comptime assert (
@@ -152,22 +156,24 @@ def gemv_allreduce_kernel[
 
     global_barrier[num_cores]()
 
-    # The gemv needs every thread including the HMX/DMA one, so the dispatch
-    # mask is NPU_ALL_THREADS; the collective's `sync_hvx_threads` requires
-    # exactly the HVX threads, and the DMA thread must not call it.
-    if (
-        Int(npu_core_idx()) == 0
-        and Int(npu_thread_idx()) < _AR_NUM_COMPUTE_THREADS
-    ):
-        qshmem_allreduce_1stage_kernel[dtype](
-            C.as_unsafe_any_origin(),
-            C.as_unsafe_any_origin(),
-            data,
-            tcm,
-            signals,
-        )
+    comptime if with_allreduce:
+        # The gemv needs every thread including the HMX/DMA one, so the
+        # dispatch mask is NPU_ALL_THREADS; the collective's
+        # `sync_hvx_threads` requires exactly the HVX threads, and the DMA
+        # thread must not call it.
+        if (
+            Int(npu_core_idx()) == 0
+            and Int(npu_thread_idx()) < _AR_NUM_COMPUTE_THREADS
+        ):
+            qshmem_allreduce_1stage_kernel[dtype](
+                C.as_unsafe_any_origin(),
+                C.as_unsafe_any_origin(),
+                data,
+                tcm,
+                signals,
+            )
 
-    global_barrier[num_cores]()
+        global_barrier[num_cores]()
 
 
 def gemv_allreduce_rank[
@@ -195,39 +201,23 @@ def gemv_allreduce_rank[
     or the MXFP6 fixed grid when `w_mxfp6`; `out_ptr` is `[1, n]` and doubles
     as the collective's in-place buffer. The first call per process creates the
     shared qshmem state with a cross-rank rendezvous, so the ranks' callers
-    must be on separate threads for that call.
+    must be on separate threads for that call. One rank runs the projection
+    without the collective.
 
     Raises:
         If `n_ranks` exceeds the rank cap, or a dispatch fails.
     """
     _ar_require_ranks["gemv_allreduce_rank"](Int(n_ranks))
 
-    comptime kernel = gemv_allreduce_kernel[
+    comptime kernel[with_allreduce: Bool] = gemv_allreduce_kernel[
         dtype=dtype,
         num_cores=num_cores,
         gelu_scale=gelu_scale,
         fold_gelu=fold_gelu,
         w_mxfp6=w_mxfp6,
+        with_allreduce=with_allreduce,
     ]
-    var index = Int(rank)
-    var set = _qshmem_allreduce_state_for_rank(ctx, rank, n_ranks)
-    var data_buf = set[].data_bufs[index]
-    var tcm_buf = set[].tcm_bufs[index]
-    var signal_buf = set[].signal_bufs[index]
-
     comptime elem_bytes = size_of[dtype]()
-    var payload_bytes = UInt32(n * elem_bytes)
-    _ar_sync_header_nbytes(
-        ctx,
-        data_buf,
-        Pointer(to=set[].header_nbytes[index]),
-        payload_bytes,
-        already_drained=False,
-        site="gemv_ar_size",
-        rank=index,
-        drains=Pointer(to=set[].drains[index]),
-    )
-
     var ob = qaic_get_jit_buffer(ctx, out_ptr)
     var ab = qaic_get_jit_buffer(ctx, a_ptr)
     var wb = qaic_get_jit_buffer(ctx, w_ptr)
@@ -248,23 +238,25 @@ def gemv_allreduce_rank[
         UInt64(Int(kn.unsafe_ptr().unsafe_offset(1))), UInt32(size_of[Int]())
     )
 
+    var out_desc = _ar_desc(
+        ob[0], ob[1], UInt64(n * elem_bytes), QAIC_DEV_BUF_RESIDENT_CMD_BUF
+    )
+    var regions = _ar_region_descs(
+        ctx,
+        rank,
+        n_ranks,
+        n * elem_bytes,
+        QAIC_DEV_BUF_RESIDENT_CMD_BUF,
+        "gemv_ar_size",
+        out_desc,
+    )
     # One full descriptor set per core: recordCommandBuffers builds a command
     # buffer per core and reads a set for each, and fails with "buffer is
     # null" given only one.
-    var descs = List(
-        length=_NARGS * num_cores,
-        fill=_ar_desc(
-            data_buf, UInt64(0), UInt64(0), QAIC_DEV_BUF_RESIDENT_CMD_BUF
-        ),
-    )
+    var descs = List(length=_NARGS * num_cores, fill=out_desc)
     for c in range(num_cores):
         var b = c * _NARGS
-        descs[b + 0] = _ar_desc(
-            ob[0],
-            ob[1],
-            UInt64(n * elem_bytes),
-            QAIC_DEV_BUF_RESIDENT_CMD_BUF,
-        )
+        descs[b + 0] = out_desc
         descs[b + 1] = _ar_desc(
             ab[0],
             ab[1],
@@ -277,35 +269,19 @@ def gemv_allreduce_rank[
             UInt64(w_bytes),
             QAIC_DEV_BUF_RESIDENT_CMD_BUF,
         )
-        descs[b + _K_ARG] = _ar_desc(
-            data_buf, UInt64(0), UInt64(0), QAIC_DEV_BUF_RESIDENT_CMD_BUF
-        )
-        descs[b + _N_ARG] = _ar_desc(
-            data_buf, UInt64(0), UInt64(0), QAIC_DEV_BUF_RESIDENT_CMD_BUF
-        )
-        descs[b + 5] = _ar_desc(
-            data_buf,
-            UInt64(0),
-            _AR_DATA_BUF_BYTES,
-            QAIC_DEV_BUF_RESIDENT_CMD_BUF,
-        )
-        descs[b + 6] = _ar_desc(
-            tcm_buf,
-            UInt64(0),
-            _AR_TCM_BUF_BYTES,
-            QAIC_DEV_BUF_RESIDENT_CMD_BUF,
-        )
-        descs[b + 7] = _ar_desc(
-            signal_buf, UInt64(0), UInt64(4096), QAIC_DEV_BUF_RESIDENT_CMD_BUF
-        )
-    qaic_launch[kernel](
-        ctx,
-        descs.unsafe_ptr(),
-        _NARGS,
-        num_cores,
-        UInt32(NPU_ALL_THREADS),
-        scalar_args=scalars,
-    )
+        for i in range(3):
+            descs[b + 5 + i] = regions[i]
+    comptime for ar in range(2):
+        comptime with_allreduce = ar == 1
+        if _ar_active(n_ranks) == with_allreduce:
+            qaic_launch[kernel[with_allreduce]](
+                ctx,
+                descs.unsafe_ptr(),
+                _NARGS,
+                num_cores,
+                UInt32(NPU_ALL_THREADS),
+                scalar_args=scalars,
+            )
     # The launch reads this list only through its address; keep it alive past
     # the launch.
     _ = kn^
@@ -663,6 +639,8 @@ def _execute[
             Int32(n),
             ctx,
         )
+    if num_ranks <= 1:
+        return
     # Route by payload like `mo.distributed.allreduce.sum` does: past the
     # 1-stage slot a chained 1-stage costs ~10 serial rendezvous rounds per
     # call at prefill shapes where one 2-stage collective does.
@@ -724,6 +702,7 @@ def gemv_allreduce_norm_kernel[
     gelu_scale: Float64,
     fold_gelu: Bool = True,
     w_mxfp6: Bool = False,
+    with_allreduce: Bool = True,
 ](
     C: Pointer[Float16, MutUnsafeAnyOrigin],
     A: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -751,6 +730,7 @@ def gemv_allreduce_norm_kernel[
         gelu_scale=gelu_scale,
         fold_gelu=fold_gelu,
         w_mxfp6=w_mxfp6,
+        with_allreduce=with_allreduce,
     ](C, A, W, K, N, data, tcm, signals)
     rms_norm_fused_residual_scale_norm_kernel[num_cores=num_cores](
         normed_out,
@@ -952,6 +932,7 @@ def ffn_mxfp6_allreduce_kernel[
     num_cores: Int,
     gelu_scale: Float64,
     with_norm: Bool,
+    with_allreduce: Bool = True,
 ](
     C: Pointer[Float16, MutUnsafeAnyOrigin],
     GU: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -975,7 +956,8 @@ def ffn_mxfp6_allreduce_kernel[
     """The decode MXFP6 FFN and its allreduce in one launch: gate|up, a
     barrier, then the down projection and the collective, and with
     `with_norm` the layer-boundary norm chain (the norm operands go unread
-    without it)."""
+    without it). Without `with_allreduce` (one rank) the collective regions
+    go unread."""
     gemv_mxfp6_kernel[num_cores, MXFP6_GEMV_WIN_CHUNKS](
         GU, X, W_gu, hidden, 2 * ffl
     )
@@ -986,6 +968,7 @@ def ffn_mxfp6_allreduce_kernel[
             gelu_scale=gelu_scale,
             fold_gelu=True,
             w_mxfp6=True,
+            with_allreduce=with_allreduce,
         ](
             C,
             GU,
@@ -1010,6 +993,7 @@ def ffn_mxfp6_allreduce_kernel[
             gelu_scale=gelu_scale,
             fold_gelu=True,
             w_mxfp6=True,
+            with_allreduce=with_allreduce,
         ](C, GU, W_dn, ffl, hidden, data, tcm, signals)
 
 
@@ -1039,29 +1023,17 @@ def ffn_mxfp6_allreduce_rank[
     n_ranks: UInt32,
     ctx: DeviceContext,
 ) raises:
-    """Enqueues one rank's single-launch FFN and allreduce (fp16); without
-    `with_norm` the six norm operands are placeholders the kernel never
-    reads."""
+    """Enqueues one rank's single-launch FFN and allreduce (fp16); one rank
+    runs it without the collective. Without `with_norm` the six norm operands
+    are placeholders the kernel never reads."""
     _ar_require_ranks["ffn_mxfp6_allreduce_rank"](Int(n_ranks))
-    comptime kernel = ffn_mxfp6_allreduce_kernel[
-        num_cores=num_cores, gelu_scale=gelu_scale, with_norm=with_norm
+    comptime kernel[with_allreduce: Bool] = ffn_mxfp6_allreduce_kernel[
+        num_cores=num_cores,
+        gelu_scale=gelu_scale,
+        with_norm=with_norm,
+        with_allreduce=with_allreduce,
     ]
-    var index = Int(rank)
-    var set = _qshmem_allreduce_state_for_rank(ctx, rank, n_ranks)
-    var data_buf = set[].data_bufs[index]
-    var tcm_buf = set[].tcm_bufs[index]
-    var signal_buf = set[].signal_bufs[index]
     comptime elem_bytes = size_of[Float16]()
-    _ar_sync_header_nbytes(
-        ctx,
-        data_buf,
-        Pointer(to=set[].header_nbytes[index]),
-        UInt32(hidden * elem_bytes),
-        already_drained=False,
-        site="ffn_mxfp6_ar_size",
-        rank=index,
-        drains=Pointer(to=set[].drains[index]),
-    )
     var ob = qaic_get_jit_buffer(ctx, out_ptr)
     var gb = qaic_get_jit_buffer(ctx, gu_ptr)
     var xb = qaic_get_jit_buffer(ctx, x_ptr)
@@ -1094,17 +1066,20 @@ def ffn_mxfp6_allreduce_rank[
         UInt32(size_of[Float32]()),
     )
     var row = UInt64(hidden * elem_bytes)
-    var descs = List(
-        length=_NARGS * num_cores,
-        fill=_ar_desc(
-            data_buf, UInt64(0), UInt64(0), QAIC_DEV_BUF_RESIDENT_CMD_BUF
-        ),
+    var out_desc = _ar_desc(ob[0], ob[1], row, QAIC_DEV_BUF_RESIDENT_CMD_BUF)
+    var regions = _ar_region_descs(
+        ctx,
+        rank,
+        n_ranks,
+        hidden * elem_bytes,
+        QAIC_DEV_BUF_RESIDENT_CMD_BUF,
+        "ffn_mxfp6_ar_size",
+        out_desc,
     )
+    var descs = List(length=_NARGS * num_cores, fill=out_desc)
     for c in range(num_cores):
         var b = c * _NARGS
-        descs[b + 0] = _ar_desc(
-            ob[0], ob[1], row, QAIC_DEV_BUF_RESIDENT_CMD_BUF
-        )
+        descs[b + 0] = out_desc
         descs[b + 1] = _ar_desc(
             gb[0],
             gb[1],
@@ -1138,26 +1113,19 @@ def ffn_mxfp6_allreduce_rank[
         descs[b + 10] = _ar_desc(
             lsb[0], lsb[1], UInt64(elem_bytes), QAIC_DEV_BUF_RESIDENT_CMD_BUF
         )
-        descs[b + 15] = _ar_desc(
-            data_buf,
-            UInt64(0),
-            _AR_DATA_BUF_BYTES,
-            QAIC_DEV_BUF_RESIDENT_CMD_BUF,
-        )
-        descs[b + 16] = _ar_desc(
-            tcm_buf, UInt64(0), _AR_TCM_BUF_BYTES, QAIC_DEV_BUF_RESIDENT_CMD_BUF
-        )
-        descs[b + 17] = _ar_desc(
-            signal_buf, UInt64(0), UInt64(4096), QAIC_DEV_BUF_RESIDENT_CMD_BUF
-        )
-    qaic_launch[kernel](
-        ctx,
-        descs.unsafe_ptr(),
-        _NARGS,
-        num_cores,
-        UInt32(NPU_ALL_THREADS),
-        scalar_args=scalars,
-    )
+        for i in range(3):
+            descs[b + 15 + i] = regions[i]
+    comptime for ar in range(2):
+        comptime with_allreduce = ar == 1
+        if _ar_active(n_ranks) == with_allreduce:
+            qaic_launch[kernel[with_allreduce]](
+                ctx,
+                descs.unsafe_ptr(),
+                _NARGS,
+                num_cores,
+                UInt32(NPU_ALL_THREADS),
+                scalar_args=scalars,
+            )
     # The launch reads these lists only through their addresses; keep them
     # alive past the launch.
     _ = ints^
@@ -1192,7 +1160,8 @@ def ffn_mxfp6_batch_allreduce_rank[
     rows: Int,
     workspace: MutPointer[NoneType, MutAnyOrigin],
 ) raises:
-    """Enqueues one rank's batched single-launch FFN and allreduce (fp16).
+    """Enqueues one rank's batched single-launch FFN and allreduce (fp16);
+    one rank runs it without the collective.
 
     Without `with_norm` the six norm operands are placeholders the kernel
     never reads.
@@ -1206,28 +1175,13 @@ def ffn_mxfp6_batch_allreduce_rank[
             rows,
         )
     _check_mxfp6_ffn_weights(w_gu_bytes, w_dn_bytes, hidden, ffl)
-    comptime kernel = ffn_mxfp6_batch_allreduce_kernel[
+    comptime kernel[with_allreduce: Bool] = ffn_mxfp6_batch_allreduce_kernel[
         num_cores=num_cores,
         gelu_scale=gelu_scale,
         with_norm=with_norm,
+        with_allreduce=with_allreduce,
     ]
-    var index = Int(rank)
-    var set = _qshmem_allreduce_state_for_rank(ctx, rank, n_ranks)
-    var data_buf = set[].data_bufs[index]
-    var tcm_buf = set[].tcm_bufs[index]
-    var signal_buf = set[].signal_bufs[index]
     comptime elem_bytes = size_of[Float16]()
-    var payload_elements = min(rows * hidden, QSHMEM_ALLREDUCE_MAX_ELEMS)
-    _ar_sync_header_nbytes(
-        ctx,
-        data_buf,
-        Pointer(to=set[].header_nbytes[index]),
-        UInt32(payload_elements * elem_bytes),
-        already_drained=False,
-        site="ffn_batch_ar_size",
-        rank=index,
-        drains=Pointer(to=set[].drains[index]),
-    )
     var ob = qaic_get_jit_buffer(ctx, out_ptr)
     var gb = qaic_get_jit_buffer(ctx, gu_ptr)
     var xb = qaic_get_jit_buffer(ctx, x_ptr)
@@ -1264,17 +1218,20 @@ def ffn_mxfp6_batch_allreduce_rank[
     )
     var wb = qaic_get_jit_buffer(ctx, workspace)
     var row = UInt64(rows * hidden * elem_bytes)
-    var descs = List(
-        length=_NARGS * num_cores,
-        fill=_ar_desc(
-            data_buf, UInt64(0), UInt64(0), QAIC_DEV_BUF_RESIDENT_CMD_BUF
-        ),
+    var out_desc = _ar_desc(ob[0], ob[1], row, QAIC_DEV_BUF_RESIDENT_CMD_BUF)
+    var regions = _ar_region_descs(
+        ctx,
+        rank,
+        n_ranks,
+        min(rows * hidden, QSHMEM_ALLREDUCE_MAX_ELEMS) * elem_bytes,
+        QAIC_DEV_BUF_RESIDENT_KEEP,
+        "ffn_batch_ar_size",
+        out_desc,
     )
+    var descs = List(length=_NARGS * num_cores, fill=out_desc)
     for c in range(num_cores):
         var b = c * _NARGS
-        descs[b + 0] = _ar_desc(
-            ob[0], ob[1], row, QAIC_DEV_BUF_RESIDENT_CMD_BUF
-        )
+        descs[b + 0] = out_desc
         descs[b + 1] = _ar_desc(
             gb[0],
             gb[1],
@@ -1314,15 +1271,8 @@ def ffn_mxfp6_batch_allreduce_rank[
         descs[b + 10] = _ar_desc(
             lsb[0], lsb[1], UInt64(elem_bytes), QAIC_DEV_BUF_RESIDENT_CMD_BUF
         )
-        descs[b + 15] = _ar_desc(
-            data_buf, UInt64(0), _AR_DATA_BUF_BYTES, QAIC_DEV_BUF_RESIDENT_KEEP
-        )
-        descs[b + 16] = _ar_desc(
-            tcm_buf, UInt64(0), _AR_TCM_BUF_BYTES, QAIC_DEV_BUF_RESIDENT_KEEP
-        )
-        descs[b + 17] = _ar_desc(
-            signal_buf, UInt64(0), UInt64(4096), QAIC_DEV_BUF_RESIDENT_KEEP
-        )
+        for i in range(3):
+            descs[b + 15 + i] = regions[i]
         descs[b + 19] = _ar_desc(
             wb[0],
             wb[1],
@@ -1333,14 +1283,17 @@ def ffn_mxfp6_batch_allreduce_rank[
             ),
             QAIC_DEV_BUF_RESIDENT_CMD_BUF,
         )
-    qaic_launch[kernel](
-        ctx,
-        descs.unsafe_ptr(),
-        _NARGS,
-        num_cores,
-        UInt32(NPU_ALL_THREADS),
-        scalar_args=scalars,
-    )
+    comptime for ar in range(2):
+        comptime with_allreduce = ar == 1
+        if _ar_active(n_ranks) == with_allreduce:
+            qaic_launch[kernel[with_allreduce]](
+                ctx,
+                descs.unsafe_ptr(),
+                _NARGS,
+                num_cores,
+                UInt32(NPU_ALL_THREADS),
+                scalar_args=scalars,
+            )
     # The launch reads these lists only through their addresses; keep them
     # alive past the launch.
     _ = ints^

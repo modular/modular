@@ -1,6 +1,7 @@
 load(
     "//bazel:api.bzl",
     "modular_py_library",
+    "modular_py_test",
     "mojo_library",
     "requirement",
 )
@@ -55,6 +56,18 @@ dragonfly_py_test(
     ],
 )
 
+# The `collective_init` graph spec a pipeline exports. It touches no device.
+modular_py_test(
+    name = "test_collective_init_spec",
+    size = "small",
+    srcs = ["test_collective_init_spec.py"],
+    deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//plugins/dragonfly/max/collectives",
+    ],
+)
+
 # The startup graph that sets up the qshmem group and returns each device's
 # regions. Setup lasts for the process, so the lookup without it runs in a
 # process of its own. The `-k` keyword must not appear in a target name,
@@ -64,7 +77,7 @@ dragonfly_py_test(
     srcs = ["test_collective_init.py"],
     args = [
         "-k",
-        "'not fresh_process'",
+        "'not fresh_process and not without_qshmem'",
     ],
     env = {"QAIC_DEVICE_COUNT": "4"},
     mojo_deps = [":ops"],
@@ -90,6 +103,32 @@ dragonfly_py_test(
         "fresh_process",
     ],
     env = {"QAIC_DEVICE_COUNT": "4"},
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//plugins/dragonfly/max/collectives",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_collective_init_qccl_4dev",
+    srcs = ["test_collective_init.py"],
+    args = [
+        "-k",
+        "without_qshmem",
+    ],
+    env = {
+        "QAIC_DEVICE_COUNT": "4",
+        "QAIC_ENABLE_QSHMEM": "0",
+    },
     mojo_deps = [":ops"],
     tags = [
         "manual",
@@ -265,8 +304,9 @@ dragonfly_py_test(
     ],
 )
 
-# Runs in presubmit: the only check that the elementwise hook skips an empty
-# output. Compiles its graphs on a CPU executor and replays them on the device.
+# Runs in presubmit: the only compiled check that the elementwise hook skips an
+# empty output. Compiles its graphs on a CPU executor and replays them on the
+# device.
 dragonfly_py_test(
     name = "test_range",
     srcs = ["test_range.py"],
@@ -280,6 +320,27 @@ dragonfly_py_test(
         "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# Tests dynamic Module V3 arange through eager and compiled paths for fp16,
+# fp32 and int32. `test_range` covers the graph API.
+dragonfly_py_test(
+    name = "test_arange",
+    srcs = ["test_arange.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    precompile_mefs = True,
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        ":_module_test_utils",
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
         requirement("numpy"),
     ],
 )
@@ -387,23 +448,54 @@ dragonfly_py_test(
     ],
 )
 
+modular_py_library(
+    name = "_module_test_utils",
+    srcs = ["_module_test_utils.py"],
+    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    imports = ["."],
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max:interpreter",
+        "//max/python/max:tensor",
+        # max._interpreter loads this package through an optional runtime import.
+        "//max/python/max/_interpreter_ops",
+        "//max/python/max/driver",
+        "//max/python/max/nn",
+    ],
+)
+
 # Module V3's one-op eager interpreter path and the compiled graph must both
 # resolve softmax to the Dragonfly kernel overlay.
 dragonfly_py_test(
     name = "test_softmax",
     srcs = ["test_softmax.py"],
     env = {"QAIC_DEVICE_COUNT": "1"},
-    # The eager interpreter loads this Mojo-backed package through
-    # max._interpreter's optional runtime import, which pydeps cannot see.
-    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
     tags = [
-        "manual",
         "no-mypy",  # FIXME (SDLC-4326)
     ],
     deps = [
-        "//max/python/max:interpreter",
+        ":_module_test_utils",
         "//max/python/max:tensor",
-        "//max/python/max/_interpreter_ops",
+        "//max/python/max/driver",
+        "//max/python/max/nn",
+        requirement("numpy"),
+    ],
+)
+
+# Checks graph compilation and eager interpreter dispatch in addition to math.
+dragonfly_py_test(
+    name = "test_math",
+    srcs = ["test_math.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    precompile_mefs = True,
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        ":_module_test_utils",
+        "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/nn",
@@ -416,18 +508,34 @@ dragonfly_py_test(
     name = "test_full",
     srcs = ["test_full.py"],
     env = {"QAIC_DEVICE_COUNT": "1"},
-    # The eager interpreter loads its Mojo-backed package at runtime.
-    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
     precompile_mefs = True,
     tags = [
         "no-mypy",  # FIXME (SDLC-4326)
     ],
     deps = [
-        "//max/python/max:interpreter",
+        ":_module_test_utils",
         "//max/python/max:tensor",
-        "//max/python/max/_interpreter_ops",
         "//max/python/max/driver",
         "//max/python/max/dtype",
+        "//max/python/max/nn",
+        requirement("numpy"),
+    ],
+)
+
+# Indexing ops use shared reshape lowering; check both that path and the
+# interpreter.
+dragonfly_py_test(
+    name = "test_indexing_ops",
+    srcs = ["test_indexing_ops.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    precompile_mefs = True,
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        ":_module_test_utils",
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
         "//max/python/max/nn",
         requirement("numpy"),
     ],
@@ -1014,7 +1122,8 @@ dragonfly_py_test(
 # the normal (non-manual) set alongside the other single-device e2e tests.
 dragonfly_py_test(
     name = "test_gemma4_fused_attn",
-    # Nine cases, each compiling two graphs; the graph compiles dominate.
+    # Eleven cases; the two rejects_* compile one graph each, the rest two,
+    # and the graph compiles dominate.
     timeout = "long",
     srcs = ["test_gemma4_fused_attn.py"],
     mojo_deps = [":ops"],
@@ -1295,5 +1404,55 @@ dragonfly_py_test(
         "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
+    ],
+)
+
+modular_py_library(
+    name = "_graph_test_utils",
+    srcs = ["_graph_test_utils.py"],
+    imports = ["."],
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_buffer_ops",
+    srcs = ["test_buffer_ops.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    precompile_mefs = True,
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        ":_graph_test_utils",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_shape_ops",
+    srcs = ["test_shape_ops.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    precompile_mefs = True,
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        ":_graph_test_utils",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        requirement("numpy"),
     ],
 )

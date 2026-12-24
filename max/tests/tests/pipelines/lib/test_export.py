@@ -30,7 +30,7 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Literal, cast
+from typing import Any, ClassVar, Literal, cast
 from unittest.mock import MagicMock, Mock, NonCallableMock, PropertyMock, patch
 
 import huggingface_hub
@@ -66,6 +66,7 @@ from max._artifact.export import (
     captured_host_inputs,
     checkpoint_tokenizer,
     engine_step_limits,
+    exchanges_experts,
     model_artifact,
     pipeline_engine_config,
     pipeline_kv_cache,
@@ -110,11 +111,12 @@ from max._artifact.vision import (
 )
 from max._artifact.weight_census import TensorRecord
 from max._entrypoints.pipelines import cli_export
-from max.driver import CPU, Device, DeviceSpec
+from max.driver import CPU, Buffer, Device, DeviceSpec
 from max.dtype import DType
 from max.engine import InferenceSession, MefStore, Model
 from max.graph import BufferType, DeviceRef, Graph, TensorType, TensorValue
 from max.nn import Module as ModuleV3
+from max.nn._graph_ops.state_space import kimi_delta
 from max.nn.kv_cache import (
     KVCacheContextParallel,
     KVCacheQuantizationConfig,
@@ -129,7 +131,7 @@ from max.nn.kv_cache import (
 from max.nn.legacy import Module
 from max.nn.legacy.graph_groups import Logits, MRoPEPositions, RaggedBatch
 from max.nn.legacy.transformer import DecoderOutputs
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines import lib as pipelines_lib
 from max.pipelines.architectures.gemma4_modulev3.arch import (
     gemma4_modulev3_arch,
@@ -144,6 +146,7 @@ from max.pipelines.lib import (
     MemoryPlan,
     ModelInputs,
     ModelOutputs,
+    ModuleV3Outputs,
     PipelineArgs,
     PipelineConfig,
     PipelineModelWithKVCache,
@@ -153,12 +156,14 @@ from max.pipelines.lib import (
 )
 from max.pipelines.lib.arch_lookup import checkpoint_format_spec
 from max.pipelines.lib.graph_specs import compile_roles_separately
-from max.pipelines.lib.interfaces import BatchProcessorRuntime
+from max.pipelines.lib.interfaces import BatchProcessorRuntime, PipelineModel
 from max.pipelines.lib.model_manifest import ModelManifest
 from max.pipelines.lib.module_registration import (
     DecoderBatchProcessor,
+    _grouped_outputs,
     decoder_input_types,
 )
+from max.pipelines.lib.output_tail import TailOutputs
 from max.pipelines.lib.pipeline_stage import PipelineStage
 from max.pipelines.lib.pipeline_variants import (
     spec_decode_pipeline_model as spec_decode_module,
@@ -175,6 +180,8 @@ from max.pipelines.lib.pipeline_variants.text_generation import (
     TextGenerationPipelineInterface,
     scores_labels,
 )
+from max.pipelines.lib.registration_graph_api import _graph_outputs
+from max.pipelines.lib.registration_runtime import DeploymentConfig
 from max.pipelines.lib.shape_dispatch import StepLimits
 from max.pipelines.lib.weight_transform import (
     CheckpointRole,
@@ -251,6 +258,9 @@ def _compile(
     return compile_and_init_graphs(InferenceSession(devices=[CPU()]), specs)
 
 
+_TAP = TapSpec(layers=(31,), final_norm=True)
+
+
 @dataclass
 class _Pipeline:
     compiled_modules: Mapping[str, CompiledCallable[..., Any]]
@@ -295,6 +305,24 @@ def test_each_role_becomes_one_mef(tmp_path: Path) -> None:
         assert loaded.roles[role].out_tree == compiled.out_tree
     with pytest.raises(RuntimeError, match="not initialized"):
         _ = loaded.roles["decoder"].engine_model
+
+
+def test_the_exported_tree_is_logits_and_one_leaf_per_tap() -> None:
+    x = Tensor.from_dlpack(Buffer.zeros([2, 3], DType.float32))
+    graph = Graph(
+        "outputs",
+        input_types=[TensorType(DType.float32, [2, 3], device=DeviceRef.CPU())],
+    )
+    value = graph.inputs[0].tensor
+    expected = ("logits.logits", f"hidden_states.{_TAP.name}.0")
+    # A ModuleV3 decoder's tail and a graph-API decoder's outputs export the
+    # same tree, which is what the engine reads a tap by.
+    tail = _grouped_outputs(TailOutputs(logits=x, hidden_states=(x,)), (_TAP,))
+    assert tree.flatten(tail)[1].leaf_paths == expected
+    graph_api = _graph_outputs(
+        ModuleV3Outputs(next_token_logits=value, hidden_states=value), (_TAP,)
+    )
+    assert tree.flatten(graph_api)[1].leaf_paths == expected
 
 
 def test_a_stage_graph_is_one_mef_per_stage(tmp_path: Path) -> None:
@@ -653,9 +681,13 @@ def test_only_a_graph_with_mrope_positions_takes_the_positions_feed() -> None:
     assert _takes_mrope_positions(graph(nested))
 
 
-def test_a_decoder_taking_decoder_inputs_records_its_host_batch_fields() -> (
-    None
-):
+@pytest.mark.parametrize(
+    ("takes_rows", "count_or_rows"),
+    [(False, "return_n_logits"), (True, "logit_rows")],
+)
+def test_a_decoder_taking_decoder_inputs_records_its_host_batch_fields(
+    takes_rows: bool, count_or_rows: str
+) -> None:
     # A decoder registered by role (Llama's, for one) takes its batch fields
     # as direct leaves of its decoder_inputs root, which the serving engine
     # reads as ragged_batch fields. Each one it reads on the host needs a
@@ -664,6 +696,7 @@ def test_a_decoder_taking_decoder_inputs_records_its_host_batch_fields() -> (
         NonCallableMock(get_symbolic_inputs=lambda: (X,)),
         DeviceRef.CPU(),
         data_parallel_degree=2,
+        logit_rows=takes_rows,
     )
     signature: tuple[list[Any], tree.TreeDef] = (
         [],
@@ -672,9 +705,10 @@ def test_a_decoder_taking_decoder_inputs_records_its_host_batch_fields() -> (
     decoder = cast(
         CompiledCallable[..., Any], _fake(graph_signature=lambda: signature)
     )
+    assert (count_or_rows == "return_n_logits") == ("return_n_logits" in types)
     recorded = captured_host_inputs([decoder])
     for name in (
-        "return_n_logits",
+        count_or_rows,
         "host_input_row_offsets",
         "data_parallel_splits",
     ):
@@ -1172,7 +1206,7 @@ def test_architecture_names_the_checkpoints_tokenizer_family(
         "gemma4_modulev3",
         "glm5_1_modulev3",
         "inkling",
-        "laguna",
+        "laguna_modulev3",
         "lfm3",
         "mimo_v2_modulev3",
         "muse_glimmer",
@@ -1189,7 +1223,8 @@ def test_batch_processor_dims_bound_a_bound_decoders_per_step_dims() -> None:
     runtime = BatchProcessorRuntime(
         pipeline_config=_fake(),
         devices=[],
-        return_logits=ReturnLogits.LAST_TOKEN,
+        logit_row_kind=LogitRows.LAST,
+        taps=(),
         max_batch_size=4,
         max_seq_len=256,
         max_batch_input_tokens=64,
@@ -1207,9 +1242,11 @@ def test_batch_processor_dims_bound_a_bound_decoders_per_step_dims() -> None:
     )
     decoder = _fake(in_layouts=[as_layout(tokens), as_layout(pages)])
 
-    assert batch_processor_dims(model, decoder) == BatchProcessorDims(
-        {"total_seq_len": runtime.max_batch_active_tokens}
+    dims = batch_processor_dims(model, decoder)
+    assert dims == BatchProcessorDims(
+        {"total_seq_len": runtime.max_batch_active_tokens}, LogitRows.LAST
     )
+    assert dims.__serialize__()["logit_row_kind"] == "last"
 
     processor.input_tree = None
     assert batch_processor_dims(model, decoder) is None
@@ -1233,6 +1270,7 @@ def _pipeline_config(
     speculative: SpeculativeConfig | None = None,
     reasoning_parser: str | None = None,
     ep_size: int = 2,
+    max_batch_input_tokens: int = 2048,
     **model_fields: Any,
 ) -> PipelineConfig:
     model = MAXModelConfig.model_construct(
@@ -1247,7 +1285,7 @@ def _pipeline_config(
     runtime: dict[str, Any] = {
         # The configuration's, which the plan's values replace.
         "max_batch_size": None,
-        "max_batch_input_tokens": 2048,
+        "max_batch_input_tokens": max_batch_input_tokens,
         "ep_size": ep_size,
         "reasoning_parser": reasoning_parser,
     }
@@ -1441,8 +1479,274 @@ def test_a_speculative_expert_parallel_export_leaves_room_for_verify_rows() -> (
         ep_size=1,
     )
     assert pipeline_engine_config(unsharded, _PLAN).prefill_token_budget is None
+    # Expert parallelism without an exchange dispatches nothing at capacity.
+    local = pipeline_engine_config(config, _PLAN, expert_exchange=False)
+    assert local.prefill_token_budget is None
     with pytest.raises(ArtifactError, match="does not hold 8 verify rows"):
         verify_step_prefill_budget(64, 8, 7)
+
+
+def _config_with_capacity(capacity: int) -> PipelineConfig:
+    config = _pipeline_config(sampling=SamplingConfig.model_construct())
+    return config.model_copy(
+        update={
+            "runtime": config.runtime.model_copy(
+                update={"max_batch_input_tokens": capacity}
+            )
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("budget", "capacity", "recorded"),
+    [
+        (1000, 2048, 896),
+        (None, 2000, 1920),
+        (256, 2048, 256),
+        (None, 2048, None),
+    ],
+)
+def test_a_paged_prefill_chunk_is_rounded_to_whole_pages(
+    budget: int | None,
+    capacity: int,
+    recorded: int | None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A chunk off the 128-token pages is rounded down, and a whole one kept."""
+    engine = pipeline_engine_config(
+        _config_with_capacity(capacity),
+        _PLAN,
+        prefill_token_budget=budget,
+        prefill_capture_tokens=8192,
+        prefill_chunks_start_on_pages=True,
+    )
+    assert engine.prefill_token_budget == recorded
+    assert engine.max_batch_input_tokens == capacity
+    assert engine.capture.prefill_max_tokens == engine.prefill_tokens
+    rounded = f"from {budget or capacity} down to {recorded}"
+    assert (rounded in caplog.text) == (recorded != budget)
+
+
+def test_a_paged_verify_step_budget_is_rounded_to_whole_pages() -> None:
+    speculative = SpeculativeConfig.model_construct(
+        speculative_method="dflash2",
+        verify_widths=3,
+        num_speculative_tokens_per_batch_size=None,
+        adaptive_speculative_min_batch_size=1,
+        num_speculative_tokens_mixed_batch=None,
+    )
+    config = _pipeline_config(
+        sampling=SamplingConfig.model_construct(), speculative=speculative
+    )
+    plan = replace(_PLAN, planned_max_batch_size=4)
+    assert pipeline_engine_config(config, plan).prefill_token_budget == 2032
+    paged = pipeline_engine_config(
+        config, plan, prefill_chunks_start_on_pages=True
+    )
+    assert paged.prefill_token_budget == 1920
+
+
+def test_a_paged_prefill_chunk_under_one_page_is_refused() -> None:
+    with pytest.raises(
+        ArtifactError,
+        match="at least one 128-token KV page of prefill tokens, not 64",
+    ):
+        pipeline_engine_config(
+            _config_with_capacity(2048),
+            _PLAN,
+            prefill_token_budget=64,
+            prefill_chunks_start_on_pages=True,
+        )
+
+
+def test_an_unpaged_prefill_chunk_is_recorded_as_given() -> None:
+    assert (
+        pipeline_engine_config(
+            _config_with_capacity(2048), _PLAN, prefill_token_budget=1000
+        ).prefill_token_budget
+        == 1000
+    )
+    unbudgeted = pipeline_engine_config(_config_with_capacity(2000), _PLAN)
+    assert unbudgeted.prefill_token_budget is None
+
+
+@pytest.mark.parametrize("paged_stage", [None, 0, 1])
+def test_any_paged_stage_rounds_the_prefill_chunk(
+    monkeypatch: pytest.MonkeyPatch, paged_stage: int | None
+) -> None:
+    """The engine config learns the flag from every build's architecture."""
+    paged = replace(llama_arch, prefill_chunks_start_on_pages=True)
+    config = SimpleNamespace(
+        model=SimpleNamespace(
+            huggingface_model_repo=None, prefill_context_parallel=False
+        )
+    )
+    builds: Any = [
+        SimpleNamespace(
+            arch=paged if stage == paged_stage else llama_arch,
+            checkpoint_arch=None,
+            config=config,
+            memory_plan=_PLAN,
+            graphs=SimpleNamespace(roles={}),
+            kv_cache=None,
+            dims=None,
+            naming={},
+            verify_facts=None,
+            pipeline_model=None,
+            label_scores=False,
+        )
+        for stage in range(2)
+    ]
+
+    class _Recorded(Exception):
+        pass
+
+    def record(
+        *_: object, prefill_chunks_start_on_pages: bool, **__: object
+    ) -> None:
+        raise _Recorded(prefill_chunks_start_on_pages)
+
+    monkeypatch.setattr(export_module, "pipeline_engine_config", record)
+    with pytest.raises(_Recorded) as recorded:
+        export_module._assemble(
+            builds,
+            Path("format_spec.json"),
+            prefill_token_budget=None,
+            prefill_capture_tokens=0,
+        )
+    assert recorded.value.args == (paged_stage is not None,)
+
+
+class _LocalExperts(DeploymentConfig):
+    """Holds whole experts on every device and exchanges no tokens."""
+
+    expert_parallel_communication: ClassVar[bool] = False
+
+
+class _ExchangedExperts(DeploymentConfig):
+    """Exchanges tokens between devices at run time."""
+
+
+def _arch(config: object, pipeline_model: object = None) -> Any:
+    return SimpleNamespace(
+        config=config,
+        pipeline_model=pipeline_model,
+        prefill_chunks_start_on_pages=False,
+    )
+
+
+def _speculative_wrapper(target: Any) -> type[PipelineModel[Any, Any, Any]]:
+    """Returns a fused pipeline model whose parallelism *target* sets."""
+
+    class _Wrapper(PipelineModel[Any, Any, Any]):
+        @classmethod
+        def deployment_architecture(
+            cls, config: PipelineConfig, arch: Any
+        ) -> Any:
+            return target
+
+    return _Wrapper
+
+
+@pytest.mark.parametrize(
+    ("arch", "exchanges"),
+    [
+        (_arch(_LocalExperts), False),
+        (_arch(_ExchangedExperts), True),
+        # A config that is not a DeploymentConfig keeps the exchange.
+        (_arch(object), True),
+        (None, True),
+        # A speculative pairing runs its target's expert parallelism, not
+        # the wrapper's.
+        (
+            _arch(
+                _ExchangedExperts,
+                _speculative_wrapper(_arch(_LocalExperts)),
+            ),
+            False,
+        ),
+        (
+            _arch(
+                _LocalExperts, _speculative_wrapper(_arch(_ExchangedExperts))
+            ),
+            True,
+        ),
+    ],
+)
+def test_exchanges_experts_reads_the_deployment_config(
+    arch: Any, exchanges: bool
+) -> None:
+    config = _pipeline_config(sampling=SamplingConfig.model_construct())
+    assert exchanges_experts(config, arch) is exchanges
+
+
+@pytest.mark.parametrize(
+    ("target_config", "budget"),
+    [(_LocalExperts, None), (_ExchangedExperts, 116)],
+)
+def test_assembly_budgets_verify_rows_only_for_an_exchanging_target(
+    target_config: type[DeploymentConfig],
+    budget: int | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Trainium Gemma 4 + MTP at EP=4: a capacity of 128 beside 4 rows of an
+    # anchor and 2 drafts each leaves 128 - 4 * 3 = 116 prefill tokens when
+    # the target exchanges experts.
+    speculative = SpeculativeConfig.model_construct(
+        speculative_method="mtp",
+        verify_widths=2,
+        num_speculative_tokens_per_batch_size=None,
+        adaptive_speculative_min_batch_size=1,
+        num_speculative_tokens_mixed_batch=None,
+    )
+    config = _pipeline_config(
+        sampling=SamplingConfig.model_construct(),
+        speculative=speculative,
+        max_batch_input_tokens=128,
+    )
+    plan = MemoryPlan(
+        planned_max_batch_size=4,
+        footprint=0,
+        planned_max_length=4096,
+        device_specs=_DEVICES,
+        planned_max_batch_total_tokens=4096,
+    )
+    wrapper = _speculative_wrapper(_arch(target_config))
+    build: Any = SimpleNamespace(
+        config=config,
+        arch=_arch(_ExchangedExperts, wrapper),
+        checkpoint_arch=None,
+        memory_plan=plan,
+        verify_facts=None,
+        graphs=SimpleNamespace(roles={}),
+        kv_cache=None,
+        dims=None,
+        naming={},
+        pipeline_model=None,
+        label_scores=False,
+        tokenizer=None,
+    )
+    captured: dict[str, Any] = {}
+
+    def capture(*args: Any, **kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return None
+
+    # The artifact's tokenizer and format spec read the checkpoint's repo,
+    # which this config doesn't name.
+    monkeypatch.setattr(
+        type(config.model), "huggingface_model_repo", property(lambda _: None)
+    )
+    monkeypatch.setattr(export_module, "model_artifact", capture)
+    monkeypatch.setattr(export_module, "checkpoint_tokenizer", Mock())
+    monkeypatch.setattr(export_module, "pipeline_sampling_defaults", Mock())
+    export_module._assemble(
+        [build],
+        Path("spec"),
+        prefill_token_budget=None,
+        prefill_capture_tokens=0,
+    )
+    assert captured["engine_config"].prefill_token_budget == budget
 
 
 def _plan(n_devices: int) -> MemoryPlan:
@@ -1819,6 +2123,73 @@ def test_a_glm_dcp_mtp_export_records_the_prefill_row(dcp: int) -> None:
     assert speculative.verify_takes_prefill_rows is True
     assert speculative.mixed_verify_width is not None
     assert speculative.mixed_verify_width > 0
+
+
+@pytest.mark.parametrize(
+    ("api", "gpu", "method", "takes", "commits"),
+    [
+        # gfx950's chunk pipeline commits the prompt rows the MTP adapter
+        # declares, as the SM100 prefill does.
+        ("hip", "gfx950", "mtp", True, True),
+        # DFly's target declares neither, so its mixed step verifies nothing.
+        ("hip", "gfx950", "dfly", False, False),
+        ("hip", "gfx942", "mtp", False, True),
+    ],
+)
+def test_a_glm_5_3_flash_export_records_the_prompt_rows(
+    monkeypatch: pytest.MonkeyPatch,
+    api: str,
+    gpu: str,
+    method: Literal["mtp", "dfly"],
+    takes: bool,
+    commits: bool,
+) -> None:
+    """The GLM-5.3-Flash export records the verify facts its adapter declares.
+
+    The engine config builder reads them off the adapter, as the spec-decode
+    pipeline model does. A target that takes no prefill row records no mixed
+    verify width, which rules mixed steps out at boot.
+    """
+    monkeypatch.setattr(kimi_delta, "accelerator_api", lambda: api)
+    monkeypatch.setattr(
+        kimi_delta, "accelerator_architecture_name", lambda: gpu
+    )
+    monkeypatch.setattr(kimi_delta, "accelerator_count", lambda: 1)
+    target = SimpleNamespace(
+        devices_per_replica=2,
+        linear_num_heads=64,
+        linear_head_dim=128,
+        linear_lower_bound=-5.0,
+        state_pool_dtype=DType.float32,
+    )
+    arch = "Glm5NextForConditionalGeneration_ModuleV3"
+    config = _pipeline_config(
+        sampling=SamplingConfig.model_construct(),
+        speculative=SpeculativeConfig.model_construct(
+            speculative_method=method,
+            verify_widths=5,
+        ),
+    )
+    facts = SpecGraphFacts(
+        verify_takes_prefill_rows=spec_adapters.verify_takes_prefill_rows(
+            arch, method, target
+        ),
+        verify_commits_long_rows=spec_adapters.verify_commits_long_rows(
+            arch, method
+        ),
+        successor_replay=spec_adapters.successor_replay(arch, method),
+    )
+    speculative = pipeline_engine_config(
+        config, _PLAN, verify_facts=facts
+    ).speculative
+    assert speculative is not None
+    assert speculative.verify_takes_prefill_rows is takes
+    assert speculative.verify_commits_long_rows is commits
+    if takes:
+        assert speculative.mixed_verify_width is not None
+        assert speculative.mixed_verify_width > 0
+    else:
+        assert speculative.mixed_verify_width is None
 
 
 @pytest.mark.parametrize(
@@ -3126,6 +3497,8 @@ def test_kv_cache_records_every_cache_in_graph_order() -> None:
             head_dim=64,
             page_size=128,
             window_size=1024,
+            # A BF16 cache.
+            kv_dtype=0,
         ),
     )
     full = layout.caches[1]
@@ -3376,13 +3749,15 @@ def _decider_export(
     *,
     speculative: SpeculativeConfig | None = None,
     enable_variable_logits: bool = False,
+    sample_on_host: bool = False,
     pipeline_stage: PipelineStage | None = None,
 ) -> PipelineConfig:
     """An export's config for a checkpoint that ships decider_config.json."""
     (checkpoint / "decider_config.json").write_text("{}")
     config = _pipeline_config(
         sampling=SamplingConfig.model_construct(
-            enable_variable_logits=enable_variable_logits
+            enable_variable_logits=enable_variable_logits,
+            sample_on_host=sample_on_host,
         ),
         speculative=speculative,
         model_path=str(checkpoint),
@@ -3418,13 +3793,14 @@ def test_a_decider_export_records_a_label_scoring_sampler(
         },
         {"pipeline_stage": PipelineStage(1, 2, range(2, 4))},
         {"enable_variable_logits": True},
+        {"sample_on_host": True},
     ],
-    ids=["speculative", "pipeline_stage", "variable_logits"],
+    ids=["speculative", "pipeline_stage", "variable_logits", "host"],
 )
 def test_a_decider_export_without_a_last_logits_row_is_refused(
     tmp_path: Path, refused: dict[str, Any]
 ) -> None:
-    with pytest.raises(ArtifactError, match="pipeline stages or variable"):
+    with pytest.raises(ArtifactError, match="sampling on the host does not"):
         _check_label_scoring(_decider_export(tmp_path, **refused))
 
 
@@ -3482,7 +3858,8 @@ def _fused_bounds_processor(
     runtime = BatchProcessorRuntime(
         pipeline_config=config,
         devices=[],
-        return_logits=ReturnLogits.VARIABLE,
+        logit_row_kind=LogitRows.VERIFY,
+        taps=(),
         max_batch_size=4,
         max_seq_len=256,
         max_batch_input_tokens=64,
@@ -3508,7 +3885,7 @@ def test_fused_export_bounds_include_the_targets_model_specific_dims() -> None:
     )
     decoder = _fake(in_layouts=[layout])
     assert batch_processor_dims(model, decoder) == BatchProcessorDims(
-        {"merged_total_seq_len": 76, "model_rows": 37}
+        {"merged_total_seq_len": 76, "model_rows": 37}, LogitRows.VERIFY
     )
     target.max_dims.assert_called_once_with(["model_rows"], kv)
 
@@ -3529,7 +3906,8 @@ def test_spec_decode_max_dims_bounds_merged_rows_marker(
         ]
     )
     assert batch_processor_dims(model, decoder) == BatchProcessorDims(
-        {"merged_seq_len": expected, "merged_total_seq_len": expected}
+        {"merged_seq_len": expected, "merged_total_seq_len": expected},
+        LogitRows.VERIFY,
     )
 
 
@@ -3544,7 +3922,7 @@ def test_fused_export_bounds_a_renamed_dim_as_the_drivers_dim() -> None:
     )
     decoder = _fake(in_layouts=[layout])
     assert batch_processor_dims(model, decoder) == BatchProcessorDims(
-        {"traced_seq_len": 76}
+        {"traced_seq_len": 76}, LogitRows.VERIFY
     )
 
 
@@ -3598,7 +3976,7 @@ def _traced_modules() -> _Modules:
         target_config=None,
         draft=_fake(),
         draft_config=None,
-        hidden_states=ReturnHiddenStates.NONE,
+        tap=_TAP,
         weights={},
     )
 
@@ -3759,6 +4137,23 @@ def _layer_named(layer: int) -> WeightEntry:
         CheckpointRole.TARGET,
         WeightTransform([WeightRenaming(rf"^layers\.{layer}\.", "layers.0.")]),
     )
+
+
+def test_the_last_stage_gives_the_artifact_its_row_kind() -> None:
+    """A self-drafting last stage verifies while the stages before it keep
+    the default kind."""
+    builds: Any = [
+        SimpleNamespace(dims=BatchProcessorDims({"rows": rows}, kind))
+        for rows, kind in ((8, LogitRows.LAST), (4, LogitRows.VERIFY))
+    ]
+    assert export_module._merged_dims(builds) == BatchProcessorDims(
+        {"rows": 8}, LogitRows.VERIFY
+    )
+
+
+def test_builds_without_dims_record_none() -> None:
+    builds: Any = [SimpleNamespace(dims=None), SimpleNamespace(dims=None)]
+    assert export_module._merged_dims(builds) is None
 
 
 def test_stages_that_name_a_role_their_own_way_name_it_per_stage() -> None:

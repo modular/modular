@@ -57,8 +57,8 @@ comptime UNWRITTEN = Float32(-1)
 
 
 def late_producer(
-    payload: MutPointer[Float32, MutUntrackedOrigin],
-    table: MutPointer[Int32, MutUntrackedOrigin],
+    payload: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    table: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     delay_us: Int32,
 ):
     """Releases the dependent grid, sleeps, then publishes its outputs."""
@@ -71,27 +71,27 @@ def late_producer(
     var tid = Int(thread_idx.x + block_idx.x * block_dim.x)
     var stride = Int(grid_dim.x * block_dim.x)
     for i in range(tid, NUM_BLOCKS * BLOCK, stride):
-        payload[i] = PAYLOAD
+        payload.unsafe_offset(i)[] = PAYLOAD
     # `table` holds the slot table, then the consumer's probe words.
     for i in range(tid, 2 * NUM_BLOCKS, stride):
-        table[i] = Int32(i % NUM_BLOCKS)
+        table.unsafe_offset(i)[] = Int32(i % NUM_BLOCKS)
 
 
 def consumer[
     readonly: Bool
 ](
-    weights: MutPointer[Float32, MutUntrackedOrigin],
-    payload: MutPointer[Float32, MutUntrackedOrigin],
-    table: MutPointer[Int32, MutUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
-    early_slot: MutPointer[Int32, MutUntrackedOrigin],
+    weights: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    payload: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    table: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    early_slot: MutPointer[Int32, MutUnsafeUntrackedOrigin],
 ):
     """Reads the model weight before the wait, the producer's data after it."""
     var weight = weights.unsafe_offset(Int(thread_idx.x)).unsafe_load()
     var probe = table.unsafe_offset(NUM_BLOCKS + Int(block_idx.x))
     var seen_before_wait = probe.unsafe_load[volatile=True]()
     if thread_idx.x == 0:
-        early_slot[Int(block_idx.x)] = seen_before_wait
+        early_slot.unsafe_offset(Int(block_idx.x))[] = seen_before_wait
     wait_on_dependent_grids()
 
     var table_ptr = table.unsafe_mut_cast[not readonly]()

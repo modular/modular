@@ -76,6 +76,8 @@ mod tests_images;
 #[cfg(test)]
 mod tests_import;
 #[cfg(test)]
+mod tests_import_tier;
+#[cfg(test)]
 mod tests_ops;
 #[cfg(test)]
 mod tests_parity;
@@ -258,6 +260,11 @@ pub struct Engine {
     page_log: Vec<PageEvent>,
     stats: Stats,
     rules: Vec<LeafRule>,
+    /// `rules` for a disaggregated import's hit: a recurrent leaf is
+    /// `Always`. The transfer writes the live rows at the imported depth, so
+    /// the import never resumes from a rung, and the paged prefix it reuses
+    /// need not end on one.
+    import_rules: Vec<LeafRule>,
     /// Leaves allocated, published and evicted together, per leaf (itself
     /// first); singletons for uncoupled leaves.
     couples: Vec<SmallVec<[LeafId; 8]>>,
@@ -293,6 +300,10 @@ pub struct Engine {
     /// The window anchor stride, in pages, while no save can be staged
     /// ([`geometry::local_window_anchor_stride`]).
     local_anchor_stride: u32,
+    /// The start multiple a prefill forward needs to checkpoint inside
+    /// ([`Plan::checkpoint_granularity`]), taken once from the plan, which
+    /// never changes, so no step walks the leaves for it.
+    checkpoint_granularity: u32,
     /// Per cacheable window leaf and [`evict::WindowFill`], the huge page its
     /// allocations fill first and the slot to look at next
     /// ([`Engine::alloc_placed`]). A hint: checked against the huge page's
@@ -345,11 +356,26 @@ fn hit_rule(class: spec::LeafClass, page: u32) -> RuleKind {
     }
 }
 
+/// `rules` for a disaggregated import's hit: a recurrent leaf is `Always`,
+/// since the transfer writes its live row at the imported depth.
+fn import_rules(rules: &[LeafRule]) -> Vec<LeafRule> {
+    rules
+        .iter()
+        .map(|r| LeafRule {
+            leaf: r.leaf,
+            kind: match r.kind {
+                RuleKind::Recurrent => RuleKind::Always,
+                kind => kind,
+            },
+        })
+        .collect()
+}
+
 impl Engine {
     #[must_use]
     pub fn new(plan: Plan, cfg: EngineConfig) -> Engine {
         let pool = Pool::new(&plan);
-        let rules = plan
+        let rules: Vec<LeafRule> = plan
             .leaves
             .iter()
             .map(|l| LeafRule {
@@ -377,6 +403,7 @@ impl Engine {
             .collect();
         Engine {
             window_fill: vec![[None; 2]; plan.leaves.len()],
+            checkpoint_granularity: plan.checkpoint_granularity(),
             local_anchor_stride: geometry::local_window_anchor_stride(&plan),
             tier_anchor_stride: geometry::tier_window_anchor_stride(&plan),
             lost: std::collections::VecDeque::new(),
@@ -419,6 +446,7 @@ impl Engine {
             #[cfg(any(test, feature = "testing"))]
             page_log: Vec::new(),
             stats: Stats::default(),
+            import_rules: import_rules(&rules),
             rules,
             couples,
             rec_groups,

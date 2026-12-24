@@ -49,9 +49,9 @@ from qaic_max.target import (
 def _tiletensor_hmx_matmul_kernel[
     LT: TensorLayout
 ](
-    a_ddr: MutTileTensor[DType.float16, LT, MutUntrackedOrigin],
-    b_ddr: MutTileTensor[DType.float16, LT, MutUntrackedOrigin],
-    c_ddr: MutTileTensor[DType.float16, LT, MutUntrackedOrigin],
+    a_ddr: MutTileTensor[DType.float16, LT, MutUnsafeUntrackedOrigin],
+    b_ddr: MutTileTensor[DType.float16, LT, MutUnsafeUntrackedOrigin],
+    c_ddr: MutTileTensor[DType.float16, LT, MutUnsafeUntrackedOrigin],
 ):
     """Multiplies two 2048-square matrices using 32-square HMX output tiles.
 

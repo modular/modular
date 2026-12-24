@@ -213,7 +213,7 @@ struct Complicated(Movable where False):
 
 # This exercises taking ownership of a value through a reference.
 # CHECK-LABEL: lit.fn @"testTakePointeeAsOwned1
-def testTakePointeeAsOwned1(ptr: Pointer[MemExample, MutUntrackedOrigin]):
+def testTakePointeeAsOwned1(ptr: Pointer[MemExample, MutUnsafeUntrackedOrigin]):
   # Each conversion introduces a separate origin. This is a compile-only test;
   # executing it would destroy the same value twice.
   # CHECK: [[REF1:%.*]] = lit.ref.assume_referent_lifetime {{.*}} <take_ownership>
@@ -233,8 +233,8 @@ def testTakePointeeAsOwned1(ptr: Pointer[MemExample, MutUntrackedOrigin]):
 
 # CHECK-LABEL: lit.fn @"testTakePointeeAsOwned2
 def testTakePointeeAsOwned2(
-    ptr: Pointer[MemExample, MutUntrackedOrigin],
-    i1ptr: Pointer[Bool, MutUntrackedOrigin],
+    ptr: Pointer[MemExample, MutUnsafeUntrackedOrigin],
+    i1ptr: Pointer[Bool, MutUnsafeUntrackedOrigin],
 ):
 
   # The RValue can be consumed directly.
@@ -260,7 +260,7 @@ def testTakePointeeAsOwned2(
 
 
 # CHECK-LABEL: testGetAsUninitializedObject
-def testGetAsUninitializedObject(ptr: Pointer[MemExample, MutUntrackedOrigin]):
+def testGetAsUninitializedObject(ptr: Pointer[MemExample, MutUnsafeUntrackedOrigin]):
   # Overwriting an uninitialized slot does not destroy
   # the memory, because it is uninit.
   # CHECK: [[REF:%.*]] = lit.ref.assume_referent_lifetime {{.*}} <initialize>
@@ -276,7 +276,7 @@ def testGetAsUninitializedObject(ptr: Pointer[MemExample, MutUntrackedOrigin]):
 # https://github.com/modularml/modular/issues/27472
 def testCondGetAsUninitializedObject(
     exit_early: __mlir_type.`!kgen.scalar<bool>`,
-    ptr: Pointer[MemExample, MutUntrackedOrigin],
+    ptr: Pointer[MemExample, MutUnsafeUntrackedOrigin],
 ):
   # CHECK: hlcf.if
   if exit_early:
@@ -687,7 +687,7 @@ struct MemExamplePtr[
     addrspace: AddressSpace = .generic
 ](TrivialRegisterPassable):
     var value: Pointer[
-        MemExample, MutUntrackedOrigin, address_space=Self.addrspace
+        MemExample, MutUnsafeUntrackedOrigin, address_space=Self.addrspace
     ]
 
 def sadge(ptr: MemExamplePtr[]):
@@ -1565,6 +1565,7 @@ struct TestRaiseFromInit(Movable where False):
         # CHECK-NEXT: lit.call {{.*}}String::@"__init__{{.*}}(%0)
         # CHECK-NEXT: lit.call {{.*}}String::@"__deinit__{{.*}}(%0)
         # CHECK-NEXT: kgen.param.constant: !alias_Int1 = <rebind(:!Int {:scalar<index> 42})>
+        # expected-warning @+1 {{assignment to 'self.y' was never used}}
         self.y = String()
         raise 42
 

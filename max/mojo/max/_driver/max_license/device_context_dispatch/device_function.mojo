@@ -27,7 +27,6 @@ from std.builtin.device_passable import DevicePassable
 from std.collections.optional import OptionalReg
 from std.compile.compile import CompiledFunctionInfo
 from std.memory import ArcPointer, Pointer
-from std.builtin.rebind import downcast
 from std.reflection import SourceLocation, reflect
 from std.sys import get_defined_bool, size_of
 from std.sys.info import CompilationTarget
@@ -42,8 +41,8 @@ from max.gpu.host import (
     ExecutionConfig,
     LaunchAttributeID,
 )
+from max.gpu.host._dump import _dump_launch
 from max.gpu.host.compile import _compile_code
-from max.gpu.host._dump import _KernelDumps
 from max.gpu.host.nvidia import LaunchAttributeHolderExecutionConfig
 from max._driver.max_license.hal import (
     Context,
@@ -56,6 +55,10 @@ from max._driver.max_license.hal.execution_config.gpu_execution_config import (
     _to_gpu_execution_config,
 )
 from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
+from max._driver.max_license.hal.plugins import (
+    M_driver_dim,
+    M_driver_queue_execute_config_gpu,
+)
 from max._driver.max_license.device_context_dispatch.device_context import (
     DeviceContext,
 )
@@ -296,27 +299,15 @@ struct DeviceFunction[
         self._impl = _legacy
 
     @doc_hidden
-    def _dump[dumps: _KernelDumps](self) raises:
-        """Dumps the forms of the compiled function that `dumps` and the
-        `DUMP_GPU_*` defines request.
-
-        Parameters:
-            dumps: Where to dump each form.
-
-        Raises:
-            If a dump file can't be written, or a CUDA toolkit tool fails.
-        """
-        comptime if use_legacy_backend():
-            self._impl._dump[dumps]()
-        else:
-            # Dump the caller's kernel, not the plugin's entry wrapper, as the
-            # legacy backend does.
-            self._impl._inner[]._context._dump_once[
-                Self.func,
-                compile_options=Self.compile_options,
-                link_options=Self.link_options,
-                dumps=dumps,
-            ]()
+    def _dump(self):
+        """Dumps the kernel under `DUMP_ACCEL=ALL`, once per process."""
+        _dump_launch[
+            Self.func,
+            Self.Wrapper,
+            target=Self.target,
+            compile_options=Self.compile_options,
+            link_options=Self.link_options,
+        ]()
 
     # Out of line, x86 copies by-value arguments such as 128-byte TMA
     # descriptors one byte at a time.
@@ -357,15 +348,18 @@ struct DeviceFunction[
             If the launch fails.
         """
         comptime if use_legacy_backend():
-            self._impl._call_with_pack_checked(
+            var config = M_driver_queue_execute_config_gpu(
+                grid=M_driver_dim(unchecked=grid_dim),
+                block=M_driver_dim(unchecked=block_dim),
+                shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+                attributes_list=attributes,
+                cluster_dim=cluster_dim,
+            )
+            self._impl._legacy_call_with_pack_checked(
                 ctx._impl,
                 *args,
                 host_args=host_args,
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
+                config=config,
                 constant_memory=constant_memory^,
                 location=location,
             )
@@ -421,15 +415,18 @@ struct DeviceFunction[
             If the launch fails.
         """
         comptime if use_legacy_backend():
-            self._impl._call_with_pack_checked(
+            var config = M_driver_queue_execute_config_gpu(
+                grid=M_driver_dim(unchecked=grid_dim),
+                block=M_driver_dim(unchecked=block_dim),
+                shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+                attributes_list=attributes,
+                cluster_dim=cluster_dim,
+            )
+            self._impl._legacy_call_with_pack_checked(
                 stream._impl,
                 *args,
                 host_args=host_args,
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
+                config=config,
                 constant_memory=constant_memory^,
                 location=location,
             )
@@ -588,75 +585,6 @@ struct DeviceFunction[
                             ),
                         )
                     return
-
-    @inline(.always)
-    def _call_closure_checked[
-        FuncType: ImplicitlyCopyable & RegisterPassable & def() -> None,
-    ](
-        self,
-        mut stream: Stream[Self.target],
-        closure: FuncType,
-        *,
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: Optional[Dim],
-        shared_mem_bytes: OptionalReg[Int],
-        var attributes: List[LaunchAttribute],
-        var constant_memory: List[ConstantMemoryMapping],
-        location: Optional[SourceLocation],
-    ) raises where not use_legacy_backend():
-        # Encoding makes a captured `DevicePointer` a device address.
-        comptime if conforms_to(FuncType, DevicePassable):
-            self._call_with_pack_checked_hal(
-                stream,
-                rebind[downcast[FuncType, DevicePassable]](closure),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
-                constant_memory=constant_memory^,
-                location=location,
-            )
-        else:
-            self._call_with_pack_checked_hal(
-                stream,
-                host_args=(closure,),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
-                constant_memory=constant_memory^,
-                location=location,
-            )
-
-    @inline(.always)
-    def _do_call_closure_checked[
-        ExecutionConfigType: ExecutionConfig,
-        FuncType: ImplicitlyCopyable & RegisterPassable & def() -> None,
-    ](
-        self,
-        mut stream: Stream[Self.target],
-        execution_config: ExecutionConfigType,
-        closure: FuncType,
-        location: Optional[SourceLocation],
-    ) raises where not use_legacy_backend():
-        # Encoding makes a captured `DevicePointer` a device address.
-        comptime if conforms_to(FuncType, DevicePassable):
-            self._do_call_with_pack_checked(
-                stream,
-                execution_config,
-                rebind[downcast[FuncType, DevicePassable]](closure),
-                location=location,
-            )
-        else:
-            self._do_call_with_pack_checked(
-                stream,
-                execution_config,
-                host_args=(closure,),
-                location=location,
-            )
 
     @inline(.always)
     def _do_call_with_pack_checked[
@@ -979,61 +907,29 @@ struct DeviceExternalFunction[
     # ===-------------------------------------------------------------------===#
 
     @inline(.always)
-    def _call_with_pack[
+    def _external_call_with_pack[
         *Ts: AnyType,
     ](
         self,
         mut stream: Stream[Self.target],
         *args: *Ts,
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: Optional[Dim] = None,
-        shared_mem_bytes: OptionalReg[Int] = None,
-        var attributes: List[LaunchAttribute] = [],
-        var constant_memory: List[ConstantMemoryMapping] = [],
+        config: M_driver_queue_execute_config_gpu[_],
         location: Optional[SourceLocation] = None,
     ) raises where not use_legacy_backend():
-        # Launch `attributes` (e.g. PDL / programmatic stream serialization,
-        # cluster dimensions) are forwarded to the plugin via the attribute
-        # array assembled below. `constant_memory` mappings DO change
-        # semantics and are not yet plumbed through, so refuse them rather
-        # than silently dropping them.
-        if case .some(cluster_dim) = cluster_dim:
-            attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
-        if constant_memory:
-            raise Error(
-                "HAL DeviceContext.enqueue_function does not support"
-                " `constant_memory` mappings."
-            )
-
         var dense_args = DenseArgs(*args)
 
-        # Kernels that use `with PDL()` emit `griddepcontrol` instructions
-        # and require the launch to be configured with the matching attribute;
-        # dropping it faults the launch.
         stream.execute_raw_grid_block(
             self._impl._inner[]._func_handle,
-            grid=(
-                UInt32(grid_dim.x()),
-                UInt32(grid_dim.y()),
-                UInt32(grid_dim.z()),
-            ),
-            block=(
-                UInt32(block_dim.x()),
-                UInt32(block_dim.y()),
-                UInt32(block_dim.z()),
-            ),
+            config=config,
             args=UntypedKernelArgsSpan(
                 dense_args.addrs.unsafe_ptr(),
                 dense_args.sizes.unsafe_ptr(),
                 UInt32(Ts.length),
             ),
-            shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-            attributes=Optional(Span(attributes).as_imm()),
         )
 
     @inline(.always)
-    def _call_with_pack[
+    def _external_call_with_pack_and_config[
         ExecutionConfigType: GridBlockExecutionConfig,
         //,
         *Ts: AnyType,

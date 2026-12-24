@@ -404,11 +404,7 @@ struct Set[
 
     def __ixor__(
         mut self, rhs: Self
-    ) where (
-        conforms_to(Self.T, Copyable)
-        and conforms_to(Self.T, Deinitable)
-        and conforms_to(Self.S, Copyable & Deinitable)
-    ):
+    ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Deinitable):
         """Overloads the ^= operator. Works like as `symmetric_difference_update` method.
 
         Updates the set with the symmetric difference of itself and another set.
@@ -853,17 +849,17 @@ struct Set[
 
     def symmetric_difference_update(
         mut self, other: Self, /
-    ) where (
-        conforms_to(Self.T, Copyable)
-        and conforms_to(Self.T, Deinitable)
-        and conforms_to(Self.S, Copyable & Deinitable)
-    ):
+    ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Deinitable):
         """Updates the set with the symmetric difference of itself and another set.
 
         Args:
             other: The set to find the symmetric difference with.
         """
-        self = self.symmetric_difference(other)
+        for element in other:
+            try:
+                self.remove(element)
+            except:
+                self.add(element.copy())
 
     def discard(
         mut self, value: Self.T, /

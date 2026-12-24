@@ -49,37 +49,12 @@ from nn._ragged_utils import get_batch_and_token_idx_from_row_offsets
 from nn.fused_qk_rope import rope_value
 from nn.head_rms_norm_rope import (
     HEAD_DIM,
-    In,
-    Out,
     QkArgs,
     qk_norm_rope_store,
 )
 from nn.kv_cache import generic_get_paged_cache
 
 from builtin_kernels.monoids import ReduceSum
-
-
-@always_inline
-def _in[T: DType, U: DType](t: Some[Input & Tensor]) -> In[U]:
-    comptime assert conforms_to(type_of(t), TileTensorable)
-    return (
-        t.to_tile_tensor[T]()
-        .unsafe_ptr()
-        .unsafe_mut_cast[False]()
-        .unsafe_origin_cast[ImmUntrackedOrigin]()
-        .unsafe_bitcast[Scalar[U]]()
-    )
-
-
-@always_inline
-def _out[T: DType](t: Some[Output & Tensor]) -> Out[DType.bfloat16]:
-    comptime assert conforms_to(type_of(t), TileTensorable)
-    return (
-        t.to_tile_tensor[T]()
-        .unsafe_ptr()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
-        .unsafe_bitcast[BFloat16]()
-    )
 
 
 @extensibility.register("kv_cache.qk_rms_norm_rope_split_store.ragged.paged")
@@ -217,18 +192,16 @@ struct QKRMSNormRopeSplitStore:
             return
         qk_norm_rope_store[n_q_heads, n_kv, type_of(k_cache).page_size](
             QkArgs[cache_dtype, freq_dtype](
-                _in[dtype, DType.bfloat16](qkv),
-                _out[dtype](output),
-                _in[freq_dtype, freq_dtype](freqs_cis),
-                _in[DType.uint32, DType.uint32](input_row_offsets),
-                _in[DType.uint32, DType.uint32](cache_lengths),
-                _in[DType.uint32, DType.uint32](kv_lookup_table),
-                k_cache.blocks.unsafe_ptr().unsafe_origin_cast[
-                    MutUntrackedOrigin
-                ](),
-                v_cache.blocks.unsafe_ptr().unsafe_origin_cast[
-                    MutUntrackedOrigin
-                ](),
+                qkv_tt.unsafe_ptr().unsafe_bitcast[BFloat16](),
+                output.to_tile_tensor[dtype]()
+                .unsafe_ptr()
+                .unsafe_bitcast[BFloat16](),
+                freqs_cis.to_tile_tensor[freq_dtype]().unsafe_ptr(),
+                input_row_offsets.to_tile_tensor[.uint32]().unsafe_ptr(),
+                cache_lengths.to_tile_tensor[.uint32]().unsafe_ptr(),
+                kv_lookup_table.to_tile_tensor[.uint32]().unsafe_ptr(),
+                k_cache.blocks.unsafe_ptr(),
+                v_cache.blocks.unsafe_ptr(),
                 Int64(Int(qkv_tt.layout.stride_coord()[0])),
                 Int64(tokens),
                 Int64(input_row_offsets.shape()[0].value() - 1),

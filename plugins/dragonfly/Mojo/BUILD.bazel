@@ -55,7 +55,7 @@ modular_shared_library(
         "lib",
         "lib/Compiler/ObjectCompiler",
     ],
-    target_compatible_with = ["//:linux_x86_64"],
+    target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":DragonflyPassesIncGen",
         "//Mojo:HostBackend",

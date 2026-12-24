@@ -88,7 +88,7 @@ def _write_gamma(gamma: MutPointer[Scalar[T], MutAnyOrigin], rnd: Int32):
     var tid = Int(block_idx.x * block_dim.x + thread_idx.x)
     var stride = Int(grid_dim.x * block_dim.x)
     for i in range(tid, COLS, stride):
-        gamma[i] = _gamma_value(Int(rnd), i)
+        gamma.unsafe_offset(i)[] = _gamma_value(Int(rnd), i)
 
 
 def _producer(
@@ -107,7 +107,9 @@ def _producer(
     var tid = Int(block_idx.x * block_dim.x + thread_idx.x)
     var stride = Int(grid_dim.x * block_dim.x)
     for i in range(tid, Int(n), stride):
-        dst[i] = _shard_value(Int(rnd), Int(rank), i // COLS, i % COLS)
+        dst.unsafe_offset(i)[] = _shard_value(
+            Int(rnd), Int(rank), i // COLS, i % COLS
+        )
     _write_gamma(gamma, rnd)
 
 
@@ -136,7 +138,9 @@ def _signal_producer[
     var tid = Int(block_idx.x * block_dim.x + thread_idx.x)
     var stride = Int(grid_dim.x * block_dim.x)
     for i in range(tid, Int(n), stride):
-        dst[i] = _shard_value(Int(rnd), Int(rank), i // COLS, i % COLS)
+        dst.unsafe_offset(i)[] = _shard_value(
+            Int(rnd), Int(rank), i // COLS, i % COLS
+        )
     _write_gamma(gamma, rnd)
     _multi_gpu_barrier[ngpus, is_start=False](
         rank_sigs, rank_sigs[Int(rank)], Int(rank)
@@ -152,7 +156,7 @@ def _consumer(
     var tid = Int(block_idx.x * block_dim.x + thread_idx.x)
     var stride = Int(grid_dim.x * block_dim.x)
     for i in range(tid, Int(n), stride):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 def _enqueue_producer(

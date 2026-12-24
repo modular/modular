@@ -255,6 +255,13 @@ func.func @debug_print(%ctx : !mgp.context, %ch0 : !mef.chain) -> !mef.chain {
   mef.output %ch1 : !mef.chain
 }
 
+// CHECK-LABEL: @device_enable_peer_access
+func.func @device_enable_peer_access(%ch0 : !mef.chain) -> !mef.chain {
+  // CHECK: %{{.*}} = mgp.device.enable_peer_access %{{.*}}
+  %ch1 = mgp.device.enable_peer_access %ch0
+  mef.output %ch1 : !mef.chain
+}
+
 {-#
   dialect_resources: {
     builtin: {

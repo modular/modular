@@ -12,12 +12,14 @@
 // CHECK: platform @Blackwell = (arch("sm_100a") | arch("sm_103a")) & type("gpu") & api("cuda")
 // CHECK: platform @Blackwell on #M.device_info<"gpu", "cuda", "sm_100a", "NVIDIA B200"> = true
 // CHECK: platform @Blackwell on #M.device_info<"gpu", "cuda", "sm_90a", "NVIDIA H100"> = false
+// CHECK: platform @BlackwellChain = type("gpu") & api("cuda") & (arch("sm_100a") | arch("sm_103a"))
 // CHECK: platform @B200 = type("gpu") & api("cuda") & arch("sm_100a") & model("NVIDIA B200")
 
 // Comparison is by set of devices, not by syntax.
 // CHECK: compare @Cpu @Accelerator = incomparable
 // CHECK: compare @Accelerator @Cuda = second narrower
 // CHECK: compare @Cuda @CudaReordered = equivalent
+// CHECK: compare @Blackwell @BlackwellChain = equivalent
 // CHECK: compare @Blackwell @HopperBlackwell = incomparable
 // CHECK: compare @Blackwell @B200 = second narrower
 
@@ -41,6 +43,7 @@ module attributes {
   mogg.kernel.decl @Cuda registration = "op" platform_predicate = #kgen.gen<and(identical(:string *(0,0), "gpu"), identical(:string *(0,1), "cuda"))> : !pred struct_params = [] is_user_defined = false
   mogg.kernel.decl @CudaReordered registration = "op" platform_predicate = #kgen.gen<and(identical(:string *(0,1), "cuda"), identical(:string *(0,0), "gpu"))> : !pred struct_params = [] is_user_defined = false
   mogg.kernel.decl @Blackwell registration = "op" platform_predicate = #kgen.gen<and(or(identical(:string *(0,2), "sm_100a"), identical(:string *(0,2), "sm_103a")), identical(:string *(0,0), "gpu"), identical(:string *(0,1), "cuda"))> : !pred struct_params = [] is_user_defined = false
+  mogg.kernel.decl @BlackwellChain registration = "op" platform_predicate = #kgen.gen<#kgen.prop_chain<and, [identical(:string *(0,0), "gpu"), identical(:string *(0,1), "cuda"), #kgen.prop_chain<or, [identical(:string *(0,2), "sm_100a"), identical(:string *(0,2), "sm_103a")]>]>> : !pred struct_params = [] is_user_defined = false
   mogg.kernel.decl @HopperBlackwell registration = "op" platform_predicate = #kgen.gen<and(or(identical(:string *(0,2), "sm_90a"), identical(:string *(0,2), "sm_100a")), identical(:string *(0,0), "gpu"), identical(:string *(0,1), "cuda"))> : !pred struct_params = [] is_user_defined = false
   mogg.kernel.decl @B200 registration = "op" platform_predicate = #kgen.gen<and(identical(:string *(0,0), "gpu"), identical(:string *(0,1), "cuda"), identical(:string *(0,2), "sm_100a"), identical(:string *(0,3), "NVIDIA B200"))> : !pred struct_params = [] is_user_defined = false
   mogg.kernel.decl @FieldToField registration = "invalid_op" platform_predicate = #kgen.gen<identical(:string *(0,0), *(0,1))> : !pred struct_params = [] is_user_defined = false

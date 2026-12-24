@@ -223,7 +223,7 @@ def fa4_correction[
         while t_left_so != 0:
             t_left_so -= 1
             pipeline_c0_so.wait()
-            var c_scalar = correction_smem_so[0]
+            var c_scalar = correction_smem_so[]
             var change = vote[.uint32](c_scalar < 1.0) != 0
             pipeline_o_so.wait()
             if change:
@@ -306,10 +306,10 @@ def fa4_correction[
 
         comptime if i == 0:
             pipeline_c0.wait()
-            c_scalar = correction_smem_0[0]
+            c_scalar = correction_smem_0[]
         else:
             pipeline_c1.wait()
-            c_scalar = correction_smem_1[0]
+            c_scalar = correction_smem_1[]
 
         var change = vote[.uint32](c_scalar < 1.0) != 0
         pipeline_o.wait()

@@ -41,13 +41,13 @@ comptime NUM_THREADS = Config.MAX_THREAD_COUNT
 comptime BYTES = UInt64(NUM_THREADS * 4)
 
 
-def mark_threads(marks: MutPointer[UInt32, MutUntrackedOrigin]):
+def mark_threads(marks: MutPointer[UInt32, MutUnsafeUntrackedOrigin]):
     marks.unsafe_offset(npu_core_idx() * TPC + npu_thread_idx())[] = 1
 
 
 def add_step(
-    src: ImmPointer[UInt32, ImmUntrackedOrigin],
-    dst: MutPointer[UInt32, MutUntrackedOrigin],
+    src: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    dst: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     step: UInt32,
     n: Int32,
 ):
@@ -64,7 +64,7 @@ def store_scalars(
     a: Int64,
     b: UInt32,
     c: Int64,
-    dst: MutPointer[Int64, MutUntrackedOrigin],
+    dst: MutPointer[Int64, MutUnsafeUntrackedOrigin],
 ):
     if npu_core_idx() != 0 or npu_thread_idx() != 0:
         return
@@ -86,7 +86,7 @@ struct Empty(DevicePassable, TrivialRegisterPassable):
 def store_after_empty(
     empty: Empty,
     a: Int64,
-    dst: MutPointer[Int64, MutUntrackedOrigin],
+    dst: MutPointer[Int64, MutUnsafeUntrackedOrigin],
 ):
     if npu_core_idx() != 0 or npu_thread_idx() != 0:
         return
@@ -96,8 +96,8 @@ def store_after_empty(
 def copy_tile[
     LT: TensorLayout
 ](
-    src: TileTensor[DType.uint32, LT, ImmUntrackedOrigin],
-    dst: MutPointer[UInt32, MutUntrackedOrigin],
+    src: TileTensor[DType.uint32, LT, ImmUnsafeUntrackedOrigin],
+    dst: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
 ):
     """Copies `src` row by row into `dst`, plus a tag naming its shape, so a
     wrong shape shows up in every word."""
@@ -210,7 +210,7 @@ def test_scalars_on_stream(
         src.view(), host.unsafe_ptr().unsafe_bitcast[UInt8]()
     )
     stream[].set_memory(dst.view(), 0)
-    var dst_ptr = MutPointer[UInt32, MutUntrackedOrigin](
+    var dst_ptr = MutPointer[UInt32, MutUnsafeUntrackedOrigin](
         unsafe_from_address=Int(
             ctx.unwrap_hal()._context[].memory_get_address(dst)
         )
@@ -245,7 +245,7 @@ def test_8_byte_scalars(
     var dst = ctx.unwrap_hal()._context[].alloc_sync(UInt64(3 * 8))
     ref queue = ctx._hal_stream()[]._queue
     queue.set_memory(dst.view(), 0)
-    var dst_ptr = MutPointer[Int64, MutUntrackedOrigin](
+    var dst_ptr = MutPointer[Int64, MutUnsafeUntrackedOrigin](
         unsafe_from_address=Int(
             ctx.unwrap_hal()._context[].memory_get_address(dst)
         )
@@ -280,7 +280,7 @@ def test_zero_sized_scalar(
     var dst = ctx.unwrap_hal()._context[].alloc_sync(UInt64(8))
     ref queue = ctx._hal_stream()[]._queue
     queue.set_memory(dst.view(), 0)
-    var dst_ptr = MutPointer[Int64, MutUntrackedOrigin](
+    var dst_ptr = MutPointer[Int64, MutUnsafeUntrackedOrigin](
         unsafe_from_address=Int(
             ctx.unwrap_hal()._context[].memory_get_address(dst)
         )
@@ -344,7 +344,7 @@ def test_dynamic_tile_tensor(
     queue.set_memory(dst.view(), 0)
 
     var tile = TileTensor(
-        ptr=ImmPointer[UInt32, ImmUntrackedOrigin](
+        ptr=ImmPointer[UInt32, ImmUnsafeUntrackedOrigin](
             unsafe_from_address=Int(
                 ctx.unwrap_hal()._context[].memory_get_address(src)
             )
@@ -380,32 +380,10 @@ def test_no_args(ctx: DeviceContext) raises where not use_legacy_backend():
 def test_refuses_what_a_launch_cant_change(
     ctx: DeviceContext,
 ) raises where not use_legacy_backend():
-    """Scratchpad and the vector and matrix units are fixed when the kernel
-    is compiled, so a launch that asks for anything else is refused rather
-    than run without it."""
+    """Scratchpad is fixed when the kernel is compiled, so a launch that asks
+    for any is refused rather than run without it."""
     var marks = ctx.unwrap_hal()._context[].alloc_sync(BYTES)
     ref queue = ctx._hal_stream()[]._queue
-
-    var scratchpad = Config(num_cores=1)
-    scratchpad.set_near_compute_scratchpad_usage(64)
-    with assert_raises(contains="scratchpad"):
-        queue.compile_and_execute[mark_threads](
-            marks, execution_config=scratchpad
-        )
-
-    var no_vector = Config(num_cores=1)
-    no_vector.set_vector_unit_usage(False)
-    with assert_raises(contains="vector units"):
-        queue.compile_and_execute[mark_threads](
-            marks, execution_config=no_vector
-        )
-
-    var no_matrix = Config(num_cores=1)
-    no_matrix.set_matrix_unit_usage(False)
-    with assert_raises(contains="matrix units"):
-        queue.compile_and_execute[mark_threads](
-            marks, execution_config=no_matrix
-        )
 
     with assert_raises(contains="shared memory"):
         queue.compile_and_execute[mark_threads](

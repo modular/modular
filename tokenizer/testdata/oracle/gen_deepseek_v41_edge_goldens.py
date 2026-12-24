@@ -136,7 +136,7 @@ def main() -> None:
                 "add_generation_prompt": agp, "kwargs": kwargs}
         prepared = copy.deepcopy(messages)
         # Tools and response_format attach to conversation[0], inserting an
-        # empty system message there when needed (MAX's deepseekV4/tokenizer.py).
+        # empty system message there when needed (MAX's deepseekV4_modulev3/tokenizer.py).
         if tools:
             if not prepared or prepared[0]["role"] != "system":
                 prepared.insert(0, {"role": "system", "content": ""})

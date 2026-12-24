@@ -1361,6 +1361,10 @@ const CUDADeviceEvent &CUDADeviceEvent::cast(const DeviceEvent &event) {
 
 // ===== CUDADeviceGraph ===== //
 CUDADeviceGraph::~CUDADeviceGraph() {
+  // Green contexts (released after this body) must outlive in-flight replays.
+  // TODO(HWABS-593): Whole-stream wait. Use a per-replay event if it gets hot.
+  if (!partitions_.empty() && hasStream())
+    (void)captureStreamRef()->synchronize();
   const auto &cudaDevice = CUDADevice::cast(device());
   CUDA_WITH_DEV(cudaDevice);
   if (rawGraph_)

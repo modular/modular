@@ -115,7 +115,9 @@ def extract_col_block(
     """
     for r in range(rows):
         for c in range(block_cols):
-            dst[r * block_cols + c] = src[r * full_cols + c0 + c]
+            dst.unsafe_offset(r * block_cols + c)[] = src.unsafe_offset(
+                r * full_cols + c0 + c
+            )[]
 
 
 # ===-----------------------------------------------------------------------===#

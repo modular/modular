@@ -101,8 +101,8 @@ struct RankedTopk(IndexerTopk):
         in_dtype: DType, RB: RowBound
     ](
         ctx: DeviceContext,
-        scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-        out_idxs: MutPointer[Int32, MutAnyOrigin],
+        scores: ImmPointer[Scalar[in_dtype], _],
+        out_idxs: MutPointer[Int32, _],
         n: Int,
         k: Int,
         rows: Int,
@@ -120,8 +120,8 @@ struct RankedTopk(IndexerTopk):
                 in_dtype=in_dtype,
             ]
         ](
-            scores,
-            out_idxs,
+            scores.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+            out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             Int32(n),
             Int32(k),
             row_bounds,

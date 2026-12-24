@@ -49,6 +49,10 @@ _MANUAL_TESTS = [
     "test_qaic_device_graph_bench.mojo",
     # Failing after 1.23.0.26 SDK update, only on CI
     "test_qaic_device_graph.mojo",
+    # 4-5 GiB of live device allocations: larger than one NSP's VA window by
+    # design (that is what it tests), so run by hand on an idle device, not
+    # under `//...`.
+    "test_qaic_deferred_buffer.mojo",
 ] + _MULTI_DEVICE_TESTS
 
 # Gate only these runs in order to keep compiling them under the HAL, which has

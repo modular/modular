@@ -33,8 +33,8 @@ const RECIPE: Recipe = Recipe {
     added: AddedRecipe::TokenizerJson,
 };
 
-/// MAX Serve's `deepseekV4/tokenizer.py` resolves the switch as V4.1's does and
-/// hands the encoder an effort word, so the contract is V4.1's.
+/// MAX Serve's `deepseekV4_modulev3/tokenizer.py` resolves the switch as V4.1's
+/// does and hands the encoder an effort word, so the contract is V4.1's.
 pub const REASONING: ReasoningSpec = super::deepseek_v41::REASONING;
 
 pub static DEEPSEEK_V4: FamilySpec = FamilySpec {

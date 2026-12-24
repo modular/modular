@@ -88,6 +88,7 @@ from ..topk import _topk_row
 from ..utils import DRAGONFLY_NUM_CORES, fmac_sf_hf
 from qaic_max.dma import DMAOps
 from ..softmax.reduce import reduce_add
+from .decode_dispatch import gemm_fp16_nt_cores as _qwen_gemm_cores
 from .moe_layer import _softmax_top_k, _vtcm, _zero_f16
 from .hc_site import mx8_grid_bytes
 
@@ -279,44 +280,6 @@ def qwen4_exp_moe_prefill_bytes(
 # ===----------------------------------------------------------------------=== #
 # GEMMs.
 # ===----------------------------------------------------------------------=== #
-
-
-@inline(.never)
-def _qwen_gemm_cores[
-    num_cores: Int
-](C: U8Ptr, A: U8Ptr, B: U8Ptr, M: Int, K: Int, N: Int):
-    """`C[M, N] = A[M, K] @ B^T` over an fp16 row-major `B[N, K]`, the output
-    tiles split over every core (`qwen4_exp/hc_site.mojo::gemm_mxfp6_stage`'s
-    call, B unpacked). Every thread of every core calls it."""
-    comptime HMX_M: Int = 32
-    var M_pad = ceildiv(M, HMX_M) * HMX_M
-    var N_pad = ceildiv(N, HMX_M) * HMX_M
-    var K_pad = ceildiv(K, HMX_M) * HMX_M
-    var p = get_matmul_params_generic[.float16](M_pad, N_pad, K_pad)
-    var thread_id = UInt32(npu_thread_idx())
-    DragonflyMatmulUniversal[
-        .float16,
-        True,
-    ].run(
-        A,
-        B,
-        U8Ptr.unsafe_dangling(),
-        M,
-        K,
-        N,
-        M_pad,
-        K_pad,
-        N_pad,
-        p.MC,
-        p.KC,
-        p.NC,
-        min(num_cores, Int(npu_num_cores())),
-        0,
-        Int(npu_core_idx()),
-        thread_id,
-        thread_id == UInt32(hmx_thread_id()),
-        plain_store(C.unsafe_bitcast[Float16](), M, N),
-    )
 
 
 @inline(.never)
@@ -625,14 +588,16 @@ def _routed_at(
     """Routed work tile `tile`: each active expert's runs of `MOE_TILE_M` rows
     in expert order. `e` and `before` (the tiles of the experts before `e`)
     only move forward, so `tile` must not decrease between calls."""
-    var m_e = Int(esi[e + 1] - esi[e])
+    var m_e = Int(esi.unsafe_offset(e + 1)[] - esi.unsafe_offset(e)[])
     while tile >= before + ceildiv(m_e, MOE_TILE_M):
         before += ceildiv(m_e, MOE_TILE_M)
         e += 1
-        m_e = Int(esi[e + 1] - esi[e])
+        m_e = Int(esi.unsafe_offset(e + 1)[] - esi.unsafe_offset(e)[])
     var local = (tile - before) * MOE_TILE_M
     return _RWork(
-        Int(esi[e]) + local, min(MOE_TILE_M, m_e - local), Int(eid[e])
+        Int(esi.unsafe_offset(e)[]) + local,
+        min(MOE_TILE_M, m_e - local),
+        Int(eid.unsafe_offset(e)[]),
     )
 
 
@@ -874,13 +839,99 @@ def _scatter_rows(
             tid,
             src.unsafe_offset(j * hidden).unsafe_bitcast[UInt8](),
             UInt32(hidden * 2),
-            partials.unsafe_offset(Int(teo_v[j]) * hidden).unsafe_bitcast[
-                UInt8
-            ](),
+            partials.unsafe_offset(
+                Int(teo_v.unsafe_offset(j)[]) * hidden
+            ).unsafe_bitcast[UInt8](),
             last,
             UInt32(1) if last and m > 1 else UInt32(0),
         )
     return handle
+
+
+# The vector loops of `_qwen_routed_pipelined` live in non-inlined helpers:
+# inlined, the compiler hoists their vector constants above the role branch,
+# where the HMX and DMA threads also run them and can deadlock the core.
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def _fold_k_tile(acc: U8Ptr, cc: U8Ptr, total_chunks: Int, first: Bool):
+    """`acc = cc` on the first K tile, else `acc += cc`. HVX threads only."""
+    var tid = Int(npu_thread_idx())
+    var c16 = cc.unsafe_bitcast[Float16]()
+    var o16 = acc.unsafe_bitcast[Float16]()
+    if first:
+        for chunk in range(tid, total_chunks, NUM_HVX):
+            var off = chunk * _VEC_W
+            o16.unsafe_offset(off).unsafe_store(
+                c16.unsafe_offset(off).unsafe_load[width=_VEC_W]()
+            )
+    else:
+        for chunk in range(tid, total_chunks, NUM_HVX):
+            var off = chunk * _VEC_W
+            o16.unsafe_offset(off).unsafe_store(
+                o16.unsafe_offset(off).unsafe_load[width=_VEC_W]()
+                + c16.unsafe_offset(off).unsafe_load[width=_VEC_W]()
+            )
+
+
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def _copy_gate_rows(
+    rm: U8Ptr, gate_rm: U8Ptr, mc: Int, n: Int, ld_a: Int, col0: Int
+):
+    """Keeps a gate tile's `mc` rows of `n` columns. HVX threads only."""
+    var tid = Int(npu_thread_idx())
+    var r16 = rm.unsafe_bitcast[Float16]()
+    var g16 = gate_rm.unsafe_bitcast[Float16]()
+    for r in range(tid, mc, NUM_HVX):
+        var src = r16.unsafe_offset(r * n)
+        var dst = g16.unsafe_offset(r * ld_a + col0)
+        for c in range(0, n, _SUM_LANES):
+            dst.unsafe_offset(c).unsafe_store[width=_SUM_LANES](
+                src.unsafe_offset(c).unsafe_load[width=_SUM_LANES]()
+            )
+
+
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def _swiglu_rows(
+    rm: U8Ptr,
+    gate_rm: U8Ptr,
+    act_v: U8Ptr,
+    mc: Int,
+    n: Int,
+    ld_a: Int,
+    col0: Int,
+    mid: Int,
+):
+    """`silu(gate) * up` over a tile's real columns, zeros after. HVX only."""
+    var tid = Int(npu_thread_idx())
+    var r16 = rm.unsafe_bitcast[Float16]()
+    var g16 = gate_rm.unsafe_bitcast[Float16]()
+    var a16 = act_v.unsafe_bitcast[Float16]()
+    var n_real = min(mid - col0, n)
+    var n_wide = n_real - n_real % _VEC_W
+    for r in range(tid, mc, NUM_HVX):
+        var up = r16.unsafe_offset(r * n)
+        var gate = g16.unsafe_offset(r * ld_a + col0)
+        var out = a16.unsafe_offset(r * ld_a + col0)
+        for c in range(0, n_wide, _VEC_W):
+            out.unsafe_offset(c).unsafe_store[width=_VEC_W](
+                ffn_silu[_VEC_W](
+                    gate.unsafe_offset(c).unsafe_load[width=_VEC_W](),
+                    up.unsafe_offset(c).unsafe_load[width=_VEC_W](),
+                    SIMD[.float16, _VEC_W](1.0),
+                )
+            )
+        for c in range(n_wide, n_real):
+            out.unsafe_offset(c).unsafe_store[width=1](
+                ffn_silu[1](
+                    gate.unsafe_offset(c).unsafe_load[width=1](),
+                    up.unsafe_offset(c).unsafe_load[width=1](),
+                    SIMD[.float16, 1](1.0),
+                )
+            )
+        for c in range(max(n_real, 0), n):
+            out.unsafe_offset(c).unsafe_store[width=1](SIMD[.float16, 1](0))
 
 
 @inline(.never)
@@ -1151,22 +1202,7 @@ def _qwen_routed_pipelined[
                     st.nc_curr,
                 )
             elif is_hvx:
-                var total_chunks = (mc * st.nc_curr) // _VEC_W
-                var c16 = cc.unsafe_bitcast[Float16]()
-                var o16 = acc.unsafe_bitcast[Float16]()
-                if st.pc == 0:
-                    for chunk in range(Int(tid), total_chunks, NUM_HVX):
-                        var off = chunk * _VEC_W
-                        o16.unsafe_offset(off).unsafe_store(
-                            c16.unsafe_offset(off).unsafe_load[width=_VEC_W]()
-                        )
-                else:
-                    for chunk in range(Int(tid), total_chunks, NUM_HVX):
-                        var off = chunk * _VEC_W
-                        o16.unsafe_offset(off).unsafe_store(
-                            o16.unsafe_offset(off).unsafe_load[width=_VEC_W]()
-                            + c16.unsafe_offset(off).unsafe_load[width=_VEC_W]()
-                        )
+                _fold_k_tile(acc, cc, (mc * st.nc_curr) // _VEC_W, st.pc == 0)
             if is_hmx:
                 var nx2 = _ahead(w, wn, has_n, steps, s, 2, hidden, mid)
                 if nx2.valid:
@@ -1190,58 +1226,21 @@ def _qwen_routed_pipelined[
                 _to_row_major(rm, acc, mc, st.nc_curr)
                 sync_threads(tid)
                 if is_hvx:
-                    var n = st.nc_curr
-                    var col0 = st.jc * st.nc
-                    var r16 = rm.unsafe_bitcast[Float16]()
-                    var g16 = gate_rm.unsafe_bitcast[Float16]()
-                    var a16 = act_v.unsafe_bitcast[Float16]()
                     if st.kind == 0:
-                        for r in range(Int(tid), mc, NUM_HVX):
-                            var src = r16.unsafe_offset(r * n)
-                            var dst = g16.unsafe_offset(r * ld_a + col0)
-                            for c in range(0, n, _SUM_LANES):
-                                dst.unsafe_offset(c).unsafe_store[
-                                    width=_SUM_LANES
-                                ](
-                                    src.unsafe_offset(c).unsafe_load[
-                                        width=_SUM_LANES
-                                    ]()
-                                )
+                        _copy_gate_rows(
+                            rm, gate_rm, mc, st.nc_curr, ld_a, st.jc * st.nc
+                        )
                     else:
-                        var n_real = min(mid - col0, n)
-                        var n_wide = n_real - n_real % _VEC_W
-                        for r in range(Int(tid), mc, NUM_HVX):
-                            var up = r16.unsafe_offset(r * n)
-                            var gate = g16.unsafe_offset(r * ld_a + col0)
-                            var out = a16.unsafe_offset(r * ld_a + col0)
-                            for c in range(0, n_wide, _VEC_W):
-                                out.unsafe_offset(c).unsafe_store[width=_VEC_W](
-                                    ffn_silu[_VEC_W](
-                                        gate.unsafe_offset(c).unsafe_load[
-                                            width=_VEC_W
-                                        ](),
-                                        up.unsafe_offset(c).unsafe_load[
-                                            width=_VEC_W
-                                        ](),
-                                        SIMD[.float16, _VEC_W](1.0),
-                                    )
-                                )
-                            for c in range(n_wide, n_real):
-                                out.unsafe_offset(c).unsafe_store[width=1](
-                                    ffn_silu[1](
-                                        gate.unsafe_offset(c).unsafe_load[
-                                            width=1
-                                        ](),
-                                        up.unsafe_offset(c).unsafe_load[
-                                            width=1
-                                        ](),
-                                        SIMD[.float16, 1](1.0),
-                                    )
-                                )
-                            for c in range(max(n_real, 0), n):
-                                out.unsafe_offset(c).unsafe_store[width=1](
-                                    SIMD[.float16, 1](0)
-                                )
+                        _swiglu_rows(
+                            rm,
+                            gate_rm,
+                            act_v,
+                            mc,
+                            st.nc_curr,
+                            ld_a,
+                            st.jc * st.nc,
+                            mid,
+                        )
                 sync_threads(tid)
                 if st.kind == 1 and st.jc == gu.num_n - 1:
                     _croutonize_a(ad_cr, act_v, dg.MC, dg.KC)
@@ -1396,7 +1395,9 @@ def qwen_prefill_ffn_body[
     var shared_tiles = ceildiv(rows, sh_m)
     var tiles = shared_tiles
     for e in range(E):
-        tiles += ceildiv(Int(esi[e + 1] - esi[e]), MOE_TILE_M)
+        tiles += ceildiv(
+            Int(esi.unsafe_offset(e + 1)[] - esi.unsafe_offset(e)[]), MOE_TILE_M
+        )
 
     comptime w_e = FFN_W_MXFP4 if mxfp4 else FFN_W_MXFP6
     var leg = align_up(moe_dim, _TILE_ROWS)
@@ -1441,15 +1442,15 @@ def qwen_prefill_ffn_body[
             )
         else:
             var routed = tile - shared_tiles
-            var m_e = Int(esi[e + 1] - esi[e])
+            var m_e = Int(esi.unsafe_offset(e + 1)[] - esi.unsafe_offset(e)[])
             while routed >= before + ceildiv(m_e, MOE_TILE_M):
                 before += ceildiv(m_e, MOE_TILE_M)
                 e += 1
-                m_e = Int(esi[e + 1] - esi[e])
+                m_e = Int(esi.unsafe_offset(e + 1)[] - esi.unsafe_offset(e)[])
             var local = (routed - before) * MOE_TILE_M
-            var r0 = Int(esi[e]) + local
+            var r0 = Int(esi.unsafe_offset(e)[]) + local
             var m = min(MOE_TILE_M, m_e - local)
-            var expert = Int(eid[e])
+            var expert = Int(eid.unsafe_offset(e)[])
             var w_gu = w_gate_up.unsafe_offset(expert * gu_e_bytes)
             var out_c = tile_out.unsafe_offset(core * MOE_TILE_M * hidden)
             # The tile's `teo` slice needs only the sort's table, so it lands
@@ -1492,7 +1493,7 @@ def qwen_prefill_ffn_body[
                         out_c.unsafe_offset(j * hidden).unsafe_bitcast[UInt8](),
                         UInt32(hidden * 2),
                         partials.unsafe_offset(
-                            Int(teo[j]) * hidden
+                            Int(teo.unsafe_offset(j)[]) * hidden
                         ).unsafe_bitcast[UInt8](),
                         last,
                         UInt32(1) if last and m > 1 else UInt32(0),
@@ -1591,7 +1592,7 @@ def qwen_route_rows_body[
             )
             _softmax_top_k[TOP_K](w.unsafe_offset(r * TOP_K), vals)
             for k in range(TOP_K):
-                idx[r * TOP_K + k] = vidx[k]
+                idx.unsafe_offset(r * TOP_K + k)[] = vidx.unsafe_offset(k)[]
         sync_hvx_threads(UInt32(tid))
         if tid == 0:
             var h_idx = DMAOps.submit_linear_copy(
@@ -1677,7 +1678,7 @@ def qwen_scale_body[
                 x_v.unsafe_load[width=_VEC_W](off),
                 w_v.unsafe_load[width=_VEC_W](off),
             )
-        o_v[r] = reduce_add(acc)[0].cast[DType.float16]()
+        o_v.unsafe_offset(r)[] = reduce_add(acc)[0].cast[DType.float16]()
     sync_hvx_threads(UInt32(tid))
     if tid == 0:
         _ = DMAOps.wait(
@@ -1789,7 +1790,7 @@ def qwen_sort_gather_body[
                 handles[j] = DMAOps.submit_linear(
                     UInt32(tid),
                     x.unsafe_offset(
-                        (Int(teo[p]) // TOP_K) * hidden
+                        (Int(teo.unsafe_offset(p)[]) // TOP_K) * hidden
                     ).unsafe_bitcast[UInt8](),
                     UInt32(hidden * 2),
                     expert_in.unsafe_offset(p * hidden).unsafe_bitcast[UInt8](),
@@ -1874,7 +1875,7 @@ def qwen_moe_combine_body[
             var w_row = StaticTuple[SIMD[DType.float32, _SUM_LANES], TOP_K]()
             comptime for k in range(TOP_K):
                 w_row[k] = SIMD[DType.float32, _SUM_LANES](
-                    Float32(w_v[t * TOP_K + k])
+                    Float32(w_v.unsafe_offset(t * TOP_K + k)[])
                 )
             for c in range(0, hidden, _SUM_LANES):
                 var sum = SIMD[DType.float32, _SUM_LANES](0)
@@ -1967,7 +1968,7 @@ def qwen_shared_add_body[
             _ = DMAOps.wait(h_s)
         sync_hvx_threads(UInt32(tid))
         for r in range(tid, n, NUM_COMPUTE_THREADS):
-            var z = Float32(s_v[r])
+            var z = Float32(s_v.unsafe_offset(r)[])
             var ez = exp(-abs(z))
             var sig = Float32(1.0) / (1 + ez) if z >= 0 else ez / (1 + ez)
             var gate = SIMD[DType.float32, _SUM_LANES](
@@ -2148,6 +2149,20 @@ def _pack_tile(t: FFNTileShape) -> Tuple[Int, Int]:
     return (w0, w1)
 
 
+def _widest_nc1(tile: FFNTileShape, hidden: Int) -> FFNTileShape:
+    """`tile` with the widest gate|up pass that fits VTCM: the kernel skips a
+    pad-only pass, so the fewest passes wins. `ffn_find_tile` keeps its padded
+    width cost so the tile points of its other callers do not change."""
+    var t = tile
+    var nc1 = tile.leg()
+    while nc1 > tile.nc1:
+        t.nc1 = nc1
+        if tile.leg() % nc1 == 0 and FFNArena(t, hidden).fits():
+            return t
+        nc1 -= 32
+    return tile
+
+
 def qwen_mega_plan(
     hidden: Int,
     moe_dim: Int,
@@ -2156,13 +2171,18 @@ def qwen_mega_plan(
     rows: Int,
     mxfp4: Bool,
 ) raises -> StaticTuple[Int, 4]:
-    """The four launch words of `qwen4_exp_moe_prefill_mega_body`, computed on
-    the host as `_ffn_mega_launch` would: words 0-1 the routed call's tile
-    point (`ffn_select_tile` over a first pass's `top_k * rows` slots."""
+    """The four launch words of `qwen4_exp_moe_prefill_mega_body`: words 0-1
+    the routed tile (`ffn_select_tile` over `top_k * rows` slots), 2-3 the
+    shared one, each widened by `_widest_nc1` on top of `ffn_select_tile`."""
     var n = min(rows, MOE_PREFILL_MEGA_ROWS)
-    var routed = ffn_select_tile(hidden, moe_dim, n * top_k, True, mxfp4=mxfp4)
-    var shared = ffn_select_tile(
-        hidden, shared_dim, n, True, mc_cap=_MEGA_SHARED_MC, mxfp8=True
+    var routed = _widest_nc1(
+        ffn_select_tile(hidden, moe_dim, n * top_k, True, mxfp4=mxfp4), hidden
+    )
+    var shared = _widest_nc1(
+        ffn_select_tile(
+            hidden, shared_dim, n, True, mc_cap=_MEGA_SHARED_MC, mxfp8=True
+        ),
+        hidden,
     )
     var words = StaticTuple[Int, 4](fill=0)
     var r = _pack_tile(routed)
@@ -2311,9 +2331,9 @@ def qwen_sort_body[
             start += c
         esi.unsafe_store(E, start)
         _syncht()
-        sh_tab[0] = UInt32(0)
-        sh_tab[1] = UInt32(rows)
-        sh_tab[2] = UInt32(0)
+        sh_tab[] = UInt32(0)
+        sh_tab.unsafe_offset(1)[] = UInt32(rows)
+        sh_tab.unsafe_offset(2)[] = UInt32(0)
         h_esi = DMAOps.submit_linear_copy(
             UInt32(0),
             esi.unsafe_bitcast[UInt8](),

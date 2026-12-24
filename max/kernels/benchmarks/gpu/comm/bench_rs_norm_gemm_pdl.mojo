@@ -57,7 +57,7 @@ from std.benchmark import (
 from std.random import rand
 
 from max.benchmark import bench_multicontext, bencher_iter_custom
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.primitives.grid_controls import PDLLevel
 
@@ -107,7 +107,7 @@ def bench_rs_norm_gemm_pdl[
         in_dtype == .bfloat16
     ), "the fused RS+RMSNorm producer is bf16-only"
 
-    comptime simd_size = simd_width_of[in_dtype, target=get_gpu_target()]()
+    comptime simd_size = simd_width_of[in_dtype, target=default_accelerator()]()
     var config = ReduceScatterConfig[in_dtype, ngpus](
         axis_size=num_rows, unit_numel=num_cols, threads_per_gpu=0
     )

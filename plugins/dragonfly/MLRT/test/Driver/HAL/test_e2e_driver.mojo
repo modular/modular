@@ -107,10 +107,11 @@ def do_execute[
         ctx.memory_get_address(in1_dev),
         ctx.memory_get_address(out_dev),
     ]
+    var addresses_ptr = buffer_addresses.unsafe_ptr()
     var args: List[ImmOpaquePointer[ImmOrigin(origin_of(buffer_addresses))]] = [
-        Pointer(to=buffer_addresses[0]).unsafe_bitcast[NoneType](),
-        Pointer(to=buffer_addresses[1]).unsafe_bitcast[NoneType](),
-        Pointer(to=buffer_addresses[2]).unsafe_bitcast[NoneType](),
+        addresses_ptr.unsafe_bitcast[NoneType](),
+        addresses_ptr.unsafe_offset(1).unsafe_bitcast[NoneType](),
+        addresses_ptr.unsafe_offset(2).unsafe_bitcast[NoneType](),
     ]
     var arg_sizes: List[UInt64] = [
         UInt64(size_of[UInt64]()),
@@ -121,12 +122,12 @@ def do_execute[
     # Execute. `Queue.execute` only sends GPU mode and the plugin only accepts
     # NPU mode (1). `_hal` binds just the GPU arm of the config union; the NPU
     # arm's `cuBitmask` overlays `grid.x`.
-    var config = M_driver_queue_execute_config[ImmUntrackedOrigin](
+    var config = M_driver_queue_execute_config[ImmUnsafeUntrackedOrigin](
         mode=M_driver_queue_execute_mode(value=1),
         config=UnsafeUnion[
-            M_driver_queue_execute_config_gpu[MutUntrackedOrigin]
+            M_driver_queue_execute_config_gpu[MutUnsafeUntrackedOrigin]
         ](
-            M_driver_queue_execute_config_gpu[MutUntrackedOrigin](
+            M_driver_queue_execute_config_gpu[MutUnsafeUntrackedOrigin](
                 grid=M_driver_dim(x=1, y=0, z=0),
                 block=M_driver_dim(x=0, y=0, z=0),
                 shared_mem_bytes=0,

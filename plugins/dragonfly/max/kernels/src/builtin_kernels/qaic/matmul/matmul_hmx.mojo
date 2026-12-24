@@ -20,11 +20,109 @@ matmul backend).
 from std.math import ceildiv
 
 
+from ..utils import DRAGONFLY_NUM_CORES
 from .matmul_smem_alloc import (
     GENERIC_VTCM_SLACK,
     GENERIC_VTCM_TOTAL,
     generic_batch_size,
 )
+
+
+# `get_matmul_params_packed` takes the generic picker's AI100 buffer caps and
+# MC target, multiplied on a target with more VTCM, so its taller A tiles read
+# each B tile from DDR fewer times.
+comptime _TILE_CAP_SCALE: Int = max(GENERIC_VTCM_TOTAL // (8 * 1024 * 1024), 1)
+# The MC target of `get_matmul_params_generic`.
+comptime _BASE_MC_TARGET: Int = 512
+# The tallest A tile the packed picker aims for: 512 rows on AI100, 1024 on
+# AI200.
+comptime PACKED_MC_TARGET: Int = _TILE_CAP_SCALE * _BASE_MC_TARGET
+# The largest packed B tile the packed picker takes. One tile then stays
+# within 1 MiB, the B buffer cap on AI100.
+comptime PACKED_KC_MAX: Int = 2048
+comptime PACKED_NC_MAX: Int = 256
+
+
+def packed_kc_ok(kc: Int) -> Bool:
+    """Returns whether a packed B tile's K extent is one the matmul reads.
+
+    Args:
+        kc: The K extent of one packed B tile.
+
+    Returns:
+        True when `kc` is a positive multiple of 32, at most `PACKED_KC_MAX`.
+    """
+    return kc > 0 and kc % 32 == 0 and kc <= PACKED_KC_MAX
+
+
+def packed_nc_ok(nc: Int) -> Bool:
+    """Returns whether a packed B tile's N extent is one the matmul reads.
+
+    Args:
+        nc: The N extent of one packed B tile.
+
+    Returns:
+        True when `nc` is a positive multiple of 32, at most `PACKED_NC_MAX`.
+    """
+    return nc > 0 and nc % 32 == 0 and nc <= PACKED_NC_MAX
+
+
+@always_inline
+def _even_m_tiles(M_pad: Int, MC: Int) -> Int:
+    """Returns an MC that splits `M_pad` into as many M tiles as `MC` does,
+    of near-equal height.
+
+    The kernel deals output tiles to the cores by count. Above
+    `_BASE_MC_TARGET` (512) rows a tile's HMX work, not its B load, sets its
+    time, so a short last M tile leaves the cores unevenly loaded. Tiles no
+    taller than that keep their height.
+
+    Args:
+        M_pad: The row count, padded to a multiple of 32.
+        MC: The M tile height the caps and the budget allow.
+
+    Returns:
+        The M tile height, at most `MC`.
+    """
+    comptime HMX_M: Int = 32
+    var num_m_tiles = ceildiv(M_pad, MC)
+    if MC <= _BASE_MC_TARGET or num_m_tiles == 1:
+        return MC
+    return ceildiv(ceildiv(M_pad, num_m_tiles), HMX_M) * HMX_M
+
+
+@always_inline
+def _balanced_m_tiles(M_pad: Int, N_pad: Int, MC: Int, NC: Int) -> Int:
+    """Returns `_even_m_tiles(M_pad, MC)`, or `_BASE_MC_TARGET` when tiles
+    of that height load the busiest core with fewer rows.
+
+    The cores share the output tiles by count, so a taller tile can
+    leave too few tiles to share evenly. Its fewer reads of B pay for at most
+    2% more rows on the busiest core.
+
+    Args:
+        M_pad: The row count, padded to a multiple of 32.
+        N_pad: The column count, padded to a multiple of 32.
+        MC: The M tile height the caps and the budget allow.
+        NC: The N tile width.
+
+    Returns:
+        The M tile height, at most `MC`.
+    """
+    var mc = _even_m_tiles(M_pad, MC)
+    if mc <= _BASE_MC_TARGET:
+        return mc
+    var num_n_tiles = ceildiv(N_pad, NC)
+    var tall = (
+        ceildiv(ceildiv(M_pad, mc) * num_n_tiles, DRAGONFLY_NUM_CORES) * mc
+    )
+    var short = (
+        ceildiv(
+            ceildiv(M_pad, _BASE_MC_TARGET) * num_n_tiles, DRAGONFLY_NUM_CORES
+        )
+        * _BASE_MC_TARGET
+    )
+    return mc if tall * 50 <= short * 51 else _BASE_MC_TARGET
 
 
 @fieldwise_init
@@ -324,6 +422,55 @@ def get_matmul_params_generic[
             NC = nc_grow
 
     return MatmulParams(MC, KC, NC)
+
+
+def get_matmul_params_packed(
+    M_pad: Int, N_pad: Int, KC: Int, NC: Int
+) -> MatmulParams:
+    """Picks MC for the generic k-loop over a caller-packed B grid.
+
+    The packed grid fixes KC and NC, so only MC is chosen. MC follows steps 3
+    to 5 of `get_matmul_params_generic` at that KC and NC, with the buffer caps
+    and the MC target scaled to the target's VTCM: the largest power-of-two
+    multiple of 32 up to `min(M_pad, PACKED_MC_TARGET)` that fits the caps and
+    the VTCM budget, grown to one M tile when `M_pad` fits in
+    `PACKED_MC_TARGET` rows and the budget. MC then splits M evenly over the
+    M tiles (`_even_m_tiles`), and drops to `_BASE_MC_TARGET` rows when the
+    busiest core would otherwise compute more than 2% more rows
+    (`_balanced_m_tiles`). `PACKED_MC_TARGET` is 512 on AI100 and 1024 on
+    AI200. `KC` and `NC` must pass `packed_kc_ok` and `packed_nc_ok`.
+
+    Args:
+        M_pad: The row count, padded to a multiple of 32.
+        N_pad: The column count, padded to a multiple of 32.
+        KC: The K extent of one packed B tile.
+        NC: The N extent of one packed B tile.
+
+    Returns:
+        The tile sizes, with `KC` and `NC` unchanged.
+    """
+    comptime HMX_M: Int = 32
+    comptime AB_CAP: Int = _TILE_CAP_SCALE * 1024 * 1024
+    comptime C_CAP: Int = _TILE_CAP_SCALE * 2 * 1024 * 1024
+    comptime MC_TARGET: Int = PACKED_MC_TARGET
+    var budget = GENERIC_VTCM_TOTAL - GENERIC_VTCM_SLACK
+
+    var MC = HMX_M
+    while (MC * 2) * KC * 2 <= AB_CAP and MC * 2 <= min(M_pad, MC_TARGET):
+        MC *= 2
+    while MC > HMX_M and (
+        MC * NC * 2 > C_CAP or 4 * MC * KC + 10 * KC * NC + 4 * MC * NC > budget
+    ):
+        MC //= 2
+
+    var mc_single = ceildiv(M_pad, HMX_M) * HMX_M
+    if (
+        mc_single > MC
+        and mc_single <= MC_TARGET
+        and 4 * mc_single * KC + 10 * KC * NC + 4 * mc_single * NC <= budget
+    ):
+        MC = mc_single
+    return MatmulParams(_balanced_m_tiles(M_pad, N_pad, MC, NC), KC, NC)
 
 
 # DDR read rate over one core's tile-load rate: below this many busy cores

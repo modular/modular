@@ -95,7 +95,7 @@ indexes every row once; larger steps take that launch instead, since every
 CTA's scan would grow with the step."""
 
 comptime _SharedPtr[dtype: DType] = MutPointer[
-    Scalar[dtype], MutUntrackedOrigin, address_space=.shared
+    Scalar[dtype], MutUnsafeUntrackedOrigin, address_space=.shared
 ]
 
 
@@ -196,9 +196,9 @@ def _count_kernel[
     TopkIdsEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
     topk_ids: TileTensor[
-        .int32, topk_ids_layout, ImmUntrackedOrigin, Engine=TopkIdsEngine
+        .int32, topk_ids_layout, ImmUnsafeUntrackedOrigin, Engine=TopkIdsEngine
     ],
-    chunk_counts: MutPointer[Int32, MutUntrackedOrigin],
+    chunk_counts: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     my_rank: Int32,
 ):
     """Counts each chunk's slots per local expert.
@@ -536,7 +536,7 @@ struct LocalDispatchTables[
         comptime assert Self.sf_block > 0
         var g = thread_idx.x
         if g < Self.n_groups:
-            offsets[g] = self.sf_start.unsafe_offset(
+            offsets.unsafe_offset(g)[] = self.sf_start.unsafe_offset(
                 g
             )[] - self.group_start.unsafe_offset(g)[] // UInt32(Self.sf_block)
 
@@ -670,24 +670,30 @@ def _dispatch_kernel[
     input_tokens: TileTensor[
         input_type,
         input_tokens_layout,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputTokensEngine,
     ],
     topk_ids: TileTensor[
-        .int32, topk_ids_layout, ImmUntrackedOrigin, Engine=TopkIdsEngine
+        .int32, topk_ids_layout, ImmUnsafeUntrackedOrigin, Engine=TopkIdsEngine
     ],
     token_handler: token_fmt_type,
     row_offsets: TileTensor[
-        .uint32, row_offsets_layout, MutUntrackedOrigin, Engine=RowOffsetsEngine
+        .uint32,
+        row_offsets_layout,
+        MutUnsafeUntrackedOrigin,
+        Engine=RowOffsetsEngine,
     ],
     expert_ids: TileTensor[
-        .int32, expert_ids_layout, MutUntrackedOrigin, Engine=ExpertIdsEngine
+        .int32,
+        expert_ids_layout,
+        MutUnsafeUntrackedOrigin,
+        Engine=ExpertIdsEngine,
     ],
     src_info: TileTensor[
-        .int32, src_info_layout, MutUntrackedOrigin, Engine=SrcInfoEngine
+        .int32, src_info_layout, MutUnsafeUntrackedOrigin, Engine=SrcInfoEngine
     ],
     ep_counters: EPLocalSyncCounters[n_local],
-    chunk_counts: MutPointer[Int32, MutUntrackedOrigin],
+    chunk_counts: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     tokens_per_cta: Int32,
     my_rank: Int32,
     expert_load: ExpertLoadT,
@@ -764,8 +770,12 @@ def _dispatch_kernel[
     @__address_space(.shared)
     var slot_storage = Array[UInt32, Tables.slot_words](uninitialized=True)
     var tables = Tables(
-        layout_storage.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        slot_storage.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        layout_storage.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ](),
+        slot_storage.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ](),
     )
     tables.clear()
 
@@ -948,7 +958,7 @@ def ep_local_dispatch[
     var n_chunks = ceildiv(num_tokens, _EP_SELF_CHUNK)
     # The all-reduce mode sends nothing, so the send buffer holds the
     # per-chunk expert counts.
-    var chunk_counts = MutPointer[Int32, MutUntrackedOrigin](
+    var chunk_counts = MutPointer[Int32, MutUnsafeUntrackedOrigin](
         unsafe_from_address=Int(send_ptrs[gpu_id])
     )
 
@@ -999,7 +1009,7 @@ def ep_local_dispatch[
         expert_ids,
         src_info,
         EPLocalSyncCounters[n_local](
-            MutPointer[Int32, MutUntrackedOrigin](
+            MutPointer[Int32, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         ),
@@ -1129,10 +1139,10 @@ def _combine_index_kernel[
     SrcInfoEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
     src_info: TileTensor[
-        .int32, src_info_layout, ImmUntrackedOrigin, Engine=SrcInfoEngine
+        .int32, src_info_layout, ImmUnsafeUntrackedOrigin, Engine=SrcInfoEngine
     ],
     ep_counters: EPLocalSyncCounters[n_local],
-    slot_rows: MutPointer[Int32, MutUntrackedOrigin],
+    slot_rows: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     num_tokens: Int32,
 ):
     """Stores each routed row's index at its `(token, top-k slot)`.
@@ -1156,12 +1166,12 @@ def _combine_index_kernel[
     @__address_space(.shared)
     var row_start_storage = Array[Int32, n_local](uninitialized=True)
     var row_start = row_start_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     @__address_space(.shared)
     var row_prefix_storage = Array[Int32, n_local + 1](uninitialized=True)
     var row_prefix = row_prefix_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
 
     @always_inline
@@ -1208,15 +1218,15 @@ def _combine_kernel[
     input_tokens: TileTensor[
         dtype,
         input_tokens_layout,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputTokensEngine,
     ],
     src_info: TileTensor[
-        .int32, src_info_layout, ImmUntrackedOrigin, Engine=SrcInfoEngine
+        .int32, src_info_layout, ImmUnsafeUntrackedOrigin, Engine=SrcInfoEngine
     ],
     ep_counters: EPLocalSyncCounters[n_local],
-    topk_ids: ImmPointer[Int32, ImmUntrackedOrigin],
-    slot_rows: MutPointer[Int32, MutUntrackedOrigin],
+    topk_ids: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
+    slot_rows: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     num_tokens: Int32,
     tokens_per_cta: Int32,
     my_rank: Int32,
@@ -1284,12 +1294,12 @@ def _combine_kernel[
     @__address_space(.shared)
     var row_start_storage = Array[Int32, n_local](uninitialized=True)
     var row_start = row_start_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     @__address_space(.shared)
     var row_prefix_storage = Array[Int32, n_local + 1](uninitialized=True)
     var row_prefix = row_prefix_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     @__address_space(.shared)
     var mine_storage = Array[Int32, _EP_SELF_MAX_TOKENS_PER_CTA * top_k](
@@ -1441,7 +1451,7 @@ def ep_local_combine[
     context: DeviceContext,
     store_fn: StoreFnType,
     router_weights_fn: RouterWeightsFnType,
-    topk_ids: ImmPointer[Int32, ImmUntrackedOrigin],
+    topk_ids: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
 ) raises:
     """Runs the all-reduce-mode combine of this device's tokens on it alone.
 
@@ -1497,11 +1507,11 @@ def ep_local_combine[
     var my_rank = Int32(gpu_id)
     comptime sm_count = gpu_ctx.default_device_info.sm_count
     var ep_counters = EPLocalSyncCounters[n_local](
-        MutPointer[Int32, MutUntrackedOrigin](
+        MutPointer[Int32, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(atomic_counters.unsafe_ptr())
         )
     )
-    var slot_rows = MutPointer[Int32, MutUntrackedOrigin](
+    var slot_rows = MutPointer[Int32, MutUnsafeUntrackedOrigin](
         unsafe_from_address=Int(recv_ptrs[gpu_id])
     )
     var tokens_per_cta = _tokens_per_cta(num_tokens, sm_count)

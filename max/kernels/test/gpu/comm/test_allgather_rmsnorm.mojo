@@ -36,7 +36,7 @@ from std.sys import simd_width_of, size_of
 
 from std.math.uutils import ualign_down
 from std.math import rsqrt
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 from std.utils.index import Index
 from std.testing import assert_equal, assert_raises, assert_true
 
@@ -152,7 +152,9 @@ def _run_case[
     exactly what its reduce-scatter produced): shard `i` = `rank_units(i)` rows
     at global start `rank_unit_start(i)`, ranks past the remainder owning 0 rows
     (e.g. ranks 1-3 at M=1). Every GPU produces the full `[num_rows, H]`."""
-    comptime simd_width = simd_width_of[in_dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[
+        in_dtype, target=default_accelerator()
+    ]()
     # Crossover vs `rms_norm_gpu` was calibrated at simd==8 on AMD (block.sum
     # geometry depends on it); assert so a width change surfaces here, not
     # silently.

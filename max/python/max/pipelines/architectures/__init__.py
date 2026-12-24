@@ -95,10 +95,6 @@ def register_all_models() -> None:
             "deepseekV2_modulev3_arch",
         ),
         _LazyArch(
-            "DeepseekV32ForCausalLM", ".deepseekV3_2", "deepseekV3_2_arch"
-        ),
-        _LazyArch("DeepseekV4ForCausalLM", ".deepseekV4", "deepseekV4_arch"),
-        _LazyArch(
             "DeepseekV4ForCausalLM_ModuleV3",
             ".deepseekV4_modulev3",
             "deepseekV4_modulev3_arch",
@@ -113,11 +109,6 @@ def register_all_models() -> None:
             "DeepseekV3ForCausalLM_ModuleV3",
             ".deepseekV3_modulev3",
             "deepseekV3_modulev3_arch",
-        ),
-        _LazyArch(
-            "DeepseekV3ForCausalLMNextN",
-            ".deepseekV3_nextn",
-            "deepseekV3_nextn_arch",
         ),
         _LazyArch(
             "DFlashDraftModel_ModuleV3",
@@ -149,11 +140,6 @@ def register_all_models() -> None:
             "DFlyGlm53DraftModel_ModuleV3",
             ".glm5_next.dfly_arch",
             "glm5_next_dfly_draft_arch",
-        ),
-        _LazyArch(
-            "DFlashKimiK25DraftModel",
-            ".dflash_kimi_k25",
-            "dflash_kimi_k25_draft_arch",
         ),
         _LazyArch(
             "DFlashLagunaForCausalLM",
@@ -319,10 +305,6 @@ def register_all_models() -> None:
             "inkling_arch",
         ),
         _LazyArch(
-            "KimiK25ForConditionalGeneration", ".kimik2_5", "kimik2_5_arch"
-        ),
-        _LazyArch("KimiVLForConditionalGeneration", ".kimik2_5", "kimivl_arch"),
-        _LazyArch(
             "KimiK25ForConditionalGeneration_ModuleV3",
             ".kimik2_5_modulev3",
             "kimik2_5_modulev3_arch",
@@ -350,7 +332,6 @@ def register_all_models() -> None:
             ".kimi_k3_modulev3.dspark",
             "k3_dspark_draft_arch",
         ),
-        _LazyArch("LagunaForCausalLM", ".laguna", "laguna_arch"),
         _LazyArch(
             "LagunaForCausalLM_ModuleV3",
             ".laguna_modulev3",
@@ -492,7 +473,6 @@ def register_all_models() -> None:
             ".qwen3vl_moe",
             "qwen3vl_moe_arch",
         ),
-        _LazyArch("QwenImagePipeline", ".qwen_image", "qwen_image_arch"),
         _LazyArch("ZImagePipeline", ".z_image_modulev3", "z_image_arch"),
     ]
 
@@ -552,6 +532,21 @@ def register_all_models() -> None:
 
         for arch in minimax_m3_architectures:
             PIPELINE_REGISTRY.register(arch)
+    except ModuleNotFoundError:
+        pass
+
+    # Optional: the private graph-API (legacy Module) architectures, selected
+    # only with `--no-prefer-module-v3`. Registered lazily like the entries
+    # above.
+    try:
+        from legacy_architectures import (  # type: ignore[import-not-found]
+            LAZY_ARCHITECTURES as legacy_lazy_architectures,
+        )
+
+        for name, module, symbol in legacy_lazy_architectures:
+            PIPELINE_REGISTRY._register_builtin_lazy(
+                name, module, symbol, package="legacy_architectures"
+            )
     except ModuleNotFoundError:
         pass
 

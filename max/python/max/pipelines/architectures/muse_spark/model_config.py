@@ -23,7 +23,6 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.quant_config import NVFP4_BLOCK_SIZE, QuantConfig
 from max.pipelines.architectures.muse_glimmer.model_config import (
     MuseGlimmerVisionConfig,
@@ -40,6 +39,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithVisionCache,
     ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.registration_runtime import (
@@ -52,7 +52,7 @@ from max.pipelines.modeling.config_enums import (
     supported_encoding_dtype,
 )
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from .mesh import bf16_dispatch, device_mesh, ep_config
@@ -83,7 +83,7 @@ def unpadded_vocab_size(pipeline_config: PipelineConfig) -> int:
     return len(tokenizer)
 
 
-def _rope_theta(hf_config: AutoConfig) -> float:
+def _rope_theta(hf_config: PreTrainedConfig) -> float:
     rope_params = hf_config.rope_parameters
     if rope_params.get("rope_type") != "default":
         raise ValueError(f"Rope parameters {rope_params} not supported")
@@ -209,8 +209,6 @@ class MuseSparkTextConfig(ArchConfigWithBoundedMaxSeqLen):
     kv_params: MultiKVCacheParams
     nvfp4: MuseSparkNVFP4 | None = None
     """``None`` for a bfloat16 checkpoint."""
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
     use_rope: list[bool] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -241,7 +239,7 @@ class MuseSparkTextConfig(ArchConfigWithBoundedMaxSeqLen):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -264,7 +262,7 @@ class MuseSparkTextConfig(ArchConfigWithBoundedMaxSeqLen):
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         max_seq_len: int,
         dtype: DType,
@@ -347,6 +345,7 @@ class MuseSparkConfig(
         "bfloat16",
         "float4_e2m1fnx2",
     }
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
 
     devices: list[DeviceRef]
     dtype: DType
@@ -404,7 +403,7 @@ class MuseSparkConfig(
 
     @classmethod
     def estimate_vision_cache_entry_bytes(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> int:
         """Bytes of one max-resolution image's embeddings."""
         hidden, dtype = cls.get_vision_cache_row_spec(huggingface_config)
@@ -412,14 +411,14 @@ class MuseSparkConfig(
 
     @classmethod
     def get_vision_cache_row_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> tuple[int, DType]:
         """One bfloat16 row of the text hidden size per merged image token."""
         return (huggingface_config.text_config.hidden_size, DType.bfloat16)
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -437,7 +436,7 @@ class MuseSparkConfig(
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """Bounds ``max_length`` by the text decoder's context."""
@@ -481,7 +480,7 @@ class MuseSparkConfig(
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         max_seq_len: int,
     ) -> Self:
@@ -546,12 +545,9 @@ class MuseSparkConfig(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> None:
         """Resolves the output modes for registration."""
-        del huggingface_config, state_dict
-        self.text_config = replace(
-            self.text_config, return_logits=outputs.return_logits
-        )
+        del huggingface_config, state_dict, outputs

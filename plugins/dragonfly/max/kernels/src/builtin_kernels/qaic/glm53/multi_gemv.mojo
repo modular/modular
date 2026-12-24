@@ -245,7 +245,9 @@ def glm53_multi_gemv[
                 var av = a_vtcm.unsafe_load[width=_LANES](k_off)
                 var bv = b_tile.unsafe_load[width=_LANES](u * K + k_off)
                 acc = fmac_sf_hf[DType.float16, _LANES](acc, av, bv)
-            out[j0 + u] = reduce_add(acc)[0].cast[DType.float16]()
+            out.unsafe_offset(j0 + u)[] = reduce_add(acc)[0].cast[
+                DType.float16
+            ]()
             u += 1
 
 
@@ -312,8 +314,8 @@ def _handle_off[G: Int]() -> Int:
 
 
 @always_inline
-def _vtcm_word(off: Int) -> Pointer[Int32, MutUntrackedOrigin]:
-    return Pointer[Int32, MutUntrackedOrigin](
+def _vtcm_word(off: Int) -> Pointer[Int32, MutUnsafeUntrackedOrigin]:
+    return Pointer[Int32, MutUnsafeUntrackedOrigin](
         unsafe_from_address=Int(qshim_get_base_vtcm_addr()) + off
     )
 
@@ -381,7 +383,7 @@ def _submit_tile[
     G: Int, NSEG: Int
 ](
     i: Int,
-    seq: Pointer[Int32, MutUntrackedOrigin],
+    seq: Pointer[Int32, MutUnsafeUntrackedOrigin],
     b: StaticTuple[F16Ptr, NSEG],
     rows: StaticTuple[Int, NSEG],
     cores: Int,
@@ -392,7 +394,7 @@ def _submit_tile[
     me: Int,
 ) -> UInt32:
     """The transfer of descriptor `i` of the stream's sequence."""
-    var tg = Int(seq[i])
+    var tg = Int(seq.unsafe_offset(i)[])
     var t = tg // _MAX_STREAM_TILES
     var g = tg % _MAX_STREAM_TILES
     var plan = _plan(rows, cores, wcore, t, tile_rows)
@@ -508,23 +510,23 @@ def glm53_resident_stream[
     for g in range(longest):
         comptime for t in range(NUM_COMPUTE_THREADS):
             if g < _plan(rows, cores, wcore, t, tile_rows).total_tiles:
-                seq[n] = Int32(t * _MAX_STREAM_TILES + g)
+                seq.unsafe_offset(n)[] = Int32(t * _MAX_STREAM_TILES + g)
                 n += 1
 
     for i in range(min(W, n)):
-        handles[i] = Int32(
+        handles.unsafe_offset(i)[] = Int32(
             _submit_tile[G](
                 i, seq, b, rows, cores, wcore, tile_rows, region, K, me
             )
         )
     for i in range(n):
-        _ = DMAOps.wait(UInt32(handles[i % W]))
+        _ = DMAOps.wait(UInt32(handles.unsafe_offset(i % W)[]))
         _syncht()
-        var t = Int(seq[i]) // _MAX_STREAM_TILES
+        var t = Int(seq.unsafe_offset(i)[]) // _MAX_STREAM_TILES
         var word = _vtcm_word(_counter_off[G](t))
         Atomic[Int32].store(word, Atomic[Int32].load(word) + 1)
         if i + W < n:
-            handles[i % W] = Int32(
+            handles.unsafe_offset(i % W)[] = Int32(
                 _submit_tile[G](
                     i + W, seq, b, rows, cores, wcore, tile_rows, region, K, me
                 )
@@ -632,7 +634,9 @@ def glm53_multi_gemv_resident[
                 var av = a_vtcm.unsafe_load[width=_LANES](k_off)
                 var bv = b_tile.unsafe_load[width=_LANES](u * K + k_off)
                 acc = fmac_sf_hf[DType.float16, _LANES](acc, av, bv)
-            out[j0 + u] = reduce_add(acc)[0].cast[DType.float16]()
+            out.unsafe_offset(j0 + u)[] = reduce_add(acc)[0].cast[
+                DType.float16
+            ]()
             u += 1
 
 

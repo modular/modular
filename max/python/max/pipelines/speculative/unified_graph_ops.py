@@ -372,7 +372,7 @@ def _gather_at_accepted(
 
 def apply_overlap_bitmask(
     pinned_bitmask: TensorValue | None,
-    wait_payload: BufferValue | None,
+    wait_payload: TensorValue | None,
     device_bitmask_scratch: BufferValue | None,
     *,
     num_steps: Dim,

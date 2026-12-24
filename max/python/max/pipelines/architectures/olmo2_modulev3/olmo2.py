@@ -18,7 +18,6 @@ import functools
 
 from max import functional as F
 from max.dtype import DType
-from max.graph import ops
 from max.nn import Module
 from max.nn.common_layers.kv_cache import per_device_caches
 from max.nn.common_layers.mlp import MLP
@@ -29,10 +28,15 @@ from max.nn.kv_cache import (
     PagedCacheValues,
 )
 from max.nn.linear import Linear
-from max.nn.outputs import ReturnLogits
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import Tensor
 
 from .layers.attention import Olmo2Attention
@@ -42,7 +46,7 @@ from .model_config import Olmo2Config
 
 
 class Olmo2TextModel(
-    Module[[Tensor, PagedCacheValues, Tensor, Tensor], ModuleV3Outputs]
+    Module[[Tensor, PagedCacheValues, LogitRowsArg, Tensor], TailOutputs]
 ):
     """The Olmo2 language model.
 
@@ -121,24 +125,23 @@ class Olmo2TextModel(
         self.n_heads = config.num_attention_heads
         self.layers = ModuleList(layers)
         self.kv_params = config.kv_params
-        self.return_logits = config.return_logits
         self.tie_word_embeddings = config.tie_word_embeddings
         self.embedding_multiplier = config.embedding_multiplier
 
     def _compute_logits(self, h: Tensor) -> Tensor:
         """Compute logits from hidden states, handling weight tying."""
         if self.tie_word_embeddings:
-            return F.cast(h @ self.embed_tokens.weight.T, DType.float32)
+            return h @ self.embed_tokens.weight.T
         assert self.lm_head is not None
-        return F.cast(self.lm_head(h), DType.float32)
+        return self.lm_head(h)
 
     def forward(
         self,
         tokens: Tensor,
         kv_collection: PagedCacheValues,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Runs the text model over the graph inputs."""
         h = self.embed_tokens(tokens)
 
@@ -154,45 +157,16 @@ class Olmo2TextModel(
                 input_row_offsets,
             )
 
-        # Compute logits based on return mode.
-        last_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        last_logits = self._compute_logits(self.norm(last_h))
-        logits = None
-        offsets = None
-
-        if self.return_logits == ReturnLogits.VARIABLE:
-            return_n_logits_range = ops.range(
-                return_n_logits[0],
-                0,
-                -1,
-                out_dim="return_n_logits_range",
-                device=h.device,
-                dtype=DType.int64,
-            )
-            offsets = (
-                F.unsqueeze(input_row_offsets[1:], -1) - return_n_logits_range
-            )
-            last_indices = F.reshape(offsets, shape=(-1,))
-            last_tokens = F.gather(h, last_indices, axis=0)
-            logits = self._compute_logits(self.norm(last_tokens))
-            offsets = ops.range(
-                0,
-                last_indices.shape[0] + return_n_logits[0],
-                return_n_logits[0],
-                out_dim="logit_offsets",
-                device=h.device,
-                dtype=DType.int64,
-            )
-        elif self.return_logits == ReturnLogits.ALL:
-            logits = self._compute_logits(self.norm(h))
-            offsets = input_row_offsets
-
-        return ModuleV3Outputs(
-            next_token_logits=last_logits, logits=logits, logit_offsets=offsets
+        return unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(()),
+            LogitsHead(norm=self.norm, project=self._compute_logits),
+            input_row_offsets=input_row_offsets,
         )
 
 
-class Olmo2(Module[[DecoderInputs], DecoderOutputs]):
+class Olmo2(Module[[RowDecoderInputs], TailOutputs]):
     """The Olmo2 decoder, registered for the ``DECODER`` role."""
 
     def __init__(self, config: Olmo2Config) -> None:
@@ -201,12 +175,12 @@ class Olmo2(Module[[DecoderInputs], DecoderOutputs]):
         self.config = config
         self.kv_params = config.kv_params
 
-    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
         """Unflattens the KV inputs, then runs the text model."""
         kv_collections = per_device_caches(self.kv_params, inputs.kv)
         return self.language_model(
             inputs.tokens,
             kv_collections[0],
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
         )

@@ -160,12 +160,12 @@ bool M_driver_context::untrackBuffer(void *ptr) {
   return true;
 }
 
-void M_driver_context::retireBuffer(void *ptr,
+bool M_driver_context::retireBuffer(void *ptr,
                                     std::vector<PendingWork> pending) {
   std::lock_guard<std::mutex> lock(mutex);
   auto it = allocations.find(reinterpret_cast<uint64_t>(ptr));
   if (it == allocations.end())
-    return;
+    return false;
   unindexLocked(it->second.get());
   if (pending.empty()) {
     makeNonResidentLocked(it->second.get());
@@ -178,6 +178,7 @@ void M_driver_context::retireBuffer(void *ptr,
   }
   allocations.erase(it);
   reapRetiredLocked();
+  return true;
 }
 
 std::vector<M_driver_context::PendingWork> M_driver_context::inFlightWork() {
@@ -307,8 +308,10 @@ M_driver_status_t M_driver_context::free(M_driver_memory_t memory) {
   if (memory->registeredHost != nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
   auto autoreleasePool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
-  if (memory->owning)
-    retireBuffer(memory->mBuffer->contents(), inFlightWork());
+  // Misses for a buffer allocated on another context.
+  if (memory->owning &&
+      !retireBuffer(memory->mBuffer->contents(), inFlightWork()))
+    return M_DRIVER_STATUS_BAD_MEMORY;
   delete memory;
   return M_DRIVER_STATUS_SUCCESS;
 }

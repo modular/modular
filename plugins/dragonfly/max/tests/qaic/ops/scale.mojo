@@ -29,7 +29,7 @@ def _scale_by_two_npu[
 ):
     """Scales each element by two: output[i] = input[i] * 2."""
     for i in range(Int(n)):
-        output_ptr[i] = input_ptr[i] * 2
+        output_ptr.unsafe_offset(i)[] = input_ptr.unsafe_offset(i)[] * 2
 
 
 @extensibility.register("qaic_scale_by_two", DRAGONFLY)

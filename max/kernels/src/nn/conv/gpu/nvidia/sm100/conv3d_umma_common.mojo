@@ -54,15 +54,14 @@ struct RingCursor[depth: Int](TrivialRegisterPassable):
         depth: Slots in the ring.
     """
 
-    var stage: Int32
+    var stage: Int32 = 0
     """The slot. A 32-bit index keeps the cursor on the warp-uniform integer
     datapath; a 64-bit one costs a carry chain per advance."""
-    var phase: UInt32
+    var phase: UInt32 = 0
 
     @always_inline
     def __init__(out self):
-        self.stage = 0
-        self.phase = 0
+        pass
 
     @always_inline
     def slot(self) -> Int:
@@ -164,7 +163,7 @@ def pack_filter_fcqrs_kernel[
     SrcEngine: TensorEngine,
 ](
     src: TileTensor[dtype, SrcLayoutType, src_origin, Engine=SrcEngine],
-    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    dst: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
 ):
     """Permutes a filter FCQRS `[F, C, Q*R*S]` to `[F, Q*R*S, C]`.
 
@@ -222,7 +221,7 @@ def pack_filter_qrscf_kernel[
     SrcEngine: TensorEngine,
 ](
     src: TileTensor[dtype, SrcLayoutType, src_origin, Engine=SrcEngine],
-    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    dst: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     reduction: Int32,
     outputs: Int32,
 ):

@@ -11,8 +11,7 @@
 # limitations under the License.
 ##===----------------------------------------------------------------------===##
 # 2x B200 recipe for DeepSeek-V4-Flash-0731 on ModuleV3, native fp8 linears
-# and fp4 routed experts, tensor parallel across both GPUs. The sizes match
-# the graph API recipe in deepseekV4/recipes.
+# and fp4 routed experts, tensor parallel across both GPUs.
 model:
   model_path: deepseek-ai/DeepSeek-V4-Flash-0731
   huggingface_model_revision: 7872f01b1d1fe23eabc4c98b48bffcef5a386062

@@ -31,7 +31,7 @@ from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.speculative import artifact_draft_window
 from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from ..speculators_common.draft_config import DSparkSpeculatorsDraftArchConfig
 from .dspark_muse_spark import MuseSparkDraftConfig, MuseSparkDSpark
@@ -130,7 +130,7 @@ class MuseSparkDSparkDraftArchConfig(DSparkSpeculatorsDraftArchConfig):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

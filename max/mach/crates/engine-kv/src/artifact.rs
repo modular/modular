@@ -26,11 +26,10 @@ use std::{
 use engine_core::{
     Dcp, Dtype, KVCacheConfig, KvAttn, KvError, KvQuant, KvStorage, LeafDeclKind, LeafId,
     PageCaching,
-    config::{DispatchMetadataSchema, PartitionPolicy},
+    config::DispatchMetadataSchema,
     pipeline_artifact::{
         CacheDispatch, ContextParallel, FixedKv, KVCache, KVCacheLayout, KVCacheQuantization,
-        KVPoolGroup, KVPoolLeaf, MHAKVCache, MLAKVCache, RecurrentStateCache, RegionCheckpoint,
-        SparseKvForm,
+        KVPoolGroup, KVPoolLeaf, MHAKVCache, RecurrentStateCache, RegionCheckpoint,
     },
 };
 use smallvec::SmallVec;
@@ -251,11 +250,6 @@ pub fn derive_layout(
     let mut groups = Vec::new();
     // Every group of a cache resolves the cache's one dispatch.
     let mut dispatch = Vec::new();
-    // An index cache changes how `groups` sizes the latent cache.
-    let msa_layout = layout
-        .caches
-        .iter()
-        .any(|cache| matches!(cache, KVCache::MsaIndex(_)));
     // Per cache, whether its leaves are replicated across TP, as its groups
     // answer it. A recurrent state is not.
     let mut replicated = Vec::with_capacity(layout.caches.len());
@@ -264,8 +258,8 @@ pub fn derive_layout(
             replicated.push(false);
             continue;
         };
-        attention.validate_mha_geometry(devices)?;
-        let of_cache = attention.groups(layout.page_size, page_size, devices, msa_layout)?;
+        attention.validate_index_heads()?;
+        let of_cache = attention.groups(layout.page_size, page_size, devices)?;
         replicated.push(
             of_cache
                 .first()
@@ -329,7 +323,6 @@ pub fn derive_layout(
     };
     let attention = AttentionGeometry {
         groups,
-        tp_degree: devices,
         drafts: drafts(layout, bounds.draft_query_len)?,
         kernel: KernelDispatch::new(dispatch),
     };
@@ -690,26 +683,6 @@ fn views(layout: &KVCacheLayout, devices: usize) -> Result<Vec<View>, KvError> {
     Ok(views)
 }
 
-/// Whether `cache`'s decode sizes its own split-K and reads no host count,
-/// so its record carries [`PartitionPolicy::SelfSized`] and keys on the
-/// batch size alone: sparse MLA over an FP8 cache of any form but NVFP4,
-/// which MAX dispatches to `attention.mla.graph.decode.paged.fp8.sparse`,
-/// or over a BF16 cache of plain form. Each op sizes the split itself on AMD
-/// and caps it by the top-k mask on SM100 (`_amd_sparse_decode_partitions`).
-/// An indexer cache records its MLA cache's form and follows it. An export
-/// older than `sparse_kv_form` keeps the host count.
-fn sparse_decode_self_sized(cache: &MLAKVCache) -> bool {
-    cache.sparse_indices_stride.is_some()
-        && match cache.dtype.as_str() {
-            "float8_e4m3fn" | "float8_e4m3fnuz" => matches!(
-                cache.sparse_kv_form,
-                Some(SparseKvForm::Plain | SparseKvForm::ScaledFp8)
-            ),
-            "bfloat16" => cache.sparse_kv_form == Some(SparseKvForm::Plain),
-            _ => false,
-        }
-}
-
 /// An attention cache's record, MHA's (`MiniMax` Sparse Attention's among
 /// them) or MLA's, as MAX's `KVCacheParams` reads it to lay out its pages.
 struct Attention<'a> {
@@ -740,41 +713,26 @@ struct Attention<'a> {
 enum Heads {
     /// MHA's `n_kv_heads` across every device, each device holding one when
     /// there are fewer heads than devices and `replicated` allows it.
-    Kv {
-        n_kv_heads: usize,
-        replicated: bool,
-        num_q_heads: Option<usize>,
-        mask_window: Option<usize>,
-    },
+    Kv { n_kv_heads: usize, replicated: bool },
     /// The `MiniMax` Sparse Attention indexer's one key head, which every
     /// device holds whole (MAX's `MSAIndexKVCacheParams`). `n_kv_heads` is
     /// the record's count, which must be that one head.
     IndexKey { n_kv_heads: usize },
     /// MLA's one latent row, which every device holds whole, and the query
-    /// heads across every device that read it. `self_sized` when its decode
-    /// sizes its own split-K ([`sparse_decode_self_sized`]).
-    Latent {
-        num_q_heads: usize,
-        self_sized: bool,
-    },
+    /// heads across every device that read it.
+    Latent { num_q_heads: usize },
 }
 
 impl<'a> Attention<'a> {
     /// `cache`'s record, or `None` for a cache that is not paged attention.
     fn of(cache: &'a KVCache) -> Option<Self> {
-        let kv = |cache: &MHAKVCache, num_q_heads, mask_window| Heads::Kv {
-            num_q_heads,
-            mask_window,
+        let kv = |cache: &MHAKVCache| Heads::Kv {
             n_kv_heads: cache.n_kv_heads,
             replicated: cache.allow_kv_head_replication,
         };
         Some(match cache {
-            KVCache::Mha(cache) => Self::mha(
-                cache,
-                kv(cache, cache.num_q_heads, cache.attention_mask_window),
-                false,
-            ),
-            KVCache::Msa(cache) => Self::mha(cache, kv(cache, None, None), true),
+            KVCache::Mha(cache) => Self::mha(cache, kv(cache), false),
+            KVCache::Msa(cache) => Self::mha(cache, kv(cache), true),
             KVCache::MsaIndex(cache) => Self::mha(
                 cache,
                 Heads::IndexKey {
@@ -797,7 +755,6 @@ impl<'a> Attention<'a> {
                 leaves: &cache.leaves,
                 heads: Heads::Latent {
                     num_q_heads: cache.num_q_heads,
-                    self_sized: sparse_decode_self_sized(cache),
                 },
                 msa_attn_key: false,
                 context_parallel: cache.context_parallel,
@@ -899,57 +856,18 @@ impl<'a> Attention<'a> {
         }
     }
 
-    fn validate_mha_geometry(&self, devices: usize) -> Result<(), KvError> {
-        let name = self.name;
-        let (n_kv_heads, num_q_heads, mask_window) = match self.heads {
-            Heads::Kv {
-                n_kv_heads,
-                num_q_heads,
-                mask_window,
-                ..
-            } => (n_kv_heads, num_q_heads, mask_window),
-            // A replicated leaf is stored as one device's shard and broadcast,
-            // which is only every device's bytes when there is one head.
-            Heads::IndexKey { n_kv_heads } if n_kv_heads != 1 => {
-                return Err(refusal(&format!(
-                    "its {name} index cache records {n_kv_heads} key heads, but every \
-                     device holds one key head whole"
-                )));
-            }
-            Heads::IndexKey { .. } | Heads::Latent { .. } => return Ok(()),
-        };
-        let Some(q_heads) = num_q_heads else {
-            if mask_window.is_some() {
-                return Err(refusal(&format!(
-                    "its {name} cache has a mask window without query heads"
-                )));
-            }
-            return Ok(());
-        };
-        if mask_window == Some(0) {
-            return Err(refusal(&format!("its {name} cache has a zero mask window")));
+    /// Refuses an index cache of more than one key head: a replicated leaf
+    /// is stored as one device's shard and broadcast, which is only every
+    /// device's bytes when there is one head.
+    fn validate_index_heads(&self) -> Result<(), KvError> {
+        match self.heads {
+            Heads::IndexKey { n_kv_heads } if n_kv_heads != 1 => Err(refusal(&format!(
+                "its {} index cache records {n_kv_heads} key heads, but every device holds \
+                 one key head whole",
+                self.name
+            ))),
+            _ => Ok(()),
         }
-        // The capture key sizes the split by the mask window alone.
-        if self.window_size.is_some() && mask_window.is_none() {
-            return Err(refusal(&format!(
-                "its {name} cache has query heads and a storage window but no mask window"
-            )));
-        }
-        if n_kv_heads == 0 {
-            return Err(refusal(&format!("its {name} cache has zero KV heads")));
-        }
-        if q_heads == 0 || !q_heads.is_multiple_of(devices) {
-            return Err(refusal(&format!(
-                "its {name} cache cannot shard {q_heads} query heads over {devices} devices"
-            )));
-        }
-        let local_kv = self.n_kv_heads_per_device(devices)?;
-        if !(q_heads / devices).is_multiple_of(local_kv) {
-            return Err(refusal(&format!(
-                "its {name} cache cannot group {q_heads} query heads over {devices} devices with {local_kv} local KV heads each"
-            )));
-        }
-        Ok(())
     }
 
     /// MAX's `storage_head_dim`: a row's width in elements of its dtype, two
@@ -980,7 +898,6 @@ impl<'a> Attention<'a> {
         device_page: usize,
         page_size: usize,
         devices: usize,
-        msa_layout: bool,
     ) -> Result<Vec<KVCacheConfig>, KvError> {
         let refuse = |why: &str| self.refuse(why);
         if self.slots_per_page == 0 || !device_page.is_multiple_of(self.slots_per_page) {
@@ -1049,7 +966,7 @@ impl<'a> Attention<'a> {
         values
             .validate_for_page_size(page_size)
             .map_err(|e| refuse(&format!("cannot page its split positions: {e}")))?;
-        self.apply_heads(&mut values, devices, msa_layout)?;
+        self.apply_heads(&mut values, devices)?;
         if self.msa_attn_key {
             values.dispatch_metadata = DispatchMetadataSchema::device_batch_cache_length();
         }
@@ -1072,58 +989,28 @@ impl<'a> Attention<'a> {
         Ok([values].into_iter().chain(scales).collect())
     }
 
-    /// The head fields of `values` its head kind decides: an MHA record's
-    /// query heads and window, an MSA index key's mark, or an MLA latent's
-    /// dispatch record, which refuses a split its devices cannot serve.
-    fn apply_heads(
-        &self,
-        values: &mut KVCacheConfig,
-        devices: usize,
-        msa_layout: bool,
-    ) -> Result<(), KvError> {
+    /// The head fields of `values` its head kind decides: an MHA record's KV
+    /// heads, an MSA index key's mark, or an MLA latent's dispatch record,
+    /// which refuses a split its devices cannot serve.
+    fn apply_heads(&self, values: &mut KVCacheConfig, devices: usize) -> Result<(), KvError> {
         let refuse = |why: &str| self.refuse(why);
         match self.heads {
-            Heads::Kv {
-                n_kv_heads,
-                num_q_heads,
-                mask_window,
-                ..
-            } => {
-                // `validate_mha_geometry` refused zero query heads or a zero
-                // mask window.
-                values.attn = KvAttn::Mha {
-                    q_heads: num_q_heads.and_then(NonZeroUsize::new),
-                    mask_window: mask_window.and_then(NonZeroUsize::new),
-                };
+            Heads::Kv { n_kv_heads, .. } => {
+                values.attn = KvAttn::Mha;
                 values.num_kv_heads = n_kv_heads;
-                // MAX's `resolve_attn_key`: a split row's decode kernel
-                // launches exactly the record's count, which MAX takes from
-                // `mha_split_kv_decode_num_partitions`.
-                if self.split_v_head_dim().is_some() {
-                    values.dispatch_metadata.partition_policy = PartitionPolicy::Ladder512;
-                }
             }
             Heads::IndexKey { .. } => values.attn = KvAttn::MsaIndex,
-            Heads::Latent {
-                num_q_heads,
-                self_sized,
-            } => {
+            Heads::Latent { num_q_heads } => {
+                if num_q_heads == 0 {
+                    return Err(refuse("has zero query heads"));
+                }
                 if !num_q_heads.is_multiple_of(devices) {
                     return Err(refuse(&format!(
                         "splits {num_q_heads} query heads unevenly over {devices} devices"
                     )));
                 }
-                values.attn = KvAttn::Mla {
-                    q_heads: NonZeroUsize::new(num_q_heads)
-                        .ok_or_else(|| refuse("has zero query heads"))?,
-                };
+                values.attn = KvAttn::Mla;
                 values.dispatch_metadata = DispatchMetadataSchema::mla();
-                // An MSA layout's latent cache is attended by
-                // `m3p.sparse_attention`, which sizes its own split whatever
-                // the export's sparse fields say.
-                if self_sized || msa_layout {
-                    values.dispatch_metadata.partition_policy = PartitionPolicy::SelfSized;
-                }
             }
         }
         Ok(())
@@ -1568,7 +1455,7 @@ mod tests {
             image_row_bytes: None,
             draft_query_len: 0,
         };
-        UnifiedKvCache::from_layout(&layout, &bounds, 64 << 20, 148)
+        UnifiedKvCache::from_layout(&layout, &bounds, 64 << 20)
     }
 
     /// A full cache beside a 256-token window cache whose leaf sets each of
@@ -1598,7 +1485,7 @@ mod tests {
             image_row_bytes: None,
             draft_query_len: 0,
         };
-        UnifiedKvCache::from_layout(&layout, &bounds, 64 << 20, 148)
+        UnifiedKvCache::from_layout(&layout, &bounds, 64 << 20)
     }
 
     /// A request-private window rebuilds its pages on a hit, so a hit replays
@@ -1711,7 +1598,7 @@ mod tests {
                 image_row_bytes: None,
                 draft_query_len: 0,
             };
-            let err = UnifiedKvCache::from_layout(&layout, &bounds, 64 << 20, 148)
+            let err = UnifiedKvCache::from_layout(&layout, &bounds, 64 << 20)
                 .err()
                 .expect("a private or replayed full leaf");
             assert!(
@@ -1740,7 +1627,7 @@ mod tests {
             image_row_bytes: None,
             draft_query_len: 0,
         };
-        let cache = UnifiedKvCache::from_layout(&layout, &bounds, 64 << 20, 148).expect("cache");
+        let cache = UnifiedKvCache::from_layout(&layout, &bounds, 64 << 20).expect("cache");
         let flags: Vec<_> = (cache.plan().leaves.iter())
             .map(|leaf| (leaf.name, leaf.class.sparse_offload()))
             .collect();
@@ -1775,7 +1662,7 @@ mod tests {
             image_row_bytes: None,
             draft_query_len: 0,
         };
-        let err = UnifiedKvCache::from_layout(&layout, &bounds, 64 << 20, 148)
+        let err = UnifiedKvCache::from_layout(&layout, &bounds, 64 << 20)
             .err()
             .expect("a sparse window");
         assert!(
@@ -1835,7 +1722,6 @@ mod tests {
             ]
         );
         let attention = cache.attention().expect("attention");
-        assert_eq!(attention.tp_degree, 1);
         assert_eq!(
             (
                 attention.groups[0].num_kv_heads,
@@ -1996,10 +1882,6 @@ mod tests {
         assert_eq!(derived.leaves[0].tail, [1, 2, 128, 2, 320]);
         let group = &attention.groups[0];
         assert_eq!((group.arity, group.head_dim), (1, 320));
-        assert_eq!(
-            group.dispatch_metadata.partition_policy,
-            PartitionPolicy::Ladder512
-        );
     }
 
     /// A scratch cache (a compressor ring) is per-request state a decode
@@ -2301,11 +2183,9 @@ mod tests {
             image_row_bytes: None,
             draft_query_len: 0,
         };
-        let (derived, attention) = derive_layout(&layout, &bounds).expect("derived");
+        let (derived, _) = derive_layout(&layout, &bounds).expect("derived");
         assert_eq!((derived.replicas, derived.spec.dp_degree), (2, 2));
         assert_eq!(derived.leaves[0].tail, [1, 3, 128, 1, 576]);
-        assert_eq!(attention.tp_degree, 2);
-        assert_eq!(attention.groups[0].q_heads_per_device(2), Some(32));
         let group = 0;
         let record = |device| {
             [
@@ -2395,67 +2275,6 @@ mod tests {
                 KvInput::MixedStepSplit { group, device },
             ]
         );
-    }
-
-    /// A sparse MLA cache stored in FP8, or in BF16 of plain form, decodes at
-    /// a split the kernel sizes itself, so its record keys on the batch size
-    /// alone; its scales group follows. An NVFP4 form, dense MLA, or an export
-    /// that records no form keeps the host count.
-    #[test]
-    fn a_sparse_fp8_or_bf16_mla_cache_sizes_its_own_split() {
-        let derive = |dtype: &str, stride: Option<usize>, form: Option<&str>| {
-            let bytes_per_element = if dtype == "bfloat16" { 2 } else { 1 };
-            let layout: KVCacheLayout = serde_json::from_value(serde_json::json!({
-                "page_size": 128,
-                "caches": [{"kind": "mla", "name": "mla", "dtype": dtype,
-                    "num_layers": 2, "num_q_heads": 64, "head_dim": 576, "v_head_dim": null,
-                    "window_size": null, "slots_per_page": 128,
-                    "sparse_indices_stride": stride, "sparse_kv_form": form,
-                    "stride_alignment": null, "scratch": false,
-                    "kvcache_quant_config": null,
-                    "speculative_method": null, "num_draft_tokens": 0,
-                    "leaves": [{"leaf_id": "mla.full_group", "group": "full",
-                        "window_size": null, "bytes_per_page": 2 * 128 * 576 * bytes_per_element,
-                        "stride_alignment": null}]}]
-            }))
-            .expect("layout");
-            let bounds = LayoutBounds {
-                n_devices: 1,
-                data_parallel_degree: 1,
-                max_seq_len: 1024,
-                max_batch_size: 8,
-                prefix_caching: true,
-                image_row_bytes: None,
-                draft_query_len: 0,
-            };
-            let (_, attention) = derive_layout(&layout, &bounds).expect("derived");
-            attention.groups[0].dispatch_metadata.partition_policy
-        };
-        assert_eq!(
-            derive("float8_e4m3fn", Some(2048), Some("plain")),
-            PartitionPolicy::SelfSized
-        );
-        assert_eq!(
-            derive("float8_e4m3fn", Some(2048), Some("scaled_fp8")),
-            PartitionPolicy::SelfSized
-        );
-        assert_eq!(
-            derive("bfloat16", Some(2048), Some("plain")),
-            PartitionPolicy::SelfSized
-        );
-        for (dtype, stride, form) in [
-            ("float8_e4m3fn", Some(2048), Some("nvfp4")),
-            ("float8_e4m3fn", Some(2048), None),
-            ("float8_e4m3fn", None, None),
-            ("bfloat16", Some(2048), None),
-            ("bfloat16", None, Some("plain")),
-        ] {
-            assert_eq!(
-                derive(dtype, stride, form),
-                PartitionPolicy::Legacy,
-                "{dtype} {stride:?} {form:?}"
-            );
-        }
     }
 
     /// GLM's packed NVFP4 latent stores two E2M1 elements a byte before its
@@ -2560,60 +2379,6 @@ mod tests {
         assert!(values.is_packed_fp4() && scales.quant == KvQuant::Scales);
     }
 
-    /// An `mla` cache beside an `msa_index` cache, with neither sparse field
-    /// set, is `SelfSized`.
-    #[test]
-    fn an_msa_layout_sizes_its_mla_cache_itself() {
-        let leaf = |id: &str, bytes: usize| {
-            serde_json::json!({"leaf_id": id, "group": "full", "window_size": null,
-                "bytes_per_page": bytes, "stride_alignment": null})
-        };
-        let layout: KVCacheLayout = serde_json::from_value(serde_json::json!({
-            "page_size": 128,
-            "caches": [
-                {"kind": "mla", "name": "main", "dtype": "float8_e4m3fn",
-                    "num_layers": 17, "num_q_heads": 128, "head_dim": 576,
-                    "v_head_dim": null, "window_size": null, "slots_per_page": 128,
-                    "sparse_indices_stride": null, "sparse_kv_form": null,
-                    "stride_alignment": null, "scratch": false,
-                    "kvcache_quant_config": null, "speculative_method": null,
-                    "num_draft_tokens": 0,
-                    "leaves": [leaf("main.full_group", 17 * 128 * 576)]},
-                {"kind": "msa_index", "name": "index", "dtype": "uint8",
-                    "num_layers": 17, "n_kv_heads": 1, "head_dim": 128,
-                    "v_head_dim": null, "window_size": null, "slots_per_page": 32,
-                    "allow_kv_head_replication": false, "stride_alignment": null,
-                    "scratch": false,
-                    "kvcache_quant_config": {"scale_dtype": "uint8",
-                        "quantization_granularity": 16, "fp8_tail_dim": 0},
-                    "speculative_method": null, "num_draft_tokens": 0,
-                    "leaves": [leaf("index.full_group", 17 * 32 * 64),
-                        leaf("index.full_group/scales", 17 * 32 * 8)]}
-            ]
-        }))
-        .expect("layout");
-        let bounds = LayoutBounds {
-            n_devices: 1,
-            data_parallel_degree: 1,
-            max_seq_len: 1024,
-            max_batch_size: 8,
-            prefix_caching: true,
-            image_row_bytes: None,
-            draft_query_len: 0,
-        };
-        let (_, attention) = derive_layout(&layout, &bounds).expect("derived");
-        let main = &attention.groups[0];
-        assert_eq!(main.num_q_heads(), Some(128));
-        assert_eq!(
-            main.dispatch_metadata.partition_policy,
-            PartitionPolicy::SelfSized
-        );
-        assert_eq!(
-            crate::dispatch::num_partitions_for(main, 1, 148, 4, 4096, 1),
-            1
-        );
-    }
-
     /// GLM-5.3 NVFP4's latent and indexer caches, each split by position
     /// across DCP groups of its `degree` ranks, one position each.
     fn dcp_layout(degree: Option<usize>, indexer_degree: Option<usize>) -> KVCacheLayout {
@@ -2677,7 +2442,6 @@ mod tests {
         for group in &attention.groups {
             assert_eq!((group.dcp().size(), group.dcp().interleave()), (4, 1));
             assert_eq!(group.slots_per_page(512), 128);
-            assert_eq!(group.q_heads_per_device(8), Some(32));
         }
     }
 
@@ -2892,13 +2656,12 @@ mod tests {
         assert_eq!(emb.class.binding(), LeafBinding::Unbound);
         let dev = derived.leaves.last().expect("its device side");
         assert_eq!((dev.dtype, dev.page_bytes), (Dtype::Uint8, 128 * 10_240));
-        let cache = UnifiedKvCache::from_layout(&layout, &bounds(Some(10_240)), 1 << 30, 148)
-            .expect("cache");
+        let cache =
+            UnifiedKvCache::from_layout(&layout, &bounds(Some(10_240)), 1 << 30).expect("cache");
         let image = cache.image_layout().expect("the leaf's layout");
         assert_eq!(image.devices, 1);
         assert_eq!(cache.leaf_bindings()[image.leaf.index()].name, "img.embed");
-        let cache =
-            UnifiedKvCache::from_layout(&layout, &bounds(None), 1 << 30, 148).expect("cache");
+        let cache = UnifiedKvCache::from_layout(&layout, &bounds(None), 1 << 30).expect("cache");
         assert_eq!(cache.image_layout(), None);
 
         // Two devices of a replica each hold half a page's rows.
@@ -3080,7 +2843,7 @@ mod tests {
             draft_query_len: 0,
         };
         // As the boot builds a fixed pool, short of allocating it.
-        let pool = UnifiedKvCache::from_layout_fixed(&layout, &bounds, &fixed, 148).expect("pool");
+        let pool = UnifiedKvCache::from_layout_fixed(&layout, &bounds, &fixed).expect("pool");
         let plan = pool.plan();
         assert_eq!(plan.pool_bytes(), Some(count("pool_bytes")));
         let widths: Vec<_> = fixed.widths.values().copied().collect();
@@ -3136,7 +2899,7 @@ mod tests {
         let (layout, bounds) = mha_layout();
         let mut rt = engine_core::test_util::FakeBridge::new();
         rt.set_growable_page_bytes(&[PAGE]);
-        let stand = UnifiedKvCache::growable_stand_in_from_layout(&layout, &bounds, 64 << 20, 148)
+        let stand = UnifiedKvCache::growable_stand_in_from_layout(&layout, &bounds, 64 << 20)
             .expect("stand-in");
         assert!(stand.is_growable() && stand.is_stand_in());
         stand.allocate(&mut rt).expect("reserved arena");
@@ -3189,7 +2952,7 @@ mod tests {
         let (layout, mut bounds) = mha_layout();
         bounds.max_seq_len = 1 << 16;
         let stand =
-            UnifiedKvCache::stand_in_from_layout(&layout, &bounds, 1 << 30, 148).expect("stand-in");
+            UnifiedKvCache::stand_in_from_layout(&layout, &bounds, 1 << 30).expect("stand-in");
         assert_eq!(
             stand.plan().max_seq_len,
             1 << 16,
@@ -3202,7 +2965,7 @@ mod tests {
         assert!(plan.max_seq_len < 1 << 16, "{}", plan.max_seq_len);
         assert_eq!(plan.max_seq_len % plan.page_size, 0);
         assert_eq!(sized.lut_width(), stand.lut_width());
-        assert!(UnifiedKvCache::from_layout(&layout, &bounds, short, 148).is_err());
+        assert!(UnifiedKvCache::from_layout(&layout, &bounds, short).is_err());
     }
 
     /// Only a reserved stand-in grows in place.
@@ -3210,8 +2973,8 @@ mod tests {
     fn a_plain_stand_in_is_not_sized_in_place() {
         let (layout, bounds) = mha_layout();
         let mut rt = engine_core::test_util::FakeBridge::new();
-        let stand = UnifiedKvCache::stand_in_from_layout(&layout, &bounds, 64 << 20, 148)
-            .expect("stand-in");
+        let stand =
+            UnifiedKvCache::stand_in_from_layout(&layout, &bounds, 64 << 20).expect("stand-in");
         stand.allocate(&mut rt).expect("arena");
         // SAFETY: nothing borrows the stand-in's arena or is in flight.
         let Err(err) = (unsafe { stand.sized_in_place(&mut rt, 16 << 20, false) }) else {
@@ -3238,7 +3001,7 @@ mod tests {
             image_row_bytes,
             draft_query_len: 0,
         };
-        UnifiedKvCache::from_layout(&layout, &bounds, 1 << 40, 148).expect("plans")
+        UnifiedKvCache::from_layout(&layout, &bounds, 1 << 40).expect("plans")
     }
 
     /// The embedding leaf takes its stride from the huge page the other

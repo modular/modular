@@ -118,7 +118,7 @@ struct Softmax[
     comptime RowMaxTensorType = TileTensor[
         Self.dtype,
         type_of(Self.row_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
 
@@ -134,7 +134,7 @@ struct Softmax[
     comptime ScoreFragTensorType = TileTensor[
         Self.dtype,
         type_of(Self.score_frag_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
 

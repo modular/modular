@@ -52,9 +52,9 @@ def test_qaic_closure_padded_captures() raises:
     # This list's last use is an async copy; keep it alive past the sync.
     _ = sentinel^
 
-    var ptr1 = buf1.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var ptr1 = buf1.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     var marker: UInt8 = UInt8(0xAB)
-    var ptr2 = buf2.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var ptr2 = buf2.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
     # Captures order matters: pointer, byte, pointer surfaces alignment
     # divergence between host (8B) and device (4B) pointer alignment.

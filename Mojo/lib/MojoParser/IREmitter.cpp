@@ -60,9 +60,10 @@ void IREmitter::emitCallControlFlow(Operation &call, FuncType signature,
 
   // If the call is not throwing or returning, then we don't need to emit any
   // special control flow.
-  bool neverReturns = sugarIsa<NeverType>(signature.getUserResultType());
+  bool neverReturns =
+      ASTType(signature.getUserResultType()).isUninhabited(shared);
   if (!signature.isThrows() ||
-      sugarIsa<NeverType>(signature.getUserThrownType())) {
+      ASTType(signature.getUserThrownType()).isUninhabited(shared)) {
     if (!neverReturns)
       return;
 
@@ -490,15 +491,14 @@ LValue IREmitter::emitLValue(ASTExprAnd<AnyValue> value, ExprDest &dest) {
 
 /// This verifies that the specified PValue can be materialized to a runtime
 /// value, emits an error if it cannot.
-static LogicalResult emitErrorIfUnmaterializableValue(IREmitter &emitter,
-                                                      ASTExprAnd<PValue> value,
-                                                      ExprContext context) {
+LogicalResult IREmitter::checkMaterializableValue(ASTExprAnd<PValue> value,
+                                                  ExprContext context) {
   TypedAttr attr = value.ir.get();
   // We cannot emit types as values yet.
   if (LIT::isTypeExpr(attr) && !isa<ModuleAttr>(attr)) {
     const ExprNode *expr = value.expr;
-    MojoInflightDiag diag = emitter.emitError(
-        expr->getLoc(), "dynamic type values not permitted yet");
+    MojoInflightDiag diag =
+        emitError(expr->getLoc(), "dynamic type values not permitted yet");
     if (context == EC_VarInit)
       diag << "; try creating a 'comptime' instead of a 'var'";
     else if (context == EC_CallArgValue)
@@ -510,10 +510,10 @@ static LogicalResult emitErrorIfUnmaterializableValue(IREmitter &emitter,
   // We cannot emit a value that contains an origin in its type (e.g. a
   // StringSpan or Pointer) because the origin will be incorrect -
   // referring to immortal compile-time memory.
-  if (ASTType(attr.getType()).containsUnmaterializableOrigins(emitter.shared)) {
+  if (ASTType(attr.getType()).containsUnmaterializableOrigins(shared)) {
     const ExprNode *expr = value.expr;
-    auto diag = emitter.emitError(
-        expr->getLoc(), "cannot materialize compile-time value of type ");
+    auto diag = emitError(expr->getLoc(),
+                          "cannot materialize compile-time value of type ");
     diag << ASTType(attr.getType()) << " to a runtime value"
          << expr->getRange();
     diag.attachNote(expr->getLoc())
@@ -538,7 +538,7 @@ SRValue IREmitter::emitPValueToSRValue(ASTExprAnd<PValue> value,
 
   // Diagnose issues about types that cannot be comptime -> runtime
   // materialized.
-  if (failed(emitErrorIfUnmaterializableValue(*this, value, context)))
+  if (failed(checkMaterializableValue(value, context)))
     return {};
 
   Location location = expr->getLocation(*this);
@@ -2073,11 +2073,8 @@ CValue IREmitter::emitInt(ASTExprAnd<AnyValue> indexValue, ExprDest &dest) {
   if (PValue pval = simdValue.getIfPValue()) {
     if (auto intAttr = dyn_cast<IntegerAttr>(pval.get())) {
       if (intAttr.getType().isIndex()) {
-        MLIRContext *ctx = getContext();
-        simdValue = PValue{SIMDAttr::get(
-            DTypeValue(intAttr.getInt(), KGENDType::index),
-            SIMDType::get(
-                /*size=*/1, DTypeConstantAttr::get(ctx, KGENDType::index)))};
+        simdValue =
+            PValue{SIMDAttr::getScalarIndex(getContext(), intAttr.getInt())};
       }
     }
   }
@@ -2996,7 +2993,8 @@ IREmitter::bindParamsToClosureTraitFromSig(FnTypeGeneratorType sig,
       ctx, sig.getFnOriginMetadata().getNumImplicitOriginDecls() + 1,
       sig.getFnOriginMetadata().getCaptureOrigins(),
       sig.getFnOriginMetadata().getDefinesInteriorOrigins(),
-      sig.getFnOriginMetadata().getNestedOriginAccess(), accessSets);
+      shifter.replace(sig.getFnOriginMetadata().getNestedOriginAccessExpr()),
+      accessSets);
   SmallVector<ArgConvention> argConventions;
   // FIXME:(MOCO-4812): this should not be an ImmMem unconditionally.
   argConventions.push_back(ArgConvention::ImmMem);
@@ -3056,10 +3054,11 @@ IREmitter::stripSelfFromClosureSig(FnTypeGeneratorType sigWithSelf) {
       FunctionType::get(ctx, shifter.replace(body.getArguments().drop_front()),
                         shifter.replace(body.getResults())),
       sigWithSelf.getArgConventions().drop_front(), sigWithSelf.getFnEffects(),
-      FnOriginMetadataAttr::get(ctx, originData.getNumImplicitOriginDecls() - 1,
-                                originData.getCaptureOrigins(),
-                                originData.getDefinesInteriorOrigins(),
-                                originData.getNestedOriginAccess(), accessSets),
+      FnOriginMetadataAttr::get(
+          ctx, originData.getNumImplicitOriginDecls() - 1,
+          originData.getCaptureOrigins(),
+          originData.getDefinesInteriorOrigins(),
+          shifter.replace(originData.getNestedOriginAccessExpr()), accessSets),
       dropFrontPog(sigWithSelf.getParamListAttrs()),
       dropFrontPog(sigWithSelf.getArgListAttrs()));
 }

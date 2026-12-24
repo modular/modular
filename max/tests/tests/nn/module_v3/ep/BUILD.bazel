@@ -49,7 +49,7 @@ modular_py_test(
         "//max/contrib/python/max_contrib/architectures/gemma3",
         "//max/contrib/python/max_contrib/architectures/qwen3",
         "//max/tests/integration/architectures/beam_modulev3:py_srcs",
-        "//max/tests/integration/architectures/deepseekV3_2:py_srcs",
+        "//max/tests/integration/architectures/deepseekV3_2_modulev3:py_srcs",
         "//max/tests/integration/architectures/deepseekV3_common:py_srcs",
         "//max/tests/integration/architectures/deepseekV41:py_srcs",
         "//max/tests/integration/architectures/deepseekV41/assembly:py_srcs",

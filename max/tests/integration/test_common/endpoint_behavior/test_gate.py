@@ -98,6 +98,15 @@ def test_interval_says_on_which_side_a_number_is(
     assert Interval.parse(text).side(value) == side
 
 
+@pytest.mark.parametrize("value", [2**53 + 1, -(2**53 + 1), 10**400])
+def test_exact_integer_pin_distinguishes_neighbors(value: int) -> None:
+    assert check_value(ResultType.NUMBER, value) is None
+    pin = Interval.parse(f"[{value}, {value}]")
+    assert pin.side(value) is None
+    assert pin.side(value - 1) == "below"
+    assert pin.side(value + 1) == "above"
+
+
 @pytest.mark.parametrize(
     ("result_type", "expect", "written"),
     [
@@ -180,7 +189,7 @@ def test_value_must_be_a_value_of_its_type(
         (ResultType.VERDICT, True, True, Judgement(Outcome.MATCH)),
         (ResultType.VERDICT, False, False, Judgement(Outcome.MATCH)),
         (ResultType.VERDICT, False, True, Judgement(Outcome.MISMATCH)),
-        (ResultType.VERDICT, "any", False, Judgement(Outcome.MATCH)),
+        (ResultType.VERDICT, "any", False, Judgement(Outcome.OBSERVE_ONLY)),
         (ResultType.NUMBER, "[0.95, 1]", 1, Judgement(Outcome.MATCH)),
         (
             ResultType.NUMBER,
@@ -194,7 +203,7 @@ def test_value_must_be_a_value_of_its_type(
             200,
             Judgement(Outcome.MISMATCH, "above"),
         ),
-        (ResultType.NUMBER, "any", -7, Judgement(Outcome.MATCH)),
+        (ResultType.NUMBER, "any", -7, Judgement(Outcome.OBSERVE_ONLY)),
         (
             ResultType.CATEGORY,
             {"one_of": ["rejected", "truncated"]},
@@ -207,7 +216,24 @@ def test_value_must_be_a_value_of_its_type(
             "accepted",
             Judgement(Outcome.MISMATCH),
         ),
-        (ResultType.CATEGORY, "any", "accepted", Judgement(Outcome.MATCH)),
+        (
+            ResultType.CATEGORY,
+            {"none_of": ["empty"]},
+            "text",
+            Judgement(Outcome.MATCH),
+        ),
+        (
+            ResultType.CATEGORY,
+            {"none_of": ["empty"]},
+            "empty",
+            Judgement(Outcome.MISMATCH),
+        ),
+        (
+            ResultType.CATEGORY,
+            "any",
+            "accepted",
+            Judgement(Outcome.OBSERVE_ONLY),
+        ),
     ],
 )
 def test_result_is_judged_against_its_baseline(
@@ -249,6 +275,7 @@ def test_pending_result_does_not_gate_until_its_deadline_has_passed(
     pending = Pending(deadline)
 
     assert pending.written == "pending"
+    assert pending.overdue(TODAY) is (outcome is Outcome.OVERDUE)
     for value in (True, False, 0.5, "rejected"):
         assert judge(Status.OK, value, pending, TODAY) == Judgement(outcome)
 

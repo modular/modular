@@ -74,7 +74,7 @@ comptime F8 = Scalar[DType.float8_e4m3fn]
 comptime Frag = SIMD[DType.uint8, 32]
 comptime Acc = SIMD[DType.float32, 4]
 comptime LdsBytes = Pointer[
-    UInt8, MutUntrackedOrigin, address_space=AddressSpace.shared
+    UInt8, MutUnsafeUntrackedOrigin, address_space=AddressSpace.shared
 ]
 
 comptime BM = 128
@@ -250,7 +250,7 @@ def tile_gemm[
     var sa_row0 = WARP_SIZE * (wave % PER_STEP)
     var sa_base = Int(
         readfirstlane(
-            Pointer[Float32, ImmUntrackedOrigin](
+            Pointer[Float32, ImmUnsafeUntrackedOrigin](
                 unsafe_from_address=a_scales
                 + 4 * ((wave // PER_STEP) * sa_stride + m_tile_row + sa_row0)
             )
@@ -282,7 +282,9 @@ def tile_gemm[
         # the compiler then wraps every DMA in a waterfall loop.
         var a_rsrc = AMDBufferResource(
             readfirstlane(
-                Pointer[UInt8, ImmUntrackedOrigin](unsafe_from_address=a_base)
+                Pointer[UInt8, ImmUnsafeUntrackedOrigin](
+                    unsafe_from_address=a_base
+                )
             ),
             Int(readfirstlane(Int32(a_rows * K))),
         )
@@ -301,7 +303,7 @@ def tile_gemm[
         if wave < SA_WAVES:
             var s_rsrc = AMDBufferResource(
                 readfirstlane(
-                    Pointer[Float32, ImmUntrackedOrigin](
+                    Pointer[Float32, ImmUnsafeUntrackedOrigin](
                         unsafe_from_address=sa_base
                         + (k0 // SCALE_BLOCK) * sa_step
                     )
@@ -332,7 +334,7 @@ def tile_gemm[
     def fill_b(k0: Int) {imm b, imm n_wave, imm bvoff, imm b_slot}:
         var rsrc = AMDBufferResource(
             readfirstlane(
-                Pointer[UInt8, ImmUntrackedOrigin](
+                Pointer[UInt8, ImmUnsafeUntrackedOrigin](
                     unsafe_from_address=b + n_wave * K
                 )
             ),
@@ -363,11 +365,13 @@ def tile_gemm[
         # Wave-uniform: a constant-address-space load is a scalar load, off
         # the vector memory path.
         var p = Pointer[
-            Float32, ImmUntrackedOrigin, address_space=AddressSpace.constant
+            Float32,
+            ImmUnsafeUntrackedOrigin,
+            address_space=AddressSpace.constant,
         ](
             unsafe_from_address=Int(
                 readfirstlane(
-                    Pointer[Float32, ImmUntrackedOrigin](
+                    Pointer[Float32, ImmUnsafeUntrackedOrigin](
                         unsafe_from_address=b_scales
                     )
                 )
@@ -483,7 +487,7 @@ def store_c[
     # to the tile, not the rest of C: 32 bits of bytes would wrap.
     var out_rsrc = AMDBufferResource(
         readfirstlane(
-            Pointer[BFloat16, MutUntrackedOrigin](unsafe_from_address=c)
+            Pointer[BFloat16, MutUnsafeUntrackedOrigin](unsafe_from_address=c)
         ),
         rows * N,
     )

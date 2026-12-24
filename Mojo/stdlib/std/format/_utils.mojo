@@ -494,11 +494,9 @@ struct _FlushingWriteBuffer[
         self.pos += len_bytes
 
 
+@fieldwise_init
 struct _TotalWritableBytes(Writer):
-    var size: Int
-
-    def __init__(out self):
-        self.size = 0
+    var size: Int = 0
 
     def __init__[
         T: Copyable & Writable,
@@ -509,7 +507,6 @@ struct _TotalWritableBytes(Writer):
         values: Span[T, _],
         sep: StringSpan[origin] = StringSpan[origin](),
     ):
-        self.size = 0
         var length = len(values)
         if length == 0:
             return

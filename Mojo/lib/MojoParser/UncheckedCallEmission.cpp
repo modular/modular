@@ -39,7 +39,6 @@
 #include "Support/Compiler/OperationUtils.h"
 
 #include "mlir/IR/AttrTypeSubElements.h"
-#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Support/SaveAndRestore.h"
 
 using namespace M;
@@ -1023,55 +1022,32 @@ bool CallEmitter::isSafeToUseValueDestForDirectResult(
       argTypes.push_back(source.getType());
   }
 
-  // We're doing field sensitive comparisons below, so we record a destination
-  // "x.y" as a full "x.y" path, to make sure it doesn't conflict with reads of
-  // "x.z".  We do want "x.y.q" and "x" to conflict with "x.y" though.  Keep
-  // track of the fully field sensitive origin, and the containing origins.
-  SmallPtrSet<Attribute, 2> destOrigins, destContainerOrigins;
-
-  // processOriginUnionElts takes apart origin unions for us.
+  // A movable result can use a temporary if the destination might alias an
+  // input, as in `x = f(x)`. A non-movable result must be constructed in
+  // place, so leave conflicting argument accesses to the call diagnostics.
+  SmallVector<OriginPath, 1> destinations;
   auto refOrigin = sugarCast<RefType>(destBuffer.getType()).getOrigin();
-  processOriginUnionElts(getCanonicalAttr(refOrigin), [&](TypedAttr origin) {
-    // AnyOrigin is assumed to be ok since it is used for
-    // Pointer etc.  We don't want to track it.
+  processOriginUnionElts(refOrigin, [&](TypedAttr origin) {
     if (sugarIsa<AnyOriginAttr>(origin))
       return;
-    // We want to track the fully field sensitive origin, and
-    // the containing origins.
-    destOrigins.insert(origin);
-    while (TypedAttr base = OriginType::getProjectionBase(origin)) {
-      origin = base;
-      destContainerOrigins.insert(origin);
-    }
+    destinations.emplace_back(origin);
   });
 
-  // Check to see if any of the the origins they may be accessing are the
-  // origin in question.  If any of them is a possible reference to the
-  // destination slot, then we must fail.
   CachedOriginFinder &finder = emitter.shared.cachedOriginFinder;
   for (TypedAttr origin :
        finder.findOriginsIn(argTypes, calleeSig.getCaptureOrigins())) {
-    // Look through any immcasts.
-    origin = OriginType::stripMutCastAndRebind(origin);
-
-    // If this is accessing any container origins directly, then we have a store
-    // to "x.y" and another use of "x" which can't be allowed.
-    if (destContainerOrigins.contains(origin))
-      return false;
-
-    // Otherwise, check to see if this is descended from the specific
-    // destination, e.g. the dest is "x.y" and this is "x.y.z".
-    while (1) {
-      if (destOrigins.contains(origin))
-        return false;
-      if (TypedAttr base = OriginType::getProjectionBase(origin))
-        origin = base;
-      else
-        break;
+    OriginPath argument(origin);
+    for (const auto &destination : destinations) {
+      if (!argument.mayOverlap(destination, OriginPath::Comparison::Access))
+        continue;
+      // The in-place fallback relies on the call checker seeing the conflict.
+      // It cannot do that for a closure that captures `x` in `x = f()`
+      // (MOCO-3241).
+      return finder.findOriginsIn({}, calleeSig.getCaptureOrigins()).empty() &&
+             !destRValueType.isMovable(callExpr->getLoc(), emitter.shared,
+                                       emitter.declScope);
     }
   }
-
-  // If no problems are found, it is safe!
   return true;
 }
 
@@ -1173,7 +1149,7 @@ Value CallEmitter::emitPreemittedArgumentAsDynamicValue(
     // If the error type is Never, just emit a temporary and use it
     // unconditionally.
     auto errorType = ASTType(cast<RefType>(declaredArgType).getElementType());
-    if (sugarIsa<NeverType>(errorType)) {
+    if (errorType.isUninhabited(emitter.shared)) {
       auto loc = argValAndExpr.expr->getLocation(emitter);
       auto tmp = emitter.emitVarDecl("__never_error__", errorType, loc,
                                      VarDeclKind::Synthesized);
@@ -1337,10 +1313,6 @@ TypedAttr CallEmitter::emitCallInParamContext(
     return emitter.emitErrorForDynamicValueInParameter(
         callExpr, "cannot call raising function");
   }
-  if (calleeSig.isAsync()) {
-    return emitter.emitErrorForDynamicValueInParameter(
-        callExpr, "cannot call async function");
-  }
 
   // Emitting a call in a parameter context. Generate an apply operator.
   SmallVector<TypedAttr> operands({callee.getIfPValue().get()});
@@ -1473,67 +1445,56 @@ void CallEmitter::emitDirectCallWarnings(LIT::CallOp call,
   }
 }
 
-// Check a fully emitted call for exclusivity violations among its arguments
-// and captures.
+// Check a fully emitted call for exclusivity violations among its arguments.
 namespace {
 struct ExclusivityChecker : public SharedStateUser {
-  ExclusivityChecker(RValue callee, const ExprNode *callExpr, CallSyntax syntax,
+  /// Use the emitted call for effective accesses and the original expressions
+  /// to point diagnostics at the corresponding source arguments.
+  ExclusivityChecker(Operation &call, RValue callee, const ExprNode *callExpr,
+                     CallSyntax syntax,
                      ArrayRef<ASTExprAnd<AnyValue>> argumentValues,
                      IREmitter &emitter)
-      : SharedStateUser(emitter.shared), callee(callee), callExpr(callExpr),
-        syntax(syntax), argumentValues(argumentValues),
-        builder(emitter.builder), declScope(emitter.declScope) {}
+      : SharedStateUser(emitter.shared), call(call), callee(callee),
+        callExpr(callExpr), syntax(syntax), argumentValues(argumentValues),
+        declScope(emitter.declScope), calleeType(LIT::getCalleeType(&call)) {}
 
-  /// Check the arguments and captures of a fully emitted call for exclusivity
-  /// violations.
-  void checkCall(Operation &call);
+  void checkCall();
 
-  /// This method takes a look at the origins accessed by the call.  If any of
-  /// them might be to the current caller's stack frame, it returns true. This
-  /// allows us to set the LLVM tailcall marker.
+  /// After checkCall(), can an accessed origin refer to the caller's frame?
   bool mayAccessCallerStack() const;
 
 private:
+  Operation &call;
   RValue callee;
   const ExprNode *callExpr;
   CallSyntax syntax;
   /// These are the arguments that are being emitted.
   ArrayRef<ASTExprAnd<AnyValue>> argumentValues;
-  std::optional<OpBuilder> builder;
   ASTDecl &declScope;
   FnTypeGeneratorType calleeType;
 
-  /// The callee's promised access through origins nested in values.
-  NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted;
-  /// True if the call accesses AnyOriginAttr.
+  /// A capture or an untracked origin could refer to the caller's frame.
   bool hasAnyOriginAccess = false;
 
-  /// For each origin that is referenced, we keep track of what argIdx it came
-  /// from, and whether it was potentially mutated.
-  struct OriginInfo {
-    /// The argument that accessed this origin, or the capture set if null.
-    std::optional<size_t> argIdx;
+  /// Only accesses with the same root can conflict. Keep the argument and
+  /// mutability of each path together for diagnostics.
+  struct Access {
+    OriginPath path;
+    size_t argIdx;
     bool isImmut;
-    /// True if this is the leaf of a nested access (e.g. "a.x.y.z"), false if
-    /// this is the parent origin of a leaf access (e.g. "a.x" from that
-    /// reference).
-    bool isLeaf;
   };
-  SmallDenseMap<TypedAttr, OriginInfo, 8> originAccesses;
+  SmallDenseMap<TypedAttr, SmallVector<Access, 1>, 4> accessesByRoot;
 
-  void checkOriginAccess(Value val, std::optional<size_t> argIdx,
-                         TypedAttr origin);
+  void checkOriginAccess(Value val, size_t argIdx, TypedAttr origin);
 
   void diagViolation(Value val, size_t argIdx, TypedAttr origin,
-                     const OriginInfo &previousAccess);
+                     const Access &previousAccess);
 };
 } // end anonymous namespace
 
-/// This method takes a look at the origins accessed by the call.  If any of
-/// them might be to the current caller's stack frame, it returns true. This
-/// allows us to set the LLVM tailcall marker.
+/// A tail call can discard the caller's frame. Passing a local's field
+/// prevents that just like passing the local itself; both have the same root.
 bool ExclusivityChecker::mayAccessCallerStack() const {
-  // Conservatively handle AnyOriginAttr.
   if (hasAnyOriginAccess)
     return true;
 
@@ -1573,19 +1534,12 @@ bool ExclusivityChecker::mayAccessCallerStack() const {
     return false;
   };
 
-  // At this point all the origins have been collected, just see if any are
-  // local references. When an access to "x.y" happens we'll see both "x" and
-  // "x.y" here.
-  for (const auto &[origin, info] : originAccesses) {
-    // Static and projected origins are ignorable. Projections have their bases
-    // included.
-    if (isa<StaticOriginAttr, OriginFieldAttr, OriginElementAttr,
-            ComptimeOriginAttr, InteriorOriginAttr, OriginSubtreeAttr>(origin))
+  for (const auto &[origin, accesses] : accessesByRoot) {
+    if (isa<StaticOriginAttr, ComptimeOriginAttr>(origin))
       continue;
 
-    // Scan up our decl hierarchy to see if this parameter is defined on a
-    // function or struct.  If so, it can't be local to this function.
-    // This seems unfortunate, there should be a better way to do this.
+    // A signature origin, such as the origin of an incoming `mut` argument,
+    // comes from outside the current frame.
     auto paramDecl = dyn_cast<ParamDeclRefAttr>(origin);
     if (!paramDecl)
       llvm::errs() << origin << "\n";
@@ -1597,125 +1551,48 @@ bool ExclusivityChecker::mayAccessCallerStack() const {
   return false;
 }
 
-/// Given an argument value being passed with a specified convention, check to
-/// see if the following origin (which may be part of the argument convention,
-/// or buried in the type) is a legal access given the other things we've
-/// already seen.
-void ExclusivityChecker::checkOriginAccess(Value val,
-                                           std::optional<size_t> argIdx,
-                                           TypedAttr rawOrigin) {
-
-  // Accesses to an origin union is an access to each of the members.
-  if (auto unionAttr = sugarDynCast<OriginUnionAttr>(rawOrigin)) {
-    for (auto elt : unionAttr.getOperands())
-      checkOriginAccess(val, argIdx, elt);
-    return;
-  }
-
-  // FIXME(MOCO-3241): Closures are capturing things too aggressively causing
-  // false exclusivity errors.
-  if (!argIdx) {
-    hasAnyOriginAccess = true;
-    return;
-  }
-
-  // Determine whether the access was immutable.
-  bool isImmut = OriginType::isMutableKnown(rawOrigin, false);
-
-  // Look through immcasts to determine the accessed origin.
-  TypedAttr origin = OriginMutCastAttr::strip(rawOrigin);
-
-  // Accesses to the global origin never conflict.
-  if (sugarIsa<AnyOriginAttr>(origin)) {
-    hasAnyOriginAccess = true;
-    return;
-  }
-
-  assert(!sugarIsa<ParamIndexRefAttr>(origin) &&
-         "unexpected ParamIndexRefAttr reached checkOriginAccess");
-
-  // Process each level of the origin hierarchy, checking to see if we have a
-  // conflict at any level.
-  bool isLeaf = true; // First level is considered a leaf access.
-  while (1) {
-    assert(!isa<OriginUnionAttr>(origin) && !isa<OriginMutCastAttr>(origin) &&
-           "union/mutcast are canonicalized to the outside");
-
-    // Determine whether we've seen this origin before.
-    auto [it, isNew] =
-        originAccesses.insert({origin, {argIdx, isImmut, isLeaf}});
-    if (!isNew) {
-      assert(val && "capture origins cannot self-conflict");
-      // If we've seen this origin before, check to see if either access is
-      // potentially mutating.  Read/read aliasing is fine, but
-      // write/write and read/write are not.
-      if ((!isImmut || !it->second.isImmut) &&
-          // Only diagnose leaf field conflicts. It's fine to mutate "a.x" and
-          // "a.y" independently.
-          (isLeaf || it->second.isLeaf)) {
-        // If not, we have a problem!
-        diagViolation(val, *argIdx, rawOrigin, it->second);
-        return;
-      }
-
-      // Otherwise we have a non-conflicting access.  This can be because we
-      // have a read of a subfield of another read, or because we have a
-      // write/write or read/write of different subfields (e.g. 'a.x' vs 'a.y').
-
-      // Ok, this is a read/read.  If this origin was previously seen
-      // as a non-leaf, upgrade it to a leaf access, so any subsequent subfield
-      // modifications are known to conflict.
-      it->second.isLeaf |= isLeaf;
-
-      // Upgrade the inner access to a write if our access is a write.
-      it->second.isImmut &= isImmut;
+/// A mutable access requires disjoint storage for every specialization allowed
+/// by the enclosing scope.
+void ExclusivityChecker::checkOriginAccess(Value val, size_t argIdx,
+                                           TypedAttr origin) {
+  processOriginUnionElts(origin, [&](TypedAttr member) {
+    OriginPath path(member);
+    if (isa<AnyOriginAttr>(path.getRoot())) {
+      hasAnyOriginAccess = true;
+      return;
     }
 
-    // Only the first level is considered a leaf access.
-    isLeaf = false;
-
-    // Process the base of a field or element access next.
-    if (TypedAttr base = OriginType::getProjectionBase(origin)) {
-      origin = base;
-      continue;
+    bool isImmut = OriginType::isMutableKnown(member, false);
+    auto &accesses = accessesByRoot[path.getRoot()];
+    for (const Access &previous : accesses) {
+      if (isImmut && previous.isImmut)
+        continue;
+      TypedAttr disjointIf;
+      if (!path.mayOverlap(previous.path, OriginPath::Comparison::Access,
+                           &disjointIf))
+        continue;
+      // Different expressions need not select different elements. Accept
+      // `mutate(t[i], t[j])` only if a fact such as `where i != j` proves it.
+      if (disjointIf &&
+          isImplicationProven(disjointIf, declScope.getScopeAssumptions()))
+        continue;
+      return diagViolation(val, argIdx, member, previous);
     }
-
-    // If this is derived from an interior origin, process the base next.
-    if (auto interior = dyn_cast<InteriorOriginAttr>(origin)) {
-      origin = interior.getBase();
-      continue;
-    }
-
-    // If this is derived from a subtree origin, process the base.
-    if (auto subtree = dyn_cast<OriginSubtreeAttr>(origin)) {
-      origin = subtree.getBase();
-      // Don't set isImmut; this could mutate the base if it's a mutable origin.
-      isLeaf = true;
-      continue;
-    }
-
-    // We're done.
-    break;
-  }
+    accesses.push_back({std::move(path), argIdx, isImmut});
+  });
 }
 
-/// Check the arguments and captures of a fully emitted call for exclusivity
-/// violations.
-void ExclusivityChecker::checkCall(Operation &call) {
-  calleeType = LIT::getCalleeType(&call);
-  nestedOriginAccess = calleeType.getFnOriginMetadata().getNestedOriginAccess();
-
-  // For `closure(arg)` where `closure` captures `x`, account for the implicit
-  // access to `x` before processing accesses through `arg`. Captures have no
-  // argument index and are considered one source.
-  for (TypedAttr origin : shared.cachedOriginFinder.findOriginsIn(
-           /*types=*/{}, calleeType.getCaptureOrigins())) {
-    if (nestedOriginAccess == NestedOriginAccess::ReadNone)
-      continue;
-    if (nestedOriginAccess == NestedOriginAccess::ReadOnly)
-      origin = OriginMutCastAttr::get(origin, false);
-    checkOriginAccess(Value(), /*argIdx=*/{}, origin);
-  }
+/// Check accesses in the caller's origin space after argument binding. Keep
+/// their roots for the tail-call decision; the callee's formal origins cannot
+/// tell whether the storage is local to this frame.
+void ExclusivityChecker::checkCall() {
+  // FIXME(MOCO-3241): Closures capture too aggressively for exclusivity
+  // diagnostics, but captures can still prevent a tail call.
+  if (calleeType.getFnOriginMetadata().getNestedOriginAccess() !=
+      NestedOriginAccess::ReadNone)
+    hasAnyOriginAccess = !shared.cachedOriginFinder
+                              .findOriginsIn({}, calleeType.getCaptureOrigins())
+                              .empty();
 
   EffectiveCallAccesses effectiveAccesses(call, shared.cachedOriginFinder);
   // Check a moved-from slot against the other arguments' accesses just as for
@@ -1734,7 +1611,7 @@ void ExclusivityChecker::checkCall(Operation &call) {
 /// access was seen.
 void ExclusivityChecker::diagViolation(Value val, size_t argIdx,
                                        TypedAttr origin,
-                                       const OriginInfo &previousAccess) {
+                                       const Access &previousAccess) {
   bool isImmut = OriginType::isMutableKnown(origin, false);
   origin = OriginMutCastAttr::strip(origin);
 
@@ -1743,13 +1620,8 @@ void ExclusivityChecker::diagViolation(Value val, size_t argIdx,
 
   diag << "aliasing values passed ";
   diag << (previousAccess.isImmut ? "immutably" : "mutably");
-  if (std::optional<size_t> prevIdx = previousAccess.argIdx) {
-    diag << " to " << calleeType.getArgName(*prevIdx) << " argument";
-    diag << argumentValues[*prevIdx].expr->getRange();
-  } else {
-    // TODO: Dig into the closure to get better error messages.
-    diag << " as an implicit closure capture";
-  }
+  diag << " to " << calleeType.getArgName(previousAccess.argIdx) << " argument";
+  diag << argumentValues[previousAccess.argIdx].expr->getRange();
 
   diag << " and ";
   if (convention != ArgConvention::ByRefResult) {
@@ -1844,17 +1716,11 @@ void ExclusivityChecker::diagViolation(Value val, size_t argIdx,
   // Diagnostics can be very confusing when generated by synthesized functions
   // like trait stubs.  Generate a note when this happens to make it more
   // obvious what is going on.
-  if (builder && builder->getBlock()) {
-    Block &block = *builder->getBlock();
-    FnOp parentFunc = dyn_cast<FnOp>(block.getParentOp());
-    if (!parentFunc)
-      parentFunc = block.getParentOp()->getParentOfType<FnOp>();
-    if (parentFunc && parentFunc.isSynthetic()) {
-      // sourceName
-      diag.attachNote(parentFunc.getLoc()) << "in synthesized method";
-      if (auto sourceName = parentFunc.getSourceNameAttr())
-        diag << ' ' << sourceName;
-    }
+  if (auto parentFunc = call.getParentOfType<FnOp>();
+      parentFunc && parentFunc.isSynthetic()) {
+    diag.attachNote(parentFunc.getLoc()) << "in synthesized method";
+    if (auto sourceName = parentFunc.getSourceNameAttr())
+      diag << ' ' << sourceName;
   }
 }
 
@@ -2002,11 +1868,6 @@ CValue IREmitter::emitCallUnchecked(RValue callee,
   // Otherwise, materialize PValue and DLValue's as SSA values for emission.
   Location loc = translateLocation(callExpr->getLoc());
 
-  // Check exclusivity after creating the call so the analysis can use the
-  // canonical argument values attached to the operation.
-  ExclusivityChecker exclusivityChecker(callee, callExpr, callOperands.syntax,
-                                        argumentValues, *this);
-
   SmallVector<Value> callArgs;
   SmallVector<TypedAttr> implicitOrigins;
   ArrayRef<ArgConvention> conventions = calleeSig.getArgConventions();
@@ -2022,15 +1883,6 @@ CValue IREmitter::emitCallUnchecked(RValue callee,
         isa<ImplicitOriginRefAttr>(cast<RefType>(declaredArgType).getOrigin());
 
     if (isResultSlot(convention)) {
-      // Async function signatures have results slots even though they are not
-      // actually provided.
-      // TODO: Why are these in the signature, why do they take implicit
-      // origins for these things?
-      if (calleeSig.isAsync()) {
-        implicitOrigins.push_back(OriginUnionAttr::get(getContext()));
-        continue;
-      }
-
       // 'ref' results and typed errors can have origins derived from implicit
       // origins of earlier arguments.  Make sure to remap the implicit origins
       // into place.  This works because both result slots are at the end of the
@@ -2090,65 +1942,39 @@ CValue IREmitter::emitCallUnchecked(RValue callee,
   assert(expectedCalleeType.getResults().size() == 1 &&
          "All mojo functions return one value");
   Type resultType = expectedCalleeType.getResults()[0];
-  CValue callResult;
-  Operation *callOp = nullptr;
+
+  // Check the canonical arguments attached to the call. LLVM can use a tail
+  // call only if none of them refer to the caller's stack frame.
+  auto checkCall = [&](auto call) {
+    ExclusivityChecker checker(*call, callee, callExpr, callOperands.syntax,
+                               argumentValues, *this);
+    checker.checkCall();
+    if (!checker.mayAccessCallerStack())
+      call.setTailKind(TailKind::Tail);
+  };
+
+  Operation *callOp;
   if (auto target = callee.getIfPValue()) {
-    if (calleeSig.isAsync()) {
-      // If the callee is an async function, emit an async call. Then wrap the
-      // `!co.routine<T>` result in a `Coroutine[T]` object.
-      auto call = AsyncCallOp::create(*builder, loc, target.get(),
-                                      implicitOrigins, callArgs);
-      exclusivityChecker.checkCall(*call);
-      // Emit the implicit conversion to Coroutine[T]. We emit into the call's
-      // destination to avoid an extra copy/move of the Coroutine object.
-      callResult = materializeAsyncCallAsCoroutine(
-          *this, call, callExpr, calleeSig, callOperands.dest);
-      if (!callResult)
-        return {};
-    } else {
-      auto call = CallOp::create(*builder, loc, resultType, target.get(),
-                                 implicitOrigins, callArgs);
-      callOp = call;
-      callResult = SRValue(call.getResult(0));
-      exclusivityChecker.checkCall(*call);
-
-      // Set the LLVM "tail" marker if the call may not access the caller's
-      // stack.  This flag doesn't force a tail call, it says the call is
-      // eligible because it doesn't access the current stack frame.
-      if (!exclusivityChecker.mayAccessCallerStack())
-        call.setTailKind(TailKind::Tail);
-
-      // If there are any callee-specific warnings to emit, do so after
-      // successfully emitting the call.
-      callEmitter.emitDirectCallWarnings(call, callOperands);
-    }
+    auto call = CallOp::create(*builder, loc, resultType, target.get(),
+                               implicitOrigins, callArgs);
+    callOp = call;
+    checkCall(call);
+    callEmitter.emitDirectCallWarnings(call, callOperands);
   } else {
-    // TODO(MOCO-788): We need a `lit.async.call_indirect` to model indirect
-    // async calls.
-    if (calleeSig.isAsync()) {
-      emitError(callExpr->getLoc())
-          << "TODO: indirect calls to async functions not yet supported";
-      return {};
-    }
     // If the callee isn't a PValue, it must be a dynamic callee.
     Value calleeVal = emitSRValue({callee, callExpr}, EC_CallCalleeValue);
     assert(calleeVal && "don't have a callee of expected type");
     auto call = CallIndirectOp::create(*builder, loc, resultType, calleeVal,
                                        implicitOrigins, callArgs);
     callOp = call;
-    callResult = SRValue(call.getResult(0));
-    exclusivityChecker.checkCall(*call);
-
-    if (!exclusivityChecker.mayAccessCallerStack())
-      call.setTailKind(TailKind::Tail);
+    checkCall(call);
   }
 
-  if (callOp) {
-    // Both the success and error paths must keep the source alive through
-    // the call.
-    callEmitter.emitRegisterBorrowUses();
-    emitCallControlFlow(*callOp, calleeSig.getBodyFnType(), callExpr);
-  }
+  CValue callResult = SRValue(callOp->getResult(0));
+  // Both the success and error paths must keep the source alive through
+  // the call.
+  callEmitter.emitRegisterBorrowUses();
+  emitCallControlFlow(*callOp, calleeSig.getBodyFnType(), callExpr);
 
   // If there were any writebacks to handle, emit them before handling raised
   // errors.
@@ -2156,7 +1982,7 @@ CValue IREmitter::emitCallUnchecked(RValue callee,
 
   // If there is a memory result slot, the value we filled in is our MRValue
   // result and we've already handled the ExprDest by emitting into it.
-  if (calleeSig.hasMemoryOnlyResult() && !calleeSig.isAsync()) {
+  if (calleeSig.hasMemoryOnlyResult()) {
     callResult = MRValue(callArgs.back());
   }
 

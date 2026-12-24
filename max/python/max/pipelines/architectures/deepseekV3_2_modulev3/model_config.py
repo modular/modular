@@ -33,11 +33,15 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
     spec_decode_cache_slack,
 )
+from max.nn.outputs import TapSpec
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
 from max.pipelines.lib.data_parallel import check_data_parallel_experts
-from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
+from max.pipelines.lib.interfaces.arch_config import (
+    ModelOutputConfig,
+    TapLayers,
+)
 from max.pipelines.lib.pipeline_parallel import (
     PartitionSpec,
     PipelineStage,
@@ -56,15 +60,14 @@ from max.pipelines.speculative.config import SpeculativeMethod
 from max.pipelines.weights.quant import parse_quant_config
 from max.tensor import Tensor
 from max.tree import dataclass as tree_dataclass
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
-from ..deepseekV3_2.layers.sparse_mla import sparse_selection_width
 from ..deepseekV3_modulev3.model_config import DeepseekV3Config
 
 
 def resolve_indexer_types(
-    huggingface_config: AutoConfig, num_hidden_layers: int
+    huggingface_config: PreTrainedConfig, num_hidden_layers: int
 ) -> list[str]:
     """Resolve the per-layer indexer schedule for DeepSeek Sparse Attention.
 
@@ -371,7 +374,7 @@ def hisparse_params_for(
     *,
     pipeline_config: PipelineConfig,
     model_config: MAXModelConfig,
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> HiSparseParams | None:
     """The Hybrid HiSparse sizes a ``--hisparse-offload`` export compiles in.
 
@@ -412,11 +415,21 @@ def hisparse_params_for(
     )
 
 
+def sparse_selection_width(kv_params: KVCacheParams, index_topk: int) -> int:
+    """Returns the width of one token's selected cache rows.
+
+    An NVFP4 cache pages its scales apart from its values, so the indexer
+    follows each token's value rows with the matching scale-pool rows.
+    """
+    return 2 * index_topk if kv_params.is_nvfp4_kv_cache else index_topk
+
+
 @dataclass(kw_only=True)
 class DeepseekV3_2Config(DeepseekV3Config, ExpertParallelDeploymentConfig):
     """Configuration for DeepseekV3.2 models (ModuleV3)."""
 
     takes_batch_context_lengths: ClassVar[bool] = True
+    tap_layers: ClassVar[TapLayers] = TapLayers.FINAL
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "float8_e4m3fn"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {"float8_e4m3fn"}
@@ -503,6 +516,9 @@ class DeepseekV3_2Config(DeepseekV3Config, ExpertParallelDeploymentConfig):
     """Whether the last of several pipeline stages also builds the token
     embedding: its fused graph runs the NextN layer, which embeds each
     position's successor token."""
+
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the deployment declared, in output order."""
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -601,7 +617,7 @@ class DeepseekV3_2Config(DeepseekV3Config, ExpertParallelDeploymentConfig):
 
     @classmethod
     def construct_partition_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> PartitionSpec:
         """Returns where the decoder may be cut into pipeline stages.
 
@@ -686,19 +702,19 @@ class DeepseekV3_2Config(DeepseekV3Config, ExpertParallelDeploymentConfig):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> Self:
         """Returns the config completed with the checkpoint's quantization.
 
-        The decoder returns only the last token's logits, whatever
-        ``outputs`` asks for.
+        It records the deployment's declared taps and the rows its head
+        projects.
 
         Raises:
             KeyError: If a ``noaux_tc`` router has no correction bias.
         """
-        del outputs
+        taps = outputs.taps
         quant_config = None
         if self.dtype in (
             DType.float8_e4m3fn,
@@ -725,6 +741,8 @@ class DeepseekV3_2Config(DeepseekV3Config, ExpertParallelDeploymentConfig):
             self,
             quant_config=quant_config,
             correction_bias_dtype=correction_bias_dtype,
+            logit_row_kind=outputs.logit_row_kind,
+            taps=taps,
         )
 
     def expert_parallel_config(self, runtime: ModuleRuntime) -> EPConfig:
@@ -790,7 +808,7 @@ class DeepseekV3_2Config(DeepseekV3Config, ExpertParallelDeploymentConfig):
 
     @staticmethod
     def construct_kv_params(  # type: ignore[override]
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

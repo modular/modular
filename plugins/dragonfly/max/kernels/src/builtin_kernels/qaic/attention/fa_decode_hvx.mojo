@@ -246,8 +246,8 @@ def fa_decode_hvx[
             @__allow_legacy_any_origin_fields
             def _hvx_init_state() {mut pm_p, mut pl_p, mut pv_p, imm}:
                 for gi in range(group_count):
-                    pm_p[gi * NHVX + tidx] = Float32(-1.0e30)
-                    pl_p[gi * NHVX + tidx] = Float32(0)
+                    pm_p.unsafe_offset(gi * NHVX + tidx)[] = Float32(-1.0e30)
+                    pl_p.unsafe_offset(gi * NHVX + tidx)[] = Float32(0)
                     for vi in range(D_VEC):
                         pv_p.unsafe_store[width=64](
                             (gi * NHVX + tidx) * D + vi * 64,
@@ -269,9 +269,9 @@ def fa_decode_hvx[
 
             comptime if instrumented:
                 if core_id == 0 and tidx == 0 and kvi < DEC_MAX_PROFILED_TILES:
-                    tile_ts_buf[
+                    tile_ts_buf.unsafe_offset(
                         kvi * DEC_TILE_STAMP_SLOTS + 0
-                    ] = read_cycle_counter()
+                    )[] = read_cycle_counter()
 
             if is_dma:
                 if kv_rows > 0:
@@ -281,9 +281,9 @@ def fa_decode_hvx[
 
             comptime if instrumented:
                 if core_id == 0 and tidx == 0 and kvi < DEC_MAX_PROFILED_TILES:
-                    tile_ts_buf[
+                    tile_ts_buf.unsafe_offset(
                         kvi * DEC_TILE_STAMP_SLOTS + 1
-                    ] = read_cycle_counter()
+                    )[] = read_cycle_counter()
 
             var kp_tile = Pointer[UInt8, MutUnsafeAnyOrigin](
                 unsafe_from_address=K_rm_addr[stage]
@@ -320,7 +320,7 @@ def fa_decode_hvx[
                         )
                         for vi in range(D_VEC):
                             q_regs[vi] = qpg.unsafe_load[width=64](vi * 64)
-                        m_old = pm_p[gi * NHVX + tidx]
+                        m_old = pm_p.unsafe_offset(gi * NHVX + tidx)[]
                         m_new = m_old
                         for j in range(j0, j1):
                             var acc = SIMD[.float32, 64](0)
@@ -332,7 +332,7 @@ def fa_decode_hvx[
                                     acc, q_regs[vi], kvec
                                 )
                             var s_j = reduce_add(acc)[0] * sf32
-                            sp[j] = s_j
+                            sp.unsafe_offset(j)[] = s_j
                             if s_j > m_new:
                                 m_new = s_j
 
@@ -364,7 +364,9 @@ def fa_decode_hvx[
                         else:
                             if m_new > m_old:
                                 correction = std_exp(Float32(m_old - m_new))[0]
-                        var l_new = pl_p[gi * NHVX + tidx] * correction
+                        var l_new = (
+                            pl_p.unsafe_offset(gi * NHVX + tidx)[] * correction
+                        )
                         # Skip the rescale multiply when correction is 1 (lazy
                         # path or first kvi where the running PV is still zero).
                         var po = Array[SIMD[.float32, 64], D_VEC](
@@ -403,8 +405,10 @@ def fa_decode_hvx[
                                 l_new += p_vec[k]
                             jj += W_EXP
                         while jj < j1:
-                            var p = std_exp(Float32(sp[jj] - m_new))[0]
-                            sp[jj] = p
+                            var p = std_exp(
+                                Float32(sp.unsafe_offset(jj)[] - m_new)
+                            )[0]
+                            sp.unsafe_offset(jj)[] = p
                             l_new += p
                             jj += 1
                         # PV accumulate: sp now holds p[j] (fp32); per-j
@@ -412,14 +416,16 @@ def fa_decode_hvx[
                         # p_j in fp32 for precision (a fp16-cast loses too
                         # many ULPs across many tiles).
                         for j in range(j0, j1):
-                            var pv_scalar = SIMD[.float32, 64](sp[j])
+                            var pv_scalar = SIMD[.float32, 64](
+                                sp.unsafe_offset(j)[]
+                            )
                             for vi in range(D_VEC):
                                 var vvec = vp_tile.unsafe_load[width=64](
                                     j * D + vi * 64
                                 ).cast[.float32]()
                                 po[vi] += pv_scalar * vvec
-                        pm_p[gi * NHVX + tidx] = m_new
-                        pl_p[gi * NHVX + tidx] = l_new
+                        pm_p.unsafe_offset(gi * NHVX + tidx)[] = m_new
+                        pl_p.unsafe_offset(gi * NHVX + tidx)[] = l_new
                         for vi in range(D_VEC):
                             pv_p.unsafe_store[width=64](
                                 (gi * NHVX + tidx) * D + vi * 64, po[vi]
@@ -433,9 +439,9 @@ def fa_decode_hvx[
 
             comptime if instrumented:
                 if core_id == 0 and tidx == 0 and kvi < DEC_MAX_PROFILED_TILES:
-                    tile_ts_buf[
+                    tile_ts_buf.unsafe_offset(
                         kvi * DEC_TILE_STAMP_SLOTS + 2
-                    ] = read_cycle_counter()
+                    )[] = read_cycle_counter()
 
             # Sync HVX (still finishing for-gi) with DMA (about to submit
             # next-tile DMA into this slot). Without it, DMA thread races
@@ -446,9 +452,9 @@ def fa_decode_hvx[
 
             comptime if instrumented:
                 if core_id == 0 and tidx == 0 and kvi < DEC_MAX_PROFILED_TILES:
-                    tile_ts_buf[
+                    tile_ts_buf.unsafe_offset(
                         kvi * DEC_TILE_STAMP_SLOTS + 3
-                    ] = read_cycle_counter()
+                    )[] = read_cycle_counter()
 
             # Submit next-tile DMA into the slot we just consumed.
             if is_dma:
@@ -509,17 +515,19 @@ def fa_decode_hvx[
                 @__allow_legacy_any_origin_fields
                 def _hvx_reduce_out() {mut out_head_ddr, imm}:
                     # Global max M across 4 thread partials for this head.
-                    var M = pm_p[gi * NHVX + 0]
+                    var M = pm_p.unsafe_offset(gi * NHVX + 0)[]
                     for t in range(1, NHVX):
-                        var v_ = pm_p[gi * NHVX + t]
+                        var v_ = pm_p.unsafe_offset(gi * NHVX + t)[]
                         if v_ > M:
                             M = v_
                     var w_arr = Array[Float32, NHVX](fill=Float32(0))
                     for t in range(NHVX):
-                        w_arr[t] = std_exp(Float32(pm_p[gi * NHVX + t] - M))[0]
+                        w_arr[t] = std_exp(
+                            Float32(pm_p.unsafe_offset(gi * NHVX + t)[] - M)
+                        )[0]
                     var L = Float32(0)
                     for t in range(NHVX):
-                        L += pl_p[gi * NHVX + t] * w_arr[t]
+                        L += pl_p.unsafe_offset(gi * NHVX + t)[] * w_arr[t]
                     var inv_L = Float32(1) / L if L > 0 else Float32(0)
                     var inv_L_vec = SIMD[.float32, 64](inv_L)
                     for vi in range(tidx, D_VEC, NHVX):

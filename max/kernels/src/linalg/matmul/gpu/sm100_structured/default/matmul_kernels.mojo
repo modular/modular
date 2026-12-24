@@ -1133,13 +1133,13 @@ struct BlackwellMatmulSM100Kernel[
                 # 3D TMA loads with batch coordinate
                 a_tma_op.async_multicast_load_3d[Self.cta_group](
                     a_peer_tile,
-                    barrier[0],
+                    barrier[],
                     (k_coord, a_gmem_m_coord, batch_coord),
                     a_multicast_mask,
                 )
                 b_tma_op.async_multicast_load_3d[Self.cta_group](
                     b_peer_tile,
-                    barrier[0],
+                    barrier[],
                     (k_coord, b_gmem_n_coord, batch_coord),
                     b_multicast_mask,
                 )
@@ -1211,7 +1211,7 @@ struct BlackwellMatmulSM100Kernel[
 
                 a_tma_op.async_multicast_load_3d[Self.cta_group](
                     a_peer_tile,
-                    barrier[0],
+                    barrier[],
                     (k_coord, a_gmem_m_coord, batch_coord),
                     a_multicast_mask,
                 )
@@ -1270,7 +1270,7 @@ struct BlackwellMatmulSM100Kernel[
 
                 b_tma_op.async_multicast_load_3d[Self.cta_group](
                     b_peer_tile,
-                    barrier[0],
+                    barrier[],
                     (k_coord, b_gmem_n_coord, batch_coord),
                     b_multicast_mask,
                 )
@@ -1345,7 +1345,7 @@ struct BlackwellMatmulSM100Kernel[
 
                 b_tma_op.async_multicast_load_3d[Self.cta_group](
                     b_peer_tile,
-                    barrier[0],
+                    barrier[],
                     (k_coord, b_gmem_n_coord, batch_coord),
                     b_multicast_mask,
                 )
@@ -1401,7 +1401,7 @@ struct BlackwellMatmulSM100Kernel[
 
                 a_tma_op.async_multicast_load_3d[Self.cta_group](
                     a_peer_tile,
-                    barrier[0],
+                    barrier[],
                     (k_coord, a_gmem_m_coord, batch_coord),
                     a_multicast_mask,
                 )
@@ -1515,13 +1515,13 @@ struct BlackwellMatmulSM100Kernel[
                 # TileTensor directly to loader (uses TileTensor TMA overload)
                 a_loader.load(
                     a_peer_tile,
-                    barrier[0],
+                    barrier[],
                     k_coord,
                     a_gmem_m_coord,
                 )
                 b_loader.load(
                     b_peer_tile,
-                    barrier[0],
+                    barrier[],
                     k_coord,
                     b_gmem_n_coord,
                 )
@@ -1530,7 +1530,7 @@ struct BlackwellMatmulSM100Kernel[
     comptime Bias1DTile = TileTensor[
         Self.c_type,
         type_of(Self.Bias1DTileLayout),
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=Self.BiasEngine,
     ]
 
@@ -1639,8 +1639,8 @@ struct BlackwellMatmulSM100Kernel[
                         )
                 var mbar = epilogue_load_pipeline.producer_mbar(stage)
                 if lane_start < bias_dim:
-                    async_copy_arrive(mbar[0].unsafe_ptr())
-                    _ = mbar[0].arrive()
+                    async_copy_arrive(mbar[].unsafe_ptr())
+                    _ = mbar[].arrive()
                 epilogue_load_pipeline.producer_step()
         elif Self.config.AB_swapped:
             # AB_swapped: full MMA_N x BM tile per pipeline stage (one TMA per output tile).
@@ -1653,13 +1653,13 @@ struct BlackwellMatmulSM100Kernel[
                 var stage = epilogue_load_pipeline.producer_stage()
                 if elect_one_sync():
                     var mbar = epilogue_load_pipeline.producer_mbar(stage)
-                    mbar[0].expect_bytes(Int32(epilogue_load_expected_bytes))
+                    mbar[].expect_bytes(Int32(epilogue_load_expected_bytes))
                     epilogue_load_tma_op.async_copy[
                         cta_group=1,
                         eviction_policy=CacheEviction.NO_ALLOCATE,
                     ](
                         epilogue_load_tiles[Int(stage)],
-                        mbar[0],
+                        mbar[],
                         (
                             Int(current.m) * Self.BM,
                             Int(current.n) * Self.MMA_N,
@@ -1695,7 +1695,7 @@ struct BlackwellMatmulSM100Kernel[
                             var mbar = epilogue_load_pipeline.producer_mbar(
                                 prod_stage
                             )
-                            mbar[0].expect_bytes(
+                            mbar[].expect_bytes(
                                 Int32(epilogue_load_expected_bytes)
                             )
                             epilogue_load_tma_op.async_copy[
@@ -1703,7 +1703,7 @@ struct BlackwellMatmulSM100Kernel[
                                 eviction_policy=CacheEviction.NO_ALLOCATE,
                             ](
                                 epilogue_load_tiles[Int(prod_stage)],
-                                mbar[0],
+                                mbar[],
                                 (base_n_col + col_pos, base_m_row),
                             )
                         epilogue_load_pipeline.producer_step()
@@ -1730,7 +1730,7 @@ struct BlackwellMatmulSM100Kernel[
         bias_1d_tile: Self.Bias1DTile,
         cluster_dim: StaticTuple[Int32, 3],
         mnk: StaticTuple[UInt32, 3],
-        workspace: Span[UInt64, MutUntrackedOrigin],
+        workspace: Span[UInt64, MutUnsafeUntrackedOrigin],
         rank_sigs: Optional[
             Array[
                 MutPointer[Signal, MutAnyOrigin],
@@ -1804,7 +1804,7 @@ struct BlackwellMatmulSM100Kernel[
         bias_1d_tile: Self.Bias1DTile,
         cluster_dim: StaticTuple[Int32, 3],
         mnk: StaticTuple[UInt32, 3],
-        workspace: Span[UInt64, MutUntrackedOrigin],
+        workspace: Span[UInt64, MutUnsafeUntrackedOrigin],
         epilogue_fn: EpilogueFnType,
     ):
         """Kernel entry point for SM100 matmul that stores its output
@@ -1880,7 +1880,7 @@ struct BlackwellMatmulSM100Kernel[
         bias_1d_tile: Self.Bias1DTile,
         cluster_dim: StaticTuple[Int32, 3],
         mnk: StaticTuple[UInt32, 3],
-        workspace: Span[UInt64, MutUntrackedOrigin],
+        workspace: Span[UInt64, MutUnsafeUntrackedOrigin],
         rank_sigs: Optional[
             Array[
                 MutPointer[Signal, MutAnyOrigin],
@@ -1950,7 +1950,7 @@ struct BlackwellMatmulSM100Kernel[
         bias_1d_tile: Self.Bias1DTile,
         cluster_dim: StaticTuple[Int32, 3],
         mnk: StaticTuple[UInt32, 3],
-        workspace: Span[UInt64, MutUntrackedOrigin],
+        workspace: Span[UInt64, MutUnsafeUntrackedOrigin],
         rank_sigs: Optional[
             Array[
                 MutPointer[Signal, MutAnyOrigin],
@@ -2433,7 +2433,7 @@ struct BlackwellMatmulSM100Kernel[
                                     )
                                     _ = epilogue_load_pipeline.consumer_mbar(
                                         UInt32(epilogue_load_stage_idx)
-                                    )[0].arrive()
+                                    )[].arrive()
                                     epilogue_load_pipeline.consumer_step()
                                 elif Self.config.AB_swapped:
                                     # AB_swapped: full MMA_N×BM tile, one pipeline stage per output tile.
@@ -2454,7 +2454,7 @@ struct BlackwellMatmulSM100Kernel[
                                     )
                                     _ = epilogue_load_pipeline.consumer_mbar(
                                         UInt32(epilogue_load_stage_idx)
-                                    )[0].arrive()
+                                    )[].arrive()
                                     epilogue_load_pipeline.consumer_step()
                                 else:
                                     # non-AB_swapped: BM×8 tiles; writer owns pipeline loop.
@@ -2539,7 +2539,7 @@ struct BlackwellMatmulSM100Kernel[
         lock_ptr: MutPointer[UInt8, AnyOrigin[mut=True]],
         cluster_dim: StaticTuple[Int32, 3],
         mnk: StaticTuple[UInt32, 3],
-        workspace: Span[UInt64, MutUntrackedOrigin],
+        workspace: Span[UInt64, MutUnsafeUntrackedOrigin],
     ):
         """Split-K kernel entry point for better parallelism on small problems.
 
@@ -3128,8 +3128,8 @@ struct BlackwellMatmulSM100FallbackKernel[
         var elect_one_cta = block_rank_in_cluster() % 2 == 0
 
         if elect_one_thread:
-            tma_mbar[0].init()
-            mma_mbar[0].init()
+            tma_mbar[].init()
+            mma_mbar[].init()
 
         var tma_phase: UInt32 = 0
         var mma_phase: UInt32 = 0
@@ -3141,7 +3141,7 @@ struct BlackwellMatmulSM100FallbackKernel[
         # Ensure all threads see initialized mbarrier and tensor memory allocation
         barrier()
 
-        var tmem_addr = ptr_tmem_addr[0]
+        var tmem_addr = ptr_tmem_addr[]
 
         # Create MmaOpSM100_SS instance
         var mma_op = MmaOpSM100_SS[
@@ -3161,16 +3161,16 @@ struct BlackwellMatmulSM100FallbackKernel[
         for i in range(_num_iters):
             # Only one thread per CTA does the copy
             if elect_one_thread:
-                tma_mbar[0].expect_bytes(Int32(expected_bytes))
+                tma_mbar[].expect_bytes(Int32(expected_bytes))
 
                 a_tma_op.async_copy(
                     a_smem_tile,
-                    tma_mbar[0],
+                    tma_mbar[],
                     (i * Self.BK, block_idx.y * Self.BM),
                 )
                 b_tma_op.async_copy(
                     b_smem_tile,
-                    tma_mbar[0],
+                    tma_mbar[],
                     (
                         i * Self.BK,
                         block_idx.x * Self.BN,
@@ -3181,7 +3181,7 @@ struct BlackwellMatmulSM100FallbackKernel[
                 )
 
             # Wait for the copy to finish
-            tma_mbar[0].wait(tma_phase)
+            tma_mbar[].wait(tma_phase)
             tma_phase ^= 1
 
             # Perform MMA operation
@@ -3194,7 +3194,7 @@ struct BlackwellMatmulSM100FallbackKernel[
                 )
                 mma_op.commit(mma_mbar)
 
-            mma_mbar[0].wait(mma_phase)
+            mma_mbar[].wait(mma_phase)
             mma_phase ^= 1
 
         # Load accumulated result from tensor memory

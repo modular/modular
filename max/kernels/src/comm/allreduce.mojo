@@ -144,7 +144,7 @@ from max.gpu.host import (
     DeviceBuffer,
     DeviceContext,
     GridBlockLaunchConfig,
-    get_gpu_target,
+    default_accelerator,
 )
 
 from std.utils import StaticTuple
@@ -628,7 +628,7 @@ def _naive_reduce_kernel[
 
     # Each thread handles multiple elements with striding
     for i in range(tid, _num_elements, stride):
-        dst_buf[i] += src_buf[i]
+        dst_buf.unsafe_offset(i)[] += src_buf.unsafe_offset(i)[]
 
 
 @__name(t"naive_reduce_with_lambda_{dtype}")
@@ -649,7 +649,7 @@ def _naive_reduce_kernel_with_lambda[
     pre-ragged vector epilogue), then grid-strided scalar loads for any tail when
     ``num_elements`` is not a multiple of SIMD width.
     """
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
     comptime simd_align = align_of[SIMD[dtype, simd_width]]()
     comptime scalar_align = align_of[SIMD[dtype, 1]]()
     var global_tid = global_idx.x
@@ -1239,7 +1239,7 @@ def _allreduce_1stage_kernel[
     ``simd_width`` vectors (input size must remain SIMD-aligned).
     """
     comptime accum_type = get_accum_type[dtype]()
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
     comptime alignment = align_of[SIMD[dtype, simd_width]]()
 
     var global_tid = global_idx.x

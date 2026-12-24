@@ -147,7 +147,7 @@ def _welford_join[
 
 @inline(.always)
 def _batch_of(
-    row_offsets: ImmPointer[UInt32, ImmUntrackedOrigin],
+    row_offsets: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     num_offsets: Int,
     row: Int,
 ) -> Int:
@@ -198,14 +198,14 @@ def _indexer_q_head[
     ssmax: Bool,
     freq_dtype: DType,
 ](
-    q_out: MutPointer[Scalar[.float8_e4m3fn], MutUntrackedOrigin],
-    q: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    positions: ImmPointer[UInt32, ImmUntrackedOrigin],
-    ssmax_s: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    ssmax_b: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    freqs_cis: ImmPointer[Scalar[freq_dtype], ImmUntrackedOrigin],
-    row_offsets: ImmPointer[UInt32, ImmUntrackedOrigin],
-    start_pos: ImmPointer[UInt32, ImmUntrackedOrigin],
+    q_out: MutPointer[Scalar[.float8_e4m3fn], MutUnsafeUntrackedOrigin],
+    q: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    positions: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    ssmax_s: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    ssmax_b: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    freqs_cis: ImmPointer[Scalar[freq_dtype], ImmUnsafeUntrackedOrigin],
+    row_offsets: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    start_pos: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     num_offsets: Int,
     q_row_stride: Int,
     freqs_row_stride: Int,
@@ -273,15 +273,15 @@ def _indexer_q_unit[
     ssmax: Bool,
     scale_dtype: DType,
 ](
-    q_out: MutPointer[Scalar[.float8_e4m3fn], MutUntrackedOrigin],
-    scale_out: MutPointer[Scalar[scale_dtype], MutUntrackedOrigin],
-    q: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    positions: ImmPointer[UInt32, ImmUntrackedOrigin],
-    ssmax_s: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    ssmax_b: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    freqs_cis: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    row_offsets: ImmPointer[UInt32, ImmUntrackedOrigin],
-    start_pos: ImmPointer[UInt32, ImmUntrackedOrigin],
+    q_out: MutPointer[Scalar[.float8_e4m3fn], MutUnsafeUntrackedOrigin],
+    scale_out: MutPointer[Scalar[scale_dtype], MutUnsafeUntrackedOrigin],
+    q: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    positions: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    ssmax_s: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    ssmax_b: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    freqs_cis: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    row_offsets: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    start_pos: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     num_offsets: Int,
     num_rows: Int,
     q_row_stride: Int,
@@ -340,15 +340,15 @@ def _indexer_q_kernel[
     ssmax: Bool,
     scale_dtype: DType,
 ](
-    q_out: MutPointer[Scalar[.float8_e4m3fn], MutUntrackedOrigin],
-    scale_out: MutPointer[Scalar[scale_dtype], MutUntrackedOrigin],
-    q: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    positions: ImmPointer[UInt32, ImmUntrackedOrigin],
-    ssmax_s: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    ssmax_b: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    freqs_cis: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    row_offsets: ImmPointer[UInt32, ImmUntrackedOrigin],
-    start_pos: ImmPointer[UInt32, ImmUntrackedOrigin],
+    q_out: MutPointer[Scalar[.float8_e4m3fn], MutUnsafeUntrackedOrigin],
+    scale_out: MutPointer[Scalar[scale_dtype], MutUnsafeUntrackedOrigin],
+    q: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    positions: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    ssmax_s: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    ssmax_b: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    freqs_cis: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    row_offsets: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    start_pos: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     num_offsets_arg: Int32,
     num_rows_arg: Int32,
     q_row_stride_arg: Int32,
@@ -570,23 +570,27 @@ def _launch_indexer_q[
         return
     comptime kernel = _indexer_q_kernel[num_heads, rope_dim, ssmax, scale_dtype]
     ctx.enqueue_function[kernel](
-        q_out.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        scale_out.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        q.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        q_out.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        scale_out.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        q.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         positions.unsafe_ptr()
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin](),
-        ssmax_s.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        ssmax_b.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        ssmax_s.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        ssmax_b.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         freqs_cis.unsafe_ptr()
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         input_row_offsets.unsafe_ptr()
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         start_pos.unsafe_ptr()
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         Int32(input_row_offsets.dim[0]()),
         Int32(num_rows),
         Int32(q.dynamic_stride(0)),
@@ -612,13 +616,13 @@ def _indexer_q_weights_kernel[
     rope_tail: Bool,
     freq_dtype: DType,
 ](
-    q_out: MutPointer[Scalar[.float8_e4m3fn], MutUntrackedOrigin],
-    weights_out: MutPointer[Float32, MutUntrackedOrigin],
-    q: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    head_weights: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    freqs_cis: ImmPointer[Scalar[freq_dtype], ImmUntrackedOrigin],
-    row_offsets: ImmPointer[UInt32, ImmUntrackedOrigin],
-    start_pos: ImmPointer[UInt32, ImmUntrackedOrigin],
+    q_out: MutPointer[Scalar[.float8_e4m3fn], MutUnsafeUntrackedOrigin],
+    weights_out: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    q: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    head_weights: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    freqs_cis: ImmPointer[Scalar[freq_dtype], ImmUnsafeUntrackedOrigin],
+    row_offsets: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    start_pos: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     weight_scale: Float32,
     num_offsets_arg: Int32,
     num_rows_arg: Int32,
@@ -794,21 +798,21 @@ def indexer_q_rope_weights_quantize[
         num_heads, out_heads // num_heads, rope_dim, rope_tail, freq_dtype
     ]
     ctx.enqueue_function[kernel](
-        q_out.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        weights_out.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        q.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        q_out.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        weights_out.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        q.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         head_weights.unsafe_ptr()
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         freqs_cis.unsafe_ptr()
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         input_row_offsets.unsafe_ptr()
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         start_pos.unsafe_ptr()
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         weight_scale,
         Int32(num_offsets),
         Int32(num_rows),
@@ -832,12 +836,12 @@ def _indexer_k_row[
     key_col_offset: Int,
 ](
     k_cache: cache_t,
-    k: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    gamma: ImmPointer[Scalar[gamma_dtype], ImmUntrackedOrigin],
-    beta: ImmPointer[Scalar[beta_dtype], ImmUntrackedOrigin],
-    freqs_cis: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    row_offsets: ImmPointer[UInt32, ImmUntrackedOrigin],
-    start_pos: ImmPointer[UInt32, ImmUntrackedOrigin],
+    k: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    gamma: ImmPointer[Scalar[gamma_dtype], ImmUnsafeUntrackedOrigin],
+    beta: ImmPointer[Scalar[beta_dtype], ImmUnsafeUntrackedOrigin],
+    freqs_cis: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    row_offsets: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    start_pos: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     epsilon: Float32,
     num_offsets: Int,
     num_rows: Int,
@@ -961,12 +965,12 @@ def _indexer_k_kernel[
     key_col_offset: Int,
 ](
     k_cache: cache_t,
-    k: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    gamma: ImmPointer[Scalar[gamma_dtype], ImmUntrackedOrigin],
-    beta: ImmPointer[Scalar[beta_dtype], ImmUntrackedOrigin],
-    freqs_cis: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    row_offsets: ImmPointer[UInt32, ImmUntrackedOrigin],
-    start_pos: ImmPointer[UInt32, ImmUntrackedOrigin],
+    k: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    gamma: ImmPointer[Scalar[gamma_dtype], ImmUnsafeUntrackedOrigin],
+    beta: ImmPointer[Scalar[beta_dtype], ImmUnsafeUntrackedOrigin],
+    freqs_cis: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    row_offsets: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    start_pos: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     epsilon: Float32,
     num_offsets_arg: Int32,
     num_rows_arg: Int32,
@@ -1113,18 +1117,22 @@ def indexer_k_quantize_store[
     ]
     ctx.enqueue_function[kernel](
         k_cache,
-        k.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        gamma.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        beta.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        k.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        gamma.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        beta.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         freqs_cis.unsafe_ptr()
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         input_row_offsets.unsafe_ptr()
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         start_pos.unsafe_ptr()
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         epsilon,
         Int32(num_offsets),
         Int32(num_rows),
@@ -1152,19 +1160,19 @@ def _indexer_qk_kernel[
     beta_dtype: DType,
     key_col_offset: Int,
 ](
-    q_out: MutPointer[Scalar[.float8_e4m3fn], MutUntrackedOrigin],
-    scale_out: MutPointer[Scalar[.float8_e8m0fnu], MutUntrackedOrigin],
-    q: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    positions: ImmPointer[UInt32, ImmUntrackedOrigin],
-    ssmax_s: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    ssmax_b: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    q_out: MutPointer[Scalar[.float8_e4m3fn], MutUnsafeUntrackedOrigin],
+    scale_out: MutPointer[Scalar[.float8_e8m0fnu], MutUnsafeUntrackedOrigin],
+    q: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    positions: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    ssmax_s: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    ssmax_b: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
     k_cache: cache_t,
-    k: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    gamma: ImmPointer[Scalar[gamma_dtype], ImmUntrackedOrigin],
-    beta: ImmPointer[Scalar[beta_dtype], ImmUntrackedOrigin],
-    freqs_cis: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    row_offsets: ImmPointer[UInt32, ImmUntrackedOrigin],
-    start_pos: ImmPointer[UInt32, ImmUntrackedOrigin],
+    k: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    gamma: ImmPointer[Scalar[gamma_dtype], ImmUnsafeUntrackedOrigin],
+    beta: ImmPointer[Scalar[beta_dtype], ImmUnsafeUntrackedOrigin],
+    freqs_cis: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    row_offsets: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    start_pos: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     epsilon: Float32,
     num_offsets_arg: Int32,
     num_rows_arg: Int32,
@@ -1301,27 +1309,35 @@ def indexer_qk_ssmax_rope_quantize_store[
         key_col_offset,
     ]
     ctx.enqueue_function[kernel](
-        q_out.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        scale_out.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        q.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        q_out.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        scale_out.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        q.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         positions.unsafe_ptr()
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin](),
-        ssmax_s.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        ssmax_b.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        ssmax_s.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        ssmax_b.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         k_cache,
-        k.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        gamma.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        beta.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        k.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        gamma.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        beta.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         freqs_cis.unsafe_ptr()
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         input_row_offsets.unsafe_ptr()
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         start_pos.unsafe_ptr()
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         epsilon,
         Int32(input_row_offsets.dim[0]()),
         Int32(num_rows),

@@ -155,3 +155,94 @@ def proves_else_arm[test: Bool, left: Bool, right: Bool]() where (
     not test and right
 ):
     needs_selected[test, left, right]()
+
+
+##===----------------------------------------------------------------------===##
+# A refuted constraint must produce a violation diagnostic.
+##===----------------------------------------------------------------------===##
+
+
+# expected-note @below {{function declared here}}
+# expected-note @below {{constraint declared here evaluated to False, expected 'a or b'}}
+def refutable_or[a: Bool, b: Bool]() where a or b:
+    pass
+
+
+def refuted_or[a: Bool, b: Bool]() where not a and not b:
+    # expected-error @below {{invalid call to 'refutable_or': violated constraint}}
+    refutable_or[a, b]()
+
+
+# expected-note @below {{function declared here}}
+# expected-note @below {{constraint declared here evaluated to False, expected 'left if test else right'}}
+def refutable_ternary[test: Bool, left: Bool, right: Bool]() where (
+    left if test else right
+):
+    pass
+
+
+def refuted_ternary[
+    test: Bool, left: Bool, right: Bool
+]() where test and not left:
+    # expected-error @below {{invalid call to 'refutable_ternary': violated constraint}}
+    refutable_ternary[test, left, right]()
+
+
+# expected-note @below {{function declared here}}
+# expected-note @below {{constraint declared here evaluated to False, expected 'a and b'}}
+def refutable_and[a: Bool, b: Bool]() where a and b:
+    pass
+
+
+def refuted_and[a: Bool, b: Bool]() where not b:
+    # expected-error @below {{invalid call to 'refutable_and': violated constraint}}
+    refutable_and[a, b]()
+
+
+##===----------------------------------------------------------------------===##
+# A refuted constraint eliminates an overload. An unproven constraint can still
+# block selection.
+##===----------------------------------------------------------------------===##
+
+
+# expected-note @below {{cannot prove constraint for candidate}}
+# expected-note @below {{constraint declared here needs evidence for 'a or b'}}
+def pick[a: Bool, b: Bool]() where a or b:
+    pass
+
+
+# expected-note @below {{candidate is valid but cannot be selected until other candidates are disproved}}
+def pick[a: Bool, b: Bool]() where not a:
+    pass
+
+
+def picks_second[a: Bool, b: Bool]() where not a and not b:
+    pick[a, b]()
+
+
+def pick_ambiguous[a: Bool, b: Bool]() where not a:
+    # expected-error @below {{ambiguous call to 'pick': lacking evidence to select candidate}}
+    # expected-note @below {{provide evidence for or against the constraints here to aid in candidate selection}}
+    pick[a, b]()
+
+
+# COM: The literal prefers `Int`, so the `Float64` fallback requires proof that
+# COM: the `Int` constraint is false.
+# expected-note @below {{cannot prove constraint for candidate}}
+# expected-note @below {{constraint declared here needs evidence for 'a or b'}}
+def fallback[a: Bool, b: Bool](x: Int) where a or b:
+    pass
+
+
+def fallback[a: Bool, b: Bool](x: Float64):
+    pass
+
+
+def falls_back[a: Bool, b: Bool]() where not a and not b:
+    fallback[a, b](1)
+
+
+def fallback_blocked[a: Bool, b: Bool]() where not a:
+    # expected-error @below {{invalid call to 'fallback': lacking evidence to prove correctness}}
+    # expected-note @below {{provide evidence for the constraint here to aid in candidate selection}}
+    fallback[a, b](1)

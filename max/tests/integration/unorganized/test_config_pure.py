@@ -475,13 +475,13 @@ class TestSpeculativeArchitectureOverride:
     def test_dflash2_does_not_take_a_v1_or_eagle_rewrite(self) -> None:
         """DFlash2 shares ``is_dflash()`` but not the graphs it selects.
 
-        The Kimi arm names v1 and Eagle graphs, neither of which can verify a
-        DFlash2 block draft, so rewriting to one would load a graph that
-        silently mismatches the drafter. The exclusion is deliberately
-        limited to that arm: a target with its own DFlash2 arm must still
-        reach it, so this must not become a blanket "return early for v2".
+        The MiMo arm names a v1 DFlash graph, which cannot verify a DFlash2
+        block draft, so rewriting to it would load a graph that silently
+        mismatches the drafter. The exclusion is deliberately limited to that
+        arm: a target with its own DFlash2 arm must still reach it, so this
+        must not become a blanket "return early for v2".
         """
-        for target in ("LlamaForCausalLM", "KimiK25ForConditionalGeneration"):
+        for target in ("LlamaForCausalLM", "MiMoV2ForCausalLM"):
             cfg = self._make_config(target, is_dflash2=True)
             assert self._resolved_arch(cfg) == target
 
@@ -1380,7 +1380,7 @@ def test_config__validates_lora_fails_with_multiple_devices(
 
 def test_manifest_discovers_diffusion_components() -> None:
     """Test that ModelManifest discovers components for a diffusion pipeline."""
-    from transformers import PretrainedConfig
+    from transformers import PreTrainedConfig
 
     diffusion_model = "hf-internal-testing/tiny-stable-diffusion-torch"
 
@@ -1408,7 +1408,7 @@ def test_manifest_discovers_diffusion_components() -> None:
         )
         # Each component should have a valid huggingface_config.
         assert isinstance(
-            manifest[component].huggingface_config, PretrainedConfig
+            manifest[component].huggingface_config, PreTrainedConfig
         )
 
     # Metadata should contain the pipeline class name.
@@ -1488,7 +1488,6 @@ class TestSamplingConfig:
         ("DeepseekV2ForCausalLM", False, False, 16, False, True, False),
         ("DeepseekV3ForCausalLM", True, True, 16, False, True, True),
         ("DeepseekV32ForCausalLM", True, True, 16, False, True, True),
-        ("DeepseekV3ForCausalLMNextN", True, True, 16, False, True, True),
         ("KimiK25ForConditionalGeneration", True, True, 16, False, True, True),
         ("LlamaForCausalLM+eagle", True, True, 16, False, True, True),
         ("LlamaForCausalLM", True, True, 16, False, False, False),
@@ -1603,7 +1602,6 @@ def test_validate_and_resolve_overlap_scheduler__auto_override(
         "LlamaForCausalLM",
         "DeepseekV3ForCausalLM",
         "DeepseekV32ForCausalLM",
-        "DeepseekV3ForCausalLMNextN",
     ):
         arch = _serve_optimization_arch(arch_name)
         config = PipelineConfig(

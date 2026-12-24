@@ -59,7 +59,7 @@ from max.nn.legacy.graph_groups import (
 )
 from max.pipelines.lib.graph_specs import GraphSpec
 from max.tensor import Tensor
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from ..data_processing import QWEN3_5_MAX_PIXELS
 from ..model_config import VisionConfig
@@ -305,7 +305,7 @@ def video_preprocess_spec(vision: VisionConfig) -> GraphSpec:
 
 
 def qwen3_5_vision_metadata(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> VisionMetadata | None:
     """Returns the media layout a Qwen3.5 checkpoint is served with.
 

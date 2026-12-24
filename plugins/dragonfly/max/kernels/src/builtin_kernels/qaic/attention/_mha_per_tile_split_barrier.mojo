@@ -23,7 +23,7 @@ callers. No behavior change vs the split-barrier instantiation of
 `_mha_per_tile._fa_per_tile_body` (NFC).
 
 Shared work-distribution types / helpers / ring-stage constants
-(`FAPerQContext`, `PagedTileMeta`, `_kv_dma_src_offset_bytes`, `BM`, ...) are
+(`FAPerQContext`, `PagedTileMeta`, `_kv_dma_src`, `BM`, ...) are
 imported from `_mha_per_tile` so the two files stay type-compatible across the
 `mha_ragged_paged` call boundary.
 """
@@ -85,6 +85,7 @@ from ..sparse_gather import GatherSource, gather_rows
 from ..utils import read_cycle_counter
 from qaic_max.dma import DMAOps
 
+from ..kv_cache.deferred import NoPageMap, PageMap
 from ._mha_per_tile import (
     BM,
     BN,
@@ -95,7 +96,7 @@ from ._mha_per_tile import (
     PV_STAGES,
     PagedTileMeta,
     SP_STAGES,
-    _kv_dma_src_offset_bytes,
+    _kv_dma_src,
     _kv_tile_start,
     _submit_kv_tile_sparse,
 )
@@ -614,6 +615,8 @@ def _rm_i8_to_crouton_mxblock[
     sc_hoist: Bool = True,
     aligned_loads: Bool = True,
     _BN: Int = BN,
+    ROW_PITCH: Int = D,
+    SC_STRIDE: Int = D // BS,
 ](
     V_cr: Pointer[UInt8, MutUnsafeAnyOrigin],
     V_rm_i8: Pointer[UInt8, MutUnsafeAnyOrigin],
@@ -636,8 +639,11 @@ def _rm_i8_to_crouton_mxblock[
     token's scale vector once per builder call instead of once per slab (the
     scale-table load is its own VLIW packet); every store address is comptime,
     so the order of the stores is free. Off keeps the vendor loop nest.
+
+    Token `t`'s codes sit at `V_rm_i8 + t * ROW_PITCH` and its scales at
+    `Vsc + t * SC_STRIDE` (fp16 elements): the defaults are a packed row and a
+    packed scale table; a fused row keeps its scales after the codes.
     """
-    comptime SB = D // BS
     comptime N_STRIDE = ((_BN + 3) & ~3) * 32  # align(BN,4)*32 crouton n-stride
     var v_cr = V_cr.unsafe_bitcast[Float16]()
     var tid = Int(thread_id)
@@ -655,9 +661,9 @@ def _rm_i8_to_crouton_mxblock[
                     var sv0 = SIMD[.float16, 64](0)
                     var sv1 = SIMD[.float16, 64](0)
                     if live0:
-                        sv0 = Vsc.unsafe_load[width=64](k_id0 * SB)
+                        sv0 = Vsc.unsafe_load[width=64](k_id0 * SC_STRIDE)
                     if live1:
-                        sv1 = Vsc.unsafe_load[width=64](k_id1 * SB)
+                        sv1 = Vsc.unsafe_load[width=64](k_id1 * SC_STRIDE)
                     var z = out_idx + ((tid + FA_NUM_HVX * m) * 2 + k2) * 64
                     comptime for n32 in range(0, D, 64):
                         comptime ng_lo = (n32 // 32) * N_STRIDE
@@ -667,14 +673,14 @@ def _rm_i8_to_crouton_mxblock[
                             in0 = bitcast[.int32, 32](
                                 _widen_hd64_with_scale[
                                     D, BS, n32, aligned_loads
-                                ](V_rm_i8.unsafe_offset(k_id0 * D), sv0)
+                                ](V_rm_i8.unsafe_offset(k_id0 * ROW_PITCH), sv0)
                             )
                         var in1 = SIMD[.int32, 32](0)
                         if live1:
                             in1 = bitcast[.int32, 32](
                                 _widen_hd64_with_scale[
                                     D, BS, n32, aligned_loads
-                                ](V_rm_i8.unsafe_offset(k_id1 * D), sv1)
+                                ](V_rm_i8.unsafe_offset(k_id1 * ROW_PITCH), sv1)
                             )
                         var pair = _vshuffvdd(in1, in0, Int32(-2))
                         var lo = bitcast[.float16, 64](
@@ -701,16 +707,16 @@ def _rm_i8_to_crouton_mxblock[
                         if k_id0 < kv_rows:
                             in0 = bitcast[.int32, 32](
                                 _widen_hd64_scaled[D, BS, n32, aligned_loads](
-                                    V_rm_i8.unsafe_offset(k_id0 * D),
-                                    Vsc.unsafe_offset(k_id0 * SB),
+                                    V_rm_i8.unsafe_offset(k_id0 * ROW_PITCH),
+                                    Vsc.unsafe_offset(k_id0 * SC_STRIDE),
                                 )
                             )
                         var in1 = SIMD[.int32, 32](0)
                         if k_id1 < kv_rows:
                             in1 = bitcast[.int32, 32](
                                 _widen_hd64_scaled[D, BS, n32, aligned_loads](
-                                    V_rm_i8.unsafe_offset(k_id1 * D),
-                                    Vsc.unsafe_offset(k_id1 * SB),
+                                    V_rm_i8.unsafe_offset(k_id1 * ROW_PITCH),
+                                    Vsc.unsafe_offset(k_id1 * SC_STRIDE),
                                 )
                             )
                         var pair = _vshuffvdd(in1, in0, Int32(-2))
@@ -736,6 +742,8 @@ def _cm_i8_to_crouton_mxblock[
     sc_hoist: Bool = True,
     aligned_loads: Bool = True,
     _BN: Int = BN,
+    ROW_PITCH: Int = D,
+    SC_STRIDE: Int = D // BS,
 ](
     K_cr: Pointer[UInt8, MutUnsafeAnyOrigin],
     K_rm_i8: Pointer[UInt8, MutUnsafeAnyOrigin],
@@ -761,8 +769,10 @@ def _cm_i8_to_crouton_mxblock[
     32-token group and reuse them across the head_dim blocks (they stay live
     across the butterfly: `rows` extra vector registers). Off reloads per
     block.
+
+    Token `t`'s codes sit at `K_rm_i8 + t * ROW_PITCH` and its scales at
+    `Ksc + t * SC_STRIDE` (fp16 elements), as in `_rm_i8_to_crouton_mxblock`.
     """
-    comptime SB = D // BS
     comptime assert FA_NUM_HVX == 4 or FA_NUM_HVX == 8
     comptime rows = 32 // FA_NUM_HVX
     comptime K_STRIDE = ((D + 3) & ~3) * 32  # align(D,4)*32 crouton k-stride
@@ -787,7 +797,7 @@ def _cm_i8_to_crouton_mxblock[
             comptime for ni in range(rows):
                 var token = n32 + n + ni
                 if token < kv_rows:
-                    sv_vals[ni] = Ksc.unsafe_load[width=64](token * SB)
+                    sv_vals[ni] = Ksc.unsafe_load[width=64](token * SC_STRIDE)
         comptime for k32 in range(0, D, 64):  # head_dim block
             var n_vals = Array[SIMD[.int32, 32], rows](uninitialized=True)
             comptime for ni in range(rows):
@@ -797,14 +807,15 @@ def _cm_i8_to_crouton_mxblock[
                     comptime if sc_hoist:
                         v = bitcast[.int32, 32](
                             _widen_hd64_with_scale[D, BS, k32, aligned_loads](
-                                K_rm_i8.unsafe_offset(token * D), sv_vals[ni]
+                                K_rm_i8.unsafe_offset(token * ROW_PITCH),
+                                sv_vals[ni],
                             )
                         )
                     else:
                         v = bitcast[.int32, 32](
                             _widen_hd64_scaled[D, BS, k32, aligned_loads](
-                                K_rm_i8.unsafe_offset(token * D),
-                                Ksc.unsafe_offset(token * SB),
+                                K_rm_i8.unsafe_offset(token * ROW_PITCH),
+                                Ksc.unsafe_offset(token * SC_STRIDE),
                             )
                         )
                 n_vals[ni] = v
@@ -977,7 +988,7 @@ def _copy_resident_rows[
 ](
     K_rm: Pointer[UInt8, MutUnsafeAnyOrigin],
     resident: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
-    rows: ImmPointer[Int32, ImmUntrackedOrigin],
+    rows: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
     kv_rows: Int,
     team_tid: UInt32,
 ):
@@ -996,7 +1007,7 @@ def _copy_resident_rows[
     var r0 = Int(team_tid) * rpt
     var r1 = min(r0 + rpt, kv_rows)
     for r in range(r0, r1):
-        var src = resident.unsafe_offset(Int(rows[r]) * D)
+        var src = resident.unsafe_offset(Int(rows.unsafe_offset(r)[]) * D)
         comptime for c in range(0, D, W):
             dst.unsafe_store[width=W, alignment=HVX_VECTOR_SIZE](
                 r * D + c,
@@ -1220,7 +1231,7 @@ def _softmax[
         # this interval is essentially zero.
         comptime if instrumented and q == 0:
             if team_tid == 0:
-                tile_ts_buf[kvi * 16 + 7] = read_cycle_counter()
+                tile_ts_buf.unsafe_offset(kvi * 16 + 7)[] = read_cycle_counter()
         sm.update_and_write_p[
             instrumented=instrumented,
             interleaved=True,
@@ -1249,7 +1260,7 @@ def _softmax[
     # before the sp_done handoff.
     comptime if instrumented:
         if team_tid == 0:
-            tile_ts_buf[kvi * 16 + 6] = read_cycle_counter()
+            tile_ts_buf.unsafe_offset(kvi * 16 + 6)[] = read_cycle_counter()
 
     # Each HVX thread (producer) signals softmax(K) done on the P ring
     # after writing P_addr[K % SP_STAGES]; num_producers=FA_NUM_HVX, so the slot
@@ -1296,14 +1307,16 @@ def _submit_kv_scale_tile[
     comptime _SB_L = head_dim // mx_block
     comptime _SB_KC = (head_dim - k_rope_dim) // mx_block
     comptime _SB_V = v_dim // mx_block
-    var s_off = _kv_dma_src_offset_bytes[paged, elem_bytes=2](
+    var s_off = _kv_dma_src[paged, elem_bytes=2](
+        scale_k_base.unsafe_bitcast[UInt8](),
+        0,
         tile_start,
         scale_paged_meta.row_stride_elems,
         scale_paged_meta,
     )
     Ksc_handles[slot] = DMAOps.submit_2d_unsafe(
         thread_id,
-        scale_k_base.unsafe_bitcast[UInt8]().unsafe_offset(s_off),
+        s_off,
         Pointer[UInt8, MutUnsafeAnyOrigin](unsafe_from_address=Ksc_addr[slot]),
         UInt32(rows),
         UInt32(_SB_KC * 2),
@@ -1313,9 +1326,16 @@ def _submit_kv_scale_tile[
         0,
     )
     comptime if not kv_shared:
+        var v_s_off = _kv_dma_src[paged, elem_bytes=2](
+            scale_v_base.unsafe_bitcast[UInt8](),
+            0,
+            tile_start,
+            scale_paged_meta.row_stride_elems,
+            scale_paged_meta,
+        )
         Vsc_handles[slot] = DMAOps.submit_2d_unsafe(
             thread_id,
-            scale_v_base.unsafe_bitcast[UInt8]().unsafe_offset(s_off),
+            v_s_off,
             Pointer[UInt8, MutUnsafeAnyOrigin](
                 unsafe_from_address=Vsc_addr[slot]
             ),
@@ -1359,13 +1379,17 @@ def _submit_k_rope_tile[
     """
     comptime E = 1 if kv_is_int8 else size_of[Scalar[dtype]]()
     comptime DK = head_dim - k_rope_dim
-    var r_off = _kv_dma_src_offset_bytes[True, elem_bytes=E](
-        tile_start, rope_row_stride_elems, rope_paged_meta
+    var r_off = _kv_dma_src[True, elem_bytes=E](
+        k_rope_ddr.unsafe_bitcast[UInt8](),
+        0,
+        tile_start,
+        rope_row_stride_elems,
+        rope_paged_meta,
     )
     var dst = K_rm_i8_addr[slot] if kv_is_int8 else K_rm_addr[slot]
     Kr_handles[slot] = DMAOps.submit_2d_unsafe(
         thread_id,
-        k_rope_ddr.unsafe_bitcast[UInt8]().unsafe_offset(r_off),
+        r_off,
         Pointer[UInt8, MutUnsafeAnyOrigin](unsafe_from_address=dst + DK * E),
         UInt32(rows),
         UInt32(k_rope_dim * E),
@@ -1376,12 +1400,16 @@ def _submit_k_rope_tile[
     )
     comptime if kv_is_int8:
         comptime SB = head_dim // mx_block
-        var s_off = _kv_dma_src_offset_bytes[True, elem_bytes=2](
-            tile_start, rope_sc_paged_meta.row_stride_elems, rope_sc_paged_meta
+        var s_off = _kv_dma_src[True, elem_bytes=2](
+            k_rope_sc_ddr.unsafe_bitcast[UInt8](),
+            0,
+            tile_start,
+            rope_sc_paged_meta.row_stride_elems,
+            rope_sc_paged_meta,
         )
         Krsc_handles[slot] = DMAOps.submit_2d_unsafe(
             thread_id,
-            k_rope_sc_ddr.unsafe_bitcast[UInt8]().unsafe_offset(s_off),
+            s_off,
             Pointer[UInt8, MutUnsafeAnyOrigin](
                 unsafe_from_address=Ksc_addr[slot] + (DK // mx_block) * 2
             ),
@@ -1409,7 +1437,7 @@ def _submit_k_tile[
     thread_id: UInt32,
     kv_ddr: ImmPointer[Scalar[dtype], _],
     dst: MutPointer[UInt8, _],
-    src_off_bytes: Int,
+    src: Pointer[UInt8, MutUnsafeAnyOrigin],
     tile_start: Int,
     tile_rows: Int,
     kv_row_stride_elems: Int,
@@ -1417,7 +1445,10 @@ def _submit_k_tile[
 ) -> UInt32:
     """Submits one fp16 K tile's leading `k_cols` columns into `dst`.
 
-    Dense: one 2-D DMA of the contiguous key range at `src_off_bytes`. Sparse:
+    `src` is the tile's first byte, as `_kv_dma_src` computes it; the sparse
+    walk ignores it and gathers from `kv_ddr` through the page table.
+
+    Dense: one 2-D DMA of the contiguous key range at `src`. Sparse:
     key slot `tile_start + r` lands in row `r`, read from logical row
     `paged_meta.sparse_rows[...]` of the paged cache, in the indexer's order;
     a run of slots adjacent in the cache (a selected k-pool's 4 tokens, one
@@ -1466,7 +1497,7 @@ def _submit_k_tile[
     else:
         return DMAOps.submit_2d_unsafe(
             thread_id,
-            kv_ddr.unsafe_bitcast[UInt8]().unsafe_offset(src_off_bytes),
+            src,
             dst,
             UInt32(tile_rows),
             UInt32(k_cols * DT_BYTES),
@@ -1530,6 +1561,10 @@ def _load[
     # `sparse_kv` with the K tiles copied from VTCM by the convert threads
     # when `kv_resident_on`: no K descriptor to issue or wait on.
     sparse_resident: Bool = False,
+    # Deferred-KV mode: `paged_meta`'s map supplies each block's mapped VA
+    # (see `_kv_dma_src`). Pointer mode (`MapT` = `NoPageMap`) compiles none
+    # of the deferred path.
+    MapT: PageMap = NoPageMap,
 ](
     K_rm_addr: Array[Int, kv_ring],
     V_rm_addr: Array[Int, kv_ring],
@@ -1551,7 +1586,7 @@ def _load[
     kv_len: Int,
     num_kv_tiles: Int,
     thread_id: UInt32,
-    paged_meta: PagedTileMeta,
+    paged_meta: PagedTileMeta[MapT],
     kv_rm_producer: QaicPipelineProducer[kv_prefetch, num_consumers=FA_NUM_HVX],
     # int8-KV DMA rings (1 byte/elem). Only read on the `kv_is_int8` path; the
     # hoisted next-tile DMA fills these instead of the fp16 K_rm/V_rm rings.
@@ -1609,7 +1644,7 @@ def _load[
     comptime DV = v_dim
     comptime DK = D - k_rope_dim
     comptime DT_BYTES = size_of[Scalar[dtype]]()
-    # KV cache element size, the unit `_kv_dma_src_offset_bytes` needs:
+    # KV cache element size, the unit `_kv_dma_src` needs:
     # one byte on the int8 path, `DT_BYTES` on fp16.
     comptime _KV_ELEM_BYTES = 1 if kv_is_int8 else DT_BYTES
     comptime if debug_qk_only:
@@ -1684,22 +1719,20 @@ def _load[
         if hoist_next_start + hoist_next_rows > kv_len:
             hoist_next_rows = kv_len - hoist_next_start
         if hoist_next_rows > 0:
-            var h_off = _kv_dma_src_offset_bytes[
-                paged, elem_bytes=_KV_ELEM_BYTES
-            ](
+            var h_src = _kv_dma_src[paged, elem_bytes=_KV_ELEM_BYTES](
+                k_head_ddr.unsafe_bitcast[UInt8](),
+                paged_meta.k_base_off_bytes,
                 hoist_next_start,
                 kv_row_stride_elems,
                 paged_meta,
             )
-            var hv_off = h_off
-            comptime if v_row_stride_elems != kv_row_stride_elems:
-                hv_off = _kv_dma_src_offset_bytes[
-                    paged, elem_bytes=_KV_ELEM_BYTES
-                ](
-                    hoist_next_start,
-                    v_row_stride_elems,
-                    paged_meta,
-                )
+            var hv_src = _kv_dma_src[paged, elem_bytes=_KV_ELEM_BYTES](
+                v_head_ddr.unsafe_bitcast[UInt8](),
+                paged_meta.v_base_off_bytes,
+                hoist_next_start,
+                v_row_stride_elems,
+                paged_meta,
+            )
             comptime if selected_block_count > 0:
                 var hk_dst: Pointer[UInt8, MutUnsafeAnyOrigin]
                 var hv_dst: Pointer[UInt8, MutUnsafeAnyOrigin]
@@ -1727,9 +1760,9 @@ def _load[
                     kv_shared,
                 ](
                     thread_id,
-                    k_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(h_off),
+                    h_src,
                     hk_dst,
-                    v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(hv_off),
+                    hv_src,
                     hv_dst,
                     hoist_next_rows,
                 )
@@ -1745,7 +1778,7 @@ def _load[
                 )
                 K_handles[hoist_next_stage] = DMAOps.submit_2d_unsafe(
                     thread_id,
-                    k_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(h_off),
+                    h_src,
                     hk_dst,
                     UInt32(hoist_next_rows),
                     UInt32(DK * 1),
@@ -1757,9 +1790,7 @@ def _load[
                 comptime if not kv_shared:
                     V_handles[hoist_next_stage] = DMAOps.submit_2d_unsafe(
                         thread_id,
-                        v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(
-                            hv_off
-                        ),
+                        hv_src,
                         hv_dst,
                         UInt32(hoist_next_rows),
                         UInt32(DV * 1),
@@ -1791,7 +1822,7 @@ def _load[
                         thread_id,
                         k_head_ddr,
                         hk_dst,
-                        h_off,
+                        h_src,
                         hoist_next_start,
                         hoist_next_rows,
                         kv_row_stride_elems,
@@ -1800,9 +1831,7 @@ def _load[
                 comptime if not kv_shared:
                     V_handles[hoist_next_stage] = DMAOps.submit_2d_unsafe(
                         thread_id,
-                        v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(
-                            hv_off
-                        ),
+                        hv_src,
                         hv_dst,
                         UInt32(hoist_next_rows),
                         UInt32(DV * DT_BYTES),
@@ -1918,7 +1947,7 @@ def _convert[
     team_tid: UInt32,
     k_wt: QAicHMXDims,
     v_wt: QAicHMXDims,
-    cvt_syncpoint: Pointer[Int32, MutUntrackedOrigin],
+    cvt_syncpoint: Pointer[Int32, MutUnsafeUntrackedOrigin],
     tile_ts_buf: Pointer[UInt64, MutUnsafeAnyOrigin],
     kv_rm_consumer: QaicPipelineConsumer[kv_prefetch, num_consumers=FA_NUM_HVX],
     # int8-KV: this tile's int8 DMA rings + per-tensor dequant. Read only on the
@@ -2003,7 +2032,7 @@ def _convert[
 
     comptime if instrumented:
         if team_tid == 0:
-            tile_ts_buf[kvi * 16 + 1] = read_cycle_counter()
+            tile_ts_buf.unsafe_offset(kvi * 16 + 1)[] = read_cycle_counter()
 
     # Prod MXINT8 path: fuse the int8 -> fp16 per-block widen INTO the
     # crouton pack for both K and V (no separate K_rm/V_rm widen pass).
@@ -2177,7 +2206,7 @@ def _convert[
 
     comptime if instrumented:
         if team_tid == 0:
-            tile_ts_buf[kvi * 16 + 2] = read_cycle_counter()
+            tile_ts_buf.unsafe_offset(kvi * 16 + 2)[] = read_cycle_counter()
 
 
 @inline(.never)
@@ -2295,8 +2324,8 @@ def _prologue_sfm[
         var rs_q = q_ctx[q].rs
         var sp0 = _hp_first_owned_pair(team_tid, q, num_hvx_threads)
         for sp in range(sp0, BM // 2, num_hvx_threads):
-            rs_q[2 * sp] = State()
-            rs_q[2 * sp + 1] = State()
+            rs_q.unsafe_offset(2 * sp)[] = State()
+            rs_q.unsafe_offset(2 * sp + 1)[] = State()
 
 
 # Kept out of line: inlined, LLVM hoists the zero vector to the caller's
@@ -2392,23 +2421,31 @@ def _fold_two_tiles[
     var first_bits = corr_first_p.unsafe_bitcast[UInt16]()
     var second_bits = corr_second_p.unsafe_bitcast[UInt16]()
     var scale_first = not (
-        first_bits[even_row] == CORR_ONE_BITS
-        and first_bits[even_row + 1] == CORR_ONE_BITS
+        first_bits.unsafe_offset(even_row)[] == CORR_ONE_BITS
+        and first_bits.unsafe_offset(even_row + 1)[] == CORR_ONE_BITS
     )
     var scale_second = not (
-        second_bits[even_row] == CORR_ONE_BITS
-        and second_bits[even_row + 1] == CORR_ONE_BITS
+        second_bits.unsafe_offset(even_row)[] == CORR_ONE_BITS
+        and second_bits.unsafe_offset(even_row + 1)[] == CORR_ONE_BITS
     )
     var c_first_ev = SIMD[ACC, 32](1)
     var c_first_od = SIMD[ACC, 32](1)
     var c_second_ev = SIMD[ACC, 32](1)
     var c_second_od = SIMD[ACC, 32](1)
     if scale_first:
-        c_first_ev = SIMD[ACC, 32](corr_first_p[even_row].cast[ACC]())
-        c_first_od = SIMD[ACC, 32](corr_first_p[even_row + 1].cast[ACC]())
+        c_first_ev = SIMD[ACC, 32](
+            corr_first_p.unsafe_offset(even_row)[].cast[ACC]()
+        )
+        c_first_od = SIMD[ACC, 32](
+            corr_first_p.unsafe_offset(even_row + 1)[].cast[ACC]()
+        )
     if scale_second:
-        c_second_ev = SIMD[ACC, 32](corr_second_p[even_row].cast[ACC]())
-        c_second_od = SIMD[ACC, 32](corr_second_p[even_row + 1].cast[ACC]())
+        c_second_ev = SIMD[ACC, 32](
+            corr_second_p.unsafe_offset(even_row)[].cast[ACC]()
+        )
+        c_second_od = SIMD[ACC, 32](
+            corr_second_p.unsafe_offset(even_row + 1)[].cast[ACC]()
+        )
     if scale_first:
         if scale_second:
             _o_acc_update_two_tiles[D, scale_first=True, scale_second=True](
@@ -2579,8 +2616,12 @@ def _deferred_phase_c[
             for sp in range(sp0, BM // 2, num_hvx_threads):
                 if 2 * sp >= qr:
                     break
-                corr_stash_bits[2 * sp] = corr_bits[2 * sp]
-                corr_stash_bits[2 * sp + 1] = corr_bits[2 * sp + 1]
+                corr_stash_bits.unsafe_offset(
+                    2 * sp
+                )[] = corr_bits.unsafe_offset(2 * sp)[]
+                corr_stash_bits.unsafe_offset(
+                    2 * sp + 1
+                )[] = corr_bits.unsafe_offset(2 * sp + 1)[]
         else:
             _fold_two_tiles_head[D](
                 o_acc_p, pv_first_p, pv_second_p, corr_q, sp0, qr
@@ -2718,18 +2759,24 @@ def _finalize_hvx[
                     break
                 # Per-pair scalars: corr and 1/rs.sum, one broadcast per
                 # row (even/odd), computed once outside the cv loop.
-                var c_ev = SIMD[ACC, hvx_w](corr_q[2 * sp].cast[ACC]())
-                var c_od = SIMD[ACC, hvx_w](corr_q[2 * sp + 1].cast[ACC]())
+                var c_ev = SIMD[ACC, hvx_w](
+                    corr_q.unsafe_offset(2 * sp)[].cast[ACC]()
+                )
+                var c_od = SIMD[ACC, hvx_w](
+                    corr_q.unsafe_offset(2 * sp + 1)[].cast[ACC]()
+                )
                 var inv_ev = SIMD[ACC, hvx_w](1)
                 var inv_od = SIMD[ACC, hvx_w](1)
                 comptime if normalize:
-                    var l_ev = rs_q[2 * sp].sum[0]
-                    var l_od = rs_q[2 * sp + 1].sum[0]
+                    var l_ev = rs_q.unsafe_offset(2 * sp)[].sum[0]
+                    var l_od = rs_q.unsafe_offset(2 * sp + 1)[].sum[0]
                     comptime if has_sink:
                         var sink = q_ctx[q].sink
-                        l_ev += sink_denominator_term(sink, rs_q[2 * sp].max[0])
+                        l_ev += sink_denominator_term(
+                            sink, rs_q.unsafe_offset(2 * sp)[].max[0]
+                        )
                         l_od += sink_denominator_term(
-                            sink, rs_q[2 * sp + 1].max[0]
+                            sink, rs_q.unsafe_offset(2 * sp + 1)[].max[0]
                         )
                     inv_ev = SIMD[ACC, hvx_w](
                         (Scalar[FA_STATE_DTYPE](1) / l_ev).cast[ACC]()
@@ -2867,13 +2914,13 @@ def _convert_to_rm[
                     var slot = xch_out.unsafe_offset(
                         (q * BM + r) * xch_slot_f32
                     )
-                    var rs_r = q_ctx[q].rs[r]
+                    var rs_r = q_ctx[q].rs.unsafe_offset(r)[]
                     var l_r = rs_r.sum[0].cast[DType.float32]()
                     var m_r = rs_r.max[0].cast[DType.float32]()
                     if l_r <= Float32(0):
                         m_r = Float32(-1.0e30)
-                    slot[D] = m_r
-                    slot[D + 1] = l_r
+                    slot.unsafe_offset(D)[] = m_r
+                    slot.unsafe_offset(D + 1)[] = l_r
                     comptime for cv in range(d_col_vecs):
                         var vv = o_acc_p.unsafe_load[
                             width=hvx_w, alignment=HVX_VECTOR_SIZE
@@ -3064,6 +3111,10 @@ def _fa_per_tile_body[
     # convert threads copy a tile's listed rows from there when
     # `kv_resident_on`, and the load thread issues no K descriptor for it.
     sparse_resident: Bool = False,
+    # Deferred-KV mode: `paged_meta`'s map supplies each block's mapped VA
+    # (see `_kv_dma_src`). Pointer mode (`MapT` = `NoPageMap`) compiles none
+    # of the deferred path.
+    MapT: PageMap = NoPageMap,
 ](
     # Per-Q state bundled into FAPerQContext slots. N_Q=1 is the single-Q
     # path; N_Q>1 wraps the per-Q operations in `comptime for q in
@@ -3099,7 +3150,7 @@ def _fa_per_tile_body[
     is_sfm: Bool,
     team_tid: UInt32,
     scale: Scalar[dtype],
-    paged_meta: PagedTileMeta = PagedTileMeta(),
+    paged_meta: PagedTileMeta[MapT] = PagedTileMeta[MapT](),
     K_cr_bulk_addr: Int = 0,
     V_cr_bulk_addr: Int = 0,
     tile_ts_buf: Pointer[UInt64, MutUnsafeAnyOrigin] = Pointer[
@@ -3155,14 +3206,14 @@ def _fa_per_tile_body[
     kv_rm_producer: QaicPipelineProducer[
         kv_prefetch, num_consumers=FA_NUM_HVX
     ] = QaicPipelineProducer[kv_prefetch, num_consumers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     kv_rm_consumer: QaicPipelineConsumer[
         kv_prefetch, num_consumers=FA_NUM_HVX
     ] = QaicPipelineConsumer[kv_prefetch, num_consumers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # Per-TEAM 4-thread named barriers, one per HVX team. `cvt_syncpoint`
     # coordinates Team A among itself at the pre-convert rendezvous (the
@@ -3173,11 +3224,11 @@ def _fa_per_tile_body[
     # syncpoint, which is the whole reason the roles are split. The HMX/DMA
     # role participates in neither. Separate primitive from the T8<->HVX
     # pipes -- named barriers for intra-team sync, pipes for cross-role sync.
-    cvt_syncpoint: Pointer[Int32, MutUntrackedOrigin] = Pointer[
-        Int32, MutUntrackedOrigin
+    cvt_syncpoint: Pointer[Int32, MutUnsafeUntrackedOrigin] = Pointer[
+        Int32, MutUnsafeUntrackedOrigin
     ].unsafe_dangling(),
-    sfm_syncpoint: Pointer[Int32, MutUntrackedOrigin] = Pointer[
-        Int32, MutUntrackedOrigin
+    sfm_syncpoint: Pointer[Int32, MutUnsafeUntrackedOrigin] = Pointer[
+        Int32, MutUnsafeUntrackedOrigin
     ].unsafe_dangling(),
     # Per-CHUNK croutonise -> HMX-QK handoff on the CR ring (depth
     # `chunk_count`, default 2 = double-buffer). 4-producer (HVX threads) /
@@ -3192,14 +3243,14 @@ def _fa_per_tile_body[
     chunk_ready_producer: QaicPipelineProducer[
         chunk_count, num_producers=FA_NUM_HVX
     ] = QaicPipelineProducer[chunk_count, num_producers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     chunk_ready_consumer: QaicPipelineConsumer[
         chunk_count, num_producers=FA_NUM_HVX
     ] = QaicPipelineConsumer[chunk_count, num_producers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # Per-TILE croutonise -> HMX-QK ordering handoff. 4-producer (HVX threads)
     # / 1-consumer (T4). Each HVX thread calls `convert_ready_producer.done()`
@@ -3214,14 +3265,14 @@ def _fa_per_tile_body[
     convert_ready_producer: QaicPipelineProducer[
         chunk_count, num_producers=FA_NUM_HVX
     ] = QaicPipelineProducer[chunk_count, num_producers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     convert_ready_consumer: QaicPipelineConsumer[
         chunk_count, num_producers=FA_NUM_HVX
     ] = QaicPipelineConsumer[chunk_count, num_producers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # HMX-QK -> HVX-softmax signal pipe on the S ring. 1-producer (T4) /
     # 4-consumer (HVX threads), depth SP_STAGES. T4 calls
@@ -3231,14 +3282,14 @@ def _fa_per_tile_body[
     qk_done_producer: QaicPipelineProducer[
         SP_STAGES, num_consumers=FA_NUM_SFM_HVX
     ] = QaicPipelineProducer[SP_STAGES, num_consumers=FA_NUM_SFM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     qk_done_consumer: QaicPipelineConsumer[
         SP_STAGES, num_consumers=FA_NUM_SFM_HVX
     ] = QaicPipelineConsumer[SP_STAGES, num_consumers=FA_NUM_SFM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # HVX-softmax -> HMX-PV signal pipe on the P ring. 4-producer (HVX
     # threads) / 1-consumer (T4), depth SP_STAGES. Each HVX thread calls
@@ -3248,14 +3299,14 @@ def _fa_per_tile_body[
     sp_done_producer: QaicPipelineProducer[
         SP_STAGES, num_producers=FA_NUM_SFM_HVX
     ] = QaicPipelineProducer[SP_STAGES, num_producers=FA_NUM_SFM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     sp_done_consumer: QaicPipelineConsumer[
         SP_STAGES, num_producers=FA_NUM_SFM_HVX
     ] = QaicPipelineConsumer[SP_STAGES, num_producers=FA_NUM_SFM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # HMX-PV -> HVX deferred-Phase-C signal pipe on the PV_cr ring.
     # 1-producer (T4) / 4-consumer (HVX threads), depth PV_STAGES. T4 calls
@@ -3266,14 +3317,14 @@ def _fa_per_tile_body[
     pv_done_producer: QaicPipelineProducer[
         PV_STAGES, num_consumers=FA_NUM_SFM_HVX
     ] = QaicPipelineProducer[PV_STAGES, num_consumers=FA_NUM_SFM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     pv_done_consumer: QaicPipelineConsumer[
         PV_STAGES, num_consumers=FA_NUM_SFM_HVX
     ] = QaicPipelineConsumer[PV_STAGES, num_consumers=FA_NUM_SFM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # Epilogue last-PV ordering pipe (replaces the former epilogue team
     # barrier). 1-producer (T4) / 4-consumer (HVX), depth 1. T4 calls
@@ -3288,14 +3339,14 @@ def _fa_per_tile_body[
     pv_last_producer: QaicPipelineProducer[
         1, num_consumers=FA_NUM_SFM_HVX
     ] = QaicPipelineProducer[1, num_consumers=FA_NUM_SFM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     pv_last_consumer: QaicPipelineConsumer[
         1, num_consumers=FA_NUM_SFM_HVX
     ] = QaicPipelineConsumer[1, num_consumers=FA_NUM_SFM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # Q DMA -> HVX convert handoff. 1-producer (T4) / 4-consumer (HVX),
     # depth 1. T4 calls `q_dma_done_producer.wait()` before its Q DMA submit
@@ -3306,14 +3357,14 @@ def _fa_per_tile_body[
     q_dma_done_producer: QaicPipelineProducer[
         1, num_consumers=FA_NUM_HVX
     ] = QaicPipelineProducer[1, num_consumers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     q_dma_done_consumer: QaicPipelineConsumer[
         1, num_consumers=FA_NUM_HVX
     ] = QaicPipelineConsumer[1, num_consumers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # Q crouton convert -> HMX-QK handoff. 4-producer (HVX) / 1-consumer
     # (T4), depth 1. Each HVX thread calls `q_cr_ready_producer.wait()`
@@ -3326,14 +3377,14 @@ def _fa_per_tile_body[
     q_cr_ready_producer: QaicPipelineProducer[
         1, num_producers=FA_NUM_HVX
     ] = QaicPipelineProducer[1, num_producers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     q_cr_ready_consumer: QaicPipelineConsumer[
         1, num_producers=FA_NUM_HVX
     ] = QaicPipelineConsumer[1, num_producers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # HVX normalize -> T4 DMA-out handoff. 4-producer (HVX) / 1-consumer
     # (T4), depth 1. Each HVX thread calls `o_rm_ready_producer.wait()`
@@ -3347,14 +3398,14 @@ def _fa_per_tile_body[
     o_rm_ready_producer: QaicPipelineProducer[
         1, num_producers=FA_NUM_HVX
     ] = QaicPipelineProducer[1, num_producers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     o_rm_ready_consumer: QaicPipelineConsumer[
         1, num_producers=FA_NUM_HVX
     ] = QaicPipelineConsumer[1, num_producers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # T4 DMA-out done -> Team-A next-work-item gate. 1-producer (T4) /
     # FA_NUM_HVX-consumer (Team A), depth 1. This remains the original
@@ -3369,14 +3420,14 @@ def _fa_per_tile_body[
     work_item_done_producer: QaicPipelineProducer[
         1, num_consumers=FA_NUM_HVX
     ] = QaicPipelineProducer[1, num_consumers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     work_item_done_consumer: QaicPipelineConsumer[
         1, num_consumers=FA_NUM_HVX
     ] = QaicPipelineConsumer[1, num_consumers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # Team B -> Team A O_acc handoff, depth 1. 4-producer (Team B) /
     # 4-consumer (Team A). `O_acc_cr` is the only buffer the two teams share
@@ -3393,16 +3444,16 @@ def _fa_per_tile_body[
     ] = QaicPipelineProducer[
         1, num_producers=FA_NUM_SFM_HVX, num_consumers=FA_NUM_HVX
     ](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     o_acc_ready_consumer: QaicPipelineConsumer[
         1, num_producers=FA_NUM_SFM_HVX, num_consumers=FA_NUM_HVX
     ] = QaicPipelineConsumer[
         1, num_producers=FA_NUM_SFM_HVX, num_consumers=FA_NUM_HVX
     ](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # K rope source (see `k_rope_dim`): base with the column offset folded
     # in, and its paged geometry. Unread at k_rope_dim 0.
@@ -3436,7 +3487,7 @@ def _fa_per_tile_body[
     comptime DV = v_dim
     comptime DK = D - k_rope_dim
     comptime DT_BYTES = size_of[Scalar[dtype]]()
-    # KV cache element size, the unit `_kv_dma_src_offset_bytes` needs:
+    # KV cache element size, the unit `_kv_dma_src` needs:
     # one byte on the int8 path, `DT_BYTES` on fp16.
     comptime _KV_ELEM_BYTES = 1 if kv_is_int8 else DT_BYTES
     comptime assert not sparse_kv or (
@@ -3668,14 +3719,20 @@ def _fa_per_tile_body[
                 pi_rows = kv_len - pi_start
             if pi_rows <= 0:
                 continue
-            var pi_off = _kv_dma_src_offset_bytes[
-                paged, elem_bytes=_KV_ELEM_BYTES
-            ](pi_start, kv_row_stride_elems, paged_meta)
-            var pv_off = pi_off
-            comptime if v_row_stride_elems != kv_row_stride_elems:
-                pv_off = _kv_dma_src_offset_bytes[
-                    paged, elem_bytes=_KV_ELEM_BYTES
-                ](pi_start, v_row_stride_elems, paged_meta)
+            var k_src = _kv_dma_src[paged, elem_bytes=_KV_ELEM_BYTES](
+                k_head_ddr.unsafe_bitcast[UInt8](),
+                paged_meta.k_base_off_bytes,
+                pi_start,
+                kv_row_stride_elems,
+                paged_meta,
+            )
+            var v_src = _kv_dma_src[paged, elem_bytes=_KV_ELEM_BYTES](
+                v_head_ddr.unsafe_bitcast[UInt8](),
+                paged_meta.v_base_off_bytes,
+                pi_start,
+                v_row_stride_elems,
+                paged_meta,
+            )
             comptime if selected_block_count > 0:
                 var k_dst_s: Pointer[UInt8, MutUnsafeAnyOrigin]
                 var v_dst_s: Pointer[UInt8, MutUnsafeAnyOrigin]
@@ -3703,9 +3760,9 @@ def _fa_per_tile_body[
                     kv_shared,
                 ](
                     thread_id,
-                    k_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(pi_off),
+                    k_src,
                     k_dst_s,
-                    v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(pv_off),
+                    v_src,
                     v_dst_s,
                     pi_rows,
                 )
@@ -3721,7 +3778,7 @@ def _fa_per_tile_body[
                 )
                 K_handles[pi] = DMAOps.submit_2d_unsafe(
                     thread_id,
-                    k_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(pi_off),
+                    k_src,
                     k_dst_b,
                     UInt32(pi_rows),
                     UInt32(DK * 1),
@@ -3733,9 +3790,7 @@ def _fa_per_tile_body[
                 comptime if not kv_shared:
                     V_handles[pi] = DMAOps.submit_2d_unsafe(
                         thread_id,
-                        v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(
-                            pv_off
-                        ),
+                        v_src,
                         v_dst_b,
                         UInt32(pi_rows),
                         UInt32(DV * 1),
@@ -3767,7 +3822,7 @@ def _fa_per_tile_body[
                         thread_id,
                         k_head_ddr,
                         k_dst_b,
-                        pi_off,
+                        k_src,
                         pi_start,
                         pi_rows,
                         kv_row_stride_elems,
@@ -3776,9 +3831,7 @@ def _fa_per_tile_body[
                 comptime if not kv_shared:
                     V_handles[pi] = DMAOps.submit_2d_unsafe(
                         thread_id,
-                        v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(
-                            pv_off
-                        ),
+                        v_src,
                         v_dst_b,
                         UInt32(pi_rows),
                         UInt32(DV * DT_BYTES),
@@ -3897,7 +3950,9 @@ def _fa_per_tile_body[
 
             comptime if instrumented:
                 if thread_id == 0:
-                    tile_ts_buf[kvi * 16 + 0] = read_cycle_counter()
+                    tile_ts_buf.unsafe_offset(
+                        kvi * 16 + 0
+                    )[] = read_cycle_counter()
 
             var stage = kvi % kv_ring
             var K_rm = Pointer[UInt8, MutUnsafeAnyOrigin](
@@ -3956,6 +4011,7 @@ def _fa_per_tile_body[
                     sparse_physical=sparse_physical,
                     sparse_two_bases=sparse_two_bases,
                     sparse_resident=sparse_resident,
+                    MapT=MapT,
                 ](
                     K_rm_addr,
                     V_rm_addr,
@@ -4133,7 +4189,9 @@ def _fa_per_tile_body[
             # so HMX-vs-HVX overlap vs serialization is directly readable.
             comptime if instrumented:
                 if is_hmx:
-                    tile_ts_buf[kvi * 16 + 8] = read_cycle_counter()
+                    tile_ts_buf.unsafe_offset(
+                        kvi * 16 + 8
+                    )[] = read_cycle_counter()
             if is_hmx:
                 _mma_qk[
                     N_Q,
@@ -4156,11 +4214,15 @@ def _fa_per_tile_body[
             # wait + the QK matmul (T4-local, no HVX dependency at QK).
             comptime if instrumented:
                 if is_hmx:
-                    tile_ts_buf[kvi * 16 + 9] = read_cycle_counter()
+                    tile_ts_buf.unsafe_offset(
+                        kvi * 16 + 9
+                    )[] = read_cycle_counter()
 
             comptime if instrumented:
                 if thread_id == 0:
-                    tile_ts_buf[kvi * 16 + 3] = read_cycle_counter()
+                    tile_ts_buf.unsafe_offset(
+                        kvi * 16 + 3
+                    )[] = read_cycle_counter()
 
             # Stage: deferred Phase-C (HVX, kvi > 1 only). Reads per-Q PV_cr /
             # corr (carried across chunks), NOT the chunk CR ring.
@@ -4311,7 +4373,9 @@ def _fa_per_tile_body[
             # this profile is built to catch.
             comptime if instrumented:
                 if is_hmx and kvi > 0:
-                    tile_ts_buf[kvi * 16 + 15] = read_cycle_counter()
+                    tile_ts_buf.unsafe_offset(
+                        kvi * 16 + 15
+                    )[] = read_cycle_counter()
 
             # Free the previous chunk's CR slot: its last crouton read is the
             # deferred MMA-PV just issued for this chunk's first tile.
@@ -4322,8 +4386,12 @@ def _fa_per_tile_body[
 
             comptime if instrumented:
                 if thread_id == 0:
-                    tile_ts_buf[kvi * 16 + 4] = read_cycle_counter()
-                    tile_ts_buf[kvi * 16 + 5] = read_cycle_counter()
+                    tile_ts_buf.unsafe_offset(
+                        kvi * 16 + 4
+                    )[] = read_cycle_counter()
+                    tile_ts_buf.unsafe_offset(
+                        kvi * 16 + 5
+                    )[] = read_cycle_counter()
 
     # Degenerate work-item (num_kv_tiles == 0 -> num_chunks == 0): the chunk
     # loop never ran, so Team B has not taken the `o_acc_ready` slot it

@@ -46,8 +46,8 @@ The artifact's `weight_loader` holds Qwen3.5's rename rules, which strip
 `layers.3.self_attn.q_proj.weight`. The checkpoints ship no `lm_head`
 (the embedding is tied) and no `mtp.*` tensors. The artifact's tokenizer
 records `<|endoftext|>` (248,044) as the EOS, the only id
-`generation_config.json` lists, and bounds sampling at the tokenizer's 248,077
-ids, since the 243 padding rows of the embedding are real values.
+`generation_config.json` lists. The scores normalize over the tokenizer's
+248,077 ids, since the 243 padding rows of the embedding are real values.
 
 ## Export
 
@@ -55,12 +55,15 @@ ids, since the 243 padding rows of the embedding are real values.
 ./bazelw run --config=release //max/python/max/_entrypoints:pipelines -- \
   export --model-path <checkpoint snapshot> --devices gpu:0 \
   --max-length 8192 --max-batch-size 64 --kv-cache-page-size 256 \
-  --enable-structured-output --output ~/artifacts/decider-2b.m
+  --output ~/artifacts/decider-2b.m
 ```
 
 Export `decider-0.8b` the same way, from its own snapshot and to another
 `--output`. The export picks `Qwen3_5ForCausalLM` from the checkpoint's
 `architectures[0]` and compiles a text-only checkpoint's language graph alone.
+The checkpoint ships `decider_config.json`, so the export builds the sampler
+from MAX's label-scoring graph instead of a token sampler and records
+`sampling.label_scores`.
 
 ## Serve
 
@@ -73,16 +76,17 @@ Export `decider-0.8b` the same way, from its own snapshot and to another
 Front it with the orchestrator for `POST /v1/decisions`: the orchestrator
 reads the checkpoint's `decider_config.json`, lays each question out as the
 decider prompt, and reads the option probabilities from the engine's
-[label scores](../serving.md#label-scoring). See
-[serving a pipeline artifact](../serving.md#serving-a-pipeline-artifact).
+[label scores](../serving.md#label-scoring). The engine answers label-scoring
+requests only, and refuses a generation request with `FAILED_PRECONDITION`.
+See [serving a pipeline artifact](../serving.md#serving-a-pipeline-artifact).
 
 ## Verification
 
 The smoke rows `Mapika/decider-2b` and `Mapika/decider-0.8b` in
-`mach_variants.py` serve the artifact. On one B200 (2026-12-10) both pass
-the `/v1/decisions` checks of `test_decider_gpu.py`. gsm8k_cot_llama
-(flexible/strict, 320 samples) is 0.328/0.306 for 0.8b and 0.325/0.325 for
-2b.
+`mach_variants.py` serve the artifact with overlap on and run the decisions
+check. On one B200 (2026-12-18) both pass the `/v1/decisions` checks of
+`test_decider_gpu.py` with overlap on and off, and the two modes' answers
+agree to within 1e-8.
 
 ## Limits
 
@@ -92,6 +96,8 @@ the `/v1/decisions` checks of `test_decider_gpu.py`. gsm8k_cot_llama
   replay-parity run has covered these checkpoints; pass
   `--no-enable-prefix-caching` to serve without it.
 - One device, text only, no speculative decoding.
+- Label scoring only: the artifact's sampler scores labels and samples no
+  token.
 
 ## Related docs
 

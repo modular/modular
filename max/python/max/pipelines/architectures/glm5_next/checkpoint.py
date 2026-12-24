@@ -20,7 +20,7 @@ from typing import Any
 
 from max.dtype import DType
 from max.graph.weights import WeightData
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 from .quantization import Glm5NextQuantScheme, parse_quant_scheme
 
@@ -107,7 +107,7 @@ def check_raw_projections(state_dict: Mapping[str, Any]) -> None:
 
 
 def mtp_quantization_config(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> dict[str, Any] | None:
     """Returns the MTP layer's own quantization config, if the checkpoint has one.
 

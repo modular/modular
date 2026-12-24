@@ -333,7 +333,9 @@ def _warp_shuffle_combine[S: ReduceOp, lanes: Int = WARP_SIZE](mut state: S):
         var partner_ptr = Pointer(to=partner).unsafe_bitcast[UInt32]()
 
         comptime for word in range(n_words):
-            partner_ptr[word] = warp.shuffle_xor(state_ptr[word], stride)
+            partner_ptr.unsafe_offset(word)[] = warp.shuffle_xor(
+                state_ptr.unsafe_offset(word)[], stride
+            )
         state.join(partner)
 
 
@@ -433,21 +435,21 @@ struct BlockReducer[BLOCK_SIZE: Int](Reducer, TrivialRegisterPassable):
 
             # Lane 0 of each warp publishes its warp-combined state.
             if l_idx == 0:
-                shmem[w_idx] = state
+                shmem.unsafe_offset(w_idx)[] = state
             barrier()
 
             # Warp 0 combines the per-warp results (lanes beyond
             # `n_warps` get identity); lane 0 broadcasts via shmem[0].
             if w_idx == 0:
                 if l_idx < n_warps:
-                    state = shmem[l_idx]
+                    state = shmem.unsafe_offset(l_idx)[]
                 else:
                     state = S()
                 _warp_shuffle_combine(state)
                 if l_idx == 0:
-                    shmem[0] = state
+                    shmem[] = state
             barrier()
-            state = shmem[0]
+            state = shmem[]
             # The broadcast read above is the last shmem access of this
             # combine, with no barrier after it — so when a kernel calls
             # `generic` again (the block tier grid-strides several rows per
@@ -466,7 +468,7 @@ struct BlockReducer[BLOCK_SIZE: Int](Reducer, TrivialRegisterPassable):
             var shmem_storage = Array[S, Self.BLOCK_SIZE](uninitialized=True)
             var shmem = shmem_storage.unsafe_ptr()
             var tid = thread_idx.x
-            shmem[tid] = state
+            shmem.unsafe_offset(tid)[] = state
             barrier()
 
             comptime n_steps = log2_floor(Self.BLOCK_SIZE)
@@ -475,13 +477,13 @@ struct BlockReducer[BLOCK_SIZE: Int](Reducer, TrivialRegisterPassable):
                 comptime step = n_steps - 1 - inv_step
                 comptime stride = 1 << step
                 if tid < stride:
-                    var partner = shmem[tid + stride]
-                    var local = shmem[tid]
+                    var partner = shmem.unsafe_offset(tid + stride)[]
+                    var local = shmem.unsafe_offset(tid)[]
                     local.join(partner)
-                    shmem[tid] = local
+                    shmem.unsafe_offset(tid)[] = local
                 barrier()
 
-            state = shmem[0]
+            state = shmem[]
             # Same cross-call shmem-reuse race as the small-state path
             # above; same Apple-only close.
             comptime if is_apple_gpu():
@@ -595,7 +597,7 @@ struct WarpReducer[WARPS_PER_BLOCK: Int = 1, LANES: Int = WARP_SIZE](
                 + (Int(lane_id()) // Self.LANES) * Self.LANES
             )
             var lid = Int(lane_id()) % Self.LANES
-            shmem[warp_base + lid] = state
+            shmem.unsafe_offset(warp_base + lid)[] = state
             syncwarp()
 
             comptime n_steps = log2_floor(Self.LANES)
@@ -604,13 +606,15 @@ struct WarpReducer[WARPS_PER_BLOCK: Int = 1, LANES: Int = WARP_SIZE](
                 comptime step = n_steps - 1 - inv_step
                 comptime stride = 1 << step
                 if lid < stride:
-                    var partner = shmem[warp_base + lid + stride]
-                    var local = shmem[warp_base + lid]
+                    var partner = shmem.unsafe_offset(
+                        warp_base + lid + stride
+                    )[]
+                    var local = shmem.unsafe_offset(warp_base + lid)[]
                     local.join(partner)
-                    shmem[warp_base + lid] = local
+                    shmem.unsafe_offset(warp_base + lid)[] = local
                 syncwarp()
 
-            state = shmem[warp_base]
+            state = shmem.unsafe_offset(warp_base)[]
 
 
 # ===-----------------------------------------------------------------------===#
@@ -924,13 +928,13 @@ def pjoin[
             var last_shmem = last_shmem_storage.unsafe_ptr()
             var tid_ = thread_idx.x
             if tid_ == 0:
-                ctx.row_partial[State.Single](Int(ctx._block_in_row))[0] = s
+                ctx.row_partial[State.Single](Int(ctx._block_in_row))[] = s
                 var prev = Atomic[Int32].fetch_add[ordering=_finish_ordering](
                     counter_ptr, Int32(1)
                 )
-                last_shmem[0] = Int(prev) + 1 == blocks_per_row_
+                last_shmem[] = Int(prev) + 1 == blocks_per_row_
             barrier()
-            ctx._is_last_block = last_shmem[0]
+            ctx._is_last_block = last_shmem[]
 
             if ctx._is_last_block:
                 # Acquire half of the `fetch_add`'s RELEASE — must cover every
@@ -948,7 +952,7 @@ def pjoin[
                 # and a monoid may override it.
                 var local = State.Single()
                 if tid_ < blocks_per_row_:
-                    local = ctx.row_partial[State.Single](tid_)[0]
+                    local = ctx.row_partial[State.Single](tid_)[]
                 local.join_parallel(BlockReducer[ctx.BLOCK_SIZE]())
                 state = State(local)
     else:
@@ -1032,9 +1036,9 @@ def _pointwise_splitk_store_partial[
     s.join_parallel(BlockReducer[params.BLOCK_SIZE]())
     state = State(s)
     if thread_idx.x == 0:
-        ctx.phase_partial[State.Single](reduce_index, Int(ctx._block_in_row))[
-            0
-        ] = s
+        ctx.phase_partial[State.Single](
+            reduce_index, Int(ctx._block_in_row)
+        )[] = s
 
 
 @inline(.always)
@@ -1051,7 +1055,7 @@ def _pointwise_splitk_combine[
     var tid = thread_idx.x
     var local = State.Single()
     if tid < Int(ctx._blocks_per_row):
-        local = ctx.phase_partial[State.Single](reduce_index, tid)[0]
+        local = ctx.phase_partial[State.Single](reduce_index, tid)[]
     local.join_parallel(BlockReducer[params.BLOCK_SIZE]())
     return State(local)
 
@@ -1368,8 +1372,8 @@ struct _SplitkKernel[
     var body: Self.Body
     var shape: DynamicCoord[.int64, Self.rank]
     var rows: _RowIndexer[Self.rank, Self.params.axis, Self.wide]
-    var partials: MutPointer[UInt8, MutUntrackedOrigin]
-    var counters: MutPointer[Int32, MutUntrackedOrigin]
+    var partials: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
+    var counters: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     var blocks_per_row: Int32
 
     @inline(.always)
@@ -1377,8 +1381,8 @@ struct _SplitkKernel[
         out self,
         body: Self.Body,
         shape: DynamicCoord[.int64, Self.rank],
-        partials: MutPointer[UInt8, MutUntrackedOrigin],
-        counters: MutPointer[Int32, MutUntrackedOrigin],
+        partials: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+        counters: MutPointer[Int32, MutUnsafeUntrackedOrigin],
         blocks_per_row: Int32,
     ):
         self.body = body
@@ -1434,7 +1438,7 @@ struct _PointwiseSplitkKernel[
     var body: Self.Body
     var shape: DynamicCoord[.int64, Self.rank]
     var rows: _RowIndexer[Self.rank, Self.params.axis, Self.wide]
-    var partials: MutPointer[UInt8, MutUntrackedOrigin]
+    var partials: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
     var num_splits: Int32
     var phase: Int32
 
@@ -1443,7 +1447,7 @@ struct _PointwiseSplitkKernel[
         out self,
         body: Self.Body,
         shape: DynamicCoord[.int64, Self.rank],
-        partials: MutPointer[UInt8, MutUntrackedOrigin],
+        partials: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
         num_splits: Int32,
         phase: Int32,
     ):
@@ -1477,7 +1481,7 @@ struct _PointwiseSplitkKernel[
         with PDL():
             var ctx = Context[Self.params](
                 partials_base=self.partials,
-                counters_base=MutPointer[Int32, MutUntrackedOrigin](
+                counters_base=MutPointer[Int32, MutUnsafeUntrackedOrigin](
                     unsafe_from_address=1
                 ),
                 blocks_per_row=self.num_splits,
@@ -1842,7 +1846,7 @@ def _launch[
                 num_rows * (num_phases - 1) * num_splits * _SPLITK_STATE_BYTES
             )
             var partials_ptr = partials_buf.unsafe_ptr().unsafe_origin_cast[
-                MutUntrackedOrigin
+                MutUnsafeUntrackedOrigin
             ]()
 
             def dispatch_pointwise[
@@ -2100,10 +2104,10 @@ def _launch[
             ctx.enqueue_memset(counters_buf, Int32(0))
 
             var partials_ptr = partials_buf.unsafe_ptr().unsafe_origin_cast[
-                MutUntrackedOrigin
+                MutUnsafeUntrackedOrigin
             ]()
             var counters_ptr = counters_buf.unsafe_ptr().unsafe_origin_cast[
-                MutUntrackedOrigin
+                MutUnsafeUntrackedOrigin
             ]()
 
             def dispatch_splitk[

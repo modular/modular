@@ -289,7 +289,7 @@ def _im2col_nhwc_rows_kernel[
                     var r = Int((UInt64(k) * magic) >> 32)
                     var h_in = h0 + r
                     if 0 <= h_in < _H:
-                        val = src_row[r * _W * _C + k - r * SC]
+                        val = src_row.unsafe_offset(r * _W * _C + k - r * SC)[]
                 output.raw_store(row_base + k, val)
                 k += block_dim.x
         else:
@@ -558,10 +558,12 @@ def dispatch_im2col_matmul_conv2d[
     # the M-tile loop.
     var filter_in_place = filter_is_fcrs and filter.is_row_major and K_pad == K
     var filter_nk_buf = Optional[DeviceBuffer[filter_type]]()
-    var filter_nk_ptr: MutPointer[Scalar[filter_type], MutUntrackedOrigin] = (
+    var filter_nk_ptr: MutPointer[
+        Scalar[filter_type], MutUnsafeUntrackedOrigin
+    ] = (
         filter.unsafe_ptr()
         .unsafe_mut_cast[True]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         .unsafe_address_space_cast[.generic]()
     )
 
@@ -585,7 +587,7 @@ def dispatch_im2col_matmul_conv2d[
         filter_nk_ptr = (
             filter_nk_buf.value()
             .unsafe_ptr()
-            .unsafe_origin_cast[MutUntrackedOrigin]()
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         )
     var filter_nk = TileTensor(filter_nk_ptr, row_major(N, K_pad))
 

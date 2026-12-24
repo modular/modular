@@ -393,7 +393,7 @@ def _fp8_index_score_amd_kernel[
     chunk_begin: Int32,
     chunk_rows: Int32,
     kv_splits: Int32,
-    cp_rank: ImmPointer[Int32, ImmUntrackedOrigin],
+    cp_rank: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
 ):
     """Scores a row group against one KV split with a two-stage LDS K ring.
 
@@ -690,9 +690,11 @@ def _fp8_index_score_amd_kernel[
                 var ks_ptr = ks_operand.block_paged_ptr[1](
                     UInt32(b), row, UInt32(0), UInt32(0)
                 )
-                key_scale = ks_ptr.unsafe_address_space_cast[.global]()[
-                    col * pool_row_tokens * scale_row_stride
-                ].cast[.float32]()
+                key_scale = (
+                    ks_ptr.unsafe_address_space_cast[.global]()
+                    .unsafe_offset(col * pool_row_tokens * scale_row_stride)[]
+                    .cast[.float32]()
+                )
             else:
                 var ks_ptr = ks_operand.block_paged_ptr[1](
                     UInt32(b),
@@ -700,7 +702,7 @@ def _fp8_index_score_amd_kernel[
                     UInt32(0),
                     UInt32(0),
                 )
-                key_scale = ks_ptr[0].cast[.float32]()
+                key_scale = ks_ptr[].cast[.float32]()
         if tile_idx + 1 < last_tile:
             stage_k(tile_idx + 1, stage ^ 1)
             s_waitcnt[vmcnt=UInt32(DMAS_PER_STAGE)]()
@@ -767,7 +769,9 @@ def _fp8_index_score_amd_kernel[
                                 UInt32(key_start),
                             )
                         )
-                        o_ptr[key_local] = key_scale * col_sums[t]
+                        o_ptr.unsafe_offset(key_local)[] = (
+                            key_scale * col_sums[t]
+                        )
         s_waitcnt[lgkmcnt=0]()
 
 
@@ -796,8 +800,8 @@ def fp8_index_score_amd[
     max_num_keys: Int,
     ctx: DeviceContext,
     chunk_begin: Int = 0,
-    cp_rank: ImmPointer[Int32, ImmUntrackedOrigin] = ImmPointer[
-        Int32, ImmUntrackedOrigin
+    cp_rank: ImmPointer[Int32, ImmUnsafeUntrackedOrigin] = ImmPointer[
+        Int32, ImmUnsafeUntrackedOrigin
     ].unsafe_dangling(),
 ) raises:
     """Enqueues the gfx950 MFMA FP8 indexer scorer (`_fp8_index_score_amd_kernel`).

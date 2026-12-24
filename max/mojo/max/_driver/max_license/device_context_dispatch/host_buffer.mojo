@@ -15,6 +15,7 @@
 from std.format import Writer
 from std.memory import ArcPointer, Pointer
 from std.sys import is_gpu, size_of
+from std.utils._serialize import _serialize_elements
 
 from max._driver.max_license.hal import Buffer
 from max.gpu.host._legacy.device_context import LegacyHostBuffer
@@ -29,6 +30,38 @@ from max._driver.max_license.device_context_dispatch.device_buffer import (
 )
 
 
+# Buffers of this many elements or more are written in the compact form.
+comptime _COMPACT_WRITE_SIZE = 1000
+
+
+def _write_elements[
+    dtype: DType
+](buf: HostBuffer[dtype], mut writer: Some[Writer]):
+    """Writes the elements of a buffer as a bracketed, comma-separated list.
+
+    A buffer of `_COMPACT_WRITE_SIZE` elements or more is written as its
+    first and last three elements around an ellipsis.
+
+    Parameters:
+        dtype: The element data type.
+
+    Args:
+        buf: The buffer to write the elements of.
+        writer: The writer to output the formatted elements to.
+    """
+
+    def serialize[T: Writable](val: T) {mut writer}:
+        writer.write(val)
+
+    var size = len(buf)
+    if size < _COMPACT_WRITE_SIZE:
+        writer.write("[")
+        _serialize_elements(buf.unsafe_ptr(), size, serialize)
+        writer.write("]")
+    else:
+        _serialize_elements[compact=True](buf.unsafe_ptr(), size, serialize)
+
+
 @fieldwise_init
 struct _HostBufferInner(Movable):
     """Refcountable wrapper around a pinned-host HAL `Buffer`.
@@ -39,7 +72,7 @@ struct _HostBufferInner(Movable):
     """
 
     var _buffer: Buffer.Unknown
-    var _host_ptr: Pointer[UInt8, MutUntrackedOrigin]
+    var _host_ptr: Pointer[UInt8, MutUnsafeUntrackedOrigin]
     # For sub-buffer views: keeps the parent allocation alive for the view's
     # lifetime. A view's `_buffer` is a non-owning wrapper over the parent's
     # pinned memory, so it is released with `free_sync`, not freed.
@@ -120,7 +153,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         var host_ptr = Self._HostPtr.unsafe_dangling().unsafe_bitcast[UInt8]()
         if byte_size > 0:
             host_ptr = ctx._impl._context[].memory_get_host_address[
-                MutUntrackedOrigin
+                MutUnsafeUntrackedOrigin
             ](buffer)
         self._impl = Self._HAL(
             ctx.copy().into_unknown_target(),
@@ -169,7 +202,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
     # Aliases
     # ===-------------------------------------------------------------------===#
 
-    comptime _HostPtr = Pointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    comptime _HostPtr = Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
 
     # ===-------------------------------------------------------------------===#
     # Escape hatches
@@ -224,7 +257,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         return self._untracked_ptr().unsafe_offset(idx)[]
 
     @inline(.always)
-    def __setitem__(self, idx: Int, val: Scalar[Self.dtype]):
+    def __setitem__(mut self, idx: Int, val: Scalar[Self.dtype]):
         """Sets the element at the specified index in the host buffer.
 
         This operator allows direct modification of individual elements in the
@@ -560,12 +593,17 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
     def write_to(self, mut writer: Some[Writer]):
         """Writes a string representation of this buffer to the provided writer.
 
-        Only the legacy backend prints buffer contents.
+        A large buffer is written in a compact form: its first and last
+        three elements around an ellipsis.
 
         Args:
             writer: The writer to output the formatted string to.
         """
-        comptime assert (
-            use_legacy_backend()
-        ), "write_to is only available on the legacy DeviceContext"
-        self._impl.write_to(writer)
+        comptime guard not use_legacy_backend() else:
+            self._impl.write_to(writer)
+            return
+
+        comptime assert not is_gpu(), "HostBuffer is not supported on GPUs"
+        writer.write("HostBuffer(")
+        _write_elements(self, writer)
+        writer.write(")")

@@ -52,8 +52,8 @@ def warp_reduce(val: Float32) -> Float32:
 
 
 def reduce_kernel(
-    input: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    input: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     N: UInt32,
 ):
     """Multi-block sum reduction kernel using atomics.
@@ -67,7 +67,9 @@ def reduce_kernel(
     var i = segment + thread_idx.x
 
     # Each thread loads and does initial reduction
-    var partial_sum = input[i] + input[i + BLOCK_DIM]
+    var partial_sum = (
+        input.unsafe_offset(i)[] + input.unsafe_offset(i + BLOCK_DIM)[]
+    )
     partial_sum = warp_reduce(partial_sum)
 
     # Allocate shared memory for partial sums from each warp
@@ -79,13 +81,13 @@ def reduce_kernel(
 
     # Store warp results to shared memory
     if lane_id() == 0:
-        partial_sums_s[warp_id()] = partial_sum
+        partial_sums_s.unsafe_offset(warp_id())[] = partial_sum
 
     barrier()
 
     # First warp reduces and atomically adds to output
     if thread_idx.x < WARP_SIZE:
-        partial_sum = partial_sums_s[thread_idx.x]
+        partial_sum = partial_sums_s.unsafe_offset(thread_idx.x)[]
         partial_sum = warp_reduce(partial_sum)
         if thread_idx.x == 0:
             _ = Atomic.fetch_add(output, partial_sum)
@@ -106,8 +108,8 @@ def cpu_sum(
     """
     var sum = Float32(0.0)
     for i in range(N):
-        sum += input[i]
-    output[0] = sum
+        sum += input.unsafe_offset(i)[]
+    output[] = sum
 
 
 def main() raises:

@@ -36,8 +36,8 @@ struct Affine(TrivialRegisterPassable):
 
 @fieldwise_init
 struct InOut(TrivialRegisterPassable):
-    var input: Pointer[Float32, MutUntrackedOrigin]
-    var output: Pointer[Float32, MutUntrackedOrigin]
+    var input: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var output: Pointer[Float32, MutUnsafeUntrackedOrigin]
 
 
 def affine_kernel(io: InOut, params: Affine):
@@ -61,8 +61,12 @@ def test_struct_args() raises:
         ctx,
         kernel,
         InOut(
-            input_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-            output_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+            input_dev.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ](),
+            output_dev.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ](),
         ),
         Affine(N, 7, 2.5),
         grid_dim=Dim(1),

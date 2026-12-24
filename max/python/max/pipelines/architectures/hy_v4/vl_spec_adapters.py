@@ -35,9 +35,11 @@ from max.graph import BufferType, BufferValue, TensorType, TensorValue, ops
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kv_cache import KVCacheInputsPerDevice
 from max.nn.legacy.graph_groups import MRoPEPositions
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import TapSpec
 from max.pipelines.context import TextContext
+from max.pipelines.lib.output_tail import TapRecorder, unified_tail
 from max.pipelines.lib.role_contracts import VisionInputs
+from max.pipelines.speculative._tensor_compat import as_tensors
 from max.pipelines.speculative.block_driver import (
     Accepted,
     BlockBatch,
@@ -48,11 +50,13 @@ from max.pipelines.speculative.block_driver import (
 from max.pipelines.speculative.config import SpeculativeConfig
 from max.pipelines.speculative.dfly import (
     DFlyProposer,
+    head_free_score,
     serial_corrected_head,
 )
-from max.pipelines.speculative.driver import (
-    SequentialBatch,
-    gather_variable_rows,
+from max.pipelines.speculative.draft_prefix import verify_rows
+from max.pipelines.speculative.driver import SequentialBatch
+from max.pipelines.speculative.merged_positions import (
+    per_row_merged_positions,
 )
 from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
@@ -63,8 +67,10 @@ from max.pipelines.speculative.spec_target import (
     TapBlockTarget,
     TrunkRun,
     Verified,
+    require_tap,
 )
 from max.tensor import Tensor
+from max.tensor.sharding import DeviceMesh
 
 from .batch_processor import context_positions
 from .decoder import HYV4VLDecoder
@@ -102,6 +108,23 @@ class DFlyTaps:
     """``[3, rows]`` M-RoPE positions."""
 
 
+def _trunk_positions(batch: BlockBatch, mesh: DeviceMesh) -> Tensor:
+    """Binds the staged M-RoPE positions onto the merged window's rows."""
+    staged = ops.rebind(
+        batch.extra[POSITION_IDS], [3, batch.merged_tokens.shape[0]]
+    )
+    if batch.verify_lengths is None:
+        return _on_mesh(staged, mesh)
+    # A per-row merge keeps each row's own ``k_r`` drafts, so the uniform
+    # window's positions move onto each row's merged span.
+    return _on_mesh(
+        per_row_merged_positions(
+            staged, batch.input_row_offsets, batch.merged_offsets
+        ),
+        mesh,
+    )
+
+
 class HYV4VLBlockTarget(
     TapBlockTarget[
         DFlyTaps,
@@ -112,8 +135,9 @@ class HYV4VLBlockTarget(
 ):
     """Runs the Hy4 VL target over the merged window and its image rows.
 
-    Returns the logits of the last ``return_n_logits`` positions per request,
-    on the first device, and the :class:`DFlyTaps` of every row.
+    Returns the logits of each request's verify rows — its prefix, or the
+    fixed tail — on the first device, and the :class:`DFlyTaps` of every
+    row.
     """
 
     # The attention blocks take the batch's context length.
@@ -132,10 +156,20 @@ class HYV4VLBlockTarget(
         assert isinstance(batch, BlockBatch)
         run = self.run_trunk(batch)
         hidden = self.target.head(run.stream)
-        n = Tensor.from_graph_value(batch.return_n_logits)
-        rows, _ = gather_variable_rows(hidden, run.pre, n, hidden.mesh)
+        tail = unified_tail(
+            hidden,
+            verify_rows(
+                run.pre,
+                Tensor.from_graph_value(batch.return_n_logits),
+                # A per-row verify scores each row's own prefix of drafts.
+                lengths=as_tensors(batch.verify_lengths),
+                broadcast_range=True,
+            ),
+            TapRecorder(()),
+            self.target.logits_head(collapsed=True),
+        )
         return Verified(
-            logits=_first_device(self.target.logits(rows)),
+            logits=TensorValue(tail.logits),
             hidden=self.hidden_payload(hidden, run),
         )
 
@@ -147,12 +181,7 @@ class HYV4VLBlockTarget(
         mesh = self.target.embed_tokens.weight.mesh
         tokens = _on_mesh(batch.merged_tokens, mesh)
         offsets = _replicated(batch.merged_offsets_per_dev, mesh)
-        positions = _on_mesh(
-            ops.rebind(
-                batch.extra[POSITION_IDS], [3, batch.merged_tokens.shape[0]]
-            ),
-            mesh,
-        )
+        positions = _trunk_positions(batch, mesh)
         mla, indexer = _caches(
             batch.kv_collections,
             # The passthrough field's union is wider than the paged leaves
@@ -275,32 +304,52 @@ class HYV4DFlyProposer(DFlyProposer[HYV4DFlyDrafter, HYV4TextModel]):
         accepted: Accepted,
         sampler: DraftSampler,
         state: object = None,
-    ) -> TensorValue:
-        """Drafts the block's tokens one corrected slot at a time."""
+    ) -> TensorValue | tuple[TensorValue, TensorValue]:
+        """Drafts the block's tokens one corrected slot at a time.
+
+        A per-row verify also reads one score per drafted slot, to pick
+        each row's prefix; the plain verify returns the tokens alone.
+        """
         del batch, state
+
+        def embed(ids: TensorValue) -> Tensor:
+            return self.target.embed_tokens(_on_mesh(ids, self.mesh))
+
+        def first_device_logits(h: Tensor) -> TensorValue:
+            return _first_device(self.target.logits(h))
+
         return serial_corrected_head(
             block_hs=block_hs,
             accepted=accepted,
             sampler=sampler,
             correct=self.draft.hidden_correction.correct,
-            embed=lambda ids: self.target.embed_tokens(
-                _on_mesh(ids, self.mesh)
-            ),
-            logits=lambda h: _first_device(self.target.logits(h)),
+            embed=embed,
+            logits=first_device_logits,
             block_size=self.block_size,
+            score=head_free_score if self.confidence_outputs else None,
         )
 
 
 def verify(
     target: Any,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> HYV4VLBlockTarget:
     """Returns the verify, tapping the top-k of the drafter's index layers."""
-    del target_config, hidden_states
+    del target_config
     assert isinstance(target, HYV4VLDecoder)
     assert isinstance(draft_config, HYV4VLConfig)
+    require_tap(
+        tap,
+        layers=(-1,),
+        final_norm=True,
+        per_device=True,
+        message=(
+            "A Hy4 VL target verifies only for drafts that read its last"
+            " normalized layer."
+        ),
+    )
     return HYV4VLBlockTarget(
         target.language_model, draft_config.dfly.target_index_layer
     )
@@ -310,10 +359,13 @@ def block_proposer(
     verify: Any, draft: Any, draft_config: Any, speculative: SpeculativeConfig
 ) -> BlockProposer[DFlyTaps, Tensor]:
     """Returns the DFly2 proposer, on the verify's target."""
-    del draft_config, speculative
+    del draft_config
     assert isinstance(verify, HYV4VLBlockTarget)
     assert isinstance(draft, HYV4DFlyDrafter)
-    return HYV4DFlyProposer(draft, verify.target)
+    proposer = HYV4DFlyProposer(draft, verify.target)
+    # The per-row verify reads the block's slot scores to pick prefixes.
+    proposer.confidence_outputs = speculative.per_row_verify
+    return proposer
 
 
 def _position_tree(target_config: Any) -> OrderedDict[str, object]:
@@ -376,4 +428,8 @@ ADAPTER = TargetAdapter(
     # block reads each row's last committed position, and the config refuses
     # data parallelism.
     verify_takes_prefill_rows=always_takes_prefill_rows,
+    # A per-row verify picks each row's draft prefix; the merged extent the
+    # width read needs has no other pin here.
+    per_row_verify_methods=frozenset({"dfly"}),
+    merged_rows_marker_methods=frozenset({"dfly"}),
 )

@@ -1244,6 +1244,60 @@ fn eight_coupled_rings_of_two_layer_counts_checkpoint_and_restore_together() {
     assert_eq!(s.eng.stats().rungs_restored, 1);
 }
 
+/// Inkling's eight rings as its export declares them: each written in the
+/// forward at any token, two slots a row. One prompt forward lands its
+/// prompt-end rung from inside, with a checkpoint table per ring at that
+/// ring's own layer count, and the next turn restores all eight from it.
+#[test]
+fn eight_written_rings_land_the_prompt_end_from_inside() {
+    let names: Vec<&str> = [
+        "conv/global/k",
+        "conv/global/v",
+        "conv/global/attn_out",
+        "conv/global/mlp_out",
+        "conv/local/k",
+        "conv/local/v",
+        "conv/local/attn_out",
+        "conv/local/mlp_out",
+    ]
+    .to_vec();
+    let spec = inkling_rings().checkpointing(&names);
+    let mut s = Sim::without_tails(&spec, 60);
+    let t = prompt(5, 8, 5); // 133 tokens: the last page boundary is 128
+    s.admit(r(1), &t, &[], 133).unwrap();
+    assert_eq!(s.eng.chunk_hint(r(1), 133), 133, "no cut for the rung");
+    s.forward_to(r(1), 133).unwrap();
+    let pend: Vec<_> = s.eng.request(r(1)).unwrap().rec[0].pending.clone().into();
+    assert_eq!(pend.len(), 1);
+    assert!(pend[0].in_forward && pend[0].depth_pages == 8);
+    let meta = s.eng.step_metadata(s.next_forward() - 1, &[(r(1), 0)], 1);
+    assert_eq!(meta.checkpoint_tokens, vec![128, -1]);
+    assert_eq!(meta.checkpoint_rows.len(), RINGS.len());
+    for (k, (table, id)) in meta.checkpoint_rows.iter().zip(&pend[0].pages).enumerate() {
+        let layers = if k < 4 { 7 } else { 35 };
+        assert_eq!((table.leaf, table.layers), (RINGS[k], layers));
+        for layer in 0..layers {
+            assert_eq!(
+                table.rows[layer as usize * 2],
+                super::metadata::row_id(*id, layers, layer),
+                "{:?}",
+                table.leaf
+            );
+        }
+    }
+    s.retire_all(r(1));
+    assert_eq!(s.eng.stats().rungs_in_forward, 1);
+    assert_eq!(s.eng.stats().in_forward_cut_fallbacks, 0);
+    s.release(r(1), Release::Finish);
+    s.drop_all_leases();
+    s.check().unwrap();
+    let mut next = t.clone();
+    next.extend([7, 8, 9]);
+    let adm = s.admit(r(2), &next, &[], 136).unwrap();
+    assert_eq!(adm.cached_tokens, 128);
+    s.check().unwrap();
+}
+
 /// [`hybrid`] with a graph that writes checkpoints inside a forward.
 fn checkpointing() -> TestSpec {
     hybrid().checkpointing(&["conv", "state"])
@@ -1304,6 +1358,39 @@ fn an_in_forward_rung_lands_the_prompt_end_without_a_cut() {
     s.check().unwrap();
 }
 
+/// A state written only at multiples of half a page, beside a conv written at
+/// any token, still lands the prompt-end rung inside the forward, as a state
+/// written at any token does.
+#[test]
+fn a_chunk_granular_state_lands_its_rung_inside_the_forward() {
+    let spec = hybrid().checkpoint(&["conv"], written(2)).checkpoint(
+        &["state"],
+        InForwardCheckpoint::Written {
+            granularity: PAGE as u32 / 2,
+            slots: 2,
+        },
+    );
+    let mut s = Sim::without_tails(&spec, 40);
+    let t = prompt(2, 8, 5); // 133 tokens: the last page boundary is 128
+    s.admit(r(1), &t, &[], 133).unwrap();
+    assert_eq!(s.eng.chunk_hint(r(1), 133), 133, "no cut for the rung");
+    s.forward_to(r(1), 133).unwrap();
+    let meta = s.eng.step_metadata(s.next_forward() - 1, &[(r(1), 0)], 2);
+    assert_eq!(meta.checkpoint_tokens, vec![128, -1, -1, -1]);
+    s.retire_all(r(1));
+    assert!(rung_at(&s, &t, 8), "the prompt-end rung");
+    assert_eq!(s.eng.stats().rungs_in_forward, 1);
+    assert_eq!(s.eng.stats().in_forward_cut_fallbacks, 0);
+    s.release(r(1), Release::Finish);
+    s.drop_all_leases();
+    s.check().unwrap();
+    let mut next = t.clone();
+    next.extend([7, 8, 9]);
+    let adm = s.admit(r(2), &next, &[], 136).unwrap();
+    assert_eq!(adm.cached_tokens, 128);
+    s.check().unwrap();
+}
+
 /// A fork and a prompt end inside one forward both publish from it.
 #[test]
 fn one_forward_lands_the_branch_point_and_the_prompt_end() {
@@ -1343,11 +1430,19 @@ fn checkpointing_chunks_end_on_page_boundaries() {
     s.check().unwrap();
 }
 
-/// A forward that starts inside a page cannot checkpoint inside: the old cut
-/// at the prompt end lands its rung instead.
+/// A forward whose start is off the written granularity (20 at `G = 8`)
+/// cannot checkpoint inside: the old cut at the prompt end lands its rung
+/// instead.
 #[test]
-fn an_unaligned_start_falls_back_to_the_cut() {
-    let mut s = Sim::new(&checkpointing(), 40);
+fn an_off_granularity_start_falls_back_to_the_cut() {
+    let spec = hybrid().checkpoint(
+        &["conv", "state"],
+        InForwardCheckpoint::Written {
+            granularity: 8,
+            slots: 2,
+        },
+    );
+    let mut s = Sim::new(&spec, 40);
     let t = prompt(2, 8, 5);
     s.admit(r(1), &t, &[], 20).unwrap();
     s.forward_to(r(1), 20).unwrap();
@@ -1362,6 +1457,75 @@ fn an_unaligned_start_falls_back_to_the_cut() {
         1,
         "the 20..128 forward"
     );
+    s.check().unwrap();
+}
+
+/// Leaves written at different granularities checkpoint inside only from a
+/// start that is a multiple of every one, their least common multiple, as
+/// GLM-5.3-Flash's conv (`G = 1`) and recurrent state (`G = 32`) do: here
+/// `G = 1` and `G = 8`. A start of 4 keeps the cut; a start of 8 does not.
+#[test]
+fn mixed_granularities_take_their_least_common_multiple() {
+    let spec = hybrid().checkpoint(&["conv"], written(2)).checkpoint(
+        &["state"],
+        InForwardCheckpoint::Written {
+            granularity: 8,
+            slots: 2,
+        },
+    );
+    assert_eq!(spec.plan(40).checkpoint_granularity(), 8);
+    assert_eq!(
+        hybrid().plan(40).checkpoint_granularity(),
+        1,
+        "none written"
+    );
+
+    let t = prompt(2, 8, 5); // 133 tokens: the last page boundary is 128
+    let mut s = Sim::new(&spec, 40);
+    s.admit(r(1), &t, &[], 4).unwrap();
+    s.forward_to(r(1), 4).unwrap();
+    assert!(!s.eng.checkpoints_inside(4));
+    assert_eq!(
+        s.eng.chunk_hint(r(1), 133),
+        128,
+        "a start of 4 keeps the cut"
+    );
+    s.forward_to(r(1), 128).unwrap();
+    assert_eq!(
+        s.eng.stats().in_forward_cut_fallbacks,
+        1,
+        "the 4..128 forward"
+    );
+
+    let mut s = Sim::new(&spec, 40);
+    s.admit(r(2), &t, &[], 8).unwrap();
+    s.forward_to(r(2), 8).unwrap();
+    assert!(s.eng.checkpoints_inside(8));
+    assert_eq!(s.eng.chunk_hint(r(2), 133), 133, "no cut from a start of 8");
+    s.forward_to(r(2), 133).unwrap();
+    s.retire_all(r(2));
+    assert_eq!(s.eng.stats().rungs_in_forward, 1);
+    assert_eq!(s.eng.stats().in_forward_cut_fallbacks, 0);
+    s.check().unwrap();
+}
+
+/// At granularity 1 a forward that starts inside a page, as a resume from an
+/// exact-end tail does, still lands the prompt end from inside: its offset
+/// to the boundary is one every leaf writes, so nothing is cut.
+#[test]
+fn a_granularity_one_plan_checkpoints_from_inside_a_page() {
+    let mut s = Sim::new(&checkpointing(), 40);
+    let t = prompt(2, 8, 5); // 133 tokens: the last page boundary is 128
+    s.admit(r(1), &t, &[], 20).unwrap();
+    s.forward_to(r(1), 20).unwrap();
+    assert_eq!(s.eng.chunk_hint(r(1), 133), 133, "no cut for the rung");
+    s.forward_to(r(1), 133).unwrap();
+    let meta = s.eng.step_metadata(s.next_forward() - 1, &[(r(1), 20)], 1);
+    assert_eq!(meta.checkpoint_tokens, vec![108, -1], "128 - 20");
+    s.retire_all(r(1));
+    assert!(rung_at(&s, &t, 8));
+    assert_eq!(s.eng.stats().rungs_in_forward, 1);
+    assert_eq!(s.eng.stats().in_forward_cut_fallbacks, 0);
     s.check().unwrap();
 }
 

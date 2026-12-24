@@ -221,7 +221,7 @@ def _check_rows(
     var errors = 0
     for j in range(nrows):
         for h in range(HIDDEN):
-            var got = host[(host_row0 + j) * HIDDEN + h]
+            var got = host.unsafe_offset((host_row0 + j) * HIDDEN + h)[]
             var want = _x_value(first_row + j, h, epoch)
             if got != want:
                 if errors < 4:
@@ -524,7 +524,7 @@ def _run_rs_step(
                         r, r * p_rows + t, h, e
                     )
                 else:
-                    ok = bits[t * HIDDEN + h] == 0
+                    ok = bits.unsafe_offset(t * HIDDEN + h)[] == 0
                 if not ok:
                     if errors < 4:
                         print(

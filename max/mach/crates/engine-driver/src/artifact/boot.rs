@@ -18,7 +18,7 @@ use std::{path::Path, sync::Arc};
 
 use engine_batch::Field;
 use engine_core::{
-    HostTierConfig, KvAttn, KvQuant, SamplerConfig, WatermarkConfig,
+    HostTierConfig, SamplerConfig, WatermarkConfig,
     config::{
         DEFAULT_ADAPTIVE_COST_CONTEXT_LENGTH, RoutedExpertRowBudget, SpecCapabilities, Speculation,
         SyntheticAcceptance, check_synthetic_acceptance, routed_expert_rows_charged,
@@ -34,6 +34,7 @@ use engine_core::{
         ArtifactDecoder, CompiledGraph, EngineConfig, EngineSpeculativeConfig, FixedKv, GraphRole,
         KVCache, KVCacheLayout, KVPoolGroup, PipelineArtifact, StepLimits,
     },
+    ready_batch::{LogitRows, UNSERVED_ALL_ROWS},
     traits::CapturedVerifyCost,
     verify_width::VerifyWidthSchedule,
     vision_plan::VisionPlan,
@@ -724,7 +725,6 @@ pub fn boot(artifact: &PipelineArtifact, settings: &Settings) -> Result<Engine, 
                 // `vmm_grow` measures capture's allocations around it, so
                 // the room is checked once the pool is backed instead.
                 backing != KvArenaBacking::VmmGrow,
-                &ordinals,
             )
         };
     // The block-diffusion denoiser and the image rows held in the arena:
@@ -984,7 +984,14 @@ pub fn boot(artifact: &PipelineArtifact, settings: &Settings) -> Result<Engine, 
             Some(KvTier::Dkv(_)) | None => None,
         },
         transfer,
-        dkv: dkv(artifact, settings),
+        dkv: dkv(
+            artifact,
+            settings,
+            std::env::var(ENGINE_COMMIT_ENV)
+                .ok()
+                .filter(|commit| !commit.is_empty())
+                .as_deref(),
+        ),
     })?;
     // Last, after every part a node boots on its own: the first step runs
     // the experts' collectives, which abort on a node that is still booting.
@@ -1086,15 +1093,8 @@ fn capture_graphs(
     eager_room: &[usize],
     unmeasured: bool,
     check_room: bool,
-    ordinals: &[usize],
 ) -> Result<(), String> {
-    let runner = capture_runner(
-        decoder,
-        settings.verify_widths.as_ref(),
-        cache,
-        ordinals,
-        speculation,
-    )?;
+    let runner = capture_runner(decoder, settings.verify_widths.as_ref(), cache, speculation)?;
     executor.pin_host_inputs(plan, &decoder.artifact().engine_config.capture)?;
     match executor.capture_decode(rt, runner, eager_room, unmeasured, check_room) {
         Ok(floor) => {
@@ -1291,16 +1291,45 @@ fn check_eager_room(
     Ok(())
 }
 
-/// The dKV tier `settings` ask for, keyed on the served model and the
-/// export, or `None` without one.
-fn dkv(artifact: &PipelineArtifact, settings: &Settings) -> Option<DkvParts> {
+/// The environment variable that names the commit the engine image was built
+/// from, which the Mach image build sets (`max/mach/docker/Dockerfile`).
+const ENGINE_COMMIT_ENV: &str = "MACH_ENGINE_SHA";
+
+/// The dKV tier `settings` ask for, keyed on the served model, the engine
+/// build `engine_commit` names, and the export's checkpoint, MAX build,
+/// settings and KV caches, or `None` without one. An engine whose image names
+/// no commit, or an export that names no checkpoint, keys on the export
+/// files, with a warning.
+fn dkv(
+    artifact: &PipelineArtifact,
+    settings: &Settings,
+    engine_commit: Option<&str>,
+) -> Option<DkvParts> {
     let Some(KvTier::Dkv(dkv)) = &settings.kv_tier else {
         return None;
     };
+    // The export digest is a correct key, only a narrower one, so the boot
+    // goes on. A P/D hand-off has no key without a checkpoint and refuses.
+    let digest = engine_commit
+        .ok_or_else(|| {
+            format!(
+                "{ENGINE_COMMIT_ENV} is unset, so the engine cannot tell its build from another \
+                 of the same MAX version"
+            )
+        })
+        .and_then(|commit| artifact.kv_share_digest(commit));
+    let kv_share_digest = digest.unwrap_or_else(|why| {
+        warn!(
+            "{why}. Its dKV share keys on the export files instead, so engines whose exports \
+             differ, such as the expert parallel nodes of one deployment, do not read each \
+             other's blocks. Peer reads across those nodes need an image that sets it"
+        );
+        artifact.export_digest()
+    });
     Some(DkvParts {
         settings: dkv.clone(),
         model_id: settings.model_id.clone(),
-        export_digest: artifact.export_digest(),
+        kv_share_digest,
         images: settings.images.is_some(),
     })
 }
@@ -1792,22 +1821,38 @@ pub(crate) fn ep_handshake(
         .map_err(|e| format!("its EP init handshake failed: {e}"))
 }
 
-/// The regions of the collective group the decoder's collectives read, from
-/// running the artifact's `collective_init` graph once, or `None` when the
-/// decoder declares no `collective_regions` inputs.
+/// Runs the artifact's `collective_init` graph once when it records one, so
+/// the decoder's collective group exists before its first collective, and
+/// returns the group's regions for a decoder that declares
+/// `collective_regions` inputs; `None` for one that declares none.
 fn collective_regions(
     rt: &mut dyn engine_core::RuntimeBridge,
     artifact: &PipelineArtifact,
     plan: &DecoderPlan,
     devices: usize,
 ) -> Result<Option<CollectiveRegions>, String> {
-    if plan.input(Field::CollectiveRegionData).is_none() {
+    let reads_regions = plan.input(Field::CollectiveRegionData).is_some();
+    let Some(init) = artifact.graph(GraphRole::CollectiveInit) else {
+        return if reads_regions {
+            Err(
+                "its decoder reads collective regions, but it records no collective_init graph"
+                    .into(),
+            )
+        } else {
+            Ok(None)
+        };
+    };
+    let group = run_collective_init(rt, &init.path()?, devices)
+        .map_err(|e| format!("its collective init failed: {e}"))?;
+    if !reads_regions {
         return Ok(None);
     }
-    let init = artifact
-        .graph(GraphRole::CollectiveInit)
-        .ok_or("its decoder reads collective regions, but it records no collective_init graph")?;
-    run_collective_init(rt, &init.path()?, devices)
+    let group = group.ok_or(
+        "its decoder reads collective regions, but its collective_init set up no group with \
+         regions on these devices",
+    )?;
+    group
+        .wrap_regions(rt)
         .map(Some)
         .map_err(|e| format!("its collective init failed: {e}"))
 }
@@ -2010,24 +2055,13 @@ pub(crate) fn capture_runner(
     decoder: ArtifactDecoder<'_>,
     schedule: Option<&VerifyWidthSchedule>,
     cache: &UnifiedKvCache,
-    ordinals: &[usize],
     speculation: &Speculation,
 ) -> Result<crate::artifact::capture::CaptureRunner, String> {
     let engine = &decoder.artifact().engine_config;
     let attention = cache
         .attention()
         .ok_or("device graph capture needs an attention cache")?;
-    let qualified = attention.groups.iter().any(|g| {
-        g.quant != KvQuant::Scales
-            && matches!(
-                g.attn,
-                KvAttn::Mha {
-                    q_heads: Some(_),
-                    ..
-                }
-            )
-    }) && supports_d64_capture(ordinals, cache.sm_count())?;
-    let tree = engine_kv::KvTree::new(decoder.kv_cache(), attention, cache.sm_count(), qualified)
+    let tree = engine_kv::KvTree::new(decoder.kv_cache(), attention)
         .map_err(|e| format!("device graph capture does not serve it: {e}"))?;
     let (mut widths, draft_q) = match decoder.speculative() {
         Some(spec) => {
@@ -2086,83 +2120,6 @@ pub(crate) fn capture_runner(
     )
     .with_per_row_query(per_row_query)
     .with_floor(floor, below))
-}
-
-fn supports_d64_capture(ordinals: &[usize], cache_sm_count: usize) -> Result<bool, String> {
-    let mut common = D64Seen::None;
-    for &ordinal in ordinals {
-        let api = engine_rt::accelerator_api(ordinal)
-            .ok_or_else(|| format!("accelerator {ordinal} cannot be opened or reports no API"))?;
-        let facts = d64_capture_geometry(
-            &api,
-            || engine_rt::accelerator_geometry(ordinal),
-            cache_sm_count,
-            common,
-        )
-        .map_err(|e| format!("accelerator {ordinal} {e}"))?;
-        common = common.saw(facts);
-    }
-    Ok(common.geometry().is_some())
-}
-
-type D64Geometry = ((u32, u32), usize);
-
-/// What the ordinals seen so far agree on: none seen, none qualified, or
-/// the one qualified geometry they share.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum D64Seen {
-    None,
-    Unqualified,
-    One(D64Geometry),
-}
-
-impl D64Seen {
-    fn saw(self, facts: Option<D64Geometry>) -> Self {
-        match (self, facts) {
-            (_, Some(facts)) => Self::One(facts),
-            (Self::None | Self::Unqualified | Self::One(_), None) => Self::Unqualified,
-        }
-    }
-
-    fn agrees(self, facts: Option<D64Geometry>) -> bool {
-        match (self, facts) {
-            (Self::None, _) | (Self::Unqualified, None) => true,
-            (Self::One(previous), Some(facts)) => previous == facts,
-            (Self::Unqualified, Some(_)) | (Self::One(_), None) => false,
-        }
-    }
-
-    fn geometry(self) -> Option<D64Geometry> {
-        match self {
-            Self::One(facts) => Some(facts),
-            Self::None | Self::Unqualified => None,
-        }
-    }
-}
-
-/// The device's depth-64 capture geometry, `None` when the split model does
-/// not cover it. `read` runs only on the modeled API, because a driver may
-/// report no architecture version for another.
-fn d64_capture_geometry(
-    api: &str,
-    read: impl FnOnce() -> Result<((u32, u32), usize), String>,
-    cache_sm_count: usize,
-    common: D64Seen,
-) -> Result<Option<D64Geometry>, String> {
-    let facts = if api == engine_kv::dispatch::WS_D64_API {
-        let (version, count) = read().map_err(|e| format!("cannot report its geometry: {e}"))?;
-        let qualified = engine_kv::dispatch::ws_d64_models_chip(version, count);
-        if qualified && count != cache_sm_count {
-            return Err(format!("has {count} SMs, cache uses {cache_sm_count}"));
-        }
-        qualified.then_some((version, count))
-    } else {
-        None
-    };
-    if !common.agrees(facts) {
-        return Err("has inconsistent depth-64 capture geometry".into());
-    }
-    Ok(facts)
 }
 
 /// Why overlap cannot serve the decoder `plan` lays out, if it cannot.
@@ -2313,13 +2270,16 @@ fn check_destinations(feed: &SpecFeed, destinations: Option<usize>) -> Result<()
 /// shape's cache bound.
 ///
 /// The helper always slices its rows by the replica bounds, which bump each
-/// device's lengths by its own replica's rows ([`check_replicas`]).
+/// device's lengths by its own replica's rows ([`check_replicas`]). It takes
+/// the decoder's signal buffers, when the decoder has them, to broadcast the
+/// bump to every device at once.
 ///
 /// # Errors
 /// A decoder the feed cannot write: it takes item positions the host
 /// computes from lengths a step behind, lacks the staged token, draft and
 /// cache-length inputs the feed's destinations are, splits its rows other
-/// than the DP build does, or emits outputs the feed cannot read.
+/// than the DP build does, takes signal buffers on only some of its devices,
+/// or emits outputs the feed cannot read.
 fn spec_feed_geometry(
     engine: &EngineConfig,
     plan: &DecoderPlan,
@@ -2361,13 +2321,23 @@ fn spec_feed_geometry(
         .speculative
         .as_ref()
         .is_some_and(|spec| spec.per_row_verify);
+    // A decoder with signal buffers on several devices gets a feed that
+    // broadcasts the bump over them, which the export built from the same
+    // buffers. One device has no peer to broadcast to.
+    let signals = if devices > 1 { count(Field::Signal) } else { 0 };
+    if signals != 0 && signals != devices {
+        return Err(format!(
+            "its decoder takes {signals} signal buffers over {devices} devices"
+        ));
+    }
     // The artifact's `destinations` parameter is the base count: the flag
     // lands the scores view itself, so the count asks for no scores view.
     Ok(SpecFeed::artifact(
         crate::artifact::planned_input_set::feed_destination_count(true, lengths, positions, false),
         replicas,
         per_row,
-    ))
+    )
+    .with_signals(signals))
 }
 
 /// Whether a data-parallel decoder splits its rows the way the DP build
@@ -2425,7 +2395,12 @@ fn preflight(artifact: &PipelineArtifact, settings: &Settings) -> Result<(), Str
         .validate()
         .map_err(|e| refuse(e.to_string()))?;
     let engine = &artifact.engine_config;
-    if let Some(why) = refusal(engine, settings, artifact.block_diffusion.is_some()) {
+    if let Some(why) = refusal(
+        engine,
+        settings,
+        artifact.block_diffusion.is_some(),
+        artifact.logit_row_kind,
+    ) {
         return Err(refuse(why));
     }
     if let Some(why) = disagg_refusal(artifact, settings) {
@@ -2655,8 +2630,13 @@ fn host_refusal(engine: &EngineConfig, settings: &Settings) -> Option<&'static s
 }
 
 /// Why this path does not serve `engine` with `settings`, if it does not.
-fn refusal(engine: &EngineConfig, settings: &Settings, block_diffusion: bool) -> Option<String> {
-    if let Some(feature) = unserved(engine) {
+fn refusal(
+    engine: &EngineConfig,
+    settings: &Settings,
+    block_diffusion: bool,
+    logit_row_kind: Option<LogitRows>,
+) -> Option<String> {
+    if let Some(feature) = unserved(engine, logit_row_kind) {
         return Some(format!(
             "it was exported with {feature}, which this path does not serve yet"
         ));
@@ -2939,11 +2919,18 @@ fn holds_state_checkpoint(cache: &KVCache) -> bool {
 }
 
 /// The feature `engine` was exported with that this path does not serve yet.
-fn unserved(engine: &EngineConfig) -> Option<String> {
+fn unserved(engine: &EngineConfig, logit_row_kind: Option<LogitRows>) -> Option<String> {
     if engine.sampling.enable_variable_logits {
         return Some("variable logits per request".into());
     }
-    None
+    unserved_rows(logit_row_kind).map(Into::into)
+}
+
+/// The logit rows an export declares that no artifact path, a pipeline
+/// stage's included, serves yet: the sampler takes each request's last row,
+/// and an `all` head returns every row with no per-request slice.
+pub(crate) fn unserved_rows(logit_row_kind: Option<LogitRows>) -> Option<&'static str> {
+    (logit_row_kind == Some(LogitRows::All)).then_some(UNSERVED_ALL_ROWS)
 }
 
 /// The refusal for a sampled default on a graph that samples no rows.
@@ -3060,7 +3047,7 @@ pub fn simulated_scheduler(
     let max_batch_size = engine_config.total_max_batch_size();
     let max_seq_len = engine_config.max_length;
     let settings = served_settings(engine_config, settings);
-    if let Some(why) = refusal(engine_config, &settings, false) {
+    if let Some(why) = refusal(engine_config, &settings, false, None) {
         return Err(why);
     }
     let scheduling = scheduling(
@@ -3097,7 +3084,7 @@ pub fn simulated_scheduler(
         false,
     )?;
     let cache = Arc::new(
-        UnifiedKvCache::from_layout(kv_cache, &bounds, pool_bytes, SIMULATED_SM_COUNT)
+        UnifiedKvCache::from_layout(kv_cache, &bounds, pool_bytes)
             .map_err(|e| format!("kv_cache: {e}"))?,
     );
     cache.set_cross_replica_prefix_copy(settings.enable_dp_cross_replica_prefix_copy);
@@ -3126,10 +3113,6 @@ pub fn simulated_scheduler(
     );
     Ok((scheduler, cache))
 }
-
-/// Multiprocessors of a B200. A simulated pool sizes its attention dispatch
-/// records for the count; no scheduling decision reads them.
-const SIMULATED_SM_COUNT: usize = 148;
 
 /// The scheduler's settings over `replicas` attention replicas. A prefix hit
 /// rewinds `prefix_replay_window` tokens to rebuild the cache's
@@ -3258,7 +3241,7 @@ pub(crate) fn decoder_plan(decoder: ArtifactDecoder<'_>) -> Result<DecoderPlan, 
             decoder.role().as_str()
         )
     })?;
-    DecoderPlan::with_watermark(
+    let plan = DecoderPlan::plan(
         &inputs,
         graph.output_tree()?.as_ref(),
         &decoder.artifact().dims,
@@ -3267,8 +3250,22 @@ pub(crate) fn decoder_plan(decoder: ArtifactDecoder<'_>) -> Result<DecoderPlan, 
             n_devices: engine.devices.len(),
             compute: engine.compute(),
         },
+        decoder.artifact().logit_row_kind,
         engine.watermark.map(|record| record.profile),
-    )
+    )?;
+    // Without a verify-width input the graph returns one row per request,
+    // so the verify would read the wrong rows instead of failing here.
+    let verify_rows =
+        plan.input(Field::LogitRows).is_some() && plan.row_kind == Some(LogitRows::Verify);
+    if decoder.speculative().is_some() && plan.input(Field::ReturnNLogits).is_none() && !verify_rows
+    {
+        return Err(
+            "its speculative graph takes neither return_n_logits nor verify-kind \
+                    logit_rows, so it cannot return the rows a verify reads: re-export it"
+                .into(),
+        );
+    }
+    Ok(plan)
 }
 
 /// The plan of the graph `decoder` runs every forward with, its token inputs
@@ -3448,9 +3445,8 @@ fn stand_in<R: engine_core::RuntimeBridge>(
             .budget(&at_load, utilization)
             .map_err(|e| e.to_string())?;
         let pool_bytes = memory_probe::cap_pool_bytes(rt, bounds.n_devices, budget.pool_bytes);
-        let mut cache =
-            UnifiedKvCache::from_layout(decoder.kv_cache(), bounds, pool_bytes, rt.gpu_sm_count())
-                .map_err(|e| e.to_string())?;
+        let mut cache = UnifiedKvCache::from_layout(decoder.kv_cache(), bounds, pool_bytes)
+            .map_err(|e| e.to_string())?;
         dispatch(rt, &mut cache)?;
         cache
             .allocate(rt)
@@ -3479,21 +3475,14 @@ fn stand_in<R: engine_core::RuntimeBridge>(
     } else {
         memory_probe::cap_pool_bytes_silently(rt, bounds.n_devices, offer.pool_bytes)
     };
-    let sm_count = rt.gpu_sm_count();
     let mut cache = if reserved {
         UnifiedKvCache::growable_stand_in_from_layout(
             decoder.kv_cache(),
             bounds,
             reference_pool_bytes,
-            sm_count,
         )
     } else {
-        UnifiedKvCache::stand_in_from_layout(
-            decoder.kv_cache(),
-            bounds,
-            reference_pool_bytes,
-            sm_count,
-        )
+        UnifiedKvCache::stand_in_from_layout(decoder.kv_cache(), bounds, reference_pool_bytes)
     }
     .map_err(|e| e.to_string())?;
     dispatch(rt, &mut cache)?;
@@ -3547,8 +3536,8 @@ fn fixed_pool<R: engine_core::RuntimeBridge>(
     peer_copy: bool,
     dispatch: impl FnOnce(&R, &mut UnifiedKvCache) -> Result<(), String>,
 ) -> Result<UnifiedKv, String> {
-    let mut cache = UnifiedKvCache::from_layout_fixed(layout, bounds, fixed, rt.gpu_sm_count())
-        .map_err(|e| e.to_string())?;
+    let mut cache =
+        UnifiedKvCache::from_layout_fixed(layout, bounds, fixed).map_err(|e| e.to_string())?;
     dispatch(rt, &mut cache)?;
     // Before the arena is allocated, which takes a side-stream copy engine
     // only while copies are on.
@@ -3923,7 +3912,7 @@ mod acceptance_tests {
             EngineConfig, EngineSpeculativeConfig, GraphRole, PipelineArtifact, Proposer,
             test_support,
         },
-        ready_batch::{ExecutionResult, ReadyBatch, SequenceInfo, SpecStepPlan},
+        ready_batch::{ExecutionResult, LogitRows, ReadyBatch, SequenceInfo, SpecStepPlan},
         request::{Request, RequestId},
         test_util::FakeBridge,
         token::SampledToken,
@@ -4056,12 +4045,14 @@ mod acceptance_tests {
     }
 
     fn named_layouts() -> Vec<serde_json::Value> {
-        let mut host = test_support::layout("int64", 0, false);
-        host["mesh"]["devices"] = serde_json::json!([{"type": "cpu", "id": 0}]);
+        // tokens int64, row_offsets uint32, return_n_logits int64 rank-1 on
+        // the host.
+        let mut count = test_support::layout("int64", 1, false);
+        count["mesh"]["devices"] = serde_json::json!([{"type": "cpu", "id": 0}]);
         vec![
             test_support::layout("int64", 1, false),
             test_support::layout("uint32", 1, false),
-            host,
+            count,
         ]
     }
 
@@ -4215,6 +4206,59 @@ mod acceptance_tests {
         let refusal = preflight(&artifact, &settings(-1.0)).expect_err("negative temperature");
         assert!(refusal.contains("temperature must be"), "{refusal}");
         std::fs::remove_dir_all(&dir).expect("remove artifact");
+    }
+
+    /// An echo export records `all` rows. The sampler takes each request's
+    /// last row, through a slice this path does not have, so the boot refuses
+    /// it rather than sample the batch's first rows.
+    #[test]
+    fn preflight_refuses_an_all_rows_artifact() {
+        let dir = test_support::write_artifact(
+            &test_support::temp_artifact("boot-all-rows"),
+            &[
+                ("decoder", b"decoder mef" as &[u8]),
+                ("spec_decoder", b"spec mef"),
+            ],
+            &serde_json::json!({
+                "engine_config": test_support::engine_config(),
+                "batch_processor": {"dims": {"d0": 16}, "logit_row_kind": "all"},
+            }),
+        );
+        test_support::set_in_tree(&dir, "spec_decoder", &named_inputs());
+        test_support::set_in_layouts(&dir, "spec_decoder", &named_layouts());
+        let artifact = PipelineArtifact::load(&dir).expect("load the all-rows artifact");
+        let refusal = preflight(&artifact, &settings(0.0))
+            .expect_err("an all-rows artifact needs the last-row slice");
+        assert!(
+            refusal.contains("every logit row") && refusal.contains("last-row slice"),
+            "{refusal}"
+        );
+        std::fs::remove_dir_all(&dir).expect("remove artifact");
+    }
+
+    /// A graph that gathers logit rows stages them by the kind its export
+    /// records, so the plan refuses an artifact that records none before any
+    /// weight loads.
+    #[test]
+    fn a_rows_graph_needs_its_recorded_row_kind() {
+        let (dir, _) = artifact("greedy", "argmax");
+        let mut tree = named_inputs();
+        let batch = &mut tree["children"][0]["children"][0]["children"][0];
+        batch["keys"][2] = "logit_rows".into();
+        let mut layouts = named_layouts();
+        layouts[2]["dtype"] = "int32".into();
+        test_support::set_in_tree(&dir, "spec_decoder", &tree);
+        test_support::set_in_layouts(&dir, "spec_decoder", &layouts);
+        let mut artifact = PipelineArtifact::load(&dir).expect("load the rows graph");
+        std::fs::remove_dir_all(&dir).expect("remove artifact");
+        let refusal = super::decoder_plan(artifact.decoder()).expect_err("no recorded kind");
+        assert!(refusal.contains("records no logit_row_kind"), "{refusal}");
+        artifact.logit_row_kind = Some(LogitRows::Verify);
+        let plan = super::decoder_plan(artifact.decoder()).expect("a recorded kind plans");
+        assert_eq!(plan.row_kind, Some(LogitRows::Verify));
+        artifact.logit_row_kind = Some(LogitRows::Last);
+        let refusal = super::decoder_plan(artifact.decoder()).expect_err("a last-row spec graph");
+        assert!(refusal.contains("neither return_n_logits"), "{refusal}");
     }
 
     /// A spec graph takes no `min_p` input, so a `min_p` default would make
@@ -4622,13 +4666,8 @@ mod acceptance_tests {
                 .as_ref()
                 .map_or(0, |spec| spec.draft_query_len),
         };
-        let cache = UnifiedKvCache::from_layout(
-            &artifact.kv_cache,
-            &bounds,
-            256 << 20,
-            FakeBridge::SM_COUNT,
-        )
-        .expect("layout");
+        let cache =
+            UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20).expect("layout");
         cache.allocate(&mut FakeBridge::new()).expect("arena");
         let scheduling = scheduling(
             settings.scheduling,
@@ -4753,7 +4792,7 @@ mod acceptance_tests {
         // preflight matrix, and the feature `unserved` refuses by name still refuses.
         let (dir, artifact) = artifact("greedy", "argmax");
         assert_eq!(
-            refusal(&artifact.engine_config, &overlapped, false),
+            refusal(&artifact.engine_config, &overlapped, false, None),
             None,
             "the per-row clause refuses nothing a sidecar-less export asks for"
         );
@@ -4763,7 +4802,7 @@ mod acceptance_tests {
         let engine: EngineConfig =
             serde_json::from_value(engine).expect("parse the engine_config section");
         assert_eq!(
-            unserved(&engine),
+            unserved(&engine, None),
             Some("variable logits per request".into())
         );
     }
@@ -4902,7 +4941,6 @@ mod acceptance_tests {
             },
             &bounds,
             256 << 20,
-            FakeBridge::SM_COUNT,
         )
         .expect("layout");
         cache.allocate(&mut FakeBridge::new()).expect("arena");
@@ -4982,7 +5020,7 @@ mod acceptance_tests {
                 .map_or(0, |spec| spec.draft_query_len),
         };
         let cache =
-            UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 1 << 30, 148).expect("layout");
+            UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 1 << 30).expect("layout");
         cache.allocate(rt).expect("arena");
         cache
     }
@@ -5189,8 +5227,8 @@ mod acceptance_tests {
         // A fresh pool per scheduler, as every boot's is: the spec artifact's 16MB pages
         // need 32 of them for one maximum-length request.
         let served = |adaptive: bool| -> Scheduler {
-            let cache = UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 1 << 30, 148)
-                .expect("layout");
+            let cache =
+                UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 1 << 30).expect("layout");
             cache.allocate(&mut FakeBridge::new()).expect("arena");
             let config = scheduler_config(
                 &settings,
@@ -5296,7 +5334,6 @@ mod acceptance_tests {
             union_artifact.decoder(),
             with_schedule.verify_widths.as_ref(),
             &kv,
-            &[],
             &union_speculation,
         )
         .expect("a runner");
@@ -5331,7 +5368,6 @@ mod acceptance_tests {
             artifact.decoder(),
             with_mixed.verify_widths.as_ref(),
             &kv,
-            &[],
             &mixed_speculation,
         )
         .expect("a runner");
@@ -5396,7 +5432,6 @@ mod acceptance_tests {
             artifact.decoder(),
             narrowed(0.0).verify_widths.as_ref(),
             &cache,
-            &[],
             &speculation,
         )
         .expect("a runner");
@@ -5467,7 +5502,6 @@ mod acceptance_tests {
             artifact.decoder(),
             without_mixed.verify_widths.as_ref(),
             &kv,
-            &[],
             &unmixed_speculation,
         )
         .expect("a runner");
@@ -5981,9 +6015,8 @@ mod memory_tests {
         (kv, executor, plan, measurement, at_arena)
     }
 
-    /// A `vmm_grow` boot captures its graphs before it sizes the pool: the
-    /// default artifact's headless cache never asks the ordinals, so
-    /// capture runs while the pool is still a stand-in.
+    /// A `vmm_grow` boot captures its graphs before it sizes the pool, while
+    /// the pool is still a stand-in.
     #[test]
     fn vmm_grow_captures_before_sizing() {
         let settings = crate::artifact::boot::tests::settings();
@@ -6003,7 +6036,6 @@ mod memory_tests {
             &room,
             false,
             false,
-            &[usize::MAX],
         )
         .expect("capture runs before the pool is sized");
         assert!(executor.graph_captured_count() > 0);
@@ -6017,62 +6049,6 @@ mod memory_tests {
             Claims::default(),
         )
         .expect("the pool sizes in place after capture");
-    }
-
-    /// The depth-64 gate reads the boot's ordinals: a cache with query
-    /// heads and an ordinal the driver cannot open refuses capture
-    /// instead of capturing ungated.
-    #[test]
-    fn depth_64_capture_gate_reads_the_boot_ordinals() {
-        let settings = crate::artifact::boot::tests::settings();
-        let mut cache = mha_cache("", 32);
-        cache["num_q_heads"] = serde_json::json!(64);
-        cache["head_dim"] = serde_json::json!(64);
-        cache["leaves"][0]["bytes_per_page"] = serde_json::json!(2 * 32 * 128 * 8 * 64 * 2);
-        let dir = write_artifact(
-            &temp_artifact("vmm-grow-capture-heads"),
-            &graphs(),
-            &serde_json::json!({"kv_cache": {"page_size": 128, "caches": [cache]}}),
-        );
-        let artifact = PipelineArtifact::load(&dir).expect("the artifact loads");
-        std::fs::remove_dir_all(&dir).expect("remove the artifact dir");
-        let mut rt = device(180 * GIB, 150 * GIB, true);
-        rt.set_growable_page_bytes(&[2 << 20]);
-        let bounds = test_bounds();
-        let (kv, _) = stand_in(
-            &mut rt,
-            artifact.decoder(),
-            &bounds,
-            settings.device_memory_utilization,
-            false,
-            StandIn {
-                backing: KvArenaBacking::VmmGrow,
-                fallback_eager_peak: 0,
-                claims: Claims::default(),
-            },
-            |_, _| Ok(()),
-        )
-        .expect("the growable stand-in");
-        let mut executor = plain_executor_on("vmm-grow-capture-heads", &mut rt, kv.clone());
-        let plan = plain_decoder_plan();
-        let why = capture_graphs(
-            &mut rt,
-            &mut executor,
-            artifact.decoder(),
-            &settings,
-            &plan,
-            kv.cache(),
-            &Speculation::default(),
-            &[],
-            false,
-            false,
-            &[usize::MAX],
-        )
-        .expect_err("the depth-64 gate reads the boot's ordinals");
-        assert!(
-            why.contains("accelerator 18446744073709551615 cannot be opened"),
-            "{why}"
-        );
     }
 
     /// The ladder artifact and its two-row bounds: the sweep's engine
@@ -6154,7 +6130,7 @@ mod memory_tests {
             {"name": "batch", "kind": "ragged_batch", "children": [
                 {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
                 {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-                {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+                {"name": "return_n_logits", "dtype": "int64", "shape": ["return_n_logits"], "device": "cpu:0"}
             ]},
             {"name": "kv", "kind": "paged_kv", "children": [[
                 {"name": "kv_blocks", "dtype": "bfloat16",
@@ -6215,8 +6191,8 @@ mod memory_tests {
             Model::fake_spec(ModelHandle::test_sentinel(3), SpecDecoder::fake(3), weights);
         let mut executor =
             ModelExecutor::new((model, tokens), None, inputs, None, kv.clone(), false);
-        let runner = capture_runner(artifact.decoder(), None, kv.cache(), &[], speculation)
-            .expect("a runner");
+        let runner =
+            capture_runner(artifact.decoder(), None, kv.cache(), speculation).expect("a runner");
         executor
             .capture_decode(rt, runner, &[], false, false)
             .expect("the grid captures on the stand-in");

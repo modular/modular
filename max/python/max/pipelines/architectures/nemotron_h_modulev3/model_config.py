@@ -27,11 +27,12 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn._graph_ops import moe_sigmoid_gemv_router_supports
 from max.nn.kv_cache import (
+    CheckpointWritten,
     MultiKVCacheParams,
     RecurrentStateParams,
     RecurrentStateRegion,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import TapSpec
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
@@ -39,12 +40,15 @@ from max.pipelines.lib.interfaces import (
     ArchConfigWithKVCache,
     ArchConfigWithStoredKVParams,
 )
-from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
+from max.pipelines.lib.interfaces.arch_config import (
+    LogitRowsConfig,
+    ModelOutputConfig,
+)
 from max.pipelines.lib.registration_runtime import DeploymentConfig
 from max.pipelines.modeling.config_enums import SupportedEncoding
 from max.pipelines.weights import resolve_hf_quant_config
 from max.support.math import ceildiv
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 if TYPE_CHECKING:
@@ -65,6 +69,15 @@ ATTN_CACHE_KEY = "attn"
 STATE_CACHE_KEY = "state"
 CONV_LEAF_ID = "mamba/conv"
 SSM_LEAF_ID = "mamba/ssm"
+
+MAMBA_CHECKPOINT_SLOTS = 2
+"""Checkpoints a forward writes per row: the engine asks for at most a branch
+point and the prompt's last page boundary."""
+
+MAMBA_CHECKPOINT = CheckpointWritten(granularity=1)
+"""Both Mamba leaves are written in the forward at any token: the conv and SSD
+ops write the state after any token ``t`` of a prompt row, so the engine
+needs no page-boundary cut, with or without a drafter."""
 
 MOE_TP_CHANNEL_ALIGNMENT = 64
 """The multiple each device's share of a routed expert's channels is padded
@@ -195,7 +208,10 @@ def _runs_fused_router(
 
 @dataclass(kw_only=True)
 class NemotronHConfig(
-    ArchConfigWithStoredKVParams, ArchConfigWithKVCache, DeploymentConfig
+    LogitRowsConfig,
+    ArchConfigWithStoredKVParams,
+    ArchConfigWithKVCache,
+    DeploymentConfig,
 ):
     """Configuration for a Nemotron-H hybrid decoder.
 
@@ -239,9 +255,7 @@ class NemotronHConfig(
     devices: list[DeviceRef]
     max_seq_len: int
     kv_params: MultiKVCacheParams
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
-    target_layer_ids: tuple[int, ...] = ()
+    taps: tuple[TapSpec, ...] = ()
     fused_router: bool = False
     """Whether the MoE router runs its float32 gate GEMV, sigmoid and top-k
     as one fused op instead of a separate float32 matmul. Off whenever
@@ -260,7 +274,7 @@ class NemotronHConfig(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig | None = None,
     ) -> None:
@@ -279,11 +293,8 @@ class NemotronHConfig(
                 self.checkpoint_router_gate_dtype = gate.dtype
                 break
         outputs = outputs or ModelOutputConfig()
-        self.return_logits = outputs.return_logits
-        self.return_hidden_states = outputs.return_hidden_states
-        self.target_layer_ids = tuple(
-            i + 1 for i in outputs.target_layer_ids or ()
-        )
+        self.logit_row_kind = outputs.logit_row_kind
+        self.taps = outputs.taps
 
     def apply_model_load_context(self, context: ModelLoadContext) -> Self:
         """Captures each Mamba layer's replay inputs under speculation."""
@@ -452,7 +463,7 @@ class NemotronHConfig(
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -506,6 +517,7 @@ class NemotronHConfig(
                     hf.conv_kernel - 1,
                 ),
                 dtype=DType.bfloat16,
+                checkpoint=MAMBA_CHECKPOINT,
             ),
             RecurrentStateRegion(
                 leaf_id=SSM_LEAF_ID,
@@ -516,12 +528,14 @@ class NemotronHConfig(
                     hf.ssm_state_size,
                 ),
                 dtype=DType.float32,
+                checkpoint=MAMBA_CHECKPOINT,
             ),
         ]
         state = RecurrentStateParams(
             regions=tuple(regions),
             devices=attn.devices,
             data_parallel_degree=attn.data_parallel_degree,
+            checkpoint_slots=MAMBA_CHECKPOINT_SLOTS,
         )
         return MultiKVCacheParams.from_params(
             {ATTN_CACHE_KEY: attn, STATE_CACHE_KEY: state}
@@ -590,7 +604,7 @@ class NemotronHConfig(
     @classmethod
     def from_huggingface(
         cls,
-        hf: AutoConfig,
+        hf: PreTrainedConfig,
         *,
         kv_params: MultiKVCacheParams,
         devices: list[DeviceRef],

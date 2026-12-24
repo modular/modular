@@ -260,6 +260,20 @@ modular_py_test(
     ],
 )
 
+# The KDA layer refuses in-forward checkpoints under a verify binding before
+# any op runs, so this needs no GPU.
+modular_py_test(
+    name = "kda_attention_verify_refusal_tests_cpu",
+    srcs = ["test_kda_attention_verify_refusal.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
+    ],
+)
+
 # Kimi K3.1's `KimiDSAConfig`: parsing over the two checkpoints' own
 # `config.json` (testdata/), every fail-fast case, and the two architecture
 # gates that keep a K3 build off a DSA checkpoint and the reverse.
@@ -1013,7 +1027,10 @@ modular_eager_py_test(
     },
     gpu_constraints = ["//:has_gpu"],
     precompile_mefs = True,
-    tags = ["gpu"],
+    tags = [
+        "gpu",
+        "requires-device-graphs",
+    ],
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
         "//conditions:default": [],
@@ -1185,7 +1202,6 @@ modular_eager_py_test(
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
-        "//max/python/max/nn:core",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
         "//max/python/max/pipelines/lib",
@@ -1222,6 +1238,31 @@ modular_eager_py_test(
     name = "model_kda_shared_pool_tests_gpu",
     size = "enormous",
     srcs = ["test_model_kda_shared_pool.py"],
+    exec_properties = {
+        "test.resources:gpu-memory": "2",
+    },
+    gpu_constraints = ["//:has_gpu"],
+    tags = ["gpu"],
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        requirement("numpy"),
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
+    ],
+)
+
+# The only test that catches the KDA layer reading the wrong row of the
+# whole checkpoint tables: each op reads its layer's row itself, and the
+# kernel tests take one layer's rows by pointer.
+modular_eager_py_test(
+    name = "kda_attention_checkpoints_tests_gpu",
+    size = "enormous",
+    srcs = ["test_kda_attention_checkpoints.py"],
     exec_properties = {
         "test.resources:gpu-memory": "2",
     },
@@ -1453,25 +1494,15 @@ modular_eager_py_test(
     ],
 )
 
-modular_eager_py_test(
-    name = "output_head_tests_gpu",
-    size = "enormous",
+modular_py_test(
+    name = "output_head_tests_cpu",
     srcs = ["test_output_head.py"],
-    exec_properties = {
-        "test.resources:gpu-memory": "2",
-    },
-    gpu_constraints = ["//:has_gpu"],
-    tags = ["gpu"],
-    target_compatible_with = select({
-        "@platforms//os:macos": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
     deps = [
-        requirement("numpy"),
         "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
-        "//max/python/max/nn:core",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
     ],
 )
@@ -1636,7 +1667,7 @@ modular_eager_py_test(
         "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
-        "//max/python/max/nn:core",
+        "//max/python/max/nn",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
     ],
 )
@@ -1730,6 +1761,7 @@ modular_eager_py_test(
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
         "//max/python/max/pipelines/lib",
     ],
@@ -1838,10 +1870,7 @@ modular_eager_py_test(
     # MI355-only: 12 heads split across TP2 is 6 MLA heads per rank, a count
     # the NVIDIA SM100 dispatch table (compute_mla_dispatch_scalars_runtime)
     # does not bind.
-    gpu_constraints = ["//:has_gpu"] + select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    gpu_constraints = ["//:mi355_gpu"],
     tags = [
         "gpu",
         "postsubmit",

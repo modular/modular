@@ -67,7 +67,7 @@ Five pieces:
   `defaultCPU`), and `HexagonLowering` (the VTCM `pop.global_alloc` pattern
   plus the stack-attrs pass).
 - **`qaic_max` library** — `qaic_plugin/mojo/qaic_max/*` (`target`, `sync`,
-  `hmx`, `vtcm`, `profiling`, `qshmem_device`, `qshim`, `backend`
+  `mapping`, `hmx`, `vtcm`, `profiling`, `qshmem_device`, `qshim`, `backend`
   (`QAICBackend`), `_qaic_target_info`, `_qaic_dynload`, `hvx_math`,
   `algorithm_backend`), a separate Mojo package that depends on `std`. Import it
   as `from qaic_max.target import ...`.
@@ -238,6 +238,19 @@ a device yourself.
   parameter (for example with `unsafe_mut_cast[True]`): the host can read the
   kernel's output instead of the old contents. Declare the parameter mutable.
   A buffer that a mutable argument also names is still flushed first.
+- **Deferred buffer arguments are mapped by the kernel, not the launch.** A
+  typed kernel parameter of `DeferredBuffer` type packs as a deferred-map
+  descriptor: the launch maps none of the buffer, so it takes no room in a
+  core's mapping budget, and the kernel maps the regions it needs through
+  `DeferredBuffer.map` / `core_map` (see `qaic_max/mapping.mojo`). The
+  argument always counts as written, so a pending device-to-host copy from
+  the buffer lands before the launch. A `DeferredBuffer` must be its own
+  typed kernel parameter: an untyped launch or a closure capture cannot
+  carry the deferred-map descriptor. Kernels that take a paged KV cache this
+  way follow `max/kernels/AGENTS.md`. A model opts its cache in with
+  `maps_pages_on_demand` on its KV cache params, which exempts the pool from
+  the device's largest-allocation cap, and runs the deferred-KV form of every
+  op that touches the pool.
 - **`mo.*` op registration via overlays.** `@extensibility.register` in
   `max/kernels/src/qaic/*/registrations.mojo` maps `mo.matmul`,
   `mo.batch_matmul`, `mo.composite.reduce.layer_norm`,

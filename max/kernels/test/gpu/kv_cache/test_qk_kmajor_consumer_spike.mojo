@@ -166,7 +166,9 @@ def qk_consumer_kernel[
 
     var q_smem = rebind[
         MutPointer[
-            Scalar[ab_type], address_space=.shared, UntrackedOrigin[mut=True]
+            Scalar[ab_type],
+            address_space=.shared,
+            UnsafeUntrackedOrigin[mut=True],
         ]
     ](
         external_memory[
@@ -198,23 +200,23 @@ def qk_consumer_kernel[
     var elect_one_thread = tid == 0
 
     if elect_one_thread:
-        tma_mbar[0].init()
-        mma_mbar[0].init()
+        tma_mbar[].init()
+        mma_mbar[].init()
 
     if wid == 0:
         tcgen05_alloc[1](ptr_tmem_addr, MAX_TMEM_COLS)
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     if elect_one_thread:
-        tma_mbar[0].expect_bytes(Int32(q_expected_bytes + k_expected_bytes))
+        tma_mbar[].expect_bytes(Int32(q_expected_bytes + k_expected_bytes))
         # A=Q k-major : (k, m).  B=K k-major (transpose_b=True) : (k, n).
-        q_tma_op.async_copy(q_smem_tile, tma_mbar[0], (0, 0))
-        k_tma_op.async_copy(k_smem_tile, tma_mbar[0], (0, 0))
+        q_tma_op.async_copy(q_smem_tile, tma_mbar[], (0, 0))
+        k_tma_op.async_copy(k_smem_tile, tma_mbar[], (0, 0))
     barrier()
 
-    tma_mbar[0].wait()
+    tma_mbar[].wait()
     barrier()
 
     # Production descriptor API: page_dense flows into the is_k_major=True
@@ -261,7 +263,7 @@ def qk_consumer_kernel[
     if elect_one_thread:
         mma_arrive(mma_mbar)
 
-    mma_mbar[0].wait(0)
+    mma_mbar[].wait(0)
     tcgen05_fence_after()
 
     # Standard non-ws TMEM readback (M=128, cta_group::1): D row r in lane r;

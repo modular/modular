@@ -342,20 +342,28 @@ def main() raises:
         ).into_managed()
         var input_scales_host = input_scales_host_alloc.unsafe_ptr()
 
-        a_offsets_host[0] = 0
+        a_offsets_host[] = 0
         var sf_acc = 0
         for i in range(num_active_experts):
             var num_tokens = num_tokens_by_expert[i]
-            a_scale_offsets_host[i] = UInt32(
-                sf_acc - Int(a_offsets_host[i] // UInt32(SF_MN_GROUP_SIZE))
+            a_scale_offsets_host.unsafe_offset(i)[] = UInt32(
+                sf_acc
+                - Int(
+                    a_offsets_host.unsafe_offset(i)[]
+                    // UInt32(SF_MN_GROUP_SIZE)
+                )
             )
-            a_offsets_host[i + 1] = a_offsets_host[i] + UInt32(num_tokens)
+            a_offsets_host.unsafe_offset(
+                i + 1
+            )[] = a_offsets_host.unsafe_offset(i)[] + UInt32(num_tokens)
             sf_acc += ceildiv(num_tokens, SF_MN_GROUP_SIZE)
-            expert_ids_host[i] = Int32(expert_ids_input[i])
+            expert_ids_host.unsafe_offset(i)[] = Int32(expert_ids_input[i])
         for i in range(num_experts):
-            expert_scales_host[i] = 1.0 + Float32(i + 1) / Float32(num_experts)
+            expert_scales_host.unsafe_offset(i)[] = 1.0 + Float32(
+                i + 1
+            ) / Float32(num_experts)
         for i in range(num_experts):
-            input_scales_host[i] = 1.0 + Float32(i + 1) * 0.01
+            input_scales_host.unsafe_offset(i)[] = 1.0 + Float32(i + 1) * 0.01
 
         var a_offsets_dev = ctx.enqueue_create_buffer[.uint32](
             num_active_experts + 1
@@ -467,7 +475,9 @@ def main() raises:
         # untraced branch uses default `NullTrace()` and the kernel's
         # `swiglu_enable_trace=False`, stripping every record site.
         var trace_buf_gmem = GmemTrace(
-            trace_buf_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+            trace_buf_dev.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ]()
         )
 
         @inline(.always)
@@ -803,20 +813,28 @@ def main() raises:
             print(header)
             for blk in range(trace_num_blocks):
                 var base = blk * Int(GROUPED_SWIGLU_TRACE_EVENTS_PER_BLOCK)
-                if Int(trace_host[base + 0]) == 0:
+                if Int(trace_host.unsafe_offset(base + 0)[]) == 0:
                     continue  # CTA never executed (no tile 0 dispatch)
                 var row = String(blk)
                 # Base events first (slots 0..72)
                 for s in range(9 * max_tiles):
-                    row += String(t",{Int(trace_host[base + s])}")
+                    row += String(
+                        t",{Int(trace_host.unsafe_offset(base + s)[])}"
+                    )
                 # Then 5 sub-phase events per tile (slots 72..112)
                 for s in range(72, 72 + 5 * max_tiles):
-                    row += String(t",{Int(trace_host[base + s])}")
+                    row += String(
+                        t",{Int(trace_host.unsafe_offset(base + s)[])}"
+                    )
                 # Then MMA acquire-split events: T_MMA_OUTPUT_ACQ (slot
                 # 112+i) followed by T_MMA_INPUT_ACQ (slot 120+i), per tile.
                 for i in range(max_tiles):
-                    row += String(t",{Int(trace_host[base + 112 + i])}")
-                    row += String(t",{Int(trace_host[base + 120 + i])}")
+                    row += String(
+                        t",{Int(trace_host.unsafe_offset(base + 112 + i)[])}"
+                    )
+                    row += String(
+                        t",{Int(trace_host.unsafe_offset(base + 120 + i)[])}"
+                    )
                 print(row)
             print("TRACE_CSV_END")
             dealloc(trace_host_alloc^)

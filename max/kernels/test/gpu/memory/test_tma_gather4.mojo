@@ -135,7 +135,7 @@ def gather4_raw_smoke_kernel[
     var tid = thread_idx.x
     var num_threads = block_dim.x
     for i in range(tid, total_elems, num_threads):
-        d_out[i] = shmem[i]
+        d_out.unsafe_offset(i)[] = shmem.unsafe_offset(i)[]
 
 
 # ===========================================================================
@@ -154,9 +154,9 @@ def _verify_gathered_rows[
     """Verifies gathered output rows match the source buffer at the expected
     physical row offsets."""
     for gather_idx in range(num_rows):
-        var src_row = Int(h_indices[gather_idx])
+        var src_row = Int(h_indices.unsafe_offset(gather_idx)[])
         for col in range(row_width):
-            var got = h_out[gather_idx * row_width + col]
+            var got = h_out.unsafe_offset(gather_idx * row_width + col)[]
             var expected = h_source[src_row * row_width + col]
             assert_equal(
                 got.cast[.float32](),
@@ -217,7 +217,7 @@ comptime _PagedCollection[
     blocks_origin,
     ImmOrigin(cache_origin),
     ImmOrigin(lookup_origin),
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
 ]
 
 
@@ -680,7 +680,7 @@ def gather4_kernel[
     ]()
 
     if thread_idx.x == 0:
-        mbar[0].init(1)
+        mbar[].init(1)
         var desc_ptr = Pointer(to=kv_tile.descriptor).unsafe_bitcast[NoneType]()
         prefetch_tma_descriptor(desc_ptr)
     barrier()
@@ -694,18 +694,18 @@ def gather4_kernel[
     var tile_idx: Int32 = 0
     while tile_idx < num_tiles:
         var idx_base = Int(tile_idx) * 4
-        var row0 = d_indices[idx_base + 0]
-        var row1 = d_indices[idx_base + 1]
-        var row2 = d_indices[idx_base + 2]
-        var row3 = d_indices[idx_base + 3]
+        var row0 = d_indices.unsafe_offset(idx_base + 0)[]
+        var row1 = d_indices.unsafe_offset(idx_base + 1)[]
+        var row2 = d_indices.unsafe_offset(idx_base + 2)[]
+        var row3 = d_indices.unsafe_offset(idx_base + 3)[]
 
         # Load each column group separately.
         comptime for cg in range(num_col_groups):
             if thread_idx.x == 0:
-                mbar[0].expect_bytes(Int32(4 * box_width * size_of[dtype]()))
+                mbar[].expect_bytes(Int32(4 * box_width * size_of[dtype]()))
                 kv_tile.async_copy_gather4(
                     smem_tile,
-                    mbar[0],
+                    mbar[],
                     col_idx=Int32(cg * box_width),
                     row0=row0,
                     row1=row1,
@@ -713,7 +713,7 @@ def gather4_kernel[
                     row3=row3,
                 )
 
-            mbar[0].wait(phase)
+            mbar[].wait(phase)
 
             # Copy from SMEM to output, applying de-swizzle.
             # Output is laid out as [tile_idx * 4 rows, tile_width].
@@ -726,7 +726,7 @@ def gather4_kernel[
                     + cg * box_width
                     + col_in_group
                 )
-                d_out[out_idx] = smem_flat[Int(swizzle(i))]
+                d_out.unsafe_offset(out_idx)[] = smem_flat[Int(swizzle(i))]
 
             barrier()
             phase ^= 1
@@ -1252,18 +1252,18 @@ def gather4_tile_api_kernel[
     var elect_one_thread = tid == 0
 
     if elect_one_thread:
-        mbar[0].init()
+        mbar[].init()
 
     barrier()
 
     if elect_one_thread:
-        mbar[0].expect_bytes(g4t_tma.gather4_tile_bytes[cols]())
+        mbar[].expect_bytes(g4t_tma.gather4_tile_bytes[cols]())
         g4t_tma.async_copy_gather4_tile[tile_width=cols](
-            smem_ptr, mbar[0], d_indices
+            smem_ptr, mbar[], d_indices
         )
 
     barrier()
-    mbar[0].wait()
+    mbar[].wait()
     barrier()
 
     # Copy SMEM to global output (each thread copies a portion).
@@ -1271,7 +1271,7 @@ def gather4_tile_api_kernel[
     comptime elems_per_thread = total_elems // num_threads
     var base = tid * elems_per_thread
     for i in range(elems_per_thread):
-        output[base + i] = smem_ptr[base + i]
+        output.unsafe_offset(base + i)[] = smem_ptr.unsafe_offset(base + i)[]
 
 
 def test_gather4_tile_api[

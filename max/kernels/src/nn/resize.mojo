@@ -19,7 +19,7 @@ from std.math import align_down, align_up, ceil, ceildiv, floor
 
 from max.algorithm.functional import elementwise
 from max.algorithm.reduction import _get_nd_indices_from_flat_index
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 from max.gpu.host.info import is_gpu
 from layout import (
     Coord,
@@ -344,7 +344,7 @@ def resize_nearest_neighbor[
 
             comptime width = (
                 simd_width_of[
-                    dtype, target=get_gpu_target()
+                    dtype, target=default_accelerator()
                 ]() if ctx.target.is_gpu() else simd_width_of[dtype]()
             )
 
@@ -632,7 +632,9 @@ def resize_linear[
         if Int(input.dim(i)) != Int(output.dim(i)):
             resize_dims.append(i)
 
-    var in_ptr = input.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var in_ptr = input.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
     # SAFETY: Placeholder; always overwritten below.
     var out_ptr = MutPointer[Scalar[dtype], MutAnyOrigin].unsafe_dangling()
 
@@ -688,7 +690,7 @@ def resize_linear[
                 )
 
         in_shape = out_shape.copy()
-        in_ptr = out_ptr.unsafe_origin_cast[MutUntrackedOrigin]()
+        in_ptr = out_ptr.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
         # Form both pointers before the ternary: CheckLifetimes rejects an
         # interior origin that only one arm of a branch defines.
@@ -749,20 +751,22 @@ def resize_linear_gpu[
         return
 
     var scratch = List[DeviceBuffer[dtype]]()
-    var in_ptr = input.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var in_ptr = input.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
     for dim_idx in range(len(resize_dims)):
         var resize_dim = resize_dims[dim_idx]
         out_shape[resize_dim] = final_shape[resize_dim]
 
         var out_ptr = output.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
         if dim_idx != len(resize_dims) - 1:
             var buffer = ctx.enqueue_create_buffer[dtype](
                 Int(Coord(out_shape).product())
             )
             out_ptr = buffer.unsafe_ptr().unsafe_origin_cast[
-                MutUntrackedOrigin
+                MutUnsafeUntrackedOrigin
             ]()
             scratch.append(buffer^)
 

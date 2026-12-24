@@ -94,7 +94,9 @@ def kernel_load_q_fp8[
             var frag = q_reg_v[rr, rc, 0]
             comptime for f in range(_F):
                 var idx = lid * _total_per_lane + (rr * _W + rc) * _F + f
-                dump_ptr[idx] = rebind[Scalar[cfg.dtype]](frag[f])
+                dump_ptr.unsafe_offset(idx)[] = rebind[Scalar[cfg.dtype]](
+                    frag[f]
+                )
 
 
 def test_q_loader_contiguous_lane_layout(ctx: DeviceContext) raises:

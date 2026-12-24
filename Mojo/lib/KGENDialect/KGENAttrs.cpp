@@ -97,6 +97,7 @@ void KGENDialect::registerAttributes() {
       ParamListGetAttr, ParamListConcatAttr, TypeTreeRecAttr, GetTypeNameAttr,
       GetBaseTypeNameAttr, StructFieldTypesAttr, StructFieldNamesAttr,
       StructFieldIndexByNameAttr, StructFieldTypeByNameAttr,
+      StructFieldHasDefaultAttr, StructFieldDefaultAttr,
       StructFieldOffsetByIndexAttr, StructFieldOffsetByNameAttr,
       GetNumAnnotationsAttr, GetAnnotationValueAttr, GetAnnotationTypeAttr,
       StructAttr, VariantAttr>();
@@ -1100,6 +1101,12 @@ bool StructFieldIndexByNameAttr::isConstant() const { return false; }
 
 bool StructFieldTypeByNameAttr::isConstant() const { return false; }
 
+// Neither query is constant until the evaluation context can find the struct
+// declaration, even when the type and index are already concrete.
+bool StructFieldDefaultAttr::isConstant() const { return false; }
+
+bool StructFieldHasDefaultAttr::isConstant() const { return false; }
+
 //===----------------------------------------------------------------------===//
 // StructFieldOffsetByIndexAttr
 //===----------------------------------------------------------------------===//
@@ -1398,12 +1405,9 @@ Type BindParamsAttr::inferResultType(
 static TypedAttr stripSugarAndSugarRebinds(TypedAttr value) {
   while (true) {
     value = SugarAttr::strip(value);
-    auto rebind = dyn_cast<ParamOperatorAttr>(value);
-    // FIXME(MOCO-5297): Recognize sugar-only rebinds structurally.
-    if (!rebind || rebind.getOpcode() != POC::Rebind ||
-        !isEqualCanon(rebind.getOperand(0).getType(), rebind.getType()))
+    if (!isSugarOnlyRebind(value))
       return value;
-    value = rebind.getOperand(0);
+    value = cast<ParamOperatorAttr>(value).getOperand(0);
   }
 }
 
@@ -4344,13 +4348,35 @@ static TypedAttr simplifyCond(MutableArrayRef<TypedAttr> operands) {
     if (isAllIntLikeZero(then) && condAttr == elseAttr)
       return thenAttr;
 
-  auto c = sugarDynCast<SIMDAttr>(condAttr);
-  if (!c)
+  if (auto c = sugarDynCast<SIMDAttr>(condAttr)) {
+    if (isAllIntLikeOne(c))
+      return thenAttr;
+    if (isAllIntLikeZero(c))
+      return elseAttr;
     return {};
-  if (isAllIntLikeOne(c))
-    return thenAttr;
-  if (isAllIntLikeZero(c))
-    return elseAttr;
+  }
+
+  // Some scalar Boolean conditionals fold into a `prop_chain`.
+  if (!isScalarOf<KGENDType::kBool>(thenAttr.getType()))
+    return {};
+  auto isBool = [](TypedAttr attr, bool value) {
+    auto simd = sugarDynCast<SIMDAttr>(attr);
+    return simd && (value == simd.getAsBool());
+  };
+  if (isBool(elseAttr, false) || isEqualCanon(elseAttr, condAttr))
+    return PropositionChainAttr::get(PropositionChainKind::And,
+                                     {condAttr, thenAttr});
+  if (isBool(thenAttr, true) || isEqualCanon(thenAttr, condAttr))
+    return PropositionChainAttr::get(PropositionChainKind::Or,
+                                     {condAttr, elseAttr});
+  if (isBool(thenAttr, false))
+    return PropositionChainAttr::get(
+        PropositionChainKind::And,
+        {ParamOperatorAttr::getNot(condAttr), elseAttr});
+  if (isBool(elseAttr, true))
+    return PropositionChainAttr::get(
+        PropositionChainKind::Or,
+        {ParamOperatorAttr::getNot(condAttr), thenAttr});
   return {};
 }
 
@@ -5093,6 +5119,26 @@ bool ParamIdenticalAttr::isConstant() const { return false; }
 //===----------------------------------------------------------------------===//
 // PropositionChainAttr
 //===----------------------------------------------------------------------===//
+
+/// Rewrite a canonical proposition into value-level `and`/`or` operators,
+/// recursing through chains and negation.
+static TypedAttr toLogicalForm(TypedAttr prop) {
+  if (auto chain = dyn_cast<PropositionChainAttr>(prop)) {
+    auto opcode =
+        chain.getKind() == PropositionChainKind::And ? POC::And : POC::Or;
+    return ParamOperatorAttr::get(
+        opcode, llvm::map_to_vector(chain.getOperands(), toLogicalForm));
+  }
+  if (auto op = dyn_cast<ParamOperatorAttr>(prop);
+      op && op.getOpcode() == POC::Xor)
+    return ParamOperatorAttr::get(
+        POC::Xor, llvm::map_to_vector(op.getOperands(), toLogicalForm));
+  return prop;
+}
+
+TypedAttr PropositionChainAttr::getLogicalForm(TypedAttr prop) {
+  return toLogicalForm(getCanonicalAttr(prop));
+}
 
 Type PropositionChainAttr::getType() const {
   return SIMDType::getScalarBoolType(getContext());
@@ -5877,6 +5923,13 @@ bool KGEN::isEqualCanon(TypedAttr ta1, TypedAttr ta2) {
   return getCanonicalAttr(ta1) == getCanonicalAttr(ta2);
 }
 
+bool KGEN::isSugarOnlyRebind(TypedAttr attr) {
+  auto rebind = sugarDynCast<ParamOperatorAttr>(attr);
+  // FIXME(MOCO-5297): Recognize sugar-only rebinds structurally.
+  return rebind && rebind.getOpcode() == POC::Rebind &&
+         isEqualCanon(rebind.getOperand(0).getType(), rebind.getType());
+}
+
 TypedAttr KGEN::stripIdentityWrappers(TypedAttr attr) {
   while (true) {
     TypedAttr stripped = ParamOperatorAttr::stripRebind(attr);
@@ -5901,7 +5954,7 @@ DTypeValue::DTypeValue(APSInt value, KGENDType dtype)
 }
 
 DTypeValue::DTypeValue(APInt data, KGENDType dtype)
-    : DTypeValue(APSInt(std::move(data), dtype.isUInt()), dtype) {}
+    : DTypeValue(APSInt(std::move(data)), dtype) {}
 
 DTypeValue::DTypeValue(APFloat value, KGENDType dtype)
     : DTypeValue(value.bitcastToAPInt(), dtype) {
@@ -6118,21 +6171,32 @@ LogicalResult SIMDAttr::verify(function_ref<InFlightDiagnostic()> emitError,
 /// Value is a constant by definition.
 bool SIMDAttr::isConstant() const { return true; }
 
-SIMDAttr SIMDAttr::get(uint64_t intVal, SIMDType type) {
+bool SIMDAttr::isLessThan(Attribute rhs) const {
+  auto other = ::cast<SIMDAttr>(rhs);
+  if (getType() != other.getType())
+    return ParameterAttr::compareSubElements(getType(), other.getType());
+
+  // Lane data isn't an MLIR sub-element. Compare it with the same width
+  // independence as DTypeValue equality, including for target-sized indices.
+  for (auto [a, b] : llvm::zip_equal(getValues(), other.getValues()))
+    if (int cmp = APSInt::compareValues(a.getData(), b.getData()))
+      return cmp < 0;
+  return false;
+}
+
+/// Returns `intVal` as a value of the dtype of `type`.
+static DTypeValue getIntScalar(uint64_t intVal, SIMDType type) {
   KGENDType dtype = *type.getResolvedDType();
-  APInt apVal(dtype.getWidthInBits(nullptr), intVal);
-  APSInt apsVal(std::move(apVal), /*isUnsigned=*/dtype.isUInt());
-  DTypeValue scalarVal(std::move(apsVal), dtype);
-  return SIMDAttr::get(scalarVal, type);
+  return DTypeValue(APInt(dtype.getWidthInBits(nullptr), intVal), dtype);
+}
+
+SIMDAttr SIMDAttr::get(uint64_t intVal, SIMDType type) {
+  return SIMDAttr::get(getIntScalar(intVal, type), type);
 }
 
 SIMDAttr SIMDAttr::getChecked(function_ref<InFlightDiagnostic()> emitError,
                               uint64_t intVal, SIMDType type) {
-  KGENDType dtype = *type.getResolvedDType();
-  APInt apVal(dtype.getWidthInBits(nullptr), intVal);
-  APSInt apsVal(std::move(apVal), /*isUnsigned=*/dtype.isUInt());
-  DTypeValue scalarVal(std::move(apsVal), dtype);
-  return SIMDAttr::getChecked(emitError, scalarVal, type);
+  return SIMDAttr::getChecked(emitError, getIntScalar(intVal, type), type);
 }
 
 /// Create a "zero" value initialized to 0, 0.0, false, etc.  NOTE: This can
@@ -6167,13 +6231,16 @@ SIMDAttr SIMDAttr::getZeroValue(SIMDType type) {
 
 /// Create a bool scalar value
 SIMDAttr SIMDAttr::getScalarBool(MLIRContext *ctx, bool value) {
-  return SIMDAttr::get(DTypeValue(value, KGENDType::kBool),
-                       SIMDType::get(ctx, 1, KGENDType::kBool));
+  return SIMDAttr::get(ctx, DTypeValue(value, KGENDType::kBool));
+}
+
+SIMDAttr SIMDAttr::getScalarIndex(MLIRContext *ctx, int64_t value) {
+  return SIMDAttr::get(ctx, DTypeValue(value, KGENDType::index));
 }
 
 bool SIMDAttr::getAsBool() const {
   assert(isScalarOf<KGENDType::kBool>(getType()));
-  return isAllIntLikeOne(*this);
+  return getValues().front().getBoolVal();
 }
 
 //===----------------------------------------------------------------------===//

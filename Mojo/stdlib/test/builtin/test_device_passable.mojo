@@ -11,7 +11,11 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.builtin.device_passable import (
+    DevicePassable,
+    DevicePointerLike,
+    DeviceTypeEncoder,
+)
 from std.collections import OptionalReg
 from std.memory import alloc, MutOpaquePointer
 from std.sys import CompilationTarget, align_of, size_of
@@ -634,6 +638,40 @@ def test_declared_slot_walks_device_passable_fields() raises:
     comptime assert not _declared_slot[
         _Wrapper[Float32], _Wrapper[_AcceptsInt32], _target
     ]()
+
+
+# A `DeviceTypeEncoder` whose target has 32-bit pointers, so
+# `Pointer._to_device_type` takes its narrowing branch instead of emitting the
+# host-width pointer.
+@fieldwise_init
+struct Narrow32Encoder(DeviceTypeEncoder):
+    comptime _raw_mlir_target = __mlir_attr[
+        `#kgen.target<triple = "", arch = "", features = "", `,
+        `data_layout = "p:32:32:32", simd_bit_width = 128, `,
+        `index_bit_width = 32> : !kgen.target`,
+    ]
+
+    def encode_device_ptr[
+        DevicePointerType: DevicePointerLike
+    ](mut self, value: DevicePointerType, dst: MutOpaquePointer[_]):
+        pass
+
+
+def test_pointer_to_device_type_narrows_to_32bit() raises:
+    # A small host address that fits in 32 bits, so the range check inside
+    # `Pointer._to_device_type` does not abort.
+    var pointer = Pointer[Int, MutUnsafeUntrackedOrigin](
+        unsafe_from_address=0x12345678
+    )
+
+    # The encoder's target claims 4-byte pointers, so only the low 32 bits of
+    # the host address are written through to the device buffer.
+    var encoder = Narrow32Encoder()
+    var encoding_slot = UInt32(0)
+    pointer._to_device_type(
+        encoder, Pointer(to=encoding_slot).unsafe_bitcast[NoneType]()
+    )
+    assert_equal(Int(encoding_slot), Int(pointer))
 
 
 def main() raises:

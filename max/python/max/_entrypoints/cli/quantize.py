@@ -17,7 +17,7 @@ import json
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Generator, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -57,8 +57,10 @@ from max.pipelines.lib.quantization import (
     _graphs_without_compile,
     _projection_hits,
     _retarget_dispatch,
+    fused_quantizer_groups,
     insert_quantized_linears,
     on_the_fly_config,
+    pin_fused_global_amax,
     quant_formats,
     quantizing_factory,
 )
@@ -407,7 +409,7 @@ def _module_at_paths(quantizers: Mapping[str, Any]) -> Module[Any, Any]:
 
 
 @contextlib.contextmanager
-def _place_host_quantizers(module: Module[..., Any]) -> Iterator[None]:
+def _place_host_quantizers(module: Module[..., Any]) -> Generator[None]:
     """Moves host-only quantizers onto a GPU for the body of the block.
 
     The block-scaled quantize kernel runs on a GPU. MiniMax keeps each
@@ -439,6 +441,24 @@ def _place_host_quantizers(module: Module[..., Any]) -> Iterator[None]:
             quantizer.to(CPU())
 
 
+def _quantized_leaves(
+    module: Module[..., Any],
+) -> dict[str, dict[str, Tensor]]:
+    """Reads the packed weight and scales of each quantizer in ``module``.
+
+    Call it inside the export trace. No forward runs there, so the fused
+    NVFP4 groups are pinned to their shared global amax before any
+    quantizer is read (see :func:`pin_fused_global_amax`).
+    """
+    pin_fused_global_amax(module)
+    exported: dict[str, dict[str, Tensor]] = {}
+    for cls, names in _QUANTIZER_LEAVES:
+        for path, quantizer in tree.nodes(module, cls).items():
+            quantized = quantizer.quant_tensor
+            exported[path] = {name: getattr(quantized, name) for name in names}
+    return exported
+
+
 def _materialize_quantizers(
     module: Module[..., Any],
     state_dict: Mapping[str, Any],
@@ -456,14 +476,7 @@ def _materialize_quantizers(
         registry = shard_checkpoint(declared, state_dict)
 
         def export_quants() -> dict[str, dict[str, Tensor]]:
-            exported: dict[str, dict[str, Tensor]] = {}
-            for cls, names in _QUANTIZER_LEAVES:
-                for path, quantizer in tree.nodes(declared, cls).items():
-                    quantized = quantizer.quant_tensor
-                    exported[path] = {
-                        name: getattr(quantized, name) for name in names
-                    }
-            return exported
+            return _quantized_leaves(declared)
 
         # ``compile`` returns a function of input types. This graph takes none.
         # The session is the process-wide one: the weights carry their devices.
@@ -484,7 +497,10 @@ def export_quantized_checkpoint(
 
     Quantizers are grouped by the safetensors file that holds their source
     weight. Each file is quantized, written, and dropped from the loader
-    cache before the next file is read. Tensors left unquantized are copied
+    cache before the next file is read. The members of a fused NVFP4 group
+    share one global amax, so they are quantized together, in the batch of
+    the first file that holds one of them. A member from a later file is
+    written with that file. Tensors left unquantized are copied
     under their original names. Anything not on the decoder is copied from
     the source shard unchanged.
 
@@ -517,9 +533,19 @@ def export_quantized_checkpoint(
     def source_file(checkpoint_name: str) -> str:
         return str(files.get(checkpoint_name, ""))
 
+    batch_file = {path: source_file(name) for path, _, name in found}
+    nvfp4_paths = [
+        path
+        for path, quantizer, _ in found
+        if isinstance(quantizer, NVFP4TensorQuantizer)
+    ]
+    for group in fused_quantizer_groups(nvfp4_paths):
+        first = min(batch_file[path] for path in group)
+        for path in group:
+            batch_file[path] = first
     groups: dict[str, list[tuple[str, Any]]] = defaultdict(list)
-    for path, quantizer, checkpoint_name in found:
-        groups[source_file(checkpoint_name)].append((path, quantizer))
+    for path, quantizer, _ in found:
+        groups[batch_file[path]].append((path, quantizer))
     copied: dict[str, list[tuple[str, Any]]] = defaultdict(list)
     for key, value in state_dict.items():
         if key not in quantized_keys:
@@ -530,6 +556,8 @@ def export_quantized_checkpoint(
     writer = ShardWriter(dest)
     ignore: set[str] = set()
     exported = 0
+    # Leaves quantized in an earlier file's batch, keyed by their own file.
+    deferred: dict[str, dict[str, _SavedTensor]] = defaultdict(dict)
     for filename in sorted(set(groups) | set(copied) | shards):
         batch = groups.get(filename, [])
         ready: dict[str, dict[str, Tensor]] = {}
@@ -543,12 +571,14 @@ def export_quantized_checkpoint(
                 _module_at_paths(dict(batch)), state_dict
             )
             exported += len(ready)
-        saved: dict[str, _SavedTensor] = {}
+        saved = deferred.pop(filename, {})
         for path, leaves in ready.items():
             source = state_dict[_state_key(path)]
             checkpoint_path = source.name.removesuffix(".weight")
+            own_file = source_file(source.name)
+            target = saved if own_file == filename else deferred[own_file]
             for name, tensor in quantized_host_tensors(checkpoint_path, leaves):
-                saved[name] = tensor
+                target[name] = tensor
             _release_cached_weight(model, source.name)
         if filename in shards:
             for name in writer.copy_except(src / filename, saved):
@@ -565,6 +595,10 @@ def export_quantized_checkpoint(
             _release_cached_weight(model, value.name)
             del state_dict[key]
         del ready
+    if deferred:
+        raise RuntimeError(
+            f"quantized weights for {sorted(deferred)} were never written"
+        )
     writer.close()
 
     _write_checkpoint_metadata(

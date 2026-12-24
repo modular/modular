@@ -468,7 +468,7 @@ struct InitFieldsDestroyedInThrowingConstructor(Movable where False):
             raise Error()
 
 
-# CHECK-LABEL: lit.fn @"doesnt_actually_raise{{.*}}%__error__: !lit.ref<:non_struct_type #alias_Never
+# CHECK-LABEL: lit.fn @"doesnt_actually_raise{{.*}}%__error__: !lit.ref<!Never
 def doesnt_actually_raise() raises Never:
     pass
 
@@ -571,7 +571,7 @@ def make_pinned() raises -> Pinned:
 
 
 # CHECK-LABEL: lit.fn @"initialize_pointee_on_success
-def initialize_pointee_on_success(p: Pointer[Pinned, MutUntrackedOrigin]) raises:
+def initialize_pointee_on_success(p: Pointer[Pinned, MutUnsafeUntrackedOrigin]) raises:
     # CHECK: %[[SLOT:[^ ]+]] = lit.ref.assume_referent_lifetime {{.*}} <initialize_on_success>
     # CHECK-NEXT: %{{.*}} = lit.call {{.*}}make_pinned{{.*}}(%__error__, %[[SLOT]])
     # CHECK: lit.ownership.mark_consumed %[[SLOT]]
@@ -583,7 +583,7 @@ def initialize_pointee_on_success(p: Pointer[Pinned, MutUntrackedOrigin]) raises
 
 # CHECK-LABEL: lit.fn @"initialize_string_on_success
 def initialize_string_on_success(
-    p: Pointer[String, MutUntrackedOrigin],
+    p: Pointer[String, MutUnsafeUntrackedOrigin],
 ) raises Int:
     # CHECK: lit.ref.assume_referent_lifetime {{.*}} <initialize_on_success>
     # CHECK: lit.call {{.*}}make_string
@@ -597,7 +597,7 @@ def initialize_string_on_success(
 
 # CHECK-LABEL: lit.fn @"initialize_or_roll_back
 def initialize_or_roll_back(
-    p: Pointer[String, MutUntrackedOrigin], skip: Bool
+    p: Pointer[String, MutUnsafeUntrackedOrigin], skip: Bool
 ) raises:
     if skip:
         # CHECK: lit.call {{.*}}somethingThatRaises

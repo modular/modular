@@ -189,8 +189,14 @@ class Platform:
         return f":_env_python_{self.python_version}_{self.arch}-unknown-linux-gnu{suffix}"
 
     @property
-    def supports_gpu(self) -> bool:
-        return self.operating_system == "linux" and self.arch == "x86_64"
+    def gpu_vendors(self) -> tuple[str, ...]:
+        """The GPU vendors whose wheels this platform can install."""
+        if self.operating_system != "linux":
+            return ()
+        if self.arch == "x86_64":
+            return ("nvidia", "amd")
+        # NVIDIA Grace and Vera hosts; ROCm ships no aarch64 wheels.
+        return ("nvidia",)
 
 
 ALL_PLATFORMS = frozenset(

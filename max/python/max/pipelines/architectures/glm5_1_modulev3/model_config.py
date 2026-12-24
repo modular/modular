@@ -34,6 +34,7 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
 )
 from max.nn.kv_cache.cache_params import FP4_KV_CACHE_QUANTIZATION_GRANULARITY
+from max.nn.outputs import TapSpec
 from max.nn.quant_config import QuantConfig
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
@@ -41,7 +42,9 @@ from max.pipelines.lib.config.model_config import _select_quantization_encoding
 from max.pipelines.lib.data_parallel import check_data_parallel_experts
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
+    LogitRowsConfig,
     ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.pipeline_parallel import (
     PartitionSpec,
@@ -64,7 +67,7 @@ from max.pipelines.weights.quant import parse_quant_config
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMesh
 from max.tree import dataclass as tree_dataclass
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 logger = logging.getLogger("max.pipelines")
@@ -105,7 +108,7 @@ def sparse_selection_width(kv_params: KVCacheParams, index_topk: int) -> int:
 
 
 def resolve_indexer_types(
-    huggingface_config: AutoConfig, num_hidden_layers: int
+    huggingface_config: PreTrainedConfig, num_hidden_layers: int
 ) -> list[str]:
     """Resolve the per-layer indexer schedule for DeepSeek Sparse Attention.
 
@@ -425,7 +428,7 @@ def hisparse_params_for(
     *,
     pipeline_config: PipelineConfig,
     model_config: MAXModelConfig,
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> HiSparseParams | None:
     """The Hybrid HiSparse sizes a ``--hisparse-offload`` export compiles in.
 
@@ -487,7 +490,9 @@ def glm_unpadded_vocab_size(
     return len(tokenizer)
 
 
-def glm_rope_scaling(huggingface_config: AutoConfig) -> dict[str, Any] | None:
+def glm_rope_scaling(
+    huggingface_config: PreTrainedConfig,
+) -> dict[str, Any] | None:
     """Return YaRN rope_scaling for MAX, or None for standard RoPE.
 
     GLM-5.x repos declare ``rope_parameters`` with ``rope_type: "default"``
@@ -511,7 +516,7 @@ def glm_rope_scaling(huggingface_config: AutoConfig) -> dict[str, Any] | None:
 
 
 def latent_kv_params(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     pipeline_config: PipelineConfig,
     devices: list[DeviceRef],
     kv_cache_config: KVCacheConfig,
@@ -551,7 +556,9 @@ def latent_kv_params(
 
 
 @dataclass(kw_only=True)
-class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
+class Glm5_1Config(
+    LogitRowsConfig, ArchConfigWithKVCache, ExpertParallelDeploymentConfig
+):
     """Configuration for GLM-5.x models.
 
     GLM-5.x runs a DeepSeek-V3.2-style sparse-MLA decoder with standard RoPE
@@ -559,6 +566,7 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
     """
 
     takes_batch_context_lengths: ClassVar[bool] = True
+    tap_layers: ClassVar[TapLayers] = TapLayers.FINAL
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "float8_e4m3fn"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {
@@ -649,6 +657,9 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
 
     The padded tail is masked to ``-inf`` so it cannot be sampled.
     """
+
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the decoder returns, one output each."""
 
     # Lightning indexer parameters for DeepSeek Sparse Attention.
     index_head_dim: int = 128
@@ -836,7 +847,7 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
 
     @classmethod
     def construct_partition_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> PartitionSpec:
         """Returns where the decoder may be cut into pipeline stages.
 
@@ -927,7 +938,7 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The longest sequence that fits the KV cache."""
@@ -937,7 +948,7 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """The number of hidden layers in the checkpoint."""
         return huggingface_config.num_hidden_layers
 
@@ -951,7 +962,7 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -1169,19 +1180,18 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> Self:
         """Returns the config completed with the checkpoint's quantization.
 
-        The decoder returns only the last token's logits, whatever
-        ``outputs`` asks for; the fused MTP graph sets its own outputs.
+        The decoder's tail returns the declared taps beside the last token's
+        logits.
 
         Raises:
             KeyError: If a ``noaux_tc`` router has no correction bias.
         """
-        del outputs
         quant_config = None
         if self.dtype in (
             DType.float8_e4m3fn,
@@ -1208,6 +1218,8 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             self,
             quant_config=quant_config,
             correction_bias_dtype=correction_bias_dtype,
+            logit_row_kind=outputs.logit_row_kind,
+            taps=outputs.taps,
         )
 
     def expert_parallel_config(self, runtime: ModuleRuntime) -> EPConfig:

@@ -207,7 +207,9 @@ def _allreduce_rmsnorm_fp8_kernel_warp_tiling[
     ScaleBufferEngine: TensorEngine,
 ](
     src_tensors: Array[
-        TileTensor[in_dtype, InLayoutType, ImmUntrackedOrigin, Engine=InEngine],
+        TileTensor[
+            in_dtype, InLayoutType, ImmUnsafeUntrackedOrigin, Engine=InEngine
+        ],
         ngpus,
     ],
     gamma: TileTensor[gamma_dtype, LayoutType, origin, Engine=GammaEngine],
@@ -456,7 +458,9 @@ def _allreduce_rmsnorm_fp8_kernel_2stage[
     ScaleBufferEngine: TensorEngine,
 ](
     src_tensors: Array[
-        TileTensor[in_dtype, InLayoutType, ImmUntrackedOrigin, Engine=InEngine],
+        TileTensor[
+            in_dtype, InLayoutType, ImmUnsafeUntrackedOrigin, Engine=InEngine
+        ],
         ngpus,
     ],
     gamma: TileTensor[gamma_dtype, LayoutType, origin, Engine=GammaEngine],
@@ -839,7 +843,7 @@ def _allreduce_rmsnorm_fp8_launch[
     rows: Int,
     cols: Int,
     src_tensors: Array[
-        TileTensor[in_dtype, _, ImmUntrackedOrigin, Engine=_], ngpus
+        TileTensor[in_dtype, _, ImmUnsafeUntrackedOrigin, Engine=_], ngpus
     ],
     output: TileTensor[mut=True, out_dtype, ...],
     gamma: TileTensor[...],
@@ -880,9 +884,7 @@ def _allreduce_rmsnorm_fp8_launch[
     comptime assert output.flat_rank >= 2
 
     @inline(.always)
-    def output_fn[
-        width: SIMDLength
-    ](row: Int, col: Int, val: SIMD[out_dtype, width]) {var output}:
+    def output_fn(row: Int, col: Int, val: SIMD[out_dtype, _]) {var output}:
         output.store((row, col), val)
 
     comptime kernel = _allreduce_rmsnorm_fp8_kernel_warp_tiling[
@@ -947,7 +949,7 @@ def _allreduce_rmsnorm_fp8_launch_2stage[
     rows: Int,
     cols: Int,
     src_tensors: Array[
-        TileTensor[in_dtype, _, ImmUntrackedOrigin, Engine=_], ngpus
+        TileTensor[in_dtype, _, ImmUnsafeUntrackedOrigin, Engine=_], ngpus
     ],
     output: TileTensor[mut=True, out_dtype, ...],
     gamma: TileTensor[...],
@@ -1044,9 +1046,7 @@ def _allreduce_rmsnorm_fp8_launch_2stage[
     comptime assert output.flat_rank >= 2
 
     @inline(.always)
-    def output_fn[
-        width: SIMDLength
-    ](row: Int, col: Int, val: SIMD[out_dtype, width]) {var output}:
+    def output_fn(row: Int, col: Int, val: SIMD[out_dtype, _]) {var output}:
         output.store((row, col), val)
 
     comptime kernel = _allreduce_rmsnorm_fp8_kernel_2stage[
@@ -1251,7 +1251,7 @@ def _launch_split_allreduce_rmsnorm[
     rows: Int,
     cols: Int,
     src_tensors: Array[
-        TileTensor[in_dtype, _, ImmUntrackedOrigin, Engine=_], ngpus
+        TileTensor[in_dtype, _, ImmUnsafeUntrackedOrigin, Engine=_], ngpus
     ],
     output_2d: TileTensor[mut=True, out_dtype, ...],
     gamma: TileTensor[in_dtype, ...],
@@ -1437,7 +1437,7 @@ def _dispatch_fused_kernel[
     rows: Int,
     cols: Int,
     src_tensors: Array[
-        TileTensor[in_dtype, _, ImmUntrackedOrigin, Engine=_], ngpus
+        TileTensor[in_dtype, _, ImmUnsafeUntrackedOrigin, Engine=_], ngpus
     ],
     output_2d: TileTensor[mut=True, out_dtype, ...],
     gamma: TileTensor[...],
@@ -1992,13 +1992,13 @@ def allreduce_rmsnorm[
         input_buffers[0]
         .reshape(row_major(rows, cols))
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin]()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
     )
     var src_tensors = Array[In2D, ngpus](
         fill_with=lambda i: input_buffers[i]
         .reshape(row_major(rows, cols))
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin]()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
     )
 
     # Create internal 2D/1D TileTensor views for _dispatch_fused_kernel.
@@ -2249,13 +2249,13 @@ def allreduce_residual_rmsnorm[
         input_buffers[0]
         .reshape(row_major(rows, cols))
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin]()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
     )
     var src_tensors = Array[In2D, ngpus](
         fill_with=lambda i: input_buffers[i]
         .reshape(row_major(rows, cols))
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin]()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
     )
 
     # Create internal 2D/1D TileTensor views for _dispatch_fused_kernel.

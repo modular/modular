@@ -107,6 +107,7 @@ from .mxfp6 import (
     get_num_scales_per_k_d32,
     swizzle_fp16_scales,
 )
+from .utils import interleave_pair
 
 # Per the OCP MX specification
 comptime MXFP8_BLOCK_SIZE = MXFP6_BLOCK_SIZE
@@ -309,7 +310,7 @@ def find_interleaved_scales[
     ), "K_D32 must be a multiple of 32"
 
     for i in range(num_scales_per_k_d32):
-        scales[i] = MIN_SCALE
+        scales.unsafe_offset(i)[] = MIN_SCALE
 
     for k in range(0, K_D32 / MXFP8_BLOCK_SIZE, NUM_INTERLEAVED_BLOCKS):
         for n in range(MXFP8_BLOCK_SIZE):
@@ -320,7 +321,7 @@ def find_interleaved_scales[
                 if i >= K_D32:
                     break
 
-                var weight: Float16 = weights[i]
+                var weight: Float16 = weights.unsafe_offset(i)[]
                 var scale: Float8_e8m0fnu = get_scale(weight)
                 var scale_idx: Int = n + align_down(k, MXFP8_BLOCK_SIZE)
                 if scale_idx > num_scales_per_k_d32:
@@ -328,8 +329,10 @@ def find_interleaved_scales[
 
                 # E8M0 has no ordered compare yet, so compare the raw bytes:
                 # the exponent bits are the whole value.
-                if bitcast[.uint8](scale) > bitcast[.uint8](scales[scale_idx]):
-                    scales[scale_idx] = scale
+                if bitcast[.uint8](scale) > bitcast[.uint8](
+                    scales.unsafe_offset(scale_idx)[]
+                ):
+                    scales.unsafe_offset(scale_idx)[] = scale
 
 
 def process_elements[
@@ -362,12 +365,16 @@ def process_elements[
                 var weight_idx: Int = (
                     k * MXFP8_BLOCK_SIZE + n * NUM_INTERLEAVED_BLOCKS + k2
                 )
-                var fp16_weight: Float16 = fp16_weights[weight_idx]
+                var fp16_weight: Float16 = fp16_weights.unsafe_offset(
+                    weight_idx
+                )[]
 
                 var scale_idx: Int = n + align_down(k, MXFP8_BLOCK_SIZE)
-                var scale: Float8_e8m0fnu = scales[scale_idx]
+                var scale: Float8_e8m0fnu = scales.unsafe_offset(scale_idx)[]
 
-                e4m3_weights[weight_idx] = fp16_to_e4m3(fp16_weight, scale)
+                e4m3_weights.unsafe_offset(weight_idx)[] = fp16_to_e4m3(
+                    fp16_weight, scale
+                )
 
 
 # ===-----------------------------------------------------------------------===#
@@ -459,7 +466,7 @@ def compress_slice[
     for c in range(num_chunks):
         for s in range(MXFP8_NUM_SCALES_PER_CHUNK):
             var scale_idx = c * MXFP8_NUM_SCALES_PER_CHUNK + s
-            dst_mxfp8[dst_idx] = (
+            dst_mxfp8.unsafe_offset(dst_idx)[] = (
                 bitcast[.uint8](scales[scale_idx]) if scale_idx
                 < num_scales_per_k_d32 else MXFP6_CHUNK_FILLER_SCALE_BYTE
             )
@@ -467,7 +474,7 @@ def compress_slice[
 
         for e in range(MXFP8_NUM_ELEMENT_BYTES_PER_CHUNK):
             var elem_idx = c * MXFP8_NUM_ELEMENT_BYTES_PER_CHUNK + e
-            dst_mxfp8[dst_idx] = (
+            dst_mxfp8.unsafe_offset(dst_idx)[] = (
                 packed_e4m3_elems[elem_idx] if elem_idx < K_D32 else 0
             )
             dst_idx += 1
@@ -572,9 +579,14 @@ def _e4m3_bytes_to_fp16(
 ) -> SIMD[.float16, 2 * HVX_FP16_VECTOR_LEN]:
     """Decodes 128 E4M3 codes to 128 fp16, each exactly its code's value
     times `2**-MXFP8_GRID_EXPONENT`."""
-    var u = pk.cast[DType.uint16]()
+    # Interleaving with zero bytes puts each code in the high byte of its
+    # halfword; an arithmetic >> 1 then mirrors the sign into bit 14, which
+    # the mask clears, leaving sign, 4 exponent and 3 mantissa bits in place.
+    var wide = bitcast[DType.int16, 2 * HVX_FP16_VECTOR_LEN](
+        interleave_pair[1](SIMD[.int32, 32](0), bitcast[DType.int32, 32](pk))
+    )
     return bitcast[DType.float16, 2 * HVX_FP16_VECTOR_LEN](
-        ((u << 8) & 0x8000) | ((u << 7) & 0x3F80)
+        (wide >> 1) & SIMD[.int16, 2 * HVX_FP16_VECTOR_LEN](-16512)
     )
 
 

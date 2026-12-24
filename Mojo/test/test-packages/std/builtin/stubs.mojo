@@ -34,15 +34,15 @@ comptime AnyOrigin[*, mut: Bool] = Origin[
 comptime ImmAnyOrigin = AnyOrigin[mut=False]
 comptime MutAnyOrigin = AnyOrigin[mut=True]
 
-comptime UntrackedOrigin[*, mut: Bool] = Origin[
+comptime UnsafeUntrackedOrigin[*, mut: Bool] = Origin[
     _mlir_origin=__mlir_attr[
         `#lit.origin.union<> : !lit.origin<`,
         mut._mlir_value,
         `>`,
     ],
 ]()
-comptime ImmUntrackedOrigin = UntrackedOrigin[mut=False]
-comptime MutUntrackedOrigin = UntrackedOrigin[mut=True]
+comptime ImmUnsafeUntrackedOrigin = UnsafeUntrackedOrigin[mut=False]
+comptime MutUnsafeUntrackedOrigin = UnsafeUntrackedOrigin[mut=True]
 comptime ImmStaticOrigin = Origin[
     _mlir_origin=__mlir_attr[
         `#lit.origin.field<`,
@@ -52,7 +52,12 @@ comptime ImmStaticOrigin = Origin[
 ]()
 
 comptime OriginSet = __mlir_type.`!lit.origin.set`
-comptime Never = __mlir_type.`!kgen.never`
+
+
+union Never(TrivialRegisterPassable):
+    pass
+
+
 comptime EllipsisType = __mlir_type.`!lit.ellipsis`
 
 comptime _LitOriginTypeOfMut[mut: Bool] = __mlir_type[
@@ -141,9 +146,34 @@ trait Iterable:
         ...
 
 
+enum NestedOriginAccess(TrivialRegisterPassable):
+    # Case indices match the access modes in function origin metadata.
+    case unrestricted
+    case read_only
+    case read_none
+
+    @always_inline("builtin")
+    def _mlir_access_mode(self) -> __mlir_type.i32:
+        # A direct tag projection also works for symbolic enum values.
+        return __mlir_op.`pop.cast_to_builtin`[_type=__mlir_type.i32](
+            __mlir_op.`pop.cast`[
+                _type=Int32._mlir_type,
+                fastmathFlags=__mlir_attr.`#pop.fmf<fast>`,
+            ](self.__enum_storage._mlir_value)
+        )
+
+
 trait Sized:
-    def __len__(self) -> Int:
+    comptime len_nested_access: NestedOriginAccess = .unrestricted
+
+    def __len__(self) -> Int __accesses(nested_origins=Self.len_nested_access):
         ...
+
+
+def len[
+    T: Sized
+](value: T) -> Int __accesses(nested_origins=T.len_nested_access):
+    return value.__len__()
 
 
 # Implement the 'Some' and 'SomeTypeList' helper.
@@ -456,7 +486,9 @@ struct Span[
     //,
     T: AnyType,
     origin: Origin[mut=mut],
-](TrivialRegisterPassable):
+](Sized, TrivialRegisterPassable):
+    comptime len_nested_access: NestedOriginAccess = .read_none
+
     # Field
     var _data: Pointer[Self.T, Self.origin]
     var _len: Int
@@ -491,6 +523,9 @@ struct Span[
         self,
     ) -> Pointer[Self.T, Self.origin]:
         return self._data
+
+    def __len__(self) -> Int __accesses(nested_origins=Self.len_nested_access):
+        return self._len
 
     @always_inline
     def __getitem__(self, idx: Int) -> ref[Self.origin] Self.T:
@@ -1357,8 +1392,8 @@ struct VariadicList[
     is_owned: Bool,
 ](RegisterPassable):
     comptime _EltPointerType = Pointer[Self.element_type, Self.origin]
-    # FIXME: This should be the origin of the container, not UntrackedOrigin.
-    var value: Span[Self._EltPointerType, ImmUntrackedOrigin]
+    # FIXME: This should be the origin of the container, not UnsafeUntrackedOrigin.
+    var value: Span[Self._EltPointerType, ImmUnsafeUntrackedOrigin]
 
     # TODO: the origin of the vardecl is captured in the Self.origin set
     # by the compiler to make sure the container outlives all its elements.
@@ -1376,7 +1411,7 @@ struct VariadicList[
         var array_up = Pointer(to=Pointer(value)[])
         var elt_ptr = array_up.unsafe_bitcast[
             Self._EltPointerType
-        ]().unsafe_origin_cast[ImmUntrackedOrigin]()
+        ]().unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         var size_tmp = size  # FIXME: Weird MLIR syntax error?
         self.value = Span(unsafe_ptr=elt_ptr, length=Int(mlir_value=size_tmp))
 
@@ -1847,7 +1882,7 @@ def paramfor_next_value[
         abort()
 
 
-struct Optional[T: Movable](
+struct Optional[T: AnyType](
     Copyable where conforms_to(T, Copyable),
     EnumLike,
     ImplicitlyCopyable where conforms_to(T, ImplicitlyCopyable),
@@ -1860,9 +1895,15 @@ struct Optional[T: Movable](
         pass
 
     @implicit
-    def __init__(out self, var value: Self.T):
+    def __init__(
+        out self, var value: Self.T
+    ) where conforms_to(Self.T, Movable):
         # This isn't correct impl, but silences an error.
         __mlir_op.`lit.ownership.mark_destroyed`(__get_mvalue_as_litref(value))
+
+    def __init__[F: def() -> Self.T](out self, *, init_with: F):
+        # Model the in-place signature without requiring a movable payload.
+        pass
 
     @implicit
     def __init__(out self, value: NoneType):
@@ -1881,8 +1922,9 @@ struct Optional[T: Movable](
     comptime _enum_case_names = ParameterList.of[
         "none".value, "some".value
     ].values
+    # The Tuple stub only models movable payloads.
     comptime _enum_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.of[
-        Tuple[], Tuple[Self.T]
+        Tuple[], Tuple[downcast[Self.T, Movable]]
     ].values
 
     def _get_enum_discriminant(self) -> Int:

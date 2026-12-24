@@ -25,6 +25,7 @@ _EXTRA_DEPS = {
     "algorithm/parallelize_overhead.mojo": ["//max:max_mojo"],
     "gpu/nn/bench_ml4_glue.mojo": ["//max:builtin_kernels"],
     "gpu/nn/bench_normalization.mojo": ["//max:builtin_kernels"],
+    "gpu/nn/bench_rms_norm_quantize_mxfp8.mojo": ["//max:builtin_kernels"],
     "gpu/nn/bench_rms_norm_residual_add_prefill.mojo": [
         "//max:builtin_kernels",
         "//max/kernels/src/state_space",
@@ -89,6 +90,7 @@ _EXTRA_CONSTRAINTS = {
         "//conditions:default": [],
     }),  # The subtract and from_probs sampling modes are not supported on Metal
     "gpu/nn/bench_indexer_k_store.mojo": ["//:b200_gpu"],
+    "gpu/nn/bench_rms_norm_quantize_mxfp8.mojo": ["//:b200_gpu"],  # MXFP8 quantize uses the SM100 conversion instructions
     "gpu/nn/bench_fused_dual_qk_rms_norm_rope_nvfp4.mojo": ["//:b200_gpu"],  # NVFP4 packing uses the SM100 conversion instructions
     "algorithm/parallelize_overhead.mojo": select({
         "//:asan": ["@platforms//:incompatible"],
@@ -105,7 +107,12 @@ _EXTRA_CONSTRAINTS = {
         "//conditions:default": [],
     }),  # No multi-GPU Metal machines exist
     "gpu/comm/bench_allreduce.mojo": ["//:nvidia_gpu"],  # FIXME: KERN-1377
-    "gpu/comm/bench_allreduce_graph.mojo": ["//:nvidia_gpu"],  # Records device graphs over P2P; measured on B200 only
+    # Records device graphs over P2P; measured on B200 only. The HAL
+    # DeviceContext has no device graphs yet (DRIV-309).
+    "gpu/comm/bench_allreduce_graph.mojo": ["//:nvidia_gpu"] + select({
+        "//:hal_device_context_enabled": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     "gpu/comm/bench_allreduce_residual_rmsnorm.mojo": select({
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
@@ -197,10 +204,7 @@ _EXTRA_CONSTRAINTS = {
         "//conditions:default": [],
     }),  # Kernel uses block-scope atomics (BLOCK_SCOPE) unsupported on Metal.
     # Thread-block clusters, sized for B200's GPC layout.
-    "gpu/nn/bench_topk_det_decode.mojo": select({
-        "//:b200_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "gpu/nn/bench_topk_det_decode.mojo": ["//:b200_gpu"],
     "gpu/nn/trace_topk_bitonic.mojo": select({
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
@@ -403,6 +407,7 @@ mojo_binary(
             "gpu/linalg/bench_grouped_matmul_bf16_tile_n.mojo",
             # Same reason: the MoE decode-shape ablation, timed on remote B200.
             "gpu/linalg/bench_moe_w4a8_decode.mojo",
+            "gpu/linalg/bench_moe_w4a8_decode_ergo.mojo",
             # Same reason: the DeepSeek-V4-Flash decode call of the grouped
             # W4A8 matmul, timed on remote B200.
             "gpu/linalg/bench_grouped_w4a8_deepseekv4_decode.mojo",
@@ -467,6 +472,7 @@ mojo_binary(
             "gpu/linalg/bench_grouped_matmul_bf16_tile_n.mojo",
             # Same reason: the MoE decode-shape ablation, timed on remote B200.
             "gpu/linalg/bench_moe_w4a8_decode.mojo",
+            "gpu/linalg/bench_moe_w4a8_decode_ergo.mojo",
             # Same reason: the DeepSeek-V4-Flash decode call of the grouped
             # W4A8 matmul, timed on remote B200.
             "gpu/linalg/bench_grouped_w4a8_deepseekv4_decode.mojo",
@@ -539,6 +545,39 @@ build_test(
     name = "gpu/linalg/bench_moe_w4a8_decode.mojo.test",
     tags = ["gpu"],
     targets = ["gpu/linalg/bench_moe_w4a8_decode.mojo.run"],
+)
+
+# The same kernel at Ergo's routed-expert decode shapes, called as Ergo calls
+# it (32 groups, most empty; `--test_arg=--counts=...`, `--tokens=...`);
+# timed on B200.
+mojo_test(
+    name = "gpu/linalg/bench_moe_w4a8_decode_ergo.mojo.run",
+    size = "enormous",
+    srcs = ["gpu/linalg/bench_moe_w4a8_decode_ergo.mojo"],
+    enable_assertions = False,
+    exec_properties = {
+        # A whole B200, as for the router bench: its job is timing, and its
+        # one-row calls last 9 to 20 us.
+        "test.resources:gpu-memory": "180",
+    },
+    tags = [
+        "gpu",
+        "manual",
+    ],
+    target_compatible_with = ["//:b200_gpu"],
+    deps = [
+        "//max:internal_utils",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
+build_test(
+    name = "gpu/linalg/bench_moe_w4a8_decode_ergo.mojo.test",
+    tags = ["gpu"],
+    targets = ["gpu/linalg/bench_moe_w4a8_decode_ergo.mojo.run"],
 )
 
 # SM100 grouped W4A8 matmul as DeepSeek-V4-Flash calls it at decode under TP2
@@ -936,10 +975,10 @@ build_test(
             "gpu",
             "manual",
         ],
-        target_compatible_with = select({
-            "//:b200_gpu": ["//:has_multi_gpu"],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        target_compatible_with = [
+            "//:b200_gpu",
+            "//:has_multi_gpu",
+        ],
         deps = [
             "//max:comm",
             "//max:internal_utils",

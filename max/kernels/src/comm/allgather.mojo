@@ -59,7 +59,7 @@ from max.gpu.host import (
     DeviceBuffer,
     DeviceContext,
     GridBlockLaunchConfig,
-    get_gpu_target,
+    default_accelerator,
 )
 from max.gpu.host.info import _is_sm10x_gpu
 
@@ -282,7 +282,7 @@ def _allgather_p2p_kernel[
     Each GPU directly reads from all other GPUs and writes to its output buffers.
     Uses round-robin access pattern to balance NVLink traffic.
     """
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
     comptime alignment = align_of[SIMD[dtype, simd_width]]()
 
     var global_tid = global_idx.x
@@ -359,9 +359,9 @@ def _allgather_p2p_kernel[
                 if global_tid < WARP_SIZE:
                     for i in range(global_tid, remainder, WARP_SIZE):
                         var elem_idx = tail_start + i
-                        out_ptrs_rr[gpu_idx][elem_idx] = src_ptrs_rr[gpu_idx][
+                        out_ptrs_rr[gpu_idx].unsafe_offset(
                             elem_idx
-                        ]
+                        )[] = src_ptrs_rr[gpu_idx].unsafe_offset(elem_idx)[]
 
         # Synchronize after writing.
         _multi_gpu_barrier[
@@ -417,7 +417,7 @@ def _allgather_tma_kernel[
     var is_leader = elect_one_sync()
 
     if is_leader:
-        mbar_base[warp].init()
+        mbar_base.unsafe_offset(warp)[].init()
     fence_mbarrier_init()
     barrier()
 
@@ -590,7 +590,7 @@ def _allgather_relay_kernel[
     by id across GPUs and an early return would hang the node.
     """
     comptime world_size = 2 * ngpus
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
     comptime alignment = align_of[SIMD[dtype, simd_width]]()
 
     var _my_rank = Int(my_rank)
@@ -655,7 +655,7 @@ def _allgather_relay_kernel[
             for i in range(
                 num_simd_vectors * simd_width + tid, length, WARP_SIZE
             ):
-                out_ptr[i] = src.raw_load(i)
+                out_ptr.unsafe_offset(i)[] = src.raw_load(i)
     else:
         # Relay role: forward the trailing slices of the *other* group's
         # shards over links that a grouped collective leaves idle. This GPU

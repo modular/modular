@@ -22,7 +22,6 @@ import pytest
 from click.testing import CliRunner
 from max import driver
 from max._artifact import export as export_module
-from max._artifact.batch_processor import BatchProcessorDims
 from max._artifact.format_spec import FormatSpec
 from max._artifact.serialization import deserialize
 from max._entrypoints import pipelines
@@ -132,7 +131,9 @@ def test_export_names_the_decoder_inputs_and_bounds_each_step(
         "replica_0_max_num_pages",
     }
     assert dims["replica_0_batch_size"] == 1
-    assert deserialize(dest).batch_processor == BatchProcessorDims(dims)
+    batch_processor = deserialize(dest).batch_processor
+    assert batch_processor is not None
+    assert batch_processor.dims == dims
 
 
 def test_export_leaves_the_kv_dims_symbolic(tmp_path: Path) -> None:

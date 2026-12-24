@@ -53,7 +53,7 @@ def _gather_rows_through_lds[
         var chunk = r * WARP_SIZE + lane
         var slot = chunk // CHUNKS_PER_ROW
         var col = chunk % CHUNKS_PER_ROW
-        var row = Int(indices[slot])
+        var row = Int(indices.unsafe_offset(slot)[])
         _global_load_to_lds[width=LANE_BYTES](
             src_global.unsafe_offset(row * ROW_BYTES).unsafe_offset(
                 col * LANE_BYTES
@@ -64,7 +64,7 @@ def _gather_rows_through_lds[
     comptime for r in range(NUM_CHUNKS // WARP_SIZE):
         var offset = (r * WARP_SIZE + lane) * LANE_BYTES
         comptime for i in range(LANE_BYTES):
-            dst[offset + i] = smem[offset + i]
+            dst.unsafe_offset(offset + i)[] = smem.unsafe_offset(offset + i)[]
 
 
 def _value(row: Int, byte: Int) -> UInt8:

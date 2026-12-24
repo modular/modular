@@ -176,36 +176,36 @@ HMX operands and `exp(G_last)`."""
 struct _Buffers(TrivialRegisterPassable):
     """VTCM buffers of one NSP; every thread computes the same addresses."""
 
-    var q: Pointer[Float32, MutUntrackedOrigin]
+    var q: Pointer[Float32, MutUnsafeUntrackedOrigin]
     """Block of q, `[BLOCK_TOKENS, HEAD_DIM]`."""
-    var k: Pointer[Float32, MutUntrackedOrigin]
-    var gate: Pointer[Float32, MutUntrackedOrigin]
-    var v: Pointer[Float32, MutUntrackedOrigin]
+    var k: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var gate: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var v: Pointer[Float32, MutUnsafeUntrackedOrigin]
     """Block of v, `[BLOCK_TOKENS, ITEM_COLS]`."""
-    var beta: Pointer[Float32, MutUntrackedOrigin]
+    var beta: Pointer[Float32, MutUnsafeUntrackedOrigin]
     """Block of beta logits, `[BLOCK_TOKENS, heads]`."""
-    var decay_rate: Pointer[Float32, MutUntrackedOrigin]
-    var dt_bias: Pointer[Float32, MutUntrackedOrigin]
+    var decay_rate: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var dt_bias: Pointer[Float32, MutUnsafeUntrackedOrigin]
     """This item's head, `[HEAD_DIM]`."""
-    var wp: Pointer[Float16, MutUntrackedOrigin]
+    var wp: Pointer[Float16, MutUnsafeUntrackedOrigin]
     """Per chunk, call A's left operand `[W; P | sel]`."""
-    var ket: Pointer[Float16, MutUntrackedOrigin]
+    var ket: Pointer[Float16, MutUnsafeUntrackedOrigin]
     """Per chunk, call B's left operand `-KE^T`."""
-    var uvd: Pointer[Float16, MutUntrackedOrigin]
+    var uvd: Pointer[Float16, MutUnsafeUntrackedOrigin]
     """Per chunk, `[Uv; d]` as a right operand."""
-    var glast: Pointer[Float32, MutUntrackedOrigin]
+    var glast: Pointer[Float32, MutUnsafeUntrackedOrigin]
     """Per chunk, `exp(G_last)`."""
-    var scratch: Pointer[Float32, MutUntrackedOrigin]
+    var scratch: Pointer[Float32, MutUnsafeUntrackedOrigin]
     """L1 scratch, `_SCRATCH` elements per HVX thread."""
-    var state: Pointer[Float32, MutUntrackedOrigin]
+    var state: Pointer[Float32, MutUnsafeUntrackedOrigin]
     """The fp32 state `[HEAD_DIM, ITEM_COLS]` in call B's result order."""
-    var state_rm: Pointer[Float32, MutUntrackedOrigin]
+    var state_rm: Pointer[Float32, MutUnsafeUntrackedOrigin]
     """The state row-major, for the pool transfers."""
-    var rhs_a: Pointer[Float16, MutUntrackedOrigin]
+    var rhs_a: Pointer[Float16, MutUnsafeUntrackedOrigin]
     """Call A's right operand `[S; Uv; d]`."""
-    var out_a: Pointer[Float16, MutUntrackedOrigin]
-    var out_b: Pointer[Float16, MutUntrackedOrigin]
-    var out_rows: Pointer[Float32, MutUntrackedOrigin]
+    var out_a: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var out_b: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var out_rows: Pointer[Float32, MutUnsafeUntrackedOrigin]
     """Block of outputs, `[BLOCK_TOKENS, ITEM_COLS]`."""
 
 
@@ -217,14 +217,18 @@ struct _Buffers(TrivialRegisterPassable):
 @inline(.always)
 def _ld[
     w: SIMDLength
-](p: Pointer[Float32, MutUntrackedOrigin], off: Int) -> SIMD[DType.float32, w]:
+](p: Pointer[Float32, MutUnsafeUntrackedOrigin], off: Int) -> SIMD[
+    DType.float32, w
+]:
     return p.unsafe_load[width=w, alignment=128](off)
 
 
 @inline(.always)
-def _st[
-    w: SIMDLength
-](p: Pointer[Float32, MutUntrackedOrigin], off: Int, v: SIMD[DType.float32, w]):
+def _st(
+    p: Pointer[Float32, MutUnsafeUntrackedOrigin],
+    off: Int,
+    v: SIMD[DType.float32, _],
+):
     p.unsafe_store[alignment=128](off, v)
 
 
@@ -237,7 +241,7 @@ def _pair16(lo: F32x32, hi: F32x32) -> F16x64:
 @inline(.always)
 def _load_gate[
     gate_dtype: DType
-](gate: Pointer[Float32, MutUntrackedOrigin], row: Int) -> F32xD:
+](gate: Pointer[Float32, MutUnsafeUntrackedOrigin], row: Int) -> F32xD:
     """Row `row` (an element offset) of the staged raw gate in fp32. An fp16
     gate widens exactly."""
     comptime if gate_dtype == DType.float32:
@@ -251,8 +255,8 @@ def _load_gate[
 
 @inline(.always)
 def _widen_beta(
-    beta: Pointer[Float32, MutUntrackedOrigin],
-    dst: Pointer[Float32, MutUntrackedOrigin],
+    beta: Pointer[Float32, MutUnsafeUntrackedOrigin],
+    dst: Pointer[Float32, MutUnsafeUntrackedOrigin],
     chunk: Int,
     num_heads: Int,
 ):
@@ -274,8 +278,8 @@ def _widen_beta(
 def _beta_logit[
     gate_dtype: DType
 ](
-    beta: Pointer[Float32, MutUntrackedOrigin],
-    widened: Pointer[Float32, MutUntrackedOrigin],
+    beta: Pointer[Float32, MutUnsafeUntrackedOrigin],
+    widened: Pointer[Float32, MutUnsafeUntrackedOrigin],
     token: Int,
     chunk_token: Int,
     num_heads: Int,
@@ -619,9 +623,9 @@ def _state_layout(buf: _Buffers, thread_id: Int, to_walk_order: Bool):
 @inline(.always)
 def _alloc[
     T: AnyType, alignment: Int = 128
-](mut vtcm: VTCMAllocator, count: Int) -> Pointer[T, MutUntrackedOrigin]:
+](mut vtcm: VTCMAllocator, count: Int) -> Pointer[T, MutUnsafeUntrackedOrigin]:
     return vtcm.alloc[T, alignment](count).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
 
 

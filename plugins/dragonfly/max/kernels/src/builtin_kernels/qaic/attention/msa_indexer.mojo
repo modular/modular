@@ -171,11 +171,13 @@ def _sync_lines() -> Int:
     """`_SYNC_LINES` lines of one kernel global, allocated in the entry
     function so every thread of the core sees one object."""
     comptime Line = SIMD[DType.uint32, _LINE // 4]
-    var lines: Pointer[Line, MutUntrackedOrigin] = {
+    var lines: Pointer[Line, MutUnsafeUntrackedOrigin] = {
         kgen_pointer = __mlir_op.`pop.global_alloc`[
             name=_get_kgen_string["msa_indexer_sync"](),
             count=_SYNC_LINES.__mlir_index__(),
-            _type=Pointer[Line, MutUntrackedOrigin]._mlir_kgen_pointer_type,
+            _type=Pointer[
+                Line, MutUnsafeUntrackedOrigin
+            ]._mlir_kgen_pointer_type,
             alignment=_LINE.__mlir_index__(),
         ]()
     }
@@ -340,7 +342,7 @@ def _copy_in(tid: Int, dst: UPtr, src: UPtr, n: Int, mut h: UInt32) -> Bool:
     var d = dst.unsafe_bitcast[UInt64]()
     var s = src.unsafe_bitcast[UInt64]()
     for w in range(n // 8):
-        d[w] = s[w]
+        d.unsafe_offset(w)[] = s.unsafe_offset(w)[]
     return False
 
 
@@ -378,12 +380,14 @@ def _k_issue[
         var ssrc = _p(t.ks)
         if mp > 0:
             src = _p(t.k).unsafe_offset(
-                Int(tab[b * mp + blk]) * a.page_stride + a.page_offset
+                Int(tab.unsafe_offset(b * mp + blk)[]) * a.page_stride
+                + a.page_offset
             )
             comptime if FP4:
                 var stab = _p(t.ks_rows).unsafe_bitcast[Int32]()
                 ssrc = _p(t.ks).unsafe_offset(
-                    Int(stab[b * mp + blk]) * a.scale_page_stride
+                    Int(stab.unsafe_offset(b * mp + blk)[])
+                    * a.scale_page_stride
                     + a.scale_page_offset
                 )
         else:
@@ -453,7 +457,7 @@ def _scorer_matrix[
         var ce = u[7]
         var kend = u[9]
         # A flat cache's request starts at one row: read once a unit.
-        var row0 = Int(tab[b]) if a.max_pages == 0 else 0
+        var row0 = Int(tab.unsafe_offset(b)[]) if a.max_pages == 0 else 0
         rr.wait_free()
         var nh = _k_issue[KDT, D, BS, KL](
             t,
@@ -550,7 +554,7 @@ def _scorer_lanes[
         if u[0] == 0:
             continue
         comptime for w in range(11):
-            hd[w] = Int32(u[w])
+            hd.unsafe_offset(w)[] = Int32(u[w])
         unit_vecs[H, N, BS, MODE](st, lane, _LANES, a.local_blocks)
         var T = u[8]
         var cs = u[6]
@@ -642,7 +646,7 @@ def _scorer_lanes[
         # Every core's candidates must be in the score rows before any
         # lane merges: a local barrier, one lane a core on the cross-core
         # barrier, and a local barrier again.
-        var bar = Pointer[Int32, MutUntrackedOrigin](
+        var bar = Pointer[Int32, MutUnsafeUntrackedOrigin](
             unsafe_from_address=sync + _BAR_LINE * _LINE
         )
         _syncht()
@@ -745,11 +749,11 @@ def _select_kernel[
 # ===----------------------------------------------------------------------=== #
 
 
-comptime VPtr = Pointer[UInt8, MutUntrackedOrigin]
+comptime VPtr = Pointer[UInt8, MutUnsafeUntrackedOrigin]
 
 
 def _vptr(p: UPtr) -> VPtr:
-    return p.unsafe_origin_cast[MutUntrackedOrigin]()
+    return p.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
 
 def _uptr(p: VPtr) -> UPtr:

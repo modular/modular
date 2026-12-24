@@ -119,8 +119,8 @@ def _flash_attention_image[
     """
     # SAFETY: `row_offsets` holds one entry for each image and one more, and
     # the host launches only the images below that count.
-    var first_row = Int(row_offsets[unsafe_offset=image])
-    var rows = Int(row_offsets[unsafe_offset=image + 1]) - first_row
+    var first_row = Int(row_offsets.unsafe_offset(image)[])
+    var rows = Int(row_offsets.unsafe_offset(image + 1)[]) - first_row
     var q_start = first_row * n_heads * head_dim
     var kv_start = first_row * n_kv_heads * head_dim
     # SAFETY: The offsets do not decrease and end at the row count of Q, K, V

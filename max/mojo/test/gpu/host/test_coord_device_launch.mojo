@@ -82,7 +82,7 @@ def _read_back_coord_kernel[
 ](
     c: Coord[*element_types],
     tag: Int64,
-    dst: MutPointer[Int64, MutUntrackedOrigin],
+    dst: MutPointer[Int64, MutUnsafeUntrackedOrigin],
 ):
     comptime for i in range(c.rank):
         dst.unsafe_offset(i)[] = Int64(Int(c[i].value()))

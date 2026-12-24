@@ -65,7 +65,7 @@ def _float_value(i: Int, salt: Int) -> Float32:
     return Float32((h >> 8) % 2000001) / 1000000.0 - 1.0
 
 
-def _fill[exact: Bool](buf: HostBuffer[dt], n: Int, salt: Int):
+def _fill[exact: Bool](mut buf: HostBuffer[dt], n: Int, salt: Int):
     for i in range(n):
         comptime if exact:
             buf[i] = _hash_value(i, salt)
@@ -80,7 +80,7 @@ def _out_extent(n: Int, k: Int, stride: Int, dilation: Int, pad: Int) -> Int:
 def host_dgrad(
     dy: HostBuffer[dt],
     filt: HostBuffer[dt],
-    dst: HostBuffer[dt],
+    mut dst: HostBuffer[dt],
     batch: Int,
     c_in: Int,
     c_out: Int,
@@ -328,11 +328,11 @@ def run_case[
 
 
 def slow_copy(
-    dy_dst: MutPointer[Scalar[dt], MutUntrackedOrigin],
-    dy_src: MutPointer[Scalar[dt], MutUntrackedOrigin],
+    dy_dst: MutPointer[Scalar[dt], MutUnsafeUntrackedOrigin],
+    dy_src: MutPointer[Scalar[dt], MutUnsafeUntrackedOrigin],
     dy_length: Int32,
-    filt_dst: MutPointer[Scalar[dt], MutUntrackedOrigin],
-    filt_src: MutPointer[Scalar[dt], MutUntrackedOrigin],
+    filt_dst: MutPointer[Scalar[dt], MutUnsafeUntrackedOrigin],
+    filt_src: MutPointer[Scalar[dt], MutUnsafeUntrackedOrigin],
     filt_length: Int32,
     delay_us: Int32,
 ):
@@ -347,9 +347,9 @@ def slow_copy(
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(dy_length), stride):
-        dy_dst[i] = dy_src[i]
+        dy_dst.unsafe_offset(i)[] = dy_src.unsafe_offset(i)[]
     for i in range(tid, Int(filt_length), stride):
-        filt_dst[i] = filt_src[i]
+        filt_dst.unsafe_offset(i)[] = filt_src.unsafe_offset(i)[]
 
 
 def run_pdl_race(

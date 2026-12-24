@@ -49,7 +49,7 @@ from minimax_m3.weight_adapters import (
     weights_under,
 )
 from minimax_m3_pixel_metrics import EMBEDDING_COSINE_MIN, embedding_stats
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 TRANSFORMER_PREFIX = "vision_model."
 """Where the tower's weights put the ViT's own parameters."""
@@ -63,7 +63,7 @@ def load_vision_weights(
     text_config = hf_config["text_config"]
     assert isinstance(text_config, dict)
     rules = WeightTransform(
-        minimax_m3_weight_rules(PretrainedConfig(**text_config))
+        minimax_m3_weight_rules(PreTrainedConfig(**text_config))
     )
     weights = load_weights(sorted(checkpoint.glob("*.safetensors")))
     return weights_under(rules(dict(weights.items())), VISION_PREFIX)
@@ -146,7 +146,7 @@ def main() -> None:
     args = parser.parse_args()
     hf_config = json.loads((args.checkpoint / "config.json").read_text())
     config = MiniMaxM3VisionConfig.from_hf_vision_config(
-        PretrainedConfig(**hf_config["vision_config"]),
+        PreTrainedConfig(**hf_config["vision_config"]),
         text_hidden_size=hf_config["text_config"]["hidden_size"],
     )
     hidden_model, embeddings_model, device = build_vision_models(

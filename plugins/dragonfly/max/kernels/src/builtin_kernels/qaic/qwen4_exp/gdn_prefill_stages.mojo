@@ -13,6 +13,7 @@
 """Two prefill stage bodies of the qwen4_exp GDN layer (T6 stage 1)."""
 
 from std.math import align_up, ceildiv
+from std.os import abort
 
 from qaic_max.sync import sync_hvx_threads
 from qaic_max.target import (
@@ -23,12 +24,12 @@ from qaic_max.target import (
 )
 from qaic_max.vtcm import VTCMAllocator
 
-from ..glm53.common import NUM_COMPUTE_THREADS
+from ..glm53.common import NUM_COMPUTE_THREADS, split_range
 from ..glm53.kda_decode_core import _gated_rms_norm
 from ..glm53.mhc import _widen_f16
-from ..state_space.decode_core import _gates
+from ..state_space.decode_core import _gates_lanes
 from ..state_space.hvx import F32_LANES
-from qaic_max.dma import DMAOps
+from qaic_max.dma import DMAOps, UINT16_MAX_U32
 from .hc_site import _hc_silu_stage
 
 comptime F16Ptr = Pointer[Float16, MutUnsafeAnyOrigin]
@@ -39,7 +40,7 @@ comptime _GATE_BLOCK_ROWS: Int = 64
 fp16 values is a small, DMA-friendly block (`nv` is 6 for Qwen3.8)."""
 
 comptime _NORM_HALF_LANES: Int = 64
-"""fp16 lanes one `_widen_f16` call widens (`glm53/kda_decode_core.mojo`'s
+"""The fp16 lanes one `_widen_f16` call widens (`glm53/kda_decode_core.mojo`'s
 `_HALF_LANES`)."""
 
 
@@ -51,6 +52,61 @@ def _vtcm(nbytes: Int) -> Int:
 # ===----------------------------------------------------------------------=== #
 # Gates: conv silu, decay, beta.
 # ===----------------------------------------------------------------------=== #
+
+
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def _gates_block(
+    a_in: ImmPointer[Float16, _],
+    b_in: ImmPointer[Float16, _],
+    d_out: MutPointer[Float16, _],
+    g_out: MutPointer[Float16, _],
+    count: Int,
+    bias: ImmPointer[Float32, _],
+    alog: ImmPointer[Float32, _],
+    nv: Int,
+):
+    """Writes decay and beta for the first `count` flat `[token, head]` slots,
+    one fp16 vector at a time. The last vector also runs on the unwritten
+    lanes past `count` in the block buffers; those are never stored to DDR."""
+    comptime assert (
+        2 * F32_LANES == _NORM_HALF_LANES
+    ), "one fp16 vector widens to two fp32 vectors"
+    for s in range(0, count, _NORM_HALF_LANES):
+        var at = (s % nv) * _NORM_HALF_LANES
+        var av = _widen_f16(
+            a_in.unsafe_load[width=_NORM_HALF_LANES, alignment=HVX_VECTOR_SIZE](
+                s
+            )
+        )
+        var bv = _widen_f16(
+            b_in.unsafe_load[width=_NORM_HALF_LANES, alignment=HVX_VECTOR_SIZE](
+                s
+            )
+        )
+        var bias_v = bias.unsafe_load[
+            width=_NORM_HALF_LANES, alignment=HVX_VECTOR_SIZE
+        ](at)
+        var alog_v = alog.unsafe_load[
+            width=_NORM_HALF_LANES, alignment=HVX_VECTOR_SIZE
+        ](at)
+        var lo = _gates_lanes(
+            av.slice[F32_LANES](),
+            bias_v.slice[F32_LANES](),
+            alog_v.slice[F32_LANES](),
+            bv.slice[F32_LANES](),
+        )
+        var hi = _gates_lanes(
+            av.slice[F32_LANES, offset=F32_LANES](),
+            bias_v.slice[F32_LANES, offset=F32_LANES](),
+            alog_v.slice[F32_LANES, offset=F32_LANES](),
+            bv.slice[F32_LANES, offset=F32_LANES](),
+        )
+        d_out.unsafe_store[alignment=HVX_VECTOR_SIZE](
+            s, lo[0].join(hi[0]).cast[DType.float16]()
+        )
+        g_out.unsafe_store[alignment=HVX_VECTOR_SIZE](
+            s, lo[1].join(hi[1]).cast[DType.float16]()
+        )
 
 
 @inline(.never)
@@ -79,16 +135,23 @@ def _gdn_prefill_gates_stage[
         return
     var cores = min(num_cores, Int(npu_num_cores()))
     var workers = cores * NUM_COMPUTE_THREADS
+    if _GATE_BLOCK_ROWS * nv * 2 > Int(UINT16_MAX_U32):
+        abort("gdn gates: a block exceeds a DMA descriptor")
 
     var vtcm = VTCMAllocator()
-    var bias_v = vtcm.alloc(_vtcm(nv * 4)).unsafe_bitcast[Float32]()
-    var alog_v = vtcm.alloc(_vtcm(nv * 4)).unsafe_bitcast[Float32]()
+    # `nv` patterns of one fp16 vector's lanes: the per-head constants for
+    # a run of lanes whose first slot `s` has head `s % nv`.
+    var bias_v = vtcm.alloc(_vtcm(nv * _NORM_HALF_LANES * 4)).unsafe_bitcast[
+        Float32
+    ]()
+    var alog_v = vtcm.alloc(_vtcm(nv * _NORM_HALF_LANES * 4)).unsafe_bitcast[
+        Float32
+    ]()
     var blk_bytes = _vtcm(_GATE_BLOCK_ROWS * nv * 2)
-    var gates_bytes = _vtcm(2 * F32_LANES * 4)
     # `nbuf` sets of the four block buffers (a, b, decay, beta).
     var nbuf = 2 if pipe else 1
     var set_bytes = 4 * blk_bytes
-    var per_thread = nbuf * set_bytes + gates_bytes
+    var per_thread = nbuf * set_bytes
     var mine = vtcm.alloc(NUM_COMPUTE_THREADS * per_thread).unsafe_offset(
         tid * per_thread
     )
@@ -96,12 +159,16 @@ def _gdn_prefill_gates_stage[
     var b_v = mine.unsafe_offset(blk_bytes).unsafe_bitcast[Float16]()
     var d_v = mine.unsafe_offset(2 * blk_bytes).unsafe_bitcast[Float16]()
     var g_v = mine.unsafe_offset(3 * blk_bytes).unsafe_bitcast[Float16]()
-    var gates = mine.unsafe_offset(nbuf * set_bytes).unsafe_bitcast[Float32]()
 
     if tid == 0:
-        for h in range(nv):
-            bias_v[h] = Float32(dt_bias[h])
-            alog_v[h] = Float32(a_log[h])
+        for p in range(nv):
+            for e in range(_NORM_HALF_LANES):
+                bias_v.unsafe_offset(p * _NORM_HALF_LANES + e)[] = Float32(
+                    dt_bias.unsafe_offset((p + e) % nv)[]
+                )
+                alog_v.unsafe_offset(p * _NORM_HALF_LANES + e)[] = Float32(
+                    a_log.unsafe_offset((p + e) % nv)[]
+                )
     sync_hvx_threads(UInt32(tid))
 
     var first = Int(npu_core_idx()) + cores * tid
@@ -181,18 +248,7 @@ def _gdn_prefill_gates_stage[
             var cb = cur.unsafe_offset(blk_bytes // 2)
             var cd = cur.unsafe_offset(2 * blk_bytes // 2)
             var cg = cur.unsafe_offset(3 * blk_bytes // 2)
-            for i in range(nr_cur):
-                for h in range(nv):
-                    var slot = i * nv + h
-                    _gates(
-                        gates,
-                        Float32(ca[slot]),
-                        bias_v[h],
-                        alog_v[h],
-                        Float32(cb[slot]),
-                    )
-                    cd[slot] = gates[0].cast[DType.float16]()
-                    cg[slot] = gates[F32_LANES].cast[DType.float16]()
+            _gates_block(ca, cb, cd, cg, nr_cur * nv, bias_v, alog_v, nv)
             var h_d = DMAOps.submit_linear(
                 UInt32(tid),
                 cd.unsafe_bitcast[UInt8](),
@@ -250,18 +306,7 @@ def _gdn_prefill_gates_stage[
         )
         _ = DMAOps.wait(h_a)
         _ = DMAOps.wait(h_b)
-        for i in range(nr):
-            for h in range(nv):
-                var slot = i * nv + h
-                _gates(
-                    gates,
-                    Float32(a_v[slot]),
-                    bias_v[h],
-                    alog_v[h],
-                    Float32(b_v[slot]),
-                )
-                d_v[slot] = gates[0].cast[DType.float16]()
-                g_v[slot] = gates[F32_LANES].cast[DType.float16]()
+        _gates_block(a_v, b_v, d_v, g_v, nr * nv, bias_v, alog_v, nv)
         var h_d = DMAOps.submit_linear(
             UInt32(tid),
             d_v.unsafe_bitcast[UInt8](),
@@ -288,10 +333,9 @@ def _gdn_prefill_gates_stage[
 # ===----------------------------------------------------------------------=== #
 
 
-comptime _NORM_TILE: Int = 8
-"""Units of `gdn_gated_norm_body` one worker loads, normalises and stores per
-tile: the tile's 256-B row loads are submitted back to back and waited once on
-the last handle, and its stores likewise."""
+comptime _NORM_BLOCK_ROWS: Int = 8
+"""Tokens one `gdn_gated_norm_body` worker moves per transfer: `values` and
+`gate` rows of a token are contiguous, so a block is one copy each way."""
 
 
 @inline(.never)
@@ -315,7 +359,10 @@ def gdn_gated_norm_body[
         return
     var cores = min(num_cores, Int(npu_num_cores()))
     var width = num_heads * head_dim
-    var units = tokens * num_heads
+    # One descriptor moves at most `UINT16_MAX_U32` bytes: size blocks from it.
+    var block_rows = min(_NORM_BLOCK_ROWS, Int(UINT16_MAX_U32) // (width * 2))
+    if block_rows < 1:
+        abort("gdn gated norm: one token row exceeds a DMA descriptor")
 
     var vtcm = VTCMAllocator()
     var weight_v = vtcm.alloc(_vtcm(head_dim * 4)).unsafe_bitcast[Float32]()
@@ -335,73 +382,123 @@ def gdn_gated_norm_body[
     if tid == 0:
         var w16 = weight_v.unsafe_bitcast[Float16]()
         for c in range(head_dim - _NORM_HALF_LANES, -1, -_NORM_HALF_LANES):
-            var wide = _widen_f16(w16.unsafe_load[width=_NORM_HALF_LANES](c))
-            weight_v.unsafe_store[width=_NORM_HALF_LANES](c, wide)
+            var wide = _widen_f16(
+                w16.unsafe_load[
+                    width=_NORM_HALF_LANES, alignment=HVX_VECTOR_SIZE
+                ](c)
+            )
+            weight_v.unsafe_store[
+                width=_NORM_HALF_LANES, alignment=HVX_VECTOR_SIZE
+            ](c, wide)
     sync_hvx_threads(UInt32(tid))
 
-    var row_f16 = _vtcm(head_dim * 2)
+    var block_bytes = _vtcm(block_rows * width * 2)
     var row_f32 = _vtcm(head_dim * 4)
-    var per_thread = 2 * _NORM_TILE * row_f16 + row_f32
+    var per_thread = 5 * block_bytes + row_f32
     var mine = vtcm.alloc(NUM_COMPUTE_THREADS * per_thread).unsafe_offset(
         tid * per_thread
     )
-    var v16 = mine.unsafe_bitcast[Float16]()
-    var g16 = mine.unsafe_offset(_NORM_TILE * row_f16).unsafe_bitcast[Float16]()
-    var v32 = mine.unsafe_offset(2 * _NORM_TILE * row_f16).unsafe_bitcast[
-        Float32
-    ]()
-    var rstride = row_f16 // 2
+    # Three value (also output) buffers, then two gate buffers: a store gets
+    # two iterations before its value buffer is reloaded.
+    var v32 = mine.unsafe_offset(5 * block_bytes).unsafe_bitcast[Float32]()
 
-    var first = Int(npu_core_idx()) + cores * tid
-    var workers = cores * NUM_COMPUTE_THREADS
-    var u0 = first
-    while u0 < units:
-        # One tile of up to `_NORM_TILE` of this worker's units: every load
-        # is submitted, then the tile waits once on the last handle (rule 6).
-        var n = min(_NORM_TILE, ceildiv(units - u0, workers))
-        var h_last: UInt32 = 0
-        for k in range(n):
-            var u = u0 + k * workers
-            var at = (u // num_heads) * width + (u % num_heads) * head_dim
+    var run = split_range(
+        Int(npu_core_idx()) + cores * tid, tokens, cores * NUM_COMPUTE_THREADS
+    )
+    var at = run[0]
+    var end = run[1]
+    if at >= end:
+        return
+
+    var vi = 0
+    var gi = 0
+    var n_cur = min(block_rows, end - at)
+    _ = DMAOps.submit_linear(
+        UInt32(tid),
+        values.unsafe_offset(at * width).unsafe_bitcast[UInt8](),
+        UInt32(n_cur * width * 2),
+        mine.unsafe_bitcast[UInt8](),
+        False,
+        UInt32(0),
+    )
+    var h_load = DMAOps.submit_linear(
+        UInt32(tid),
+        gate.unsafe_offset(at * width).unsafe_bitcast[UInt8](),
+        UInt32(n_cur * width * 2),
+        mine.unsafe_offset(3 * block_bytes).unsafe_bitcast[UInt8](),
+        True,
+        UInt32(1),
+    )
+    var store_pending = Array[Bool, 3](fill=False)
+    var h_store = Array[UInt32, 3](fill=UInt32(0))
+    while at < end:
+        var at_next = at + n_cur
+        var n_next = 0
+        var h_next: UInt32 = 0
+        var vn = (vi + 1) % 3
+        var gn = 1 - gi
+        if at_next < end:
+            n_next = min(block_rows, end - at_next)
+            # Its value buffer held block i-2: that store is long done.
+            if store_pending[vn]:
+                _ = DMAOps.wait(h_store[vn])
+                store_pending[vn] = False
             _ = DMAOps.submit_linear(
                 UInt32(tid),
-                values.unsafe_offset(at).unsafe_bitcast[UInt8](),
-                UInt32(head_dim * 2),
-                v16.unsafe_offset(k * rstride).unsafe_bitcast[UInt8](),
+                values.unsafe_offset(at_next * width).unsafe_bitcast[UInt8](),
+                UInt32(n_next * width * 2),
+                mine.unsafe_offset(vn * block_bytes).unsafe_bitcast[UInt8](),
                 False,
                 UInt32(0),
             )
-            h_last = DMAOps.submit_linear(
+            h_next = DMAOps.submit_linear(
                 UInt32(tid),
-                gate.unsafe_offset(at).unsafe_bitcast[UInt8](),
-                UInt32(head_dim * 2),
-                g16.unsafe_offset(k * rstride).unsafe_bitcast[UInt8](),
-                k == n - 1,
-                UInt32(1) if k == n - 1 else UInt32(0),
+                gate.unsafe_offset(at_next * width).unsafe_bitcast[UInt8](),
+                UInt32(n_next * width * 2),
+                mine.unsafe_offset((3 + gn) * block_bytes).unsafe_bitcast[
+                    UInt8
+                ](),
+                True,
+                UInt32(1),
             )
-        _ = DMAOps.wait(h_last)
-        for k in range(n):
-            var u = u0 + k * workers
-            var at = (u // num_heads) * width + (u % num_heads) * head_dim
-            var vk = v16.unsafe_offset(k * rstride)
+        _ = DMAOps.wait(h_load)
+        var vb = mine.unsafe_offset(vi * block_bytes).unsafe_bitcast[Float16]()
+        var gb = mine.unsafe_offset((3 + gi) * block_bytes).unsafe_bitcast[
+            Float16
+        ]()
+        for k in range(n_cur * num_heads):
+            var vk = vb.unsafe_offset(k * head_dim)
             for c in range(0, head_dim, _NORM_HALF_LANES):
-                var wide = _widen_f16(vk.unsafe_load[width=_NORM_HALF_LANES](c))
-                v32.unsafe_store[width=_NORM_HALF_LANES](c, wide)
+                var wide = _widen_f16(
+                    vk.unsafe_load[
+                        width=_NORM_HALF_LANES, alignment=HVX_VECTOR_SIZE
+                    ](c)
+                )
+                v32.unsafe_store[
+                    width=_NORM_HALF_LANES, alignment=HVX_VECTOR_SIZE
+                ](c, wide)
             _gated_rms_norm(
                 v32,
-                g16.unsafe_offset(k * rstride),
+                gb.unsafe_offset(k * head_dim),
                 weight_v,
                 vk,
                 head_dim,
                 epsilon,
             )
-            h_last = DMAOps.submit_linear(
-                UInt32(tid),
-                vk.unsafe_bitcast[UInt8](),
-                UInt32(head_dim * 2),
-                output.unsafe_offset(at).unsafe_bitcast[UInt8](),
-                k == n - 1,
-                UInt32(1) if k == n - 1 else UInt32(0),
-            )
-        _ = DMAOps.wait(h_last)
-        u0 += n * workers
+        h_store[vi] = DMAOps.submit_linear(
+            UInt32(tid),
+            vb.unsafe_bitcast[UInt8](),
+            UInt32(n_cur * width * 2),
+            output.unsafe_offset(at * width).unsafe_bitcast[UInt8](),
+            True,
+            UInt32(0),
+        )
+        store_pending[vi] = True
+        h_load = h_next
+        at = at_next
+        n_cur = n_next
+        vi = vn
+        gi = gn
+    for s in range(3):
+        if store_pending[s]:
+            _ = DMAOps.wait(h_store[s])

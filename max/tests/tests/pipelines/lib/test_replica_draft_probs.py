@@ -38,6 +38,7 @@ from max.graph import (
     ops,
 )
 from max.nn import ModuleList
+from max.nn._graph_group import add_debug_output
 from max.pipelines.lib import OverlapTextGenerationPipeline
 from max.pipelines.lib.interfaces.pipeline_model import UnifiedEagleOutputs
 from max.pipelines.lib.pipeline_variants.overlap_text_generation import (
@@ -251,19 +252,26 @@ class _StubDriver:
 
 @dataclass(frozen=True)
 class _StubCall(_DriverCall):
-    """Returns ``count`` copies of the graph's input as the driver's outputs."""
+    """Returns ``count`` copies of the graph's input as the driver's outputs,
+    and adds one more as a debug output."""
 
     count: int = 3
+    debug: bool = False
 
     def __call__(
         self,
         graph_inputs: Any,
         signal_buffers: Sequence[BufferValue] | None = None,
     ) -> Sequence[TensorValue]:
+        if self.debug:
+            add_debug_output("trace", graph_inputs[0])
         return [graph_inputs[0]] * self.count
 
 
-def _module_output_keys(per_row: bool, count: int) -> list[str]:
+def _module_output_keys(
+    per_row: bool, count: int, *, debug: bool = False
+) -> dict[str, list[str]]:
+    """The names in each group the fused module returns, in order."""
     call = _StubCall(
         driver=cast("Any", _StubDriver(per_row)),
         target_arch="",
@@ -275,16 +283,17 @@ def _module_output_keys(per_row: bool, count: int) -> list[str]:
         input_types=(),
         boundary_types=(),
         count=count,
+        debug=debug,
     )
     module = _SpecDecodeModule(
         ModuleList(), ModuleList(), lambda target, draft: call
     )
     staged = module.trace(TensorType(DType.int64, [2], DeviceRef.CPU()))
-    children = treedef_to_json(staged.out_tree)["children"]
-    assert isinstance(children, list)
-    (spec,) = children
-    assert isinstance(spec, dict)
-    return list(spec["keys"])
+    groups: Any = treedef_to_json(staged.out_tree)
+    return {
+        name: group["keys"]
+        for name, group in zip(groups["keys"], groups["children"], strict=True)
+    }
 
 
 @pytest.mark.parametrize(
@@ -302,9 +311,12 @@ def test_the_fused_module_names_the_per_row_verify_outputs(
     """The ModuleV3 fused module names the scores and verify lengths as the
     graph API's fused graph does, so an export never reads them as draft
     distributions."""
-    assert _module_output_keys(per_row, count) == [
-        "num_accepted",
-        "next_tokens",
-        "next_draft_tokens",
-        *keys,
-    ]
+    assert _module_output_keys(per_row, count) == {
+        "spec": ["num_accepted", "next_tokens", "next_draft_tokens", *keys]
+    }
+
+
+def test_debug_outputs_follow_the_step_outputs() -> None:
+    plain = _module_output_keys(False, 4)
+    traced = _module_output_keys(False, 4, debug=True)
+    assert list(traced.items()) == [*plain.items(), ("debug", ["trace"])]

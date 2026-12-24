@@ -54,9 +54,9 @@ comptime N = 7
 def vec_add[
     dtype: DType
 ](
-    a: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    b: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    a: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    b: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     n: Int32,
 ):
     for i in range(first_item(), Int(n), item_stride()):
@@ -67,9 +67,9 @@ def axpy[
     dtype: DType, n: Int
 ](
     a: Scalar[dtype],
-    x: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    y: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    x: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    y: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
 ):
     for i in range(first_item(), n, item_stride()):
         output.unsafe_offset(i)[] = (
@@ -82,7 +82,7 @@ def add[
 ](
     a: Scalar[dtype],
     b: Scalar[dtype],
-    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
 ):
     if first_item() == 0:
         output[] = a + b
@@ -95,9 +95,9 @@ def no_args():
 def matmul[
     dtype: DType, LayoutA: TensorLayout, LayoutB: TensorLayout
 ](
-    a: TileTensor[dtype, LayoutA, ImmUntrackedOrigin],
-    b: TileTensor[dtype, LayoutB, ImmUntrackedOrigin],
-    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    a: TileTensor[dtype, LayoutA, ImmUnsafeUntrackedOrigin],
+    b: TileTensor[dtype, LayoutB, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
 ):
     """Writes the row-major product of `a` (`m x k`) and `b` (`k x n`)."""
     var k = Int(a.dim[1]())
@@ -116,9 +116,9 @@ def matmul[
 def matmul_buffers[
     dtype: DType
 ](
-    a: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    b: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    a: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    b: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     m: Int32,
     k: Int32,
     n: Int32,

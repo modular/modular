@@ -38,8 +38,8 @@ comptime _TARGET = TargetAccelerator.FromArch[
     _accelerator_arch(), TARGETS
 ].target
 
-comptime _F32Ptr = Pointer[Float32, MutUntrackedOrigin]
-comptime _I32Ptr = Pointer[Int32, MutUntrackedOrigin]
+comptime _F32Ptr = Pointer[Float32, MutUnsafeUntrackedOrigin]
+comptime _I32Ptr = Pointer[Int32, MutUnsafeUntrackedOrigin]
 
 comptime _TABLE: Array[Int32, 8] = [3, 1, 4, 1, 5, 9, 2, 6]
 

@@ -64,7 +64,6 @@ from .components.klein_modules import (
 from .flux2_klein_inputs import Flux2KleinExecutorInputs
 from .flux2_outputs import Flux2ExecutorOutputs
 from .model_config import Flux2Config
-from .nvfp4_weight_adapter import convert_nvfp4_state_dict
 from .text_encoder.qwen3.model import Qwen3TextEncoderKleinModel
 from .text_encoder.qwen3.model_config import Qwen3TextEncoderConfig
 from .text_encoder.qwen3.qwen3 import Qwen3TextEncoderTransformer
@@ -72,7 +71,7 @@ from .text_encoder.qwen3.weight_adapters import (
     QWEN3_TEXT_ENCODER_SAFETENSOR_MAP,
 )
 from .transformer import Flux2Transformer2DModel
-from .weight_adapters import _split_stacked_qkv
+from .weight_adapters import _split_stacked_qkv, rename_bfl_state_dict
 
 logger = logging.getLogger("max.pipelines")
 
@@ -319,7 +318,7 @@ class Flux2KleinExecutor(
         raw_state_dict = {key: value.data() for key, value in weights.items()}
         del weights
         if any(k.endswith(".weight_scale") for k in raw_state_dict):
-            raw_state_dict = convert_nvfp4_state_dict(raw_state_dict)
+            raw_state_dict = rename_bfl_state_dict(raw_state_dict)
         if any(
             ".attn.qkv_proj." in k or ".attn.add_qkv_proj." in k
             for k in raw_state_dict

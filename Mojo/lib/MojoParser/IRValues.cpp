@@ -671,7 +671,7 @@ static FnTypeGeneratorType tryBuildTentativeSig(IREmitter &emitter, SMLoc loc,
   }
 
   Type abiResultType = resultType;
-  if (effects.isThrows() || effects.isAsync() ||
+  if (effects.isThrows() ||
       !ASTType(resultType).isRegisterPassable(loc, shared)) {
     assert(hasResultSlot && "a partial signature always has a result slot");
     addSlot(resultType, ArgConvention::ByRefResult, argPogs.back());
@@ -683,8 +683,8 @@ static FnTypeGeneratorType tryBuildTentativeSig(IREmitter &emitter, SMLoc loc,
 
   auto newMetadata = FnOriginMetadataAttr::get(
       ctx, numImplicitOrigins, metadata.getCaptureOrigins(),
-      metadata.getDefinesInteriorOrigins(), metadata.getNestedOriginAccess(),
-      metadata.getAccessSets());
+      metadata.getDefinesInteriorOrigins(),
+      metadata.getNestedOriginAccessExpr(), metadata.getAccessSets());
   auto newBody = FuncType::get(
       FunctionType::get(ctx, newArgTypes, {abiResultType}), newConventions,
       effects, newMetadata, argListAttrs.cloneWith(newPogs));

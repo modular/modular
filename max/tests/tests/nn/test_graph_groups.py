@@ -27,6 +27,7 @@ from max.nn.legacy.graph_groups import (
     BlockDiffusionGraphInputs,
     CollectiveRegions,
     ConvStates,
+    DebugOutputs,
     DecoderGraphInputs,
     DecoderGraphScratch,
     DecoderOutputs,
@@ -54,8 +55,8 @@ from max.nn.legacy.graph_groups import (
     VisionSelfIndex,
     Watermark,
 )
+from max.nn.legacy.outputs import ReturnHiddenStates
 from max.nn.legacy.transformer import logits_outputs
-from max.nn.outputs import ReturnHiddenStates
 
 
 def _values(n: int) -> list[TensorValue]:
@@ -97,9 +98,10 @@ def _examples() -> list[GraphGroup[Any, Any]]:
         SpecDecode(draft_tokens=t, seed=t),
         HiSparseTables(host_table=(t,), hot_table=(t,), host_mirror=buf),
         TokenBitmask(
-            pinned_bitmask=t, wait_payload=buf, device_bitmask_scratch=buf
+            pinned_bitmask=t, wait_payload=t, device_bitmask_scratch=buf
         ),
         SpecDecodeOutputs(num_accepted=a, next_tokens=b, next_draft_tokens=a),
+        DebugOutputs(trace=(a, b)),
         Watermark(keys=(t,), state=(buf,), rows=(t,), preset=(t,)),
     ]
 

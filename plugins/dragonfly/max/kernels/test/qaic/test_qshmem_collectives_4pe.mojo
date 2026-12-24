@@ -30,8 +30,8 @@ Cases, in the order `main` runs them:
    fp16 calls on the same group;
 2. 2-stage reduce-scatter + allgather, including a size change, empty
    partitions and an over-capacity payload the launcher has to chunk;
-   then its two stages as separate calls, with work on the output between
-   them, interleaved with full calls;
+   then the one-launch pipelined kernel, then its two stages as separate
+   calls, with work on the output between them, interleaved with full calls;
 3. allgather, the same protocol without the reduction;
 3b. allgather with alternating payload sizes (the PLE + logits decode pattern),
    synced and co-queued, which must issue no host drain;
@@ -52,6 +52,7 @@ from std.testing import assert_equal
 
 from max.gpu.host import DeviceBuffer, DeviceContext, DeviceContextArray
 from qaic_max._qaic_target_info import default_qaic_accelerator
+from qaic_max.target import is_aic200
 
 from builtin_kernels.qaic.qshmem_allreduce import (
     qshmem_2stage_slice,
@@ -82,7 +83,7 @@ comptime DTYPE: DType = DType.float16
 # `DistributedAllReduceSum.execute` (`qaic.allreduce`) does below its size
 # threshold: one call with a real 4-device `DeviceContextArray`, one
 # input/output buffer per device. `qshmem_allreduce_1stage` fans out the
-# per-device work itself via `_launch_per_device`'s `TaskGroup`, so unlike the
+# per-device work itself via `_launch_per_device`'s `StaticForkJoin`, so unlike the
 # QCCL/TP tests under `qaic_plugin/test` (which drive one pthread per rank
 # because they call `qshmem`/`qccl` rank setup directly), this test stays
 # single-threaded -- the 4 `DeviceContext`s are just constructed serially up
@@ -122,7 +123,7 @@ def _ar1_run_epoch[
 
     for i in range(NUM_DEVICES):
         for j in range(_AR1_NUM_ELEMENTS):
-            host_buf[j] = Scalar[dtype](bases[i])
+            host_buf.unsafe_offset(j)[] = Scalar[dtype](bases[i])
         dev_ctxs[i].enqueue_copy(in_devs[i], host_buf)
     for i in range(NUM_DEVICES):
         dev_ctxs[i].synchronize()
@@ -151,7 +152,7 @@ def _ar1_run_epoch[
         dev_ctxs[i].enqueue_copy(host_buf, out_devs[i])
         dev_ctxs[i].synchronize()
         for j in range(_AR1_NUM_ELEMENTS):
-            if host_buf[j] != expected:
+            if host_buf.unsafe_offset(j)[] != expected:
                 if errors < 5:
                     print(
                         "  MISMATCH device",
@@ -159,7 +160,7 @@ def _ar1_run_epoch[
                         "elem",
                         j,
                         "got",
-                        host_buf[j],
+                        host_buf.unsafe_offset(j)[],
                         "expected",
                         expected,
                     )
@@ -328,37 +329,45 @@ def _check_allreduce_mixed_dtypes(
 comptime _AR2_MAX_ELEMENTS: Int = 2600000
 
 
-def _ar2_run_once(
+def _ar2_run_once[
+    pipe_pieces: Int = 0, push: Bool = False
+](
     dev_ctxs: DeviceContextArray[NUM_DEVICES, default_qaic_accelerator()],
     mut in_devs: Array[DeviceBuffer[DTYPE], NUM_DEVICES],
     mut out_devs: Array[DeviceBuffer[DTYPE], NUM_DEVICES],
     host_buf: MutPointer[Scalar[DTYPE], _],
     nelems: Int,
+    in_place: Bool = False,
 ) raises -> Int:
     var in_ptrs = qshmem_test_ptrs(in_devs)
-    var out_ptrs = qshmem_test_ptrs(out_devs)
+    var out_ptrs = in_ptrs.copy() if in_place else qshmem_test_ptrs(out_devs)
     var counts = Array[Int, NUM_DEVICES](fill=nelems)
     for i in range(NUM_DEVICES):
         for j in range(nelems):
-            host_buf[j] = Scalar[DTYPE]((i + 1) + (j % 7))
+            host_buf.unsafe_offset(j)[] = Scalar[DTYPE]((i + 1) + (j % 7))
         dev_ctxs[i].enqueue_copy(in_devs[i], host_buf)
     for i in range(NUM_DEVICES):
         dev_ctxs[i].synchronize()
 
-    qshmem_allreduce_2stage[DTYPE](in_ptrs, out_ptrs, counts, dev_ctxs)
+    qshmem_allreduce_2stage[DTYPE, pipe_pieces=pipe_pieces, push=push](
+        in_ptrs, out_ptrs, counts, dev_ctxs
+    )
 
     # Sum over ranks of (rank+1) is n(n+1)/2; the element-varying term
     # contributes NUM_DEVICES * (j % 7). Small integers, exact in fp16.
     var errors = 0
     for i in range(NUM_DEVICES):
         dev_ctxs[i].synchronize()
-        dev_ctxs[i].enqueue_copy(host_buf, out_devs[i])
+        if in_place:
+            dev_ctxs[i].enqueue_copy(host_buf, in_devs[i])
+        else:
+            dev_ctxs[i].enqueue_copy(host_buf, out_devs[i])
         dev_ctxs[i].synchronize()
         for j in range(nelems):
             var expected = Scalar[DTYPE](
                 NUM_DEVICES * (NUM_DEVICES + 1) // 2 + NUM_DEVICES * (j % 7)
             )
-            if host_buf[j] != expected:
+            if host_buf.unsafe_offset(j)[] != expected:
                 errors += 1
     return errors
 
@@ -384,6 +393,177 @@ def _case_allreduce_2stage() raises:
         )
         print("    errors:", errors)
         assert_equal(errors, 0)
+
+    print("PASS")
+
+
+# ===-----------------------------------------------------------------------===#
+# Case: allreduce 2stage, pipelined
+# ===-----------------------------------------------------------------------===#
+#
+# The one-launch pipelined kernel (`pipe_pieces`) over the same buffers and
+# state as the chain:
+#
+# 1. the slot capacity exactly (one chunk, cut into pieces);
+# 2. 17 elements past it (two chunks, the second shorter than one piece);
+# 3. 2,400,003 elements (three equal odd chunks no partition divides);
+# 4. 6,291,457 elements (four chunks, the last one element, so both slot sets
+#    are reused and most partitions of the last chunk are empty);
+# 5. chain, then pipelined, at one size, so the two kernels share the header
+#    sequence and the signal words in both orders;
+# 6. in place, with the input as output.
+
+
+comptime _AR2P_MAX_ELEMENTS: Int = 6291457
+
+
+def _case_allreduce_2stage_pipe() raises:
+    print("\n==== qshmem allreduce_2stage pipe: ", NUM_DEVICES, "-PE ====")
+
+    var dev_ctxs = qshmem_test_contexts[NUM_DEVICES]()
+
+    def make_dev(i: Int) raises {imm} -> DeviceBuffer[DTYPE]:
+        return dev_ctxs[i].enqueue_create_buffer[DTYPE](_AR2P_MAX_ELEMENTS)
+
+    var in_devs = Array[DeviceBuffer[DTYPE], NUM_DEVICES](fill_with=make_dev)
+    var out_devs = Array[DeviceBuffer[DTYPE], NUM_DEVICES](fill_with=make_dev)
+    var host_buf = List(length=_AR2P_MAX_ELEMENTS, fill=Scalar[DTYPE](0))
+    var host = host_buf.unsafe_ptr()
+
+    var sizes: Array[Int, 4] = [2097152, 2097169, 2400003, _AR2P_MAX_ELEMENTS]
+    for step in range(4):
+        print("  pipe:", sizes[step], "elements...")
+        var errors = _ar2_run_once[pipe_pieces=2](
+            dev_ctxs, in_devs, out_devs, host, sizes[step]
+        )
+        print("    errors:", errors)
+        assert_equal(errors, 0)
+
+    print("  chain then pipe: 2400003 elements...")
+    var errors = _ar2_run_once(dev_ctxs, in_devs, out_devs, host, 2400003)
+    errors += _ar2_run_once[pipe_pieces=2](
+        dev_ctxs, in_devs, out_devs, host, 2400003
+    )
+    print("    errors:", errors)
+    assert_equal(errors, 0)
+
+    print("  pipe in place: 2400003 elements...")
+    errors = _ar2_run_once[pipe_pieces=2](
+        dev_ctxs, in_devs, out_devs, host, 2400003, in_place=True
+    )
+    print("    errors:", errors)
+    assert_equal(errors, 0)
+
+    print("PASS")
+
+
+# ===-----------------------------------------------------------------------===#
+# Case: allreduce 2stage, put
+# ===-----------------------------------------------------------------------===#
+#
+# The put kernel (`push=True`), aic200 only, over the same buffers and state
+# as the get kernel:
+#
+# 1. a decode-sized payload, a tiny one, and the slot capacity exactly;
+# 2. past one slot, so the host chains two put launches;
+# 3. get, then put, then get at one size, so the two kernels share the header
+#    sequence and the signal words in both orders;
+# 4. in place, with the input as output.
+
+
+def _case_allreduce_2stage_put() raises:
+    print("\n==== qshmem allreduce_2stage put: ", NUM_DEVICES, "-PE ====")
+
+    var dev_ctxs = qshmem_test_contexts[NUM_DEVICES]()
+
+    def make_dev(i: Int) raises {imm} -> DeviceBuffer[DTYPE]:
+        return dev_ctxs[i].enqueue_create_buffer[DTYPE](_AR2_MAX_ELEMENTS)
+
+    var in_devs = Array[DeviceBuffer[DTYPE], NUM_DEVICES](fill_with=make_dev)
+    var out_devs = Array[DeviceBuffer[DTYPE], NUM_DEVICES](fill_with=make_dev)
+    var host_buf = List(length=_AR2_MAX_ELEMENTS, fill=Scalar[DTYPE](0))
+    var host = host_buf.unsafe_ptr()
+
+    var sizes: Array[Int, 4] = [16 * 5376, 100, 2097152, _AR2_MAX_ELEMENTS]
+    for step in range(4):
+        print("  put:", sizes[step], "elements...")
+        var errors = _ar2_run_once[push=True](
+            dev_ctxs, in_devs, out_devs, host, sizes[step]
+        )
+        print("    errors:", errors)
+        assert_equal(errors, 0)
+
+    print("  get, put, get: 16 * 5376 elements...")
+    var errors = _ar2_run_once(dev_ctxs, in_devs, out_devs, host, 16 * 5376)
+    errors += _ar2_run_once[push=True](
+        dev_ctxs, in_devs, out_devs, host, 16 * 5376
+    )
+    errors += _ar2_run_once(dev_ctxs, in_devs, out_devs, host, 16 * 5376)
+    print("    errors:", errors)
+    assert_equal(errors, 0)
+
+    print("  put in place: 16 * 5376 elements...")
+    errors = _ar2_run_once[push=True](
+        dev_ctxs, in_devs, out_devs, host, 16 * 5376, in_place=True
+    )
+    print("    errors:", errors)
+    assert_equal(errors, 0)
+
+    print("PASS")
+
+
+# ===-----------------------------------------------------------------------===#
+# Case: allreduce 2stage, put, pipelined
+# ===-----------------------------------------------------------------------===#
+#
+# The double-buffered put kernel (`pipe_pieces` with `push=True`), aic200
+# only, at the pipe case's sizes:
+#
+# 1. one chunk, two chunks with a short second, three odd chunks, and four
+#    chunks with a one-element last;
+# 2. get pipe, then put pipe, at one size, so the two kernels share the
+#    header sequence and the signal words;
+# 3. in place, with the input as output.
+
+
+def _case_allreduce_2stage_put_pipe() raises:
+    print("\n==== qshmem allreduce_2stage put pipe: ", NUM_DEVICES, "-PE ====")
+
+    var dev_ctxs = qshmem_test_contexts[NUM_DEVICES]()
+
+    def make_dev(i: Int) raises {imm} -> DeviceBuffer[DTYPE]:
+        return dev_ctxs[i].enqueue_create_buffer[DTYPE](_AR2P_MAX_ELEMENTS)
+
+    var in_devs = Array[DeviceBuffer[DTYPE], NUM_DEVICES](fill_with=make_dev)
+    var out_devs = Array[DeviceBuffer[DTYPE], NUM_DEVICES](fill_with=make_dev)
+    var host_buf = List(length=_AR2P_MAX_ELEMENTS, fill=Scalar[DTYPE](0))
+    var host = host_buf.unsafe_ptr()
+
+    var sizes: Array[Int, 4] = [2097152, 2097169, 2400003, _AR2P_MAX_ELEMENTS]
+    for step in range(4):
+        print("  put pipe:", sizes[step], "elements...")
+        var errors = _ar2_run_once[pipe_pieces=2, push=True](
+            dev_ctxs, in_devs, out_devs, host, sizes[step]
+        )
+        print("    errors:", errors)
+        assert_equal(errors, 0)
+
+    print("  pipe then put pipe: 2400003 elements...")
+    var errors = _ar2_run_once[pipe_pieces=2](
+        dev_ctxs, in_devs, out_devs, host, 2400003
+    )
+    errors += _ar2_run_once[pipe_pieces=2, push=True](
+        dev_ctxs, in_devs, out_devs, host, 2400003
+    )
+    print("    errors:", errors)
+    assert_equal(errors, 0)
+
+    print("  put pipe in place: 2400003 elements...")
+    errors = _ar2_run_once[pipe_pieces=2, push=True](
+        dev_ctxs, in_devs, out_devs, host, 2400003, in_place=True
+    )
+    print("    errors:", errors)
+    assert_equal(errors, 0)
 
     print("PASS")
 
@@ -425,10 +605,10 @@ def _split_run_once(
     var counts = Array[Int, NUM_DEVICES](fill=nelems)
     for i in range(NUM_DEVICES):
         for j in range(nelems):
-            host_buf[j] = Scalar[DTYPE]((i + 1) + (j % 7))
+            host_buf.unsafe_offset(j)[] = Scalar[DTYPE]((i + 1) + (j % 7))
         dev_ctxs[i].enqueue_copy(in_devs[i], host_buf)
         for j in range(nelems):
-            host_buf[j] = Scalar[DTYPE](_SPLIT_SENTINEL)
+            host_buf.unsafe_offset(j)[] = Scalar[DTYPE](_SPLIT_SENTINEL)
         dev_ctxs[i].enqueue_copy(out_devs[i], host_buf)
     for i in range(NUM_DEVICES):
         dev_ctxs[i].synchronize()
@@ -447,10 +627,10 @@ def _split_run_once(
                 expected = Scalar[DTYPE](
                     NUM_DEVICES * (NUM_DEVICES + 1) // 2 + NUM_DEVICES * (j % 7)
                 )
-            if host_buf[j] != expected:
+            if host_buf.unsafe_offset(j)[] != expected:
                 errors += 1
             if j >= start and j < start + count:
-                host_buf[j] = expected + 1
+                host_buf.unsafe_offset(j)[] = expected + 1
         dev_ctxs[i].enqueue_copy(out_devs[i], host_buf)
     for i in range(NUM_DEVICES):
         dev_ctxs[i].synchronize()
@@ -465,7 +645,7 @@ def _split_run_once(
             var expected = Scalar[DTYPE](
                 NUM_DEVICES * (NUM_DEVICES + 1) // 2 + NUM_DEVICES * (j % 7) + 1
             )
-            if host_buf[j] != expected:
+            if host_buf.unsafe_offset(j)[] != expected:
                 errors += 1
     return errors
 
@@ -549,7 +729,7 @@ def _ag_run_once(
     var counts = Array[Int, NUM_DEVICES](fill=nelems)
     for i in range(NUM_DEVICES):
         for j in range(nelems):
-            host_buf[j] = Scalar[DTYPE]((i + 1) * 16 + (j % 8))
+            host_buf.unsafe_offset(j)[] = Scalar[DTYPE]((i + 1) * 16 + (j % 8))
         dev_ctxs[i].enqueue_copy(in_devs[i], host_buf)
     comptime RawPtr = MutPointer[NoneType, MutAnyOrigin]
     var out_ptrs = Array[RawPtr, NUM_DEVICES * NUM_DEVICES](
@@ -571,7 +751,7 @@ def _ag_run_once(
             dev_ctxs[i].synchronize()
             for j in range(nelems):
                 var expected = Scalar[DTYPE]((r + 1) * 16 + (j % 8))
-                if host_buf[j] != expected:
+                if host_buf.unsafe_offset(j)[] != expected:
                     errors += 1
     return errors
 
@@ -634,7 +814,7 @@ def _aga_fill(
 ) raises:
     for i in range(NUM_DEVICES):
         for j in range(nelems):
-            host_buf[j] = _aga_value(i, j, salt)
+            host_buf.unsafe_offset(j)[] = _aga_value(i, j, salt)
         dev_ctxs[i].enqueue_copy(in_devs[i], host_buf)
         dev_ctxs[i].synchronize()
 
@@ -653,7 +833,7 @@ def _aga_check(
             dev_ctxs[i].enqueue_copy(host_buf, out_devs[i * NUM_DEVICES + r])
             dev_ctxs[i].synchronize()
             for j in range(nelems):
-                if host_buf[j] != _aga_value(r, j, salt):
+                if host_buf.unsafe_offset(j)[] != _aga_value(r, j, salt):
                     errors += 1
     return errors
 
@@ -1062,6 +1242,12 @@ def main() raises:
     _case_allreduce_1stage()
     _case_allreduce_put()
     _case_allreduce_2stage()
+    _case_allreduce_2stage_pipe()
+    comptime if is_aic200():
+        _case_allreduce_2stage_put()
+        _case_allreduce_2stage_put_pipe()
+    else:
+        print("qshmem allreduce_2stage put: aic200 only, skipped")
     _case_two_stage_split()
     _case_allgather()
     _case_allgather_alternating()

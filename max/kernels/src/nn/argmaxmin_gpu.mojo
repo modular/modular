@@ -205,11 +205,11 @@ def _argmax_block_sum(val: Float32) -> Float32:
     var sums_storage = Array[Float32, num_warps](uninitialized=True)
     var sums = sums_storage.unsafe_ptr()
     if lane_id() == 0:
-        sums[warp_id()] = warp_sum
+        sums.unsafe_offset(warp_id())[] = warp_sum
     barrier()
     var total = Float32(0)
     if thread_idx.x < ufloordiv(block_dim.x, WARP_SIZE):
-        total = sums[thread_idx.x]
+        total = sums.unsafe_offset(thread_idx.x)[]
     # Callers run this twice back-to-back; a fast warp's next write must
     # not land while warp 0 still reads this call's slots.
     barrier()
@@ -225,9 +225,9 @@ def _block_broadcast_thread0(val: Float32) -> Float32:
     var slot = Array[Float32, 1](uninitialized=True)
     var slot_ptr = slot.unsafe_ptr()
     if thread_idx.x == 0:
-        slot_ptr[0] = val
+        slot_ptr[] = val
     barrier()
-    var result = slot_ptr[0]
+    var result = slot_ptr[]
     barrier()
     return result
 

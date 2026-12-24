@@ -32,15 +32,15 @@ comptime TPC = Config.MAX_THREADS_PER_CORE
 comptime NUM_THREADS = Config.MAX_THREAD_COUNT
 
 
-def mark_threads(marks: Pointer[UInt32, MutUntrackedOrigin]):
+def mark_threads(marks: Pointer[UInt32, MutUnsafeUntrackedOrigin]):
     marks.unsafe_offset(npu_core_idx() * TPC + npu_thread_idx())[] = 1
 
 
 def copy_tile[
     LT: TensorLayout
 ](
-    src: TileTensor[DType.uint32, LT, ImmUntrackedOrigin],
-    dst: Pointer[UInt32, MutUntrackedOrigin],
+    src: TileTensor[DType.uint32, LT, ImmUnsafeUntrackedOrigin],
+    dst: Pointer[UInt32, MutUnsafeUntrackedOrigin],
 ):
     """Copies `src` row by row into `dst`, plus a tag naming its shape, so a
     wrong shape shows up in every word."""
@@ -136,7 +136,7 @@ def _check_dynamic_tile_tensor(ctx: DeviceContext) raises:
     var tile = TileTensor(
         ptr=src.unsafe_ptr()
         .unsafe_mut_cast[False]()
-        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         layout=row_major(rows, cols),
     )
     var func = ctx.compile_function[copy_tile[tile.LayoutType]]()
@@ -204,20 +204,5 @@ def main() raises:
     comptime gaps = "counted up from core 0, without gaps"
     _check_refused(ctx, Config(thread_mask=_thread_mask(0, 2 * TPC)), gaps)
     _check_refused(ctx, Config(thread_mask=_thread_mask(TPC)), gaps)
-    _check_refused(
-        ctx,
-        Config(_thread_mask(0), enable_vector_unit=False),
-        "can't disable the vector units",
-    )
-    _check_refused(
-        ctx,
-        Config(_thread_mask(0), enable_matrix_unit=False),
-        "can't disable the matrix units",
-    )
-    _check_refused(
-        ctx,
-        Config(_thread_mask(0), scratchpad_usage=1),
-        "doesn't take scratchpad usage",
-    )
     _check_grid_block_refused(ctx)
     _check_dynamic_tile_tensor(ctx)

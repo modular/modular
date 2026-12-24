@@ -28,7 +28,7 @@ from max.pipelines.lib import (
 )
 from transformers import (
     AutoTokenizer,
-    PretrainedConfig,
+    PreTrainedConfig,
     PreTrainedTokenizer,
     PreTrainedTokenizerFast,
 )
@@ -89,7 +89,7 @@ def mock_pipeline_config(
         served_model_name="echo",
         kv_cache=kv_cache_config,
     )
-    model_config._huggingface_config = PretrainedConfig()
+    model_config._huggingface_config = PreTrainedConfig()
 
     return PipelineConfig.model_construct(
         runtime=runtime,

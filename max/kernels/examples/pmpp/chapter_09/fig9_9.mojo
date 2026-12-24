@@ -24,9 +24,9 @@ comptime NUM_BINS = 256
 
 # ========================== KERNEL CODE ==========================
 def histogram_kernel(
-    image: ImmPointer[UInt8, ImmUntrackedOrigin],
-    bins: MutPointer[UInt32, MutUntrackedOrigin],
-    bins_pool: MutPointer[UInt32, MutUntrackedOrigin],
+    image: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    bins: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    bins_pool: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     width: UInt32,
     height: UInt32,
 ):
@@ -44,7 +44,7 @@ def histogram_kernel(
 
     var i = UInt32(block_idx.x) * UInt32(256) + UInt32(thread_idx.x)
     if i < width * height:
-        var b = image[Int(i)]
+        var b = image.unsafe_offset(Int(i))[]
         _ = Atomic.fetch_add(bins_priv.unsafe_offset(Int(b)), UInt32(1))
 
     barrier()
@@ -52,8 +52,10 @@ def histogram_kernel(
     # Aggregate private bins to global bins
     var b = UInt32(thread_idx.x)
     while b < NUM_BINS:
-        if bins_priv[Int(b)] > 0:
-            _ = Atomic.fetch_add(bins.unsafe_offset(Int(b)), bins_priv[Int(b)])
+        if bins_priv.unsafe_offset(Int(b))[] > 0:
+            _ = Atomic.fetch_add(
+                bins.unsafe_offset(Int(b)), bins_priv.unsafe_offset(Int(b))[]
+            )
         b += UInt32(256)
 
 
@@ -73,7 +75,7 @@ def cpu_histogram(
         height: Image height.
     """
     for i in range(Int(width * height)):
-        bins[Int(image[i])] += 1
+        bins.unsafe_offset(Int(image.unsafe_offset(i)[]))[] += 1
 
 
 def main() raises:

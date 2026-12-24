@@ -25,6 +25,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TypedDict, cast
+from unittest.mock import NonCallableMock
 
 import numpy as np
 import pytest
@@ -51,7 +52,7 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
 )
 from max.nn.legacy.layer import Module as LegacyModule
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.deepseekV41 import spec_adapters
 from max.pipelines.architectures.deepseekV41.deepseekV41 import DeepseekV41
 from max.pipelines.architectures.deepseekV41.dfly import (
@@ -67,6 +68,7 @@ from max.pipelines.architectures.deepseekV41.dfly_arch import (
 from max.pipelines.architectures.deepseekV41.dfly_spec_adapters import (
     ADAPTER,
     DFLY_ADAPTER,
+    DeepseekV41DFlyBlockTarget,
     DFlyDeepseekV41Proposer,
     V41DFlyTaps,
 )
@@ -98,11 +100,12 @@ from max.pipelines.speculative import SpeculativeConfig
 from max.pipelines.speculative.block_driver import Accepted, BlockBatch
 from max.pipelines.speculative.dfly import MTPFusion
 from max.pipelines.speculative.spec_adapters import verify_for
+from max.pipelines.speculative.spec_target import NORMALIZED_FINAL_TAP
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.realization_context import GraphRealizationContext
 from max.tensor.sharding import DeviceMapping, DeviceMesh, Replicated
 from max.tensor.tensor import realization_context
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 _TESTDATA = Path(__file__).parent / "testdata"
 
@@ -230,7 +233,7 @@ def _header(name: str, dtype: DType) -> WeightData:
 
 
 def _transform() -> WeightTransform:
-    return WeightTransform(deepseek_v41_dfly_weight_rules(PretrainedConfig()))
+    return WeightTransform(deepseek_v41_dfly_weight_rules(PreTrainedConfig()))
 
 
 def test_the_rules_bind_every_tensor_to_the_leaf_map() -> None:
@@ -416,7 +419,9 @@ def test_the_dfly_entry_reads_the_targets_own_taps() -> None:
     reads = arch.draft.target_hidden_states(
         speculative, _arch_config(dspark_layers=[37, 38, 39])
     )
-    assert reads.mode == ReturnHiddenStates.SELECTED_LAYERS
+    assert reads.tap == TapSpec(
+        (37, 38, 39), rows=LogitRows.ALL, per_device=True
+    )
     assert reads.layer_ids == (37, 38, 39)
 
 
@@ -454,6 +459,10 @@ def test_the_adapter_dispatches_dfly_and_leaves_dspark_unchanged() -> None:
     assert "dspark" not in base.by_method
     dfly = base.by_method["dfly"]
     assert dfly is DFLY_ADAPTER
+    assert dfly.per_row_verify_methods == frozenset({"dfly"})
+    # DSV's `image_token_mask` input already pins the merged extent, so the
+    # DFly adapter declares no merged-rows marker.
+    assert not dfly.merged_rows_marker_methods
     assert dfly.verify is dfly_verify
     assert dfly.block_proposer is dfly_block_proposer
     assert dfly.primary_kv == spec_adapters.WINDOW_LEAF
@@ -468,13 +477,13 @@ def test_the_registered_dfly_verify_refuses_a_payload_it_cannot_tap() -> None:
     """Through the registry, a hidden-state mode the trunk was not built
     for, and a draft config with no dfly block, are refused before any
     trunk run; the trunk's verify would refuse neither."""
-    config = _arch_config()
+    config = _arch_config(dspark_layers=[37, 38, 39])
     with pytest.raises(ValueError, match="selected layers"):
         verify_for(
             "DeepseekV41ForCausalLM",
             cast("LegacyModule", SimpleNamespace()),
             None,
-            ReturnHiddenStates.ALL_NORMALIZED,
+            NORMALIZED_FINAL_TAP,
             config,
             "dfly",
         )
@@ -483,10 +492,84 @@ def test_the_registered_dfly_verify_refuses_a_payload_it_cannot_tap() -> None:
             "DeepseekV41ForCausalLM",
             cast("LegacyModule", SimpleNamespace()),
             None,
-            ReturnHiddenStates.SELECTED_LAYERS,
+            TapSpec((37, 38, 39), rows=LogitRows.ALL, per_device=True),
             replace(config, dfly=None),
             "dfly",
         )
+
+
+def _dfly_verify_target(
+    layers: tuple[int, ...] = _DRAFT_LAYERS,
+) -> NonCallableMock:
+    target = NonCallableMock(spec=DeepseekV41)
+    target.layers = [
+        SimpleNamespace(
+            layer_id=layer,
+            group="full_r1_cand",
+            compress_ratio=1,
+            plan=SimpleNamespace(comp=0, slots=[0]),
+        )
+        for layer in layers
+    ]
+    target.decoder_start = 0
+    target.dp = 1
+    target.kv_params = None
+    return target
+
+
+def test_the_registered_dfly_verify_accepts_the_trunk_tap_beside_kv_layers() -> (
+    None
+):
+    """The trunk tap names the target's DSpark layers, not its KV layers."""
+    config = _arch_config(dspark_layers=[37, 38, 39])
+    assert config.dfly is not None
+    assert tuple(config.dfly.target_kv_layers) == _DRAFT_LAYERS
+    assert deepseekV41_dfly_draft_arch.draft is not None
+    tap = deepseekV41_dfly_draft_arch.draft.target_hidden_states(
+        SpeculativeConfig(speculative_method="dfly"), config
+    ).tap
+    target = _dfly_verify_target()
+    verify_fn = verify_for(
+        "DeepseekV41ForCausalLM",
+        target,
+        None,
+        tap,
+        config,
+        "dfly",
+    )
+    assert isinstance(verify_fn, DeepseekV41DFlyBlockTarget)
+
+
+def test_the_registered_dfly_verify_refuses_a_foreign_or_reversed_tap() -> None:
+    config = _arch_config(dspark_layers=[37, 38, 39])
+    target = _dfly_verify_target()
+    for layers in (_DRAFT_LAYERS, (39, 38, 37)):
+        with pytest.raises(ValueError, match="selected layers"):
+            verify_for(
+                "DeepseekV41ForCausalLM",
+                target,
+                None,
+                TapSpec(layers, rows=LogitRows.ALL, per_device=True),
+                config,
+                "dfly",
+            )
+
+
+def test_a_direct_dfly_pairing_without_dspark_layers_takes_paired_layers() -> (
+    None
+):
+    """A direct DFly2 pairing with no DSpark ids taps the paired layers."""
+    config = _arch_config()
+    target = _dfly_verify_target()
+    verify_fn = verify_for(
+        "DeepseekV41ForCausalLM",
+        target,
+        None,
+        TapSpec(_DRAFT_LAYERS, rows=LogitRows.ALL, per_device=True),
+        config,
+        "dfly",
+    )
+    assert isinstance(verify_fn, DeepseekV41DFlyBlockTarget)
 
 
 class _RecordingDrafter:
@@ -749,6 +832,36 @@ def test_configure_dfly_draft_narrows_the_card_config() -> None:
     assert config.rope == rope(_ROPE_DIM)
     assert config.num_hidden_layers == len(config.dfly.target_kv_layers)
     assert config.dtype == DType.bfloat16
+
+
+def test_the_registered_dfly_declares_the_final_tap_without_dspark_layers() -> (
+    None
+):
+    """A registered draft with no DSpark ids declares the final normalized
+    tap, and the verify accepts it."""
+    pipeline, kv, state = _configure_fixture()
+    config = cast(
+        "DeepseekV41DFlyDraftArchConfig",
+        configure_dfly_draft(_load_context(pipeline, kv), state),
+    )
+    assert config.dfly is not None
+    assert config.target_layer_ids == []
+    arch = deepseekV41_dfly_draft_arch
+    assert arch.draft is not None
+    reads = arch.draft.target_hidden_states(
+        SpeculativeConfig(speculative_method="dfly"), config
+    )
+    assert reads.layer_ids == ()
+    assert reads.tap == NORMALIZED_FINAL_TAP
+    verify_fn = verify_for(
+        "DeepseekV41ForCausalLM",
+        _dfly_verify_target(tuple(config.dfly.target_kv_layers)),
+        None,
+        reads.tap,
+        config,
+        "dfly",
+    )
+    assert isinstance(verify_fn, DeepseekV41DFlyBlockTarget)
 
 
 def test_configure_dfly_draft_refuses_each_missing_input() -> None:

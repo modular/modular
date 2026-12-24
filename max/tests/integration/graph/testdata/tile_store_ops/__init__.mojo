@@ -89,8 +89,10 @@ struct _NaiveRMSNormTileAdapter[
         Idx[Self.tile_shape[0]], Idx[Self.tile_shape[1]]
     )
 
-    var input: TileTensor[Self.dtype, Self.InLayout, ImmUntrackedOrigin]
-    var gamma: TileTensor[Self.dtype, Self.GammaLayout, ImmUntrackedOrigin]
+    var input: TileTensor[Self.dtype, Self.InLayout, ImmUnsafeUntrackedOrigin]
+    var gamma: TileTensor[
+        Self.dtype, Self.GammaLayout, ImmUnsafeUntrackedOrigin
+    ]
     var n_dim: Int
     var epsilon: Float32
     var weight_offset: Scalar[Self.dtype]
@@ -167,14 +169,18 @@ def _rms_norm_tile_sm100_kernel[
     tile_shape: IndexList[2],
 ](
     output: OutHost.device_type,
-    input: TileTensor[dtype, InLayout, ImmUntrackedOrigin],
-    gamma: TileTensor[dtype, GammaLayout, ImmUntrackedOrigin],
+    input: TileTensor[dtype, InLayout, ImmUnsafeUntrackedOrigin],
+    gamma: TileTensor[dtype, GammaLayout, ImmUnsafeUntrackedOrigin],
     n_dim_dev: Int64,
     epsilon: Float32,
     weight_offset: Scalar[dtype],
 ):
     comptime assert conforms_to(
-        OutHost.device_type, _LegacyTileStorable & TrivialRegisterPassable
+        OutHost.device_type,
+        _LegacyTileStorable
+        & Deinitable
+        & ImplicitlyCopyable
+        & RegisterPassable,
     ), "the output's device value must be _LegacyTileStorable"
     var adapter = _NaiveRMSNormTileAdapter[tile_shape=tile_shape](
         input,

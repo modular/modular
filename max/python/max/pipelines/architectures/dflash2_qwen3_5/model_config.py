@@ -32,12 +32,12 @@ from max.graph import DeviceRef
 from max.graph.quantization import QuantizationConfig, QuantizationEncoding
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParams
+from max.nn.legacy.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.legacy.rotary_embedding import (
     Llama3RotaryEmbedding,
     LongRoPERotaryEmbedding,
     RotaryEmbedding,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.quant_config import QuantConfig
 from max.nn.rope_scaling import Llama3RopeScalingParams, LongRoPEScalingParams
 from max.pipelines.kv_cache import cache_dtype_for_encoding
@@ -64,7 +64,7 @@ from max.pipelines.modeling.config_enums import (
 )
 from max.pipelines.speculative._dflash import parse_dflash_draft_hf_config
 from max.pipelines.weights import gptq_quant_config
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 __all__ = [
@@ -78,7 +78,7 @@ __all__ = [
 ]
 
 
-def draft_cache_window(huggingface_config: AutoConfig) -> int | None:
+def draft_cache_window(huggingface_config: PreTrainedConfig) -> int | None:
     """Returns the window the draft's KV cache keeps.
 
     That is the checkpoint's ``sliding_window`` when every layer's mask
@@ -192,7 +192,7 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
     @staticmethod
     def calculate_attention_multiplier(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
     ) -> float:
         """The attention multiplier is a scalar that scales the attention scores.
 
@@ -217,7 +217,7 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -250,7 +250,7 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """The checkpoint's hidden layer count."""
         return huggingface_config.num_hidden_layers
 
@@ -282,7 +282,7 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig | None = None,
         *,
         max_seq_len: int,
@@ -417,7 +417,7 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: dict[str, WeightData],
         return_logits: ReturnLogits,
         return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,

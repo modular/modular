@@ -122,7 +122,7 @@ def _bar(thread_id: UInt32):
     sync_threads[Int(FA_THREAD_MASK_SB), long_pause=False](thread_id)
 
 
-def exchange_probe_kernel(rec: MutPointer[UInt32, MutUntrackedOrigin]):
+def exchange_probe_kernel(rec: MutPointer[UInt32, MutUnsafeUntrackedOrigin]):
     var core_id = Int(npu_core_idx())
     var thread_id = UInt32(npu_thread_idx())
     var tid = Int(thread_id)
@@ -145,10 +145,10 @@ def exchange_probe_kernel(rec: MutPointer[UInt32, MutUntrackedOrigin]):
     var dstoff = vtcm.alloc[UInt32, alignment=8](1)
     if is_dma:
         for c in range(n_cores):
-            mc_offsets[c] = Pointer[
+            mc_offsets.unsafe_offset(c)[] = Pointer[
                 UInt32, MutUnsafeAnyOrigin
             ].unsafe_dangling()
-        dstoff[0] = UInt32(Int(peer) - vtcm_origin)
+        dstoff[] = UInt32(Int(peer) - vtcm_origin)
 
     var bad_by_size = SIMD[DType.uint32, 8](0)
     var status = UInt32(0)
@@ -168,7 +168,7 @@ def exchange_probe_kernel(rec: MutPointer[UInt32, MutUntrackedOrigin]):
             if is_dma and words > 0:
                 if in_tree and not is_recv:
                     var dest = core_id | bit
-                    mc_offsets[dest] = dstoff
+                    mc_offsets.unsafe_offset(dest)[] = dstoff
                     status |= qshim_multicast_xfer(
                         thread_id,
                         own.unsafe_bitcast[UInt8](),
@@ -192,13 +192,13 @@ def exchange_probe_kernel(rec: MutPointer[UInt32, MutUntrackedOrigin]):
         _bar(thread_id)
 
     if thread_id == 0:
-        rec[core_id * REC_WORDS + 0] = UInt32(core_id)
-        rec[core_id * REC_WORDS + 4] = UInt32(n_cores)
-        rec[core_id * REC_WORDS + 7] = MAGIC
+        rec.unsafe_offset(core_id * REC_WORDS + 0)[] = UInt32(core_id)
+        rec.unsafe_offset(core_id * REC_WORDS + 4)[] = UInt32(n_cores)
+        rec.unsafe_offset(core_id * REC_WORDS + 7)[] = MAGIC
         for i in range(N_SIZES):
-            rec[core_id * REC_WORDS + 8 + i] = bad_by_size[i]
+            rec.unsafe_offset(core_id * REC_WORDS + 8 + i)[] = bad_by_size[i]
     if is_dma:
-        rec[core_id * REC_WORDS + 5] = status
+        rec.unsafe_offset(core_id * REC_WORDS + 5)[] = status
 
 
 def main() raises:

@@ -501,7 +501,7 @@ computeStructFieldOffset(ArrayRef<Type> fieldTypes, int64_t fieldIndex,
     std::optional<int64_t> curFieldAlign =
         DataLayoutInterface::getTypeABIAlign(target, fieldTypes[i]);
     std::optional<int64_t> curFieldSize =
-        getStructFieldSize(target, fieldTypes[i]);
+        DataLayoutInterface::getTypeAllocSize(target, fieldTypes[i]);
     if (!curFieldAlign || !curFieldSize) {
       emitError("could not determine size or alignment for field type");
       return failure();
@@ -693,8 +693,8 @@ FailureOr<TypedAttr> GetNumAnnotationsAttr::evaluateWithContext(
   if (failed(annotationsOr))
     return failure();
 
-  return TypedAttr(SIMDAttr::get(
-      annotationsOr->size(), SIMDType::get(getContext(), 1, KGENDType::index)));
+  return TypedAttr(
+      SIMDAttr::getScalarIndex(getContext(), annotationsOr->size()));
 }
 
 FailureOr<TypedAttr> StructFieldNamesAttr::evaluateWithContext(
@@ -894,6 +894,72 @@ FailureOr<TypedAttr> StructFieldTypeByNameAttr::evaluateWithContext(
                           result = evaluator.getReboundAttribute(fieldType);
                         });
   return result;
+}
+
+/// Resolve the field in declaration order. Both queries need the generator,
+/// not a concrete layout: for `S[n]` with `var x = Self.n + 1`, the declaration
+/// supplies the expression and `S[41]` supplies the binding for `n`.
+template <typename AttrT>
+static FailureOr<TypedAttr>
+evaluateFieldDefault(AttrT attr, ParameterEvaluationContext &context) {
+  auto index = dyn_cast<IntegerAttr>(attr.getFieldIndex());
+  if (!index)
+    return failure();
+  int64_t fieldIndex = index.getInt();
+  if (fieldIndex < 0) {
+    context.emitMaterializationError("struct field index " + Twine(fieldIndex) +
+                                     " is out of bounds");
+    return failure();
+  }
+
+  auto resolved =
+      context.resolveStructOp(attr.getTypeValue(), /*acceptAsync=*/false);
+  if (failed(resolved)) {
+    context.emitMaterializationError(AttrT::getMnemonic() +
+                                     " requires a struct type");
+    return failure();
+  }
+
+  if constexpr (std::is_same_v<AttrT, StructFieldHasDefaultAttr>) {
+    auto present = context.hasStructFieldDefault(*resolved, fieldIndex);
+    if (failed(present))
+      return failure();
+    return TypedAttr(BoolAttr::get(attr.getContext(), *present));
+  } else {
+    auto value = context.resolveStructFieldDefault(*resolved, fieldIndex);
+    if (failed(value))
+      return failure();
+    if (!*value) {
+      context.emitMaterializationError("struct field has no declared default");
+      return failure();
+    }
+
+    TypedAttr rebound;
+    context.withEvaluator(resolved->decl.getInputParams(),
+                          resolved->paramValues,
+                          [&](ParameterEvaluator &evaluator) {
+                            rebound = evaluator.getReboundAttribute(*value);
+                          });
+    // A nested evaluation can request an async retry even though looking up
+    // the struct declaration itself does not require one.
+    if (!rebound)
+      return TypedAttr();
+    // For `var x: Int = 42`, the initializer can preserve the `Int` alias
+    // while the reflected field type uses its underlying type.
+    return ParamOperatorAttr::getRebind(rebound, attr.getType());
+  }
+}
+
+/// Fold to an i1 based on the declaration, without resolving the initializer.
+FailureOr<TypedAttr> StructFieldHasDefaultAttr::evaluateWithContext(
+    ParameterEvaluationContext &context) const {
+  return evaluateFieldDefault(*this, context);
+}
+
+/// Fold to the initializer bound to the queried struct's parameters.
+FailureOr<TypedAttr> StructFieldDefaultAttr::evaluateWithContext(
+    ParameterEvaluationContext &context) const {
+  return evaluateFieldDefault(*this, context);
 }
 
 FailureOr<TypedAttr> StructFieldOffsetByIndexAttr::evaluateWithContext(

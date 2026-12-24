@@ -30,7 +30,11 @@ def vec_func[
     var tid = global_idx.x
     if tid >= len:
         return
-    output[tid] = in0[tid] + in1[tid] + Float32(supplement)
+    output.unsafe_offset(tid)[] = (
+        in0.unsafe_offset(tid)[]
+        + in1.unsafe_offset(tid)[]
+        + Float32(supplement)
+    )
 
 
 def test(ctx: DeviceContext) raises:

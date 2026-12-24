@@ -79,6 +79,17 @@ typedef M_driver_status_t (*M_driver_device_get_func_ptr_t)(
  * - "max_contexts_per_device": write an `int64_t`, the most contexts the device
  *   can hold at once; `M_driver_context_create` fails past it. Optional;
  *   without it, callers assume no fixed limit.
+ * - "uuid": write 16 bytes, the vendor's device UUID (under MIG, the
+ *   instance's). Optional; a device without one omits it.
+ * - "runtime_suballocation": write an `int64_t`, 1 when the runtime should
+ *   allocate large regions from the plugin and place its own buffers inside
+ *   them. Optional; without it, or with 0, the runtime allocates each buffer
+ *   from the plugin.
+ * - "allocation_alignment": write a `uint64_t`, a power of two: the start
+ *   alignment in bytes that a sub-allocator gives every block so the device
+ *   can use it for any access. Required from a plugin that reports
+ *   "runtime_suballocation"; the runtime reads it from no other plugin, and
+ *   rejects a value that is not a power of two.
  */
 #define M_DRIVER_DEVICE_PROPERTY_MAX_LEN 256
 #define M_DRIVER_DEVICE_PROPERTY_DLPACK_DEVICE "dlpack_device"
@@ -90,6 +101,9 @@ typedef M_driver_status_t (*M_driver_device_get_func_ptr_t)(
 #define M_DRIVER_DEVICE_PROPERTY_MAX_QUEUES_PER_CONTEXT "max_queues_per_context"
 #define M_DRIVER_DEVICE_PROPERTY_MAX_CONTEXTS_PER_DEVICE                       \
   "max_contexts_per_device"
+#define M_DRIVER_DEVICE_PROPERTY_UUID "uuid"
+#define M_DRIVER_DEVICE_PROPERTY_RUNTIME_SUBALLOCATION "runtime_suballocation"
+#define M_DRIVER_DEVICE_PROPERTY_ALLOCATION_ALIGNMENT "allocation_alignment"
 
 /**
  * Retrieve an integer-valued property of a device, as 64-bit integer.

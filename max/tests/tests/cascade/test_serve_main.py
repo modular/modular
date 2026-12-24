@@ -35,7 +35,7 @@ from max.experimental.cascade.interfaces.gen_ai import (
 )
 from max.experimental.cascade.interfaces.pipeline import CascadePipeline
 from max.experimental.cascade.pipelines.legacy_serve import LegacyServePipeline
-from max.experimental.cascade.serve import main
+from max.experimental.cascade.serve import all_routes, main
 from max.experimental.cascade.serve.all_routes import build_router
 from max.experimental.cascade.serve.cascade_fastapi import CascadeFastAPI
 from max.pipelines.lib import PipelineArgs
@@ -660,3 +660,99 @@ async def test_build_router_mounts_multimodal_routes_by_default() -> None:
     assert "/v1/chat/completions" in paths
     assert "/v1/completions" in paths
     assert "/v1/responses" in paths
+
+
+class _MachModel:
+    """Stands in for the Mach model worker's proxy."""
+
+    def __init__(self, exposition: str) -> None:
+        self.exposition = exposition
+
+    async def engine_metrics(self) -> str:
+        return self.exposition
+
+
+class _MachPipeline(_NoOutputPipeline):
+    def __init__(self, exposition: str) -> None:
+        self.model = _MachModel(exposition)
+
+
+_FRONTEND_EXPOSITION = """\
+# HELP max_itl_milliseconds The client's chunk gap.
+# TYPE max_itl_milliseconds histogram
+max_itl_milliseconds_count 1
+"""
+
+_ENGINE_EXPOSITION = """\
+# HELP max_itl_milliseconds The engine's step gap.
+# TYPE max_itl_milliseconds histogram
+max_itl_milliseconds_count 99
+# TYPE max_scheduler_num_requests_queued gauge
+max_scheduler_num_requests_queued 3
+"""
+
+
+@pytest.mark.asyncio
+async def test_metrics_add_the_engines_families_and_keep_the_frontends_copies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def urlopen(*args: object, **kwargs: object) -> None:
+        raise AssertionError("the Mach path scrapes no metrics port")
+
+    monkeypatch.setattr(all_routes.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(
+        all_routes, "generate_latest", lambda: _FRONTEND_EXPOSITION.encode()
+    )
+    app = CascadeFastAPI()
+    async with LocalRuntime() as runtime:
+        app.include_router(
+            await build_router(
+                _MachPipeline(_ENGINE_EXPOSITION), runtime, settings=Settings()
+            )
+        )
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get("/metrics")
+
+    assert response.status_code == 200
+    assert response.text == (
+        _FRONTEND_EXPOSITION
+        + "# TYPE max_scheduler_num_requests_queued gauge\n"
+        "max_scheduler_num_requests_queued 3\n"
+    )
+
+
+class _BrokenMachModel:
+    async def engine_metrics(self) -> str:
+        raise RuntimeError("the Mach engine installed no meter provider")
+
+
+class _BrokenMachPipeline(_NoOutputPipeline):
+    def __init__(self) -> None:
+        self.model = _BrokenMachModel()
+
+
+@pytest.mark.asyncio
+async def test_metrics_fail_the_scrape_when_the_engine_cannot_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        all_routes, "generate_latest", lambda: _FRONTEND_EXPOSITION.encode()
+    )
+    app = CascadeFastAPI()
+    async with LocalRuntime() as runtime:
+        app.include_router(
+            await build_router(
+                _BrokenMachPipeline(), runtime, settings=Settings()
+            )
+        )
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://test",
+    ) as client:
+        response = await client.get("/metrics")
+
+    # A scrape without the engine's families reads as an idle engine, so the
+    # scrape fails and Prometheus marks the target down.
+    assert response.status_code == 500

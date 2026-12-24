@@ -62,7 +62,10 @@ from ..softmax.only_softmax import OnlineState
 from qaic_max.sync import sync_threads
 from ..utils import read_cycle_counter, DRAGONFLY_NUM_CORES
 from qaic_max.dma import DMAOps
-
+from ..kv_cache.deferred import (
+    NoPageMap,
+    PageMap,
+)
 
 # HMX crouton geometry shared by both dense and ragged kernels.
 comptime BM: Int = 32
@@ -281,7 +284,14 @@ def _make_q1_ctx[
 # struct supplies the per-tile (block_id, row_in_page) walk via lookup_table.
 # Used only when `paged=True` is passed to _fa_per_tile_body; defaults to a
 # zeroed instance under flat-cache callers.
-struct PagedTileMeta(Copyable, Movable):
+#
+# In deferred-KV mode (`MapT` = a `KVPageMap`) the load thread's map supplies
+# each block's mapped VA, and the K/V bases' in-block byte offsets (layer +
+# kv head) ride in the struct as plain Ints: the bases themselves stay
+# dangling, so no pointer ever carries a bare offset. Pointer mode takes
+# `MapT` = `NoPageMap` and leaves both offsets at 0, because its bases are
+# real pointers that already hold the in-block offset.
+struct PagedTileMeta[MapT: PageMap = NoPageMap](Copyable, Movable):
     @__allow_legacy_any_origin_fields
     var lookup_table_vtcm: Pointer[UInt32, MutUnsafeAnyOrigin]
     var max_pages_per_seq: Int
@@ -293,7 +303,16 @@ struct PagedTileMeta(Copyable, Movable):
     # Sparse (top-k) gather only: the sequence's compacted logical key rows in
     # VTCM; key slot `i` of the tile walk is logical row `sparse_rows[i]`.
     # Dangling on the dense walk.
-    var sparse_rows: ImmPointer[Int32, ImmUntrackedOrigin]
+    var sparse_rows: ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
+
+    # Deferred-KV mode only (see above). Dangling / 0 in pointer mode.
+    @__allow_legacy_any_origin_fields
+    var kv_map: Pointer[Self.MapT, MutUnsafeAnyOrigin]
+    var live_pages: Int
+
+    # Deferred-KV mode only: the K and V bases' in-block byte offsets.
+    var k_base_off_bytes: Int
+    var v_base_off_bytes: Int
 
     @inline(.always)
     def __init__(out self):
@@ -306,6 +325,10 @@ struct PagedTileMeta(Copyable, Movable):
         self.row_stride_elems = 0
         self.current_b = 0
         self.sparse_rows = .unsafe_dangling()
+        self.kv_map = Pointer[Self.MapT, MutUnsafeAnyOrigin].unsafe_dangling()
+        self.live_pages = 0
+        self.k_base_off_bytes = 0
+        self.v_base_off_bytes = 0
 
     @inline(.always)
     def __init__(
@@ -316,6 +339,12 @@ struct PagedTileMeta(Copyable, Movable):
         block_stride_elems: Int,
         row_stride_elems: Int,
         current_b: Int,
+        kv_map: Pointer[Self.MapT, MutUnsafeAnyOrigin] = Pointer[
+            Self.MapT, MutUnsafeAnyOrigin
+        ].unsafe_dangling(),
+        live_pages: Int = 0,
+        k_base_off_bytes: Int = 0,
+        v_base_off_bytes: Int = 0,
     ):
         self.lookup_table_vtcm = lookup_table_vtcm
         self.max_pages_per_seq = max_pages_per_seq
@@ -324,40 +353,72 @@ struct PagedTileMeta(Copyable, Movable):
         self.row_stride_elems = row_stride_elems
         self.current_b = current_b
         self.sparse_rows = .unsafe_dangling()
+        self.kv_map = kv_map
+        self.live_pages = live_pages
+        self.k_base_off_bytes = k_base_off_bytes
+        self.v_base_off_bytes = v_base_off_bytes
 
 
 @inline(.always)
-def _kv_dma_src_offset_bytes[
-    paged: Bool, elem_bytes: Int
-](pi_start: Int, kv_row_stride_elems: Int, paged_meta: PagedTileMeta,) -> Int:
-    """BYTE offset to add to a byte-typed K/V base to reach KV row `pi_start`.
+def _kv_dma_src[
+    paged: Bool,
+    elem_bytes: Int,
+    MapT: PageMap = NoPageMap,
+](
+    kv_base: Pointer[UInt8, MutUnsafeAnyOrigin],
+    base_off_bytes: Int,
+    pi_start: Int,
+    kv_row_stride_elems: Int,
+    paged_meta: PagedTileMeta[MapT],
+) -> Pointer[UInt8, MutUnsafeAnyOrigin]:
+    """The DMA source of KV row `pi_start` from a byte-typed K or V base.
 
-    Flat (paged=False): contiguous HSD-ragged layout, offset = pi_start * row stride.
-    Paged (paged=True): rank-6 paged-block layout, offset walks lookup_table to
-    find the block and the in-page row. Requires `page_size % BN == 0` so any
-    BN-aligned tile lies entirely within one page (single DMA, no straddle).
+    Flat (paged=False): the base offset by the row's bytes, and
+    `base_off_bytes` is 0. Paged, pointer mode (`MapT` = `NoPageMap`): the
+    base offset by the block's and the in-page row's bytes, and
+    `base_off_bytes` is 0, because the base already holds the in-block
+    offset. Paged, deferred mode: the base is unused and the row's address
+    is the block's mapped VA plus `base_off_bytes` and the in-page row's
+    bytes, so no pointer ever carries a bare offset.
 
-    Every stride in `PagedTileMeta` counts ELEMENTS, so the conversion to bytes
-    is applied here, once, rather than at each of the thirteen call sites.
-    `elem_bytes` is the KV cache's element size (1 for int8/fp8, 2 for fp16) and
-    is comptime, so the multiply folds. Returning bytes is what makes the unit
-    unambiguous at the call site: adding an ELEMENT offset to a byte-typed base
-    is correct only for a one-byte cache and silently halves the stride on
-    fp16, which is a wrong-numbers bug with no crash.
+    Every stride in `PagedTileMeta` counts ELEMENTS, so the conversion to
+    bytes is applied here, once, rather than at each call site.
+    `elem_bytes` is the KV cache's element size (1 for int8/fp8, 2 for fp16)
+    and is comptime, so the multiply folds.
     """
     comptime if paged:
         var page_idx, row_in_page = divmod(pi_start, paged_meta.page_size)
         var block_id = Int(
-            paged_meta.lookup_table_vtcm[
+            paged_meta.lookup_table_vtcm.unsafe_offset(
                 paged_meta.current_b * paged_meta.max_pages_per_seq + page_idx
-            ]
+            )[]
         )
-        return (
-            block_id * paged_meta.block_stride_elems
-            + row_in_page * paged_meta.row_stride_elems
-        ) * elem_bytes
+        comptime if MapT != NoPageMap:
+            var va = paged_meta.kv_map[].address(
+                block_id,
+                paged_meta.lookup_table_vtcm.unsafe_offset(
+                    paged_meta.current_b * paged_meta.max_pages_per_seq
+                ),
+                page_idx,
+                paged_meta.live_pages,
+            )
+            return Pointer[UInt8, MutUnsafeAnyOrigin](
+                unsafe_from_address=va
+                + base_off_bytes
+                + row_in_page * paged_meta.row_stride_elems * elem_bytes
+            )
+        else:
+            return kv_base.unsafe_offset(
+                (
+                    block_id * paged_meta.block_stride_elems
+                    + row_in_page * paged_meta.row_stride_elems
+                )
+                * elem_bytes
+            )
     else:
-        return pi_start * kv_row_stride_elems * elem_bytes
+        return kv_base.unsafe_offset(
+            pi_start * kv_row_stride_elems * elem_bytes
+        )
 
 
 # Sparse (block-selected) decode, as the MiniMax M3 indexer feeds it. A query
@@ -379,19 +440,76 @@ comptime SPARSE_BLOCK_TOKENS: Int = 128
 
 # Query rows (one record per KV head and row) the sparse decode kernels keep in
 # VTCM: room for 32 requests of 5 draft tokens plus margin. A launch with more
-# rows aborts (`_sparse_launch_fatal`) instead of dropping work.
+# rows aborts (`_launch_fatal`) instead of dropping work.
 comptime SPARSE_MAX_QUERY_ROWS: Int = 256
 
 
 @inline(.always)
-def _sparse_launch_fatal[message: StaticString]():
+def _launch_fatal[message: StaticString]():
     """Aborts the launch with `message`.
 
     A device kernel cannot raise, and a silent early return leaves the output
-    unwritten, so an unsupported sparse launch ends the command buffer with a
-    FATAL log the host reports as a failed launch.
+    unwritten, so a launch the body cannot run -- an unsupported sparse walk,
+    or a batch or page table past the VTCM caps -- ends the command buffer
+    with a FATAL log the host reports as a failed launch.
     """
     qshim_log(LOG_MASK_FATAL, message.unsafe_ptr())
+
+
+# Host-side comptime caps on the paged bodies' VTCM scratch: the q_offsets and
+# cache_lengths copies hold max_batch entries and the lookup-table copy holds
+# the product, 32 x 1024 x 4 bytes = 128 KiB.
+comptime _FA_PAGED_MAX_BATCH: Int = 32
+comptime _FA_PAGED_MAX_LUT_PAGES_PER_SEQ: Int = 1024
+comptime _FA_PAGED_MAX_LUT_ENTRIES: Int = (
+    _FA_PAGED_MAX_BATCH * _FA_PAGED_MAX_LUT_PAGES_PER_SEQ
+)
+
+
+@inline(.always)
+def fa_paged_table_fits(
+    batch_size: Int,
+    max_pages_per_seq: Int,
+    max_batch: Int = _FA_PAGED_MAX_BATCH,
+    max_lut_pages_per_seq: Int = _FA_PAGED_MAX_LUT_PAGES_PER_SEQ,
+) -> Bool:
+    """Returns whether a paged body's VTCM copies hold a launch.
+
+    The batch must stay under the batch cap and the batch x table width
+    product under the lookup-table copy's total. A width of 0 checks the
+    batch cap alone, for a walk that reads no page table.
+    """
+    return (
+        batch_size <= max_batch
+        and batch_size * max_pages_per_seq <= max_batch * max_lut_pages_per_seq
+    )
+
+
+@inline(.always)
+def check_fa_paged_table(
+    op: StaticString, batch_size: Int, max_pages_per_seq: Int
+) raises:
+    """Raises unless the paged bodies can run `op`'s launch.
+
+    Covers both caps `fa_paged_table_fits` checks: the batch alone, and the
+    batch x table width product against the VTCM table copy's total. Every
+    host dispatcher of a paged attention op calls this, so an oversized
+    launch fails before it reaches a device body.
+    """
+    if batch_size > _FA_PAGED_MAX_BATCH:
+        raise Error(
+            op, ": batch ", batch_size, " exceeds ", _FA_PAGED_MAX_BATCH
+        )
+    if batch_size * max_pages_per_seq > _FA_PAGED_MAX_LUT_ENTRIES:
+        raise Error(
+            op,
+            ": batch ",
+            batch_size,
+            " x ",
+            max_pages_per_seq,
+            " pages per sequence exceeds ",
+            _FA_PAGED_MAX_LUT_ENTRIES,
+        )
 
 
 # Start position given to the tile of an unselected (-1) list slot: beyond any
@@ -410,7 +528,7 @@ def _sparse_block_id(
     sparse: Pointer[UInt32, MutUnsafeAnyOrigin], slot: Int
 ) -> Int:
     """Logical block id in slot `slot` of a record (-1 if unselected)."""
-    return Int(sparse[slot])
+    return Int(sparse.unsafe_offset(slot)[])
 
 
 @inline(.always)
@@ -421,7 +539,7 @@ def _sparse_ids_in_sequence[
 
     `sequence_blocks` is the request's whole length in blocks. A block past it
     has no page, so an indexer that names one is wrong and the launch aborts
-    (`_sparse_launch_fatal`). Ids are compared unsigned, as in
+    (`_launch_fatal`). Ids are compared unsigned, as in
     `_sparse_live_block_count`. A block that is inside the request but past a
     draft token's own position is not an error: it is masked by key position.
     Duplicate ids are not checked: msa_1q defines only -1 (its indexer emits
@@ -430,7 +548,7 @@ def _sparse_ids_in_sequence[
     """
     var blocks = UInt32(sequence_blocks)
     for slot in range(selected_block_count):
-        var block_id = sparse[slot]
+        var block_id = sparse.unsafe_offset(slot)[]
         if block_id != 0xFFFFFFFF and block_id >= blocks:
             return False
     return True
@@ -485,7 +603,7 @@ def _sparse_live_block_count[
     """
     var live = UInt32(live_blocks)
     var count = selected_block_count
-    while count > 0 and sparse[count - 1] >= live:
+    while count > 0 and sparse.unsafe_offset(count - 1)[] >= live:
         count -= 1
     return count
 
@@ -656,12 +774,23 @@ def _fa_bulk_load_and_convert_kv[
             var v_dst = Pointer[UInt8, MutUnsafeAnyOrigin](
                 unsafe_from_address=V_rm_addr[pi]
             )
-            var src_off = _kv_dma_src_offset_bytes[paged, elem_bytes=DT_BYTES](
-                pi_start, kv_row_stride_elems, paged_meta
+            var k_src = _kv_dma_src[paged, elem_bytes=DT_BYTES](
+                k_head_ddr.unsafe_bitcast[UInt8](),
+                paged_meta.k_base_off_bytes,
+                pi_start,
+                kv_row_stride_elems,
+                paged_meta,
+            )
+            var v_src = _kv_dma_src[paged, elem_bytes=DT_BYTES](
+                v_head_ddr.unsafe_bitcast[UInt8](),
+                paged_meta.v_base_off_bytes,
+                pi_start,
+                kv_row_stride_elems,
+                paged_meta,
             )
             K_handles[pi] = DMAOps.submit_2d_unsafe(
                 thread_id,
-                k_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(src_off),
+                k_src,
                 k_dst,
                 UInt32(pi_rows),
                 UInt32(D * DT_BYTES),
@@ -672,7 +801,7 @@ def _fa_bulk_load_and_convert_kv[
             )
             V_handles[pi] = DMAOps.submit_2d_unsafe(
                 thread_id,
-                v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(src_off),
+                v_src,
                 v_dst,
                 UInt32(pi_rows),
                 UInt32(D * DT_BYTES),
@@ -754,14 +883,23 @@ def _fa_bulk_load_and_convert_kv[
                     var v_dst_n = Pointer[UInt8, MutUnsafeAnyOrigin](
                         unsafe_from_address=V_rm_addr[next_stage]
                     )
-                    var src_off = _kv_dma_src_offset_bytes[
-                        paged, elem_bytes=DT_BYTES
-                    ](next_start, kv_row_stride_elems, paged_meta)
+                    var k_src_n = _kv_dma_src[paged, elem_bytes=DT_BYTES](
+                        k_head_ddr.unsafe_bitcast[UInt8](),
+                        paged_meta.k_base_off_bytes,
+                        next_start,
+                        kv_row_stride_elems,
+                        paged_meta,
+                    )
+                    var v_src_n = _kv_dma_src[paged, elem_bytes=DT_BYTES](
+                        v_head_ddr.unsafe_bitcast[UInt8](),
+                        paged_meta.v_base_off_bytes,
+                        next_start,
+                        kv_row_stride_elems,
+                        paged_meta,
+                    )
                     K_handles[next_stage] = DMAOps.submit_2d_unsafe(
                         thread_id,
-                        k_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(
-                            src_off
-                        ),
+                        k_src_n,
                         k_dst_n,
                         UInt32(next_rows),
                         UInt32(D * DT_BYTES),
@@ -772,9 +910,7 @@ def _fa_bulk_load_and_convert_kv[
                     )
                     V_handles[next_stage] = DMAOps.submit_2d_unsafe(
                         thread_id,
-                        v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(
-                            src_off
-                        ),
+                        v_src_n,
                         v_dst_n,
                         UInt32(next_rows),
                         UInt32(D * DT_BYTES),
@@ -920,7 +1056,7 @@ def _softmax[
         # profile bench output.
         comptime if instrumented and q == 0:
             if thread_id == 0:
-                tile_ts_buf[kvi * 16 + 7] = read_cycle_counter()
+                tile_ts_buf.unsafe_offset(kvi * 16 + 7)[] = read_cycle_counter()
         sm.update_and_write_p[
             instrumented=instrumented,
             interleaved=interleaved_softmax,
@@ -945,7 +1081,7 @@ def _softmax[
     # (i.e., how much longer HMX P_prev·V_prev took to finish).
     comptime if instrumented:
         if thread_id == 0:
-            tile_ts_buf[kvi * 16 + 6] = read_cycle_counter()
+            tile_ts_buf.unsafe_offset(kvi * 16 + 6)[] = read_cycle_counter()
 
 
 @inline(.always)
@@ -1000,7 +1136,7 @@ def _load[
 
     comptime if instrumented:
         if thread_id == 0:
-            tile_ts_buf[kvi * 16 + 1] = read_cycle_counter()
+            tile_ts_buf.unsafe_offset(kvi * 16 + 1)[] = read_cycle_counter()
 
     if is_hvx and kv_rows < _BN:
 
@@ -1051,7 +1187,7 @@ def _load[
 
     comptime if instrumented:
         if thread_id == 0:
-            tile_ts_buf[kvi * 16 + 2] = read_cycle_counter()
+            tile_ts_buf.unsafe_offset(kvi * 16 + 2)[] = read_cycle_counter()
 
     if is_dma:
         var next_kvi = kvi + KV_PREFETCH_STAGES
@@ -1075,16 +1211,23 @@ def _load[
                 var v_dst_n = Pointer[UInt8, MutUnsafeAnyOrigin](
                     unsafe_from_address=V_rm_addr[next_stage]
                 )
-                var next_off = _kv_dma_src_offset_bytes[
-                    paged, elem_bytes=DT_BYTES
-                ](
+                var k_src_n = _kv_dma_src[paged, elem_bytes=DT_BYTES](
+                    k_head_ddr.unsafe_bitcast[UInt8](),
+                    paged_meta.k_base_off_bytes,
+                    next_start,
+                    kv_row_stride_elems,
+                    paged_meta,
+                )
+                var v_src_n = _kv_dma_src[paged, elem_bytes=DT_BYTES](
+                    v_head_ddr.unsafe_bitcast[UInt8](),
+                    paged_meta.v_base_off_bytes,
                     next_start,
                     kv_row_stride_elems,
                     paged_meta,
                 )
                 K_handles[next_stage] = DMAOps.submit_2d_unsafe(
                     thread_id,
-                    k_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(next_off),
+                    k_src_n,
                     k_dst_n,
                     UInt32(next_rows),
                     UInt32(D * DT_BYTES),
@@ -1095,7 +1238,7 @@ def _load[
                 )
                 V_handles[next_stage] = DMAOps.submit_2d_unsafe(
                     thread_id,
-                    v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(next_off),
+                    v_src_n,
                     v_dst_n,
                     UInt32(next_rows),
                     UInt32(D * DT_BYTES),
@@ -1181,9 +1324,11 @@ def _epilogue[
                     ).unsafe_bitcast[Scalar[dtype]]()
                     var one = _o_acc_one[dtype]()
                     for sp in range(p0, p1):
-                        var c_ev = SIMD[ACC, hvx_w](corr_q[2 * sp].cast[ACC]())
+                        var c_ev = SIMD[ACC, hvx_w](
+                            corr_q.unsafe_offset(2 * sp)[].cast[ACC]()
+                        )
                         var c_od = SIMD[ACC, hvx_w](
-                            corr_q[2 * sp + 1].cast[ACC]()
+                            corr_q.unsafe_offset(2 * sp + 1)[].cast[ACC]()
                         )
                         comptime for cv in range(d_col_vecs):
                             var pair_off = _crouton_pair_offset[D](2 * sp, cv)
@@ -1275,7 +1420,7 @@ def _epilogue[
             var o_acc_p = O_acc_cr_q.unsafe_bitcast[Scalar[ACC]]()
             var o_rm_p = O_rm_q.unsafe_bitcast[Scalar[dtype]]()
             for r in range(r0, r1):
-                var s_sum = rs_q[r].sum[0]
+                var s_sum = rs_q.unsafe_offset(r)[].sum[0]
                 var inv = Scalar[FA_STATE_DTYPE](1) / s_sum
                 var inv_vec = SIMD[ACC, hvx_w](inv.cast[ACC]())
                 comptime for cv in range(d_col_vecs):
@@ -1526,7 +1671,7 @@ def _fa_per_tile_body[
             var r0 = Int(thread_id) * rpt
             var r1 = r0 + rpt
             for r in range(r0, r1):
-                rs_q[r] = State()
+                rs_q.unsafe_offset(r)[] = State()
             var zero_vec = SIMD[ACC, hvx_w](0)
             var o_acc_p = O_acc_cr_q.unsafe_bitcast[Scalar[ACC]]()
             for r in range(r0, r1):
@@ -1567,12 +1712,23 @@ def _fa_per_tile_body[
                 var v_dst_b = Pointer[UInt8, MutUnsafeAnyOrigin](
                     unsafe_from_address=V_rm_addr[pi]
                 )
-                var pi_off = _kv_dma_src_offset_bytes[
-                    paged, elem_bytes=DT_BYTES
-                ](pi_start, kv_row_stride_elems, paged_meta)
+                var k_src = _kv_dma_src[paged, elem_bytes=DT_BYTES](
+                    k_head_ddr.unsafe_bitcast[UInt8](),
+                    paged_meta.k_base_off_bytes,
+                    pi_start,
+                    kv_row_stride_elems,
+                    paged_meta,
+                )
+                var v_src = _kv_dma_src[paged, elem_bytes=DT_BYTES](
+                    v_head_ddr.unsafe_bitcast[UInt8](),
+                    paged_meta.v_base_off_bytes,
+                    pi_start,
+                    kv_row_stride_elems,
+                    paged_meta,
+                )
                 K_handles[pi] = DMAOps.submit_2d_unsafe(
                     thread_id,
-                    k_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(pi_off),
+                    k_src,
                     k_dst_b,
                     UInt32(pi_rows),
                     UInt32(D * DT_BYTES),
@@ -1583,7 +1739,7 @@ def _fa_per_tile_body[
                 )
                 V_handles[pi] = DMAOps.submit_2d_unsafe(
                     thread_id,
-                    v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(pi_off),
+                    v_src,
                     v_dst_b,
                     UInt32(pi_rows),
                     UInt32(D * DT_BYTES),
@@ -1612,7 +1768,7 @@ def _fa_per_tile_body[
 
         comptime if instrumented:
             if thread_id == 0:
-                tile_ts_buf[kvi * 16 + 0] = read_cycle_counter()
+                tile_ts_buf.unsafe_offset(kvi * 16 + 0)[] = read_cycle_counter()
 
         var stage = kvi % KV_RING_STAGES
         var K_cr: Pointer[UInt8, MutUnsafeAnyOrigin]
@@ -1702,8 +1858,12 @@ def _fa_per_tile_body[
                 ).unsafe_bitcast[Scalar[dtype]]()
                 var one = _o_acc_one[dtype]()
                 for sp in range(p0, p1):
-                    var c_ev = SIMD[ACC, hvx_w](corr_q[2 * sp].cast[ACC]())
-                    var c_od = SIMD[ACC, hvx_w](corr_q[2 * sp + 1].cast[ACC]())
+                    var c_ev = SIMD[ACC, hvx_w](
+                        corr_q.unsafe_offset(2 * sp)[].cast[ACC]()
+                    )
+                    var c_od = SIMD[ACC, hvx_w](
+                        corr_q.unsafe_offset(2 * sp + 1)[].cast[ACC]()
+                    )
                     comptime for cv in range(d_col_vecs):
                         var pair_off = _crouton_pair_offset[D](2 * sp, cv)
                         var sum_pair = _o_acc_add_pv(
@@ -1730,7 +1890,7 @@ def _fa_per_tile_body[
 
         comptime if instrumented:
             if thread_id == 0:
-                tile_ts_buf[kvi * 16 + 3] = read_cycle_counter()
+                tile_ts_buf.unsafe_offset(kvi * 16 + 3)[] = read_cycle_counter()
 
         var prev_sp_stage_var = (kvi - 1) % SP_STAGES
         var V_cr_prev: Pointer[UInt8, MutUnsafeAnyOrigin]
@@ -1752,7 +1912,7 @@ def _fa_per_tile_body[
             # also exposes any HMX trailing-latency between issue-done and
             # cross-thread sync visible.
             comptime if instrumented:
-                tile_ts_buf[kvi * 16 + 8] = read_cycle_counter()
+                tile_ts_buf.unsafe_offset(kvi * 16 + 8)[] = read_cycle_counter()
             # HMX-PV at iter kvi computes PV[kvi-1] into the (kvi-1)-th slot
             # of the PV_cr ring, reading P_addr[(kvi-1) % SP_STAGES].
             _mma_pv[head_dim, N_Q](
@@ -1763,7 +1923,7 @@ def _fa_per_tile_body[
                 pv_dims,
             )
             comptime if instrumented:
-                tile_ts_buf[kvi * 16 + 9] = read_cycle_counter()
+                tile_ts_buf.unsafe_offset(kvi * 16 + 9)[] = read_cycle_counter()
 
         @__llvm_metadata(`llvm.hexagon_hvx`)
         @__allow_legacy_any_origin_fields
@@ -1809,7 +1969,7 @@ def _fa_per_tile_body[
 
         comptime if instrumented:
             if thread_id == 0:
-                tile_ts_buf[kvi * 16 + 4] = read_cycle_counter()
+                tile_ts_buf.unsafe_offset(kvi * 16 + 4)[] = read_cycle_counter()
 
         # Phase C (O_acc update) is deferred to the top of the next kvi
         # iteration, where it overlaps HMX Q·K^T (HVX would otherwise be
@@ -1818,7 +1978,7 @@ def _fa_per_tile_body[
         # since Phase C is deferred out of the body).
         comptime if instrumented:
             if thread_id == 0:
-                tile_ts_buf[kvi * 16 + 5] = read_cycle_counter()
+                tile_ts_buf.unsafe_offset(kvi * 16 + 5)[] = read_cycle_counter()
 
     _epilogue[
         head_dim,

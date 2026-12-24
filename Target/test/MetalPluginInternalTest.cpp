@@ -305,7 +305,7 @@ TEST_F(MetalRegistryTest, RegisterAndUnregisterKeepIndexesInSync) {
   ASSERT_NE(host, nullptr);
 
   M_driver_memory_t registered = nullptr;
-  ASSERT_EQ(M_driver_memory_host_register(context, host, size, &registered),
+  ASSERT_EQ(M_driver_memory_host_register(context, host, size, 0, &registered),
             M_DRIVER_STATUS_SUCCESS);
   expectIndexesAgree();
   {

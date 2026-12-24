@@ -19,7 +19,7 @@ memory specifications, thread organization, and performance characteristics.
 
 
 from std.sys import CompilationTarget
-from std.sys.info import _TargetType, _accelerator_arch, _current_target
+from std.sys.info import _TargetType, _accelerator_arch
 
 
 @__doc_inline
@@ -116,7 +116,13 @@ from std._gpu.host.info import (
     _LookupTargetAccelerator,
 )
 
-from max._plugin.cuda.targets import _is_sm10x_gpu, _is_sm12x_gpu
+from max._plugin.cuda.targets import (
+    _gpc_layout_sm_total,
+    _gpc_sm_counts,
+    _is_sm10x_gpu,
+    _is_sm12x_gpu,
+    _max_resident_clusters,
+)
 
 from max._plugin._overlay import TARGETS
 
@@ -144,13 +150,12 @@ Returns:
 
 
 def get_gpu_target[
-    # TODO: Ideally this is an Optional[StaticString] but blocked by MOCO-1039
-    target_arch: StaticString = _accelerator_arch(),
+    target_arch: StaticString,
 ]() -> CompilationTarget[_mlir_value=_gpu_mlir_target[target_arch]()]:
     """Gets the GPU target information for the specified architecture.
 
     Parameters:
-        target_arch: GPU architecture name (defaults to current accelerator architecture).
+        target_arch: GPU architecture name.
 
     Returns:
         Target type information for the specified GPU architecture.
@@ -291,26 +296,3 @@ def _target_accelerator_values[
         list.extend(materialize[entry.target_accelerator_values]())
 
     return list^
-
-
-# ===----------------------------------------------------------------------=== #
-# Other
-# ===----------------------------------------------------------------------=== #
-
-
-@inline(.always)
-def _encoder_target_for[target: CompilationTarget]() -> _TargetType:
-    """Returns the target a `DeviceTypeEncoder` encodes `target`'s arguments for.
-
-    Encoded field offsets have to match the layout the device reads them with.
-
-    Parameters:
-        target: The target the arguments are encoded for.
-
-    Returns:
-        The target to compute device type layout with.
-    """
-    comptime if target.stdlib_plugin.encode_device_types_with_host_layout:
-        return _current_target()
-    else:
-        return target._mlir_value

@@ -22,7 +22,7 @@ import statistics
 import sys
 import time
 import types
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable
 from dataclasses import dataclass
 from typing import Any, TextIO
 
@@ -292,7 +292,7 @@ class BaseProgressNotifier:
         self.__next_worker_id = 0
 
     @contextlib.contextmanager
-    def worker_scope(self) -> Iterator[int]:
+    def worker_scope(self) -> Generator[int]:
         """Get an ID to use for worker-specific updates."""
         worker_id = self.__next_worker_id
         self.__next_worker_id += 1
@@ -333,7 +333,7 @@ class TrackingProgressNotifier(BaseProgressNotifier):
         )
 
     @contextlib.contextmanager
-    def worker_scope(self) -> Iterator[int]:
+    def worker_scope(self) -> Generator[int]:
         """Get an ID to use for worker-specific updates."""
         with super().worker_scope() as worker_id:
             self.__concurrency += 1

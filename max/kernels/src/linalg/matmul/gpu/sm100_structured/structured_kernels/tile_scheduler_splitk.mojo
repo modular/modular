@@ -588,6 +588,38 @@ struct TileScheduler[
     ):
         """Stores this split's accumulator to its own workspace slot.
 
+        Parameters:
+            accum_type: Accumulator dtype.
+
+        Args:
+            tmem: TMEM address of the accumulator stage.
+            workspace: Base of the fp32 workspace.
+            epilogue_thread_idx: Thread index in the epilogue warpgroup.
+            work_info: The split's work tile.
+        """
+        Self.store_partial_slot_at(
+            tmem,
+            workspace,
+            epilogue_thread_idx,
+            Int(self.output_tile_index(work_info)),
+            Int(work_info.k_start // self.k_tiles_per_split),
+            Self.MMA_N,
+        )
+
+    @inline(.always)
+    @staticmethod
+    def store_partial_slot_at[
+        accum_type: DType
+    ](
+        tmem: TmemAddress,
+        workspace: MutPointer[Scalar[accum_type], MutAnyOrigin],
+        epilogue_thread_idx: Int,
+        tile: Int,
+        split: Int,
+        valid_cols: Int,
+    ):
+        """Stores this split's accumulator to its own workspace slot.
+
         Slot `tile * num_split_k + split` holds the BM x MMA_N fp32 tile in
         16-byte pieces, piece `q * BM + row` holding columns 4q .. 4q + 3 of
         the row, so a warp's 32 rows of one piece column are contiguous.
@@ -600,12 +632,13 @@ struct TileScheduler[
             workspace: Base of the fp32 workspace.
             epilogue_thread_idx: Thread index in the epilogue warpgroup,
                 which is the accumulator row it holds.
-            work_info: The split's work tile.
+            tile: The output tile's index.
+            split: The split's index.
+            valid_cols: Accumulator columns that reach the output; pieces
+                past them are neither stored nor reduced.
         """
         comptime assert Self.BM == 128, "one accumulator row per thread"
         comptime assert Self.MMA_N % 4 == 0, "rows store in 16-byte pieces"
-        var tile = Int(self.output_tile_index(work_info))
-        var split = Int(work_info.k_start // self.k_tiles_per_split)
         var row0 = (
             tile * Self.num_split_k + split
         ) * Self.BM * Self.MMA_N + 4 * epilogue_thread_idx
@@ -622,13 +655,14 @@ struct TileScheduler[
             ](tmem.addr + UInt32(c0))
             tcgen05_load_wait()
             comptime for q in range(CH // 4):
-                workspace.unsafe_offset(row0).unsafe_offset(
-                    4 * (c0 // 4 + q) * Self.BM
-                ).unsafe_store[alignment=16](
-                    SIMD[accum_type, 4](
-                        v[4 * q], v[4 * q + 1], v[4 * q + 2], v[4 * q + 3]
+                if 4 * (c0 // 4 + q) < valid_cols:
+                    workspace.unsafe_offset(row0).unsafe_offset(
+                        4 * (c0 // 4 + q) * Self.BM
+                    ).unsafe_store[alignment=16](
+                        SIMD[accum_type, 4](
+                            v[4 * q], v[4 * q + 1], v[4 * q + 2], v[4 * q + 3]
+                        )
                     )
-                )
 
     @inline(.always)
     def reduce_slice_to_output[
@@ -648,23 +682,14 @@ struct TileScheduler[
         shape: Tuple[UInt32, UInt32],
     ):
         """Publishes this split's slot, waits for the tile's other splits and
-        writes slice `split` of the summed tile to C.
-
-        The tile's 16-byte pieces are cut into `num_split_k` slices, one per
-        split. Every split sums its slice over all the tile's slots in split
-        order, so the output does not depend on which split finished first,
-        and the reduction is spread over the tile's CTAs. The tile's counter
-        word counts arrivals in its low half and finished readers in its
-        high half; the last reader resets it, so it is zero again for the
-        next launch on this tile.
+        writes slice `split` of the summed tile to C; see `reduce_slice_at`.
 
         Parameters:
             accum_type: Accumulator dtype (inferred).
             c_type: Output dtype (inferred).
-            transpose_c: Whether the kernel computes C transposed (swapped
-                A and B): accumulator rows are then output columns.
-            pieces_per_batch: Pieces per thread whose loads from every slot
-                are in flight together; bounds the registers held.
+            transpose_c: Whether the kernel computes C transposed.
+            pieces_per_batch: Pieces per thread whose loads are in flight
+                together.
 
         Args:
             workspace: Base of the fp32 workspace.
@@ -675,15 +700,105 @@ struct TileScheduler[
             work_info: The split's work tile.
             shape: The output's (rows, columns).
         """
+        Self.reduce_slice_at[
+            transpose_c=transpose_c, pieces_per_batch=pieces_per_batch
+        ](
+            workspace,
+            counters,
+            c,
+            c_row_stride,
+            epilogue_thread_idx,
+            Int(self.output_tile_index(work_info)),
+            Int(work_info.k_start // self.k_tiles_per_split),
+            Int(work_info.m),
+            Int(work_info.n),
+            shape,
+            Float32(1),
+            Self.MMA_N,
+        )
+
+    @inline(.always)
+    @staticmethod
+    def reduce_slice_at[
+        accum_type: DType,
+        c_type: DType,
+        //,
+        transpose_c: Bool,
+        pieces_per_batch: Int,
+        monotonic_counters: Bool = False,
+    ](
+        workspace: MutPointer[Scalar[accum_type], MutAnyOrigin],
+        counters: SplitKTileCounters,
+        c: MutPointer[Scalar[c_type], MutAnyOrigin],
+        c_row_stride: Int,
+        epilogue_thread_idx: Int,
+        tile: Int,
+        split: Int,
+        tile_m: Int,
+        tile_n: Int,
+        shape: Tuple[UInt32, UInt32],
+        alpha: Float32,
+        valid_cols: Int,
+    ):
+        """Publishes this split's slot, waits for the tile's other splits and
+        writes slice `split` of the summed tile to C.
+
+        The tile's 16-byte pieces are cut into `num_split_k` slices, one per
+        split. Every split sums its slice over all the tile's slots in split
+        order, so the output does not depend on which split finished first,
+        and the reduction is spread over the tile's CTAs. The tile's counter
+        word counts arrivals in its low half and finished readers in its
+        high half; the last reader resets it, so it is zero again for the
+        next launch on this tile.
+
+        With `monotonic_counters` a tile's counter only ever counts up, by
+        `num_split_k` per launch, and no split counts itself out: each split
+        waits for the next multiple of `num_split_k`, which holds because
+        every split of the previous launch finished before this launch's
+        epilogue starts (the caller waits on the predecessor grid first).
+        That drops the second atomic from the CTA's exit path.
+
+        Parameters:
+            accum_type: Accumulator dtype (inferred).
+            c_type: Output dtype (inferred).
+            transpose_c: Whether the kernel computes C transposed (swapped
+                A and B): accumulator rows are then output columns.
+            pieces_per_batch: Pieces per thread whose loads from every slot
+                are in flight together; bounds the registers held.
+            monotonic_counters: Whether the counters count up across launches
+                instead of being reset by the last reader.
+
+        Args:
+            workspace: Base of the fp32 workspace.
+            counters: The kernel's tile counters (`splitk_tile_counters`).
+            c: Base of the row-major output.
+            c_row_stride: Elements between consecutive rows of the output.
+            epilogue_thread_idx: Thread index in the epilogue warpgroup.
+            tile: The output tile's index.
+            split: The split's index.
+            tile_m: The tile's block row.
+            tile_n: The tile's block column.
+            shape: The output's (rows, columns).
+            alpha: Scale applied to the summed tile.
+            valid_cols: Accumulator columns the splits stored; the slices
+                cover only their pieces.
+        """
         comptime S = Self.num_split_k
         comptime pieces = Self.BM * Self.MMA_N // 4
         comptime per = ceildiv(pieces, S)
         comptime PT = ceildiv(per, WARPGROUP_SIZE)
         comptime RB = min(pieces_per_batch, PT)
         comptime NB = ceildiv(PT, RB)
-        var tile = Int(self.output_tile_index(work_info))
-        var split = Int(work_info.k_start // self.k_tiles_per_split)
         var count = counters.unsafe_offset(tile * SPLITK_COUNTER_STRIDE)
+
+        # The next multiple of S above the count: a split that already
+        # arrived may have added its one.
+        var target = UInt32(0)
+        comptime if monotonic_counters:
+            var base = Atomic[UInt32, scope="device"].load[ordering=.relaxed](
+                count
+            )
+            target = (base // UInt32(S) + 1) * UInt32(S)
 
         # Every thread's slot stores precede thread 0's release add.
         named_barrier[Int32(WARPGROUP_SIZE)](Int32(Self.PARALLEL_BARRIER_ID))
@@ -692,15 +807,25 @@ struct TileScheduler[
                 count, 1
             )
         var seen = Atomic[UInt32, scope="device"].load[ordering=.acquire](count)
-        while (seen & 0xFFFF) < UInt32(S):
-            seen = Atomic[UInt32, scope="device"].load[ordering=.acquire](count)
+        comptime if monotonic_counters:
+            while Int32(bitcast[DType.int32](seen - target)) < 0:
+                seen = Atomic[UInt32, scope="device"].load[ordering=.acquire](
+                    count
+                )
+        else:
+            while (seen & 0xFFFF) < UInt32(S):
+                seen = Atomic[UInt32, scope="device"].load[ordering=.acquire](
+                    count
+                )
 
-        var lo = min(split * per, pieces)
-        var hi = min(lo + per, pieces)
+        var live = Self.BM * ceildiv(valid_cols, 4)
+        var per_live = ceildiv(live, S)
+        var lo = min(split * per_live, live)
+        var hi = min(lo + per_live, live)
         var last = max(hi - 1, 0)
         var base = tile * S * Self.BM * Self.MMA_N
-        var row0 = Int(work_info.m) * Self.BM
-        var col0 = Int(work_info.n) * Self.MMA_N
+        var row0 = tile_m * Self.BM
+        var col0 = tile_n * Self.MMA_N
         var rows = Int(shape[0])
         var cols = Int(shape[1])
         comptime for jb in range(NB):
@@ -728,31 +853,35 @@ struct TileScheduler[
                         var sum = vals[uu]
                         comptime for k in range(1, S):
                             sum += vals[k * RB + uu]
+                        sum *= SIMD[accum_type, 4](alpha.cast[accum_type]())
                         var i = row0 + p % Self.BM
                         comptime for e in range(4):
                             var j = col0 + 4 * (p // Self.BM) + e
                             comptime if transpose_c:
                                 if j < rows and i < cols:
-                                    c[j * c_row_stride + i] = sum[e].cast[
-                                        c_type
-                                    ]()
+                                    c.unsafe_offset(
+                                        j * c_row_stride + i
+                                    )[] = sum[e].cast[c_type]()
                             else:
                                 if i < rows and j < cols:
-                                    c[i * c_row_stride + j] = sum[e].cast[
-                                        c_type
-                                    ]()
+                                    c.unsafe_offset(
+                                        i * c_row_stride + j
+                                    )[] = sum[e].cast[c_type]()
 
         # Every thread has read the slots before thread 0 counts this split
         # out; the last split out resets the word.
-        named_barrier[Int32(WARPGROUP_SIZE)](Int32(Self.PARALLEL_BARRIER_ID))
-        if epilogue_thread_idx == 0:
-            var old = Atomic[UInt32, scope="device"].fetch_add[
-                ordering=.acquire_release
-            ](count, 0x10000)
-            if (old >> 16) == UInt32(S - 1):
-                Atomic[UInt32, scope="device"].store[ordering=.relaxed](
-                    count, 0
-                )
+        comptime if not monotonic_counters:
+            named_barrier[Int32(WARPGROUP_SIZE)](
+                Int32(Self.PARALLEL_BARRIER_ID)
+            )
+            if epilogue_thread_idx == 0:
+                var old = Atomic[UInt32, scope="device"].fetch_add[
+                    ordering=.acquire_release
+                ](count, 0x10000)
+                if (old >> 16) == UInt32(S - 1):
+                    Atomic[UInt32, scope="device"].store[ordering=.relaxed](
+                        count, 0
+                    )
 
     @inline(.always)
     def reduction[
@@ -885,7 +1014,7 @@ comptime SPLITK_SLOT_WORDS = SPLITK_TILE_COUNTERS * SPLITK_COUNTER_STRIDE
 """Words in one counter slot."""
 
 comptime SplitKTileCounters = MutPointer[
-    UInt32, MutUntrackedOrigin, address_space=AddressSpace.global
+    UInt32, MutUnsafeUntrackedOrigin, address_space=AddressSpace.global
 ]
 """Pointer to a kernel's tile counters (see `splitk_tile_counters`)."""
 
@@ -911,6 +1040,39 @@ def splitk_tile_counters() -> SplitKTileCounters:
             name=_get_kgen_string["splitk_tile_counters"](),
             count=(SPLITK_COUNTER_SLOTS * SPLITK_SLOT_WORDS).__mlir_index__(),
             _type=SplitKTileCounters._mlir_kgen_pointer_type,
+            alignment=Int(128).__mlir_index__(),
+        ]()
+    }
+
+
+comptime SplitKPartials = MutPointer[
+    Float32, MutUnsafeUntrackedOrigin, address_space=AddressSpace.global
+]
+"""Pointer to a kernel's fp32 split-K partials (see `splitk_partials`)."""
+
+
+@inline(.always)
+def splitk_partials[words: Int]() -> SplitKPartials:
+    """Returns the calling kernel's fp32 partials for the split-K reduction.
+
+    Like the tile counters, the partials are a device global of the kernel's
+    module. A buffer allocated at the first launch would live in the graph
+    memory pool when that launch is recorded into a device graph, and a replay
+    of any other graph could hand the same memory to another buffer. Every
+    launch overwrites the words it reads, so they need no initialization.
+    Call it once per kernel.
+
+    Parameters:
+        words: Number of fp32 words to reserve.
+
+    Returns:
+        A pointer to `words` fp32 words.
+    """
+    return {
+        kgen_pointer = __mlir_op.`pop.global_alloc`[
+            name=_get_kgen_string["splitk_partials"](),
+            count=words.__mlir_index__(),
+            _type=SplitKPartials._mlir_kgen_pointer_type,
             alignment=Int(128).__mlir_index__(),
         ]()
     }

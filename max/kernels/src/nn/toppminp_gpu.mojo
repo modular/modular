@@ -50,15 +50,15 @@ def topk_wrapper[
     K: Int32,
     num_elements: Int32,
     num_blocks_per_input: Int32,
-    in_buffer: ImmPointer[Scalar[input_type], ImmUntrackedOrigin],
+    in_buffer: ImmPointer[Scalar[input_type], ImmUnsafeUntrackedOrigin],
     local_topk_vals: MutPointer[
-        Scalar[input_type], MutUntrackedOrigin
+        Scalar[input_type], MutUnsafeUntrackedOrigin
     ],  # Output buffer of size num_blocks_per_input * K
     local_topk_idxs: MutPointer[
-        Scalar[index_type], MutUntrackedOrigin
+        Scalar[index_type], MutUnsafeUntrackedOrigin
     ],  # Output buffer of size num_blocks_per_input * K
-    p_threshold: MutPointer[Scalar[input_type], MutUntrackedOrigin],
-    skip_sort: MutPointer[Scalar[.bool], MutUntrackedOrigin],
+    p_threshold: MutPointer[Scalar[input_type], MutUnsafeUntrackedOrigin],
+    skip_sort: MutPointer[Scalar[.bool], MutUnsafeUntrackedOrigin],
 ):
     """
     Copy of `Kernels/mojo/nn/topk.mojo:_topk_stage1` with the addition of
@@ -103,18 +103,20 @@ def topk_wrapper[
     # Pack the topk_vals and topk_idxs into shared memory
     var block_offset = block_lane * block_size
     var stride = block_size * _num_blocks_per_input
-    topk_sram[tid] = TopK_2[input_type, largest]()
+    topk_sram.unsafe_offset(tid)[] = TopK_2[input_type, largest]()
 
     with PDL():
         for i in range(tid + block_offset, _num_elements, stride):
-            topk_sram[tid].insert(_in_buffer[i], i)
+            topk_sram.unsafe_offset(tid)[].insert(
+                _in_buffer.unsafe_offset(i)[], i
+            )
 
         barrier()
 
         # Prepare for _K iterations to find the local top-_K elements
         for k in range(_K):
             # Initialize each thread with its own TopK_2 value and index
-            var partial = topk_sram[tid]
+            var partial = topk_sram.unsafe_offset(tid)[]
 
             # Perform block-level reduction to find the maximum TopK_2
             var total = _block_reduce_topk[ascending=largest](partial)
@@ -122,18 +124,18 @@ def topk_wrapper[
             if tid == 0:
                 # Store the local top-_K values and indices in global memory
                 var vector_idx = total.p
-                local_topk_vals[bid * _K + k] = total.u
-                local_topk_idxs[bid * _K + k] = Int(vector_idx).cast[
-                    index_type
-                ]()
+                local_topk_vals.unsafe_offset(bid * _K + k)[] = total.u
+                local_topk_idxs.unsafe_offset(bid * _K + k)[] = Int(
+                    vector_idx
+                ).cast[index_type]()
 
                 comptime if is_top_p:
                     # In top-p sampling, we check if the highest probability token exceeds
                     # the probability threshold (p_threshold). If it does, we can skip sorting
                     # since we'll just sample this token. Otherwise, we need to sort to find
                     # all tokens that sum to p_threshold probability mass.
-                    skip_sort[batch_id] = (
-                        total.u > p_threshold[batch_id]
+                    skip_sort.unsafe_offset(batch_id)[] = (
+                        total.u > p_threshold.unsafe_offset(batch_id)[]
                     ) and not _test_sort
                     # If we're testing sort, we can't skip sort
                 else:
@@ -141,14 +143,18 @@ def topk_wrapper[
                     # threshold = min_p_coefficient * max_probability
                     # This ensures we only consider tokens with probability at least
                     # min_p_coefficient times the highest probability token.
-                    var p_threshold_val = p_threshold[batch_id] * total.u
+                    var p_threshold_val = (
+                        p_threshold.unsafe_offset(batch_id)[] * total.u
+                    )
                     # update with actual min-p threshold
-                    p_threshold[batch_id] = p_threshold_val
-                    skip_sort[batch_id] = False
+                    p_threshold.unsafe_offset(batch_id)[] = p_threshold_val
+                    skip_sort.unsafe_offset(batch_id)[] = False
 
                 # Remove the found maximum from consideration in the next iteration
                 var orig_tid = (vector_idx - block_offset) % stride
-                topk_sram[orig_tid].u = _topk_dead_val[input_type, largest]()
+                topk_sram.unsafe_offset(orig_tid)[].u = _topk_dead_val[
+                    input_type, largest
+                ]()
 
             barrier()
 
@@ -269,15 +275,15 @@ def radix_sort_pairs_kernel[
     NUM_BITS_PER_PASS: Int = 4,
 ](
     input_keys_: MutPointer[
-        Scalar[dtype], MutUntrackedOrigin
+        Scalar[dtype], MutUnsafeUntrackedOrigin
     ],  # modifies input
-    output_keys_: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    output_keys_: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     input_key_ids_: MutPointer[
-        Scalar[out_idx_type], MutUntrackedOrigin
+        Scalar[out_idx_type], MutUnsafeUntrackedOrigin
     ],  # modifies input
-    output_key_ids_: MutPointer[Scalar[out_idx_type], MutUntrackedOrigin],
+    output_key_ids_: MutPointer[Scalar[out_idx_type], MutUnsafeUntrackedOrigin],
     num_keys: Int32,
-    skip_sort: MutPointer[Scalar[.bool], MutUntrackedOrigin],
+    skip_sort: MutPointer[Scalar[.bool], MutUnsafeUntrackedOrigin],
 ):
     """
     Radix pair sort kernel for (default) descending order.
@@ -315,7 +321,7 @@ def radix_sort_pairs_kernel[
     var output_key_ids = output_key_ids_.unsafe_offset(batch_id * _num_keys)
 
     with PDL():
-        if skip_sort[batch_id]:
+        if skip_sort.unsafe_offset(batch_id)[]:
             return
 
         # Shared mem declarations
@@ -355,7 +361,7 @@ def radix_sort_pairs_kernel[
             tid * elems_per_thread, (tid + 1) * elems_per_thread
         ):
             if index < _num_keys:
-                var key = input_keys[index]
+                var key = input_keys.unsafe_offset(index)[]
                 var normalized_key = normalize(key)
                 comptime KeyType = type_of(normalized_key)
                 var radix = (normalized_key >> KeyType(current_bit)) & KeyType(
@@ -365,7 +371,7 @@ def radix_sort_pairs_kernel[
 
         # Store counts[NUM_BUCKETS] per thread into shared memory s_counts
         comptime for i in range(NUM_BUCKETS):
-            s_counts[tid * NUM_BUCKETS + i] = counts_buf[i]
+            s_counts.unsafe_offset(tid * NUM_BUCKETS + i)[] = counts_buf[i]
         barrier()
 
         # Compute total_counts[NUM_BUCKETS] by summing counts[NUM_BUCKETS] across threads
@@ -374,22 +380,25 @@ def radix_sort_pairs_kernel[
             var bucket_offset = tid
 
             comptime for t in range(BLOCK_SIZE):
-                sum += s_counts[t * NUM_BUCKETS + bucket_offset]
-            total_counts[bucket_offset] = sum
+                sum += s_counts.unsafe_offset(t * NUM_BUCKETS + bucket_offset)[]
+            total_counts.unsafe_offset(bucket_offset)[] = sum
         barrier()
 
         # Perform exclusive scan over total_counts[NUM_BUCKETS] to get total_offsets[NUM_BUCKETS]
         if tid == 0:
-            total_offsets[0] = 0
+            total_offsets[] = 0
 
             comptime for i in range(1, NUM_BUCKETS + 1):
-                total_offsets[i] = total_offsets[i - 1] + total_counts[i - 1]
+                total_offsets.unsafe_offset(i)[] = (
+                    total_offsets.unsafe_offset(i - 1)[]
+                    + total_counts.unsafe_offset(i - 1)[]
+                )
 
         # Compute per-thread starting offsets per radix value
         comptime for i in range(NUM_BUCKETS):
-            s_thread_offsets[tid * NUM_BUCKETS + i] = s_counts[
+            s_thread_offsets.unsafe_offset(
                 tid * NUM_BUCKETS + i
-            ]
+            )[] = s_counts.unsafe_offset(tid * NUM_BUCKETS + i)[]
         barrier()
 
         # Perform exclusive scan over s_thread_offsets per radix value
@@ -403,12 +412,16 @@ def radix_sort_pairs_kernel[
                 if tid >= offset:
                     # If the current thread ID is greater than or equal to the offset,
                     # fetch the value from the neighboring thread that is 'offset' positions behind.
-                    val = s_thread_offsets[(tid - offset) * NUM_BUCKETS + radix]
+                    val = s_thread_offsets.unsafe_offset(
+                        (tid - offset) * NUM_BUCKETS + radix
+                    )[]
 
                 # Synchronize all threads to ensure that the value fetching is complete.
                 barrier()
                 # Add the fetched value to the current thread's value.
-                s_thread_offsets[tid * NUM_BUCKETS + radix] += val
+                s_thread_offsets.unsafe_offset(
+                    tid * NUM_BUCKETS + radix
+                )[] += val
                 # Synchronize all threads to ensure that the addition is complete.
                 barrier()
                 # Double the offset for the next iteration to fetch values from farther threads.
@@ -416,15 +429,18 @@ def radix_sort_pairs_kernel[
 
             # Make the scan exclusive with the thread's own count. Reading slot
             # `tid - 1` instead races with thread `tid - 1` writing it.
-            s_thread_offsets[tid * NUM_BUCKETS + radix] -= counts_buf[radix]
+            s_thread_offsets.unsafe_offset(
+                tid * NUM_BUCKETS + radix
+            )[] -= counts_buf[radix]
             # Synchronize all threads to ensure that the final offset values are set.
             barrier()
 
         # Compute total_offsets_descending[NUM_BUCKETS] if needed
         comptime if not ascending:
             if tid < NUM_BUCKETS:
-                total_offsets_descending[tid] = (
-                    total_offsets[NUM_BUCKETS] - total_offsets[tid + 1]
+                total_offsets_descending.unsafe_offset(tid)[] = (
+                    total_offsets.unsafe_offset(NUM_BUCKETS)[]
+                    - total_offsets.unsafe_offset(tid + 1)[]
                 )
             barrier()
 
@@ -439,7 +455,7 @@ def radix_sort_pairs_kernel[
             tid * elems_per_thread, (tid + 1) * elems_per_thread
         ):
             if index < _num_keys:
-                var key = input_keys[index]
+                var key = input_keys.unsafe_offset(index)[]
                 var normalized_key = normalize(key)
                 comptime KeyType = type_of(normalized_key)
                 var radix = Int(
@@ -452,23 +468,31 @@ def radix_sort_pairs_kernel[
 
                 comptime if ascending:
                     global_offset = Int(
-                        total_offsets[radix]
-                        + s_thread_offsets[tid * NUM_BUCKETS + radix]
+                        total_offsets.unsafe_offset(radix)[]
+                        + s_thread_offsets.unsafe_offset(
+                            tid * NUM_BUCKETS + radix
+                        )[]
                         + local_offsets_buf[radix]
                     )
                 else:
                     global_offset = Int(
-                        total_offsets_descending[radix]
-                        + s_thread_offsets[tid * NUM_BUCKETS + radix]
+                        total_offsets_descending.unsafe_offset(radix)[]
+                        + s_thread_offsets.unsafe_offset(
+                            tid * NUM_BUCKETS + radix
+                        )[]
                         + local_offsets_buf[radix]
                     )
 
-                output_keys[global_offset] = key
+                output_keys.unsafe_offset(global_offset)[] = key
 
                 comptime if current_bit == 0:
-                    output_key_ids[global_offset] = Scalar[out_idx_type](index)
+                    output_key_ids.unsafe_offset(global_offset)[] = Scalar[
+                        out_idx_type
+                    ](index)
                 else:
-                    output_key_ids[global_offset] = input_key_ids[index]
+                    output_key_ids.unsafe_offset(
+                        global_offset
+                    )[] = input_key_ids.unsafe_offset(index)[]
 
                 local_offsets_buf[radix] += 1
 
@@ -484,7 +508,7 @@ struct DoubleBuffer[dtype: DType](ImplicitlyCopyable):
     """
 
     var _d_buffers: Array[
-        Optional[MutPointer[Scalar[Self.dtype], MutUntrackedOrigin]], 2
+        Optional[MutPointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]], 2
     ]
     var _selection: Int32
     var _size: Int
@@ -496,8 +520,8 @@ struct DoubleBuffer[dtype: DType](ImplicitlyCopyable):
 
     def __init__(
         out self,
-        current: MutPointer[Scalar[Self.dtype], MutUntrackedOrigin],
-        alternate: MutPointer[Scalar[Self.dtype], MutUntrackedOrigin],
+        current: MutPointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin],
+        alternate: MutPointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin],
         size: Int,
     ):
         self._d_buffers = [current, alternate]
@@ -611,11 +635,11 @@ def topp_minp_sampling_kernel[
     out_idx_type: DType,
     is_top_p: Bool,
 ](
-    p_thresholds_: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    sorted_probs_: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    sorted_ids_: MutPointer[Scalar[out_idx_type], MutUntrackedOrigin],
-    out_token_ids: MutPointer[Scalar[out_idx_type], MutUntrackedOrigin],
-    skip_sort: MutPointer[Scalar[.bool], MutUntrackedOrigin],
+    p_thresholds_: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    sorted_probs_: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    sorted_ids_: MutPointer[Scalar[out_idx_type], MutUnsafeUntrackedOrigin],
+    out_token_ids: MutPointer[Scalar[out_idx_type], MutUnsafeUntrackedOrigin],
+    skip_sort: MutPointer[Scalar[.bool], MutUnsafeUntrackedOrigin],
     vocab_size: Int32,
 ):
     """
@@ -639,11 +663,11 @@ def topp_minp_sampling_kernel[
     var batch_id = block_idx.x
 
     with PDL():
-        if skip_sort[batch_id]:
+        if skip_sort.unsafe_offset(batch_id)[]:
             # out_token_ids is already set by topk_wrapper
             return
 
-        var p_threshold = p_thresholds_[batch_id]
+        var p_threshold = p_thresholds_.unsafe_offset(batch_id)[]
         var sorted_probs = sorted_probs_.unsafe_offset(batch_id * _vocab_size)
         var sorted_ids = sorted_ids_.unsafe_offset(batch_id * _vocab_size)
 
@@ -653,15 +677,20 @@ def topp_minp_sampling_kernel[
                 var rng = rng_state.step_uniform()
                 var r = p_threshold * rng[0].cast[dtype]()
                 for i in range(_vocab_size):
-                    r -= sorted_probs[i]
+                    r -= sorted_probs.unsafe_offset(i)[]
 
                     if r <= 0.0 or i == _vocab_size - 1:
                         comptime if DEBUG_FILE:
-                            print("sorted_probs[i]: ", sorted_probs[i])
+                            print(
+                                "sorted_probs[i]: ",
+                                sorted_probs.unsafe_offset(i)[],
+                            )
                             print("r: ", r)
                             print("p_threshold: ", p_threshold)
 
-                        out_token_ids[batch_id] = sorted_ids[i]
+                        out_token_ids.unsafe_offset(
+                            batch_id
+                        )[] = sorted_ids.unsafe_offset(i)[]
                         break
         else:
             # Min-P sampling
@@ -673,8 +702,8 @@ def topp_minp_sampling_kernel[
                 var sum_filtered_probs = Scalar[dtype](0.0)
                 var num_filtered_tokens = 0
                 for i in range(_vocab_size):
-                    if sorted_probs[i] >= p_threshold:
-                        sum_filtered_probs += sorted_probs[i]
+                    if sorted_probs.unsafe_offset(i)[] >= p_threshold:
+                        sum_filtered_probs += sorted_probs.unsafe_offset(i)[]
                         num_filtered_tokens += 1
                     else:
                         break
@@ -683,13 +712,18 @@ def topp_minp_sampling_kernel[
                 var r = sum_filtered_probs * rng[0].cast[dtype]()
                 # Step 3: Select token based on normalized probabilities
                 for i in range(num_filtered_tokens):
-                    r -= sorted_probs[i]
+                    r -= sorted_probs.unsafe_offset(i)[]
 
                     if r <= 0.0 or i == _vocab_size - 1:
-                        out_token_ids[batch_id] = sorted_ids[i]
+                        out_token_ids.unsafe_offset(
+                            batch_id
+                        )[] = sorted_ids.unsafe_offset(i)[]
 
                         comptime if DEBUG_FILE:
-                            print("sorted_probs[i]: ", sorted_probs[i])
+                            print(
+                                "sorted_probs[i]: ",
+                                sorted_probs.unsafe_offset(i)[],
+                            )
                             print("r: ", r)
                             print("p_threshold: ", p_threshold)
                         break
@@ -702,9 +736,9 @@ def minp_max_threshold_kernel[
     out_idx_type: DType,
     block_size: Int,
 ](
-    min_p_coeffs_: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    probs_: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    out_token_ids: MutPointer[Scalar[out_idx_type], MutUntrackedOrigin],
+    min_p_coeffs_: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    probs_: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    out_token_ids: MutPointer[Scalar[out_idx_type], MutUnsafeUntrackedOrigin],
     vocab_size: Int32,
 ):
     """Min-p sampling with no ordering anywhere.
@@ -747,17 +781,17 @@ def minp_max_threshold_kernel[
     # Pass 1: the row maximum, the same reduction the K=1 top-k does.
     var thread_max = Scalar[dtype].min_finite
     for i in range(tid, _vocab, block_size):
-        thread_max = max(thread_max, row[i])
+        thread_max = max(thread_max, row.unsafe_offset(i)[])
     var row_max = block.max[block_size=block_size](thread_max)
 
     # Pass 2: masked sum. The threshold is the sorted path's, evaluated in
     # `dtype` so `p >= threshold` selects exactly the same elements, and the
     # sum accumulates in `dtype` like `sum_filtered_probs` does.
-    var threshold = min_p_coeffs_[batch_id] * row_max
+    var threshold = min_p_coeffs_.unsafe_offset(batch_id)[] * row_max
     var thread_sum = Scalar[dtype](0.0)
     for i in range(tid, _vocab, block_size):
-        if row[i] >= threshold:
-            thread_sum += row[i]
+        if row.unsafe_offset(i)[] >= threshold:
+            thread_sum += row.unsafe_offset(i)[]
 
     var total = block.sum[block_size=block_size](thread_sum)
     var seg_start = block.prefix_sum[block_size=block_size, exclusive=True](
@@ -774,15 +808,19 @@ def minp_max_threshold_kernel[
         # sorted path leaves the output untouched in this case; write a token
         # rather than none.
         if tid == 0:
-            out_token_ids[batch_id] = Int(0).cast[out_idx_type]()
+            out_token_ids.unsafe_offset(batch_id)[] = Int(0).cast[
+                out_idx_type
+            ]()
         return
 
     if r >= seg_start and r < seg_start + thread_sum:
         var remaining = r - seg_start
         for i in range(tid, _vocab, block_size):
-            if row[i] >= threshold:
-                remaining -= row[i]
-                out_token_ids[batch_id] = Int(i).cast[out_idx_type]()
+            if row.unsafe_offset(i)[] >= threshold:
+                remaining -= row.unsafe_offset(i)[]
+                out_token_ids.unsafe_offset(batch_id)[] = Int(i).cast[
+                    out_idx_type
+                ]()
                 if remaining <= 0.0:
                     break
 
@@ -976,16 +1014,16 @@ def _topp_minp_sampling_gpu[
     # Create the input_ids buffer
     var ids_buf = ctx.enqueue_create_buffer[out_idx_type](input_size * 2)
     var probs_double_buffer = DoubleBuffer(
-        probs_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        probs_buf.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         probs_buf.unsafe_ptr()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         .unsafe_offset(input_size),
         input_size,
     )
     var keys_double_buffer = DoubleBuffer(
-        ids_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        ids_buf.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         ids_buf.unsafe_ptr()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         .unsafe_offset(input_size),
         input_size,
     )

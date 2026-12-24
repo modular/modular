@@ -271,6 +271,28 @@ impl Plan {
             .unwrap_or(0)
     }
 
+    /// The token multiple a prefill forward's start must be for it to
+    /// checkpoint inside: the least common multiple of the written leaves'
+    /// granularities, so every offset from that start to a page boundary is
+    /// one each leaf can write. 1 when no leaf is written. The spec refuses a
+    /// granularity that does not divide the page
+    /// (`SpecError::CheckpointGranularity`), so their LCM divides it too.
+    ///
+    /// O(leaves) per call: one gcd per written leaf. The engine takes it
+    /// once, when it is built from the plan.
+    #[must_use]
+    pub fn checkpoint_granularity(&self) -> u32 {
+        (self.leaves.iter())
+            .filter_map(|l| match l.class.checkpoint() {
+                InForwardCheckpoint::Written { granularity, .. } => Some(granularity),
+                _ => None,
+            })
+            .fold(1, |acc, g| {
+                u32::try_from(lcm(u128::from(acc), u128::from(g)))
+                    .expect("written granularities divide the page, so their LCM does")
+            })
+    }
+
     /// The tokens a prefix hit replays below itself to rebuild the
     /// request-private windows (`LeafClass::private_pages`), or `None` when
     /// every leaf shares its pages.

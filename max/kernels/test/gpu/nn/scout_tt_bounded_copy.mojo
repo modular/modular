@@ -141,7 +141,7 @@ def scout_bounded(
     if thread_idx.x == 0:
         for r in range(BM):
             for c in range(depth):
-                out_buf[r * depth + c] = q_smem[r, c]
+                out_buf.unsafe_offset(r * depth + c)[] = q_smem[r, c]
 
 
 def main() raises:

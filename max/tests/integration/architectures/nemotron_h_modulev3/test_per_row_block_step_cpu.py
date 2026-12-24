@@ -40,7 +40,7 @@ from max.pipelines.architectures.nemotron_h_modulev3.nemotron_h import (
 from max.pipelines.lib import KVCacheConfig, PipelineConfig
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.speculative import SpeculativeConfig, block_driver
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 HIDDEN = TINY["hidden_size"]
 """The tiny target's hidden size, which the draft shares."""
@@ -81,13 +81,13 @@ def _traced_names(paths: Sequence[str]) -> set[str]:
     return names
 
 
-def _draft_hf_config() -> PretrainedConfig:
+def _draft_hf_config() -> PreTrainedConfig:
     """The published draft's config at the tiny target's widths.
 
     Four attention and four KV heads, so a TP4 build divides them; the
     registration's own KV params replicate no head.
     """
-    return PretrainedConfig(
+    return PreTrainedConfig(
         architectures=["Qwen3DSparkModel"],
         hidden_size=HIDDEN,
         intermediate_size=HIDDEN * 2,
@@ -196,15 +196,15 @@ def test_per_row_block_step_builds(
         n_devices=n_devices,
     )
     verify_lengths: list[object] = []
-    original = NemotronH.verify
+    original = spec_adapters.verify_rows
 
     def record(*args: Any, **kwargs: Any) -> Any:
-        # The per-row verify reaches the target only through its
-        # verify_lengths argument, the batch's own merged draft counts.
-        verify_lengths.append(kwargs.get("verify_lengths"))
+        # The per-row verify reaches the target through the rows built
+        # from the batch's own merged draft counts.
+        verify_lengths.append(kwargs.get("lengths"))
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(NemotronH, "verify", record)
+    monkeypatch.setattr(spec_adapters, "verify_rows", record)
     graph, _ = pair.stage(module)
     driver = module.driver_call().driver
     assert driver.input_spec.include_per_row_verify is per_row_verify

@@ -171,33 +171,41 @@ def _port_addr_setup(
     the page lookups of their blocks, and the pool offsets of the
     token's K/V/IndexK rows."""
     var bi = _batch_of(qoff, batch, token)
-    var ti = token - Int(qoff[bi])
-    var pos = Int(clen[bi]) + ti
-    var ipos = Int(iclen[bi]) + ti
+    var ti = token - Int(qoff.unsafe_offset(bi)[])
+    var pos = Int(clen.unsafe_offset(bi)[]) + ti
+    var ipos = Int(iclen.unsafe_offset(bi)[]) + ti
     var w = _rec32(rec)
-    w[R_FREQ] = Int32(pos * RD)
-    w[R_IFREQ] = Int32(ipos * RD)
-    var page = Int(_u32(lut)[bi * lut_stride + pos // PS])
+    w.unsafe_offset(R_FREQ)[] = Int32(pos * RD)
+    w.unsafe_offset(R_IFREQ)[] = Int32(ipos * RD)
+    var page = Int(_u32(lut).unsafe_offset(bi * lut_stride + pos // PS)[])
     var tib = pos % PS
     comptime kvrow = NKV * HS
     var blk0 = 2 * nlayers * PS * kvrow
-    w[R_KROW] = Int32(page * blk0 + (layer * PS * kvrow + tib * kvrow))
-    w[R_VROW] = Int32(
+    w.unsafe_offset(R_KROW)[] = Int32(
+        page * blk0 + (layer * PS * kvrow + tib * kvrow)
+    )
+    w.unsafe_offset(R_VROW)[] = Int32(
         page * blk0 + (nlayers + layer) * PS * kvrow + tib * kvrow
     )
     # Jenga pages the scale ring apart from the values, so the scale row
     # sits on its own page; the legacy manager's scale table repeats the
     # value page ids.
-    var spage = Int(_u32(slut)[bi * slut_stride + pos // PS])
+    var spage = Int(_u32(slut).unsafe_offset(bi * slut_stride + pos // PS)[])
     comptime srow = NKV * SB
     var sblk0 = 2 * nlayers * PS * srow
-    w[R_KS] = Int32(spage * sblk0 + layer * PS * srow + tib * srow)
-    w[R_VS] = Int32(spage * sblk0 + (nlayers + layer) * PS * srow + tib * srow)
-    var ipage = Int(_u32(ilut)[bi * ilut_stride + ipos // IPS])
+    w.unsafe_offset(R_KS)[] = Int32(
+        spage * sblk0 + layer * PS * srow + tib * srow
+    )
+    w.unsafe_offset(R_VS)[] = Int32(
+        spage * sblk0 + (nlayers + layer) * PS * srow + tib * srow
+    )
+    var ipage = Int(_u32(ilut).unsafe_offset(bi * ilut_stride + ipos // IPS)[])
     var itib = ipos % IPS
     comptime ikrow = NIK * HS
     var iblk0 = inlayers * IPS * ikrow
-    w[R_IKROW] = Int32(ipage * iblk0 + layer * IPS * ikrow + itib * ikrow)
+    w.unsafe_offset(R_IKROW)[] = Int32(
+        ipage * iblk0 + layer * IPS * ikrow + itib * ikrow
+    )
 
 
 @inline(.never)
@@ -266,7 +274,7 @@ def _port_norm_rope_store(
         dst,
         dst_off,
         freqs,
-        Int(words[freq_word]),
+        Int(words.unsafe_offset(freq_word)[]),
     )
 
 
@@ -339,24 +347,24 @@ def _port_kv_quant[
         _f16(scratch),
         0,
         freqs,
-        Int(words[R_FREQ]),
+        Int(words.unsafe_offset(R_FREQ)[]),
     )
     _quant_store_i8_mxblock[BS=MXB](
         _f16(scratch),
         0,
         codes,
-        Int(words[R_KROW]) + head * HS,
+        Int(words.unsafe_offset(R_KROW)[]) + head * HS,
         scales,
-        Int(words[R_KS]) + head * SB,
+        Int(words.unsafe_offset(R_KS)[]) + head * SB,
         HS,
     )
     _quant_store_i8_mxblock[BS=MXB](
         _f16(row),
         VCOL0[nq] + head * HS,
         codes,
-        Int(words[R_VROW]) + head * HS,
+        Int(words.unsafe_offset(R_VROW)[]) + head * HS,
         scales,
-        Int(words[R_VS]) + head * SB,
+        Int(words.unsafe_offset(R_VS)[]) + head * SB,
         HS,
     )
 
@@ -420,7 +428,7 @@ def _port_ik_store[
         ieps,
         freqs,
         idx,
-        Int(words[R_IKROW]) + head * HS,
+        Int(words.unsafe_offset(R_IKROW)[]) + head * HS,
         R_IFREQ,
     )
 
@@ -468,11 +476,13 @@ def _port_run[
 
     # The ring's counter lines: a zeroed kernel global.
     comptime Line = SIMD[DType.uint32, LINE_WORDS]
-    var lines: Pointer[Line, MutUntrackedOrigin] = {
+    var lines: Pointer[Line, MutUnsafeUntrackedOrigin] = {
         kgen_pointer = __mlir_op.`pop.global_alloc`[
             name=_get_kgen_string["m31_qkv_store_port_sync"](),
             count=SYNC_LINES.__mlir_index__(),
-            _type=Pointer[Line, MutUntrackedOrigin]._mlir_kgen_pointer_type,
+            _type=Pointer[
+                Line, MutUnsafeUntrackedOrigin
+            ]._mlir_kgen_pointer_type,
             alignment=Int(128).__mlir_index__(),
         ]()
     }

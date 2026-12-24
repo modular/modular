@@ -29,6 +29,11 @@ struct MyPet:
         self.age = age
 ```
 
+Field defaults become defaults for the corresponding initializer arguments.
+The initializer preserves field order, so if a required field follows a
+defaulted one, the first defaulted field and all subsequent fields are
+keyword-only. Otherwise, all arguments are positional-or-keyword.
+
 You can synthesize the copy initializer and move initializer by adding the
 `Copyable` trait to your struct. For more information about these
 lifecycle methods, read [Life of a value](/docs/manual/lifecycle/life/).

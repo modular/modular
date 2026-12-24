@@ -80,10 +80,10 @@ def naive_matmul_ref_kernel[
         var acc = Float32(0)
         for k_i in range(k):
             acc += (
-                a[row * k + k_i].cast[.float32]()
-                * b[col * k + k_i].cast[.float32]()
+                a.unsafe_offset(row * k + k_i)[].cast[.float32]()
+                * b.unsafe_offset(col * k + k_i)[].cast[.float32]()
             )
-        c[row * n + col] = acc.cast[dtype]()
+        c.unsafe_offset(row * n + col)[] = acc.cast[dtype]()
 
 
 @fieldwise_init

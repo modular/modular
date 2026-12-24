@@ -294,7 +294,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
     @staticmethod
     def _unsafe_add_functions(
         module: PythonObject,
-        functions: Pointer[PyMethodDef, MutUntrackedOrigin],
+        functions: Pointer[PyMethodDef, MutUnsafeUntrackedOrigin],
     ) raises:
         """Adds functions to a Python module object.
 

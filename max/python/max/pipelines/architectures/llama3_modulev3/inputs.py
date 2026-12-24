@@ -20,6 +20,7 @@ import numpy as np
 from max import tree
 from max.driver import Buffer
 from max.pipelines.lib import ModelInputs
+from max.pipelines.lib.output_tail import rows_arguments
 
 
 @dataclass
@@ -28,7 +29,7 @@ class Llama3Inputs(ModelInputs):
 
     tokens: Buffer
     input_row_offsets: Buffer
-    return_n_logits: Buffer
+    logit_rows: Buffer | None
 
     @property
     def buffers(self) -> tuple[Buffer, ...]:
@@ -41,7 +42,7 @@ class Llama3Inputs(ModelInputs):
             input_row_offsets = self.input_row_offsets
         return (
             self.tokens,
-            self.return_n_logits,
+            *rows_arguments(self.logit_rows),
             input_row_offsets,
             *(
                 tree.leaves(self.kv_cache_inputs)

@@ -67,7 +67,7 @@ def _p[
 def _same_bits(a: F16Ptr, b: F16Ptr, n: Int) -> Int:
     """Index of the first element whose bits differ, or -1."""
     for i in range(n):
-        if a[i].to_bits() != b[i].to_bits():
+        if a.unsafe_offset(i)[].to_bits() != b.unsafe_offset(i)[].to_bits():
             return i
     return -1
 

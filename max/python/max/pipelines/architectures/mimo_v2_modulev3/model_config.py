@@ -34,7 +34,7 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
     spec_decode_cache_slack,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import TapSpec
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import (
@@ -44,6 +44,7 @@ from max.pipelines.lib.graph_specs import GraphRole
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithStoredKVParams,
+    LogitRowsConfig,
     ModelOutputConfig,
 )
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
@@ -52,7 +53,7 @@ from max.pipelines.lib.registration_runtime import (
     ModuleRuntime,
 )
 from max.pipelines.modeling.config_enums import SupportedEncoding
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from .hybrid_kv_params import hybrid_swa_full_kv_params
@@ -68,7 +69,7 @@ SLIDING = "sliding_attention"
 FULL = "full_attention"
 
 
-def layer_types(huggingface_config: AutoConfig) -> list[str]:
+def layer_types(huggingface_config: PreTrainedConfig) -> list[str]:
     """Returns each decoder layer's KV group, from ``hybrid_layer_pattern``."""
     pattern = huggingface_config.hybrid_layer_pattern
     return [
@@ -77,7 +78,7 @@ def layer_types(huggingface_config: AutoConfig) -> list[str]:
     ]
 
 
-def qkv_chunk_layout(config: AutoConfig, sliding: bool) -> QkvChunkLayout:
+def qkv_chunk_layout(config: PreTrainedConfig, sliding: bool) -> QkvChunkLayout:
     """Returns the chunk layout of ``qkv_proj`` for one attention type.
 
     The chunk count is the tensor-parallel degree the checkpoint was saved
@@ -137,7 +138,7 @@ def validate_devices(device_specs: Sequence[DeviceSpec]) -> None:
             )
 
 
-def _validate(config: AutoConfig) -> None:
+def _validate(config: PreTrainedConfig) -> None:
     """Raises on any config value this implementation does not handle."""
     expected = {
         "scoring_func": "sigmoid",
@@ -327,6 +328,7 @@ class MiMoVisionConfig:
 
 @dataclass(kw_only=True)
 class MiMoV2Config(
+    LogitRowsConfig,
     ArchConfigWithStoredKVParams,
     ArchConfigWithKVCache,
     ExpertParallelDeploymentConfig,
@@ -383,11 +385,10 @@ class MiMoV2Config(
     kv_params: KVCacheParamInterface
     max_seq_len: int
 
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
+    taps: tuple[TapSpec, ...] = ()
     target_layer_ids: list[int] | None = None
-    """For ``ReturnHiddenStates.SELECTED_LAYERS``, the layers whose outputs
-    (post-residual, before the final norm) are returned."""
+    """The layers whose outputs (post-residual, before the final norm) the
+    declared taps read."""
 
     ep_config: EPConfig | None = None
     """Expert-parallel communication config, set by the pipeline model when
@@ -419,7 +420,7 @@ class MiMoV2Config(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> Self:
@@ -427,8 +428,8 @@ class MiMoV2Config(
         del huggingface_config, state_dict
         return replace(
             self,
-            return_logits=outputs.return_logits,
-            return_hidden_states=outputs.return_hidden_states,
+            logit_row_kind=outputs.logit_row_kind,
+            taps=outputs.taps,
         )
 
     def expert_parallel_config(self, runtime: ModuleRuntime) -> EPConfig:
@@ -484,7 +485,7 @@ class MiMoV2Config(
             context.huggingface_config.num_attention_heads, context.kv_params
         )
         if (
-            context.return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS
+            context.target_layer_ids
             and context.pipeline_config.runtime.ep_size > 1
             and context.pipeline_config.model.data_parallel_degree <= 1
         ):
@@ -524,7 +525,7 @@ class MiMoV2Config(
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -622,7 +623,7 @@ class MiMoV2Config(
     @classmethod
     def from_huggingface_config(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         devices: list[DeviceRef],
         kv_params: KVCacheParamInterface,

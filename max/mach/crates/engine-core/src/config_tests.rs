@@ -171,7 +171,6 @@ fn a_self_partitioning_device_record_keeps_the_kernels_field_order() {
                 dispatch_metadata: DispatchMetadataSchema {
                     fields: SmallVec::from_slice(fields),
                     residency: MetadataResidency::Device,
-                    ..Default::default()
                 },
                 ..sparse.clone()
             }
@@ -181,10 +180,10 @@ fn a_self_partitioning_device_record_keeps_the_kernels_field_order() {
         );
     }
 
-    // Q heads select MLA's split-K heuristic, which needs a fan-out field.
+    // An MLA group's kernels read a fan-out field.
     assert_eq!(
         KVCacheConfig {
-            attn: KvAttn::mla(64),
+            attn: KvAttn::Mla,
             ..sparse
         }
         .validate(),
@@ -193,23 +192,23 @@ fn a_self_partitioning_device_record_keeps_the_kernels_field_order() {
 }
 
 #[test]
-fn an_mla_latent_with_q_heads_is_valid() {
+fn an_mla_latent_on_its_device_schema_is_valid() {
     let latent = KVCacheConfig {
         num_kv_heads: 1,
         head_dim: 512,
         arity: 1,
         dispatch_metadata: DispatchMetadataSchema::mla(),
-        attn: KvAttn::mla(64),
+        attn: KvAttn::Mla,
         ..Default::default()
     };
     assert_eq!(latent.validate(), Ok(()));
     assert_eq!(
         KVCacheConfig {
-            attn: KvAttn::MHA,
+            attn: KvAttn::Mha,
             ..latent
         }
         .validate(),
-        Err(KVCacheConfigError::MlaSchemaMissingQHeads),
+        Err(KVCacheConfigError::NumPartitionsSchemaOnNonMla),
     );
 }
 
@@ -368,41 +367,39 @@ fn sparse_offload_needs_one_slot_per_token() {
     );
 }
 
-/// Residency, `NumPartitions` and `num_q_heads` are one decision spread
-/// across three fields. Any two without the third yields a group that runs
-/// and is wrong — the flash heuristic on a latent cache, or an eighth slot
-/// nothing ever fills — so `validate` must reject each pairing.
+/// Residency, `NumPartitions` and the MLA attention kind are one decision
+/// spread across three fields. Any two without the third yields a group whose
+/// record its kernels misread, or an eighth slot nothing ever fills, so
+/// `validate` must reject each pairing.
 #[test]
 fn an_incomplete_mla_group_is_rejected_rather_than_run_wrong() {
     let mla = KVCacheConfig {
         num_kv_heads: 1,
         head_dim: 576,
         dispatch_metadata: DispatchMetadataSchema::mla(),
-        attn: KvAttn::mla(96),
+        attn: KvAttn::Mla,
         ..Default::default()
     };
     assert_eq!(mla.validate(), Ok(()), "the complete tuple");
 
-    // Device-resident, but the heuristic switch is absent: the group would
-    // silently take the flash curve off `num_kv_heads`, which is 1.
+    // MLA's device record on a group that is not MLA.
     assert_eq!(
         KVCacheConfig {
-            attn: KvAttn::MHA,
+            attn: KvAttn::Mha,
             ..mla.clone()
         }
         .validate(),
-        Err(KVCacheConfigError::MlaSchemaMissingQHeads),
+        Err(KVCacheConfigError::NumPartitionsSchemaOnNonMla),
     );
 
-    // Device-resident with Q heads but without `NumPartitions`: nothing
-    // computes the fan-out the MLA curve was declared for.
+    // An MLA group on a device record without `NumPartitions`: its kernels
+    // read the fan-out from a slot the record does not have.
     let no_np = DispatchMetadataSchema {
         fields: SmallVec::from_slice(&[
             DispatchMetadataField::BatchSize,
             DispatchMetadataField::QMaxSeqLen,
         ]),
         residency: MetadataResidency::Device,
-        ..Default::default()
     };
     assert_eq!(
         KVCacheConfig {
@@ -413,51 +410,16 @@ fn an_incomplete_mla_group_is_rejected_rather_than_run_wrong() {
         Err(KVCacheConfigError::MlaSchemaMissingNumPartitions),
     );
 
-    // Q heads on a host schema: the caller expected the MLA curve and the
-    // group reserves no eighth slot, so they would not get it.
+    // MLA on a host schema: the group reserves no eighth slot for the
+    // fan-out its kernels read.
     assert_eq!(
         KVCacheConfig {
             dispatch_metadata: DispatchMetadataSchema::split_k(),
             ..mla.clone()
         }
         .validate(),
-        Err(KVCacheConfigError::QHeadsOnMhaSchema),
+        Err(KVCacheConfigError::MlaOnHostSchema),
     );
-}
-
-/// `Ladder512` sizes the host record's `NumPartitions`; a schema without
-/// that field, or on the device, would leave the count it computes
-/// unread.
-#[test]
-fn ladder512_needs_a_host_record_with_num_partitions() {
-    let ladder = |schema: DispatchMetadataSchema| KVCacheConfig {
-        num_layers: 9,
-        num_kv_heads: 4,
-        head_dim: 320,
-        arity: 1,
-        dispatch_metadata: DispatchMetadataSchema {
-            partition_policy: PartitionPolicy::Ladder512,
-            ..schema
-        },
-        ..KVCacheConfig::default()
-    };
-    assert_eq!(ladder(DispatchMetadataSchema::split_k()).validate(), Ok(()));
-    for schema in [
-        DispatchMetadataSchema::device_batch_cache_length(),
-        DispatchMetadataSchema {
-            fields: SmallVec::from_slice(&[
-                DispatchMetadataField::BatchSize,
-                DispatchMetadataField::MaxCacheValidLen,
-            ]),
-            ..DispatchMetadataSchema::split_k()
-        },
-    ] {
-        assert_eq!(
-            ladder(schema.clone()).validate(),
-            Err(KVCacheConfigError::Ladder512WithoutHostNumPartitions),
-            "{schema:?}",
-        );
-    }
 }
 
 #[test]
@@ -594,6 +556,14 @@ fn sampler_config_validate_rejects_nonpositive_top_k() {
         }
         .validate(),
         Err(SamplerConfigError::InvalidTopK { top_k: -5 })
+    );
+    assert_eq!(
+        SamplerConfig {
+            top_k: SamplerConfig::NO_TOP_K,
+            ..SamplerConfig::default()
+        }
+        .validate(),
+        Ok(())
     );
 }
 

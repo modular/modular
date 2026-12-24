@@ -21,7 +21,7 @@ from max.pipelines.architectures.muse_glimmer.weight_adapters import (
     muse_glimmer_weight_rules,
 )
 from max.pipelines.lib import Ignore, WeightRenaming, WeightRule
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 from .model_config import parse_nvfp4
 
@@ -29,7 +29,7 @@ __all__ = ["muse_spark_weight_rules"]
 
 
 def muse_spark_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that map a Muse Spark checkpoint onto its modules.
 

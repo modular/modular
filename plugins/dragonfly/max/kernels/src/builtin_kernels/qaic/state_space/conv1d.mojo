@@ -13,8 +13,8 @@
 """Gated DeltaNet causal depthwise conv1d for the Dragonfly NPU backend.
 
 The NPU implementation of the `gated_delta_conv1d_fwd` custom op, used by the
-Gated DeltaNet layers of Qwen3.5 and Qwen3.8-Flash-Next (both use
-`kernel_size=4`). The GPU reference is
+Gated DeltaNet layers of Qwen3.5 and Qwen3.8-Flash-Next and the KDA layers of
+GLM-5.3-Flash (all use `kernel_size=4`). The GPU reference is
 `max/kernels/src/state_space/gated_delta_conv1d.mojo`; per sequence `b` and
 channel `c`:
 
@@ -24,7 +24,12 @@ out[t,c] = sum_k weight[c, k] * ext[t + k]                        k = 0 .. K-1
 pool[slot_idx[b], c, :] = last K-1 entries of ext
 ```
 
-The conv has no activation; the layer applies SiLU to its output.
+With `SILU`, `out[t,c]` is SiLU of the fp32 sum, as the GLM layer asks.
+Without it the conv has no activation,
+and the Qwen layers apply SiLU to its output.
+`SILU` compiles for fp32 activations only, which the stock op passes:
+the vector kernel faults the device with SiLU on bf16 activations,
+and no caller passes fp16 ones.
 
 Operands (see `max/python/max/nn/_graph_ops/state_space/gated_delta.py`):
 
@@ -64,9 +69,11 @@ from layout import Coord, coord_to_index_list
 from qaic_max import NPUExecutionConfiguration
 
 from qaic_max.sync import sync_threads
-from qaic_max.target import npu_core_idx, npu_thread_idx
+from qaic_max.target import npu_core_idx, npu_num_cores, npu_thread_idx
 from qaic_max.vtcm import VTCMAllocator
 from std.utils.index import IndexList
+
+from qaic_max import hvx_math
 
 from ..topk import _core_row_range
 from ..utils import DoubleBufferState, DRAGONFLY_NUM_CORES
@@ -102,6 +109,14 @@ def conv1d_vector_lanes[dtype: DType]() -> Int:
     One HVX vector of that element size: 32 for fp32, 64 for fp16 and bf16.
     """
     return vector_lanes[dtype]()
+
+
+@always_inline
+def _activate[SILU: Bool](acc: SIMD) -> type_of(acc):
+    comptime assert acc.dtype == DType.float32
+    comptime if SILU:
+        return hvx_math.silu(acc)
+    return acc
 
 
 def _window_gather_mask[
@@ -166,7 +181,7 @@ def _dma_wait_all(handles: Array[UInt32, 4 * _MAX_EDGE_SEQS], count: Int):
 
 @__llvm_metadata(`llvm.hexagon_hvx`)
 def _conv1d_body_rows[
-    work_dtype: DType, //
+    work_dtype: DType, //, SILU: Bool = False
 ](
     out_tile: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
     in_tile: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
@@ -196,7 +211,8 @@ def _conv1d_body_rows[
                     in_tile.unsafe_load[width=LANES](first + k * conv_dim)
                 )
             out_tile.unsafe_store[width=LANES](
-                (t - out_base) * conv_dim + c, from_f32[work_dtype](acc)
+                (t - out_base) * conv_dim + c,
+                from_f32[work_dtype](_activate[SILU](acc)),
             )
 
 
@@ -206,6 +222,7 @@ def _conv1d_seq_edges[
     state_dtype: DType,
     //,
     WRITE_STATE: Bool,
+    SILU: Bool = False,
 ](
     head_out: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
     edge_rows: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
@@ -249,7 +266,7 @@ def _conv1d_seq_edges[
                             )
                         )
                 head_out.unsafe_store[width=L](
-                    m * width + c, from_f32[work_dtype](acc)
+                    m * width + c, from_f32[work_dtype](_activate[SILU](acc))
                 )
 
         comptime if WRITE_STATE:
@@ -300,13 +317,16 @@ def _tile_body_meta(
     threading each call's first result back in as the next call's `cursor`.
     """
     var first_seq = cursor
-    while first_seq < batch_size and Int(roff[first_seq + 1]) <= tile_start:
+    while (
+        first_seq < batch_size
+        and Int(roff.unsafe_offset(first_seq + 1)[]) <= tile_start
+    ):
         first_seq += 1
     var tile_has_body = False
     var b = first_seq
-    while b < batch_size and Int(roff[b]) < tile_end:
-        var lo = max(tile_start, Int(roff[b]) + 3)
-        if lo < min(tile_end, Int(roff[b + 1])):
+    while b < batch_size and Int(roff.unsafe_offset(b)[]) < tile_end:
+        var lo = max(tile_start, Int(roff.unsafe_offset(b)[]) + 3)
+        if lo < min(tile_end, Int(roff.unsafe_offset(b + 1)[])):
             tile_has_body = True
         b += 1
     return first_seq, tile_has_body
@@ -314,7 +334,7 @@ def _tile_body_meta(
 
 @always_inline
 def _tile_compute[
-    work_dtype: DType, //
+    work_dtype: DType, //, SILU: Bool = False
 ](
     out_tile: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
     in_tile: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
@@ -332,11 +352,11 @@ def _tile_compute[
     """Computes every sequence's body rows landing in `[tile_start,
     tile_end)`, for channels `[v_lo, v_hi)`."""
     var b = first_seq
-    while b < batch_size and Int(roff[b]) < tile_end:
-        var lo = max(tile_start, Int(roff[b]) + 3)
-        var hi = min(tile_end, Int(roff[b + 1]))
+    while b < batch_size and Int(roff.unsafe_offset(b)[]) < tile_end:
+        var lo = max(tile_start, Int(roff.unsafe_offset(b)[]) + 3)
+        var hi = min(tile_end, Int(roff.unsafe_offset(b + 1)[]))
         if lo < hi:
-            _conv1d_body_rows(
+            _conv1d_body_rows[SILU=SILU](
                 out_tile,
                 in_tile,
                 weight,
@@ -371,9 +391,9 @@ def _tile_store[
     """Submits, non-blocking, every sequence's body-row store landing in
     `[tile_start, tile_end)`."""
     var b = first_seq
-    while b < batch_size and Int(roff[b]) < tile_end:
-        var lo = max(tile_start, Int(roff[b]) + 3)
-        var hi = min(tile_end, Int(roff[b + 1]))
+    while b < batch_size and Int(roff.unsafe_offset(b)[]) < tile_end:
+        var lo = max(tile_start, Int(roff.unsafe_offset(b)[]) + 3)
+        var hi = min(tile_end, Int(roff.unsafe_offset(b + 1)[]))
         if lo < hi:
             _dma_submit(
                 thread_id,
@@ -399,6 +419,7 @@ def _gated_delta_conv1d_kernel[
     //,
     WRITE_STATE: Bool,
     num_cores: Int,
+    SILU: Bool = False,
 ](
     conv_output: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
     qkv_input: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
@@ -418,6 +439,10 @@ def _gated_delta_conv1d_kernel[
     var thread_id = UInt32(npu_thread_idx())
     var is_dma = thread_id == DMA_THREAD
     var is_compute = Int(thread_id) < COMPUTE_THREADS
+    debug_assert(
+        num_cores == Int(npu_num_cores()),
+        "conv1d splits rows over every core of the comptime count",
+    )
 
     var vtcm = VTCMAllocator()
     var roff = vtcm.alloc[UInt32](batch_size + 1)
@@ -471,7 +496,9 @@ def _gated_delta_conv1d_kernel[
         var ids = Array[Int, _MAX_EDGE_SEQS](fill=0)
         var count = 0
         while next_seq < batch_size and count < _MAX_EDGE_SEQS:
-            if Int(roff[next_seq + 1]) > Int(roff[next_seq]):
+            if Int(roff.unsafe_offset(next_seq + 1)[]) > Int(
+                roff.unsafe_offset(next_seq)[]
+            ):
                 ids[count] = next_seq
                 count += 1
             next_seq += 1
@@ -483,8 +510,8 @@ def _gated_delta_conv1d_kernel[
             var n_handles = 0
             for i in range(count):
                 var b = ids[i]
-                var start = Int(roff[b])
-                var seq_len = Int(roff[b + 1]) - start
+                var start = Int(roff.unsafe_offset(b)[])
+                var seq_len = Int(roff.unsafe_offset(b + 1)[]) - start
                 var rows = edge_rows.unsafe_offset(i * 6 * e_width)
                 _dma_submit(
                     thread_id,
@@ -492,7 +519,8 @@ def _gated_delta_conv1d_kernel[
                         UInt8
                     ](),
                     conv_state.unsafe_offset(
-                        (Int(slots[b]) * state_stride + e_c0) * 3
+                        (Int(slots.unsafe_offset(b)[]) * state_stride + e_c0)
+                        * 3
                     ).unsafe_bitcast[UInt8](),
                     3 * e_width * S_BYTES,
                     handles,
@@ -532,7 +560,7 @@ def _gated_delta_conv1d_kernel[
         if is_compute:
             for i in range(count):
                 var b = ids[i]
-                _conv1d_seq_edges[WRITE_STATE=WRITE_STATE](
+                _conv1d_seq_edges[WRITE_STATE=WRITE_STATE, SILU=SILU](
                     head_out.unsafe_offset(i * 3 * e_width),
                     edge_rows.unsafe_offset(i * 6 * e_width),
                     windows.unsafe_offset(i * window_stride),
@@ -540,7 +568,8 @@ def _gated_delta_conv1d_kernel[
                     e_width,
                     e_lo,
                     e_hi,
-                    Int(roff[b + 1]) - Int(roff[b]),
+                    Int(roff.unsafe_offset(b + 1)[])
+                    - Int(roff.unsafe_offset(b)[]),
                 )
         _ = sync_threads(thread_id)
 
@@ -549,8 +578,8 @@ def _gated_delta_conv1d_kernel[
             var n_handles = 0
             for i in range(count):
                 var b = ids[i]
-                var start = Int(roff[b])
-                var seq_len = Int(roff[b + 1]) - start
+                var start = Int(roff.unsafe_offset(b)[])
+                var seq_len = Int(roff.unsafe_offset(b + 1)[]) - start
                 for r in range(min(seq_len, 3)):
                     _dma_submit(
                         thread_id,
@@ -568,7 +597,11 @@ def _gated_delta_conv1d_kernel[
                     _dma_submit(
                         thread_id,
                         conv_state.unsafe_offset(
-                            (Int(slots[b]) * state_stride + e_c0) * 3
+                            (
+                                Int(slots.unsafe_offset(b)[]) * state_stride
+                                + e_c0
+                            )
+                            * 3
                         ).unsafe_bitcast[UInt8](),
                         windows.unsafe_offset(i * window_stride).unsafe_bitcast[
                             UInt8
@@ -584,12 +617,14 @@ def _gated_delta_conv1d_kernel[
     # input while compute works tile N, and defers waiting on tile N's
     # output store until tile N+1's own store has been submitted.
     var rows_this_core, r0 = _core_row_range(
-        core_id, Int(roff[batch_size]), num_cores
+        core_id, Int(roff.unsafe_offset(batch_size)[]), num_cores
     )
     var r1 = r0 + rows_this_core
     var has_body = False
     for b in range(batch_size):
-        if max(r0, Int(roff[b]) + 3) < min(r1, Int(roff[b + 1])):
+        if max(r0, Int(roff.unsafe_offset(b)[]) + 3) < min(
+            r1, Int(roff.unsafe_offset(b + 1)[])
+        ):
             has_body = True
     if not has_body:
         return
@@ -628,7 +663,7 @@ def _gated_delta_conv1d_kernel[
             )
         _ = sync_threads(thread_id)
         if is_compute:
-            _tile_compute(
+            _tile_compute[SILU=SILU](
                 out_tile,
                 in_tile,
                 weight,
@@ -742,7 +777,7 @@ def _gated_delta_conv1d_kernel[
         _ = sync_threads(thread_id)
 
         if tile_has_body[buf.curr] and is_compute:
-            _tile_compute(
+            _tile_compute[SILU=SILU](
                 out_tile[buf.curr],
                 in_tile[buf.curr],
                 weight,
@@ -786,7 +821,7 @@ def _gated_delta_conv1d_kernel[
     _ = sync_threads(thread_id)
 
     if tile_has_body[buf.curr] and is_compute:
-        _tile_compute(
+        _tile_compute[SILU=SILU](
             out_tile[buf.curr],
             in_tile[buf.curr],
             weight,
@@ -832,6 +867,7 @@ def gated_delta_conv1d_fwd_npu[
     *,
     KERNEL_SIZE: Int,
     WRITE_STATE: Bool = True,
+    SILU: Bool = False,
 ](
     conv_output: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
     qkv_input: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
@@ -855,6 +891,8 @@ def gated_delta_conv1d_fwd_npu[
         state_dtype: The dtype of the conv-state pool.
         KERNEL_SIZE: The conv width.
         WRITE_STATE: Whether to write each sequence's last window back.
+        SILU: Whether each output is SiLU of the fp32 sum,
+            for fp32 activations only.
 
     Args:
         conv_output: The `[total_seq_len, conv_dim]` output.
@@ -876,6 +914,10 @@ def gated_delta_conv1d_fwd_npu[
         "gated_delta_conv1d_fwd_npu: the taps are deinterleaved for"
         " kernel_size 4"
     )
+    comptime assert (
+        not SILU or work_dtype == DType.float32
+    ), "gated_delta_conv1d_fwd_npu: SILU takes fp32 activations only"
+
     comptime LANES = conv1d_vector_lanes[work_dtype]()
     if conv_dim % LANES != 0:
         raise Error(
@@ -887,6 +929,7 @@ def gated_delta_conv1d_fwd_npu[
         work_dtype=work_dtype,
         state_dtype=state_dtype,
         WRITE_STATE=WRITE_STATE,
+        SILU=SILU,
         num_cores=DRAGONFLY_NUM_CORES,
     ]
     var stride = state_stride if state_stride > 0 else conv_dim
@@ -913,6 +956,7 @@ def gated_delta_conv1d_fwd_scalar_npu[
     *,
     KERNEL_SIZE: Int,
     WRITE_STATE: Bool = True,
+    SILU: Bool = False,
 ](
     conv_output: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
     qkv_input: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
@@ -936,6 +980,8 @@ def gated_delta_conv1d_fwd_scalar_npu[
         state_dtype: The dtype of the conv-state pool.
         KERNEL_SIZE: The conv width.
         WRITE_STATE: Whether to write each sequence's last window back.
+        SILU: Whether each output is SiLU of the fp32 sum,
+            for fp32 activations only.
 
     Args:
         conv_output: The `[total_seq_len, conv_dim]` output.
@@ -955,6 +1001,9 @@ def gated_delta_conv1d_fwd_scalar_npu[
     comptime assert (
         KERNEL_SIZE >= 2
     ), "gated_delta_conv1d_fwd on QAIC: kernel_size must be >= 2"
+    comptime assert (
+        not SILU or work_dtype == DType.float32
+    ), "gated_delta_conv1d_fwd_scalar_npu: SILU takes fp32 activations only"
     comptime K_MINUS_1 = KERNEL_SIZE - 1
 
     var p_out = conv_output
@@ -983,34 +1032,38 @@ def gated_delta_conv1d_fwd_scalar_npu[
         var batch_item = idx[0]
         var channel = idx[1]
 
-        var seq_start = Int(p_roff[batch_item])
-        var seq_end = Int(p_roff[batch_item + 1])
+        var seq_start = Int(p_roff.unsafe_offset(batch_item)[])
+        var seq_end = Int(p_roff.unsafe_offset(batch_item + 1)[])
         var state_base = (
-            Int(p_slot[batch_item]) * v_stride + channel
+            Int(p_slot.unsafe_offset(batch_item)[]) * v_stride + channel
         ) * K_MINUS_1
 
         var taps = SIMD[DType.float32, KERNEL_SIZE](0)
         comptime for k in range(KERNEL_SIZE):
-            taps[k] = Float32(p_w[channel * KERNEL_SIZE + k])
+            taps[k] = Float32(p_w.unsafe_offset(channel * KERNEL_SIZE + k)[])
 
         var window = Array[Float32, K_MINUS_1](uninitialized=True)
         comptime for j in range(K_MINUS_1):
-            window[j] = Float32(p_state[state_base + j])
+            window[j] = Float32(p_state.unsafe_offset(state_base + j)[])
 
         for t in range(seq_start, seq_end):
-            var x = Float32(p_in[t * v_conv_dim + channel])
+            var x = Float32(p_in.unsafe_offset(t * v_conv_dim + channel)[])
             var acc = taps[0] * window[0]
             comptime for k in range(1, K_MINUS_1):
                 acc += taps[k] * window[k]
             acc += taps[K_MINUS_1] * x
-            p_out[t * v_conv_dim + channel] = Scalar[work_dtype](acc)
+            p_out.unsafe_offset(t * v_conv_dim + channel)[] = Scalar[
+                work_dtype
+            ](_activate[SILU](acc))
             comptime for j in range(K_MINUS_1 - 1):
                 window[j] = window[j + 1]
             window[K_MINUS_1 - 1] = x
 
         comptime if WRITE_STATE:
             comptime for j in range(K_MINUS_1):
-                p_state[state_base + j] = Scalar[state_dtype](window[j])
+                p_state.unsafe_offset(state_base + j)[] = Scalar[state_dtype](
+                    window[j]
+                )
 
     elementwise[simd_width=1](
         conv_body,

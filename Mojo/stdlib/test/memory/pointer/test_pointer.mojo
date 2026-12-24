@@ -13,7 +13,7 @@
 
 from std.compile import compile_info
 from std.ffi import external_call
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import MI355X
 from std.memory import Allocation, Layout, MaybeUninit, alloc, dealloc
 from std.memory.pointer import pointer_to_int
 from std.sys import align_of, bit_width_of, size_of
@@ -24,6 +24,7 @@ from test_utils import (
     MoveCounter,
     ObservableDel,
     ObservableMoveOnly,
+    PinnedDelRecorder,
     PinnedExplicitDelOnly,
     check_write_to,
 )
@@ -199,6 +200,47 @@ def test_unsafepointer_unsafe_write_non_movable() raises:
     ptr.unsafe_deinit_pointee_with(PinnedExplicitDelOnly.destroy)
     dealloc(allocation^)
     assert_equal(data, 5)
+
+
+@fieldwise_init
+struct WriteError(Movable):
+    var value: Int
+
+
+def test_unsafepointer_unsafe_write_raising_closure_non_movable() raises:
+    var destructor_recorder = List[Int]()
+    var recorder = Pointer(to=destructor_recorder).as_imm()
+
+    def make(
+        value: Int,
+    ) raises WriteError {imm} -> PinnedDelRecorder[recorder.origin]:
+        if value < 0:
+            raise WriteError(value)
+        return PinnedDelRecorder(value, recorder)
+
+    var allocation = alloc[PinnedDelRecorder[recorder.origin]]({length = 1})
+    var ptr = allocation.unsafe_ptr()
+    var raised_with = 0
+    try:
+        ptr.unsafe_write(init_with=lambda () raises WriteError {imm}: make(-1))
+    except e:
+        raised_with = e.value
+    # The failed write left the pointee uninitialized, so nothing was
+    # destroyed and the next write does not need to destroy anything.
+    var destroyed_after_error = len(destructor_recorder)
+
+    try:
+        ptr.unsafe_write(init_with=lambda () raises WriteError {imm}: make(7))
+    except e:
+        raised_with = e.value
+    var written = ptr[].value
+    ptr.unsafe_deinit_pointee()
+    dealloc(allocation^)
+
+    assert_equal(raised_with, -1)
+    assert_equal(destroyed_after_error, 0)
+    assert_equal(written, 7)
+    assert_equal(destructor_recorder, [7])
 
 
 def test_refitem() raises:
@@ -387,7 +429,9 @@ def test_unsafepointer_alloc_origin() raises:
 
     dealloc(
         Allocation(
-            unsafe_owned_ptr=ptr_1.unsafe_origin_cast[MutUntrackedOrigin](),
+            unsafe_owned_ptr=ptr_1.unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ](),
             layout={length = 1},
         )
     )
@@ -708,7 +752,7 @@ def test_unsafe_origin_cast() raises:
     _ref_to[origin_of(y)](ptr.unsafe_origin_cast[origin_of(y)]()[])
 
 
-def _ptr_to_int(ptr: Pointer[Int, MutUntrackedOrigin]) -> Int:
+def _ptr_to_int(ptr: Pointer[Int, MutUnsafeUntrackedOrigin]) -> Int:
     return Int(ptr)
 
 
@@ -721,7 +765,7 @@ def test_ptr_to_int_llvm_lowering() raises:
     assert_false("ptrtoaddr" in info.asm)
 
 
-def _from_address(x: Int, out result: Pointer[Int, MutUntrackedOrigin]):
+def _from_address(x: Int, out result: Pointer[Int, MutUnsafeUntrackedOrigin]):
     result = type_of(result)(unsafe_from_address=x)
 
 
@@ -742,10 +786,12 @@ def test_unsafe_from_address_pointer_width() raises:
     # `debug_assert` is only compiled in when the pointer is narrower than
     # `Int`. On an AMDGPU target, GENERIC pointers are 64-bit (as wide as
     # `Int`, so the check is elided) while SHARED pointers are 32-bit.
-    comptime AMD_TARGET = get_gpu_target["mi355x"]()
+    comptime AMD_TARGET = MI355X
 
-    comptime GenericPtr = Pointer[Int, MutUntrackedOrigin]
-    comptime SharedPtr = Pointer[Int, MutUntrackedOrigin, address_space=.shared]
+    comptime GenericPtr = Pointer[Int, MutUnsafeUntrackedOrigin]
+    comptime SharedPtr = Pointer[
+        Int, MutUnsafeUntrackedOrigin, address_space=.shared
+    ]
 
     assert_equal(
         bit_width_of[GenericPtr, target=AMD_TARGET](),
@@ -813,10 +859,10 @@ def test_unsafe_pointer_niche() raises:
 
 
 def test_unsafe_pointer_dangling() raises:
-    var int_ptr = Pointer[Int, MutUntrackedOrigin].unsafe_dangling()
+    var int_ptr = Pointer[Int, MutUnsafeUntrackedOrigin].unsafe_dangling()
     assert_equal(Int(int_ptr) % align_of[Int](), 0)
 
-    var str_ptr = Pointer[String, MutUntrackedOrigin].unsafe_dangling()
+    var str_ptr = Pointer[String, MutUnsafeUntrackedOrigin].unsafe_dangling()
     assert_equal(Int(str_ptr) % align_of[String](), 0)
 
 

@@ -60,6 +60,7 @@ from max.graph.weights import (
     weights_format,
 )
 from max.nn import Module as ModuleV3
+from max.nn._graph_group import DebugOutputs, debug_outputs
 from max.nn._graph_ops.sampling import LogitPenalties
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import (
@@ -78,7 +79,7 @@ from max.nn.legacy.graph_groups import (
     SpecDecodeOutputs,
     StageBoundary,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import (
     ImageMetadata,
     TextAndVisionContext,
@@ -113,7 +114,7 @@ from max.tensor import Tensor
 from max.tensor.compilation import CompiledCallable
 from max.tensor.realization_context import current_realization_context
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from ..arch_lookup import ARCH_LOOKUP, SupportedArchitecture
 from ..graph_specs import (
@@ -123,7 +124,11 @@ from ..graph_specs import (
     graph_callable,
     tp_signals,
 )
-from ..interfaces.arch_config import ArchConfigWithVisionCache
+from ..interfaces.arch_config import (
+    ArchConfigWithVisionCache,
+    TapLayers,
+    served_tap_layers,
+)
 from ..interfaces.batch_processor import (
     BatchProcessorRuntime,
     UnifiedSpecDecodeBatchProcessor,
@@ -1190,7 +1195,7 @@ class SpecDecodeArchConfig:
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -1245,7 +1250,7 @@ class _SpecDecodeVisionArchConfig(SpecDecodeArchConfig):
 
     @classmethod
     def estimate_vision_cache_entry_bytes(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> int:
         """Returns the target's vision cache entry size, or ``0`` if none."""
         target = _target_config_cls(huggingface_config)
@@ -1255,7 +1260,7 @@ class _SpecDecodeVisionArchConfig(SpecDecodeArchConfig):
 
     @classmethod
     def get_vision_cache_row_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> tuple[int, DType] | None:
         """Returns the target's vision cache row, or ``None`` if none."""
         target = _target_config_cls(huggingface_config)
@@ -1843,8 +1848,8 @@ class SpecDecodePipelineModel(
         *,
         memory_plan: MemoryPlan,
         adapter: WeightsAdapter | None = None,
-        return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        logit_row_kind: LogitRows = LogitRows.LAST,
+        taps: tuple[TapSpec, ...] = (),
         max_batch_size: int = 1,
     ) -> None:
         super().__init__(
@@ -1854,8 +1859,8 @@ class SpecDecodePipelineModel(
             kv_cache_config,
             weights,
             adapter=adapter,
-            return_logits=return_logits,
-            return_hidden_states=return_hidden_states,
+            logit_row_kind=logit_row_kind,
+            taps=taps,
             max_batch_size=max_batch_size,
             memory_plan=memory_plan,
         )
@@ -2158,7 +2163,7 @@ class SpecDecodePipelineModel(
             target_config=modules.target_config,
             draft=draft,
             draft_config=modules.draft_config,
-            hidden_states=modules.hidden_states,
+            tap=modules.tap,
             draft_weights=draft_weights,
             module=GraphModule() if replay else None,
         )
@@ -2319,16 +2324,16 @@ class SpecDecodePipelineModel(
         )
         # The target verifies every row the driver scores, and returns the
         # hidden states the draft reads.
-        hidden_states = reads.mode
+        tap = reads.tap
+        target_builder = _module_builder(pairing.target)
         target_context = replace(
             context,
-            return_logits=ReturnLogits.VARIABLE,
-            return_hidden_states=hidden_states,
+            logit_row_kind=LogitRows.VERIFY,
+            taps=_declared_target_taps(_config_cls(pairing.target), tap),
             target_layer_ids=reads.layer_ids,
             kv_params=config.kv_params.children[TARGET_KV],
             encodes_images=_takes_images(pairing.target),
         )
-        target_builder = _module_builder(pairing.target)
         target, target_config = target_builder.build_module(target_context)
         # A draft without a registration shows its module API only once
         # built.
@@ -2400,8 +2405,25 @@ class SpecDecodePipelineModel(
                 ),
             }
         return _Modules(
-            target, target_config, draft, draft_config, hidden_states, weights
+            target, target_config, draft, draft_config, tap, weights
         )
+
+
+def _declared_target_taps(
+    config_cls: type | None, tap: TapSpec
+) -> tuple[TapSpec, ...]:
+    """Returns the taps a pairing declares to its target.
+
+    The draft reads them off the target module's own forward, so a decoder
+    that serves none, or only the final layer when the tap names another,
+    gets none declared; its adapter reads those layers itself.
+    """
+    served = served_tap_layers(config_cls)
+    if served is TapLayers.NONE:
+        return ()
+    if served is TapLayers.FINAL and tap.layers != (-1,):
+        return ()
+    return (tap,)
 
 
 @dataclass(frozen=True)
@@ -2412,7 +2434,7 @@ class _Modules:
     target_config: Any
     draft: Any
     draft_config: Any
-    hidden_states: ReturnHiddenStates
+    tap: TapSpec
     weights: dict[str, Any]
     """What ModuleV3 modules compile with, under ``target.`` and ``draft.``.
     Empty for graph modules, which hold their weights."""
@@ -2485,7 +2507,7 @@ def build_spec_graph(
     target_config: Any,
     draft: Any,
     draft_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_weights: Mapping[str, Any] | None,
     replay: bool = False,
     module: GraphModule | None = None,
@@ -2501,7 +2523,7 @@ def build_spec_graph(
         target_config: The config it was built from.
         draft: The draft's built module.
         draft_config: The config it was built from.
-        hidden_states: The hidden states the target returns.
+        tap: The hidden-state tap the target returns.
         draft_weights: The draft's weights, which load beside the target's.
             ``None`` names every weight without loading any, for a graph
             whose weights stay unbound.
@@ -2523,7 +2545,7 @@ def build_spec_graph(
         target_config=target_config,
         draft=draft,
         draft_config=draft_config,
-        hidden_states=hidden_states,
+        tap=tap,
         replay=replay,
     )
     nn_model = call.driver
@@ -2648,21 +2670,28 @@ class _DriverCall:
 
     def named_outputs(
         self, outputs: Sequence[TensorValue]
-    ) -> OrderedDict[str, SpecDecodeOutputs[TensorValue]]:
-        """Names the driver's outputs in one ``spec`` group.
+    ) -> OrderedDict[
+        str, SpecDecodeOutputs[TensorValue] | DebugOutputs[TensorValue]
+    ]:
+        """Names the driver's outputs in a ``spec`` group.
 
         A per-row verify's driver emits the drafts' scores and each row's
         verify length after the drafts, and a watermark its state last. The
-        drivers emit the drafts as int32.
+        drivers emit the drafts as int32. A ``debug`` group follows when debug
+        outputs were added while the graph was built.
         """
         per_row = self.driver.input_spec.include_per_row_verify
-        return spec_decode_outputs(
+        named = spec_decode_outputs(
             outputs,
             scores=per_row,
             verify_lengths=per_row,
             watermark_states=self.driver.watermark_states
             if isinstance(self.driver, BlockDriver)
             else 0,
+        )
+        debug = debug_outputs()
+        return OrderedDict(
+            [*named.items(), *([] if debug is None else [("debug", debug)])]
         )
 
     def __call__(
@@ -2768,7 +2797,7 @@ def _proposer(
     draft: Any,
     draft_config: Any,
     speculative: SpeculativeConfig,
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Any:
     """Returns what drives the draft, one token a step or a block at a time.
 
@@ -2920,7 +2949,7 @@ def _driver_call(
     target_config: Any,
     draft: Any,
     draft_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     trace_owns_signal_buffers: bool = False,
     signal_buffer_index: int | None = None,
     replay: bool = False,
@@ -2973,7 +3002,7 @@ def _driver_call(
         target_arch,
         target,
         target_config,
-        hidden_states,
+        tap,
         draft_config,
         method,
     )
@@ -3291,7 +3320,7 @@ class _SpecDecodeModuleV3PipelineModel(SpecDecodePipelineModel):
             target_config=modules.target_config,
             draft=modules.draft,
             draft_config=modules.draft_config,
-            hidden_states=modules.hidden_states,
+            tap=modules.tap,
         )
         trace = spec_adapters.graph_trace(
             self.pairing.adapter_arch, self.pipeline_config, self.max_batch_size
@@ -3490,7 +3519,7 @@ def spec_decode_module(
     target_config: Any,
     draft: ModuleV3[..., Any],
     draft_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
 ) -> _SpecDecodeModule:
     """Holds a ModuleV3 target, its draft and their driver as one module.
 
@@ -3505,7 +3534,7 @@ def spec_decode_module(
         target_config: The config it was built from.
         draft: The draft's built module.
         draft_config: The config it was built from.
-        hidden_states: The hidden states the target returns.
+        tap: The hidden-state tap the target returns.
     """
     pairing = _Pairing.from_pipeline_config(pipeline_config)
     index = spec_adapters.signal_buffer_index(pairing.adapter_arch)
@@ -3523,7 +3552,7 @@ def spec_decode_module(
             include_signal_buffers=_takes_signal_buffers(pairing, len(devices)),
             target_config=target_config,
             draft_config=draft_config,
-            hidden_states=hidden_states,
+            tap=tap,
             trace_owns_signal_buffers=not declared,
             signal_buffer_index=None if declared else index,
         ),

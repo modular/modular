@@ -1016,7 +1016,9 @@ struct BTileGenerator[
     var b: TileTensor[
         Self.b_type, Self.b_layout, Self.origin, Engine=Self.b_engine
     ]  # packed layout if b_packed is True
-    var b_tile_stack_ptr: MutPointer[Scalar[Self.b_type], MutUntrackedOrigin]
+    var b_tile_stack_ptr: MutPointer[
+        Scalar[Self.b_type], MutUnsafeUntrackedOrigin
+    ]
     var tile_n_k: DynamicCoord[.int, 2]
 
     # needs to be always_inline so b_tile_stack_ptr gets allocated on caller's stack
@@ -1039,7 +1041,7 @@ struct BTileGenerator[
         Self.b_engine,
     ]:
         var b_tile_stack_ptr = MutPointer[
-            Scalar[Self.b_type], MutUntrackedOrigin
+            Scalar[Self.b_type], MutUnsafeUntrackedOrigin
         ].unsafe_dangling()
 
         assert not (

@@ -50,7 +50,7 @@ from max.nn.legacy.graph_groups import (
     GraphGroup,
     StaticBuffers,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.context import (
     ImageMetadata,
     TextAndVisionContext,
@@ -58,7 +58,10 @@ from max.pipelines.context import (
 )
 from max.pipelines.lib import PipelineConfig
 from max.pipelines.lib.graph_specs import GraphSpec
-from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
+from max.pipelines.lib.interfaces.arch_config import (
+    ModelOutputConfig,
+    TapLayers,
+)
 from max.pipelines.lib.interfaces.batch_processor import (
     BatchProcessorRuntime,
     RaggableContext,
@@ -69,6 +72,7 @@ from max.pipelines.lib.module_registration import (
     DecoderBatchProcessor,
     DecoderModelInputs,
 )
+from max.pipelines.lib.output_tail import LogitRowsArg, TailOutputs
 from max.pipelines.lib.registration_runtime import (
     ConstantInputs,
     ExpertParallelDeploymentConfig,
@@ -76,8 +80,7 @@ from max.pipelines.lib.registration_runtime import (
 )
 from max.pipelines.lib.request_state import RequestStateStore
 from max.pipelines.lib.role_contracts import (
-    DecoderInputs,
-    DecoderOutputs,
+    RowDecoderInputs,
     VisionInputs,
 )
 from max.pipelines.lib.utils import compute_data_parallel_splits
@@ -90,7 +93,7 @@ from max.pipelines.modeling.types import RequestID
 from max.tensor import Tensor, default_dtype
 from max.tensor.compilation import CompiledCallable
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 from .batch_processor import DeepseekV41BatchProcessor
@@ -196,8 +199,10 @@ class RegisteredDeepseekV41Config(
 ):
     """Completes the registered decoder's checkpoint and deployment inputs."""
 
+    tap_layers: ClassVar[TapLayers] = TapLayers.FINAL
+
     pipeline_config: PipelineConfig | None = field(default=None, repr=False)
-    text_config: AutoConfig | None = field(default=None, repr=False)
+    text_config: PreTrainedConfig | None = field(default=None, repr=False)
     token_map: np.ndarray | None = field(default=None, repr=False)
     ep: EPConfig | None = field(default=None, repr=False)
     static_constants: ConstantInputs | None = field(default=None, repr=False)
@@ -234,7 +239,7 @@ class RegisteredDeepseekV41Config(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> Self:
@@ -266,8 +271,8 @@ class RegisteredDeepseekV41Config(
                 token_map=serving_token_map(config.pipeline_config, config),
                 static_constants=static_constants,
                 engram_static_inputs=table_buffers,
-                return_logits=outputs.return_logits,
-                return_hidden_states=outputs.return_hidden_states,
+                logit_row_kind=outputs.logit_row_kind,
+                taps=outputs.taps,
             )
         tables = getattr(state_dict, "engram_tables", None)
         if tables is None:
@@ -287,8 +292,8 @@ class RegisteredDeepseekV41Config(
             config,
             token_map=token_map,
             engram_static_inputs=constants,
-            return_logits=outputs.return_logits,
-            return_hidden_states=outputs.return_hidden_states,
+            logit_row_kind=outputs.logit_row_kind,
+            taps=outputs.taps,
         )
 
     def apply_model_load_context(self, context: ModelLoadContext) -> Self:
@@ -306,8 +311,8 @@ class RegisteredDeepseekV41Config(
             # The target adapter gathers verify logits/taps itself. Its
             # trunk keeps next-token outputs, including under DP where the
             # standalone all-row and hidden-state heads are unsupported.
-            return_logits=ReturnLogits.LAST_TOKEN,
-            return_hidden_states=ReturnHiddenStates.NONE,
+            logit_row_kind=LogitRows.LAST,
+            taps=(),
             dspark_trailing_inputs=extra_inputs(
                 v41_config(
                     self.pipeline_config.model.huggingface_config,
@@ -351,8 +356,8 @@ class DeepseekV41RequestState(RequestStateStore):
         runtime = BatchProcessorRuntime(
             pipeline_config=config.pipeline_config,
             devices=list(devices),
-            return_logits=config.return_logits,
-            return_hidden_states=config.return_hidden_states,
+            logit_row_kind=config.logit_row_kind,
+            taps=config.taps,
             max_batch_size=max_batch_size,
             max_seq_len=config.max_seq_len,
             max_batch_input_tokens=(
@@ -638,6 +643,7 @@ class RegisteredDeepseekV41Decoder(DeepseekV41):
     input_layout: ClassVar[tuple[str, ...]] = (
         "tokens",
         "return_n_logits",
+        "logit_rows",
         "input_row_offsets",
         "data_parallel_splits",
         "host_input_row_offsets",
@@ -718,19 +724,19 @@ class RegisteredDeepseekV41Decoder(DeepseekV41):
 
     def forward(
         self,
-        tokens: Tensor | DecoderInputs,
-        return_n_logits: Tensor | None = None,
+        tokens: Tensor | RowDecoderInputs,
+        logit_rows: LogitRowsArg | None = None,
         input_row_offsets: Tensor | None = None,
         *rest: Tensor,
         vision: VisionInputs[Tensor] | None = None,
         ep: EPBuffers | None = None,
-    ) -> DecoderOutputs:
+    ) -> TailOutputs:
         """Reconstructs the original trunk call from the shared role fields."""
         if isinstance(tokens, Tensor):
-            assert return_n_logits is not None and input_row_offsets is not None
+            assert logit_rows is not None and input_row_offsets is not None
             return super().forward(
                 tokens,
-                return_n_logits,
+                logit_rows,
                 input_row_offsets,
                 *rest,
                 vision=vision,
@@ -760,7 +766,7 @@ class RegisteredDeepseekV41Decoder(DeepseekV41):
             )
         return super().forward(
             inputs.tokens,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
             *dp_inputs,
             *tree.leaves(inputs.kv),
@@ -771,7 +777,7 @@ class RegisteredDeepseekV41Decoder(DeepseekV41):
 
 
 def deepseek_v41_vision_metadata(
-    huggingface_config: AutoConfig, max_images: int | None = None
+    huggingface_config: PreTrainedConfig, max_images: int | None = None
 ) -> VisionMetadata | None:
     """Returns the image layout a serving engine lays out V4.1 images by.
 

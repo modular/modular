@@ -218,6 +218,13 @@ parseOptionalOriginAccessSets(AsmParser &p,
 void printOriginAccessSets(AsmPrinter &p,
                            ArrayRef<OriginAccessSetAttr> accessSets);
 
+TypedAttr getNestedOriginAccessConstant(MLIRContext *ctx,
+                                        NestedOriginAccess access);
+ParseResult parseOptionalNestedOriginAccess(AsmParser &p, TypedAttr &access);
+/// Print the access mode with a leading space if requested and nonempty.
+void printNestedOriginAccess(AsmPrinter &p, FnOriginMetadataAttr metadata,
+                             bool leadingSpace);
+
 /// Return true if the origin set parameter is an empty set.
 bool isEmptyOriginSet(TypedAttr attr);
 
@@ -455,25 +462,8 @@ TypedAttr conjoinAssumptions(TypedAttr assumptions,
 /// Returns true if `assumptions` prove that `proposition` cannot hold.
 bool isPropositionPrecluded(TypedAttr proposition, TypedAttr assumptions);
 
-/// The operands of a boolean `cond(condition, thenValue, elseValue)`.
-struct BooleanConditional {
-  TypedAttr condition, thenValue, elseValue;
-};
-
-/// Recover a boolean conditional even when the scalar proposition is extracted
-/// from a conditional returning the builtin `Bool` struct.
-std::optional<BooleanConditional> getBooleanConditional(TypedAttr value);
-
-/// Rewrite cond(a, b, a) patterns to and(a, b) for constraint propositions.
-/// This breaks the "short-circuit" pattern of `and`/`or` operators, so is only
-/// legal during constraint checking.
-TypedAttr deShortCircuitCond(TypedAttr value);
-
 /// Build a branch assumption from a comptime boolean condition `cond`,
-/// canonicalizing short-circuit `and`/`or` into `&`/`|` (via
-/// `deShortCircuitCond`) and optionally inverting it for the `else`/negated
-/// branch. A `conforms_to(T, Trait)` guard then refines `T` inside the
-/// corresponding branch. `loc` is attached to the constraint.
+/// inverting it for branches where `cond` must be false.
 ConstraintAttr buildBranchAssumption(TypedAttr cond, bool invertCondition,
                                      Location loc);
 
@@ -530,7 +520,6 @@ constexpr StringLiteral kFnRegisterShapeFunction = "register_shape_function";
 /// types in MLIR symbol references.
 constexpr StringLiteral kPackageStd = "std";
 constexpr StringLiteral kPackageExtensibility = "extensibility";
-constexpr StringLiteral kLeafManagedTensorSlice = "ManagedTensorSlice";
 constexpr StringLiteral kLeafDeviceContext = "DeviceContext";
 
 } // namespace KGEN

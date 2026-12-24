@@ -37,5 +37,6 @@ class Gemma4Inputs(ModelInputs):
     """Tensor containing the offsets for each row in the ragged input
     sequence."""
 
-    return_n_logits: Buffer
-    """Number of logits to return."""
+    logit_rows: Buffer | None
+    """The hidden-state rows the head projects, as int32 indices. None for a
+    last-row graph, which derives them from the offsets."""

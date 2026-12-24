@@ -251,7 +251,7 @@ def check_group_order(
 
 
 def fill_skewed(
-    top_k_buffer_host: HostBuffer[.uint32], num_tokens: Int, expert: Int
+    mut top_k_buffer_host: HostBuffer[.uint32], num_tokens: Int, expert: Int
 ):
     """
     Routes every token to one expert, the extreme case of a skewed expert
@@ -264,7 +264,7 @@ def fill_skewed(
 
 def check_and_pack_strided_output[
     dtype: DType
-](buffer: HostBuffer[dtype], length: Int, stride: Int) raises:
+](mut buffer: HostBuffer[dtype], length: Int, stride: Int) raises:
     if stride == 1:
         return
     for i in range(length):

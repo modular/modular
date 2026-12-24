@@ -160,7 +160,7 @@ def execute_ragged_flash_attention[
         dtype,
         kv_params,
         ref_page_size,
-        scales_origin=MutUntrackedOrigin,
+        scales_origin=MutUnsafeUntrackedOrigin,
     ](
         kv_block_ref,
         cache_lengths_nd.as_imm(),
@@ -256,18 +256,20 @@ def execute_ragged_flash_attention[
                 assert_equal(copy_count, source_elements)
                 unsafe_memcpy(dest=dest, src=src, count=copy_count)
                 for i in range(copy_count):
-                    assert_equal(dest[i], src[i])
+                    assert_equal(
+                        dest.unsafe_offset(i)[], src.unsafe_offset(i)[]
+                    )
                 for i in range(
                     copy_count,
                     page_size * kv_params.num_heads * kv_params.head_size,
                 ):
-                    assert_equal(dest[i], inf[dtype]())
+                    assert_equal(dest.unsafe_offset(i)[], inf[dtype]())
 
     var kv_collection_paged = PagedKVCacheCollection[
         dtype,
         kv_params,
         page_size,
-        scales_origin=MutUntrackedOrigin,
+        scales_origin=MutUnsafeUntrackedOrigin,
     ](
         kv_block_paged,
         cache_lengths_nd.as_imm(),

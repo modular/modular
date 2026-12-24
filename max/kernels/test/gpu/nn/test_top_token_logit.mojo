@@ -123,7 +123,7 @@ def run_case[
 def _write_state_checks(output: MutPointer[Int32, MutAnyOrigin]):
     var checks = top_token_state_checks()
     comptime for i in range(4):
-        output[i] = checks[i]
+        output.unsafe_offset(i)[] = checks[i]
 
 
 def _check_states_on_device(ctx: DeviceContext) raises:

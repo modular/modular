@@ -22,7 +22,7 @@ from max.pipelines.modeling.config_enums import (
     is_float4_encoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from .model_config import DeepseekV3Config
 
@@ -73,7 +73,7 @@ def ep_max_rank_send_tokens_for_pipeline(
 
 def ep_fuse_ffn_combine_send_for_pipeline(
     pipeline_config: PipelineConfig,
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> bool:
     """Whether the MoE FFN should send its output straight to the peers.
 

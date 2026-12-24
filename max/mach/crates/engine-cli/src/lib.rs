@@ -482,12 +482,12 @@ struct Cli {
     #[arg(long)]
     temperature: Option<f32>,
 
-    /// Top-k sampling parameter. Defaults to the pipeline artifact's
-    /// `sampling_defaults.top_k` or 50000. An artifact top-k that
+    /// Top-k sampling parameter; -1 is no limit. Defaults to the pipeline
+    /// artifact's `sampling_defaults.top_k` or no limit. An artifact top-k that
     /// `sampling_defaults.top_k_synthesized` marks, or, in an artifact without
     /// the marker, a top-k of 1 beside a default temperature of 0, is ignored,
-    /// so it also defaults to 50000.
-    #[arg(long)]
+    /// so it also defaults to no limit.
+    #[arg(long, allow_negative_numbers = true)]
     top_k: Option<i64>,
 
     /// Top-p (nucleus) sampling parameter. Defaults to the pipeline

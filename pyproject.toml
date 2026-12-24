@@ -53,7 +53,6 @@ extend-exclude = [
   "*max/python/max/_xgrammar/builtin_structural_tag.py",
   "*max/python/max/_xgrammar/openai_tool_call_schema.py",
   # Vendored verbatim from the DeepSeek-V4-Flash-0731 checkpoint; same reason.
-  "*max/python/max/pipelines/architectures/deepseekV4/encoding_dsv4.py",
   "*max/python/max/pipelines/architectures/deepseekV4_modulev3/encoding_dsv4.py",
   # Vendored verbatim from the DeepSeek-V4.1-Flash checkpoint; same reason.
   "*max/python/max/pipelines/architectures/deepseekV41/encoding_dsv41.py",
@@ -195,10 +194,13 @@ module = "max._validation_hooks"
 disable_error_code = ["import-not-found"]
 
 # The speculative package cannot depend on `max.pipelines.lib` (lib imports
-# speculative), so sampleable_vocab's TYPE_CHECKING and function-local lib
-# imports have no stubs to follow.
+# speculative), so these TYPE_CHECKING and function-local lib imports have no
+# stubs to follow.
 [[tool.mypy.overrides]]
-module = "max.pipelines.speculative.sampleable_vocab"
+module = [
+  "max.pipelines.speculative.cross_attention",
+  "max.pipelines.speculative.sampleable_vocab",
+]
 disable_error_code = ["import-not-found"]
 
 # `block_pair_fixtures` depends on this fixture's target, so `fused_pair`'s

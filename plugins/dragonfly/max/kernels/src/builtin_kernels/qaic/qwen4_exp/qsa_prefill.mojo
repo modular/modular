@@ -148,7 +148,7 @@ def _count_cmp[
     keys: Pointer[Int32, MutUnsafeAnyOrigin],
     nvec: Int,
     bound: Int,
-    stg: Pointer[Int32, MutUntrackedOrigin],
+    stg: Pointer[Int32, MutUnsafeUntrackedOrigin],
 ) -> Int:
     """The keys of `keys[0, 32 nvec)` that are `>= bound` (or `> bound` with
     `gt`)."""
@@ -179,10 +179,10 @@ def _qsa_select_bits_row[
     var lanes = iota[DType.int32, 32]()
     if blocks <= block_topk:
         for v in range(NW):
-            words[v] = UInt32(0xFFFFFFFF)
+            words.unsafe_offset(v)[] = UInt32(0xFFFFFFFF)
         return
     for v in range(NW):
-        words[v] = UInt32(0)
+        words.unsafe_offset(v)[] = UInt32(0)
     var nvec = ceildiv(blocks, 32)
     for v in range(nvec):
         var k = keys.unsafe_load[width=32, alignment=128](v * 32)
@@ -218,10 +218,12 @@ def _qsa_select_bits_row[
                         m = m ^ low
                     w = w | kept
                     remaining = 0
-        words[v] = UInt32(w & 0xFFFFFFFF)
+        words.unsafe_offset(v)[] = UInt32(w & 0xFFFFFFFF)
     if tail != 0 and (blocks >> 5) < NW:
         var wi = blocks >> 5
-        words[wi] = words[wi] | UInt32(1 << (blocks & 31))
+        words.unsafe_offset(wi)[] = words.unsafe_offset(wi)[] | UInt32(
+            1 << (blocks & 31)
+        )
 
 
 @inline(.never)
@@ -362,6 +364,10 @@ def qsa_score_select_prefill_body[
         _qsa_fill_ones(ones, (QR * NW) // 32, thread_id)
     if hvx or dma:
         _sync_workers_dma(thread_id)
+    # The HMX thread is outside the DMA barrier, so it needs its own ordering
+    # after the table load before it walks the tiles.
+    if hvx or hmx:
+        _sync_workers_hmx(thread_id)
 
     var tiles_total = _qsa_count_work_tiles[QR](meta, batch_size)
     var q_flat_full = hmx_flat_dims_yd(HMX_ROWS, head_dim)
@@ -421,7 +427,7 @@ def qsa_score_select_prefill_body[
             _ = sn
 
         var last_blocks = _qsa_visible_blocks[ratio](
-            Int(pos_v[row_begin + row_count - 1]), max_blocks
+            Int(pos_v.unsafe_offset(row_begin + row_count - 1)[]), max_blocks
         )
         if last_blocks <= block_topk:
             # Every row of the tile selects its whole prefix: all ones.
@@ -464,13 +470,14 @@ def qsa_score_select_prefill_body[
             var horizon = min(
                 ceildiv(
                     _qsa_visible_blocks[ratio](
-                        Int(pos_v[tl_rb + tl_rc - 1]), max_blocks
+                        Int(pos_v.unsafe_offset(tl_rb + tl_rc - 1)[]),
+                        max_blocks,
                     ),
                     key_tile,
                 ),
                 MAX_TILES,
             )
-            var key_row = Int(meta[_META_POOL + seq])
+            var key_row = Int(meta.unsafe_offset(_META_POOL + seq)[])
             if dma:
                 for kt in range(key_res, horizon):
                     var begin = kt * key_tile
@@ -561,7 +568,7 @@ def qsa_score_select_prefill_body[
         # Each HVX thread selects its rows into the staging bitmap.
         if hvx:
             for lr in range(tid, row_count, NWK):
-                var pos = Int(pos_v[row_begin + lr])
+                var pos = Int(pos_v.unsafe_offset(row_begin + lr)[])
                 var blocks = _qsa_visible_blocks[ratio](pos, max_blocks)
                 var tail = 0
                 if blocks == (pos + 1) // ratio:
@@ -788,6 +795,9 @@ def qsa_score_select_prefill_stream_body[
         _qsa_fill_ones(ones, (QR * NW) // 32, thread_id)
     if hvx or dma:
         _sync_workers_dma(thread_id)
+    # As in `qsa_score_select_prefill_body`: the HMX thread reads the table.
+    if hvx or hmx:
+        _sync_workers_hmx(thread_id)
 
     var tiles_total = _qsa_count_work_tiles[QR](meta, batch_size)
     var h_out0 = UInt32(0)
@@ -800,7 +810,7 @@ def qsa_score_select_prefill_stream_body[
             t, meta, batch_size
         )
         var last_blocks = _qsa_visible_blocks[ratio](
-            Int(pos_v[row_begin + row_count - 1]), max_blocks
+            Int(pos_v.unsafe_offset(row_begin + row_count - 1)[]), max_blocks
         )
         if last_blocks <= block_topk:
             # Every row of the tile selects its whole prefix: all ones.
@@ -832,21 +842,27 @@ def qsa_score_select_prefill_stream_body[
             var sg, rbg, rcg = _qsa_find_work_tile[QR](tg, meta, batch_size)
             if sg != seq:
                 break
-            rb_a[gn] = Int32(rbg)
-            rc_a[gn] = Int32(rcg)
+            rb_a.unsafe_offset(gn)[] = Int32(rbg)
+            rc_a.unsafe_offset(gn)[] = Int32(rcg)
             gn += 1
             tg += cores
         var nk = min(
             ceildiv(
                 _qsa_visible_blocks[ratio](
-                    Int(pos_v[Int(rb_a[gn - 1]) + Int(rc_a[gn - 1]) - 1]),
+                    Int(
+                        pos_v.unsafe_offset(
+                            Int(rb_a.unsafe_offset(gn - 1)[])
+                            + Int(rc_a.unsafe_offset(gn - 1)[])
+                            - 1
+                        )[]
+                    ),
                     max_blocks,
                 ),
                 key_tile,
             ),
             MAX_TILES,
         )
-        var key_row = Int(meta[_META_POOL + seq])
+        var key_row = Int(meta.unsafe_offset(_META_POOL + seq)[])
 
         # The group's query tiles as HMX left operands: one handle, on the
         # last copy, whose wait covers the batch (`_row_dma`).
@@ -856,8 +872,9 @@ def qsa_score_select_prefill_stream_body[
                 h_q = _row_dma(
                     tid,
                     Int(q_raw) + g * q_raw_bytes,
-                    Int(q) + Int(rb_a[g]) * num_heads * head_dim * 2,
-                    Int(rc_a[g]) * num_heads * head_dim * 2,
+                    Int(q)
+                    + Int(rb_a.unsafe_offset(g)[]) * num_heads * head_dim * 2,
+                    Int(rc_a.unsafe_offset(g)[]) * num_heads * head_dim * 2,
                     g == gn - 1,
                 )
             _ = DMAOps.wait(h_q)
@@ -878,7 +895,7 @@ def qsa_score_select_prefill_stream_body[
         if hvx:
             for g in range(gn):
                 var q_flat = hmx_flat_dims_yd(
-                    Int(rc_a[g]) * num_heads, head_dim
+                    Int(rc_a.unsafe_offset(g)[]) * num_heads, head_dim
                 )
                 var q_cr_d = hmx_crouton_dims_from_flat(q_flat)
                 _qsa_hmx_lhs_to_crouton(
@@ -937,7 +954,7 @@ def qsa_score_select_prefill_stream_body[
                         out_cr0 if buf == 0 else out_cr1,
                         q_cr.unsafe_offset(g * q_cr_stride),
                         key_cr,
-                        Int(rc_a[g]),
+                        Int(rc_a.unsafe_offset(g)[]),
                         cnt,
                         num_heads,
                         head_dim,
@@ -948,7 +965,7 @@ def qsa_score_select_prefill_stream_body[
                         out_rm,
                         out_cr0 if pend_buf == 0 else out_cr1,
                         srow.unsafe_offset(pend_g * QR * SR),
-                        Int(rc_a[pend_g]),
+                        Int(rc_a.unsafe_offset(pend_g)[]),
                         min(key_tile, max_blocks - pend_kt * key_tile),
                         pend_kt * key_tile,
                         inv_scale,
@@ -965,7 +982,7 @@ def qsa_score_select_prefill_stream_body[
                 out_rm,
                 out_cr0 if pend_buf == 0 else out_cr1,
                 srow.unsafe_offset(pend_g * QR * SR),
-                Int(rc_a[pend_g]),
+                Int(rc_a.unsafe_offset(pend_g)[]),
                 min(key_tile, max_blocks - pend_kt * key_tile),
                 pend_kt * key_tile,
                 inv_scale,
@@ -982,8 +999,10 @@ def qsa_score_select_prefill_stream_body[
             if hvx or dma:
                 _sync_workers_dma(thread_id)
             if hvx:
-                for lr in range(tid, Int(rc_a[g]), NWK):
-                    var pos = Int(pos_v[Int(rb_a[g]) + lr])
+                for lr in range(tid, Int(rc_a.unsafe_offset(g)[]), NWK):
+                    var pos = Int(
+                        pos_v.unsafe_offset(Int(rb_a.unsafe_offset(g)[]) + lr)[]
+                    )
                     var blocks = _qsa_visible_blocks[ratio](pos, max_blocks)
                     var tail = 0
                     if blocks == (pos + 1) // ratio:
@@ -1002,10 +1021,10 @@ def qsa_score_select_prefill_stream_body[
                 var hb = DMAOps.submit_linear_copy(
                     thread_id,
                     bits.unsafe_bitcast[UInt8](),
-                    Int(rc_a[g]) * NW * 4,
-                    sel_bits.unsafe_offset(Int(rb_a[g]) * NW).unsafe_bitcast[
-                        UInt8
-                    ](),
+                    Int(rc_a.unsafe_offset(g)[]) * NW * 4,
+                    sel_bits.unsafe_offset(
+                        Int(rb_a.unsafe_offset(g)[]) * NW
+                    ).unsafe_bitcast[UInt8](),
                     0,
                 )
                 if (j & 1) == 0:
@@ -1285,8 +1304,10 @@ def _row_stage_body[
                 var b = _qsa_batch_of(ro_buf, batch, t0 + r)
                 if b != last_b:
                     last_b = b
-                    last_base = Int(rope_base[b])
-                pos_buf[n * R + r] = Int32(Int(pos_buf[n * R + r]) + last_base)
+                    last_base = Int(rope_base.unsafe_offset(b)[])
+                pos_buf.unsafe_offset(n * R + r)[] = Int32(
+                    Int(pos_buf.unsafe_offset(n * R + r)[]) + last_base
+                )
 
     var h_in = _row_issue_in[n_q, HD, idx_rot](
         tid,
@@ -1405,7 +1426,11 @@ def _row_stage_body[
         while rr < rc:
             var t0 = r0 + rr
             var b0 = _qsa_batch_of(ro_buf, batch, t0)
-            var pos0 = Int(cl_buf[b0]) + t0 - Int(ro_buf[b0])
+            var pos0 = (
+                Int(cl_buf.unsafe_offset(b0)[])
+                + t0
+                - Int(ro_buf.unsafe_offset(b0)[])
+            )
             var dst0 = _idx_row_addr(
                 i8,
                 blocks,
@@ -1427,7 +1452,9 @@ def _row_stage_body[
                     blocks,
                     lut_buf,
                     b1,
-                    Int(cl_buf[b1]) + t1 - Int(ro_buf[b1]),
+                    Int(cl_buf.unsafe_offset(b1)[])
+                    + t1
+                    - Int(ro_buf.unsafe_offset(b1)[]),
                     page_size,
                     lut_stride,
                     num_layers,
@@ -1524,9 +1551,12 @@ def _row_issue_in[
     var h = UInt32(0)
     var r = 0
     while r < rc:
-        var p0 = Int(pos_buf[pos_at + r])
+        var p0 = Int(pos_buf.unsafe_offset(pos_at + r)[])
         var run = 1
-        while r + run < rc and Int(pos_buf[pos_at + r + run]) == p0 + run:
+        while (
+            r + run < rc
+            and Int(pos_buf.unsafe_offset(pos_at + r + run)[]) == p0 + run
+        ):
             run += 1
         h = _row_dma(
             tid,

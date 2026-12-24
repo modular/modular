@@ -48,7 +48,7 @@ from std.testing import assert_equal
 
 
 def _fill_random_bf16(
-    buf: HostBuffer[.bfloat16],
+    mut buf: HostBuffer[.bfloat16],
     n: Int,
     lo: Float64 = -4.0,
     hi: Float64 = 4.0,
@@ -60,7 +60,7 @@ def _fill_random_bf16(
 
 
 def _build_routing(
-    a_offsets_host: HostBuffer[.uint32],
+    mut a_offsets_host: HostBuffer[.uint32],
     num_tokens_by_expert: List[Int],
 ):
     """Ragged per-expert prefix sums: row_offsets[0]=0, row_offsets[e+1]=sum."""

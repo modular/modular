@@ -47,8 +47,8 @@ def warp_reduce(val: Float32) -> Float32:
 
 
 def warp_level_sum_reduction_kernel(
-    input: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    input: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     """Warp-level sum reduction kernel.
 
@@ -65,7 +65,9 @@ def warp_level_sum_reduction_kernel(
 
     var t = thread_idx.x
     # Load data into shared memory with initial reduction
-    input_s[t] = input[t] + input[t + BLOCK_DIM]
+    input_s.unsafe_offset(t)[] = (
+        input.unsafe_offset(t)[] + input.unsafe_offset(t + BLOCK_DIM)[]
+    )
 
     # Unrolled reduction in shared memory until we reach warp level
     comptime LOG2_BLOCK_DIM = log2_floor(BLOCK_DIM)
@@ -76,17 +78,17 @@ def warp_level_sum_reduction_kernel(
         comptime stride = BLOCK_DIM >> (s + 1)
         barrier()
         if thread_idx.x < stride:
-            input_s[t] += input_s[t + stride]
+            input_s.unsafe_offset(t)[] += input_s.unsafe_offset(t + stride)[]
 
     barrier()
 
     # Warp 0 does the final reduction using shuffle
     var warp_idx = warp_id()
     if warp_idx == 0:
-        var partial_sum = input_s[t]
+        var partial_sum = input_s.unsafe_offset(t)[]
         partial_sum = warp_reduce(partial_sum)
         if thread_idx.x == 0:
-            output[0] = partial_sum
+            output[] = partial_sum
 
 
 # ========================== TEST CODE ==========================
@@ -104,8 +106,8 @@ def cpu_sum(
     """
     var sum = Float32(0.0)
     for i in range(N):
-        sum += input[i]
-    output[0] = sum
+        sum += input.unsafe_offset(i)[]
+    output[] = sum
 
 
 def main() raises:

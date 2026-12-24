@@ -22,7 +22,12 @@ from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
 from max.nn.kv_cache import KVCacheParamInterface
 from max.nn.norm.layer_norm import LayerNorm
-from max.nn.outputs import ReturnLogits
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
 from max.tensor import Tensor
 
@@ -33,7 +38,7 @@ from .encoding import Gemma3VisionEncoder
 from .projection import Gemma3MultiModalProjector
 
 
-class Gemma3LanguageModel(Module[..., tuple[Tensor, ...]]):
+class Gemma3LanguageModel(Module[..., TailOutputs]):
     """The Gemma3 multimodal language model.
 
     Wraps :class:`Gemma3TextModel` to add multimodal embedding merge and
@@ -52,15 +57,16 @@ class Gemma3LanguageModel(Module[..., tuple[Tensor, ...]]):
     def forward(
         self,
         tokens: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         image_embeddings: Tensor,
         image_token_indices: Tensor,
         *variadic_args: Tensor,
-    ) -> tuple[Tensor, ...]:
+    ) -> TailOutputs:
         """Runs the language model over the tokens and image embeddings."""
         tokens = tokens.to(self.language_model.mesh)
-        return_n_logits = return_n_logits.to(self.language_model.mesh)
+        if isinstance(logit_rows, Tensor):
+            logit_rows = logit_rows.to(self.language_model.mesh)
         input_row_offsets = input_row_offsets.to(self.language_model.mesh)
         image_embeddings = image_embeddings.to(self.language_model.mesh)
         image_token_indices = image_token_indices.to(self.language_model.mesh)
@@ -92,6 +98,7 @@ class Gemma3LanguageModel(Module[..., tuple[Tensor, ...]]):
 
         # Run through transformer layers
         h = merged
+        recorder = TapRecorder(self.language_model.taps)
         for idx, layer in enumerate(self.language_model.layers):
             layer_idx_tensor = F.constant(idx, DType.uint32, device=CPU())
             h = layer(
@@ -100,53 +107,15 @@ class Gemma3LanguageModel(Module[..., tuple[Tensor, ...]]):
                 kv_by_type[self.language_model._layer_kv_key[idx]],
                 input_row_offsets=input_row_offsets,
             )
+            recorder(idx, h)
 
-        # Gather last tokens and compute logits
-        last_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        last_logits = self.language_model._compute_logits(
-            self.language_model.norm(last_h)
+        return unified_tail(
+            h,
+            logit_rows,
+            recorder,
+            self.language_model.logits_head(),
+            input_row_offsets=input_row_offsets,
         )
-
-        logits: Tensor | None = None
-        offsets: Tensor | None = None
-
-        if self.language_model.return_logits == ReturnLogits.VARIABLE:
-            return_n_logits_range = F.range(
-                return_n_logits[0],
-                0,
-                -1,
-                out_dim="return_n_logits_range",
-                device=CPU(),
-                dtype=DType.int64,
-            )
-            offsets = (
-                F.unsqueeze(input_row_offsets[1:], -1) - return_n_logits_range
-            )
-            last_indices = offsets.reshape(shape=(-1,))
-            last_tokens = F.gather(h, last_indices, axis=0)
-            logits = self.language_model._compute_logits(
-                self.language_model.norm(last_tokens)
-            )
-            offsets = F.range(
-                0,
-                last_indices.shape[0] + return_n_logits[0],
-                return_n_logits[0],
-                out_dim="logit_offsets",
-                device=CPU(),
-                dtype=DType.int64,
-            )
-        elif self.language_model.return_logits == ReturnLogits.ALL:
-            logits = self.language_model._compute_logits(
-                self.language_model.norm(h)
-            )
-            offsets = input_row_offsets
-
-        ret_val: tuple[Tensor, ...] = (last_logits,)
-        if offsets is not None:
-            assert logits is not None
-            ret_val += (logits, offsets)
-
-        return ret_val
 
 
 class Gemma3VisionModel(Module[[Tensor], tuple[Tensor, ...]]):

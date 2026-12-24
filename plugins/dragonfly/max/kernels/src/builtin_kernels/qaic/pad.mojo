@@ -83,8 +83,8 @@ def pad_constant_kernel[
     //,
     num_cores: Int,
 ](
-    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    src: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
+    dst: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    src: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
     constant: Scalar[dtype],
     in_dims: Array[UInt32, DRAGONFLY_MAX_PAD_RANK],
     out_strides: Array[UInt32, DRAGONFLY_MAX_PAD_RANK],
@@ -279,16 +279,16 @@ def pad_constant[
 
     # An empty input has no mapped buffer, and every pointer argument must be
     # mapped even when the kernel reads nothing from it.
-    var mapped_src = src.unsafe_origin_cast[ImmUntrackedOrigin]()
+    var mapped_src = src.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
     if in_elems == 0:
-        mapped_src = dst.as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
+        mapped_src = dst.as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
 
     comptime func = pad_constant_kernel[dtype=dtype, num_cores=num_cores]
     var compiled = ctx.compile_function[func]()
     ctx.enqueue_function(
         NPUExecutionConfiguration(num_cores=num_cores),
         compiled,
-        dst.unsafe_origin_cast[MutUntrackedOrigin](),
+        dst.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         mapped_src,
         constant,
         in_dims,

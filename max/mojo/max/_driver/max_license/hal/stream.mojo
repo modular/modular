@@ -20,6 +20,7 @@ from .buffer import Buffer, BufferView
 from .context import Context, _comptime_assert_known_static_target
 from .execution_config.gpu_execution_config import GPUExecutionConfiguration
 from .kernel_args import UntypedKernelArgsSpan
+from .plugins import M_driver_queue_execute_config_gpu
 from .queue import Queue
 from .event import Event, EventFlags, EVENT_FLAG_NONE, Waitable
 from .extensions.completion_flag import FlagCondition, RawPluginCompletionFlag
@@ -95,8 +96,10 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
     def __init__(
         out self: Stream[Self.target],
         ref context: Context[Self.target],
+        *,
+        priority_hint: Int32 = 0,
     ) raises HALError:
-        self._queue = Queue[Self.target](context)
+        self._queue = Queue[Self.target](context, priority_hint=priority_hint)
 
         var is_stream = MaybeUninit[Bool]()
         var status = (
@@ -264,29 +267,15 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         )
         self._chain_signal()
 
-    def execute_raw_grid_block[
-        attributes_origin: ImmOrigin
-    ](
+    def execute_raw_grid_block(
         mut self,
         func: FunctionHandle,
-        grid: Tuple[UInt32, UInt32, UInt32],
-        block: Tuple[UInt32, UInt32, UInt32],
+        config: M_driver_queue_execute_config_gpu[_],
         args: UntypedKernelArgsSpan,
-        shared_mem_bytes: UInt32 = 0,
-        attributes: Optional[
-            ImmSpan[LaunchAttribute, attributes_origin]
-        ] = Optional[ImmSpan[LaunchAttribute, ImmUntrackedOrigin]](),
     ) raises HALError:
         """Enqueues a function execution. Runs after all previous Stream ops."""
         self._chain_wait()
-        self._queue.execute_raw_grid_block(
-            func,
-            grid,
-            block,
-            args,
-            shared_mem_bytes=shared_mem_bytes,
-            attributes=attributes,
-        )
+        self._queue.execute_raw_grid_block(func, config, args)
         self._chain_signal()
 
     def execute_grid_block(
@@ -296,10 +285,6 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             has_cluster_dim=_,
             has_launch_attributes=_,
             has_constant_memory=_,
-            has_asm=_,
-            has_vendor_ir=_,
-            has_ptxas_info=_,
-            dumps=_,
         ],
         args: UntypedKernelArgsSpan,
     ) raises HALError:

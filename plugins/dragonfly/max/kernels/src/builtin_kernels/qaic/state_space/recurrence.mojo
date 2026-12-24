@@ -114,7 +114,7 @@ comptime _MAX_HANDLES: Int = 8
 
 @always_inline
 def _seq_len(roff: Pointer[UInt32, MutUnsafeAnyOrigin], b: Int) -> Int:
-    return Int(roff[b + 1]) - Int(roff[b])
+    return Int(roff.unsafe_offset(b + 1)[]) - Int(roff.unsafe_offset(b)[])
 
 
 @always_inline
@@ -287,13 +287,14 @@ def _recurrence_prep[
                     bitcast[DType.float32, L](kw.shuffle[_lane_mask[j]()]()),
                 )
         var k_inv = _rsqrt(_hsum(kk) + eps)
-        var decay = splat_f32(decay_in[t].cast[DType.float32]())
+        var decay = splat_f32(decay_in.unsafe_offset(t)[].cast[DType.float32]())
         var at = t * _SCALARS * L
         scalars.unsafe_store[width=L](at, _rsqrt(_hsum(qq) + eps) * query_scale)
         scalars.unsafe_store[width=L](at + L, decay)
         scalars.unsafe_store[width=L](at + 2 * L, decay * k_inv)
         scalars.unsafe_store[width=L](
-            at + 3 * L, splat_f32(beta_in[t].cast[DType.float32]()) * k_inv
+            at + 3 * L,
+            splat_f32(beta_in.unsafe_offset(t)[].cast[DType.float32]()) * k_inv,
         )
         scalars.unsafe_store[width=L](at + 4 * L, _hsum(qk))
 
@@ -384,12 +385,12 @@ def _recurrence_prep_flat[
         kk += k * k
         qk += q * k
     var k_inv = _rsqrt(_hsum(kk) + eps)
-    var decay = splat_f32(decay_in[0].cast[DType.float32]())
+    var decay = splat_f32(decay_in[].cast[DType.float32]())
     scalars.unsafe_store[width=L](0, _rsqrt(_hsum(qq) + eps) * query_scale)
     scalars.unsafe_store[width=L](L, decay)
     scalars.unsafe_store[width=L](2 * L, decay * k_inv)
     scalars.unsafe_store[width=L](
-        3 * L, splat_f32(beta_in[0].cast[DType.float32]()) * k_inv
+        3 * L, splat_f32(beta_in[].cast[DType.float32]()) * k_inv
     )
     scalars.unsafe_store[width=L](4 * L, _hsum(qk))
 
@@ -629,7 +630,7 @@ def _gated_delta_recurrence_kernel[
     ) {imm}:
         var b = u // nv
         var h = u % nv
-        var row0 = Int(roff[b]) + t0
+        var row0 = Int(roff.unsafe_offset(b)[]) + t0
         var n_tok = min(T, _seq_len(roff, b) - t0)
         var row = qkv_conv_output.unsafe_offset(row0 * conv_dim)
         var src_stride = UInt32(conv_dim * W_BYTES)
@@ -709,7 +710,9 @@ def _gated_delta_recurrence_kernel[
                 DMAOps.submit_linear_copy(
                     thread_id,
                     pool.unsafe_offset(
-                        (Int(slots[u // nv]) * nv + u % nv) * TILE * S_BYTES
+                        (Int(slots.unsafe_offset(u // nv)[]) * nv + u % nv)
+                        * TILE
+                        * S_BYTES
                     ),
                     TILE * S_BYTES,
                     state_base.unsafe_offset(parity * TILE * S_BYTES),
@@ -730,7 +733,7 @@ def _gated_delta_recurrence_kernel[
         mut count: Int,
     ) {imm}:
         var b = u // nv
-        var row0 = Int(roff[b]) + t0
+        var row0 = Int(roff.unsafe_offset(b)[]) + t0
         var n_tok = min(T, _seq_len(roff, b) - t0)
         _submit(
             DMAOps.submit_2d(
@@ -757,7 +760,9 @@ def _gated_delta_recurrence_kernel[
                     state_base.unsafe_offset(parity * TILE * S_BYTES),
                     TILE * S_BYTES,
                     pool.unsafe_offset(
-                        (Int(slots[u // nv]) * nv + u % nv) * TILE * S_BYTES
+                        (Int(slots.unsafe_offset(u // nv)[]) * nv + u % nv)
+                        * TILE
+                        * S_BYTES
                     ),
                     0,
                 ),

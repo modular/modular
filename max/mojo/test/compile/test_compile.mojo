@@ -21,7 +21,7 @@ from std.sys.info import _cdna_4_or_newer, CompilationTarget
 from std.sys.compile import sanitize_address
 
 from max.gpu import barrier
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import MI355X
 from max._plugin.cuda.targets import CUDA_PLUGINS
 
 comptime target_short_ptr = CompilationTarget[
@@ -106,14 +106,12 @@ def test_cross_compile() raises:
         # TODO: MOCO-2593, this test deadlocks in mojo build in ASAN
         return
 
-    comptime MI355X_TARGET = get_gpu_target["mi355x"]()
-
     def test_kernel():
         comptime assert (
             _cdna_4_or_newer()
         ), "test_kernel is only supported on CDNA4+"
 
-    var asm = compile_info[test_kernel, target=MI355X_TARGET]()
+    var asm = compile_info[test_kernel, target=MI355X]()
     assert_true("amdgpu9.50-amd-amdhsa-unknown-gfx950" in asm)
 
 

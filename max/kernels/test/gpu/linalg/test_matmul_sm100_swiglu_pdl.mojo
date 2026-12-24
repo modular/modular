@@ -76,8 +76,8 @@ comptime POISON = Scalar[dtype](-7)
 
 
 def slow_producer(
-    src: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    src: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    dst: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     length: Int64,
     spins: Int32,
 ):
@@ -90,15 +90,15 @@ def slow_producer(
         acc = acc * 1.0000001 + 0.5
     var i = tid
     while i < Int(length):
-        var value = src[i]
+        var value = src.unsafe_offset(i)[]
         if acc < Float32(-1):
             value = Scalar[dtype](acc)
-        dst[i] = value
+        dst.unsafe_offset(i)[] = value
         i += stride
 
 
 def tmem_hog(
-    ends: MutPointer[UInt64, MutUntrackedOrigin],
+    ends: MutPointer[UInt64, MutUnsafeUntrackedOrigin],
     hold_ns: UInt64,
 ):
     """Releases its dependents on entry, then holds all of TMEM for `hold_ns`.
@@ -113,28 +113,28 @@ def tmem_hog(
         ]().unsafe_bitcast[UInt32]()
         tcgen05_alloc[1](tmem_addr, 512)
         tcgen05_release_allocation_lock[1]()
-        var addr = tmem_addr[0]
+        var addr = tmem_addr[]
         var start = global_perf_counter_ns()
         while global_perf_counter_ns() - start < hold_ns:
             pass
         tcgen05_dealloc[1](addr, 512)
         if thread_idx.x == 0:
-            ends[block_idx.x] = global_perf_counter_ns()
+            ends.unsafe_offset(block_idx.x)[] = global_perf_counter_ns()
 
 
 def launch_stamp(
-    stamp: MutPointer[UInt64, MutUntrackedOrigin],
+    stamp: MutPointer[UInt64, MutUnsafeUntrackedOrigin],
 ):
     """Releases its dependents on entry and records when it became resident."""
     launch_dependent_grids()
     if thread_idx.x == 0:
-        stamp[0] = global_perf_counter_ns()
+        stamp[] = global_perf_counter_ns()
     wait_on_dependent_grids()
 
 
 def consumer(
-    src: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    src: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    dst: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     length: Int64,
 ):
     """Waits for its predecessor, then copies `src` to `dst`."""
@@ -142,18 +142,18 @@ def consumer(
     var i = Int(block_idx.x * block_dim.x + thread_idx.x)
     var stride = Int(grid_dim.x * block_dim.x)
     while i < Int(length):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
         i += stride
 
 
 def _mut(
     buf: DeviceBuffer[dtype],
-) -> MutPointer[Scalar[dtype], MutUntrackedOrigin]:
+) -> MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]:
     # TileTensor needs a mutable view of an output buffer the caller owns.
     return (
         buf.unsafe_ptr()
         .unsafe_mut_cast[True]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
 
 

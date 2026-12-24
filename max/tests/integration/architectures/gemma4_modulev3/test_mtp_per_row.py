@@ -20,8 +20,11 @@ architecture names verify per row through, and its layout rule.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from unittest.mock import patch, sentinel
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
+from types import ModuleType
+from typing import Any
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -37,8 +40,11 @@ from max.nn.kv_cache import (
     MHAKVCacheParams,
     MultiKVCacheParams,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures import register_all_models
+from max.pipelines.architectures.gemma4_modulev3 import (
+    spec_adapters as gemma4_spec_adapters,
+)
 from max.pipelines.architectures.gemma4_modulev3.assistant_config import (
     Gemma4AssistantConfig,
 )
@@ -53,19 +59,24 @@ from max.pipelines.architectures.gemma4_modulev3.model_config import (
 from max.pipelines.architectures.gemma4_modulev3.spec_adapters import (
     verify as adapter_verify,
 )
+from max.pipelines.lib.output_tail import TailOutputs
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     route_per_row_verify_layout_error,
     route_verifies_per_row,
 )
-from max.pipelines.speculative import driver as driver_module
-from max.pipelines.speculative import spec_adapters
+from max.pipelines.speculative import cross_attention, spec_adapters
 from max.pipelines.speculative.cross_attention import (
     CrossAttentionModuleV3MTPProposer,
+)
+from max.pipelines.speculative.draft_prefix import (
+    merged_offsets_on_mesh,
+    verify_rows,
 )
 from max.pipelines.speculative.driver import (
     DistributedInputs,
     SequentialBatch,
 )
+from max.pipelines.speculative.spec_target import NORMALIZED_FINAL_TAP
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.sharding import DeviceMapping, DeviceMesh
 
@@ -79,6 +90,9 @@ K = 3
 B = 3
 # One context-step row (k=0), one short row (k=1) and one full row (k=3).
 LENGTHS = [0, 1, 3]
+
+# The last normalized layer's rows, the tap the assistant reads.
+_TAP = NORMALIZED_FINAL_TAP
 
 _CPU = DeviceRef.CPU()
 _MESH = DeviceMesh((CPU(),), (1,), ("tp",))
@@ -183,7 +197,12 @@ class _IdentityAttention(Module[..., Tensor]):
 
 
 def _stub_attention(module: Gemma4AssistantModuleV3 | Gemma4TextModel) -> None:
-    for layer in module.layers:
+    layers = (
+        module.layers.values()
+        if isinstance(module, Gemma4TextModel)
+        else module.layers
+    )
+    for layer in layers:
         layer.self_attn = _IdentityAttention()
 
 
@@ -205,6 +224,7 @@ def assistant() -> Gemma4AssistantModuleV3:
 
 @pytest.fixture(scope="module")
 def target() -> Gemma4TextModel:
+    text_config = _text_config()
     config = Gemma4ForConditionalGenerationConfig(
         devices=[_CPU],
         dtype=DType.bfloat16,
@@ -214,12 +234,13 @@ def target() -> Gemma4TextModel:
                 "full_attention": _kv_params(1),
             }
         ),
-        text_config=_text_config(),
+        text_config=text_config,
         vision_config=None,
         image_token_index=0,
         tie_word_embeddings=True,
+        layer_ids=range(text_config.num_hidden_layers),
     )
-    config.text_config.return_hidden_states = ReturnHiddenStates.ALL_NORMALIZED
+    config.text_config.taps = (_TAP,)
     with F.lazy(), default_dtype(DType.bfloat16), default_device(_MESH):
         model = Gemma4TextModel(config, _MESH)
     _stub_attention(model)
@@ -288,126 +309,118 @@ def _batch(
     )
 
 
-# The recording calls index outputs[1] and slice from outputs[3].
-_DRAFT_OUTPUTS = tuple(
-    Tensor.from_dlpack(np.zeros(1, dtype=np.float32)) for _ in range(4)
-)
+# The adapters read the logits and the one declared tap's shards.
+_OUTPUT = Tensor.from_dlpack(np.zeros(1, dtype=np.float32))
+_DRAFT_OUTPUTS = TailOutputs(logits=_OUTPUT, hidden_states=(_OUTPUT,))
 
 
 class _RecordingDraft:
-    """Records the keyword args a call passes."""
+    """Records the args and keyword args a call passes."""
 
     def __init__(self) -> None:
-        self.calls: list[dict[str, object]] = []
+        self.calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
         self.mesh = _MESH
 
-    def __call__(self, *args: object, **kwargs: object) -> tuple[Tensor, ...]:
-        self.calls.append(kwargs)
+    def __call__(self, *args: object, **kwargs: object) -> TailOutputs:
+        self.calls.append((args, kwargs))
         return _DRAFT_OUTPUTS
 
 
 class _RecordingTarget(Gemma4TextModel):
-    """Records the kwargs the adapter's verify passes; runs nothing."""
+    """Records the args the adapter's verify passes; runs nothing."""
 
     def __init__(self) -> None:
         Module.__init__(self)
         self.mesh = _MESH
-        self.calls: list[dict[str, object]] = []
+        self.taps = (_TAP,)
+        self.calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
 
-    def __call__(self, *args: object, **kwargs: object) -> tuple[Tensor, ...]:
-        self.calls.append(kwargs)
+    def __call__(self, *args: object, **kwargs: object) -> TailOutputs:
+        self.calls.append((args, kwargs))
         return _DRAFT_OUTPUTS
 
 
-def _assert_lengths_calls(
-    calls: list[dict[str, object]], lengths: Tensor
+# One shared-builder call: the offsets and the lengths it was given.
+_RowsCall = tuple[Tensor, Tensor | None]
+
+
+@contextmanager
+def _spy_verify_rows(*modules: ModuleType) -> Iterator[list[_RowsCall]]:
+    """Records each call a module makes to the shared verify-rows builder."""
+    calls: list[_RowsCall] = []
+
+    def spy(offsets: Tensor, *args: Any, **kwargs: Any) -> Tensor:
+        calls.append((offsets, kwargs.get("lengths")))
+        return verify_rows(offsets, *args, **kwargs)
+
+    with ExitStack() as stack:
+        for module in modules:
+            stack.enter_context(patch.object(module, "verify_rows", spy))
+        yield calls
+
+
+def _assert_rows_built_once_per_arm(
+    calls: list[_RowsCall], lengths: Tensor
 ) -> None:
-    """Pins the two calls' lengths: the batch's, then ``None``."""
+    """Pins the two builder calls: the batch's lengths, then ``None``."""
     assert len(calls) == 2
-    set_call, none_call = calls
-    assert set_call["verify_lengths"] is lengths
-    assert none_call["verify_lengths"] is None
+    for offsets, _ in calls:
+        assert offsets.dtype == DType.uint32
+        assert tuple(offsets.shape) == (B + 1,)
+    assert calls[0][1] is lengths
+    assert calls[1][1] is None
 
 
-def test_proposer_passes_verify_lengths() -> None:
-    """The ModuleV3 proposer's prefill hands the draft the batch's lengths.
+def _assert_plain_rows(
+    calls: list[tuple[tuple[object, ...], dict[str, object]]], at: int
+) -> None:
+    """Pins that each call gets flat rows and no lengths input.
 
-    The recording draft receives them as a keyword arg, ``None`` when the
-    batch carries none, so the flag-off call is unchanged.
+    Both the per-row call (with lengths) and the fixed-width call (without)
+    get int64 rows, as the decoder's own gather did, with no cast.
+    """
+    assert len(calls) == 2
+    for args, kwargs in calls:
+        assert "verify_lengths" not in kwargs
+        assert "return_n_logits" not in kwargs
+        rows = args[at]
+        assert isinstance(rows, Tensor)
+        assert rows.dtype == DType.int64
+        assert len(rows.shape) == 1
+
+
+def test_proposer_passes_verify_rows() -> None:
+    """The ModuleV3 proposer's prefill hands the draft plain verify rows.
+
+    The rows come from the batch's lengths when it has them and from the
+    fixed count otherwise; either way the draft takes no lengths.
     """
     draft = _RecordingDraft()
     proposer = CrossAttentionModuleV3MTPProposer(draft, HIDDEN)
     lengths = Tensor.from_dlpack(np.array(LENGTHS, dtype=np.int32))
 
-    with F.lazy():
+    with F.lazy(), _spy_verify_rows(cross_attention) as built:
         proposer.prefill(_batch(lengths), Tensor.from_dlpack(np.zeros(1)), [])
         proposer.prefill(_batch(None), Tensor.from_dlpack(np.zeros(1)), [])
 
-    _assert_lengths_calls(draft.calls, lengths)
+    _assert_plain_rows(draft.calls, 4)
+    _assert_rows_built_once_per_arm(built, lengths)
 
 
-def test_adapter_verify_passes_verify_lengths() -> None:
-    """The adapter's verify hands the target the batch's lengths.
-
-    The recording target receives them as a keyword arg, ``None`` when the
-    batch carries none, so the flag-off call is unchanged.
-    """
+def test_adapter_verify_passes_verify_rows() -> None:
+    """The adapter's verify hands the target plain verify rows."""
     lengths = Tensor.from_dlpack(np.array(LENGTHS, dtype=np.int32))
     recording = _RecordingTarget()
     # Widened to a plain callable: the shared verify type names graph-value
     # batches, while a ModuleV3 verify takes eager tensors.
-    verify: Callable[..., object] = adapter_verify(
-        recording, None, ReturnHiddenStates.ALL_NORMALIZED, None
-    )
+    verify: Callable[..., object] = adapter_verify(recording, None, _TAP, None)
 
-    with F.lazy():
+    with F.lazy(), _spy_verify_rows(gemma4_spec_adapters) as built:
         verify(_batch(lengths))
         verify(_batch(None))
 
-    _assert_lengths_calls(recording.calls, lengths)
-
-
-def test_gather_verify_or_tail_routes_by_lengths() -> None:
-    """Picks the prefix gather with lengths and the tail gather without."""
-    args = (sentinel.h, sentinel.offsets, sentinel.n_logits, sentinel.mesh)
-    lengths = sentinel.lengths
-    tail_out = sentinel.tail_out
-    prefix_out = sentinel.prefix_out
-    with (
-        patch.object(
-            driver_module, "gather_variable_rows", return_value=tail_out
-        ) as tail,
-        patch.object(
-            driver_module, "gather_verify_prefix", return_value=prefix_out
-        ) as prefix,
-    ):
-        assert driver_module.gather_verify_or_tail(*args) is tail_out
-        assert (
-            driver_module.gather_verify_or_tail(*args, verify_lengths=lengths)
-            is prefix_out
-        )
-    tail.assert_called_once()
-    prefix.assert_called_once()
-    assert prefix.call_args.args[2] is lengths
-
-
-def _pin_gather_rows(args: tuple[object, ...], rows: int) -> None:
-    """Pins a recorded gather's hidden rows and input row offsets.
-
-    Both forwards derive these tensors, so the pinned contract is the
-    shape and dtype each hands the gather over the full window.
-    """
-    hidden, offsets = args[0], args[1]
-    assert isinstance(hidden, Tensor)
-    assert isinstance(offsets, Tensor)
-    assert tuple(hidden.shape) == (rows, HIDDEN)
-    assert hidden.dtype == DType.bfloat16
-    assert tuple(offsets.shape) == (B + 1,)
-    assert offsets.dtype == DType.uint32
-
-
-# One recorded gather call: its positional and keyword args.
-_Call = tuple[tuple[object, ...], dict[str, object]]
+    _assert_plain_rows(recording.calls, 3)
+    _assert_rows_built_once_per_arm(built, lengths)
 
 
 def _trace_forwards(
@@ -416,26 +429,12 @@ def _trace_forwards(
     lengths: Tensor,
     *,
     per_row: bool,
-) -> tuple[list[_Call], list[_Call]]:
-    """Traces both forwards once, recording each gather module-level call.
+) -> tuple[TailOutputs, TailOutputs]:
+    """Traces both forwards once over the verify rows of one arm.
 
-    Tracing only, no compile or execute: the point is that the trace reaches
-    each forward's gather call site on each arm and picks the gather that
-    arm names. The recorders call through, so the trace builds the same ops
-    the real call would.
+    Tracing only, no compile or execute. The per-row arm builds its rows
+    from the lengths, the other from the fixed count.
     """
-    verify_calls: list[_Call] = []
-    variable_calls: list[_Call] = []
-
-    def record(name: str, calls: list[_Call]) -> Callable[..., object]:
-        original = getattr(driver_module, name)
-
-        def recorder(*args: object, **kwargs: object) -> object:
-            calls.append((args, kwargs))
-            return original(*args, **kwargs)
-
-        return recorder
-
     offsets = Tensor.from_dlpack(_PREFIX_OFFSETS if per_row else _TAIL_OFFSETS)
     rows = int((_PREFIX_OFFSETS if per_row else _TAIL_OFFSETS)[-1])
     n_logits = Tensor.from_dlpack(np.array([K + 1], dtype=np.int64))
@@ -444,78 +443,163 @@ def _trace_forwards(
     leaf = _stub_leaf()
     kv = PagedCacheValues.from_upstream([leaf], DeviceMapping.replicated(_MESH))
 
-    with (
-        patch.object(
-            driver_module,
-            "gather_verify_prefix",
-            record("gather_verify_prefix", verify_calls),
-        ),
-        patch.object(
-            driver_module,
-            "gather_variable_rows",
-            record("gather_variable_rows", variable_calls),
-        ),
-        F.lazy(),
-    ):
-        assistant(
+    with F.lazy():
+        verify = verify_rows(
+            offsets, n_logits, lengths=lengths if per_row else None
+        )
+        drafted = assistant(
             tokens,
             [hidden],
             kv,
             kv,
-            n_logits,
+            verify,
+            merged_offsets_on_mesh([offsets], _MESH),
+            [offsets],
+            Tensor.from_dlpack(np.array([rows], dtype=np.uint32)),
+            logit_row_kind=LogitRows.VERIFY,
+            taps=(TapSpec((-1,), rows=LogitRows.ALL, per_device=True),),
+        )
+        verified = target(tokens, kv, kv, verify, offsets, None, None)
+    assert isinstance(verified, TailOutputs)
+    return drafted, verified
+
+
+@pytest.mark.parametrize("per_row", [True, False], ids=["per_row", "fixed"])
+def test_forwards_return_device_zero_logits(
+    assistant: Gemma4AssistantModuleV3,
+    target: Gemma4TextModel,
+    per_row: bool,
+) -> None:
+    """Both forwards take plain verify rows and return device 0's logits.
+
+    The tail picks the first shard, so the logits are one tensor over the
+    vocabulary, and the declared tap rides beside it. The assistant applies
+    no softcap, so its logits keep the head's bfloat16; the target's
+    softcap runs in float32.
+    """
+    lengths = Tensor.from_dlpack(np.array(LENGTHS, dtype=np.int32))
+    drafted, verified = _trace_forwards(
+        assistant, target, lengths, per_row=per_row
+    )
+    for outputs, dtype in (
+        (drafted, DType.bfloat16),
+        (verified, DType.float32),
+    ):
+        assert not outputs.logits.is_distributed
+        assert outputs.logits.dtype == dtype
+        assert int(outputs.logits.shape[-1]) == VOCAB
+        assert len(outputs.hidden_states) == 1
+
+
+@pytest.mark.parametrize("per_row", [True, False], ids=["per_row", "fixed"])
+def test_forwards_gather_the_verify_rows_of_the_window(
+    assistant: Gemma4AssistantModuleV3,
+    target: Gemma4TextModel,
+    per_row: bool,
+) -> None:
+    """Each forward gathers its bf16 hidden rows into one fixed-width frame.
+
+    One verify-rows gather per model, whatever the arm; its row count is the
+    builder's symbolic frame, so the gather keeps the hidden width and dtype.
+    """
+    lengths = Tensor.from_dlpack(np.array(LENGTHS, dtype=np.int32))
+    gathered: list[Tensor] = []
+    real_gather = F.gather
+
+    def record(tensor: Tensor, indices: Tensor, *, axis: int) -> Tensor:
+        result = real_gather(tensor, indices, axis=axis)
+        if tensor.dtype == DType.bfloat16 and tensor.shape[-1] == HIDDEN:
+            gathered.append(result)
+        return result
+
+    with patch.object(F, "gather", record):
+        _trace_forwards(assistant, target, lengths, per_row=per_row)
+
+    frame_gathers = [
+        hidden
+        for hidden in gathered
+        if str(hidden.shape[0]) == "verify_rows_flat"
+    ]
+    assert len(frame_gathers) == 2
+    for hidden in frame_gathers:
+        assert hidden.dtype == DType.bfloat16
+        assert hidden.shape[1] == HIDDEN
+
+
+def test_assistant_refuses_a_final_norm_tap(
+    assistant: Gemma4AssistantModuleV3,
+) -> None:
+    """The assistant's head applies no norm, so the tail refuses a norm tap."""
+    rows = int(_TAIL_OFFSETS[-1])
+    offsets = Tensor.from_dlpack(_TAIL_OFFSETS)
+    leaf = _stub_leaf()
+    kv = PagedCacheValues.from_upstream([leaf], DeviceMapping.replicated(_MESH))
+    with F.lazy(), pytest.raises(ValueError, match="normalized tap"):
+        assistant(
+            Tensor.from_dlpack(np.zeros(rows, dtype=np.int64)),
+            [_bf16(np.zeros((rows, BACKBONE), dtype=np.float32))],
+            kv,
+            kv,
+            Tensor.from_dlpack(np.arange(rows, dtype=np.int32)),
             [offsets],
             [offsets],
             Tensor.from_dlpack(np.array([rows], dtype=np.uint32)),
-            return_logits=ReturnLogits.VARIABLE,
-            return_hidden_states=ReturnHiddenStates.ALL,
-            verify_lengths=lengths if per_row else None,
+            logit_row_kind=LogitRows.VERIFY,
+            taps=(_TAP,),
         )
-        target(
-            tokens,
-            kv,
-            kv,
-            n_logits,
-            offsets,
-            None,
-            None,
-            verify_lengths=lengths if per_row else None,
-        )
-    return verify_calls, variable_calls
 
 
-def test_forwards_reach_their_gather_choice(
-    assistant: Gemma4AssistantModuleV3,
-    target: Gemma4TextModel,
-) -> None:
-    """Both forwards trace to their gather choice, on each arm.
+def test_untied_head_gathers_vocab_over_tp() -> None:
+    """An untied head's logits cover the whole vocabulary on device 0.
 
-    The trace reaches each forward's gather call site on each arm: the set
-    arm records ``gather_verify_prefix`` with the passed lengths at both
-    call sites, and the None arm records only
-    ``gather_variable_rows``. Each arm also pins the hidden rows and the
-    input row offsets the gather receives.
+    The ``lm_head`` splits the vocabulary over tp, so without the gather the
+    first shard would hold half of it.
     """
-    lengths = Tensor.from_dlpack(np.array(LENGTHS, dtype=np.int32))
-    verify_calls, variable_calls = _trace_forwards(
-        assistant, target, lengths, per_row=True
+    mesh = DeviceMesh((CPU(), CPU()), (2,), ("tp",))
+    devices = [_CPU, _CPU]
+    kv = MultiKVCacheParams.from_params(
+        {
+            "sliding_attention": _kv_params(1),
+            "full_attention": _kv_params(1),
+        }
     )
-    # One per model: the assistant's forward and the target's
-    # _verify_outputs.
-    assert len(verify_calls) == 2
-    assert not variable_calls
-    for args, _ in verify_calls:
-        # Pins the leading slots, so a reorder at either call site fails.
-        _pin_gather_rows(args, int(_PREFIX_OFFSETS[-1]))
-        assert args[2] is lengths
+    text_config = _text_config()
+    text_config.devices = devices
+    text_config.taps = (_TAP,)
+    config = Gemma4ForConditionalGenerationConfig(
+        devices=devices,
+        dtype=DType.bfloat16,
+        kv_params=kv,
+        text_config=text_config,
+        vision_config=None,
+        image_token_index=0,
+        tie_word_embeddings=False,
+        layer_ids=range(text_config.num_hidden_layers),
+    )
+    with F.lazy(), default_dtype(DType.bfloat16), default_device(mesh):
+        model = Gemma4TextModel(config, mesh)
+    _stub_attention(model)
+    _load(model)
 
-    verify_calls, variable_calls = _trace_forwards(
-        assistant, target, lengths, per_row=False
+    rows = int(_TAIL_OFFSETS[-1])
+    leaf = _stub_leaf()
+    paged = PagedCacheValues.from_upstream(
+        [leaf, leaf], DeviceMapping.replicated(mesh)
     )
-    assert not verify_calls
-    assert len(variable_calls) == 2
-    for args, _ in variable_calls:
-        # The flag-off arm keeps the full window, one 1 + K span per row.
-        _pin_gather_rows(args, int(_TAIL_OFFSETS[-1]))
+    with F.lazy():
+        outputs = model(
+            Tensor.from_dlpack(np.zeros(rows, dtype=np.int64)),
+            paged,
+            paged,
+            Tensor.from_dlpack(np.arange(rows, dtype=np.int32)),
+            Tensor.from_dlpack(_TAIL_OFFSETS),
+            None,
+            None,
+        )
+    assert isinstance(outputs, TailOutputs)
+    assert not outputs.logits.is_distributed
+    assert outputs.logits.dtype == DType.float32
+    assert int(outputs.logits.shape[-1]) == VOCAB
 
 
 # The names export passes; the route resolves each to its adapter.

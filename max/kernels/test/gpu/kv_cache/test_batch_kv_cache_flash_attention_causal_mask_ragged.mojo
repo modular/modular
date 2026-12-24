@@ -10,8 +10,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-
-from std.collections import OptionalReg
 from std.math import ceildiv, rsqrt
 from std.memory import unsafe_memcpy
 from std.random import random_ui64, seed
@@ -230,7 +228,7 @@ def execute_ragged_flash_attention[
         sink_weights_host[h] = Scalar[dtype](-2.0 - 0.5 * Float64(h))
     sink_weights.to_device()
 
-    var sink_weights_device_tensor = OptionalReg[ImmutTileTensor1D[dtype]]()
+    var sink_weights_device_tensor = Optional[ImmutTileTensor1D[dtype]]()
     comptime if sink:
         sink_weights_device_tensor = (
             sink_weights.device_tensor().as_imm().as_unsafe_any_origin()

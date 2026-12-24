@@ -25,7 +25,7 @@ from std.testing import assert_equal
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext, DevicePointer
 
-comptime _I64Ptr = Pointer[Int64, MutUntrackedOrigin]
+comptime _I64Ptr = Pointer[Int64, MutUnsafeUntrackedOrigin]
 
 comptime _WIDE: Int64 = 0x1_2345_6789
 comptime _NARROW: Int32 = -7

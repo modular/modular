@@ -33,6 +33,7 @@ from std.bit import pop_count
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.math import align_up, ceildiv
 from std.memory import MutOpaquePointer
+from std.os import abort
 
 from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
@@ -66,42 +67,131 @@ comptime POISONS = 3
 group, 3 skips the last slot's weight. Every fault writes in bounds, so the
 tests can run under a sanitizer and under the redzone allocator."""
 
-comptime In[T: DType] = Pointer[Scalar[T], ImmUntrackedOrigin]
-comptime Out[T: DType] = Pointer[Scalar[T], MutUntrackedOrigin]
+comptime In[T: DType] = Pointer[Scalar[T], ImmUnsafeUntrackedOrigin]
+comptime Out[T: DType] = Pointer[Scalar[T], MutUnsafeUntrackedOrigin]
 comptime Smem = Pointer[
-    UInt32, MutUntrackedOrigin, address_space=AddressSpace.shared
+    UInt32, MutUnsafeUntrackedOrigin, address_space=AddressSpace.shared
 ]
 
 
-@fieldwise_init
-struct PackedIndicesArgs(DevicePassable, ImplicitlyCopyable):
-    """The index build's operands, one kernel parameter."""
+@always_inline
+def _untracked[
+    T: AnyType, mut: Bool, origin: Origin[mut=mut], //
+](p: Optional[Pointer[T, origin]]) -> Optional[
+    Pointer[T, UnsafeUntrackedOrigin[mut=mut]]
+]:
+    if case .some(x) = p:
+        return x.unsafe_origin_cast[UnsafeUntrackedOrigin[mut=mut]]()
+    return None
 
-    var routing: In[DType.float32]
+
+@always_inline
+def _operand[
+    T: AnyType, origin: Origin, //
+](p: Optional[Pointer[T, origin]]) -> Pointer[T, origin]:
+    # A message would inline formatting and printf at every call site.
+    guard case .some(x) = p else:
+        abort()
+    return x
+
+
+struct PackedIndicesArgs[
+    routing_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
+    order_origin: MutOrigin = MutUnsafeUntrackedOrigin,
+    start_origin: MutOrigin = MutUnsafeUntrackedOrigin,
+    restore_origin: MutOrigin = MutUnsafeUntrackedOrigin,
+    expert_ids_origin: MutOrigin = MutUnsafeUntrackedOrigin,
+    usage_origin: MutOrigin = MutUnsafeUntrackedOrigin,
+    scales_offset_origin: MutOrigin = MutUnsafeUntrackedOrigin,
+    weights_origin: MutOrigin = MutUnsafeUntrackedOrigin,
+](DevicePassable, ImplicitlyCopyable):
+    """The index build's operands, one kernel parameter.
+
+    Each operand keeps the origin of the memory it points to; one left out
+    defaults to an untracked origin. The launch passes the kernel an untracked
+    copy, since a kernel's parameter types must be concrete.
+
+    Parameters:
+        routing_origin: The origin of the routing rows.
+        order_origin: The origin of `order`.
+        start_origin: The origin of `start`.
+        restore_origin: The origin of `restore`.
+        expert_ids_origin: The origin of `expert_ids`.
+        usage_origin: The origin of `usage`.
+        scales_offset_origin: The origin of `scales_offset`.
+        weights_origin: The origin of `weights`.
+    """
+
+    var routing: Optional[ImmPointer[Float32, Self.routing_origin]]
     """`[tokens, 2 * top_k]`: ids as float32, then weights."""
-    var order: Out[DType.uint32]
+    var order: Optional[MutPointer[UInt32, Self.order_origin]]
     """`[slots]` slot of each sorted position."""
-    var start: Out[DType.uint32]
+    var start: Optional[MutPointer[UInt32, Self.start_origin]]
     """`[groups + 1]` first sorted position of each group, then the total."""
-    var restore: Out[DType.uint32]
+    var restore: Optional[MutPointer[UInt32, Self.restore_origin]]
     """`[slots]` sorted position of each slot."""
-    var expert_ids: Out[DType.int32]
+    var expert_ids: Optional[MutPointer[Int32, Self.expert_ids_origin]]
     """`[groups]` each group's id, `g`."""
-    var usage: Out[DType.uint32]
+    var usage: Optional[MutPointer[UInt32, Self.usage_origin]]
     """`[2]` the largest group's count, then the group count."""
-    var scales_offset: Out[DType.uint32]
+    var scales_offset: Optional[MutPointer[UInt32, Self.scales_offset_origin]]
     """`[groups]` scale-row tiles each group's start is shifted by."""
-    var weights: Out[DType.float32]
+    var weights: Optional[MutPointer[Float32, Self.weights_origin]]
     """`[slots]` each slot's weight, dense."""
     var tokens: Int64
     var expert_offset: Int64
 
-    comptime device_type: AnyType = Self
+    comptime device_type: AnyType = PackedIndicesArgs[]
+
+    def __init__(
+        out self,
+        *,
+        tokens: Int64,
+        expert_offset: Int64,
+        routing: Optional[ImmPointer[Float32, Self.routing_origin]] = {},
+        order: Optional[MutPointer[UInt32, Self.order_origin]] = {},
+        start: Optional[MutPointer[UInt32, Self.start_origin]] = {},
+        restore: Optional[MutPointer[UInt32, Self.restore_origin]] = {},
+        expert_ids: Optional[MutPointer[Int32, Self.expert_ids_origin]] = {},
+        usage: Optional[MutPointer[UInt32, Self.usage_origin]] = {},
+        scales_offset: Optional[
+            MutPointer[UInt32, Self.scales_offset_origin]
+        ] = {},
+        weights: Optional[MutPointer[Float32, Self.weights_origin]] = {},
+    ):
+        """Takes the operands a launch uses. A helper aborts if an operand it
+        uses was left out."""
+        self.routing = routing
+        self.order = order
+        self.start = start
+        self.restore = restore
+        self.expert_ids = expert_ids
+        self.usage = usage
+        self.scales_offset = scales_offset
+        self.weights = weights
+        self.tokens = tokens
+        self.expert_offset = expert_offset
+
+    def _untracked(self) -> PackedIndicesArgs[]:
+        """The same operands with untracked origins, as the kernel takes them.
+        """
+        return PackedIndicesArgs[](
+            tokens=self.tokens,
+            expert_offset=self.expert_offset,
+            routing=_untracked(self.routing),
+            order=_untracked(self.order),
+            start=_untracked(self.start),
+            restore=_untracked(self.restore),
+            expert_ids=_untracked(self.expert_ids),
+            usage=_untracked(self.usage),
+            scales_offset=_untracked(self.scales_offset),
+            weights=_untracked(self.weights),
+        )
 
     def _to_device_type(
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
-        encoder.encode_fields[Self](self, target)
+        encoder.encode_fields[PackedIndicesArgs[]](self._untracked(), target)
 
 
 @always_inline
@@ -115,9 +205,10 @@ def warp_span(slots: Int, w: Int) -> Tuple[Int, Int]:
 @always_inline
 def slot_group[
     top_k: Int, local_experts: Int, poison: Int = 0
-](a: PackedIndicesArgs, i: Int) -> Int:
+](a: PackedIndicesArgs[...], i: Int) -> Int:
     """Slot `i`'s group; other devices' experts share the last one."""
-    var e = Int(a.routing.unsafe_offset((i // top_k) * 2 * top_k + i % top_k)[])
+    var routing = _operand(a.routing)
+    var e = Int(routing.unsafe_offset((i // top_k) * 2 * top_k + i % top_k)[])
     var g = e - Int(a.expert_offset)
     if g < 0 or g >= local_experts:
         return 0 if poison == 1 else local_experts
@@ -138,10 +229,12 @@ def _same_group(g: Int) -> UInt32:
 @always_inline
 def count_span[
     top_k: Int, local_experts: Int, poison: Int = 0
-](a: PackedIndicesArgs, row: Smem, w: Int):
+](a: PackedIndicesArgs[...], row: Smem, w: Int):
     """Warp `w` counts its span per group into its `row`, and copies its
     slots' weights dense."""
     comptime groups = local_experts + 1
+    var routing = _operand(a.routing)
+    var weights = _operand(a.weights)
     var lane = Int(lane_id())
     for g in range(lane, groups, WARP_SIZE):
         row.unsafe_offset(g)[] = 0
@@ -153,7 +246,7 @@ def count_span[
         var on = i < hi
         var g = slot_group[top_k, local_experts, poison](a, i) if on else groups
         if on and not (poison == 3 and i == slots - 1):
-            a.weights.unsafe_offset(i)[] = a.routing.unsafe_offset(
+            weights.unsafe_offset(i)[] = routing.unsafe_offset(
                 (i // top_k) * 2 * top_k + top_k + i % top_k
             )[]
         var same = _same_group(g)
@@ -180,11 +273,15 @@ def column_bases[local_experts: Int](table: Smem, totals: Smem, t: Int):
 @always_inline
 def scan_groups[
     local_experts: Int
-](a: PackedIndicesArgs, totals: Smem, starts: Smem):
+](a: PackedIndicesArgs[...], totals: Smem, starts: Smem):
     """Warp 0 scans the group totals into `starts` and writes the CSR, the
     ids, the scale offsets and the usage."""
     comptime groups = local_experts + 1
     comptime per = ceildiv(groups, WARP_SIZE)
+    var start = _operand(a.start)
+    var expert_ids = _operand(a.expert_ids)
+    var scales_offset = _operand(a.scales_offset)
+    var usage = _operand(a.usage)
     var lane = Int(lane_id())
     var first = lane * per
     var mine = UInt32(0)
@@ -204,26 +301,28 @@ def scan_groups[
         if g < groups:
             var c = totals.unsafe_offset(g)[]
             starts.unsafe_offset(g)[] = at
-            a.start.unsafe_offset(g)[] = at
-            a.expert_ids.unsafe_offset(g)[] = Int32(g)
-            a.scales_offset.unsafe_offset(g)[] = at_aligned // UInt32(
+            start.unsafe_offset(g)[] = at
+            expert_ids.unsafe_offset(g)[] = Int32(g)
+            scales_offset.unsafe_offset(g)[] = at_aligned // UInt32(
                 ALIGN
             ) - at // UInt32(ALIGN)
             at += c
             at_aligned += align_up(c, UInt32(ALIGN))
     if lane == WARP_SIZE - 1:
-        a.start.unsafe_offset(groups)[] = at
+        start.unsafe_offset(groups)[] = at
     if lane == 0:
-        a.usage.unsafe_offset(0)[] = most
-        a.usage.unsafe_offset(1)[] = UInt32(groups)
+        usage.unsafe_offset(0)[] = most
+        usage.unsafe_offset(1)[] = UInt32(groups)
 
 
 @always_inline
 def scatter_span[
     top_k: Int, local_experts: Int, poison: Int = 0
-](a: PackedIndicesArgs, row: Smem, starts: Smem, w: Int):
+](a: PackedIndicesArgs[...], row: Smem, starts: Smem, w: Int):
     """Warp `w` places its span's slots, in slot order within each group."""
     comptime groups = local_experts + 1
+    var order = _operand(a.order)
+    var restore = _operand(a.restore)
     var lane = Int(lane_id())
     var lo, hi = warp_span(Int(a.tokens) * top_k, w)
     for base in range(lo, hi, WARP_SIZE):
@@ -241,8 +340,8 @@ def scatter_span[
             if poison == 2:
                 rank = UInt32(pop_count(same & ~_lanes_below())) - 1
             var pos = starts.unsafe_offset(g)[] + row.unsafe_offset(g)[] + rank
-            a.order.unsafe_offset(Int(pos))[] = UInt32(i)
-            a.restore.unsafe_offset(i)[] = pos
+            order.unsafe_offset(Int(pos))[] = UInt32(i)
+            restore.unsafe_offset(i)[] = pos
         syncwarp()
         if on and (same & _lanes_below()) == 0:
             row.unsafe_offset(g)[] += UInt32(pop_count(same))
@@ -259,12 +358,12 @@ def smem_words(local_experts: Int) -> Int:
 )
 def _moe_indices_packed[
     top_k: Int, local_experts: Int, poison: Int
-](a: PackedIndicesArgs):
+](a: PackedIndicesArgs[]):
     comptime groups = local_experts + 1
     var table = (
         external_memory[UInt8, address_space=.shared, alignment=16]()
         .unsafe_bitcast[UInt32]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
     var totals = table.unsafe_offset(WARPS * groups)
     var starts = totals.unsafe_offset(groups)
@@ -290,7 +389,7 @@ def _moe_indices_packed[
 
 def moe_indices_packed[
     top_k: Int, local_experts: Int, poison: Int = 0
-](a: PackedIndicesArgs, ctx: DeviceContext) raises:
+](a: PackedIndicesArgs[...], ctx: DeviceContext) raises:
     """Builds the indices of `a.tokens` packed routing rows.
 
     Every id must be a whole number below 2^24, as a router writes it.

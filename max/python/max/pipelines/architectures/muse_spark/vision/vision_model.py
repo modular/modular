@@ -21,7 +21,7 @@ from max.pipelines.architectures.muse_glimmer.model_config import (
 from max.pipelines.architectures.muse_glimmer.vision.vision_model import (
     MuseGlimmerVisionModel,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 
 class MuseSparkVisionModel(MuseGlimmerVisionModel):
@@ -32,7 +32,7 @@ class MuseSparkVisionModel(MuseGlimmerVisionModel):
 
 
 def parse_vision_config(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> MuseGlimmerVisionConfig:
     """Builds the vision config from the top-level HuggingFace config.
 

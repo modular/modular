@@ -38,14 +38,20 @@ import extensibility
 
 from max.algorithm import elementwise
 from max.gpu.host import DeviceContext
-from std.math import ceildiv, gcd, sqrt
+from std.math import align_up, ceildiv, gcd, sqrt
 
 from extensibility import Input, MutableInput, Output, Tensor, TileTensorable
 from layout import Coord, coord_to_index_list
 
 from qaic_max import NPUExecutionConfiguration
-
+from qaic_max.mapping import DeferredBuffer
+from .kv_cache.deferred import (
+    KVBlockMapping,
+    KVCacheArg,
+    deferred_kv_blocks,
+)
 from qaic_max.target import (
+    HVX_VECTOR_SIZE,
     hvx_mask,
     npu_core_idx,
     npu_num_cores,
@@ -54,6 +60,7 @@ from qaic_max.target import (
 )
 from std.utils.index import IndexList
 from std.utils.numerics import FPUtils
+from std.os import abort
 
 from ._device import DRAGONFLY
 from .softmax.reduce import reduce_add
@@ -78,7 +85,7 @@ def _batch_of(
     `batch_size` is tiny (one entry per request), so a linear scan is fine.
     """
     for b in range(batch_size):
-        if global_token_idx < Int(row_offsets[b + 1]):
+        if global_token_idx < Int(row_offsets.unsafe_offset(b + 1)[]):
             return b
     return batch_size - 1
 
@@ -130,6 +137,33 @@ def mxint8_block(head_dim: Int) -> Int:
     block below 32.
     """
     return gcd(MXINT8_BLOCK_MAX, head_dim)
+
+
+@inline(.always)
+def mxint8_row_bytes[head_dim: Int]() -> Int:
+    """Returns the bytes of one fused MXINT8 K or V row: the `head_dim` int8
+    codes, then their `head_dim / mxint8_block` fp16 scales."""
+    return head_dim + 2 * (head_dim // mxint8_block[head_dim]())
+
+
+@inline(.always)
+def mxint8_row_stride(head_dim: Int, block: Int) -> Int:
+    """Returns the bytes between two cache rows: the payload (codes plus
+    scales) padded to 32 B so pages tile with state pages."""
+    return align_up(head_dim + 2 * (head_dim // block), 32)
+
+
+@inline(.always)
+def mxint8_row_stride[head_dim: Int]() -> Int:
+    """Returns `mxint8_row_stride` of a `head_dim` row at its block."""
+    return mxint8_row_stride(head_dim, mxint8_block[head_dim]())
+
+
+@inline(.always)
+def mxint8_row_pitch[head_dim: Int]() -> Int:
+    """Returns the VTCM pitch of a fused row: `mxint8_row_bytes` rounded up
+    to an HVX vector, so every row's codes and scales load aligned."""
+    return align_up(mxint8_row_bytes[head_dim](), HVX_VECTOR_SIZE)
 
 
 # PER-HEAD int8-KV A/B selector (edit + recompile). When
@@ -208,12 +242,16 @@ def _rope_rotate_half_vec[
 
     # Scalar tail for any remainder (e.g. half not a multiple of W).
     while p0 < half:
-        var cos = Float32(freqs[freq_row + 2 * p0])
-        var sin = Float32(freqs[freq_row + 2 * p0 + 1])
-        var x_re = Float32(src[src_off + p0])
-        var x_im = Float32(src[src_off + p0 + half])
-        dst[dst_off + p0] = Scalar[dtype](x_re * cos - x_im * sin)
-        dst[dst_off + p0 + half] = Scalar[dtype](x_re * sin + x_im * cos)
+        var cos = Float32(freqs.unsafe_offset(freq_row + 2 * p0)[])
+        var sin = Float32(freqs.unsafe_offset(freq_row + 2 * p0 + 1)[])
+        var x_re = Float32(src.unsafe_offset(src_off + p0)[])
+        var x_im = Float32(src.unsafe_offset(src_off + p0 + half)[])
+        dst.unsafe_offset(dst_off + p0)[] = Scalar[dtype](
+            x_re * cos - x_im * sin
+        )
+        dst.unsafe_offset(dst_off + p0 + half)[] = Scalar[dtype](
+            x_re * sin + x_im * cos
+        )
         p0 += 1
 
 
@@ -274,12 +312,16 @@ def _rope_one_head[
 
         # Preserve the scalar path when a head cannot fill another HVX vector.
         for p in range(p0, half):
-            var cos = Float32(freqs[freq_row + 2 * p])
-            var sin = Float32(freqs[freq_row + 2 * p + 1])
-            var x_re = Float32(src[src_off + 2 * p])
-            var x_im = Float32(src[src_off + 2 * p + 1])
-            dst[dst_off + 2 * p] = Scalar[dtype](x_re * cos - x_im * sin)
-            dst[dst_off + 2 * p + 1] = Scalar[dtype](x_re * sin + x_im * cos)
+            var cos = Float32(freqs.unsafe_offset(freq_row + 2 * p)[])
+            var sin = Float32(freqs.unsafe_offset(freq_row + 2 * p + 1)[])
+            var x_re = Float32(src.unsafe_offset(src_off + 2 * p)[])
+            var x_im = Float32(src.unsafe_offset(src_off + 2 * p + 1)[])
+            dst.unsafe_offset(dst_off + 2 * p)[] = Scalar[dtype](
+                x_re * cos - x_im * sin
+            )
+            dst.unsafe_offset(dst_off + 2 * p + 1)[] = Scalar[dtype](
+                x_re * sin + x_im * cos
+            )
     else:
         _rope_rotate_half_vec[W=W](
             src, src_off, dst, dst_off, freqs, freq_row, half
@@ -343,7 +385,7 @@ def _copy_vec[
         )
         d += W
     while d < n:
-        dst[dst_off + d] = src[src_off + d]
+        dst.unsafe_offset(dst_off + d)[] = src.unsafe_offset(src_off + d)[]
         d += 1
 
 
@@ -406,9 +448,9 @@ def _quant_store_i8[
         dst.unsafe_store[width=W](dst_off + d, q.cast[.int8]())
         d += W
     while d < n:
-        var x = Float32(Float32(src[src_off + d]) * inv_scale)
+        var x = Float32(Float32(src.unsafe_offset(src_off + d)[]) * inv_scale)
         var q = _round_rne[1](x).clamp(Float32(-127.0), Float32(127.0))
-        dst[dst_off + d] = Int8(q[0])
+        dst.unsafe_offset(dst_off + d)[] = Int8(q[0])
         d += 1
 
 
@@ -450,7 +492,7 @@ def _quant_store_i8_mxblock[
             SIMD[.float32, BS](-127.0), SIMD[.float32, BS](127.0)
         )
         dst.unsafe_store[width=BS](dst_off + b, q.cast[.int8]())
-        scale_dst[scale_off + blk] = scale_f16
+        scale_dst.unsafe_offset(scale_off + blk)[] = scale_f16
         b += BS
         blk += 1
 
@@ -472,7 +514,7 @@ def _absmax_head[
         m = max(m, blk)
         p += W
     while p < n:
-        m = max(m, abs(Float32(src[p])))
+        m = max(m, abs(Float32(src.unsafe_offset(p)[])))
         p += 1
     return m
 
@@ -514,12 +556,12 @@ def _quant_store_i8_perchan[
         dst.unsafe_store[width=W](dst_off + d, q.cast[.int8]())
         d += W
     while d < n:
-        var dq = Float32(deq[d])
+        var dq = Float32(deq.unsafe_offset(d)[])
         var inv = (Float32(1.0) / dq) if dq > Float32(0) else Float32(0)
-        var q = _round_rne[1](Float32(Float32(src[src_off + d]) * inv)).clamp(
-            Float32(-127.0), Float32(127.0)
-        )
-        dst[dst_off + d] = Int8(q[0])
+        var q = _round_rne[1](
+            Float32(Float32(src.unsafe_offset(src_off + d)[]) * inv)
+        ).clamp(Float32(-127.0), Float32(127.0))
+        dst.unsafe_offset(dst_off + d)[] = Int8(q[0])
         d += 1
 
 
@@ -556,10 +598,10 @@ def _quant_store_i8_pertoken[
         absmax = max(absmax, blk)
         a += W
     while a < n:
-        absmax = max(absmax, abs(Float32(src[src_off + a])))
+        absmax = max(absmax, abs(Float32(src.unsafe_offset(src_off + a)[])))
         a += 1
     var scale_f16 = Float16(absmax * Float32(1.0 / 127.0))
-    scale_dst[scale_off] = scale_f16
+    scale_dst.unsafe_offset(scale_off)[] = scale_f16
     var scale_f32 = Float32(scale_f16)
     var inv = (Float32(1.0) / scale_f32) if scale_f32 > Float32(0) else Float32(
         0
@@ -698,6 +740,7 @@ def rope_split_store_paged_ragged_rows_device[
     *,
     num_cores: Int,
     interleaved: Bool,
+    mx_block: Int = 0,
 ](
     qkv: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     freqs: Pointer[Scalar[freq_dtype], MutUnsafeAnyOrigin],
@@ -733,6 +776,10 @@ def rope_split_store_paged_ragged_rows_device[
             this many cores, or to every core the device has if that is
             fewer.
         interleaved: Whether RoPE pairs neighbouring channels.
+        mx_block: Zero stores fp16; else the MXINT8 block of an int8 cache,
+            whose rows (`kv_blocks` addressed as int8) are `head_size` codes
+            then `head_size / mx_block` fp16 scales, `mxint8_row_stride` apart.
+            `head_size` must be at most `_MAX_HEAD_DIM`; a larger one aborts.
 
     Args:
         qkv: The `[total_seq_len, combined_dim]` Q | K | V rows.
@@ -778,6 +825,15 @@ def rope_split_store_paged_ragged_rows_device[
     if start >= end:
         return
 
+    # The roped K row of a fused store; fp16 stores need no scratch.
+    comptime if mx_block > 0:
+        if head_size > _MAX_HEAD_DIM:
+            abort("fused rope store: head_size above _MAX_HEAD_DIM")
+    var nrm = Array[Scalar[dtype], _MAX_HEAD_DIM if mx_block > 0 else 1](
+        uninitialized=True
+    )
+    var sp = nrm.unsafe_ptr().as_unsafe_any_origin()
+
     var token, head = divmod(start, num_q_heads)
     for _ in range(start, end):
         var bi = _batch_of(row_offsets, batch_size, token)
@@ -806,28 +862,72 @@ def rope_split_store_paged_ragged_rows_device[
             var block_idx = Int(
                 lookup_table.unsafe_offset(bi * lut_stride + lut_block)[]
             )
+            var cache = kv_blocks
             var row_off = (
                 block_idx * blk_stride0
                 + tok_in_block * kv_row
                 + head * head_size
             )
-            _rope_one_head[interleaved=interleaved, W=VW](
-                qkv,
-                token * combined_dim + k_col0 + head * head_size,
-                kv_blocks,
-                k_kv_off + row_off,
-                freqs,
-                freq_row,
-                head_size,
-                head_size,
-            )
-            _copy_vec[W=VW](
-                qkv,
-                token * combined_dim + v_col0 + head * head_size,
-                kv_blocks,
-                v_kv_off + row_off,
-                head_size,
-            )
+            comptime if mx_block > 0:
+                var blocks_i8 = kv_blocks.unsafe_bitcast[Int8]()
+                var rb = mxint8_row_stride(head_size, mx_block)
+                var kv_rowb = num_kv_heads * rb
+                var k_at = (
+                    block_idx * (2 * num_layers * page_size * kv_rowb)
+                    + (layer_idx * page_size + tok_in_block) * kv_rowb
+                    + head * rb
+                )
+                var v_at = k_at + num_layers * page_size * kv_rowb
+                _rope_one_head[interleaved=interleaved, W=VW](
+                    qkv,
+                    token * combined_dim + k_col0 + head * head_size,
+                    sp,
+                    0,
+                    freqs,
+                    freq_row,
+                    head_size,
+                    head_size,
+                )
+                _quant_store_i8_mxblock[BS=mx_block](
+                    sp,
+                    0,
+                    blocks_i8,
+                    k_at,
+                    blocks_i8.unsafe_offset(k_at + head_size).unsafe_bitcast[
+                        Float16
+                    ](),
+                    0,
+                    head_size,
+                )
+                _quant_store_i8_mxblock[BS=mx_block](
+                    qkv,
+                    token * combined_dim + v_col0 + head * head_size,
+                    blocks_i8,
+                    v_at,
+                    blocks_i8.unsafe_offset(v_at + head_size).unsafe_bitcast[
+                        Float16
+                    ](),
+                    0,
+                    head_size,
+                )
+            else:
+                _rope_one_head[interleaved=interleaved, W=VW](
+                    qkv,
+                    token * combined_dim + k_col0 + head * head_size,
+                    cache,
+                    k_kv_off + row_off,
+                    freqs,
+                    freq_row,
+                    head_size,
+                    head_size,
+                )
+                _copy_vec[W=VW](
+                    qkv,
+                    token * combined_dim + v_col0 + head * head_size,
+                    cache,
+                    v_kv_off + row_off,
+                    head_size,
+                )
 
         head += 1
         if head == num_q_heads:
@@ -1035,7 +1135,7 @@ def _rms_inv[
     var ss = reduce_add(acc)[0]
     # Scalar tail (head_dim not a multiple of W).
     while p < hs:
-        var x = Float32(src[src_off + p])
+        var x = Float32(src.unsafe_offset(src_off + p)[])
         ss += x * x
         p += 1
     return Float32(1) / sqrt(ss / Float32(hs) + eps)
@@ -1068,10 +1168,10 @@ def _apply_rms[
         p += W
     # Scalar tail.
     while p < hs:
-        var x = Float32(src[src_off + p]) * inv
+        var x = Float32(src.unsafe_offset(src_off + p)[]) * inv
         if has_gamma:
-            x *= Float32(gamma[p])
-        scratch[p] = Scalar[dtype](x)
+            x *= Float32(gamma.unsafe_offset(p)[])
+        scratch.unsafe_offset(p)[] = Scalar[dtype](x)
         p += 1
 
 
@@ -1102,6 +1202,323 @@ def _rms_norm_head[
         hs,
         scratch,
     )
+
+
+@inline(.always)
+def _rope_norm_split_store_item[
+    dtype: DType,
+    freq_dtype: DType,
+    //,
+    *,
+    interleaved: Bool,
+    k_eq_v: Bool,
+    cache_is_int8: Bool = False,
+    int8_inv_scale: Float32 = 16.0,
+    mx_block: Int = 0,
+    cache_is_perhead_int8: Bool = False,
+    cache_is_perchan_int8: Bool = False,
+    cache_is_pertoken_int8: Bool = False,
+    deferred_kv: Bool = False,
+](
+    qkv: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    freqs: Pointer[Scalar[freq_dtype], MutUnsafeAnyOrigin],
+    q_out: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
+    cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
+    kv_blocks: KVCacheArg[dtype, deferred_kv],
+    lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
+    q_gamma: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    k_gamma: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    kv_scales: Pointer[Float16, MutUnsafeAnyOrigin],
+    scales_lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
+    perhead_scale: Pointer[Float16, MutUnsafeAnyOrigin],
+    # The caller's per-thread deferred-mapping state; a dangling pointer when
+    # `deferred_kv` is False.
+    mapping: Pointer[KVBlockMapping[dtype], MutUnsafeAnyOrigin],
+    token: Int,
+    head: Int,
+    batch_size: Int,
+    q_dim: Int,
+    combined_dim: Int,
+    head_size: Int,
+    num_kv_heads: Int,
+    kv_row: Int,
+    k_col0: Int,
+    v_col0: Int,
+    page_size: Int,
+    lut_stride: Int,
+    blk_stride0: Int,
+    k_kv_off: Int,
+    v_kv_off: Int,
+    sb: Int,
+    scale_kvrow: Int,
+    scale_blk0: Int,
+    scale_k_off0: Int,
+    scale_v_off0: Int,
+    layer_idx: Int,
+    eps: Float32,
+):
+    """One (token, head) work-item of `rope_norm_split_store_paged_ragged_npu`.
+
+    The shared per-item body of the elementwise launch and of the deferred-KV
+    device function: norm Q and RoPE it into `q_out`, and for the first
+    `num_kv_heads` heads also norm K (RoPE + store) and V (store) into the
+    paged cache. In deferred mode the cache arrives as a `DeferredBuffer` and
+    the item maps the block it writes through `mapping`, one block at a time.
+    """
+    comptime if deferred_kv:
+        comptime assert (
+            dtype == .float16
+        ), "rope split store deferred KV: fp16 cache only"
+    var hs = head_size
+
+    var bi = _batch_of(row_offsets, batch_size, token)
+    var ti = token - Int(row_offsets.unsafe_offset(bi)[])
+    var pos = Int(cache_lengths.unsafe_offset(bi)[]) + ti
+    var freq_row = pos * hs
+
+    # Per-work-item scratch for one normalized head.
+    var nrm = Array[Scalar[dtype], _MAX_HEAD_DIM](uninitialized=True)
+    var sp = nrm.unsafe_ptr().as_unsafe_any_origin()
+
+    # Q region: norm (q_gamma) -> RoPE -> q_out (every work-item).
+    var q_src = token * combined_dim + head * hs
+    var q_dst = token * q_dim + head * hs
+    _rms_norm_head(qkv, q_src, q_gamma, True, hs, eps, sp)
+    _rope_one_head[interleaved=interleaved, W=VW](
+        sp, 0, q_out, q_dst, freqs, freq_row, hs, hs
+    )
+
+    # KV region: the first num_kv_heads work-items also norm+store K and V.
+    if head < num_kv_heads:
+        var kv_head = head
+        var lut_block, tok_in_block = divmod(pos, page_size)
+        var block_idx = Int(
+            lookup_table.unsafe_offset(bi * lut_stride + lut_block)[]
+        )
+        var cache: Pointer[Scalar[dtype], MutUnsafeAnyOrigin]
+        var row_off: Int
+        comptime if deferred_kv:
+            # The store address is the mapped block's address plus the
+            # in-block offset (layer offset + token row + head).
+            cache = mapping[].block(kv_blocks, block_idx, blk_stride0)
+            row_off = tok_in_block * kv_row + kv_head * hs
+        else:
+            cache = kv_blocks
+            row_off = (
+                block_idx * blk_stride0 + tok_in_block * kv_row + kv_head * hs
+            )
+
+        var k_src = token * combined_dim + k_col0 + kv_head * hs
+        var k_dst = k_kv_off + row_off
+        var v_dst = v_kv_off + row_off
+
+        # MXINT8 scale offsets: the paged indexing of the int8 K/V through
+        # the scale page table, with the head-dim block count `sb`
+        # (= hs / mx_block) in place of `hs`. Unused when `mx_block == 0`
+        # (per-tensor), and kept off the deferred instantiation (fp16 only)
+        # entirely, so no block-offset product is computed there.
+        var k_scale_off = 0
+        var v_scale_off = 0
+        comptime if not deferred_kv:
+            var scale_block_idx = block_idx
+            comptime if mx_block > 0 or cache_is_pertoken_int8:
+                scale_block_idx = Int(
+                    scales_lookup_table.unsafe_offset(
+                        bi * lut_stride + lut_block
+                    )[]
+                )
+            var scale_row_off = (
+                scale_block_idx * scale_blk0
+                + tok_in_block * scale_kvrow
+                + kv_head * sb
+            )
+            k_scale_off = scale_k_off0 + scale_row_off
+            v_scale_off = scale_v_off0 + scale_row_off
+
+        # PER-HEAD int8: this kv-head's FROZEN deqs -> reciprocals for the
+        # scalar quant store.  Table layout [layer, {K=0, V=1}, kv_head].
+        var inv_s_k = int8_inv_scale
+        var inv_s_v = int8_inv_scale
+        comptime if cache_is_perhead_int8:
+            var kbase = (layer_idx * 2) * num_kv_heads + kv_head
+            var deq_k = Float32(perhead_scale.unsafe_offset(kbase)[])
+            var deq_v = Float32(
+                perhead_scale.unsafe_offset(kbase + num_kv_heads)[]
+            )
+            inv_s_k = (Float32(1.0) / deq_k) if deq_k > Float32(0) else Float32(
+                0
+            )
+            inv_s_v = (Float32(1.0) / deq_v) if deq_v > Float32(0) else Float32(
+                0
+            )
+
+        # PER-CHANNEL int8: this kv-head's FROZEN per-channel deq D-vector
+        # bases in the reused table [layer, {K=0, V=1}, kv_head, head_dim]
+        # (a `hs`-length fp16 run per head). `_quant_store_i8_perchan` reads
+        # the reciprocal per channel; unused when not per-channel.
+        var pc_k_off = ((layer_idx * 2) * num_kv_heads + kv_head) * hs
+        var pc_v_off = pc_k_off + num_kv_heads * hs
+
+        # int8-KV: the paged cache is int8; index it with the (unchanged,
+        # element-count) K/V offsets on an int8-reinterpreted base pointer
+        # (int8 elem == 1 byte, so element offsets are byte offsets).  K is
+        # RoPEd in place in the fp16 scratch, then quant-stored; V is
+        # quant-stored straight from the normed fp16 scratch.
+        var blocks_i8 = cache.unsafe_bitcast[Int8]()
+
+        comptime if k_eq_v:
+            # V reuses the K projection (`qkv` is `[q|k]`, no V region), so
+            # K and V normalize the SAME head. `inv_rms` is gamma-independent
+            # -> compute it once and emit V (bare) and K (k_gamma) from it.
+            # Bit-identical to the independent-norm path, minus one
+            # sum-of-squares reduction (and the upstream `concat` that would
+            # have duplicated K into a V region).
+            var inv = _rms_inv(qkv, k_src, hs, eps)
+            # V: bare norm -> store to kv_idx = 1 (no RoPE).
+            _apply_rms(qkv, k_src, inv, k_gamma, False, hs, sp)
+            comptime if cache_is_int8 and mx_block > 0:
+                _quant_store_i8_mxblock[BS=mx_block](
+                    sp, 0, blocks_i8, v_dst, kv_scales, v_scale_off, hs
+                )
+            elif cache_is_perhead_int8:
+                _quant_store_i8[W=VW](sp, 0, blocks_i8, v_dst, hs, inv_s_v)
+            elif cache_is_perchan_int8:
+                _quant_store_i8_perchan[W=VW](
+                    sp,
+                    0,
+                    blocks_i8,
+                    v_dst,
+                    perhead_scale.unsafe_offset(pc_v_off),
+                    hs,
+                )
+            elif cache_is_pertoken_int8:
+                _quant_store_i8_pertoken[W=VW](
+                    sp, 0, blocks_i8, v_dst, kv_scales, v_scale_off, hs
+                )
+            elif cache_is_int8:
+                _quant_store_i8[W=VW](
+                    sp, 0, blocks_i8, v_dst, hs, int8_inv_scale
+                )
+            else:
+                _copy_vec[W=VW](sp, 0, cache, v_dst, hs)
+            # K: k_gamma norm -> RoPE -> store to kv_idx = 0.
+            _apply_rms(qkv, k_src, inv, k_gamma, True, hs, sp)
+            comptime if cache_is_int8 and mx_block > 0:
+                _rope_one_head[interleaved=interleaved, W=VW](
+                    sp, 0, sp, 0, freqs, freq_row, hs, hs
+                )
+                _quant_store_i8_mxblock[BS=mx_block](
+                    sp, 0, blocks_i8, k_dst, kv_scales, k_scale_off, hs
+                )
+            elif cache_is_perhead_int8:
+                _rope_one_head[interleaved=interleaved, W=VW](
+                    sp, 0, sp, 0, freqs, freq_row, hs, hs
+                )
+                _quant_store_i8[W=VW](sp, 0, blocks_i8, k_dst, hs, inv_s_k)
+            elif cache_is_perchan_int8:
+                _rope_one_head[interleaved=interleaved, W=VW](
+                    sp, 0, sp, 0, freqs, freq_row, hs, hs
+                )
+                _quant_store_i8_perchan[W=VW](
+                    sp,
+                    0,
+                    blocks_i8,
+                    k_dst,
+                    perhead_scale.unsafe_offset(pc_k_off),
+                    hs,
+                )
+            elif cache_is_pertoken_int8:
+                _rope_one_head[interleaved=interleaved, W=VW](
+                    sp, 0, sp, 0, freqs, freq_row, hs, hs
+                )
+                _quant_store_i8_pertoken[W=VW](
+                    sp, 0, blocks_i8, k_dst, kv_scales, k_scale_off, hs
+                )
+            elif cache_is_int8:
+                _rope_one_head[interleaved=interleaved, W=VW](
+                    sp, 0, sp, 0, freqs, freq_row, hs, hs
+                )
+                _quant_store_i8[W=VW](
+                    sp, 0, blocks_i8, k_dst, hs, int8_inv_scale
+                )
+            else:
+                _rope_one_head[interleaved=interleaved, W=VW](
+                    sp, 0, cache, k_dst, freqs, freq_row, hs, hs
+                )
+        else:
+            # K region: norm (k_gamma) -> RoPE -> store to kv_idx = 0.
+            _rms_norm_head(qkv, k_src, k_gamma, True, hs, eps, sp)
+            comptime if cache_is_int8 and mx_block > 0:
+                _rope_one_head[interleaved=interleaved, W=VW](
+                    sp, 0, sp, 0, freqs, freq_row, hs, hs
+                )
+                _quant_store_i8_mxblock[BS=mx_block](
+                    sp, 0, blocks_i8, k_dst, kv_scales, k_scale_off, hs
+                )
+            elif cache_is_perhead_int8:
+                _rope_one_head[interleaved=interleaved, W=VW](
+                    sp, 0, sp, 0, freqs, freq_row, hs, hs
+                )
+                _quant_store_i8[W=VW](sp, 0, blocks_i8, k_dst, hs, inv_s_k)
+            elif cache_is_perchan_int8:
+                _rope_one_head[interleaved=interleaved, W=VW](
+                    sp, 0, sp, 0, freqs, freq_row, hs, hs
+                )
+                _quant_store_i8_perchan[W=VW](
+                    sp,
+                    0,
+                    blocks_i8,
+                    k_dst,
+                    perhead_scale.unsafe_offset(pc_k_off),
+                    hs,
+                )
+            elif cache_is_pertoken_int8:
+                _rope_one_head[interleaved=interleaved, W=VW](
+                    sp, 0, sp, 0, freqs, freq_row, hs, hs
+                )
+                _quant_store_i8_pertoken[W=VW](
+                    sp, 0, blocks_i8, k_dst, kv_scales, k_scale_off, hs
+                )
+            elif cache_is_int8:
+                _rope_one_head[interleaved=interleaved, W=VW](
+                    sp, 0, sp, 0, freqs, freq_row, hs, hs
+                )
+                _quant_store_i8[W=VW](
+                    sp, 0, blocks_i8, k_dst, hs, int8_inv_scale
+                )
+            else:
+                _rope_one_head[interleaved=interleaved, W=VW](
+                    sp, 0, cache, k_dst, freqs, freq_row, hs, hs
+                )
+            # V region: bare norm -> store to kv_idx = 1.
+            var v_src = token * combined_dim + v_col0 + kv_head * hs
+            _rms_norm_head(qkv, v_src, k_gamma, False, hs, eps, sp)
+            comptime if cache_is_int8 and mx_block > 0:
+                _quant_store_i8_mxblock[BS=mx_block](
+                    sp, 0, blocks_i8, v_dst, kv_scales, v_scale_off, hs
+                )
+            elif cache_is_perhead_int8:
+                _quant_store_i8[W=VW](sp, 0, blocks_i8, v_dst, hs, inv_s_v)
+            elif cache_is_perchan_int8:
+                _quant_store_i8_perchan[W=VW](
+                    sp,
+                    0,
+                    blocks_i8,
+                    v_dst,
+                    perhead_scale.unsafe_offset(pc_v_off),
+                    hs,
+                )
+            elif cache_is_pertoken_int8:
+                _quant_store_i8_pertoken[W=VW](
+                    sp, 0, blocks_i8, v_dst, kv_scales, v_scale_off, hs
+                )
+            elif cache_is_int8:
+                _quant_store_i8[W=VW](
+                    sp, 0, blocks_i8, v_dst, hs, int8_inv_scale
+                )
+            else:
+                _copy_vec[W=VW](sp, 0, cache, v_dst, hs)
 
 
 def rope_norm_split_store_paged_ragged_npu[
@@ -1139,13 +1556,17 @@ def rope_norm_split_store_paged_ragged_npu[
     # scale). The read side (decode `kv_is_pertoken_int8`, prefill `mx_block ==
     # head_dim`) applies it per key.
     cache_is_pertoken_int8: Bool = False,
+    # Deferred-KV mode: `kv_blocks` is a `DeferredBuffer` the kernel maps
+    # block by block, so the pool is not bounded by what one launch can map.
+    # fp16 caches only; the int8 stores stay on the pointer path.
+    deferred_kv: Bool = False,
 ](
     qkv: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     freqs: Pointer[Scalar[freq_dtype], MutUnsafeAnyOrigin],
     q_out: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
     cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
-    kv_blocks: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    kv_blocks: KVCacheArg[dtype, deferred_kv],
     lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
     q_gamma: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     k_gamma: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
@@ -1178,7 +1599,63 @@ def rope_norm_split_store_paged_ragged_npu[
     `mo.composite.reduce.rms_norm` ops + re-concat are removed upstream. When `k_eq_v`,
     `qkv` is `[q|k]` (no V region) and the K head feeds both the K and V stores
     via one shared `inv_rms`; otherwise `qkv` is `[q|k|v]`.
+
+    In deferred mode the cache is a `DeferredBuffer` and the work runs as one
+    device launch (`rope_norm_split_store_paged_ragged_device`) instead of the
+    elementwise closure, which cannot carry a `DeferredBuffer` (the launch
+    would have to map it like a pointer).
     """
+    comptime if deferred_kv:
+        comptime assert (
+            dtype == .float16
+        ), "rope_norm_split_store_paged_ragged_npu: deferred KV is fp16 only"
+        comptime assert (
+            not cache_is_int8
+            and not cache_is_perhead_int8
+            and not cache_is_perchan_int8
+            and not cache_is_pertoken_int8
+            and mx_block == 0
+        ), (
+            "rope_norm_split_store_paged_ragged_npu: deferred KV does not"
+            " take the int8 stores"
+        )
+        comptime kernel = rope_norm_split_store_paged_ragged_device[
+            dtype=dtype,
+            freq_dtype=freq_dtype,
+            num_cores=DRAGONFLY_NUM_CORES,
+            interleaved=interleaved,
+            k_eq_v=k_eq_v,
+        ]
+        var compiled = ctx.compile_function[kernel]()
+        ctx.enqueue_function(
+            NPUExecutionConfiguration(
+                num_cores=DRAGONFLY_NUM_CORES,
+                core_thread_mask=UInt32(hvx_mask()),
+            ),
+            compiled,
+            qkv,
+            freqs,
+            q_out,
+            row_offsets,
+            cache_lengths,
+            kv_blocks,
+            lookup_table,
+            q_gamma,
+            k_gamma,
+            total_seq_len,
+            batch_size,
+            q_dim,
+            combined_dim,
+            head_size,
+            num_kv_heads,
+            num_layers,
+            page_size,
+            lut_stride,
+            layer_idx,
+            eps,
+        )
+        return
+
     var num_q_heads = q_dim // head_size
     var kv_row = num_kv_heads * head_size
     var k_col0 = q_dim
@@ -1276,236 +1753,55 @@ def rope_norm_split_store_paged_ragged_npu[
         var v_layer_idx,
     }:
         var idx = rebind[IndexList[2]](coord_to_index_list(coord))
-        var token = idx[0]
-        var head = idx[1]
-        var hs = v_hs
-
-        var bi = _batch_of(p_roff, v_batch, token)
-        var ti = token - Int(p_roff[bi])
-        var pos = Int(p_clen[bi]) + ti
-        var freq_row = pos * hs
-
-        # Per-work-item scratch for one normalized head.
-        var nrm = Array[Scalar[dtype], _MAX_HEAD_DIM](uninitialized=True)
-        var sp = nrm.unsafe_ptr().as_unsafe_any_origin()
-
-        # Q region: norm (q_gamma) -> RoPE -> q_out (every work-item).
-        var q_src = token * v_comb + head * hs
-        var q_dst = token * v_qdim + head * hs
-        _rms_norm_head(p_qkv, q_src, p_qg, True, hs, v_eps, sp)
-        _rope_one_head[interleaved=interleaved, W=VW](
-            sp, 0, p_qout, q_dst, p_freqs, freq_row, hs, hs
+        _rope_norm_split_store_item[
+            interleaved=interleaved,
+            k_eq_v=k_eq_v,
+            cache_is_int8=cache_is_int8,
+            int8_inv_scale=int8_inv_scale,
+            mx_block=mx_block,
+            cache_is_perhead_int8=cache_is_perhead_int8,
+            cache_is_perchan_int8=cache_is_perchan_int8,
+            cache_is_pertoken_int8=cache_is_pertoken_int8,
+        ](
+            p_qkv,
+            p_freqs,
+            p_qout,
+            p_roff,
+            p_clen,
+            p_blocks,
+            p_lut,
+            p_qg,
+            p_kg,
+            p_kvscale,
+            p_slut,
+            p_perhead,
+            # The pointer path never maps; the state pointer is unused.
+            Pointer[
+                KVBlockMapping[dtype], MutUnsafeAnyOrigin
+            ].unsafe_dangling(),
+            idx[0],
+            idx[1],
+            v_batch,
+            v_qdim,
+            v_comb,
+            v_hs,
+            v_nkv,
+            v_kvrow,
+            v_kcol0,
+            v_vcol0,
+            v_ps,
+            v_lutstride,
+            v_blk0,
+            v_kkvoff,
+            v_vkvoff,
+            v_sb,
+            v_scale_kvrow,
+            v_scale_blk0,
+            v_scale_koff0,
+            v_scale_voff0,
+            v_layer_idx,
+            v_eps,
         )
-
-        # KV region: the first num_kv_heads work-items also norm+store K and V.
-        if head < v_nkv:
-            var kv_head = head
-            var lut_block, tok_in_block = divmod(pos, v_ps)
-            var block_idx = Int(p_lut[bi * v_lutstride + lut_block])
-            var row_off = (
-                block_idx * v_blk0 + tok_in_block * v_kvrow + kv_head * hs
-            )
-
-            var k_src = token * v_comb + v_kcol0 + kv_head * hs
-            var k_dst = v_kkvoff + row_off
-            var v_dst = v_vkvoff + row_off
-
-            # MXINT8 scale offsets: the paged indexing of the int8 K/V through
-            # the scale page table, with the head-dim block count `v_sb`
-            # (= hs / mx_block) in place of `hs`. Unused when `mx_block == 0`
-            # (per-tensor).
-            var scale_block_idx = block_idx
-            comptime if mx_block > 0 or cache_is_pertoken_int8:
-                scale_block_idx = Int(p_slut[bi * v_lutstride + lut_block])
-            var scale_row_off = (
-                scale_block_idx * v_scale_blk0
-                + tok_in_block * v_scale_kvrow
-                + kv_head * v_sb
-            )
-            var k_scale_off = v_scale_koff0 + scale_row_off
-            var v_scale_off = v_scale_voff0 + scale_row_off
-
-            # PER-HEAD int8: this kv-head's FROZEN deqs -> reciprocals for the
-            # scalar quant store.  Table layout [layer, {K=0, V=1}, kv_head].
-            var inv_s_k = int8_inv_scale
-            var inv_s_v = int8_inv_scale
-            comptime if cache_is_perhead_int8:
-                var kbase = (v_layer_idx * 2) * v_nkv + kv_head
-                var deq_k = Float32(p_perhead[kbase])
-                var deq_v = Float32(p_perhead[kbase + v_nkv])
-                inv_s_k = (Float32(1.0) / deq_k) if deq_k > Float32(
-                    0
-                ) else Float32(0)
-                inv_s_v = (Float32(1.0) / deq_v) if deq_v > Float32(
-                    0
-                ) else Float32(0)
-
-            # PER-CHANNEL int8: this kv-head's FROZEN per-channel deq D-vector
-            # bases in the reused table [layer, {K=0, V=1}, kv_head, head_dim]
-            # (a `hs`-length fp16 run per head). `_quant_store_i8_perchan` reads
-            # the reciprocal per channel; unused when not per-channel.
-            var pc_k_off = ((v_layer_idx * 2) * v_nkv + kv_head) * hs
-            var pc_v_off = pc_k_off + v_nkv * hs
-
-            # int8-KV: the paged cache is int8; index it with the (unchanged,
-            # element-count) K/V offsets on an int8-reinterpreted base pointer
-            # (int8 elem == 1 byte, so element offsets are byte offsets).  K is
-            # RoPEd in place in the fp16 scratch, then quant-stored; V is
-            # quant-stored straight from the normed fp16 scratch.
-            var blocks_i8 = p_blocks.unsafe_bitcast[Int8]()
-
-            comptime if k_eq_v:
-                # V reuses the K projection (`qkv` is `[q|k]`, no V region), so
-                # K and V normalize the SAME head. `inv_rms` is gamma-independent
-                # -> compute it once and emit V (bare) and K (k_gamma) from it.
-                # Bit-identical to the independent-norm path, minus one
-                # sum-of-squares reduction (and the upstream `concat` that would
-                # have duplicated K into a V region).
-                var inv = _rms_inv(p_qkv, k_src, hs, v_eps)
-                # V: bare norm -> store to kv_idx = 1 (no RoPE).
-                _apply_rms(p_qkv, k_src, inv, p_kg, False, hs, sp)
-                comptime if cache_is_int8 and mx_block > 0:
-                    _quant_store_i8_mxblock[BS=mx_block](
-                        sp, 0, blocks_i8, v_dst, p_kvscale, v_scale_off, hs
-                    )
-                elif cache_is_perhead_int8:
-                    _quant_store_i8[W=VW](sp, 0, blocks_i8, v_dst, hs, inv_s_v)
-                elif cache_is_perchan_int8:
-                    _quant_store_i8_perchan[W=VW](
-                        sp,
-                        0,
-                        blocks_i8,
-                        v_dst,
-                        p_perhead.unsafe_offset(pc_v_off),
-                        hs,
-                    )
-                elif cache_is_pertoken_int8:
-                    _quant_store_i8_pertoken[W=VW](
-                        sp, 0, blocks_i8, v_dst, p_kvscale, v_scale_off, hs
-                    )
-                elif cache_is_int8:
-                    _quant_store_i8[W=VW](
-                        sp, 0, blocks_i8, v_dst, hs, int8_inv_scale
-                    )
-                else:
-                    _copy_vec[W=VW](sp, 0, p_blocks, v_dst, hs)
-                # K: k_gamma norm -> RoPE -> store to kv_idx = 0.
-                _apply_rms(p_qkv, k_src, inv, p_kg, True, hs, sp)
-                comptime if cache_is_int8 and mx_block > 0:
-                    _rope_one_head[interleaved=interleaved, W=VW](
-                        sp, 0, sp, 0, p_freqs, freq_row, hs, hs
-                    )
-                    _quant_store_i8_mxblock[BS=mx_block](
-                        sp, 0, blocks_i8, k_dst, p_kvscale, k_scale_off, hs
-                    )
-                elif cache_is_perhead_int8:
-                    _rope_one_head[interleaved=interleaved, W=VW](
-                        sp, 0, sp, 0, p_freqs, freq_row, hs, hs
-                    )
-                    _quant_store_i8[W=VW](sp, 0, blocks_i8, k_dst, hs, inv_s_k)
-                elif cache_is_perchan_int8:
-                    _rope_one_head[interleaved=interleaved, W=VW](
-                        sp, 0, sp, 0, p_freqs, freq_row, hs, hs
-                    )
-                    _quant_store_i8_perchan[W=VW](
-                        sp,
-                        0,
-                        blocks_i8,
-                        k_dst,
-                        p_perhead.unsafe_offset(pc_k_off),
-                        hs,
-                    )
-                elif cache_is_pertoken_int8:
-                    _rope_one_head[interleaved=interleaved, W=VW](
-                        sp, 0, sp, 0, p_freqs, freq_row, hs, hs
-                    )
-                    _quant_store_i8_pertoken[W=VW](
-                        sp, 0, blocks_i8, k_dst, p_kvscale, k_scale_off, hs
-                    )
-                elif cache_is_int8:
-                    _rope_one_head[interleaved=interleaved, W=VW](
-                        sp, 0, sp, 0, p_freqs, freq_row, hs, hs
-                    )
-                    _quant_store_i8[W=VW](
-                        sp, 0, blocks_i8, k_dst, hs, int8_inv_scale
-                    )
-                else:
-                    _rope_one_head[interleaved=interleaved, W=VW](
-                        sp, 0, p_blocks, k_dst, p_freqs, freq_row, hs, hs
-                    )
-            else:
-                # K region: norm (k_gamma) -> RoPE -> store to kv_idx = 0.
-                _rms_norm_head(p_qkv, k_src, p_kg, True, hs, v_eps, sp)
-                comptime if cache_is_int8 and mx_block > 0:
-                    _rope_one_head[interleaved=interleaved, W=VW](
-                        sp, 0, sp, 0, p_freqs, freq_row, hs, hs
-                    )
-                    _quant_store_i8_mxblock[BS=mx_block](
-                        sp, 0, blocks_i8, k_dst, p_kvscale, k_scale_off, hs
-                    )
-                elif cache_is_perhead_int8:
-                    _rope_one_head[interleaved=interleaved, W=VW](
-                        sp, 0, sp, 0, p_freqs, freq_row, hs, hs
-                    )
-                    _quant_store_i8[W=VW](sp, 0, blocks_i8, k_dst, hs, inv_s_k)
-                elif cache_is_perchan_int8:
-                    _rope_one_head[interleaved=interleaved, W=VW](
-                        sp, 0, sp, 0, p_freqs, freq_row, hs, hs
-                    )
-                    _quant_store_i8_perchan[W=VW](
-                        sp,
-                        0,
-                        blocks_i8,
-                        k_dst,
-                        p_perhead.unsafe_offset(pc_k_off),
-                        hs,
-                    )
-                elif cache_is_pertoken_int8:
-                    _rope_one_head[interleaved=interleaved, W=VW](
-                        sp, 0, sp, 0, p_freqs, freq_row, hs, hs
-                    )
-                    _quant_store_i8_pertoken[W=VW](
-                        sp, 0, blocks_i8, k_dst, p_kvscale, k_scale_off, hs
-                    )
-                elif cache_is_int8:
-                    _rope_one_head[interleaved=interleaved, W=VW](
-                        sp, 0, sp, 0, p_freqs, freq_row, hs, hs
-                    )
-                    _quant_store_i8[W=VW](
-                        sp, 0, blocks_i8, k_dst, hs, int8_inv_scale
-                    )
-                else:
-                    _rope_one_head[interleaved=interleaved, W=VW](
-                        sp, 0, p_blocks, k_dst, p_freqs, freq_row, hs, hs
-                    )
-                # V region: bare norm -> store to kv_idx = 1.
-                var v_src = token * v_comb + v_vcol0 + kv_head * hs
-                _rms_norm_head(p_qkv, v_src, p_kg, False, hs, v_eps, sp)
-                comptime if cache_is_int8 and mx_block > 0:
-                    _quant_store_i8_mxblock[BS=mx_block](
-                        sp, 0, blocks_i8, v_dst, p_kvscale, v_scale_off, hs
-                    )
-                elif cache_is_perhead_int8:
-                    _quant_store_i8[W=VW](sp, 0, blocks_i8, v_dst, hs, inv_s_v)
-                elif cache_is_perchan_int8:
-                    _quant_store_i8_perchan[W=VW](
-                        sp,
-                        0,
-                        blocks_i8,
-                        v_dst,
-                        p_perhead.unsafe_offset(pc_v_off),
-                        hs,
-                    )
-                elif cache_is_pertoken_int8:
-                    _quant_store_i8_pertoken[W=VW](
-                        sp, 0, blocks_i8, v_dst, p_kvscale, v_scale_off, hs
-                    )
-                elif cache_is_int8:
-                    _quant_store_i8[W=VW](
-                        sp, 0, blocks_i8, v_dst, hs, int8_inv_scale
-                    )
-                else:
-                    _copy_vec[W=VW](sp, 0, p_blocks, v_dst, hs)
 
     # PER-HEAD int8 PRODUCER (prefill only).  The write-apply above and the FA
     # read kernels all consume a FROZEN per-(K/V, kv-head) dequant from the front
@@ -1568,7 +1864,7 @@ def rope_norm_split_store_paged_ragged_npu[
             if not is_k:
                 slot += a_nkv
             # Write-once: freeze on the first (prefill) launch; reuse after.
-            if Float32(a_perhead[slot]) <= Float32(0):
+            if Float32(a_perhead.unsafe_offset(slot)[]) <= Float32(0):
                 var scr = Array[Scalar[dtype], _MAX_HEAD_DIM](
                     uninitialized=True
                 )
@@ -1577,8 +1873,8 @@ def rope_norm_split_store_paged_ragged_npu[
                 var t = 0
                 while t < a_tsl:
                     var bi = _batch_of(a_roff, a_batch, t)
-                    var ti = t - Int(a_roff[bi])
-                    var pos = Int(a_clen[bi]) + ti
+                    var ti = t - Int(a_roff.unsafe_offset(bi)[])
+                    var pos = Int(a_clen.unsafe_offset(bi)[]) + ti
                     var freq_row = pos * hs
                     var k_src = t * a_comb + a_kcol0 + kv_head * hs
                     comptime if k_eq_v:
@@ -1607,7 +1903,9 @@ def rope_norm_split_store_paged_ragged_npu[
                             )
                     running = max(running, _absmax_head(sp, hs))
                     t += 1
-                a_perhead[slot] = Float16(running * Float32(1.0 / 127.0))
+                a_perhead.unsafe_offset(slot)[] = Float16(
+                    running * Float32(1.0 / 127.0)
+                )
 
         elementwise[simd_width=1](
             perhead_absmax_body,
@@ -1690,13 +1988,13 @@ def rope_norm_split_store_paged_ragged_npu[
                 ] = runv.unsafe_ptr().as_unsafe_any_origin()
                 var di = 0
                 while di < hs:
-                    rp[di] = Float32(0)
+                    rp.unsafe_offset(di)[] = Float32(0)
                     di += 1
                 var t = 0
                 while t < a_tsl:
                     var bi = _batch_of(a_roff, a_batch, t)
-                    var ti = t - Int(a_roff[bi])
-                    var pos = Int(a_clen[bi]) + ti
+                    var ti = t - Int(a_roff.unsafe_offset(bi)[])
+                    var pos = Int(a_clen.unsafe_offset(bi)[]) + ti
                     var freq_row = pos * hs
                     var k_src = t * a_comb + a_kcol0 + kv_head * hs
                     comptime if k_eq_v:
@@ -1734,7 +2032,10 @@ def rope_norm_split_store_paged_ragged_npu[
                         )
                         d0 += VW
                     while d0 < hs:
-                        rp[d0] = max(rp[d0], abs(Float32(sp[d0])))
+                        rp.unsafe_offset(d0)[] = max(
+                            rp.unsafe_offset(d0)[],
+                            abs(Float32(sp.unsafe_offset(d0)[])),
+                        )
                         d0 += 1
                     t += 1
                 # Freeze deq[d] = absmax[d] / 127 (fp16, matching the read side).
@@ -1748,8 +2049,8 @@ def rope_norm_split_store_paged_ragged_npu[
                     )
                     d1 += VW
                 while d1 < hs:
-                    a_perchan[slot + d1] = Float16(
-                        rp[d1] * Float32(1.0 / 127.0)
+                    a_perchan.unsafe_offset(slot + d1)[] = Float16(
+                        rp.unsafe_offset(d1)[] * Float32(1.0 / 127.0)
                     )
                     d1 += 1
 
@@ -1766,6 +2067,160 @@ def rope_norm_split_store_paged_ragged_npu[
     )
 
 
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def rope_norm_split_store_paged_ragged_device[
+    dtype: DType,
+    freq_dtype: DType,
+    //,
+    *,
+    num_cores: Int,
+    interleaved: Bool,
+    k_eq_v: Bool,
+](
+    qkv: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    freqs: Pointer[Scalar[freq_dtype], MutUnsafeAnyOrigin],
+    q_out: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
+    cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
+    kv_blocks: DeferredBuffer[dtype],
+    lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
+    q_gamma: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    k_gamma: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    total_seq_len: Int,
+    batch_size: Int,
+    q_dim: Int,
+    combined_dim: Int,
+    head_size: Int,
+    num_kv_heads: Int,
+    num_layers: Int,
+    page_size: Int,
+    lut_stride: Int,
+    layer_idx: Int,
+    eps: Float32,
+):
+    """`rope_norm_split_store_paged_ragged_npu` as one device launch, fp16 only.
+
+    The elementwise launch hands its work items to the vector threads through
+    a closure, and a closure cannot carry a `DeferredBuffer` (the launch
+    would have to map it like a pointer). This entry runs the same items with
+    the same deal -- contiguous ranges, core by core -- so the deferred-KV mode
+    of the op has a launch that passes the cache unmapped. The int8 stores
+    stay on the elementwise path.
+
+    Parameters:
+        dtype: The element type of `qkv`, `q_out` and `kv_blocks` (fp16).
+        freq_dtype: The element type of `freqs`.
+        num_cores: The number of cores the launch asks for. The work goes to
+            this many cores, or to every core the device has if that is
+            fewer.
+        interleaved: Whether RoPE pairs neighbouring channels.
+        k_eq_v: Whether `qkv` is `[q|k]` with V reusing the K projection.
+
+    Args:
+        qkv: The `[total_seq_len, combined_dim]` raw Q | K | V rows.
+        freqs: The cos/sin table, `head_size` values per position.
+        q_out: The `[total_seq_len, q_dim]` roped Q.
+        row_offsets: The `batch_size + 1` token offsets of the sequences.
+        cache_lengths: The cached tokens of each sequence before this step.
+        kv_blocks: The rank-6 paged KV pool, unmapped by the launch.
+        lookup_table: The physical block of each sequence's logical blocks.
+        q_gamma: The per-head Q norm weight.
+        k_gamma: The per-head K norm weight.
+        total_seq_len: The number of tokens in this step.
+        batch_size: The number of sequences.
+        q_dim: The Q width of a token.
+        combined_dim: The `qkv` row width.
+        head_size: The width of a head.
+        num_kv_heads: The number of KV heads.
+        num_layers: The number of layers in the pool.
+        page_size: The tokens per block.
+        lut_stride: The `lookup_table` row width.
+        layer_idx: The layer this step stores.
+        eps: The norm epsilon.
+    """
+    comptime assert dtype == .float16, (
+        "rope_norm_split_store_paged_ragged_device: fp16 only (int8 KV ->"
+        " the elementwise launch)"
+    )
+    comptime num_threads = num_hvx_threads()
+    var thread = npu_thread_idx()
+    var cores = min(num_cores, npu_num_cores())
+    var core = npu_core_idx()
+    if thread >= num_threads or core >= cores:
+        return
+
+    var num_q_heads = q_dim // head_size
+    var kv_row = num_kv_heads * head_size
+    var k_col0 = q_dim
+    var v_col0 = q_dim + kv_row
+    var blk_stride0 = 2 * num_layers * page_size * kv_row
+    var layer_off = layer_idx * page_size * kv_row
+    var kv_stride = num_layers * page_size * kv_row
+    var k_kv_off = layer_off
+    var v_kv_off = kv_stride + layer_off
+
+    # This thread's deferred-mapping state; the pointer mode leaves it empty.
+    var mapping = KVBlockMapping[dtype]()
+    var map_ptr = Pointer(to=mapping).as_unsafe_any_origin()
+
+    # `npu_work_range`'s split.
+    var num_items = total_seq_len * num_q_heads
+    var chunk = ceildiv(num_items, cores * num_threads)
+    var start = (core * num_threads + thread) * chunk
+    var end = min(start + chunk, num_items)
+    if start >= end:
+        return
+
+    var token, head = divmod(start, num_q_heads)
+    for _ in range(start, end):
+        _rope_norm_split_store_item[
+            interleaved=interleaved,
+            k_eq_v=k_eq_v,
+            deferred_kv=True,
+        ](
+            qkv,
+            freqs,
+            q_out,
+            row_offsets,
+            cache_lengths,
+            kv_blocks,
+            lookup_table,
+            q_gamma,
+            k_gamma,
+            # The int8 scale operands: absent on the fp16 path.
+            Pointer[Float16, MutUnsafeAnyOrigin].unsafe_dangling(),
+            Pointer[UInt32, MutUnsafeAnyOrigin].unsafe_dangling(),
+            Pointer[Float16, MutUnsafeAnyOrigin].unsafe_dangling(),
+            map_ptr,
+            token,
+            head,
+            batch_size,
+            q_dim,
+            combined_dim,
+            head_size,
+            num_kv_heads,
+            kv_row,
+            k_col0,
+            v_col0,
+            page_size,
+            lut_stride,
+            blk_stride0,
+            k_kv_off,
+            v_kv_off,
+            0,  # The int8 scale-ring strides: absent on the fp16 path.
+            0,
+            0,
+            0,
+            0,
+            layer_idx,
+            eps,
+        )
+        head += 1
+        if head == num_q_heads:
+            head = 0
+            token += 1
+
+
 @extensibility.register(
     "kv_cache.rope_split_store.ragged.paged.with_qk_norm", DRAGONFLY
 )
@@ -1775,6 +2230,7 @@ struct RopeSplitStoreRaggedPagedWithQkNorm:
         interleaved: Bool,
         epsilon: Float32,
         k_eq_v: Bool,
+        deferred_kv: Bool = False,
     ](
         output: Some[Output & Tensor],
         qkv: Some[Input & Tensor],
@@ -1882,9 +2338,28 @@ struct RopeSplitStoreRaggedPagedWithQkNorm:
             .unsafe_ptr()
             .unsafe_bitcast[Scalar[qkv_dtype]]()
         )
+        # The cache argument: the pool's pointer, or in deferred mode the
+        # `DeferredBuffer` covering it, unmapped by the launch. The op's
+        # `cache_dtype` and `qkv_dtype` params are distinct comptime values
+        # that the assert above proves equal, so rebind names the buffer in
+        # the kernel's dtype.
+        var blocks_arg: KVCacheArg[qkv_dtype, deferred_kv]
+        comptime if deferred_kv:
+            blocks_arg = rebind[DeferredBuffer[qkv_dtype]](
+                deferred_kv_blocks(kv_blocks.to_tile_tensor[cache_dtype]())
+            )
+        else:
+            blocks_arg = blocks_ptr
+        var lut_ptr = (
+            kv_lookup_table.to_tile_tensor[DType.uint32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True]()
+        )
         rope_norm_split_store_paged_ragged_npu[
             interleaved=interleaved,
             k_eq_v=k_eq_v,
+            deferred_kv=deferred_kv,
         ](
             qkv.to_tile_tensor[qkv_dtype]()
             .as_unsafe_any_origin()
@@ -1903,7 +2378,7 @@ struct RopeSplitStoreRaggedPagedWithQkNorm:
             .as_unsafe_any_origin()
             .unsafe_ptr()
             .unsafe_mut_cast[True](),
-            blocks_ptr.as_unsafe_any_origin(),
+            blocks_arg,
             kv_lookup_table.to_tile_tensor[DType.uint32]()
             .as_unsafe_any_origin()
             .unsafe_ptr()
@@ -1916,19 +2391,10 @@ struct RopeSplitStoreRaggedPagedWithQkNorm:
             .as_unsafe_any_origin()
             .unsafe_ptr()
             .unsafe_mut_cast[True](),
-            # fp16: kv_scales/perhead_scale are unused (the `fused_body` reads
-            # are comptime-guarded off, cache_is_int8 == cache_is_perhead_int8
-            # == False here) but are still CAPTURED into the elementwise NPU
-            # closure and resolved against the JIT buffer map at launch, so pass
-            # the registered fp16 `kv_blocks` pointer as a never-read stand-in
-            # (a dangling pointer is absent from the map -> "device pointer not
-            # found in JIT buffer map"). int8 routes through the `.scaled` op,
-            # which supplies the real paged kv_scales / per-head deq table.
+            # int8 routes through the `.scaled` op, which supplies the real
+            # paged kv_scales / per-head deq table.
             blocks_ptr.unsafe_bitcast[Float16]().as_unsafe_any_origin(),
-            kv_lookup_table.to_tile_tensor[DType.uint32]()
-            .as_unsafe_any_origin()
-            .unsafe_ptr()
-            .unsafe_mut_cast[True](),
+            lut_ptr,
             blocks_ptr.unsafe_bitcast[Float16]().as_unsafe_any_origin(),
             total_seq_len,
             batch_size,
@@ -2401,10 +2867,10 @@ def rope_norm_split_store_dual_paged_ragged_npu[
         var row = token * v_comb
 
         var bi = _batch_of(p_roff, v_batch, token)
-        var ti = token - Int(p_roff[bi])
-        var pos = Int(p_clen[bi]) + ti
+        var ti = token - Int(p_roff.unsafe_offset(bi)[])
+        var pos = Int(p_clen.unsafe_offset(bi)[]) + ti
         var freq_row = pos * rd
-        var ipos = Int(p_iclen[bi]) + ti
+        var ipos = Int(p_iclen.unsafe_offset(bi)[]) + ti
         var ifreq_row = ipos * rd
 
         var nrm = Array[Scalar[dtype], _MAX_HEAD_DIM](uninitialized=True)
@@ -2427,7 +2893,9 @@ def rope_norm_split_store_dual_paged_ragged_npu[
 
         if head < v_nkv:
             var lut_block, tok_in_block = divmod(pos, v_ps)
-            var block_idx = Int(p_lut[bi * v_lutstride + lut_block])
+            var block_idx = Int(
+                p_lut.unsafe_offset(bi * v_lutstride + lut_block)[]
+            )
             var row_off = (
                 block_idx * v_blk0 + tok_in_block * v_kvrow + head * hs
             )
@@ -2471,7 +2939,9 @@ def rope_norm_split_store_dual_paged_ragged_npu[
 
         if ik_head >= 0 and ik_head < v_nik:
             var lut_block, tok_in_block = divmod(ipos, v_ips)
-            var block_idx = Int(p_ilut[bi * v_ilutstride + lut_block])
+            var block_idx = Int(
+                p_ilut.unsafe_offset(bi * v_ilutstride + lut_block)[]
+            )
             var dst = (
                 block_idx * v_iblk0
                 + v_ilayeroff

@@ -19,7 +19,11 @@
 // lose anything.
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    net::{TcpListener, TcpStream},
+    time::{Duration, Instant},
+};
 
 use prometheus::Registry;
 
@@ -100,4 +104,25 @@ pub fn histogram(registry: &Registry, family: &str) -> (u64, u64, BTreeMap<Strin
 pub fn histogram_count_and_sum(registry: &Registry, family: &str) -> (u64, u64) {
     let (count, sum, _) = histogram(registry, family);
     (count, sum)
+}
+
+/// The first connection to `listener`, or a panic once `limit` passes, so a
+/// missing export fails the test instead of hanging it.
+pub fn accept_within(listener: &TcpListener, limit: Duration) -> TcpStream {
+    listener
+        .set_nonblocking(true)
+        .expect("a nonblocking listener");
+    let deadline = Instant::now() + limit;
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).expect("a blocking stream");
+                return stream;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => panic!("no OTLP request arrived within {limit:?}: {e}"),
+        }
+    }
 }

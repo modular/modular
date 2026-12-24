@@ -544,7 +544,7 @@ uses barriers, broadcasts, or shuffles needs a pinned group width and
 > [!IMPORTANT]
 > **Not yet documented**: layout hooks, handle-addressed memory (see
 > [device memory](#device-memory)), graph-op kernels, and whole models. The
-> template wires no `LAYOUT_PLUGINS`, and plain `TileTensor` uses
+> template's targets name no layout plugin, and plain `TileTensor` uses
 > `DefaultEngine`. The template stops at the first kernel. Ask the hardware
 > bring-up team before you continue past it.
 
@@ -579,9 +579,9 @@ Four separate responsibilities decide how device memory works:
 1. Storage. `TileTensor` takes a `TensorEngine` as its `Engine` parameter
    (`max/kernels/src/layout/tile_tensor.mojo`). `LayoutPluginHooks`
    (`max/kernels/src/layout/_plugin/_trait.mojo`) selects one per layout and
-   address space, through `LAYOUT_PLUGINS` in
-   `max/kernels/src/layout/_plugin/_overlay.mojo`. Plain `TileTensor` uses
-   `DefaultEngine`, and a hook doesn't rewrite it, so the template wires none.
+   address space. A backend names its hooks in its targets' `opaque_plugin`
+   payload. Plain `TileTensor` uses `DefaultEngine`, and a hook doesn't
+   rewrite it, so the template names none.
 2. Encoding. `DevicePassable` and `DeviceTypeEncoder`
    (`Mojo/stdlib/std/builtin/device_passable.mojo`) define how a value crosses
    to the device. The stock launch packs arguments with `DenseArgPacker`, the
@@ -636,6 +636,46 @@ Generic code reads `DeviceContext.ContextExecutionConfigType`
 (`device_context_dispatch/device_context.mojo`). It's your config when your
 config isn't grid/block shaped. Otherwise it's a `GPUExecutionConfiguration`
 with the cluster and launch-attribute support that your config has.
+
+## Kernel dumps
+
+The `DUMP_ACCEL` defines dump the compiled forms of a kernel
+(`max/mojo/max/gpu/host/_dump.mojo`). The core names three shared forms,
+`asm`, `vendor_ir` and `llvm`, and asks your MAX hooks which forms your target
+has and how to write them:
+
+- `dump_form_names`: the forms your target has, as a comma-separated list. It
+  names the shared forms your target has, and your own forms as
+  `<plugin>.<name>`, where `<plugin>` is the `name` of your `MaxPlugin`. The
+  default is `asm,llvm`.
+- `dump_form[func, form=...]`: writes one form from that list to
+  `<stem>.<extension>`, or prints it when there is no stem. The default
+  writes `asm` as the assembly the compiler emits (`.s`) and `llvm` as the
+  optimized LLVM IR (`.ll`).
+
+Keep the defaults when they fit your target, as OpenCL does. Override both
+members when your target has another form, or when its assembly needs a vendor
+tool; `CudaMaxPluginHooks` (`max/mojo/max/_plugin/cuda/__init__.mojo`) does
+both. The helpers in `max/mojo/max/_plugin/_dumper.mojo` write a file and dump
+LLVM IR. End `dump_form` with
+`comptime assert form == "<last form>", _no_dump_code(form)`, so that a form
+you list without code fails the build.
+
+List only the forms your target can always dump. A build that selects a form
+you don't list skips it, which lets one set of defines serve every target. A
+listed form that fails to compile fails that build instead. Remove `asm` from
+the list if your compiler can't emit assembly.
+
+`func` is `FunctionWrapper.wrap[kernel]`, the function a launch compiles, so
+a dump includes your entry wrapper.
+
+A plugin that sets `_handles_closure_kernels` compiles closure kernels in its
+own `compile_closure_fn`. Those kernels don't dump under `DUMP_ACCEL=ALL`,
+because the launch dump runs only where `DeviceFunction` compiles a kernel.
+
+To verify, copy `plugins/opencl/max/test/test_opencl_kernel_dumper.mojo`. It
+needs no device: it calls `dump_form` for each listed form and checks a marker
+in each file.
 
 ## Registration overlays
 

@@ -17,7 +17,7 @@ from max.gpu import thread_idx
 from max.gpu.host.compile import _compile_code
 from std.utils import IndexList
 from std.utils.static_tuple import StaticTuple
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import H100
 
 
 @__llvm_metadata(`nvvm.maxntid`=StaticTuple[Int32, 1](128))
@@ -84,13 +84,13 @@ def main():
             test_cluster_dims_attribute_kernel_with_param[
                 StaticTuple[Int32, 3](2, 4, 1)
             ],
-            target=get_gpu_target["sm_90"](),
+            target=H100,
         ]()
     )
     print(
         _compile_code[
             my_grid_constant_kernel[3],
             emission_kind=.llvm,
-            target=get_gpu_target["sm_90"](),
+            target=H100,
         ]()
     )

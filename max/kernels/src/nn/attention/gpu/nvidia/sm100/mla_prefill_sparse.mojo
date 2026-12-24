@@ -363,8 +363,8 @@ struct MLAPrefillSparse[
                 # Keep scanning past the slice: an early `break` measured 1% to
                 # 2% slower at 8192 tokens.
                 for b in range(Int(num_seqs)):
-                    var lo = offs[b]
-                    var hi = offs[b + 1]
+                    var lo = offs.unsafe_offset(b)[]
+                    var hi = offs.unsafe_offset(b + 1)[]
                     var slices = (hi - lo + UInt32(Self.PACK - 1)) // UInt32(
                         Self.PACK
                     )
@@ -512,24 +512,26 @@ struct MLAPrefillSparse[
                     prologue_q_ptr[].init(1)
                     prologue_q_cp_ptr[].init(1)
                     comptime for i in range(Self.SMemType.num_mbars):
-                        qk_ss_done_ptr[i].init(1)
-                        qk_ts_done_ptr[i].init(1)
-                        sv_p0_done_ptr[i].init(1)
-                        sv_p1_done_ptr[i].init(1)
-                        k_p0_ready_ptr[i].init(1)
-                        k_p1_ready_ptr[i].init(1)
-                        v_p0_ready_ptr[i].init(1)
-                        v_p1_ready_ptr[i].init(1)
-                        p_free_ptr[i].init(
+                        qk_ss_done_ptr.unsafe_offset(i)[].init(1)
+                        qk_ts_done_ptr.unsafe_offset(i)[].init(1)
+                        sv_p0_done_ptr.unsafe_offset(i)[].init(1)
+                        sv_p1_done_ptr.unsafe_offset(i)[].init(1)
+                        k_p0_ready_ptr.unsafe_offset(i)[].init(1)
+                        k_p1_ready_ptr.unsafe_offset(i)[].init(1)
+                        v_p0_ready_ptr.unsafe_offset(i)[].init(1)
+                        v_p1_ready_ptr.unsafe_offset(i)[].init(1)
+                        p_free_ptr.unsafe_offset(i)[].init(
                             Int32(WARPGROUP_SIZE * Self.config.cta_group)
                         )
-                        so_ready_ptr[i].init(
+                        so_ready_ptr.unsafe_offset(i)[].init(
                             Int32(WARPGROUP_SIZE * Self.config.cta_group)
                         )
-                        k_valid_ready_ptr[i].init(
+                        k_valid_ready_ptr.unsafe_offset(i)[].init(
                             Int32(Self.SMemType.NUM_KV_VALID_LANES)
                         )
-                        k_valid_free_ptr[i].init(Int32(WARPGROUP_SIZE))
+                        k_valid_free_ptr.unsafe_offset(i)[].init(
+                            Int32(WARPGROUP_SIZE)
+                        )
 
                     fence_mbarrier_init()
 
@@ -617,7 +619,7 @@ struct MLAPrefillSparse[
                     var cur_phase = (k / UInt32(Self.SMemType.num_mbars)) & 1
 
                     # Wait for P = QK^T (TS MMA done).
-                    qk_ts_done_ptr[cur_buf].wait(cur_phase)
+                    qk_ts_done_ptr.unsafe_offset(cur_buf)[].wait(cur_phase)
                     tcgen05_fence_after()
 
                     # Load P from TMEM (64 fp32 per thread).
@@ -641,9 +643,11 @@ struct MLAPrefillSparse[
                     # `bar_p_free[k%NUM_BUFS].arrive(0u)` (CUTLASS's
                     # ClusterTransactionBarrier targeting cta 0).
                     comptime if Self.config.cta_group == 2:
-                        p_free_ptr[cur_buf].arrive_cluster(UInt32(0), UInt32(1))
+                        p_free_ptr.unsafe_offset(cur_buf)[].arrive_cluster(
+                            UInt32(0), UInt32(1)
+                        )
                     else:
-                        _ = p_free_ptr[cur_buf].arrive()
+                        _ = p_free_ptr.unsafe_offset(cur_buf)[].arrive()
 
                     # Mask step (phase1.cuh:182-210): wait on warp-13's
                     # validity bitmask for this k-block, then poison invalid
@@ -653,7 +657,7 @@ struct MLAPrefillSparse[
                     # the high half.
                     comptime MASK_BYTES_PER_BUF = Self.SMemType.MASK_BYTES_PER_BUF
                     comptime MASK_BYTES_PER_THREAD = MASK_BYTES_PER_BUF // 2
-                    k_valid_ready_ptr[cur_buf].wait(cur_phase)
+                    k_valid_ready_ptr.unsafe_offset(cur_buf)[].wait(cur_phase)
                     var mask_byte_base = (
                         Int(cur_buf) * MASK_BYTES_PER_BUF
                         + Int(idx_in_wg // UInt32(64)) * MASK_BYTES_PER_THREAD
@@ -661,14 +665,14 @@ struct MLAPrefillSparse[
                     comptime for i in range(P_PER_THREAD):
                         comptime byte_offset = i // 8
                         comptime bit_idx = i % 8
-                        var mask_byte = is_k_valid_ptr[
+                        var mask_byte = is_k_valid_ptr.unsafe_offset(
                             mask_byte_base + byte_offset
-                        ]
+                        )[]
                         if ((mask_byte >> UInt8(bit_idx)) & UInt8(1)) == UInt8(
                             0
                         ):
                             p[i] = Float32(min_or_neg_inf[.float32]())
-                    _ = k_valid_free_ptr[cur_buf].arrive()
+                    _ = k_valid_free_ptr.unsafe_offset(cur_buf)[].arrive()
 
                     # Packed tokens share one key list, so each row also keeps
                     # only its own token's window: key slot `u` is position
@@ -723,11 +727,11 @@ struct MLAPrefillSparse[
                     # smem buffer, syncs, then reads its peer's value. Two
                     # sync points avoid a WAR race.
                     named_barrier[Int32(WARPGROUP_SIZE)](Int32(0))
-                    rowwise_max_ptr[idx_in_wg] = cur_pi_max
+                    rowwise_max_ptr.unsafe_offset(idx_in_wg)[] = cur_pi_max
                     named_barrier[Int32(WARPGROUP_SIZE)](Int32(0))
                     cur_pi_max = max(
                         cur_pi_max,
-                        rowwise_max_ptr[idx_in_wg ^ UInt32(64)],
+                        rowwise_max_ptr.unsafe_offset(idx_in_wg ^ UInt32(64))[],
                     )
                     real_mi = max(real_mi, cur_pi_max)
 
@@ -790,7 +794,9 @@ struct MLAPrefillSparse[
                         var prev_phase = (
                             (k - 1) / UInt32(Self.SMemType.num_mbars)
                         ) & 1
-                        sv_p1_done_ptr[prev_buf].wait(prev_phase)
+                        sv_p1_done_ptr.unsafe_offset(prev_buf)[].wait(
+                            prev_phase
+                        )
 
                     var o_chunk_prefetch = Array[Float32, O_RESCALE_CHUNK](
                         uninitialized=True
@@ -883,11 +889,11 @@ struct MLAPrefillSparse[
                     # Same cluster-arrive reasoning as p_free above.
                     fence_async_view_proxy()
                     comptime if Self.config.cta_group == 2:
-                        so_ready_ptr[cur_buf].arrive_cluster(
+                        so_ready_ptr.unsafe_offset(cur_buf)[].arrive_cluster(
                             UInt32(0), UInt32(1)
                         )
                     else:
-                        _ = so_ready_ptr[cur_buf].arrive()
+                        _ = so_ready_ptr.unsafe_offset(cur_buf)[].arrive()
 
                 # ---------------- Epilogue (phase1.cuh:288-386) ----------------
 
@@ -900,9 +906,11 @@ struct MLAPrefillSparse[
                     mi = Float32(min_or_neg_inf[.float32]())
 
                 # Cross-thread li sum (paired threads share the row).
-                rowwise_sum_ptr[idx_in_wg] = li
+                rowwise_sum_ptr.unsafe_offset(idx_in_wg)[] = li
                 named_barrier[Int32(WARPGROUP_SIZE)](Int32(0))
-                li = add_ftz(li, rowwise_sum_ptr[idx_in_wg ^ UInt32(64)])
+                li = add_ftz(
+                    li, rowwise_sum_ptr.unsafe_offset(idx_in_wg ^ UInt32(64))[]
+                )
 
                 # Wait for the final SV MMA to retire before reading O.
                 var last_buf = (num_k_blocks - 1) % UInt32(
@@ -911,7 +919,7 @@ struct MLAPrefillSparse[
                 var last_phase = (
                     (num_k_blocks - 1) / UInt32(Self.SMemType.num_mbars)
                 ) & 1
-                sv_p1_done_ptr[last_buf].wait(last_phase)
+                sv_p1_done_ptr.unsafe_offset(last_buf)[].wait(last_phase)
                 tcgen05_fence_after()
 
                 # Per-head attention sink. A missing `attn_sink_ptr` (Optional
@@ -936,9 +944,12 @@ struct MLAPrefillSparse[
                         sink_head_idx = (
                             cta_id * UInt32(Self.NUM_Q_HEADS_PER_CTA) + sink_row
                         )
-                    var attn_sink_val = attn_sink_ptr.unsafe_value()[
-                        Int(sink_head_idx)
-                    ] * Float32(log2e)
+                    var attn_sink_val = (
+                        attn_sink_ptr.unsafe_value().unsafe_offset(
+                            Int(sink_head_idx)
+                        )[]
+                        * Float32(log2e)
+                    )
                     output_scale = 1.0 / (li + exp2(attn_sink_val - mi))
                 else:
                     output_scale = 1.0 / li
@@ -1466,7 +1477,7 @@ struct MLAPrefillSparse[
         var prev_phase = (k - 1) / UInt32(Self.SMemType.num_mbars) & 1
 
         if k > 0:
-            qk_ss_done[prev_buf].wait(prev_phase)
+            qk_ss_done.unsafe_offset(prev_buf)[].wait(prev_phase)
 
         # Convert the raw encoded indices to physical gather4 TMA rows
         # (folds in the num_layers block stride). The all-invalid / skip
@@ -1493,7 +1504,7 @@ struct MLAPrefillSparse[
             # branch credited `qk_ss_done` here, but that barrier is the MMA's
             # producer barrier and is signalled by `mma_arrive_multicast` —
             # crediting it from the loader corrupts the MMA handshake.)
-            k_p0_ready[curr_buf].complete_transaction(
+            k_p0_ready.unsafe_offset(curr_buf)[].complete_transaction(
                 0,
                 Int32(
                     num_rows_per_warp
@@ -1505,7 +1516,7 @@ struct MLAPrefillSparse[
             )
 
         if k > 0:
-            qk_ts_done[prev_buf].wait(prev_phase)
+            qk_ts_done.unsafe_offset(prev_buf)[].wait(prev_phase)
 
         if not skip_tma:
             Self.k_tma_gather4_load[
@@ -1521,7 +1532,7 @@ struct MLAPrefillSparse[
                 warp_idx,
             )
         else:
-            k_p1_ready[curr_buf].complete_transaction(
+            k_p1_ready.unsafe_offset(curr_buf)[].complete_transaction(
                 0,
                 Int32(
                     num_rows_per_warp
@@ -1583,7 +1594,7 @@ struct MLAPrefillSparse[
 
         # Split B_TOPK so the second load pipelines with the first S@V.
         if k > 0:
-            sv_p0_done[prev_buf].wait(prev_phase)
+            sv_p0_done.unsafe_offset(prev_buf)[].wait(prev_phase)
 
         # K-half 0 (rows 0..63 in V) → writes to batch-0 smem region.
         Self.v_tma_gather4_load[(0, HALF_LOCAL_ROWS)](
@@ -1600,7 +1611,7 @@ struct MLAPrefillSparse[
         )
 
         if k > 0:
-            sv_p1_done[prev_buf].wait(prev_phase)
+            sv_p1_done.unsafe_offset(prev_buf)[].wait(prev_phase)
 
         # K-half 1 (rows 64..127 in V) → writes to batch-1 smem region.
         # local_row offset relative to the batch so smem_offset computes

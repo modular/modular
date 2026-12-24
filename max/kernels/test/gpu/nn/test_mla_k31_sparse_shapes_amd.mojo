@@ -116,7 +116,7 @@ def _q_value(i: Int) -> Float32:
 
 def _fill_pool[
     dtype: DType
-](blocks_host: HostBuffer[dtype], num_rows: Int, selected: List[Bool],):
+](mut blocks_host: HostBuffer[dtype], num_rows: Int, selected: List[Bool],):
     """Fills the row pool: the real pattern where selected, poison elsewhere."""
     for r in range(num_rows):
         var poisoned = not selected[r]
@@ -204,7 +204,7 @@ def _identity_lut(
 def _reference_row[
     dtype: DType
 ](
-    expected: HostBuffer[DType.float32],
+    mut expected: HostBuffer[DType.float32],
     expected_base: Int,
     q: HostBuffer[dtype],
     blocks: HostBuffer[dtype],
@@ -212,8 +212,8 @@ def _reference_row[
     indices_base: Int,
     num_valid: Int,
     q_base: Int,
-    scores: HostBuffer[DType.float32],
-    acc: HostBuffer[DType.float32],
+    mut scores: HostBuffer[DType.float32],
+    mut acc: HostBuffer[DType.float32],
     override_last: Int = -1,
 ):
     """Writes one (token, head)'s fp32 attention over its selected rows.
@@ -265,7 +265,7 @@ def _reference_row[
 def _build_reference[
     dtype: DType
 ](
-    expected: HostBuffer[DType.float32],
+    mut expected: HostBuffer[DType.float32],
     q: HostBuffer[dtype],
     blocks: HostBuffer[dtype],
     indices: HostBuffer[DType.int32],
@@ -1210,7 +1210,7 @@ comptime ProdKVCache[dtype: DType] = PagedKVCacheCollection[
 def _prod_reference_row[
     cache_dtype: DType, q_dtype: DType
 ](
-    expected: HostBuffer[DType.float32],
+    mut expected: HostBuffer[DType.float32],
     expected_base: Int,
     q: HostBuffer[q_dtype],
     blocks: HostBuffer[cache_dtype],
@@ -1218,8 +1218,8 @@ def _prod_reference_row[
     indices_base: Int,
     num_valid: Int,
     q_base: Int,
-    scores: HostBuffer[DType.float32],
-    acc: HostBuffer[DType.float32],
+    mut scores: HostBuffer[DType.float32],
+    mut acc: HostBuffer[DType.float32],
 ):
     """One (token, head)'s attention over its selected rows, at 576/512."""
     for d in range(PROD_KV_LATENT_DIM):

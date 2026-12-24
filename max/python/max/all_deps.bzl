@@ -32,7 +32,6 @@ ALL_MAX_PYTHON_DEPS = ALL_ARCHITECTURES + [
     "//max/python/max/nn/legacy/hooks",
     "//max/python/max/pipelines",
     "//max/python/max/pipelines/architectures",
-    "//max/python/max/pipelines/architectures/eagle_common",
     "//max/python/max/pipelines/modeling",
     "//max/python/max/profiler",
     "//max/python/max/serve",

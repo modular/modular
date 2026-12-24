@@ -29,6 +29,7 @@ from qaic_max.target import (
 from layout import TileTensor, row_major
 from std.utils.coord import Coord
 from qaic_max.sync import sync_threads
+from qaic_max.dma import DMAPointer
 from qaic_max.qshim import (
     QShimUdmaDescCommonAttrs,
     qshim_linear_udma_submit,
@@ -186,7 +187,7 @@ def batch_crouton_matmul[
 ](
     output: MutPointer[Float16, _],
     input: ImmPointer[Float16, _],
-    weights: ImmPointer[UInt8, _],
+    weights: DMAPointer[UInt8, _],
     k: Int,
     n: Int,
     core_start: Int = 0,

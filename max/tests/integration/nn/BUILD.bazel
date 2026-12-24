@@ -150,6 +150,7 @@ modular_py_test(
             "test_fused_qkv_mxfp8_matmul_gpu.py",
             "test_grouped_matmul_row_invariance_gpu.py",
             "test_grouped_matmul_swiglu_nvfp4_gpu.py",
+            "test_grouped_mx_quant_pdl_order_gpu.py",
             "test_int8_w8a8_apple_gpu.py",
             "test_linear_nvfp4_apple_gpu.py",
             "test_lora_kernels_gpu.py",
@@ -157,12 +158,15 @@ modular_py_test(
             "test_mlp_fp4_gpu.py",
             "test_moe_nvfp4_gpu.py",
             "test_mxfp4_fused_silu_scale_fusion_gpu.py",
+            "test_routed_gather_quant_gpu.py",
+            "test_routed_swiglu_quant_gpu.py",
             "test_router_gate_mixed_gemv_gpu.py",
             "test_sgmv_kernels_gpu.py",
             "test_smallm_streaming_matmul_gpu.py",
             "test_swiglu_nvfp4_graph_capture_mwe_gpu.py",
             "test_swiglu_quantize_mxfp8_amd_gpu.py",
             "test_w4a8_grouped_matmul_amd_gpu.py",
+            "test_w4a8_quant_rows_gpu.py",
         ],
     ) + ["conftest.py"],
     exec_properties = {
@@ -175,6 +179,9 @@ modular_py_test(
     imports = ["."],
     per_test_shard_count = {
         "test_conv_gpu.py": 2,
+    },
+    per_test_tags = {
+        "test_fp8_grouped_matmul_no_host_sync_gpu.py": ["requires-device-graphs"],
     },
     precompile_mefs = True,
     precompile_shards = {
@@ -462,6 +469,7 @@ modular_py_test(
     },
     tags = [
         "gpu",
+        "requires-device-graphs",
     ],
     # The op issues CDNA4-only MFMA. Its two-device case skips on one GPU.
     target_compatible_with = ["//:mi355_gpu"],
@@ -801,5 +809,95 @@ modular_py_test(
         "//max/tests/integration/test_common:graph_utils",
         requirement("hypothesis"),
         requirement("torch"),
+    ],
+)
+
+modular_py_test(
+    name = "test_w4a8_quant_rows_gpu",
+    srcs = ["test_w4a8_quant_rows_gpu.py"],
+    exec_properties = {
+        "test.resources:gpu-memory": "2",
+    },
+    gpu_constraints = ["//:b200_gpu"],
+    precompile_mefs = True,
+    tags = ["gpu"],
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        requirement("numpy"),
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/_graph_ops",
+    ],
+)
+
+modular_py_test(
+    name = "test_routed_swiglu_quant_gpu",
+    srcs = ["test_routed_swiglu_quant_gpu.py"],
+    exec_properties = {
+        "test.resources:gpu-memory": "4",
+    },
+    gpu_constraints = ["//:b200_gpu"],
+    tags = ["gpu"],
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        requirement("numpy"),
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
+    ],
+)
+
+modular_py_test(
+    name = "test_grouped_mx_quant_pdl_order_gpu",
+    srcs = ["test_grouped_mx_quant_pdl_order_gpu.py"],
+    exec_properties = {
+        "test.resources:gpu-memory": "2",
+    },
+    gpu_constraints = ["//:b200_gpu"],
+    tags = ["gpu"],
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        requirement("numpy"),
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
+    ],
+)
+
+modular_py_test(
+    name = "test_routed_gather_quant_gpu",
+    srcs = ["test_routed_gather_quant_gpu.py"],
+    exec_properties = {
+        "test.resources:gpu-memory": "2",
+    },
+    gpu_constraints = ["//:b200_gpu"],
+    tags = ["gpu"],
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        requirement("numpy"),
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
     ],
 )

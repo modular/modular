@@ -49,7 +49,7 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
 )
 from max.nn.legacy.quant_config import QuantConfig
-from max.nn.legacy.transformer import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.glm5_1_modulev3.glm5_1 import Glm5_1Decoder
 from max.pipelines.architectures.glm5_1_modulev3.model_config import (
     Glm5_1Config,
@@ -227,6 +227,12 @@ def _config(hisparse: HiSparseParams | None) -> Glm5_1Config:
         ),
         correction_bias_dtype=DType.float32,
         hisparse=hisparse,
+        # The fused driver verifies the target's last hidden row.
+        taps=(
+            TapSpec(
+                (-1,), final_norm=True, rows=LogitRows.ALL, per_device=True
+            ),
+        ),
     )
     # The runtime places the config on the deployment's mesh; one
     # tensor-parallel axis is what a HiSparse deployment runs.
@@ -346,7 +352,9 @@ def _fuse(
             target_config=target_config,
             draft=draft,
             draft_config=draft_config,
-            hidden_states=ReturnHiddenStates.ALL_NORMALIZED,
+            tap=TapSpec(
+                (-1,), final_norm=True, rows=LogitRows.ALL, per_device=True
+            ),
             trace_owns_signal_buffers=True,
         ),
     )
@@ -416,6 +424,18 @@ def test_hisparse_off_builds_today_graph() -> None:
     assert [value.type for value in staged.graph.inputs] == input_types
     assert _symbol_count(staged, "kv_cache.hisparse.resolve.paged") == 0
     assert _symbol_count(staged, "kv_cache.hisparse.gather_group.paged") == 0
+
+
+def test_target_adapter_builds_the_verify_rows_in_the_graph() -> None:
+    """The adapter derives the verify rows from the batch, not the host.
+
+    The unit tests stage the rows by hand, so only the staged fused graph
+    runs the adapter's own ``verify_rows`` call over the merged offsets and
+    the draft count.
+    """
+    staged, _, _ = _fuse(hisparse=None)
+    text = str(staged)
+    assert "verify_rows_flat" in text
 
 
 def test_hisparse_on_inserts_its_inputs_ahead_of_the_tail() -> None:

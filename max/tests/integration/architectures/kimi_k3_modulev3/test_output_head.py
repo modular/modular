@@ -10,132 +10,74 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Numerical verification for :func:`kimi_k3_output_head`, single-device.
+"""Surface checks for the Kimi K3 head projection.
 
-No existing V2 unit test for this layer to compare against directly (V2 has
-no dedicated ``test_output_head*.py``), so this builds an independent numpy
-reference instead: project the already-normed hidden state the layer
-receives (``kimi_k3_attn_res_mix_norm`` upstream applied the final norm),
-cast to fp32. The final norm itself is verified in
-``test_attn_residual.py``.
+The checks trace the head into a graph and read its types: nothing compiles
+or runs. test_tp_output_head.py checks the sharded logits against TP=1 on
+two GPUs, and the shared tail's own tests cover the rows it gathers.
 """
 
 from __future__ import annotations
 
-import numpy as np
-from max.driver import Accelerator
+from collections.abc import Iterator
+from contextlib import contextmanager
+from unittest.mock import NonCallableMock
+
+from max.driver import CPU
 from max.dtype import DType
-from max.nn.outputs import ReturnLogits
+from max.graph import DeviceRef, Graph, TensorType
+from max.nn.common_layers.mesh_axis import TP
 from max.pipelines.architectures.kimi_k3_modulev3.layers.output_head import (
-    kimi_k3_output_head,
+    tensor_parallel_lm_head_weight,
 )
-from max.tensor import Tensor, default_device
+from max.pipelines.architectures.kimi_k3_modulev3.model import KimiK3Model
+from max.tensor import Tensor
+from max.tensor import realization_context as rc
+from max.tensor.sharding import DeviceMapping, DeviceMesh, Replicated, Sharded
+
+_CPU = DeviceRef.CPU()
+_HIDDEN = TensorType(DType.bfloat16, ["rows", 16], _CPU)
+_WEIGHT = TensorType(DType.bfloat16, [32, 16], _CPU)
 
 
-def _reference_project(
-    h: np.ndarray,
-    lm_head_weight: np.ndarray,
-) -> np.ndarray:
-    """The vocab projection of an already-normed hidden state.
-
-    ``h`` is the bf16-rounded value actually fed to the op (see the tests
-    below), so this reference's own arithmetic runs in float64 but starts
-    from the SAME rounded input the op sees -- not from the pre-rounding
-    float32 original, which would compare two different computations.
-    """
-    return h.astype(np.float64) @ lm_head_weight.astype(np.float64).T
+@contextmanager
+def _trace(*types: TensorType) -> Iterator[list[Tensor]]:
+    """Traces into a graph that takes ``types``; nothing compiles or runs."""
+    graph = Graph("kimi_head", input_types=list(types))
+    with (
+        rc.GraphRealizationContext(graph) as context,
+        rc.realization_context(context),
+    ):
+        yield [Tensor.from_graph_value(v.tensor) for v in graph.inputs]
 
 
-def test_last_token_matches_independent_reference() -> None:
-    """``ReturnLogits.LAST_TOKEN`` (the default, and the common serving
-    path): gathers each sequence's last row, projects, casts to fp32. The
-    hidden state is already normed (the model-level mixture did that), so
-    the raw ``h`` is what the head consumes."""
-    rng = np.random.default_rng(0)
-    hidden, vocab = 16, 37
+def _project(weight: Tensor, hidden: Tensor) -> Tensor:
+    model = NonCallableMock(spec=KimiK3Model)
+    model.lm_head_weight = weight
+    return KimiK3Model._logits(model, hidden)
 
-    # Two sequences, ragged: lengths 3 and 5, total_seq_len = 8.
-    input_row_offsets_np = np.array([0, 3, 8], dtype=np.uint32)
-    total_seq_len = int(input_row_offsets_np[-1])
 
-    h_np = rng.standard_normal((total_seq_len, hidden)).astype(np.float32)
-    lm_head_np = (
-        rng.standard_normal((vocab, hidden)) / np.sqrt(hidden)
-    ).astype(np.float32)
-
-    with default_device(Accelerator()):
-        h = Tensor(h_np, dtype=DType.float32).cast(DType.bfloat16)
-        lm_head_weight = Tensor(lm_head_np, dtype=DType.float32).cast(
-            DType.bfloat16
+def test_projection_returns_logits_per_row_in_the_weight_dtype() -> None:
+    with _trace(_HIDDEN, _WEIGHT) as (hidden, weight):
+        assert (
+            tensor_parallel_lm_head_weight(
+                weight, DeviceMesh((CPU(),), (1,), (TP,))
+            )
+            is weight
         )
-        input_row_offsets = Tensor(input_row_offsets_np, dtype=DType.uint32)
-        return_n_logits = Tensor(
-            np.array([1], dtype=np.int64), dtype=DType.int64
-        )
+        logits = _project(weight, hidden)
 
-        (last_logits,) = kimi_k3_output_head(
-            h,
-            input_row_offsets,
-            return_n_logits,
-            lm_head_weight,
-            return_logits=ReturnLogits.LAST_TOKEN,
-        )
-        last_logits_np = last_logits.to_numpy()
-        h_bf16_np = h.cast(DType.float32).to_numpy()
-        lm_head_bf16_np = lm_head_weight.cast(DType.float32).to_numpy()
-
-    assert last_logits.dtype == DType.float32
-    assert last_logits.shape == [2, vocab]
-
-    last_token_h = h_bf16_np[input_row_offsets_np[1:] - 1]
-    expected = _reference_project(last_token_h, lm_head_bf16_np)
-    rel_error = np.max(np.abs(last_logits_np - expected)) / max(
-        np.max(np.abs(expected)), 1e-12
-    )
-    assert rel_error < 1e-2, f"last-token logits diverge: rel_error={rel_error}"
+    assert logits.dtype == DType.bfloat16
+    assert [str(dim) for dim in logits.shape] == ["rows", "32"]
 
 
-def test_all_matches_independent_reference() -> None:
-    """``ReturnLogits.ALL``: every token projected, not just the last one
-    per sequence."""
-    rng = np.random.default_rng(1)
-    hidden, vocab = 12, 29
-    total_seq_len = 6
-    input_row_offsets_np = np.array([0, 2, 6], dtype=np.uint32)
+def test_vocabulary_sharded_weight_leaves_replicated_logits() -> None:
+    mesh = DeviceMesh((CPU(), CPU()), (2,), (TP,))
+    with _trace(_HIDDEN, _WEIGHT) as (hidden, weight):
+        sharded = tensor_parallel_lm_head_weight(weight, mesh)
+        logits = _project(sharded, hidden.to(DeviceMapping.replicated(mesh)))
 
-    h_np = rng.standard_normal((total_seq_len, hidden)).astype(np.float32)
-    lm_head_np = (
-        rng.standard_normal((vocab, hidden)) / np.sqrt(hidden)
-    ).astype(np.float32)
-
-    with default_device(Accelerator()):
-        h = Tensor(h_np, dtype=DType.float32).cast(DType.bfloat16)
-        lm_head_weight = Tensor(lm_head_np, dtype=DType.float32).cast(
-            DType.bfloat16
-        )
-        input_row_offsets = Tensor(input_row_offsets_np, dtype=DType.uint32)
-        return_n_logits = Tensor(
-            np.array([1], dtype=np.int64), dtype=DType.int64
-        )
-
-        _, logits, offsets = kimi_k3_output_head(
-            h,
-            input_row_offsets,
-            return_n_logits,
-            lm_head_weight,
-            return_logits=ReturnLogits.ALL,
-        )
-        logits_np = logits.to_numpy()
-        offsets_np = offsets.to_numpy()
-        h_bf16_np = h.cast(DType.float32).to_numpy()
-        lm_head_bf16_np = lm_head_weight.cast(DType.float32).to_numpy()
-
-    assert logits.dtype == DType.float32
-    assert logits.shape == [total_seq_len, vocab]
-    np.testing.assert_array_equal(offsets_np, input_row_offsets_np)
-
-    expected_all = _reference_project(h_bf16_np, lm_head_bf16_np)
-    rel_error = np.max(np.abs(logits_np - expected_all)) / max(
-        np.max(np.abs(expected_all)), 1e-12
-    )
-    assert rel_error < 1e-2, f"ALL-mode logits diverge: rel_error={rel_error}"
+    assert sharded.placements == (Sharded(0),)
+    assert logits.placements == (Replicated(),)
+    assert logits.dtype == DType.bfloat16
+    assert [str(dim) for dim in logits.shape] == ["rows", "32"]

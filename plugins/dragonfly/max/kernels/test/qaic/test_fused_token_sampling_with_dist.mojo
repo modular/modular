@@ -164,15 +164,16 @@ def host_reference[
     """
     var inv_t = Float64(1) / Float64(max(temperature, Float32(1e-6)))
     var probs = List[Float64](length=vocab, fill=0)
-    var row_max = Float64(logits[unsafe_offset=0].cast[.float64]()) * inv_t
+    var row_max = Float64(logits.unsafe_offset(0)[].cast[.float64]()) * inv_t
     for j in range(1, vocab):
         row_max = max(
-            row_max, Float64(logits[unsafe_offset=j].cast[.float64]()) * inv_t
+            row_max, Float64(logits.unsafe_offset(j)[].cast[.float64]()) * inv_t
         )
     var total = Float64(0)
     for j in range(vocab):
         var e = std_exp(
-            Float64(logits[unsafe_offset=j].cast[.float64]()) * inv_t - row_max
+            Float64(logits.unsafe_offset(j)[].cast[.float64]()) * inv_t
+            - row_max
         )
         probs[j] = e
         total += e
@@ -203,7 +204,7 @@ def host_reference[
             kept_mass += probs[j]
     for j in range(vocab):
         var p = probs[j]
-        ref_dist[unsafe_offset=j] = Float32(
+        ref_dist.unsafe_offset(j)[] = Float32(
             p / kept_mass
         ) if p >= tau else Float32(0)
 
@@ -230,8 +231,8 @@ def check_row(
     var support_diff = 0
     var kept = 0
     for j in range(vocab):
-        var d = dist[unsafe_offset=j]
-        var r = ref_dist[unsafe_offset=j]
+        var d = dist.unsafe_offset(j)[]
+        var r = ref_dist.unsafe_offset(j)[]
         if not (d >= 0):
             print("  ", label, ": dist[", j, "] =", d)
             return False
@@ -266,15 +267,15 @@ def check_draw(
 ) -> Bool:
     """Checks that `token` is where an inverse-CDF walk over `dist` in token
     order stops for the first uniform of `seed`."""
-    if token < 0 or token >= vocab or not (dist[unsafe_offset=token] > 0):
+    if token < 0 or token >= vocab or not (dist.unsafe_offset(token)[] > 0):
         print("  ", label, ": token", token, "is outside the kept set")
         return False
     var rng = Random(seed=seed, offset=0)
     var u = rng.step_uniform()[0]
     var before = Float32(0)
     for j in range(token):
-        before += dist[unsafe_offset=j]
-    var through = before + dist[unsafe_offset=token]
+        before += dist.unsafe_offset(j)[]
+    var through = before + dist.unsafe_offset(token)[]
     if u < before - _CDF_TOLERANCE or u >= through + _CDF_TOLERANCE:
         print(
             "  ",
@@ -297,7 +298,7 @@ def fill_random[
 ](logits: MutPointer[Scalar[dtype], _], n: Int, span: Float32, mut rng: Rng,):
     for j in range(n):
         var v = (rng.next_unit() - Float32(0.5)) * span
-        logits[unsafe_offset=j] = Scalar[dtype](v.cast[dtype]())
+        logits.unsafe_offset(j)[] = Scalar[dtype](v.cast[dtype]())
 
 
 def fill_gapped[
@@ -310,10 +311,10 @@ def fill_gapped[
     """
     for j in range(vocab):
         var v = rng.next_unit() * Float32(2.0)
-        logits[unsafe_offset=j] = Scalar[dtype](v.cast[dtype]())
+        logits.unsafe_offset(j)[] = Scalar[dtype](v.cast[dtype]())
     for h in range(8):
         var v = Float32(10.0) - Float32(0.25) * Float32(h)
-        logits[unsafe_offset=(h * 131 + 7) % vocab] = Scalar[dtype](
+        logits.unsafe_offset((h * 131 + 7) % vocab)[] = Scalar[dtype](
             v.cast[dtype]()
         )
 

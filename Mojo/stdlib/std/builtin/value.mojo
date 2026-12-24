@@ -36,20 +36,21 @@ trait Defaultable:
     """Describes a type with a default constructor.
 
     The `Defaultable` trait has a default implementation of `__init__()` that
-    uses reflection to default-construct every field. This means simple
-    structs can conform to `Defaultable` without implementing any methods:
+    uses reflection to apply declared field defaults and default-construct
+    the remaining fields. Simple structs can conform to `Defaultable` without
+    implementing any methods:
 
     ```mojo
     @fieldwise_init
     struct Point(Defaultable):
-        var x: Int
+        var x: Int = 42
         var y: Int
 
-    var p = Point()  # x == 0, y == 0
+    var p = Point()  # x == 42, y == 0
     ```
 
-    All fields must conform to `Defaultable`. Override `__init__()` for custom
-    default semantics:
+    Only fields without a declared default must conform to `Defaultable`.
+    Override `__init__()` for custom default semantics:
 
     ```mojo
     struct Foo(Defaultable):
@@ -78,27 +79,33 @@ trait Defaultable:
     def __init__(out self):
         """Creates a default instance of the value.
 
-        The default implementation uses reflection to default-construct all
-        fields in place. All fields must conform to `Defaultable`.
+        Initializes fields in place with their declared defaults or, when
+        absent, the field type's default constructor.
         """
         comptime r = reflect[Self]
         comptime types = r.field_types()
 
-        # Mark `self` initialized so each field can be constructed in place.
+        # Reflection needs an initialized `self` to take field references,
+        # but the field storage is still empty. Initialize it via
+        # `unsafe_write(init_with=...)` so no old value is destroyed.
         __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(self))
 
         comptime for i in range(r.field_count()):
             comptime T = types[i]
-            comptime assert conforms_to(
-                T, Defaultable
-            ), _field_conforms_to_error[
-                Parent=Self,
-                field_index=i,
-                parent_conforms_to="Defaultable",
-            ]()
-            # TODO(MOCO-5088): Inline the `unsafe_write(init_with=)` once a
-            # lambda can bind a `comptime for` loop's field type.
-            _default_init_field(Pointer(to=r.field_ref[i](self)))
+            comptime if case .some(default) = r.field_default[i]:
+                var ptr = Pointer(to=r.field_ref[i](self))
+                ptr.unsafe_write(init_with=materialize[default])
+            else:
+                comptime assert conforms_to(
+                    T, Defaultable
+                ), _field_conforms_to_error[
+                    Parent=Self,
+                    field_index=i,
+                    parent_conforms_to="Defaultable",
+                ]()
+                # TODO(MOCO-5088): Inline the `unsafe_write(init_with=)` once a
+                # lambda can bind a `comptime for` loop's field type.
+                _default_init_field(Pointer(to=r.field_ref[i](self)))
 
 
 @inline(.always)

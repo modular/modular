@@ -64,11 +64,6 @@ struct BlockingSpinLock(Defaultable):
     comptime unlocked: Int64 = -1
     """Non-zero means locked, -1 means unlocked."""
 
-    @doc_hidden
-    @deprecated(use=unlocked)
-    comptime UNLOCKED = Self.unlocked
-    """Alias for `unlocked`."""
-
     var counter: Atomic[Int64]
     """The atomic counter implementing the spin lock."""
 

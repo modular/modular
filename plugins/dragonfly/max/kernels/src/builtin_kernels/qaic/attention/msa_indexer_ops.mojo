@@ -232,15 +232,15 @@ def msa_slice[
     var qr = ticket // per
     var b = (ticket // nch) % batch
     var z = ticket % nch
-    var i0 = Int(iro[b])
-    var e = Int(iro[b + 1]) - i0
+    var i0 = Int(iro.unsafe_offset(b)[])
+    var e = Int(iro.unsafe_offset(b + 1)[]) - i0
     var tiles = (e + NQ - 1) // NQ
     var r = StaticTuple[Int, 12](fill=0)
     if qr >= tiles:
         return r
     var u0 = (tiles - 1 - qr) * NQ
     var nq = min(e - u0, NQ)
-    var pl = Int(pre[b])
+    var pl = Int(pre.unsafe_offset(b)[])
     var mb = (pl + u0 + nq + BS - 1) // BS
     var cb = (mb + nch - 1) // nch
     var cs = z * cb
@@ -271,9 +271,9 @@ def unit_vecs[
         msa_groups(N) <= W_KMAX - W_KMIN
     ), "a lane's per-group key bounds fit between W_KMIN and W_KMAX"
     var hd = _hdr(st)
-    var nq = Int(hd[W_NQ])
-    var base = Int(hd[W_PL]) + Int(hd[W_U0]) + 1
-    var ce = Int(hd[W_CE])
+    var nq = Int(hd.unsafe_offset(W_NQ)[])
+    var base = Int(hd.unsafe_offset(W_PL)[]) + Int(hd.unsafe_offset(W_U0)[]) + 1
+    var ce = Int(hd.unsafe_offset(W_CE)[])
     var ncols = nq * H
     var i = 0
     for g in range(lane, N // 32, lanes):
@@ -289,11 +289,11 @@ def unit_vecs[
         var c0 = g * 32
         var clast = min(ncols, c0 + 32) - 1
         if clast >= c0:
-            hd[W_KMIN + i] = Int32(base + c0 // H)
-            hd[W_KMAX + i] = Int32(base + clast // H)
+            hd.unsafe_offset(W_KMIN + i)[] = Int32(base + c0 // H)
+            hd.unsafe_offset(W_KMAX + i)[] = Int32(base + clast // H)
         else:
-            hd[W_KMIN + i] = 0
-            hd[W_KMAX + i] = 0
+            hd.unsafe_offset(W_KMIN + i)[] = 0
+            hd.unsafe_offset(W_KMAX + i)[] = 0
         comptime if MODE != MODE_SCORE:
             comptime for j in range(REG_TOPK):
                 _gvec(st, i, G_TV + j).unsafe_bitcast[Float32]().unsafe_store[
@@ -449,8 +449,8 @@ def _fp4_stage(s0: UInt64, s1: UInt64, stg: UPtr):
     ref t = global_constant[FP4_TABLE]()
     var o = stg.unsafe_bitcast[UInt64]()
     comptime for g in range(8):
-        o[g] = t[Int((s0 >> UInt64(8 * g)) & 0xFF)]
-        o[8 + g] = t[Int((s1 >> UInt64(8 * g)) & 0xFF)]
+        o.unsafe_offset(g)[] = t[Int((s0 >> UInt64(8 * g)) & 0xFF)]
+        o.unsafe_offset(8 + g)[] = t[Int((s1 >> UInt64(8 * g)) & 0xFF)]
 
 
 @inline(.always)
@@ -503,7 +503,7 @@ def _nvfp4_row(src: UPtr) -> SIMD[DType.uint8, 128]:
     var w = src.unsafe_bitcast[UInt32]()
     var v = SIMD[DType.uint32, 32](0)
     comptime for i in range(16):
-        v[i] = w[i]
+        v[i] = w.unsafe_offset(i)[]
     return bitcast[DType.uint8, 128](v)
 
 
@@ -608,10 +608,10 @@ def k_cvt[
                 var s1 = UInt64(0)
                 if ok1:
                     pk = r0.unsafe_load[width=128, alignment=1]()
-                    s1 = sp[1]
+                    s1 = sp.unsafe_offset(1)[]
                 else:
                     pk = _nvfp4_row(r0)
-                var e = _nvfp4_pair(pk, sp[0], s1, stg)
+                var e = _nvfp4_pair(pk, sp[], s1, stg)
                 q0 = bitcast[DType.int32, 32](e.slice[128, offset=0]())
                 if ok1:
                     q1 = bitcast[DType.int32, 32](e.slice[128, offset=128]())
@@ -740,10 +740,10 @@ def row_max[
     var k0 = blk * BS
     var i = 0
     for g in range(lane, G, lanes):
-        var kmax = Int(hd[W_KMAX + i])
+        var kmax = Int(hd.unsafe_offset(W_KMAX + i)[])
         var mx = F16x64(Float16.min)
         if k0 < kmax:
-            if k0 + BS <= Int(hd[W_KMIN + i]):
+            if k0 + BS <= Int(hd.unsafe_offset(W_KMIN + i)[]):
                 mx = _rm_f16[BS, G, False](s, g, I16x64(0))
             else:
                 mx = _rm_f16[BS, G, True](s, g, _rm_lim(st, i, k0, BS))
@@ -809,11 +809,11 @@ def emit[
     a stack vector, and only live rows are visited."""
     var hd = _hdr(st)
     var i = 0
-    var t0 = Int(hd[W_I0]) + Int(hd[W_U0])
+    var t0 = Int(hd.unsafe_offset(W_I0)[]) + Int(hd.unsafe_offset(W_U0)[])
     var stg = stack_allocation[64, Int32, alignment=128]()
     var lanebit = I32x32(1) << iota[DType.int32, 32]()
     for g in range(lane, N // 32, lanes):
-        if Int(hd[W_KMAX + i]) == 0:
+        if Int(hd.unsafe_offset(W_KMAX + i)[]) == 0:
             i += 1
             continue
         var mx = (
@@ -839,7 +839,7 @@ def emit[
                 var col = g * 32 + c
                 var t = t0 + col // H
                 var h = col % H
-                score[(h * total_q + t) * mnb + blk] = _scaled(
+                score.unsafe_offset((h * total_q + t) * mnb + blk)[] = _scaled(
                     bitcast[DType.float32](
                         (stg.unsafe_offset(c)).unsafe_load[volatile=True]()
                     ),
@@ -894,9 +894,9 @@ def finish[
     are first copied to the stack, so single words are read from there
     rather than from VTCM."""
     var hd = _hdr(st)
-    var t0 = Int(hd[W_I0]) + Int(hd[W_U0])
-    var ncols = Int(hd[W_NQ]) * H
-    var z = Int(hd[W_Z])
+    var t0 = Int(hd.unsafe_offset(W_I0)[]) + Int(hd.unsafe_offset(W_U0)[])
+    var ncols = Int(hd.unsafe_offset(W_NQ)[]) * H
+    var z = Int(hd.unsafe_offset(W_Z)[])
     var stg = stack_allocation[2 * REG_TOPK * 32, Int32, alignment=128]()
     var i = 0
     for g in range(lane, N // 32, lanes):
@@ -920,7 +920,7 @@ def finish[
             var row = h * total_q + t
             comptime if MODE == MODE_DIRECT:
                 for j in range(topk):
-                    dst[row * topk + j] = (
+                    dst.unsafe_offset(row * topk + j)[] = (
                         stg.unsafe_offset(j * 32 + c)
                     ).unsafe_load[volatile=True]()
             else:
@@ -929,8 +929,12 @@ def finish[
                     var v = (
                         stg.unsafe_offset((REG_TOPK + j) * 32 + c)
                     ).unsafe_load[volatile=True]()
-                    sr[z * topk + j] = _scaled(bitcast[DType.float32](v), scale)
-                    sr[(nch + z) * topk + j] = bitcast[DType.float32](
+                    sr.unsafe_offset(z * topk + j)[] = _scaled(
+                        bitcast[DType.float32](v), scale
+                    )
+                    sr.unsafe_offset((nch + z) * topk + j)[] = bitcast[
+                        DType.float32
+                    ](
                         (stg.unsafe_offset(j * 32 + c)).unsafe_load[
                             volatile=True
                         ]()
@@ -1015,7 +1019,7 @@ def _hmin(v: I32x32) -> I32x32:
 
 
 @inline(.always)
-def _word0(v: I32x32, stg: Pointer[Int32, MutUntrackedOrigin]) -> Int:
+def _word0(v: I32x32, stg: Pointer[Int32, MutUnsafeUntrackedOrigin]) -> Int:
     """Lane 0 of `v` through a stack word: volatile, so the compiler keeps
     the store and load rather than a vector-to-scalar move."""
     stg.unsafe_store[alignment=128](v)
@@ -1128,7 +1132,7 @@ def _sel_count(
     nv4: Int,
     a: Int,
     pb: Int,
-    stg: Pointer[Int32, MutUntrackedOrigin],
+    stg: Pointer[Int32, MutUnsafeUntrackedOrigin],
 ) -> Int:
     """The keys of `kp[0, 32 nv4)` ranked above `(a, pb)` (`_sel_in`),
     four vectors a step; `nv4` is a multiple of four."""
@@ -1166,7 +1170,7 @@ def _sel_out(
     dst: I32Ptr,
     mv: Int,
     topk: Int,
-    stg: Pointer[Int32, MutUntrackedOrigin],
+    stg: Pointer[Int32, MutUnsafeUntrackedOrigin],
 ):
     """`dst[rk[i]] = ov[i]` for every rank under `topk`, then -1."""
     var done = 0
@@ -1182,12 +1186,12 @@ def _sel_out(
                 (stg.unsafe_offset(480 + l)).unsafe_load[volatile=True]()
             )
             if r < topk:
-                dst[r] = (stg.unsafe_offset(512 + l)).unsafe_load[
-                    volatile=True
-                ]()
+                dst.unsafe_offset(r)[] = (
+                    stg.unsafe_offset(512 + l)
+                ).unsafe_load[volatile=True]()
                 done += 1
     for j in range(done, topk):
-        dst[j] = -1
+        dst.unsafe_offset(j)[] = -1
 
 
 @inline(.always)
@@ -1241,7 +1245,7 @@ def _sel_emit(
     dst: I32Ptr,
     mv: Int,
     topk: Int,
-    stg: Pointer[Int32, MutUntrackedOrigin],
+    stg: Pointer[Int32, MutUnsafeUntrackedOrigin],
 ):
     """`dst[0, topk)` from the ranks in `rk` and the candidates `ov`."""
     var lanes = iota[DType.int32, 32]()
@@ -1430,7 +1434,7 @@ def select_row[
                 while ub != 0:
                     var l = Int(count_trailing_zeros(ub))
                     ub &= ub - 1
-                    stg[416 + (c & 31)] = Int32(p0 + l)
+                    stg.unsafe_offset(416 + (c & 31))[] = Int32(p0 + l)
                     c += 1
                     if c & 31 == 0:
                         _sel_gather[M](
@@ -1569,10 +1573,10 @@ def select_row_positional[
                 var l = Int(count_trailing_zeros(ub))
                 ub &= ub - 1
                 if c < topk:
-                    dst[c] = Int32(p0 + l)
+                    dst.unsafe_offset(c)[] = Int32(p0 + l)
                 c += 1
     for j in range(c, topk):
-        dst[j] = -1
+        dst.unsafe_offset(j)[] = -1
 
 
 @inline(.always)

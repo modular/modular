@@ -300,7 +300,7 @@ struct Allocation[T: AnyType, *, alignment: Alignment = .of[T]()](
     def __init__(
         out self,
         *,
-        unsafe_owned_ptr: Pointer[Self.T, MutUntrackedOrigin],
+        unsafe_owned_ptr: Pointer[Self.T, MutUnsafeUntrackedOrigin],
         layout: Layout[Self.T, alignment=Self.alignment],
     ):
         """Initializes a `Allocation` that takes ownership of a raw pointer.
@@ -324,7 +324,7 @@ struct Allocation[T: AnyType, *, alignment: Alignment = .of[T]()](
 
     def unsafe_leak(
         deinit self,
-    ) -> Pointer[Self.T, MutUntrackedOrigin]:
+    ) -> Pointer[Self.T, MutUnsafeUntrackedOrigin]:
         """Consumes the `Allocation` and returns its raw owning pointer.
 
         `Allocation` is an explicitly destroyed type: it is never deallocated
@@ -739,13 +739,13 @@ struct ThinAllocation[T: AnyType](
         "element"
     ]
 
-    var _ptr: Pointer[Self.T, MutUntrackedOrigin]
+    var _ptr: Pointer[Self.T, MutUnsafeUntrackedOrigin]
     """The owning pointer to the allocated storage."""
 
     def __init__(
         out self,
         *,
-        unsafe_owned_ptr: Pointer[Self.T, MutUntrackedOrigin],
+        unsafe_owned_ptr: Pointer[Self.T, MutUnsafeUntrackedOrigin],
     ):
         """Initializes a `ThinAllocation` that takes ownership of a raw pointer.
 
@@ -792,7 +792,7 @@ struct ThinAllocation[T: AnyType](
 
     def unsafe_leak(
         deinit self,
-    ) -> Pointer[Self.T, MutUntrackedOrigin]:
+    ) -> Pointer[Self.T, MutUnsafeUntrackedOrigin]:
         """Consumes the `ThinAllocation` and returns its raw owning pointer.
 
         `ThinAllocation` is an explicitly destroyed type: it is never
@@ -862,7 +862,7 @@ struct ThinAllocation[T: AnyType](
 
 def _alloc_bytes(
     layout: Layout[Byte, alignment=_]
-) -> Pointer[Byte, MutUntrackedOrigin]:
+) -> Pointer[Byte, MutUnsafeUntrackedOrigin]:
     var pointer = _malloc[Byte](len(layout), alignment=layout.alignment.bytes())
     if unlikely(not pointer):
         abort("alloc failed: returned a null pointer")
@@ -873,7 +873,7 @@ def _alloc_bytes(
 def unsafe_alloc[
     T: AnyType, /
 ](count: Int, *, alignment: Int = align_of[T]()) -> Pointer[
-    T, MutUntrackedOrigin
+    T, MutUnsafeUntrackedOrigin
 ]:
     """Allocates contiguous storage for `count` elements of `T` with
     alignment `alignment`.
@@ -970,7 +970,9 @@ def alloc[
 
     comptime if size_of_t == 0:
         return ThinAllocation[T](
-            unsafe_owned_ptr=Pointer[T, MutUntrackedOrigin].unsafe_dangling()
+            unsafe_owned_ptr=Pointer[
+                T, MutUnsafeUntrackedOrigin
+            ].unsafe_dangling()
         ).unsafe_with_layout(layout)
     else:
         return ThinAllocation[T](
@@ -1085,16 +1087,6 @@ struct Layout[T: AnyType, *, alignment: Alignment = .of[T]()](
         ), "`Layout` alignment must be at least `align_of[T]()`"
         self._length = _unsafe_unchecked_length
 
-    @deprecated("use `Layout(length=...)` instead")
-    @inline(.always)
-    def __init__(out self, *, count: Int):
-        """Initializes a `Layout` describing `count` elements of type `T`.
-
-        Args:
-            count: Number of elements of type `T` to describe.
-        """
-        self = Self(length=count)
-
     @inline(.always)
     @staticmethod
     def single() -> Self:
@@ -1131,16 +1123,6 @@ struct Layout[T: AnyType, *, alignment: Alignment = .of[T]()](
 
     @inline(.always)
     def __len__(self) -> Int:
-        """Returns the number of elements described by this layout.
-
-        Returns:
-            The element count passed at construction time.
-        """
-        return self._length
-
-    @deprecated("use `len(layout)` instead")
-    @inline(.always)
-    def count(self) -> Int:
         """Returns the number of elements described by this layout.
 
         Returns:

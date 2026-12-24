@@ -109,8 +109,8 @@ struct FFNScheduler[
     comptime MAX_GROUPS: Int = DRAGONFLY_NUM_CORES
 
     var mc: Int
-    var expert_start_indices: Pointer[UInt32, MutUntrackedOrigin]
-    var expert_ids: Pointer[Int32, MutUntrackedOrigin]
+    var expert_start_indices: Pointer[UInt32, MutUnsafeUntrackedOrigin]
+    var expert_ids: Pointer[Int32, MutUnsafeUntrackedOrigin]
     var num_active_experts: Int
     var current_group_idx: Int32
     var current_local: Int32
@@ -126,10 +126,10 @@ struct FFNScheduler[
         comptime assert Self.arm == ARM_HMX, "FFNScheduler: unknown arm"
         debug_assert(mc > 0, "FFNScheduler: mc must be positive")
         self.mc = mc
-        self.expert_start_indices = Pointer[UInt32, MutUntrackedOrigin](
+        self.expert_start_indices = Pointer[UInt32, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(expert_start_indices)
         )
-        self.expert_ids = Pointer[Int32, MutUntrackedOrigin](
+        self.expert_ids = Pointer[Int32, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(expert_ids)
         )
         self.num_active_experts = num_active_experts
@@ -141,13 +141,14 @@ struct FFNScheduler[
     def m_of(self, e: Int) -> Int:
         """Real (unrounded) row count of slot `e`."""
         return Int(
-            self.expert_start_indices[e + 1] - self.expert_start_indices[e]
+            self.expert_start_indices.unsafe_offset(e + 1)[]
+            - self.expert_start_indices.unsafe_offset(e)[]
         )
 
     @inline(.always)
     def tiles_of(self, e: Int) -> Int:
         var M_e = self.m_of(e)
-        if M_e <= 0 or Int(self.expert_ids[e]) < 0:
+        if M_e <= 0 or Int(self.expert_ids.unsafe_offset(e)[]) < 0:
             return 0
         return ceildiv(M_e, self.mc)
 
@@ -209,8 +210,8 @@ struct FFNScheduler[
             if g == core_idx:
                 break
 
-        var row_base = Int(self.expert_start_indices[e])
-        var expert_id = Int(self.expert_ids[e])
+        var row_base = Int(self.expert_start_indices.unsafe_offset(e)[])
+        var expert_id = Int(self.expert_ids.unsafe_offset(e)[])
 
         var w = FFNWorkInfo()
         w.expert_id = expert_id

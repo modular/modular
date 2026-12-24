@@ -87,8 +87,7 @@ pub mod graph_staging {
     };
 }
 pub mod hisparse;
-mod label_scores;
-mod logit;
+pub mod label_scorer;
 #[cfg(test)]
 mod minimax_h3_golden_replay;
 #[cfg(test)]
@@ -121,7 +120,7 @@ pub use diffusion_av_executor::{
     new_diffusion_executor,
 };
 pub use diffusion_executor::DiffusionExecutor;
-pub use driver::{accelerator_api, accelerator_geometry};
+pub use driver::accelerator_api;
 pub use graph_input_stager::CachedGPUView;
 pub use pipeline_media::{PipelineMedia, PipelineMediaGuard};
 pub use pipeline_stage_runner::{
@@ -130,7 +129,7 @@ pub use pipeline_stage_runner::{
 };
 pub use pipeline_transport::{PipelineActivationTransport, PipelineNcclChannel};
 pub use runtime_bridge::{RuntimeBridge, ensure_mojo_jit_lib_paths};
-pub use sampler::{DEFAULT_TOP_K, DEFAULT_TOP_P, GPUSampler};
+pub use sampler::{DEFAULT_TOP_P, GPUSampler};
 pub use spec_runtime::{fused_forward_batch, record_committed_verify, spec_step_inputs};
 pub use vision_executor::{PlannedVisionEncoder, VisionEncoder, fill_batch_vision};
 pub use vision_load::{LoadedVisionEncoder, load_artifact_vision_encoder};

@@ -163,7 +163,7 @@ def invalid_conversion(a: Int) raises:
   _ = __mlir_type.index(4)
 
   # expected-error @+1 {{cannot construct type 'Never'}}
-  _ = Never()
+  _ = __mlir_type.`!kgen.never`()
 
 struct NotBoolConvertible(Movable where False):
   pass
@@ -195,8 +195,6 @@ def throws_int() raises Int:
 def test_func_type():
     # expected-error @below {{def(Int) thin -> Int}}
     comptime float0: def(Int) thin -> Int = test_func_type
-    # expected-error @below {{__async def() thin -> None}}
-    comptime float1: __async def() thin -> None = test_func_type
     # expected-error @below {{def[a: Int]() thin -> MemType}}
     comptime float2: def[a: Int]() thin -> MemType = test_func_type
     # expected-error @below {{def[a: Int](var Int) thin -> MemType}}
@@ -622,9 +620,6 @@ def unused_assignments():
   var a = 1
   a = a  # ok of course.
   a := a # expected-warning {{'Int' value is unused; assign to '_' to discard the result}}
-
-__async def async_function() -> Int:
-    return 0
 
 # See Issue #15578
 def doIs(a: Int, b: Int) raises:
@@ -1278,7 +1273,7 @@ def test_var_decl_error():
   var b = a # no secondary error.
   var c = b+1 # no tertiary error.
 
-def deprecated_address_lifetime_builtins(p: Pointer[Int, MutUntrackedOrigin]):
+def deprecated_address_lifetime_builtins(p: Pointer[Int, MutUnsafeUntrackedOrigin]):
     # expected-warning @below {{'__get_address_as_uninit_lvalue' is deprecated; use '__unsafe_assume_referent_lifetime' with 'initialize' mode and a mutable '!lit.ref' operand}}
     __get_address_as_uninit_lvalue(p._get_kgen_pointer()) = 42
     # expected-warning @below {{'__get_address_as_owned_value' is deprecated; use '__unsafe_assume_referent_lifetime' with 'take_ownership' mode and a mutable '!lit.ref' operand}}
@@ -1286,7 +1281,7 @@ def deprecated_address_lifetime_builtins(p: Pointer[Int, MutUntrackedOrigin]):
 
 
 def invalid_referent_lifetime(
-    p: Pointer[Int, MutUntrackedOrigin], imm_p: Pointer[Int, ImmUntrackedOrigin]
+    p: Pointer[Int, MutUnsafeUntrackedOrigin], imm_p: Pointer[Int, ImmUnsafeUntrackedOrigin]
 ):
     _ = __unsafe_assume_referent_lifetime[
         # expected-error @below {{expected a '#lit.referent_lifetime_mode' attribute}}
@@ -1295,7 +1290,7 @@ def invalid_referent_lifetime(
 
     _ = __unsafe_assume_referent_lifetime[
         __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`,
-        # expected-error @below {{operand must be a mutable '!lit.ref', not 'ref[ImmUntrackedOrigin] Int'}}
+        # expected-error @below {{operand must be a mutable '!lit.ref', not 'ref[ImmUnsafeUntrackedOrigin] Int'}}
     ](imm_p._mlir_value)
 
 

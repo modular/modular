@@ -102,14 +102,6 @@ struct Bool(
     comptime max: Bool = True
     """The maximum value of a Bool."""
 
-    @deprecated(use=min)
-    comptime MIN = Self.min
-    """Alias for `min`."""
-
-    @deprecated(use=max)
-    comptime MAX = Self.max
-    """Alias for `max`."""
-
     # ===-------------------------------------------------------------------===#
     # EnumLike
     # ===-------------------------------------------------------------------===#

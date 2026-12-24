@@ -263,7 +263,7 @@ struct LamportGeneration:
 def lamport_arrive_is_relaxed[ngpus: Int, sm_version: StaticString]() -> Bool:
     """Returns whether `lamport_arrive` uses the relaxed device scope add.
 
-    The gate marks the one configuration that was measured, 4 GPUs on
+    The gate marks the configurations that were measured, 4 and 8 GPUs on
     `sm_100a`. It is not a safety limit: the relaxed add is correct for any
     world size, and the other configurations keep the old add only because
     nothing measured them.
@@ -273,9 +273,9 @@ def lamport_arrive_is_relaxed[ngpus: Int, sm_version: StaticString]() -> Bool:
         sm_version: The SM version of the compile target, such as `"sm_100a"`.
 
     Returns:
-        True only for 4 GPUs on `sm_100a`.
+        True only for 4 or 8 GPUs on `sm_100a`.
     """
-    return ngpus == 4 and sm_version == "sm_100a"
+    return (ngpus == 4 or ngpus == 8) and sm_version == "sm_100a"
 
 
 @always_inline
@@ -287,21 +287,24 @@ def lamport_arrive[
     The last block to arrive advances the generation, so the caller compares
     the returned count with the grid size. Every Lamport kernel ends with this.
 
-    With 4 GPUs on `sm_100a` the add is relaxed and device scoped. The default
-    add is sequentially consistent at system scope, and its fence waits for the
-    block's pushes into the peers' buffers to be acknowledged over NVLink.
-    Clock stamps put the add at 2.5 us of a 1-row call and 3.7 us of a 64-row
-    call of 3,072 bf16. A whole call is 2.4 to 7.8 us shorter without it, from
-    1 row up to the 1 MiB limit. A weaker add loses nothing here:
+    With 4 or 8 GPUs on `sm_100a` the add is relaxed and device scoped. The
+    default add is sequentially consistent at system scope, and its fence waits
+    for the block's pushes into the peers' buffers to be acknowledged over
+    NVLink. At 4 GPUs, clock stamps put the add at 2.5 us of a 1-row call and
+    3.7 us of a 64-row call of 3,072 bf16, and a whole call is 2.4 to 7.8 us
+    shorter without it, from 1 row up to the 1 MiB limit. A weaker add loses
+    nothing here:
 
     - The data edge between ranks is the volatile push and poll, not this add.
     - Each block read the generation before its own arrival, and consumed it
       before the block barrier, so those loads have completed when the last
       block writes the new value.
-    - The next call starts in stream order after this kernel ends.
+    - The next call reads the generation only after this kernel ends, or after
+      its PDL wait.
     - The sentinel clear targets this GPU's own buffer, and the end of the
       kernel makes it visible before a peer can start the call that reuses
-      that generation.
+      that generation. This is the one ordering the default add's fence also
+      gave.
 
     Other configurations keep the default add, see `lamport_arrive_is_relaxed`.
 

@@ -56,23 +56,23 @@ row is at most 128 heads."""
 struct _Res2(TrivialRegisterPassable):
     """Pointers into the resident region, laid out by `_res2`."""
 
-    var state: Pointer[Float32, MutUntrackedOrigin]
-    var vwin: Pointer[Float32, MutUntrackedOrigin]
-    var vw16: Pointer[Float16, MutUntrackedOrigin]
-    var qkwin: Pointer[Float32, MutUntrackedOrigin]
-    var qkw16: Pointer[Float16, MutUntrackedOrigin]
-    var dt16: Pointer[Float16, MutUntrackedOrigin]
-    var al16: Pointer[Float16, MutUntrackedOrigin]
-    var ab16: Pointer[Float16, MutUntrackedOrigin]
-    var part: Pointer[Float32, MutUntrackedOrigin]
-    var fac: Pointer[Float32, MutUntrackedOrigin]
+    var state: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var vwin: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var vw16: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var qkwin: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var qkw16: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var dt16: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var al16: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var ab16: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var part: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var fac: Pointer[Float32, MutUnsafeUntrackedOrigin]
 
 
 @always_inline
 def _res2[
     KD: Int, VD: Int
 ](
-    base: Pointer[UInt8, MutUntrackedOrigin],
+    base: Pointer[UInt8, MutUnsafeUntrackedOrigin],
     items: Int,
     units: Int,
     pairs: Int,
@@ -145,7 +145,7 @@ def decode_core2_resident_bytes[
 @always_inline
 def _res_of[
     KD: Int, VD: Int
-](plan: _ColPlan, base: Pointer[UInt8, MutUntrackedOrigin]) -> _Res2:
+](plan: _ColPlan, base: Pointer[UInt8, MutUnsafeUntrackedOrigin]) -> _Res2:
     """The prefetch region of this core's plan."""
     return _res2[KD, VD](
         base,
@@ -162,7 +162,7 @@ def _col_plan2[
     batch: Int,
     nv: Int,
     nk: Int,
-    base: Pointer[UInt8, MutUntrackedOrigin],
+    base: Pointer[UInt8, MutUnsafeUntrackedOrigin],
     conv_stride: Int = 0,
 ) -> _ColPlan:
     """`_col_plan` with the buffers the prefetch fills (state, value and key
@@ -185,7 +185,7 @@ def _prefetch_cols2[
     KD: Int, VD: Int
 ](
     plan: _ColPlan,
-    base: Pointer[UInt8, MutUntrackedOrigin],
+    base: Pointer[UInt8, MutUnsafeUntrackedOrigin],
     conv_weight: Pointer[Float16, MutUnsafeAnyOrigin],
     conv_pool: Pointer[Float32, MutUnsafeAnyOrigin],
     conv_rows: Pointer[UInt32, MutUnsafeAnyOrigin],
@@ -284,7 +284,7 @@ def _stage_load_cols2[
     KD: Int, VD: Int
 ](
     plan: _ColPlan,
-    base: Pointer[UInt8, MutUntrackedOrigin],
+    base: Pointer[UInt8, MutUnsafeUntrackedOrigin],
     qkv: Pointer[Float16, MutUnsafeAnyOrigin],
     a: Pointer[Float16, MutUnsafeAnyOrigin],
     b: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -292,7 +292,8 @@ def _stage_load_cols2[
 ):
     """Stage 0: the DMA thread stages the projections' outputs, the pairs' query
     and key rows, each item's 64 value channels and each unit's `a` and `b`
-    rows, then waits for them and for `_prefetch_cols2`'s loads."""
+    rows, then waits for them, for `_prefetch_cols2`'s loads and for the
+    previous group's deferred stores."""
     comptime H = VD // _PIECE
     comptime P = _PIECE
     comptime qk = 2 * KD
@@ -343,14 +344,17 @@ def _stage_load_cols2[
                     plan.nv * _F16_BYTES,
                     _bytes(ab.unsafe_offset(_AB_STRIDE // 2)),
                 )
-            _ = hexagon_dm_wait()
+    # Every core waits, items or not: a core idle in this group still owns
+    # the previous group's deferred stores.
+    if tid == DMA_THREAD:
+        _ = hexagon_dm_wait()
     sync_threads(tid)
 
 
 @inline(.never)
 def _stage_conv_cols2[
     KD: Int, VD: Int
-](plan: _ColPlan, base: Pointer[UInt8, MutUntrackedOrigin]):
+](plan: _ColPlan, base: Pointer[UInt8, MutUnsafeUntrackedOrigin]):
     """Stage 1: `_stage_conv_cols` with the gates' `a`, `b`, `dt_bias` and
     `A_log` read from the VTCM copies the DMA thread staged."""
     comptime P = _PIECE
@@ -428,7 +432,7 @@ def _stage_prep_cols2[KD: Int, VD: Int](plan: _ColPlan):
 @inline(.never)
 def _stage_recurrence_cols2[
     KD: Int, VD: Int
-](plan: _ColPlan, base: Pointer[UInt8, MutUntrackedOrigin]):
+](plan: _ColPlan, base: Pointer[UInt8, MutUnsafeUntrackedOrigin]):
     """Stage 3: the one-token gated delta rule on each item's `[KD, 64]` state
     over every compute thread."""
     comptime H = VD // _PIECE
@@ -491,10 +495,11 @@ def _stage_store_cols2[
     plan: _ColPlan,
     rec_out: Pointer[Float32, MutUnsafeAnyOrigin],
     row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
+    wait: Bool = True,
 ):
     """Stage 4: the DMA thread stores each item's fp32 recurrence output into
     `rec_out [T, nv * VD]` (the gated norm runs after the layer's barrier)
-    and waits."""
+    and waits unless `wait` is False (the next wait retires it)."""
     comptime H = VD // _PIECE
     comptime P = _PIECE
     var tid = UInt32(npu_thread_idx())
@@ -515,7 +520,8 @@ def _stage_store_cols2[
                     )
                 ),
             )
-        _ = hexagon_dm_wait()
+        if wait:
+            _ = hexagon_dm_wait()
     sync_threads(tid)
 
 
@@ -528,6 +534,7 @@ def _stage_store_state_cols2[
     conv_rows: Pointer[UInt32, MutUnsafeAnyOrigin],
     recurrent_pool: Pointer[Float32, MutUnsafeAnyOrigin],
     recurrent_rows: Pointer[UInt32, MutUnsafeAnyOrigin],
+    wait: Bool = True,
 ):
     """After the layer's `BAR_T4`, DMA thread only (the other threads return at
     once, so the `out_proj` GEMV runs under it): stores the items' state
@@ -582,4 +589,5 @@ def _stage_store_state_cols2[
         conv_rows,
         tid,
     )
-    _ = hexagon_dm_wait()
+    if wait:
+        _ = hexagon_dm_wait()

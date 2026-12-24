@@ -16,6 +16,7 @@ from std.builtin.device_passable import DevicePassable
 from std.collections import OptionalReg
 from std.collections.string.string_span import _get_kgen_string
 from std.builtin.rebind import downcast
+from std.pathlib import Path
 from std.reflection import SourceLocation
 from std.utils.coord import Coord
 from std._gpu import lane_id
@@ -35,6 +36,8 @@ from max.gpu.host import (
 )
 
 from max.gpu.host._launch_args import DeviceFunctionWrapper, _IdentityWrapper
+from max.gpu.host.compile import _compile_code
+from ._dumper import _dump_llvm, _no_dump_code, _write_dump
 from max.gpu.host.info import default_accelerator
 from max.gpu.memory.memory import (
     _AsyncCopyGroupPluginHookFnType,
@@ -125,6 +128,70 @@ trait MaxPluginHooks:
             `False`.
         """
         raise Error("closure kernels are not supported on this target")
+
+    # ===-------------------------------------------------------------------===#
+    # Kernel Dump Hooks
+    # ===-------------------------------------------------------------------===#
+
+    comptime dump_form_names: StaticString = "asm,llvm"
+    """The kernel dump forms this target has, as a comma-separated list.
+
+    It names the shared forms the target has, out of `asm`, `vendor_ir` and
+    `llvm`, and the plugin's own forms as `<plugin>.<name>`, where `<plugin>`
+    is the `name` of its `MaxPlugin`. Of the forms `DUMP_ACCEL_FORMS` selects,
+    a dump writes the ones this list names and skips the rest. A form with
+    this plugin's prefix that the list doesn't name fails the build, and so
+    does a listed form that `dump_form` has no code for.
+    """
+
+    @staticmethod
+    def dump_form[
+        func_type: TrivialRegisterPassable,
+        //,
+        func: func_type,
+        *,
+        form: StaticString,
+        target: CompilationTarget,
+        compile_options: StaticString,
+        link_options: StaticString,
+    ](stem: Optional[Path]) raises:
+        """Dumps one form of `func`, one that `dump_form_names` lists.
+
+        By default, `asm` writes what the compiler emits as assembly to
+        `<stem>.s`, unchanged, such as SPIR-V assembly on OpenCL targets, and
+        `llvm` writes the optimized LLVM IR to `<stem>.ll`.
+
+        Parameters:
+            func_type: The type of `func` (inferred).
+            func: The function to dump, as a launch compiles it.
+            form: The form to dump.
+            target: The target `func` is compiled for.
+            compile_options: The compile options `func` is compiled with.
+            link_options: The link options `func` is compiled with.
+
+        Args:
+            stem: The path to write the form to, with its file extension
+                appended; with none, the form prints.
+
+        Raises:
+            If the dump can't be written.
+        """
+        comptime if form == "asm":
+            var asm = _compile_code[
+                func,
+                target=target,
+                compile_options=compile_options,
+                link_options=link_options,
+            ]().asm
+            _write_dump(asm, stem, ".s")
+        else:
+            comptime assert form == "llvm", _no_dump_code(form)
+            _dump_llvm[
+                func,
+                target=target,
+                compile_options=compile_options,
+                link_options=link_options,
+            ](stem)
 
     # ===-------------------------------------------------------------------===#
     # Kernel Launch Hooks
@@ -247,13 +314,16 @@ trait MaxPluginHooks:
             constant_memory: Constant memory mappings.
             location: Source location of the launch.
 
-        Only invoked when `_handles_enqueue_function` is `True`; the default
-        is never called and is a no-op.
+        Only invoked when `_handles_enqueue_function` is `True`. The default
+        fails to compile, so a plugin that sets the flag overrides this.
 
         Raises:
             If the launch fails.
         """
-        pass
+        comptime assert False, (
+            "this plugin's `MaxPluginHooks` doesn't implement"
+            " `enqueue_function_fn`"
+        )
 
     comptime _handles_enqueue_function: Bool = False
     """Whether this plugin overrides launching a compiled `DeviceFunction`."""

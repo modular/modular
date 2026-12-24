@@ -39,7 +39,7 @@ struct AttributeConfig(
         return rebind[Span[LaunchAttribute, o]](Span(self.attributes))
 
 
-def scale(x: Float32, result: MutPointer[Float32, MutUntrackedOrigin]):
+def scale(x: Float32, result: MutPointer[Float32, MutUnsafeUntrackedOrigin]):
     result[] = 2 * x
 
 
@@ -49,7 +49,7 @@ def launch[target: CompilationTarget](queue: Queue[target]) raises:
     # CHECK: this target does not support launch attributes
     queue.compile_and_execute[scale](
         Float32(1),
-        MutPointer[Float32, MutUntrackedOrigin](unsafe_from_address=8),
+        MutPointer[Float32, MutUnsafeUntrackedOrigin](unsafe_from_address=8),
         execution_config=AttributeConfig(),
     )
 

@@ -1856,6 +1856,56 @@ def test_moe96_pad_only_n1_pass(mut results: List[_StageResult]) raises:
     )
 
 
+def test_qwen_tp8_pad_only_n1_pass(mut results: List[_StageResult]) raises:
+    """Qwen3.8 TP8 experts (hidden 2560, moe_dim 80): a 96-wide leg in a
+    128-wide `NCg`, so `NC1 = 96` takes one real pass and one pad-only pass."""
+    var M_per_slot = List[Int]()
+    var expert_id_list = List[Int]()
+    for e in range(6):
+        M_per_slot.append(24 + e * 8)
+        expert_id_list.append(e)
+    run_ffn_case[MC=256, KC1=128, NC2=256, NCg=128, NCgu=192, NC1=96](
+        hidden=2560,
+        moe_dim=80,
+        M_per_slot=M_per_slot,
+        expert_id_list=expert_id_list,
+        label=String("pad-only n1 pass qwen tp8 hidden=2560 moe_dim=80 NC1=96"),
+        results=results,
+    )
+
+
+def test_combine_qwen_tp8_pad_only(mut results: List[_StageResult]) raises:
+    """The same shape through the fused combine, unsplit (its second pass is
+    pad-only) and split `32 + 48` (a slice never takes a pad-only pass). Six
+    routed rows leave cores for two slices; top_k 10 would leave none."""
+    comptime for slices in [1, 2]:
+        run_combine_case[
+            TOP_K=2,
+            NCg=128,
+            MC=128,
+            KC1=128,
+            NC2=256,
+            NCgu=192,
+            NC1=96,
+            SLICES=slices,
+        ](
+            hidden=2560,
+            moe_dim=80,
+            num_tokens=3,
+            num_slots=16,
+            num_active=6,
+            launches=1,
+            label=String(
+                (
+                    "combine qwen tp8 pad-only hidden=2560 moe_dim=80 NC1=96"
+                    " slices="
+                ),
+                slices,
+            ),
+            results=results,
+        )
+
+
 def test_gemma4_tp4_decode_rows(mut results: List[_StageResult]) raises:
     """The small-shape menu entry (D21, deviations.md): one token per active
     expert, `total_tokens = 8` (below `FFN_TOTAL_TOKENS_MENU_THRESHOLD`) --
@@ -3596,7 +3646,9 @@ def _skip_zero_ab_body[
         for t in range(num_tokens):
             var weights = Array[Scalar[_COMBINE_ACC], TOP_K](uninitialized=True)
             comptime for k in range(TOP_K):
-                weights[k] = w_ddr[t * TOP_K + k].cast[_COMBINE_ACC]()
+                weights[k] = w_ddr.unsafe_offset(t * TOP_K + k)[].cast[
+                    _COMBINE_ACC
+                ]()
             var src = pb_v.unsafe_bitcast[Float16]().unsafe_offset(
                 t * TOP_K * hidden
             )
@@ -3909,6 +3961,8 @@ def main() raises:
     test_gemma4_tp4_multi_n1_pass(results)
     test_gemma4_tp4_ragged_n1_pass(results)
     test_moe96_pad_only_n1_pass(results)
+    test_qwen_tp8_pad_only_n1_pass(results)
+    test_combine_qwen_tp8_pad_only(results)
     test_small_shape_ragged(results)
     test_silu_small_ragged(results)
     test_swigluoai_small_ragged(results)

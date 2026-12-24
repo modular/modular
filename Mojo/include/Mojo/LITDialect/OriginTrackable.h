@@ -35,6 +35,32 @@ private:
   llvm::DenseSet<const void *> typesAndAttrsWithoutOrigins;
 };
 
+/// A single origin decomposed into its root and the path to the accessed
+/// storage. Expand origin unions before comparing individual accesses.
+class OriginPath {
+public:
+  explicit OriginPath(TypedAttr origin);
+  TypedAttr getRoot() const { return root; }
+
+  /// Access distinguishes named interiors; invalidation treats the owner
+  /// and all its interiors as a single unit.
+  enum class Comparison { Access, Invalidation };
+
+  /// Return whether the paths may overlap under the same root. If this
+  /// returns true, `disjointIf` receives a condition sufficient to prove
+  /// disjointness, or null if comparing the paths offers no such condition.
+  bool mayOverlap(const OriginPath &other, Comparison comparison,
+                  TypedAttr *disjointIf = nullptr) const;
+
+private:
+  struct Projection {
+    enum Kind { Field, Element, Interior } kind;
+    TypedAttr value;
+  };
+  TypedAttr root;
+  SmallVector<Projection, 2> projections;
+};
+
 /// Return whether two origins may overlap. Compare projections from a common
 /// root, considering every member of a union. Distinct roots and
 /// `#lit.any.origin` may alias unless `rootsMayOverlap` says otherwise.

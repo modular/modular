@@ -1,4 +1,5 @@
 load("//bazel:api.bzl", "modular_py_library", "modular_py_test", "requirement")
+load("//bazel:config.bzl", "REQUIRES_INTERNAL_KERNELS")
 
 package(default_visibility = [
     "//:__pkg__",
@@ -65,6 +66,7 @@ modular_py_test(
         "//max/python/max/nn:core",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
+        "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/speculative",
         requirement("numpy"),
     ],
@@ -114,5 +116,70 @@ modular_py_library(
         "//max/tests/integration/architectures/dspine_modulev3:block_proposal_fixtures",
         "//max/tests/integration/architectures/dspine_modulev3:fixture",
         requirement("transformers"),
+    ],
+)
+
+# The checkpoint gate in state_cache and the kda predicates in kimi_delta
+# it reads.
+modular_py_test(
+    name = "test_in_forward_checkpoints",
+    srcs = ["test_in_forward_checkpoints.py"],
+    deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
+    ],
+)
+
+modular_py_test(
+    name = "test_token_serial_checkpoints",
+    srcs = ["test_token_serial_checkpoints.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
+    ],
+)
+
+modular_py_test(
+    name = "test_checkpoint_rejections",
+    srcs = ["test_checkpoint_rejections.py"],
+    deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
+    ],
+)
+
+# The bt16 chain the checkpoints ride runs on SM100 only, so the target asks
+# for a B200; the skip only guards a local run elsewhere. In presubmit because
+# only this composed run catches the verify conv, the ring and
+# kda_chunk_rows disagreeing on which rows are prompt rows; each op's own
+# test fixes that split itself.
+modular_py_test(
+    name = "test_verify_checkpoints",
+    srcs = ["test_verify_checkpoints.py"],
+    exec_properties = {
+        "test.resources:gpu-memory": "2",
+    },
+    gpu_constraints = ["//:b200_gpu"],
+    precompile_mefs = True,
+    tags = ["gpu"],
+    # Needs kda_chunk, registered only by the closed-source kernels.
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }) + REQUIRES_INTERNAL_KERNELS,
+    deps = [
+        requirement("numpy"),
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
     ],
 )

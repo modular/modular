@@ -25,15 +25,12 @@ from algorithm.cpu.rowwise import CPU_WIDE_ACCUMULATOR_FACTOR
 from algorithm.rowwise import Row, launch, pick_simd_width
 from algorithm.rowwise_types import ContextParams, RowBody
 
-from extensibility import StaticTensorSpec
 from extensibility import (
-    ComputeOutputFusion,
     ComputeOutputFusionTile,
-    InputFusion,
-    OutputFusion,
     OutputFusionTile,
 )
 from std.collections import Array
+from max.gpu.primitives.grid_controls import PDLLevel
 from max.gpu import block_idx
 from max.gpu.host import DeviceContext, DeviceBuffer, default_accelerator
 from max.gpu.host import Dim, GridBlockExecutionConfig, GridBlockLaunchConfig
@@ -80,15 +77,13 @@ from nn.slice import slice_as_view
 from layout.layout import Layout
 from extensibility import register_internal
 from extensibility import (
-    IOSpec,
-    ManagedTensorSlice,
-)
-from extensibility import IO
-from extensibility import (
-    DynamicTensor,
+    _CoordShapeIndexListStridesToTileLayout,
+    _index_list_to_static_coord,
+    _RowMajorCoordTileLayout,
     _shape_types_compatible,
     get_kernel_simd_width,
-    simd_load_from_managed_tensor_slice,
+    simd_load_from_tile,
+    simd_store_into_tile,
 )
 
 from std.utils import Index, IndexList, StaticTuple
@@ -98,7 +93,46 @@ from max._plugin import CurrentMaxPlugin, MaxPluginForTarget
 
 from .buffer_plan import BufferPlanState
 
-comptime MutByteBuffer = DynamicTensor[.int8, 1]
+comptime _DynamicLayout[rank: Int] = Layout[
+    shape_types=TypeList.Splat[Trait=CoordLike, count=rank, T=Int](),
+    stride_types=TypeList.Splat[Trait=CoordLike, count=rank, T=Int](),
+]
+comptime _DynamicTile[dtype: DType, rank: Int] = TileTensor[
+    dtype, _DynamicLayout[rank], MutUnsafeUntrackedOrigin
+]
+"""A row-major tensor whose shape is known only at run time."""
+comptime MutByteBuffer = _DynamicTile[.int8, 1]
+
+
+@inline(.always)
+def _dynamic_tile[
+    dtype: DType, rank: Int
+](
+    ptr: Pointer[mut=True, Scalar[dtype], _], shape: IndexList[rank]
+) -> _DynamicTile[dtype, rank]:
+    """Returns the row-major tensor of `shape` at `ptr`."""
+    comptime LayoutType = _DynamicLayout[rank]
+    return {
+        ptr.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        LayoutType(
+            _index_list_to_static_coord[LayoutType._shape_types](shape),
+            _index_list_to_static_coord[LayoutType._stride_types](
+                shape.get_row_major_strides()
+            ),
+        ),
+    }
+
+
+@inline(.always)
+def _dynamic_tile_shape(
+    tile: TileTensor,
+) -> IndexList[type_of(tile).LayoutType.rank]:
+    """Returns the shape of `tile`."""
+    return rebind[IndexList[type_of(tile).LayoutType.rank]](
+        coord_to_index_list(tile.layout.shape_coord())
+    )
+
+
 comptime logger = Logger()
 
 # ===-----------------------------------------------------------------------===#
@@ -168,7 +202,7 @@ struct OwnedByteBuffer(DeviceGraphInput, ImplicitlyCopyable, Movable):
         """
         var shape = Index(len(buffer))
 
-        var view = MutByteBuffer(buffer.unsafe_ptr(), shape)
+        var view = _dynamic_tile(buffer.unsafe_ptr(), shape)
         var storage = AnyAsyncValueRef(storage_buf=buffer^)
 
         self = Self(view, storage^)
@@ -187,7 +221,7 @@ struct OwnedByteBuffer(DeviceGraphInput, ImplicitlyCopyable, Movable):
         Returns:
             The byte size of the view.
         """
-        return self.view.size()
+        return _dynamic_tile_shape(self.view)[0]
 
     def take_storage(deinit self) -> AnyAsyncValueRef:
         """Hands the owning storage handle to the pack site, consuming self.
@@ -223,9 +257,8 @@ struct OwnedByteBuffer(DeviceGraphInput, ImplicitlyCopyable, Movable):
     ) raises -> DeviceBuffer[.int8]:
         """Wraps the view's memory in a non-owning `DeviceBuffer` for a copy.
 
-        Rebuilds a fresh view from the origin-erased data pointer so the
-        (possibly immutably borrowed) composite's `view` field origin is not
-        required at the call site.
+        A zero-byte view returns `DeviceBuffer.empty`, because its data
+        pointer may be dangling and the driver must not wrap it.
 
         Args:
             ctx: The device context the buffer is associated with.
@@ -236,9 +269,10 @@ struct OwnedByteBuffer(DeviceGraphInput, ImplicitlyCopyable, Movable):
         Raises:
             If the driver refuses to wrap the view's memory.
         """
-        return MutByteBuffer(
-            self.unsafe_ptr(), Index(self.size())
-        ).to_device_buffer(ctx)
+        var size = self.size()
+        if size == 0:
+            return DeviceBuffer[.int8].empty(ctx)
+        return DeviceBuffer[.int8](ctx, self.unsafe_ptr(), size, owning=False)
 
     def write_graph_key(self, mut writer: Some[Writer]):
         writer.write(t"Buffer({self.size()})")
@@ -263,7 +297,7 @@ struct OwnedTensor[
     rank: Int,
     kind: DeviceGraphInputKind = DeviceGraphInputKind.data,
 ](DeviceGraphInput, ImplicitlyCopyable, Movable):
-    """Owning composite for an `mgp.tensor` value: a non-owning `DynamicTensor`
+    """Owning composite for an `mgp.tensor` value: a non-owning row-major
     view (precomputed pointer + shape) plus an `AnyAsyncValueRef` storage handle
     that keeps the backing memory alive.
 
@@ -283,18 +317,18 @@ struct OwnedTensor[
             for one graph's `add_input`.
     """
 
-    var tensor: DynamicTensor[Self.dtype, Self.rank]
+    var tensor: _DynamicTile[Self.dtype, Self.rank]
     var storage: AnyAsyncValueRef
 
     def __init__(
         out self,
-        tensor: DynamicTensor[Self.dtype, Self.rank],
+        tensor: _DynamicTile[Self.dtype, Self.rank],
         var storage: AnyAsyncValueRef,
     ):
         """Builds the composite from a tensor view and its storage handle.
 
         Args:
-            tensor: A non-owning `DynamicTensor` over the memory.
+            tensor: A non-owning tensor over the memory.
             storage: The owning storage handle that keeps the memory alive.
         """
         self.tensor = tensor
@@ -304,13 +338,15 @@ struct OwnedTensor[
     def shape_only() -> Bool:
         return Self.kind == DeviceGraphInputKind.shape_only
 
-    def unsafe_ptr(self) -> Pointer[Scalar[Self.dtype], MutUntrackedOrigin]:
+    def unsafe_ptr(
+        self,
+    ) -> Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]:
         """Returns the view's raw device data pointer.
 
         Returns:
             The non-owning device data pointer of the view.
         """
-        return self.tensor._ptr
+        return self.tensor.unsafe_ptr()
 
     def shape(self) -> IndexList[Self.rank]:
         """Returns the tensor view's shape.
@@ -318,7 +354,7 @@ struct OwnedTensor[
         Returns:
             The shape of the tensor view.
         """
-        return self.tensor.shape()
+        return rebind[IndexList[Self.rank]](_dynamic_tile_shape(self.tensor))
 
     def bytecount(self) -> Int:
         """Returns the tensor view's size in bytes.
@@ -326,7 +362,7 @@ struct OwnedTensor[
         Returns:
             The byte size of the tensor view.
         """
-        return self.tensor.bytecount()
+        return self.shape().flattened_length() * size_of[Self.dtype]()
 
     def take_storage(deinit self) -> AnyAsyncValueRef:
         """Hands the owning storage handle to the pack site, consuming self.
@@ -450,9 +486,7 @@ struct OwnedTensor[
                     shape.flattened_length(), is_host=is_host
                 )
 
-                var view = DynamicTensor[Self.dtype, Self.rank](
-                    buffer.unsafe_ptr(), shape
-                )
+                var view = _dynamic_tile[Self.dtype](buffer.unsafe_ptr(), shape)
 
                 comptime if is_host:
                     # Host values are read at enqueue time while the build closure
@@ -538,10 +572,10 @@ def unpack_buffer_ref(
     var size: UInt64 = 0
     var data_ptr = external_call[
         "MGP_RT_GetDataFromBuffer",
-        OpaquePointer[MutUntrackedOrigin],
+        OpaquePointer[MutUnsafeUntrackedOrigin],
     ](value, Pointer(to=size))
     var shape = IndexList[1](Int(size))
-    var view = MutByteBuffer(data_ptr.unsafe_bitcast[Int8](), shape)
+    var view = _dynamic_tile(data_ptr.unsafe_bitcast[Int8](), shape)
     # Retain the backing storage of the source async value so this composite
     # keeps the memory alive if it (or a derivative) is re-packed as an output.
     return OwnedByteBuffer(view, AnyAsyncValueRef(retained_storage_of=value))
@@ -555,7 +589,7 @@ def unpack_tensor[
     kind: DeviceGraphInputKind = DeviceGraphInputKind.data,
 ](async_ref: AnyAsyncValueRef) -> OwnedTensor[dtype, buffer_rank, kind]:
     # Tensor and the underlying buffer must have the same rank, unless it is a
-    # scalar tensor stored with a DynamicTensor<[1]>
+    # scalar tensor stored with a rank-1 tensor of one element
     comptime assert tensor_rank == buffer_rank or (
         tensor_rank == 0 and buffer_rank == 1
     )
@@ -563,15 +597,13 @@ def unpack_tensor[
     var shapes = IndexList[buffer_rank]()
     var buffer_ptr = external_call[
         "MGP_RT_GetShapeAndDataFromTensor",
-        OpaquePointer[MutUntrackedOrigin],
+        OpaquePointer[MutUnsafeUntrackedOrigin],
     ](Pointer(to=shapes.data), value)
 
     comptime if tensor_rank == 0:
         shapes[0] = 1
 
-    var view = DynamicTensor[dtype, buffer_rank](
-        buffer_ptr.unsafe_bitcast[Scalar[dtype]](), shapes
-    )
+    var view = _dynamic_tile(buffer_ptr.unsafe_bitcast[Scalar[dtype]](), shapes)
     # Retain the backing storage of the source async value so this composite
     # keeps the memory alive if it (or a derivative) is re-packed as an output.
     return {view, AnyAsyncValueRef(retained_storage_of=value)}
@@ -618,14 +650,14 @@ def mgp_tensor_create[
     comptime if spec_rank == 0:
         # We promote scalar tensor to tensor<[1]>
         comptime assert buffer_rank == 1
-        var view = DynamicTensor[dtype, buffer_rank](
+        var view = _dynamic_tile(
             buffer.unsafe_ptr().unsafe_bitcast[Scalar[dtype]](),
             rebind[IndexList[buffer_rank]](IndexList[1](1)),
         )
         return {view, storage^}
     else:
         comptime assert spec_rank == buffer_rank
-        var view = DynamicTensor[dtype, buffer_rank](
+        var view = _dynamic_tile(
             buffer.unsafe_ptr().unsafe_bitcast[Scalar[dtype]](),
             rebind[IndexList[buffer_rank]](spec),
         )
@@ -654,21 +686,19 @@ def mgp_device_graph_stable_tensor[
     """
     var ptr = (
         addr.ptr.unsafe_bitcast[Scalar[dtype]]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         .unsafe_mut_cast[True]()
     )
     comptime if spec_rank == 0:
         # We promote scalar tensor to tensor<[1]>
         comptime assert buffer_rank == 1
-        var view = DynamicTensor[dtype, buffer_rank](
+        var view = _dynamic_tile(
             ptr, rebind[IndexList[buffer_rank]](IndexList[1](1))
         )
         return {view, AnyAsyncValueRef()}
     else:
         comptime assert spec_rank == buffer_rank
-        var view = DynamicTensor[dtype, buffer_rank](
-            ptr, rebind[IndexList[buffer_rank]](spec)
-        )
+        var view = _dynamic_tile(ptr, rebind[IndexList[buffer_rank]](spec))
         return {view, AnyAsyncValueRef()}
 
 
@@ -697,8 +727,8 @@ def mgp_tensor_extract_buffer[
 
     # Unwrap the tensor into a size-less buffer view, retaining the tensor's
     # storage so the buffer keeps the backing memory alive independently.
-    var view = MutByteBuffer(
-        tensor.tensor.unsafe_ptr[.int8](),
+    var view = _dynamic_tile(
+        tensor.unsafe_ptr().unsafe_bitcast[Int8](),
         IndexList[1](tensor.bytecount()),
     )
     return OwnedByteBuffer(view, AnyAsyncValueRef(copy=tensor.storage))
@@ -739,8 +769,22 @@ def mgp_buffer_constant(
     # dropped in the kernels anyway.
     # Constant memory is owned by the resource system, not refcounted, so the
     # storage handle is the empty (non-tracked) reference.
-    var view = MutByteBuffer(
-        resource_ptr.unsafe_bitcast[Int8](), (resource_bytecount,)
+    var view = _dynamic_tile(
+        resource_ptr.unsafe_bitcast[Int8](), IndexList[1](resource_bytecount)
+    )
+    return OwnedByteBuffer(view, AnyAsyncValueRef())
+
+
+@inline(.always)
+def mgp_empty_buffer() -> OwnedByteBuffer:
+    """Returns a buffer of zero bytes that owns no memory.
+
+    Returns:
+        A zero-byte buffer with a dangling data pointer.
+    """
+    var view = _dynamic_tile(
+        Pointer[Int8, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        IndexList[1](0),
     )
     return OwnedByteBuffer(view, AnyAsyncValueRef())
 
@@ -831,7 +875,7 @@ def mgp_buffer_slice(
     """
     var parent = buffer.to_device_buffer(dev_context)
     var sub = parent.create_sub_buffer[.int8](offset, size)
-    var view = MutByteBuffer(sub.unsafe_ptr(), Index(size))
+    var view = _dynamic_tile(sub.unsafe_ptr(), Index(size))
     return OwnedByteBuffer(view, AnyAsyncValueRef(copy=buffer.storage))
 
 
@@ -941,12 +985,10 @@ def mgp_buffer_concat[
     inputs: Array[OwnedByteBuffer, ...],
     call_ctx: DeviceContext,
 ) raises:
-    var output_lt = output.view.to_tile_tensor()
-    var input_tensors = StaticTuple[_, inputs.length](
-        inputs[0].view.to_tile_tensor().as_imm()
-    )
+    var output_lt = output.view
+    var input_tensors = StaticTuple[_, inputs.length](inputs[0].view.as_imm())
     for i in range(1, len(inputs)):
-        input_tensors[i] = inputs[i].view.to_tile_tensor().as_imm()
+        input_tensors[i] = inputs[i].view.as_imm()
     concat[.int8](output_lt, 0, input_tensors, context=call_ctx)
 
 
@@ -1181,6 +1223,23 @@ def mgp_tensor_spec_get_dim[
 # ===-----------------------------------------------------------------------===#
 
 
+@register_internal("mgp.device.enable_peer_access")
+@inline(.never)
+def mgp_device_enable_peer_access():
+    # A host without peer access still runs collectives: the kernels check
+    # it at run time and fall back to slower paths.
+    try:
+        DeviceContext.enable_all_peer_access()
+    except e:
+        logger.warning(
+            (
+                "Failed to enable peer-to-peer GPU access. Collective"
+                " operations will fall back to slower paths:"
+            ),
+            e,
+        )
+
+
 @register_internal("mgp.sync")
 @inline(.never)
 def mgp_sync(ctx: StateContext, dev_ctx: DeviceContext) raises:
@@ -1264,17 +1323,6 @@ def get_simd_width_for_dtypes[
     return width
 
 
-# Extract a scalar from a managed tensor slice.
-@inline(.always)
-def _get_scalar_from_managed_tensor_slice[
-    dtype: DType,
-](tensor: ManagedTensorSlice[dtype=dtype, ...]) -> Scalar[dtype]:
-    # Assumes that tensor is on the host!
-    # This is used instead of [0] since __getitem__ for `ManagedTesnorSlice`
-    # does not work with `register_internal` out of the box.
-    return tensor.load[width=1]((0,))
-
-
 # ===-----------------------------------------------------------------------===#
 # Mojo-C++ interop aliases
 # ===-----------------------------------------------------------------------===#
@@ -1297,13 +1345,13 @@ struct _StateContextCpp:
     pass
 
 
-# Typed C pointer to the C++ state context. The default `UntrackedOrigin` marks
-# the pointee as living outside the Mojo program (its lifetime is managed by the
-# C++ runtime), mirroring `_DeviceContextPtr`.
+# Typed C pointer to the C++ state context. The default `UnsafeUntrackedOrigin`
+# marks the pointee as living outside the Mojo program (its lifetime is managed
+# by the C++ runtime), mirroring `_DeviceContextPtr`.
 comptime _StateContextPtr[
     mut: Bool,
     //,
-    origin: Origin[mut=mut] = UntrackedOrigin[mut=mut],
+    origin: Origin[mut=mut] = UnsafeUntrackedOrigin[mut=mut],
 ] = Optional[Pointer[_StateContextCpp, origin]]
 
 # `StateContextRef` is the pointer representation passed across the FFI boundary;
@@ -1370,7 +1418,7 @@ struct StateContext(ImplicitlyCopyable, RegisterPassable):
             of this reference.
         """
         var buffer_size: UInt64 = 0
-        var buffer_data = Optional[OpaquePointer[MutUntrackedOrigin]]()
+        var buffer_data = Optional[OpaquePointer[MutUnsafeUntrackedOrigin]]()
 
         var async_value = external_call[
             "MGP_RT_GetCachedBuffer", _AsyncValuePtr[mut=True]
@@ -1381,9 +1429,9 @@ struct StateContext(ImplicitlyCopyable, RegisterPassable):
             Pointer(to=buffer_data),
         )
 
-        var buffer = MutByteBuffer(
+        var buffer = _dynamic_tile(
             buffer_data.unsafe_value().unsafe_bitcast[Int8](),
-            Index(buffer_size),
+            Index(Int(buffer_size)),
         )
 
         return {buffer, AnyAsyncValueRef(handle=async_value)}
@@ -1391,7 +1439,7 @@ struct StateContext(ImplicitlyCopyable, RegisterPassable):
     @inline(.always)
     def get_device_graph_cache(
         self,
-    ) -> ref[MutUntrackedOrigin] DeviceGraphCache:
+    ) -> ref[MutUnsafeUntrackedOrigin] DeviceGraphCache:
         """Returns the device graph cache, creating it on first use.
 
         Unlike the state slots, the cache is not indexed: there is a single
@@ -1405,7 +1453,7 @@ struct StateContext(ImplicitlyCopyable, RegisterPassable):
         # Allocating and initializing in one step keeps creation indivisible, so
         # the state context can never publish storage that is not yet a usable
         # `DeviceGraphCache`.
-        def create() -> Pointer[DeviceGraphCache, MutUntrackedOrigin]:
+        def create() -> Pointer[DeviceGraphCache, MutUnsafeUntrackedOrigin]:
             # Leaked because the state context takes over ownership; `destroy`
             # below pairs the pointer back up with this layout to release it.
             var cache = OwnedPointer(DeviceGraphCache())
@@ -1413,12 +1461,12 @@ struct StateContext(ImplicitlyCopyable, RegisterPassable):
 
         # The corresponding desructor function. Convert the raw pointer back to
         # an OwnedPointer for destruction.
-        def destroy(cache: Pointer[DeviceGraphCache, MutUntrackedOrigin]):
+        def destroy(cache: Pointer[DeviceGraphCache, MutUnsafeUntrackedOrigin]):
             _ = OwnedPointer(unsafe_from_raw_pointer=cache)
 
         return external_call[
             "MGP_RT_GetOrCreateDeviceGraphCache",
-            Pointer[DeviceGraphCache, MutUntrackedOrigin],
+            Pointer[DeviceGraphCache, MutUnsafeUntrackedOrigin],
         ](self._handle, create, destroy)[]
 
 
@@ -1463,8 +1511,9 @@ def mogg_launch_declarative[
 
 @register_internal("mogg.as_scalar")
 @inline(.always)
-def mogg_as_scalar(tensor: ManagedTensorSlice) -> Scalar[tensor.dtype]:
-    return _get_scalar_from_managed_tensor_slice(tensor)
+def mogg_as_scalar(tensor: TileTensor) -> Scalar[tensor.dtype]:
+    # Assumes that tensor is on the host!
+    return tensor.unsafe_ptr().unsafe_load()
 
 
 @register_internal("mogg.async.unpack")
@@ -1476,7 +1525,7 @@ def mogg_async_unpack[
     Returns the value stored in the AnyAsyncValueRef.
     """
     var ptr = external_call[
-        "MGP_RT_GetValueFromAsync", OpaquePointer[MutUntrackedOrigin]
+        "MGP_RT_GetValueFromAsync", OpaquePointer[MutUnsafeUntrackedOrigin]
     ](async_ref.get_handle()).unsafe_bitcast[T]()
 
     return ptr[]
@@ -1574,12 +1623,12 @@ def mogg_async_pack_value(
     comptime Type = type_of(data)
 
     @inline(.nodebug)
-    def erased_destructor(ptr: Pointer[UInt8, MutUntrackedOrigin]):
+    def erased_destructor(ptr: Pointer[UInt8, MutUnsafeUntrackedOrigin]):
         ptr.unsafe_bitcast[Type]().unsafe_deinit_pointee()
 
     var dst_ptr = external_call[
         "MGP_RT_MojoValueAllocateBuffer",
-        Pointer[UInt8, MutUntrackedOrigin],
+        Pointer[UInt8, MutUnsafeUntrackedOrigin],
     ](size_of[Type](), align_of[Type]())
 
     dst_ptr.unsafe_bitcast[Type]().unsafe_write(data^)
@@ -1632,29 +1681,96 @@ def mogg_tensor_init[
     LayoutType: TensorLayout,
     //,
     dtype: DType,
-    rank: Int,
-    mut: Bool,
-    input: IO,
-    alignment: Int,
 ](
-    ptr: Pointer[mut=True, NoneType, _],
+    bytes: MutByteBuffer,
     layout: LayoutType,
-) -> ManagedTensorSlice[
-    io_spec=IOSpec[mut, input](),
-    static_spec=StaticTensorSpec[
-        dtype,
-        rank,
-        static_layout=LayoutType,
-    ](alignment, .generic),
+) -> TileTensor[
+    dtype,
+    LayoutType,
+    MutUnsafeUntrackedOrigin,
 ]:
+    """Returns the tensor of `dtype` elements in `bytes` with `layout`.
+
+    Parameters:
+        LayoutType: The layout type of the tensor.
+        dtype: The element type of the tensor.
+
+    Args:
+        bytes: The tensor's storage.
+        layout: The tensor's layout.
+
+    Returns:
+        The tensor.
     """
-    Helper for constructing a ManagedTensorSlice from a layout.
+    debug_assert(
+        bytes.num_elements() >= Int(layout.size()) * size_of[dtype](),
+        "tensor bytes are smaller than the tensor's layout",
+    )
+    return bytes.bitcast[dtype]().reshape(layout)
+
+
+@inline(.always)
+def mogg_tensor_bytes(
+    tensor: TileTensor[mut=True, address_space=.generic, ...]
+) -> MutByteBuffer:
+    """Returns the storage of the dense tensor `tensor` as bytes.
+
+    Args:
+        tensor: The tensor.
+
+    Returns:
+        The bytes of the tensor's elements.
     """
-    return {
-        ptr.unsafe_bitcast[Scalar[dtype]](),
-        layout.shape_coord(),
-        layout.stride_coord(),
-    }
+    return _dynamic_tile(
+        tensor.unsafe_ptr().unsafe_bitcast[Int8](),
+        IndexList[1](Int(tensor.layout.size()) * size_of[tensor.dtype]()),
+    )
+
+
+@inline(.always)
+def _mogg_view[
+    dtype: DType,
+    shape_types: TypeList[Trait=CoordLike, ...],
+    stride_types: TypeList[Trait=CoordLike, ...],
+](
+    ptr: Pointer[mut=True, Scalar[dtype], _],
+    shape: IndexList,
+    strides: IndexList,
+) -> TileTensor[
+    dtype,
+    Layout[shape_types=shape_types, stride_types=stride_types],
+    MutUnsafeUntrackedOrigin,
+]:
+    """Returns a view of `ptr` with the given layout types. Static dims keep
+    their compile-time values, and dynamic dims come from `shape` and
+    `strides`."""
+    comptime ViewLayout = Layout[
+        shape_types=shape_types, stride_types=stride_types
+    ]
+    return TileTensor[dtype, ViewLayout, MutUnsafeUntrackedOrigin](
+        ptr=ptr.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        layout=ViewLayout(
+            _index_list_to_static_coord[shape_types](shape),
+            _index_list_to_static_coord[stride_types](strides),
+        ),
+    )
+
+
+@inline(.always)
+def _mogg_shape_and_strides(
+    tensor: TileTensor,
+) -> Tuple[
+    IndexList[type_of(tensor).LayoutType.rank],
+    IndexList[type_of(tensor).LayoutType.rank],
+]:
+    """Returns the runtime shape and strides of `tensor`."""
+    comptime rank = type_of(tensor).LayoutType.rank
+    var shape = IndexList[rank]()
+    var strides = IndexList[rank]()
+    comptime for d in range(rank):
+        shape[d] = Int(tensor.layout.shape[d]())
+        strides[d] = Int(tensor.layout.stride[d]())
+    return (shape, strides)
 
 
 @register_internal("mogg.async.join")
@@ -2211,63 +2327,6 @@ def simd_select[
 # ===-----------------------------------------------------------------------===#
 
 
-@inline(.never)
-def foreach[
-    dtype: DType,
-    rank: Int,
-    ctx_target: CompilationTarget,
-    //,
-    FuncType: ImplicitlyCopyable
-    & RegisterPassable
-    & def[width: Int, element_alignment: Int](IndexList[rank]) -> SIMD[
-        dtype, width
-    ],
-    *,
-    simd_width: Int = get_kernel_simd_width[dtype, ctx_target](),
-    _trace_name: StaticString = "mogg.for_each",
-](
-    var func: FuncType,
-    tensor: ManagedTensorSlice[mut=True, dtype=dtype, rank=rank, ...],
-    ctx: DeviceContext[ctx_target],
-) raises:
-    """Apply a `RegisterPassable` body to each element of the tensor slice.
-
-    Value-arg twin of the primary `foreach`: the body is a runtime
-    `RegisterPassable` closure passed by value rather than a comptime
-    parameter. The wrapper captures both `func` and `tensor` and routes
-    the store through `tensor._fused_store`, which preserves the fused
-    store path required by `FusedOutputTensor`.
-
-    Parameters:
-        dtype: The data type of the elements in the tensor slice.
-        rank: The rank of the tensor slice.
-        ctx_target: The compilation target of `ctx` (inferred).
-        FuncType: The type of the per-element body closure.
-        simd_width: The SIMD width for the target.
-        _trace_name: Name of the executed operation displayed in the trace.
-
-    Args:
-        func: The body to apply per element.
-        tensor: The output tensor slice which receives the return values.
-        ctx: The call context (forward this from the custom operation).
-    """
-
-    # The wrapper captures `func` (passed by value) and `tensor` so the
-    # store can route through `_fused_store` when output-store fusion is
-    # present.
-    def wrapper[
-        width: Int, alignment: Int = 1
-    ](index: Coord) {var func^, var tensor}:
-        var idx = rebind[IndexList[rank]](coord_to_index_list(index))
-        var val = func[width, alignment](idx)
-        tensor._fused_store[element_alignment=alignment](index, val)
-
-    elementwise[
-        simd_width=simd_width,
-        _trace_description=_trace_name,
-    ](wrapper, tensor.shape_coord(), ctx)
-
-
 @register_internal("mogg.call.foreach")
 def _foreach[
     Lambda: ImplicitlyCopyable
@@ -2326,6 +2385,7 @@ def _foreach[
         elementwise[
             simd_width=width,
             _trace_description=_trace_name,
+            pdl_level=PDLLevel.OVERLAP_AT_BEGINNING,
         ](lambda_, shape, ctx)
     else:
         var limit = Int(max_simd_width.value())
@@ -2336,12 +2396,14 @@ def _foreach[
                 elementwise[
                     simd_width=1,
                     _trace_description=_trace_name,
+                    pdl_level=PDLLevel.OVERLAP_AT_BEGINNING,
                 ](lambda_, shape, ctx)
             else:
                 if limit % width == 0:
                     elementwise[
                         simd_width=width,
                         _trace_description=_trace_name,
+                        pdl_level=PDLLevel.OVERLAP_AT_BEGINNING,
                     ](lambda_, shape, ctx)
                     return
 
@@ -2826,10 +2888,43 @@ def _mogg_slice_view_alignment[
     return alignment
 
 
+def mogg_slice_view_alignment[
+    dtype: DType,
+    InputLayout: TensorLayout,
+    static_starts: Coord,
+    static_steps: Coord,
+](input_alignment: Int) -> Int:
+    """Returns the alignment of the view `mogg.tensor.create.slice` builds.
+
+    The graph compiler calls this to track each view's alignment.
+
+    Parameters:
+        dtype: The element type of the sliced tensor.
+        InputLayout: The layout of the sliced tensor.
+        static_starts: The view's starting indices, where known at compile
+            time.
+        static_steps: The view's strides, where known at compile time.
+
+    Args:
+        input_alignment: The alignment of the sliced tensor, in bytes.
+
+    Returns:
+        The alignment of the view, in bytes.
+    """
+    return _mogg_slice_view_alignment[
+        InputLayout.rank,
+        dtype,
+        InputLayout._shape_types,
+        InputLayout._stride_types,
+        static_starts,
+        static_steps,
+    ](input_alignment)
+
+
 @register_internal("mogg.tensor.create.slice")
 def mogg_tensor_create_slice[
     dtype: DType,
-    rank: Int,
+    InputLayout: TensorLayout,
     start_type: DType,
     stop_type: DType,
     step_type: DType,
@@ -2838,43 +2933,32 @@ def mogg_tensor_create_slice[
     static_starts: Coord,
     static_steps: Coord,
 ](
-    input: ManagedTensorSlice[dtype=dtype, rank=rank, ...],
-    starts: ManagedTensorSlice[dtype=start_type, rank=1, ...],
-    stops: ManagedTensorSlice[dtype=stop_type, rank=1, ...],
-    steps: ManagedTensorSlice[dtype=step_type, rank=1, ...],
-) -> ManagedTensorSlice[
-    io_spec=input.io_spec,
-    static_spec=input.static_spec.with_tile_layout_and_alignment[
-        rank,
-        Layout[
-            shape_types=output_static_shape.Ts,
-            stride_types=_MoggSliceStrideTypes[
-                rank,
-                input.static_spec.static_layout._stride_types,
-                static_steps.Ts,
-            ],
+    input: TileTensor[mut=True, dtype, InputLayout, _],
+    starts: TileTensor[start_type, ...],
+    stops: TileTensor[stop_type, ...],
+    steps: TileTensor[step_type, ...],
+) -> TileTensor[
+    dtype,
+    Layout[
+        shape_types=output_static_shape.Ts,
+        stride_types=_MoggSliceStrideTypes[
+            InputLayout.rank,
+            InputLayout._stride_types,
+            static_steps.Ts,
         ],
-    ](
-        _mogg_slice_view_alignment[
-            rank,
-            dtype,
-            input.static_spec.static_layout._shape_types,
-            input.static_spec.static_layout._stride_types,
-            static_starts,
-            static_steps,
-        ](input.alignment),
-    ),
+    ],
+    MutUnsafeUntrackedOrigin,
 ]:
     """Backing primitive for `mogg.tensor.create.slice`: a zero-copy strided
     view of `input`, offset and re-strided per `starts`/`stops`/`steps`.
     `output_static_shape`/`static_starts`/`static_steps` carry whatever is
     known about the view's shape and bounds at compile time, letting the
-    result keep a static layout and alignment instead of falling back to a
-    fully dynamic one.
+    result keep a static layout instead of falling back to a fully dynamic
+    one.
 
     Parameters:
         dtype: The element type of `input`.
-        rank: The rank of `input` (and of the returned view).
+        InputLayout: The layout of `input`.
         start_type: The element type of `starts`.
         stop_type: The element type of `stops`.
         step_type: The element type of `steps`.
@@ -2890,19 +2974,19 @@ def mogg_tensor_create_slice[
             per rank.
         steps: One-dimensional tensor of strides, one per rank.
     """
-    var view = slice_as_view(
-        input.to_tile_tensor[DType.int64](),
-        starts.to_tile_tensor[DType.int64](),
-        stops.to_tile_tensor[DType.int64](),
-        steps.to_tile_tensor[DType.int64](),
-    )
-    return {
-        view._storage,
+    comptime rank = InputLayout.rank
+    var view = slice_as_view(input, starts, stops, steps)
+    return _mogg_view[
+        dtype,
+        output_static_shape.Ts,
+        _MoggSliceStrideTypes[rank, InputLayout._stride_types, static_steps.Ts],
+    ](
+        view.unsafe_ptr(),
         rebind[IndexList[rank]](coord_to_index_list(view.layout.shape_coord())),
         rebind[IndexList[rank]](
             coord_to_index_list(view.layout.stride_coord())
         ),
-    }
+    )
 
 
 def _mogg_broadcast_view_strides[
@@ -2938,24 +3022,24 @@ def _mogg_broadcast_view_strides[
 @register_internal("mogg.tensor.create.broadcast")
 def mogg_tensor_create_broadcast[
     dtype: DType,
-    in_rank: Int,
+    InputLayout: TensorLayout,
     //,
     output_static_shape: Coord,
 ](
-    input: ManagedTensorSlice[dtype=dtype, rank=in_rank, ...],
+    input: TileTensor[mut=True, dtype, InputLayout, _],
     output_shape: Coord,
-) -> ManagedTensorSlice[
-    io_spec=input.io_spec,
-    static_spec=input.static_spec.with_coord_layout[
-        output_static_shape.rank,
+) -> TileTensor[
+    dtype,
+    _CoordShapeIndexListStridesToTileLayout[
         output_static_shape,
         _mogg_broadcast_view_strides[
             output_static_shape.rank,
-            in_rank,
-            input.static_spec.static_layout._shape_types,
-            input.static_spec.static_layout._stride_types,
+            InputLayout.rank,
+            InputLayout._shape_types,
+            InputLayout._stride_types,
         ](),
-    ](),
+    ],
+    MutUnsafeUntrackedOrigin,
 ]:
     """Backing primitive for `mogg.tensor.create.broadcast`: a zero-copy
     reindexed view of `input` that replicates it (numpy broadcasting
@@ -2966,7 +3050,7 @@ def mogg_tensor_create_broadcast[
 
     Parameters:
         dtype: The element type of `input`.
-        in_rank: The rank of `input`.
+        InputLayout: The layout of `input`.
         output_static_shape: The view's shape, where known at compile time.
 
     Args:
@@ -2979,21 +3063,30 @@ def mogg_tensor_create_broadcast[
     comptime assert (
         type_of(output_shape).rank == out_rank
     ), "output_shape must have output_static_shape's rank"
-    comptime delta = out_rank - in_rank
+    comptime delta = out_rank - InputLayout.rank
+    comptime ViewLayout = _CoordShapeIndexListStridesToTileLayout[
+        output_static_shape,
+        _mogg_broadcast_view_strides[
+            out_rank,
+            InputLayout.rank,
+            InputLayout._shape_types,
+            InputLayout._stride_types,
+        ](),
+    ]
     var new_strides = IndexList[out_rank]()
     comptime for i in range(out_rank):
         comptime if i < delta:
             new_strides[i] = 0
         else:
-            if input.dim_size[i - delta]() <= 1:
+            if Int(input.layout.shape[i - delta]()) <= 1:
                 new_strides[i] = 0
             else:
-                new_strides[i] = input.stride_length[i - delta]()
-    return {
+                new_strides[i] = Int(input.layout.stride[i - delta]())
+    return _mogg_view[dtype, ViewLayout._shape_types, ViewLayout._stride_types](
         input.unsafe_ptr(),
         rebind[IndexList[out_rank]](coord_to_index_list(output_shape)),
         new_strides,
-    }
+    )
 
 
 def _mogg_collapse_group_start[groups: Coord, g: Int]() -> Int:
@@ -3027,22 +3120,22 @@ def _mogg_collapse_view_strides[
 @register_internal("mogg.tensor.create.collapse")
 def mogg_tensor_create_collapse[
     dtype: DType,
-    in_rank: Int,
+    InputLayout: TensorLayout,
     //,
     output_static_shape: Coord,
     groups: Coord,
     out_rank: Int = output_static_shape.rank,
 ](
-    input: ManagedTensorSlice[dtype=dtype, rank=in_rank, ...],
-) -> ManagedTensorSlice[
-    io_spec=input.io_spec,
-    static_spec=input.static_spec.with_coord_layout_and_alignment[
-        out_rank,
+    input: TileTensor[mut=True, dtype, InputLayout, _],
+) -> TileTensor[
+    dtype,
+    _CoordShapeIndexListStridesToTileLayout[
         output_static_shape,
         _mogg_collapse_view_strides[
-            out_rank, groups, input.static_spec.static_layout._stride_types
+            out_rank, groups, InputLayout._stride_types
         ](),
-    ](input.alignment),
+    ],
+    MutUnsafeUntrackedOrigin,
 ]:
     """Backing primitive for `mogg.tensor.create.collapse`: a zero-copy view
     of `input` whose dim `g` merges `groups[g]` consecutive dims of `input`.
@@ -3054,7 +3147,7 @@ def mogg_tensor_create_collapse[
 
     Parameters:
         dtype: The element type of `input`.
-        in_rank: The rank of `input`.
+        InputLayout: The layout of `input`.
         output_static_shape: The view's shape, where known at compile time.
         groups: The number of `input` dims each view dim merges, in order.
         out_rank: The view's rank. The graph compiler passes it as a literal:
@@ -3066,12 +3159,16 @@ def mogg_tensor_create_collapse[
     Args:
         input: The tensor to view.
     """
-    comptime sv = _reshape_types_sentinels[
-        in_rank, input.static_spec.static_layout._shape_types
-    ]()
-    comptime tv = _reshape_types_sentinels[
-        in_rank, input.static_spec.static_layout._stride_types
-    ]()
+    comptime in_rank = InputLayout.rank
+    comptime sv = _reshape_types_sentinels[in_rank, InputLayout._shape_types]()
+    comptime tv = _reshape_types_sentinels[in_rank, InputLayout._stride_types]()
+    comptime ViewLayout = _CoordShapeIndexListStridesToTileLayout[
+        output_static_shape,
+        _mogg_collapse_view_strides[
+            out_rank, groups, InputLayout._stride_types
+        ](),
+    ]
+    var in_shape, in_strides = _mogg_shape_and_strides(input)
     var new_shape = IndexList[out_rank]()
     var new_strides = IndexList[out_rank]()
     comptime for g in range(out_rank):
@@ -3087,37 +3184,33 @@ def mogg_tensor_create_collapse[
                 ), "a collapse group's dims must lie one row after the other"
             else:
                 debug_assert[assert_mode="safe"](
-                    input.stride_length[d]()
-                    == input.stride_length[d + 1]() * input.dim_size[d + 1]()
-                    or (
-                        input.stride_length[d]() == 0
-                        and input.stride_length[d + 1]() == 0
-                    ),
+                    in_strides[d] == in_strides[d + 1] * in_shape[d + 1]
+                    or (in_strides[d] == 0 and in_strides[d + 1] == 0),
                     "a collapse group's dims must lie one row after the other",
                 )
         var extent = 1
         comptime for d in range(first, last + 1):
-            extent *= input.dim_size[d]()
+            extent *= in_shape[d]
         new_shape[g] = extent
-        new_strides[g] = input.stride_length[last]()
-    return {input.unsafe_ptr(), new_shape, new_strides}
+        new_strides[g] = in_strides[last]
+    return _mogg_view[dtype, ViewLayout._shape_types, ViewLayout._stride_types](
+        input.unsafe_ptr(), new_shape, new_strides
+    )
 
 
 @register_internal("mogg.tensor.create.reshape")
 def mogg_tensor_create_reshape[
     dtype: DType,
-    in_rank: Int,
+    InputLayout: TensorLayout,
     //,
     output_static_shape: Coord,
 ](
-    input: ManagedTensorSlice[dtype=dtype, rank=in_rank, ...],
+    input: TileTensor[mut=True, dtype, InputLayout, _],
     output_shape: Coord,
-) -> ManagedTensorSlice[
-    io_spec=input.io_spec,
-    static_spec=input.static_spec.with_row_major_coord_layout[
-        output_static_shape.rank,
-        output_static_shape,
-    ](),
+) -> TileTensor[
+    dtype,
+    _RowMajorCoordTileLayout[output_static_shape],
+    MutUnsafeUntrackedOrigin,
 ]:
     """Backing primitive for `mogg.tensor.create.reshape`: a zero-copy view
     of `input` reinterpreted under `output_shape` -- valid only because
@@ -3133,7 +3226,7 @@ def mogg_tensor_create_reshape[
 
     Parameters:
         dtype: The element type of `input`.
-        in_rank: The rank of `input`.
+        InputLayout: The layout of `input`.
         output_static_shape: The view's shape, where known at compile time
             (a `dyn` placeholder elsewhere); see the op's own MOGG tablegen
             doc for why a dynamic dim can't just be read off this alone.
@@ -3147,16 +3240,17 @@ def mogg_tensor_create_reshape[
     comptime assert (
         type_of(output_shape).rank == out_rank
     ), "output_shape must have output_static_shape's rank"
-    var view = reshape(input.to_tile_tensor[DType.int64](), output_shape)
-    return {
-        view._storage,
+    comptime ViewLayout = _RowMajorCoordTileLayout[output_static_shape]
+    var view = reshape(input, output_shape)
+    return _mogg_view[dtype, ViewLayout._shape_types, ViewLayout._stride_types](
+        view.unsafe_ptr(),
         rebind[IndexList[out_rank]](
             coord_to_index_list(view.layout.shape_coord())
         ),
         rebind[IndexList[out_rank]](
             coord_to_index_list(view.layout.stride_coord())
         ),
-    }
+    )
 
 
 comptime _MoggTransposeStrideTypesTabulator[
@@ -3196,25 +3290,23 @@ comptime _MoggTransposeLayout[
 @register_internal("mogg.tensor.create.transpose")
 def mogg_tensor_create_transpose[
     dtype: DType,
-    rank: Int,
+    InputLayout: TensorLayout,
     perm_type: DType,
     //,
     output_static_shape: Coord,
     static_permutations: Coord,
 ](
-    input: ManagedTensorSlice[dtype=dtype, rank=rank, ...],
-    permutations: ManagedTensorSlice[dtype=perm_type, rank=1, ...],
-) -> ManagedTensorSlice[
-    io_spec=input.io_spec,
-    static_spec=input.static_spec.with_tile_layout[
-        rank,
-        _MoggTransposeLayout[
-            rank,
-            output_static_shape,
-            static_permutations,
-            input.static_spec.static_layout._stride_types,
-        ],
-    ](),
+    input: TileTensor[mut=True, dtype, InputLayout, _],
+    permutations: TileTensor[perm_type, ...],
+) -> TileTensor[
+    dtype,
+    _MoggTransposeLayout[
+        InputLayout.rank,
+        output_static_shape,
+        static_permutations,
+        InputLayout._stride_types,
+    ],
+    MutUnsafeUntrackedOrigin,
 ]:
     """Backing primitive for `mogg.tensor.create.transpose`: a zero-copy
     reindexed view of `input` that reorders its dimensions -- the view's
@@ -3226,8 +3318,7 @@ def mogg_tensor_create_transpose[
 
     Parameters:
         dtype: The element type of `input`.
-        rank: The rank of `input` (and of the returned view -- transpose
-            never changes rank).
+        InputLayout: The layout of `input`. Transpose never changes rank.
         perm_type: The element type of `permutations`.
         output_static_shape: The view's shape, where known at compile time.
         static_permutations: The permutation applied to `input`'s
@@ -3241,37 +3332,45 @@ def mogg_tensor_create_transpose[
             dimension for each view dimension. Read only for the dimensions
             `static_permutations` leaves dynamic.
     """
+    comptime rank = InputLayout.rank
+    comptime ViewLayout = _MoggTransposeLayout[
+        rank,
+        output_static_shape,
+        static_permutations,
+        InputLayout._stride_types,
+    ]
+    var in_shape, in_strides = _mogg_shape_and_strides(input)
     var new_shape = IndexList[rank]()
     var new_strides = IndexList[rank]()
     comptime for i in range(rank):
         comptime if not static_permutations.Ts[i].is_static_value:
             var src = Int(permutations[i])
-            new_shape[i] = input.dim_size(src)
-            new_strides[i] = input.stride_length(src)
+            new_shape[i] = in_shape[src]
+            new_strides[i] = in_strides[src]
         else:
             comptime src = static_permutations.Ts[i].static_value
-            new_shape[i] = input.dim_size[src]()
-            new_strides[i] = input.stride_length[src]()
-    return {input.unsafe_ptr(), new_shape, new_strides}
+            new_shape[i] = in_shape[src]
+            new_strides[i] = in_strides[src]
+    return _mogg_view[dtype, ViewLayout._shape_types, ViewLayout._stride_types](
+        input.unsafe_ptr(), new_shape, new_strides
+    )
 
 
 def mogg_tensor_create_transpose[
     dtype: DType,
-    rank: Int,
+    InputLayout: TensorLayout,
     //,
     output_static_shape: Coord,
     static_permutations: Coord,
-](input: ManagedTensorSlice[dtype=dtype, rank=rank, ...]) -> ManagedTensorSlice[
-    io_spec=input.io_spec,
-    static_spec=input.static_spec.with_tile_layout[
-        rank,
-        _MoggTransposeLayout[
-            rank,
-            output_static_shape,
-            static_permutations,
-            input.static_spec.static_layout._stride_types,
-        ],
-    ](),
+](input: TileTensor[mut=True, dtype, InputLayout, _]) -> TileTensor[
+    dtype,
+    _MoggTransposeLayout[
+        InputLayout.rank,
+        output_static_shape,
+        static_permutations,
+        InputLayout._stride_types,
+    ],
+    MutUnsafeUntrackedOrigin,
 ]:
     """Backing primitive for a `mogg.tensor.create.transpose` whose
     permutation is fully known at compile time, so it takes no `permutations`
@@ -3280,7 +3379,7 @@ def mogg_tensor_create_transpose[
 
     Parameters:
         dtype: The element type of `input`.
-        rank: The rank of `input` and of the returned view.
+        InputLayout: The layout of `input`.
         output_static_shape: The view's shape, where known at compile time.
         static_permutations: The `input` dimension for each view dimension.
             Every entry is static.
@@ -3288,13 +3387,22 @@ def mogg_tensor_create_transpose[
     Args:
         input: The tensor to transpose.
     """
+    comptime rank = InputLayout.rank
+    comptime ViewLayout = _MoggTransposeLayout[
+        rank,
+        output_static_shape,
+        static_permutations,
+        InputLayout._stride_types,
+    ]
     var new_shape = IndexList[rank]()
     var new_strides = IndexList[rank]()
     comptime for i in range(rank):
         comptime src = static_permutations.Ts[i].static_value
-        new_shape[i] = input.dim_size[src]()
-        new_strides[i] = input.stride_length[src]()
-    return {input.unsafe_ptr(), new_shape, new_strides}
+        new_shape[i] = Int(input.layout.shape[src]())
+        new_strides[i] = Int(input.layout.stride[src]())
+    return _mogg_view[dtype, ViewLayout._shape_types, ViewLayout._stride_types](
+        input.unsafe_ptr(), new_shape, new_strides
+    )
 
 
 comptime _StageLayout[shape: Tuple[Int, Int]] = type_of(
@@ -3392,7 +3500,7 @@ comptime _DeviceTile[
 ] = TileTensor[
     dtype,
     LayoutType,
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
     Engine=DeviceTensorEngine[LayoutType, DeviceGlobalAddressSpace],
     address_space=address_space,
 ]
@@ -3757,89 +3865,57 @@ def foreach_fusion_tile[
     )
 
 
-@inline(.never)
-def foreach_out_func[
-    dtype: DType,
-    rank: Int,
-    ctx_target: CompilationTarget,
-    OutFuncType: ImplicitlyCopyable
-    & RegisterPassable
-    & def[width: Int](IndexList[rank]) -> None,
-    //,
-    *,
-    simd_width: Int = get_kernel_simd_width[dtype, ctx_target](),
-    _trace_name: StaticString = "mogg.for_each",
-](
-    var out_func: OutFuncType,
-    tensor: ManagedTensorSlice[dtype=dtype, rank=rank, ...],
-    ctx: DeviceContext[ctx_target],
-) raises:
-    """Apply `out_func` to each index of the tensor slice.
-
-    Parameters:
-        dtype: The data type of the elements in the tensor slice.
-        rank: The rank of the tensor slice.
-        ctx_target: The compilation target of `ctx` (inferred).
-        OutFuncType: The type of the per-index closure.
-        simd_width: The SIMD width for the target (usually leave this as its default value).
-        _trace_name: Name of the executed operation displayed in the trace_description.
-
-    Args:
-        out_func: The closure to apply on each output index; it does its own
-            load and store.
-        tensor: The tensor slice whose shape is the iteration domain.
-        ctx: The call context (forward this from the custom operation).
-    """
-
-    @inline(.always)
-    def out_func_shim[
-        _width: Int, _alignment: Int = 1
-    ](index: Coord) {var out_func^}:
-        var idx = rebind[IndexList[rank]](coord_to_index_list(index))
-        out_func[_width](idx)
-
-    elementwise[
-        simd_width,
-        _trace_description=_trace_name,
-    ](out_func_shim, tensor.shape_coord(), ctx)
-
-
 # TensorCopy intrinsic used by the view ops (slice, reshape, transpose, ...).
-# z is a kernel output, and x a view of the input.
+# z is a kernel output, and x a view of the input. The alignments are each
+# tensor's static alignment in bytes, as the graph compiler tracks it.
 @doc_hidden
 @register_internal("mogg.call.view_copy")
 @inline(.never)
 def view_copy_impl[
-    dtype: DType,
-    rank: Int,
-    InFusion: InputFusion,
-    OutFusion: OutputFusion,
-    ComputeFusion: ComputeOutputFusion,
-    spec: StaticTensorSpec[dtype, rank, _, InFusion, OutFusion, ComputeFusion],
+    ctx_target: CompilationTarget,
     //,
     *,
+    z_alignment: Int,
+    x_alignment: Int,
     _trace_name: StaticString = "mogg.view_copy_impl",
 ](
-    z: ManagedTensorSlice[mut=True, dtype=dtype, rank=rank, ...],
-    x: ManagedTensorSlice[static_spec=spec, ...],
-    ctx: DeviceContext,
+    z: TileTensor[mut=True, ...],
+    x: TileTensor[z.dtype, ...],
+    ctx: DeviceContext[ctx_target],
 ) raises:
+    comptime rank = type_of(z).LayoutType.rank
+    comptime assert type_of(x).LayoutType.rank == rank, "ranks not compatible"
     comptime assert _shape_types_compatible[
-        x.static_spec.static_layout._shape_types,
-        z.static_spec.static_layout._shape_types,
+        type_of(x).LayoutType._shape_types,
+        type_of(z).LayoutType._shape_types,
         rank,
     ](), "static shapes not compatible"
-    assert x.shape() == z.shape(), "runtime shapes not compatible"
+    assert rebind[IndexList[rank]](
+        coord_to_index_list(x.layout.shape_coord())
+    ) == rebind[IndexList[rank]](
+        coord_to_index_list(z.layout.shape_coord())
+    ), "runtime shapes not compatible"
 
     @inline(.always)
     def func[
-        width: Int, element_alignment: Int
-    ](idx: IndexList[z.rank]) {var x} -> SIMD[z.dtype, width]:
-        return simd_load_from_managed_tensor_slice[
-            simd_width=width, element_alignment=element_alignment
-        ](x, idx)
+        width: Int, element_alignment: Int = 1
+    ](index: Coord) {var x, var z}:
+        simd_store_into_tile[
+            alignment=z_alignment, element_alignment=element_alignment
+        ](
+            z,
+            index,
+            simd_load_from_tile[
+                alignment=x_alignment,
+                simd_width=width,
+                element_alignment=element_alignment,
+            ](x, index),
+        )
 
-    foreach[_trace_name=_trace_name](func, z, ctx)
+    elementwise[
+        simd_width=get_kernel_simd_width[z.dtype, ctx_target](),
+        _trace_description=_trace_name,
+    ](func, z.layout.shape_coord(), ctx)
 
 
 @inline(.always)

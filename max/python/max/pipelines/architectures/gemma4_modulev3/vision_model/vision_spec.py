@@ -31,7 +31,7 @@ from max.dtype import DType
 from max.nn.image_preprocess import image_preprocess_input_types
 from max.pipelines.lib import PipelineConfig
 from max.pipelines.lib.graph_specs import GraphSpec
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from ..image_processor import Gemma4ImageProcessor
 from ..model_config import video_token_id
@@ -41,7 +41,7 @@ from .preprocess_graph import Gemma4ImagePreprocess
 
 
 def gemma4_vision_metadata(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     image_processor: Gemma4ImageProcessor,
     video_processor: Gemma4VideoProcessor,
 ) -> VisionMetadata | None:

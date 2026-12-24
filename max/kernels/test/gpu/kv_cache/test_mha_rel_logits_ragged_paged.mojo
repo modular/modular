@@ -42,7 +42,7 @@ from std.testing import assert_almost_equal, assert_true
 
 @fieldwise_init
 struct TileView[dtype_: DType, LT: TensorLayout, origin: ImmOrigin](
-    Loadable, Tensor, TrivialRegisterPassable
+    ImplicitlyCopyable, Loadable, RegisterPassable, Tensor
 ):
     """Reads a device tile through `load`, as a mask reads a graph operand."""
 
@@ -469,6 +469,35 @@ def main() raises:
                 extent=1024,
                 token_sink=True,
             ]([1150, 37], [0, 0], "group6+prefill+window+sink", ctx)
+
+            # Global prefill rows reaching keys `extent` or more back: the key
+            # tiles behind the biased band run unmasked.
+            execute_rel_logits_flash_attention_test[
+                window=0,
+                num_q_heads=12,
+                kv_params=KVCacheStaticParams(num_heads=2, head_size=128),
+                page_size=128,
+                extent=1024,
+                token_sink=True,
+            ]([1500, 700], [2000, 0], "group6+prefill+global+sink+far", ctx)
+
+            execute_rel_logits_flash_attention_test[
+                window=0,
+                num_q_heads=12,
+                kv_params=KVCacheStaticParams(num_heads=2, head_size=128),
+                page_size=128,
+                extent=200,
+            ]([900, 3], [517, 1300], "group6+prefill+global+extent200", ctx)
+
+            # Production marks global layers with a negative window.
+            execute_rel_logits_flash_attention_test[
+                window=-1,
+                num_q_heads=12,
+                kv_params=KVCacheStaticParams(num_heads=2, head_size=128),
+                page_size=128,
+                extent=1024,
+                token_sink=True,
+            ]([1500, 700], [2000, 0], "group6+prefill+window-1+sink+far", ctx)
 
             execute_rel_logits_flash_attention_test[
                 window=1024,

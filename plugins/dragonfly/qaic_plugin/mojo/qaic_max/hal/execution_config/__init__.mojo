@@ -71,28 +71,3 @@ comptime NPUExecutionConfiguration = _ExecutionConfigForArch[
     default_qaic_gpu_info().arch_name
 ]
 """The execution configuration of the accelerator the build targets."""
-
-
-trait OptionalVectorUnitExecutionConfig(ExecutionConfig):
-    """An `ExecutionConfig` which has the ability to specify whether to enable
-    vector units (e.g. HVX) as part of kernel launch.
-
-    HVX is unique in that it can be disabled for power savings, unlike most
-    vector units, so this is a Dragonfly-specific capability.
-    """
-
-    def get_vector_unit_usage(self) -> Bool:
-        """Gets the vector unit usage configuration.
-
-        Returns:
-            Whether to use vector units.
-        """
-        ...
-
-    def set_vector_unit_usage(mut self, var usage: Bool):
-        """Sets the vector unit usage configuration.
-
-        Args:
-            usage: Whether to use vector units.
-        """
-        ...

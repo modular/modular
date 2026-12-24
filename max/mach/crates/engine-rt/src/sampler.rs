@@ -34,22 +34,19 @@ use engine_core::{
     phase::Phase,
     ready_batch::{ReadyBatch, SequenceInfo},
     token::SampledToken,
-    traits::{LabelLogits, RuntimeBridge, Sampler, SamplerCapabilities},
+    traits::{RuntimeBridge, Sampler, SamplerCapabilities},
 };
 use smallvec::{SmallVec, smallvec};
 use tracing::warn;
 
-use crate::{
-    graph_input_stager::{DeviceBacking, GraphInputStager, InputDescriptor, Staging, as_bytes},
-    label_scores::score_label_rows,
+use crate::graph_input_stager::{
+    DeviceBacking, GraphInputStager, InputDescriptor, Staging, as_bytes,
 };
 
 /// Output-map keys the sampler probes to locate the logits tensor, in
 /// fallback order.
 const LOGITS_NAME_CANDIDATES: &[&str] = &["output0", "next_token_logits", "logits", "output1"];
 
-/// Default `top_k`.
-pub const DEFAULT_TOP_K: i64 = 50_000;
 /// Default `top_p`.
 pub const DEFAULT_TOP_P: f32 = 1.0;
 
@@ -69,9 +66,9 @@ const BITMASK_SLOT: usize = PLAIN_SAMPLER_INPUT_COUNT;
 const PENALTY_INPUT_COUNT: usize = 7;
 type PenaltyInput<'a> = (&'a str, &'a [u8], SmallVec<[i64; 2]>, Dtype);
 
-/// A persistent device buffer behind one penalty input, sized in elements and
-/// grown by powers of two.
-struct PenaltyBuffer {
+/// A persistent device buffer behind one per-step graph input, sized in
+/// elements and grown by powers of two.
+pub(crate) struct StagingBuffer {
     base: TensorHandle,
     capacity: usize,
     dtype: Dtype,
@@ -82,9 +79,9 @@ struct PenaltyBuffer {
 /// step costs more than the copy once a batch holds many unique prompt tokens.
 /// The allocation skips the stream wait: the copy that follows writes
 /// every byte the graph reads.
-fn stage_penalty_tensor(
+pub(crate) fn stage_tensor(
     rt: &mut dyn RuntimeBridge,
-    buffer: &mut Option<PenaltyBuffer>,
+    buffer: &mut Option<StagingBuffer>,
     name: &str,
     bytes: &[u8],
     shape: &[i64],
@@ -101,7 +98,7 @@ fn stage_penalty_tensor(
     if stale {
         let capacity_i64 = i64::try_from(capacity).expect("buffer capacity fits in i64");
         let base = rt.alloc_gpu_tensor_uninitialized_on(name, &[capacity_i64], dtype, 0);
-        *buffer = Some(PenaltyBuffer {
+        *buffer = Some(StagingBuffer {
             base,
             capacity,
             dtype,
@@ -583,11 +580,11 @@ pub struct GPUSampler {
     /// the rest change only with the batch size. Their address changes when a
     /// buffer grows, so a device-graph capture of the sampler would have to
     /// key on the base or capacity; the sampler is never captured today.
-    penalty_buffers: [Option<PenaltyBuffer>; PENALTY_INPUT_COUNT],
+    penalty_buffers: [Option<StagingBuffer>; PENALTY_INPUT_COUNT],
     /// The EOS ids MAX's `min_tokens_mask`, the MEF's last input, blocks.
     /// `None` when the MEF has no such input.
     min_tokens_eos: Option<SmallVec<[i64; 4]>>,
-    min_tokens_buffer: Option<PenaltyBuffer>,
+    min_tokens_buffer: Option<StagingBuffer>,
     min_tokens_tensor: Option<TensorHandle>,
     min_tokens_host: Vec<Box<[u64]>>,
     /// The rows the wired mask was built for while it held no pair.
@@ -602,9 +599,6 @@ pub struct GPUSampler {
     compiled_model: CompiledModelHandle,
 
     vocab_size: usize,
-    /// Exclusive bound on real token ids, which label scoring normalizes over
-    /// (`sampleable` holds the same bound as a mask, which cannot be read back).
-    sampleable_vocab: usize,
     max_batch_size: usize,
     cached_output_name: Option<&'static str>,
     /// The forward output the artifact's plan names as the next-token
@@ -803,7 +797,7 @@ fn wire_host_penalties(
 ///
 /// One entry per sequence, in batch order. Greedy rows (`temperature == 0.0`)
 /// are coerced to effective `top_k == 1` so the MEF's argmax fast path fires.
-/// `max_k` is the maximum effective row `top_k`; `min_top_p` is the minimum row
+/// `max_k` is [`batch_max_k`] of the rows; `min_top_p` is the minimum row
 /// `top_p`. An empty batch falls back to the engine defaults so the scalars
 /// stay well-defined. Split out as a pure function so the row derivation is
 /// unit-testable without a runtime bridge.
@@ -817,6 +811,17 @@ pub struct RowSamplingParams {
     pub seed: Vec<u64>,
     pub max_k: i64,
     pub min_top_p: f32,
+}
+
+/// The `max_k` of a batch whose rows have these effective `top_k`s, or `None`
+/// for an empty batch. The kernel gives a row without a limit the batch's
+/// `max_k`, so one such row makes it [`SamplerConfig::NO_TOP_K`]: the largest
+/// `top_k` would give that row another row's limit.
+pub(crate) fn batch_max_k(top_k: &[i64]) -> Option<i64> {
+    if top_k.contains(&SamplerConfig::NO_TOP_K) {
+        return Some(SamplerConfig::NO_TOP_K);
+    }
+    top_k.iter().copied().max()
 }
 
 impl RowSamplingParams {
@@ -836,20 +841,17 @@ impl RowSamplingParams {
         let mut top_p = Vec::with_capacity(n);
         let mut min_p = Vec::with_capacity(n);
         let mut seed = Vec::with_capacity(n);
-        let mut max_k = 0_i64;
         let mut min_top_p = f32::INFINITY;
         for s in sequences {
-            let k = Self::effective_top_k(&s.sampling);
-            top_k.push(k);
+            top_k.push(Self::effective_top_k(&s.sampling));
             temperature.push(s.sampling.temperature);
             top_p.push(s.sampling.top_p);
             min_p.push(s.sampling.min_p);
             seed.push(s.sampling.seed);
-            max_k = max_k.max(k);
             min_top_p = min_top_p.min(s.sampling.top_p);
         }
+        let max_k = batch_max_k(&top_k).unwrap_or_else(|| Self::effective_top_k(fallback));
         if sequences.is_empty() {
-            max_k = Self::effective_top_k(fallback);
             min_top_p = fallback.top_p;
         }
         Self {
@@ -996,7 +998,6 @@ impl GPUSampler {
             model_handle,
             compiled_model,
             vocab_size,
-            sampleable_vocab,
             max_batch_size,
             cached_output_name: None,
             logits_output: None,
@@ -1004,7 +1005,7 @@ impl GPUSampler {
             sampleable: SampleableMask::new(vocab_size, sampleable_vocab),
             bitmask_host: Vec::new(),
             bitmask_dirty: Vec::new(),
-            max_k: Box::new(DEFAULT_TOP_K),
+            max_k: Box::new(SamplerConfig::NO_TOP_K),
             min_top_p: Box::new(DEFAULT_TOP_P),
             fallback: params.clone(),
             current_batch_size: 0,
@@ -1117,7 +1118,7 @@ impl GPUSampler {
                 .into_iter()
                 .enumerate()
                 .map(|(slot, (name, bytes, shape, dtype))| {
-                    stage_penalty_tensor(
+                    stage_tensor(
                         rt,
                         &mut self.penalty_buffers[slot],
                         name,
@@ -1173,7 +1174,7 @@ impl GPUSampler {
         let n = i64::try_from(pairs.len()).expect("mask pairs fit in i64");
         let bytes = as_bytes(pairs.as_flattened());
         if self.host_inputs.is_empty() {
-            let tensor = stage_penalty_tensor(
+            let tensor = stage_tensor(
                 rt,
                 &mut self.min_tokens_buffer,
                 "_samp_min_tokens_mask",
@@ -1207,7 +1208,7 @@ impl GPUSampler {
     /// resolved overrides against the engine defaults and advanced the seed by
     /// the logical context length. Greedy rows (`temperature == 0.0`) snap to
     /// effective `top_k == 1` so the sampler MEF takes its argmax fast path.
-    /// The rank-0 `max_k` scalar is the maximum effective row `top_k` and
+    /// The rank-0 `max_k` scalar is [`batch_max_k`] of the rows and
     /// `min_top_p` the minimum row `top_p`, keeping the MEF's global bounds
     /// consistent with the per-row tensors.
     ///
@@ -1412,34 +1413,6 @@ impl Sampler for GPUSampler {
         let size_changed = batch.batch_size() != self.current_batch_size;
         self.refresh_batch_params(rt, batch, size_changed);
         self.sample_from(rt, output_map, batch)
-    }
-
-    fn score_labels(
-        &mut self,
-        rt: &mut dyn RuntimeBridge,
-        output_map: &mut TensorMapHandle,
-        batch: &ReadyBatch,
-    ) {
-        let logits = self.extract_logits(rt, output_map);
-        score_label_rows(
-            rt,
-            logits.as_ref(),
-            self.vocab_size,
-            self.sampleable_vocab,
-            batch,
-        );
-    }
-
-    fn label_logits(
-        &mut self,
-        rt: &mut dyn RuntimeBridge,
-        output_map: &mut TensorMapHandle,
-    ) -> Option<LabelLogits> {
-        Some(LabelLogits {
-            logits: self.extract_logits(rt, output_map)?,
-            vocab_size: self.vocab_size,
-            sampleable_vocab: self.sampleable_vocab,
-        })
     }
 
     fn dispatch_async_from(
@@ -1858,9 +1831,6 @@ mod tests {
         ) -> ModelHandle {
             ModelHandle::null()
         }
-        fn gpu_sm_count(&self) -> usize {
-            0
-        }
         fn free_gpu_memory_bytes_on(&self, _index: usize) -> usize {
             0
         }
@@ -1955,6 +1925,21 @@ mod tests {
         );
         assert_eq!(p.prev_tokens, vec![0, 0, 0]);
         assert_eq!(p.min_p, vec![0.0; 3]);
+    }
+
+    /// A row without a top-k limit takes the batch's `max_k` in the kernel, so
+    /// `max_k` must not be another row's limit.
+    #[test]
+    fn row_params_with_a_row_without_a_limit_have_no_max_k() {
+        let no_limit = SamplerConfig::NO_TOP_K;
+        let seqs = [
+            seq_sampling(0, sampling(0.0, no_limit, 1.0, 1)),
+            seq_sampling(1, sampling(1.0, no_limit, 1.0, 2)),
+            seq_sampling(2, sampling(1.0, 20, 1.0, 3)),
+        ];
+        let p = RowSamplingParams::from_sequences(&seqs, &SamplerConfig::default());
+        assert_eq!(p.top_k, vec![1, no_limit, 20]);
+        assert_eq!(p.max_k, no_limit);
     }
 
     #[test]
@@ -2524,11 +2509,11 @@ mod tests {
         let mut buffer = None;
         let small = [0_u8; 16]; // [2, 2] Int32
         let large = [0_u8; 32]; // [4, 2] Int32
-        stage_penalty_tensor(&mut rt, &mut buffer, "_x", &small, &[2, 2], Dtype::Int32);
+        stage_tensor(&mut rt, &mut buffer, "_x", &small, &[2, 2], Dtype::Int32);
         assert_eq!(rt.alloc_log.len(), 1);
-        stage_penalty_tensor(&mut rt, &mut buffer, "_x", &large, &[4, 2], Dtype::Int32);
+        stage_tensor(&mut rt, &mut buffer, "_x", &large, &[4, 2], Dtype::Int32);
         assert_eq!(rt.alloc_log.len(), 2, "growth allocates once");
-        stage_penalty_tensor(&mut rt, &mut buffer, "_x", &small, &[2, 2], Dtype::Int32);
+        stage_tensor(&mut rt, &mut buffer, "_x", &small, &[2, 2], Dtype::Int32);
         assert_eq!(rt.alloc_log.len(), 2, "a smaller step reuses the buffer");
         assert_eq!(rt.copies.last().map(Vec::len), Some(16));
         assert_eq!(

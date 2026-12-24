@@ -27,12 +27,12 @@ from max.pipelines.context import (
     SamplingParamsInput,
 )
 from max.pipelines.lib.tokenizer import resolve_eos_token_ids
-from transformers import AutoConfig, GenerationConfig
+from transformers import AutoConfig, GenerationConfig, PreTrainedConfig
 
 TESTDATA = Path(__file__).parent / "testdata"
 
 
-def _real_config() -> AutoConfig:
+def _real_config() -> PreTrainedConfig:
     return AutoConfig.from_pretrained(str(TESTDATA / "config.json"))
 
 

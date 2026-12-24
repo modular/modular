@@ -114,6 +114,7 @@ from max.gpu.primitives.grid_controls import (
 )
 from max.gpu.sync import barrier
 from std.math import ceildiv, fma, rsqrt
+from std.os import abort
 from std.memory import unsafe_stack_allocation
 from std.utils.static_tuple import StaticTuple
 from layout import Idx, TensorEngine, TensorLayout, TileTensor, row_major
@@ -121,7 +122,7 @@ from state_space.mamba2_replay_fold import _layer_pointer
 
 
 comptime _SharedF32 = Pointer[
-    Float32, MutUntrackedOrigin, address_space=.shared
+    Float32, MutUnsafeUntrackedOrigin, address_space=.shared
 ]
 
 
@@ -187,8 +188,8 @@ def _gated_delta_token_step[
     # TODO(bez): fold this inline sumsq block into `_gated_delta_norms`
     # next, so the decode and verify steps cannot drift apart.
     var tid = thread_idx.x
-    q_raw_s[tid] = q_value
-    k_raw_s[tid] = k_value
+    q_raw_s.unsafe_offset(tid)[] = q_value
+    k_raw_s.unsafe_offset(tid)[] = k_value
 
     comptime NUM_WARPS = ceildiv(KEY_HEAD_DIM, WARP_SIZE)
     # A head narrower than a warp leaves lanes unlaunched, which must not
@@ -201,14 +202,14 @@ def _gated_delta_token_step[
         k_value * k_value
     )
     if lane_id() == 0:
-        q_warp_sumsq_s[warp_id()] = warp_q_sum
-        k_warp_sumsq_s[warp_id()] = warp_k_sum
+        q_warp_sumsq_s.unsafe_offset(warp_id())[] = warp_q_sum
+        k_warp_sumsq_s.unsafe_offset(warp_id())[] = warp_k_sum
     barrier()
     var q_squared_sum = Float32(0.0)
     var key_squared_sum = Float32(0.0)
     comptime for w in range(NUM_WARPS):
-        q_squared_sum = q_squared_sum + q_warp_sumsq_s[w]
-        key_squared_sum = key_squared_sum + k_warp_sumsq_s[w]
+        q_squared_sum = q_squared_sum + q_warp_sumsq_s.unsafe_offset(w)[]
+        key_squared_sum = key_squared_sum + k_warp_sumsq_s.unsafe_offset(w)[]
     # Fold the 1/sqrt(KD) query scale into the query inverse-norm scalar.
     var query_scale = Float32(1.0) / std.math.sqrt(Float32(KEY_HEAD_DIM))
     var query_factor = rsqrt(q_squared_sum + Float32(1e-6)) * query_scale
@@ -220,7 +221,7 @@ def _gated_delta_token_step[
     var kv_raw = Float32(0.0)
     comptime for kd in range(KEY_HEAD_DIM):
         state_col[kd] = state_col[kd] * decay_value
-        kv_raw = kv_raw + state_col[kd] * Float32(k_raw_s[kd])
+        kv_raw = kv_raw + state_col[kd] * Float32(k_raw_s.unsafe_offset(kd)[])
 
     # Step 3: k_normalised[k]·delta = k_raw[k] · (key_inv_norm·delta).
     key_update_factor = (
@@ -232,9 +233,11 @@ def _gated_delta_token_step[
     var out_raw = Float32(0.0)
     comptime for kd in range(KEY_HEAD_DIM):
         state_col[kd] = fma(
-            Float32(k_raw_s[kd]), key_update_factor, state_col[kd]
+            Float32(k_raw_s.unsafe_offset(kd)[]),
+            key_update_factor,
+            state_col[kd],
         )
-        out_raw = out_raw + state_col[kd] * Float32(q_raw_s[kd])
+        out_raw = out_raw + state_col[kd] * Float32(q_raw_s.unsafe_offset(kd)[])
 
     # WAR: all reads of q_raw_s/k_raw_s must finish before the next token's
     # cooperative load overwrites them.
@@ -247,12 +250,34 @@ def _gated_delta_token_step[
 # ===----------------------------------------------------------------------=== #
 
 
-# Without a declared block size, the AMD backend assumes 1024 threads and
-# spills the 128-float state column to scratch.
-@__llvm_metadata(
-    MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(VALUE_HEAD_DIM))
-)
-def gated_delta_recurrence_fwd_gpu[
+comptime _I32Ptr = ImmPointer[Scalar[DType.int32], ImmAnyOrigin]
+"""Device pointer to `[batch_size, C]` int32 checkpoint tokens."""
+comptime _U32Ptr = ImmPointer[Scalar[DType.uint32], ImmAnyOrigin]
+"""Device pointer to `[batch_size, C]` uint32 checkpoint rows."""
+
+
+@always_inline
+def _checkpoint_tokens_ok(
+    tokens: _I32Ptr, row: Int, slots: Int, length: Int
+) -> Bool:
+    """Returns whether row `row`'s checkpoint tokens are well formed: each
+    used slot `0 < t < length` and after the previous one, unused slots
+    (-1) last."""
+    var prev = 0
+    var ended = False
+    for c in range(slots):
+        var t = Int(tokens.unsafe_load(row * slots + c))
+        if t == -1:
+            ended = True
+            continue
+        if ended or t <= prev or t >= length:
+            return False
+        prev = t
+    return True
+
+
+@always_inline
+def _gated_delta_recurrence_fwd_body[
     work_dtype: DType,  # for qkv/decay/beta/recurrence_output (fp32)
     state_dtype: DType,  # for the recurrent_state pool (bf16)
     KEY_HEAD_DIM: Int,  # key_head_dim, compile-time (e.g. 128 for Qwen3.5)
@@ -265,34 +290,45 @@ def gated_delta_recurrence_fwd_gpu[
     slot_idx_LT: TensorLayout,
     input_row_offsets_LT: TensorLayout,
     Engine: TensorEngine,
+    CHECKPOINT: Bool,
 ](
     batch_size: Int32,
     num_value_heads: Int32,  # nv
     num_key_heads: Int32,  # nk; heads_expansion_ratio = nv / nk
     key_dim: Int32,  # num_key_heads * key_head_dim
     recurrence_output: TileTensor[
-        work_dtype, recurrence_output_LT, MutUntrackedOrigin, Engine=Engine
+        work_dtype,
+        recurrence_output_LT,
+        MutUnsafeUntrackedOrigin,
+        Engine=Engine,
     ],
     recurrent_state: TileTensor[
-        state_dtype, recurrent_state_LT, MutUntrackedOrigin, Engine=Engine
+        state_dtype, recurrent_state_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     slot_idx: TileTensor[
-        .uint32, slot_idx_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, slot_idx_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     qkv_conv_output: TileTensor[
-        work_dtype, qkv_conv_output_LT, ImmUntrackedOrigin, Engine=Engine
+        work_dtype, qkv_conv_output_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     decay_per_token: TileTensor[
-        work_dtype, decay_per_token_LT, ImmUntrackedOrigin, Engine=Engine
+        work_dtype, decay_per_token_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     beta_per_token: TileTensor[
-        work_dtype, beta_per_token_LT, ImmUntrackedOrigin, Engine=Engine
+        work_dtype, beta_per_token_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     input_row_offsets: TileTensor[
-        .uint32, input_row_offsets_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, input_row_offsets_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
+    checkpoint_slots: Int32,
+    checkpoint_rows: Optional[_U32Ptr],
+    checkpoint_tokens: Optional[_I32Ptr],
 ):
-    """GPU kernel: slot-indexed gated delta rule recurrence, one CTA per head.
+    """The body of `gated_delta_recurrence_fwd_gpu` and
+    `gated_delta_recurrence_fwd_checkpoint_gpu`; the checkpoint operands are
+    read only under `CHECKPOINT`.
+
+    GPU kernel: slot-indexed gated delta rule recurrence, one CTA per head.
 
     One CTA owns one (batch_item, value_head); thread `tid == vd_element` owns
     the KD-element state column ``recurrent_state[slot, value_head, :, tid]`` in
@@ -321,6 +357,7 @@ def gated_delta_recurrence_fwd_gpu[
         input_row_offsets_LT: `TensorLayout` for
             `input_row_offsets`.
         Engine: Engine shared by all tile operands.
+        CHECKPOINT: Whether to write the checkpoint states.
 
     Args:
         batch_size: Number of sequences in the ragged batch.
@@ -349,6 +386,11 @@ def gated_delta_recurrence_fwd_gpu[
         input_row_offsets: Ragged offsets of shape `[batch_size + 1]`;
             sequence `b` spans flat indices
             `[input_row_offsets[b], input_row_offsets[b+1])`.
+        checkpoint_slots: Checkpoints a row can take, `C`.
+        checkpoint_rows: `[batch_size, C]` pool rows that take them;
+            read only under `CHECKPOINT`.
+        checkpoint_tokens: `[batch_size, C]` token offsets, -1 for none;
+            read only under `CHECKPOINT`.
     """
     var _num_value_heads = Int(num_value_heads)
     var _key_dim = Int(key_dim)
@@ -366,6 +408,44 @@ def gated_delta_recurrence_fwd_gpu[
     if batch_item_idx >= Int(batch_size):
         return
 
+    var _checkpoint_slots = Int(checkpoint_slots)
+    var checkpoint_index = 0
+    var checkpoint_next = -1
+    comptime if CHECKPOINT:
+        var length = Int(input_row_offsets[batch_item_idx + 1]) - Int(
+            input_row_offsets[batch_item_idx]
+        )
+        # Every head of the row checks it, so no requested checkpoint goes
+        # unwritten silently, whichever block runs first.
+        if not _checkpoint_tokens_ok(
+            checkpoint_tokens.value(),
+            batch_item_idx,
+            _checkpoint_slots,
+            length,
+        ):
+            if thread_idx.x == 0:
+                print(
+                    "gated_delta_recurrence_fwd: row ",
+                    batch_item_idx,
+                    " of ",
+                    length,
+                    (
+                        " tokens asks for a checkpoint outside it, or out"
+                        " of order; first t = "
+                    ),
+                    checkpoint_tokens.value().unsafe_load(
+                        batch_item_idx * _checkpoint_slots
+                    ),
+                    sep="",
+                )
+            abort()
+        if _checkpoint_slots > 0:
+            checkpoint_next = Int(
+                checkpoint_tokens.value().unsafe_load(
+                    batch_item_idx * _checkpoint_slots
+                )
+            )
+
     # GQA: map value head to key head.
     var key_head_idx = value_head_idx // (
         _num_value_heads // Int(num_key_heads)
@@ -378,23 +458,23 @@ def gated_delta_recurrence_fwd_gpu[
     @__address_space(.shared)
     var q_raw_s_storage = Array[Float32, KEY_HEAD_DIM](uninitialized=True)
     var q_raw_s = q_raw_s_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     @__address_space(.shared)
     var k_raw_s_storage = Array[Float32, KEY_HEAD_DIM](uninitialized=True)
     var k_raw_s = k_raw_s_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     comptime NUM_WARPS = ceildiv(KEY_HEAD_DIM, WARP_SIZE)
     @__address_space(.shared)
     var q_warp_sumsq_s_storage = Array[Float32, NUM_WARPS](uninitialized=True)
     var q_warp_sumsq_s = q_warp_sumsq_s_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     @__address_space(.shared)
     var k_warp_sumsq_s_storage = Array[Float32, NUM_WARPS](uninitialized=True)
     var k_warp_sumsq_s = k_warp_sumsq_s_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
 
     # ── Load this thread's KD-element state column from pool[slot, ...] ──────
@@ -440,6 +520,32 @@ def gated_delta_recurrence_fwd_gpu[
             (flat_token_idx, value_head_idx * VALUE_HEAD_DIM + tid),
             Scalar[work_dtype](output_value),
         )
+        comptime if CHECKPOINT:
+            # The state after the row's first `t` tokens, rounded to the
+            # pool dtype as the final write below rounds it.
+            if flat_token_idx + 1 - sequence_start_flat_idx == checkpoint_next:
+                var checkpoint_row = Int(
+                    checkpoint_rows.value().unsafe_load(
+                        batch_item_idx * _checkpoint_slots + checkpoint_index
+                    )
+                )
+                # The walk goes on from what a call resumed from the
+                # checkpoint loads, so it reproduces a call cut here.
+                comptime for kd in range(KEY_HEAD_DIM):
+                    var stored = Scalar[state_dtype](state_col[kd])
+                    recurrent_state.store(
+                        (checkpoint_row, value_head_idx, kd, tid), stored
+                    )
+                    state_col[kd] = Float32(stored)
+                checkpoint_index += 1
+                checkpoint_next = -1
+                if checkpoint_index < _checkpoint_slots:
+                    checkpoint_next = Int(
+                        checkpoint_tokens.value().unsafe_load(
+                            batch_item_idx * _checkpoint_slots
+                            + checkpoint_index
+                        )
+                    )
 
     # ── Write final state column back into pool[slot, ...] ──────────────────
     # Reread the slot, so the compiler cannot reuse the load-time address of
@@ -452,6 +558,185 @@ def gated_delta_recurrence_fwd_gpu[
         )
 
     pdl_exit()
+
+
+# Without a declared block size, the AMD backend assumes 1024 threads and
+# spills the 128-float state column to scratch.
+@__llvm_metadata(
+    MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(VALUE_HEAD_DIM))
+)
+def gated_delta_recurrence_fwd_gpu[
+    work_dtype: DType,
+    state_dtype: DType,
+    KEY_HEAD_DIM: Int,
+    VALUE_HEAD_DIM: Int,
+    recurrence_output_LT: TensorLayout,
+    qkv_conv_output_LT: TensorLayout,
+    decay_per_token_LT: TensorLayout,
+    beta_per_token_LT: TensorLayout,
+    recurrent_state_LT: TensorLayout,
+    slot_idx_LT: TensorLayout,
+    input_row_offsets_LT: TensorLayout,
+    Engine: TensorEngine,
+](
+    batch_size: Int32,
+    num_value_heads: Int32,
+    num_key_heads: Int32,
+    key_dim: Int32,
+    recurrence_output: TileTensor[
+        work_dtype,
+        recurrence_output_LT,
+        MutUnsafeUntrackedOrigin,
+        Engine=Engine,
+    ],
+    recurrent_state: TileTensor[
+        state_dtype, recurrent_state_LT, MutUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    slot_idx: TileTensor[
+        .uint32, slot_idx_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    qkv_conv_output: TileTensor[
+        work_dtype, qkv_conv_output_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    decay_per_token: TileTensor[
+        work_dtype, decay_per_token_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    beta_per_token: TileTensor[
+        work_dtype, beta_per_token_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    input_row_offsets: TileTensor[
+        .uint32, input_row_offsets_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
+    ],
+):
+    """GPU kernel: slot-indexed gated delta rule recurrence, one CTA per
+    `(batch_item, value_head)`; see `_gated_delta_recurrence_fwd_body`."""
+    _gated_delta_recurrence_fwd_body[
+        work_dtype,
+        state_dtype,
+        KEY_HEAD_DIM,
+        VALUE_HEAD_DIM,
+        recurrence_output_LT,
+        qkv_conv_output_LT,
+        decay_per_token_LT,
+        beta_per_token_LT,
+        recurrent_state_LT,
+        slot_idx_LT,
+        input_row_offsets_LT,
+        Engine,
+        False,
+    ](
+        batch_size,
+        num_value_heads,
+        num_key_heads,
+        key_dim,
+        recurrence_output,
+        recurrent_state,
+        slot_idx,
+        qkv_conv_output,
+        decay_per_token,
+        beta_per_token,
+        input_row_offsets,
+        0,
+        None,
+        None,
+    )
+
+
+# Without a declared block size, the AMD backend assumes 1024 threads and
+# spills the 128-float state column to scratch.
+@__llvm_metadata(
+    MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(VALUE_HEAD_DIM))
+)
+def gated_delta_recurrence_fwd_checkpoint_gpu[
+    work_dtype: DType,
+    state_dtype: DType,
+    KEY_HEAD_DIM: Int,
+    VALUE_HEAD_DIM: Int,
+    recurrence_output_LT: TensorLayout,
+    qkv_conv_output_LT: TensorLayout,
+    decay_per_token_LT: TensorLayout,
+    beta_per_token_LT: TensorLayout,
+    recurrent_state_LT: TensorLayout,
+    slot_idx_LT: TensorLayout,
+    input_row_offsets_LT: TensorLayout,
+    Engine: TensorEngine,
+](
+    batch_size: Int32,
+    num_value_heads: Int32,
+    num_key_heads: Int32,
+    key_dim: Int32,
+    recurrence_output: TileTensor[
+        work_dtype,
+        recurrence_output_LT,
+        MutUnsafeUntrackedOrigin,
+        Engine=Engine,
+    ],
+    recurrent_state: TileTensor[
+        state_dtype, recurrent_state_LT, MutUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    slot_idx: TileTensor[
+        .uint32, slot_idx_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    qkv_conv_output: TileTensor[
+        work_dtype, qkv_conv_output_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    decay_per_token: TileTensor[
+        work_dtype, decay_per_token_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    beta_per_token: TileTensor[
+        work_dtype, beta_per_token_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    input_row_offsets: TileTensor[
+        .uint32, input_row_offsets_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    checkpoint_slots: Int32,
+    checkpoint_rows: _U32Ptr,
+    checkpoint_tokens: _I32Ptr,
+):
+    """`gated_delta_recurrence_fwd_gpu` that also writes checkpoint states.
+
+    For each of row b's `checkpoint_slots` slots c with `t =
+    checkpoint_tokens[b, c]` not -1, pool slot `checkpoint_rows[b, c]` gets
+    the row's state after its first `t` tokens in this call, rounded to the
+    pool dtype as the final state is: what a call that ended at `t` would
+    leave. Used slots come first, in ascending `t`, each `0 < t < len_b`;
+    the kernel traps otherwise. The walk goes on from the rounded state, so
+    past a checkpoint the outputs and the row's final state are those of a
+    call cut there and resumed from it; before it, and for rows that take
+    none, they are `gated_delta_recurrence_fwd_gpu`'s. A checkpoint slot
+    must be no row's `slot_idx` slot, nor another checkpoint's slot. Both
+    operands are `[batch_size, checkpoint_slots]`, dense.
+    """
+    _gated_delta_recurrence_fwd_body[
+        work_dtype,
+        state_dtype,
+        KEY_HEAD_DIM,
+        VALUE_HEAD_DIM,
+        recurrence_output_LT,
+        qkv_conv_output_LT,
+        decay_per_token_LT,
+        beta_per_token_LT,
+        recurrent_state_LT,
+        slot_idx_LT,
+        input_row_offsets_LT,
+        Engine,
+        True,
+    ](
+        batch_size,
+        num_value_heads,
+        num_key_heads,
+        key_dim,
+        recurrence_output,
+        recurrent_state,
+        slot_idx,
+        qkv_conv_output,
+        decay_per_token,
+        beta_per_token,
+        input_row_offsets,
+        checkpoint_slots,
+        checkpoint_rows,
+        checkpoint_tokens,
+    )
 
 
 # ===----------------------------------------------------------------------=== #
@@ -539,29 +824,34 @@ def gated_delta_recurrence_verify_ring_gpu[
     key_dim: Int32,
     num_draft_tokens: Int32,
     recurrence_output: TileTensor[
-        work_dtype, recurrence_output_LT, MutUntrackedOrigin, Engine=Engine
+        work_dtype,
+        recurrence_output_LT,
+        MutUnsafeUntrackedOrigin,
+        Engine=Engine,
     ],
     recurrent_state: TileTensor[
-        state_dtype, recurrent_state_LT, MutUntrackedOrigin, Engine=Engine
+        state_dtype, recurrent_state_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     slot_idx: TileTensor[
-        .uint32, slot_idx_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, slot_idx_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     qkv_conv_output: TileTensor[
-        work_dtype, qkv_conv_output_LT, ImmUntrackedOrigin, Engine=Engine
+        work_dtype, qkv_conv_output_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     decay_per_token: TileTensor[
-        work_dtype, decay_per_token_LT, ImmUntrackedOrigin, Engine=Engine
+        work_dtype, decay_per_token_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     beta_per_token: TileTensor[
-        work_dtype, beta_per_token_LT, ImmUntrackedOrigin, Engine=Engine
+        work_dtype, beta_per_token_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     input_row_offsets: TileTensor[
-        .uint32, input_row_offsets_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, input_row_offsets_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
-    ring: TileTensor[ring_dtype, ring_LT, MutUntrackedOrigin, Engine=Engine],
+    ring: TileTensor[
+        ring_dtype, ring_LT, MutUnsafeUntrackedOrigin, Engine=Engine
+    ],
     ring_slot_idx: TileTensor[
-        .uint32, ring_slot_idx_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, ring_slot_idx_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
 ):
     """GPU kernel: runs the gated delta recurrence over a verify window,
@@ -682,23 +972,23 @@ def gated_delta_recurrence_verify_ring_gpu[
     @__address_space(.shared)
     var q_raw_s_storage = Array[Float32, KEY_HEAD_DIM](uninitialized=True)
     var q_raw_s = q_raw_s_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     @__address_space(.shared)
     var k_raw_s_storage = Array[Float32, KEY_HEAD_DIM](uninitialized=True)
     var k_raw_s = k_raw_s_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     comptime NUM_WARPS = ceildiv(KEY_HEAD_DIM, WARP_SIZE)
     @__address_space(.shared)
     var q_warp_sumsq_s_storage = Array[Float32, NUM_WARPS](uninitialized=True)
     var q_warp_sumsq_s = q_warp_sumsq_s_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     @__address_space(.shared)
     var k_warp_sumsq_s_storage = Array[Float32, NUM_WARPS](uninitialized=True)
     var k_warp_sumsq_s = k_warp_sumsq_s_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
 
     var state_col = SIMD[.float32, KEY_HEAD_DIM](0.0)
@@ -842,8 +1132,8 @@ def _gated_delta_norms[
         in) and the key inverse norm.
     """
     var tid = thread_idx.x
-    q_raw_s[tid] = q_value
-    k_raw_s[tid] = k_value
+    q_raw_s.unsafe_offset(tid)[] = q_value
+    k_raw_s.unsafe_offset(tid)[] = k_value
 
     comptime NUM_WARPS = ceildiv(KEY_HEAD_DIM, WARP_SIZE)
     # A head narrower than a warp leaves lanes unlaunched, which must not
@@ -856,14 +1146,14 @@ def _gated_delta_norms[
         k_value * k_value
     )
     if lane_id() == 0:
-        q_warp_sumsq_s[warp_id()] = warp_q_sum
-        k_warp_sumsq_s[warp_id()] = warp_k_sum
+        q_warp_sumsq_s.unsafe_offset(warp_id())[] = warp_q_sum
+        k_warp_sumsq_s.unsafe_offset(warp_id())[] = warp_k_sum
     barrier()
     var q_squared_sum = Float32(0.0)
     var key_squared_sum = Float32(0.0)
     comptime for w in range(NUM_WARPS):
-        q_squared_sum = q_squared_sum + q_warp_sumsq_s[w]
-        key_squared_sum = key_squared_sum + k_warp_sumsq_s[w]
+        q_squared_sum = q_squared_sum + q_warp_sumsq_s.unsafe_offset(w)[]
+        key_squared_sum = key_squared_sum + k_warp_sumsq_s.unsafe_offset(w)[]
     # Fold the 1/sqrt(KD) query scale into the query inverse-norm scalar.
     var query_scale = Float32(1.0) / std.math.sqrt(Float32(KEY_HEAD_DIM))
     var query_factor = rsqrt(q_squared_sum + Float32(1e-6)) * query_scale
@@ -1012,29 +1302,34 @@ def gated_delta_recurrence_verify_ring_v2_gpu[
     key_dim: Int32,
     num_draft_tokens: Int32,
     recurrence_output: TileTensor[
-        work_dtype, recurrence_output_LT, MutUntrackedOrigin, Engine=Engine
+        work_dtype,
+        recurrence_output_LT,
+        MutUnsafeUntrackedOrigin,
+        Engine=Engine,
     ],
     recurrent_state: TileTensor[
-        state_dtype, recurrent_state_LT, MutUntrackedOrigin, Engine=Engine
+        state_dtype, recurrent_state_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     slot_idx: TileTensor[
-        .uint32, slot_idx_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, slot_idx_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     qkv_conv_output: TileTensor[
-        work_dtype, qkv_conv_output_LT, ImmUntrackedOrigin, Engine=Engine
+        work_dtype, qkv_conv_output_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     decay_per_token: TileTensor[
-        work_dtype, decay_per_token_LT, ImmUntrackedOrigin, Engine=Engine
+        work_dtype, decay_per_token_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     beta_per_token: TileTensor[
-        work_dtype, beta_per_token_LT, ImmUntrackedOrigin, Engine=Engine
+        work_dtype, beta_per_token_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     input_row_offsets: TileTensor[
-        .uint32, input_row_offsets_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, input_row_offsets_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
-    ring: TileTensor[ring_dtype, ring_LT, MutUntrackedOrigin, Engine=Engine],
+    ring: TileTensor[
+        ring_dtype, ring_LT, MutUnsafeUntrackedOrigin, Engine=Engine
+    ],
     ring_slot_idx: TileTensor[
-        .uint32, ring_slot_idx_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, ring_slot_idx_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
 ):
     """GPU kernel: the verify ring recurrence, restructured for occupancy.
@@ -1291,15 +1586,19 @@ def gated_delta_state_fold_gpu[
     num_value_heads: Int32,
     num_key_heads: Int32,
     recurrent_state: TileTensor[
-        state_dtype, recurrent_state_LT, MutUntrackedOrigin, Engine=Engine
+        state_dtype, recurrent_state_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
-    row_ids: TileTensor[.uint32, row_ids_LT, ImmUntrackedOrigin, Engine=Engine],
-    ring: TileTensor[ring_dtype, ring_LT, MutUntrackedOrigin, Engine=Engine],
+    row_ids: TileTensor[
+        .uint32, row_ids_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    ring: TileTensor[
+        ring_dtype, ring_LT, MutUnsafeUntrackedOrigin, Engine=Engine
+    ],
     ring_row_ids: TileTensor[
-        .uint32, ring_row_ids_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, ring_row_ids_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     num_accepted: TileTensor[
-        .uint32, num_accepted_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, num_accepted_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
 ):
     """GPU kernel: applies a verify's accepted records to the state pool.
@@ -1389,7 +1688,7 @@ def gated_delta_state_fold_gpu[
     var k_raw_s = k_raw_s_storage.unsafe_ptr()
     comptime for record_idx in range(RING_LEN):
         if record_idx < accepted:
-            k_raw_s[record_idx * KEY_HEAD_DIM + tid] = Float32(
+            k_raw_s.unsafe_offset(record_idx * KEY_HEAD_DIM + tid)[] = Float32(
                 ring.load[width=1]((ring_row, key_head_idx, record_idx, tid))
             )
     barrier()
@@ -1444,7 +1743,9 @@ def gated_delta_state_fold_gpu[
                 comptime for i in range(KEY_DIM_TILE):
                     state_tile[i] = fma(
                         Float32(
-                            k_raw_s[record_idx * KEY_HEAD_DIM + tile_base + i]
+                            k_raw_s.unsafe_offset(
+                                record_idx * KEY_HEAD_DIM + tile_base + i
+                            )[]
                         ),
                         update_factors[record_idx],
                         state_tile[i] * decays[record_idx],
@@ -1478,14 +1779,16 @@ def gated_delta_conv_replay_gpu[
         ImmPointer[Scalar[work_dtype], ImmAnyOrigin], NUM_LAYERS
     ],
     conv_pool: TileTensor[
-        state_dtype, conv_pool_LT, MutUntrackedOrigin, Engine=Engine
+        state_dtype, conv_pool_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
-    row_ids: TileTensor[.uint32, row_ids_LT, ImmUntrackedOrigin, Engine=Engine],
+    row_ids: TileTensor[
+        .uint32, row_ids_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
+    ],
     row_indices: TileTensor[
-        .uint32, row_indices_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, row_indices_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     replay_offsets: TileTensor[
-        .uint32, offsets_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, offsets_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
 ):
     """GPU kernel: lands every layer's conv window at the accepted length.

@@ -253,66 +253,6 @@ struct Codepoint(Comparable, ImplicitlyCopyable, Intable, Movable, Writable):
         else:
             return None
 
-    @deprecated("Use the Codepoint(string) constructor instead.")
-    @staticmethod
-    def ord(string: StringSpan[_]) raises -> Codepoint:
-        """Returns the `Codepoint` that represents the given single-character
-        string.
-
-        Given a string containing one character, return a `Codepoint`
-        representing the codepoint of that character. For example,
-        `Codepoint.ord("a")` returns the codepoint `97`. This is the inverse of
-        the `chr()` function.
-
-        This function is similar to the `ord()` free function, except that it
-        returns a `Codepoint` instead of an `Int`.
-
-        Args:
-            string: The input string, which must contain exactly one codepoint.
-
-        Returns:
-            A `Codepoint` representing the codepoint of the given character.
-
-        Raises:
-            Error: If `string` is empty or contains more than one codepoint.
-        """
-        return Codepoint(string)
-
-    @deprecated("Use the Codepoint(string) constructor instead.")
-    @staticmethod
-    def ord(string: StringLiteral[_]) -> Codepoint:
-        """Returns the `Codepoint` that represents the given single-character
-        string literal.
-
-        Given a string containing one character, return a `Codepoint`
-        representing the codepoint of that character. For example,
-        `Codepoint.ord("a")` returns the codepoint `97`. This is the inverse of
-        the `chr()` function.
-
-        This function is similar to the `ord()` free function, except that it
-        returns a `Codepoint` instead of an `Int`.
-
-        Args:
-            string: The input string, which must contain exactly one codepoint.
-
-        Returns:
-            A `Codepoint` representing the codepoint of the given character.
-
-        Constraints:
-            The literal must contain exactly one codepoint.
-            `Codepoint.ord("")` and `Codepoint.ord("ab")` fail to compile.
-        """
-        comptime literal = type_of(string)()
-        # TODO(MOCO-5221): Use a plain `comptime assert` once it is checked
-        # before the fold below. Until then the fold sits in a branch so bad
-        # input never reaches it.
-        comptime if literal.count_codepoints() == 1:
-            return comptime (Codepoint(literal))
-        else:
-            comptime assert (
-                False
-            ), "ord() expects a string literal containing exactly one character"
-
     # TODO: add optimize_ascii and branchless optimization options like unsafe_write_utf8
     @staticmethod
     def unsafe_decode_utf8_codepoint(

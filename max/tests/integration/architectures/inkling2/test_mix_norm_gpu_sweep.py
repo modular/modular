@@ -31,6 +31,27 @@ _CASES: list[tuple[int, int, int, DType]] = [
     (4608, 1, 1, DType.bfloat16),
     (4608, 1, 4, DType.float32),
     (100, 5, 4, DType.bfloat16),
+    # 2-3 blocks at >= 256 tokens take the native-staging, two-CTA fast path
+    # when hidden is not a multiple of 8; 255 tokens and a hidden past the
+    # narrow CTA fall back.
+    (100, 256, 2, DType.bfloat16),
+    (100, 256, 3, DType.float32),
+    (4608, 255, 3, DType.bfloat16),
+    (6000, 256, 3, DType.bfloat16),
+    # The shared-memory path: a persistent grid (more tokens than two CTAs
+    # per SM, with a ragged last round), one CTA per token, a hidden short of
+    # the CTA's 4608, and each partial dtype.
+    (4608, 256, 2, DType.float32),
+    (4608, 256, 3, DType.bfloat16),
+    (4608, 700, 1, DType.float32),
+    (4608, 1024, 1, DType.bfloat16),
+    (4608, 700, 4, DType.bfloat16),
+    (4608, 301, 2, DType.float32),
+    (4608, 301, 6, DType.float32),
+    (4608, 301, 8, DType.float32),
+    (4608, 5, 8, DType.bfloat16),
+    (4600, 700, 3, DType.float32),
+    (1000, 700, 5, DType.bfloat16),
 ]
 
 _KEYS: tuple[MixNormKey, ...] = (

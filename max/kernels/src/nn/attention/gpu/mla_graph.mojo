@@ -877,26 +877,29 @@ def _fused_rope_rmsnorm_quantization_body[
         mut=True,
         out_rope_dtype,
         QRopeOutputLayoutType,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         Engine=QRopeOutputEngine,
     ],
     q_rope: TileTensor[
-        dtype, QRopeLayoutType, ImmUntrackedOrigin, Engine=QRopeEngine
+        dtype, QRopeLayoutType, ImmUnsafeUntrackedOrigin, Engine=QRopeEngine
     ],
     input_row_offsets: TileTensor[
         .uint32,
         InputRowOffsetsLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputRowOffsetsEngine,
     ],
     freqs_cis: TileTensor[
         freq_dtype,
         FreqsCisLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=FreqsCisEngine,
     ],
     gamma: TileTensor[
-        gamma_dtype, GammaLayoutType, ImmUntrackedOrigin, Engine=GammaEngine
+        gamma_dtype,
+        GammaLayoutType,
+        ImmUnsafeUntrackedOrigin,
+        Engine=GammaEngine,
     ],
     k_cache: cache_t,
     epsilon: Float32,
@@ -926,11 +929,15 @@ def _fused_rope_rmsnorm_quantization_body[
 
     # Evidence asserts for TileTensor load/store Coord constraints.
     comptime assert (
-        TileTensor[freq_dtype, FreqsCisLayoutType, ImmUntrackedOrigin].flat_rank
+        TileTensor[
+            freq_dtype, FreqsCisLayoutType, ImmUnsafeUntrackedOrigin
+        ].flat_rank
         >= 2
     )
     comptime assert (
-        TileTensor[gamma_dtype, GammaLayoutType, ImmUntrackedOrigin].flat_rank
+        TileTensor[
+            gamma_dtype, GammaLayoutType, ImmUnsafeUntrackedOrigin
+        ].flat_rank
         >= 1
     )
 
@@ -1126,26 +1133,29 @@ def fused_rope_rmsnorm_quantization_kernel[
         mut=True,
         out_rope_dtype,
         QRopeOutputLayoutType,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         Engine=QRopeOutputEngine,
     ],
     q_rope: TileTensor[
-        dtype, QRopeLayoutType, ImmUntrackedOrigin, Engine=QRopeEngine
+        dtype, QRopeLayoutType, ImmUnsafeUntrackedOrigin, Engine=QRopeEngine
     ],
     input_row_offsets: TileTensor[
         .uint32,
         InputRowOffsetsLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputRowOffsetsEngine,
     ],
     freqs_cis: TileTensor[
         freq_dtype,
         FreqsCisLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=FreqsCisEngine,
     ],
     gamma: TileTensor[
-        gamma_dtype, GammaLayoutType, ImmUntrackedOrigin, Engine=GammaEngine
+        gamma_dtype,
+        GammaLayoutType,
+        ImmUnsafeUntrackedOrigin,
+        Engine=GammaEngine,
     ],
     k_cache: cache_t,
     epsilon: Float32,
@@ -1280,26 +1290,29 @@ def _fused_rope_rmsnorm_quantization_cp_kernel[
         mut=True,
         out_rope_dtype,
         QRopeOutputLayoutType,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         Engine=QRopeOutputEngine,
     ],
     q_rope: TileTensor[
-        dtype, QRopeLayoutType, ImmUntrackedOrigin, Engine=QRopeEngine
+        dtype, QRopeLayoutType, ImmUnsafeUntrackedOrigin, Engine=QRopeEngine
     ],
     input_row_offsets: TileTensor[
         .uint32,
         InputRowOffsetsLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputRowOffsetsEngine,
     ],
     freqs_cis: TileTensor[
         freq_dtype,
         FreqsCisLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=FreqsCisEngine,
     ],
     gamma: TileTensor[
-        gamma_dtype, GammaLayoutType, ImmUntrackedOrigin, Engine=GammaEngine
+        gamma_dtype,
+        GammaLayoutType,
+        ImmUnsafeUntrackedOrigin,
+        Engine=GammaEngine,
     ],
     k_cache: cache_t,
     epsilon: Float32,
@@ -1914,29 +1927,34 @@ def mla_absorb_q_rope_rmsnorm_kernel[
         mut=True,
         out_rope_dtype,
         QRopeOutputLayoutType,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         Engine=QRopeOutputEngine,
     ],
     q_rope: TileTensor[
-        dtype, QRopeLayoutType, ImmUntrackedOrigin, Engine=QRopeEngine
+        dtype, QRopeLayoutType, ImmUnsafeUntrackedOrigin, Engine=QRopeEngine
     ],
     input_row_offsets: TileTensor[
         .uint32,
         InputRowOffsetsLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputRowOffsetsEngine,
     ],
     freqs_cis: TileTensor[
         freq_dtype,
         FreqsCisLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=FreqsCisEngine,
     ],
     gamma: TileTensor[
-        gamma_dtype, GammaLayoutType, ImmUntrackedOrigin, Engine=GammaEngine
+        gamma_dtype,
+        GammaLayoutType,
+        ImmUnsafeUntrackedOrigin,
+        Engine=GammaEngine,
     ],
-    q: TileTensor[dtype, QLayoutType, ImmUntrackedOrigin, Engine=QEngine],
-    w_uk: TileTensor[dtype, WLayoutType, ImmUntrackedOrigin, Engine=WEngine],
+    q: TileTensor[dtype, QLayoutType, ImmUnsafeUntrackedOrigin, Engine=QEngine],
+    w_uk: TileTensor[
+        dtype, WLayoutType, ImmUnsafeUntrackedOrigin, Engine=WEngine
+    ],
     k_cache: cache_t,
     epsilon: Float32,
     ssmax_log: SsmaxPtrType,
@@ -2929,10 +2947,10 @@ def _amd_sparse_mla_gather_kv_rows[
             vec_off
         )
 
-        var encoded = d_indices[slot]
+        var encoded = d_indices.unsafe_offset(slot)[]
         var topk_len = indices_stride_i
         comptime if has_topk_lengths:
-            topk_len = Int(topk_lengths[batch_idx])
+            topk_len = Int(topk_lengths.unsafe_offset(batch_idx)[])
         if col < topk_len and encoded >= 0:
             var virtual_row = Int(k_cache.get_tma_row(encoded))
             var src = blocks_base.unsafe_offset(
@@ -2984,7 +3002,9 @@ def _amd_sparse_mla_gather_kv_rows_and_lengths[
         var stride = Int(indices_stride)
         var topk_len = stride
         comptime if has_topk_lengths:
-            topk_len = min(max(Int(topk_lengths[batch_idx]), 0), stride)
+            topk_len = min(
+                max(Int(topk_lengths.unsafe_offset(batch_idx)[]), 0), stride
+            )
         # Decode reads one new token per sequence, so it sees the cached
         # keys plus itself.
         var visible = k_cache.cache_length(batch_idx) + 1
@@ -2996,7 +3016,7 @@ def _amd_sparse_mla_gather_kv_rows_and_lengths[
             Int(selection_lag),
             topk_len,
         )
-        valid_lengths[batch_idx] = UInt32(
+        valid_lengths.unsafe_offset(batch_idx)[] = UInt32(
             min(topk_len, max(visible - Int(selection_lag), 0))
         )
 
@@ -3039,7 +3059,7 @@ def _amd_sparse_mla_row_valid_lengths[
     var row = block_idx.x
     if row == 0:
         for i in range(thread_idx.x, Int(zero_row_bytes), BLOCK_SIZE):
-            zero_row[i] = 0
+            zero_row.unsafe_offset(i)[] = 0
     var base = row * Int(indices_stride)
 
     # Strided scan: thread `t` examines columns `t, t+BLK, t+2*BLK, ...`
@@ -3048,7 +3068,7 @@ def _amd_sparse_mla_row_valid_lengths[
     var stride = Int(indices_stride)
     var local_length = stride
     for col in range(tid, stride, BLOCK_SIZE):
-        if d_indices[base + col] < 0:
+        if d_indices.unsafe_offset(base + col)[] < 0:
             local_length = col
             break
 
@@ -3062,8 +3082,12 @@ def _amd_sparse_mla_row_valid_lengths[
     )[0]
 
     if tid == 0:
-        var topk_len = min(max(Int(topk_lengths[row]), 0), stride)
-        valid_lengths[row] = UInt32(min(Int(block_min), topk_len))
+        var topk_len = min(
+            max(Int(topk_lengths.unsafe_offset(row)[]), 0), stride
+        )
+        valid_lengths.unsafe_offset(row)[] = UInt32(
+            min(Int(block_min), topk_len)
+        )
 
 
 @__name("amd_sparse_mla_compact_indices")
@@ -3106,11 +3130,11 @@ def _amd_sparse_mla_compact_indices[
     # be zero before any partition runs; the compaction launch precedes it.
     if row == 0:
         for i in range(thread_idx.x, Int(zero_row_bytes), BLOCK_SIZE):
-            zero_row[i] = 0
+            zero_row.unsafe_offset(i)[] = 0
     var stride = Int(indices_stride)
     var base = row * stride
     var tid = thread_idx.x
-    var scan_len = min(max(Int(topk_lengths[row]), 0), stride)
+    var scan_len = min(max(Int(topk_lengths.unsafe_offset(row)[]), 0), stride)
 
     # Each thread owns one contiguous run of the row, so a single block scan
     # places every index. Scanning BLOCK_SIZE-wide chunks instead costs two
@@ -3132,9 +3156,9 @@ def _amd_sparse_mla_compact_indices[
             dst += 1
 
     for col in range(Int(written) + tid, stride, BLOCK_SIZE):
-        compact_indices[base + col] = -1
+        compact_indices.unsafe_offset(base + col)[] = -1
     if tid == 0:
-        valid_lengths[row] = UInt32(written)
+        valid_lengths.unsafe_offset(row)[] = UInt32(written)
 
 
 # At most MI355X's `grid.z` extent (`MAX_GRID_DIM_Z`, 65536). The decode and
@@ -3361,7 +3385,7 @@ def mla_decode_branch_fp8[
     indices_stride: Int = 0,
     topk_lengths: TopkLengthsPtrType = null_pointer[TopkLengthsPtrType](),
     attn_sink_ptr: AttnSinkPtrType = null_pointer[AttnSinkPtrType](),
-    extra_k: OptionalReg[collection_t.CacheType] = None,
+    extra_k: Optional[collection_t.CacheType] = None,
     extra_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
     extra_indices_stride: Int = 0,
     extra_topk_lengths: TopkLengthsPtrType = unread_pointer[
@@ -4574,7 +4598,7 @@ def mla_prefill_decode_graph_fp8[
     indices_stride: Int = 0,
     topk_lengths: TopkLengthsPtrType = null_pointer[TopkLengthsPtrType](),
     attn_sink_ptr: AttnSinkPtrType = null_pointer[AttnSinkPtrType](),
-    extra_k: OptionalReg[collection_t.CacheType] = None,
+    extra_k: Optional[collection_t.CacheType] = None,
     extra_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
     extra_indices_stride: Int = 0,
     extra_topk_lengths: TopkLengthsPtrType = unread_pointer[
@@ -5822,7 +5846,9 @@ def mla_decode_branch_bf16[
 
     # One self-call per view, so each view's kernel geometry and split-K
     # count follow its own max query length; refused splits stay whole.
-    comptime if allow_split and ctx.target.is_nvidia_gpu():
+    comptime if allow_split and (
+        ctx.target.is_nvidia_gpu() or ctx.target.is_amd_gpu()
+    ):
         if case .some(split) = mixed_split:
             if (
                 is_packed(q)
@@ -6556,9 +6582,9 @@ def _mla_split_dispatch_triple_kernel(
 ):
     """Writes one view's dispatch triple: its own rows and max query length,
     then the batch's third element, which this route does not read."""
-    dst[0] = Int64(rows)
-    dst[1] = Int64(max_q_len)
-    dst[2] = src[2]
+    dst[] = Int64(rows)
+    dst.unsafe_offset(1)[] = Int64(max_q_len)
+    dst.unsafe_offset(2)[] = src.unsafe_offset(2)[]
 
 
 def _mla_split_dispatch_args(
@@ -6746,7 +6772,9 @@ def _mla_split_row_lengths_kernel(
     """Writes each view row's last-token top-k length."""
     var b = global_idx.x
     if b < Int(rows):
-        dst[b] = token_lengths[Int(row_offsets[Int(first_row) + b + 1]) - 1]
+        dst.unsafe_offset(b)[] = token_lengths.unsafe_offset(
+            Int(row_offsets.unsafe_offset(Int(first_row) + b + 1)[]) - 1
+        )[]
 
 
 @inline(.always)

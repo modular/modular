@@ -42,7 +42,8 @@ from typing import Protocol, TypeVar, runtime_checkable
 
 import numpy as np
 import numpy.typing as npt
-from max.driver import DeviceSpec
+from max.driver import DeviceSpec, bfloat16_as_uint16_to_float32
+from max.dtype import DType
 from max.pipelines.context import (
     EOSTracker,
     InputError,
@@ -292,9 +293,15 @@ class _LogitsRecorder:
         # The last row predicts the next token whether the model returned
         # one row per sequence or one per prompt position. Copied here,
         # because the next step or graph replay reuses the buffer.
-        self.logits.append(
-            np.array(inputs.logits[-1, :].to_numpy(), dtype=np.float32)
-        )
+        row = inputs.logits[-1, :]
+        if row.dtype == DType.bfloat16:
+            # NumPy has no bfloat16; widening to float32 is exact.
+            values = bfloat16_as_uint16_to_float32(
+                row.view(DType.uint16).to_numpy()
+            )
+        else:
+            values = row.to_numpy()
+        self.logits.append(np.array(values, dtype=np.float32))
 
 
 # A pipeline that is not synchronous hands its pending forward's results to

@@ -41,9 +41,16 @@ from max.nn.common_layers.mlp import MLP
 from max.nn.common_layers.rotary_embedding import RotaryEmbedding
 from max.nn.kernels import cross_attention_ragged, rope_ragged
 from max.nn.kv_cache import KVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.sequential import ModuleList
-from max.pipelines.speculative.driver import gather_verify_or_tail
+from max.pipelines.lib.output_tail import (
+    LastRows,
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh, Replicated
 
@@ -238,7 +245,7 @@ class Gemma4AssistantDecoderLayer(Module[..., Tensor]):
         return h * self.layer_scalar
 
 
-class Gemma4AssistantModuleV3(Module[..., tuple[Tensor, ...]]):
+class Gemma4AssistantModuleV3(Module[..., TailOutputs]):
     """The Gemma4 Assistant (MTP draft) model, on ModuleV3.
 
     Takes token IDs and the target's hidden states, projects them into the
@@ -380,12 +387,11 @@ class Gemma4AssistantModuleV3(Module[..., tuple[Tensor, ...]]):
 
         Mirrors the graph arch's ColumnParallelLinear tied to
         ``draft_embed_tokens.weight``: a plain matmul plus the vocab
-        allgather, cast to float32. The draft applies no softcapping (the
-        graph arch passes none either).
+        allgather. The draft applies no softcapping (the graph arch passes
+        none either), so the logits keep the matmul's dtype.
         """
         outputs = h @ self.draft_embed_tokens.weight.T
-        outputs = F.allgather(outputs, tensor_axis=-1)
-        return outputs.cast(DType.float32)
+        return F.allgather(outputs, tensor_axis=-1)
 
     def forward(
         self,
@@ -393,16 +399,15 @@ class Gemma4AssistantModuleV3(Module[..., tuple[Tensor, ...]]):
         hidden_states: list[Tensor],
         target_sliding_kv: PagedCacheValues,
         target_global_kv: PagedCacheValues,
-        return_n_logits: Tensor,
-        input_row_offsets: list[Tensor],
+        logit_rows: LogitRowsArg | None,
+        input_row_offsets: Tensor,
         kv_input_row_offsets: list[Tensor],
         q_max_seq_len: Tensor,
         rope_cache_lengths: list[Tensor] | None = None,
         *,
-        return_logits: ReturnLogits,
-        return_hidden_states: ReturnHiddenStates,
-        verify_lengths: Tensor | None = None,
-    ) -> tuple[Tensor, ...]:
+        logit_row_kind: LogitRows,
+        taps: tuple[TapSpec, ...],
+    ) -> TailOutputs:
         """One draft pass over the query window.
 
         Args:
@@ -411,25 +416,29 @@ class Gemma4AssistantModuleV3(Module[..., tuple[Tensor, ...]]):
                 rows, one single-device tensor per device.
             target_sliding_kv: The target's sliding cache.
             target_global_kv: The target's full-attention cache.
-            return_n_logits: Per-request VARIABLE logit count (prefill).
-            input_row_offsets: Per-device query row offsets.
+            logit_rows: The flat rows to project under ``LogitRows.VERIFY``.
+                ``None`` under ``LogitRows.LAST``, whose rows derive from the
+                offsets.
+            input_row_offsets: The query row offsets, replicated over the
+                mesh.
             kv_input_row_offsets: Per-device merged-window row offsets —
                 the cache spans that window, not the query.
             q_max_seq_len: Longest query, for the cross-attention kernel.
             rope_cache_lengths: Per-device positions to advance RoPE by on
                 draft steps; None in prefill, where the cache lengths hold
                 the positions.
-            return_logits: ``VARIABLE`` in prefill, ``LAST_TOKEN`` in step.
-            return_hidden_states: ``ALL`` in prefill (the full window's
-                post-projection output), ``LAST_PER_DEVICE`` in step.
-            verify_lengths: Each row's verified draft count under a per-row
-                verify; ``None`` keeps the fixed tail gather.
+            logit_row_kind: ``VERIFY`` in prefill, ``LAST`` in step.
+            taps: The draft's hidden-state tap over its post-projection
+                output -- every row in prefill, each device's last row in
+                step.
 
         Returns:
-            ``(last_logits,)`` in step mode; in prefill mode
-            ``(last_logits, logits, offsets)`` followed by one per-device
-            hidden-state tensor, matching the graph arch's output layout
-            the adapters index positionally.
+            The logits at the derived rows and the declared tap, one
+            output each.
+
+        Raises:
+            ValueError: If a tap asks for the final norm, which the
+                assistant's head does not apply.
         """
         kv_by_type = [target_sliding_kv, target_global_kv]
         replicated = DeviceMapping.replicated(self.mesh)
@@ -437,7 +446,7 @@ class Gemma4AssistantModuleV3(Module[..., tuple[Tensor, ...]]):
         # The per-device hidden states and offsets arrive as single-device
         # tensors; rebuild each as one replicated distributed tensor.
         hidden = Tensor.from_shard_values(hidden_states, replicated)
-        offsets = Tensor.from_shard_values(input_row_offsets, replicated)
+        offsets = input_row_offsets
         kv_offsets = Tensor.from_shard_values(kv_input_row_offsets, replicated)
         rope_positions: Tensor | None = None
         if rope_cache_lengths is not None:
@@ -476,31 +485,20 @@ class Gemma4AssistantModuleV3(Module[..., tuple[Tensor, ...]]):
         # hidden state, not the logits' source.
         norm_h = self.norm(h)
 
-        # Last-token logits, always computed as the graph arch does.
-        last_h = F.gather(norm_h, offsets[1:] - 1, axis=0)
-        last_logits = self._tied_logits(last_h)
-
-        ret_val: tuple[Tensor, ...] = (last_logits,)
-
-        if return_logits == ReturnLogits.VARIABLE:
-            var_h, logit_offsets = gather_verify_or_tail(
-                norm_h,
-                offsets,
-                return_n_logits,
-                self.mesh,
-                verify_lengths,
-            )
-            ret_val += (self._tied_logits(var_h), logit_offsets)
+        if logit_row_kind is LogitRows.LAST:
+            assert logit_rows is None
+            logit_rows = LastRows(offsets)
+        assert logit_rows is not None
 
         # Hidden states: the 5376-dim post-projection output, feeding the
         # next MTP step.
         h_out = self.post_projection(norm_h)
-        if return_hidden_states == ReturnHiddenStates.ALL:
-            ret_val += tuple(h_out.local_shards)
-        elif return_hidden_states == ReturnHiddenStates.LAST_PER_DEVICE:
-            # h_out is replicated, so the gather runs on each device's own
-            # rows.
-            last_h_out = F.gather(h_out, offsets[1:] - 1, axis=0)
-            ret_val += tuple(last_h_out.local_shards)
-
-        return ret_val
+        # The logits come from the normed rows and the tap from the
+        # post-projection output, so the head adds no norm.
+        return unified_tail(
+            norm_h,
+            logit_rows,
+            TapRecorder(taps, final=h_out),
+            LogitsHead(norm=None, project=self._tied_logits),
+            input_row_offsets=offsets,
+        )

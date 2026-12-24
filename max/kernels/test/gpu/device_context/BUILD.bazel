@@ -6,9 +6,9 @@ package(default_visibility = ["//max:consumers"])
 exports_files([
     "test_buffer_copy_to_cross_device.mojo",
     "test_completion_flag.mojo",
-    "test_cuda_module.mojo",
     "test_enqueue_function_closure_encode.mojo",
     "test_hip_stream.mojo",
+    "test_native_module.mojo",
     "test_occupancy_max_active_blocks.mojo",
 ])
 
@@ -17,13 +17,28 @@ _APPLE_GPU_INCOMPATIBLE = select({
     "//conditions:default": [],
 })
 
+# They capture device graphs, which the HAL DeviceContext cannot yet (DRIV-309).
+_REQUIRES_DEVICE_GRAPHS = [
+    "test_device_graph_builder.mojo",
+]
+
 _GPU_MEMORY = {
     "test_device_context.mojo": "2",
     "test_device_context_cpu.mojo": "1",
 }
 
+# The dump tests dump only what the dump defines select.
+_EXTRA_COPTS = {
+    "test_dump_sass.mojo": [
+        "-D",
+        "DUMP_ACCEL=TRUE",
+        "-D",
+        "DUMP_ACCEL_FORMS=asm,cuda.ptxas_info",
+    ],
+}
+
 _EXTRA_MOJO_TEST_CONSTRAINTS = {
-    "test_cuda_module.mojo": ["//:nvidia_gpu"],
+    "test_native_module.mojo": _APPLE_GPU_INCOMPATIBLE,
     "test_dump_sass.mojo": ["//:nvidia_gpu"],
     "test_hip_stream.mojo": ["//:amd_gpu"],
     "test_function_attributes.mojo": _APPLE_GPU_INCOMPATIBLE,
@@ -40,11 +55,13 @@ _EXTRA_MOJO_TEST_CONSTRAINTS = {
         name = src + ".test",
         size = "large",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _EXTRA_COPTS.get(src, []),
         exec_properties = {
             "test.resources:gpu-memory": _GPU_MEMORY.get(src, "1.5"),
         },
-        tags = ["gpu"],
+        tags = ["gpu"] + (
+            ["requires-device-graphs"] if src in _REQUIRES_DEVICE_GRAPHS else []
+        ),
         target_compatible_with = ["//:has_gpu"] + _EXTRA_MOJO_TEST_CONSTRAINTS.get(src, []),
         deps = [
             "//max:internal_utils",
@@ -98,7 +115,10 @@ mojo_test(
         "//:h100_gpu": {"CUBIN_PATH": "$(execpath :vec_add_cubin_sm90)"},
         "//conditions:default": {"CUBIN_PATH": "$(execpath :vec_add_cubin_sm80)"},
     }),
-    tags = ["gpu"],
+    tags = [
+        "gpu",
+        "requires-device-graphs",
+    ],
     target_compatible_with = [
         "//:has_gpu",
         "//:nvidia_gpu",

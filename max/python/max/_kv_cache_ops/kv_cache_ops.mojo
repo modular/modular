@@ -80,11 +80,11 @@ def _make_int_list[n: Int](values: Array[Int, n]) -> PythonObject:
 
 def _get_ctx(
     device_context_ptr: PythonObject,
-) raises -> OpaquePointer[MutUntrackedOrigin]:
+) raises -> OpaquePointer[MutUnsafeUntrackedOrigin]:
     var addr = Int(py=device_context_ptr)
     if addr == 0:
         raise Error("Expected a non-null device context pointer.")
-    return OpaquePointer[MutUntrackedOrigin](unsafe_from_address=addr)
+    return OpaquePointer[MutUnsafeUntrackedOrigin](unsafe_from_address=addr)
 
 
 def mha_decode_num_partitions(

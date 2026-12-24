@@ -34,8 +34,7 @@ const EOS: u32 = 1;
 
 /// `encoding/tests/` of `deepseek-ai/DeepSeek-V4-Flash-0731` at revision
 /// `7872f01b1d1fe23eabc4c98b48bffcef5a386062`, copied unedited into
-/// `testdata/deepseek_v4/`, byte-identical to the vendored copy under
-/// `max/tests/integration/architectures/deepseekV4/testdata/`.
+/// `testdata/deepseek_v4/`.
 const VECTORS: [(&str, &str); 2] = [
     (
         include_str!("../testdata/deepseek_v4/test_input_1.json"),

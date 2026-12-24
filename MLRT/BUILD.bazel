@@ -816,10 +816,7 @@ mojo_shared_library(
     ],
     # The exports reach into HAL-specific DeviceContext internals, which only
     # exist when std's DeviceContext is the HAL implementation.
-    target_compatible_with = select({
-        "//:hal_device_context_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:hal_device_context_enabled"],
     # Not //max:max_mojo: that alias also names the non-HAL `max`, which
     # depends on Driver/DeviceContext, and Driver/DeviceContext selects this
     # library back under the HAL branch. No single configuration closes that
@@ -837,10 +834,7 @@ cc_import(
     name = "Driver/HALDeviceContextExports.cc",
     data = [":Driver/HALDeviceContextExports"],
     shared_library = ":Driver/HALDeviceContextExports",
-    target_compatible_with = select({
-        "//:hal_device_context_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:hal_device_context_enabled"],
     deps = [":Driver/MojoRuntimeBindings.cc"],
 )
 
@@ -850,10 +844,7 @@ cc_import(
 cc_import(
     name = "Driver/MojoRuntimeBindings.cc",
     shared_library = ":Driver/MojoRuntimeBindings",
-    target_compatible_with = select({
-        "//:hal_device_context_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:hal_device_context_enabled"],
 )
 
 # HAL replacement for the DeviceContext C++ API: a pure shim over the Mojo HAL
@@ -900,10 +891,7 @@ modular_shared_library(
     output_name = "MojoRuntimeBindings",
     tags = [ALLOW_UNUSED_TAG],
     # Only meaningful under --config=hal-device-context.
-    target_compatible_with = select({
-        "//:hal_device_context_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:hal_device_context_enabled"],
     visibility = ["//visibility:public"],
     with_import = True,
     deps = [
@@ -963,6 +951,31 @@ modular_cc_library(
         "//Support:SymbolExport",
         "@llvm-project//llvm:Support",
     ],
+)
+
+# The MemoryManager over a HAL plugin, for the Mojo HAL DeviceContext.
+modular_cc_library(
+    name = "Driver/HALMemoryManager",
+    srcs = [
+        "lib/Driver/DeviceContext/HAL/HALMemoryManager.cpp",
+        "lib/Driver/DeviceContext/HAL/HALMemoryManagerBindings.cpp",
+    ],
+    hdrs = [
+        "lib/Driver/DeviceContext/HAL/HALMemoryManager.h",
+        "lib/Driver/DeviceContext/HAL/HALMemoryManagerBindings.h",
+    ],
+    tags = ["ci-mojo-hal"],
+    visibility = ["//MLRT:__subpackages__"],
+    deps = [
+        ":Driver/MemoryManager",
+        "//SDK:HAL",
+        "//Support:Base",
+        "//Support:Configuration",
+        "//Support:SymbolExport",
+        "@llvm-project//llvm:Support",
+    ],
+    # Only Mojo calls the bindings, so nothing in the link references them.
+    alwayslink = True,
 )
 
 # The device memory allocator. It includes no driver header, so it compiles the

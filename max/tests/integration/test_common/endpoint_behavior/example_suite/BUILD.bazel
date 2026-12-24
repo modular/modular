@@ -1,0 +1,40 @@
+# A suite of the smallest size, made with the macro. It is the template for
+# a new suite, and its checks show in presubmit that the macro works.
+
+load("//bazel:api.bzl", "modular_run_binary_test")
+load(
+    "//max/tests/integration/test_common/endpoint_behavior:suite.bzl",
+    "endpoint_behavior_suite",
+)
+
+package(default_visibility = [
+    "//:__pkg__",
+    "//max/tests:__subpackages__",
+    "//oss/modular/max/tests:__subpackages__",
+])
+
+endpoint_behavior_suite(name = "example_suite")
+
+# The same suite with each directory in another place, to show that the
+# binary and both checks find the directories that the macro was given. Its
+# test reads two files when pytest imports it, so both checks also fail if
+# one of them does not reach the binary. The checks do not show that the
+# argument has an effect. They fail only if the program refuses it.
+endpoint_behavior_suite(
+    name = "example_suite_with_parameters",
+    args = ["--recovery-wait=1"],
+    data = [
+        "more/cases/question.txt",
+        "more/limit.txt",
+    ],
+    profiles_dirs = ["more/baselines"],
+    tests_dir = "more/cases",
+)
+
+# Maintenance must receive the suite inputs without the pytest-only args.
+modular_run_binary_test(
+    name = "baseline_sync",
+    size = "small",
+    args = ["--baseline=sync"],
+    binary = ":example_suite_with_parameters",
+)

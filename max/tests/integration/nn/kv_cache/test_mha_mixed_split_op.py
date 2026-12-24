@@ -14,9 +14,8 @@
 
 The graphs are only built, never run. Every ragged MHA call takes the KV
 leaf's declared record after its own operands, or a zeros constant when the
-leaf has none (a draft forward drops it). The plain, sink and split-head-dim
-calls split a mixed batch with it; the relative-logit call takes it too,
-though the kernel doesn't split a mask that reads operands. Every MLA combined
+leaf has none (a draft forward drops it). The plain, sink, split-head-dim and
+relative-logit calls split a mixed batch with it. Every MLA combined
 op takes the same leaf record, and so do the indexer ops
 (``attention.mla.indexer.ragged.float8.paged`` and its two remap twins).
 """

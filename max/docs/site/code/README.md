@@ -88,11 +88,11 @@ python3 max/docs/site/scripts/report-code-coverage.py
 That writes `max/docs/site/scripts/code-coverage.md` by default. Pass
 `--markdown PATH` to write somewhere else.
 
-The report groups every page under `max/docs/site/` (except `code/`,
-`_includes/`, `releases/`, and `scripts/`) into pages with no code examples,
-pages with examples but no tests, and pages with examples plus tests. For the
-last group it reports how many Python and Mojo fences match a file in
-`max/docs/site/code/` or a `# DOC:`-tagged file in `max/examples/`.
+The report groups every page under `max/docs/site/docs/` (except
+`_includes/`) into pages with no code examples, pages with examples but no
+tests, and pages with examples plus tests. For the last group it reports how
+many Python and Mojo fences match a file in `max/docs/site/code/` or a
+`# DOC:`-tagged file in `max/examples/`.
 
 Pass `--json PATH` to also write a machine-readable report for later
 automation. `--fail-under PERCENT` exits non-zero when overall block coverage

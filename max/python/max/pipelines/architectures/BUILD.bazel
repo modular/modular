@@ -22,6 +22,8 @@ modular_py_library(
         "qwen4_exp_spec",
         # Private moccl EP backend, imported at runtime
         "moccl_backend",
+        # Private graph-API (legacy Module) architectures, imported at runtime
+        "legacy_architectures",
     ],
     deps = [
         requirement("transformers"),  # Used in hf_config_shims.py

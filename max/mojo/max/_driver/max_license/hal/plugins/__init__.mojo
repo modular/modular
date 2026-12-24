@@ -13,7 +13,7 @@
 from std.builtin.rebind import downcast
 from std.collections import OptionalReg
 from std.collections.string.string_span import get_static_string
-from std.reflection import reflect
+from std.reflection import SourceLocation, reflect
 
 from std.ffi import (
     __fn_type_is_cabi,
@@ -37,7 +37,8 @@ from std.memory import (
     MaybeUninit,
 )
 
-from max.gpu.host import LaunchAttribute
+from max.gpu.host import Dim, LaunchAttribute
+from max.gpu.host._driver_common import _check_dim_in_range
 
 from ..status import (
     STATUS_SUCCESS,
@@ -50,7 +51,12 @@ from ..status import (
     HALError,
 )
 
-from .base import RawPluginBase, RawPluginCurrentContext, RawPluginHostFunc
+from .base import (
+    RawPluginBase,
+    RawPluginCurrentContext,
+    RawPluginHostFunc,
+    RawPluginQueuePriority,
+)
 
 # ===-----------------------------------------------------------------------===#
 # Shared plugin structs across FFI
@@ -76,6 +82,42 @@ struct M_driver_dim(TrivialRegisterPassable):
     var y: UInt32
     var z: UInt32
 
+    def __init__(out self, *, unchecked: Dim):
+        """Creates the extents of a `Dim`, without checking their range.
+
+        Each extent is truncated to 32 bits, as `UInt32(Int)` does, so a
+        caller checks the `Dim` first.
+
+        Args:
+            unchecked: The dimensions to convert.
+        """
+        self.x = UInt32(unchecked.x())
+        self.y = UInt32(unchecked.y())
+        self.z = UInt32(unchecked.z())
+
+    @staticmethod
+    def checked[
+        func_name: StringLiteral, dim_name: StringLiteral
+    ](dim: Dim, *, location: SourceLocation) raises -> Self:
+        """Creates the extents of a `Dim`, after checking their range.
+
+        Parameters:
+            func_name: The name of the calling API, for the error message.
+            dim_name: The name of the argument, for the error message.
+
+        Args:
+            dim: The dimensions to convert.
+            location: The source location of the call, for the error message.
+
+        Returns:
+            The extents of `dim`.
+
+        Raises:
+            If an extent is outside `[1, Int32.max]`.
+        """
+        _check_dim_in_range[func_name, dim_name](dim, location=location)
+        return Self(unchecked=dim)
+
 
 @fieldwise_init
 struct M_driver_dlpack_device(TrivialRegisterPassable):
@@ -96,10 +138,12 @@ struct M_driver_queue_execute_config_gpu[attr_origin: ImmOrigin](
     def __init__(
         out self,
         *,
-        grid: Tuple[UInt32, UInt32, UInt32],
-        block: Tuple[UInt32, UInt32, UInt32],
-        shared_mem_bytes: UInt32,
-        attributes: Optional[ImmSpan[LaunchAttribute, Self.attr_origin]],
+        grid: M_driver_dim,
+        block: M_driver_dim,
+        shared_mem_bytes: UInt32 = 0,
+        attributes: Optional[
+            ImmSpan[LaunchAttribute, Self.attr_origin]
+        ] = Optional[ImmSpan[LaunchAttribute, ImmUnsafeUntrackedOrigin]](),
     ):
         """Creates a config from grid and block extents and a span of attributes.
 
@@ -109,14 +153,77 @@ struct M_driver_queue_execute_config_gpu[attr_origin: ImmOrigin](
             shared_mem_bytes: The dynamic shared memory size, in bytes.
             attributes: The launch attributes, which the config only borrows.
         """
-        self.grid = M_driver_dim(x=grid[0], y=grid[1], z=grid[2])
-        self.block = M_driver_dim(x=block[0], y=block[1], z=block[2])
+        self.grid = grid
+        self.block = block
         self.shared_mem_bytes = shared_mem_bytes
         self.attributes = None
         self.num_attributes = 0
         if case .some(span) = attributes:
             self.attributes = span.unsafe_ptr()
             self.num_attributes = UInt32(len(span))
+
+    def __init__(
+        out self,
+        *,
+        grid: Tuple[UInt32, UInt32, UInt32],
+        block: Tuple[UInt32, UInt32, UInt32],
+        shared_mem_bytes: UInt32 = 0,
+        attributes: Optional[
+            ImmSpan[LaunchAttribute, Self.attr_origin]
+        ] = Optional[ImmSpan[LaunchAttribute, ImmUnsafeUntrackedOrigin]](),
+    ):
+        """Creates a config from grid and block extents and a span of attributes.
+
+        Args:
+            grid: The grid extents.
+            block: The block extents.
+            shared_mem_bytes: The dynamic shared memory size, in bytes.
+            attributes: The launch attributes, which the config only borrows.
+        """
+        self = Self(
+            grid=M_driver_dim(x=grid[0], y=grid[1], z=grid[2]),
+            block=M_driver_dim(x=block[0], y=block[1], z=block[2]),
+            shared_mem_bytes=shared_mem_bytes,
+            attributes=attributes,
+        )
+
+    def __init__(
+        *,
+        grid: M_driver_dim,
+        block: M_driver_dim,
+        shared_mem_bytes: UInt32 = 0,
+        mut attributes_list: List[LaunchAttribute],
+        cluster_dim: Optional[Dim] = None,
+        out self: M_driver_queue_execute_config_gpu[
+            ImmOrigin(origin_of(attributes_list))
+        ],
+    ):
+        """Creates a config from grid and block extents and a list of attributes.
+
+        A cluster dimension becomes one more launch attribute, which this
+        appends to `attributes_list`.
+
+        Args:
+            grid: The grid extents.
+            block: The block extents.
+            shared_mem_bytes: The dynamic shared memory size, in bytes.
+            attributes_list: The launch attributes, which the config only
+                borrows, so the list must outlive the config.
+            cluster_dim: The cluster dimension, if the launch has one.
+        """
+        if case .some(cluster_dim) = cluster_dim:
+            attributes_list.append(
+                LaunchAttribute.from_cluster_dim(cluster_dim)
+            )
+        self.grid = grid
+        self.block = block
+        self.shared_mem_bytes = shared_mem_bytes
+        self.attributes = OptionalReg(
+            attributes_list.unsafe_ptr()
+            .as_imm()
+            .unsafe_origin_cast[ImmOrigin(origin_of(attributes_list))]()
+        )
+        self.num_attributes = UInt32(len(attributes_list))
 
 
 @fieldwise_init
@@ -134,7 +241,7 @@ struct M_driver_queue_execute_config[attr_origin: ImmOrigin]:
 
 @fieldwise_init
 struct M_driver_bundle_compilation_options(TrivialRegisterPassable):
-    var debug_level: ImmPointer[Int8, ImmUntrackedOrigin]
+    var debug_level: ImmPointer[Int8, ImmUnsafeUntrackedOrigin]
     var debug_level_len: UInt64
     var optimization_level: Int32
 
@@ -259,9 +366,9 @@ comptime MemoryViewHandle = ImmPointer[M_driver_memory_view, _]
 # ===-----------------------------------------------------------------------===#
 
 # A handle to memory the raw HAL plugin owns. This means ownership
-# lives outside of Mojo, so leans on UntrackedOrigin.
+# lives outside of Mojo, so leans on UnsafeUntrackedOrigin.
 comptime ExternalHandle[mut: Bool = False, //, T: AnyType] = Pointer[
-    T, UntrackedOrigin[mut=mut]
+    T, UnsafeUntrackedOrigin[mut=mut]
 ]
 
 # A handle to a Mojo-owned value passed by pointer into a plugin FFI call.
@@ -396,7 +503,7 @@ struct OptionalGroup[G: HALSymbolGroup](
 @no_inline
 def _resolve_hal_symbol(
     lib: OwnedDLHandle, name: StaticString, so_path: StringSpan, required: Bool
-) raises HALError -> Optional[Pointer[NoneType, MutUntrackedOrigin]]:
+) raises HALError -> Optional[Pointer[NoneType, MutUnsafeUntrackedOrigin]]:
     """Looks up a plugin symbol, raising if a required one is missing.
 
     Args:
@@ -500,6 +607,7 @@ struct RawPlugin(Movable):
     var base: RawPluginBase
     var current_context: OptionalReg[RawPluginCurrentContext]
     var host_func: OptionalReg[RawPluginHostFunc]
+    var queue_priority: OptionalReg[RawPluginQueuePriority]
 
     def __init__(
         out self, var lib: OwnedDLHandle, *, name: String, so_path: String
@@ -516,6 +624,9 @@ struct RawPlugin(Movable):
             self._lib, so_path
         )
         self.host_func = load_optional[RawPluginHostFunc](self._lib, so_path)
+        self.queue_priority = load_optional[RawPluginQueuePriority](
+            self._lib, so_path
+        )
 
     def _create_init_driver(mut self) raises HALError -> DriverHandle:
         """Creates the plugin's driver, following the `M_driver_create`

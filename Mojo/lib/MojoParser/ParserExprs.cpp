@@ -425,7 +425,6 @@ bool ParserBase::isPrimaryExprStart(Token::Kind tokKind) {
   case Token::minus:
   case Token::tilde:
   case Token::star:
-  case Token::kw___await:
   case Token::kw_not:
   case Token::kw_var:
   case Token::kw_ref:
@@ -447,7 +446,6 @@ bool ParserBase::isPrimaryExprStart(Token::Kind tokKind) {
   case Token::l_paren:
   case Token::l_square:
   case Token::l_brace:
-  case Token::kw___async:
   case Token::kw_def:
   case Token::kw_lambda:
   case Token::kw_fn:
@@ -473,15 +471,13 @@ bool ParserBase::isPrimaryExprStart(Token::Kind tokKind) {
   }
 }
 
-/// Given a token for a unary operator like __await or ~, return the ExprNode
+/// Given a token for a unary operator like `not` or ~, return the ExprNode
 /// code to use along with the precedence of the subexpression we should parse.
 static std::pair<ExprNode::Kind, Precedence>
 getUnaryOpInfo(Token::Kind tokKind) {
   switch (tokKind) {
   default:
     llvm_unreachable("invalid unary token");
-  case Token::kw___await:
-    return {ExprNode::kAwait, Precedence::kPrimary};
   case Token::kw_not:
     return {ExprNode::kBoolNot, Precedence::kBoolNot};
   case Token::kw_var:
@@ -526,13 +522,11 @@ ParseResult ExprParser::parsePrimaryExpr(ExprNode *&result) {
   case Token::star:
   case Token::minus:
   case Token::tilde:
-  case Token::kw___await:
   case Token::kw_var:
   case Token::kw_ref:
   case Token::equal_equal:
   case Token::kw_comptime:
   case Token::kw_not: { // u_expr
-    warnIfUnprefixedAsyncSpelling(startTok);
     consumeToken();
     // Get the kind enum and the precedence of the subexpression.
     auto [unaryKind, subExprPrec] = getUnaryOpInfo(startTok.getKind());
@@ -665,7 +659,6 @@ ParseResult ExprParser::parsePrimaryExpr(ExprNode *&result) {
     break;
   }
 
-  case Token::kw___async:
   case Token::kw_def:
   case Token::kw_fn:
     if (failed(parseFunctionType(result)))
@@ -1412,7 +1405,7 @@ ParseResult ExprParser::parseSubscriptSuffix(ExprNode *&result,
   return success();
 }
 
-/// function_type ::= ["__async"] "def" [parameter_list] argument_list [effects]
+/// function_type ::= "def" [parameter_list] argument_list [effects]
 ///                   [origin_set] ["->" result_type] [constraint_clauses]
 ///                   ["__accesses" "(" access_specifier_list ")"]
 ParseResult ExprParser::parseFunctionType(ExprNode *&result) {
@@ -1420,9 +1413,6 @@ ParseResult ExprParser::parseFunctionType(ExprNode *&result) {
   ParsedParamList paramList;
   ParsedArgumentList fnSignature;
 
-  // Parse the function effects from the leading keyword.
-  warnIfUnprefixedAsyncSpelling(getToken());
-  fnSignature.effects.setAsync(consumeIf(Token::kw___async));
   // TODO(26.5): Remove support for 'fn' entirely.
   if (getToken().is(Token::kw_fn)) {
     emitError(getToken().getLoc(), "'fn' has been removed; use 'def' instead")

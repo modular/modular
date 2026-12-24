@@ -53,8 +53,6 @@ from layout.tma_async import (
 )
 from layout.layout import RowMajorLayout, Layout as InternalLayout
 from layout.coord import Coord, DynamicCoord, Idx
-
-from std.collections import OptionalReg
 from std.utils import Index
 from std.utils.coord import dyn_coord
 from std.sys import size_of
@@ -1527,7 +1525,9 @@ def _populate_via_row_idx[
     return result^
 
 
-trait KVCacheT(DevicePassable, TrivialRegisterPassable):
+trait KVCacheT(
+    Deinitable, DevicePassable, ImplicitlyCopyable, RegisterPassable
+):
     """Trait for different KVCache types and implementations.
 
     Represents a single (key or value) cache.
@@ -2053,7 +2053,7 @@ struct PagedKVCache[
     *,
     scale_dtype_: Optional[DType] = None,
     quantization_granularity_: Int = 1,
-](KVCacheT, TrivialRegisterPassable):
+](ImplicitlyCopyable, KVCacheT, RegisterPassable):
     """The PagedKVCache is a wrapper around the KVCache blocks for a given layer.
     It is used to access the KVCache blocks for PagedAttention.
 
@@ -2186,20 +2186,20 @@ struct PagedKVCache[
         Self.dtype,
         Self.kv_params,
         Self.page_size,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         Self.blocks_engine,
         Self.cache_lengths_origin,
         Self.cache_lengths_engine,
         Self.lookup_table_origin,
         Self.lookup_table_engine,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         Self.scales_engine,
         scale_dtype_=Self.scale_dtype_,
         quantization_granularity_=Self.quantization_granularity,
     ]
 
     # KV Cache quantization scales
-    var scales: OptionalReg[Self.scales_tt_type]
+    var scales: Optional[Self.scales_tt_type]
 
     # Lookup table (batch -> page-id) for the quantization scales. Today this
     # is identical to `lookup_table`: values and scales share one block-id
@@ -2242,11 +2242,11 @@ struct PagedKVCache[
         ],
         max_seq_length: UInt32,
         max_cache_length: UInt32,
-        scales: OptionalReg[Self.scales_tt_type] = None,
+        scales: Optional[Self.scales_tt_type] = None,
         # Distinct LUT for scales. Defaults to `lookup_table` (values/scales
         # share one LUT today); pass a separate one to give scales pages an
         # independent block-id space.
-        scales_lookup_table: OptionalReg[Self.lookup_table_tt_type] = None,
+        scales_lookup_table: Optional[Self.lookup_table_tt_type] = None,
     ):
         """Constructs the cache from tensors of any layout with its shape."""
         assert (
@@ -2285,18 +2285,18 @@ struct PagedKVCache[
         """
         # FIXME: Origin projection cannot yet rebind both writable nested
         # origins together, so this must rebuild the cache view field by field.
-        var scales: OptionalReg[Self.UntrackedOriginType.scales_tt_type] = None
+        var scales: Optional[Self.UntrackedOriginType.scales_tt_type] = None
         if case .some(value) = self.scales:
-            scales = value.unsafe_origin_cast[MutUntrackedOrigin]()
+            scales = value.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
         return Self.UntrackedOriginType(
-            self.blocks.unsafe_origin_cast[MutUntrackedOrigin](),
+            self.blocks.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             self.cache_lengths,
             self.lookup_table,
             self.max_seq_length,
             self.max_cache_length,
             scales=scales,
-            scales_lookup_table=OptionalReg[
+            scales_lookup_table=Optional[
                 Self.UntrackedOriginType.lookup_table_tt_type
             ](self.scales_lookup_table),
         )
@@ -2386,7 +2386,7 @@ struct PagedKVCache[
         the parent 6-D scales tensor interleaves kv_idx and layer_idx, so it
         cannot be recomputed from `page_size` alone.
         """
-        return UInt32(self.scales.value().dynamic_stride(0)) // UInt32(
+        return UInt32(self.scales.unsafe_value().dynamic_stride(0)) // UInt32(
             Self.kv_params.num_heads * Self.head_dim_granularity
         )
 
@@ -2394,7 +2394,7 @@ struct PagedKVCache[
     def num_scale_rows(self) -> Int:
         """Total virtual rows in the scale pool, as `num_kv_rows` is for values.
         """
-        var total_blocks = Int(self.scales.value().dim[0]())
+        var total_blocks = Int(self.scales.unsafe_value().dim[0]())
         # 64-bit, and this is the pool that overflowed: a scale page is
         # `num_layers * page_size` scales, so a quantized leaf holds far more
         # blocks than its value sibling and its span clears 2**32 first.
@@ -2923,7 +2923,7 @@ struct PagedKVCache[
         ](
             ctx,
             self.scales_raw_ptr(),
-            Int(self.scales.value().dim[0]()),
+            Int(self.scales.unsafe_value().dim[0]()),
             Self.page_size,
             Int(self._scale_stride()),
         )
@@ -3281,7 +3281,7 @@ struct PagedKVCache[
             self.scales is not None
         ), "Scales missing, yet KVCache quantization enabled"
         var idx = self._get_scale_idx(bs, head_idx, tok_idx, head_dim_idx)
-        return self.scales.value().load[width=width](idx)
+        return self.scales.unsafe_value().load[width=width](idx)
 
     @inline(.always)
     def store_scale[
@@ -3310,10 +3310,10 @@ struct PagedKVCache[
         ), "scales element dtype must match the cache's scale_dtype"
         var lut_block_idx, tok_in_block_idx = divmod(tok_idx, self.page_size)
         var block_idx = Int(self.scales_lookup_table[bs, lut_block_idx])
-        if block_idx >= Int(self.scales.value().dim[0]()):
+        if block_idx >= Int(self.scales.unsafe_value().dim[0]()):
             return
         var scale_block_idx = head_dim_idx // Self.quantization_granularity
-        self.scales.value().store(
+        self.scales.unsafe_value().store(
             (block_idx, tok_in_block_idx, head_idx, scale_block_idx),
             rebind[SIMD[Self.scale_dtype, width]](scales),
         )
@@ -3443,7 +3443,7 @@ struct PagedKVCache[
             batch_idx, head_idx, start_tok_idx, head_dim_idx
         )
         assert self.scales is not None, "Quantization scale factors not set."
-        var scales_block = self.scales.value()
+        var scales_block = self.scales.unsafe_value()
 
         var scales_ptr = scales_block.unsafe_ptr().unsafe_offset(
             Int(scales_block.layout(full_scale_block_idx))
@@ -3458,7 +3458,9 @@ struct PagedKVCache[
         dangling pointer if scales are not set."""
 
         comptime if Self.quantization_enabled:
-            return self.scales.value().unsafe_ptr().as_unsafe_any_origin()
+            return (
+                self.scales.unsafe_value().unsafe_ptr().as_unsafe_any_origin()
+            )
         # SAFETY: Only reached when quantization is disabled; callers guard
         # scales access behind comptime `quantization_enabled` checks.
         return MutPointer[
@@ -3625,7 +3627,7 @@ struct PagedKVCacheCollection[
         Self.scale_dtype, Self.scales_tt_layout, Self.scales_origin
     ]
 
-    var scales: OptionalReg[Self.scales_tt_type]
+    var scales: Optional[Self.scales_tt_type]
     var kv_cache_scales_dynamic_shape: DynamicCoord[.int64, 4]
     var kv_cache_scales_dynamic_strides: DynamicCoord[.int64, 4]
     var blocks: Self.blocks_tt_type
@@ -3653,9 +3655,9 @@ struct PagedKVCacheCollection[
         ],
         max_seq_length: UInt32,
         max_cache_length: UInt32,
-        scales: OptionalReg[Self.scales_tt_type] = None,
+        scales: Optional[Self.scales_tt_type] = None,
         # Distinct LUT for scales pages; defaults to `lookup_table`.
-        scales_lookup_table: OptionalReg[
+        scales_lookup_table: Optional[
             Self.CacheType.lookup_table_tt_type
         ] = None,
         # Distance in elements from one page to the next, or -1 for the packed
@@ -3744,16 +3746,14 @@ struct PagedKVCacheCollection[
             lookup_table,
             max_seq_length,
             max_cache_length,
-            scales=OptionalReg[Self.scales_tt_type](
+            scales=Optional[Self.scales_tt_type](
                 rebind[Self.scales_tt_type](
                     _as_cache_tt[
                         Self.scales_tt_layout, Self.scales_tt_type.Engine
                     ](scales)
                 )
             ),
-            scales_lookup_table=OptionalReg[
-                Self.CacheType.lookup_table_tt_type
-            ](
+            scales_lookup_table=Optional[Self.CacheType.lookup_table_tt_type](
                 _as_cache_tt[
                     Self.CacheType.lookup_table_tt_layout,
                     Self.CacheType.lookup_table_tt_type.Engine,
@@ -3798,7 +3798,7 @@ struct PagedKVCacheCollection[
             )
         )
 
-        var scales_tt: OptionalReg[Self.CacheType.scales_tt_type] = None
+        var scales_tt: Optional[Self.CacheType.scales_tt_type] = None
         comptime if Self.CacheType.quantization_enabled:
             if case .some(scales) = self.scales:
                 var scale_offset = Int(scales.layout(kv_layer_coord))

@@ -67,10 +67,17 @@ from max.nn.kv_cache import (
     RecurrentStateInputsPerDevice,
     RecurrentStateParams,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import TapSpec
 from max.nn.quant_config import QuantConfig
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    gather_vocabulary,
+    unified_tail,
+)
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
 from max.tensor import Tensor
 from max.tensor.sharding import (
@@ -98,7 +105,7 @@ from .layers.fused_decode_moe import (
     fused_moe_heaps,
     fused_moe_wanted,
 )
-from .layers.kda_attention import KimiK3KDAAttention
+from .layers.kda_attention import KdaLayerCheckpoints, KimiK3KDAAttention
 from .layers.mla_attention import (
     KimiK3MLAAttention,
     kimi_k3_mla_prefill_plan,
@@ -108,7 +115,6 @@ from .layers.mlp import KimiK3DenseMLP
 from .layers.moe_latent import KimiK3LatentMoE
 from .layers.norm import KIMI_RMS_NORM_EPS
 from .layers.output_head import (
-    kimi_k3_output_head,
     tensor_parallel_lm_head_weight,
 )
 from .state_cache import (
@@ -250,8 +256,19 @@ def _distributed_kda_state(
 
     Mirrors ``nemotron_h_modulev3.nemotron_h._distributed_state``: both
     pools are sharded on their channel axis like the heads they hold, and
-    the row ids -- the same on every device -- stay replicated.
+    the row ids -- the same on every device -- stay replicated, as do the
+    in-forward checkpoint rows and offsets when the cache declares them.
     """
+
+    def replicated(values: list[TensorValue | None]) -> Tensor | None:
+        present = [value for value in values if value is not None]
+        if not present:
+            return None
+        assert len(present) == len(values), (
+            "every device's state carries the in-forward checkpoints or none"
+        )
+        return cache_tensor(present, mapping)
+
     leaves: list[RecurrentLeafInputs[Tensor, Tensor]] = []
     for index in range(len(per_device[0].leaves)):
         pools = [device.leaves[index].pool for device in per_device]
@@ -266,9 +283,49 @@ def _distributed_kda_state(
                     ],
                     mapping,
                 ),
+                checkpoint_row_ids=replicated(
+                    [
+                        device.leaves[index].checkpoint_row_ids
+                        for device in per_device
+                    ]
+                ),
             )
         )
-    return RecurrentStateInputsPerDevice(leaves=tuple(leaves))
+    return RecurrentStateInputsPerDevice(
+        leaves=tuple(leaves),
+        checkpoint_tokens=replicated(
+            [device.checkpoint_tokens for device in per_device]
+        ),
+    )
+
+
+def _kda_layer_checkpoints(
+    state: RecurrentStateInputsPerDevice[Tensor, Tensor], kda_idx: int
+) -> KdaLayerCheckpoints | None:
+    """Returns one KDA layer's in-forward checkpoint operands, if any.
+
+    The cache declares them for both live leaves or for neither
+    (:func:`~.state_cache.kda_state_regions`).
+    """
+    conv, recurrent = state.leaves[:2]
+    if state.checkpoint_tokens is None:
+        assert (
+            conv.checkpoint_row_ids is None
+            and recurrent.checkpoint_row_ids is None
+        )
+        return None
+    assert (
+        conv.checkpoint_row_ids is not None
+        and recurrent.checkpoint_row_ids is not None
+    ), "the KDA conv and recurrent leaves checkpoint together"
+    # The ops read each whole table at the layer row: a slice here would be
+    # a copy launch per layer and step.
+    return KdaLayerCheckpoints(
+        tokens=state.checkpoint_tokens,
+        conv_rows=conv.checkpoint_row_ids,
+        recurrent_rows=recurrent.checkpoint_row_ids,
+        layer=kda_idx,
+    )
 
 
 def _pins_kda_decode_fma(kv_params: KVCacheParamInterface | None) -> bool:
@@ -363,52 +420,41 @@ def _attn_res_mixture(
 
 def _tap_layers(
     config: KimiK3ModelConfig,
-    return_hidden_states: ReturnHiddenStates,
-    target_layer_ids: Sequence[int],
+    taps: tuple[TapSpec, ...],
     tap_mode: KimiK3TapMode,
 ) -> tuple[int, ...] | None:
-    """Validates a draft-tap request and returns the ids to capture.
+    """Validates a tap declaration and returns the ids to capture.
 
-    ``None`` builds the unchanged, tap-free forward. ``SELECTED_LAYERS``
-    taps each listed 0-based decoder layer, strictly ascending -- the order
-    the DSpark drafter's ``context_proj`` consumes them concatenated along
+    ``None`` builds the unchanged, tap-free forward. A tap names each
+    0-based decoder layer it reads, strictly ascending -- the order the
+    DSpark drafter's ``context_proj`` consumes them concatenated along
     the feature axis.
 
     Raises:
-        ValueError: If taps are requested without ids, ids without taps,
-            the ids are not strictly ascending, they name a layer the
-            decoder stack does not hold, or the mixture mode names the
-            last layer, whose weights no downstream layer scores with.
-        NotImplementedError: For any hidden-state mode besides ``NONE`` and
-            ``SELECTED_LAYERS``.
+        ValueError: If a tap names no layer, the layers are not strictly
+            ascending, they name a layer the decoder stack does not hold,
+            or the mixture mode names the last layer, whose weights no
+            downstream layer scores with.
     """
-    if return_hidden_states == ReturnHiddenStates.NONE:
-        if target_layer_ids:
-            raise ValueError(
-                "Kimi K3 got target_layer_ids"
-                f" {list(target_layer_ids)} without SELECTED_LAYERS hidden"
-                " states."
-            )
+    if not taps:
         return None
-    if return_hidden_states != ReturnHiddenStates.SELECTED_LAYERS:
-        raise NotImplementedError(
-            "Kimi K3 on ModuleV3 returns only SELECTED_LAYERS hidden states"
-            f" for a draft's taps; got {return_hidden_states.value}."
-        )
-    ids = tuple(target_layer_ids)
-    if not ids:
+    if len(taps) > 1:
         raise ValueError(
-            "Kimi K3 was asked for SELECTED_LAYERS hidden states without"
-            " target_layer_ids naming the layers to tap."
+            "Kimi K3 serves one tap: the DSpark drafter reads its layers"
+            f" fused. Got {len(taps)} taps."
         )
+    (tap,) = taps
+    ids = tap.layers
+    if not ids:
+        raise ValueError("Kimi K3 got a tap that names no layer.")
     if any(b <= a for a, b in pairwise(ids)):
         raise ValueError(
             "Kimi K3 captures its draft taps in ascending layer order; got"
-            f" target_layer_ids {list(ids)}."
+            f" layers {list(ids)}."
         )
     if any(not 0 <= i < config.num_hidden_layers for i in ids):
         raise ValueError(
-            "Kimi K3's target_layer_ids must index the decoder stack's"
+            "Kimi K3's tap layers must index the decoder stack's"
             f" {config.num_hidden_layers} layers; got {list(ids)}."
         )
     if (
@@ -424,7 +470,7 @@ def _tap_layers(
     return ids
 
 
-class KimiK3Model(Module[..., ModuleV3Outputs]):
+class KimiK3Model(Module[..., TailOutputs]):
     """The full-depth Kimi K3 text model: embedding, decoder stack, output head.
 
     Batch size 1 -- see ``decoder_layer.py``'s module docstring for that
@@ -437,9 +483,7 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
         self,
         config: KimiK3ModelConfig,
         kv_params: KVCacheParamInterface | None = None,
-        return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
-        target_layer_ids: Sequence[int] = (),
+        taps: tuple[TapSpec, ...] = (),
         tap_mode: KimiK3TapMode | None = None,
         mla_buffer_size: int = 16384,
         mla_rope_table_rows: int | None = None,
@@ -461,26 +505,17 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
             ``MultiKVCacheParams`` of that leaf and the KDA recurrent state
             (see ``model_config.py``'s ``construct_kv_params``). ``None``
             runs every MLA layer padded and takes no KDA state.
-            return_logits: Not a shape of ``config`` -- a per-request serving
-            choice the pipeline makes (see ``KimiK3Config.return_logits``)
-            -- so it is its own
-            argument rather than a field on the checkpoint-derived
-            ``KimiK3ModelConfig``.
-            return_hidden_states: Same reasoning as ``return_logits``: a
-            serving choice a speculative pairing hands its builder, not
-            a checkpoint shape. ``SELECTED_LAYERS`` appends the tapped
-            features to the outputs (see :func:`_tap_layers`).
-            target_layer_ids: The 0-based decoder layers ``SELECTED_LAYERS``
-            taps, after each listed layer -- the same post-layer convention
-            the DSpark draft's own ``target_layer_ids`` uses, with no shift.
+            taps: The declared hidden-state taps, a serving choice a
+            speculative pairing hands its builder, not a checkpoint shape
+            (see :func:`_tap_layers`).
             tap_mode: Which feature each tap reads; see
             :class:`KimiK3TapMode`. ``None`` takes this checkpoint's
             architecture default -- the running stream for K3.1's gated-DSA
             checkpoint, the mixture for dense K3 -- which is what a serving
             config always passes explicitly
             (``KimiK3Config.tap_mode``).
-            mla_buffer_size: One-shot MLA prefill buffer size. Same reasoning as
-            ``return_logits``: a serving-time quantity
+            mla_buffer_size: One-shot MLA prefill buffer size. A
+            serving-time quantity
             (``KimiK3Config.max_batch_context_length``), not a checkpoint
             shape, so it is its own argument.
             mla_rope_table_rows: Rows the identity rope table
@@ -513,8 +548,6 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
         super().__init__()
         self.config = config
         self.kv_params = kv_params
-        self.return_logits = return_logits
-        self.return_hidden_states = return_hidden_states
         if tap_mode is None:
             # K3.1's reference target feeds its drafter the running stream;
             # K3's tap has no reference measurement, so it keeps the mixture
@@ -526,9 +559,8 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
                 else KimiK3TapMode.MIXTURE
             )
         self._tap_mode = tap_mode
-        self._capture_after = _tap_layers(
-            config, return_hidden_states, target_layer_ids, tap_mode
-        )
+        self._capture_after = _tap_layers(config, taps, tap_mode)
+        self.taps = taps
         self.mla_buffer_size = mla_buffer_size
         if mla_rope_table_rows is None:
             mla_rope_table_rows = mla_buffer_size
@@ -669,6 +701,8 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
         instead.
         """
         mesh = self.embed_tokens.weight.mesh
+        if input_row_offsets.is_distributed:
+            return F.distributed_broadcast(tokens, mesh), input_row_offsets
         if mesh.num_devices > 1:
             return (
                 F.distributed_broadcast(tokens, mesh),
@@ -700,19 +734,20 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
     def forward(
         self,
         tokens: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         *kv_inputs: Tensor,
         ep: EPBuffers | None = None,
         image_embeddings: Tensor | None = None,
         image_token_indices: Tensor | None = None,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Runs the decoder stack over the tokens.
 
         Args:
             tokens: ``[total_seq_len]`` token ids, ragged (batch size 1 at this
             scope, so ``total_seq_len == seq_len``).
-            return_n_logits: ``[1]``, see ``kimi_k3_output_head``.
+            logit_rows: The rows to project, in this replica's local row
+            space.
             input_row_offsets: ``[batch_size + 1]`` exclusive prefix sums.
             kv_inputs: This model's flattened cache tree, followed by the host
                 MLA prefill extent when the attention leaf is an MLA cache.
@@ -724,11 +759,10 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
             image_embeddings: Optional BF16 image rows in decoder hidden width.
             image_token_indices: Token positions replaced by the image rows.
 
-        Returns the logits as before, plus ``hidden_states`` when this model
-        was built with ``ReturnHiddenStates.SELECTED_LAYERS``: the tapped
-        features concatenated along the feature axis, one tensor per mesh
-        (see :func:`_tap_layers` and :class:`KimiK3TapMode` for the tap
-        conventions).
+        Returns:
+            The logits, the declared taps' features -- each tap's layers
+            concatenated along the feature axis, one tensor per mesh -- and
+            no state.
         """
         tokens, input_row_offsets = self._place(tokens, input_row_offsets)
         hidden_states = self.embed_tokens(tokens)
@@ -826,7 +860,7 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
         # unchanged tap-free graph.
         capture_after = self._capture_after
         block_residual: list[Tensor] = []
-        captures: list[Tensor] = []
+        recorder = TapRecorder(self.taps)
         # The layer boundary carries the pending stream between the fold's
         # producer and consumer layers.
         current: Tensor | PendingAttnResStream = hidden_states
@@ -846,6 +880,7 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
                     conv_row_id=conv.live_row_ids[kda_idx],
                     state_pool=recurrent.pool,
                     recurrent_row_id=recurrent.live_row_ids[kda_idx],
+                    kda_checkpoints=_kda_layer_checkpoints(state, kda_idx),
                     input_row_offsets=input_row_offsets,
                     ep=ep,
                     fused_moe_heaps=heaps,
@@ -867,8 +902,9 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
                 # The tap layers run with the fold off, so the boundary
                 # value is materialized here.
                 assert isinstance(current, Tensor)
-                captures.append(
-                    self._capture_tap(block_residual, current, layer_idx)
+                recorder(
+                    layer_idx,
+                    self._capture_tap(block_residual, current, layer_idx),
                 )
 
         # The final norm rides the fused mix; the output head takes the
@@ -895,37 +931,20 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
                 eps=self.config.rms_norm_eps,
                 norm_eps=KIMI_RMS_NORM_EPS,
             )
-        output = kimi_k3_output_head(
+        # Taps stay one fused tensor per mesh for the drafter's in-graph
+        # matmul, unlike the logits: concatenated along the feature axis.
+        head = LogitsHead(norm=None, project=self._logits)
+        return unified_tail(
             normed,
-            input_row_offsets,
-            return_n_logits,
-            self.lm_head_weight,
-            self.return_logits,
+            logit_rows,
+            recorder,
+            head,
+            input_row_offsets=input_row_offsets,
         )
-        mesh = self.embed_tokens.weight.mesh
-        if mesh.num_devices > 1:
-            # Logits are replicated across the mesh, but a compiled graph's
-            # output must be a single device's value.
-            output = tuple(t.to(mesh.devices[0]) for t in output)
-        # The taps stay one tensor per mesh, unlike the logits above: the
-        # DSpark drafter reads a fused copy of them on every device (its
-        # ``context_proj`` matmul), and the fused spec graph consumes them
-        # in-graph before any compiled-output boundary. Concatenated along
-        # the feature axis, so tap ``j`` holds columns
-        # ``[j * hidden_size, (j + 1) * hidden_size)`` in ``target_layer_ids``
-        # order.
-        hidden_states_out = F.concat(captures, axis=-1) if captures else None
-        if len(output) == 1:
-            return ModuleV3Outputs(
-                next_token_logits=output[0], hidden_states=hidden_states_out
-            )
-        last_logits, logits, offsets = output
-        return ModuleV3Outputs(
-            next_token_logits=last_logits,
-            logits=logits,
-            logit_offsets=offsets,
-            hidden_states=hidden_states_out,
-        )
+
+    def _logits(self, rows: Tensor) -> Tensor:
+        """Returns the logits of ``rows``, vocabulary gathered."""
+        return gather_vocabulary(rows @ self.lm_head_weight.T)
 
     def _capture_tap(
         self,

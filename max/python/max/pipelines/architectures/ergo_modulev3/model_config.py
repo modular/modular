@@ -22,7 +22,6 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParamInterface, MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import (
@@ -35,6 +34,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithStoredKVParams,
     ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.registration_runtime import (
     DeploymentConfig,
@@ -46,7 +46,7 @@ from max.pipelines.modeling.config_enums import (
 )
 from max.pipelines.weights.quant import is_mxfp4_checkpoint
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 
@@ -92,6 +92,8 @@ class ErgoConfig(
     stream that every sublayer joins through a learned residual gate.
     """
 
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
+
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "float4_e2m1fnx2"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {"float4_e2m1fnx2"}
 
@@ -123,7 +125,6 @@ class ErgoConfig(
     bfloat16 or float32."""
     devices: list[DeviceRef]
     kv_params: KVCacheParamInterface
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
     mesh: DeviceMesh | None = None
     """The decoder's tensor-parallel mesh, set by :meth:`apply_runtime`."""
     use_subgraphs: bool = True
@@ -131,7 +132,7 @@ class ErgoConfig(
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -241,7 +242,7 @@ class ErgoConfig(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
         outputs: ModelOutputConfig,
     ) -> Self:
@@ -250,22 +251,23 @@ class ErgoConfig(
         Args:
             huggingface_config: The checkpoint's model configuration.
             state_dict: The adapted checkpoint weights.
-            outputs: The outputs the pipeline requires.
+            outputs: The outputs the pipeline requires; the decoder
+                projects the rows the host builds, so none is read.
 
         Returns:
-            A copy that returns the logits ``outputs`` asks for.
+            The config.
 
         Raises:
             NotImplementedError: If the checkpoint is not MXFP4.
         """
-        del state_dict
+        del state_dict, outputs
         if not is_mxfp4_checkpoint(huggingface_config):
             raise NotImplementedError(
                 "Ergo runs MXFP4 routed experts; the checkpoint's "
                 "quantization_config is "
                 f"{getattr(huggingface_config, 'quantization_config', None)!r}."
             )
-        return replace(self, return_logits=outputs.return_logits)
+        return self
 
     def apply_runtime(self, runtime: ModuleRuntime) -> Self:
         """Returns the config placed on the deployment's mesh."""

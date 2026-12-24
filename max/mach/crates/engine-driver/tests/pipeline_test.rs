@@ -4062,3 +4062,173 @@ async fn an_export_binds_its_images_on_every_stage() {
     .await;
     harness.shutdown().await;
 }
+
+/// A request whose next chunk cannot get its reserved pages fails alone:
+/// its neighbor finishes, the replica keeps serving, the refusal is counted,
+/// and its pages return once every stage has retired its chunks. The test
+/// forces the shortfall, since admission reserves enough for every request
+/// it seats. With `overlap`, the short chunk comes while the first chunk is
+/// still at the tail and the second behind it, and the neighbor arrives after
+/// the failure so the request keeps its share of the window.
+async fn a_short_grow_fails_only_its_request(overlap: bool) {
+    let telemetry = engine_telemetry::test_scope::TestTelemetry::install();
+    let registry = telemetry.registry().clone();
+    engine_telemetry::metrics::set_model("pipeline-grow-shortfall");
+    let shortfalls = || -> f64 {
+        registry
+            .gather()
+            .iter()
+            .filter(|f| f.name() == "max_pipeline_admission_refusals_total")
+            .flat_map(|f| f.get_metric().iter())
+            .filter(|m| {
+                m.get_label()
+                    .iter()
+                    .any(|l| l.name() == "reason" && l.value() == "grow_shortfall")
+            })
+            .map(|m| m.get_counter().value())
+            .sum()
+    };
+    // A 48-token request needs six usable huge pages and its 16-token
+    // neighbor two, so together they fill eight. A second 48-token request is
+    // seated only once the failed request's pages are free.
+    let harness = Harness::start_with_geometry(
+        if overlap { 4 } else { 1 },
+        false,
+        false,
+        false,
+        64,
+        vec![9],
+        BatchGeometry {
+            huge_pages: 8,
+            max_context: 48,
+            max_tokens: 16,
+            full_attention: true,
+            prefill_only: true,
+            overlap_prompt_chunks: overlap,
+            ..BatchGeometry::default()
+        },
+    )
+    .await;
+    let submit = |prompt: &[i64]| {
+        harness
+            .engine
+            .submit(Submission::text(prompt, 1, true))
+            .unwrap()
+    };
+    harness.tail_hold_step.store(0, Ordering::Release);
+    harness.tail_hold.store(1, Ordering::Release);
+    harness
+        .engine
+        .short_grow_next_for_test(if overlap { 32 } else { 16 });
+    let first = submit(&[10; 48]);
+    until(
+        || harness.tail_hold.load(Ordering::Acquire) == 2,
+        "first chunk",
+    )
+    .await;
+    if overlap {
+        // Alone, the request keeps three chunks of the window; the third
+        // comes up short behind the two in flight.
+        until(
+            || first.is_done() && head_rows(&harness, first.id().0) == 2,
+            "the short grow with two chunks in flight",
+        )
+        .await;
+    } else {
+        assert!(shortfalls().abs() < f64::EPSILON);
+    }
+    let other = submit(&[8; 16]);
+    harness.tail_hold.store(3, Ordering::Release);
+    assert!(tokens(&first).await.is_empty());
+    assert!(matches!(
+        first.error(),
+        Some(StreamError::KvAdmissionExhausted)
+    ));
+    assert_eq!(tokens(&other).await, vec![9]);
+    assert!((shortfalls() - 1.0).abs() < f64::EPSILON);
+    let again = submit(&[11; 48]);
+    assert_eq!(tokens(&again).await, vec![12]);
+    assert!(harness.engine.is_serving());
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_short_grow_fails_only_its_request_between_chunks() {
+    a_short_grow_fails_only_its_request(false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_short_grow_fails_only_its_request_with_chunks_in_flight() {
+    a_short_grow_fails_only_its_request(true).await;
+}
+
+/// A prefix hit that would pin a huge page a seated request still needs is
+/// refused, so the seated request grows to its end; with one more huge page
+/// the hit is admitted and claims its cached page.
+#[tokio::test(flavor = "current_thread")]
+async fn a_prefix_hit_leaves_seated_reservations_whole() {
+    for huge_pages in [7, 8] {
+        let harness = Harness::start_with_geometry(
+            1,
+            false,
+            false,
+            false,
+            64,
+            vec![9],
+            BatchGeometry {
+                huge_pages,
+                second_full_ratio: 4,
+                max_context: 48,
+                max_tokens: 16,
+                full_attention: true,
+                prefix_caching: true,
+                prefill_only: true,
+                ..BatchGeometry::default()
+            },
+        )
+        .await;
+        let submit = |prompt: &[i64]| {
+            harness
+                .engine
+                .submit(Submission::text(prompt, 1, true))
+                .unwrap()
+        };
+        // The pinned page has three usable slots. The fourth prefix opens
+        // another huge page that becomes evictable when the request finishes.
+        for id in 1..=4 {
+            let stream = submit(&[id; 16]);
+            assert_eq!(tokens(&stream).await, vec![id + 1]);
+        }
+        harness.tail_hold.store(1, Ordering::Release);
+        let first = submit(&[10; 48]);
+        until(
+            || harness.tail_hold.load(Ordering::Acquire) == 2,
+            "first chunk",
+        )
+        .await;
+        let other = submit(&[8; 16]);
+        let hit = submit(&[4; 32]);
+        until(
+            || harness.engine.capacity_snapshot().unwrap().active == 3 || hit.is_done(),
+            "prefix admission",
+        )
+        .await;
+        harness.tail_hold.store(3, Ordering::Release);
+        // Seven pages fit before the claim, but only eight fit with the
+        // fourth prefix pinned. With no queue the unsafe hit is refused.
+        assert_eq!(tokens(&first).await, vec![11]);
+        assert_eq!(tokens(&other).await, vec![9]);
+        if huge_pages == 7 {
+            assert!(tokens(&hit).await.is_empty());
+            assert!(matches!(
+                hit.error(),
+                Some(StreamError::KvAdmissionExhausted)
+            ));
+        } else {
+            assert_eq!(tokens(&hit).await, vec![5]);
+            assert_eq!(rows_of(&harness, 0, hit.id().0)[0].cached_length, 16);
+        }
+        assert!(harness.engine.is_serving());
+        harness.shutdown().await;
+    }
+}

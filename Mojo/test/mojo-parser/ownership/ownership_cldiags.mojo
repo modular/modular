@@ -704,6 +704,141 @@ struct TrivialAggregate(TrivialRegisterPassable):
         self.b = 0
 
 
+struct MemoryOutFields:
+    var a: Int
+    var b: Int
+
+    def __init__(out self):
+        # expected-warning @+1 {{assignment to 'self.a' was never used}}
+        self.a = 1
+        self.a = 2
+        self.b = 3
+
+    def __init__(out self, used: Bool):
+        self.a = 1
+        use(self.a)
+        self.a = 2
+        self.b = 3
+
+    def __init__(out self, condition: Bool, marker: Int):
+        self.a = 1
+        if condition:
+            use(self.a)
+        self.a = 2
+        self.b = marker
+
+    def update(mut self):
+        # expected-warning @+1 {{assignment to 'self.a' was never used}}
+        self.a = 1
+        self.a = 2
+
+
+struct RegisterOutFields(TrivialRegisterPassable):
+    var a: Int
+    var b: Int
+
+    def __init__(out self):
+        # expected-warning @+1 {{assignment to 'self.a' was never used}}
+        self.a = 1
+        self.a = 2
+        self.b = 3
+
+
+def named_memory_out(out result: MemoryOutFields):
+    result = MemoryOutFields()
+    # expected-warning @+1 {{assignment to 'result.a' was never used}}
+    result.a = 1
+    result.a = 2
+
+
+def named_register_out(out result: RegisterOutFields):
+    result = RegisterOutFields()
+    # expected-warning @+1 {{assignment to 'result.a' was never used}}
+    result.a = 1
+    result.a = 2
+
+
+def mutable_argument_overwrite(mut result: MemoryOutFields):
+    # expected-warning @+1 {{assignment to 'result.a' was never used}}
+    result.a = 1
+    result.a = 2
+
+
+def mutable_register_argument_overwrite(mut result: RegisterOutFields):
+    # expected-warning @+1 {{assignment to 'result.a' was never used}}
+    result.a = 1
+    result.a = 2
+
+
+def mutable_argument_used(mut result: MemoryOutFields, condition: Bool):
+    result.a = 1
+    if condition:
+        use(result.a)
+    result.a = 2
+
+
+def mutable_argument_whole_value(mut result: MemoryOutFields):
+    result = MemoryOutFields()
+    result = MemoryOutFields()
+
+
+def mutable_argument_underscored(mut _result: MemoryOutFields):
+    # expected-warning @+1 {{assignment to '_result.a' was never used}}
+    _result.a = 1
+    _result.a = 2
+
+
+def underscored_out(out _result: MemoryOutFields):
+    _result = MemoryOutFields()
+    # expected-warning @+1 {{assignment to '_result.a' was never used}}
+    _result.a = 1
+    _result.a = 2
+
+
+def underscored_register_out(out _result: RegisterOutFields):
+    _result = RegisterOutFields()
+    # expected-warning @+1 {{assignment to '_result.a' was never used}}
+    _result.a = 1
+    _result.a = 2
+
+
+def explicit_result_name(out __result__: MemoryOutFields):
+    __result__ = MemoryOutFields()
+    # expected-warning @+1 {{assignment to '__result__.a' was never used}}
+    __result__.a = 1
+    __result__.a = 2
+
+
+def explicit_register_result_name(out __result__: RegisterOutFields):
+    __result__ = RegisterOutFields()
+    # expected-warning @+1 {{assignment to '__result__.a' was never used}}
+    __result__.a = 1
+    __result__.a = 2
+
+
+struct ReadOnDestroy:
+    var a: Int
+
+    def __init__(out self):
+        self.a = 0
+
+    def __deinit__(deinit self):
+        use(self.a)
+
+
+struct OutWithDestructor:
+    var field: ReadOnDestroy
+
+    def __init__(out self):
+        self.field = ReadOnDestroy()
+        self.field.a = 1
+        self.field = ReadOnDestroy()
+
+    def update(mut self):
+        self.field.a = 1
+        self.field = ReadOnDestroy()
+
+
 def param_for_merge_diagnostic():
     # NOTE: shouldn't produce a "unused store" warning.
     var array_ptr = Int()
@@ -748,6 +883,27 @@ struct LinearType(
 
     def use(self):
         pass
+
+
+def test_materialized_linear():
+    var tok: LinearType
+    # expected-warning @+1 {{assignment to 'tok' was never used}}
+    __mlir_op.`lit.materialize_into`[value=LinearType()](
+        __get_mvalue_as_litref(tok)
+    )
+    __mlir_op.`lit.materialize_into`[value=LinearType()](
+        __get_mvalue_as_litref(tok)
+    )
+    tok^.consume()
+
+
+def test_used_materialized_linear():
+    var tok: LinearType
+    __mlir_op.`lit.materialize_into`[value=LinearType()](
+        __get_mvalue_as_litref(tok)
+    )
+    # expected-error @+1 {{'tok' abandoned without being explicitly destroyed}}
+    tok.use()
 
 
 def do_something() raises:
@@ -982,7 +1138,7 @@ def make_string_for_emplacement() raises -> String:
 
 
 def emplacement_requires_live_pointee_on_error(
-    p: Pointer[String, MutUntrackedOrigin],
+    p: Pointer[String, MutUnsafeUntrackedOrigin],
 ) raises:
     # expected-note @below {{'(reference value)' declared here}}
     __unsafe_assume_referent_lifetime[

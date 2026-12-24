@@ -293,14 +293,19 @@ def make_sampled_request(
     prompt_len: int = 1,
     output_len: int | None = 64,
     ignore_eos: bool = True,
+    encoded_images: list[OpenAIImage] | None = None,
+    response_format: ResponseFormat | None = None,
+    tools: list[dict[str, Any]] | None = None,
 ) -> SampledRequest:
-    """Returns an image-free request that forces 64 output tokens by default."""
+    """Returns a request that forces 64 output tokens by default."""
     return SampledRequest(
         prompt_formatted=prompt,
         prompt_len=prompt_len,
         output_len=output_len,
-        encoded_images=[],
+        encoded_images=[] if encoded_images is None else encoded_images,
         ignore_eos=ignore_eos,
+        response_format=response_format,
+        tools=tools,
     )
 
 

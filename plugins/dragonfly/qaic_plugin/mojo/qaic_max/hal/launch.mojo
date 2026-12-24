@@ -25,12 +25,13 @@ from std.builtin.rebind import downcast
 from std.math import align_up
 from std.memory import ImmOpaquePointer
 
-from qaic_max.dma import DMAPointer
+from qaic_max.dma import DMAAddress
 from qaic_max.target import (
     AicJitEntryPointConfig,
     AicJitPointerArray,
     NpuArgKind,
     NpuCaptureLeafVisitor,
+    looks_like_deferred_buffer,
     looks_like_dma_pointer,
     looks_like_pointer,
     make_npu_wrapper,
@@ -128,7 +129,7 @@ struct NpuWrapper(DeviceFunctionWrapper, _NpuTypedEntry):
     ]: Self.Entry[f] = make_npu_wrapper[f]
 
 
-comptime Slot = ImmOpaquePointer[ImmUntrackedOrigin]
+comptime Slot = ImmOpaquePointer[ImmUnsafeUntrackedOrigin]
 
 
 @inline(.always)
@@ -138,7 +139,7 @@ def slot_to[T: AnyType](ref value: T) -> Slot:
         Pointer(to=value)
         .unsafe_bitcast[NoneType]()
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin]()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
     )
 
 
@@ -146,10 +147,10 @@ def slot_to[T: AnyType](ref value: T) -> Slot:
 struct PointerLeafFiller(NpuCaptureLeafVisitor):
     """Points one FAM slot at each pointer-like leaf's host field bytes."""
 
-    var host_ptr: Pointer[UInt8, ImmUntrackedOrigin]
+    var host_ptr: Pointer[UInt8, ImmUnsafeUntrackedOrigin]
     # Caller-owned Array storage, valid for the synchronous walk.
-    var slots: Pointer[Slot, MutUntrackedOrigin]
-    var sizes: Pointer[UInt64, MutUntrackedOrigin]
+    var slots: Pointer[Slot, MutUnsafeUntrackedOrigin]
+    var sizes: Pointer[UInt64, MutUnsafeUntrackedOrigin]
     var fam_idx: Int
 
     def visit_leaf(mut self, field_off: Int):
@@ -356,8 +357,8 @@ struct _LeafAddressCopier(NpuCaptureLeafVisitor):
     """Copies the address in each pointer-like leaf of a host value into
     consecutive 8-byte address slots."""
 
-    var src: Pointer[UInt8, ImmUntrackedOrigin]
-    var dst: Pointer[UInt8, MutUntrackedOrigin]
+    var src: Pointer[UInt8, ImmUnsafeUntrackedOrigin]
+    var dst: Pointer[UInt8, MutUnsafeUntrackedOrigin]
     var count: Int
 
     def visit_leaf(mut self, field_off: Int):
@@ -369,12 +370,18 @@ struct _LeafAddressCopier(NpuCaptureLeafVisitor):
 
 
 trait _DragonflySlots:
-    """Packed arguments whose address slots can hold SDK buffer descriptors
-    or point at memory the kernel only reads."""
+    """Packed arguments whose address slots can hold SDK buffer descriptors,
+    point at memory the kernel only reads, or name a buffer the kernel maps
+    itself."""
 
     def is_descriptor_slot(self, slot: Int) -> Bool:
         """Returns whether `slot` holds SDK buffer descriptors rather than a
         device address."""
+        ...
+
+    def is_deferred_slot(self, slot: Int) -> Bool:
+        """Returns whether `slot` names a buffer the launch does not map and
+        the kernel maps regions of itself."""
         ...
 
     @staticmethod
@@ -400,8 +407,11 @@ struct DragonflyKernelArgs[
 
     A kernel compiled behind a typed wrapper packs by its declared types, as
     `npu_arg_kind` classifies them: a static `TileTensor` or a `Pointer` takes
-    one slot holding its device address, a dynamic `TileTensor` two (its data
-    address, then its device-layout metadata inline), and a scalar or struct
+    one slot holding its device address, a dynamic `TileTensor` two (its
+    data address, then its device-layout metadata inline), a
+    `DeferredBuffer` two (its device address, which the launch records as a
+    deferred-map descriptor, then its bytes inline, which the device wrapper
+    patches with the buffer handle), and a scalar or struct
     one inline slot holding its device layout, as wide as the kernel declares
     it, then one address slot per nested `Pointer` or `TileTensor`. A
     `List[QAicBufferDescriptor]` in place of a pointer takes one slot holding
@@ -428,6 +438,11 @@ struct DragonflyKernelArgs[
         comptime if Self._typed:
             return npu_arg_kind[Self.declared_arg_types[i]]()
         else:
+            comptime assert not looks_like_deferred_buffer[Self.Ts[i]](), (
+                "a DeferredBuffer must be a typed kernel parameter; an"
+                " untyped launch would pack it as a plain address and"
+                " silently drop its deferred-map descriptor"
+            )
             return .pointer_like
 
     @staticmethod
@@ -437,6 +452,10 @@ struct DragonflyKernelArgs[
         comptime match Self._kind[i]():
             case .dynamic_tensor:
                 return size_of[Self.Ts[i], target=Self._target]()
+            case .deferred_buffer:
+                return size_of[
+                    Self.declared_arg_types[i], target=Self._target
+                ]()
             case .scalar:
                 return size_of[
                     Self.declared_arg_types[i], target=Self._target
@@ -450,7 +469,7 @@ struct DragonflyKernelArgs[
         scalar still has one, since the device wrapper reads a slot for every
         scalar."""
         comptime match Self._kind[i]():
-            case .scalar | .dynamic_tensor:
+            case .scalar | .dynamic_tensor | .deferred_buffer:
                 return True
             case .static_tensor | .pointer_like:
                 return False
@@ -470,7 +489,12 @@ struct DragonflyKernelArgs[
         comptime match Self._kind[i]():
             case .scalar:
                 return False
-            case .static_tensor | .dynamic_tensor | .pointer_like:
+            case (
+                .static_tensor
+                | .dynamic_tensor
+                | .deferred_buffer
+                | .pointer_like
+            ):
                 return True
 
     @staticmethod
@@ -490,6 +514,14 @@ struct DragonflyKernelArgs[
         `DMAPointer`."""
         comptime if Self._typed:
             return looks_like_dma_pointer[Self.declared_arg_types[i]]()
+        return False
+
+    @staticmethod
+    def _is_deferred[i: Int]() -> Bool:
+        """Returns whether argument `i` is a `DeferredBuffer` the launch does
+        not map, so the kernel maps regions of it itself."""
+        comptime if Self._typed:
+            return Self._kind[i]() == NpuArgKind.deferred_buffer
         return False
 
     @staticmethod
@@ -541,10 +573,13 @@ struct DragonflyKernelArgs[
         typed kernel declares. The launch copies a `DevicePassable` value's
         bytes as the declared type, so it must encode as that type."""
         comptime declared = Self.declared_arg_types[i]
-        comptime assert declared != DMAPointer[.pointer], (
-            "a kernel parameter takes a `DMAPointer[.jit_ptr]`, not a"
-            " `DMAPointer[.pointer]`"
-        )
+        comptime if conforms_to(declared, DMAAddress):
+            comptime assert (
+                downcast[declared, DMAAddress].pointer_source == .jit_ptr
+            ), (
+                "a kernel parameter takes a `DMAPointer` with source"
+                " `.jit_ptr`, not `.pointer`"
+            )
         comptime if conforms_to(T, DeviceMemoryHandle):
             # Packing checks that the parameter takes a device address.
             pass
@@ -625,9 +660,8 @@ struct DragonflyKernelArgs[
                     reflect[declared].name(),
                     "'",
                 )
-                ref handle = rebind[downcast[T, DeviceMemoryHandle]](arg)
                 dst.unsafe_bitcast[UInt64]()[] = view_device_address(
-                    context, handle.memory_view(context)
+                    context, arg.memory_view(context)
                 )
             elif Self._is_descriptors[i]():
                 ref descs = rebind[List[QAicBufferDescriptor]](arg)
@@ -654,6 +688,36 @@ struct DragonflyKernelArgs[
                         raise HALError(
                             STATUS_ARGUMENT_OUT_OF_RANGE, message=String(e)
                         )
+                case .deferred_buffer:
+                    # The struct's bytes follow its address slot. Its fields
+                    # are 32-bit words, so the host bytes are the device
+                    # bytes; the device wrapper replaces the first two
+                    # words with the buffer handle. The declared type is
+                    # the buffer's, so a mismatched dtype fails here rather
+                    # than mapping the wrong element size.
+                    comptime assert T == Self.declared_arg_types[i], String(
+                        "argument #",
+                        i,
+                        " is a DeferredBuffer of '",
+                        reflect[T].name(),
+                        "', but the kernel declares '",
+                        reflect[Self.declared_arg_types[i]].name(),
+                        "'",
+                    )
+                    comptime size = Self._inline_size[i]()
+                    comptime assert size == size_of[T](), String(
+                        "argument #",
+                        i,
+                        " of type '",
+                        reflect[T].name(),
+                        "' is ",
+                        size_of[T](),
+                        " bytes on the host but ",
+                        size,
+                        " bytes on the device",
+                    )
+                    for b in range(size):
+                        dst.unsafe_offset(8 + b)[] = src.unsafe_offset(b)[]
                 case .scalar:
                     # The slot holds the value in its device layout, which
                     # the kernel reads as `declared`.
@@ -684,10 +748,10 @@ struct DragonflyKernelArgs[
                         Self._leaf_count[i]()
                     )
                     var copier = _LeafAddressCopier(
-                        src.unsafe_origin_cast[ImmUntrackedOrigin](),
+                        src.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
                         dst.unsafe_offset(
                             align_up(Self._slot_size[i](), 8)
-                        ).unsafe_origin_cast[MutUntrackedOrigin](),
+                        ).unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
                         0,
                     )
                     _walk_npu_capture_leaves[T, _LeafAddressCopier](copier, 0)
@@ -759,6 +823,15 @@ struct DragonflyKernelArgs[
                     return True
         return False
 
+    def is_deferred_slot(self, slot: Int) -> Bool:
+        """Returns whether `slot` names a buffer the launch does not map and
+        the kernel maps regions of itself."""
+        comptime for i in range(Self.Ts.length):
+            comptime if Self._is_deferred[i]():
+                if slot == Self._first_slot[i]():
+                    return True
+        return False
+
     @staticmethod
     def _is_read_only[i: Int]() -> Bool:
         """Returns whether a typed kernel declares argument `i` as an
@@ -767,6 +840,10 @@ struct DragonflyKernelArgs[
         comptime if not Self._typed or Self._is_descriptors[i]():
             return False
         elif Self._kind[i]() == NpuArgKind.scalar:
+            return False
+        elif Self._kind[i]() == NpuArgKind.deferred_buffer:
+            # A kernel can store through a mapping, so a deferred buffer is
+            # written.
             return False
         else:
             return _declares_immutable[Self.declared_arg_types[i]]()
@@ -851,14 +928,16 @@ def execute_packed[
         if slot_kinds[i] != KernelArgSlotKind.DEVICE_ADDRESS:
             continue
         comptime if conforms_to(Args, _DragonflySlots):
-            ref dragonfly_args = rebind[downcast[Args, _DragonflySlots]](args)
-            if dragonfly_args.is_descriptor_slot(i):
+            if args.is_descriptor_slot(i):
                 kinds[i] = DragonflyArgKind.DESCRIPTORS
                 continue
-            if downcast[Args, _DragonflySlots].is_dma_slot(i):
+            if args.is_dma_slot(i):
                 kinds[i] = DragonflyArgKind.DMA_BUFFER
                 continue
-            if downcast[Args, _DragonflySlots].is_read_only_slot(i):
+            if args.is_deferred_slot(i):
+                kinds[i] = DragonflyArgKind.BUFFER_DEFERRED
+                continue
+            if args.is_read_only_slot(i):
                 kinds[i] = DragonflyArgKind.BUFFER_READ_ONLY
                 continue
         kinds[i] = DragonflyArgKind.BUFFER

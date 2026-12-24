@@ -177,6 +177,7 @@ def device_sampling_from_prob[
     return Tuple[Float32, Int](aggregate + aggregate_local, max_valid_idx)
 
 
+@fieldwise_init
 struct ValueCount[T: DType](Defaultable, TrivialRegisterPassable):
     """A struct that holds a value and a count, used for block reductions.
 
@@ -187,18 +188,8 @@ struct ValueCount[T: DType](Defaultable, TrivialRegisterPassable):
         T: The DType of the value field.
     """
 
-    var value: Scalar[Self.T]
-    var count: Int32
-
-    def __init__(out self, value: Scalar[Self.T], count: Int32):
-        # Initialize a ValueCount instance.
-        self.value = value
-        self.count = count
-
-    def __init__(out self):
-        # Zero-initialize a ValueCount instance.
-        self.value = 0
-        self.count = 0
+    var value: Scalar[Self.T] = 0
+    var count: Int32 = 0
 
     def __add__(self, other: Self) -> Self:
         # Add two ValueCount instances (element-wise).
@@ -285,8 +276,8 @@ def _block_reduce_value_count[
 
     # Store warp-level results in shared memory (only lane 0 of each warp).
     if lane_id() == 0 and warp < num_warps_needed:
-        value_sram[warp * value_width] = warp_accum.value
-        count_sram[warp * count_width] = warp_accum.count
+        value_sram.unsafe_offset(warp * value_width)[] = warp_accum.value
+        count_sram.unsafe_offset(warp * count_width)[] = warp_accum.count
     barrier()
 
     # Each warp has reduced its own ValueCount in smem (value_sram and count_sram).
@@ -300,8 +291,8 @@ def _block_reduce_value_count[
 
     if thread_in_final_warp:
         block_accum = {
-            value = value_sram[lane_id() * value_width],
-            count = count_sram[lane_id() * count_width],
+            value = value_sram.unsafe_offset(lane_id() * value_width)[],
+            count = count_sram.unsafe_offset(lane_id() * count_width)[],
         }
     else:
         # Initialize unused threads with zeros (identity for sum).
@@ -312,14 +303,14 @@ def _block_reduce_value_count[
 
     comptime if broadcast:
         if thread_idx.x == 0:
-            value_sram[0] = result.value
-            count_sram[0] = result.count
+            value_sram[] = result.value
+            count_sram[] = result.count
 
         barrier()
 
         result = {
-            value = value_sram[0],
-            count = count_sram[0],
+            value = value_sram[],
+            count = count_sram[],
         }
 
     # Without this, a warp that starts the caller's next reduction can
@@ -334,8 +325,8 @@ def apply_min_p_mask_kernel[
     dtype: DType,
     block_size: Int,
 ](
-    probs: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    min_p_arr: ImmPointer[Float32, ImmUntrackedOrigin],
+    probs: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    min_p_arr: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
     d: Int32,
 ):
     """Zero out probabilities below the per-row min_p threshold.
@@ -358,14 +349,16 @@ def apply_min_p_mask_kernel[
     var bx = block_idx.x
     var row_start = bx * _d
 
-    var min_p_val = min_p_arr[bx]
+    var min_p_val = min_p_arr.unsafe_offset(bx)[]
     if min_p_val == 0.0:
         return
 
     # Pass 1: find thread-local max.
     var thread_max = Float32(-1e30)
     for i in range(tx, _d, block_size):
-        thread_max = max(thread_max, Float32(probs[row_start + i]))
+        thread_max = max(
+            thread_max, Float32(probs.unsafe_offset(row_start + i)[])
+        )
 
     # Block-level max reduction (broadcast result to all threads).
     var row_max = block.max[block_size=block_size, broadcast=True](thread_max)
@@ -373,8 +366,8 @@ def apply_min_p_mask_kernel[
 
     # Pass 2: zero out below threshold.
     for i in range(tx, _d, block_size):
-        if Float32(probs[row_start + i]) < threshold:
-            probs[row_start + i] = Scalar[dtype](0)
+        if Float32(probs.unsafe_offset(row_start + i)[]) < threshold:
+            probs.unsafe_offset(row_start + i)[] = Scalar[dtype](0)
 
 
 @inline(.always)
@@ -479,7 +472,7 @@ def _inverse_cdf_draw[
     """
     var tx = thread_idx.x
     if tx == 0:
-        sampled_id_sram[0] = d
+        sampled_id_sram[] = d
     barrier()
 
     var aggregate = Float32(0)
@@ -500,12 +493,12 @@ def _inverse_cdf_draw[
         Int32(thread_max_valid)
     )
     if tx == 0 and block_max_valid != -1:
-        last_valid_id_sram[0] = Int(block_max_valid)
+        last_valid_id_sram[] = Int(block_max_valid)
     barrier()
 
-    var sampled_id = sampled_id_sram[0]
+    var sampled_id = sampled_id_sram[]
     if sampled_id == d:
-        sampled_id = last_valid_id_sram[0]
+        sampled_id = last_valid_id_sram[]
     return sampled_id
 
 
@@ -574,18 +567,18 @@ def _inverse_cdf_draw_coop[
     var global_last = Float32(-1)
     var global_last_val = Float32(0)
     comptime for r in range(coop_size):
-        var r_sum = coop_table[r * 4]
-        var r_last = coop_table[r * 4 + 1]
+        var r_sum = coop_table.unsafe_offset(r * 4)[]
+        var r_last = coop_table.unsafe_offset(r * 4 + 1)[]
         if owner < 0 and u < prefix + r_sum:
             owner = r
             owner_base = prefix
         prefix += r_sum
         if r_last > global_last:
             global_last = r_last
-            global_last_val = coop_table[r * 4 + 2]
+            global_last_val = coop_table.unsafe_offset(r * 4 + 2)[]
 
     if tx == 0:
-        sampled_id_sram[0] = d
+        sampled_id_sram[] = d
     barrier()
     var found = SIMD[.float32, 2](-1, 0)
     if coop.rank == owner:
@@ -603,7 +596,7 @@ def _inverse_cdf_draw_coop[
             if aggregate > u:
                 break
         barrier()
-        var sid = sampled_id_sram[0]
+        var sid = sampled_id_sram[]
         if sid < d:
             var gid = sid + vec_begin * vec_size
             found[0] = Float32(gid)
@@ -893,7 +886,7 @@ def _inverse_cdf_draw_exact[
     """
     var tx = thread_idx.x
     if tx == 0:
-        sampled_id_sram[0] = d
+        sampled_id_sram[] = d
     barrier()
 
     var aggregate = UInt64(0)
@@ -914,12 +907,12 @@ def _inverse_cdf_draw_exact[
         Int32(thread_max_valid)
     )
     if tx == 0 and block_max_valid != -1:
-        last_valid_id_sram[0] = Int(block_max_valid)
+        last_valid_id_sram[] = Int(block_max_valid)
     barrier()
 
-    var sampled_id = sampled_id_sram[0]
+    var sampled_id = sampled_id_sram[]
     if sampled_id == d:
-        sampled_id = last_valid_id_sram[0]
+        sampled_id = last_valid_id_sram[]
     return sampled_id
 
 
@@ -994,9 +987,12 @@ def _inverse_cdf_draw_coop_exact[
     var global_last_val = Float32(0)
     comptime for r in range(coop_size):
         var r_sum = bitcast[.uint64, 1](
-            SIMD[.float32, 2](coop_table[r * 4], coop_table[r * 4 + 1])
+            SIMD[.float32, 2](
+                coop_table.unsafe_offset(r * 4)[],
+                coop_table.unsafe_offset(r * 4 + 1)[],
+            )
         )[0]
-        var r_last = coop_table[r * 4 + 2]
+        var r_last = coop_table.unsafe_offset(r * 4 + 2)[]
         var next_prefix = prefix + r_sum
         if owner < 0 and u < next_prefix:
             owner = r
@@ -1004,10 +1000,10 @@ def _inverse_cdf_draw_coop_exact[
         prefix = next_prefix
         if r_last > global_last:
             global_last = r_last
-            global_last_val = coop_table[r * 4 + 3]
+            global_last_val = coop_table.unsafe_offset(r * 4 + 3)[]
 
     if tx == 0:
-        sampled_id_sram[0] = d
+        sampled_id_sram[] = d
     barrier()
     var found = SIMD[.float32, 2](-1, 0)
     if coop.rank == owner:
@@ -1025,7 +1021,7 @@ def _inverse_cdf_draw_coop_exact[
             if aggregate > u:
                 break
         barrier()
-        var sid = sampled_id_sram[0]
+        var sid = sampled_id_sram[]
         if sid < d:
             var gid = sid + vec_begin * vec_size
             found[0] = Float32(gid)
@@ -1180,7 +1176,7 @@ comptime _CUTOFF_SCRATCH_WORDS = 2 * (
 
 @inline(.always)
 def _cutoff_scratch() -> (
-    MutPointer[UInt64, MutUntrackedOrigin, address_space=.shared]
+    MutPointer[UInt64, MutUnsafeUntrackedOrigin, address_space=.shared]
 ):
     """Allocates the shared-memory histograms of `_topk_topp_cutoff_search`.
 
@@ -1318,7 +1314,9 @@ def _topk_topp_cutoff_search[
     vec_begin: Int,
     vec_end: Int,
     load_dist: LoadFn,
-    scratch: MutPointer[UInt64, MutUntrackedOrigin, address_space=.shared],
+    scratch: MutPointer[
+        UInt64, MutUnsafeUntrackedOrigin, address_space=.shared
+    ],
 ) -> Tuple[Float32, Float32]:
     """Finds the exact constraint-set cutoff and kept mass for joint top-k/top-p.
 
@@ -1665,7 +1663,7 @@ def TopKTopPSamplingFromProbKernel[
 
     with PDL():
         if case .some(rng_seed) = rng_seed:
-            seed_val = rng_seed[row_idx]
+            seed_val = rng_seed.unsafe_offset(row_idx)[]
 
         # The per-row seed is the only thing that separates rows: it carries
         # a per-request key, so mixing an index in here would tie the draw to
@@ -1682,7 +1680,7 @@ def TopKTopPSamplingFromProbKernel[
 
         var p = top_p_val
         if case .some(top_p_arr) = top_p_arr:
-            p = top_p_arr[row_idx]
+            p = top_p_arr.unsafe_offset(row_idx)[]
 
         var probs_ptr = probs.unsafe_ptr().unsafe_offset(row_idx * _d)
         var probs_row = TileTensor(probs_ptr, row_major(Idx[1], _d))
@@ -1788,11 +1786,11 @@ def TopKTopPSamplingFromProbKernel[
         comptime if from_logits:
             var temp_val = Float32(1.0)
             if case .some(temperature) = temperature:
-                temp_val = temperature[row_idx]
+                temp_val = temperature.unsafe_offset(row_idx)[]
             # Clamp to prevent division by zero on greedy (T=0) rows.
             inv_temp = 1.0 / max(temp_val, Float32(1e-6))
             if case .some(min_p) = min_p:
-                min_p_thresh = min_p[row_idx]
+                min_p_thresh = min_p.unsafe_offset(row_idx)[]
 
             # Every block needs the same row maximum because later control
             # flow contains group barriers.
@@ -1972,8 +1970,8 @@ def TopKTopPSamplingFromProbKernel[
 
             # Initialize control once, uniformly.
             if tx == 0:
-                done_sram[0] = 0
-                out_id_sram[0] = 0
+                done_sram[] = 0
+                out_id_sram[] = 0
             barrier()
 
             # Entire search on tx==0 (sequential scans, no block collectives);
@@ -1984,7 +1982,7 @@ def TopKTopPSamplingFromProbKernel[
             var q: Float32 = z
 
             for _it in range(MAX_ITERS):
-                var done = done_sram[0] != 0
+                var done = done_sram[] != 0
                 var u = generator.step_uniform()[0] * q
 
                 if tx == 0 and not done:
@@ -2023,8 +2021,8 @@ def TopKTopPSamplingFromProbKernel[
                         # Case 1: pivot_0 accepted - count below k AND mass
                         # below p. Use <= so that p=0 correctly accepts the
                         # argmax.
-                        out_id_sram[0] = search_id
-                        done_sram[0] = 1
+                        out_id_sram[] = search_id
+                        done_sram[] = 1
                     elif count_1 < k and value_1 <= p_eff:
                         # Case 2: pivot_0 rejected, pivot_1 accepted.
                         low = pivot_0
@@ -2037,11 +2035,11 @@ def TopKTopPSamplingFromProbKernel[
 
                     # Bracket collapse: emit the current candidate as a fallback.
                     if low >= high:
-                        out_id_sram[0] = search_id
-                        done_sram[0] = 1
+                        out_id_sram[] = search_id
+                        done_sram[] = 1
                 barrier()
 
-            sampled_id = out_id_sram[0]
+            sampled_id = out_id_sram[]
         else:
             comptime if emit_dist:
                 # A row whose total mass is not finite has no distribution to
@@ -2162,7 +2160,7 @@ def TopKTopPSamplingFromProbKernel[
                             sampled_id = drawn[0]
                         else:
                             if tx == 0:
-                                last_valid_id_sram[0] = -1
+                                last_valid_id_sram[] = -1
                             barrier()
                             sampled_id = _inverse_cdf_draw_exact[
                                 vec_size, block_size
@@ -2199,7 +2197,7 @@ def TopKTopPSamplingFromProbKernel[
                             sampled_id = drawn[0]
                         else:
                             if tx == 0:
-                                last_valid_id_sram[0] = -1
+                                last_valid_id_sram[] = -1
                             barrier()
                             sampled_id = _inverse_cdf_draw[
                                 vec_size, block_size, dtype, deterministic
@@ -2302,7 +2300,7 @@ def TopKTopPSamplingFromProbKernel[
 
                     # A row without a candidate must not read stale shared memory.
                     if tx == 0:
-                        last_valid_id_sram[0] = -1
+                        last_valid_id_sram[] = -1
                     barrier()
 
                     comptime if exact:
@@ -2999,12 +2997,12 @@ def TopKTopPMaskedProbsKernel[
 
     var p = top_p_val
     if case .some(top_p_arr) = top_p_arr:
-        p = top_p_arr[bx]
+        p = top_p_arr.unsafe_offset(bx)[]
     p = p.clamp(Float32(0.0), Float32(1.0))
 
     var temp_val = Float32(1.0)
     if case .some(temperature) = temperature:
-        temp_val = temperature[bx]
+        temp_val = temperature.unsafe_offset(bx)[]
     # Clamp so a greedy (T=0) row cannot divide by zero.
     var inv_temp = 1.0 / max(temp_val, Float32(1e-6))
 

@@ -29,6 +29,7 @@ from test_common.endpoint_client.stub_server import (
 )
 
 SERVER_ERROR = "answer with status 500"
+RATE_LIMITED = "answer with status 429"
 REJECTION = "answer with status 400"
 TOOL_CALL = "answer with a tool call"
 STREAM = "answer with a stream"
@@ -40,6 +41,7 @@ OUTAGE_NOW = "go down now"
 
 _ANSWERS: dict[str, Reply] = {
     SERVER_ERROR: JsonReply({"error": {"message": "it broke"}}, status=500),
+    RATE_LIMITED: JsonReply({"error": {"message": "slow down"}}, status=429),
     REJECTION: JsonReply({"error": {"message": "too long"}}, status=400),
     TOOL_CALL: JsonReply(
         chat_completion(
@@ -100,14 +102,20 @@ class EndpointScript:
         down: Whether the endpoint is down from the start.
         failures: How many requests an outage fails before the endpoint
             works again. ``None`` is an outage without an end.
+        down_reply: What the endpoint answers while it is down.
     """
 
     def __init__(
-        self, *, down: bool = False, failures: int | None = None
+        self,
+        *,
+        down: bool = False,
+        failures: int | None = None,
+        down_reply: Reply = _DOWN,
     ) -> None:
         self._down = down
         self._failures = failures
         self._left = failures
+        self._down_reply = down_reply
 
     def __call__(self, request: StubRequest) -> Reply | None:
         text = message_text(request)
@@ -120,6 +128,6 @@ class EndpointScript:
             if self._left != 0:
                 if self._left is not None:
                     self._left -= 1
-                return _DOWN
+                return self._down_reply
             self._down = False
         return _ANSWERS.get(text)

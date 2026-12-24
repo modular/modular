@@ -40,6 +40,7 @@ from test_common.endpoint_behavior.profiles import (
     lacks_reason,
     load_profile,
     parameter_problem,
+    profile_files,
 )
 
 NAME = "example-model-8xb200"
@@ -369,6 +370,20 @@ def test_directories_without_a_profile_are_named(tmp_path: Path) -> None:
         find_profile(NAME, [tmp_path / "missing"])
 
 
+def test_every_profile_file_of_the_directories_is_listed(
+    tmp_path: Path,
+) -> None:
+    first = write(tmp_path / "profiles", EXAMPLE)
+    second = write(tmp_path / "internal", EXAMPLE, name="another-model")
+    (tmp_path / "profiles" / "notes.txt").write_text("not a profile")
+
+    paths = profile_files(
+        [tmp_path / "profiles", tmp_path / "internal", tmp_path / "missing"]
+    )
+
+    assert paths == [second, first]
+
+
 def test_profile_with_two_files_is_rejected(tmp_path: Path) -> None:
     write(tmp_path / "profiles", EXAMPLE)
     write(tmp_path / "internal", EXAMPLE)
@@ -379,7 +394,6 @@ def test_profile_with_two_files_is_rejected(tmp_path: Path) -> None:
 
 TEST_ID = "tool_calling/required_produces_call"
 DEFAULT = parse_expect(ResultType.VERDICT, True)
-MARKED = Pending(date(2027, 1, 15))
 
 
 def profile_with(row: Row | None) -> Profile:
@@ -388,68 +402,30 @@ def profile_with(row: Row | None) -> Profile:
 
 
 def test_run_without_a_profile_is_judged_against_the_default() -> None:
-    assert baseline_of(None, TEST_ID, DEFAULT, None) is DEFAULT
-    assert baseline_of(None, TEST_ID, DEFAULT, MARKED) is MARKED
+    assert baseline_of(None, TEST_ID, DEFAULT) is DEFAULT
 
 
 @pytest.mark.parametrize(
-    ("row", "marked", "baseline"),
+    ("row", "baseline"),
     [
-        # A row with a value gates, also when the test is marked pending.
-        (Row(True), None, DEFAULT),
-        (Row(True), MARKED, DEFAULT),
-        (
-            Row(False, "Tools are off in this deployment."),
-            MARKED,
-            Baseline(ResultType.VERDICT, False, False),
-        ),
-        (
-            Row("any", "The deployment is changing."),
-            None,
-            Baseline(ResultType.VERDICT, None, "any"),
-        ),
-        # A row without a reason judges with its own value all the same.
-        (Row(False), None, Baseline(ResultType.VERDICT, False, False)),
-        # A pending row does not gate, and only its own deadline counts.
-        (Row("pending"), None, Pending(None)),
-        (Row("pending"), MARKED, Pending(None)),
-        (
-            Row("pending", deadline=date(2027, 3, 1)),
-            MARKED,
-            Pending(date(2027, 3, 1)),
-        ),
-        # Without a row, the marker decides.
-        (None, MARKED, MARKED),
+        (None, DEFAULT),
+        (Row(True), DEFAULT),
+        (Row(False), Baseline(ResultType.VERDICT, False, False)),
+        (Row("any"), Baseline(ResultType.VERDICT, None, "any")),
+        (Row("pending"), Pending()),
+        (Row("pending", deadline=date(2027, 3, 1)), Pending(date(2027, 3, 1))),
     ],
 )
-def test_most_specific_setting_gives_the_baseline(
-    row: Row | None, marked: Pending | None, baseline: Baseline | Pending
+def test_only_an_absent_row_inherits(
+    row: Row | None, baseline: Baseline | Pending
 ) -> None:
-    assert baseline_of(profile_with(row), TEST_ID, DEFAULT, marked) == baseline
+    assert baseline_of(profile_with(row), TEST_ID, DEFAULT) == baseline
 
 
-@pytest.mark.parametrize(
-    ("row", "message"),
-    [
-        (
-            None,
-            f"the profile {NAME} has no row for this test, and the test is"
-            " not marked pending",
-        ),
-        (
-            Row("[0.95, 1]"),
-            f"the row of this test in the profile {NAME} is not a verdict"
-            " baseline: '[0.95, 1]' is not True or False",
-        ),
-    ],
-)
-def test_test_without_a_valid_row_has_no_baseline(
-    row: Row | None, message: str
-) -> None:
-    with pytest.raises(BaselineError) as raised:
-        baseline_of(profile_with(row), TEST_ID, DEFAULT, None)
-
-    assert message in str(raised.value)
+@pytest.mark.parametrize("value", [None, "[0.95, 1]", 0])
+def test_invalid_override_never_inherits(value: object) -> None:
+    with pytest.raises(BaselineError, match="not a verdict baseline"):
+        baseline_of(profile_with(Row(value)), TEST_ID, DEFAULT)
 
 
 @pytest.mark.parametrize(
@@ -467,7 +443,7 @@ def test_row_that_differs_from_the_default_lacks_a_reason_without_one(
     row: Row | None, lacks: bool
 ) -> None:
     profile = profile_with(row)
-    baseline = baseline_of(profile, TEST_ID, DEFAULT, MARKED)
+    baseline = baseline_of(profile, TEST_ID, DEFAULT)
 
     assert lacks_reason(profile, TEST_ID, baseline, DEFAULT) is lacks
 
@@ -482,7 +458,7 @@ def test_interval_that_is_written_another_way_needs_no_reason() -> None:
         NAME, "An example", PARAMETERS, {TEST_ID: Row("[0.95,1.0]")}
     )
 
-    baseline = baseline_of(profile, TEST_ID, default, None)
+    baseline = baseline_of(profile, TEST_ID, default)
 
     assert isinstance(baseline, Baseline)
     assert baseline.expect == Interval(0.95, 1, True, True)

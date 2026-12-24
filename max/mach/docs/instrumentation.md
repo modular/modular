@@ -96,10 +96,10 @@ Count the phase-labelled family once; do not add its old total to it.
 
 For instrument-specific labels, populations, and semantics, consult the
 [instrument catalog](metrics-reference.md) and the
-[MAX metrics catalog](../../../max/docs/site/serve/metrics.mdx). The per-request
-families have their own page: [per-request metrics](per-request-metrics.md).
-Use the deployed build's scrape and collector configuration to verify a
-query's exact name.
+[MAX metrics catalog](../../../max/docs/site/docs/serve/metrics.mdx). The
+per-request families have their own page:
+[per-request metrics](per-request-metrics.md). Use the deployed build's scrape
+and collector configuration to verify a query's exact name.
 
 ## Prometheus metrics endpoint
 

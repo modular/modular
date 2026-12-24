@@ -75,21 +75,25 @@ def stencil1d_smem[
     var a_shared_storage = Array[Float32, BLOCK_DIM + 2](uninitialized=True)
     var a_shared = a_shared_storage.unsafe_ptr()
 
-    a_shared[lindex] = a[tid]
+    a_shared.unsafe_offset(lindex)[] = a[tid]
     if thread_idx.x == 0:
-        a_shared[lindex - 1] = a[tid - 1] if 0 <= tid - 1 < arr_size else 0
+        a_shared.unsafe_offset(lindex - 1)[] = (
+            a[tid - 1] if 0 <= tid - 1 < arr_size else 0
+        )
 
         var idx = tid + Int(BLOCK_DIM)
-        a_shared[lindex + BLOCK_DIM] = a[idx] if idx < arr_size else 0
+        a_shared.unsafe_offset(lindex + BLOCK_DIM)[] = (
+            a[idx] if idx < arr_size else 0
+        )
 
     barrier()
 
     if 0 < tid < arr_size - 1:
         b.store(
             (tid,),
-            Float32(coeff0) * a_shared[lindex - 1]
-            + Float32(coeff1) * a_shared[lindex]
-            + Float32(coeff2) * a_shared[lindex + 1],
+            Float32(coeff0) * a_shared.unsafe_offset(lindex - 1)[]
+            + Float32(coeff1) * a_shared.unsafe_offset(lindex)[]
+            + Float32(coeff2) * a_shared.unsafe_offset(lindex + 1)[],
         )
 
 

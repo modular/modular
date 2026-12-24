@@ -65,8 +65,7 @@ from max.nn.kv_cache.cache_params import (
 from max.nn.legacy import graph_groups
 from max.nn.legacy.comm.ep import EPBatchManager
 from max.nn.legacy.graph_groups import BatchContext, RaggedBatch, StaticBuffers
-from max.nn.outputs import ReturnLogits
-from max.pipelines.architectures.deepseekV3_2.deepseekV3_2 import DeepseekV3_2
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures.deepseekV3_common.deepseekV3 import DeepseekV3
 from max.pipelines.architectures.deepseekV4_modulev3.model_config import (
     DeepseekV4Config as DeepseekV4ModuleV3Config,
@@ -381,7 +380,7 @@ def _flint() -> tuple[_InputTree, _InputTypes]:
         assert child.head_dim == 128
         assert child.dtype == DType.bfloat16
         assert child.page_size == 128
-    types = decoder_input_types(kv_params, devices[0])
+    types = decoder_input_types(kv_params, devices[0], logit_rows=True)
     return types, tuple(tree.leaves(types))
 
 
@@ -429,7 +428,7 @@ def _lfm3() -> tuple[_InputTree, _InputTypes]:
     assert conv.regions[0].num_layers == 13
     assert conv.regions[0].row_shape == (2048, 6)
     assert conv.regions[0].dtype == DType.bfloat16
-    types = decoder_input_types(kv_params, devices[0])
+    types = decoder_input_types(kv_params, devices[0], logit_rows=True)
     return types, tuple(tree.leaves(types))
 
 
@@ -1090,7 +1089,7 @@ def _runtime() -> BatchProcessorRuntime:
     return BatchProcessorRuntime(
         pipeline_config=_fake(runtime=_fake(vision_cache_utilization=0.1)),
         devices=[],
-        return_logits=ReturnLogits.LAST_TOKEN,
+        logit_row_kind=LogitRows.LAST,
         max_batch_size=8,
         max_seq_len=1000,
         max_batch_input_tokens=512,
@@ -1128,8 +1127,13 @@ def test_every_per_step_dim_has_a_maximum(name: str) -> None:
     bounds = _runtime().max_dims(ordinary, _kv_params(_gpus(1)))
     bounds.update((dim, owners[dim]) for dim in dims if dim in owners)
     assert set(bounds) == set(dims)
-    # KV pages and persistent state pool rows are sized by their owners.
-    assert not [d for d in ordinary if d.endswith(("total_num_pages", "_rows"))]
+    # KV pages and persistent state pool rows are sized by their owners;
+    # logit_rows is the batch's row index, which the runtime bounds.
+    assert not [
+        d
+        for d in ordinary
+        if d != "logit_rows" and d.endswith(("total_num_pages", "_rows"))
+    ]
 
 
 def test_max_dims_bound_the_step() -> None:
@@ -1170,23 +1174,6 @@ def test_max_dims_refuses_image_rows_without_the_vision_cache() -> None:
 def test_max_dims_refuses_an_unknown_dim() -> None:
     with pytest.raises(ValueError, match="'mystery'"):
         _runtime().max_dims(["mystery"], _kv_params(_gpus(1)))
-
-
-@pytest.mark.parametrize(
-    ("v3_case", "options"),
-    [
-        ("deepseekV3", {"ep": False}),
-        ("deepseekV3_ep", {"ep": True}),
-        ("deepseekV3_ep_eplb", {"ep": True, "eplb": True}),
-    ],
-)
-def test_deepseekv3_2_inputs_equal_deepseekv3_inputs(
-    v3_case: str, options: dict[str, bool]
-) -> None:
-    """V3.2 reuses V3's input tree, so its inputs must match V3's."""
-    input_tree, input_types = _deepseek(DeepseekV3_2, **options)
-    assert _encode(input_tree) == _encode(_CASES[v3_case]()[0])
-    assert tuple(tree.leaves(input_tree)) == input_types
 
 
 def test_batch_processor_input_tree_is_none_until_bound() -> None:

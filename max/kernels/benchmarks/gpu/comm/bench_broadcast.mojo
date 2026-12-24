@@ -41,7 +41,6 @@ from max.gpu.host import (
     DeviceContext,
     DeviceMulticastBuffer,
     default_accelerator,
-    get_gpu_target,
 )
 from layout import TileTensor, row_major
 from internal_utils import arg_parse, human_readable_size, CacheBustingBuffer
@@ -104,7 +103,7 @@ def bench_broadcast[
 
     var length = num_bytes // size_of[dtype]()
 
-    comptime simd_size = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_size = simd_width_of[dtype, target=default_accelerator()]()
     var cb_in = CacheBustingBuffer[dtype](
         length, simd_size, list_of_ctx[root], cache_busting
     )

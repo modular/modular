@@ -13,6 +13,7 @@
 """Unified layout system for mixed compile-time and runtime indices."""
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.builtin.variadics import _MLIR
 from std.os import abort
 from std.reflection import reflect
 from std.collections import Array
@@ -191,11 +192,6 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
         Ts: The list of element types that implement `CoordLike`.
     """
 
-    @doc_hidden
-    @deprecated(use=Ts)
-    comptime element_types = Self.Ts
-    """Alias for `Ts`."""
-
     comptime device_type = Self
     """Indicate the type being used on accelerator devices.
 
@@ -222,7 +218,9 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
     """True if all dimensions are statically known at compile time."""
 
     comptime static_product = _static_product[*Self.Ts]
-    """The product of all static dimensions, or -1 if any are dynamic."""
+    """The product of all dimensions. Meaningful only when `all_dims_known`:
+    each dynamic dimension contributes a -1, so the result can be any value,
+    including a positive one."""
 
     comptime rank = Self.Ts.length
     """The number of top-level elements in this `Coord`."""
@@ -482,7 +480,7 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
     @inline(.nodebug)
     def reverse(
         var self,
-    ) -> Coord[*Self.Ts.reverse()]:
+    ) -> Coord[*Self.Ts.Reverse()]:
         """Reverses the order of elements in this `Coord`.
 
         Returns:
@@ -1266,32 +1264,114 @@ Returns:
 """
 
 
-comptime _FlattenOnceMapper[
-    T: CoordLike,
-]: TypeList.Of[Trait=CoordLike]()._mlir_type = T._ParamListType
+comptime _CoordLikeList = TypeList.Of[Trait=CoordLike]._mlir_type
 
-comptime _FlattenOnce[*Ts: CoordLike] = TypeList._Concat[
-    *Ts.MapToValues[_FlattenOnceMapper]()
+
+comptime _FlattenStep[
+    T: CoordLike, kids: _MLIR.KGENParamListType[_CoordLikeList]
+]: _CoordLikeList = (
+    __mlir_attr[
+        `#kgen.param_list.concat<`, kids, `> :`, _CoordLikeList
+    ] if T.is_tuple else TypeList.Of[Trait=CoordLike, T].values
+)
+
+
+comptime _Flattened[*Ts: CoordLike] = TypeList[
+    __mlir_attr[
+        `#kgen.type_tree.rec<`,
+        CoordLike,
+        `, `,
+        _FlattenStep[...],
+        `, `,
+        Coord[*Ts],
+        `> : `,
+        _CoordLikeList,
+    ]
 ]()
-"""Peels one level of Coord nesting from a variadic type list.
+"""Flattens a variadic type list to its leaf scalar types, in order, at any
+depth of `Coord` nesting.
 
-Each tuple element is replaced by its children; scalar elements are kept.
-For example, `(Coord(A, B), C)` becomes `(A, B, C)`, but if `A` is itself
-a Coord the result still contains that nested Coord.
+For example, `(A, (B, (C, D)), E)` becomes `(A, B, C, D, E)`.
 """
 
 
-comptime _Flatten2[*Ts: CoordLike] = _FlattenOnce[*_FlattenOnce[*Ts]]
-"""Two passes of `_FlattenOnce`, handling up to depth-2 nesting."""
+comptime _MapLeavesStep[
+    F: __generator_type[T: CoordLike] CoordLike,
+    T: CoordLike,
+    kids: _MLIR.KGENParamListType[_CoordLikeList],
+]: _CoordLikeList = (
+    TypeList.Of[
+        Trait=CoordLike,
+        Coord[
+            *TypeList[
+                __mlir_attr[
+                    `#kgen.param_list.concat<`, kids, `> :`, _CoordLikeList
+                ]
+            ]()
+        ],
+    ]
+    .values if T.is_tuple else TypeList.Of[Trait=CoordLike, F[T]]
+    .values
+)
 
 
-comptime _Flattened[*Ts: CoordLike] = _Flatten2[*_Flatten2[*Ts]]
-"""Iteratively flatten a variadic type list to its leaf scalar types.
+comptime _MapLeaves[
+    F: __generator_type[T: CoordLike] CoordLike, *Ts: CoordLike
+] = TypeList[
+    __mlir_attr[
+        `#kgen.type_tree.rec<`,
+        CoordLike,
+        `, `,
+        _MapLeavesStep[F, ...],
+        `, `,
+        Coord[*Ts],
+        `> : `,
+        _CoordLikeList,
+    ]
+]()[
+    0
+]._ParamListType
+"""Replaces every leaf `T` of a variadic type list with `F[T]`, keeping the
+nesting of `Coord`s at any depth. The result is a raw type list."""
 
-Applies `_FlattenOnce` four times via doubling (`_Flatten2` ∘ `_Flatten2`),
-handling up to four levels of Coord nesting.  Once fully flat, additional
-passes are no-ops since all elements are scalars.
-"""
+
+def _unflatten[
+    FlatTypes: TypeList[Trait=CoordLike, ...],
+    //,
+    ResultTypes: TypeList[Trait=CoordLike, ...],
+    base: Int = 0,
+](flat: Coord[*FlatTypes]) -> Coord[*ResultTypes]:
+    """Nests the leaves of `flat`, starting at leaf `base`, like `ResultTypes`.
+
+    Leaf `j` of the result takes the value of `flat[base + j]`, so the leaf
+    types of `ResultTypes` must match those of `flat` from `base` on.
+
+    Parameters:
+        FlatTypes: The element types of `flat`.
+        ResultTypes: The nested element types of the result.
+        base: The index of the first leaf of `flat` to use.
+
+    Args:
+        flat: A flat `Coord` that holds the leaf values.
+
+    Returns:
+        A `Coord` shaped like `ResultTypes`.
+    """
+    var result: Coord[*ResultTypes]
+    __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(result))
+
+    comptime for i in range(ResultTypes.length):
+        comptime T = ResultTypes[i]
+        comptime offset = base + _Flattened[*ResultTypes.Slice[0, i]()].length
+
+        comptime if T.is_tuple:
+            Pointer(to=result[i]).write(
+                rebind[T](_unflatten[T.ParamListType, offset](flat))
+            )
+        else:
+            Pointer(to=result[i]).write(rebind[T](flat[offset]))
+
+    return result
 
 
 def _get_flattened_helper[
@@ -1358,8 +1438,8 @@ comptime _is_not_tuple_predicate[T: CoordLike] = not T.is_tuple
 
 comptime _is_flat[*Ts: CoordLike] = Ts.all[_is_not_tuple_predicate,]()
 """True iff no element in the variadic is a tuple. Single-pass; lets
-`_all_static` / `_static_product` skip the multi-pass `_Flattened` rewrite
-on the (typical) flat path."""
+`_all_static` / `_static_product` skip the `_Flattened` type-tree fold on
+the (typical) flat path."""
 
 
 comptime _all_static_flat[*Ts: CoordLike] = Ts.all[_is_static_predicate,]()
@@ -1461,95 +1541,30 @@ Example:
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _NestedDynamicCoordMapper[
-    dtype: DType,
-    T: CoordLike,
-]: CoordLike = Coord[
-    *_CoordToDynamic[dtype, T.ParamListType]
-] if T.is_tuple else Scalar[
-    dtype
-]
-"""Maps a CoordLike type to a nested dynamic type.
+comptime _ToScalar[dtype: DType, T: CoordLike]: CoordLike = Scalar[dtype]
 
-Scalar types become Scalar[dtype]. Nested Coord types become
-Coord[Scalar[dtype], ...] preserving one level of nesting.
-"""
+
+comptime _NestedDynamicCoordMapper[dtype: DType, T: CoordLike]: CoordLike = (
+    TypeList[_MapLeaves[_ToScalar[dtype, _], T]]()[0] if T.is_tuple else Scalar[
+        dtype
+    ]
+)
+
 
 comptime _NestedDynamicCoord[dtype: DType, *Ts: CoordLike] = Ts.Map[
     _NestedDynamicCoordMapper[dtype, _]
 ]()
 """Converts a variadic of CoordLike types to dynamic types preserving nesting.
 
-Scalar types become Scalar[dtype]. Nested Coord types become
-Coord[Scalar[dtype], ...], preserving the hierarchical structure.
-For flat layouts, this is equivalent to _CoordToDynamic (all Scalar).
-For nested layouts (e.g. from zipped_divide), the result mirrors the
-nesting with Scalar leaves.
+Every leaf becomes `Scalar[dtype]`, and nested `Coord`s keep their structure
+at any depth. For flat types this is equivalent to `_CoordToDynamic`.
 
 Example:
-
     For flat types (ComptimeInt[3], ComptimeInt[4]):
         result = (Scalar[dtype], Scalar[dtype])
-
-    For nested types (Coord[ComptimeInt[2], ComptimeInt[2]], Coord[ComptimeInt[3], ComptimeInt[4]]):
-        result = (Coord[Scalar[dtype], Scalar[dtype]], Coord[Scalar[dtype], Scalar[dtype]])
+    For nested types (Coord[ComptimeInt[2], Coord[ComptimeInt[3], ComptimeInt[4]]]):
+        result = (Coord[Scalar[dtype], Coord[Scalar[dtype], Scalar[dtype]]])
 """
-
-
-# ===-----------------------------------------------------------------------===#
-# Deep nested dynamic coord type computation (depth 2 and 3)
-# ===-----------------------------------------------------------------------===#
-# These extend _NestedDynamicCoord (depth 1) to support deeper nesting.
-# Each level uses the previous level for its nested elements:
-#   depth 1: _NestedDynamicCoord — tuples become Coord[Scalar, ...]
-#   depth 2: _DeepDynamicCoord2 — tuples become Coord[*depth1[...]]
-#   depth 3: _DeepDynamicCoord3 — tuples become Coord[*depth2[...]]
-
-
-comptime _DeepDynamicCoordMapper2[
-    dtype: DType,
-    T: CoordLike,
-]: CoordLike = Coord[
-    *_NestedDynamicCoord[dtype, *T.ParamListType]
-] if T.is_tuple else Scalar[
-    dtype
-]
-
-comptime _DeepDynamicCoord2[dtype: DType, *Ts: CoordLike] = Ts.Map[
-    _DeepDynamicCoordMapper2[dtype, _]
-]()
-"""Converts CoordLike types to dynamic types preserving up to 2 levels of nesting."""
-
-
-comptime _DeepDynamicCoordMapper3[
-    dtype: DType,
-    T: CoordLike,
-]: CoordLike = Coord[
-    *_DeepDynamicCoord2[dtype, *T.ParamListType]
-] if T.is_tuple else Scalar[
-    dtype
-]
-
-comptime _DeepDynamicCoord3[dtype: DType, *Ts: CoordLike] = Ts.Map[
-    _DeepDynamicCoordMapper3[dtype, _]
-]()
-"""Converts CoordLike types to dynamic types preserving up to 3 levels of nesting."""
-
-
-comptime _DeepDynamicCoordMapper4[
-    dtype: DType,
-    T: CoordLike,
-]: CoordLike = Coord[
-    *_DeepDynamicCoord3[dtype, *T.ParamListType]
-] if T.is_tuple else Scalar[
-    dtype
-]
-
-
-comptime _DeepDynamicCoord4[dtype: DType, *Ts: CoordLike] = Ts.Map[
-    _DeepDynamicCoordMapper4[dtype, _]
-]()
-"""Converts CoordLike types to dynamic types preserving up to 4 levels of nesting."""
 
 
 # ===-----------------------------------------------------------------------===#
@@ -1565,7 +1580,7 @@ comptime _Idx2CrdResultTabulator[
     ShapeTypes: TypeList[Trait=CoordLike, ...],
     idx: Int,
 ]: CoordLike = Coord[
-    *_DeepDynamicCoord4[out_dtype, *ShapeTypes[idx].ParamListType]
+    *_NestedDynamicCoord[out_dtype, *ShapeTypes[idx].ParamListType]
 ] if ShapeTypes[
     idx
 ].is_tuple else ComptimeInt[
@@ -1721,7 +1736,7 @@ struct _RegTuple[*Ts: CoordLike](
     @inline(.nodebug)
     def reverse(
         self,
-        out result: _RegTuple[*Self.Ts.reverse()],
+        out result: _RegTuple[*Self.Ts.Reverse()],
     ):
         """Returns a new tuple with the elements in reverse order.
 

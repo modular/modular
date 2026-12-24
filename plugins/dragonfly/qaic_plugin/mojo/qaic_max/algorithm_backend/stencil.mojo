@@ -42,12 +42,16 @@ def _stencil_1d_impl_npu[
         size: Number of elements.
     """
     # Copy boundaries.
-    output[0] = input[0]
-    output[size - 1] = input[size - 1]
+    output[] = input[]
+    output.unsafe_offset(size - 1)[] = input.unsafe_offset(size - 1)[]
 
     # Interior: apply 3-point stencil.
     for i in range(1, size - 1):
-        output[i] = compute_fn(input[i - 1], input[i], input[i + 1])
+        output.unsafe_offset(i)[] = compute_fn(
+            input.unsafe_offset(i - 1)[],
+            input.unsafe_offset(i)[],
+            input.unsafe_offset(i + 1)[],
+        )
 
 
 def _stencil_2d_impl_npu[
@@ -82,15 +86,19 @@ def _stencil_2d_impl_npu[
     """
     # Copy border rows.
     for c in range(cols):
-        output[c] = input[c]
-        output[(rows - 1) * cols + c] = input[(rows - 1) * cols + c]
+        output.unsafe_offset(c)[] = input.unsafe_offset(c)[]
+        output.unsafe_offset((rows - 1) * cols + c)[] = input.unsafe_offset(
+            (rows - 1) * cols + c
+        )[]
 
     # Copy border columns.
     for r in range(1, rows - 1):
-        output[r * cols] = input[r * cols]
-        output[r * cols + cols - 1] = input[r * cols + cols - 1]
+        output.unsafe_offset(r * cols)[] = input.unsafe_offset(r * cols)[]
+        output.unsafe_offset(r * cols + cols - 1)[] = input.unsafe_offset(
+            r * cols + cols - 1
+        )[]
 
     # Interior: apply stencil via compute_fn.
     for r in range(1, rows - 1):
         for c in range(1, cols - 1):
-            output[r * cols + c] = compute_fn(input, r, c, cols)
+            output.unsafe_offset(r * cols + c)[] = compute_fn(input, r, c, cols)

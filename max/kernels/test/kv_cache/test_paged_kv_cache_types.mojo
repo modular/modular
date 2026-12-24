@@ -31,7 +31,6 @@ from std.testing import assert_true
 
 from std.utils.coord import dyn_coord
 from std.utils.index import IndexList
-from std.collections import OptionalReg
 
 comptime kv_params = KVCacheStaticParams(num_heads=16, head_size=16)
 comptime _rows_view_kv_params = KVCacheStaticParams(num_heads=1, head_size=4)
@@ -190,7 +189,7 @@ def do_test[
         scale_dtype_=scale_dtype,
     ]
 
-    var scales: OptionalReg[Collection.scales_tt_type] = None
+    var scales: Optional[Collection.scales_tt_type] = None
 
     comptime if scale_dtype == DType.float8_e4m3fn:
         # Use the same shape as the blocks.
@@ -240,13 +239,13 @@ def test_paged_kv_cache_stride_is_runtime() raises:
         .float32,
         kv_params,
         16,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
     ]
 
@@ -356,7 +355,10 @@ def test_paged_kv_cache_offset_correctness() raises:
 
     # Create collection
     var collection = PagedKVCacheCollection[
-        .float32, kv_params_small, page_size, scales_origin=MutUntrackedOrigin
+        .float32,
+        kv_params_small,
+        page_size,
+        scales_origin=MutUnsafeUntrackedOrigin,
     ](
         blocks,
         cache_lengths.as_imm(),
@@ -416,13 +418,13 @@ def test_paged_kv_cache_quantization() raises:
         .float32,
         kv_params,
         16,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
         scale_dtype_=DType.float8_e4m3fn,
         quantization_granularity_=256,
@@ -473,7 +475,7 @@ def test_scales_resolve_through_their_own_lookup_table() raises:
 
     # Scales resolve through block 2 -- distinct from what lookup_table
     # points at, and only reachable through scales_lookup_table.
-    var scales_lookup_table_opt: OptionalReg[
+    var scales_lookup_table_opt: Optional[
         Collection.CacheType.lookup_table_tt_type
     ] = (
         TileTensor(Span(tables)[batch_size:], row_major(batch_size))
@@ -490,7 +492,7 @@ def test_scales_resolve_through_their_own_lookup_table() raises:
     # Block 2 -- where scales_lookup_table points -- holds the real value.
     scales[2, 0, 0, 0, 0, 0] = Scalar[Collection.scale_dtype](222.0)
 
-    var scales_opt: OptionalReg[Collection.scales_tt_type] = scales
+    var scales_opt: Optional[Collection.scales_tt_type] = scales
 
     var collection = Collection(
         blocks,
@@ -613,7 +615,7 @@ def _build_rows_view_collection[
         ),
     ).as_imm()
 
-    var scales_lookup_table_opt: OptionalReg[
+    var scales_lookup_table_opt: Optional[
         Collection.CacheType.lookup_table_tt_type
     ] = None
     comptime if distinct_scale_lut:
@@ -632,7 +634,7 @@ def _build_rows_view_collection[
                 scale_id_base + row * scale_lut_cols + col, 0, 0, 0, 0, 0
             ] = Scalar[Collection.scale_dtype](2000 + row * 10 + col)
 
-    var scales_opt: OptionalReg[Collection.scales_tt_type] = scales
+    var scales_opt: Optional[Collection.scales_tt_type] = scales
 
     return Collection(
         blocks,
@@ -671,8 +673,8 @@ def test_paged_rows_view_resolves_the_rows_of_the_whole_collection() raises:
         )
         # One token per page, so the two positions cover different pages.
         for tok in range(2):
-            var view_val = view_key.block_paged_ptr[1](i, tok, 0)[0]
-            var whole_val = whole_key.block_paged_ptr[1](1 + i, tok, 0)[0]
+            var view_val = view_key.block_paged_ptr[1](i, tok, 0)[]
+            var whole_val = whole_key.block_paged_ptr[1](1 + i, tok, 0)[]
             assert_true(
                 view_val == whole_val,
                 "view key cache must resolve the same element as the whole",
@@ -698,8 +700,8 @@ def test_paged_rows_view_values_and_scales_follow_their_own_tables() raises:
         # One token per page, so the two positions cover different columns
         # of both tables.
         for tok in range(2):
-            var view_val = view_key.block_paged_ptr[1](i, tok, 0)[0]
-            var whole_val = whole_key.block_paged_ptr[1](1 + i, tok, 0)[0]
+            var view_val = view_key.block_paged_ptr[1](i, tok, 0)[]
+            var whole_val = whole_key.block_paged_ptr[1](1 + i, tok, 0)[]
             assert_true(
                 view_val == whole_val,
                 "view values must resolve through the values table's width",
@@ -793,7 +795,7 @@ def _build_collection_and_page_stride[
         lookup_table[0, j] = UInt32(j)
 
     var collection = PagedKVCacheCollection[
-        .float32, kv_params, page_size, scales_origin=MutUntrackedOrigin
+        .float32, kv_params, page_size, scales_origin=MutUnsafeUntrackedOrigin
     ](
         blocks,
         cache_lengths.as_imm(),

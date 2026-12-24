@@ -34,7 +34,7 @@ def vec_add(
         n: Number of elements in the vectors.
     """
     for i in range(n):
-        c_h[i] = a_h[i] + b_h[i]
+        c_h.unsafe_offset(i)[] = a_h.unsafe_offset(i)[] + b_h.unsafe_offset(i)[]
 
 
 # ========================== TEST CODE ==========================

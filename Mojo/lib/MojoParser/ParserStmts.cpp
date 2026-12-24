@@ -115,7 +115,6 @@ static bool isStatementThatMightHaveDecorators(Token::Kind tokenKind) {
   case Token::kw_match:
   case Token::kw___match:
   case Token::kw_guard:
-  case Token::kw___async:
   case Token::kw_def:
   case Token::kw_fn:
   case Token::kw_struct:
@@ -783,7 +782,8 @@ static void diagnoseIgnoredResult(const ExprNode *expr, CValue value,
   //  Should have a better way to say that it is safe to
   //  implicitly ignore a value of a type (e.g. a type decorator)
   auto isImplicitlyIgnorableType = [&](ASTType type) -> bool {
-    if (type.isNoneType() || sugarIsa<NeverType, TypeCheckErrorType>(type))
+    if (type.isNoneType() || type.isUninhabited(shared) ||
+        type.isTypeCheckErrorType())
       return true;
 
     // Allow object/PythonObject to be ignored.  This should really be
@@ -819,17 +819,6 @@ static void diagnoseIgnoredResult(const ExprNode *expr, CValue value,
                                      shared.diags);
       return;
     }
-  }
-
-  // If the expression returned an unawaited value, then the expression should
-  // be awaited. Check for an '__await__' function.
-  // TODO: This should be handled with linear types.
-  if (shared.typeHasMember(valueType, "__await__", expr->getLoc())) {
-    shared.emitWarning(expr->getLoc())
-        << valueType << " value is not awaited; use '__await' to get its result"
-        << expr->getRange()
-        << FixIt::insertBeforeToken(expr->getRangeStart(), "__await ");
-    return;
   }
 
   // Otherwise emit a warning, and suggest assigning to _.
@@ -1091,7 +1080,6 @@ ParseResult StmtParser::parseStmt(bool onlySimpleStmt, bool &parsedCompound,
     if (rejectInNonFunctionScope())
       return success();
     return parseWithStmt(stmtIndent);
-  case Token::kw___async:
   case Token::kw_def:
   case Token::kw_fn:
     rejectSimpleStmt(); // Not a simple_stmt.
@@ -1448,14 +1436,12 @@ ParseResult StmtParser::parseComptimeAssertStmtBody(LexerCursor startCursor,
   curDeclScope = &getDeclResolver().addFullyResolvedDecl(assertOp, StringAttr(),
                                                          kwLoc, curDeclScope);
   // Inject this assumption into the newly created context.
-  // Convert `x and y` to `x & y` so we get better canonicalization.
-  TypedAttr deShortCircuitCond = LIT::deShortCircuitCond(propVal.get());
   // This constraint is an assumption (a premise the scope now knows to hold),
   // not a checked constraint, so it carries no failure message: an assumption
   // is never the subject of a violation diagnostic. The assert's own message
   // lives on the `ParamAssertOp` above and surfaces if the assert fails.
   ConstraintAttr assumption =
-      ConstraintAttr::get(deShortCircuitCond, loc, /*message=*/StringAttr());
+      ConstraintAttr::get(propVal.get(), loc, /*message=*/StringAttr());
   curDeclScope->insertKnownAssumptions(assumption);
   shadowRefinedTypeParams(assumption, *curDeclScope);
   return success();
@@ -5628,9 +5614,6 @@ static bool scanOrdinaryInitializer(ParserBase &p, size_t indent) {
 ParseResult StmtParser::parseDefFnStmt(LexerCursor startCursor,
                                        size_t curIndent,
                                        bool mayHaveImplicitDecorator) {
-  warnIfUnprefixedAsyncSpelling(getToken());
-  if (consumeIf(Token::kw___async) && rejectTokenAtStartOfLine("'def' keyword"))
-    return failure();
   consumeToken(); // Consume either 'def' or 'fn'.
 
   SMLoc loc;
@@ -5665,47 +5648,8 @@ ParseResult StmtParser::parseDefFnStmt(LexerCursor startCursor,
       rejectTokenAtStartOfLine("argument list"))
     return failure();
 
-  // Create a op function with an empty signature so we have an IR construct to
-  // work with.
-
-  // Before resolution, we treat the function as having type ()->Error,
-  // because parse or other errors forming the signature won't update the
-  // representation.  This makes sure that the error case doesn't break
-  // invariants (that functions always have a single result).
-  MLIRContext *ctx = builder.getContext();
-  auto errorType = builder.getType<TypeCheckErrorType>();
-  auto valueTypes = FunctionType::get(ctx, ArrayRef<Type>(), {errorType});
-  size_t numInputs = valueTypes.getNumInputs();
-  SmallVector<PogMetadataAttr> argPogs(
-      numInputs,
-      PogMetadataAttr::get(StringAttr::get(ctx), PassingKind::PosOnly));
-  auto pogList = PogListAttr::get(ctx, argPogs);
-  auto metadata = FnOriginMetadataAttr::get(
-      ctx, /*numImplicitOriginDecls=*/0, OriginSetAttr::get(ctx, {}),
-      /*definesInteriorOrigins=*/false, NestedOriginAccess::Unrestricted);
-  auto funcSig = FuncType::get(valueTypes, metadata, pogList);
-  FnTypeGeneratorType signatureType = GeneratorType::get(
-      /*inputParamTypes=*/{}, funcSig, PogListAttr::get(ctx));
-
-  // Chain to the 'build' method below.
-  auto emptyStr = StringAttr::get(ctx, "");
-  auto fnOp = FnOp::create(builder, translateLocation(loc), emptyStr, emptyStr,
-                           signatureType);
-
-  // NOTE: We set an attribute named 'sym_namex' here instead of setting
-  // 'sym_name' because we don't /know/ the symbol name on construction and need
-  // to set it during signature resolution phase of the parser.
-  //
-  // Unfortunately, we cannot set it to null because that causes the SymbolTable
-  // logic to be extremely cranky and breaks other MLIR invariants.
-  //
-  // We also cannot completely omit the symbol, because ODS is doing some clever
-  // stuff to speed up attribute lookup.  That clever stuff requires that a slot
-  // is filled in the attr dict, so we set this thing and remove it when the
-  // real name is set.
-  fnOp->removeAttr("sym_name");
-  fnOp->setAttr("sym_namex", emptyStr /*StringArrayAttr::get(ctx, {})*/);
-  fnOp.setSourceNameAttr(baseName);
+  FnOp fnOp =
+      getDeclResolver().createUnresolvedFunction(builder, loc, baseName);
 
   // Mark this function with an attribute if it's trait method with a non-empty
   // body.
@@ -5730,12 +5674,6 @@ ParseResult StmtParser::parseDefFnStmt(LexerCursor startCursor,
   // implicit convertibility.
   if (baseName == "__init__" && !mayHaveImplicitDecorator)
     cast<DefASTDecl>(funcDecl).markExplicitInitializer();
-
-  // Add an EndFnOp to the end of the body. This makes the function able to
-  // verify clean, even if we don't body or signature resolve it.  We may end up
-  // removing this when resolving the body.
-  auto builder = OpBuilder::atBlockEnd(fnOp.getBody());
-  EndFnOp::create(builder, fnOp.getLoc(), /*unresolved=*/true);
 
   // If this is a nested function, parse its body right now so captures can be
   // resolved correctly.

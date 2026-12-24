@@ -39,9 +39,9 @@ def cond(val: UInt32) -> Bool:
 
 # ========================== KERNEL CODE ==========================
 def filter_kernel(
-    input: ImmPointer[UInt32, ImmUntrackedOrigin],
-    output: MutPointer[UInt32, MutUntrackedOrigin],
-    output_size: MutPointer[UInt32, MutUntrackedOrigin],
+    input: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    output_size: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     N: UInt32,
 ):
     """Figure 12.6: Unstable filter kernel with privatization.
@@ -65,18 +65,18 @@ def filter_kernel(
     ]()
 
     if thread_idx.x == 0:
-        output_size_s[0] = UInt32(0)
+        output_size_s[] = UInt32(0)
 
     barrier()
 
     # Filter in the private lists (shared memory)
     var i = block_idx.x * BLOCK_DIM + thread_idx.x
     if UInt32(i) < N:
-        var val = input[i]
+        var val = input.unsafe_offset(i)[]
         if cond(val):
             # Block-scoped atomic add to shared memory
             var j = Atomic.fetch_add(output_size_s, UInt32(1))
-            output_s[Int(j)] = val
+            output_s.unsafe_offset(Int(j))[] = val
 
     barrier()
 
@@ -87,17 +87,19 @@ def filter_kernel(
         address_space=.shared,
     ]()
     if thread_idx.x == 0:
-        var local_size = output_size_s[0]
+        var local_size = output_size_s[]
         var j = Atomic.fetch_add(output_size, local_size)
-        j_shared[0] = j
+        j_shared[] = j
 
     barrier()
 
     # Write to the public list
-    var local_output_size = Int(output_size_s[0])
+    var local_output_size = Int(output_size_s[])
     if thread_idx.x < local_output_size:
-        var j_val = j_shared[0]
-        output[Int(j_val) + thread_idx.x] = output_s[thread_idx.x]
+        var j_val = j_shared[]
+        output.unsafe_offset(
+            Int(j_val) + thread_idx.x
+        )[] = output_s.unsafe_offset(thread_idx.x)[]
 
 
 def main() raises:

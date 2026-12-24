@@ -379,6 +379,7 @@ modular_py_test(
     tags = [
         "gpu",
         "no-sandbox",
+        "requires-device-graphs",
         "requires-network",
     ],
     deps = [
@@ -545,7 +546,6 @@ modular_py_test(
         "//max/python/max/dtype",
         "//max/python/max/graph",
         "//max/python/max/nn/kv_cache",
-        "//max/python/max/pipelines/architectures/deepseekV3_2",
         "//max/python/max/pipelines/architectures/deepseekV3_2_modulev3",
         "//max/python/max/pipelines/lib",
         requirement("transformers"),
@@ -601,13 +601,16 @@ modular_py_test(
     precompile_mefs = True,
     tags = [
         "gpu",
+        "requires-device-graphs",
     ],
     deps = [
         "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
+        "//max/python/max/graph",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
         requirement("numpy"),
     ],
 )
@@ -652,6 +655,7 @@ modular_py_test(
     ],
     deps = [
         "//max/python/max/driver",
+        "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
         "//max/python/max/nn:core",

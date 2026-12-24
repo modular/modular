@@ -270,14 +270,14 @@ def pv_ts_batched_kernel[
 
     if elect_one_thread:
         for t in range(num_d_tiles):
-            v_mbar[t].init()
-            mma_mbar[t].init()
+            v_mbar.unsafe_offset(t)[].init()
+            mma_mbar.unsafe_offset(t)[].init()
 
     if wid == 0:
         tcgen05_alloc[1](ptr_tmem_addr, MAX_TMEM_COLS)
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
     var a_tmem = tmem_addr + A_TMEM_OFFSET
     var c_tmem = tmem_addr + C_TMEM_OFFSET
 
@@ -291,7 +291,7 @@ def pv_ts_batched_kernel[
     # g*PART_KEYS in coords[1]. ----
     if elect_one_thread:
         for t in range(num_d_tiles):
-            v_mbar[t].expect_bytes(Int32(V_TILE_BYTES))
+            v_mbar.unsafe_offset(t)[].expect_bytes(Int32(V_TILE_BYTES))
             comptime if natural_load:
                 # ONE whole [256 keys, 64 depth] TMA -> mn_major[depth=64, keys=256]
                 # region t. All 256 keys land on the k axis (no per-quarter banding);
@@ -302,7 +302,7 @@ def pv_ts_batched_kernel[
                 )
                 v_tma_op.async_copy(
                     chunk_tile,
-                    v_mbar[t],
+                    v_mbar.unsafe_offset(t)[],
                     (t * DEPTH_TILE, 0),
                 )
             else:
@@ -315,7 +315,7 @@ def pv_ts_batched_kernel[
                     )
                     v_tma_op.async_copy(
                         band_tile,
-                        v_mbar[t],
+                        v_mbar.unsafe_offset(t)[],
                         (t * DEPTH_TILE, gq * PART_KEYS),
                     )
     barrier()
@@ -357,7 +357,7 @@ def pv_ts_batched_kernel[
             swizzle_mode=SWIZZLE,
             is_k_major=False,
         ](v_smem_ptr)
-        v_mbar[0].wait()
+        v_mbar[].wait()
         PVAcc1.mma[stage_idx=0](a_tmem, b0, c_tmem, elect=e, c_scale=UInt32(0))
         if elect_one_thread:
             mma_arrive(mma_mbar.unsafe_offset(0))
@@ -371,7 +371,7 @@ def pv_ts_batched_kernel[
             swizzle_mode=SWIZZLE,
             is_k_major=False,
         ](v_smem_ptr)
-        v_mbar[0].wait()
+        v_mbar[].wait()
         # stage 0 overwrites (c_scale=0): k-blocks [0,3) = first 3/4 (48 keys/qtr).
         PVAcc2.mma[stage_idx=0](a_tmem, b0, c_tmem, elect=e, c_scale=UInt32(0))
         # stage 1 accumulates (scale forced to 1 internally): k-block [3,4) = 1/4.
@@ -385,7 +385,7 @@ def pv_ts_batched_kernel[
             swizzle_mode=SWIZZLE,
             is_k_major=False,
         ](v_smem_ptr.unsafe_offset(V_REGION_ELEMS))
-        v_mbar[1].wait()
+        v_mbar.unsafe_offset(1)[].wait()
         PVAcc1.mma[stage_idx=0](
             a_tmem,
             b1,
@@ -397,7 +397,7 @@ def pv_ts_batched_kernel[
             mma_arrive(mma_mbar.unsafe_offset(1))
 
     for t in range(num_d_tiles):
-        mma_mbar[t].wait(0)
+        mma_mbar.unsafe_offset(t)[].wait(0)
     tcgen05_fence_after()
 
     # ---- Read back each tile's band g (warp g owns per-tile cols

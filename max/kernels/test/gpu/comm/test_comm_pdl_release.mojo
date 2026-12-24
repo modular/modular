@@ -140,7 +140,7 @@ def _early_overwrite(dst: MutPointer[Scalar[dtype], MutAnyOrigin], n: Int32):
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(n), stride):
-        dst[i] = Scalar[dtype](0)
+        dst.unsafe_offset(i)[] = Scalar[dtype](0)
     wait_on_dependent_grids()
 
 
@@ -161,7 +161,7 @@ def _hog(
     for _ in range(Int(rounds)):
         for i in range(tid, Int(n), stride):
             acc += src.unsafe_load[volatile=True](i)
-    sink[tid] = acc
+    sink.unsafe_offset(tid)[] = acc
 
 
 def _flag_diff(
@@ -174,7 +174,9 @@ def _flag_diff(
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(n), stride):
-        if bitcast[DType.uint16](a[i]) != bitcast[DType.uint16](b[i]):
+        if bitcast[DType.uint16](a.unsafe_offset(i)[]) != bitcast[DType.uint16](
+            b.unsafe_offset(i)[]
+        ):
             Atomic[Scalar[DType.uint32]].store[ordering=.relaxed](
                 flag, UInt32(1)
             )

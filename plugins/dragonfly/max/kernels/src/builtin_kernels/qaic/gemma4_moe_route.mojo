@@ -72,7 +72,7 @@ from .softmax.only_softmax import Softmax3Pass, get_unroll_factor
 from .softmax.reduce import reduce, reduce_add, reduce_max
 from .topk import _core_row_range, _topk_row
 from .utils import DRAGONFLY_NUM_CORES, fmac_sf_hf, global_barrier
-from qaic_max.dma import DMAOps
+from qaic_max.dma import DMAOps, DMAPointer
 
 # Rows the in-kernel router GEMV serves. Bound to the fp16 batched-GEMV band
 # `mo.matmul` routes small M through: up to it the unfused graph's router is
@@ -157,7 +157,9 @@ def _route_norm_rows[
             var s = r_scale.unsafe_load[width=_VEC_W](v * _VEC_W)
             rin_row.unsafe_store[width=_VEC_W](v * _VEC_W, (x * s) * root_v)
         for k in range(n_vec * _VEC_W, length):
-            rin_row[k] = (tmp_vtcm[off + k] * r_scale[k]) * root
+            rin_row.unsafe_offset(k)[] = (
+                tmp_vtcm.unsafe_offset(off + k)[] * r_scale.unsafe_offset(k)[]
+            ) * root
 
 
 @inline(.never)
@@ -251,7 +253,7 @@ def _route_phase_norms[
             0,
         )
         for k in range(length):
-            g_one[k] = 1
+            g_one.unsafe_offset(k)[] = 1
         _ = DMAOps.wait(h1)
         _ = DMAOps.wait(h2)
         _ = DMAOps.wait(h3)
@@ -382,7 +384,9 @@ def _route_gemv_rows(
                     a_row.unsafe_load[width=_VEC_W](k_off),
                     w_row.unsafe_load[width=_VEC_W](k_off),
                 )
-            scores[m * E + n0 + j] = reduce_add(acc)[0].cast[.float16]()
+            scores.unsafe_offset(m * E + n0 + j)[] = reduce_add(acc)[0].cast[
+                .float16
+            ]()
 
 
 @inline(.never)
@@ -391,7 +395,7 @@ def _route_phase_gemv[
 ](
     scores: Pointer[Float16, MutUnsafeAnyOrigin],
     router_in: Pointer[Float16, MutUnsafeAnyOrigin],
-    router_w: Pointer[Float16, MutUnsafeAnyOrigin],
+    router_w: DMAPointer[Float16, _],
     num_rows: Int,
     K: Int,
     E: Int,
@@ -544,7 +548,9 @@ def _route_norm_router_in[
         var s = r_scale.unsafe_load[width=_VEC_W](v * _VEC_W)
         rin.unsafe_store[width=_VEC_W](v * _VEC_W, (x * s) * root_v)
     for k in range(n_vec * _VEC_W, length):
-        rin[k] = (tmp[k] * r_scale[k]) * root
+        rin.unsafe_offset(k)[] = (
+            tmp.unsafe_offset(k)[] * r_scale.unsafe_offset(k)[]
+        ) * root
 
 
 @always_inline
@@ -559,12 +565,12 @@ def _copy_row(
             v * _VEC_W, src.unsafe_load[width=_VEC_W](v * _VEC_W)
         )
     for k in range(n_vec * _VEC_W, length):
-        dst[k] = src[k]
+        dst.unsafe_offset(k)[] = src.unsafe_offset(k)[]
 
 
 @always_inline
 def _front_weights(
-    router_w: Pointer[Float16, MutUnsafeAnyOrigin],
+    router_w: DMAPointer[Float16, _],
     length: Int,
     E: Int,
     num_cores: Int,
@@ -609,11 +615,7 @@ def _front_weights(
 @inline(.always)
 def route_front_issue_weights[
     num_cores: Int
-](
-    router_w: Pointer[Float16, MutUnsafeAnyOrigin],
-    length: Int,
-    E: Int,
-) -> UInt32:
+](router_w: DMAPointer[Float16, _], length: Int, E: Int,) -> UInt32:
     """Issues this thread's router weight rows for the one-row front ahead
     of the front, to pass to it as `early_w`; `INVALID_UDMA_HANDLE` off the
     HVX threads. The rows need nothing the front computes, so they can
@@ -661,7 +663,7 @@ def _route_phase_front_one_row[
     gamma_ffn: Pointer[Float16, MutUnsafeAnyOrigin],
     gamma_exp: Pointer[Float16, MutUnsafeAnyOrigin],
     router_scale: Pointer[Float16, MutUnsafeAnyOrigin],
-    router_w: Pointer[Float16, MutUnsafeAnyOrigin],
+    router_w: DMAPointer[Float16, _],
     root: Float16,
     length: Int,
     E: Int,
@@ -968,9 +970,11 @@ def _route_phase_topk[
         var w_row = router_weight.unsafe_offset(row * TOP_K)
         var i_row = router_idx.unsafe_offset(row * TOP_K)
         for k in range(TOP_K):
-            var e = Int(idx[k])
-            w_row[k] = (vals[k] / total) * pes_vtcm[e]
-            i_row[k] = Int32(e)
+            var e = Int(idx.unsafe_offset(k)[])
+            w_row.unsafe_offset(k)[] = (
+                vals.unsafe_offset(k)[] / total
+            ) * pes_vtcm.unsafe_offset(e)[]
+            i_row.unsafe_offset(k)[] = Int32(e)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -1048,13 +1052,13 @@ def _counting_sort_distinct[
     var ranks = StaticTuple[UInt32, TOP_K]()
     var distinct = True
     comptime for i in range(TOP_K):
-        var e_i = router_idx[i]
+        var e_i = router_idx.unsafe_offset(i)[]
         var r: UInt32 = 0
         comptime for j in range(TOP_K):
-            if router_idx[j] < e_i:
+            if router_idx.unsafe_offset(j)[] < e_i:
                 r += 1
             comptime if j != i:
-                if router_idx[j] == e_i:
+                if router_idx.unsafe_offset(j)[] == e_i:
                     distinct = False
         ranks[i] = r
     if not distinct:
@@ -1071,19 +1075,19 @@ def _counting_sort_distinct[
         )
         return
     comptime for i in range(TOP_K):
-        restore_token_order[i] = ranks[i]
-        token_expert_order[Int(ranks[i])] = UInt32(i)
-    expert_usage_stats[0] = 1 if TOP_K > 0 else 0
-    expert_usage_stats[1] = UInt32(TOP_K)
+        restore_token_order.unsafe_offset(i)[] = ranks[i]
+        token_expert_order.unsafe_offset(Int(ranks[i]))[] = UInt32(i)
+    expert_usage_stats[] = 1 if TOP_K > 0 else 0
+    expert_usage_stats.unsafe_offset(1)[] = UInt32(TOP_K)
     comptime W = HVX_VECTOR_SIZE // size_of[Int32]()
     var lanes = iota[DType.int32, W]()
     for e0 in range(0, num_experts + 1, W):
         var e = lanes + Int32(e0)
         var below = SIMD[DType.int32, W](0)
         comptime for k in range(TOP_K):
-            below += e.gt(SIMD[DType.int32, W](router_idx[k])).select(
-                SIMD[DType.int32, W](1), SIMD[DType.int32, W](0)
-            )
+            below += e.gt(
+                SIMD[DType.int32, W](router_idx.unsafe_offset(k)[])
+            ).select(SIMD[DType.int32, W](1), SIMD[DType.int32, W](0))
         expert_start_indices.unsafe_bitcast[Int32]().unsafe_store[width=W](
             e0, below
         )

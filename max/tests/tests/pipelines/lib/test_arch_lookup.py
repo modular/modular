@@ -40,7 +40,7 @@ from max.pipelines.lib.interfaces.pipeline_model import PipelineModel
 from max.pipelines.lib.registry import PipelineRegistry
 from max.pipelines.lib.tokenizer import TextTokenizer
 from max.pipelines.modeling.types import PipelineTask
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 
 class StubPipelineModel(PipelineModel[TextContext]):
@@ -62,7 +62,7 @@ class StubArchConfig(ArchConfig):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         return 1

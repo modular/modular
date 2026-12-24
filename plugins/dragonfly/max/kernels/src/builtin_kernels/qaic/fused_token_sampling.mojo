@@ -215,7 +215,7 @@ def _max_key[
         i += _W
     var key = vkeys.reduce_max()
     while i < end:
-        key = max(key, _monotone_bits[dtype](row[i]))
+        key = max(key, _monotone_bits[dtype](row.unsafe_offset(i)[]))
         i += 1
     return key
 
@@ -240,7 +240,7 @@ def _first_with_key[
                     return i + lane
         i += _W
     while i < end:
-        if _monotone_bits[dtype](row[i]) == key:
+        if _monotone_bits[dtype](row.unsafe_offset(i)[]) == key:
             return i
         i += 1
     return end
@@ -297,17 +297,17 @@ def fused_token_sampling_argmax_kernel[
         # Barrier so all writes are globally visible, then NSP0 folds every slot.
         var slot = core * _NUM_COMPUTE_THREADS
         if thread < UInt32(_NUM_COMPUTE_THREADS):
-            ddr_scratch[slot + Int(thread)] = best
+            ddr_scratch.unsafe_offset(slot + Int(thread))[] = best
 
         global_barrier[num_cores]()
 
         if core == 0 and thread == 0:
             var folded = _PACKED_EMPTY
             for s in range(_lanes(num_cores)):
-                var v = ddr_scratch[s]
+                var v = ddr_scratch.unsafe_offset(s)[]
                 if v > folded:
                     folded = v
-            out_idxs[b] = Int64(_unpack_idx(folded))
+            out_idxs.unsafe_offset(b)[] = Int64(_unpack_idx(folded))
 
         global_barrier[num_cores]()
 
@@ -571,7 +571,7 @@ def _step_a_row_max[
         local = vmax.reduce_max()
 
         while i < thread_end:
-            var v = Float32(logits[i]) * inv_t
+            var v = Float32(logits.unsafe_offset(i)[]) * inv_t
             if v > local:
                 local = v
             i += 1
@@ -579,7 +579,9 @@ def _step_a_row_max[
     # One slot per compute thread of each core; NSP0 folds them all after the
     # barrier. Threads share no slot, so no atomics needed.
     if thread < UInt32(_NUM_COMPUTE_THREADS):
-        scratch[core * _NUM_COMPUTE_THREADS + Int(thread)] = local
+        scratch.unsafe_offset(
+            core * _NUM_COMPUTE_THREADS + Int(thread)
+        )[] = local
 
 
 @inline(.never)
@@ -623,18 +625,22 @@ def _step_b_exp_sum[
         local_max_p = vmax_p.reduce_max()
 
         while i < thread_end:
-            var p = _shifted_prob[width=1](logits[i], inv_t, row_max)
+            var p = _shifted_prob[width=1](
+                logits.unsafe_offset(i)[], inv_t, row_max
+            )
             local += p
             if p > local_max_p:
                 local_max_p = p
             i += 1
 
     if thread < UInt32(_NUM_COMPUTE_THREADS):
-        scratch[
+        scratch.unsafe_offset(
             _lanes(num_cores) + core * _NUM_COMPUTE_THREADS + Int(thread)
-        ] = local
+        )[] = local
         # max-p partials reuse the A-partial region (row_max already folded).
-        scratch[core * _NUM_COMPUTE_THREADS + Int(thread)] = local_max_p
+        scratch.unsafe_offset(
+            core * _NUM_COMPUTE_THREADS + Int(thread)
+        )[] = local_max_p
 
 
 @inline(.always)
@@ -718,7 +724,9 @@ def _step_c_count_mass_kary[
             masses[j] = mass_acc[j].reduce_add()
 
         while i < thread_end:
-            var pval = _shifted_prob[width=1](logits[i], inv_t, row_max)
+            var pval = _shifted_prob[width=1](
+                logits.unsafe_offset(i)[], inv_t, row_max
+            )
             comptime for j in range(num_pivots):
                 if pval >= taus[j]:
                     cnts[j] += Float32(1)
@@ -733,8 +741,8 @@ def _step_c_count_mass_kary[
         var mass_base = _mass_base(num_cores)
         var stride = _lanes(num_cores)
         comptime for j in range(num_pivots):
-            scratch[cnt_base + j * stride + lane] = cnts[j]
-            scratch[mass_base + j * stride + lane] = masses[j]
+            scratch.unsafe_offset(cnt_base + j * stride + lane)[] = cnts[j]
+            scratch.unsafe_offset(mass_base + j * stride + lane)[] = masses[j]
 
 
 @inline(.never)
@@ -788,29 +796,33 @@ def _step_c_gather[
             if m.reduce_or():
                 comptime for l in range(_W):
                     if m[l] and written < _STEP_D_GATHER_CAP:
-                        gather_idx[base + written] = Int64(i + l)
-                        gather_prob[base + written] = pv[l]
+                        gather_idx.unsafe_offset(base + written)[] = Int64(
+                            i + l
+                        )
+                        gather_prob.unsafe_offset(base + written)[] = pv[l]
                         written += 1
             i += _W
         cnt = cnt_acc.reduce_add()
         mass = mass_acc.reduce_add()
 
         while i < thread_end:
-            var p = _shifted_prob[width=1](logits[i], inv_t, row_max)
+            var p = _shifted_prob[width=1](
+                logits.unsafe_offset(i)[], inv_t, row_max
+            )
             if p >= tau:
                 cnt += Float32(1)
                 mass += p
                 if written < _STEP_D_GATHER_CAP:
-                    gather_idx[base + written] = Int64(i)
-                    gather_prob[base + written] = p
+                    gather_idx.unsafe_offset(base + written)[] = Int64(i)
+                    gather_prob.unsafe_offset(base + written)[] = p
                     written += 1
             i += 1
 
     # Pivot slot 0: count at [_cnt_base ..], mass at [_mass_base ..].
     if thread < UInt32(_NUM_COMPUTE_THREADS):
         var lane = core * _NUM_COMPUTE_THREADS + Int(thread)
-        scratch[_cnt_base(num_cores) + lane] = cnt
-        scratch[_mass_base(num_cores) + lane] = mass
+        scratch.unsafe_offset(_cnt_base(num_cores) + lane)[] = cnt
+        scratch.unsafe_offset(_mass_base(num_cores) + lane)[] = mass
 
 
 @inline(.never)
@@ -842,15 +854,15 @@ def _step_d_draw[
         return
 
     var sbase = _scalar_base(num_cores)
-    var row_max = scratch[sbase + _SCALAR_ROW_MAX]
-    var total_sum = scratch[sbase + _SCALAR_TOTAL_SUM]
-    var tau_star = scratch[sbase + _SCALAR_TAU_STAR]
-    var kept_mass = scratch[sbase + _SCALAR_KEPT_MASS]
+    var row_max = scratch.unsafe_offset(sbase + _SCALAR_ROW_MAX)[]
+    var total_sum = scratch.unsafe_offset(sbase + _SCALAR_TOTAL_SUM)[]
+    var tau_star = scratch.unsafe_offset(sbase + _SCALAR_TAU_STAR)[]
+    var kept_mass = scratch.unsafe_offset(sbase + _SCALAR_KEPT_MASS)[]
 
     # Degenerate row (all -inf / zero mass): emit 0 (matches the argmax-fallback
     # contract). total_sum==0 means every lane was skipped.
     if total_sum <= Float32(0) or kept_mass <= Float32(0):
-        out_idxs[b] = Int64(0)
+        out_idxs.unsafe_offset(b)[] = Int64(0)
         return
 
     # u in [0, kept_mass/total_sum) — draw scaled to the kept probability mass.
@@ -860,7 +872,10 @@ def _step_d_draw[
     # incomplete -> take the full-vocab fallback (rare: only very large top_k).
     var overflow = False
     for l in range(_lanes(num_cores)):
-        if Int(scratch[_cnt_base(num_cores) + l]) > _STEP_D_GATHER_CAP:
+        if (
+            Int(scratch.unsafe_offset(_cnt_base(num_cores) + l)[])
+            > _STEP_D_GATHER_CAP
+        ):
             overflow = True
             break
 
@@ -871,11 +886,11 @@ def _step_d_draw[
     if not overflow:
         # Fast path: categorical CDF over the gathered kept entries only.
         for l in range(_lanes(num_cores)):
-            var cnt_l = Int(scratch[_cnt_base(num_cores) + l])
+            var cnt_l = Int(scratch.unsafe_offset(_cnt_base(num_cores) + l)[])
             var base = l * _STEP_D_GATHER_CAP
             for e in range(cnt_l):
-                last_valid = Int(gather_idx[base + e])
-                cdf += gather_prob[base + e] / total_sum
+                last_valid = Int(gather_idx.unsafe_offset(base + e)[])
+                cdf += gather_prob.unsafe_offset(base + e)[] / total_sum
                 if cdf > u:
                     chosen = last_valid
                     break
@@ -885,7 +900,9 @@ def _step_d_draw[
         # Fallback: original full-vocab serial walk over {p_i >= tau*}.
         var row = logits.unsafe_offset(b * vocab)
         for i in range(vocab):
-            var p = _shifted_prob[width=1](row[i], inv_t, row_max)
+            var p = _shifted_prob[width=1](
+                row.unsafe_offset(i)[], inv_t, row_max
+            )
             if p >= tau_star:
                 last_valid = i
                 cdf += p / total_sum
@@ -895,7 +912,7 @@ def _step_d_draw[
 
     if chosen < 0:
         chosen = last_valid if last_valid >= 0 else 0
-    out_idxs[b] = Int64(chosen)
+    out_idxs.unsafe_offset(b)[] = Int64(chosen)
 
 
 @inline(.always)
@@ -933,13 +950,13 @@ def _row_threshold[
     if core == 0 and thread == 0:
         var rmax = _NEG_INF_F32
         for s in range(_lanes(num_cores)):
-            var v = scratch[s]
+            var v = scratch.unsafe_offset(s)[]
             if v > rmax:
                 rmax = v
-        scratch[sbase + _SCALAR_ROW_MAX] = rmax
+        scratch.unsafe_offset(sbase + _SCALAR_ROW_MAX)[] = rmax
     global_barrier[num_cores]()
 
-    var row_max = scratch[sbase + _SCALAR_ROW_MAX]
+    var row_max = scratch.unsafe_offset(sbase + _SCALAR_ROW_MAX)[]
 
     # --- Step B: exp-sum + max_prob ---
     _step_b_exp_sum[num_cores](
@@ -951,20 +968,20 @@ def _row_threshold[
         var tsum = Float32(0)
         var mprob = Float32(0)
         for s in range(_lanes(num_cores)):
-            tsum += scratch[_lanes(num_cores) + s]
+            tsum += scratch.unsafe_offset(_lanes(num_cores) + s)[]
             # max-p partials live in the A region (slots [0..L-1]).
-            var mp_s = scratch[s]
+            var mp_s = scratch.unsafe_offset(s)[]
             if mp_s > mprob:
                 mprob = mp_s
-        scratch[sbase + _SCALAR_TOTAL_SUM] = tsum
+        scratch.unsafe_offset(sbase + _SCALAR_TOTAL_SUM)[] = tsum
         # Bisect over un-normalized p (= exp_approx(z)). The true achievable
         # max is the folded per-lane max (~1.0 but not exactly), so tau* can
         # never exceed it -> the argmax lane is always keepable at T->0.
-        scratch[sbase + _SCALAR_MAX_PROB] = mprob
+        scratch.unsafe_offset(sbase + _SCALAR_MAX_PROB)[] = mprob
     global_barrier[num_cores]()
 
-    var total_sum = scratch[sbase + _SCALAR_TOTAL_SUM]
-    var max_prob = scratch[sbase + _SCALAR_MAX_PROB]
+    var total_sum = scratch.unsafe_offset(sbase + _SCALAR_TOTAL_SUM)[]
+    var max_prob = scratch.unsafe_offset(sbase + _SCALAR_MAX_PROB)[]
 
     # --- Step C: k-ary bisection over [0, max_prob] for tau* ---
     # accept(tau) := {p_i >= tau} fits both caps (cnt <= k AND mass <=
@@ -1015,8 +1032,12 @@ def _row_threshold[
                     var cnt = Float32(0)
                     var mass = Float32(0)
                     for s in range(stride):
-                        cnt += scratch[cnt_base + j * stride + s]
-                        mass += scratch[mass_base + j * stride + s]
+                        cnt += scratch.unsafe_offset(
+                            cnt_base + j * stride + s
+                        )[]
+                        mass += scratch.unsafe_offset(
+                            mass_base + j * stride + s
+                        )[]
                     if (cnt <= Float32(k)) and (mass <= mass_budget):
                         accepted_j = j
             # Reconstruct bounds with the SAME `_kary_pivot` the count pass
@@ -1030,12 +1051,12 @@ def _row_threshold[
                 new_hi = _kary_pivot(lo, span, accepted_j + 1, num_pivots)
                 if accepted_j > 0:
                     new_lo = _kary_pivot(lo, span, accepted_j, num_pivots)
-            scratch[sbase + _SCALAR_LO] = new_lo
-            scratch[sbase + _SCALAR_HI] = new_hi
+            scratch.unsafe_offset(sbase + _SCALAR_LO)[] = new_lo
+            scratch.unsafe_offset(sbase + _SCALAR_HI)[] = new_hi
         global_barrier[num_cores]()
 
-        lo = scratch[sbase + _SCALAR_LO]
-        hi = scratch[sbase + _SCALAR_HI]
+        lo = scratch.unsafe_offset(sbase + _SCALAR_LO)[]
+        hi = scratch.unsafe_offset(sbase + _SCALAR_HI)[]
 
     return (row_max, max_prob, hi)
 
@@ -1085,10 +1106,12 @@ def fused_token_sampling_kernel[
         row_end = vocab
 
     for b in range(batch):
-        var inv_t = Float32(1) / max(temperature[b], Float32(1e-6))
-        var k = Int(K[b])
-        var p = top_p[b]
-        var mp = min_p[b]
+        var inv_t = Float32(1) / max(
+            temperature.unsafe_offset(b)[], Float32(1e-6)
+        )
+        var k = Int(K.unsafe_offset(b)[])
+        var p = top_p.unsafe_offset(b)[]
+        var mp = min_p.unsafe_offset(b)[]
         var row = logits.unsafe_offset(b * vocab)
 
         var row_max, max_prob, tau_star = _row_threshold[
@@ -1133,9 +1156,9 @@ def fused_token_sampling_kernel[
             var mass = Float32(0)
             var mass_base = _mass_base(num_cores)
             for s in range(_lanes(num_cores)):
-                mass += scratch[mass_base + s]
-            scratch[sbase + _SCALAR_TAU_STAR] = tau_star
-            scratch[sbase + _SCALAR_KEPT_MASS] = mass
+                mass += scratch.unsafe_offset(mass_base + s)[]
+            scratch.unsafe_offset(sbase + _SCALAR_TAU_STAR)[] = tau_star
+            scratch.unsafe_offset(sbase + _SCALAR_KEPT_MASS)[] = mass
         global_barrier[num_cores]()
 
         # --- Step D: draw on NSP0 ---
@@ -1146,7 +1169,7 @@ def fused_token_sampling_kernel[
             gather_idx,
             gather_prob,
             inv_t,
-            seed[b],
+            seed.unsafe_offset(b)[],
             b,
             core,
             thread,

@@ -17,8 +17,6 @@ pair-CTA kernel with cluster_dim=(2,1,1). The TransientScheduler uses
 pair_cta=True so that both CTAs in a cluster derive the same tile index
 from block_idx.x >> 1.
 """
-
-from std.collections import OptionalReg
 from std.math import ceildiv
 from max.gpu.host import DeviceContext, Dim, DeviceBuffer
 from max.gpu.host.nvidia import ClusterAttributeLaunchConfig
@@ -87,15 +85,13 @@ def mha_sm100_depth512_dispatch[
     max_prompt_len_arg: MaxPromptLenType,
     max_cache_valid_length_arg: Int,
     scale: Float32,
-    kv_input_row_offsets: OptionalReg[
+    kv_input_row_offsets: Optional[
         ImmutTileTensor1D[.uint32, Engine=KVRowOffsetsEngine]
     ],
     batch_size_arg: Int,
     partition: PartitionType,
     ctx: DeviceContext,
-    sink_weights: OptionalReg[
-        ImmutTileTensor1D[q_type, Engine=SinkEngine]
-    ] = None,
+    sink_weights: Optional[ImmutTileTensor1D[q_type, Engine=SinkEngine]] = None,
 ) raises:
     """Dispatches the pair-CTA SM100 depth=256/512 MHA prefill kernel.
 
@@ -401,7 +397,7 @@ def mha_sm100_depth512_dispatch[
             with_sink[NonNullPointer[KVType.dtype]](
                 {
                     rebind[ImmPointer[Scalar[KVType.dtype], ImmAnyOrigin]](
-                        sink_weights.value().unsafe_ptr()
+                        sink_weights.unsafe_value().unsafe_ptr()
                     )
                 }
             )
@@ -532,7 +528,7 @@ def mha_sm100_depth512_dispatch[
             with_sink_q[NonNullPointer[KVType.dtype]](
                 {
                     rebind[ImmPointer[Scalar[KVType.dtype], ImmAnyOrigin]](
-                        sink_weights.value().unsafe_ptr()
+                        sink_weights.unsafe_value().unsafe_ptr()
                     )
                 }
             )

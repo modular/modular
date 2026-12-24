@@ -231,12 +231,12 @@ struct TilingHmxMatmulMulticast:
         var c_ptr = npu_get_buffer[UInt8](pointer_array, 0)
         var a_ptr = npu_get_buffer[UInt8](pointer_array, 1)
         var b_ptr = npu_get_buffer[UInt8](pointer_array, 2)
-        var m = npu_get_buffer[UInt32](pointer_array, 3)[0]
-        self.k = npu_get_buffer[UInt32](pointer_array, 4)[0]
-        var n = npu_get_buffer[UInt32](pointer_array, 5)[0]
+        var m = npu_get_buffer[UInt32](pointer_array, 3)[]
+        self.k = npu_get_buffer[UInt32](pointer_array, 4)[]
+        var n = npu_get_buffer[UInt32](pointer_array, 5)[]
         # as of now, use all the nsps
-        _ = npu_get_buffer[UInt32](pointer_array, 6)[0]
-        self.tile_mode = npu_get_buffer[UInt32](pointer_array, 7)[0]
+        _ = npu_get_buffer[UInt32](pointer_array, 6)[]
+        self.tile_mode = npu_get_buffer[UInt32](pointer_array, 7)[]
 
         # tile_mode == 0: row-split, all nsps share rhs, nsp 0 multicasts it
         # each nsp fetches its own lhs slice
@@ -910,7 +910,7 @@ def is_tiling_across_common_dim_matmul_hmx(
     """
     var nsp_vtcm_size = qshim_get_vtcm_size()
 
-    var k_in = npu_get_buffer[UInt32](pointer_array, 4)[0]
+    var k_in = npu_get_buffer[UInt32](pointer_array, 4)[]
 
     # Use minimum crouton-aligned tile dimensions for the feasibility check.
     var m: UInt32 = ALIGN_CROUTON_DIM
