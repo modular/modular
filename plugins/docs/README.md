@@ -38,16 +38,16 @@ These pages name each piece by what it does. The code names it differently, so
 search for the code name when you look for the source. The following table maps
 each term to its names in the code.
 
-| Term                         | Names in the code                                                         | Where                                                       |
-|------------------------------|---------------------------------------------------------------------------|-------------------------------------------------------------|
-| Standard library hooks       | `StdPlugin`, `PluginHooks`                                                | `Mojo/stdlib/std/_plugin/_trait.mojo`                       |
-| MAX hooks                    | `MaxPlugin`, `MaxPluginHooks`                                             | `max/mojo/max/_plugin/_trait.mojo`                          |
-| Layout hooks                 | `LayoutPluginHooks`                                                       | `max/kernels/src/layout/_plugin/_trait.mojo`                |
-| Driver hooks                 | The driver members of `MaxPluginHooks`, such as `enqueue` and `ArgPacker` | `max/mojo/max/_plugin/_trait.mojo`                          |
-| Dump hooks                   | The `dump_form_names` and `dump_form` members of `MaxPluginHooks`         | `max/mojo/max/_plugin/_trait.mojo`                          |
-| Target                       | `TargetAcceleratorCollection`, `GPUInfo`, `#kgen.target`                  | `targets.mojo` in a plugin                                  |
-| Compiler plugin              | Codegen backend plugin, the `M_KGEN_*` entry points                       | `Mojo/` in a plugin                                         |
-| MAX driver                   | HAL: the Mojo `hal/` package and the `M_driver_*` C interface             | `max/mojo/max/_driver/max_license/hal/`, `SDK/include/HAL/` |
-| `DeviceContext` compat layer | DCC, `HAL_DEVICE_CONTEXT`, `use_legacy_backend()`                         | `max/mojo/max/_driver/max_license/device_context_dispatch/` |
-| Driver plugin                | A shared library that exports the `M_driver_*` functions                  | `Target/lib/` in a plugin and in the monorepo               |
-| Existing GPU runtime         | Legacy `DeviceContext`                                                    | `max/mojo/max/gpu/host/_legacy/`                            |
+| Term                         | Names in the code                                                           | Where                                                       |
+|------------------------------|-----------------------------------------------------------------------------|-------------------------------------------------------------|
+| Standard library hooks       | `StdPlugin`, `PluginHooks`                                                  | `Mojo/stdlib/std/_plugin/_trait.mojo`                       |
+| MAX hooks                    | `MaxPlugin`, `MaxPluginHooks`                                               | `max/mojo/max/_plugin/_trait.mojo`                          |
+| Layout hooks                 | `LayoutPluginHooks`                                                         | `max/kernels/src/layout/_plugin/_trait.mojo`                |
+| Driver hooks                 | The driver members of `MaxPluginHooks`, such as `enqueue` and `ArgPacker`   | `max/mojo/max/_plugin/_trait.mojo`                          |
+| Dump hooks                   | The `dump_form_names` and `dump_form` members of `MaxPluginHooks`           | `max/mojo/max/_plugin/_trait.mojo`                          |
+| Target                       | `TargetAcceleratorCollection`, `CompilationTarget`, `TargetInfo`, `GPUInfo` | `targets.mojo` in a plugin                                  |
+| Compiler plugin              | Codegen backend plugin, the `M_KGEN_*` entry points                         | `Mojo/` in a plugin                                         |
+| MAX driver                   | HAL: the Mojo `hal/` package and the `M_driver_*` C interface               | `max/mojo/max/_driver/max_license/hal/`, `SDK/include/HAL/` |
+| `DeviceContext` compat layer | DCC, `HAL_DEVICE_CONTEXT`, `use_legacy_backend()`                           | `max/mojo/max/_driver/max_license/device_context_dispatch/` |
+| Driver plugin                | A shared library that exports the `M_driver_*` functions                    | `Target/lib/` in a plugin and in the monorepo               |
+| Existing GPU runtime         | Legacy `DeviceContext`                                                      | `max/mojo/max/gpu/host/_legacy/`                            |

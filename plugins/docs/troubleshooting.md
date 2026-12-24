@@ -50,6 +50,7 @@ The following table lists the settings a bring-up most often reads or changes.
 | `MODULAR_MOJO_MAX_MOJO_PLUGIN_PATHS` | The compiler plugins to load, as `;`-separated paths. Overrides `mojo_plugin_paths` in `modular.cfg`, even when set to an empty string. Unset it to use the `modular.cfg` value again. Ignored when `MODULAR_COMPILER_PLUGINS` is non-empty. |
 | `MODULAR_COMPILER_PLUGINS` | The compiler plugins to load, as `;`-separated paths. Overrides `MODULAR_MOJO_MAX_MOJO_PLUGIN_PATHS` and `mojo_plugin_paths` in `modular.cfg`. An empty value counts as unset. |
 | `MODULAR_MOJO_MAX_COMPILER_PLUGIN_DIR` | The compiler plugin directory. The compiler loads every plugin in it after the plugins that the two settings above name. Overrides `compiler_plugin_dir` in `modular.cfg` and the directory that a Bazel-built compiler finds in its runfiles. |
+| `MODULAR_DRIVER_REPORT_GROUPS` | Set to any non-empty value to print the optional groups each driver plugin exports, to stderr, when its first device opens. |
 | `MODULAR_DRIVER_TEST_SHARE_CONTEXTS` | Set to `1` to make the conformance suite share one driver and its contexts across tests. |
 | `MODULAR_DRIVER_TEST_MAX_DEVICES` | Limits how many devices the conformance suite uses. |
 | `MODULAR_DRIVER_TEST_KERNEL`, `MODULAR_DRIVER_TEST_KERNEL_FILE_TYPE`, `MODULAR_DRIVER_TEST_KERNEL_FUNCTION` | The code bundle, its `file_type`, and a function in it, which the conformance suite's code-loading cases load. Those cases fail until all three are set. |

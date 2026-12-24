@@ -282,21 +282,16 @@ and `./bazelw test //plugins/<name>/Target:<Name>DriverPluginTest`.
 
 Model your driver on `Target/lib/CPU/`, the smallest in-tree plugin, then on
 `Target/lib/CUDA/` for a discrete device. `//Target:CPUPluginTest` runs the
-conformance suite against the CPU plugin. Don't copy two things from the CPU
-plugin:
-
-- Its `dynamic_deps`, which the rule above forbids.
-- Its gaps in the HAL contract. `M_driver_property` and
-  `M_driver_status_message` don't check for null arguments. Follow the header
-  comments in `SDK/include/HAL/`; the template's unit test checks them.
+conformance suite against the CPU plugin. Don't copy the CPU plugin's
+`dynamic_deps`, which the rule above forbids.
 
 ## Conformance suite
 
-`Target/test/PluginTest.cpp` is the shared suite, built as
-`//Target:DriverPluginTests`. A stub fails each test that asserts `SUCCESS`.
-The template runs it as `<Name>DriverConformanceTest`, tagged `manual` and
-expected to fail; `<Name>DriverConformanceTest_build` keeps it compiling in
-CI.
+`Target/test/PluginTest.cpp` and `Target/test/ArgumentContractTest.cpp` are the
+shared suite, built as `//Target:DriverPluginTests`. A stub fails each test that
+asserts `SUCCESS`. The template runs it as `<Name>DriverConformanceTest`, tagged
+`manual` and expected to fail; `<Name>DriverConformanceTest_build` keeps it
+compiling in CI.
 
 The code-loading cases (`DriverPluginBundleTest` in
 `Target/test/PluginTest.cpp`) load a small code bundle that your driver

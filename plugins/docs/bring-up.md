@@ -91,12 +91,12 @@ later checks use the new names.
 
 An API-name mismatch reports zero devices with no error.
 
-Also rename the `Template*` types, `TEMPLATE_ACCEL`, the `template_accel`
-directory, `TemplateDriver`, the device name (the
+Also rename the `Template*` types, `TEMPLATE_ISA`, `TEMPLATE_PLUGINS`, the
+`template_accel` directory, `TemplateDriver`, the device name (the
 `M_DRIVER_DEVICE_PROPERTY_NAME` case in `Device.cpp`), and the `example` Bazel
-and `.bazelrc` names. Replace the invented `TEMPLATE_ACCEL` numbers with
-datasheet values. Then list what you missed, in code and in comments that name
-an identifier:
+and `.bazelrc` names. Replace the invented numbers in the `GPUInfo` inside
+`TEMPLATE_ISA` with datasheet values. Then list what you missed, in code and in
+comments that name an identifier:
 
 ```bash
 grep -rn -i -E 'template[a-z0-9_@:-]|"template|example' plugins/<name> --include='*.mojo' --include='*.cpp' --include='*.h' --include='*.bazel'
@@ -311,16 +311,19 @@ The template keeps the target and its hooks in
    when it isn't taken: a device without a usable `printf` sets
    `printf_emit_fn`, or sets `_handles_debug_assert` and implements
    `debug_assert_emit_fn`. Their docstrings in `PluginHooks` give the rule.
-2. In `targets.mojo`, describe the device (`GPUInfo`), list it in a
-   `TargetAcceleratorCollection`, and write the `#kgen.target` with your plugins
-   in `opaque_plugin`. The template's triple is fictional; use the one your
-   compiler plugin targets. Give the target an `arch` that no other target
-   uses: a real processor name such as `sm_80` reports 0 devices, because
-   the target is found by its arch (`get_gpu_target`). Arch names are
-   global: every collection's `normalize_target_arch` sees every arch string,
-   and exactly one entry must match. Avoid a name that contains `sm` or starts
-   with `mi`, which existing collections claim, and make an alias name the same
-   die, never a family.
+2. In `targets.mojo`, write the target as a `CompilationTarget` constant, as
+   `TEMPLATE_ISA` does, and list it in a `TargetAcceleratorCollection`. Its
+   `opaque_plugin` payload holds your plugins and a `TargetInfo` that carries
+   the device's `GPUInfo` (`TargetInfo` in
+   `Mojo/stdlib/std/_gpu/host/info.mojo`); `CompilationTarget.gpu_info()` reads
+   it from there, and fails to compile for a target without one. The template's
+   triple is fictional; use the one your compiler plugin targets. Give the
+   target an `arch` that no other target uses: a real processor name such as
+   `sm_80` reports 0 devices, because the target is found by its arch
+   (`get_gpu_target`). Arch names are global: every collection's
+   `normalize_target_arch` sees every arch string, and exactly one entry must
+   match. Avoid a name that contains `sm` or starts with `mi`, which existing
+   collections claim, and make an alias name the same die, never a family.
 3. Add the collection to `TARGETS`
    ([registration overlays](#registration-overlays)).
 4. In `max_plugin.mojo`, which holds the MAX hooks, set `warp_size`
@@ -436,6 +439,17 @@ See `kLibraryEnvVar` and `openLibrary` in
   `M_driver_status_message` needs no custom messages. The sketch in
   [driver-plugin.md](driver-plugin.md#loading-the-vendor-library) maps all
   errors to unknown error; a real driver needs more.
+- Argument checks: check every argument before doing any work. A null handle
+  returns its `BAD_*` status, except a null `M_driver_flag_t`, which returns
+  `M_DRIVER_STATUS_INVALID_ARG`. A null memory view returns
+  `M_DRIVER_STATUS_BAD_MEMORY`, and any other required null pointer returns
+  `M_DRIVER_STATUS_INVALID_ARG`. Freeing a null memory handle succeeds and does
+  nothing. An operation on a zero-size view succeeds without reading the view's
+  memory, which can be null, but a fill still rejects an unsupported
+  `value_size`. The "Argument checks" comment in
+  `SDK/include/HAL/M_driver_common.h` gives the full rule, the template's
+  `Validate.h` implements it, and `Target/test/ArgumentContractTest.cpp` checks
+  every entry point.
 - Device faults: the HAL has no status for a kernel that faults, and a runtime
   can report one as another error, such as out of memory. Print the raw vendor
   code to stderr when a launch fails, so that the cause stays visible.
@@ -621,11 +635,11 @@ launches typed kernels implements these members of its MAX hooks
   passed into your `ExecutionConfigType`. Reject a config type you never
   launch at compile time, and raise a `HALError` for a value or attribute your
   device can't launch. The default fails to compile.
-- `enqueue`: launches the loaded function on the queue with the packed
-  arguments and your normalized config. Check the grid and block dimensions
-  against your device's limits here, and raise a `HALError` for one out of
-  range. `Queue.execute_grid_block()` takes a `GPUExecutionConfiguration`, and
-  `Queue.execute_raw_grid_block()` takes raw dimensions; both call
+- `enqueue`: launches the loaded function on the queue with the packed arguments
+  and your normalized config. The conversion before it has already rejected grid
+  and block dimensions outside `[1, Int32.max]`. `Queue.execute_grid_block()`
+  takes a `GPUExecutionConfiguration`, and `Queue.execute_raw_grid_block()`
+  takes a prebuilt `M_driver_queue_execute_config_gpu`; both call
   `M_driver_queue_execute`. The caller keeps the packed arguments alive until
   `enqueue` returns. The default fails to compile.
 
