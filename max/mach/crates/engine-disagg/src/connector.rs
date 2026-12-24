@@ -123,9 +123,6 @@ pub struct DisaggConnector {
     clock: Arc<dyn Clock>,
     state: Mutex<State>,
     scatter: Option<Vec<ScatterGroup>>,
-    /// Set for a pipeline stage's exports: how long past its original lease
-    /// deadline an export no reader settled is still held.
-    unread_grace: Option<Duration>,
     pipeline_stage: Option<(Vec<u8>, u32)>,
     /// This exporter's own dKV share, stamped on every handle it mints so a
     /// reader can reload the pages from it later. See [`Self::with_dkv_share`].
@@ -158,22 +155,57 @@ pub(crate) struct ScatterGroup {
 
 struct Export {
     id: RequestId,
-    /// When the export expires if nothing settles it first. An ordinary
-    /// export's is its lease deadline, which a renewal moves later;
-    /// `ReleaseKvExport` settles one directly and leaves this alone. A
-    /// pipeline stage's is fixed at `unread_grace` past the deadline its handle
-    /// carries, since importers judge reads by that deadline whatever happens
-    /// to the lease.
+    /// Ordinary exports can extend their lease with a renewal.
     deadline: Instant,
-    /// Bit `d` is set once device `d`'s read notification arrived.
-    devices_read: u64,
+    reads: ReadProgress,
     /// How the lease settled, once it has: a `max.disagg.export_lease_outcome`
     /// label.
     settled: Option<&'static str>,
+}
+
+#[derive(Clone, Default)]
+pub struct ReadProgress {
+    devices_read: u64,
     /// Read notices seen. A page-aligned import names how many to expect.
     read_notices: u32,
     /// Set by a `cover` notice. `None` keeps the per-device settle rule.
     expected_reads: Option<u32>,
+}
+
+impl ReadProgress {
+    /// Applies the same device and gather completion rules to PP and ordinary exports.
+    pub fn observe(&mut self, kind: &str, value: u64, devices: usize) -> Option<&'static str> {
+        match kind {
+            "read" => {
+                self.read_notices = self.read_notices.saturating_add(1);
+                // A page-stride or gather reader numbers its notices from 64,
+                // so they cannot settle the lease through the per-device rule
+                // before `cover` says how many reads it posted.
+                if value < 64 {
+                    self.devices_read |= 1 << value;
+                    if self.expected_reads.is_none()
+                        && self.devices_read.count_ones() as usize >= devices
+                    {
+                        return Some("released_read");
+                    }
+                }
+                if self.expected_reads.is_some_and(|n| self.read_notices >= n) {
+                    return Some("released_read");
+                }
+            }
+            "cover" => {
+                self.expected_reads = Some(u32::try_from(value).unwrap_or(u32::MAX));
+                if self.read_notices >= self.expected_reads.unwrap_or(u32::MAX) {
+                    return Some("released_read");
+                }
+            }
+            "drop" => {
+                return Some("released_drop");
+            }
+            _ => {}
+        }
+        None
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -253,6 +285,55 @@ struct State {
 }
 
 impl DisaggConnector {
+    /// Captures the registered memory layout shared by exports from these devices.
+    fn handle_template(&self, devices: Vec<DeviceAgent>) -> KvHandle {
+        let (pipeline_contract, pipeline_stage) = self.pipeline_stage.clone().unwrap_or_default();
+        KvHandle {
+            schema_version: SCHEMA_VERSION,
+            source_instance: self.instance.clone(),
+            backend: self.capabilities.transport.clone(),
+            devices,
+            compat_digest: self.digest.to_vec(),
+            pipeline_contract,
+            pipeline_stage,
+            dkv_share: self.dkv_share.clone(),
+
+            dcp_size: u32::try_from(self.dcp_size).unwrap_or(u32::MAX),
+            dcp_interleave: u32::try_from(self.dcp_interleave).unwrap_or(u32::MAX),
+            page_size: u32::try_from(self.scheduler_page).unwrap_or(u32::MAX),
+            page_geometry: self.page_geometry.to_vec(),
+            ..KvHandle::default()
+        }
+    }
+
+    /// Static registration of a PP stage. The coordinator owns all leases.
+    ///
+    /// # Errors
+    /// The stage has no registered replica or too many groups.
+    pub fn pipeline_descriptor(&self) -> Result<KvHandle, KvTransferError> {
+        let (range, devices) = self.export_devices(0)?;
+        let mut handle = self.handle_template(devices);
+        for (index, local) in self.transfer.groups.iter().enumerate() {
+            handle.groups.push(GroupExport {
+                group_index: u32::try_from(index).map_err(|_| KvTransferError::NotResident)?,
+                page_bytes: local.page_bytes as u64,
+                tensor_bytes: local.tensor_bytes as u64,
+                base_addrs: local.bases[range.clone()]
+                    .iter()
+                    .map(|&b| b as u64)
+                    .collect(),
+                ..GroupExport::default()
+            });
+        }
+        Ok(handle)
+    }
+
+    /// Drain the dedicated PP transport. Its notices have a single consumer.
+    #[must_use]
+    pub fn pipeline_notices(&self) -> (Vec<u8>, Vec<Vec<u8>>) {
+        (self.instance.clone(), self.transport.take_notifications())
+    }
+
     fn export_devices(
         &self,
         replica: usize,
@@ -317,7 +398,6 @@ impl DisaggConnector {
                 ..State::default()
             }),
             scatter: None,
-            unread_grace: None,
             pipeline_stage: None,
             dkv_share: None,
             replica_devices: setup.kv_layout.n_devices.max(1),
@@ -337,23 +417,6 @@ impl DisaggConnector {
         self.dcp_interleave = dcp_interleave.max(1);
         self.capabilities.dcp_size = u32::try_from(self.dcp_size).unwrap_or(u32::MAX);
         self.capabilities.dcp_interleave = u32::try_from(self.dcp_interleave).unwrap_or(u32::MAX);
-        self
-    }
-
-    /// Holds PP source exports past their lease until a reader settles them,
-    /// `grace` past the original deadline at most.
-    ///
-    /// Expiry does not prove a remote one-sided read has stopped, so an export
-    /// is never freed at its deadline. It need not be: a read only reads these
-    /// pages, an importer posts none within `post_margin` of the original
-    /// deadline, and it discards one that lands within `landing_margin` of it,
-    /// however its lease was renewed. Past the deadline no importer can use the
-    /// pages, alive or not, provided the two clocks disagree by less than
-    /// `grace`. Without the bound, an importer that died holding the handle
-    /// kept the pages and the prefill seat for the life of the process.
-    #[must_use]
-    pub fn hold_exports_past_lease(mut self, grace: Duration) -> Self {
-        self.unread_grace = Some(grace);
         self
     }
 
@@ -477,23 +540,6 @@ impl DisaggConnector {
         self
     }
 
-    /// Retires a lease the coordinator has never published to a reader.
-    /// The caller must retain exclusive ownership of the handle.
-    pub fn release_unpublished_export(&self, bytes: &[u8]) -> bool {
-        let Ok(handle) = KvHandle::decode_checked(bytes) else {
-            return false;
-        };
-        if handle.source_instance != self.instance {
-            return false;
-        }
-        let mut state = self.lock();
-        let Some(export) = state.exports.get_mut(&handle.lease_id) else {
-            return false;
-        };
-        export.settled.get_or_insert("released_drop");
-        true
-    }
-
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().expect("disagg connector state poisoned")
     }
@@ -525,41 +571,11 @@ impl DisaggConnector {
         let Some(export) = state.exports.get_mut(&lease) else {
             return;
         };
-        match kind {
-            "read" => {
-                export.read_notices = export.read_notices.saturating_add(1);
-                // A page-stride or gather reader numbers its notices from 64,
-                // so they cannot settle the lease through the per-device rule
-                // before `cover` says how many reads it posted.
-                if value < 64 {
-                    export.devices_read |= 1 << value;
-                    if export.expected_reads.is_none()
-                        && export.devices_read.count_ones() as usize >= devices
-                    {
-                        export.settled.get_or_insert("released_read");
-                    }
-                }
-                if export
-                    .expected_reads
-                    .is_some_and(|n| export.read_notices >= n)
-                {
-                    export.settled.get_or_insert("released_read");
-                }
-            }
-            "cover" => {
-                export.expected_reads = Some(u32::try_from(value).unwrap_or(u32::MAX));
-                if export.read_notices >= export.expected_reads.unwrap_or(u32::MAX) {
-                    export.settled.get_or_insert("released_read");
-                }
-            }
-            "drop" => {
-                export.settled.get_or_insert("released_drop");
-            }
-            "renew" if self.unread_grace.is_none() => {
-                let extend = Duration::from_millis(value).min(self.config.max_lease);
-                export.deadline = export.deadline.max(now + extend);
-            }
-            _ => {}
+        if let Some(outcome) = export.reads.observe(kind, value, devices) {
+            export.settled.get_or_insert(outcome);
+        } else if kind == "renew" {
+            let extend = Duration::from_millis(value).min(self.config.max_lease);
+            export.deadline = export.deadline.max(now + extend);
         }
     }
 
@@ -1205,28 +1221,15 @@ impl KvTransferConnector for DisaggConnector {
             .collect::<Result<Vec<_>, KvTransferError>>()?;
         let mut state = self.lock();
         let lease_id = state.next_lease;
-        let (pipeline_contract, pipeline_stage) = self.pipeline_stage.clone().unwrap_or_default();
         let handle = KvHandle {
-            schema_version: SCHEMA_VERSION,
-            source_instance: self.instance.clone(),
-            backend: self.capabilities.transport.clone(),
-            devices,
             lease_id,
             lease_deadline_unix_ms: self.clock.unix_ms()
                 + u64::try_from(lease.as_millis()).unwrap_or(u64::MAX),
-            compat_digest: self.digest.to_vec(),
             num_tokens: u32::try_from(tokens.len()).map_err(|_| KvTransferError::NotResident)?,
             token_digest: token_digest(tokens),
             media_digest: crate::handle::media_digest(images),
-            pipeline_contract,
-            pipeline_stage,
-            dkv_share: self.dkv_share.clone(),
-            reservation: Vec::new(),
             groups,
-            dcp_size: u32::try_from(self.dcp_size).unwrap_or(u32::MAX),
-            dcp_interleave: u32::try_from(self.dcp_interleave).unwrap_or(u32::MAX),
-            page_size: u32::try_from(self.scheduler_page).unwrap_or(u32::MAX),
-            page_geometry: self.page_geometry.to_vec(),
+            ..self.handle_template(devices)
         };
         let bytes = handle.encode_to_bytes();
         // Every reader refuses a handle past the bound, so fail the export here
@@ -1244,11 +1247,9 @@ impl KvTransferConnector for DisaggConnector {
             lease_id,
             Export {
                 id,
-                deadline: now + lease + self.unread_grace.unwrap_or_default(),
-                devices_read: 0,
+                deadline: now + lease,
+                reads: ReadProgress::default(),
                 settled: None,
-                read_notices: 0,
-                expected_reads: None,
             },
         );
         state.export_leases.insert(id, lease_id);
@@ -1301,9 +1302,7 @@ impl KvTransferConnector for DisaggConnector {
         let mut state = self.lock();
         match state.exports.get_mut(&handle.lease_id) {
             Some(export) if export.settled.is_none() => {
-                if self.unread_grace.is_none() {
-                    export.settled = Some("released_rpc");
-                }
+                export.settled = Some("released_rpc");
                 true
             }
             _ => false,
@@ -1503,15 +1502,7 @@ impl KvTransferConnector for DisaggConnector {
                 return true;
             };
             if outcome == "expired" {
-                if self.unread_grace.is_some() {
-                    warn!(
-                        lease,
-                        request_id = export.id.0,
-                        "no reader settled a pipeline export by its lease deadline; releasing it"
-                    );
-                } else {
-                    debug!(lease, "a KV export lease expired with no reader release");
-                }
+                debug!(lease, "a KV export lease expired with no reader release");
             }
             engine_telemetry::metrics::record_disagg_export_outcome(outcome);
             settled.push(export.id);

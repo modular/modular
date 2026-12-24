@@ -24,8 +24,7 @@ use tonic::transport::{Channel, Endpoint};
 
 use crate::{PROTOCOL_VERSION, coordinator::Coordinator};
 
-/// A stage's export answer carries its page list, which grows with the
-/// context, so tonic's 4 MiB default refuses a long prompt's handle.
+/// The arena registration in Initialize can exceed tonic's 4 MiB default.
 const MAX_STAGE_MESSAGE_BYTES: usize = 256 * 1024 * 1024;
 
 pub struct WorkerConnection {
@@ -34,6 +33,8 @@ pub struct WorkerConnection {
 }
 
 pub struct WorkerClients {
+    /// Initialize replies in stage order. Taken once before admission opens.
+    pub export_descriptors: Vec<Option<engine_proto::v1::PipelineExportDescriptor>>,
     plans: Vec<mpsc::Sender<PipelinePlan>>,
     control: Vec<PipelineWorkerClient<Channel>>,
     pub events: mpsc::Receiver<Result<PipelineEvent, String>>,
@@ -58,6 +59,7 @@ impl WorkerClients {
         }
         let (event_tx, events) = mpsc::channel(workers.len() * window * 5);
         let mut result = Self {
+            export_descriptors: Vec::with_capacity(workers.len()),
             plans: vec![],
             control: vec![],
             events,
@@ -89,6 +91,7 @@ impl WorkerClients {
             {
                 return Err(format!("stage {stage} refused pipeline initialization"));
             }
+            result.export_descriptors.push(response.export_descriptor);
             let mut stream = tokio::time::timeout(
                 timeout,
                 client.events(PipelineEventsRequest {
@@ -236,6 +239,7 @@ mod tests {
         second.try_send(plan.clone()).unwrap();
         let (_events_tx, events) = mpsc::channel(1);
         let clients = WorkerClients {
+            export_descriptors: Vec::new(),
             plans: vec![first, second],
             control: vec![],
             events,

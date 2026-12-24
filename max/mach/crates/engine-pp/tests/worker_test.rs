@@ -27,8 +27,8 @@ use engine_pp::{
     worker::{StageExecution, TierService, WorkerConfig, WorkerService},
 };
 use engine_proto::v1::{
-    PipelineEventsRequest, PipelineIdentity, PipelineInitializeRequest, PipelinePlan, PipelineRow,
-    PipelineSamples, pipeline_worker_client::PipelineWorkerClient,
+    PipelineEventsRequest, PipelineExportDescriptor, PipelineIdentity, PipelineInitializeRequest,
+    PipelinePlan, PipelineRow, PipelineSamples, pipeline_worker_client::PipelineWorkerClient,
     pipeline_worker_server::PipelineWorkerServer,
 };
 use tokio::{
@@ -49,9 +49,14 @@ enum Record {
     Tier(ThreadId, Duration),
 }
 struct Recording {
+    export: bool,
     records: mpsc::UnboundedSender<Record>,
 }
 impl StageExecution for Recording {
+    fn export_descriptor(&self) -> Result<Option<PipelineExportDescriptor>, String> {
+        Ok(self.export.then(PipelineExportDescriptor::default))
+    }
+
     fn execute(&mut self, plan: &PipelinePlan) -> Result<Option<PipelineSamples>, String> {
         self.records
             .send(Record::Execute(plan.work_id, std::thread::current().id()))
@@ -140,11 +145,14 @@ impl Drop for Server {
 }
 impl Server {
     async fn start() -> Self {
+        Self::with_export(false).await
+    }
+    async fn with_export(export: bool) -> Self {
         let (records, receiver) = mpsc::unbounded_channel();
         let (owner_tx, owner_rx) = oneshot::channel();
         let ready = WorkerService::start_on_execution_thread(move || {
             owner_tx.send(std::thread::current().id()).unwrap();
-            Ok((config(), Recording { records }))
+            Ok((config(), Recording { export, records }))
         })
         .unwrap();
         let service = ready.await.unwrap().unwrap();
@@ -321,6 +329,38 @@ async fn initialization_rejects_identity_and_plan_rejects_geometry() {
         tonic::Code::InvalidArgument
     );
     server.drained().await;
+}
+
+#[tokio::test]
+async fn plan_eof_does_not_authorize_export_drain() {
+    let mut server = Server::with_export(true).await;
+    let mut client = PipelineWorkerClient::connect(server.endpoint.clone())
+        .await
+        .unwrap();
+    client.initialize(initialize()).await.unwrap();
+    let mut events = client
+        .events(PipelineEventsRequest {
+            identity: Some(identity()),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    client
+        .plans(tokio_stream::empty::<PipelinePlan>())
+        .await
+        .unwrap();
+    // The worker owns the only event sender. EOF proves it finished teardown.
+    assert!(
+        tokio::time::timeout(TIMEOUT, events.message())
+            .await
+            .unwrap()
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        server.records.try_recv(),
+        Err(mpsc::error::TryRecvError::Disconnected)
+    ));
 }
 
 #[tokio::test]

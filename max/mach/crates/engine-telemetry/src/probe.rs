@@ -119,14 +119,12 @@ probes! {
     PpTierQueueSave        => "pp.tier.queue.save",
     PpTierQueuePoll        => "pp.tier.queue.poll",
     PpTierQueueTouch       => "pp.tier.queue.touch",
-    PpTierQueueExport      => "pp.tier.queue.export",
     PpTierQueuePollExports => "pp.tier.queue.poll_exports",
     PpTierServeLookup      => "pp.tier.serve.lookup",
     PpTierServeLoad        => "pp.tier.serve.load",
     PpTierServeSave        => "pp.tier.serve.save",
     PpTierServePoll        => "pp.tier.serve.poll",
     PpTierServeTouch       => "pp.tier.serve.touch",
-    PpTierServeExport      => "pp.tier.serve.export",
     PpTierServePollExports => "pp.tier.serve.poll_exports",
 }
 

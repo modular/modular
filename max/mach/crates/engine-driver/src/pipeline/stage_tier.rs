@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 
 use super::tier::{load_from_call, query_from_call, save_from_wire, touch_from_call};
 
-/// Requests whose latest step's fence a stage remembers for an export.
+/// Requests whose latest step's fence a stage remembers for a save.
 const MAX_TRACKED_FENCES: usize = 4096;
 
 /// How long a drain waits for posted transfers to settle before it tears the
@@ -277,18 +277,17 @@ pub struct StageTier {
     pub share: Option<engine_disagg::DkvShare>,
 }
 
-/// A stage executor that also serves the coordinator's tier calls: loads,
-/// saves and exports on its execution thread, and the calls that move no
-/// device bytes on its tier thread ([`StageExecution::tier_service`]).
+/// Loads and saves run on the execution thread. The tier thread handles
+/// lookups, polls and touches.
 pub struct TieredStage<E> {
     inner: E,
     shared: Shared,
     /// With a tier: what its connectors registered on, dropped after the
     /// backend.
     registered: Option<Box<dyn Send>>,
-    /// With an export or a tier: the fence after the latest step of each
-    /// request, so an export or a save waits for that step alone rather than
-    /// the whole device.
+    /// With a tier whose saves wait: the fence after the latest step of each
+    /// request, so a save waits for that step alone rather than the whole
+    /// device.
     fences: std::collections::HashMap<u64, u64>,
     /// With a tier whose saves wait: a fence after every plan this stage
     /// completed and before any plan started behind them, for a save that
@@ -314,7 +313,7 @@ struct Shared {
     /// stage holds.
     refused: Arc<Mutex<Vec<TierDone>>>,
     /// The stage's PP disaggregation export (`--disagg-export`).
-    export: Option<Arc<Mutex<super::export::StageExport>>>,
+    export: Option<Arc<super::export::StageExport>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -336,18 +335,14 @@ fn wire_holds(holds: &engine_kv::WritebackHolds) -> WireHolds {
 }
 
 impl Shared {
-    /// Answers a call that moves no device bytes; `None` for one that does.
-    fn answer(&self, call: TierCall) -> Option<TierReply> {
-        Some(match call {
-            TierCall::PollExports {
-                releases,
-                unpublished,
-            } => TierReply::Released {
-                requests: self
-                    .export
-                    .as_ref()
-                    .map_or_else(Vec::new, |e| lock(e).poll(&releases, &unpublished)),
-            },
+    /// Handles tier queries and export polling without borrowing the forward executor.
+    fn answer(&self, call: TierCall) -> Result<TierReply, String> {
+        Ok(match call {
+            TierCall::PollExports => self
+                .export
+                .as_ref()
+                .ok_or("stage does not export")?
+                .notices(),
             TierCall::Lookup { keys, asks, hint } => TierReply::Presence {
                 masks: self.backend.as_ref().map_or_else(Vec::new, |backend| {
                     let (held, others): (Vec<_>, Vec<_>) =
@@ -403,7 +398,9 @@ impl Shared {
                 }
                 TierReply::Completions { done, holds }
             }
-            TierCall::Load { .. } | TierCall::Save { .. } | TierCall::Export { .. } => return None,
+            TierCall::Load { .. } | TierCall::Save { .. } => {
+                return Err("a load or save reached the tier thread".into());
+            }
         })
     }
 
@@ -445,18 +442,9 @@ impl Shared {
     }
 }
 
-/// Serves the stage's off-device tier calls on its tier thread.
-struct TierThreadService {
-    shared: Shared,
-}
-
-impl TierService for TierThreadService {
+impl TierService for Shared {
     fn serve(&mut self, call: &[u8], queued: Duration) -> Result<Vec<u8>, String> {
-        instrumented(call, queued, |call| {
-            self.shared
-                .answer(call)
-                .ok_or_else(|| "a load, save or export reached the tier thread".to_owned())
-        })
+        instrumented(call, queued, |call| self.answer(call))
     }
 }
 
@@ -520,42 +508,12 @@ impl<E: StageExecution> TieredStage<E> {
     /// Serves `--disagg-export` exports through `export`.
     #[must_use]
     pub fn with_export(mut self, export: super::export::StageExport) -> Self {
-        self.shared.export = Some(Arc::new(Mutex::new(export)));
+        self.shared.export = Some(Arc::new(export));
         self
     }
 
     fn serve(&mut self, call: TierCall) -> Result<TierReply, String> {
         Ok(match call {
-            TierCall::Export {
-                request,
-                tokens,
-                tables,
-                reservation,
-                lease_ms,
-                media_digest,
-            } => {
-                let export = self
-                    .shared
-                    .export
-                    .clone()
-                    .ok_or("this pipeline stage does not export")?;
-                // Every stage computed the prompt (its last chunk committed);
-                // the device may still be finishing that step.
-                match self.fences.remove(&request) {
-                    Some(fence) => self.pass(fence),
-                    None => self.inner.synchronize(),
-                }
-                TierReply::Exported {
-                    handle: lock(&export).export(
-                        request,
-                        &tokens,
-                        &tables,
-                        &reservation,
-                        lease_ms,
-                        &media_digest,
-                    )?,
-                }
-            }
             TierCall::Load {
                 id,
                 request,
@@ -614,7 +572,7 @@ impl<E: StageExecution> TieredStage<E> {
                 }
                 self.shared.save(&items)
             }
-            call => self.shared.answer(call).ok_or("an unrouted PP tier call")?,
+            call => return self.shared.answer(call),
         })
     }
 
@@ -630,18 +588,7 @@ impl<E: StageExecution> TieredStage<E> {
     /// Waits (bounded) for posted transfers, then drops the connectors before
     /// the arena they registered goes away. The tier thread has stopped.
     fn settle(&mut self) {
-        if let Some(export) = self.shared.export.take() {
-            let deadline = std::time::Instant::now() + DRAIN_DEADLINE;
-            while lock(&export).pending() && std::time::Instant::now() < deadline {
-                let _ = lock(&export).poll(&[], &[]);
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            if lock(&export).pending() {
-                // A reader may still read the arena: keep its registration.
-                tracing::warn!("PP stage exports did not settle before the drain deadline");
-                std::mem::forget(export);
-            }
-        }
+        self.shared.export.take();
         let (Some(registered), Some(backend)) =
             (self.registered.take(), self.shared.backend.take())
         else {
@@ -662,6 +609,17 @@ impl<E: StageExecution> TieredStage<E> {
         // The connectors go before the fabric they registered on.
         drop(backend);
         drop(registered);
+    }
+}
+
+impl<E> Drop for TieredStage<E> {
+    fn drop(&mut self) {
+        // Only an explicit Drain proves readers retired. This runs before
+        // either the arena or its registration drops, including on unwind.
+        if self.shared.export.is_some() {
+            tracing::error!("pipeline export stage lost its coordinator or failed before drain");
+            engine_core::exit_now(1);
+        }
     }
 }
 
@@ -693,21 +651,19 @@ impl<E: StageExecution> StageExecution for TieredStage<E> {
         };
         let result = self.inner.complete(plan, next)?;
         // The fence follows any part of `next` the inner stage started, so a
-        // transfer waiting on it waits for both plans.
-        if self.shared.export.is_some() || self.shared.backend.is_some() {
+        // save waiting on it waits for both plans.
+        if saves_wait {
             let fence = self.inner.record_fence();
             if fence != 0 {
-                // A request that never exports (cancelled) leaves its entry;
-                // a missing entry only costs a device synchronize.
+                // Entries stay until the map is cleared; a missing one only
+                // costs a wider wait.
                 if self.fences.len() > MAX_TRACKED_FENCES {
                     self.fences.clear();
                 }
                 for row in &plan.rows {
                     self.fences.insert(row.request_id, fence);
                 }
-                if saves_wait {
-                    self.completed = if before == 0 { fence } else { before };
-                }
+                self.completed = if before == 0 { fence } else { before };
             }
         }
         Ok(result)
@@ -722,10 +678,18 @@ impl<E: StageExecution> StageExecution for TieredStage<E> {
         instrumented(call, queued, |call| self.serve(call))
     }
 
+    fn export_descriptor(
+        &self,
+    ) -> Result<Option<engine_proto::v1::PipelineExportDescriptor>, String> {
+        self.shared
+            .export
+            .as_ref()
+            .map(|stage| stage.describe())
+            .transpose()
+    }
+
     fn tier_service(&mut self) -> Option<Box<dyn TierService>> {
-        Some(Box::new(TierThreadService {
-            shared: self.shared.clone(),
-        }))
+        Some(Box::new(self.shared.clone()))
     }
 
     fn synchronize(&mut self) {
@@ -749,10 +713,7 @@ fn probes(call: &TierCall) -> (Probe, Probe) {
         TierCall::Save { .. } => (Probe::PpTierQueueSave, Probe::PpTierServeSave),
         TierCall::Poll => (Probe::PpTierQueuePoll, Probe::PpTierServePoll),
         TierCall::Touch { .. } => (Probe::PpTierQueueTouch, Probe::PpTierServeTouch),
-        TierCall::Export { .. } => (Probe::PpTierQueueExport, Probe::PpTierServeExport),
-        TierCall::PollExports { .. } => {
-            (Probe::PpTierQueuePollExports, Probe::PpTierServePollExports)
-        }
+        TierCall::PollExports => (Probe::PpTierQueuePollExports, Probe::PpTierServePollExports),
     }
 }
 
@@ -770,15 +731,7 @@ fn describe(call: &TierCall) -> String {
         TierCall::Save { items, .. } => format!("save blocks={}", items.len()),
         TierCall::Poll => "poll".to_owned(),
         TierCall::Touch { request, .. } => format!("touch request={request}"),
-        TierCall::Export { request, .. } => format!("export request={request}"),
-        TierCall::PollExports {
-            releases,
-            unpublished,
-        } => format!(
-            "poll_exports releases={} unpublished={}",
-            releases.len(),
-            unpublished.len()
-        ),
+        TierCall::PollExports => "poll_exports".to_owned(),
     }
 }
 
@@ -1654,7 +1607,7 @@ mod tests {
 
     /// The tier thread answers lookups and polls from the same tier, and a
     /// poll there reports what the execution thread settled without the
-    /// backend; loads, saves and exports never run there.
+    /// backend; loads and saves never run there.
     #[test]
     fn the_tier_thread_answers_lookups_and_polls_and_moves_no_bytes() {
         let (store, tier) = store_tier(MemStore::default(), false, 2);

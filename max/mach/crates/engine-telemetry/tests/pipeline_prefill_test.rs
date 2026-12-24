@@ -67,10 +67,11 @@ async fn readiness_exports_milliseconds_model_and_latency_buckets() {
         assert!((histogram.get_sample_sum() - expected_sum).abs() < f64::EPSILON);
     }
 
-    record_pipeline_export_retention(3, Duration::from_secs(2), &[2, 1], 256);
+    engine_telemetry::metrics::record_pipeline_minting(true);
+    record_pipeline_export_retention(Duration::from_secs(2), &[2, 1], 256);
     record_pipeline_export_hold(ExportHoldOutcome::Published, Duration::from_secs(4));
     for (name, expected) in [
-        ("max_pipeline_minting_exports", 3),
+        ("max_pipeline_minting_exports", 1),
         ("max_pipeline_held_oldest_age_milliseconds", 2000),
         ("max_pipeline_held_stage_requests", 3),
         ("max_pipeline_held_tokens", 256),

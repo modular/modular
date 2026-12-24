@@ -12,9 +12,8 @@
 //===----------------------------------------------------------------------===//
 //! PP prefill to an independent complete decoder (`--disagg-export` on the
 //! pipeline, `--disagg-pipeline-artifact` on the decoder), over the unified
-//! pool. A PP-only path: each stage mints a
-//! handle fragment over its own arena's leaf views,
-//! the coordinator joins the fragments, and the decoder scatters each stage's
+//! pool. The coordinator binds committed pages to each stage's static arena
+//! registration, and the decoder scatters each stage's
 //! layers into its own leaf pages.
 //!
 //! Both legs digest the hand-off over the complete model's TP1 geometry in
@@ -22,22 +21,25 @@
 //! bytes a class page did, plane-major then layer-major, which is what the
 //! decoder's per-layer scatter relies on.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
-use engine_core::{
-    Dcp, Dtype, KVCacheConfig, KvStorage, RequestId,
-    disagg::{DisaggCapabilities, KvTransferError},
-};
+#[cfg(test)]
+use engine_core::disagg::KvTransferError;
+use engine_core::{Dcp, Dtype, KVCacheConfig, KvStorage, disagg::DisaggCapabilities};
 /// The contract a pipeline's KV hand-off binds to, which this module's
 /// export config and hand-offs carry.
 pub use engine_disagg::pipeline::PipelineContract;
 use engine_disagg::{DisaggConnector, KvHandle, pipeline::PIPELINE_SCHEMA_VERSION};
-use engine_kv::{ExportSnapshot, GroupPages, KVGroupLayout, KVLayout, KvTransferConnector};
-use engine_pp::tier::WireTable;
+#[cfg(test)]
+use engine_kv::KvTransferConnector;
+use engine_kv::{KVGroupLayout, KVLayout};
+use engine_pp::tier::TierReply;
+use engine_proto::v1::PipelineExportDescriptor;
 
-/// How long past its lease deadline a stage holds an export no reader
-/// settled. It covers only the clock skew between prefill and decode nodes
-/// (see `DisaggConnector::hold_exports_past_lease`).
+#[cfg(test)]
+use super::PipelinePageTable;
+
+/// Coordinator retention past the wire deadline to cover clock skew.
 pub const UNREAD_EXPORT_GRACE: Duration = Duration::from_secs(30);
 
 /// The class geometry a TP1 decoder whose KV groups are `configs`, over
@@ -259,6 +261,8 @@ pub fn ring_groups(configs: &[KVCacheConfig]) -> usize {
 
 #[derive(Clone)]
 pub struct PipelineExportConfig {
+    #[cfg(feature = "test-util")]
+    pub handle_limit: Arc<dyn Fn(u64) -> usize + Send + Sync>,
     pub capabilities: DisaggCapabilities,
     pub contract: PipelineContract,
 }
@@ -277,6 +281,8 @@ pub fn export_config(
 ) -> Result<PipelineExportConfig, String> {
     backend.make_ascii_uppercase();
     Ok(PipelineExportConfig {
+        #[cfg(feature = "test-util")]
+        handle_limit: Arc::new(|_| engine_disagg::handle::MAX_HANDLE_BYTES),
         capabilities: DisaggCapabilities {
             kv_export: true,
             kv_import: false,
@@ -502,21 +508,10 @@ pub fn artifact_stage_layout(stage: &StageKv, page_size: usize) -> (KVLayout, Ve
     (layout, windows)
 }
 
-/// One stage's export side: the connector over its arena and the fragment it
-/// minted for each request still exported.
+/// A stage owns only the arena registration and its transport.
 pub struct StageExport {
     connector: Arc<DisaggConnector>,
-    handles: HashMap<u64, Vec<u8>>,
-    page_size: usize,
-    /// The leaves the stage holds and exports, its own in its leaf order
-    /// ([`PipelineContract::held_leaves`]; the last stage alone holds a
-    /// `DSpark` draft's).
-    leaves: usize,
-    /// Per leaf of the stage's own, whether it is a per-request row (a
-    /// recurrent model's state or a KV group's ring) rather than pages over
-    /// positions.
-    row_leaves: Vec<bool>,
-    /// Per leaf, the pool leaf whose table the coordinator sends for it.
+    /// The pool leaf that supplies each exported group's page table.
     /// The leaf layout puts rows after the paged leaves, while the pool
     /// declares a KV group's ring among them, so the two orders can differ.
     /// Empty when they agree.
@@ -524,160 +519,156 @@ pub struct StageExport {
 }
 
 impl StageExport {
+    /// Maps local KV groups to coordinator pool leaves. An empty map uses group order.
     #[must_use]
-    pub fn new(connector: Arc<DisaggConnector>, page_size: usize, leaves: usize) -> Self {
-        Self::with_row_leaves(connector, page_size, leaves, Vec::new())
-    }
-
-    /// [`Self::new`] over a stage whose own leaves `row_leaves[leaf]` says
-    /// are rows.
-    #[must_use]
-    pub fn with_row_leaves(
-        connector: Arc<DisaggConnector>,
-        page_size: usize,
-        leaves: usize,
-        row_leaves: Vec<bool>,
-    ) -> Self {
+    pub fn new(connector: Arc<DisaggConnector>, pool_leaves: Vec<u32>) -> Self {
         Self {
             connector,
-            handles: HashMap::new(),
-            page_size,
-            leaves,
-            row_leaves,
-            pool_leaves: Vec::new(),
+            pool_leaves,
         }
     }
 
-    /// The pool leaf behind each exported leaf, in leaf order: whose table
-    /// the coordinator sends for it.
-    #[must_use]
-    pub fn with_pool_leaves(mut self, pool_leaves: Vec<u32>) -> Self {
-        self.pool_leaves = pool_leaves;
-        self
-    }
-
-    /// Mints the fragment over `tables` (the coordinator's per-pool-leaf
-    /// tables: the pages a reader of the whole prompt reads); each held leaf
-    /// takes the table of its pool leaf, and the rest are ignored. A leaf
-    /// outside the prefix cache (a `DSpark` draft's) holds no pages below
-    /// the tokens the request computed, so its fragment starts at its first
-    /// page. A replay returns the fragment minted first.
-    ///
-    /// # Errors
-    /// Tables that do not cover the prompt, or the connector's refusal.
-    pub fn export(
-        &mut self,
-        request: u64,
-        tokens: &[i64],
-        tables: &[WireTable],
-        reservation: &[u8],
-        lease_ms: u64,
-        media_digest: &[u8],
-    ) -> Result<Vec<u8>, String> {
-        if let Some(bytes) = self.handles.get(&request) {
-            return Ok(bytes.clone());
-        }
-        let n = tokens.len();
-        let page = self.page_size.max(1);
-        let groups = (0..self.leaves)
-            .map(|group_index| {
-                let leaf = match self.pool_leaves.get(group_index) {
-                    Some(&leaf) => leaf,
-                    None => u32::try_from(group_index).map_err(|e| e.to_string())?,
-                };
-                let table = tables
-                    .iter()
-                    .find(|table| table.leaf == leaf)
-                    .ok_or("stage export tables miss a leaf the stage holds")?;
-                let start = table.start_position as usize / page;
-                // A row leaf's table is the request's one live row.
-                let row = self.row_leaves.get(group_index).copied().unwrap_or(false);
-                let covered = if row {
-                    start == 0 && table.pages.len() == 1
-                } else {
-                    table.pages.len() == n.div_ceil(page).saturating_sub(start)
-                };
-                if !(table.start_position as usize).is_multiple_of(page) || !covered {
-                    return Err("invalid stage export page coverage".to_string());
-                }
-                // Little id 0 is never a live page. The coordinator starts each
-                // table at the leaf's first held page and never sends it.
-                if table.pages.contains(&0) {
-                    return Err("invalid stage export page coverage".to_string());
-                }
-                Ok(GroupPages {
-                    group_index,
-                    first_slot: start,
-                    pages: table.pages.iter().map(|&p| p as usize).collect(),
-                    origins: vec![engine_kv::PageOrigin::default(); table.pages.len()],
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let id = RequestId(request);
-        let lease = (lease_ms != 0).then(|| Duration::from_millis(lease_ms));
-        let raw = self
+    /// Captures the stage registration once for the coordinator's startup handshake.
+    pub(super) fn describe(&self) -> Result<PipelineExportDescriptor, String> {
+        let template = self
             .connector
-            .export(
-                id,
-                &ExportSnapshot {
-                    num_tokens: n,
-                    replica: 0,
-                    groups,
-                },
-                tokens,
-                lease,
-                &[],
-            )
-            .map_err(|e: KvTransferError| e.to_string())?;
-        let mut handle = KvHandle::decode_checked(&raw).map_err(|e| e.to_string())?;
-        handle.reservation = reservation.to_vec();
-        // The coordinator holds the request's images; a stage holds only
-        // their digest, which binds them to every stage's fragment.
-        handle.media_digest = media_digest.to_vec();
-        let bytes = handle.encode_to_bytes();
-        // The coordinator owns the pages; the connector keeps the export
-        // until a reader settles it.
-        if !self.connector.on_release(id) {
-            return Err("stage export did not retain its source pages".into());
-        }
-        self.handles.insert(request, bytes.clone());
-        Ok(bytes)
+            .pipeline_descriptor()
+            .map_err(|e| e.to_string())?;
+        Ok(PipelineExportDescriptor {
+            handle: template.encode_to_bytes(),
+            pool_leaves: self.pool_leaves.clone(),
+        })
     }
 
-    /// Applies the coordinator's releases and reports the requests whose
-    /// exports settled since the last poll.
-    pub fn poll(&mut self, releases: &[Vec<u8>], unpublished: &[Vec<u8>]) -> Vec<u64> {
-        for handle in releases {
-            self.connector.release_export(handle);
+    /// Drains transport notifications for the coordinator to match against live leases.
+    pub(super) fn notices(&self) -> TierReply {
+        let (instance, messages) = self.connector.pipeline_notices();
+        TierReply::ExportNotices { instance, messages }
+    }
+}
+
+pub(super) struct Descriptor {
+    pub template: KvHandle,
+    pool_leaves: Vec<u32>,
+    row_leaves: Vec<bool>,
+}
+
+impl Descriptor {
+    /// Checks that the worker registered the expected stage and KV groups.
+    fn parse(
+        reply: PipelineExportDescriptor,
+        contract: &PipelineContract,
+        stage: usize,
+    ) -> Result<Self, String> {
+        let template = KvHandle::decode_checked(&reply.handle).map_err(|e| e.to_string())?;
+        let leaves = contract.held_leaves(stage);
+        if template.page_size == 0
+            || template.devices.is_empty()
+            || template.source_instance.is_empty()
+            || template.pipeline_stage as usize != stage
+            || template.pipeline_contract != contract.digest
+            || template.groups.len() != leaves.len()
+            || (!reply.pool_leaves.is_empty() && reply.pool_leaves.len() != leaves.len())
+        {
+            return Err("incompatible export descriptor".into());
         }
-        for handle in unpublished {
-            self.connector.release_unpublished_export(handle);
+        Ok(Self {
+            template,
+            pool_leaves: reply.pool_leaves,
+            row_leaves: leaves
+                .into_iter()
+                .map(|leaf| contract.is_row_leaf(leaf))
+                .collect(),
+        })
+    }
+
+    /// Validates all stage templates before admission so requests can export locally.
+    pub(super) fn initialize(
+        replies: Vec<Option<PipelineExportDescriptor>>,
+        config: &super::PipelineServingConfig,
+    ) -> Result<Vec<Self>, String> {
+        let Some(export) = &config.export else {
+            if replies.iter().any(Option::is_some) {
+                return Err("unexpected pipeline export descriptor".into());
+            }
+            return Ok(Vec::new());
+        };
+        if replies.len() != config.shape.stages || replies.len() != export.contract.slots.len() {
+            return Err("pipeline export stage count mismatch".into());
         }
-        let settled: Vec<u64> = self
-            .connector
-            .poll()
-            .released
+        replies
             .into_iter()
-            .map(|id| id.0)
-            .collect();
-        for id in &settled {
-            self.handles.remove(id);
-        }
-        settled
+            .enumerate()
+            .map(|(stage, reply)| {
+                let descriptor = Self::parse(
+                    reply.ok_or_else(|| format!("missing export descriptor for stage {stage}"))?,
+                    &export.contract,
+                    stage,
+                )
+                .map_err(|e| format!("stage {stage}: {e}"))?;
+                if descriptor.template.page_size as usize != config.shape.page_size
+                    || descriptor
+                        .pool_leaves
+                        .iter()
+                        .any(|&leaf| leaf as usize >= config.plan.leaves.len())
+                {
+                    return Err(format!("incompatible export descriptor for stage {stage}"));
+                }
+                Ok(descriptor)
+            })
+            .collect()
     }
 
-    /// Exports a reader may still read.
-    #[must_use]
-    pub fn pending(&self) -> bool {
-        self.connector.pending()
+    /// Fills a copy of the stage template with this request's pages and lease.
+    /// Each group must cover its live range, which may start after an evicted prefix.
+    pub(super) fn fragment(&self, input: &super::ExportInput<'_>) -> Result<Vec<u8>, String> {
+        let n = input.num_tokens;
+        let page = self.template.page_size as usize;
+        let mut handle = self.template.clone();
+        for (group_index, group) in handle.groups.iter_mut().enumerate() {
+            let leaf = match self.pool_leaves.get(group_index) {
+                Some(&leaf) => leaf,
+                None => u32::try_from(group_index).map_err(|e| e.to_string())?,
+            };
+            let table = input
+                .tables
+                .iter()
+                .find(|table| table.cache_class == leaf)
+                .ok_or("stage export tables miss a leaf the stage holds")?;
+            let start = table.start_position as usize / page;
+            // A row leaf's table is the request's one live row.
+            let row = self.row_leaves[group_index];
+            let covered = if row {
+                start == 0 && table.pages.len() == 1
+            } else {
+                table.pages.len() == n.div_ceil(page).saturating_sub(start)
+            };
+            if !(table.start_position as usize).is_multiple_of(page) || !covered {
+                return Err("invalid stage export page coverage".to_string());
+            }
+            // Little id 0 is never a live page. The coordinator starts each
+            // table at the leaf's first held page and never sends it.
+            if table.pages.contains(&0) {
+                return Err("invalid stage export page coverage".to_string());
+            }
+            group.first_slot = table.start_position / self.template.page_size;
+            group.page_ids.clone_from(&table.pages);
+            group.origins = vec![engine_disagg::handle::PageOrigin::default(); table.pages.len()];
+        }
+        handle.lease_id = input.request;
+        handle.lease_deadline_unix_ms = input.deadline;
+        handle.num_tokens = u32::try_from(n).map_err(|e| e.to_string())?;
+        handle.token_digest = input.digest;
+        handle.reservation = input.reservation.to_vec();
+        handle.media_digest.clone_from(&input.media_digest);
+        Ok(handle.encode_to_bytes())
     }
 }
 
 /// Brings up stage `stage`'s export connector over its arena's leaf views,
 /// on a NIXL fabric of its own (`dkv` builds only). The connector is bound to the pipeline's `contract` and advertises
 /// `layout`, the stage's class layout with each leaf's window, over each
-/// leaf's pages. A stage holds no context-parallel ranks, so its pages are
-/// TP1 pages of `page_size` tokens.
+/// leaf's pages. Each stage uses TP1 pages.
 ///
 /// # Errors
 /// A transport failure, or a stage leaf whose page is not its class page.
@@ -687,7 +678,6 @@ pub fn bring_up_stage_export(
     cache: &engine_kv::UnifiedKvCache,
     contract: &PipelineContract,
     layout: (KVLayout, Vec<Option<usize>>),
-    page_size: usize,
     stage: u32,
     share: Option<engine_disagg::DkvShare>,
 ) -> Result<StageExport, String> {
@@ -749,18 +739,9 @@ pub fn bring_up_stage_export(
         },
         Arc::new(transport),
     )
-    .hold_exports_past_lease(UNREAD_EXPORT_GRACE)
     .with_pipeline_stage(contract.digest.clone(), stage)
     .with_dkv_share(share);
-    Ok(StageExport::with_row_leaves(
-        Arc::new(connector),
-        page_size,
-        contract.stage_leaves(stage as usize),
-        (contract.held_leaves(stage as usize).into_iter())
-            .map(|leaf| contract.is_row_leaf(leaf))
-            .collect(),
-    )
-    .with_pool_leaves(pool_leaves))
+    Ok(StageExport::new(Arc::new(connector), pool_leaves))
 }
 
 #[cfg(test)]
@@ -1284,6 +1265,9 @@ mod tests {
         let fabric = engine_disagg::LoopbackFabric::new();
         // SAFETY: the arena outlives the connector, and nothing reads it.
         let transport = Arc::new(unsafe { engine_disagg::LoopbackTransport::new(fabric, 1) });
+        let contract =
+            PipelineContract::from_stage_leaves("pipeline/test".into(), &[vec![1, 1]], None, 1)
+                .unwrap();
         let connector = DisaggConnector::new(
             engine_disagg::ConnectorSetup {
                 role: DisaggRole::Export,
@@ -1311,32 +1295,40 @@ mod tests {
             },
             transport,
         )
-        .with_pipeline_stage(vec![7; 32], 0);
+        .with_pipeline_stage(contract.digest.clone(), 0);
         // Pool leaf 0 is paged and leaf 2 the ring; leaf 1, another paged
         // leaf the hand-off does not carry here, sits between them.
-        let mut export =
-            StageExport::with_row_leaves(Arc::new(connector), PAGE, 2, vec![false, true])
-                .with_pool_leaves(vec![0, 2]);
+        let stage = StageExport::new(Arc::new(connector), vec![0, 2]);
         let tokens: Vec<i64> = (0..40).collect();
         let tables = [
-            WireTable {
-                leaf: 0,
+            PipelinePageTable {
+                cache_class: 0,
                 start_position: 0,
                 pages: vec![3, 4, 5],
             },
-            WireTable {
-                leaf: 1,
+            PipelinePageTable {
+                cache_class: 1,
                 start_position: 0,
                 pages: vec![6, 7, 8],
             },
-            WireTable {
-                leaf: 2,
+            PipelinePageTable {
+                cache_class: 2,
                 start_position: 0,
                 pages: vec![2],
             },
         ];
+        let export = Descriptor::parse(stage.describe().unwrap(), &contract, 0).unwrap();
+        let mut input = super::super::ExportInput {
+            request: 1,
+            num_tokens: tokens.len(),
+            tables: tables.to_vec(),
+            reservation: &[],
+            deadline: 0,
+            digest: 0,
+            media_digest: Vec::new(),
+        };
         let bytes = export
-            .export(1, &tokens, &tables, &[], 0, &[])
+            .fragment(&input)
             .expect("the stage exports its leaves");
         let handle = KvHandle::decode_checked(&bytes).unwrap();
         let pages: Vec<Vec<u32>> = handle.groups.iter().map(|g| g.page_ids.clone()).collect();
@@ -1344,17 +1336,12 @@ mod tests {
 
         // A ring table of more than its one row is refused, as is a missing
         // one.
-        let mut export =
-            StageExport::with_row_leaves(export.connector.clone(), PAGE, 2, vec![false, true])
-                .with_pool_leaves(vec![0, 2]);
-        let mut wide = tables.clone();
-        wide[2].pages = vec![2, 6];
-        assert!(export.export(2, &tokens, &wide, &[], 0, &[]).is_err());
-        let error = export
-            .export(3, &tokens, &tables[..2], &[], 0, &[])
-            .unwrap_err();
+        input.tables[2].pages = vec![2, 6];
+        assert!(export.fragment(&input).is_err());
+        input.tables.pop();
+        let error = export.fragment(&input).unwrap_err();
         assert!(error.contains("miss a leaf"), "{error}");
-        drop(export);
+        drop(stage);
         drop(arena);
     }
 

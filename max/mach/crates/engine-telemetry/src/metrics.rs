@@ -407,7 +407,7 @@ instruments! {
             "Pipeline seats whose request finished computing but whose \
              stages still hold its pages for a KV reader or a dKV store.",
         pipeline_minting_exports: u64_gauge("max.pipeline.minting_exports")
-            "Exports the stages are still minting: dispatched, no joined \
+            "Exports the coordinator is minting after commit, no joined \
              handle yet. Held exports (`held_seats`) start once it exists.",
         pipeline_held_oldest_age_ms: f64_gauge("max.pipeline.held_oldest_age", unit: "ms")
             "Age of the oldest published export some stage still holds, \
@@ -426,7 +426,7 @@ instruments! {
             "From an export's publication to the last stage releasing it, \
              label `outcome`: `published` (handed to the router) or \
              `abandoned` (the request was cancelled first). A lease that \
-             expires at a stage shows as a long `published` hold.",
+             expires at the coordinator shows as a long `published` hold.",
         pipeline_prefill_ttft_ms: f64_histogram("max.pipeline.prefill_ttft",
             unit: "ms", bounds: latency_ms_boundaries())
             "Engine receipt to the coordinator observing complete prompt KV \
@@ -502,6 +502,9 @@ instruments! {
         pipeline_queued_evicted_requests: u64_counter("max.pipeline.queued_evicted_requests")
             "Seated pipeline requests that lost a prefix page to \
              eviction while they waited.",
+        pipeline_export_after_commit_ms: f64_histogram("max.pipeline.export_after_commit",
+            unit: "ms", bounds: latency_ms_boundaries())
+            "Time from final prompt commit to the joined export handle in milliseconds.",
         pipeline_admission_refusals: u64_counter("max.pipeline.admission_refusals")
             "Pipeline requests refused for capacity, label `reason`: \
              `queue_full` and `over_budget` (at submission), \
@@ -4430,6 +4433,14 @@ pub fn record_pipeline_queued_eviction(pages: u64) {
         .add(1, model_attrs());
 }
 
+/// Records how long a pipeline export took past the prompt's last commit.
+pub fn record_pipeline_export_after_commit(elapsed: Duration) {
+    metrics()
+        .disagg
+        .pipeline_export_after_commit_ms
+        .record(elapsed.as_secs_f64() * 1e3, model_attrs());
+}
+
 /// Records a pipeline request's predicted load delay, and whether it joined
 /// the waiting list or was refused on it.
 pub fn record_pipeline_predicted_load_delay(delay: Duration, outcome: PipelinePredictionOutcome) {
@@ -4769,18 +4780,22 @@ pub fn record_disagg_reserved_import_seats(n: u64) {
         .record(n, model_attrs());
 }
 
+/// Tracks synchronous encoding for concurrent telemetry scrapes.
+pub fn record_pipeline_minting(active: bool) {
+    metrics()
+        .disagg
+        .pipeline_minting_exports
+        .record(u64::from(active), model_attrs());
+}
+
 /// Set the pipeline coordinator's export-retention gauges. `stage_requests`
 /// holds one count per stage, in stage order.
 pub fn record_pipeline_export_retention(
-    minting: u64,
     oldest_age: std::time::Duration,
     stage_requests: &[u64],
     held_tokens: u64,
 ) {
     let m = metrics();
-    m.disagg
-        .pipeline_minting_exports
-        .record(minting, model_attrs());
     m.disagg
         .pipeline_held_oldest_age_ms
         .record(oldest_age.as_secs_f64() * 1e3, model_attrs());

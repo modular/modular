@@ -48,7 +48,7 @@ use engine_kv::pool::{
 use engine_pp::{
     client::WorkerClients,
     coordinator::Coordinator,
-    tier::{TierCall, TierClient, TierReply, WireTable},
+    tier::{TierCall, TierClient, TierReply},
 };
 use engine_proto::v1::{
     PipelineIdentity, PipelineKvOp, PipelinePageTable, PipelineRow, PipelineSampling,
@@ -234,8 +234,7 @@ pub struct PipelineServingConfig {
     pub vocab_size: usize,
     pub eos: Vec<i64>,
     pub progress_timeout: Duration,
-    /// How long the stages may take to mint or release one export
-    /// (`--pp-export-timeout-secs`). A stage past it fails the replica.
+    /// Timeout for polling reader notices.
     pub export_call_timeout: Duration,
     /// How long a dKV load, save or poll call waits for a stage's answer
     /// (`--pp-tier-call-timeout-secs`). A stage past it faults the tier.
@@ -484,12 +483,7 @@ struct RequestState {
     done: bool,
     /// Its prefix is loading from the stages' tiers: not dispatchable yet.
     loading: bool,
-    /// The stages are minting its export; its pages stay assigned.
-    exporting: bool,
-    /// Per stage, whether an export of the request may still be read there.
-    held_stages: Vec<bool>,
-    /// Set when the joined handle is published; taken once every stage has
-    /// released it.
+    /// The published handle pins the request pages until its readers settle.
     hold: Option<retention::ExportHold>,
     /// Device ops the pool queued for the request's recurrent rows (a fresh
     /// row's zero, a prefix hit's restore) that its next ticket carries to
@@ -613,7 +607,8 @@ impl RequestState {
 
 #[derive(Default)]
 struct CancelState {
-    active: BTreeSet<u64>,
+    // Includes submissions in the channel, waiting for a seat or looking up dKV.
+    active: BTreeMap<u64, Option<Arc<KvExport>>>,
     canceled: BTreeSet<u64>,
 }
 
@@ -925,7 +920,7 @@ pub struct PipelineEngine {
     media: Option<Arc<PipelineMedia>>,
 }
 
-type ExportReleaseQueue = Arc<Mutex<Vec<(Vec<u8>, bool)>>>;
+type ExportReleaseQueue = Arc<Mutex<Vec<Vec<u8>>>>;
 
 impl PipelineEngine {
     /// `token` as the pool keys it, or `None` outside the vocabulary.
@@ -972,19 +967,19 @@ impl PipelineEngine {
     }
 
     /// Queues a never-sent export (its handle or reservation) for the loop to
-    /// release on every stage.
+    /// retire at the coordinator.
     fn queue_release(&self, bytes: Vec<u8>) -> bool {
         let mut queue = self
             .release_exports
             .lock()
             .expect("pipeline export release lock");
-        if queue.iter().any(|queued| queued.0 == bytes) {
+        if queue.contains(&bytes) {
             return true;
         }
         if queue.len() >= self.export_seats.saturating_mul(2) {
             return false;
         }
-        queue.push((bytes, true));
+        queue.push(bytes);
         true
     }
 
@@ -1136,7 +1131,11 @@ impl PipelineEngine {
             media,
             images,
         };
-        self.canceled.lock().expect("cancel lock").active.insert(id);
+        self.canceled
+            .lock()
+            .expect("cancel lock")
+            .active
+            .insert(id, request.export.clone());
         match self.submissions.try_send(request) {
             Ok(()) => Ok(stream),
             // Unreachable while every queued submission holds a permit of a
@@ -1240,7 +1239,7 @@ impl PipelineEngine {
     /// Starts the coordinator after every stage has completed startup.
     pub fn start(
         config: PipelineServingConfig,
-        clients: WorkerClients,
+        mut clients: WorkerClients,
     ) -> Result<Arc<Self>, String> {
         // One-token prefill samples no draft. A dKV tier moves a prompt's
         // pages, not a verify step's, so a speculating pipeline keeps one only
@@ -1334,6 +1333,10 @@ impl PipelineEngine {
             config.request_overhead_tokens,
             config.nominal_drain_tps,
         );
+        let descriptors = export::Descriptor::initialize(
+            std::mem::take(&mut clients.export_descriptors),
+            &config,
+        )?;
         let engine = Arc::new(Self {
             submissions,
             admission: Arc::new(Semaphore::new(capacity)),
@@ -1367,6 +1370,7 @@ impl PipelineEngine {
             config,
             coordinator,
             clients,
+            descriptors,
             queue,
             resets,
             engine.canceled.clone(),
@@ -1418,7 +1422,7 @@ impl EngineHandle for PipelineEngine {
 
     fn cancel(&self, id: RequestId) {
         let mut state = self.canceled.lock().expect("pipeline cancel lock poisoned");
-        if state.active.contains(&id.0) {
+        if state.active.contains_key(&id.0) {
             state.canceled.insert(id.0);
         }
     }
@@ -1429,7 +1433,8 @@ impl EngineHandle for PipelineEngine {
         self.max_context
     }
     fn is_serving(&self) -> bool {
-        self.live.load(Ordering::Acquire)
+        // A coordinator panic drops the receiver before it can clear live.
+        self.live.load(Ordering::Acquire) && !self.submissions.is_closed()
     }
 
     fn reset_prefix_cache(&self) -> Option<oneshot::Receiver<usize>> {
@@ -1489,6 +1494,21 @@ impl KvExportHandle for PipelineEngine {
                 if reservation.len() != 24 {
                     return false;
                 }
+                // The same lock guards publication. If cancellation wins, no
+                // lease can appear. Otherwise the coordinator owns the hold.
+                let mut state = self.canceled.lock().expect("pipeline cancel lock poisoned");
+                let Some((&id, Some(export))) = state.active.iter().find(|(_, export)| {
+                    export
+                        .as_ref()
+                        .is_some_and(|e| e.reservation == reservation)
+                }) else {
+                    return false;
+                };
+                if export.result().is_none() {
+                    state.canceled.insert(id);
+                    return true;
+                }
+                drop(state);
                 self.queue_release(reservation.to_vec())
             }
         }
@@ -1507,6 +1527,7 @@ async fn run(
     config: PipelineServingConfig,
     mut coordinator: Coordinator,
     mut clients: WorkerClients,
+    descriptors: Vec<export::Descriptor>,
     mut submissions: mpsc::Receiver<Submission>,
     mut resets: PrefixCacheResets,
     canceled: Arc<Mutex<CancelState>>,
@@ -1517,9 +1538,7 @@ async fn run(
 ) {
     let mut requests = BTreeMap::<u64, RequestState>::new();
     let tier_client = clients.tier_client(config.identity.clone());
-    // Exports the stages are minting, and the in-flight release poll.
-    let mut exports = Vec::<(u64, ExportTask)>::new();
-    let mut export_poll = None::<ExportTask>;
+    let mut export_poll = None::<PollTask>;
     let mut last_export_poll = Instant::now();
     let mut ready = VecDeque::new();
     let mut pool = KvPool::new(config.plan.clone());
@@ -1567,7 +1586,10 @@ async fn run(
                 while let Ok(submission) = submissions.try_recv() {
                     submission.fail(StreamError::Cancelled);
                 }
-                if coordinator.in_flight() == 0 && exports.is_empty() { break; }
+                // Keep polling readers and watching worker streams during graceful shutdown.
+                if coordinator.in_flight() == 0 && !requests.values().any(|r| r.hold.is_some()) {
+                    break;
+                }
             }
             let canceled_ids = canceled.lock().map_err(|e|e.to_string())?.canceled.clone();
             // Most passes carry no cancellation; walking every seat for none is waste.
@@ -1580,8 +1602,7 @@ async fn run(
                 }
             }
             if config.export.is_some() {
-                settle_exports(&config, &mut exports, &mut requests, &canceled, &release_exports).await?;
-                poll_exports(&config, &tier_client, &mut export_poll, &mut last_export_poll, &mut requests, &release_exports).await?;
+                poll_exports(&config, &tier_client, &descriptors, &mut export_poll, &mut last_export_poll, &mut requests, &release_exports).await?;
             }
             for id in canceled_ids.iter().filter(|id| looking_up.contains_key(*id)).copied().collect::<Vec<_>>() {
                 let submission = looking_up.remove(&id).expect("looking up");
@@ -1707,7 +1728,7 @@ async fn run(
                     step_verified_rows += 1;
                     step_accepted_drafts += commit.tokens.len().saturating_sub(1) as u64;
                 }
-                let live = !request.done;
+                let was_live = !request.done;
                 if let Some(timing) = request.observe_prefill_ready(committed_at) {
                     engine_telemetry::metrics::record_pipeline_prefill_ready(timing.ttft, timing.execution);
                 }
@@ -1751,7 +1772,7 @@ async fn run(
                     return Err("tail proposed a draft outside the vocabulary".into());
                 }
                 request.drafts.clone_from(&commit.drafts);
-                if live {
+                if was_live {
                     // Every stage computed through `cached`, and the request's
                     // tokens now reach past it: its full pages join the prefix
                     // cache, and the forward the ticket was stamped as retires,
@@ -1767,18 +1788,43 @@ async fn run(
                     }
                 }
                 if !request.done && request.cached == request.submission.tokens.len()
-                    && request.submission.export.is_some() && !request.exporting {
-                    // Stages mint the export between plans; the loop keeps
-                    // dispatching and admitting until they answer.
-                    let call = export_call(&pool, commit.request, request)?;
-                    let client = tier_client.clone();
-                    let budget = config.export_call_timeout;
-                    exports.push((commit.request, tokio::spawn(async move { client.call_all(&call, budget).await })));
-                    request.exporting = true;
-                    retention::mint(request);
+                    && let Some(export) = &request.submission.export {
+                    // The final commit fixes the page IDs. Asking stages for them again
+                    // would queue this handoff behind unrelated forwards.
+                    let tables = pool.page_tables(ReqId(commit.request), prompt, prompt)?;
+                    let settings = config.export.as_ref().ok_or("missing export config")?;
+                    engine_telemetry::metrics::record_pipeline_minting(true);
+                    let result = mint(&request.submission, export, tables, &descriptors, settings);
+                    engine_telemetry::metrics::record_pipeline_minting(false);
+                    request.active = None;
+                    request.done = true;
+                    let (handle, expiry) = match result {
+                        Ok(value) => value,
+                        Err(KvTransferError::NoCapacity) => {
+                            export.publish(Err(KvTransferError::NoCapacity));
+                            finish_stream(&request.submission.stream, request.submission.tracker.as_ref(),
+                                Some(StreamError::KvFootprintUnservable("pipeline handle exceeds wire limit".into())));
+                            continue;
+                        }
+                        Err(error) => return Err(error.to_string()),
+                    };
+                    // Serialize publication with cancellation. Only published pages need a hold.
+                    let guard = canceled.lock().map_err(|e| e.to_string())?;
+                    if !live.load(Ordering::Acquire) || guard.canceled.contains(&commit.request) {
+                        drop(guard);
+                        engine_telemetry::metrics::record_pipeline_export_hold(
+                            engine_telemetry::metrics::ExportHoldOutcome::Abandoned, Duration::ZERO);
+                        request.submission.fail(StreamError::Cancelled);
+                    } else {
+                        request.hold = Some(retention::ExportHold::new(Instant::now(), expiry, descriptors.len()));
+                        export.publish(Ok(handle));
+                        drop(guard);
+                        engine_telemetry::metrics::record_pipeline_export_after_commit(committed_at.elapsed());
+                        request.submission.finish();
+                    }
                 }
                 // Dispatch holds it to its share of the window.
-                if !request.done && !request.exporting
+                if !request.done
                     && request.dispatchable(config.prompt_tickets(), pool.in_flight_span(&config))
                     && !ready.contains(&commit.request) {
                     ready.push_back(commit.request);
@@ -1799,7 +1845,7 @@ async fn run(
                 tier.save(pool.engine.take_saves(), std::mem::take(&mut committed));
                 tier.touch(pool.engine.take_touches());
             }
-            let finished: Vec<_> = requests.iter().filter_map(|(key,r)| (r.done && !r.loading && !r.exporting && !r.held_stages.contains(&true)).then_some(*key)).collect();
+            let finished: Vec<_> = requests.iter().filter_map(|(key,r)| (r.done && !r.loading && r.hold.is_none()).then_some(*key)).collect();
             for key in finished {
                 if !coordinator.carries(key) {
                     requests.remove(&key).expect("live request");
@@ -1823,7 +1869,7 @@ async fn run(
                 engine_telemetry::metrics::record_num_requests_running(requests.len() as u64);
                 engine_telemetry::metrics::record_num_requests_queued((waiting.len() + looking_up.len() + submissions.len()) as u64);
                 engine_telemetry::metrics::record_pipeline_held_seats(
-                    requests.values().filter(|r| r.hold.is_some() && r.held_stages.contains(&true)).count() as u64);
+                    requests.values().filter(|r| r.hold.is_some()).count() as u64);
                 retention::record(&requests, config.shape.stages, Instant::now());
                 record_backlog(&gauges, &mut drains, coordinator.in_flight(), &requests, &waiting, &looking_up);
                 if diagnostics {
@@ -1912,12 +1958,20 @@ async fn run(
             request.fail(StreamError::ExecutionFailed(reason.clone()));
         }
     }
-    if let Err(error) = clients.drain(config.identity).await {
-        tracing::error!(%error, "pipeline drain failed; process teardown required");
-        *completion.error.lock().expect("shutdown error lock") = Some(error);
-    } else if let Err(error) = result {
-        *completion.error.lock().expect("shutdown error lock") = Some(error);
-    }
+    // A failed exporter cannot certify that readers have finished. Closing
+    // the streams without Drain keeps stage memory pinned until process exit.
+    let result = if result.is_err() && config.export.is_some() {
+        result
+    } else {
+        clients
+            .drain(config.identity)
+            .await
+            .inspect_err(|error| {
+                tracing::error!(%error, "pipeline drain failed; process teardown required");
+            })
+            .and(result)
+    };
+    *completion.error.lock().expect("shutdown error lock") = result.err();
     completion.stopped.store(true, Ordering::Release);
     completion.notify.notify_waiters();
 }
@@ -2073,8 +2127,6 @@ fn admit(
             dispatched: 0,
             done: false,
             loading,
-            exporting: false,
-            held_stages: vec![false; config.shape.stages],
             kv_ops,
             forwards: VecDeque::new(),
             hold: None,
@@ -2543,10 +2595,10 @@ fn dispatch(
     Ok(true)
 }
 
-/// How often the stages are asked which exports settled.
+/// How often the coordinator drains reader notifications.
 const EXPORT_POLL_PERIOD: Duration = Duration::from_millis(20);
 
-type ExportTask = tokio::task::JoinHandle<Vec<Result<TierReply, String>>>;
+type PollTask = tokio::task::JoinHandle<Vec<Result<TierReply, String>>>;
 
 /// The pool's queued device ops as a plan carries them to the stages: a
 /// zero is a copy from the leaf's null page 0. A peer copy never arises, since
@@ -2574,140 +2626,72 @@ fn wire_tokens(tokens: &[u32]) -> Vec<i64> {
     tokens.iter().map(|&t| i64::from(t)).collect()
 }
 
-/// The export call for `request`, whose whole prompt every stage computed: per
-/// leaf, the pages a reader of the prompt reads.
-fn export_call(pool: &KvPool, key: u64, request: &RequestState) -> Result<TierCall, String> {
-    let n = request.submission.tokens.len();
-    let tables = pool
-        .page_tables(ReqId(key), n, n)?
-        .into_iter()
-        .map(|table| WireTable {
-            leaf: table.cache_class,
-            start_position: table.start_position,
-            pages: table.pages,
-        })
-        .collect();
-    let export = request
-        .submission
-        .export
-        .as_ref()
-        .ok_or("export for a request without one")?;
-    Ok(TierCall::Export {
-        request: key,
-        tokens: wire_tokens(&request.submission.tokens),
+/// Request data shared by every stage fragment, including one lease deadline.
+struct ExportInput<'a> {
+    request: u64,
+    num_tokens: usize,
+    tables: Vec<PipelinePageTable>,
+    reservation: &'a [u8],
+    media_digest: Vec<u8>,
+    deadline: u64,
+    digest: u64,
+}
+
+/// Builds a handle from committed pages and the stage registrations cached at startup.
+/// The caller installs the hold only if publication wins the race with cancellation.
+fn mint(
+    submission: &Submission,
+    export: &KvExport,
+    tables: Vec<PipelinePageTable>,
+    stages: &[export::Descriptor],
+    config: &export::PipelineExportConfig,
+) -> Result<(Arc<[u8]>, Instant), KvTransferError> {
+    use engine_disagg::{Clock, SystemClock};
+    let lease = engine_core::disagg::DisaggConfig::default()
+        .lease_for(export.lease.filter(|d| d.as_millis() != 0));
+    let tokens = wire_tokens(&submission.tokens);
+    let expiry = Instant::now() + lease + export::UNREAD_EXPORT_GRACE;
+    let input = ExportInput {
+        request: submission.key,
+        num_tokens: tokens.len(),
         tables,
-        reservation: export.reservation.clone(),
-        lease_ms: export.lease.map_or(0, |lease| {
-            u64::try_from(lease.as_millis()).unwrap_or(u64::MAX)
+        reservation: &export.reservation,
+        media_digest: submission.images.as_ref().map_or_else(Vec::new, |images| {
+            engine_disagg::handle::media_digest(images.images())
         }),
-        media_digest: request
-            .submission
-            .images
-            .as_ref()
-            .map_or_else(Vec::new, |images| {
-                engine_disagg::handle::media_digest(images.images())
-            }),
-    })
+        deadline: SystemClock
+            .unix_ms()
+            .saturating_add(u64::try_from(lease.as_millis()).unwrap_or(u64::MAX)),
+        digest: engine_disagg::handle::token_digest(&tokens),
+    };
+    let fragments = stages
+        .iter()
+        .map(|stage| stage.fragment(&input))
+        .collect::<Result<_, _>>()
+        .map_err(KvTransferError::InvalidHandle)?;
+    let mut handle = engine_disagg::pipeline::PipelineKvHandle::join(
+        &config.contract,
+        config.capabilities.compat_digest.clone(),
+        fragments,
+        &tokens,
+    )?;
+    handle.reservation.clone_from(&export.reservation);
+    let bytes = handle.encode_to_bytes();
+    let limit = engine_disagg::handle::MAX_HANDLE_BYTES;
+    #[cfg(feature = "test-util")]
+    let limit = limit.min((config.handle_limit)(submission.key));
+    if bytes.len() > limit {
+        return Err(KvTransferError::NoCapacity);
+    }
+    Ok((Arc::from(bytes), expiry))
 }
 
-/// The stages' export fragments for request `key`, or which stages failed
-/// and which answered: a stage that did not answer within the budget was
-/// held in a plan for that long, so the error names it for the stall's
-/// diagnosis.
-fn joined_export(
-    key: u64,
-    replies: Vec<Result<TierReply, String>>,
-) -> Result<Vec<Vec<u8>>, String> {
-    let mut handles = Vec::with_capacity(replies.len());
-    let mut failed = Vec::new();
-    let mut answered = Vec::new();
-    for (stage, reply) in replies.into_iter().enumerate() {
-        match reply {
-            Ok(TierReply::Exported { handle }) => {
-                handles.push(handle);
-                answered.push(stage);
-            }
-            Ok(other) => failed.push(format!("stage {stage} answered with {other:?}")),
-            Err(error) => failed.push(format!("stage {stage}: {error}")),
-        }
-    }
-    if failed.is_empty() {
-        return Ok(handles);
-    }
-    Err(format!(
-        "export of request {} failed: {}; stages {answered:?} answered",
-        key,
-        failed.join("; ")
-    ))
-}
-
-/// Joins the stages' fragments of every finished export and publishes the
-/// handle; the request's pages stay assigned until every stage releases them.
-/// A stage that failed to export fails the replica, since others may already
-/// hold pages for it.
-async fn settle_exports(
-    config: &PipelineServingConfig,
-    exports: &mut Vec<(u64, ExportTask)>,
-    requests: &mut BTreeMap<u64, RequestState>,
-    canceled: &Mutex<CancelState>,
-    release_exports: &ExportReleaseQueue,
-) -> Result<(), String> {
-    let mut index = 0;
-    while index < exports.len() {
-        if !exports[index].1.is_finished() {
-            index += 1;
-            continue;
-        }
-        let (key, task) = exports.swap_remove(index);
-        let handles = joined_export(key, task.await.map_err(|e| e.to_string())?)?;
-        let request = requests.get_mut(&key).ok_or("export for missing request")?;
-        request.exporting = false;
-        let export_config = config.export.as_ref().ok_or("export config missing")?;
-        let request_export = request
-            .submission
-            .export
-            .clone()
-            .ok_or("export for a request without one")?;
-        let mut handle = engine_disagg::pipeline::PipelineKvHandle::join(
-            &export_config.contract,
-            export_config.capabilities.compat_digest.clone(),
-            handles,
-            &wire_tokens(&request.submission.tokens),
-        )
-        .map_err(|e| e.to_string())?;
-        handle.reservation.clone_from(&request_export.reservation);
-        let client_gone = canceled
-            .lock()
-            .map_err(|e| e.to_string())?
-            .canceled
-            .contains(&key);
-        let abandoned = request.done || client_gone;
-        retention::begin(request, abandoned, Instant::now());
-        // Only its pages remain: the next request may take its active seat.
-        request.active = None;
-        if abandoned {
-            release_exports
-                .lock()
-                .map_err(|e| e.to_string())?
-                .push((handle.encode_to_bytes(), true));
-            request.submission.fail(StreamError::Cancelled);
-        } else {
-            request_export.publish(Ok(Arc::from(handle.encode_to_bytes())));
-            request.submission.finish();
-        }
-        request.done = true;
-    }
-    // Every stage may have released an export before its hold began.
-    retention::settle(requests, Instant::now());
-    Ok(())
-}
-
-/// Hands queued releases to the stages and records which stages released
-/// which requests' exports. One poll is in flight at a time.
+/// Only a notice from the registered incarnation of a stage can settle it.
 async fn poll_exports(
     config: &PipelineServingConfig,
     client: &TierClient,
-    export_poll: &mut Option<ExportTask>,
+    stages: &[export::Descriptor],
+    export_poll: &mut Option<PollTask>,
     last_poll: &mut Instant,
     requests: &mut BTreeMap<u64, RequestState>,
     release_exports: &ExportReleaseQueue,
@@ -2718,99 +2702,41 @@ async fn poll_exports(
     {
         let replies = export_poll
             .take()
-            .expect("finished export poll")
+            .expect("finished poll")
             .await
             .map_err(|e| e.to_string())?;
         for (stage, reply) in replies.into_iter().enumerate() {
+            let descriptor = &stages[stage].template;
             match reply {
-                Ok(TierReply::Released { requests: ids }) => {
-                    for id in ids {
-                        if let Some(request) = requests.get_mut(&id) {
-                            request.held_stages[stage] = false;
-                        }
+                Ok(TierReply::ExportNotices { instance, messages })
+                    if instance == descriptor.source_instance =>
+                {
+                    for message in messages {
+                        retention::notice(requests, stage, descriptor.devices.len(), &message);
                     }
                 }
-                Ok(other) => {
-                    return Err(format!(
-                        "stage {stage} answered a release poll with {other:?}"
-                    ));
-                }
-                // A late poll is retried; the exports stay held meanwhile.
-                Err(error) => tracing::warn!(stage, %error, "PP export release poll failed"),
+                Ok(_) => return Err(format!("invalid export registration on stage {stage}")),
+                Err(error) => tracing::warn!(stage,%error,"PP export notification poll failed"),
             }
         }
-        retention::settle(requests, Instant::now());
     }
-    if export_poll.is_some()
-        || last_poll.elapsed() < EXPORT_POLL_PERIOD
-        || !requests.values().any(|r| r.held_stages.contains(&true))
+    let mut queue = release_exports.lock().map_err(|e| e.to_string())?;
+    for bytes in queue.drain(..) {
+        retention::release(requests, &bytes);
+    }
+    drop(queue);
+    retention::settle(requests, Instant::now());
+    if export_poll.is_none()
+        && last_poll.elapsed() >= EXPORT_POLL_PERIOD
+        && requests.values().any(|r| r.hold.is_some())
     {
-        return Ok(());
+        let client = client.clone();
+        let budget = config.export_call_timeout;
+        *export_poll = Some(tokio::spawn(async move {
+            client.call_all(&TierCall::PollExports, budget).await
+        }));
+        *last_poll = Instant::now();
     }
-    let stages = config.shape.stages;
-    let mut releases = vec![Vec::new(); stages];
-    let mut unpublished = vec![Vec::new(); stages];
-    let pending = std::mem::take(&mut *release_exports.lock().map_err(|e| e.to_string())?);
-    let mut deferred = Vec::new();
-    for (bytes, unused) in pending {
-        // A reservation names the handle of the request that holds it.
-        let bytes = if unused && bytes.len() == 24 {
-            let handle = requests.values().find_map(|request| {
-                request
-                    .submission
-                    .export
-                    .as_ref()
-                    .filter(|export| export.reservation == bytes)
-                    .and_then(|export| export.result())
-                    .and_then(|result| result.as_ref().ok())
-                    .map(|handle| handle.to_vec())
-            });
-            let Some(handle) = handle else {
-                if requests.values().any(|request| {
-                    !request.done
-                        && request
-                            .submission
-                            .export
-                            .as_ref()
-                            .is_some_and(|export| export.reservation == bytes)
-                }) {
-                    deferred.push((bytes, true));
-                }
-                continue;
-            };
-            handle
-        } else {
-            bytes
-        };
-        let Ok(handle) = engine_disagg::pipeline::PipelineKvHandle::decode_checked(&bytes) else {
-            continue;
-        };
-        for (stage, fragment) in handle.stages.into_iter().enumerate().take(stages) {
-            if unused {
-                unpublished[stage].push(fragment);
-            } else {
-                releases[stage].push(fragment);
-            }
-        }
-    }
-    release_exports
-        .lock()
-        .map_err(|e| e.to_string())?
-        .extend(deferred);
-    let calls = releases
-        .into_iter()
-        .zip(unpublished)
-        .map(|(releases, unpublished)| TierCall::PollExports {
-            releases,
-            unpublished,
-        })
-        .collect();
-    let client = client.clone();
-    let budget = config.export_call_timeout;
-    *export_poll = Some(tokio::spawn(async move {
-        client.call_each(calls, budget).await
-    }));
-    *last_poll = Instant::now();
     Ok(())
 }
 
@@ -2899,7 +2825,7 @@ mod enqueue_tests {
             let id = submission.key;
             let stream = submission.stream.clone();
             let canceled = Mutex::new(CancelState {
-                active: BTreeSet::from([id, 99]),
+                active: BTreeMap::from([(id, None), (99, None)]),
                 canceled: BTreeSet::from([99]),
             });
             let canceled_ids = canceled.lock().unwrap().canceled.clone();
@@ -2916,7 +2842,7 @@ mod enqueue_tests {
                 Some(StreamError::PrefillRefused(_))
             ));
             let state = canceled.lock().unwrap();
-            assert_eq!(state.active, BTreeSet::from([99]));
+            assert!(state.active.keys().copied().eq([99]));
             assert_eq!(state.canceled, BTreeSet::from([99]));
         }
     }
@@ -2973,8 +2899,6 @@ mod prefill_timing_tests {
             dispatched: 0,
             done: false,
             loading: false,
-            exporting: false,
-            held_stages: vec![false; 8],
             kv_ops: Vec::new(),
             forwards: VecDeque::new(),
             hold: None,

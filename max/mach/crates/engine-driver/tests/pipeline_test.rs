@@ -140,7 +140,6 @@ async fn a_thinking_temperature_is_refused_on_every_model() {
 #[tokio::test(flavor = "current_thread")]
 async fn an_export_leg_with_a_pinned_thinking_temperature_is_admitted() {
     use engine_core::disagg::{Disaggregation, KvExport};
-    use engine_kv::KvTransferConnector as _;
 
     let harness = Harness::start_with_geometry(
         1,
@@ -186,11 +185,6 @@ async fn an_export_leg_with_a_pinned_thinking_temperature_is_admitted() {
             .engine
             .release_kv_export(ExportRelease::Unsent(&handle))
     );
-    until(
-        || harness.exports.iter().all(|e| !e.connector.pending()),
-        "every stage to release the export",
-    )
-    .await;
     harness.shutdown().await;
 }
 
@@ -831,7 +825,6 @@ async fn speculation_refuses_what_cannot_carry_a_verify_step() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_speculating_tier_pipeline_exports_and_never_decodes() {
     use engine_core::disagg::{Disaggregation, KvExport};
-    use engine_kv::KvTransferConnector as _;
 
     let harness = Harness::start_with_geometry(
         2,
@@ -883,11 +876,6 @@ async fn a_speculating_tier_pipeline_exports_and_never_decodes() {
             .engine
             .release_kv_export(ExportRelease::Unsent(&handle))
     );
-    until(
-        || harness.exports.iter().all(|e| !e.connector.pending()),
-        "every stage to release the export",
-    )
-    .await;
     harness.shutdown().await;
 }
 
@@ -1558,7 +1546,6 @@ async fn a_prompt_waits_at_its_span_for_a_commit() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_replaying_prompt_overlaps_its_chunks_and_exports() {
     use engine_core::disagg::{Disaggregation, KvExport};
-    use engine_kv::KvTransferConnector as _;
 
     let harness = Harness::start_with_geometry(
         4,
@@ -1627,11 +1614,6 @@ async fn a_replaying_prompt_overlaps_its_chunks_and_exports() {
             .engine
             .release_kv_export(ExportRelease::Unsent(&handle))
     );
-    until(
-        || harness.exports.iter().all(|e| !e.connector.pending()),
-        "every stage to release the export",
-    )
-    .await;
     harness.shutdown().await;
 }
 
@@ -2184,7 +2166,6 @@ async fn a_full_queue_refuses_before_any_stream_with_its_capacity() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_held_export_does_not_count_against_the_active_seat_cap() {
     use engine_core::disagg::{Disaggregation, KvExport};
-    use engine_kv::KvTransferConnector as _;
 
     let harness = Harness::start_with_geometry(
         1,
@@ -2222,27 +2203,25 @@ async fn a_held_export_does_not_count_against_the_active_seat_cap() {
         .unwrap();
     assert!(tokens(&exported).await.is_empty());
     let handle = export.result().expect("published").clone().unwrap();
-    assert!(harness.exports.iter().all(|e| e.connector.pending()));
     let next = harness
         .engine
         .submit(Submission::text(&[5, 6], 2, true))
         .unwrap();
     assert_eq!(tokens(&next).await, vec![7, 8]);
     assert!(next.error().is_none());
-    assert!(
-        harness.exports.iter().all(|e| e.connector.pending()),
-        "the export was still held while the next request ran"
+    harness.engine.cancel(exported.id());
+    harness.engine.stop();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        harness.drains.load(Ordering::Acquire),
+        0,
+        "a published handle still pins the arenas"
     );
     assert!(
         harness
             .engine
             .release_kv_export(ExportRelease::Unsent(&handle))
     );
-    until(
-        || harness.exports.iter().all(|e| !e.connector.pending()),
-        "every stage to release the export",
-    )
-    .await;
     harness.shutdown().await;
 }
 
@@ -2994,12 +2973,36 @@ async fn a_late_lookup_is_a_miss_not_a_hang() {
     harness.shutdown().await;
 }
 
-/// PP export: every stage mints a fragment over the request's pages, the
-/// coordinator joins them into one handle, and the pages and seat stay held
-/// until every stage's export settles (here, released as never sent).
+#[tokio::test(flavor = "current_thread")]
+async fn a_missing_export_descriptor_fails_startup_before_admission() {
+    let result = Harness::try_start_with_geometry(
+        1,
+        false,
+        false,
+        false,
+        64,
+        vec![9],
+        BatchGeometry {
+            export: true,
+            missing_descriptor: Some(1),
+            ..BatchGeometry::default()
+        },
+    )
+    .await;
+    let error = result
+        .err()
+        .expect("an incomplete export pipeline cannot serve");
+    assert!(
+        error.contains("missing export descriptor for stage 1"),
+        "{error}"
+    );
+}
+
+/// The coordinator retains all pages until both stages settle.
 #[tokio::test(flavor = "current_thread")]
 async fn an_export_joins_every_stages_fragment_and_holds_until_released() {
     use engine_core::disagg::{Disaggregation, KvExport};
+    use engine_disagg::transport::{KvTransport, PeerSpec};
     use engine_kv::KvTransferConnector as _;
 
     let harness = Harness::start_with_geometry(
@@ -3010,8 +3013,9 @@ async fn an_export_joins_every_stages_fragment_and_holds_until_released() {
         64,
         vec![9],
         BatchGeometry {
-            huge_pages: 64,
-            admission_queue: 4,
+            huge_pages: 16,
+            admission_queue: 1,
+            full_attention: true,
             prefix_caching: true,
             export: true,
             ..BatchGeometry::default()
@@ -3045,45 +3049,59 @@ async fn an_export_joins_every_stages_fragment_and_holds_until_released() {
         rows.iter().all(|row| !row.sample),
         "the decoder samples the last token"
     );
-    let handle = export
-        .result()
-        .expect("published")
-        .clone()
-        .expect("an export handle");
-    let joined = engine_disagg::pipeline::PipelineKvHandle::decode_checked(&handle).unwrap();
+    let handle = export.result().unwrap().as_ref().unwrap();
+    let joined = engine_disagg::pipeline::PipelineKvHandle::decode_checked(handle).unwrap();
     assert_eq!(joined.stages.len(), 2);
     assert_eq!(joined.reservation, vec![3; 24]);
+    assert!(harness.exports.iter().all(|e| !e.connector.pending()));
+    assert!(
+        !harness
+            .engine
+            .release_kv_export(ExportRelease::Sent(handle))
+    );
+    // A 100-token prompt needs 14 of 16 pages. The export holds six.
+    let next = harness
+        .engine
+        .submit(Submission::text(&[5; 100], 1, true))
+        .unwrap();
+    let reader = &harness.exports[0].transport;
     for (stage, fragment) in joined.stages.iter().enumerate() {
         let fragment = engine_disagg::KvHandle::decode_checked(fragment).unwrap();
         assert_eq!(fragment.pipeline_stage as usize, stage);
         assert_eq!(fragment.num_tokens as usize, prompt.len());
         assert_eq!(fragment.reservation, vec![3; 24]);
-        // The window leaf sends the window a reader at 40 reads, the full leaf
-        // every page.
         assert_eq!(fragment.groups[1].page_ids.len(), 3);
-    }
-    assert!(
-        harness.exports.iter().all(|e| e.connector.pending()),
-        "the exports hold"
-    );
-    assert!(
-        harness
-            .engine
-            .release_kv_export(ExportRelease::Unsent(&handle))
-    );
-    tokio::time::timeout(TIMEOUT, async {
-        while harness.exports.iter().any(|e| e.connector.pending()) {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+        let peer = reader
+            .attach(&PeerSpec {
+                instance: &fragment.source_instance,
+                devices: &fragment.devices,
+            })
+            .unwrap();
+        let message = engine_disagg::notice::message(
+            engine_disagg::notice::DI_PREFIX,
+            if stage == 0 { "read" } else { "drop" },
+            fragment.lease_id,
+            0,
+        );
+        reader.notify(peer, &message).unwrap();
+        if stage == 0 {
+            reader.notify(peer, &message).unwrap();
+            // The only queue slot is occupied even though there are free seats.
+            let overflow = harness
+                .engine
+                .submit(Submission::text(&[6; 100], 1, true))
+                .unwrap();
+            assert!(tokens(&overflow).await.is_empty());
+            assert!(matches!(
+                overflow.error(),
+                Some(StreamError::KvAdmissionExhausted)
+            ));
+            assert!(!next.is_done());
         }
-    })
-    .await
-    .expect("every stage releases the never-sent export");
-    // The released request's seat and pages return: another prompt runs.
-    let next = harness
-        .engine
-        .submit(Submission::text(&[10], 2, true))
-        .unwrap();
-    assert_eq!(tokens(&next).await, vec![11, 12]);
+        reader.detach(peer);
+    }
+    assert_eq!(tokens(&next).await, vec![6]);
+    assert!(next.error().is_none());
     harness.shutdown().await;
 }
 
@@ -3167,7 +3185,6 @@ async fn a_window_leaf_is_prefix_shared_with_an_absolute_table() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_replayed_window_stops_the_hit_where_the_prompt_end_reads() {
     use engine_core::disagg::{Disaggregation, KvExport};
-    use engine_kv::KvTransferConnector as _;
 
     let harness = Harness::start_with_geometry(
         1,
@@ -3240,13 +3257,6 @@ async fn a_replayed_window_stops_the_hit_where_the_prompt_end_reads() {
             .engine
             .release_kv_export(ExportRelease::Unsent(&handle))
     );
-    tokio::time::timeout(TIMEOUT, async {
-        while harness.exports.iter().any(|e| e.connector.pending()) {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("every stage releases the never-sent export");
     harness.shutdown().await;
 }
 
@@ -3306,7 +3316,6 @@ async fn a_replayed_window_hit_accepts_what_its_prompt_end_reads() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_private_window_replays_its_window_below_the_hit() {
     use engine_core::disagg::{Disaggregation, KvExport};
-    use engine_kv::KvTransferConnector as _;
 
     let harness = Harness::start_with_geometry(
         1,
@@ -3384,13 +3393,6 @@ async fn a_private_window_replays_its_window_below_the_hit() {
             .engine
             .release_kv_export(ExportRelease::Unsent(&handle))
     );
-    tokio::time::timeout(TIMEOUT, async {
-        while harness.exports.iter().any(|e| e.connector.pending()) {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("every stage releases the never-sent export");
     harness.shutdown().await;
 }
 
@@ -3673,7 +3675,7 @@ fn a_leaf_only_some_stages_hold_comes_after_the_shared_ones() {
 
 #[test]
 fn the_pipeline_handshake_and_hand_off_schema_versions_are_bumped() {
-    assert_eq!(engine_pp::PROTOCOL_VERSION, 9);
+    assert_eq!(engine_pp::PROTOCOL_VERSION, 13);
     assert_eq!(engine_disagg::pipeline::PIPELINE_SCHEMA_VERSION, 3);
 }
 
@@ -3885,7 +3887,6 @@ async fn pulled_rows_live_through_the_export_hold_and_go_with_it() {
         disagg::{Disaggregation, KvExport},
         request::EmbeddingSource,
     };
-    use engine_kv::KvTransferConnector as _;
 
     let media = Arc::new(engine_rt::PipelineMedia::default());
     let harness = Harness::start_with_geometry(
@@ -3927,7 +3928,6 @@ async fn pulled_rows_live_through_the_export_hold_and_go_with_it() {
     assert!(tokens(&exported).await.is_empty());
     assert!(exported.error().is_none(), "{:?}", exported.error());
     let handle = export.result().expect("published").clone().unwrap();
-    assert!(harness.exports.iter().all(|e| e.connector.pending()));
     assert!(
         media.images(exported.id().0).is_some(),
         "the export's hold keeps the request's images"
@@ -4000,7 +4000,6 @@ async fn an_encoder_only_pipeline_refuses_an_image_that_needs_its_tower() {
 #[tokio::test(flavor = "current_thread")]
 async fn an_export_binds_its_images_on_every_stage() {
     use engine_core::disagg::{Disaggregation, KvExport};
-    use engine_kv::KvTransferConnector as _;
 
     let media = Arc::new(engine_rt::PipelineMedia::default());
     let harness = Harness::start_with_geometry(
@@ -4055,11 +4054,6 @@ async fn an_export_binds_its_images_on_every_stage() {
             .engine
             .release_kv_export(ExportRelease::Unsent(&handle))
     );
-    until(
-        || harness.exports.iter().all(|e| !e.connector.pending()),
-        "every stage to release the export",
-    )
-    .await;
     harness.shutdown().await;
 }
 

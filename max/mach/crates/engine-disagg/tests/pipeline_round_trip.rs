@@ -1395,6 +1395,15 @@ fn two_stage_contract() -> PipelineContract {
     .expect("two stages of two leaves")
 }
 
+#[test]
+fn pipeline_join_rejects_an_oversized_envelope_before_decoding_fragments() {
+    let stages = vec![vec![0; engine_disagg::handle::MAX_HANDLE_BYTES], Vec::new()];
+    assert_eq!(
+        PipelineKvHandle::join(&two_stage_contract(), Vec::new(), stages, &[]),
+        Err(KvTransferError::NoCapacity)
+    );
+}
+
 /// The pages a stage of [`two_stage_contract`] exports leaf `g` from.
 fn stage_pages(g: usize) -> Vec<usize> {
     (first_slot(g)..N.div_ceil(PAGE)).map(|s| 1 + s).collect()
