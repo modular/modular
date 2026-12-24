@@ -1051,6 +1051,59 @@ def test_rotate() raises:
     assert_equal(q[3], 3)
 
 
+def test_rotate_large_n() raises:
+    # `n` larger than the length must be reduced modulo the length instead of
+    # stepping `n` times.
+    var q = Deque(1, 2, 3)
+    q.rotate(300_000_001)  # == rotate(1)
+    assert_equal(q[0], 3)
+    assert_equal(q[1], 1)
+    assert_equal(q[2], 2)
+
+    q = Deque(1, 2, 3)
+    q.rotate(-300_000_001)  # == rotate(-1)
+    assert_equal(q[0], 2)
+    assert_equal(q[1], 3)
+    assert_equal(q[2], 1)
+
+    q = Deque(1, 2, 3)
+    q.rotate(6)  # multiple of the length: no-op
+    assert_equal(q[0], 1)
+    assert_equal(q[2], 3)
+
+    q = Deque(1, 2, 3)
+    q.rotate(Int.MIN)  # Int.MIN % 3 == 1
+    assert_equal(q[0], 3)
+    assert_equal(q[1], 1)
+    assert_equal(q[2], 2)
+
+
+def test_rotate_shorter_direction() raises:
+    # rotate(len - 1) must give the same result as rotate(-1).
+    var q = Deque(0, 1, 2, 3, 4)
+    q.rotate(4)
+    assert_equal(q[0], 1)
+    assert_equal(q[4], 0)
+
+    q = Deque(0, 1, 2, 3, 4)
+    q.rotate(-4)
+    assert_equal(q[0], 4)
+    assert_equal(q[4], 3)
+
+
+def test_rotate_empty_and_single() raises:
+    var empty = Deque[String]()
+    empty.rotate(1_000_000_000)
+    empty.rotate(-1_000_000_000)
+    assert_equal(len(empty), 0)
+
+    var single = Deque[String]("a")
+    single.rotate(1_000_000_000)
+    single.rotate(-7)
+    assert_equal(len(single), 1)
+    assert_equal(single[0], "a")
+
+
 def test_iter() raises:
     var q = Deque(1, 2, 3)
 
