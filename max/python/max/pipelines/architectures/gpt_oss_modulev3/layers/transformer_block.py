@@ -30,6 +30,10 @@ class GptOssTransformerBlock(Module[..., Tensor]):
     This is a distributed transformer block that uses a Mixture of Experts (MoE)
     layer instead of a standard feedforward network.
     Block's attention type (full or window) is specified in the model config.
+
+    The residual stream carries ``residual_scale`` times its true value, so
+    each sublayer output is scaled before its residual add. Both norms must
+    be built with their epsilon multiplied by the square of the scale.
     """
 
     def __init__(
@@ -38,6 +42,7 @@ class GptOssTransformerBlock(Module[..., Tensor]):
         mlp: GptOssMoE,
         input_layernorm: RMSNorm,
         post_attention_layernorm: RMSNorm,
+        residual_scale: float,
     ) -> None:
         super().__init__()
         self.self_attn = attention
@@ -45,6 +50,7 @@ class GptOssTransformerBlock(Module[..., Tensor]):
 
         self.input_layernorm = input_layernorm
         self.post_attention_layernorm = post_attention_layernorm
+        self.residual_scale = residual_scale
 
     def forward(
         self,
@@ -63,6 +69,9 @@ class GptOssTransformerBlock(Module[..., Tensor]):
             **kwargs,
         )
 
+        if self.residual_scale != 1.0:
+            attn_out = attn_out * self.residual_scale
+
         # Add residual connection after attention
         hidden_states = residual + attn_out
 
@@ -72,6 +81,9 @@ class GptOssTransformerBlock(Module[..., Tensor]):
 
         # Apply MoE - it returns (output, router_logits)
         mlp_outputs = self.mlp(norm_xs)
+
+        if self.residual_scale != 1.0:
+            mlp_outputs = mlp_outputs * self.residual_scale
 
         # Add residual connection
         hidden_states = residual + mlp_outputs
