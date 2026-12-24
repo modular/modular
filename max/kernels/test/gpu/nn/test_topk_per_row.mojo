@@ -163,6 +163,7 @@ def main() raises:
         check[.float32](ctx, state, 32, 1024, 512, "masked", "live")
         check[.float32](ctx, state, 88, 2048, 512, "masked", "live")
         check[.float32](ctx, state, 16, 1024, 512, "random", "ragged")
+        check[.float32](ctx, state, 18, 5000, 16, "random", "ragged")
         check[.float32](ctx, state, 8, 2048, 512, "tied", "all")
         check[.float32](ctx, state, 4, 100, 37, "random", "all")
         check[.float32](ctx, state, 4, 5000, 512, "masked", "live")

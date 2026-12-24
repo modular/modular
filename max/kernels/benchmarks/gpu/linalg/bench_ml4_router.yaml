@@ -1,0 +1,38 @@
+##===----------------------------------------------------------------------===##
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions:
+# https://llvm.org/LICENSE.txt
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+##===----------------------------------------------------------------------===##
+
+# The MoE router and small GEMVs of a 6144-wide model at decode, per TP8 rank:
+# the f32-weight gate GEMV to 128 experts, the same GEMV to the indexer's 32
+# head weights, the top-4 grouped router select, and the 25600-row lm-head
+# shard of the draft model. `layers` rotates that many weight copies so the
+# gate weights miss L2 as they do across the 72 layers of a decode step.
+#
+# The sweep leaves the candidate arm off. A kernel lane edits the `candidate_*`
+# functions and adds `cand: [True]` to the gate, idx_weights and select group:
+# the arm is timed beside production and checked against it bitwise. Until a
+# candidate replaces production, that arm times production twice. The lm-head
+# has no candidate arm.
+name: bench_ml4_router
+file: $KERNEL_BENCHMARKS_ROOT/gpu/linalg/bench_ml4_router.mojo
+
+params:
+- cand: [False]
+  GRAPH_CALLS: [144]
+  $op: [gate, idx_weights, select]
+  $M: [4, 8, 32]
+  $layers: [72]
+
+- cand: [False]
+  GRAPH_CALLS: [144]
+  $op: [lm_head]
+  $R: [1, 2, 8]

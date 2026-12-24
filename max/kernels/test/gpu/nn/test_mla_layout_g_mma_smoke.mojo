@@ -231,28 +231,28 @@ def qk_smoke_kernel[
 
     # ---- Init barriers ----
     if elect_one_thread:
-        a_mbar[0].init()
-        b_mbar[0].init()
-        mma_mbar[0].init()
+        a_mbar[].init()
+        b_mbar[].init()
+        mma_mbar[].init()
 
     # ---- Allocate TMEM ----
     if wid == 0:
         tcgen05_alloc[1](ptr_tmem_addr, MAX_TMEM_COLS)
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     # ---- TMA loads ----
     if elect_one_thread:
-        a_mbar[0].expect_bytes(Int32(QK_A_BYTES))
-        a_tma_op.async_copy(a_smem_tile, a_mbar[0], (0, 0))
+        a_mbar[].expect_bytes(Int32(QK_A_BYTES))
+        a_tma_op.async_copy(a_smem_tile, a_mbar[], (0, 0))
 
-        b_mbar[0].expect_bytes(Int32(QK_B_BYTES))
-        b_tma_op.async_copy(b_smem_tile, b_mbar[0], (0, 0))
+        b_mbar[].expect_bytes(Int32(QK_B_BYTES))
+        b_tma_op.async_copy(b_smem_tile, b_mbar[], (0, 0))
     barrier()
 
-    a_mbar[0].wait()
-    b_mbar[0].wait()
+    a_mbar[].wait()
+    b_mbar[].wait()
     barrier()
 
     # ---- Build SMEM descriptors (k-major for both A and B) ----
@@ -310,7 +310,7 @@ def qk_smoke_kernel[
     if elect_one_thread:
         mma_arrive(mma_mbar)
 
-    mma_mbar[0].wait(0)
+    mma_mbar[].wait(0)
     tcgen05_fence_after()
 
     # ---- Read C from TMEM ----
@@ -400,26 +400,26 @@ def pv_smoke_kernel[
     var elect_one_thread = tid == 0
 
     if elect_one_thread:
-        a_mbar[0].init()
-        b_mbar[0].init()
-        mma_mbar[0].init()
+        a_mbar[].init()
+        b_mbar[].init()
+        mma_mbar[].init()
 
     if wid == 0:
         tcgen05_alloc[1](ptr_tmem_addr, MAX_TMEM_COLS)
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     if elect_one_thread:
-        a_mbar[0].expect_bytes(Int32(PV_A_BYTES))
-        a_tma_op.async_copy(a_smem_tile, a_mbar[0], (0, 0))
+        a_mbar[].expect_bytes(Int32(PV_A_BYTES))
+        a_tma_op.async_copy(a_smem_tile, a_mbar[], (0, 0))
 
-        b_mbar[0].expect_bytes(Int32(PV_B_BYTES))
-        b_tma_op.async_copy(b_smem_tile, b_mbar[0], (0, 0))
+        b_mbar[].expect_bytes(Int32(PV_B_BYTES))
+        b_tma_op.async_copy(b_smem_tile, b_mbar[], (0, 0))
     barrier()
 
-    a_mbar[0].wait()
-    b_mbar[0].wait()
+    a_mbar[].wait()
+    b_mbar[].wait()
     barrier()
 
     # A: k-major (M=32, K=64, k-major)
@@ -475,7 +475,7 @@ def pv_smoke_kernel[
     if elect_one_thread:
         mma_arrive(mma_mbar)
 
-    mma_mbar[0].wait(0)
+    mma_mbar[].wait(0)
     tcgen05_fence_after()
 
     # Read C from TMEM. For M=32 with .ws cta_group::1, observation from
@@ -535,7 +535,7 @@ def dequant_fp8_to_bf16[
 ](src: TileTensor[src_dtype, ...], dst: MutPointer[Scalar[dst_dtype], _],):
     var data = src.as_span()
     for i in range(src.num_elements()):
-        dst[i] = data[i].cast[dst_dtype]()
+        dst.unsafe_offset(i)[] = data[i].cast[dst_dtype]()
 
 
 # ---------------------------------------------------------------------------

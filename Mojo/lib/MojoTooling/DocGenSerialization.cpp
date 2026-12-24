@@ -604,7 +604,12 @@ std::string M::KGEN::LIT::getDeclDeclarationSnippet(ASTDecl &decl) {
   return getDeclarationSnippet(decl);
 }
 
-std::string M::KGEN::LIT::getDeclFullMarkdownString(ASTDecl &decl) {
+/// Render the full markdown for a declaration from its parts: a heading with
+/// its kind and name, its rendered docstring (if any), then its declaration
+/// snippet.
+static std::string renderFullMarkdown(StringRef kindName, StringRef name,
+                                      StringRef docString,
+                                      StringRef declaration) {
   std::string buff;
   llvm::raw_string_ostream os(buff);
 
@@ -625,18 +630,39 @@ std::string M::KGEN::LIT::getDeclFullMarkdownString(ASTDecl &decl) {
 {0}
 ```)";
 
+  os << formatv("### {0} `{1}`\n", kindName, name);
+  if (!docString.empty())
+    os << llvm::formatv(docStringSnippet, docString);
+
+  os << llvm::formatv(declarationSnippet, declaration);
+  return buff;
+}
+
+std::string M::KGEN::LIT::getDeclFullMarkdownString(ASTDecl &decl) {
   StringRef kindName = decl.getToolingKindName();
   if (kindName.empty())
     return {};
   StringRef name = decl.getName().value_or(StringRef());
   if (decl.isUserParameterDecl())
     name = decl.getPogMetadata().getName();
-  os << formatv("### {0} `{1}`\n", kindName, name);
-  if (auto docString = getDeclMarkdownDocString(decl); !docString.empty())
-    os << llvm::formatv(docStringSnippet, docString);
+  return renderFullMarkdown(kindName, name, getDeclMarkdownDocString(decl),
+                            getDeclDeclarationSnippet(decl));
+}
 
-  os << llvm::formatv(declarationSnippet, getDeclDeclarationSnippet(decl));
-  return buff;
+std::string M::KGEN::LIT::getModuleFullMarkdownString(bool isPackage,
+                                                      StringRef name,
+                                                      DocStringAttr docString) {
+  std::string docMarkdown;
+  if (docString) {
+    llvm::raw_string_ostream os(docMarkdown);
+    DocString parsed(docString);
+    dumpMarkdownDocumentationHeader(
+        os, parsed.getSummary(),
+        DocString::formatDescription(parsed.getDescription()));
+  }
+  // Modules and packages have an empty declaration snippet.
+  return renderFullMarkdown(isPackage ? "package" : "module", name, docMarkdown,
+                            /*declaration=*/"");
 }
 
 static llvm::json::Object serializeParameterDecl(ASTDecl &decl,

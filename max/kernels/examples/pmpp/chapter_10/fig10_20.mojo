@@ -52,8 +52,8 @@ def warp_reduce(val: Float32) -> Float32:
 
 
 def coarsened_sum_reduction_kernel(
-    input: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    input: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     """Coarsened sum reduction kernel.
 
@@ -65,9 +65,9 @@ def coarsened_sum_reduction_kernel(
     var i = segment + thread_idx.x
 
     # Thread coarsening: each thread sums COARSE_FACTOR * 2 elements
-    var partial_sum = input[i]
+    var partial_sum = input.unsafe_offset(i)[]
     for c in range(1, COARSE_FACTOR * 2):
-        partial_sum += input[i + c * BLOCK_DIM]
+        partial_sum += input.unsafe_offset(i + c * BLOCK_DIM)[]
 
     # Warp-level reduction
     partial_sum = warp_reduce(partial_sum)
@@ -82,7 +82,7 @@ def coarsened_sum_reduction_kernel(
 
     # Store warp results to shared memory
     if lane_id() == 0:
-        partial_sums_s[warp_id()] = partial_sum
+        partial_sums_s.unsafe_offset(warp_id())[] = partial_sum
 
     barrier()
 
@@ -92,10 +92,10 @@ def coarsened_sum_reduction_kernel(
         # Lanes without a warp sum still participate in the shuffle.
         partial_sum = 0
         if thread_idx.x < NUM_WARPS:
-            partial_sum = partial_sums_s[thread_idx.x]
+            partial_sum = partial_sums_s.unsafe_offset(thread_idx.x)[]
         partial_sum = warp_reduce(partial_sum)
         if thread_idx.x == 0:
-            output[0] = partial_sum
+            output[] = partial_sum
 
 
 # ========================== TEST CODE ==========================
@@ -113,8 +113,8 @@ def cpu_sum(
     """
     var sum = Float32(0.0)
     for i in range(N):
-        sum += input[i]
-    output[0] = sum
+        sum += input.unsafe_offset(i)[]
+    output[] = sum
 
 
 def main() raises:

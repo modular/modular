@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 from max.dtype import DType
+from max.nn.kv_cache import CheckpointWritten
 from max.pipelines.architectures.inkling2.dspark_config import (
     Inkling2DSparkConfig,
 )
@@ -185,6 +186,13 @@ def test_conv_ring_keeps_room_for_a_rejected_block() -> None:
     assert {region.row_shape[0] for region in spec.regions()} == {10}
     # The rollback changes the ring only, never the channel widths.
     assert dataclasses.replace(spec, ring_len=3) == plain
+    # Both write their checkpoints in the forward, at any token: the ring is
+    # position-indexed, so a verify's rows take them as a prefill's do.
+    for layout in (plain, spec):
+        assert all(
+            region.checkpoint == CheckpointWritten(granularity=1)
+            for region in layout.regions()
+        )
 
 
 @pytest.mark.parametrize("taps", [(11, 5), (5, 5), (49,), (-1,)], ids=str)

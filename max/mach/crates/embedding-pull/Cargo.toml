@@ -1,0 +1,56 @@
+[package]
+name = "embedding-pull"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+description = "The raw-TCP data plane that moves vision embedding rows from a disaggregated encoder to the engine, keyed by content_key. One frame definition shared by the producer's server and the engine's puller."
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"
+
+[dependencies]
+# Links native libnixl, so only with the `rdma` feature.
+dkv-fabric = { path = "../../../../dkv/dkv-fabric", optional = true }
+# The engine's transport, landing arenas and importer that media handle reads
+# go through. With `nixl`, so only with the `rdma` feature.
+engine-disagg = { path = "../engine-disagg", optional = true }
+engine-telemetry = { path = "../engine-telemetry", optional = true }
+tokio = { version = "1", features = ["io-util", "macros", "net", "time", "rt", "sync"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+# The `gpu_probe` example's device memory; the library never touches CUDA.
+# Same features as dkv-fabric, so it builds without a CUDA toolkit.
+cudarc = { version = "0.19", default-features = false, features = [
+    "driver",
+    "cuda-13010",
+    "fallback-dynamic-loading",
+] }
+dkv-fabric = { path = "../../../../dkv/dkv-fabric", features = ["test-util"] }
+tokio = { version = "1", features = ["io-util", "net", "time", "rt", "sync", "macros", "rt-multi-thread"] }
+
+[features]
+# Pulls over a one-sided NIXL READ (EFA through libfabric) when both sides
+# have a fabric, falling back to TCP otherwise.
+rdma = ["dep:dkv-fabric", "dep:engine-disagg", "engine-disagg/nixl", "dep:engine-telemetry"]
+# Test-only knobs (`EPD_RDMA_READ_DEADLINE_US`) that drive real READs into their
+# failure paths. Never enabled by a production build.
+fault-injection = ["rdma"]
+
+[[example]]
+name = "rdma_probe"
+required-features = ["rdma"]
+
+[[example]]
+name = "gpu_probe"
+required-features = ["rdma"]

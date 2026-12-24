@@ -70,7 +70,9 @@ def assert_rows[N: Int, K: Int](edges: List[Int]) raises:
 
 
 def _fill_kernel(
-    ptr: MutPointer[BFloat16, MutUntrackedOrigin], n: Int64, stream: UInt32
+    ptr: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
+    n: Int64,
+    stream: UInt32,
 ):
     var i = global_idx.x
     while i < Int(n):
@@ -78,7 +80,7 @@ def _fill_kernel(
         x ^= x >> 16
         x *= 0x7FEB352D
         x ^= x >> 15
-        ptr[unsafe_offset=i] = (
+        ptr.unsafe_offset(i)[] = (
             Float32(Int32(x >> 8) - Int32(1 << 23)) / Float32(1 << 23)
         ).cast[DType.bfloat16]()
         i += grid_dim.x * block_dim.x
@@ -91,14 +93,14 @@ def _check[N: Int, K: Int](ctx: DeviceContext, m: Int) raises:
     var c_ref = ctx.enqueue_create_buffer[DType.bfloat16](m * N)
     var c_got = ctx.enqueue_create_buffer[DType.bfloat16](m * N)
     ctx.enqueue_function[_fill_kernel](
-        a_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        a_buf.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         Int64(m * K),
         UInt32(1),
         grid_dim=512,
         block_dim=256,
     )
     ctx.enqueue_function[_fill_kernel](
-        w_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        w_buf.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         Int64(N * K),
         UInt32(2),
         grid_dim=512,
@@ -141,14 +143,14 @@ def _check_gate[sigmoid: Bool](ctx: DeviceContext, m: Int) raises:
     var o_ref = ctx.enqueue_create_buffer[DType.float32](m * N)
     var o_got = ctx.enqueue_create_buffer[DType.float32](m * N)
     ctx.enqueue_function[_fill_kernel](
-        a_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        a_buf.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         Int64(m * K),
         UInt32(3),
         grid_dim=512,
         block_dim=256,
     )
     ctx.enqueue_function[_fill_kernel](
-        w_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        w_buf.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         Int64(N * K),
         UInt32(4),
         grid_dim=512,

@@ -285,12 +285,12 @@ mo.graph @normed_slice_has_other_user_not_fused(
 // CHECK-LABEL: mo.graph @non_constant_slice_not_fused
 // CHECK: mo.composite.reduce.rms_norm
 // CHECK-NOT: matmul_fused_partial_rms_norm
-mo.graph @non_constant_slice_not_fused(
+mo.graph @non_constant_slice_not_fused<() -> R>(
   %x: !mo.tensor<[1, 1024], f32, gpu:0>,
   %W: !mo.tensor<[1024, 512], f32, gpu:0>,
   %gamma: !mo.tensor<[256], f32, gpu:0>,
   %dynamic_stop: !mo.tensor<[2], si64>
-) -> (!mo.tensor<[1, ?], f32, gpu:0>, !mo.tensor<[1, 256], f32, gpu:0>) {
+) -> (!mo.tensor<[1, R], f32, gpu:0>, !mo.tensor<[1, 256], f32, gpu:0>) {
   %gemv = mo.matmul(%x, %W) [transpose_b = true] :
     (!mo.tensor<[1, 1024], f32, gpu:0>, !mo.tensor<[1024, 512], f32, gpu:0>)
     -> !mo.tensor<[1, 512], f32, gpu:0>
@@ -298,13 +298,13 @@ mo.graph @non_constant_slice_not_fused(
   %start_normed = mo.constant <#M.dense_array<0, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
   %step = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
   // Dynamic stop value prevents fusion
-  %normed_slice = mo.slice(%gemv, %start_normed, %dynamic_stop, %step) :
+  %normed_slice = mo.slice<() -> N>(%gemv, %start_normed, %dynamic_stop, %step) :
     (!mo.tensor<[1, 512], f32, gpu:0>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>)
-    -> !mo.tensor<[1, ?], f32, gpu:0>
+    -> !mo.tensor<[1, N], f32, gpu:0>
 
   %normed = mo.composite.reduce.rms_norm(%normed_slice, %gamma)
     {epsilon = #M.dense_array<1.0e-06> : tensor<f32>, weight_offset = #M.dense_array<0.0> : tensor<f32>, multiply_before_cast = false} :
-    (!mo.tensor<[1, ?], f32, gpu:0>, !mo.tensor<[256], f32, gpu:0>) -> !mo.tensor<[1, ?], f32, gpu:0>
+    (!mo.tensor<[1, N], f32, gpu:0>, !mo.tensor<[256], f32, gpu:0>) -> !mo.tensor<[1, N], f32, gpu:0>
 
   %stop_unnormed = mo.constant <#M.dense_array<1, 512> : tensor<2xsi64>> : !mo.tensor<[2], si64>
   %start_unnormed = mo.constant <#M.dense_array<0, 256> : tensor<2xsi64>> : !mo.tensor<[2], si64>
@@ -312,7 +312,7 @@ mo.graph @non_constant_slice_not_fused(
     (!mo.tensor<[1, 512], f32, gpu:0>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>)
     -> !mo.tensor<[1, 256], f32, gpu:0>
 
-  mo.output %normed, %unnormed_slice : !mo.tensor<[1, ?], f32, gpu:0>, !mo.tensor<[1, 256], f32, gpu:0>
+  mo.output<N> %normed, %unnormed_slice : !mo.tensor<[1, N], f32, gpu:0>, !mo.tensor<[1, 256], f32, gpu:0>
 }
 
 // multiply_before_cast=false (Llama-style) - pattern should not fire

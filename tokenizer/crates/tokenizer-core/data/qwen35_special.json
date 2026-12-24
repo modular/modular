@@ -1,0 +1,134 @@
+{
+  "<|endoftext|>": {
+    "id": 248044,
+    "special": true
+  },
+  "<|im_start|>": {
+    "id": 248045,
+    "special": true
+  },
+  "<|im_end|>": {
+    "id": 248046,
+    "special": true
+  },
+  "<|object_ref_start|>": {
+    "id": 248047,
+    "special": true
+  },
+  "<|object_ref_end|>": {
+    "id": 248048,
+    "special": true
+  },
+  "<|box_start|>": {
+    "id": 248049,
+    "special": true
+  },
+  "<|box_end|>": {
+    "id": 248050,
+    "special": true
+  },
+  "<|quad_start|>": {
+    "id": 248051,
+    "special": true
+  },
+  "<|quad_end|>": {
+    "id": 248052,
+    "special": true
+  },
+  "<|vision_start|>": {
+    "id": 248053,
+    "special": true
+  },
+  "<|vision_end|>": {
+    "id": 248054,
+    "special": true
+  },
+  "<|vision_pad|>": {
+    "id": 248055,
+    "special": true
+  },
+  "<|image_pad|>": {
+    "id": 248056,
+    "special": true
+  },
+  "<|video_pad|>": {
+    "id": 248057,
+    "special": true
+  },
+  "<tool_call>": {
+    "id": 248058,
+    "special": false
+  },
+  "</tool_call>": {
+    "id": 248059,
+    "special": false
+  },
+  "<|fim_prefix|>": {
+    "id": 248060,
+    "special": false
+  },
+  "<|fim_middle|>": {
+    "id": 248061,
+    "special": false
+  },
+  "<|fim_suffix|>": {
+    "id": 248062,
+    "special": false
+  },
+  "<|fim_pad|>": {
+    "id": 248063,
+    "special": false
+  },
+  "<|repo_name|>": {
+    "id": 248064,
+    "special": false
+  },
+  "<|file_sep|>": {
+    "id": 248065,
+    "special": false
+  },
+  "<tool_response>": {
+    "id": 248066,
+    "special": false
+  },
+  "</tool_response>": {
+    "id": 248067,
+    "special": false
+  },
+  "<think>": {
+    "id": 248068,
+    "special": false
+  },
+  "</think>": {
+    "id": 248069,
+    "special": false
+  },
+  "<|audio_start|>": {
+    "id": 248070,
+    "special": true
+  },
+  "<|audio_end|>": {
+    "id": 248071,
+    "special": true
+  },
+  "<tts_pad>": {
+    "id": 248072,
+    "special": true
+  },
+  "<tts_text_bos>": {
+    "id": 248073,
+    "special": true
+  },
+  "<tts_text_eod>": {
+    "id": 248074,
+    "special": true
+  },
+  "<tts_text_bos_single>": {
+    "id": 248075,
+    "special": true
+  },
+  "<|audio_pad|>": {
+    "id": 248076,
+    "special": true
+  }
+}

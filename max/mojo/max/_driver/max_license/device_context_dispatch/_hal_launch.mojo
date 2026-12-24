@@ -28,6 +28,10 @@ from max._driver.max_license.device_context_dispatch.device_context import (
     use_legacy_backend,
 )
 from max._driver.max_license.hal import Stream
+from max._driver.max_license.hal.plugins import (
+    M_driver_dim,
+    M_driver_queue_execute_config_gpu,
+)
 from max.gpu.host._driver_common import _check_dim_in_range
 from max.gpu.host._legacy.constant_memory_mapping import ConstantMemoryMapping
 from max.gpu.host._legacy.dim import Dim
@@ -56,7 +60,7 @@ def _hal_enqueue_external[
     *args: *Ts,
     grid_dim: Dim,
     block_dim: Dim,
-    cluster_dim: OptionalReg[Dim],
+    cluster_dim: Optional[Dim],
     shared_mem_bytes: OptionalReg[Int],
     var attributes: List[LaunchAttribute],
     var constant_memory: List[ConstantMemoryMapping],
@@ -67,18 +71,35 @@ def _hal_enqueue_external[
     An external launch goes to the stream directly, never to the MAX plugin's
     `enqueue`, so its dims are always checked.
     """
-    _check_grid_block_dims[func_name](grid_dim, block_dim, location)
-    f._call_with_pack(
-        stream,
-        *args,
-        grid_dim=grid_dim,
-        block_dim=block_dim,
-        cluster_dim=cluster_dim,
-        shared_mem_bytes=shared_mem_bytes,
-        attributes=attributes^,
-        constant_memory=constant_memory^,
-        location=location,
+    var grid = M_driver_dim.checked[func_name, "grid_dim"](
+        grid_dim, location=location
     )
+    var block = M_driver_dim.checked[func_name, "block_dim"](
+        block_dim, location=location
+    )
+
+    # Launch `attributes` (e.g. PDL / programmatic stream serialization,
+    # cluster dimensions) are forwarded to the plugin via the attribute
+    # array assembled below. `constant_memory` mappings DO change
+    # semantics and are not yet plumbed through, so refuse them rather
+    # than silently dropping them.
+    if constant_memory:
+        raise Error(
+            "HAL DeviceContext.enqueue_function does not support"
+            " `constant_memory` mappings."
+        )
+
+    # Kernels that use `with PDL()` emit `griddepcontrol` instructions
+    # and require the launch to be configured with the matching attribute;
+    # dropping it faults the launch.
+    var config = M_driver_queue_execute_config_gpu(
+        grid=grid,
+        block=block,
+        shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+        attributes_list=attributes,
+        cluster_dim=cluster_dim,
+    )
+    f._external_call_with_pack(stream, *args, config=config, location=location)
 
 
 @inline(.always)
@@ -102,7 +123,7 @@ def _hal_enqueue_external[
         execution_config.get_block_dim(),
         location,
     )
-    f._call_with_pack(
+    f._external_call_with_pack_and_config(
         stream,
         execution_config,
         *args,

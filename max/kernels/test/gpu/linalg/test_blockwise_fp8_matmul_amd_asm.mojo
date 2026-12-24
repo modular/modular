@@ -18,7 +18,7 @@ the AMD code-object metadata (`.vgpr_count`, `.sgpr_count`, `.agpr_count`,
 register spills, which would silently wreck performance.
 """
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import MI355X
 from max.gpu.host.compile import _compile_code
 from layout import ComptimeInt, RowMajorLayout
 from layout.tensor_engine import DefaultEngine
@@ -89,7 +89,7 @@ def main() raises:
         K_SCALE=128,
     ]
 
-    var compiled = _compile_code[kernel, target=get_gpu_target["gfx950"]()]()
+    var compiled = _compile_code[kernel, target=MI355X]()
     var asm = compiled.asm
 
     var vgprs = parse_directive_value(asm, ".vgpr_count")

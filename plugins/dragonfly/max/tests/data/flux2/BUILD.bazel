@@ -1,0 +1,20 @@
+load("//bazel:api.bzl", "modular_py_library", "requirement")
+
+package(default_visibility = ["//plugins/dragonfly:__subpackages__"])
+
+# The bf16 -> fp16 checkpoint converter, importable so a CPU test can run it
+# on a synthetic diffusers layout. The real conversion is a manual run of the
+# script.
+modular_py_library(
+    name = "convert_bf16_to_fp16",
+    srcs = ["convert_bf16_to_fp16.py"],
+    imports = ["."],
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        requirement("huggingface-hub"),
+        requirement("numpy"),
+        requirement("safetensors"),
+    ],
+)

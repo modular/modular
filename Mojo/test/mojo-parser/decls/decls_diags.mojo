@@ -45,24 +45,6 @@ def missing_ret_val() -> __mlir_type.index:
 def ret_type_mismatch() -> __mlir_type.index:
   return 4.0 # expected-error {{cannot implicitly convert 'FloatLiteral[4]' value to '__mlir_type.index' in return value}}
 
-__async def testAsyncVoid(): pass
-__async def testAsyncInt() -> Int: return 42
-
-def callsWith():
-  testAsyncVoid() # expected-warning {{'Coroutine[None, {}]' value is not awaited; use '__await' to get its result}}
-  testAsyncInt() # expected-warning {{'Coroutine[Int, {}]' value is not awaited; use '__await' to get its result}}
-
-# expected-warning @+1 {{async/await support in Mojo is experimental and unstable, there are many known issues. Please do not use it in production and do not expect correctness. To suppress this warning, use '__async' and '__await' keywords. That does not make the feature stable, it merely suppresses the warning.}}
-async def testUnprefixedAsync() -> Int: return 1
-
-__async def testUnprefixedAwait() -> Int:
-  # expected-warning @+1 {{async/await support in Mojo is experimental and unstable}}
-  return await testUnprefixedAsync()
-
-# expected-warning @+1 {{async/await support in Mojo is experimental and unstable}}
-def testUnprefixedAsyncFnType(f: async def() thin -> Int): pass
-
-
 struct ThingWithStaticMethod(Movable where False):
    @staticmethod
    def splat(x: Int):
@@ -261,7 +243,7 @@ def badCalls(arg: Int):
   TestTuple[Int, Bool]().test[1]()
 
 def badError(a: ParameterizedStruct[Int]):
-  # expected-error @+1 {{cannot implicitly convert 'ParameterizedStruct[Int]' value to 'ParameterizedStruct[Bool]'}}
+  # expected-error @+1 {{cannot implicitly convert 'ParameterizedStruct[Int]' value to 'ParameterizedStruct[Bool]': no implicit constructor found}}
   var b: ParameterizedStruct[Bool] = a
 
 # expected-note @below {{candidate declared here}}
@@ -333,10 +315,6 @@ struct TestPackErrorMessage[*Ts: AnyType](Movable where False):
          pass
 
 # always_inline("builtin")
-
-# expected-error @+2 {{'@always_inline("builtin")' does not support this argument convention}}
-@always_inline("builtin")
-__async def always_inline_builtin_1(): pass
 
 # expected-error @+2 {{'@always_inline("builtin")' does not support this argument convention}}
 @always_inline("builtin")
@@ -789,7 +767,6 @@ struct TestOwnedDeinitErrors(Movable where False):
   # expected-error @+1 {{expected ')' in argument list}}
   def method(owned x): pass
 
-# expected-note @+1 {{previous definition here}}
 struct WrongType(RegisterPassable):
   # expected-error @+3 {{__init__ method must return Self type with 'out' argument}}
   # expected-error @+2 {{'self' argument must have type 'WrongType', but actually has type 'None'}}
@@ -802,7 +779,6 @@ struct WrongType(RegisterPassable):
   # TODO: Should err.
   def __init__(out self, *, copy: Int): pass
 
-  # expected-error @+2 {{redefinition of function '__init__', cannot overload on return type}}
   # expected-error @+1 {{'RegisterPassable' types must not declare explicit move constructors; values of these types have no identity, and the compiler can freely move them between registers}}
   def __init__(out self, *, deinit move: Self): pass
 
@@ -867,12 +843,18 @@ struct OtherInMemStruct(Movable where False):
   var y: InMemStruct # ok
 
 
-# expected-note @+1 {{previous definition here}}
+struct TrivialLifecycle(RegisterPassable, ImplicitlyCopyable, Deinitable):
+  var x: Int
+
+# expected-error @+1 {{all members of 'TrivialRegisterPassable' struct must themselves be 'TrivialRegisterPassable'}}
+struct RequiresTrivialRegisterPassable(TrivialRegisterPassable):
+  var value: TrivialLifecycle # expected-note {{'value' declared with type 'TrivialLifecycle'}}
+
+
 struct InvalidMember(TrivialRegisterPassable):
   var x: __mlir_type.index
   # expected-error @+1 {{'RegisterPassable' types must not declare explicit move constructors; values of these types have no identity, and the compiler can freely move them between registers}}
   def __init__(out self, *, deinit move: Self): pass
-  # expected-error @+2 {{redefinition of function '__init__', cannot overload on return type}}
   # expected-error @+1 {{trivial types must not declare explicit copy constructors; they are trivially copyable}}
   def __init__(out self, *, copy: Self): pass
   # expected-error @+2 {{trivial types must not declare '__deinit__' methods; they are trivially destroyable}}
@@ -1094,7 +1076,7 @@ struct ShapeContainer(Movable where False):
 struct SwallowAnyOrigin(Movable where False):
     # expected-error @below {{struct fields cannot expose AnyOrigin in their type; foo has type 'Pointer[Int, MutAnyOrigin]'}}
     # expected-note @below {{consider parameterizing enclosing struct with an Origin}}
-    # expected-note @below {{alternatively, use UntrackedOrigin if lifetime is managed explicitly}}
+    # expected-note @below {{alternatively, use UnsafeUntrackedOrigin if lifetime is managed explicitly}}
     var foo: Pointer[Int, MutAnyOrigin]
 
 # A field that opts into the legacy behavior with the
@@ -1268,7 +1250,7 @@ struct HasBoolParam[a: Bool](Movable where False):
    pass
 
 def test(arg: HasBoolParam[True]):
-  # expected-error @+1 {{cannot implicitly convert 'HasBoolParam[True]' value to 'HasBoolParam[False]'}}
+  # expected-error @+1 {{cannot implicitly convert 'HasBoolParam[True]' value to 'HasBoolParam[False]': no implicit constructor found}}
   var bad : HasBoolParam[False] = arg
 
 
@@ -1284,27 +1266,27 @@ struct ContainsFoo(Movable where False):
 def take_foo(x: Foo): pass
 
 def return_foo(x: Int) -> Foo:
-    return x # expected-error {{cannot implicitly convert 'Int' value to 'Foo'}}
+    return x # expected-error {{cannot implicitly convert 'Int' value to 'Foo': no implicit constructor found}}
 
-    return 1.2 # expected-error {{cannot implicitly convert 'FloatLiteral[1.2]' value to 'Foo'}}
+    return 1.2 # expected-error {{cannot implicitly convert 'FloatLiteral[1.2]' value to 'Foo': no implicit constructor found}}
 
 # When attempting to do implicit conversions without an @implicit decorator
 def implicit_conversions():
     # assigning to expected type
     var x = 42
-    var a: Foo = x # expected-error {{cannot implicitly convert 'Int' value to 'Foo'}}
+    var a: Foo = x # expected-error {{cannot implicitly convert 'Int' value to 'Foo': no implicit constructor found}}
 
     # # reassigning
     var b = Foo(42)
-    b = 42 # expected-error {{cannot implicitly convert 'IntLiteral[42]' value to 'Foo'}}
+    b = 42 # expected-error {{cannot implicitly convert 'IntLiteral[42]' value to 'Foo': no implicit constructor found}}
 
     # # assigning to uninitialized
     var c: Foo
-    c = 42 # expected-error {{cannot implicitly convert 'IntLiteral[42]' value to 'Foo'}}
+    c = 42 # expected-error {{cannot implicitly convert 'IntLiteral[42]' value to 'Foo': no implicit constructor found}}
 
     # # assigning to member
     var d = ContainsFoo(Foo(24))
-    d.foo = 42 # expected-error {{cannot implicitly convert 'IntLiteral[42]' value to 'Foo'}}
+    d.foo = 42 # expected-error {{cannot implicitly convert 'IntLiteral[42]' value to 'Foo': no implicit constructor found}}
 
     # # returning conversions
     var e = return_foo(42)

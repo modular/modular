@@ -220,7 +220,9 @@ LogicalResult BufferAllocOp::emitMojo(MOGG::EmitMojoState &state) {
   MojoValue byteSizeVar = state.getMojoValueFor(getRuntimeSize());
   MojoValue deviceCtxVar = state.getMojoValueFor(getDeviceContext());
 
-  MojoValue result = state.file->var(function({byteSizeVar, deviceCtxVar}));
+  // Uncached: two allocations of one size are two buffers, not one value.
+  MojoValue result =
+      state.file->var(function({byteSizeVar, deviceCtxVar}), /*cache=*/false);
   state.setMojoValueFor(getResult(), result);
 
   return success();
@@ -566,7 +568,7 @@ LogicalResult BufferBulkSliceOp::emitMojo(MOGG::EmitMojoState &state) {
   MojoValue baseArg = state.getMojoValueFor(getBaseBuffer());
   MojoValue deviceCtxVar = state.getMojoValueFor(getDeviceContext());
 
-  // Returns Array[MutByteBuffer, N].
+  // Returns Array[OwnedByteBuffer, N].
   MojoValue result = state.file->var(
       function({baseArg, offsetsArray, sizesArray, deviceCtxVar}));
 
@@ -915,6 +917,17 @@ LogicalResult DebugTensorPrintOp::emitMojo(MOGG::EmitMojoState &state) {
   state.file->call(function, {specRankParam, dtypeParam},
                    {bufferVar, tensorSpecAsyncVar, labelPtrVar, labelSizeVar});
 
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// DeviceEnablePeerAccessOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult DeviceEnablePeerAccessOp::emitMojo(MOGG::EmitMojoState &state) {
+  auto primDecl = state.registry.lookupPrimitive(getOperationName());
+  MOGG::MojoValue function(primitiveMojoName(primDecl));
+  state.file->call(function);
   return success();
 }
 

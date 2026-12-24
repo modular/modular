@@ -40,7 +40,7 @@ from max.driver import CPU, Buffer, DeviceSpec
 from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures import hf_config_shims  # noqa: F401
 from max.pipelines.architectures.muse_glimmer.batch_vision_inputs import (
     IMAGE_GRID_THW,
@@ -237,7 +237,7 @@ def test_vision_execute_passes_the_packed_buffers_in_order(
     runtime = BatchProcessorRuntime(
         pipeline_config=_pipeline_config(),
         devices=[CPU()],
-        return_logits=ReturnLogits.LAST_TOKEN,
+        logit_row_kind=LogitRows.LAST,
         max_batch_size=1,
         max_seq_len=128,
         max_batch_input_tokens=16,
@@ -257,18 +257,20 @@ def test_vision_execute_passes_the_packed_buffers_in_order(
 
 def test_returns_the_vision_inputs_by_path(
     vision: MuseGlimmerVisionConfig,
+    preprocess: CompiledCallable[..., object],
 ) -> None:
     """A serving engine feeds the preprocess graph's outputs to the tower by
     path, so they are the tower's one-device inputs for an image."""
-    outputs, out_tree = tree.flatten(_spec(vision).trace().output_tree)
+    out_paths = preprocess.out_tree.leaf_paths
+    out_layouts = preprocess.out_layouts
     mesh = DeviceMesh((CPU(),), (1,), ("tp",))
     with F.lazy(), default_dtype(DType.bfloat16), default_device(mesh):
         tower = MuseSparkVision(_config(vision))
     inputs, in_tree = tree.flatten(tower.input_types())
-    assert out_tree.leaf_paths == in_tree.leaf_paths
-    for output, want in zip(outputs, inputs, strict=True):
-        assert (output.dtype, output.rank) == (want.dtype, want.rank)
-        assert output.device == DeviceRef.CPU()
+    assert out_paths == in_tree.leaf_paths
+    for path, output, want in zip(out_paths, out_layouts, inputs, strict=True):
+        assert (output.dtype, output.rank) == (want.dtype, want.rank), path
+        assert output.device == CPU(), path
 
 
 def test_vision_metadata_hook(

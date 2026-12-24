@@ -225,11 +225,11 @@ class DPDynamicTests:
         mesh = self.MESH_DP
 
         @module_dataclass
-        class Head(Module[[Tensor], Tensor]):
+        class Head(Module[[Tensor], tuple[Tensor, ...]]):
             W: Tensor
 
-            def forward(self, x: Tensor) -> Tensor:
-                return vocab_parallel_logits(x, self.W)
+            def forward(self, x: Tensor) -> tuple[Tensor, ...]:
+                return tuple(vocab_parallel_logits(x, self.W))
 
         rng = np.random.default_rng(6)
         w_np = rng.standard_normal((6, H)).astype(np.float32)
@@ -238,13 +238,15 @@ class DPDynamicTests:
         for batch in (7, 2):  # 7 rows split 4 and 3
             x_np = rng.standard_normal((batch, H)).astype(np.float32)
             result = compiled(_presharded_input(mesh, x_np))
-            assert result.placements == (Sharded(0),)
             np.testing.assert_allclose(
-                result.to_numpy(), x_np @ w_np.T, rtol=1e-2, atol=1e-3
+                np.concatenate([logits.to_numpy() for logits in result]),
+                x_np @ w_np.T,
+                rtol=1e-2,
+                atol=1e-3,
             )
 
         x = _presharded_input(mesh, x_np)
-        with pytest.raises(ValueError, match="one replica per device"):
+        with pytest.raises(ValueError, match="split by replica"):
             vocab_parallel_logits(_replicated_w(mesh, x_np), w)
-        with pytest.raises(ValueError, match="split by vocabulary"):
+        with pytest.raises(ValueError, match="split over every device"):
             vocab_parallel_logits(x, _replicated_w(mesh, w_np))

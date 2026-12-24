@@ -41,13 +41,13 @@ struct KernelFunction[
 # A wrapped void** argument.
 struct KernelArgPack[kernel: KernelFunction[_]]:
     var pointers: Array[
-        MutOpaquePointer[MutUntrackedOrigin],
+        MutOpaquePointer[MutUnsafeUntrackedOrigin],
         Self.kernel.declared_arg_types.length,
     ]
 
     def __init__(out self):
         self.pointers = type_of(self.pointers)(
-            fill=MutOpaquePointer[MutUntrackedOrigin].unsafe_dangling()
+            fill=MutOpaquePointer[MutUnsafeUntrackedOrigin].unsafe_dangling()
         )
 
 
@@ -67,7 +67,7 @@ def wrapped_entry_point[
 ) -> kernel.declared_ret_type:
     comptime to_pointer_mapper[
         T: AnyType
-    ]: ImplicitlyCopyable & Deinitable = Pointer[T, MutUntrackedOrigin]
+    ]: ImplicitlyCopyable & Deinitable = Pointer[T, MutUnsafeUntrackedOrigin]
     comptime PointerTupleType = Tuple[
         *kernel.declared_arg_types.Map[to_pointer_mapper]()
     ]
@@ -86,7 +86,7 @@ def wrapped_entry_point[
             ptr_tuple[i] = rebind[type_of(ptr_tuple[i])](pa[].pointers[i])
 
     comptime PackType = VariadicPack[
-        origin=MutUntrackedOrigin,
+        origin=MutUnsafeUntrackedOrigin,
         element_trait=AnyType,
         False,
         *kernel.declared_arg_types,
@@ -111,11 +111,11 @@ def invoke_kernel[
     comptime for i in range(kernel.declared_arg_types.length):
         comptime ArgType = kernel.declared_arg_types[i]
         comptime if looks_like_pointer[ArgType]():
-            pa.pointers[i] = rebind[MutOpaquePointer[MutUntrackedOrigin]](
+            pa.pointers[i] = rebind[MutOpaquePointer[MutUnsafeUntrackedOrigin]](
                 args[i]
             )
         else:
-            pa.pointers[i] = rebind[MutOpaquePointer[MutUntrackedOrigin]](
+            pa.pointers[i] = rebind[MutOpaquePointer[MutUnsafeUntrackedOrigin]](
                 Pointer(to=args[i])
             )
     return wrapped_kernel(

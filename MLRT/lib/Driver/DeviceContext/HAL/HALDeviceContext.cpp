@@ -21,6 +21,7 @@
 
 #include "AsyncRT/Runtime/CPUDevice.h"
 #include "HAL/M_driver_context.h"
+#include "HAL/M_driver_host_register.h"
 #include "MLRT/Driver/DeviceContext/BinaryID.h"
 #include "MLRT/Driver/DeviceContext/DeviceAPINames.h"
 #include "MojoHALExports.h"
@@ -35,6 +36,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <atomic>
+#include <cstdio>
 #include <functional>
 #include <initializer_list>
 #include <memory>
@@ -312,6 +314,53 @@ ErrorOr<int> Device::getAttribute(Attribute attr) const {
           &value, mojoCtx_, static_cast<int32_t>(attr)))
     return takeError(err);
   return static_cast<int>(value);
+}
+
+ErrorOr<std::string> Device::getPciBusId() const {
+  if (isVirtual())
+    return virtualDeviceError("getPciBusId");
+  if (api_ != cudaAPI && api_ != hipAPI)
+    return Error(llvm::Twine("PCI bus address not available for ") + api_ +
+                 " devices");
+
+  // CUDA codes kept out of `Device::Attribute`, which mirrors the legacy enum.
+  constexpr int32_t kPciDomainId = 50;
+  constexpr int32_t kPciBusId = 33;
+  constexpr int32_t kPciDeviceId = 34;
+  int32_t domain = 0;
+  int32_t bus = 0;
+  int32_t slot = 0;
+  for (auto [code, out] :
+       {std::pair{kPciDomainId, &domain}, std::pair{kPciBusId, &bus},
+        std::pair{kPciDeviceId, &slot}})
+    if (const char *err =
+            MojoHAL_DeviceContext_getAttribute(out, mojoCtx_, code))
+      return takeError(err);
+
+  // Callers compare the string exactly, so keep each legacy backend's form.
+  char busId[32];
+  if (api_ == cudaAPI)
+    snprintf(busId, sizeof(busId), "%08X:%02X:%02X.0",
+             static_cast<unsigned>(domain), static_cast<unsigned>(bus),
+             static_cast<unsigned>(slot));
+  else
+    snprintf(busId, sizeof(busId), "%04x:%02x:%02x.0",
+             static_cast<unsigned>(domain), static_cast<unsigned>(bus),
+             static_cast<unsigned>(slot));
+  return std::string(busId);
+}
+
+ErrorOr<std::optional<std::array<uint8_t, 16>>> Device::getUuid() const {
+  if (isVirtual())
+    return std::optional<std::array<uint8_t, 16>>();
+  bool hasUuid = false;
+  std::array<uint8_t, 16> uuid{};
+  if (const char *err =
+          MojoHAL_DeviceContext_uuid(&hasUuid, uuid.data(), mojoCtx_))
+    return takeError(err);
+  if (!hasUuid)
+    return std::optional<std::array<uint8_t, 16>>();
+  return std::optional<std::array<uint8_t, 16>>(uuid);
 }
 
 ErrorOr<Device::AllocationRange> Device::allocationRange(void *) const {
@@ -681,18 +730,25 @@ DeviceContext::createHostBufferOwning(void *ptr, size_t byteSize, bool owning) {
       DeviceContextRef::copy(this)));
 }
 
-ErrorOr<DeviceBufferRef> DeviceContext::wrapHostMemory(void *ptr,
-                                                       size_t byteSize) {
+ErrorOr<DeviceBufferRef>
+DeviceContext::wrapHostMemory(void *ptr, size_t byteSize,
+                              HostRegisterFlags flags) {
   if (ptr == nullptr)
     return Error("wrapHostMemory: pointer is null");
   if (byteSize == 0)
     return Error("wrapHostMemory: byteSize is zero");
+  const auto bits = static_cast<uint32_t>(flags);
+  if (bits & ~static_cast<uint32_t>(HostRegisterFlags::IoMemory))
+    return Error("wrapHostMemory: unsupported host registration flags");
+  uint32_t halFlags = M_DRIVER_HOST_REGISTER_FLAG_NONE;
+  if (bits & static_cast<uint32_t>(HostRegisterFlags::IoMemory))
+    halFlags |= M_DRIVER_HOST_REGISTER_FLAG_IO_MEMORY;
   if (device_->isVirtual())
     return virtualDeviceError("host memory registration");
   MojoHALBufferBox *buf = nullptr;
   void *devPtr = nullptr;
   if (const char *err = MojoHAL_DeviceContext_wrapHostMemory(
-          &buf, &devPtr, mojoCtx_, ptr, byteSize))
+          &buf, &devPtr, mojoCtx_, ptr, byteSize, halFlags))
     return takeError(err);
   // Copies key their direction off `isHost`, so it stays true.
   auto *wrapped = new DeviceBuffer(buf, devPtr, byteSize, /*isHost=*/true,
@@ -700,6 +756,41 @@ ErrorOr<DeviceBufferRef> DeviceContext::wrapHostMemory(void *ptr,
                                    DeviceContextRef::copy(this));
   wrapped->hostPtr_ = ptr;
   return DeviceBufferRef::take(wrapped);
+}
+
+ErrorOr<std::optional<size_t>>
+DeviceContext::bytesToAllocationEnd(const DeviceBuffer &buffer, size_t offset) {
+  // A CPU context is boxed as the accelerator's Mojo context, so never ask the
+  // plugin on its behalf.
+  if (device_->isVirtual() || device_->api() == Device::cpuAPI)
+    return std::nullopt;
+  if (offset >= buffer.byteSize())
+    return Error("bytesToAllocationEnd: the offset is past the buffer's end");
+  // Only a device box holds a plugin allocation the query can name.
+  if (buffer.isHost() || buffer.kind_ != DeviceBuffer::BoxKind::Device)
+    return Error("bytesToAllocationEnd: the buffer must be device memory");
+  uint64_t bytes = 0;
+  if (const char *err = MojoHAL_DeviceContext_bytesToAllocationEnd(
+          &bytes, mojoCtx_, buffer.mojoBox_, offset))
+    return takeError(err);
+  if (bytes == 0)
+    return std::nullopt;
+  return static_cast<size_t>(bytes);
+}
+
+ErrorOr<std::optional<int>>
+DeviceContext::exportDmaBuf(const DeviceBuffer &buffer) {
+  if (device_->isVirtual())
+    return std::nullopt;
+  // Only a device box holds a plugin allocation the export can name.
+  if (buffer.isHost() || buffer.kind_ != DeviceBuffer::BoxKind::Device)
+    return Error("exportDmaBuf: the buffer must be device memory");
+  int32_t fd = -1;
+  if (const char *err = MojoHAL_DeviceBuffer_exportDmaBuf(&fd, buffer.mojoBox_))
+    return takeError(err);
+  if (fd < 0)
+    return std::nullopt;
+  return fd;
 }
 
 ErrorOr<DeviceBufferRef>
@@ -1064,6 +1155,27 @@ ErrorOr<DeviceStreamRef> DeviceContext::stream() const {
   if (const char *err = MojoHAL_DeviceContext_stream(&stream, mojoCtx_))
     return takeError(err);
   return DeviceStreamRef::take(new DeviceStream(stream, device_.copy()));
+}
+
+ErrorOrSuccess DeviceContext::streamPriorityRange(int *leastPriority,
+                                                  int *greatestPriority) const {
+  if (device_->isVirtual()) {
+    if (leastPriority)
+      *leastPriority = 0;
+    if (greatestPriority)
+      *greatestPriority = 0;
+    return success();
+  }
+  int32_t least = 0;
+  int32_t greatest = 0;
+  if (const char *err = MojoHAL_DeviceContext_streamPriorityRange(
+          &least, &greatest, mojoCtx_))
+    return takeError(err);
+  if (leastPriority)
+    *leastPriority = static_cast<int>(least);
+  if (greatestPriority)
+    *greatestPriority = static_cast<int>(greatest);
+  return success();
 }
 
 ErrorOr<DeviceStreamRef> DeviceContext::createStream(int priority) {

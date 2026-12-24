@@ -51,6 +51,7 @@
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/InitLLVM.h"
+#include "llvm/Support/LibraryOptionsContext.h"
 #include "llvm/Support/PluginLoader.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/ToolOutputFile.h"
@@ -281,12 +282,12 @@ int main(int argc, char **argv) {
   // Register the Target and CPU printer for --version.
   cl::AddExtraVersionPrinter(sys::printDefaultTargetAndDetectedCPU);
 
-  LLVMContext context;
+  cl::LibraryOptionsContext libraryOptions;
   if (!cl::parseCommandLineOptions(
-          context.getLibraryOptions(), codegen::getToolOptions(),
-          ArrayRef(argv, argc),
+          libraryOptions, codegen::getToolOptions(), ArrayRef(argv, argc),
           "llvm .bc -> .bc modular optimizer and analysis printer\n", &errs()))
     return 1;
+  LLVMContext context(&libraryOptions);
 
   SMDiagnostic err;
   std::unique_ptr<Module> module;

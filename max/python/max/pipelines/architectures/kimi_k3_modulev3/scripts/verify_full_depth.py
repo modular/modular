@@ -63,7 +63,7 @@ from _paged_cache_test_utils import (
 )
 from max import functional as F
 from max import tree
-from max.driver import CPU, Accelerator
+from max.driver import Accelerator
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import (
@@ -228,15 +228,17 @@ def main() -> int:
             kv_inputs = tree.leaves(
                 {ATTN_CACHE_KEY: [kv_collection], STATE_CACHE_KEY: [kda_state]}
             )
-            return_n_logits = Tensor(
-                np.array([1], dtype=np.int64), dtype=DType.int64, device=CPU()
+            logit_rows = Tensor(
+                np.array([seq_len - 1], dtype=np.int32), dtype=DType.int32
             )
             run = model.compile(
                 *modulev3_ragged_kv_symbolic_inputs(
-                    kv_params=kv_params, device_refs=[device_ref]
+                    kv_params=kv_params,
+                    device_refs=[device_ref],
+                    logit_rows=True,
                 )
             )
-            run(input_ids, return_n_logits, input_row_offsets, *kv_inputs)
+            run(input_ids, logit_rows, input_row_offsets, *kv_inputs)
             print(
                 "UNEXPECTED: the full stacked forward pass compiled and ran."
                 " The num_threads/warp-size blocker documented above did not"

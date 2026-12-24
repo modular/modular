@@ -24,9 +24,9 @@ from std.memory import unsafe_stack_allocation
 
 
 def matrix_mul_tiled_kernel(
-    M: MutPointer[Float32, MutUntrackedOrigin],
-    N: MutPointer[Float32, MutUntrackedOrigin],
-    P: MutPointer[Float32, MutUntrackedOrigin],
+    M: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    N: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    P: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     width_dev: Int32,
 ):
     """Tiled matrix multiplication kernel using shared memory.
@@ -64,21 +64,24 @@ def matrix_mul_tiled_kernel(
     # Go through tiles
     for ph in range(Width // TILE_WIDTH):
         # Load tiles into shared memory
-        sA[s_row * TILE_WIDTH + s_col] = M[
+        sA.unsafe_offset(s_row * TILE_WIDTH + s_col)[] = M.unsafe_offset(
             g_row * Width + (ph * TILE_WIDTH + s_col)
-        ]
-        sB[s_row * TILE_WIDTH + s_col] = N[
+        )[]
+        sB.unsafe_offset(s_row * TILE_WIDTH + s_col)[] = N.unsafe_offset(
             (s_row + ph * TILE_WIDTH) * Width + g_col
-        ]
+        )[]
         barrier()
 
         # Compute matrix multiplication for this tile
         for k in range(TILE_WIDTH):
-            tmp += sA[s_row * TILE_WIDTH + k] * sB[k * TILE_WIDTH + s_col]
+            tmp += (
+                sA.unsafe_offset(s_row * TILE_WIDTH + k)[]
+                * sB.unsafe_offset(k * TILE_WIDTH + s_col)[]
+            )
         barrier()
 
     # Write result to global memory
-    P[g_row * Width + g_col] = tmp
+    P.unsafe_offset(g_row * Width + g_col)[] = tmp
 
 
 def matmul_tiled(
@@ -152,9 +155,12 @@ def matmul_cpu(
     for row in range(width):
         for col in range(width):
             var out_idx = row * width + col
-            c[out_idx] = 0
+            c.unsafe_offset(out_idx)[] = 0
             for k in range(width):
-                c[out_idx] += a[row * width + k] * b[k * width + col]
+                c.unsafe_offset(out_idx)[] += (
+                    a.unsafe_offset(row * width + k)[]
+                    * b.unsafe_offset(k * width + col)[]
+                )
 
 
 def initialize(
@@ -170,8 +176,8 @@ def initialize(
         width: Matrix dimension.
     """
     for i in range(width * width):
-        a[i] = Float32(i)
-        b[i] = Float32(i)
+        a.unsafe_offset(i)[] = Float32(i)
+        b.unsafe_offset(i)[] = Float32(i)
 
 
 def main() raises:

@@ -1,0 +1,205 @@
+---
+title: Model development overview
+description: Learn the process to bring a trained model from Hugging Face to MAX.
+---
+
+MAX provides the building blocks to serve and run models, along with built-in
+implementations for a set of common model architectures. If your model uses a
+[supported architecture](/models/), serve it with `max serve`. For a different
+architecture, write the architecture with the MAX Python API, then
+[serve it with `max serve --custom-architectures`](/develop/serve-custom-model-architectures/).
+Custom architectures use the same serving stack as built-in ones, including KV
+cache management, parallelism, and weight loading.
+
+This overview maps that custom path: the parts you implement, the runtime and
+serving features MAX provides, and the guides for each step. Use these guides
+to bring a trained model from Hugging Face or PyTorch into MAX.
+
+MAX also supports image generation models. The guides here cover
+transformer-based text generation models, which follow the most stable
+implementation pattern.
+
+To run a supported model from a Python script before you write any model code,
+start with the
+[offline generation quickstart](/develop/generate-tokens-offline/).
+
+:::note ModuleV3 API
+
+Use ModuleV3 when porting a new model architecture to MAX. To migrate an
+existing architecture from the Graph API ([`max.graph`](/api/python/graph/) and
+[`max.nn.legacy`](/api/python/nn.legacy/)) to ModuleV3, use our
+[`/migrate-max-v2-to-v3`](https://github.com/modular/skills/blob/main/migrate-max-v2-to-v3/SKILL.md)
+skill.
+
+:::
+
+To bring up a custom architecture with an AI coding agent, see
+[Set up AI coding](/coding-assistants/) and
+[Bring up a model with MAX skills](/develop/model-bringup-skills/).
+
+## Define the architecture components
+
+Keep your architecture in a self-contained package. Import shared MAX
+libraries, but not another model.
+
+A custom architecture contains these components:
+
+- **Model graph**: Define the model layers (modules), the attention pattern, and
+  how tensors pass from one layer to the next.
+- **Weight adapter**: Define how to map the Hugging Face checkpoint key names to
+  the corresponding weight names for each layer in your MAX model.
+- **Pipeline model**: Define the pipeline that connects the graph to the serving
+  interface.
+- **Configuration**: Translate Hugging Face's `config.json` fields into
+  parameters that MAX needs to build the graph and allocate its caches.
+- **Architecture registry**: Define how to connect all the pieces, such as the
+  model, tokenizer, weight loader, and quantization formats.
+
+Once you've integrated the model architecture into the MAX inference pipeline,
+MAX provides the following functionality for you:
+
+- **Serving**: Request scheduling, continuous batching, and an OpenAI-compatible
+  endpoint API.
+- **KV cache management**: Paged allocation, cache eviction, prefix caching,
+  and chunked prefill.
+- **[Parallelism](/serve/parallelism/)**: Data parallelism, tensor
+  parallelism, weight sharding, collective communication, and device
+  management. The [distributed tensors guides](/develop/distributed/) cover
+  sharding your own model code across devices.
+- **Tokenization**: Wrapping Hugging Face tokenizers for the serving loop.
+- **Weight loading**: Reading safetensors and GGUF files from disk or Hugging
+  Face Hub.
+- **Compilation and execution**: The graph compiler, kernel fusion, and runtime,
+  with built-in quantization support for types like FP8 and FP4.
+
+## Implement each component
+
+:::note
+
+Many models are variations of an existing architecture. If your model uses a
+supported architecture such as Llama 3, Qwen 2, or DeepSeek-V3, copy the
+components you need into your own package and adapt only the parts that
+differ.
+
+:::
+
+### Model graph
+
+You write [`Module`](/api/python/generated/max.nn.Module/) subclasses for the
+layers, and the pipeline model compiles the graph those modules describe.
+
+Standard architectures like Llama 3 compose mostly from built-in modules.
+[`Linear`](/api/python/generated/max.nn.Linear/),
+[`Embedding`](/api/python/generated/max.nn.Embedding/), and
+[`RMSNorm`](/api/python/generated/max.nn.norm.RMSNorm/) come from
+[`max.nn`](/api/python/nn/).
+[`MLP`](/api/python/generated/max.nn.common_layers.mlp.MLP/) and
+[`AttentionWithRope`](/api/python/generated/max.nn.common_layers.attention.AttentionWithRope/)
+are in `max.nn.common_layers`. The transformer block that ties them together
+belongs to the architecture. You need a custom `Module` subclass only for
+model-specific behavior (such as novel attention or custom MoE gating).
+
+Learn more in
+[Build a model graph with Module](/develop/modules/), and see [Write a
+custom layer](/develop/layers/) for components like these.
+
+### Weight adapter
+
+You need a function that renames Hugging Face checkpoint keys to match
+your `Module` hierarchy. Usually this is string replacement: the Llama 3
+adapter rewrites a `"model."` prefix to `"language_model."`. The adapter is
+registered in `SupportedArchitecture` and runs once when MAX loads the model.
+
+Learn more in [Weight adapters](/develop/weight-adapters/).
+
+### Pipeline model
+
+This is the central class that builds, compiles, and executes the model graph.
+For models with a KV cache (most LLMs), subclass
+[`ModuleV3PipelineModelWithKVCache`](/api/python/generated/max.pipelines.lib.ModuleV3PipelineModelWithKVCache/).
+
+When instantiated, the pipeline model receives the
+[`InferenceSession`](/api/python/generated/max.engine.InferenceSession/) used at
+runtime and is responsible for:
+
+- **Graph construction**: `_instantiate_module()` builds the root `Module`, and
+  [`graph_specs()`](/api/python/generated/max.pipelines.lib.ModuleV3PipelineModelWithKVCache/#max.pipelines.lib.ModuleV3PipelineModelWithKVCache.graph_specs)
+  builds it under [`F.lazy()`](/api/python/functional/#max.functional.lazy) and
+  registers it as the decoder with the adapted checkpoint weights.
+- **Compilation**: The constructor compiles the decoder through
+  [`load_graphs()`](/api/python/generated/max.pipelines.lib.PipelineModelWithKVCache/#max.pipelines.lib.PipelineModelWithKVCache.load_graphs)
+  on the session and stores the result in
+  [`model`](/api/python/generated/max.pipelines.lib.ModuleV3PipelineModelWithKVCache/#max.pipelines.lib.ModuleV3PipelineModelWithKVCache.model).
+- **Input preparation**: Convert tokenized requests into graph inputs.
+- **Execution**:
+  [`execute()`](/api/python/generated/max.pipelines.lib.ModuleV3PipelineModelWithKVCache/#max.pipelines.lib.ModuleV3PipelineModelWithKVCache.execute)
+  passes `model_inputs.buffers` to the compiled model and returns the logits.
+
+Learn more in [Model pipelines](/develop/pipelines/).
+
+### Configuration
+
+Your config class (in `model_config.py`) implements the `ArchConfig` protocol.
+Its `initialize()` class method reads the Hugging Face `config.json` and
+pipeline settings (devices, quantization, cache sizing) to produce a config
+object. The model hyperparameters pass through unchanged: your config class is
+necessary because Hugging Face configs aren't standardized across model families
+(different field names, nesting conventions, derived vs. explicit values).
+
+Learn more in [Read a model config](/develop/read-model-config/).
+
+### Architecture registry
+
+Every model architecture needs an `arch.py` file that connects all the pieces.
+It builds one or more `SupportedArchitecture` objects that register your model
+with the pipeline system. A package that `max serve` loads through
+`--custom-architectures` also exposes them as an `ARCHITECTURES` list from its
+`__init__.py`, which [Serve your custom
+model](/develop/serve-custom-model-architectures/) covers.
+
+Learn more in
+[Serve custom model architectures](/develop/serve-custom-model-architectures/).
+
+## Deploy your model
+
+After you build your model architecture in MAX, you can test it locally and
+optionally contribute it back to MAX so everybody can use it.
+
+### Test locally
+
+Use the `--custom-architectures` flag to
+[serve a model](/develop/serve-custom-model-architectures/) with your local
+architecture implementation.
+
+```bash
+max serve --model hf-org/hf-model-id \
+  --custom-architectures path/to/your/architecture
+```
+
+Once you can serve your model, you can validate its output using [logit
+comparison](/develop/logit-comparison/).
+
+### Contribute to MAX
+
+A model that ships with MAX registers in `architectures/__init__.py` and is
+served by every installation. A model that ships as a community contribution
+lives in `max_contrib`, which `max[contrib]` installs, and users who want it add
+the extra to their install.
+
+To contribute either one, register the architecture and submit a pull request.
+After your changes are merged, users can serve compatible models by specifying
+their Hugging Face repository ID with `max serve`.
+
+For details, see
+[Contributing new model architectures](https://github.com/modular/modular/blob/main/max/docs/contributing-models.md).
+
+## Next steps
+
+With every component in place, work through the process in order:
+
+- [Model bring-up workflow](/develop/model-bringup-workflow/): the end-to-end
+  port, from package layout to serving.
+- [Bring up a model with AI agent skills](/develop/model-bringup-skills/):
+  automate the port with the MAX skills for coding agents.
+- [Serve a fine-tuned model](/develop/max-pipeline-bring-your-own-model/):
+  serve custom weights when the base architecture is already supported.

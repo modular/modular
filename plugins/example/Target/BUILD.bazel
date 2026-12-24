@@ -1,0 +1,69 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//bazel:api.bzl", "modular_cc_test", "modular_shared_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# The driver runtime plugin, `dlopen`'d through `MODULAR_DRIVER_PLUGINS`.
+modular_shared_library(
+    name = "TemplateDriverPlugin",
+    srcs = glob([
+        "lib/TemplateDriver/*.cpp",
+        "lib/TemplateDriver/*.h",
+    ]),
+    # The macro defaults this to ["include"]; this package exports no headers.
+    includes = [],
+    deps = [
+        # Declares the `M_driver_*` C API this plugin implements.
+        "//SDK:HAL",
+        # `standardStatusMessages` and `M::Target::copyStatusMessage`, used by
+        # `M_driver_status_message()` in M_driver_common.cpp.
+        "//Target:Support",
+    ],
+)
+
+cc_test(
+    name = "TemplateDriverPluginTest",
+    size = "small",
+    srcs = [
+        "test/Fixture.h",
+        "test/TemplateDriverPluginTest.cpp",
+    ],
+    copts = [
+        # Every `TEST_F` registers itself from a static object.
+        "-Wno-global-constructors",
+    ],
+    data = [":TemplateDriverPlugin"],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "template@$(rootpath :TemplateDriverPlugin)",
+    },
+    deps = [
+        # Reads `MODULAR_DRIVER_PLUGINS` the way the runtime does.
+        "//MLRT:Driver/DriverPluginSpec",
+        # Fixture.h needs the HAL's `M_driver_*_func_ptr_t` typedefs and the
+        # symbol list to give each `dlsym` result a type. Headers only: the entry points themselves
+        # come from the plugin `.so` at runtime, not from this dep.
+        "//SDK:HAL",
+        "//Target:HALSymbolGroup",
+        "@googletest//:gtest_main",
+    ],
+)
+
+# The shared HAL conformance suite. The next milestone; expected to fail while
+# contexts, memory and queues are stubs.
+modular_cc_test(
+    name = "TemplateDriverConformanceTest",
+    size = "small",
+    data = [":TemplateDriverPlugin"],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "template@$(rootpath :TemplateDriverPlugin)",
+    },
+    tags = ["manual"],
+    deps = ["//Target:DriverPluginTests"],
+)
+
+# `manual` keeps the suite out of `//...`; this keeps it compiling there.
+build_test(
+    name = "TemplateDriverConformanceTest_build",
+    targets = [":TemplateDriverConformanceTest"],
+)

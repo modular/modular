@@ -27,7 +27,6 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParams
 from max.pipelines.lib import KVCacheConfig, PipelineConfig, SpeculativeConfig
-from max.pipelines.speculative import DrafterExport
 from max.pipelines.speculative._dflash import parse_dflash_draft_hf_config
 
 __all__ = [
@@ -228,8 +227,6 @@ class DFlashLagunaDraftConfig:
     sampleable_vocab_size: int
     """The tokenizer's size. The target's head rows from here up are padding
     with live weights, so neither the verify nor the draft samples them."""
-    drafter_export: DrafterExport
-    """What the graph bakes in of the drafter, for an export's sidecar."""
 
     @property
     def hidden_size(self) -> int:

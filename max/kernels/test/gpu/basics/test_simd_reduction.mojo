@@ -53,9 +53,9 @@ def test_simd_reduction(ctx: DeviceContext) raises:
         output: MutPointer[Int, output_origin],
         input: ImmPointer[Int, input_origin],
     ):
-        output[global_idx.x] = input.unsafe_load[width=simd_width](
-            simd_width * global_idx.x
-        ).reduce_add()
+        output.unsafe_offset(global_idx.x)[] = input.unsafe_load[
+            width=simd_width
+        ](simd_width * global_idx.x).reduce_add()
 
     ctx.enqueue_function[
         kernel[origin_of(output_buffer), ImmOrigin(origin_of(input_buffer))]

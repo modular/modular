@@ -20,6 +20,7 @@
 #include "Mojo/KGENDialect/FoldUtils.h"
 #include "Mojo/KGENDialect/KGENAttrs.h"
 #include "Mojo/KGENDialect/KGENOps.h"
+#include "Mojo/KGENDialect/KGENParameters.h"
 #include "Mojo/KGENDialect/KGENUtils.h"
 #include "Mojo/KGENDialect/ParameterEvaluator.h"
 #include "Support/MDialect/MTypeInterfaces.h"
@@ -336,6 +337,87 @@ FailureOr<TypedAttr> ParamIdenticalAttr::evaluateWithContext(
 }
 
 //===----------------------------------------------------------------------===//
+// TypeTreeRecAttr
+//===----------------------------------------------------------------------===//
+
+/// Returns true if `value`, or an element of it if it is a pack, can be a type.
+/// Only a metatype or a type that is itself a parameter can hold a type.
+static bool mayHoldType(TypedAttr value) {
+  Type type = SugarAttr::strip(value.getType());
+  if (auto list = dyn_cast<ParamListType>(type))
+    type = SugarAttr::strip(list.getElementType());
+  if (isa<ParamType>(type))
+    return true;
+  auto paramType = dyn_cast<ParameterTypeInterface>(type);
+  return paramType && paramType.isMetaType();
+}
+
+FailureOr<TypedAttr> TypeTreeRecAttr::evaluateWithContext(
+    ParameterEvaluationContext &context) const {
+  auto step = sugarDynCast<GeneratorAttr>(getStep());
+  if (!step)
+    return failure();
+
+  FailureOr<ResolvedStructHandle> resolved =
+      context.resolveStructOp(getNode(), /*acceptAsync=*/false);
+  if (failed(resolved))
+    return failure();
+  if (!resolved->decl)
+    return TypedAttr();
+
+  SmallVector<TypedAttr> results;
+  for (TypedAttr param : resolved->paramValues) {
+    ArrayRef<TypedAttr> values = param;
+    if (auto list = sugarDynCast<ParamListAttr>(param))
+      values = list.getValues();
+    for (TypedAttr value : values) {
+      if (failed(context.resolveStructOp(value, /*acceptAsync=*/false))) {
+        if (ParameterAttr::isSimpleConstant(value) || !mayHoldType(value))
+          continue;
+        return failure();
+      }
+
+      TypedAttr conforms = TypeConformsToTraitAttr::get(value, getTrait());
+      if (auto expr = dyn_cast<ContextuallyEvaluatedAttrInterface>(conforms)) {
+        FailureOr<TypedAttr> evaluated = context.evaluateExpression(expr);
+        if (failed(evaluated) || !*evaluated)
+          return evaluated;
+        conforms = *evaluated;
+      }
+      if (isTriviallyFalseProposition(conforms))
+        continue;
+      if (!isTriviallyTrueProposition(conforms))
+        return failure();
+
+      auto childRec =
+          cast<ContextuallyEvaluatedAttrInterface>(TypeTreeRecAttr::get(
+              getContext(), getType(), getTrait(), step, value));
+      FailureOr<TypedAttr> result = context.evaluateExpression(childRec);
+      if (failed(result) || !*result)
+        return result;
+      results.push_back(*result);
+    }
+  }
+
+  // A child's declared trait can be wider than the trait `step` accepts.
+  Type nodeType = IndexDepthAdjuster(-1).replace(step.getInputParamTypes()[0]);
+  TypedAttr node = UpcastAttr::get(nodeType, getNode());
+  auto resultList = ParamListAttr::get(results, ParamListType::get(getType()));
+  GeneratorAttr spGen = step.getSpecializedGenerator(
+      ParamsBindingArrayAttr::get(getContext(), {node, resultList}), &context);
+  // Null asks the caller to retry, or reports an error already emitted. Only a
+  // materialization context can act on that.
+  if (!spGen) {
+    if (context.isMaterializationContext())
+      return TypedAttr();
+    return failure();
+  }
+  if (!spGen.isFullyBound())
+    return failure();
+  return spGen.getInstantiatedValue();
+}
+
+//===----------------------------------------------------------------------===//
 // TypeConformsToTraitAttr
 //===----------------------------------------------------------------------===//
 
@@ -363,6 +445,8 @@ FailureOr<TypedAttr> TypeConformsToTraitAttr::evaluateWithContext(
                         [&](ParameterEvaluator &evaluator) {
                           result = simplify(resolved.decl, evaluator);
                         });
+  if (succeeded(result) && !*result)
+    return result;
   auto doesConforms = [](FailureOr<TypedAttr> result) {
     return succeeded(result) && KGEN::isTriviallyTrueProposition(*result);
   };
@@ -385,6 +469,8 @@ FailureOr<TypedAttr> TypeConformsToTraitAttr::evaluateWithContext(
                             });
       // We just need one extension that provides the conformance (this should
       // mirror how GetWitnessAttr is folded).
+      if (succeeded(extResult) && !*extResult)
+        return extResult;
       if (doesConforms(extResult))
         return extResult;
     }
@@ -415,7 +501,7 @@ computeStructFieldOffset(ArrayRef<Type> fieldTypes, int64_t fieldIndex,
     std::optional<int64_t> curFieldAlign =
         DataLayoutInterface::getTypeABIAlign(target, fieldTypes[i]);
     std::optional<int64_t> curFieldSize =
-        getStructFieldSize(target, fieldTypes[i]);
+        DataLayoutInterface::getTypeAllocSize(target, fieldTypes[i]);
     if (!curFieldAlign || !curFieldSize) {
       emitError("could not determine size or alignment for field type");
       return failure();
@@ -607,8 +693,8 @@ FailureOr<TypedAttr> GetNumAnnotationsAttr::evaluateWithContext(
   if (failed(annotationsOr))
     return failure();
 
-  return TypedAttr(SIMDAttr::get(
-      annotationsOr->size(), SIMDType::get(getContext(), 1, KGENDType::index)));
+  return TypedAttr(
+      SIMDAttr::getScalarIndex(getContext(), annotationsOr->size()));
 }
 
 FailureOr<TypedAttr> StructFieldNamesAttr::evaluateWithContext(
@@ -808,6 +894,72 @@ FailureOr<TypedAttr> StructFieldTypeByNameAttr::evaluateWithContext(
                           result = evaluator.getReboundAttribute(fieldType);
                         });
   return result;
+}
+
+/// Resolve the field in declaration order. Both queries need the generator,
+/// not a concrete layout: for `S[n]` with `var x = Self.n + 1`, the declaration
+/// supplies the expression and `S[41]` supplies the binding for `n`.
+template <typename AttrT>
+static FailureOr<TypedAttr>
+evaluateFieldDefault(AttrT attr, ParameterEvaluationContext &context) {
+  auto index = dyn_cast<IntegerAttr>(attr.getFieldIndex());
+  if (!index)
+    return failure();
+  int64_t fieldIndex = index.getInt();
+  if (fieldIndex < 0) {
+    context.emitMaterializationError("struct field index " + Twine(fieldIndex) +
+                                     " is out of bounds");
+    return failure();
+  }
+
+  auto resolved =
+      context.resolveStructOp(attr.getTypeValue(), /*acceptAsync=*/false);
+  if (failed(resolved)) {
+    context.emitMaterializationError(AttrT::getMnemonic() +
+                                     " requires a struct type");
+    return failure();
+  }
+
+  if constexpr (std::is_same_v<AttrT, StructFieldHasDefaultAttr>) {
+    auto present = context.hasStructFieldDefault(*resolved, fieldIndex);
+    if (failed(present))
+      return failure();
+    return TypedAttr(BoolAttr::get(attr.getContext(), *present));
+  } else {
+    auto value = context.resolveStructFieldDefault(*resolved, fieldIndex);
+    if (failed(value))
+      return failure();
+    if (!*value) {
+      context.emitMaterializationError("struct field has no declared default");
+      return failure();
+    }
+
+    TypedAttr rebound;
+    context.withEvaluator(resolved->decl.getInputParams(),
+                          resolved->paramValues,
+                          [&](ParameterEvaluator &evaluator) {
+                            rebound = evaluator.getReboundAttribute(*value);
+                          });
+    // A nested evaluation can request an async retry even though looking up
+    // the struct declaration itself does not require one.
+    if (!rebound)
+      return TypedAttr();
+    // For `var x: Int = 42`, the initializer can preserve the `Int` alias
+    // while the reflected field type uses its underlying type.
+    return ParamOperatorAttr::getRebind(rebound, attr.getType());
+  }
+}
+
+/// Fold to an i1 based on the declaration, without resolving the initializer.
+FailureOr<TypedAttr> StructFieldHasDefaultAttr::evaluateWithContext(
+    ParameterEvaluationContext &context) const {
+  return evaluateFieldDefault(*this, context);
+}
+
+/// Fold to the initializer bound to the queried struct's parameters.
+FailureOr<TypedAttr> StructFieldDefaultAttr::evaluateWithContext(
+    ParameterEvaluationContext &context) const {
+  return evaluateFieldDefault(*this, context);
 }
 
 FailureOr<TypedAttr> StructFieldOffsetByIndexAttr::evaluateWithContext(

@@ -69,7 +69,7 @@ def block_scan(val: Float32) -> Float32:
 
     # Step 2: Collect warp sums
     if lane_id() == WARP_SIZE - 1:
-        warp_sums_s[warp_id()] = result
+        warp_sums_s.unsafe_offset(warp_id())[] = result
 
     barrier()
 
@@ -77,24 +77,24 @@ def block_scan(val: Float32) -> Float32:
     if warp_id() == 0:
         var warp_sum = Float32(0.0)
         if thread_idx.x < NUM_WARPS:
-            warp_sum = warp_sums_s[thread_idx.x]
+            warp_sum = warp_sums_s.unsafe_offset(thread_idx.x)[]
         warp_sum = warp_scan(warp_sum)
         if thread_idx.x < NUM_WARPS:
-            warp_sums_s[thread_idx.x] = warp_sum
+            warp_sums_s.unsafe_offset(thread_idx.x)[] = warp_sum
 
     barrier()
 
     # Step 4: Add previous warp's scanned sum
     if warp_id() > 0:
-        result += warp_sums_s[warp_id() - 1]
+        result += warp_sums_s.unsafe_offset(warp_id() - 1)[]
 
     return result
 
 
 # ========================== KERNEL CODE ==========================
 def scan_kernel(
-    input: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    input: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     N: UInt32,
 ):
     """Scan kernel using block-level scan.
@@ -105,10 +105,10 @@ def scan_kernel(
         N: Number of elements.
     """
     var i = block_idx.x * BLOCK_DIM + thread_idx.x
-    var val = Float32(0.0) if i >= Int(N) else input[i]
+    var val = Float32(0.0) if i >= Int(N) else input.unsafe_offset(i)[]
     val = block_scan(val)
     if i < Int(N):
-        output[i] = val
+        output.unsafe_offset(i)[] = val
 
 
 # ========================== TEST CODE ==========================
@@ -124,9 +124,11 @@ def cpu_scan(
         output: Output array for scan result.
         N: Number of elements.
     """
-    output[0] = input[0]
+    output[] = input[]
     for i in range(1, Int(N)):
-        output[i] = output[i - 1] + input[i]
+        output.unsafe_offset(i)[] = (
+            output.unsafe_offset(i - 1)[] + input.unsafe_offset(i)[]
+        )
 
 
 def main() raises:

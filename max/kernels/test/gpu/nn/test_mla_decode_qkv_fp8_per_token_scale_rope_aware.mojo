@@ -110,19 +110,21 @@ def create_interleaved_q_data(
             for d in range(V_DEPTH):
                 var val = content_bf16[content_start + d]
                 var fp8_val = val.cast[.float8_e4m3fn]()
-                q_host_fp8[fp8_row_start + d] = fp8_val
+                q_host_fp8.unsafe_offset(fp8_row_start + d)[] = fp8_val
                 # Dequantized for reference
-                q_ref_bf16[ref_row_start + d] = fp8_val.cast[.bfloat16]()
+                q_ref_bf16.unsafe_offset(ref_row_start + d)[] = fp8_val.cast[
+                    .bfloat16
+                ]()
 
             # Rope: BF16 stored as raw bytes in the FP8 buffer, and in ref
             var rope_byte_ptr = (
                 q_host_fp8.unsafe_offset(fp8_row_start).unsafe_offset(V_DEPTH)
             ).unsafe_bitcast[BFloat16]()
             for d in range(ROPE_DIM):
-                rope_byte_ptr[d] = rope_bf16[rope_start + d]
-                q_ref_bf16[ref_row_start + V_DEPTH + d] = rope_bf16[
-                    rope_start + d
-                ]
+                rope_byte_ptr.unsafe_offset(d)[] = rope_bf16[rope_start + d]
+                q_ref_bf16.unsafe_offset(
+                    ref_row_start + V_DEPTH + d
+                )[] = rope_bf16[rope_start + d]
 
 
 def create_interleaved_kv_block_data(
@@ -161,7 +163,7 @@ def create_interleaved_kv_block_data(
 
         # Content: BF16 -> FP8
         for d in range(V_DEPTH):
-            blocks_host[fp8_row_start + d] = content_bf16[
+            blocks_host.unsafe_offset(fp8_row_start + d)[] = content_bf16[
                 content_start + d
             ].cast[.float8_e4m3fn]()
 
@@ -170,7 +172,7 @@ def create_interleaved_kv_block_data(
             blocks_host.unsafe_offset(fp8_row_start).unsafe_offset(V_DEPTH)
         ).unsafe_bitcast[BFloat16]()
         for d in range(ROPE_DIM):
-            rope_byte_ptr[d] = rope_bf16[rope_start + d]
+            rope_byte_ptr.unsafe_offset(d)[] = rope_bf16[rope_start + d]
 
 
 def extract_bf16_kv_from_block(
@@ -195,9 +197,9 @@ def extract_bf16_kv_from_block(
 
         # Dequant FP8 content -> BF16
         for d in range(V_DEPTH):
-            k_bf16_out[dst_row + d] = blocks_host[src_row + d].cast[
-                DType.bfloat16
-            ]()
+            k_bf16_out.unsafe_offset(dst_row + d)[] = blocks_host.unsafe_offset(
+                src_row + d
+            )[].cast[DType.bfloat16]()
 
         # Copy BF16 rope
         var rope_src = (
@@ -206,7 +208,9 @@ def extract_bf16_kv_from_block(
             .unsafe_bitcast[BFloat16]()
         )
         for d in range(ROPE_DIM):
-            k_bf16_out[dst_row + V_DEPTH + d] = rope_src[d]
+            k_bf16_out.unsafe_offset(
+                dst_row + V_DEPTH + d
+            )[] = rope_src.unsafe_offset(d)[]
 
 
 # ===-----------------------------------------------------------------------===#
@@ -914,8 +918,9 @@ def run_test_with_scales[
                         .unsafe_offset(V_DEPTH)
                     ).unsafe_bitcast[BFloat16]()
                     for d in range(ROPE_DIM):
-                        rope_ptr[d] = (
-                            rope_ptr[d].cast[.float32]() / sigma_kv_t
+                        rope_ptr.unsafe_offset(d)[] = (
+                            rope_ptr.unsafe_offset(d)[].cast[.float32]()
+                            / sigma_kv_t
                         ).cast[bf16_type]()
             cur_page += 1
 
@@ -975,8 +980,8 @@ def run_test_with_scales[
                 .unsafe_offset(V_DEPTH)
             ).unsafe_bitcast[BFloat16]()
             for d in range(ROPE_DIM):
-                fp8_rope_ptr[d] = (
-                    fp8_rope_ptr[d].cast[.float32]() / sigma_q_t
+                fp8_rope_ptr.unsafe_offset(d)[] = (
+                    fp8_rope_ptr.unsafe_offset(d)[].cast[.float32]() / sigma_q_t
                 ).cast[bf16_type]()
 
             # Also update the BF16 reference Q_rope (used by mha_gpu_naive)

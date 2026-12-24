@@ -235,29 +235,12 @@ LogicalResult VerifiedParamBindings::reEmitIfNecessary() {
   SmallVector<TypedAttr> values = bindings.getDenseBindingArray();
   for (auto [info, binding] : paramsNeedReEmission) {
     size_t paramIdx = info.operandIdx;
-    // Inference bound an `UnknownAttr` of the fully concretized expected type
-    // as a placeholder.
-    Type expectedType = values[paramIdx].getType();
+    binding.ir = info.reEmit(binding, EC_ParameterList, emitter);
+    PValue value = binding.ir ? emitter.emitPValue({binding.ir, binding.expr},
+                                                   EC_ParameterList,
+                                                   values[paramIdx].getType())
+                              : PValue();
 
-    if (info.isNeedingOrigins()) {
-      if (info.getNeedingOrigins().argConvention != ArgConvention::OwnedMem)
-        binding.ir = PMBValue::getFromPValue(binding.ir.getIfPValue());
-      else
-        binding.ir = PMRValue::getFromPValue(binding.ir.getIfPValue());
-    } else if (info.isLambdas()) {
-      auto ctx = info.getLambdas();
-      LambdaUValue lambdaUValue = binding.ir.getIfLambda();
-      binding.ir = lambdaUValue.emitAsCValue(emitter, ctx.ctxSig, ctx.isThin);
-    } else {
-      llvm_unreachable("unrecognized re-emission kind");
-    }
-
-    PValue value;
-    if (binding.ir) {
-      // Issue the conversion with a comptime.origin ref.
-      value = emitter.emitPValue({binding.ir, binding.expr}, EC_ParameterList,
-                                 expectedType);
-    }
     if (!value) {
       // Record a failure
       bindings = nullptr;

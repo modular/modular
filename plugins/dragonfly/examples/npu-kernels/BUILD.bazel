@@ -1,0 +1,100 @@
+load("//bazel:api.bzl", "mojo_library")
+load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS", "IGNORED_POINTER_DEPRECATIONS_COPTS")
+load(
+    "//plugins/dragonfly/bazel:mojo_dragonfly_test.bzl",
+    "mojo_dragonfly_compile_suite",
+    "mojo_dragonfly_compile_test",
+    "mojo_dragonfly_test",
+)
+
+package(default_visibility = ["//visibility:private"])
+
+_EX_SRCS = glob(
+    ["**/*.mojo"],
+    exclude = [
+        "helpers/**",
+        "matmul/**",
+    ],
+)
+
+mojo_library(
+    name = "helpers",
+    srcs = ["helpers/__init__.mojo"],
+    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
+    validate_missing_docs = False,
+    deps = [
+        "//max:linalg",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
+    ],
+)
+
+mojo_library(
+    name = "matmul",
+    srcs = glob(["matmul/**"]),
+    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
+    validate_missing_docs = False,
+    deps = [
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
+        "@mojo//:std",
+    ],
+)
+
+# These drive JIT buffers through the legacy host API, which DC-compat doesn't
+# serve.
+_LEGACY_HOST_API_EXAMPLES = [
+    "hmx_matmul.mojo",
+    "hmx_matmul_multicast_tuned.mojo",
+    "hmx_matmul_tuned.mojo",
+    "hmx_matmul_tuned_v2.mojo",
+    "hvx_softmax2d.mojo",
+]
+
+[
+    mojo_dragonfly_test(
+        name = src + ".test",
+        srcs = [src],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+        legacy_only = src in _LEGACY_HOST_API_EXAMPLES,
+        tags = ["manual"],
+        deps = [
+            ":helpers",
+            ":matmul",
+        ],
+    )
+    for src in _EX_SRCS
+]
+
+test_suite(name = "suite")
+
+# Compile-only smoke coverage: `bazel test :compile` compiles every example,
+# never runs it. The accelerator follows the active config: aic100
+# (`--config=local-ai100`) or aic200 (`--config=local-ai200`).
+[
+    mojo_dragonfly_compile_test(
+        name = src + ".compile",
+        srcs = [src],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+        legacy_only = src in _LEGACY_HOST_API_EXAMPLES,
+        deps = [
+            ":helpers",
+            ":matmul",
+        ],
+    )
+    for src in _EX_SRCS
+]
+
+mojo_dragonfly_compile_suite(
+    name = "compile",
+    legacy_only_targets = [
+        src + ".compile"
+        for src in _EX_SRCS
+        if src in _LEGACY_HOST_API_EXAMPLES
+    ],
+    targets = [
+        src + ".compile"
+        for src in _EX_SRCS
+        if src not in _LEGACY_HOST_API_EXAMPLES
+    ],
+    visibility = ["//visibility:public"],
+)

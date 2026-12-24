@@ -19,7 +19,7 @@ from std.memory import OpaquePointer
 struct WeightsRegistry(ImplicitlyCopyable):
     """Bag of weights where names[i] names a weight with data weights[i]."""
 
-    var dict: Dict[String, OpaquePointer[ImmUntrackedOrigin]]
+    var dict: Dict[String, OpaquePointer[ImmUnsafeUntrackedOrigin]]
 
     def __init__(out self, *, copy: Self):
         """Copy an existing weights registry.
@@ -31,7 +31,7 @@ struct WeightsRegistry(ImplicitlyCopyable):
 
     def __getitem__(
         self, name: String
-    ) raises -> OpaquePointer[ImmUntrackedOrigin]:
+    ) raises -> OpaquePointer[ImmUnsafeUntrackedOrigin]:
         var lookup = self.dict.get(name)
         if case .some(lookup) = lookup:
             return lookup

@@ -24,18 +24,15 @@ from layout import (
     row_major,
 )
 from layout.atoms import (
-    INDEX_LANE,
-    INDEX_VALUE,
-    CastAtom,
+    MODE_LANE,
     AddressEncoding,
-    MmaAtom,
-    OperandMap,
+    CastAtom,
     Synchronous,
     registers_map,
     vector_map,
 )
-from layout.bit_layout import BitLayout, bits
 from layout.owned_tensor import OwnedGPUTensor
+from layout.atoms.fma import Fma
 from layout.atoms.pointer import PointerLoad, PointerStore
 from layout.layout import TensorLayout
 from layout.tensor_engine import DefaultEngine, TensorEngine
@@ -51,6 +48,7 @@ comptime Regs = DefaultEngine[element_width=1]
 comptime Out = MutPointer[Float32, _]
 
 comptime N = 8
+comptime Fma4 = Fma[DType.float32, DType.float32, DType.float32, 4]
 
 
 @fieldwise_init
@@ -81,64 +79,6 @@ struct Cvt[src_dt: DType, dst_dt: DType, width: Int](CastAtom):
     ):
         dst.store(
             coord[0, 0], src.load[width=Self.width](coord[0, 0]).cast[TD]()
-        )
-
-
-def _broadcast(values: Int, element_bytes: Int) -> OperandMap:
-    """Every value reads the one element at the lane's address."""
-    var fixed = BitLayout()
-    var n = 0
-    while (1 << n) < values:
-        fixed = fixed.put(INDEX_VALUE + n, 0)
-        n += 1
-    return {
-        AddressEncoding.BYTES,
-        fixed,
-        UInt64(element_bytes - 1),
-        element_bytes,
-    }
-
-
-@fieldwise_init
-struct Fma[dt: DType, width: Int](MmaAtom):
-    """A 1 x `width` x 1 multiply-accumulate: one A element times `width`
-    adjacent B elements, added into `width` adjacent accumulators."""
-
-    comptime shape_values = ParameterList.Of[1, Self.width, 1]().values
-    comptime AsyncEngine = Synchronous
-    comptime a_dtype = Self.dt
-    comptime b_dtype = Self.dt
-    comptime c_dtype = Self.dt
-    comptime AEngine = Regs
-    comptime BEngine = Regs
-    comptime CEngine = Regs
-    # Every value multiplies the one A element.
-    comptime a_map = _broadcast(Self.width, size_of[Self.dt]())
-    comptime b_map = vector_map(Self.width, size_of[Self.dt]())
-    comptime c_map = vector_map(Self.width, size_of[Self.dt]())
-
-    def __call__[
-        TC: DType,
-        LC: TensorLayout,
-        EC: TensorEngine,
-        TA: DType,
-        LA: TensorLayout,
-        EA: TensorEngine,
-        TB: DType,
-        LB: TensorLayout,
-        EB: TensorEngine,
-    ](
-        self,
-        c: MutTileTensor[TC, LC, Engine=EC, ...],
-        a: ImmTileTensor[TA, LA, Engine=EA, ...],
-        b: ImmTileTensor[TB, LB, Engine=EB, ...],
-    ):
-        var x = a.load[width=1](coord[0, 0]).cast[TC]()
-        var y = b.load[width=Self.width](coord[0, 0]).cast[TC]()
-        c.store(
-            coord[0, 0],
-            c.load[width=Self.width](coord[0, 0])
-            + SIMD[TC, Self.width](x[0]) * y,
         )
 
 
@@ -201,16 +141,15 @@ def test_cast_atom() raises:
 
 
 def mma_kernel(output: Out):
-    # A is padded to 16 bytes so B and C stay aligned for 4-wide loads.
-    var a = OwnedGPUTensor[.float32, .shared](row_major[1, 4]())
-    var b = OwnedGPUTensor[.float32, .shared](row_major[1, 4]())
-    var c = OwnedGPUTensor[.float32, .shared](row_major[1, 4]())
+    var a = OwnedGPUTensor[.float32, .local](row_major[1, 1]())
+    var b = OwnedGPUTensor[.float32, .local](row_major[1, 4]())
+    var c = OwnedGPUTensor[.float32, .local](row_major[1, 4]())
     TileTensor(a)[0, 0] = 2.0
     for j in range(4):
         TileTensor(b)[0, j] = Float32(j)
         TileTensor(c)[0, j] = Float32(10 * j)
 
-    Fma[DType.float32, 4]()(TileTensor(c), TileTensor(a), TileTensor(b))
+    Fma4()(TileTensor(c), TileTensor(a), TileTensor(b))
     for j in range(4):
         output.unsafe_store(j, TileTensor(c)[0, j][0])
 
@@ -226,7 +165,7 @@ def test_shapes() raises:
     comptime load = PointerLoad[DType.float32, 4].shape
     assert_equal(load.length, 1)
     assert_equal(load[0], 4)
-    comptime fma = Fma[DType.float32, 4].shape
+    comptime fma = Fma4.shape
     assert_equal(fma.length, 3)
     assert_equal(fma[0], 1)
     assert_equal(fma[1], 4)
@@ -237,16 +176,22 @@ def test_maps() raises:
     comptime load = PointerLoad[DType.float32, 4].mem_map
     # Value v is 4 v bytes past the lane's address; the lane is free but
     # must keep clear of the 16 bytes one access covers.
-    assert_equal(load.fixed(UInt64(3)), UInt64(12))
-    assert_equal(load.free(bits(INDEX_LANE, 5) | 3), bits(INDEX_LANE, 5))
+    assert_equal(load.extent(0), 4)
+    assert_equal(load.stride(0), 4)
+    assert_equal(load.extent(MODE_LANE), 1)
     assert_equal(load.avoid, UInt64(15))
     comptime pair = Cvt[DType.float32, DType.bfloat16, 2]
-    assert_equal(pair.dst_map.fixed(UInt64(1)), UInt64(2))
-    comptime fma = Fma[DType.float32, 4]
-    # A broadcasts: every value reads the same element, while C steps.
-    assert_equal(fma.a_map.fixed(UInt64(3)), UInt64(0))
-    assert_equal(fma.a_map.fixed.live(), UInt64(3))
-    assert_equal(fma.c_map.fixed(UInt64(2)), UInt64(8))
+    assert_equal(pair.dst_map.stride(0), 2)
+    comptime fma = Fma4
+    # Every value of A reads register 0, while value v of B or C is
+    # register v.
+    assert_equal(fma.a_map.encoding, AddressEncoding.REGISTERS)
+    assert_equal(fma.a_map.extent(0), 4)
+    assert_equal(fma.a_map.stride(0), 0)
+    assert_equal(fma.b_map.encoding, AddressEncoding.REGISTERS)
+    assert_equal(fma.b_map.stride(0), 1)
+    assert_equal(fma.c_map.encoding, AddressEncoding.REGISTERS)
+    assert_equal(fma.c_map.stride(0), 1)
 
 
 def main() raises:

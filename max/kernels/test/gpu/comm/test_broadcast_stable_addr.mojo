@@ -65,8 +65,8 @@ comptime test_gpu_counts = (2, 4)
 def _slot_over(mut slot: DeviceBuffer[.uint64]) -> StableAddr:
     return StableAddr(
         slot.unsafe_ptr()
-        .unsafe_bitcast[Pointer[NoneType, MutUntrackedOrigin]]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_bitcast[Pointer[NoneType, MutUnsafeUntrackedOrigin]]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
 
 
@@ -168,11 +168,11 @@ def stable_broadcast_test[
     comptime OutType = TileTensor[
         dtype, type_of(row_major(length)), MutAnyOrigin
     ]
-    var out_tiles = Array[OutType, ngpus](uninitialized=True)
-    for i in range(ngpus):
-        out_tiles[i] = TileTensor(
+    var out_tiles = Array[OutType, ngpus](
+        fill_with=lambda i {ref out_dev, imm}: TileTensor(
             out_dev[i], row_major(length)
         ).as_unsafe_any_origin()
+    )
 
     @__allow_legacy_any_origin_fields
     def run_and_check(alt: Bool) raises {imm}:

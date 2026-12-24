@@ -23,10 +23,14 @@ import pytest
 from laguna_spec_fixtures import build_decoder, stage_decoder, target_config
 from max import functional as F
 from max.nn.common_layers.kv_cache import PagedCacheValues
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.laguna_modulev3.laguna import LagunaTextModel
-from max.pipelines.lib import ModuleV3Outputs
 from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    TailOutputs,
+    rows_tensor,
+)
 from max.tensor import Tensor
 
 
@@ -35,16 +39,19 @@ class _ScoresTheLastTap(LagunaTextModel):
         self,
         tokens: Tensor,
         kv_by_type: dict[str, PagedCacheValues],
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         h, taps = self.run_layers(
             tokens, input_row_offsets, kv_by_type, taps=range(len(self.layers))
         )
         assert len(taps) == len(self.layers)
         assert taps[-1] is h
-        last = F.gather(taps[-1], input_row_offsets[1:] - 1, axis=0)
-        return ModuleV3Outputs(next_token_logits=self.logits(last))
+        # The head over the last tap, at the rows the host stages: the
+        # base graph's head over its own gathered rows.
+        return TailOutputs(
+            self.logits(F.gather(taps[-1], rows_tensor(logit_rows), axis=0))
+        )
 
 
 def test_scoring_the_last_tap_stages_the_base_graph() -> None:
@@ -57,16 +64,15 @@ def test_scoring_the_last_tap_stages_the_base_graph() -> None:
     assert stage_decoder(tapped) == base
 
 
-def test_variable_logits_build_only_for_a_verify() -> None:
+def test_verify_rows_build_only_for_a_verify() -> None:
     target_config(
         ModelOutputConfig(
-            return_logits=ReturnLogits.VARIABLE,
-            return_hidden_states=ReturnHiddenStates.SELECTED_LAYERS,
-            target_layer_ids=(1, 3),
+            logit_row_kind=LogitRows.VERIFY,
+            taps=(TapSpec((1, 3), rows=LogitRows.ALL),),
         )
     )
     with pytest.raises(NotImplementedError, match="speculative verify"):
-        target_config(ModelOutputConfig(return_logits=ReturnLogits.VARIABLE))
+        target_config(ModelOutputConfig(logit_row_kind=LogitRows.VERIFY))
 
 
 def test_a_tap_past_the_last_layer_is_refused() -> None:

@@ -46,12 +46,14 @@ def co_rank(
     var delta: Int
 
     while True:
-        if i > 0 and j < n and A[i - 1] > B[j]:
+        if i > 0 and j < n and A.unsafe_offset(i - 1)[] > B.unsafe_offset(j)[]:
             delta = ceildiv(i - i_low, 2)
             j_low = j
             j = j + delta
             i = i - delta
-        elif j > 0 and i < m and B[j - 1] >= A[i]:
+        elif (
+            j > 0 and i < m and B.unsafe_offset(j - 1)[] >= A.unsafe_offset(i)[]
+        ):
             delta = ceildiv(j - j_low, 2)
             i_low = i
             i = i + delta
@@ -98,12 +100,20 @@ def co_rank_circular(
         var j_cir = (B_S_start + j) % tile_size
         var j_m_1_cir = (B_S_start + j - 1) % tile_size
 
-        if i > 0 and j < n and A[i_m_1_cir] > B[j_cir]:
+        if (
+            i > 0
+            and j < n
+            and A.unsafe_offset(i_m_1_cir)[] > B.unsafe_offset(j_cir)[]
+        ):
             delta = (i - i_low + 1) >> 1  # ceil((i - i_low) / 2)
             j_low = j
             i = i - delta
             j = j + delta
-        elif j > 0 and i < m and B[j_m_1_cir] >= A[i_cir]:
+        elif (
+            j > 0
+            and i < m
+            and B.unsafe_offset(j_m_1_cir)[] >= A.unsafe_offset(i_cir)[]
+        ):
             delta = (j - j_low + 1) >> 1
             i_low = i
             i = i + delta
@@ -143,35 +153,35 @@ def merge_sequential_circular(
     while i < m and j < n:
         var i_cir = (A_S_start + i) % tile_size
         var j_cir = (B_S_start + j) % tile_size
-        if A[i_cir] <= B[j_cir]:
-            C[k] = A[i_cir]
+        if A.unsafe_offset(i_cir)[] <= B.unsafe_offset(j_cir)[]:
+            C.unsafe_offset(k)[] = A.unsafe_offset(i_cir)[]
             k += 1
             i += 1
         else:
-            C[k] = B[j_cir]
+            C.unsafe_offset(k)[] = B.unsafe_offset(j_cir)[]
             k += 1
             j += 1
 
     if i == m:  # done with A[], handle remaining B[]
         while j < n:
             var j_cir = (B_S_start + j) % tile_size
-            C[k] = B[j_cir]
+            C.unsafe_offset(k)[] = B.unsafe_offset(j_cir)[]
             k += 1
             j += 1
     else:  # done with B[], handle remaining A[]
         while i < m:
             var i_cir = (A_S_start + i) % tile_size
-            C[k] = A[i_cir]
+            C.unsafe_offset(k)[] = A.unsafe_offset(i_cir)[]
             k += 1
             i += 1
 
 
 def merge_circular_buffer_kernel(
-    A: ImmPointer[Int32, ImmUntrackedOrigin],
+    A: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
     m_dev: Int32,
-    B: ImmPointer[Int32, ImmUntrackedOrigin],
+    B: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
     n_dev: Int32,
-    C: MutPointer[Int32, MutUntrackedOrigin],
+    C: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     tile_size_dev: Int32,
 ):
     """Figures 13.16, 13.18, 13.19, 13.20: Circular buffer merge kernel.
@@ -207,13 +217,13 @@ def merge_circular_buffer_kernel(
     var C_next = min((block_idx.x + 1) * ceildiv(m + n, grid_size), m + n)
 
     if thread_idx.x == 0:
-        A_S[0] = Int32(co_rank(C_curr, A, m, B, n))
-        A_S[1] = Int32(co_rank(C_next, A, m, B, n))
+        A_S[] = Int32(co_rank(C_curr, A, m, B, n))
+        A_S.unsafe_offset(1)[] = Int32(co_rank(C_next, A, m, B, n))
 
     barrier()
 
-    var A_curr = A_S[0]
-    var A_next = A_S[1]
+    var A_curr = A_S[]
+    var A_next = A_S.unsafe_offset(1)[]
     var B_curr = C_curr - Int(A_curr)
     var B_next = C_next - Int(A_next)
 
@@ -243,10 +253,12 @@ def merge_circular_buffer_kernel(
                 i + thread_idx.x < A_length - A_consumed
                 and i + thread_idx.x < A_S_consumed
             ):
-                A_S[
+                A_S.unsafe_offset(
                     (A_S_start + (tile_size - A_S_consumed) + i + thread_idx.x)
                     % tile_size
-                ] = A[Int(A_curr) + A_consumed + i + thread_idx.x]
+                )[] = A.unsafe_offset(
+                    Int(A_curr) + A_consumed + i + thread_idx.x
+                )[]
 
         # Loading B_S_consumed elements into B_S
         for i in range(0, B_S_consumed, 128):  # blockDim.x = 128
@@ -254,10 +266,10 @@ def merge_circular_buffer_kernel(
                 i + thread_idx.x < B_length - B_consumed
                 and i + thread_idx.x < B_S_consumed
             ):
-                B_S[
+                B_S.unsafe_offset(
                     (B_S_start + (tile_size - B_S_consumed) + i + thread_idx.x)
                     % tile_size
-                ] = B[B_curr + B_consumed + i + thread_idx.x]
+                )[] = B.unsafe_offset(B_curr + B_consumed + i + thread_idx.x)[]
 
         barrier()
 
@@ -351,22 +363,22 @@ def cpu_merge(
     var k = 0
 
     while i < m and j < n:
-        if A[i] <= B[j]:
-            C[k] = A[i]
+        if A.unsafe_offset(i)[] <= B.unsafe_offset(j)[]:
+            C.unsafe_offset(k)[] = A.unsafe_offset(i)[]
             k += 1
             i += 1
         else:
-            C[k] = B[j]
+            C.unsafe_offset(k)[] = B.unsafe_offset(j)[]
             k += 1
             j += 1
 
     while i < m:
-        C[k] = A[i]
+        C.unsafe_offset(k)[] = A.unsafe_offset(i)[]
         k += 1
         i += 1
 
     while j < n:
-        C[k] = B[j]
+        C.unsafe_offset(k)[] = B.unsafe_offset(j)[]
         k += 1
         j += 1
 

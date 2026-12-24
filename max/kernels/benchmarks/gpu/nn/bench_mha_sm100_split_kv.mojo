@@ -159,7 +159,7 @@ def run[
         meta = MHADecodeDispatchMetadata(batch, seq_len, meta_p, num_keys)
     var sinks_dev = ctx.enqueue_create_buffer[dtype](num_q_heads)
     sinks_dev.enqueue_fill(0.5)
-    var sinks: OptionalReg[ImmutTileTensor1D[dtype]] = None
+    var sinks: Optional[ImmutTileTensor1D[dtype]] = None
     comptime if swa:
         sinks = (
             TileTensor(sinks_dev, row_major(Int64(num_q_heads)))

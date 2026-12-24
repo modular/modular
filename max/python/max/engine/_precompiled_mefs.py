@@ -66,12 +66,20 @@ together, because that is far cheaper than compiling them one at a time, names
 the artifact itself with :meth:`MefStore.claim_export_artifact` and asks for it
 by that name with :meth:`MefStore.artifact`. The name is its whole identity, and
 asking for one nobody recorded raises like a missing graph does.
+
+A store built with :meth:`MefStore.for_cache` is neither half of a split. It
+serves processes on one machine that compile overlapping sets of graphs at the
+same time: each program compiles once, in the process that claims it first,
+and the others wait for that process and read its artifact. Such an artifact is
+named after its digest, so two graphs that compile to one program share it.
 """
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
+import os
 import re
 import threading
 from collections.abc import Callable, Iterable
@@ -81,6 +89,8 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from max.graph import Graph
+
+    from .api import CompiledModel
 
 _MANIFEST_NAME = "manifest.json"
 
@@ -368,6 +378,9 @@ class MefStore:
     # defaults.
     key: Callable[[Graph], str | None]
     verify_body: bool
+    # Whether the store reuses an artifact it holds and writes the ones it
+    # lacks (see `for_cache`), rather than only one or the other.
+    caching: bool = False
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _entries: dict[str, _Entry] = field(default_factory=dict)
     # Where each artifact actually lives, which is not derivable from the key
@@ -376,6 +389,8 @@ class MefStore:
     # Artifacts a caller names itself rather than through a graph (see
     # `claim_export_artifact`), and where each lives.
     _named: dict[str, Path] = field(default_factory=dict)
+    # A caching store's compiled artifacts, by digest (see `compile_cached`).
+    _compiled: dict[str, CompiledModel] = field(default_factory=dict)
 
     @classmethod
     def for_export(
@@ -499,6 +514,84 @@ class MefStore:
             _artifacts=artifacts,
             _named=named,
         )
+
+    @classmethod
+    def for_cache(cls, directory: str | Path) -> MefStore:
+        """Returns a store that reuses its artifacts and writes the ones it lacks.
+
+        Processes that share ``directory`` compile each program once: the
+        first to claim it compiles it while the others wait, then read it.
+        The processes must run on one machine, because they wait on a file
+        lock. Every session in a process gets the same compiled artifact for
+        a program, and initializing an artifact binds it to the session that
+        initializes it. So the store suits a process in virtual-device mode,
+        whose sessions never initialize one.
+
+        Args:
+            directory: Where the artifacts live. Created if it does not exist.
+
+        Returns:
+            The store to install as
+            :attr:`~max.engine.InferenceSession.default_mef_store`.
+        """
+        path = Path(directory)
+        path.mkdir(parents=True, exist_ok=True)
+        return cls(
+            directories=(path,),
+            exporting=False,
+            key=_default_key,
+            verify_body=False,
+            caching=True,
+        )
+
+    def compile_cached(
+        self,
+        digest: str,
+        *,
+        load: Callable[[Path], CompiledModel],
+        compile: Callable[[], CompiledModel],
+    ) -> CompiledModel:
+        """Returns the program ``digest`` names, compiled once across processes.
+
+        If no process sharing the directory has written the artifact, this
+        one compiles it and writes it while holding a file lock on it, so
+        every other process claiming it waits and then reads it. In this
+        process, every graph that compiles to the program gets one compiled
+        artifact.
+
+        Args:
+            digest: What the graph compiles to, as the compiler digests it.
+            load: Reads the artifact at the path it is given.
+            compile: Compiles the graph.
+
+        Returns:
+            The compiled artifact.
+
+        Raises:
+            ValueError: If this store was not built with :meth:`for_cache`.
+        """
+        if not self.caching:
+            raise ValueError("only a caching store compiles cached artifacts")
+        with self._lock:
+            compiled = self._compiled.get(digest)
+        if compiled is not None:
+            return compiled
+        name = hashlib.sha256(digest.encode()).hexdigest()
+        artifact = self.directories[0] / f"{name}.mef"
+        if not artifact.is_file():
+            # Closing the file releases the lock, as the process exiting does.
+            with (self.directories[0] / f"{name}.lock").open("w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                if not artifact.is_file():
+                    compiled = compile()
+                    # Renamed into place, so a reader never sees part of it.
+                    partial = artifact.with_name(f".{name}.{os.getpid()}")
+                    compiled.export_mef(partial)
+                    partial.replace(artifact)
+        if compiled is None:
+            compiled = load(artifact)
+        with self._lock:
+            return self._compiled.setdefault(digest, compiled)
 
     def claim_export(self, graph: Graph, *, digest: str) -> Path:
         """Records ``graph`` and returns the path to write its artifact to.

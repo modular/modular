@@ -71,12 +71,7 @@ def _shuffled(n: Int, seed: UInt64) -> List[Int]:
 
 def fill_row[
     dtype: DType
-](
-    ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    batch: Int,
-    n: Int,
-    fill: String,
-):
+](ptr: MutPointer[Scalar[dtype], _], batch: Int, n: Int, fill: String):
     """Writes the row pattern named by `fill` into a `[batch, n]` buffer.
 
     Every value written is an integer, so it is exact in both dtypes. `flat`
@@ -89,7 +84,7 @@ def fill_row[
         if fill == "distinct":
             var ids = _shuffled(n, UInt64(b) * 0x9E3779B97F4A7C15 + 1)
             for i in range(n):
-                ptr[b * n + i] = Scalar[dtype](Float64(ids[i]))
+                ptr.unsafe_offset(b * n + i)[] = Scalar[dtype](Float64(ids[i]))
             _ = ids^
             continue
         for i in range(n):
@@ -100,7 +95,7 @@ def fill_row[
                 v = (i // 37 + b) % 4
             else:
                 v = (i * 7 + b * 3) % 6
-            ptr[b * n + i] = Scalar[dtype](Float64(v))
+            ptr.unsafe_offset(b * n + i)[] = Scalar[dtype](Float64(v))
 
 
 def check_selection[

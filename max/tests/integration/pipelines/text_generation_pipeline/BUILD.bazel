@@ -20,6 +20,7 @@ modular_py_test(
     srcs = ["test_overlap_text_generation_pipeline.py"],
     deps = [
         "//max/python/max:tensor",
+        "//max/python/max/nn:core",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/kv_cache",
         "//max/python/max/pipelines/lib",
@@ -74,29 +75,6 @@ modular_py_test(
 )
 
 modular_py_test(
-    name = "test_empty_batches",
-    size = "large",
-    srcs = ["test_text_generation_pipeline_empty_batches.py"],
-    exec_properties = {
-        "test.resources:gpu-memory": "23",
-    },
-    gpu_constraints = ["//:has_gpu"],
-    tags = [
-        "gpu",
-        "manual",
-        "no-pydeps",  # TODO: Fix and re-enable
-        "no-sandbox",
-        "requires-network",
-    ],
-    deps = [
-        "//max/python/max/pipelines/lib",
-        "//max/python/max/pipelines/modeling",
-        requirement("numpy"),
-        requirement("pytest-asyncio"),
-    ],
-)
-
-modular_py_test(
     name = "test_generate_cpu",
     size = "large",
     srcs = ["test_generate_cpu.py"],
@@ -140,10 +118,12 @@ modular_py_test(
     tags = [
         "gpu",
         "no-sandbox",
+        "requires-device-graphs",
         "requires-network",
     ],
     deps = [
         "//max/python/max/driver",
+        "//max/python/max/dtype",
         "//max/python/max/pipelines/architectures",
         "//max/python/max/pipelines/architectures/llama3",
         "//max/python/max/pipelines/context",

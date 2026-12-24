@@ -236,6 +236,19 @@ def SupportConversionsTest : Pass<"mo-support-conversions-test", "ModuleOp"> {
   ];
 }
 
+def MaterializeSignalBuffers
+    : Pass<"mo-materialize-signal-buffers", "GraphOp"> {
+  let summary = "Supply signal buffers and an ordering chain to collectives";
+  let description = [{
+    Replaces each op that implements `MOSignalBufferOpInterface` with the
+    equivalent op that takes signal buffers and a chain. Creates one
+    `mo.signal_buffers.create` per graph, with one buffer for each device any
+    of these collectives runs on, and threads one chain through the
+    collectives in program order, so every device runs them in the same
+    order.
+  }];
+}
+
 def ValidateDevicesPass : Pass<"mo-validate-devices", "GraphOp"> {
   let summary = "Validates that each data type an op computes on can be "
                 "implemented on the target device.";
@@ -469,11 +482,11 @@ def DecomposeComposites
     : Pass<"mo-decompose-composites", "GraphOp"> {
   let summary = "Replace each composite no kernel implements with its parts.";
   let description = [{
-    Runs right before `mo-to-map`, after the patterns that fuse composites
-    with their neighbors. A composite that has no kernel registered for its
-    device becomes the ops it is made of, so the graph compiler fuses them and
-    generates its kernel. A composite a target implements, as plugins do for
-    rms_norm, keeps running that kernel.
+    Runs at the end of the MO pipeline, after the patterns that fuse
+    composites with their neighbors. A composite that has no kernel
+    registered for its device becomes the ops it is made of, so the graph
+    compiler fuses them and generates its kernel. A composite a target
+    implements, as plugins do for rms_norm, keeps running that kernel.
   }];
 
   let dependentDialects = [

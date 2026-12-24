@@ -21,7 +21,7 @@ from max.pipelines.lib.config.model_config import (
     _select_dtype_cast,
 )
 from max.pipelines.modeling.config_enums import supported_encoding_dtype
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from .model_config import MambaConfig
 
@@ -49,7 +49,7 @@ MAMBA_SAFETENSOR_MAPPING = {
 
 def convert_safetensor_state_dict(
     state_dict: dict[str, Weights],
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     pipeline_config: PipelineConfig,
     **unused_kwargs,
 ) -> dict[str, WeightData]:

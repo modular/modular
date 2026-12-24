@@ -1,0 +1,278 @@
+[
+ {
+  "name": "create_ticket_x2_run7",
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "create_ticket",
+     "description": "File an issue in the tracker.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "title": {
+        "type": "string"
+       },
+       "body": {
+        "type": "string"
+       },
+       "labels": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "priority": {
+        "type": "integer"
+       },
+       "draft": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "title",
+       "body",
+       "labels",
+       "priority",
+       "draft"
+      ]
+     }
+    }
+   }
+  ],
+  "reasoning": "The user wants to \"Run those 2 calls once more, identical to last time, as parallel tool calls.\" So we need to repeat the two create_ticket calls identical to before, in parallel. So we should output two function calls with same parameters.\n\nFirst call: title \"Login fails with \"invalid_grant\" after token refresh\", body as before, labels [\"auth\",\"bug\",\"p1\"], priority 1, draft false.\n\nSecond call: title \"Add retry with jitter to the token refresher\", body \"Back off 250ms * 2^n, cap 8s, jitter +/-20%.\", labels [\"auth\",\"enhancement\"], priority 3, draft true.\n\nWe need to output them as parallel tool calls. According to format, we wrap in <｜DSML｜function_calls> maybe? The system expects we output calls using the function name and parameters. Usually we do:\n\n```\n<｜DSML｜function_calls>\n<｜DSML｜invoke name=\"create_ticket\">\n<｜DSML｜parameter name=\"title\">...</｜DSML｜parameter>\n...\n</｜DSML｜invoke>\n<｜DSML｜invoke name=\"create_ticket\">\n...\n</｜DSML｜invoke>\n</｜DSML｜function_calls>\n```\n\nBut earlier they used just directly the function calls: e.g.,\n\n```\n",
+  "content": "</think>\n",
+  "calls": [
+   [
+    "create_ticket",
+    {
+     "title": "Login fails with \"invalid_grant\" after token refresh",
+     "body": "Steps:\n1. Sign in\n2. Wait 61 minutes\n3. Reload: 401 {\"error\": \"invalid_grant\"}",
+     "labels": [
+      "auth",
+      "bug",
+      "p1"
+     ],
+     "priority": 1,
+     "draft": false
+    }
+   ],
+   [
+    "create_ticket",
+    {
+     "title": "Add retry with jitter to the token refresher",
+     "body": "Back off 250ms * 2^n, cap 8s, jitter +/-20%.",
+     "labels": [
+      "auth",
+      "enhancement"
+     ],
+     "priority": 3,
+     "draft": true
+    }
+   ]
+  ]
+ },
+ {
+  "name": "sql_and_weather_run3",
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "run_sql",
+     "description": "Run a read-only SQL query against the analytics warehouse.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "query": {
+        "type": "string"
+       },
+       "params": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "timeout_s": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "query",
+       "params",
+       "timeout_s"
+      ]
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Get the forecast for a city.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "celsius",
+         "fahrenheit"
+        ]
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city",
+       "unit",
+       "days"
+      ]
+     }
+    }
+   }
+  ],
+  "reasoning": "The user wants to run the two calls again, identical to last time, as parallel tool calls. The previous calls were:\n\n- run_sql with query and params and timeout_s. The query: \"SELECT region, SUM(amount) AS total FROM orders WHERE created_at >= $1 AND status <> 'void' GROUP BY region ORDER BY total DESC\". params: [\"2026-10-01\"] (date presumably Q4 start). timeout_s: 12.5.\n\n- get_weather with city \"São Paulo\", unit \"fahrenheit\", days 3.\n\nWe need to call them again, identical. So we produce two tool calls with same parameters.\n\nWe must output in the proper format: \n\n```json\n{\n  \"tool_name\": \"run_sql\",\n  \"arguments\": {...}\n}\n```\n\nBut according to the system, we should output using the function calling format: \n\n`{ \"name\": \"run_sql\", \"arguments\": {...} }`? Actually the spec: we have functions namespace. In prior messages, they used:\n\n`\n",
+  "content": "</think>\n",
+  "calls": [
+   [
+    "run_sql",
+    {
+     "query": "SELECT region, SUM(amount) AS total FROM orders WHERE created_at >= $1 AND status <> 'void' GROUP BY region ORDER BY total DESC",
+     "params": [
+      "2026-10-01"
+     ],
+     "timeout_s": 12.5
+    }
+   ],
+   [
+    "get_weather",
+    {
+     "city": "São Paulo",
+     "unit": "fahrenheit",
+     "days": 3
+    }
+   ],
+   [
+    "run_sql",
+    {
+     "query": "...",
+     "params": [
+      "2026-10-01"
+     ],
+     "timeout_s": 12.5
+    }
+   ]
+  ]
+ },
+ {
+  "name": "flights_and_weather_run13",
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "search_flights",
+     "description": "Search for flights between two airports.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "origin": {
+        "type": "string"
+       },
+       "destination": {
+        "type": "string"
+       },
+       "date": {
+        "type": "string",
+        "description": "YYYY-MM-DD"
+       },
+       "passengers": {
+        "type": "integer"
+       },
+       "cabin": {
+        "type": "string",
+        "enum": [
+         "economy",
+         "premium",
+         "business"
+        ]
+       }
+      },
+      "required": [
+       "origin",
+       "destination",
+       "date",
+       "passengers",
+       "cabin"
+      ]
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Get the forecast for a city.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "celsius",
+         "fahrenheit"
+        ]
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city",
+       "unit",
+       "days"
+      ]
+     }
+    }
+   }
+  ],
+  "reasoning": "yo and back for two in premium, March 14 to 28, and the Tokyo forecast for the week.\"\n\nThe assistant's first tool calls:\n\n{\n\"name\": \"search_flights\",\n\"arguments\": {\"origin\": \"SFO\", \"destination\": \"Tokyo\", \"date\": \"2027-03-14\", \"passengers\": 2, \"cabin\": \"premium\"}\n}\n\nBut in the actual message shown, the assistant's call had \"destination\": \"NRT\"? Let's read the conversation.\n\nUser: \"Find flights SFO to Tokyo and back for two in premium, March 14 to 28, and the Tokyo forecast for the week.\"\n\nAssistant's tool calls:\n\nFirst call:\n\n{\n\"name\": \"search_flights\",\n\"arguments\": {\n\"origin\": \"SFO\",\n\"destination\": \"Tokyo\",\n\"date\": \"2027-03-14\",\n\"passengers\": 2,\n\"cabin\": \"premium\"\n}\n}\n\nBut in the assistant's message above (the one we saw), it shows:\n\n{\n  \"name\": \"search_flights\",\n  \"arguments\": {\n    \"origin\": \"SFO\",\n    \"destination\": \"NRT\",\n    \"date\": \"2027-03-14\",\n    \"passengers\": 2,\n    \"cabin\": \"premium\"\n  }\n}\n\nWait the initial assistant message (the one with \"Find flights...\")? Actually the conversation starts with user: \"Find flights SFO to Tokyo...\" Then the assistant output shows three calls. The first call: {\"name\":\"search_flights\",\"arguments\":{\"origin\":\"SFO\",\"destination\":\"Tokyo\",\"date\":\"2027-03-14\",\"passengers\":2,\"cabin\":\"premium\"}}. The second: origin \"NRT\"? Actually the second call: {\"name\":\"search_flights\",\"arguments\":{\"origin\":\"NRT\",\"destination\":\"SFO\",\"date\":\"2027-03-28\",\"passengers\":2,\"cabin\":\"premium\"}}. The third: {\"name\":\"get_weather\",\"arguments\":{\"city\":\"Tokyo\",\"unit\":\"celsius\",\"days\":7}}.\n\nBut in the \"tool calls\" block we see after the assistant's first message, the JSON shows destination \"NRT\" for the first call? Actually the block we see in the conversation:\n\n```\nUser: Find flights SFO to Tokyo and back for two in premium, March 14 to 28, and the Tokyo forecast for the week.\nAssistant: \n{\n  \"name\": \"search_flights\",\n  \"arguments\": {\n    \"origin\": \"SFO\",\n    \"destination\": \"Tokyo\",\n    \"date\": \"2027-03-14\",\n    \"passengers\": 2,\n    \"cabin\": \"premium\"\n  }\n}",
+  "content": "But later we see the actual tool calls executed? Actually the user message: \"Make exactly the same tool calls again, verbatim.\" So we need to repeat the same tool calls as before. The previous tool calls were three calls: search_flights SFO to Tokyo (but destination maybe \"Tokyo\"? but the tool expects an airport code; maybe we should use \"TYO\" or \"NRT\"? However the previous calls used \"Tokyo\" as destination string, which may be accepted, but the tool schema says destination is string, not necessarily code. The initial calls used \"Tokyo\". The second call used \"NRT\". Actually let's re-express: In the assistant's first tool calls (the ones that were executed), the first call had destination \"Tokyo\". The second had origin \"NRT\", destination \"SFO\". The third had city \"Tokyo\". So to repeat verbatim, we must produce the same arguments exactly as they were: For search_flights outbound: origin \"SFO\", destination \"Tokyo\", date \"2027-03-14\", passengers 2, cabin \"premium\". Return flight: origin \"NRT\", destination \"SFO\", date \"2027-03-28\", passengers 2, cabin \"premium\". Weather: city \"Tokyo\", unit \"celsius\", days 7.\n\nBut we need to ensure the date format is \"2027-03-14\"? The original call used \"2027-03-14\"? Actually the user said March 14 to 28. The assistant might have used 2025? Not sure. In the initial tool calls displayed, the date strings were \"2027-03-14\" and \"2027-03-28\". That seems plausible.\n\nThus we need to output the same three tool calls again. The instruction: \"Make exactly the same tool calls again, verbatim.\" So we need to output the tool calls exactly as before.\n\nThus produce three function calls with same arguments.\n\nWe need to output them in the proper format: a code block? The previous pattern: The assistant responded with the tool calls. Usually we output:\n\n</think>\n",
+  "calls": [
+   [
+    "search_flights",
+    {
+     "origin": "SFO",
+     "destination": "Tokyo",
+     "date": "2027-03-14",
+     "passengers": 2,
+     "cabin": "premium"
+    }
+   ],
+   [
+    "search_flights",
+    {
+     "origin": "NRT",
+     "destination": "SFO",
+     "date": "2027-03-28",
+     "passengers": 2,
+     "cabin": "premium"
+    }
+   ],
+   [
+    "get_weather",
+    {
+     "city": "Tokyo",
+     "unit": "celsius",
+     "days": 7
+    }
+   ]
+  ]
+ }
+]

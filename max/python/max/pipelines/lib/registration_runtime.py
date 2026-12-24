@@ -397,15 +397,6 @@ class DeploymentConfig:
         del runtime
         return self
 
-    def export_records(self, runtime: ModuleRuntime) -> Mapping[str, object]:
-        """Returns what an exporter records of the deployment, by name.
-
-        The serving pipeline model keeps them as its ``export_records``,
-        where an exporter reads them. The default records nothing.
-        """
-        del runtime
-        return {}
-
 
 class ExpertParallelDeploymentConfig(DeploymentConfig, abc.ABC):
     """A registered config whose decoder serves its experts across devices.
@@ -415,31 +406,10 @@ class ExpertParallelDeploymentConfig(DeploymentConfig, abc.ABC):
     result to :meth:`apply_runtime` as :attr:`ModuleRuntime.ep`.
     """
 
-    ep_dispatch_token_layout: ClassVar[str | None] = None
-    """How tokens reach the expert dispatch, when the decoder fixes it.
-    Registrations copy it onto the pipeline model. Exporters ask
-    :meth:`ep_dispatch_token_layout_for`, which returns it unless the
-    decoder's layout follows the backend."""
-
     expert_parallel_inputs: ClassVar[ExpertParallelInputs] = (
         ExpertParallelInputs()
     )
     """How the decoder's graph takes the exchange's buffers."""
-
-    @classmethod
-    def ep_dispatch_token_layout_for(cls, *, use_allreduce: bool) -> str | None:
-        """Returns how tokens reach the expert dispatch under a backend.
-
-        Exporters ask before any config is built, with the backend they
-        export for. The default is :attr:`ep_dispatch_token_layout` under
-        both backends; a decoder whose layout follows the backend overrides
-        this instead.
-
-        Args:
-            use_allreduce: Whether the export uses the allreduce backend.
-        """
-        del use_allreduce
-        return cls.ep_dispatch_token_layout
 
     @abc.abstractmethod
     def expert_parallel_config(self, runtime: ModuleRuntime) -> EPConfig:

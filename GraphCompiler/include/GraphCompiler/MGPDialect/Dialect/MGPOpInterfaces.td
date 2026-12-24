@@ -308,19 +308,23 @@ def MGP_HasDeviceOpInterface : OpInterface<"MGPHasDeviceOpInterface"> {
   ];
 }
 
-def MGP_HasRuntimeSlotOpInterface : OpInterface<"MGPHasRuntimeSlotOpInterface"> {
+def MGP_HasStateSlotOpInterface : OpInterface<"MGPHasStateSlotOpInterface"> {
   let description = [{
-    Interface for ops which access a device-specific runtime via an !mgp.context
-    slot index.
+    Interface for ops which access an !mgp.context state slot named by a
+    static slot index.
 
-    For ops involving both a 'host' and 'other' device, this provides the
-    'other' device runtime, matching `MGP_HasDeviceOpInterface`'s device.
+    For ops involving both a 'host' and 'other' device runtime, the slot holds
+    the 'other' device runtime, matching `MGP_HasDeviceOpInterface`'s device.
   }];
   let cppNamespace = "::M::MGP";
   let methods = [
     InterfaceMethod<
-      "Returns the runtime slot index used by the op.",
+      "Returns the slot index used by the op.",
       "uint64_t", "getSlot", (ins)
+    >,
+    InterfaceMethod<
+      "Sets the slot index used by the op.",
+      "void", "setSlot", (ins "uint64_t":$slot)
     >,
     InterfaceMethod<
       "Returns the !mgp.context used by the op.",

@@ -33,7 +33,8 @@ from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, WARP_SIZE, lane_id
 from std.testing import assert_equal, assert_true
 from std.utils import StaticTuple
 
-from max.gpu.host.compile import _compile_code, get_gpu_target
+from max.gpu.host.compile import _compile_code
+from max.gpu.host.info import MI355X
 
 from linalg.arch.amd.block_scaled_mma import (
     CDNA4F8F6F4MatrixFormat,
@@ -48,10 +49,10 @@ def _single_mfma_kernel[
     matrix_format: CDNA4F8F6F4MatrixFormat,
     accum_width: Int,
 ](
-    a_in: ImmPointer[UInt8, ImmUntrackedOrigin],
-    b_in: ImmPointer[UInt8, ImmUntrackedOrigin],
-    scales: ImmPointer[Int32, ImmUntrackedOrigin],
-    dst: MutPointer[Float32, MutUntrackedOrigin],
+    a_in: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    b_in: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    scales: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
+    dst: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     comptime fragment_width = matrix_format.simd_width()
     var lane = Int(lane_id())
@@ -61,7 +62,7 @@ def _single_mfma_kernel[
     var acc = SIMD[.float32, accum_width](0.0)
 
     cdna4_block_scaled_mfma[0, 0, matrix_format, matrix_format](
-        acc, a_frag, b_frag, scales[0], scales[1]
+        acc, a_frag, b_frag, scales[], scales.unsafe_offset(1)[]
     )
 
     dst.unsafe_store(lane * accum_width, acc)
@@ -100,7 +101,7 @@ def _assert_register_footprint[
     expected_vgprs: Int,
 ]() raises:
     comptime kernel = _single_mfma_kernel[matrix_format, accum_width]
-    var asm = _compile_code[kernel, target=get_gpu_target["gfx950"]()]().asm
+    var asm = _compile_code[kernel, target=MI355X]().asm
 
     var mfma = String("")
     var matches = 0

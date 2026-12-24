@@ -41,6 +41,7 @@ from max.tensor import Tensor
 
 from ..text_encoder.qwen3.qwen3 import Qwen3TextEncoderTransformer
 from ..transformer import Flux2Transformer2DModel
+from ..weight_adapters import convert_bfl_nvfp4
 
 
 class KleinTextEncodeModule(Module[..., Tensor]):
@@ -111,7 +112,7 @@ class DenoiseComputeModule(Module[..., Tensor]):
             [latent_image_ids, image_latent_ids], axis=1
         )
 
-        noise_pred = self.transformer(
+        noise_pred = convert_bfl_nvfp4(self.transformer)(
             latents_concat,
             encoder_hidden_states,
             timestep,

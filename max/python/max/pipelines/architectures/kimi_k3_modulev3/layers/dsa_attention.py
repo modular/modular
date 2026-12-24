@@ -69,11 +69,11 @@ from max.nn.quant_config import QuantConfig
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMesh, NamedMapping
 
-from ...deepseekV3_2.layers.sparse_mla import sparse_selection_width
 from ...deepseekV3_2_modulev3.layers.indexer import Indexer
 from ...deepseekV3_2_modulev3.layers.sparse_mla import (
     _sparse_prefill_head_count_supported,
 )
+from ...deepseekV3_2_modulev3.model_config import sparse_selection_width
 from .mla_attention import (
     _FUSED_MLA_GATE_ARCH,
     _KIMI_QKV_A_LAYERNORM_EPS,
@@ -154,6 +154,7 @@ class KimiK3DSAAttention(KimiK3MLAAttention):
         dcp_size: int = 1,
         dcp_interleave: int = 1,
         dcp_q_replicate: bool = True,
+        deterministic: bool = True,
     ) -> None:
         """Builds the gated DSA layer.
 
@@ -208,6 +209,9 @@ class KimiK3DSAAttention(KimiK3MLAAttention):
             dcp_q_replicate: Whether every rank computes all its group's
                 query heads itself. Only ``True`` is implemented -- see
                 :meth:`_check_dcp`.
+            deterministic: Whether the indexer's selection returns the same
+                rows in the same columns on every launch. ``False`` lets
+                greedy decode vary run to run.
 
         Raises:
             ValueError: If the layer has no cache parameters to serve over, or
@@ -280,6 +284,7 @@ class KimiK3DSAAttention(KimiK3MLAAttention):
             # owns and scores only those, then the group merges the top-k.
             dcp_size=dcp_size,
             dcp_interleave=dcp_interleave,
+            deterministic=deterministic,
         )
 
     def _check_dcp(

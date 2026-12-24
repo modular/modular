@@ -16,6 +16,10 @@
   Slot-indexed depthwise causal conv1d over a ragged batch. Reads/writes a
   per-layer conv-state pool in place at slot ``cache_indices[batch_item]``;
   handles prefill and decode in one op.
+
+With the in-forward checkpoint operands (:mod:`.checkpoints`), either op also
+writes the window each requested row would have left after its first ``t``
+tokens into its checkpoint row, in the same launch.
 """
 
 from __future__ import annotations
@@ -24,7 +28,9 @@ from typing import cast
 
 import numpy as np
 from max.dtype import DType
-from max.graph import BufferValue, TensorType, TensorValue, ops
+from max.graph import BufferValue, Dim, TensorType, TensorValue, ops
+
+from .checkpoints import layer_checkpoint_operands
 
 
 def causal_conv1d_varlen_fwd(
@@ -39,6 +45,9 @@ def causal_conv1d_varlen_fwd(
     channels_last: bool = False,
     use_residual: bool = False,
     update_state: TensorValue | None = None,
+    checkpoint_tokens: TensorValue | None = None,
+    checkpoint_rows: TensorValue | None = None,
+    layer: TensorValue | None = None,
 ) -> TensorValue:
     """Applies a slot-indexed varlen causal depthwise conv1d.
 
@@ -77,6 +86,13 @@ def causal_conv1d_varlen_fwd(
             sequence's, as before the flag existed. A sequence with the flag
             false leaves its slot untouched, so the op reads the pool without
             advancing it. The output does not depend on the flag.
+        checkpoint_tokens: The int32 ``[batch, C]`` in-forward checkpoint
+            offsets, ``-1`` for none (:mod:`.checkpoints`). Comes with
+            ``checkpoint_rows`` and ``layer``.
+        checkpoint_rows: The uint32 ``[num_layers, batch, C]`` rows of
+            ``conv_states`` that take the checkpoints, read at ``layer``.
+        layer: The uint32 CPU scalar selecting the row of
+            ``checkpoint_rows``.
 
     Returns:
         The conv output with the same shape/layout as ``x``.
@@ -193,6 +209,13 @@ def causal_conv1d_varlen_fwd(
     device = x.device
 
     out_type = TensorType(x.dtype, x.shape, device)
+    checkpoints = layer_checkpoint_operands(
+        "causal_conv1d_varlen_fwd",
+        checkpoint_tokens,
+        checkpoint_rows,
+        layer,
+        Dim(0) if checkpoint_tokens is None else checkpoint_tokens.shape[0],
+    )
     if update_state is None:
         # An empty flag tensor means every sequence writes.
         update_state = ops.constant(
@@ -202,9 +225,12 @@ def causal_conv1d_varlen_fwd(
     # Operand order matches the builtin registration
     # ``CausalConv1DVarlenFwd.execute``: after the ``output`` operand,
     # ``x, weight, bias, conv_states (MutableInput), query_start_loc,
-    # cache_indices, has_initial_state, update_state``.
+    # cache_indices, has_initial_state, update_state``, then the checkpoint
+    # operands of ``CausalConv1DVarlenFwdCheckpoint``.
     results = ops.inplace_custom(
-        "causal_conv1d_varlen_fwd",
+        "causal_conv1d_varlen_fwd_checkpoint"
+        if checkpoints
+        else "causal_conv1d_varlen_fwd",
         device,
         [
             x,
@@ -215,6 +241,7 @@ def causal_conv1d_varlen_fwd(
             cache_indices,
             has_initial_state,
             update_state,
+            *checkpoints,
         ],
         [out_type],
         parameters={
@@ -239,6 +266,9 @@ def causal_conv1d_varlen_fwd_rows(
     activation: str = "silu",
     channels_last: bool = False,
     use_residual: bool = False,
+    checkpoint_tokens: TensorValue | None = None,
+    checkpoint_rows: TensorValue | None = None,
+    layer: TensorValue | None = None,
 ) -> TensorValue:
     """Applies the varlen causal depthwise conv1d for a mixed verify graph.
 
@@ -260,6 +290,10 @@ def causal_conv1d_varlen_fwd_rows(
         activation: As in :func:`causal_conv1d_varlen_fwd`.
         channels_last: As in :func:`causal_conv1d_varlen_fwd`.
         use_residual: As in :func:`causal_conv1d_varlen_fwd`.
+        checkpoint_tokens: As in :func:`causal_conv1d_varlen_fwd`; only a
+            prefill row takes checkpoints, inside its real tokens.
+        checkpoint_rows: As in :func:`causal_conv1d_varlen_fwd`.
+        layer: As in :func:`causal_conv1d_varlen_fwd`.
 
     Returns:
         The conv output with the same shape/layout as ``x``.
@@ -267,8 +301,17 @@ def causal_conv1d_varlen_fwd_rows(
     """
     device = x.device
     out_type = TensorType(x.dtype, x.shape, device)
-    results = ops.inplace_custom(
+    checkpoints = layer_checkpoint_operands(
         "causal_conv1d_varlen_fwd_rows",
+        checkpoint_tokens,
+        checkpoint_rows,
+        layer,
+        Dim(0) if checkpoint_tokens is None else checkpoint_tokens.shape[0],
+    )
+    results = ops.inplace_custom(
+        "causal_conv1d_varlen_fwd_rows_checkpoint"
+        if checkpoints
+        else "causal_conv1d_varlen_fwd_rows",
         device,
         [
             x,
@@ -280,6 +323,7 @@ def causal_conv1d_varlen_fwd_rows(
             has_initial_state,
             update_state,
             verify_width,
+            *checkpoints,
         ],
         [out_type],
         parameters={

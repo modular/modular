@@ -147,7 +147,7 @@ def _is_shape_index_listed[
         if (
             Int(
                 normalize_neg_index(
-                    indices[unsafe_offset=j * indices_stride], rank
+                    indices.unsafe_offset(j * indices_stride)[], rank
                 )
             )
             == position
@@ -166,14 +166,16 @@ def _check_shape_index[
     rank: Int,
 ):
     var index = Int(
-        normalize_neg_index(indices[unsafe_offset=j * indices_stride], rank)
+        normalize_neg_index(indices.unsafe_offset(j * indices_stride)[], rank)
     )
     assert (
         0 <= index < rank
     ), "Shape indices must be between [-r, r-1] where r is the rank they index."
     for k in range(j):
         assert index != Int(
-            normalize_neg_index(indices[unsafe_offset=k * indices_stride], rank)
+            normalize_neg_index(
+                indices.unsafe_offset(k * indices_stride)[], rank
+            )
         ), "Duplicate shape indices point to the same dimension."
 
 
@@ -208,7 +210,9 @@ def _count_listed_at_or_below[
     var equal = 0
     for j in range(num_indices):
         var index = Int(
-            normalize_neg_index(indices[unsafe_offset=j * indices_stride], rank)
+            normalize_neg_index(
+                indices.unsafe_offset(j * indices_stride)[], rank
+            )
         )
         if index < 0 or index > position:
             continue
@@ -217,7 +221,7 @@ def _count_listed_at_or_below[
             if (
                 Int(
                     normalize_neg_index(
-                        indices[unsafe_offset=k * indices_stride], rank
+                        indices.unsafe_offset(k * indices_stride)[], rank
                     )
                 )
                 == index
@@ -263,9 +267,9 @@ def _squeeze_shape[
         # Duplicate indices with asserts compiled out would overrun the output.
         if output_index >= final_rank:
             return
-        output[unsafe_offset=output_index * output_stride] = input[
-            unsafe_offset=input_index * input_stride
-        ]
+        output.unsafe_offset(
+            output_index * output_stride
+        )[] = input.unsafe_offset(input_index * input_stride)[]
         output_index += 1
 
 
@@ -300,9 +304,9 @@ def _unsqueeze_shape[
             # positions still get their 1, as in the GPU kernel.
             if input_index >= num_input_dims:
                 continue
-            dim = input[unsafe_offset=input_index * input_stride]
+            dim = input.unsafe_offset(input_index * input_stride)[]
             input_index += 1
-        output[unsafe_offset=output_index * output_stride] = dim
+        output.unsafe_offset(output_index * output_stride)[] = dim
 
 
 # Shape vectors hold a handful of entries, so each thread handles one position
@@ -316,11 +320,11 @@ comptime _SHAPE_BLOCK = 64
 def _squeeze_shape_kernel[
     dtype: DType, indices_type: DType
 ](
-    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     output_stride: Int32,
-    input: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
+    input: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
     input_stride: Int32,
-    indices: ImmPointer[Scalar[indices_type], ImmUntrackedOrigin],
+    indices: ImmPointer[Scalar[indices_type], ImmUnsafeUntrackedOrigin],
     indices_stride: Int32,
     num_input_dims: Int32,
     num_indices: Int32,
@@ -342,20 +346,20 @@ def _squeeze_shape_kernel[
     var out_pos = i - counts[0]
     if out_pos < 0 or out_pos >= rank - count:
         return
-    output[unsafe_offset=out_pos * Int(output_stride)] = input[
-        unsafe_offset=i * Int(input_stride)
-    ]
+    output.unsafe_offset(out_pos * Int(output_stride))[] = input.unsafe_offset(
+        i * Int(input_stride)
+    )[]
 
 
 @__name(t"mo_unsqueeze_shape_{dtype}_{indices_type}")
 def _unsqueeze_shape_kernel[
     dtype: DType, indices_type: DType
 ](
-    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     output_stride: Int32,
-    input: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
+    input: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
     input_stride: Int32,
-    indices: ImmPointer[Scalar[indices_type], ImmUntrackedOrigin],
+    indices: ImmPointer[Scalar[indices_type], ImmUnsafeUntrackedOrigin],
     indices_stride: Int32,
     num_input_dims: Int32,
     num_indices: Int32,
@@ -377,8 +381,8 @@ def _unsqueeze_shape_kernel[
         var in_pos = o - counts[0]
         if in_pos < 0 or in_pos >= Int(num_input_dims):
             return
-        dim = input[unsafe_offset=in_pos * Int(input_stride)]
-    output[unsafe_offset=o * Int(output_stride)] = dim
+        dim = input.unsafe_offset(in_pos * Int(input_stride))[]
+    output.unsafe_offset(o * Int(output_stride))[] = dim
 
 
 def squeeze_shape_gpu[
@@ -1951,7 +1955,7 @@ struct Split:
             TileTensor[
                 dtype,
                 Layout[shape_types=shape_types, stride_types=stride_types],
-                MutUntrackedOrigin,
+                MutUnsafeUntrackedOrigin,
             ],
             len(Outs),
         ]()

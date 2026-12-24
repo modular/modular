@@ -48,14 +48,18 @@ from _grammar_fill_harness import (
 )
 from _grammar_harness import MARKERS
 from max import _xgrammar as xgr
-from max.pipelines.architectures.gemma4.tool_parser import Gemma4ToolParser
+from max.pipelines.architectures.gemma4_modulev3.tool_parser import (
+    Gemma4ToolParser,
+)
 from max.pipelines.architectures.glm5_1_modulev3.tool_parser import (
     GlmToolParser,
 )
 from max.pipelines.architectures.inkling.tool_parser import (
     InklingToolParser,
 )
-from max.pipelines.architectures.kimik2_5.tool_parser import KimiToolParser
+from max.pipelines.architectures.kimik2_5_modulev3.tool_parser import (
+    KimiToolParser,
+)
 from max.pipelines.architectures.minimax_m2.tool_parser import (
     MinimaxM2ToolParser,
 )

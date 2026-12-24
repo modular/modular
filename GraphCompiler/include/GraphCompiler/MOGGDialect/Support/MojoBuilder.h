@@ -176,7 +176,7 @@ MojoValue MojoValueOps<Storage>::operator[](ArrayRef<MojoValue> values) const {
 
 template <typename Storage>
 MojoValue MojoValueOps<Storage>::pointerOffsetGet(size_t index) const {
-  return llvm::formatv("{}[unsafe_offset={}]", text, index).str();
+  return llvm::formatv("{}.unsafe_offset({})[]", text, index).str();
 }
 
 template <typename Storage>
@@ -429,7 +429,7 @@ public:
   MojoValue lambda(StringRef lambdaName, ArrayRef<NamedMojoDef> parameters,
                    ArrayRef<NamedMojoDef> arguments,
                    std::optional<MojoValue> returnType, LambdaInline inlineKind,
-                   bool isAsync, bool raises, llvm::StringRef captureConvention,
+                   bool raises, llvm::StringRef captureConvention,
                    std::function<void(const FunctionBody &)> &&lambdaBody);
 
   [[nodiscard]] MojoBuilder &try_(std::function<void()> &&tryBlock);

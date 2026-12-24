@@ -90,6 +90,14 @@ typedef intptr_t M_driver_native_handle_t;
  * describing the span a queue copy/set op should act on. Passed by pointer to
  * those ops. A view is non-owning: it does not free `memory`.
  *
+ * An op whose byte count is zero (`dst->size`, or `src->size` for a copy from
+ * the device) returns success without reading `memory` or `offset`, so such a
+ * view can have a null `memory`, as a zero-byte allocation does. The op still
+ * rejects a null view pointer and a bad `value_size`. It need not check the
+ * host pointer or the source view of a copy, so a zero-byte op may succeed
+ * where the same op with a non-zero size returns an error. A backend that
+ * cannot copy between devices returns its usual status, such as
+ * M_DRIVER_STATUS_UNSUPPORTED, from an inter-device copy of zero bytes too.
  */
 struct M_driver_memory_view {
   M_driver_memory_t memory; ///< The owning allocation handle.
@@ -156,6 +164,28 @@ typedef struct M_driver_dlpack_device {
 #define M_DRIVER_NUM_STANDARD_STATUS_CODES (21)
 
 #define M_DRIVER_STATUS_CUSTOM_CODES_BASE ((M_driver_status_t)(-65536))
+
+/*
+ * Argument checks, part of the Standard Status Protocol.
+ *
+ * Unless its description says otherwise, an entry point checks its arguments
+ * before it does any work:
+ * - A null handle returns the matching code: M_DRIVER_STATUS_BAD_DRIVER,
+ *   _BAD_DEVICE, _BAD_CONTEXT, _BAD_MEMORY, _BAD_QUEUE, _BAD_EVENT,
+ *   _BAD_FUNCTION, or _BAD_BUNDLE for a static or runtime bundle. A null event
+ *   list returns M_DRIVER_STATUS_BAD_EVENT, even when its count is zero. A null
+ *   M_driver_flag_t is the exception: it returns M_DRIVER_STATUS_INVALID_ARG,
+ *   as M_driver_flag.h says.
+ * - A null memory view, or a view with a null `memory` and a nonzero `size`,
+ *   returns M_DRIVER_STATUS_BAD_MEMORY. A zero-size view may have a null
+ *   `memory`; see M_driver_memory_view.
+ * - Any other null pointer the entry point needs, such as an out-parameter, a
+ *   host buffer, or a property name or value, returns
+ *   M_DRIVER_STATUS_INVALID_ARG.
+ * Freeing a null memory handle succeeds and does nothing. An entry point that
+ * the plugin does not implement may return M_DRIVER_STATUS_UNIMPLEMENTED or
+ * M_DRIVER_STATUS_UNSUPPORTED without checking its arguments.
+ */
 
 /**
  * Retrieve human-readable status message corresponding to a status code.

@@ -42,7 +42,7 @@ def test_prepack():
     unsafe_memset_zero(dst_ptr, n_padded * k_padded)
 
     for i in range(n * k):
-        src_ptr[i] = Float32(i)
+        src_ptr.unsafe_offset(i)[] = Float32(i)
 
     var src_tt = TileTensor(src_ptr, row_major(k, n))
     var dst_tt = TileTensor(dst_ptr, row_major(k_padded, n_padded))
@@ -255,7 +255,7 @@ def test_prepack():
 
     for i in range(k_padded):
         for j in range(n_padded):
-            print(dst_ptr[i * n_padded + j])
+            print(dst_ptr.unsafe_offset(i * n_padded + j)[])
 
 
 def main():

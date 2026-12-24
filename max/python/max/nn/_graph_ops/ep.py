@@ -1835,6 +1835,7 @@ def fused_silu_quantized(
     scales_offsets: TensorValue | None = None,
     max_padded_M: int = 0,
     activation: GatedActivation | None = None,
+    expert_ids: TensorValue | None = None,
 ) -> tuple[TensorValue, TensorValue]:
     """Applies a gated activation to EP tokens and quantizes the result.
 
@@ -1872,6 +1873,9 @@ def fused_silu_quantized(
         activation: The gated activation to apply: the ``fused_activation``
             of a ``GatedActivation`` and its parameters. Defaults to
             ``None``, which applies SiLU.
+        expert_ids: The int32 expert id of each group,
+            ``[n_local_experts]``, required for NVFP4. ``input_scales`` is
+            read by expert id. Defaults to ``None``.
 
     Returns:
         A tuple of the following tensors, where ``D`` is
@@ -1897,8 +1901,9 @@ def fused_silu_quantized(
         ValueError: If the host's accelerator API has no scale layout for
             the format.
         ValueError: If ``activation`` sets ``gated_activation_fn``.
-        AssertionError: If NVFP4 arrives without ``input_scales`` or
-            ``scales_offsets``.
+        ValueError: If ``expert_ids`` is not a rank 1 int32 tensor.
+        AssertionError: If NVFP4 arrives without ``input_scales``,
+            ``scales_offsets`` or ``expert_ids``.
     """
     if input.rank != 2:
         raise ValueError("input_tokens must be rank 2 tensor")
@@ -1915,11 +1920,22 @@ def fused_silu_quantized(
     if quant_config.is_nvfp4:
         op_name += ".nvfp4"
         hidden_size //= 2  # Two FP4 elements are packed into one uint8 element
-        assert scales_offsets is not None and input_scales is not None, (
-            "scales_offsets and input_scales must be provided when using NVFP4"
+        assert (
+            scales_offsets is not None
+            and input_scales is not None
+            and expert_ids is not None
+        ), (
+            "scales_offsets, input_scales and expert_ids must be provided"
+            " when using NVFP4"
         )
+        if expert_ids.dtype != DType.int32 or expert_ids.rank != 1:
+            raise ValueError(
+                "expert_ids must be a rank 1 int32 tensor, got"
+                f" {expert_ids.type}"
+            )
         input_vals.append(scales_offsets)
         input_vals.append(1.0 / input_scales.to(input.device))
+        input_vals.append(expert_ids)
 
         # Pad the scales tensor to satisfy the grouped matmul requirement.
         n_local_experts = row_offsets.shape[0] - 1

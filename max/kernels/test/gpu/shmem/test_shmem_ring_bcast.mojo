@@ -35,7 +35,7 @@ def ring_bcast[
     var peer = (mype + 1) % npes
 
     if mype == root:
-        psync[0] = 1
+        psync[] = 1
 
     shmem_signal_wait_until(psync, SHMEM_CMP_NE, 0)
 
@@ -46,7 +46,7 @@ def ring_bcast[
     shmem_fence()
     shmem_signal_op(psync, 1, SHMEM_SIGNAL_SET, peer)
 
-    psync[0] = 0
+    psync[] = 0
 
 
 def test_ring_bcast(ctx: SHMEMContext) raises:

@@ -59,7 +59,7 @@ from std.time import global_perf_counter_ns
 def slow_producer[
     dtype: DType,
 ](
-    act: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    act: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     length_dev: Int32,
     delay_dev: Int32,
 ):
@@ -84,16 +84,16 @@ def slow_producer[
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, length, stride):
-        act[i] = Scalar[dtype](2.0)
+        act.unsafe_offset(i)[] = Scalar[dtype](2.0)
 
 
 def handshake_producer[
     dtype: DType,
 ](
-    act: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    act: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     length_dev: Int32,
-    flag: MutPointer[Int32, MutUntrackedOrigin],
-    seen: MutPointer[Int32, MutUntrackedOrigin],
+    flag: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    seen: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     timeout_us: Int32,
 ):
     """Releases the dependent grid at entry, then holds `act` back until a
@@ -118,10 +118,10 @@ def handshake_producer[
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, length, stride):
-        act[i] = Scalar[dtype](2.0)
+        act.unsafe_offset(i)[] = Scalar[dtype](2.0)
 
 
-def flag_stub(flag: MutPointer[Int32, MutUntrackedOrigin]):
+def flag_stub(flag: MutPointer[Int32, MutUnsafeUntrackedOrigin]):
     """Marks itself resident before the PDL wait, then waits for its
     predecessor like any dependent."""
     if thread_idx.x == 0 and block_idx.x == 0:
@@ -132,8 +132,8 @@ def flag_stub(flag: MutPointer[Int32, MutUntrackedOrigin]):
 def consumer[
     dtype: DType,
 ](
-    src: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    src: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    dst: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     length_dev: Int32,
 ):
     """Waits for the GEMV grid, then copies its output backwards."""
@@ -143,7 +143,7 @@ def consumer[
     var stride = Int(grid_dim.x * block_dim.x)
     var inverse_tid = stride - tid
     for i in range(length - inverse_tid, -1, -stride):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 def run_case[

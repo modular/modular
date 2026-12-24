@@ -21,7 +21,7 @@ handling paths.
 from std.memory import ImmOpaquePointer
 from std.sys import align_of, size_of
 from std.sys.info import CompilationTarget
-from std.os import getenv
+from std.os import getenv, setenv, unsetenv
 from max._driver import Driver, copy, fill, set_memory
 from max.gpu.host.info import default_accelerator
 from max._driver.max_license.hal.context import Context
@@ -31,10 +31,18 @@ from max._driver.max_license.hal.device import (
 from max._driver.max_license.hal.queue import Queue
 from max._driver.max_license.hal.stream import Stream
 from max._driver.max_license.hal.event import Event, EVENT_FLAG_CPU_VISIBLE
+from max._driver.max_license.hal.extensions.peer_access import (
+    RawPluginPeerAccess,
+)
+from max._driver.max_license.hal.extensions.trace_capture import (
+    RawPluginTraceCapture,
+)
+from max._driver.max_license.hal.extensions.completion_flag import (
+    RawPluginCompletionFlag,
+)
 from max._driver.max_license.hal.extensions.traits import (
-    SupportsCompletionFlagV1,
-    SupportsPeerAccessV1,
-    SupportsTraceCaptureV1,
+    extension,
+    try_extension,
 )
 from max._driver.max_license.hal.kernel_args import DenseArgPacker
 from max.gpu.host._launch_args import _IdentityWrapper
@@ -139,6 +147,44 @@ def test_device_max_queues_per_context_unset() raises:
     assert_false(Bool(device[].max_queues_per_context()))
 
 
+def test_device_suballocation_properties() raises:
+    # The mock answers both only when MOCK_RUNTIME_SUBALLOCATION is set.
+    var driver = Driver.create(_get_plugin_spec())
+    var device = driver[].get_accelerator(Int64(0))
+    assert_false(device[].runtime_suballocation())
+    with assert_raises(contains="no allocation_alignment"):
+        _ = device[].allocation_alignment()
+    _ = setenv("MOCK_RUNTIME_SUBALLOCATION", "1")
+    assert_true(device[].runtime_suballocation())
+    assert_equal(device[].allocation_alignment(), 256)
+    _ = setenv("MOCK_RUNTIME_SUBALLOCATION", "0")
+    assert_false(device[].runtime_suballocation())
+    _ = unsetenv("MOCK_RUNTIME_SUBALLOCATION")
+
+
+def test_device_suballocation_property_errors() raises:
+    var driver = Driver.create(_get_plugin_spec())
+    var device = driver[].get_accelerator(Int64(0))
+    _ = setenv("MOCK_RUNTIME_SUBALLOCATION", "error")
+    with assert_raises(contains="runtime_suballocation"):
+        _ = device[].runtime_suballocation()
+    with assert_raises(contains="allocation_alignment"):
+        _ = device[].allocation_alignment()
+    _ = setenv("MOCK_RUNTIME_SUBALLOCATION", "1")
+    _ = setenv("MOCK_ALLOCATION_ALIGNMENT", "0")
+    with assert_raises(contains="not a power of two"):
+        _ = device[].allocation_alignment()
+    _ = setenv("MOCK_ALLOCATION_ALIGNMENT", "96")
+    with assert_raises(contains="not a power of two"):
+        _ = device[].allocation_alignment()
+    _ = setenv("MOCK_ALLOCATION_ALIGNMENT", "none")
+    assert_true(device[].runtime_suballocation())
+    with assert_raises(contains="no allocation_alignment"):
+        _ = device[].allocation_alignment()
+    _ = unsetenv("MOCK_ALLOCATION_ALIGNMENT")
+    _ = unsetenv("MOCK_RUNTIME_SUBALLOCATION")
+
+
 def test_invalid_device_id() raises:
     var driver = Driver.create(_get_plugin_spec())
     with assert_raises():
@@ -177,11 +223,11 @@ def test_memory_wrap_unwrap() raises:
 
 
 def _layout_kernel(
-    data: ImmPointer[Float32, ImmUntrackedOrigin],
+    data: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
     scale: Float32,
     n: Int64,
     flag: UInt8,
-    tail: MutPointer[Float32, MutUntrackedOrigin],
+    tail: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     pass
 
@@ -291,8 +337,8 @@ def test_dense_arg_packer_aligns_host_slots() raises:
 
 
 def _two_pointer_kernel(
-    a: ImmPointer[Float32, ImmUntrackedOrigin],
-    b: ImmPointer[Float32, ImmUntrackedOrigin],
+    a: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    b: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
 ):
     pass
 
@@ -633,15 +679,15 @@ def test_unified_copy_pinned() raises:
     var in_ptr = ctx[].memory_get_host_address[MutAnyOrigin](pinned_in)
     var out_ptr = ctx[].memory_get_host_address[MutAnyOrigin](pinned_out)
     for i in range(n):
-        in_ptr[unsafe_offset=i] = UInt8(i + 3)
-        out_ptr[unsafe_offset=i] = UInt8(0)
+        in_ptr.unsafe_offset(i)[] = UInt8(i + 3)
+        out_ptr.unsafe_offset(i)[] = UInt8(0)
 
     # pinned -> device -> pinned through the queue.
     queue.copy(dst=dev, src=pinned_in)
     queue.copy(dst=pinned_out, src=dev)
     queue.synchronize()
     for i in range(n):
-        assert_equal(out_ptr[unsafe_offset=i], UInt8(i + 3))
+        assert_equal(out_ptr.unsafe_offset(i)[], UInt8(i + 3))
 
     # pinned -> pinned is purely host-side and cannot be enqueued...
     with assert_raises(contains="cannot be enqueued"):
@@ -649,10 +695,10 @@ def test_unified_copy_pinned() raises:
 
     # ...but the synchronous free `copy` performs it as a memcpy.
     for i in range(n):
-        out_ptr[unsafe_offset=i] = UInt8(0)
+        out_ptr.unsafe_offset(i)[] = UInt8(0)
     copy(dst=pinned_out, src=pinned_in)
     for i in range(n):
-        assert_equal(out_ptr[unsafe_offset=i], UInt8(i + 3))
+        assert_equal(out_ptr.unsafe_offset(i)[], UInt8(i + 3))
 
     ctx[].free_host_pinned(pinned_in^)
     ctx[].free_host_pinned(pinned_out^)
@@ -674,13 +720,13 @@ def test_unified_copy_free_function_pinned_device() raises:
     var in_ptr = ctx[].memory_get_host_address[MutAnyOrigin](pinned_in)
     var out_ptr = ctx[].memory_get_host_address[MutAnyOrigin](pinned_out)
     for i in range(n):
-        in_ptr[unsafe_offset=i] = UInt8(200 - i)
-        out_ptr[unsafe_offset=i] = UInt8(0)
+        in_ptr.unsafe_offset(i)[] = UInt8(200 - i)
+        out_ptr.unsafe_offset(i)[] = UInt8(0)
 
     copy(dst=dev, src=pinned_in)
     copy(dst=pinned_out, src=dev)
     for i in range(n):
-        assert_equal(out_ptr[unsafe_offset=i], UInt8(200 - i))
+        assert_equal(out_ptr.unsafe_offset(i)[], UInt8(200 - i))
 
     ctx[].free_host_pinned(pinned_in^)
     ctx[].free_host_pinned(pinned_out^)
@@ -814,15 +860,15 @@ def test_unified_copy_pinned_cross_device() raises:
     var in_ptr = ctx0[].memory_get_host_address[MutAnyOrigin](pinned_in)
     var out_ptr = ctx0[].memory_get_host_address[MutAnyOrigin](pinned_out)
     for i in range(n):
-        in_ptr[unsafe_offset=i] = UInt8(100 + i)
-        out_ptr[unsafe_offset=i] = UInt8(0)
+        in_ptr.unsafe_offset(i)[] = UInt8(100 + i)
+        out_ptr.unsafe_offset(i)[] = UInt8(0)
 
     # pinned (device 0) -> device (device 1): H2D on device 1's context.
     copy(dst=dev, src=pinned_in)
     # device (device 1) -> pinned (device 0): D2H on device 1's context.
     copy(dst=pinned_out, src=dev)
     for i in range(n):
-        assert_equal(out_ptr[unsafe_offset=i], UInt8(100 + i))
+        assert_equal(out_ptr.unsafe_offset(i)[], UInt8(100 + i))
 
     ctx0[].free_host_pinned(pinned_in^)
     ctx0[].free_host_pinned(pinned_out^)
@@ -850,8 +896,8 @@ def test_unified_copy_pinned_cross_device_on_queue() raises:
     var in_ptr = ctx0[].memory_get_host_address[MutAnyOrigin](pinned_in)
     var out_ptr = ctx0[].memory_get_host_address[MutAnyOrigin](pinned_out)
     for i in range(n):
-        in_ptr[unsafe_offset=i] = UInt8(50 + i)
-        out_ptr[unsafe_offset=i] = UInt8(0)
+        in_ptr.unsafe_offset(i)[] = UInt8(50 + i)
+        out_ptr.unsafe_offset(i)[] = UInt8(0)
 
     # pinned(dev 0) -> dev(dev 1) -> pinned(dev 0), all on device 1's queue
     # (the device operand's device).
@@ -859,7 +905,7 @@ def test_unified_copy_pinned_cross_device_on_queue() raises:
     queue1.copy(dst=pinned_out, src=dev)
     queue1.synchronize()
     for i in range(n):
-        assert_equal(out_ptr[unsafe_offset=i], UInt8(50 + i))
+        assert_equal(out_ptr.unsafe_offset(i)[], UInt8(50 + i))
 
     ctx0[].free_host_pinned(pinned_in^)
     ctx0[].free_host_pinned(pinned_out^)
@@ -876,17 +922,47 @@ def test_peer_access_mock() raises:
     var dev0 = driver[].get_accelerator(Int64(0))
     var dev1 = driver[].get_accelerator(Int64(1))
     comptime Ext = type_of(dev0[].extensions())
-    comptime if conforms_to(Ext, SupportsPeerAccessV1):
+    comptime if Ext.has[RawPluginPeerAccess]():
         # The mock exports the peer group but has no peer-capable pair.
-        ref ext = dev0[].extensions()
+        assert_true(
+            Bool(try_extension[RawPluginPeerAccess](dev0[].extensions()))
+        )
+        var ext = extension[RawPluginPeerAccess](dev0[].extensions())
         var raw = dev0[].raw_driver()
-        assert_true(ext.supports_peer_access())
         assert_false(
             ext.can_access_peer(raw[], dev0[].handle(), dev1[].handle())
         )
+        assert_equal(
+            ext.peer_property["access"](
+                raw[], dev0[].handle(), dev1[].handle()
+            ),
+            0,
+        )
+        assert_equal(
+            ext.peer_property["native_atomics"](
+                raw[], dev0[].handle(), dev1[].handle()
+            ),
+            0,
+        )
+        assert_equal(
+            ext.peer_property["native_atomics"](
+                raw[], dev1[].handle(), dev0[].handle()
+            ),
+            0,
+        )
+        # `assert_raises` does not catch the typed `HALError`.
+        var self_raised = False
+        try:
+            _ = ext.peer_property["access"](
+                raw[], dev0[].handle(), dev0[].handle()
+            )
+        except e:
+            self_raised = True
+            assert_equal(e.status, STATUS_INVALID_ARG)
+            assert_true("query peer property" in e.message, e.message)
+        assert_true(self_raised, "a self pair was accepted")
         var ctx0 = dev0[].get_context()
         var ctx1 = dev1[].get_context()
-        # `assert_raises` does not catch the typed `HALError`.
         var enable_raised = False
         try:
             ext.enable_peer_access(raw[], ctx0[].handle(), ctx1[].handle())
@@ -905,8 +981,10 @@ def test_completion_flag_absent() raises:
     var driver = Driver.create(_get_plugin_spec())
     var dev = driver[].get_accelerator(Int64(0))
     comptime Ext = type_of(dev[].extensions())
-    comptime if conforms_to(Ext, SupportsCompletionFlagV1):
-        assert_false(Bool(dev[].extensions().completion_flag()))
+    comptime if Ext.has[RawPluginCompletionFlag]():
+        assert_false(
+            Bool(try_extension[RawPluginCompletionFlag](dev[].extensions()))
+        )
     else:
         print("extension set has no completion flags; nothing to load")
 
@@ -915,16 +993,15 @@ def test_trace_capture_mock() raises:
     var driver = Driver.create(_get_plugin_spec())
     var dev0 = driver[].get_accelerator(Int64(0))
     comptime Ext = type_of(dev0[].extensions())
-    comptime if conforms_to(Ext, SupportsTraceCaptureV1):
+    comptime if Ext.has[RawPluginTraceCapture]():
         # The mock exports the capture group but refuses every capture.
-        ref ext = dev0[].extensions()
+        var ext = extension[RawPluginTraceCapture](dev0[].extensions())
         var raw = dev0[].raw_driver()
-        assert_true(ext.supports_trace_capture())
         var ctx0 = dev0[].get_context()
         # `assert_raises` does not catch the typed `HALError`.
         var start_raised = False
         try:
-            ext.start_trace_capture(raw[], ctx0[].handle(), "mock.gputrace")
+            ext.start_capture(raw[], ctx0[].handle(), "mock.gputrace")
         except e:
             start_raised = True
             assert_equal(e.status, STATUS_UNSUPPORTED)
@@ -932,7 +1009,7 @@ def test_trace_capture_mock() raises:
         assert_true(start_raised)
         var stop_raised = False
         try:
-            ext.stop_trace_capture(raw[], ctx0[].handle())
+            ext.stop_capture(raw[], ctx0[].handle())
         except e:
             stop_raised = True
             assert_equal(e.status, STATUS_INVALID_ARG)
@@ -954,6 +1031,8 @@ def main() raises:
     test_driver_create()
     test_device_host_unified()
     test_device_max_queues_per_context_unset()
+    test_device_suballocation_properties()
+    test_device_suballocation_property_errors()
     test_invalid_device_id()
     test_context_create()
     test_invalid_device_error_message()

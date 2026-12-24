@@ -27,7 +27,7 @@ from max.pipelines.weights.hf_utils import (
     fetch_repo_file,
     is_commit_sha,
 )
-from transformers import AutoConfig, PretrainedConfig
+from transformers import AutoConfig, PreTrainedConfig
 
 logger = logging.getLogger("max.pipelines")
 
@@ -79,7 +79,7 @@ _no_generator_warned = False
 # load the same repo's config. Each worker process has its own independent
 # copy: under spawn it starts empty; under fork it is copied from the parent
 # at fork time and then diverges independently.
-_config_cache: dict[HuggingFaceRepo, PretrainedConfig] = {}
+_config_cache: dict[HuggingFaceRepo, PreTrainedConfig] = {}
 
 
 def load_raw_config_json(repo: HuggingFaceRepo) -> dict[str, Any]:
@@ -249,7 +249,7 @@ def _claiming_generators(
             )
 
 
-def _derive_config(repo: HuggingFaceRepo) -> PretrainedConfig | None:
+def _derive_config(repo: HuggingFaceRepo) -> PreTrainedConfig | None:
     """Derives a repo's config from its ``params.json``, when it ships none.
 
     Runs only for a repo that has no config file of any kind, which the raw
@@ -298,12 +298,12 @@ def _derive_config(repo: HuggingFaceRepo) -> PretrainedConfig | None:
     return None
 
 
-def load_huggingface_config(repo: HuggingFaceRepo) -> PretrainedConfig:
+def load_huggingface_config(repo: HuggingFaceRepo) -> PreTrainedConfig:
     """Load and cache the HuggingFace config for *repo*.
 
     Tries :func:`AutoConfig.from_pretrained` first (for transformers models),
     then falls back to loading the raw ``config.json`` and wrapping it in a
-    :class:`PretrainedConfig` for non-transformers models (such as diffusers
+    :class:`PreTrainedConfig` for non-transformers models (such as diffusers
     components). A repo that has neither raises that fallback's
     ``FileNotFoundError``, and only then is a config derived from the
     checkpoint's ``params.json`` (:func:`register_config_generator`): having no
@@ -349,14 +349,14 @@ def load_huggingface_config(repo: HuggingFaceRepo) -> PretrainedConfig:
         else:
             # Fallback for non-transformers models (e.g. diffusers
             # components): load the raw config.json and wrap it in a
-            # PretrainedConfig so callers get uniform attribute access.
+            # PreTrainedConfig so callers get uniform attribute access.
             # Re-raise if the config declares a model_type — that means it's a
             # real transformers architecture that just failed to load (wrong
             # trust_remote_code, network error, etc.) rather than a diffusers
             # component.
             if "model_type" in config_dict:
                 raise
-            result = PretrainedConfig.from_dict(config_dict)
+            result = PreTrainedConfig.from_dict(config_dict)
 
     _config_cache[repo] = result
     return result

@@ -1,0 +1,727 @@
+diff --git a/utils/bazel/MODULE.bazel b/utils/bazel/MODULE.bazel
+index dcf983b..c9f9acc 100644
+--- a/utils/bazel/MODULE.bazel
++++ b/utils/bazel/MODULE.bazel
+@@ -34,6 +34,13 @@ bazel_dep(name = "libpfm", version = "4.13.0", repo_name = "pfm")
+ bazel_dep(name = "vulkan_headers", version = "1.4.349")
+ bazel_dep(name = "xz", version = "5.4.5.bcr.9", repo_name = "llvm_xz")
+ 
++# Generates LLDB's Python bindings with --@llvm-project//lldb:enable_python.
++bazel_dep(name = "swig", version = "4.3.0.bcr.2")
++
++# swig asks for pcre2 10.43, whose BUILD file uses the native cc rules that
++# Bazel 9 removed.
++bazel_dep(name = "pcre2", version = "10.49")
++
+ bazel_dep(name = "emsdk", version = "6.0.2", dev_dependency = True)
+ bazel_dep(name = "llvm", version = "0.8.24", dev_dependency = True)
+ bazel_dep(name = "wolfd_bazel_compile_commands", version = "0.5.2", dev_dependency = True)
+diff --git a/utils/bazel/llvm-project-overlay/lldb/BUILD.bazel b/utils/bazel/llvm-project-overlay/lldb/BUILD.bazel
+index 418a5ca..cc52e86 100644
+--- a/utils/bazel/llvm-project-overlay/lldb/BUILD.bazel
++++ b/utils/bazel/llvm-project-overlay/lldb/BUILD.bazel
+@@ -4,13 +4,15 @@
+ 
+ load("@bazel_skylib//lib:selects.bzl", "selects")
+ load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
++load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+ load("@bazel_skylib//rules:expand_template.bzl", "expand_template")
+ load("@bazel_skylib//rules:run_binary.bzl", "run_binary")
+ load("@bazel_skylib//rules:write_file.bzl", "write_file")
+ load("@build_bazel_apple_support//rules:apple_genrule.bzl", "apple_genrule")
+ load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_import", "cc_library", "cc_shared_library", "objc_library")
+-load("@rules_python//python:defs.bzl", "py_binary")
++load("@rules_python//python:defs.bzl", "py_binary", "py_test")
+ load("//:vars.bzl", "LLVM_VERSION_MAJOR", "LLVM_VERSION_MINOR", "LLVM_VERSION_PATCH", "LLVM_VERSION_SUFFIX", "PACKAGE_VERSION")
++load("//lldb:headers_only.bzl", "cc_headers_only")
+ load("//lldb/source/Plugins:plugin_config.bzl", "DEFAULT_PLUGINS", "DEFAULT_SCRIPT_PLUGINS", "FALLBACK_PLUGINS", "OBJCPP_COPTS")
+ load("//llvm:dylib.bzl", "llvm_dylib_deps", "llvm_libxml2_exports")
+ load("//mlir:tblgen.bzl", "gentbl_cc_library", "td_library")
+@@ -89,6 +91,40 @@ config_setting(
+     flag_values = {":enable_github_bug_reporter": "true"},
+ )
+ 
++# Builds the Python script interpreter as liblldbPluginScriptInterpreterPython,
++# a plugin that liblldb loads from its own directory once it finds a Python
++# 3.8 or later at startup. Without one, lldb runs without scripting. Python
++# headers come from the rules_python toolchain, and the SWIG bindings from the
++# swig module.
++bool_flag(
++    name = "enable_python",
++    build_setting_default = False,
++)
++
++config_setting(
++    name = "python_enabled",
++    flag_values = {":enable_python": "true"},
++)
++
++# Where PythonReadline.h builds the readline module that the plugin gives
++# Python, on libedit's readline emulation.
++selects.config_setting_group(
++    name = "python_libedit_readline",
++    match_all = [
++        ":libedit_enabled_setting",
++        "@platforms//os:linux",
++    ],
++)
++
++# What a tool that links liblldb needs at runtime for Python scripting.
++_PYTHON_PLUGIN_DATA = select({
++    ":python_enabled": [
++        ":liblldbPluginScriptInterpreterPython.so",
++        ":python_package",
++    ],
++    "//conditions:default": [],
++})
++
+ _VERSION_SUBSTITUTIONS = {
+     "@LLDB_VERSION@": PACKAGE_VERSION,
+     "@LLDB_VERSION_MAJOR@": LLVM_VERSION_MAJOR,
+@@ -147,17 +183,11 @@ expand_template(
+         # TODO: curl support
+         "#cmakedefine01 LLVM_ENABLE_CURL": "#define LLVM_ENABLE_CURL 0",
+ 
+-        # TODO: python support
+-        # Note this substitution has to be defined before LLDB_ENABLE_PYTHON.
+-        # Otherwise it will get replaced to 0_LIMITED_API.
+-        "#cmakedefine01 LLDB_ENABLE_PYTHON_LIMITED_API": "#define LLDB_ENABLE_PYTHON_LIMITED_API 0",
+-        "#cmakedefine01 LLDB_ENABLE_PYTHON": "#define LLDB_ENABLE_PYTHON 0",
+         # Only enabled by default on Windows
+         "#cmakedefine01 LLDB_EMBED_PYTHON_HOME": "#define LLDB_EMBED_PYTHON_HOME 0",
+         # Only used if LLDB_EMBED_PYTHON_HOME is true
+         "#cmakedefine LLDB_PYTHON_HOME R\"(${LLDB_PYTHON_HOME})\"": "#define LLDB_PYTHON_HOME \"\"",
+         "#cmakedefine LLDB_PYTHON_RUNTIME_LIBRARY_BUILD_PATH R\"(${LLDB_PYTHON_RUNTIME_LIBRARY_BUILD_PATH})\"": "/* #undef LLDB_PYTHON_RUNTIME_LIBRARY_BUILD_PATH */",
+-        "#cmakedefine01 LLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS": "#define LLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS 0",
+ 
+         # Unsupported
+         "#cmakedefine01 CURSES_HAVE_NCURSES_CURSES_H": "#define CURSES_HAVE_NCURSES_CURSES_H 0",
+@@ -216,6 +246,19 @@ expand_template(
+         "//conditions:default": {
+             "#cmakedefine01 LLDB_ENABLE_LIBXML2": "#define LLDB_ENABLE_LIBXML2 0",
+         },
++    }) | select({
++        # LLDB_ENABLE_PYTHON_LIMITED_API must come before LLDB_ENABLE_PYTHON.
++        # Otherwise it will get replaced to 1_LIMITED_API.
++        ":python_enabled": {
++            "#cmakedefine01 LLDB_ENABLE_PYTHON_LIMITED_API": "#define LLDB_ENABLE_PYTHON_LIMITED_API 1",
++            "#cmakedefine01 LLDB_ENABLE_PYTHON": "#define LLDB_ENABLE_PYTHON 1",
++            "#cmakedefine01 LLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS": "#define LLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS 1",
++        },
++        "//conditions:default": {
++            "#cmakedefine01 LLDB_ENABLE_PYTHON_LIMITED_API": "#define LLDB_ENABLE_PYTHON_LIMITED_API 0",
++            "#cmakedefine01 LLDB_ENABLE_PYTHON": "#define LLDB_ENABLE_PYTHON 0",
++            "#cmakedefine01 LLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS": "#define LLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS 0",
++        },
+     }) | select({
+         ":curses_enabled": {
+             "#cmakedefine01 LLDB_ENABLE_CURSES": "#define LLDB_ENABLE_CURSES 1",
+@@ -274,6 +317,80 @@ run_binary(
+     tool = ":generate-sbapi-dwarf-enum",
+ )
+ 
++# Mirrors the swig invocation in bindings/python/CMakeLists.txt, with
++# LLDB_ENABLE_PYTHON_LIMITED_API, which drops -fastproxy and -olddefs.
++_SWIG_PYTHON_CMD = """
++SWIG_LIB=$$(dirname $(execpath @swig//:swig_swg)) \
++$(execpath @swig//:swig) \
++    -c++ -w361,362,509 -features autodoc {extra_flags} \
++    -I$$(dirname $(execpath include/lldb/lldb-public.h))/.. \
++    -I$$(dirname $(execpath :lldb-sbapi-dwarf-enums))/../.. \
++    -I$$(dirname $(execpath bindings/headers.swig)) \
++    -doxygen \
++    -I$$(dirname $(execpath bindings/python/python.swig)) \
++    -threads -python \
++    -outdir $$(dirname $(execpath bindings/python/lldb.py)) \
++    -o $(execpath bindings/python/LLDBWrapPython.cpp) \
++    $(execpath bindings/python/python.swig)
++"""
++
++genrule(
++    name = "lldb_python_swig",
++    srcs = glob([
++        "bindings/**/*.swig",
++        "bindings/interface/*.i",
++        "include/lldb/*.h",
++        "include/lldb/API/*.h",
++    ]) + [
++        ":lldb-sbapi-dwarf-enums",
++        "@swig//:lib_python",
++        "@swig//:swig_swg",
++    ],
++    outs = [
++        "bindings/python/LLDBWrapPython.cpp",
++        "bindings/python/lldb.py",
++    ],
++    cmd = select({
++        "@platforms//os:macos": _SWIG_PYTHON_CMD.format(extra_flags = "-D__APPLE__"),
++        "//conditions:default": _SWIG_PYTHON_CMD.format(extra_flags = ""),
++    }),
++    target_compatible_with = [":python_enabled"],
++    tools = ["@swig//:swig"],
++)
++
++# The Python plugin is loaded into a process that already has liblldb, and
++# through it LLVM, so it compiles against their headers and binds to their
++# code at load time. Linking them as well would give the process a second
++# copy, with its own globals and llvm::Error type IDs.
++cc_headers_only(
++    name = "PythonPluginHeaders",
++    target_compatible_with = [":python_enabled"],
++    deps = [
++        ":Headers",
++        "//llvm:Support",
++    ],
++)
++
++# The SWIG wrapper defines the bridge functions the Python script interpreter
++# calls, and PyInit__lldb. It includes the plugin's headers relative to
++# include/, as "../source/Plugins/...", so layering_check can't follow it.
++cc_library(
++    name = "PythonWrapper",
++    srcs = [":bindings/python/LLDBWrapPython.cpp"],
++    # SWIG passes the caller's string to SBError::SetErrorStringWithFormat as
++    # the format.
++    copts = ["-Wno-format-security"],
++    features = ["-layering_check"],
++    target_compatible_with = [":python_enabled"],
++    textual_hdrs = glob(["bindings/python/*.swig"]),
++    deps = [
++        ":PythonPluginHeaders",
++        "//lldb/source/Plugins:PluginScriptInterpreterPython",
++        "@rules_python//python/cc:current_py_cc_headers",
++    ],
++    alwayslink = True,
++)
++
+ cc_library(
+     name = "API",
+     srcs = glob([
+@@ -311,6 +428,11 @@ cc_library(
+             "//lldb/source/Plugins:PluginGitHubReporter",
+         ],
+         "//conditions:default": [],
++    }) + select({
++        ":python_enabled": [
++            "//lldb/source/Plugins:PluginOperatingSystemPython",
++        ],
++        "//conditions:default": [],
+     }) + select({
+         "@platforms//os:macos": [
+             "//lldb/source/Plugins:PluginProcessMacOSXKernel",
+@@ -446,18 +568,25 @@ cc_library(
+                 "source/Host/posix/*.cpp",
+             ],
+         ),
+-        "@platforms//os:macos": glob([
+-            "source/Host/macosx/*.cpp",
+-            "source/Host/macosx/cfcpp/*.cpp",
+-            "source/Host/macosx/cfcpp/*.h",
+-            "source/Host/posix/*.cpp",
+-        ]),
++        # Darwin has its own Python runtime loader.
++        "@platforms//os:macos": glob(
++            [
++                "source/Host/macosx/*.cpp",
++                "source/Host/macosx/cfcpp/*.cpp",
++                "source/Host/macosx/cfcpp/*.h",
++                "source/Host/posix/*.cpp",
++            ],
++            exclude = ["source/Host/posix/PythonRuntimeLoaderPosix.cpp"],
++        ),
+         "@platforms//os:windows": glob([
+             "source/Host/windows/*.cpp",
+         ]),
+     }) + select({
+         ":libedit_enabled": ["source/Host/common/Editline.cpp"],
+         "//conditions:default": [],
++    }) + select({
++        ":python_enabled": ["source/Host/common/PythonRuntimeLoader.cpp"],
++        "//conditions:default": [],
+     }),
+     hdrs = [":ConfigHeader"] + glob(
+         [
+@@ -787,6 +916,139 @@ genrule(
+     cmd_bat = "(for /f \"usebackq delims=\" %l in (\"$(SRCS)\") do @>>$(OUTS) echo _%l)",
+ )
+ 
++# The lldb Python package, as finish_swig_python in
++# bindings/python/CMakeLists.txt lays it out; keep the file lists in sync with
++# it. Mirrors LLDB_PYTHON_RELATIVE_LIBDIR in //lldb/source/Plugins.
++_PYTHON_PACKAGE_DIR = "python/lldb"
++
++_PYTHON_SUBPACKAGES = {
++    "formatters": [
++        "examples/summaries/cocoa/cache.py",
++        "examples/summaries/synth.py",
++        "examples/summaries/cocoa/metrics.py",
++        "examples/summaries/cocoa/attrib_fromdict.py",
++        "examples/summaries/cocoa/Logger.py",
++    ],
++    "formatters/cpp": [
++        "examples/synthetic/gnu_libstdcpp.py",
++        "examples/synthetic/libcxx.py",
++    ],
++    "plugins": [
++        "examples/python/templates/parsed_cmd.py",
++        "examples/python/templates/scripted_frame_provider.py",
++        "examples/python/templates/scripted_process.py",
++        "examples/python/templates/scripted_platform.py",
++        "examples/python/templates/operating_system.py",
++        "examples/python/templates/scripted_thread_plan.py",
++        "examples/python/templates/scripted_breakpoint.py",
++        "examples/python/templates/scripted_hook.py",
++        "examples/python/templates/scripted_stackframe_recognizer.py",
++        "examples/python/templates/scripted_command.py",
++        "examples/python/templates/scripted_string_summary.py",
++        "examples/python/templates/scripted_synthetic_children.py",
++    ],
++    "utils": [
++        "examples/python/in_call_stack.py",
++        "examples/python/symbolication.py",
++        "examples/python/delayed_enable.py",
++    ],
++}
++
++copy_file(
++    name = "python_package_init",
++    src = ":bindings/python/lldb.py",
++    out = _PYTHON_PACKAGE_DIR + "/__init__.py",
++    target_compatible_with = [":python_enabled"],
++)
++
++# The extension module that `import lldb` loads outside lldb. As in CMake's
++# dynamic mode, it is the plugin, which defines PyInit__lldb and loads liblldb.
++# A symlink keeps the plugin's relative search path for liblldb.
++copy_file(
++    name = "python_package_native_lldb",
++    src = ":liblldbPluginScriptInterpreterPython.so",
++    out = _PYTHON_PACKAGE_DIR + "/native/_lldb.so",
++    allow_symlink = True,
++    target_compatible_with = [":python_enabled"],
++)
++
++copy_file(
++    name = "python_package_embedded_interpreter",
++    src = "source/Interpreter/embedded_interpreter.py",
++    out = _PYTHON_PACKAGE_DIR + "/embedded_interpreter.py",
++    target_compatible_with = [":python_enabled"],
++)
++
++[
++    copy_file(
++        name = "python_package_{}_{}".format(pkg.replace("/", "_"), src.split("/")[-1][:-3]),
++        src = src,
++        out = "{}/{}/{}".format(_PYTHON_PACKAGE_DIR, pkg, src.split("/")[-1]),
++        target_compatible_with = [":python_enabled"],
++    )
++    for pkg, srcs in _PYTHON_SUBPACKAGES.items()
++    for src in srcs
++]
++
++# Same content as bindings/python/createPythonInit.py writes.
++[
++    write_file(
++        name = "python_package_{}_init".format(pkg.replace("/", "_")),
++        out = "{}/{}/__init__.py".format(_PYTHON_PACKAGE_DIR, pkg),
++        content = [
++            "__all__ = [{}]".format(", ".join(['"{}"'.format(src.split("/")[-1][:-3]) for src in srcs])),
++            "for x in __all__:",
++            "  __import__('lldb.{}.' + x)".format(pkg.replace("/", ".")),
++            "",
++            "def __lldb_init_module(debugger, internal_dict):",
++            "  import lldb",
++            "  for x in __all__:",
++            "    submodule = getattr(lldb.{}, x)".format(pkg.replace("/", ".")),
++            "    lldb_init = getattr(submodule, '__lldb_init_module', None)",
++            "    if lldb_init:",
++            "      lldb_init(debugger, internal_dict)",
++            "",
++        ],
++        target_compatible_with = [":python_enabled"],
++    )
++    for pkg, srcs in _PYTHON_SUBPACKAGES.items()
++]
++
++# Unlike the other subpackages, native holds only the _lldb extension. On
++# Linux the dynamic loader applies the plugin's search path for liblldb and
++# LLVM relative to the _lldb.so symlink, so this loads the plugin from its real
++# path first, and the import then finds it already loaded.
++write_file(
++    name = "python_package_native_init",
++    out = _PYTHON_PACKAGE_DIR + "/native/__init__.py",
++    content = [
++        "import ctypes",
++        "import os",
++        "",
++        "ctypes.CDLL(os.path.realpath(os.path.join(os.path.dirname(__file__), \"_lldb.so\")))",
++        "",
++    ],
++    target_compatible_with = [":python_enabled"],
++)
++
++filegroup(
++    name = "python_package",
++    srcs = [
++        ":python_package_embedded_interpreter",
++        ":python_package_init",
++        ":python_package_native_init",
++        ":python_package_native_lldb",
++    ] + [
++        ":python_package_{}_{}".format(pkg.replace("/", "_"), src.split("/")[-1][:-3])
++        for pkg, srcs in _PYTHON_SUBPACKAGES.items()
++        for src in srcs
++    ] + [
++        ":python_package_{}_init".format(pkg.replace("/", "_"))
++        for pkg in _PYTHON_SUBPACKAGES
++    ],
++    target_compatible_with = [":python_enabled"],
++)
++
+ cc_shared_library(
+     name = "lldb{}".format(PACKAGE_VERSION),
+     additional_linker_inputs = select({
+@@ -919,6 +1181,41 @@ cc_import(
+     shared_library = ":liblldb",
+ )
+ 
++# PluginManager loads plugins named liblldbPlugin<Name> from the directory
++# that holds liblldb and calls their lldb_initialize_<Name>. The .so suffix
++# is accepted on every platform.
++#
++# As in CMake's LLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS, the plugin links only
++# liblldb and the libraries it shares, which export the lldb and LLVM symbols
++# it uses (see :PythonPluginHeaders). Python symbols stay undefined until
++# liblldb loads a Python runtime, before the plugin.
++cc_binary(
++    name = "liblldbPluginScriptInterpreterPython.so",
++    linkopts = select(
++        {
++            "@platforms//os:freebsd": ["-Wl,--unresolved-symbols=ignore-all"],
++            "@platforms//os:linux": ["-Wl,--unresolved-symbols=ignore-all"],
++            "@platforms//os:macos": ["-Wl,-undefined,dynamic_lookup"],
++        },
++        no_match_error = "--@llvm-project//lldb:enable_python is not " +
++                         "supported on Windows, as in CMake's " +
++                         "LLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS",
++    ) + select({
++        ":python_libedit_readline": ["-ledit"],
++        "//conditions:default": [],
++    }),
++    dynamic_deps = liblldb_dynamic_deps() + llvm_dylib_deps() + select({
++        "//llvm:link_llvm_dylib_enabled": ["//clang:clangBasic"],
++        "//conditions:default": [],
++    }),
++    linkshared = True,
++    target_compatible_with = [":python_enabled"],
++    deps = [
++        ":PythonWrapper",
++        "//lldb/source/Plugins:PluginScriptInterpreterPython",
++    ] + liblldb_deps(),
++)
++
+ gentbl_cc_library(
+     name = "lldb_options_inc_gen",
+     strip_include_prefix = ".",
+@@ -942,6 +1239,7 @@ cc_binary(
+         "tools/driver/*.cpp",
+         "tools/driver/*.h",
+     ]),
++    data = _PYTHON_PLUGIN_DATA,
+     dynamic_deps = liblldb_dynamic_deps() + llvm_dylib_deps(),
+     deps = [
+         ":Headers",
+@@ -951,6 +1249,24 @@ cc_binary(
+     ] + liblldb_deps(),
+ )
+ 
++py_test(
++    name = "python_plugin_test",
++    srcs = ["python_plugin_test.py"],
++    args = [
++        "$(rootpath :lldb)",
++        "$(rootpath :python_package_init)",
++    ],
++    data = [
++        ":lldb",
++        ":python_package_init",
++    ],
++    # liblldb finds the plugin next to the file its runfiles link points to.
++    # Remote executors stage runfiles as copies, which leaves liblldb in a
++    # directory without the plugin.
++    tags = ["no-remote-exec"],
++    target_compatible_with = [":python_enabled"],
++)
++
+ cc_library(
+     name = "DebugServerCommonMacOSXHeaders",
+     hdrs = glob(["tools/debugserver/source/MacOSX/**/*.h"]),
+@@ -1198,6 +1514,7 @@ cc_binary(
+     additional_linker_inputs = [
+         ":lldb-dap-plist",
+     ],
++    data = _PYTHON_PLUGIN_DATA,
+     dynamic_deps = liblldb_dynamic_deps() + llvm_dylib_deps(),
+     includes = ["tools/lldb-dap"],
+     linkopts = select({
+diff --git a/utils/bazel/llvm-project-overlay/lldb/headers_only.bzl b/utils/bazel/llvm-project-overlay/lldb/headers_only.bzl
+new file mode 100644
+index 0000000..24bef28
+--- /dev/null
++++ b/utils/bazel/llvm-project-overlay/lldb/headers_only.bzl
+@@ -0,0 +1,23 @@
++"""Compiles against C++ libraries without linking them."""
++
++load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
++load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
++
++def _cc_headers_only_impl(ctx):
++    return [CcInfo(
++        compilation_context = cc_common.merge_compilation_contexts(
++            compilation_contexts = [dep[CcInfo].compilation_context for dep in ctx.attr.deps],
++        ),
++    )]
++
++cc_headers_only = rule(
++    implementation = _cc_headers_only_impl,
++    attrs = {
++        "deps": attr.label_list(providers = [CcInfo]),
++    },
++    doc = """Forwards the headers of `deps` and none of their libraries.
++
++A library that is loaded into a process which already has `deps` linked in
++depends on this instead, so the process keeps one copy of their code and
++state.""",
++)
+diff --git a/utils/bazel/llvm-project-overlay/lldb/python_plugin_test.py b/utils/bazel/llvm-project-overlay/lldb/python_plugin_test.py
+new file mode 100644
+index 0000000..b539e5e
+--- /dev/null
++++ b/utils/bazel/llvm-project-overlay/lldb/python_plugin_test.py
+@@ -0,0 +1,104 @@
++"""Checks that lldb loads its Python plugin and runs Python with it, and that
++Python can import the lldb package.
++
++lldb is pointed at the libpython of the interpreter running this test, so the
++test doesn't depend on a Python installed on the host.
++"""
++
++import os
++import subprocess
++import sys
++import unittest
++
++
++def find_libpython():
++    version = "{}.{}".format(*sys.version_info[:2])
++    lib_dir = os.path.join(sys.base_prefix, "lib")
++    for name in (
++        f"libpython{version}.dylib",
++        f"libpython{version}.so.1.0",
++        f"libpython{version}.so",
++    ):
++        path = os.path.join(lib_dir, name)
++        if os.path.exists(path):
++            return path
++    raise FileNotFoundError(f"no libpython{version} in {lib_dir}")
++
++
++class PythonPluginTest(unittest.TestCase):
++    def run_lldb(self, *commands):
++        env = {
++            "HOME": os.environ.get("TEST_TMPDIR", "/tmp"),
++            # Binds every symbol when the plugin loads, so a symbol that
++            # liblldb doesn't export fails here rather than at its first call.
++            "LD_BIND_NOW": "1",
++            "LLDB_PYTHON_LIBRARY": find_libpython(),
++            "PATH": os.environ.get("PATH", ""),
++            # The interpreter may be relocatable and unable to find its own
++            # standard library from libpython's location.
++            "PYTHONHOME": sys.base_prefix,
++        }
++        args = [LLDB, "--batch", "--no-lldbinit"]
++        for command in commands:
++            args += ["-o", command]
++        result = subprocess.run(
++            args, env=env, capture_output=True, text=True, timeout=120
++        )
++        output = result.stdout + result.stderr
++        self.assertEqual(result.returncode, 0, output)
++        self.assertNotIn("Python scripting is unavailable", output)
++        return output
++
++    def test_embedded_python_version(self):
++        output = self.run_lldb(
++            "script import sys; print('embedded', sys.version_info[:2])"
++        )
++        self.assertIn(f"embedded {tuple(sys.version_info[:2])}", output)
++
++    def test_lldb_module(self):
++        output = self.run_lldb(
++            "script import lldb; print('sbapi', lldb.SBDebugger.GetVersionString())"
++        )
++        self.assertIn("sbapi lldb version", output)
++
++    def test_python_command(self):
++        output = self.run_lldb(
++            "script exec(\"def hello(debugger, command, result, internal_dict):"
++            "\\n    result.AppendMessage('hello ' + command)\")",
++            "command script add -f hello hello",
++            "hello world",
++        )
++        self.assertIn("hello world", output)
++
++    def test_import_from_python(self):
++        code = (
++            "import lldb; d = lldb.SBDebugger.Create(); "
++            "print('imported', lldb.SBDebugger.GetVersionString()); "
++            "lldb.SBDebugger.Destroy(d)"
++        )
++        env = {
++            "HOME": os.environ.get("TEST_TMPDIR", "/tmp"),
++            "LD_BIND_NOW": "1",
++            "PATH": os.environ.get("PATH", ""),
++            "PYTHONHOME": sys.base_prefix,
++            "PYTHONPATH": PACKAGE_PARENT,
++        }
++        result = subprocess.run(
++            [sys.executable, "-c", code],
++            env=env,
++            capture_output=True,
++            text=True,
++            timeout=120,
++        )
++        output = result.stdout + result.stderr
++        self.assertEqual(result.returncode, 0, output)
++        self.assertIn("imported lldb version", output)
++
++
++if __name__ == "__main__":
++    LLDB = os.path.abspath(sys.argv.pop(1))
++    # The directory that holds the lldb package, from its __init__.py.
++    PACKAGE_PARENT = os.path.dirname(
++        os.path.dirname(os.path.abspath(sys.argv.pop(1)))
++    )
++    unittest.main()
+diff --git a/utils/bazel/llvm-project-overlay/lldb/source/Plugins/BUILD.bazel b/utils/bazel/llvm-project-overlay/lldb/source/Plugins/BUILD.bazel
+index 8f9be51..1d3ebe0 100644
+--- a/utils/bazel/llvm-project-overlay/lldb/source/Plugins/BUILD.bazel
++++ b/utils/bazel/llvm-project-overlay/lldb/source/Plugins/BUILD.bazel
+@@ -1875,55 +1875,45 @@ cc_library(
+     ],
+ )
+ 
+-# TODO: python support
+-# cc_library(
+-#     name = "PluginOperatingSystemPython",
+-#     srcs = glob(["OperatingSystem/Python/*.cpp"]),
+-#     hdrs = glob(["OperatingSystem/Python/*.h"]),
+-#     includes = [".."],
+-#     deps = [
+-#         "//lldb:Core",
+-#         "//lldb:Interpreter",
+-#         ":PluginProcessUtility",
+-#         "//lldb:Symbol",
+-#         "//lldb:Target",
+-#     ],
+-# )
+-# cc_library(
+-#     name = "PluginScriptInterpreterPythonInterfaces",
+-#     srcs = glob(["ScriptInterpreter/Python/Interfaces/*.cpp"]),
+-#     hdrs = glob(["ScriptInterpreter/Python/Interfaces/*.h"]),
+-#     includes = [".."],
+-#     deps = [
+-#         "//lldb:Core",
+-#         "//lldb:Host",
+-#         "//lldb:Interpreter",
+-#         "//lldb:Target",
+-#         "@rules_python//python/cc:current_py_cc_headers",
+-#         "@rules_python//python/cc:current_py_cc_libs",
+-#     ],
+-# )
+-# cc_library(
+-#     name = "PluginScriptInterpreterPython",
+-#     srcs = glob(["ScriptInterpreter/Python/*.cpp"]),
+-#     hdrs = glob(["ScriptInterpreter/Python/*.h"]),
+-#     local_defines = [
+-#         'LLDB_PYTHON_EXE_RELATIVE_PATH=\\"bin/python3\\"',
+-#         # Must be kept in sync with WORKSPACE python version
+-#         'LLDB_PYTHON_RELATIVE_LIBDIR=\\"lib/python3.11/site-packages\\"',
+-#     ],
+-#     includes = [".."],
+-#     deps = [
+-#         "//lldb:Breakpoint",
+-#         "//lldb:Core",
+-#         "//lldb:DataFormatters",
+-#         "//lldb:Host",
+-#         "//lldb:Interpreter",
+-#         ":PluginScriptInterpreterPython",
+-#         ":PluginScriptInterpreterPythonInterfaces",
+-#         "//lldb:Target",
+-#     ],
+-# )
++cc_library(
++    name = "PluginOperatingSystemPython",
++    srcs = glob(["OperatingSystem/Python/*.cpp"]),
++    hdrs = glob(["OperatingSystem/Python/*.h"]),
++    includes = [".."],
++    target_compatible_with = ["//lldb:python_enabled"],
++    deps = [
++        ":PluginProcessUtility",
++        "//lldb:Core",
++        "//lldb:Headers",
++        "//lldb:Interpreter",
++        "//lldb:Symbol",
++        "//lldb:Target",
++        "//lldb:Utility",
++        "//llvm:Support",
++    ],
++)
++
++# Interfaces/ and the interpreter include each other's headers, so they are
++# one library, as in CMake. It goes in //lldb:liblldbPluginScriptInterpreterPython
++# rather than liblldb, so it depends on headers only.
++cc_library(
++    name = "PluginScriptInterpreterPython",
++    srcs = glob(["ScriptInterpreter/Python/**/*.cpp"]),
++    hdrs = glob(["ScriptInterpreter/Python/**/*.h"]),
++    local_defines = [
++        'LLDB_PYTHON_EXE_RELATIVE_PATH=\\"bin/python3\\"',
++        # Relative to the parent of the directory that holds liblldb. Bazel
++        # puts the lldb Python package in the lldb package, next to liblldb.
++        'LLDB_PYTHON_RELATIVE_LIBDIR=\\"lldb/python\\"',
++    ],
++    includes = [".."],
++    target_compatible_with = ["//lldb:python_enabled"],
++    deps = [
++        "//lldb:PythonPluginHeaders",
++        "@rules_python//python/cc:current_py_cc_headers",
++    ],
++    alwayslink = True,
++)
+ 
+ # TODO: lua support
+ # cc_library(
+@@ -2525,7 +2515,7 @@ expand_template(
+     name = "plugins_config_template",
+     out = "Plugins.def.split.in",
+     substitutions = {
+-        "@LLDB_ENUM_PLUGINS@": "@LLDB_DEFAULT_PLUGINS@\n@LLDB_OPTIONAL_PLUGINS@\n@LLDB_FALLBACK_PLUGINS@",
++        "@LLDB_ENUM_PLUGINS@": "@LLDB_DEFAULT_PLUGINS@\n@LLDB_OPTIONAL_PLUGINS@\n@LLDB_PYTHON_PLUGINS@\n@LLDB_FALLBACK_PLUGINS@",
+     },
+     template = "Plugins.def.in",
+ )
+@@ -2563,6 +2553,13 @@ LLDB_PLUGIN(SymbolVendorMacOSX)
+         "//conditions:default": {
+             "@LLDB_OPTIONAL_PLUGINS@": "",
+         },
++    }) | select({
++        "//lldb:python_enabled": {
++            "@LLDB_PYTHON_PLUGINS@": "LLDB_PLUGIN(OperatingSystemPython)",
++        },
++        "//conditions:default": {
++            "@LLDB_PYTHON_PLUGINS@": "",
++        },
+     }),
+     template = ":plugins_config_template",
+ )

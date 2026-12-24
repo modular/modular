@@ -349,6 +349,50 @@ kgen.func @store_with_atomic(%p: !kgen.pointer<scalar<si32>>, %v: !kgen.scalar<s
   hlcf.return
 }
 
+// A bool is `i1` as a value and `i8` in memory.
+// CHECK-LABEL: @load_store_bool
+kgen.func @load_store_bool(%p: !kgen.pointer<scalar<bool>>, %v: !kgen.scalar<bool>) -> !kgen.scalar<bool> {
+  // CHECK: %[[BYTE:.*]] = llvm.zext %{{.*}} : i1 to i8
+  // CHECK: llvm.store %[[BYTE]], %{{.*}} : i8, !llvm.ptr
+  pop.store %v, %p : !kgen.pointer<scalar<bool>>
+  // CHECK: %[[LOADED:.*]] = llvm.load %{{.*}} range<i8, 0, 2> {{.*}}: !llvm.ptr -> i8
+  // CHECK: llvm.trunc %[[LOADED]] overflow<nuw> : i8 to i1
+  %0 = pop.load %p : !kgen.pointer<scalar<bool>>
+  hlcf.return %0 : !kgen.scalar<bool>
+}
+
+// CHECK-LABEL: @stack_allocation_bool
+kgen.func @stack_allocation_bool() -> !kgen.pointer<scalar<bool>> {
+  // CHECK: llvm.alloca %{{.*}} x i8
+  %0 = pop.stack_allocation 1 x scalar<bool>
+  hlcf.return %0 : !kgen.pointer<scalar<bool>>
+}
+
+// A bool vector is `vector<N x i1>` as a value and in memory, packed one bit
+// per element.
+// CHECK-LABEL: @load_store_bool_vector
+kgen.func @load_store_bool_vector(%p: !kgen.pointer<simd<4, bool>>, %v: !kgen.simd<4, bool>) -> !kgen.simd<4, bool> {
+  // CHECK: llvm.store %{{.*}}, %{{.*}} <alignment = 1> : vector<4xi1>, !llvm.ptr
+  pop.store %v, %p : !kgen.pointer<simd<4, bool>>
+  // CHECK: llvm.load %{{.*}} <alignment = 1> : !llvm.ptr -> vector<4xi1>
+  %0 = pop.load %p : !kgen.pointer<simd<4, bool>>
+  hlcf.return %0 : !kgen.simd<4, bool>
+}
+
+// CHECK-LABEL: @offset_bool_vector
+kgen.func @offset_bool_vector(%p: !kgen.pointer<simd<4, bool>>, %i: !kgen.scalar<index>) -> !kgen.pointer<simd<4, bool>> {
+  // CHECK: llvm.getelementptr inbounds %{{.*}}[{{.*}}] : (!llvm.ptr, i64) -> !llvm.ptr, vector<4xi1>
+  %0 = pop.offset %p[%i] : !kgen.pointer<simd<4, bool>>
+  hlcf.return %0 : !kgen.pointer<simd<4, bool>>
+}
+
+// CHECK-LABEL: @stack_allocation_bool_vector
+kgen.func @stack_allocation_bool_vector() -> !kgen.pointer<simd<16, bool>> {
+  // CHECK: llvm.alloca %{{.*}} x vector<16xi1> {alignment = 2 : i64}
+  %0 = pop.stack_allocation 1 x simd<16, bool>
+  hlcf.return %0 : !kgen.pointer<simd<16, bool>>
+}
+
 // CHECK-LABEL: @offset
 kgen.func @offset(%p: !kgen.pointer<scalar<f32>>, %i: !kgen.scalar<index>) -> !kgen.pointer<scalar<f32>> {
   // CHECK: llvm.getelementptr inbounds %{{.*}}[{{.*}}]
@@ -743,6 +787,17 @@ kgen.func @array_create_issue_4004() -> !pop.array<3, index> {
   hlcf.return %arry : !pop.array<3, index>
 }
 
+// CHECK-LABEL: @array_bool
+kgen.func @array_bool(%a: !kgen.scalar<bool>) -> !kgen.scalar<bool> {
+  // CHECK: %[[BYTE:.*]] = llvm.zext %{{.*}} : i1 to i8
+  // CHECK: %[[ARRAY:.*]] = llvm.insertvalue %[[BYTE]], %{{.*}}[0] : !llvm.array<1 x i8>
+  // CHECK: %[[ELEMENT:.*]] = llvm.extractvalue %[[ARRAY]][0] : !llvm.array<1 x i8>
+  // CHECK: llvm.trunc %[[ELEMENT]] overflow<nuw> : i8 to i1
+  %0 = pop.array.create [%a] : !pop.array<1, scalar<bool>>
+  %1 = pop.array.get %0[0] : !pop.array<1, scalar<bool>>
+  hlcf.return %1 : !kgen.scalar<bool>
+}
+
 // CHECK-LABEL: @array_repeat0
 kgen.func @array_repeat0(%a: i32, %b: i32) -> !pop.array<3, i32> {
   // CHECK: llvm.insertvalue %arg0, %{{.*}}[0]
@@ -775,6 +830,34 @@ kgen.func @call_void_intrinsic(%arg0: !kgen.scalar<si64>,
   pop.call_llvm_intrinsic "llvm.lifetime.start", (%arg0, %arg1) :
     (!kgen.scalar<si64>, !kgen.pointer<si8>) -> ()
   hlcf.return
+}
+
+// An intrinsic returns a bool field as `i1`. The struct holds it as `i8`.
+// CHECK-LABEL: @call_intrinsic_bool_field
+kgen.func @call_intrinsic_bool_field(%a: !kgen.scalar<ui32>, %b: !kgen.scalar<ui32>)
+    -> !kgen.struct<(scalar<ui32>, scalar<bool>)> {
+  // CHECK: %[[PAIR:.*]] = llvm.call_intrinsic "llvm.uadd.with.overflow"(%{{.*}}, %{{.*}}) : (i32, i32) -> !llvm.struct<(i32, i1)>
+  // CHECK: %[[UNDEF:.*]] = llvm.mlir.undef : !llvm.struct<(i32, i8)>
+  // CHECK: %[[SUM:.*]] = llvm.extractvalue %[[PAIR]][0] : !llvm.struct<(i32, i1)>
+  // CHECK: %[[R0:.*]] = llvm.insertvalue %[[SUM]], %[[UNDEF]][0] : !llvm.struct<(i32, i8)>
+  // CHECK: %[[OVERFLOW:.*]] = llvm.extractvalue %[[PAIR]][1] : !llvm.struct<(i32, i1)>
+  // CHECK: %[[FLAG:.*]] = llvm.zext %[[OVERFLOW]] : i1 to i8
+  // CHECK: llvm.insertvalue %[[FLAG]], %[[R0]][1] : !llvm.struct<(i32, i8)>
+  %0 = pop.call_llvm_intrinsic "llvm.uadd.with.overflow", (%a, %b) :
+    (!kgen.scalar<ui32>, !kgen.scalar<ui32>) -> !kgen.struct<(scalar<ui32>, scalar<bool>)>
+  hlcf.return %0 : !kgen.struct<(scalar<ui32>, scalar<bool>)>
+}
+
+// Inline assembly returns a bool field as `i1`. The struct holds it as `i8`.
+// CHECK-LABEL: @inline_asm_bool_field
+kgen.func @inline_asm_bool_field(%a: !kgen.scalar<si32>)
+    -> !kgen.struct<(scalar<si32>, scalar<bool>)> {
+  // CHECK: %[[PAIR:.*]] = llvm.inline_asm asm_dialect = att "pair", "=r,=b,r" %{{.*}} : (i32) -> !llvm.struct<(i32, i1)>
+  // CHECK: %[[FLAG:.*]] = llvm.extractvalue %[[PAIR]][1] : !llvm.struct<(i32, i1)>
+  // CHECK: llvm.zext %[[FLAG]] : i1 to i8
+  %0 = pop.inline_asm "pair", "=r,=b,r", (%a) :
+    (!kgen.scalar<si32>) -> !kgen.struct<(scalar<si32>, scalar<bool>)>
+  hlcf.return %0 : !kgen.struct<(scalar<si32>, scalar<bool>)>
 }
 
 // CHECK-LABEL: @parametric_inline_asm
@@ -835,16 +918,48 @@ kgen.func @atomic_cmpxchg(%ptr: !kgen.pointer<scalar<index>>,
   %4 = pop.atomic.cmpxchg %ptr, %cmp, %new acq_rel monotonic align 16 :
                     !kgen.pointer<scalar<index>>
 
+  // The alignment is that of the pointee, not that of the stack slot.
   %stack_ptr = pop.stack_allocation 1 x scalar<index> align 16 marked
-  // CHECK: llvm.cmpxchg {{.*}} monotonic monotonic <alignment = 16>
+  // CHECK: llvm.cmpxchg {{.*}} monotonic monotonic <alignment = 8>
   %5 = pop.atomic.cmpxchg %stack_ptr, %cmp, %new monotonic monotonic :
                     !kgen.pointer<scalar<index>>
 
-  // CHECK: llvm.cmpxchg weak {{.*}} monotonic monotonic <alignment = 16>
+  // CHECK: llvm.cmpxchg weak {{.*}} monotonic monotonic <alignment = 8>
   %6 = pop.atomic.cmpxchg weak %stack_ptr, %cmp, %new monotonic monotonic :
                     !kgen.pointer<scalar<index>>
 
   hlcf.return
+}
+
+// The alignment is that of the pointee, not that of the memory that holds the
+// pointer.
+// CHECK-LABEL: kgen.func @atomic_cmpxchg_loaded_ptr
+kgen.func @atomic_cmpxchg_loaded_ptr(%pp: !kgen.pointer<pointer<scalar<si32>>>,
+                                     %cmp: !kgen.scalar<si32>,
+                                     %new: !kgen.scalar<si32>) {
+  // CHECK: llvm.load {{.*}} <alignment = 8> : !llvm.ptr -> !llvm.ptr
+  // CHECK: llvm.cmpxchg {{.*}} monotonic monotonic <alignment = 4>
+  %ptr = pop.load %pp : !kgen.pointer<pointer<scalar<si32>>>
+  %0 = pop.atomic.cmpxchg %ptr, %cmp, %new monotonic monotonic :
+                    !kgen.pointer<scalar<si32>>
+  hlcf.return
+}
+
+// CHECK-LABEL: kgen.func @atomic_cmpxchg_result
+kgen.func @atomic_cmpxchg_result(%ptr: !kgen.pointer<scalar<si32>>,
+                                 %cmp: !kgen.scalar<si32>,
+                                 %new: !kgen.scalar<si32>)
+    -> !kgen.struct<(scalar<si32>, scalar<bool>)> {
+  // CHECK: %[[PAIR:.*]] = llvm.cmpxchg
+  // CHECK: %[[UNDEF:.*]] = llvm.mlir.undef : !llvm.struct<(i32, i8)>
+  // CHECK: %[[OLD:.*]] = llvm.extractvalue %[[PAIR]][0] : !llvm.struct<(i32, i1)>
+  // CHECK: %[[R0:.*]] = llvm.insertvalue %[[OLD]], %[[UNDEF]][0] : !llvm.struct<(i32, i8)>
+  // CHECK: %[[OK:.*]] = llvm.extractvalue %[[PAIR]][1] : !llvm.struct<(i32, i1)>
+  // CHECK: %[[FLAG:.*]] = llvm.zext %[[OK]] : i1 to i8
+  // CHECK: llvm.insertvalue %[[FLAG]], %[[R0]][1] : !llvm.struct<(i32, i8)>
+  %0 = pop.atomic.cmpxchg %ptr, %cmp, %new monotonic monotonic :
+                    !kgen.pointer<scalar<si32>>
+  hlcf.return %0 : !kgen.struct<(scalar<si32>, scalar<bool>)>
 }
 
 // CHECK-LABEL: kgen.func @atomic_rmw
@@ -854,7 +969,7 @@ kgen.func @atomic_rmw(%ptr0: !kgen.pointer<scalar<index>>,
                       %val1: !kgen.scalar<f32>,
                       %ptr2: !kgen.pointer<scalar<ui32>>,
                       %val2: !kgen.scalar<ui32>) {
-  // CHECK: llvm.atomicrmw add {{.*}} monotonic
+  // CHECK: llvm.atomicrmw add {{.*}} monotonic <alignment = 8>
   %0 = pop.atomic.rmw add(%ptr0, %val0) monotonic : !kgen.pointer<scalar<index>>
   // CHECK: llvm.atomicrmw sub {{.*}} monotonic
   %1 = pop.atomic.rmw sub(%ptr0, %val0) monotonic : !kgen.pointer<scalar<index>>

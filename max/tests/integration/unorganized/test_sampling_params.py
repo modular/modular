@@ -97,6 +97,28 @@ def test_sampling_params_from_input_and_generation_config_user_override() -> (
     assert sampling_params.frequency_penalty == 0.0  # class default
 
 
+def test_do_sample_false_is_greedy_unless_the_request_samples() -> None:
+    """A checkpoint with do_sample false defaults to greedy, and a request that
+    sets a temperature samples instead of inheriting a top_k of 1."""
+    defaults = SamplingParamsGenerationConfigDefaults(
+        do_sample=False, temperature=1.0, top_p=0.95
+    )
+
+    greedy = SamplingParams.from_input_and_generation_config(
+        SamplingParamsInput(), sampling_params_defaults=defaults
+    )
+    assert (greedy.temperature, greedy.top_k) == (0, 1)
+
+    sampled = SamplingParams.from_input_and_generation_config(
+        SamplingParamsInput(temperature=1.0), sampling_params_defaults=defaults
+    )
+    assert (sampled.temperature, sampled.top_k, sampled.top_p) == (
+        1.0,
+        -1,
+        0.95,
+    )
+
+
 def test_sampling_params_none_top_p_normalized_to_default() -> None:
     """Test that top_p=None is normalized to the default value (1.0).
 

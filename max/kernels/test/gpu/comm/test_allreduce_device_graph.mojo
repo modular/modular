@@ -54,11 +54,11 @@ comptime test_gpu_counts = (2, 4)
 
 def _source_of(
     mut buf: DeviceBuffer[dtype],
-) -> Pointer[NoneType, MutUntrackedOrigin]:
+) -> Pointer[NoneType, MutUnsafeUntrackedOrigin]:
     return (
         buf.unsafe_ptr()
         .unsafe_bitcast[NoneType]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
 
 
@@ -130,11 +130,12 @@ def device_graph_allreduce_test[
         # Every input, this device's included, is read through its slot. The
         # tiles are built here on the host; the slot is dereferenced only
         # inside the recorded kernels.
-        var in_tensors = Array[InType, ngpus](uninitialized=True)
-        for j in range(ngpus):
-            in_tensors[j] = stable_tile_tensor[dtype](
-                builder.get_stable(j), row_major(length)
+        def make_in_tensor(i: Int) raises {ref builder, imm} -> InType:
+            return stable_tile_tensor[dtype](
+                builder.get_stable(i), row_major(length)
             )
+
+        var in_tensors = Array[InType, ngpus](fill_with=make_in_tensor)
 
         allreduce[ngpus=ngpus](
             in_tensors,

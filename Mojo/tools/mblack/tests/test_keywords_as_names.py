@@ -24,8 +24,6 @@ KEYWORDS = [
     "and",
     "as",
     "assert",
-    "__async",
-    "__await",
     "break",
     "capturing",
     "class",
@@ -171,26 +169,10 @@ def test_keyword_after_declaration_keyword_attribute():
     assert_mojo_format(source, source)
 
 
-def test_async_await_keywords():
-    """`__async`/`__await` and the bare spellings are keywords."""
-    source = (
-        "__async def f() -> Int: return 1\n"
-        "__async def g() -> Int: return __await f()\n"
-        "async def h() -> Int: return await f()\n"
-    )
-    expected = (
-        "__async def f() -> Int:\n"
-        "    return 1\n"
-        "\n"
-        "\n"
-        "__async def g() -> Int:\n"
-        "    return __await f()\n"
-        "\n"
-        "\n"
-        "async def h() -> Int:\n"
-        "    return await f()\n"
-    )
-    assert_mojo_format(source, expected)
+def test_async_await_are_names():
+    """Bare `async` and `await` are ordinary identifiers."""
+    source = "def f():\n    var async = 1\n    var await = async\n"
+    assert_mojo_format(source, source)
 
 
 @pytest.mark.parametrize("kw", KEYWORDS)

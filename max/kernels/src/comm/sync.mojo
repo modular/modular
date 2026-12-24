@@ -32,7 +32,7 @@ from max.gpu import (
     thread_idx,
 )
 from max.gpu.primitives import warp
-from max.gpu.primitives.grid_controls import _SUPPORT_PDL_LAUNCH
+from max.gpu.primitives.grid_controls import _device_supports_pdl
 from max.gpu.sync import barrier, cp_async_bulk_wait_group, syncwarp
 from max.gpu.sync import named_barrier
 from std.sys._assembly import inlined_assembly
@@ -585,7 +585,7 @@ def _multi_gpu_barrier[
                     pass
 
     comptime if wait and (
-        is_start or need_fence or (sync_after_wait and _SUPPORT_PDL_LAUNCH)
+        is_start or need_fence or (sync_after_wait and _device_supports_pdl())
     ):
         comptime if named_barrier_threads > 0:
             named_barrier[Int32(named_barrier_threads)](Int32(named_barrier_id))

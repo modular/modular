@@ -51,15 +51,15 @@ from max.nn.kv_cache import (
     MLAKVCacheParams,
 )
 from max.nn.quant_config import QuantConfig
-from max.pipelines.architectures.deepseekV3.model_config import (
-    mla_kv_cache_quant_config,
-)
 from max.pipelines.architectures.deepseekV3_2_modulev3.layers.prefill_context_parallel import (
     PrefillContextParallelStep,
 )
 from max.pipelines.architectures.deepseekV3_2_modulev3.layers.sparse_mla import (
     QuantizedSparseLatentAttentionWithRope,
     tensor_parallel_sparse_latent_attention_with_rope,
+)
+from max.pipelines.architectures.deepseekV3_common.model_config import (
+    mla_kv_cache_quant_config,
 )
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.sharding import (

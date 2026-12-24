@@ -47,11 +47,11 @@ comptime FP8_LANE_BYTES = 32
 
 
 def block_scaled_matmul_fp8_ref(
-    a_ptr: ImmPointer[UInt8, ImmUntrackedOrigin],
-    b_ptr: ImmPointer[UInt8, ImmUntrackedOrigin],
-    a_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmUntrackedOrigin],
-    b_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmUntrackedOrigin],
-    c_ptr: MutPointer[Float32, MutUntrackedOrigin],
+    a_ptr: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    b_ptr: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    a_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmUnsafeUntrackedOrigin],
+    b_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmUnsafeUntrackedOrigin],
+    c_ptr: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     M_arg: Int32,
     N_arg: Int32,
     K_arg: Int32,
@@ -75,17 +75,20 @@ def block_scaled_matmul_fp8_ref(
 
     var accum = Float32(0)
     for ko in range(k_groups):
-        var a_scale = am_scales[ko].cast[.float32]()
-        var b_scale = bn_scales[ko].cast[.float32]()
+        var a_scale = am_scales.unsafe_offset(ko)[].cast[.float32]()
+        var b_scale = bn_scales.unsafe_offset(ko)[].cast[.float32]()
         # E8M0 scales are exact powers of two, so hoisting them is bit-exact.
         var part = Float32(0)
         for ki in range(MXFP8_SF_VECTOR_SIZE):
-            part += am[ki].cast[.float32]() * bn[ki].cast[.float32]()
+            part += (
+                am.unsafe_offset(ki)[].cast[.float32]()
+                * bn.unsafe_offset(ki)[].cast[.float32]()
+            )
         accum += part * a_scale * b_scale
         am = am.unsafe_offset(MXFP8_SF_VECTOR_SIZE)
         bn = bn.unsafe_offset(MXFP8_SF_VECTOR_SIZE)
 
-    c_ptr[m * N + n] = accum
+    c_ptr.unsafe_offset(m * N + n)[] = accum
 
 
 def _e4m3_byte(f: Float32) -> UInt8:

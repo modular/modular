@@ -22,6 +22,7 @@ accelerator the mesh names.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from functools import partial
 from types import SimpleNamespace
 from typing import cast
@@ -35,7 +36,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn._graph_ops import _is_sm10x_gpu
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.quant_config import QuantConfig
 from max.pipelines.architectures import register_all_models
 from max.pipelines.architectures.glm5_next import hybrid_layout
@@ -70,6 +71,9 @@ LAYER_TYPES = [
 ]
 NUM_KDA = LAYER_TYPES.count("linear_attention")
 NUM_SPARSE = LAYER_TYPES.count("deepseek_sparse_attention")
+# A second sparse layer, so the sparse layers' subgraph has two calls. The
+# graph is traced but not compiled: this config does not compile.
+SHARING_LAYER_TYPES = [*LAYER_TYPES, "deepseek_sparse_attention"]
 HIDDEN = 256
 HEADS = 4
 KDA_HEADS = 2
@@ -83,13 +87,13 @@ def _speculative() -> SpeculativeConfig:
     )
 
 
-def _kv_params() -> MultiKVCacheParams:
+def _kv_params(layer_types: Sequence[str]) -> MultiKVCacheParams:
     pipeline_config = Mock()
     pipeline_config.model.data_parallel_degree = 1
     pipeline_config.speculative = _speculative()
     params = hybrid_layout.construct_kv_params(
         huggingface_config=SimpleNamespace(
-            num_hidden_layers=len(LAYER_TYPES),
+            num_hidden_layers=len(layer_types),
             num_attention_heads=HEADS,
             kv_lora_rank=512,
             qk_rope_head_dim=0,
@@ -97,7 +101,7 @@ def _kv_params() -> MultiKVCacheParams:
             index_kpool=4,
             index_topk=64,
             num_nextn_predict_layers=1,
-            layer_types=LAYER_TYPES,
+            layer_types=list(layer_types),
             linear_attn_config={
                 "num_heads": KDA_HEADS,
                 "head_dim": HEAD_DIM,
@@ -114,12 +118,16 @@ def _kv_params() -> MultiKVCacheParams:
     return stamped
 
 
-def _config(kv_params: MultiKVCacheParams, mesh: DeviceMesh) -> Glm5NextConfig:
+def _config(
+    kv_params: MultiKVCacheParams,
+    mesh: DeviceMesh,
+    layer_types: Sequence[str],
+) -> Glm5NextConfig:
     """A GLM-5.3-Flash config small enough to trace the whole graph."""
-    num_layers = len(LAYER_TYPES)
+    num_layers = len(layer_types)
     all_layers = frozenset(range(num_layers + 1))
     sparse = {
-        i for i, kind in enumerate(LAYER_TYPES) if kind != "linear_attention"
+        i for i, kind in enumerate(layer_types) if kind != "linear_attention"
     }
     # The MTP layer at ``num_layers`` is sparse MLA too.
     attn_layers = frozenset({*sparse, num_layers})
@@ -161,7 +169,7 @@ def _config(kv_params: MultiKVCacheParams, mesh: DeviceMesh) -> Glm5NextConfig:
         index_n_heads=32,
         index_topk=64,
         indexer_types=["full"] * num_layers,
-        layer_types=list(LAYER_TYPES),
+        layer_types=list(layer_types),
         linear_num_heads=KDA_HEADS,
         linear_head_dim=HEAD_DIM,
         linear_conv_kernel_dim=4,
@@ -203,12 +211,12 @@ def _pipeline_config() -> PipelineConfig:
     )
 
 
-def _module() -> _SpecDecodeModule:
+def _module(layer_types: Sequence[str] = LAYER_TYPES) -> _SpecDecodeModule:
     """The fused module the pairing compiles, on one device."""
     register_all_models()
     mesh = DeviceMesh((Accelerator(),), (1,), ("tp",))
-    kv_params = _kv_params()
-    config = _config(kv_params, mesh)
+    kv_params = _kv_params(layer_types)
+    config = _config(kv_params, mesh, layer_types)
     with F.lazy(), default_dtype(DType.bfloat16), default_device(mesh):
         target = Glm5Next(config, kv_params)
         draft = Glm5NextMTP(config)
@@ -223,7 +231,9 @@ def _module() -> _SpecDecodeModule:
             include_signal_buffers=True,
             target_config=config,
             draft_config=config,
-            hidden_states=ReturnHiddenStates.ALL_NORMALIZED,
+            tap=TapSpec(
+                (-1,), final_norm=True, rows=LogitRows.ALL, per_device=True
+            ),
         ),
     )
 
@@ -233,14 +243,29 @@ def _graph_name_for_test() -> str:
     return _graph_name(_Pairing.from_pipeline_config(_pipeline_config()), "mtp")
 
 
-def _trace() -> str:
-    module = _module()
+def _trace(layer_types: Sequence[str] = LAYER_TYPES) -> str:
+    module = _module(layer_types)
     call = module.driver_call()
     return str(module.trace(*call.input_types, name=_graph_name_for_test()))
 
 
 def _symbol_count(graph: str, symbol: str) -> int:
     return len(re.findall(rf'symbol\s*=\s*"{re.escape(symbol)}"', graph))
+
+
+def _launch_count(graph: str, symbol: str) -> int:
+    """Counts ``symbol``'s ops once per call of the subgraph that holds them.
+
+    Layers of one kind share a subgraph, so its ops print once for all the
+    calls. The top-level graph has no caller and counts once.
+    """
+    total = 0
+    for name, body in re.findall(
+        r"mo\.graph @([\w.]+)(.*?)(?=mo\.graph @|\Z)", graph, re.DOTALL
+    ):
+        calls = len(re.findall(rf"mo\.call @{re.escape(name)}\b", graph))
+        total += _symbol_count(body, symbol) * max(calls, 1)
+    return total
 
 
 @pytest.fixture(scope="module")
@@ -287,25 +312,47 @@ def test_the_fused_graph_takes_its_inputs_named(fused: str) -> None:
     assert str(module.trace(named, name=_graph_name_for_test())) == fused
 
 
+def test_the_verify_shares_one_subgraph_per_layer_kind() -> None:
+    """Checks the verify calls one subgraph for each layer kind.
+
+    A mismatch in a call's operands traces another body, with a ``_1``
+    suffix, and inline layers trace none. Both keep the per-call op counts
+    the same.
+    """
+    graph = _trace(SHARING_LAYER_TYPES)
+    num_kda = SHARING_LAYER_TYPES.count("linear_attention")
+    calls = {
+        "glm5_next_linear_attention_dense_first": 1,
+        "glm5_next_linear_attention_moe": num_kda - 1,
+        "glm5_next_deepseek_sparse_attention_moe": (
+            SHARING_LAYER_TYPES.count("deepseek_sparse_attention")
+        ),
+    }
+    bodies = re.findall(r"mo\.graph @(\w+)", graph)
+    assert sorted(bodies) == sorted([*calls, _graph_name_for_test()])
+    for name, count in calls.items():
+        assert len(re.findall(rf"mo\.call @{name}\b", graph)) == count
+
+
 def test_each_kda_layer_projects_its_gates_in_one_op(fused: str) -> None:
     """Checks NVIDIA runs each KDA layer's two gate up-projections as one
     ``kda_gate_up``."""
     gate_ups = NUM_KDA if accelerator_api() == "cuda" else 0
-    assert _symbol_count(fused, "kda_gate_up") == gate_ups
+    assert _launch_count(fused, "kda_gate_up") == gate_ups
 
 
 def test_each_kda_layer_projects_its_input_in_one_op(fused: str) -> None:
     """Checks NVIDIA runs each KDA layer's six input projections as one
     ``glm5_next.kda_in_proj``."""
     in_projs = NUM_KDA if accelerator_api() == "cuda" else 0
-    assert _symbol_count(fused, "glm5_next.kda_in_proj") == in_projs
+    assert _launch_count(fused, "glm5_next.kda_in_proj") == in_projs
 
 
 def test_the_verify_records_every_kda_layer_into_the_ring(fused: str) -> None:
-    assert _symbol_count(fused, _ring()) == NUM_KDA
-    assert _symbol_count(fused, "kda_decode") == 0
+    assert _launch_count(fused, _ring()) == NUM_KDA
+    assert _launch_count(fused, "kda_decode") == 0
     # One launch per device folds every layer.
-    assert _symbol_count(fused, _fold()) == 1
+    assert _launch_count(fused, _fold()) == 1
 
 
 @pytest.mark.parametrize("servable", [True, False])
@@ -319,37 +366,37 @@ def test_only_a_draft_free_verify_takes_kda_chunk(
         lambda head_dim, gate_mode, pool_dtype: servable,
     )
     graph = _trace()
-    assert _symbol_count(graph, "kda_chunk") == (NUM_KDA if servable else 0)
-    assert _symbol_count(graph, _ring()) == NUM_KDA
-    assert _symbol_count(graph, "kda_decode") == 0
+    assert _launch_count(graph, "kda_chunk") == (NUM_KDA if servable else 0)
+    assert _launch_count(graph, _ring()) == NUM_KDA
+    assert _launch_count(graph, "kda_decode") == 0
 
 
 def test_the_conv_window_is_left_for_the_rollback(fused: str) -> None:
     # Only the verify's forward launch, one per KDA layer: the rollback places
     # the windows inside the fold's launch instead. On NVIDIA the ring op runs
     # a verify's conv, and the conv op is the draft-free prefill's.
-    assert _symbol_count(fused, _prefill_conv()) == NUM_KDA
-    assert _symbol_count(fused, "gated_delta_conv1d_fwd") == 0
+    assert _launch_count(fused, _prefill_conv()) == NUM_KDA
+    assert _launch_count(fused, "gated_delta_conv1d_fwd") == 0
 
 
 def test_the_rollback_folds_the_conv_windows_in_the_folds_launch(
     fused: str,
 ) -> None:
     """Checks the rollback holds one fold op and no per-layer conv replay."""
-    assert _symbol_count(fused, _fold()) == 1
+    assert _launch_count(fused, _fold()) == 1
     # The forward's conv ops are all the graph holds; a per-layer replay in
     # the roll-forward would add a conv-verify op for every layer. On NVIDIA
     # the forward holds none.
     forward = 0 if accelerator_api() == "cuda" else NUM_KDA
-    assert _symbol_count(fused, "gated_delta_conv1d_verify_fwd") == forward
+    assert _launch_count(fused, "gated_delta_conv1d_verify_fwd") == forward
 
 
 def test_every_indexer_seeds_its_tail_twice(fused: str) -> None:
     """Checks each indexer over the window, the draft's included, gets a
     deferred seed and a replay. On SM100 both norm the raw keys themselves."""
     indexers = NUM_SPARSE + 1
-    plain = _symbol_count(fused, "attention.mla.kpool.seed_tail")
-    normed = _symbol_count(fused, "attention.mla.kpool.seed_tail.knorm")
+    plain = _launch_count(fused, "attention.mla.kpool.seed_tail")
+    normed = _launch_count(fused, "attention.mla.kpool.seed_tail.knorm")
     assert plain + normed == 2 * indexers
     assert normed == (2 * indexers if _is_sm10x_gpu() else 0)
 

@@ -39,7 +39,6 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any, Generic, Literal, NamedTuple, Protocol
 
-from max import functional as F
 from max import tree
 from max.dtype import DType
 from max.graph import (
@@ -52,7 +51,6 @@ from max.graph import (
     ProfileScopeColor,
     TensorType,
     TensorValue,
-    TensorValueLike,
     Value,
     ops,
 )
@@ -64,10 +62,10 @@ from max.nn._graph_ops.sampling import (
     _draft_step_seed,
     _reshape_target_logits,
 )
-from max.nn.common_layers.mesh_axis import DP, replica_size
+from max.nn.common_layers.mesh_axis import replica_size
 from max.nn.kv_cache import KVCacheInputsPerDevice, PagedCacheValues
 from max.nn.legacy.layer import Module
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.kv_cache.paged_kv_cache.increment_cache_lengths import (
     increment_cache_lengths_from_counts,
 )
@@ -75,9 +73,6 @@ from max.tensor import Tensor
 from max.tensor.realization_context import current_realization_context
 from max.tensor.sharding import (
     DeviceMapping,
-    DeviceMesh,
-    Replicated,
-    Sharded,
 )
 from typing_extensions import TypeVar, override
 
@@ -86,7 +81,7 @@ from .config import (
     MAGIC_DRAFT_TOKEN_ID,
     SpeculativeConfig,
 )
-from .draft_prefix import merge_draft_prefixes, prefix_row_indices
+from .draft_prefix import merge_draft_prefixes
 from .draft_scores import top_token_logit
 from .ragged_token_merger import (
     RaggedTokenMerger,
@@ -96,18 +91,25 @@ from .ragged_token_merger import (
 from .spec_input_types import (
     SpecDecodeGraphSignature,
     SpecDecodeInputTypeSpec,
+    draft_probs_rows_name,
+    replica_leader_devices,
     without_mixed_step_split,
 )
 from .spec_target import Verified
 from .spec_width_policy import declares_skippable_draft
 from .unified_graph_ops import (
-    accept_and_pick_next_tokens,
+    DraftRowParameters,
+    acceptance_verdict,
     accepted_index_per_device,
     apply_overlap_bitmask,
     broadcast_per_device,
     gather_accepted_hidden_states,
     gather_rows_per_device,
+    join_replica_rows,
     merge_tokens_and_host_offsets,
+    pick_next_tokens,
+    replica_rows,
+    replica_verdict,
     shift_corrected_tokens,
 )
 from .verify_budget import (
@@ -129,13 +131,10 @@ __all__ = [
     "SequentialDriver",
     "SequentialProposer",
     "TensorAdapter",
-    "gather_prefix_rows",
-    "gather_variable_rows",
-    "gather_verify_prefix",
-    "mesh_verify_lengths",
     "replica_size",
     "slice_requests",
     "tensor_compat_verify",
+    "verify_width_scalar_of",
 ]
 
 _T = TypeVar("_T", TensorValue, Tensor, default=TensorValue)
@@ -163,8 +162,10 @@ class _DraftPass(NamedTuple):
     """The step's ``[batch_size]`` token, padded for the fixed output."""
     next_draft_tokens: TensorValue
     """The step's unpadded ``[rows]`` token, the next pass's input."""
-    step_dist: TensorValue | None
-    """The sampled proposal's distribution, argmax proposals carry none."""
+    step_dists: list[TensorValue] | None
+    """The sampled proposal's distribution, one per device that keeps it,
+    as :meth:`SequentialDriver._propose` returns them; argmax proposals
+    carry none."""
     step_score: TensorValue | None
     """The pass's head-free score, set only under a per-row verify."""
     carry_hidden: list[TensorValue]
@@ -317,8 +318,8 @@ class SequentialBatch(Generic[_T, _B, _V]):
     no-proposal row merges all ``K`` slots on a full-width step, as the
     fixed-prefix merge does, and none on a narrower one.
 
-    Adapters that read it gather each row's ``k_r + 1`` slots with
-    :func:`gather_prefix_rows`."""
+    Adapters that read it build each row's ``k_r + 1`` slots with
+    :func:`~max.pipelines.speculative.draft_prefix.verify_rows`."""
 
     rows_without_proposals: _T | None = None
     """Rows with no real proposal, set only on a per-row verify step.
@@ -340,6 +341,10 @@ class SequentialBatch(Generic[_T, _B, _V]):
     verify_width: DimLike | None = None
     """The step's width for the state kernels: ``K`` once any draft packs,
     0 on a context step, since every row may merge ``K`` drafts."""
+
+    verify_width_scalar: Callable[[DeviceRef, DType], TensorValue] | None = None
+    """Builds :attr:`verify_width` as a device scalar, ``None`` off a per-row
+    export, so the scalar and the dim share one derivation."""
 
     @property
     def drafts_all_rows(self) -> bool:
@@ -431,7 +436,7 @@ class Proposed(Generic[_T]):
 
     logits: _T | None
     """Logits over this call's query, ``None`` only alongside :attr:`token`
-    or :attr:`row_tokens`."""
+    or :attr:`replica_logits`."""
     hidden: list[_T]
     reuse: list[_T] = field(default_factory=list)
     """Per-device work step 0 did that every later step reuses unchanged.
@@ -450,14 +455,10 @@ class Proposed(Generic[_T]):
     or a later step's for a draft that picks its own argmax, in place of
     :attr:`logits`."""
 
-    row_tokens: _T | None = None
-    """A prefill's argmax id for every row of its window, in place of
-    :attr:`logits`.
-
-    Set by an argmax draft whose head is sharded over the vocabulary, so the
-    driver reads ids instead of gathering the full logits onto one device; its
-    later steps return their ids as :attr:`token`. A sampled draft and a
-    per-row verify read the logits, and never get this."""
+    replica_logits: list[_T] | None = None
+    """Each data-parallel replica's rows of :attr:`logits`, on its first
+    device, in place of :attr:`logits`: what every call returns under data
+    parallelism. The driver draws each replica's tokens there."""
 
 
 class DecodeKVSwap(Enum):
@@ -560,6 +561,12 @@ class SequentialProposer(Protocol[_TargetHiddenT, _T, _B, _V]):
     A proposer that reads :attr:`SequentialBatch.verify_lengths` on a
     per-row verify step declares ``reads_verify_lengths = True``; the
     driver refuses ``per_row_verify`` without it.
+
+    Under data parallelism every call hands each replica its own rows'
+    logits in :attr:`Proposed.replica_logits`, beside a verify that returns
+    :attr:`Verified.replica_logits`, and every step keeps each replica's
+    rows (:attr:`step_hidden_tap` takes ``ALL`` rows). The driver judges each
+    replica's drafts and draws its next ones on the replica's first device.
     """
 
     hidden_dim: DimLike
@@ -580,10 +587,9 @@ class SequentialProposer(Protocol[_TargetHiddenT, _T, _B, _V]):
     """Names the accepted-position gather and each step's draft subgraph."""
     carry_dim_names: CarryDimNames
     """How each step's carry dims are named."""
-    step_hidden_mode: ReturnHiddenStates
-    """``LAST_PER_DEVICE`` returns post-allgather full-batch tensors and so
-    needs a DP slice; ``ALL`` returns per-device ones and must not be sliced.
-    The driver applies that rule once."""
+    step_hidden_tap: TapSpec
+    """The hidden-state tap a step returns. Data parallelism requires an
+    all-rows tap, which keeps each replica's own rows on its devices."""
     uses_thinking_phase: bool
     """Whether the draft's acceptance test reads ``in_thinking_phase``."""
     supports_zero_draft_rows: bool
@@ -629,6 +635,20 @@ def _scale_splits_by_draft(
     return splits * drafts.cast(splits.dtype)
 
 
+def _replica_draw_rows(batch: SequentialBatch, degree: int) -> list[DimLike]:
+    """Each replica's row dim in a draft step after step 0.
+
+    A step that skips rows draws each replica's leading ones, which are all
+    its rows or none.
+    """
+    return [
+        draft_probs_rows_name(replica)
+        if batch.drafts_all_rows
+        else f"draft_rows_replica_{replica}"
+        for replica in range(degree)
+    ]
+
+
 def _replica_leading_rows(
     values: Sequence[TensorValue],
     splits: TensorValue,
@@ -650,191 +670,6 @@ def _replica_leading_rows(
             ops.slice_tensor(value, [(slice(0, count), out_dims[i])])
         )
     return selected
-
-
-def gather_variable_rows(
-    h: Tensor,
-    input_row_offsets: Tensor,
-    return_n_logits: Tensor,
-    mesh: DeviceMesh,
-    data_parallel_degree: int = 1,
-) -> tuple[Tensor, Tensor]:
-    """Gathers each request's last ``return_n_logits`` rows of ``h``.
-
-    Also returns their offsets, ``return_n_logits`` apart, matching the
-    graph-API ``deepseek_logits_postprocess``.
-
-    Under data parallelism (``data_parallel_degree > 1``), ``h`` holds each
-    replica's own rows and ``input_row_offsets`` is in each replica's local
-    frame. Each replica gathers from its own rows, and one allgather joins
-    them in replica order, which is global request order, so only the
-    gathered rows cross devices. The offsets then span the joined batch.
-    """
-    variable_h = _gather_last_n_rows(
-        h, input_row_offsets, return_n_logits, mesh
-    )
-    return _join_replicas(
-        variable_h, return_n_logits, mesh, data_parallel_degree
-    )
-
-
-def _join_replicas(
-    variable_h: Tensor,
-    return_n_logits: Tensor,
-    mesh: DeviceMesh,
-    data_parallel_degree: int,
-) -> tuple[Tensor, Tensor]:
-    """Joins each replica's rows and builds the logit offsets."""
-    if data_parallel_degree > 1:
-        # Joining per-device rows is replica order only while each replica
-        # is one device; the per-row export's layout rule refuses that mesh.
-        variable_h = F.allgather(variable_h, tensor_axis=0)
-    return variable_h, _variable_row_offsets(variable_h, return_n_logits, mesh)
-
-
-def _mesh_range(
-    start: TensorValueLike,
-    stop: TensorValueLike,
-    step: int,
-    out_dim: str,
-    mesh: DeviceMesh,
-) -> Tensor:
-    """Builds ``range(start, stop, step)`` in ``int64`` on the mesh.
-
-    Built on one device and broadcast: per-device ranges that share the
-    symbolic ``out_dim`` trip a cross-device rebind.
-    """
-    values = F.range(
-        start,
-        stop,
-        step,
-        out_dim=out_dim,
-        dtype=DType.int64,
-        device=mesh.devices[0],
-    )
-    if mesh.num_devices > 1:
-        return F.distributed_broadcast(values, mesh)
-    return values.to(mesh)
-
-
-def _gather_last_n_rows(
-    h: Tensor,
-    input_row_offsets: Tensor,
-    return_n_logits: Tensor,
-    mesh: DeviceMesh,
-) -> Tensor:
-    n_range = _mesh_range(
-        return_n_logits[0], 0, -1, "return_n_logits_range", mesh
-    )
-
-    def _body(
-        h: TensorValue, offsets: TensorValue, n_range: TensorValue
-    ) -> TensorValue:
-        rows = ops.unsqueeze(offsets[1:], -1) - n_range
-        return ops.gather(h, ops.reshape(rows, (-1,)), axis=0)
-
-    # The rule-less body gathers each device's own rows.
-    return F.functional(_body)(h, input_row_offsets, n_range).rebind_mapping(
-        h.mapping
-    )
-
-
-def gather_prefix_rows(
-    h: Tensor,
-    input_row_offsets: Tensor,
-    verify_lengths: Tensor,
-    return_n_logits: Tensor,
-    mesh: DeviceMesh,
-    data_parallel_degree: int = 1,
-    live_ends: Tensor | None = None,
-) -> tuple[Tensor, Tensor]:
-    """Gathers each row's verify prefix: ``k_r + 1`` rows, ``n`` slots wide.
-
-    ``verify_lengths`` holds each row's ``k_r``, the drafts the target
-    verifies.
-
-    Row r's slot t reads merged row ``end_r - (k_r + 1) + min(t, k_r)``;
-    slots past ``k_r`` repeat the row's last real row, because the
-    sampler reads a fixed ``[B, K + 1]`` block whose trailing slots hold
-    placeholder drafts that always reject. Also returns the offsets the
-    fixed-width block needs, ``return_n_logits`` apart.
-
-    ``end_r`` is the row's live end, ``live_ends[r]`` when the merge's
-    layout can park filler behind it and the span end
-    ``input_row_offsets[r + 1]`` otherwise.
-
-    ``verify_lengths`` must already sit on ``mesh`` (see
-    :func:`mesh_verify_lengths`): the rule-less body runs on every
-    device, so a single-device tensor is unreadable on the others.
-    ``live_ends``, when given, must sit on ``mesh`` the same way.
-
-    Under data parallelism (``data_parallel_degree > 1``), ``h`` holds
-    each replica's own rows and ``input_row_offsets`` and
-    ``verify_lengths`` are in each replica's local frame. Each replica
-    gathers from its own rows, and one allgather joins them in replica
-    order, which is global request order, so only the gathered rows
-    cross devices. The offsets then span the joined batch.
-    """
-    variable_h = _gather_prefix_rows(
-        h,
-        input_row_offsets,
-        verify_lengths,
-        return_n_logits,
-        mesh,
-        live_ends=live_ends,
-    )
-    return _join_replicas(
-        variable_h, return_n_logits, mesh, data_parallel_degree
-    )
-
-
-def _gather_prefix_rows(
-    h: Tensor,
-    input_row_offsets: Tensor,
-    verify_lengths: Tensor,
-    return_n_logits: Tensor,
-    mesh: DeviceMesh,
-    live_ends: Tensor | None = None,
-) -> Tensor:
-    n = return_n_logits[0]
-    t_range = _mesh_range(0, n, 1, "return_n_logits_range", mesh)
-
-    def _body(
-        h: TensorValue,
-        offsets: TensorValue,
-        lengths: TensorValue,
-        t_range: TensorValue,
-    ) -> TensorValue:
-        ends = ops.cast(ops.unsqueeze(offsets[1:], -1), DType.int64)
-        # The offsets' extent and the lengths agree at runtime; the symbolic
-        # dims do not, so rebind before the elementwise ops.
-        ends = ends.rebind(lengths.shape + [1])
-        k = ops.cast(ops.unsqueeze(lengths, -1), DType.int64)
-        return ops.gather(
-            h, prefix_row_indices(ends - (k + 1), k, t_range), axis=0
-        )
-
-    def _body_live(
-        h: TensorValue,
-        ends: TensorValue,
-        lengths: TensorValue,
-        t_range: TensorValue,
-    ) -> TensorValue:
-        live = ops.cast(ops.unsqueeze(ends, -1), DType.int64)
-        live = live.rebind(lengths.shape + [1])
-        k = ops.cast(ops.unsqueeze(lengths, -1), DType.int64)
-        return ops.gather(
-            h, prefix_row_indices(live - (k + 1), k, t_range), axis=0
-        )
-
-    # The rule-less body gathers each device's own rows.
-    if live_ends is None:
-        return F.functional(_body)(
-            h, input_row_offsets, verify_lengths, t_range
-        ).rebind_mapping(h.mapping)
-    return F.functional(_body_live)(
-        h, live_ends, verify_lengths, t_range
-    ).rebind_mapping(h.mapping)
 
 
 def slice_requests(
@@ -871,77 +706,27 @@ def slice_requests(
     return Tensor.from_shard_values(shards, mapping)
 
 
-def gather_verify_prefix(
-    h: Tensor,
-    input_row_offsets: Tensor,
-    verify_lengths: Tensor,
-    data_parallel_splits: Tensor | None,
-    return_n_logits: Tensor,
-    mesh: DeviceMesh,
-    data_parallel_degree: int,
-    live_ends: Tensor | None = None,
-) -> tuple[Tensor, Tensor]:
-    """Gathers each row's verify prefix from the driver's global lengths.
+def verify_width_scalar_of(
+    packed: Dim, draft_steps: Dim, device: DeviceRef, dtype: DType
+) -> TensorValue:
+    """Returns the per-row verify width as a device scalar.
 
-    Places ``verify_lengths`` with :func:`mesh_verify_lengths`, then
-    gathers with :func:`gather_prefix_rows`. ``live_ends``, when given,
-    must already sit on ``mesh`` in each replica's local frame, like
-    ``input_row_offsets``.
+    A row may merge ``K`` drafts however narrow the step, so the state
+    kernels read ``K`` once any draft packs and zero on a context step.
+
+    Args:
+        packed: The step's packed draft count, zero on a context step.
+        draft_steps: ``K``, the drafts a row may merge.
+        device: The device the scalar is built on.
+        dtype: The scalar's dtype.
+
+    Returns:
+        ``draft_steps`` once ``packed`` is positive, zero otherwise.
     """
-    lengths = mesh_verify_lengths(
-        verify_lengths, data_parallel_splits, mesh, data_parallel_degree
-    )
-    return gather_prefix_rows(
-        h,
-        input_row_offsets,
-        lengths,
-        return_n_logits,
-        mesh,
-        data_parallel_degree=data_parallel_degree,
-        live_ends=live_ends,
-    )
-
-
-def mesh_verify_lengths(
-    verify_lengths: Tensor,
-    data_parallel_splits: Tensor | None,
-    mesh: DeviceMesh,
-    data_parallel_degree: int,
-) -> Tensor:
-    """Places the driver's global verify lengths on the model's mesh.
-
-    The lengths arrive on one device, which a multi-device mesh's
-    rule-less gather cannot read, so they broadcast onto the mesh
-    first. Under data parallelism each replica then keeps only its own
-    requests, cut from its own replicated copy.
-    """
-    lengths = F.distributed_broadcast(verify_lengths, mesh)
-    if data_parallel_degree > 1:
-        assert data_parallel_splits is not None
-        placement = tuple(
-            Sharded(0) if name == DP else Replicated()
-            for name in mesh.axis_names
-        )
-        lengths = slice_requests(
-            lengths,
-            data_parallel_splits,
-            DeviceMapping(mesh, placement),
-            "verify_lengths",
-            group_size=replica_size(mesh),
-        )
-    return lengths
-
-
-def _variable_row_offsets(
-    variable_h: Tensor, return_n_logits: Tensor, mesh: DeviceMesh
-) -> Tensor:
-    return F.range(
-        0,
-        F.shape_to_tensor(variable_h.shape)[0] + return_n_logits[0],
-        return_n_logits[0],
-        out_dim="logit_offsets",
-        dtype=DType.int64,
-        device=mesh.devices[0],
+    return ops.where(
+        _shape_to_scalar(packed, device, dtype) > 0,
+        _shape_to_scalar(draft_steps, device, dtype),
+        ops.constant(0, dtype, device),
     )
 
 
@@ -1042,7 +827,7 @@ class SequentialDriver(
             else False
         )
         if speculative_config is not None:
-            speculative_config.check_per_row_acceptance()
+            speculative_config.check_acceptance()
             if speculative_config.per_row_verify and not (
                 _reads_verify_lengths(proposer)
             ):
@@ -1069,9 +854,25 @@ class SequentialDriver(
         self.devices = self._input_spec.devices
         self.data_parallel_degree = self._input_spec.data_parallel_degree
         self.enable_structured_output = enable_structured_output
+        # Under data parallelism each replica's drafts are judged and drawn
+        # on its first device, and a sampled draft keeps each replica's
+        # distributions there between steps.
+        self._replica_heads = self.data_parallel_degree > 1
+        self._replica_probs = (
+            self._replica_heads and draft_proposal == "sampled"
+        )
+        if self._replica_probs:
+            self._input_spec = replace(
+                self._input_spec,
+                draft_probs_replicas=self.data_parallel_degree,
+            )
+            # Checks the spec here, so a spec that cannot carry each
+            # replica's distributions fails at construction, not in
+            # build_signature.
+            replica_leader_devices(self._input_spec)
 
-        # The one contradiction the declarations cannot rule out, being between
-        # a proposer's flag and how the driver was built.
+        # The contradictions the declarations cannot rule out, being between
+        # a proposer's flags and how the driver was built.
         if (
             self.data_parallel_degree > 1
             and not proposer.carry_dim_names.per_device
@@ -1082,6 +883,17 @@ class SequentialDriver(
                 f" driver was built for data_parallel_degree="
                 f"{self.data_parallel_degree}. Set"
                 " CarryDimNames(per_device=True)."
+            )
+        if (
+            self.data_parallel_degree > 1
+            and proposer.step_hidden_tap.rows is not LogitRows.ALL
+        ):
+            raise ValueError(
+                f"{type(proposer).__name__} taps each step's hidden state at"
+                f" {proposer.step_hidden_tap.rows.value} rows, but under"
+                f" data_parallel_degree={self.data_parallel_degree} every"
+                " step keeps each replica's own rows on its devices"
+                " (LogitRows.ALL)."
             )
 
         # A draft whose depth count comes from the checkpoint passes it
@@ -1221,10 +1033,11 @@ class SequentialDriver(
         vision_embeddings: Sequence[TensorLike] | None = None,
         vision_scatter_indices: Sequence[TensorLike] | None = None,
         pinned_bitmask: TensorLike | None = None,
-        wait_payload: BufferLike | None = None,
+        wait_payload: TensorLike | None = None,
         device_bitmask_scratch: BufferLike | None = None,
         extra: Mapping[str, Any] | None = None,
         draft_probs_full: TensorLike | None = None,
+        draft_probs_replicas: Sequence[TensorLike] | None = None,
         penalties: LogitPenalties | None = None,
         draft_slot_ids: TensorLike | None = None,
         draft_block_offsets: TensorLike | None = None,
@@ -1277,8 +1090,13 @@ class SequentialDriver(
                 through :attr:`SequentialBatch.extra` untouched.
             draft_probs_full: ``[batch, K, vocab_size]`` distributions the
                 previous iteration's draft drew its proposals from. Required
-                iff the driver was built with ``draft_proposal="sampled"``,
-                which is also the only mode that returns a fourth output.
+                iff the driver was built with ``draft_proposal="sampled"``
+                and judges the whole batch on device 0.
+            draft_probs_replicas: The same distributions as one
+                ``[replica rows, K, vocab_size]`` tensor per replica, on that
+                replica's first device. Required iff the driver was built
+                with ``draft_proposal="sampled"`` and judges each replica's
+                drafts on its first device.
             penalties: Presence/frequency penalties applied to the verified
                 logits before acceptance, or None.
             draft_slot_ids: Which step-0 rows seed the draft loop, as the
@@ -1298,7 +1116,8 @@ class SequentialDriver(
             ``(num_accepted, next_tokens, next_draft_tokens)``, plus the
             drafts' head-free scores and each row's ``verify_lengths``
             under a per-row verify (before the distributions), and
-            ``next_draft_probs_full`` under ``draft_proposal="sampled"``.
+            ``next_draft_probs_full``, or one such tensor per replica, under
+            ``draft_proposal="sampled"``.
         """
         takes_tensors = isinstance(tokens, Tensor)
         signals: Sequence[BufferLike | BufferValue] | None = signal_buffers
@@ -1341,6 +1160,11 @@ class SequentialDriver(
                     device_bitmask_scratch=device_bitmask_scratch,
                     extra=dict(extra or {}),
                     draft_probs_full=draft_probs_full,
+                    draft_probs_replicas=(
+                        list(draft_probs_replicas)
+                        if draft_probs_replicas
+                        else None
+                    ),
                     penalties=penalties,
                     draft_slot_ids=draft_slot_ids,
                     draft_block_offsets=draft_block_offsets,
@@ -1381,10 +1205,11 @@ class SequentialDriver(
         vision_embeddings: list[TensorValue] | None = None,
         vision_scatter_indices: list[TensorValue] | None = None,
         pinned_bitmask: TensorValue | None = None,
-        wait_payload: BufferValue | None = None,
+        wait_payload: TensorValue | None = None,
         device_bitmask_scratch: BufferValue | None = None,
         extra: Mapping[str, Any] | None = None,
         draft_probs_full: TensorValue | None = None,
+        draft_probs_replicas: list[TensorValue] | None = None,
         penalties: LogitPenalties | None = None,
         draft_slot_ids: TensorValue | None = None,
         draft_block_offsets: TensorValue | None = None,
@@ -1400,12 +1225,28 @@ class SequentialDriver(
             # skip, whatever the draft. This graph cannot run it on fewer
             # rows, so it leaves them unread and drafts every row.
             draft_slot_ids = draft_block_offsets = None
-        if (draft_probs_full is None) != (self._draft_proposal == "argmax"):
+        sampled = self._draft_proposal == "sampled"
+        if (draft_probs_full is not None) != (
+            sampled and not self._replica_probs
+        ):
             raise ValueError(
                 "draft_probs_full is required iff the driver was built with"
-                f" draft_proposal='sampled' (got draft_proposal="
-                f"'{self._draft_proposal}', draft_probs_full="
+                " draft_proposal='sampled' and judges the whole batch on"
+                f" device 0 (got draft_proposal='{self._draft_proposal}',"
+                " draft_probs_full="
                 f"{'a tensor' if draft_probs_full is not None else 'None'})"
+            )
+        if (draft_probs_replicas is not None) != self._replica_probs:
+            raise ValueError(
+                "draft_probs_replicas is required iff the driver was built"
+                " with draft_proposal='sampled' and judges each replica's"
+                " drafts on its first device"
+            )
+        if penalties is not None and self._replica_heads:
+            raise ValueError(
+                "logit penalties need data_parallel_degree=1: under data"
+                " parallelism the driver judges each replica's drafts on its"
+                " first device, and the penalty rows are the whole batch's"
             )
         draft_scores, draft_score_coeffs = self._per_row_verify(
             draft_scores, draft_score_coeffs
@@ -1421,6 +1262,9 @@ class SequentialDriver(
             prompt_chunk: TensorValue | None = None
             packed: Dim | None = None
             verify_width: Dim | None = None
+            verify_width_scalar: (
+                Callable[[DeviceRef, DType], TensorValue] | None
+            ) = None
             if self._input_spec.include_per_row_verify:
                 assert draft_scores is not None
                 assert draft_score_coeffs is not None
@@ -1444,22 +1288,14 @@ class SequentialDriver(
                     dtype=DType.int64,
                 )
                 packed = packed_range.shape[0]
-                # A row may merge K drafts however narrow the step, so the
-                # state kernels read K once any draft packs and 0 otherwise.
-                host_packed = _shape_to_scalar(
-                    packed, DeviceRef.CPU(), DType.int64
+                verify_width_scalar = functools.partial(
+                    verify_width_scalar_of,
+                    packed,
+                    Dim(self.num_draft_steps),
                 )
                 verify_width = ops.range(
                     start=0,
-                    stop=ops.where(
-                        host_packed > 0,
-                        ops.constant(
-                            self.num_draft_steps,
-                            DType.int64,
-                            DeviceRef.CPU(),
-                        ),
-                        ops.constant(0, DType.int64, DeviceRef.CPU()),
-                    ),
+                    stop=verify_width_scalar(DeviceRef.CPU(), DType.int64),
                     out_dim="verify_draft_width",
                     device=DeviceRef.CPU(),
                     dtype=DType.int64,
@@ -1603,6 +1439,7 @@ class SequentialDriver(
                 merged_live_ends=merged_live_ends,
                 prompt_chunk=prompt_chunk,
                 verify_width=verify_width,
+                verify_width_scalar=verify_width_scalar,
             )
 
             verified = self._verify(batch)
@@ -1626,36 +1463,60 @@ class SequentialDriver(
             # request and draft position. Slicing to row 0 here would put the
             # batch back on one request's key.
             if verified.verdict is not None:
-                num_accepted, recovered, bonus, next_tokens = (
-                    self._take_target_verdict(
-                        verified.verdict,
-                        constrained=effective_bitmasks is not None
-                        or penalties is not None
-                        or verify_lengths is not None,
-                    )
+                num_accepted, recovered, bonus = self._take_target_verdict(
+                    verified.verdict,
+                    constrained=effective_bitmasks is not None
+                    or penalties is not None
+                    or verify_lengths is not None,
+                )
+            elif self._replica_heads:
+                assert verified.replica_logits is not None, (
+                    "under data parallelism a verify hands each replica its"
+                    " own logits"
+                )
+                assert data_parallel_splits is not None
+                num_accepted, recovered, bonus = replica_verdict(
+                    self.acceptance_sampler,
+                    draft_tokens,
+                    verified.replica_logits,
+                    draft_probs_replicas,
+                    devices=self.devices,
+                    signal_buffers=signals,
+                    data_parallel_splits=data_parallel_splits,
+                    seed=seed,
+                    temperature=temperature,
+                    top_k=top_k,
+                    max_k=max_k,
+                    top_p=top_p,
+                    min_top_p=min_top_p,
+                    in_thinking_phase=in_thinking_phase,
+                    token_bitmasks=effective_bitmasks,
+                    verify_lengths=verify_lengths,
                 )
             else:
-                num_accepted, recovered, bonus, next_tokens = (
-                    accept_and_pick_next_tokens(
-                        self.acceptance_sampler,
-                        draft_tokens,
-                        verified.logits,
-                        seed=seed,
-                        temperature=temperature,
-                        top_k=top_k,
-                        max_k=max_k,
-                        top_p=top_p,
-                        min_top_p=min_top_p,
-                        in_thinking_phase=in_thinking_phase,
-                        token_bitmasks=effective_bitmasks,
-                        draft_probs_full=draft_probs_full,
-                        penalties=penalties,
-                        verify_lengths=verify_lengths,
-                    )
+                assert verified.replica_logits is None, (
+                    "a single replica's verify hands the driver the whole"
+                    " batch's logits"
+                )
+                num_accepted, recovered, bonus = acceptance_verdict(
+                    self.acceptance_sampler,
+                    draft_tokens,
+                    verified.logits,
+                    seed=seed,
+                    temperature=temperature,
+                    top_k=top_k,
+                    max_k=max_k,
+                    top_p=top_p,
+                    min_top_p=min_top_p,
+                    in_thinking_phase=in_thinking_phase,
+                    token_bitmasks=effective_bitmasks,
+                    draft_probs_full=draft_probs_full,
+                    penalties=penalties,
+                    verify_lengths=verify_lengths,
                 )
 
             num_accepted, next_tokens = self._discard_absent_proposals(
-                batch, num_accepted, recovered, bonus, next_tokens
+                batch, num_accepted, recovered, bonus
             )
 
         with Graph.current.profile_scope(
@@ -1694,8 +1555,13 @@ class SequentialDriver(
                 new_token = ops.unsqueeze(all_draft_tokens[0], -1)
 
         # The output order is the one spec_decode_outputs names: scores,
-        # then verify_lengths, then the distributions.
-        outputs: list[TensorValue] = [num_accepted, next_tokens, new_token]
+        # then verify_lengths, then the distributions. Sampled and draft tokens
+        # leave the graph as int32, whatever dtype the sampler drew them in.
+        outputs: list[TensorValue] = [
+            num_accepted,
+            next_tokens.cast(DType.int32),
+            new_token.cast(DType.int32),
+        ]
         if all_draft_scores is not None:
             outputs.append(ops.stack(all_draft_scores, axis=1))
         if verify_lengths is not None:
@@ -1705,7 +1571,9 @@ class SequentialDriver(
             verify_length_selection = ops.where(no_proposals, 0, verify_lengths)
             outputs.append(verify_length_selection)
         if all_draft_dists is not None:
-            outputs.append(ops.stack(all_draft_dists, axis=1))
+            outputs.extend(
+                ops.stack(steps, axis=1) for steps in all_draft_dists
+            )
         return tuple(outputs)
 
     def _take_target_verdict(
@@ -1713,7 +1581,7 @@ class SequentialDriver(
         verdict: tuple[TensorValue, TensorValue, TensorValue],
         *,
         constrained: bool,
-    ) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue]:
+    ) -> tuple[TensorValue, TensorValue, TensorValue]:
         """Takes the target's own greedy verdict in place of the sampler's.
 
         Raises:
@@ -1727,13 +1595,7 @@ class SequentialDriver(
                 " penalties or per-row verify lengths, so the graph needs"
                 " greedy acceptance without any of them"
             )
-        num_accepted, recovered, bonus = verdict
-        next_tokens = ops.gather_nd(
-            ops.concat([recovered, bonus], axis=1),
-            ops.unsqueeze(num_accepted, axis=-1),
-            batch_dims=1,
-        )
-        return num_accepted, recovered, bonus, next_tokens
+        return verdict
 
     def _discard_absent_proposals(
         self,
@@ -1741,7 +1603,6 @@ class SequentialDriver(
         num_accepted: TensorValue,
         recovered: TensorValue,
         bonus: TensorValue,
-        next_tokens: TensorValue,
     ) -> tuple[TensorValue, TensorValue]:
         """Zeroes the accepted count on rows that carried no real proposal.
 
@@ -1776,12 +1637,7 @@ class SequentialDriver(
         num_accepted = ops.where(
             is_prefill | is_dummy_draft, zero_accepted, num_accepted
         )
-        next_tokens = ops.gather_nd(
-            ops.concat([recovered, bonus], axis=1),
-            ops.unsqueeze(num_accepted, axis=-1),
-            batch_dims=1,
-        )
-        return num_accepted, next_tokens
+        return num_accepted, pick_next_tokens(recovered, bonus, num_accepted)
 
     def _propose(
         self,
@@ -1795,7 +1651,9 @@ class SequentialDriver(
         top_k: TensorValue,
         top_p: TensorValue,
     ) -> tuple[
-        list[TensorValue], list[TensorValue] | None, list[TensorValue] | None
+        list[TensorValue],
+        list[list[TensorValue]] | None,
+        list[TensorValue] | None,
     ]:
         """Runs the draft ``num_draft_steps`` times, one token per step.
 
@@ -1824,10 +1682,12 @@ class SequentialDriver(
 
         Returns:
             One ``[batch_size]`` token tensor per draft step, in step order,
-            the matching ``[batch_size, vocab_size]`` distributions under
-            ``draft_proposal="sampled"`` (``None`` otherwise), and the
-            matching ``[batch_size]`` scores under a per-row verify
-            (``None`` otherwise).
+            the matching distributions under ``draft_proposal="sampled"``
+            (``None`` otherwise), and the matching ``[batch_size]`` scores
+            under a per-row verify (``None`` otherwise). The distributions
+            hold one list of steps per device that keeps them: device 0's
+            ``[batch_size, vocab_size]``, or each replica's ``[replica rows,
+            vocab_size]`` on its first device when it draws per replica.
         """
         # The split record describes the verify rows, not the draft's.
         batch = without_mixed_step_split(
@@ -1851,10 +1711,11 @@ class SequentialDriver(
                 else None
             )
 
-            all_draft_dists: list[TensorValue] | None = None
+            all_draft_dists: list[list[TensorValue]] | None = None
             all_draft_scores: list[TensorValue] | None = (
                 [] if self._head_free_scores else None
             )
+            replica_parameters: list[DraftRowParameters] = []
 
             # The hidden carry and the reused selection gather at the same
             # rows: broadcast the indices once, for whichever reads first.
@@ -1872,7 +1733,83 @@ class SequentialDriver(
                     merged_live_ends=batch.merged_live_ends,
                 )
 
-            if prefill.token is not None:
+            if self._replica_heads:
+                assert prefill.replica_logits is not None, (
+                    "under data parallelism a prefill hands each replica its"
+                    " own logits"
+                )
+                assert splits is not None
+                row_names = [
+                    draft_probs_rows_name(replica)
+                    for replica in range(self.data_parallel_degree)
+                ]
+                # Every step draws at the same per-row parameters, so they
+                # are placed once, beside the accepted counts.
+                accepted, *placed = replica_rows(
+                    [
+                        num_accepted,
+                        *(
+                            DraftRowParameters(seed, temperature, top_k, top_p)
+                            if sampled
+                            else ()
+                        ),
+                    ],
+                    self.devices,
+                    batch.signal_buffers,
+                    splits,
+                    "draft_step_0",
+                    row_names,
+                )
+                replica_parameters = [
+                    DraftRowParameters(*own)
+                    for own in zip(*placed, strict=True)
+                ]
+                # Each replica gathers its accepted row before drawing, so
+                # only its ``[rows, vocab]`` reach the kernel.
+                next_draft_tokens, dists, scores = self._draw_per_replica(
+                    batch,
+                    [
+                        ops.gather_nd(
+                            _reshape_target_logits(
+                                logits,
+                                row_names[replica],
+                                batch.num_draft_tokens,
+                            ),
+                            ops.unsqueeze(accepted[replica], axis=-1),
+                            batch_dims=1,
+                        )
+                        for replica, logits in enumerate(prefill.replica_logits)
+                    ],
+                    row_names,
+                    replica_parameters,
+                    index=0,
+                    scored=all_draft_scores is not None,
+                )
+                if dists is not None:
+                    all_draft_dists = [[dist] for dist in dists]
+                if scores is not None:
+                    assert all_draft_scores is not None
+                    all_draft_scores.append(
+                        self._pad_skipped_rows(
+                            batch, scores.rebind(["batch_size"]), fill=0
+                        )
+                    )
+                carry_hidden = gather_accepted_hidden_states(
+                    prefill.hidden,
+                    merged_offsets=batch.merged_offsets,
+                    merged_offsets_per_dev=batch.merged_offsets_per_dev,
+                    num_accepted=num_accepted,
+                    num_draft_tokens=batch.num_draft_tokens,
+                    batch_size=batch.batch_size,
+                    data_parallel_degree=self.data_parallel_degree,
+                    data_parallel_splits=splits,
+                    signal_buffers=batch.signal_buffers,
+                    device=batch.device0,
+                    split_prefix=self._proposer.split_prefix,
+                    verify_lengths=batch.verify_lengths,
+                    last_accepted_idx_per_dev=accepted_idx(),
+                )
+            elif prefill.token is not None:
                 if sampled:
                     raise ValueError(
                         f"{type(self._proposer).__name__} gathers its own"
@@ -1890,44 +1827,11 @@ class SequentialDriver(
                     )
                 next_draft_tokens = prefill.token
                 carry_hidden = prefill.carry
-            elif prefill.logits is None:
-                assert prefill.row_tokens is not None, (
-                    "a prefill must return logits over its window, their"
-                    " per-row ids, or a gathered carry plus the token read"
-                    " off it"
-                )
-                assert not sampled and all_draft_scores is None, (
-                    "a sampled draft and a per-row verify read the prefill's"
-                    " logits, not its ids"
-                )
-                draft_argmax = ops.reshape(
-                    ops.rebind(
-                        prefill.row_tokens,
-                        [batch.batch_size * (batch.num_draft_tokens + 1)],
-                    ),
-                    [batch.batch_size, batch.num_draft_tokens + 1],
-                )
-                next_draft_tokens = ops.gather_nd(
-                    draft_argmax,
-                    ops.unsqueeze(num_accepted, axis=-1),
-                    batch_dims=1,
-                ).reshape([-1])
-                carry_hidden = gather_accepted_hidden_states(
-                    prefill.hidden,
-                    merged_offsets=batch.merged_offsets,
-                    merged_offsets_per_dev=batch.merged_offsets_per_dev,
-                    num_accepted=num_accepted,
-                    num_draft_tokens=batch.num_draft_tokens,
-                    batch_size=batch.batch_size,
-                    data_parallel_degree=self.data_parallel_degree,
-                    data_parallel_splits=splits,
-                    signal_buffers=batch.signal_buffers,
-                    device=batch.device0,
-                    split_prefix=self._proposer.split_prefix,
-                    verify_lengths=batch.verify_lengths,
-                    last_accepted_idx_per_dev=accepted_idx(),
-                )
             else:
+                assert prefill.logits is not None, (
+                    "a prefill returns logits over its window, or a gathered"
+                    " carry plus the token read off it"
+                )
                 draft_logits_3d = _reshape_target_logits(
                     prefill.logits,
                     batch.batch_size,
@@ -1954,10 +1858,12 @@ class SequentialDriver(
                     )
                     next_draft_tokens = next_draft_tokens.reshape([-1])
                     all_draft_dists = [
-                        ops.rebind(
-                            next_draft_dist,
-                            [batch.batch_size, self._vocab_size],
-                        )
+                        [
+                            ops.rebind(
+                                next_draft_dist,
+                                [batch.batch_size, self._vocab_size],
+                            )
+                        ]
                     ]
                 else:
                     draft_argmax = ops.squeeze(
@@ -2157,12 +2063,6 @@ class SequentialDriver(
             next_draft_tokens = ops.gather(
                 next_draft_tokens, slot_ids, axis=0
             ).rebind([rows])
-            # A sampled step draws each drafting row at that row's own
-            # parameters, so they shrink with the rows.
-            top_k, temperature, top_p, seed = (
-                ops.gather(param, slot_ids, axis=0).rebind([rows])
-                for param in (top_k, temperature, top_p, seed)
-            )
             reuse_spec = self._proposer.reuse
             if self.data_parallel_degree > 1:
                 # Each device carries only its replica's rows, and the step
@@ -2180,7 +2080,28 @@ class SequentialDriver(
                     carry_reuse = _replica_leading_rows(
                         carry_reuse, draft_splits, tp_degree, carry_dims
                     )
+                # Each replica's draw parameters shrink to the same prefix,
+                # one field at a time across the replicas.
+                draw_rows = _replica_draw_rows(batch, self.data_parallel_degree)
+                replica_parameters = [
+                    DraftRowParameters(*own)
+                    for own in zip(
+                        *(
+                            _replica_leading_rows(
+                                field, draft_splits, 1, draw_rows
+                            )
+                            for field in zip(*replica_parameters, strict=True)
+                        ),
+                        strict=True,
+                    )
+                ]
             else:
+                # A sampled step draws each drafting row at that row's own
+                # parameters, so they shrink with the rows.
+                top_k, temperature, top_p, seed = (
+                    ops.gather(param, slot_ids, axis=0).rebind([rows])
+                    for param in (top_k, temperature, top_p, seed)
+                )
                 # The selection arrives on the first device, so it is
                 # broadcast once and every device gathers from its own copy.
                 slot_ids_per_dev = broadcast_per_device(
@@ -2221,7 +2142,7 @@ class SequentialDriver(
                     decode_kv,
                     cache_lengths_per_dev,
                     batch_context_lengths,
-                    draft_splits,
+                    replica_parameters,
                     sampled=sampled,
                     all_draft_scores=all_draft_scores,
                     seed=seed,
@@ -2229,9 +2150,12 @@ class SequentialDriver(
                     top_k=top_k,
                     top_p=top_p,
                 )
-                if results.step_dist is not None:
+                if results.step_dists is not None:
                     assert all_draft_dists is not None
-                    all_draft_dists.append(results.step_dist)
+                    for home, dist in zip(
+                        all_draft_dists, results.step_dists, strict=True
+                    ):
+                        home.append(dist)
                 if results.step_score is not None:
                     assert all_draft_scores is not None
                     all_draft_scores.append(results.step_score)
@@ -2255,7 +2179,7 @@ class SequentialDriver(
         decode_kv: list[PagedCacheValues],
         cache_lengths_per_dev: list[TensorValue],
         batch_context_lengths: list[TensorValue],
-        draft_splits: TensorValue | None,
+        replica_parameters: Sequence[DraftRowParameters],
         *,
         sampled: bool,
         all_draft_scores: list[TensorValue] | None,
@@ -2264,7 +2188,13 @@ class SequentialDriver(
         top_k: TensorValue,
         top_p: TensorValue,
     ) -> _DraftPass:
-        """Runs one draft pass and returns its loop-carried values."""
+        """Runs one draft pass and returns its loop-carried values.
+
+        A sampled draw reads one form of the sampling parameters. Under
+        data parallelism it reads ``replica_parameters``, each replica's
+        rows on its first device. Otherwise it reads ``seed``,
+        ``temperature``, ``top_k`` and ``top_p``, the drafting rows' own.
+        """
         draft_input = self._rebind_draft_input(draft_input, index, rows)
         step_kv: list[PagedCacheValues] = (
             [
@@ -2290,9 +2220,33 @@ class SequentialDriver(
             ),
         )
 
-        step_dist: TensorValue | None = None
+        step_dists: list[TensorValue] | None = None
         step_score: TensorValue | None = None
-        if proposed.token is not None and not sampled:
+        if self._replica_heads:
+            assert proposed.replica_logits is not None, (
+                "under data parallelism a draft step hands each replica its"
+                " own logits"
+            )
+            replica_rows_names = _replica_draw_rows(
+                batch, self.data_parallel_degree
+            )
+            step_token_ids, dists, scores = self._draw_per_replica(
+                batch,
+                proposed.replica_logits,
+                replica_rows_names,
+                replica_parameters,
+                index=index,
+                scored=all_draft_scores is not None,
+            )
+            if dists is not None:
+                step_dists = self._pad_skipped_replica_rows(
+                    batch, dists, replica_rows_names
+                )
+            if scores is not None:
+                step_score = self._pad_skipped_rows(
+                    batch, scores.rebind([rows]), fill=0
+                )
+        elif proposed.token is not None and not sampled:
             step_token_ids = proposed.token.reshape([-1])
         elif sampled:
             assert proposed.logits is not None, (
@@ -2313,17 +2267,19 @@ class SequentialDriver(
             # A skipped row proposes the invalid-draft sentinel, so it
             # carries no distribution: the verdict reads ``q == 0`` as
             # none and never divides by it.
-            step_dist = self._pad_skipped_rows(
-                batch,
-                ops.rebind(dist, [rows, self._vocab_size]),
-                fill=0,
-            )
+            step_dists = [
+                self._pad_skipped_rows(
+                    batch,
+                    ops.rebind(dist, [rows, self._vocab_size]),
+                    fill=0,
+                )
+            ]
         else:
             assert proposed.logits is not None, (
                 "a draft step must return logits or its token"
             )
             step_token_ids = ops.argmax(proposed.logits, axis=-1).reshape([-1])
-        if all_draft_scores is not None:
+        if all_draft_scores is not None and not self._replica_heads:
             assert proposed.logits is not None, (
                 "a draft step that scores its drafts must return logits"
             )
@@ -2350,21 +2306,116 @@ class SequentialDriver(
         # already scores as zero. ``broadcast_to`` of a constant hoists
         # out of the loop, so the fill costs nothing per step.
         padded_tokens = self._pad_skipped_rows(batch, next_draft_tokens)
-        carry_hidden = self._slice_step_hidden(
-            proposed.hidden, index + 1, draft_splits
-        )
+        carry_hidden = list(proposed.hidden)
         if self._proposer.draft_cache is DraftCache.OWN:
             cache_lengths_per_dev = [cl + 1 for cl in cache_lengths_per_dev]
         batch_context_lengths = [bcl + 1 for bcl in batch_context_lengths]
         return _DraftPass(
             padded_tokens=padded_tokens,
             next_draft_tokens=next_draft_tokens,
-            step_dist=step_dist,
+            step_dists=step_dists,
             step_score=step_score,
             carry_hidden=carry_hidden,
             cache_lengths=cache_lengths_per_dev,
             context_lengths=batch_context_lengths,
         )
+
+    def _draw_per_replica(
+        self,
+        batch: SequentialBatch,
+        logits: Sequence[TensorValue],
+        rows: Sequence[DimLike],
+        parameters: Sequence[DraftRowParameters],
+        *,
+        index: int,
+        scored: bool,
+    ) -> tuple[TensorValue, list[TensorValue] | None, TensorValue | None]:
+        """Draws each replica's tokens from its own rows' logits.
+
+        Each replica draws on its first device. ``logits`` holds each
+        replica's ``[rows[r], vocab]`` logits, and ``parameters`` each
+        replica's rows of the sampling parameters there, which a sampled
+        draw keys for step ``index``. Every draw is keyed by its row's own
+        seed, so a row draws the same token as in the whole batch.
+
+        Returns:
+            The tokens, joined on device 0, each replica's distributions
+            under ``draft_proposal="sampled"``, and the tokens' head-free
+            scores, joined on device 0, when ``scored``.
+        """
+        signals = batch.signal_buffers
+        logits = [
+            ops.rebind(value, [rows[replica], value.shape[-1]])
+            for replica, value in enumerate(logits)
+        ]
+        dists: list[TensorValue] | None = None
+        if self._draft_proposal == "sampled":
+            assert self._vocab_size is not None
+            drawn = [
+                topk_fused_sampling_with_dist(
+                    ops.rebind(value, [rows[replica], self._vocab_size]),
+                    top_k=own.top_k,
+                    temperature=own.temperature,
+                    top_p=own.top_p,
+                    seed=_draft_step_seed(own.seed, index),
+                )
+                for replica, (value, own) in enumerate(
+                    zip(logits, parameters, strict=True)
+                )
+            ]
+            tokens = [
+                ops.rebind(token.reshape([-1]), [rows[replica]])
+                for replica, (token, _) in enumerate(drawn)
+            ]
+            dists = [
+                ops.rebind(dist, [rows[replica], self._vocab_size])
+                for replica, (_, dist) in enumerate(drawn)
+            ]
+        else:
+            tokens = [
+                ops.rebind(
+                    ops.argmax(value, axis=-1).reshape([-1]), [rows[replica]]
+                )
+                for replica, value in enumerate(logits)
+            ]
+        joined_tokens = join_replica_rows(tokens, self.devices, signals)
+        scores = None
+        if scored:
+            scores = join_replica_rows(
+                [
+                    as_graph_values(top_token_logit(value)).reshape([-1])
+                    for value in logits
+                ],
+                self.devices,
+                signals,
+            )
+        return joined_tokens, dists, scores
+
+    def _pad_skipped_replica_rows(
+        self,
+        batch: SequentialBatch,
+        dists: list[TensorValue],
+        rows: Sequence[DimLike],
+    ) -> list[TensorValue]:
+        """Restores each replica's own row count to a step's distributions.
+
+        A skipped row carries no distribution: the verdict reads ``q == 0``
+        as none and never divides by it.
+        """
+        if batch.drafts_all_rows:
+            return dists
+        padded = []
+        for replica, dist in enumerate(dists):
+            whole = Dim(draft_probs_rows_name(replica))
+            skipped = ops.constant(
+                0, dist.dtype, device=dist.device
+            ).broadcast_to([whole - Dim(rows[replica]), dist.shape[-1]])
+            padded.append(
+                ops.concat([dist, skipped], axis=0).rebind(
+                    [whole, dist.shape[-1]]
+                )
+            )
+        return padded
 
     def _apply_decode_swaps(
         self, draft_kv_collections: list[PagedCacheValues]
@@ -2477,52 +2528,6 @@ class SequentialDriver(
         if not names.per_device:
             return f"{names.prefix}{index}_batch"
         return f"{names.prefix}{index}_batch_dev_{device}"
-
-    def _slice_step_hidden(
-        self,
-        hidden: list[TensorValue],
-        next_index: int,
-        splits: TensorValue | None,
-    ) -> list[TensorValue]:
-        """Take each device's own rows out of a step's hidden output.
-
-        ``LAST_PER_DEVICE`` returns post-allgather full-batch tensors, so under
-        DP each device must slice its own shard back out. ``ALL`` already
-        returns per-device tensors and must not be sliced. Deciding this from
-        the declared mode is what keeps the rule and the slice from drifting
-        apart -- they sit 40 lines apart in the hand-written modules.
-
-        Under mixed TP+DP the split index is the *replica*, not the device:
-        ``tp_degree`` devices share one replica's rows. The hand-written MTP
-        loop indexed by device, which disagrees with
-        :func:`gather_accepted_hidden_states` feeding the same loop.
-        """
-        needs_slice = (
-            self._proposer.step_hidden_mode
-            == ReturnHiddenStates.LAST_PER_DEVICE
-            and self.data_parallel_degree > 1
-        )
-        if not needs_slice:
-            # TP / single-device: each device already holds a full replica.
-            return list(hidden)
-
-        assert splits is not None
-        tp_degree = len(self.devices) // self.data_parallel_degree
-        return [
-            ops.slice_tensor(
-                hidden[i],
-                [
-                    (
-                        slice(
-                            splits[i // tp_degree],
-                            splits[i // tp_degree + 1],
-                        ),
-                        self._carry_dim(next_index, i),
-                    ),
-                ],
-            )
-            for i in range(len(self.devices))
-        ]
 
     @override
     @property

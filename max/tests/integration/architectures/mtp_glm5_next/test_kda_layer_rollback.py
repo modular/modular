@@ -54,6 +54,7 @@ from max.pipelines.architectures.glm5_next.layers.kda import (
     KdaStateAccess,
     KdaVerify,
     KimiDeltaAttention,
+    carries_prompt_row,
     verify_width_operand,
 )
 from max.pipelines.architectures.glm5_next.layers.kda_replay import (
@@ -122,6 +123,11 @@ class _Rollback(Module[..., tuple[Tensor, ...]]):
             ring_rows=dist(ring_rows),
             verify_width=verify_width,
             captures=[captures],
+            carries_prompt_row=[
+                carries_prompt_row(
+                    verify_width.shape[0], x.shape[0], offsets.shape[0] - 1
+                )
+            ],
         )
         spec_out = self.layer(dist(x), state(conv, rec), dist(offsets))
         self.layer.verify = None

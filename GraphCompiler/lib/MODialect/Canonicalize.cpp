@@ -91,9 +91,6 @@ canonicalizeStaticNegativeIndicesInPlace(Reduction op, int operandIndex,
   // `operandIndex` is unused: `axis` is an attribute, not an operand.
   (void)operandIndex;
   TensorType inputTy = op.getInput().getType();
-  if (!inputTy.hasRank())
-    return failure();
-
   IntegerAttr axisAttr = op.getAxisAttribute();
   if (!axisAttr)
     return failure();
@@ -169,85 +166,41 @@ LogicalResult materializeShapeInference(RebindOp op,
   ArrayRef<KGEN::ParamDeclAttr> paramDecls = op.getOutputParamDecls();
   if (paramDecls.empty())
     return failure();
-  // TODO lift into a method on MO::TensorType?
   Location loc = op.getLoc();
-  TypedAttr inputShapeAttr = op.getInput().getType().getShape();
-  if (paramDecls.size() == 1) {
-    KGEN::ParamDeclAttr newDecl = paramDecls.front();
-    if (isa<ShapeType>(newDecl.getType())) {
-      KGEN::ParamDeclareOp::create(rewriter, loc, newDecl, inputShapeAttr);
-      rewriter.modifyOpInPlace(op, [&] { op.setOutputParamDecls({}); });
-      return success();
-    }
-  }
+  ShapeAttr inputDimAttrs = op.getInput().getType().getShape();
   ShapeAttr outputDimAttrs = op.getResult().getType().getShape();
   bool allDeclsAreDimAttrs = llvm::all_of(paramDecls, [](ParamDeclAttr decl) {
     return ShapeAttr::isDimType(decl.getType());
   });
-  if (allDeclsAreDimAttrs && outputDimAttrs) {
-    llvm::SmallDenseMap<StringAttr, KGEN::ParamDeclAttr> nameToParamDecl;
-    for (KGEN::ParamDeclAttr paramDecl : paramDecls)
-      nameToParamDecl.try_emplace(paramDecl.getName(), paramDecl);
-    if (auto inputShapeParamRef =
-            dyn_cast<KGEN::ParamDeclRefAttr>(inputShapeAttr)) {
-      // Example:
-      //   rebind<() -> D1> : Sh0 -> [D0, D1, 44]
-      // --->
-      //   kgen.param.declare D1 = <apply("mosh.get_dim", Sh0, 1)>
-      //   rebind : Sh0 -> [D0, D1, 44]
-      for (auto [axis, outputDimAttr] :
-           llvm::enumerate(outputDimAttrs.getValues())) {
-        KGEN::ParamDeclAttr paramDecl;
-        auto outputDimParamRef =
-            dyn_cast<KGEN::ParamDeclRefAttr>(outputDimAttr);
-        if (outputDimParamRef &&
-            (paramDecl = nameToParamDecl.lookup(outputDimParamRef.getName()))) {
-          TypedAttr mlirOpCallAttr =
-              MOSH::GetDimOp::emitStaticCall(inputShapeParamRef, axis);
-          KGEN::ParamDeclareOp::create(rewriter, loc, paramDecl,
-                                       mlirOpCallAttr);
-        }
-      }
-      rewriter.modifyOpInPlace(op, [&] { op.setOutputParamDecls({}); });
-      return success();
-    }
-    if (auto inputDimAttrs = dyn_cast<ShapeAttr>(inputShapeAttr)) {
-      // Example:
-      //   rebind<() -> D4> : [D0, D1, D2] -> [D3, D4, 42]
-      // --->
-      //   kgen.param.declare D4 = <D1>
-      //   rebind : [D0, D1, D2] -> [D0, D4, 42]
-      llvm::DenseSet<KGEN::ParamDeclAttr> unknownParamDecls;
-      // Avoid redeclaring multiple parameters. Example:
-      //  rebind<() -> C> : [A, B] -> [C, C]
-      // --->
-      //   kgen.param.declare C = <A>
-      //   rebind : [A, B] -> [C, C]
-      llvm::SmallSetVector<KGEN::ParamDeclAttr, 4> declaredParams;
-      for (auto [inputDimAttr, outputDimAttr] :
-           llvm::zip(inputDimAttrs.getValues(), outputDimAttrs.getValues())) {
-        if (auto outputDimParamRef =
-                dyn_cast<KGEN::ParamDeclRefAttr>(outputDimAttr)) {
-          if (KGEN::ParamDeclAttr paramDecl =
-                  nameToParamDecl.lookup(outputDimParamRef.getName())) {
-            if (declaredParams.insert(paramDecl)) {
-              KGEN::ParamDeclareOp::create(rewriter, loc, paramDecl,
-                                           inputDimAttr);
-            }
-          }
-        }
-      }
-      if (unknownParamDecls.size() == paramDecls.size())
-        return failure();
-      rewriter.modifyOpInPlace(op, [&] {
-        op.setOutputParamDecls(SmallVector<KGEN::ParamDeclAttr>(
-            unknownParamDecls.begin(), unknownParamDecls.end()));
-      });
-      return success();
-    }
+  if (!allDeclsAreDimAttrs)
+    return failure();
+
+  llvm::SmallDenseMap<StringAttr, KGEN::ParamDeclAttr> nameToParamDecl;
+  for (KGEN::ParamDeclAttr paramDecl : paramDecls)
+    nameToParamDecl.try_emplace(paramDecl.getName(), paramDecl);
+  // Example:
+  //   rebind<() -> D4> : [D0, D1, D2] -> [D3, D4, 42]
+  // --->
+  //   kgen.param.declare D4 = <D1>
+  //   rebind : [D0, D1, D2] -> [D0, D4, 42]
+  // Avoid redeclaring multiple parameters. Example:
+  //  rebind<() -> C> : [A, B] -> [C, C]
+  // --->
+  //   kgen.param.declare C = <A>
+  //   rebind : [A, B] -> [C, C]
+  llvm::SmallSetVector<KGEN::ParamDeclAttr, 4> declaredParams;
+  for (auto [inputDimAttr, outputDimAttr] :
+       llvm::zip(inputDimAttrs.getValues(), outputDimAttrs.getValues())) {
+    auto outputDimParamRef = dyn_cast<KGEN::ParamDeclRefAttr>(outputDimAttr);
+    if (!outputDimParamRef)
+      continue;
+    KGEN::ParamDeclAttr paramDecl =
+        nameToParamDecl.lookup(outputDimParamRef.getName());
+    if (paramDecl && declaredParams.insert(paramDecl))
+      KGEN::ParamDeclareOp::create(rewriter, loc, paramDecl, inputDimAttr);
   }
-  // TODO: support materialization for other rebinds
-  return failure();
+  rewriter.modifyOpInPlace(op, [&] { op.setOutputParamDecls({}); });
+  return success();
 }
 
 } // namespace
@@ -263,6 +216,19 @@ LogicalResult AllReduceSumOp::fold(FoldAdaptor adaptor,
       getInputs()[0].getType() == getOutputs()[0].getType()) {
     results.push_back(getInputs()[0]);
     results.push_back(getInChain());
+    return success();
+  }
+  return failure();
+}
+
+//===----------------------------------------------------------------------===//
+// PureAllReduceSumOp
+//===----------------------------------------------------------------------===//
+LogicalResult PureAllReduceSumOp::fold(FoldAdaptor adaptor,
+                                       SmallVectorImpl<OpFoldResult> &results) {
+  if (getInputs().size() == 1 && getOutputs().size() == 1 &&
+      getInputs()[0].getType() == getOutputs()[0].getType()) {
+    results.push_back(getInputs()[0]);
     return success();
   }
   return failure();
@@ -421,22 +387,16 @@ OpFoldResult AssertOp::fold(FoldAdaptor adaptor) {
 // An arg_max or arg_min over a length-1 axis is 0 everywhere:
 //   arg_max(x : [M, 1]) [axis = 1]  =>  static.broadcast_to(0 : [1]) : [M, 1]
 // Its reduced dimension stays 1, which a generated rowwise kernel can't
-// express as a per-row output. A static broadcast can't produce an unknown
-// (`?`) dimension, so those results keep the op.
+// express as a per-row output.
 template <typename Op>
 LogicalResult replaceUnitAxisArgExtremumWithZeros(Op op,
                                                   PatternRewriter &rewriter) {
   std::optional<int64_t> axis = op.getReductionAxis();
   TensorType inputTy = op.getInput().getType();
   TensorType resultTy = op.getResult().getType();
-  MOSH::ShapeAttr resultShape = resultTy.getShape();
   if (!axis || inputTy.getShape().getIntDim(*axis) != 1 ||
       !op.getOutputParamDecls().empty() ||
-      !resultTy.getElementType().isInteger() ||
-      llvm::any_of(llvm::seq<int64_t>(0, resultShape.getRank()),
-                   [&](int64_t dim) {
-                     return isa<KGEN::UnknownAttr>(resultShape[dim]);
-                   }))
+      !resultTy.getElementType().isInteger())
     return failure();
   Type elementType = resultTy.getElementType();
   SmallVector<uint8_t> zeroBytes(elementType.getIntOrFloatBitWidth() / 8, 0);
@@ -602,9 +562,7 @@ void ChainCreateOp::getCanonicalizationPatterns(RewritePatternSet &patterns,
 OpFoldResult ConcatOp::fold(FoldAdaptor adaptor) {
   TensorType outType = getResult().getType();
 
-  int64_t axis = getAxisAttr().getInt();
-  if (outType.hasRank())
-    axis = normalizeAxis(axis, outType.getRank());
+  int64_t axis = normalizeAxis(getAxisAttr().getInt(), outType.getRank());
 
   SplitOp split = nullptr;
 
@@ -627,9 +585,8 @@ OpFoldResult ConcatOp::fold(FoldAdaptor adaptor) {
     }
 
     // Split must have same axis.
-    int64_t splitAxis = definingOp.getAxisAttr().getInt();
-    if (outType.hasRank())
-      splitAxis = normalizeAxis(splitAxis, outType.getRank());
+    int64_t splitAxis =
+        normalizeAxis(definingOp.getAxisAttr().getInt(), outType.getRank());
     if (splitAxis != axis) {
       split = nullptr;
       break;
@@ -649,7 +606,7 @@ OpFoldResult ConcatOp::fold(FoldAdaptor adaptor) {
     return split.getInput();
 
   // Rank 1 only, so axis and strides don't matter.
-  if (!outType.hasRank() || outType.getRank() != 1 || !outType.hasStaticShape())
+  if (outType.getRank() != 1 || !outType.hasStaticShape())
     return {};
 
   SmallVector<APInt> concatTensor;
@@ -682,7 +639,7 @@ LogicalResult ConcatOp::canonicalize(ConcatOp op, PatternRewriter &rewriter) {
   for (Value arg : inputs) {
     TensorType argTy = cast<TensorType>(arg.getType());
     auto isNonZero = [](int64_t dim) { return dim != 0; };
-    if (!argTy.hasRank() || llvm::all_of(argTy.getIntDims(), isNonZero))
+    if (llvm::all_of(argTy.getIntDims(), isNonZero))
       nonEmptyInputs.emplace_back(arg);
   }
   // TODO: implement this
@@ -784,9 +741,6 @@ OpFoldResult GatherOp::fold(FoldAdaptor adaptor) {
 
   TensorType resTy = getResult().getType();
   TensorType inTy = getInput().getType();
-
-  if (!resTy.hasRank() || !inTy.hasRank())
-    return {};
 
   if (resTy.getRank() != inTy.getRank() || inTy.getRank() != 1 ||
       !resTy.hasStaticShape() || !inTy.hasStaticShape())
@@ -1334,11 +1288,9 @@ LogicalResult ReshapeOp::canonicalize(ReshapeOp op, PatternRewriter &rewriter) {
   TensorType inputTy = inputVal.getType();
 
   TensorType resTy = op.getType();
-  if (!inputTy.hasRank() || !resTy.hasRank())
-    return failure();
 
   // TODO(#11269) Emit runtime checks.
-  // [] --> [?]
+  // [] --> [N]
   if (inputTy.getRank() == 0 && resTy.getRank() == 1) {
     auto inferredResTy =
         resTy.cloneWith(SmallVector<int64_t>({1}), resTy.getElementType());
@@ -1349,7 +1301,7 @@ LogicalResult ReshapeOp::canonicalize(ReshapeOp op, PatternRewriter &rewriter) {
     return success();
   }
 
-  // [?] --> []
+  // [N] --> []
   if (inputTy.getRank() == 1 && resTy.getRank() == 0) {
     auto inferredResTy =
         resTy.cloneWith(SmallVector<int64_t>({}), resTy.getElementType());
@@ -1373,9 +1325,6 @@ LogicalResult ReshapeOp::canonicalize(ReshapeOp op, PatternRewriter &rewriter) {
 LogicalResult ShapeOfOp::canonicalize(ShapeOfOp op, PatternRewriter &rewriter) {
   TensorType inputTy = op.getInput().getType();
   TensorType resTy = op.getResult().getType();
-  if (!inputTy.hasRank())
-    return failure();
-
   auto moshVal =
       MOSH::ParamToValueOp::create(rewriter, op.getLoc(), inputTy.getShape());
   rewriter.replaceOpWithNewOp<MO::Shape::ToTensorOp>(op, resTy, moshVal);
@@ -1704,17 +1653,11 @@ LogicalResult Static::ReshapeOp::canonicalize(Static::ReshapeOp op,
   TensorValue inputVal = op.getInput();
   TensorType inputTy = inputVal.getType();
   TensorType resTy = op.getType();
-  if (!resTy.hasRank() || !inputTy.hasRank())
-    return failure();
 
-  // Fold a preceding ranked -> ranked rebind into this op.
+  // Fold a preceding rebind into this op.
   if (auto rebindOp = inputVal.getDefiningOp<RebindOp>()) {
-    TensorValue rebIn = rebindOp.getInput();
-    TensorType rebInTy = rebIn.getType();
-    if (rebInTy.hasRank()) {
-      rewriter.modifyOpInPlace(op, [&] { op.setOperand(rebIn); });
-      return success();
-    }
+    rewriter.modifyOpInPlace(op, [&] { op.setOperand(rebindOp.getInput()); });
+    return success();
   }
 
   size_t inputRank = inputTy.getRank();
@@ -1786,9 +1729,6 @@ LogicalResult Static::BroadcastToOp::canonicalize(Static::BroadcastToOp op,
     return success();
   }
 
-  if (!inputTy.hasRank() || !resTy.hasRank())
-    return failure();
-
   // If a broadcast has an empty input, it is not equivalent to a reshape.
   auto resNumElems =
       MOSH::ShapeAttr::getStaticDim(resTy.getSymbolicNumElements());
@@ -1812,9 +1752,6 @@ LogicalResult Static::BroadcastToOp::canonicalize(Static::BroadcastToOp op,
 //===----------------------------------------------------------------------===//
 LogicalResult TileOp::canonicalize(TileOp op, PatternRewriter &rewriter) {
   TensorType inputTy = op.getInput().getType();
-  if (!inputTy.hasRank())
-    return failure();
-
   auto maybeRepeatsVec = tryGetConstantIntVector(op.getRepeats());
   if (!maybeRepeatsVec.has_value())
     return failure();
@@ -1902,8 +1839,6 @@ LogicalResult TransferOp::canonicalize(TransferOp op,
 //===----------------------------------------------------------------------===//
 LogicalResult TransposeOp::canonicalize(TransposeOp op,
                                         PatternRewriter &rewriter) {
-  if (!op.getType().hasRank())
-    return failure();
   size_t opRank = op.getType().getRank();
 
   auto maybePermVec = tryGetConstantIntVector(op.getPerm());
@@ -2292,8 +2227,8 @@ struct FoldNoOpPadLikeOp : public OpInterfaceRewritePattern<PadLike> {
       return failure();
     ArrayRef<int64_t> paddings = maybePaddings.value();
     // Rebind rather than forward: the output shape may be less refined than
-    // the input, e.g. fully dynamic from the frontends:
-    //     mo.pad(input, zeros, val) : ... -> tensor<[?, ?, ?], f32>
+    // the input, e.g. fresh output parameters declared by the frontend:
+    //     mo.pad<() -> A, B, C>(...) -> tensor<[A, B, C], f32>
     if (llvm::all_of(paddings, [](int64_t n) { return n == 0; })) {
       rewriter.replaceOpWithNewOp<RebindOp>(op, op.getType(), op.getInput(),
                                             op.getOutputParamDecls());

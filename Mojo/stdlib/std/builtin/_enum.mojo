@@ -106,7 +106,7 @@ trait EnumLike:
     """Whether no case carries a payload."""
 
     def _get_enum_discriminant(self) -> Int:
-        """Return the active case index.
+        """Returns the active case index.
 
         Different cases must return different discriminants. Two values are
         equal when their discriminants and payloads are equal, so for a case
@@ -123,7 +123,7 @@ trait EnumLike:
     ](ref self) -> ref[origin_of(self)._subtree] TypeList[
         Trait=AnyType, Self._enum_case_types
     ]()[id]:
-        """Return a reference to the payload of case `id`.
+        """Returns a reference to the payload of case `id`.
 
         Only valid when `_get_enum_discriminant()` equals `id`.
 
@@ -350,7 +350,9 @@ trait __Enum(EnumLike):
     def __get_enum_storage(
         ref self,
     ) -> ref[self] Scalar[__enum_discriminant_dtype(Self._EnumCases.length)]:
-        comptime assert (
+        # An enum without cases stores no discriminant, but it has no values,
+        # so nothing reads its storage.
+        comptime assert Self._EnumCases.length == 0 or (
             size_of[Self]() == size_of[Self._EnumStorage]()
             and align_of[Self]() == align_of[Self._EnumStorage]()
         ), "an 'enum' must have its discriminant as its only field"
@@ -401,7 +403,9 @@ trait __Union(EnumLike):
     ) -> ref[self] __UnionStorage[Self._enum_case_types]:
         """Returns the storage field, the union's only field."""
         comptime Storage = __UnionStorage[Self._enum_case_types]
-        comptime assert (
+        # A union without cases stores no `__UnionStorage`, but it has no
+        # values, so nothing reads its storage.
+        comptime assert Storage._Cases.length == 0 or (
             size_of[Self]() == size_of[Storage]()
             and align_of[Self]() == align_of[Storage]()
         ), "a 'union' must have its storage as its only field"
@@ -439,9 +443,9 @@ trait __Union(EnumLike):
             __get_mvalue_as_litref(result)
         )
         var storage = Pointer(to=result.__get_enum_storage())
-        __get_address_as_uninit_lvalue(storage._get_kgen_pointer()) = Storage(
-            unsafe_uninitialized=()
-        )
+        __unsafe_assume_referent_lifetime[
+            __mlir_attr.`#lit.referent_lifetime_mode<initialize>`
+        ](storage._mlir_value) = Storage(unsafe_uninitialized=())
         storage[]._discriminant() = Storage._Discriminant(from_int=id)
         var slot = storage[].payload_ptr[id]()
 

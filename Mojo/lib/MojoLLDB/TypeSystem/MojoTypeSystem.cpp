@@ -205,12 +205,10 @@ struct MojoTypeSystem::Impl {
   /// The cache to be used for querying data layouts.
   std::unique_ptr<MojoTypeDataLayoutContext> dataLayoutContext;
 
-  std::unique_ptr<MojoDWARFParser> dwarfParser;
-
   /// A cache for the full type names. The `GetTypeName` method of the type
   /// system gets called very frequently for the same type, hence the value of
   /// having a cache.
-  DenseMap<lldb::opaque_compiler_type_t, ConstString> typeNames;
+  DenseMap<lldb::opaque_compiler_type_t, std::string> typeNames;
 };
 
 //===----------------------------------------------------------------------===//
@@ -221,7 +219,10 @@ MojoTypeSystem::MojoTypeSystem(ContextRef ctx, Target *target,
                                const ArchSpec &archSpec)
     : impl(std::make_unique<Impl>(std::move(ctx), target, archSpec)) {}
 
-MojoTypeSystem::~MojoTypeSystem() = default;
+MojoTypeSystem::~MojoTypeSystem() {
+  // The DWARF parser refers to the members of this type system.
+  ClearSymbolFileParsers();
+}
 char MojoTypeSystem::ID = 0;
 
 MLIRContext *MojoTypeSystem::getMLIRContext() { return &impl->mlirContext; }
@@ -274,6 +275,7 @@ void MojoTypeSystem::Initialize(CreateContextFn ctxFn) {
   LanguageSet languages;
   languages.Insert(lldb::eLanguageTypeMojo);
   createContextFn.store(ctxFn);
+  DWARFASTParser::RegisterPlugin(MojoDWARFParser::CreateInstance);
   lldb_private::PluginManager::RegisterPlugin(getPluginNameStatic(),
                                               "Mojo TypeSystem", createInstance,
                                               languages, languages);
@@ -281,6 +283,7 @@ void MojoTypeSystem::Initialize(CreateContextFn ctxFn) {
 
 void MojoTypeSystem::Terminate() {
   lldb_private::PluginManager::UnregisterPlugin(createInstance);
+  DWARFASTParser::UnregisterPlugin(MojoDWARFParser::CreateInstance);
 }
 
 //===----------------------------------------------------------------------===//
@@ -390,10 +393,10 @@ MojoTypeSystem::GetPointeeType(lldb::opaque_compiler_type_t type) {
   return {};
 }
 
-lldb_private::CompilerType
+llvm::Expected<lldb_private::CompilerType>
 MojoTypeSystem::AddAddressSpaceModifier(lldb::opaque_compiler_type_t type,
-                                        uint32_t addressSpace) {
-  return {weak_from_this(), type};
+                                        lldb::addr_space_t addressSpace) {
+  return lldb_private::CompilerType(weak_from_this(), type);
 }
 
 lldb_private::CompilerType
@@ -575,7 +578,7 @@ lldb::Encoding MojoTypeSystem::GetEncoding(lldb::opaque_compiler_type_t type) {
   return lldb::eEncodingInvalid;
 }
 
-ConstString MojoTypeSystem::GetTypeName(lldb::opaque_compiler_type_t type,
+std::string MojoTypeSystem::GetTypeName(lldb::opaque_compiler_type_t type,
                                         bool baseOnly) {
   LIT::ASTType astType = dereferenceIfREPLResult(type);
   if (!astType)
@@ -600,10 +603,10 @@ ConstString MojoTypeSystem::GetTypeName(lldb::opaque_compiler_type_t type,
          << "}";
     }
   }
-  return impl->typeNames.insert({opaqueType, ConstString(name)}).first->second;
+  return impl->typeNames.try_emplace(opaqueType, std::move(name)).first->second;
 }
 
-ConstString
+std::string
 MojoTypeSystem::GetDisplayTypeName(lldb::opaque_compiler_type_t type) {
   LIT::ASTType astType = dereferenceIfREPLResult(type);
   if (!astType)
@@ -620,9 +623,9 @@ MojoTypeSystem::GetDisplayTypeName(lldb::opaque_compiler_type_t type) {
   if (succeeded(mangledOr) && !mangledOr->moduleNames.empty() &&
       MojoPersistentExpressionState::isExpressionModuleName(
           mangledOr->moduleNames.back()))
-    return ConstString(mangledOr->symName);
+    return mangledOr->symName.str();
 
-  return ConstString(name);
+  return name;
 }
 
 //===----------------------------------------------------------------------===//
@@ -747,9 +750,8 @@ llvm::Expected<lldb_private::ChildTypeInfo> MojoTypeSystem::GetChildAtIndex(
       child.byte_size = layout->getByteSize();
       child.byte_offset = 0;
       child.is_deref_of_parent = true;
-      const char *parentName =
-          valobj ? valobj->GetName().GetCString() : nullptr;
-      if (parentName) {
+      llvm::StringRef parentName = valobj ? valobj->GetName() : "";
+      if (!parentName.empty()) {
         child.name.assign(1, '*');
         child.name += parentName;
       }
@@ -770,6 +772,21 @@ llvm::Expected<lldb_private::ChildTypeInfo> MojoTypeSystem::GetChildAtIndex(
         if (const std::optional<MojoTypeDataLayout> &layout =
                 impl->dataLayoutContext->getOrCalculate(eltType)) {
           child.name = std::string(llvm::formatv("[{0}]", idx));
+          // Vector elements narrower than a byte are packed densely, with
+          // element 0 in the least significant bits of the first byte. A
+          // scalar uses a full byte.
+          KGENDType dtype = *kgenDTypeOpt;
+          if (!simdType.isScalar() && (dtype.isBool() || dtype.isInt())) {
+            unsigned bitWidth =
+                dtype.isBool() ? 1 : dtype.getIntegerWidthInBits();
+            if (bitWidth < CHAR_BIT) {
+              child.byte_size = 1;
+              child.byte_offset = (int32_t)(idx * bitWidth / CHAR_BIT);
+              child.bitfield_bit_size = bitWidth;
+              child.bitfield_bit_offset = idx * bitWidth % CHAR_BIT;
+              return withType(createCompilerType(eltType));
+            }
+          }
           child.byte_size = layout->getByteSize();
           child.byte_offset = (int32_t)idx * (int32_t)child.byte_size;
           return withType(createCompilerType(eltType));
@@ -951,12 +968,6 @@ PersistentExpressionState *MojoTypeSystem::GetPersistentExpressionState() {
 // Debug info parsing
 //===--------------------------------------------------------------------===//
 
-DWARFASTParser *MojoTypeSystem::GetDWARFParser() {
-  if (!impl->dwarfParser)
-    impl->dwarfParser = std::make_unique<MojoDWARFParser>(*this);
-  return impl->dwarfParser.get();
-}
-
 CompilerType
 MojoTypeSystem::getBuiltinTypeFromMLIRTypeName(llvm::StringRef typeName) {
   if (typeName.empty())
@@ -1015,8 +1026,7 @@ MojoTypeSystem::createPOPArrayType(lldb::opaque_compiler_type_t elementType,
 
 /// This looks up the specified name in the indicated decl and returns a match
 /// if one exists, or null if not.
-static LIT::OpASTDecl *lookupSingleMember(LIT::OpASTDecl &decl,
-                                          StringAttr name) {
+static LIT::ASTDecl *lookupSingleMember(LIT::OpASTDecl &decl, StringAttr name) {
   // Mark the decl as fully resolved so we can look up into it.  This is pretty
   // unfortunate, should we resolve the decl instead?
   auto oldResolvedness = decl.resolvedness;
@@ -1029,7 +1039,7 @@ static LIT::OpASTDecl *lookupSingleMember(LIT::OpASTDecl &decl,
     return nullptr;
   assert(existingDecls.size() == 1 &&
          "We expect one single decl with a given name");
-  return cast<LIT::OpASTDecl>(existingDecls[0]);
+  return existingDecls[0];
 }
 
 LIT::OpASTDecl *
@@ -1045,7 +1055,7 @@ MojoTypeSystem::getOrCreatePackageDecl(StringRef name,
   // its decl.
   if (auto decl =
           lookupSingleMember(parent, StringAttr::get(getMLIRContext(), name)))
-    return decl;
+    return cast<LIT::OpASTDecl>(decl);
 
   auto moduleBuilder = parent.getDeclEndBuilder();
   auto packageName = StringAttr::get(sharedState.getContext(), name);
@@ -1158,7 +1168,7 @@ MojoTypeSystem::getOrCreateModuleDecl(StringRef moduleName,
   // its decl.
   if (auto decl = lookupSingleMember(
           parent, StringAttr::get(getMLIRContext(), moduleName)))
-    return decl;
+    return cast<LIT::OpASTDecl>(decl);
 
   // We create a fake empty file so that parser diagnostics can be emitted if
   // we are doing something wrong when creating the decls. Otherwise, we hit
@@ -1227,7 +1237,7 @@ MojoTypeSystem::getOrCreateStructDecl(StringRef structName,
   // We first check if the struct already exists, in which case we just return
   // its decl.
   if (auto decl = lookupSingleMember(*parentDecl, name))
-    return decl;
+    return cast<LIT::OpASTDecl>(decl);
 
   OpBuilder builder = parentDecl->getDeclEndBuilder();
   auto newStruct = LIT::StructDeclOp::create(
@@ -1245,29 +1255,27 @@ MojoTypeSystem::addFieldToStruct(LIT::StructASTDecl *structDecl,
   OpBuilder builder = structDecl->getDeclEndBuilder();
   auto newField = LIT::StructFieldOp::create(
       builder, getSharedState().translateLocation(structDecl->getLoc()), name,
-      mlir::Type::getFromOpaquePointer(type), LIT::DocStringAttr(),
-      /*isDocHidden=*/false, /*allowLegacyAnyOrigin=*/false,
-      /*annotations=*/ArrayAttr());
+      mlir::Type::getFromOpaquePointer(type));
   auto *fieldDecl = &getSharedState().declResolver->addDecl(
       newField, structDecl->getLoc(), name, structDecl, {}, {}, -1);
   impl->dataLayoutContext->invalidateCache(structDecl->getToolingType());
   return fieldDecl;
 }
 
-ConstString
+std::string
 MojoTypeSystem::DeclContextGetScopeQualifiedName(void *opaqueDeclCtx) {
   if (!opaqueDeclCtx)
     return {};
   auto *decl = static_cast<LIT::ASTDecl *>(opaqueDeclCtx);
-  return ConstString(decl->getToolingType().getAsString(
-      LIT::ASTTypePrinterContext(&impl->parserContext->getSharedState())));
+  return decl->getToolingType().getAsString(
+      LIT::ASTTypePrinterContext(&impl->parserContext->getSharedState()));
 }
 
-ConstString MojoTypeSystem::DeclContextGetName(void *opaqueDeclCtx) {
+std::string MojoTypeSystem::DeclContextGetName(void *opaqueDeclCtx) {
   if (opaqueDeclCtx) {
     if (std::optional<StringRef> name =
             static_cast<LIT::ASTDecl *>(opaqueDeclCtx)->getName()) {
-      return ConstString(*name);
+      return name->str();
     }
   }
   return {};

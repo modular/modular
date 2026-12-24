@@ -31,7 +31,7 @@ from max.pipelines.lib.config import MAXModelConfig, PipelineConfig
 from max.pipelines.lib.interfaces import ArchConfig
 from max.pipelines.modeling.config_enums import supported_encoding_dtype
 from pydantic import Field
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 # Text sequence length for FLUX.2 pipelines.
@@ -61,7 +61,7 @@ class Flux2ArchConfig(ArchConfig):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The fixed text sequence length; the checkpoint does not set it."""
@@ -152,8 +152,8 @@ def _make_nvfp4_config(num_layers: int, num_single_layers: int) -> QuantConfig:
     """
     # BFL ships scales in 5D TCGEN5 interleaved layout flattened to 2D, but
     # that storage can't be K-sharded by slicing axis 1 (the 5D dims mix rows
-    # and K-blocks). The weight adapter deinterleaves to true ``[M, K//16]``
-    # at load time, so ``scales_pre_interleaved`` stays off and the runtime
+    # and K-blocks). ``convert_bfl_nvfp4`` deinterleaves to true ``[M, K//16]``
+    # in the graph, so ``scales_pre_interleaved`` stays off and the runtime
     # ``block_scales_interleave`` op rebuilds the 5D layout per-shard.
     all_layers = range(num_layers + num_single_layers)
     return QuantConfig.nvfp4(

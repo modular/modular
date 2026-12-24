@@ -82,9 +82,11 @@ def merge_ragged_tensors[
     """Merges two ragged tensors batch by batch.
 
     Batch `i` of the output holds the `a` rows of batch `i`, then the
-    `b` rows of batch `i`. With `padded_b`, `b` may carry padding rows
-    past its live total: they copy after the last batch's rows and the
-    output offsets skip them.
+    `b` rows of batch `i`. `a` may carry padding rows past its live
+    total, as a padded bucket does: they copy to the end of the output,
+    after every row of `b`. With `padded_b`, `b` may carry padding rows
+    past its live total: they copy after the last batch's rows. The
+    output offsets skip both.
     """
     comptime assert c.flat_rank == rank, "c.flat_rank must equal rank"
     comptime assert a.flat_rank == rank, "a.flat_rank must equal rank"
@@ -107,8 +109,14 @@ def merge_ragged_tensors[
         var is_tensor_a = Int(idx[0]) < a_tensor_size
 
         var src_row_idx = Int(idx[0])
+        # Rows of a padded `a` past its live total belong to no batch.
+        var is_a_padding = is_tensor_a and src_row_idx >= Int(
+            a_row_offsets[Int(a_row_offsets.dim[0]()) - 1]
+        )
         var batch_id: Int
-        if is_tensor_a:
+        if is_a_padding:
+            batch_id = Int(a_row_offsets.dim[0]()) - 2
+        elif is_tensor_a:
             batch_id = get_batch_from_row_offsets(a_row_offsets, src_row_idx)
         else:
             src_row_idx -= a_tensor_size
@@ -129,7 +137,10 @@ def merge_ragged_tensors[
 
         var dst_row_idx: Int = src_row_idx
 
-        if is_tensor_a:
+        if is_a_padding:
+            # Past every row of `b` too, so that no live row is overwritten.
+            dst_row_idx += Int(b.dim[0]())
+        elif is_tensor_a:
             dst_row_idx += Int(b_row_offsets[batch_id])
         else:
             dst_row_idx += Int(a_row_offsets[batch_id + 1])
@@ -156,8 +167,10 @@ def merge_ragged_tensors[
         c.store(dst_idx, val)
 
         # Update the row offsets if this is the first element of the batch
-        var is_first_element = is_tensor_a and src_row_idx == Int(
-            a_row_offsets[batch_id]
+        var is_first_element = (
+            is_tensor_a
+            and not is_a_padding
+            and src_row_idx == Int(a_row_offsets[batch_id])
         )
 
         comptime for i in range(1, rank):
@@ -167,17 +180,15 @@ def merge_ragged_tensors[
         if is_first_element:
             c_row_offsets[batch_id] = UInt32(dst_row_idx)
 
-            # If this is the last batch, also update the last row offset to the total size
+            # No next batch writes the trailing boundary, so the last one does,
+            # using the same `a_off + b_off` sum as every other boundary. Not
+            # the buffers' combined extent: that agrees only when each input is
+            # exactly its ragged content, which a padded bucket is not.
             if batch_id == Int(c_row_offsets.dim[0]()) - 2:
-                var total_size: Int
-                comptime if padded_b:
-                    # Padding past the live ends stays outside every batch.
-                    total_size = Int(a_row_offsets[batch_id + 1]) + Int(
-                        b_row_offsets[batch_id + 1]
-                    )
-                else:
-                    total_size = Int(a.dim[0]()) + Int(b.dim[0]())
-                c_row_offsets[batch_id + 1] = UInt32(total_size)
+                c_row_offsets[batch_id + 1] = UInt32(
+                    Int(a_row_offsets[batch_id + 1])
+                    + Int(b_row_offsets[batch_id + 1])
+                )
 
     comptime target_simd_width = simd_width_of[dtype, target=ctx.target]()
     comptime kernel_simd_width = 1 if rank == 1 else target_simd_width

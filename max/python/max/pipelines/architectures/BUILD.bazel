@@ -14,18 +14,16 @@ modular_py_library(
         "max_contrib",
         # Private tool parsers are imported at runtime, not directly
         "tool_parsers",
-        # Private MiniMax-M3 arch is imported at runtime, not directly
+        # Private MiniMax-M3 archs are imported at runtime, not directly
         "minimax_m3",
-        # Private unified MiniMax-M3 + MTP arch is imported at runtime
-        "minimax_m3_mtp",
-        # Private unified MiniMax-M3 + DSpark arch is imported at runtime
-        "minimax_m3_dspark",
         # Private Qwen4-Exp arch is imported at runtime, not directly
         "qwen4_exp",
         # Private Qwen4-Exp spec-decode family and MTP head, imported at runtime
         "qwen4_exp_spec",
         # Private moccl EP backend, imported at runtime
         "moccl_backend",
+        # Private graph-API (legacy Module) architectures, imported at runtime
+        "legacy_architectures",
     ],
     deps = [
         requirement("transformers"),  # Used in hf_config_shims.py

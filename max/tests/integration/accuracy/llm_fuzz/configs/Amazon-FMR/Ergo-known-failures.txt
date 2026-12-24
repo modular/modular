@@ -1,0 +1,166 @@
+# Ergo llm-fuzz known failures, one `scenario:test` per line.
+#
+# Read through `Ergo.sh`, which names this file in `exclude_files`. An entry
+# belongs here only if it fails in each of three runs of the suite on Mach and
+# against vLLM serving the same checkpoint with its recipe's flags, which
+# stands in for the official API. A test that fails on Mach only, or in some
+# runs only, is not listed and stays red. zombie_horde reruns the listed
+# scenarios under its own test names, which no entry matches, so a listed
+# failure can still fail a run there.
+#
+# Controls: the full suite with `Ergo.sh`'s concurrency and timeout, on
+# 8x B200. Mach behind the orchestrator, with strict thinking on and its
+# default response-format and tool-call policies. vLLM nightly 2ef14f9
+# (0.35.0rc1.dev597), with a 2,377 s timeout from its own decode rate, image
+# vllm/vllm-openai@sha256:2b0f027f0f18b1fe2c3ac6347d15e07d097fce95f00d3d9303efe3a35f8b7a03
+
+# constrained_decoding: the prompt asks for a value that breaks the schema,
+# and on both engines the reply breaks it, on a keyword such as `not`,
+# `const`, `oneOf`, a `false` subschema, a length bound or `dependencies`.
+constrained_decoding:anyOf[1]:anyOf with base schema::response_format
+constrained_decoding:anyOf[1]:anyOf with base schema::tool_auto_strict
+constrained_decoding:anyOf[1]:anyOf with base schema::tool_named_strict
+constrained_decoding:anyOf[1]:anyOf with base schema::tool_required_strict::think
+constrained_decoding:dependencies[0]:dependencies::tool_auto_strict
+constrained_decoding:dependencies[0]:dependencies::tool_named_strict
+constrained_decoding:dependencies[2]:multiple dependencies::response_format
+constrained_decoding:dependencies[2]:multiple dependencies::tool_named_strict
+constrained_decoding:dependencies[2]:multiple dependencies::tool_required_strict::think
+constrained_decoding:dependencies[3]:multiple dependencies subschema::tool_named_strict
+constrained_decoding:dependencies[4]:dependencies with boolean subschemas::tool_auto_strict
+constrained_decoding:dependencies[4]:dependencies with boolean subschemas::tool_named_strict
+constrained_decoding:dependencies[4]:dependencies with boolean subschemas::tool_required_strict::think
+constrained_decoding:dependencies[5]:dependencies with escaped characters::response_format
+constrained_decoding:dependencies[5]:dependencies with escaped characters::tool_auto_strict
+constrained_decoding:dependencies[5]:dependencies with escaped characters::tool_named_strict
+constrained_decoding:dependencies[5]:dependencies with escaped characters::tool_required_strict
+constrained_decoding:dependencies[6]:dependent subschema incompatible with root::response_format
+constrained_decoding:dependencies[6]:dependent subschema incompatible with root::tool_required_strict
+constrained_decoding:if-then-else[10]:then: false fails when condition matches::tool_named_strict
+constrained_decoding:if-then-else[10]:then: false fails when condition matches::tool_required_strict::think
+constrained_decoding:if-then-else[11]:else: false fails when condition does not match::response_format
+constrained_decoding:if-then-else[11]:else: false fails when condition does not match::tool_auto_strict
+constrained_decoding:if-then-else[11]:else: false fails when condition does not match::tool_named_strict
+constrained_decoding:if-then-else[11]:else: false fails when condition does not match::tool_required_strict
+constrained_decoding:if-then-else[11]:else: false fails when condition does not match::tool_required_strict::think
+constrained_decoding:if-then-else[3]:if and then without else::tool_named_strict
+constrained_decoding:if-then-else[3]:if and then without else::tool_required_strict::think
+constrained_decoding:if-then-else[4]:if and else without then::tool_required_strict::think
+constrained_decoding:if-then-else[5]:validate against correct branch, then vs else::tool_named_strict
+constrained_decoding:if-then-else[5]:validate against correct branch, then vs else::tool_required_strict::think
+constrained_decoding:if-then-else[7]:if with boolean schema true::response_format
+constrained_decoding:if-then-else[7]:if with boolean schema true::tool_auto_strict
+constrained_decoding:if-then-else[7]:if with boolean schema true::tool_named_strict
+constrained_decoding:if-then-else[7]:if with boolean schema true::tool_required_strict
+constrained_decoding:if-then-else[7]:if with boolean schema true::tool_required_strict::think
+constrained_decoding:if-then-else[8]:if with boolean schema false::tool_auto_strict
+constrained_decoding:if-then-else[8]:if with boolean schema false::tool_named_strict
+constrained_decoding:if-then-else[8]:if with boolean schema false::tool_required_strict
+constrained_decoding:if-then-else[8]:if with boolean schema false::tool_required_strict::think
+constrained_decoding:if-then-else[9]:if appears at the end when serialized (keyword pro::tool_auto_strict
+constrained_decoding:if-then-else[9]:if appears at the end when serialized (keyword pro::tool_named_strict
+constrained_decoding:if-then-else[9]:if appears at the end when serialized (keyword pro::tool_required_strict::think
+constrained_decoding:maxLength[0]:maxLength validation::tool_auto_strict
+constrained_decoding:maxLength[0]:maxLength validation::tool_named_strict
+constrained_decoding:maxLength[0]:maxLength validation::tool_required_strict::think
+constrained_decoding:maxLength[1]:maxLength validation with a decimal::tool_auto_strict
+constrained_decoding:maxLength[1]:maxLength validation with a decimal::tool_named_strict
+constrained_decoding:maxLength[1]:maxLength validation with a decimal::tool_required_strict::think
+constrained_decoding:maxProperties[0]:maxProperties validation::response_format
+constrained_decoding:maxProperties[1]:maxProperties validation with a decimal::response_format
+constrained_decoding:minLength[0]:minLength validation::tool_auto_strict
+constrained_decoding:multipleOf[3]:float division = inf::tool_named_strict
+constrained_decoding:multipleOf[3]:float division = inf::tool_required_strict::think
+constrained_decoding:not[0]:not::tool_named_strict
+constrained_decoding:not[0]:not::tool_required_strict::think
+constrained_decoding:not[1]:not multiple types::tool_auto_strict
+constrained_decoding:not[1]:not multiple types::tool_named_strict
+constrained_decoding:not[1]:not multiple types::tool_required_strict::think
+constrained_decoding:not[2]:not more complex schema::tool_auto_strict
+constrained_decoding:not[2]:not more complex schema::tool_named_strict
+constrained_decoding:not[2]:not more complex schema::tool_required_strict
+constrained_decoding:not[2]:not more complex schema::tool_required_strict::think
+constrained_decoding:not[3]:forbidden property::response_format
+constrained_decoding:not[3]:forbidden property::tool_named_strict
+constrained_decoding:not[3]:forbidden property::tool_required_strict::think
+constrained_decoding:not[4]:forbid everything with empty schema::response_format
+constrained_decoding:not[4]:forbid everything with empty schema::response_format::think
+constrained_decoding:not[4]:forbid everything with empty schema::tool_auto_strict
+constrained_decoding:not[4]:forbid everything with empty schema::tool_named_strict
+constrained_decoding:not[4]:forbid everything with empty schema::tool_required_strict
+constrained_decoding:not[4]:forbid everything with empty schema::tool_required_strict::think
+constrained_decoding:not[5]:forbid everything with boolean schema true::response_format
+constrained_decoding:not[5]:forbid everything with boolean schema true::response_format::think
+constrained_decoding:not[5]:forbid everything with boolean schema true::tool_auto_strict
+constrained_decoding:not[5]:forbid everything with boolean schema true::tool_named_strict
+constrained_decoding:not[5]:forbid everything with boolean schema true::tool_required_strict
+constrained_decoding:not[5]:forbid everything with boolean schema true::tool_required_strict::think
+constrained_decoding:oneOf[0]:oneOf::tool_auto_strict
+constrained_decoding:oneOf[0]:oneOf::tool_named_strict
+constrained_decoding:oneOf[0]:oneOf::tool_required_strict::think
+constrained_decoding:oneOf[1]:oneOf with base schema::tool_auto_strict
+constrained_decoding:oneOf[1]:oneOf with base schema::tool_named_strict
+constrained_decoding:oneOf[1]:oneOf with base schema::tool_required_strict::think
+constrained_decoding:oneOf[2]:oneOf with boolean schemas, all true::response_format
+constrained_decoding:oneOf[2]:oneOf with boolean schemas, all true::response_format::think
+constrained_decoding:oneOf[2]:oneOf with boolean schemas, all true::tool_named_strict
+constrained_decoding:oneOf[2]:oneOf with boolean schemas, all true::tool_required_strict
+constrained_decoding:oneOf[2]:oneOf with boolean schemas, all true::tool_required_strict::think
+constrained_decoding:oneOf[8]:oneOf with required::response_format
+constrained_decoding:oneOf[8]:oneOf with required::tool_auto_strict
+constrained_decoding:oneOf[8]:oneOf with required::tool_required_strict
+constrained_decoding:oneOf[8]:oneOf with required::tool_required_strict::think
+constrained_decoding:optional/ecmascript-regex[1]:ECMA 262 regex converts \t to horizontal tab::response_format
+constrained_decoding:optional/id[1]:non-schema object containing a plain-name $id prop::tool_auto_strict
+constrained_decoding:optional/id[1]:non-schema object containing a plain-name $id prop::tool_named_strict
+constrained_decoding:optional/id[1]:non-schema object containing a plain-name $id prop::tool_required_strict
+constrained_decoding:optional/id[1]:non-schema object containing a plain-name $id prop::tool_required_strict::think
+constrained_decoding:optional/id[2]:non-schema object containing an $id property::tool_auto_strict
+constrained_decoding:optional/id[2]:non-schema object containing an $id property::tool_named_strict
+constrained_decoding:optional/id[2]:non-schema object containing an $id property::tool_required_strict
+constrained_decoding:optional/id[2]:non-schema object containing an $id property::tool_required_strict::think
+constrained_decoding:patternProperties[0]:patternProperties validates properties matching a ::response_format
+constrained_decoding:patternProperties[1]:multiple simultaneous patternProperties are valida::response_format
+constrained_decoding:patternProperties[2]:regexes are not anchored by default and are case s::response_format
+constrained_decoding:patternProperties[3]:patternProperties with boolean schemas::response_format
+# The scenario cuts each case's description to 50 characters, so this name
+# ends mid-word.
+# spellchecker:off
+constrained_decoding:properties[1]:properties, patternProperties, additionalPropertie::response_format
+# spellchecker:on
+constrained_decoding:propertyNames[0]:propertyNames validation::tool_named_strict
+constrained_decoding:propertyNames[0]:propertyNames validation::tool_required_strict
+constrained_decoding:propertyNames[0]:propertyNames validation::tool_required_strict::think
+constrained_decoding:propertyNames[1]:propertyNames validation with pattern::response_format
+constrained_decoding:required[3]:required with escaped characters::response_format
+constrained_decoding:uniqueItems[0]:uniqueItems validation::response_format
+
+# reasoning_carry_replay: with thinking on, the reasoning uses all 96 tokens of
+# max_tokens, so the answer that should repeat the secret is empty.
+reasoning_carry_replay:carry_reasoning_content_key
+reasoning_carry_replay:carry_reasoning_key
+
+# reasoning_runaway: every sample reasons to the 16,384-token cap.
+reasoning_runaway:engineering_q21
+
+# schema_admission_policy: both engines serve the schemas these cases expect
+# refused (an enum beside an unsatisfiable minLength, a format with a
+# pattern), and the scenario's summary fails with them.
+schema_admission_policy:case_enum_beside_unsatisfiable_minlength
+schema_admission_policy:case_enum_multibyte_beside_unsatisfiable_minlength
+schema_admission_policy:case_format_and_pattern_together
+schema_admission_policy:schema_admission_policy
+
+# tool_schema_validation: the tools do not set `strict`, so each engine holds
+# a call to its envelope only (Mach's default tool-call policy, vLLM's
+# --tool-strict-level function), and the arguments break the schema.
+tool_schema_validation:enforce_additional_property
+tool_schema_validation:enforce_array_max_items
+tool_schema_validation:enforce_format_email
+tool_schema_validation:enforce_max_length
+tool_schema_validation:enforce_min_properties
+tool_schema_validation:enforce_missing_required
+tool_schema_validation:enforce_nested_wrong_type
+tool_schema_validation:enforce_number_over_maximum
+tool_schema_validation:enforce_string_pattern
+tool_schema_validation:enforce_wrong_type

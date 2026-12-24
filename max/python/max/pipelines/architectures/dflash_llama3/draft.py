@@ -17,9 +17,7 @@ attention over its own KV cache. Each step it writes the K/V of
 ``hidden_norm(fc(taps))``, the target's captured layers projected to its
 width, then runs one block ``[anchor, mask, ..., mask]`` through its layers.
 
-It embeds the block and scores its drafts through its target's embedding and
-head. The pairing puts the target's modules into its ``embed_tokens`` and
-``lm_head`` slots before it compiles.
+The proposer calls the target to embed the block and score its drafts.
 
 Weight names are the checkpoint's.
 """
@@ -34,7 +32,7 @@ from typing import Any
 from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
-from max.nn import Embedding, Linear, Module, ModuleList, RMSNorm
+from max.nn import Linear, Module, ModuleList, RMSNorm
 from max.nn.attention_mask import MHAMaskVariant
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.common_layers.linear import QKVLinear
@@ -342,13 +340,6 @@ class DFlashLlama3Draft(Module[[], None]):
                 ]
             )
             self.norm = _rms_norm(config.hidden_size, config)
-            # Slots the pairing fills with the target's modules.
-            self.embed_tokens = Embedding(
-                config.vocab_size, dim=config.hidden_size
-            )
-            self.lm_head = Linear(
-                config.hidden_size, config.vocab_size, bias=False
-            )
 
     def materialize(
         self,

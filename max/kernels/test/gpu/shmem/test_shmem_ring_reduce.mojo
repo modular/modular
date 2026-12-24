@@ -87,7 +87,9 @@ def ring_reduce[
 
             var i = thread_id
             while i < chunk_elems:
-                dst[i] = dst[i] + src[i]
+                dst.unsafe_offset(i)[] = (
+                    dst.unsafe_offset(i)[] + src.unsafe_offset(i)[]
+                )
                 i += num_threads
             barrier()
 
@@ -119,7 +121,7 @@ def ring_reduce[
                     dst, dst, chunk_elems, signal, 1, SHMEM_SIGNAL_ADD, peer
                 )
             dst = dst.unsafe_offset(chunk_elems)
-        signal[0] = 0
+        signal[] = 0
 
 
 def bench_ring_reduce(ctx: SHMEMContext) raises:

@@ -37,6 +37,11 @@ from max.driver import CPU
 from max.dtype import DType
 from max.graph import Dim
 from max.nn import Module
+from max.nn.image_preprocess import (
+    composite_on_white,
+    image_preprocess_input_types,
+    resize_bicubic_to,
+)
 from max.nn.legacy.graph_groups import (
     ItemPositions,
     VisionHostMax,
@@ -44,20 +49,12 @@ from max.nn.legacy.graph_groups import (
     VisionRows,
     VisionSegments,
 )
-from max.nn.legacy.image_preprocess import (
-    composite_on_white,
-    image_preprocess_input_types,
-    resize_bicubic_to,
-)
 from max.pipelines.lib import PipelineConfig
 from max.pipelines.lib.graph_specs import GraphSpec
 from max.tensor import Tensor
 
 from .image_processor import HYV4VLImageProcessor
 from .model_config import HYV4VLVisionConfig
-
-_composite_on_white = F.functional(composite_on_white)
-_resize_bicubic_to = F.functional(resize_bicubic_to)
 
 
 def _arange(size: Dim) -> Tensor:
@@ -114,8 +111,8 @@ class HYV4VLImagePreprocess(Module[..., OrderedDict[str, object]]):
         patch, merge, edge = self.patch, self.merge, self.edge
         cpu = CPU()
 
-        rgb = _composite_on_white(image)
-        pixels = _resize_bicubic_to(rgb, size.reshape([2]), patch * merge)
+        rgb = composite_on_white(image)
+        pixels = resize_bicubic_to(rgb, size.reshape([2]), patch * merge)
         _, channels, height, width = pixels.shape
         levels = F.constant(self.levels, DType.float32, cpu).reshape([-1])
         level = pixels.reshape([channels, height, width]).cast(DType.int64)

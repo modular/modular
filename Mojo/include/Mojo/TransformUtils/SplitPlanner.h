@@ -69,12 +69,11 @@ struct SplitPlan {
 SplitPlan planSplitPerExported(ArrayRef<SplitSymbol> symbols,
                                unsigned outlineThreads = 0);
 
-/// Gives each anchor a slice of its own. A function anchor that reaches a
-/// symbol with `tiesUsers` and has other users joins the slices of its users
-/// instead. A slice defines its root and what the root reaches without
-/// passing a function with a slice of its own, which the slice declares. The
-/// slices come in the index order of their roots, and a symbol in an earlier
-/// slice roots none.
+/// Puts each function anchor in exactly one slice. A symbol with `tiesUsers`
+/// shares one slice with its users, and so does data that references such a
+/// symbol. A slice copies the data that its members reach and declares the
+/// functions that they reference. A data anchor roots a slice only when no
+/// earlier slice holds it. The slices come in the index order of their roots.
 SplitPlan planSplitPerFunction(ArrayRef<SplitSymbol> symbols);
 } // namespace M
 

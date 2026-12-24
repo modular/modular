@@ -81,7 +81,7 @@ mo.graph @if_op_multi_if(%arg0: !mo.tensor<[2], f32>) -> (!mo.tensor<[2], f32>) 
 }
 
 // CHECK-LABEL: mgp.model @if_output_params
-// CHECK: } execute (%[[CHAIN:.*]]: !mef.chain, %[[CTX:.*]]: !mgp.context, %[[WEIGHTS:.*]]: !mgp.opaque<"weights_registry">, %[[CPU:.*]]: !mgp.device_context<<"cpu", 0>>, %[[COND_TENSOR:.*]]: !mgp.tensor<bool>)
+// CHECK: } execute (%[[CHAIN:.*]]: !mef.chain, %[[CTX:.*]]: !mgp.context, %[[WEIGHTS:.*]]: !mgp.weights_registry, %[[CPU:.*]]: !mgp.device_context<<"cpu", 0>>, %[[COND_TENSOR:.*]]: !mgp.tensor<bool>)
 // CHECK:   %[[BOOL:.*]] = mgp.buffer.to_bool %[[CHAIN]]
 // CHECK:   %[[IF_OUT:.*]]:3 = grt.if %[[BOOL]] (%[[CHAIN]]: !mef.chain) -> (!mef.chain, !kgen.scalar<si64>, !kgen.scalar<si64>) {
 // CHECK:     %[[P1:.*]] = kgen.param.constant: scalar<si64> = <10>

@@ -51,18 +51,18 @@ evidence in the same PR.
   user-facing stack trace.
 - **Custom ops work in eager and compiled modes** (QA-E1). Changing the
   custom-op interface means preserving both paths.
+- **Passes are device-agnostic** (principle 3, QA-P3, ADR-2). Analyses and
+  pipeline structure do not branch on a device's architecture; device-specific
+  logic lives in kernels or the driver. A composite fusion in
+  `MODialect/Patterns/Fusion.cpp` fires only where `registry.resolvesKernel`
+  finds a kernel for the device, so a kernel registration, not an arch string,
+  decides where it applies.
 
 ## Do not expand — exceptions that are not precedents
 
 These exist. Each one looks like house style when you open the file, and
 copying it is the most common way an agent damages this architecture.
 
-- **Device gates inside compiler passes.**
-  `MODialect/Patterns/Fusion.cpp` checks `deviceInfo.getArch() != "sm_100a"`
-  in `MatmulAddPattern` and `MegaFFNNvfp4Pattern`. Passes, analyses, and
-  pipeline structure are meant to be device-agnostic, with device-specific
-  logic in kernels or the driver (principle 3, QA-P3, ADR-2). Do not add a
-  third arch check.
 - **Named composite fusion patterns.**
   `MODialect/Transforms/PatternFusion.cpp` recognizes named chains such as
   all-reduce + add + RMS-norm + quantize. Fusion eligibility is supposed to

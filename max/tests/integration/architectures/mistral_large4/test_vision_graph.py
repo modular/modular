@@ -61,7 +61,7 @@ from max.pipelines.architectures.mistral_large4_modulev3.vision_inputs import (
 )
 from max.pipelines.context import ImageMetadata
 from max.tensor import default_device, default_dtype
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 _TESTDATA = Path(__file__).parent / "testdata"
 
@@ -132,7 +132,7 @@ def test_the_test_config_matches_the_committed_fixture_headers() -> None:
 
 def test_from_hf_config_reads_the_generated_config() -> None:
     """``from_hf_config`` reads the shim's parsed ``config.json`` blocks."""
-    vision = PretrainedConfig(
+    vision = PreTrainedConfig(
         hidden_size=2048,
         intermediate_size=6144,
         num_hidden_layers=30,
@@ -142,8 +142,8 @@ def test_from_hf_config_reads_the_generated_config() -> None:
         image_size=1540,
         rope_parameters={"rope_theta": 10000.0, "rope_type": "axial"},
     )
-    text = PretrainedConfig(hidden_size=6144, rms_norm_eps=1e-5)
-    hf_config = PretrainedConfig(
+    text = PreTrainedConfig(hidden_size=6144, rms_norm_eps=1e-5)
+    hf_config = PreTrainedConfig(
         model_type="mistral_large4",
         text_config=text,
         vision_config=vision,

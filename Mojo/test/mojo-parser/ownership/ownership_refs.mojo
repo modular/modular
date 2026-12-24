@@ -506,15 +506,40 @@ struct TestDict[K: AnyType, V: Deinitable](Movable where False):
     def __setitem__(mut self, var value: Self.V):
         pass
 
+
+@fieldwise_init
+struct Key(ImplicitlyCopyable, RegisterPassable):
+    var x: Int
+
+
+struct KeyedArray:
+    def __getitem__(self, key: Key) -> Int:
+        return key.x
+
+    def __setitem__(mut self, key: Key, value: Int):
+        pass
+
+
+# MOCO-5735: Both accessors borrow the same key temporary.
+# CHECK-LABEL: lit.fn @"test_augmented_subscript(
+def test_augmented_subscript(mut a: KeyedArray, x: Int):
+    # CHECK: lit.call {{.*}}@Key::@"__init__
+    # CHECK-NOT: @Key::@"__init__
+    # CHECK: lit.call {{.*}}@KeyedArray::@"__getitem__
+    # CHECK-NOT: @Key::@"__init__
+    # CHECK: lit.call {{.*}}@KeyedArray::@"__setitem__
+    a[Key(x)] += 1
+
+
 # ===----------------------------------------------------------------------=== #
 # Interior origins
 # ===----------------------------------------------------------------------=== #
 
 struct MyListInterior[T: Movable](Movable where False):
-    var data: Pointer[Self.T, UntrackedOrigin[mut=True]]
+    var data: Pointer[Self.T, UnsafeUntrackedOrigin[mut=True]]
 
     def __init__(out self):
-        self.data = Pointer[Self.T, UntrackedOrigin[mut=True]].unsafe_dangling()
+        self.data = Pointer[Self.T, UnsafeUntrackedOrigin[mut=True]].unsafe_dangling()
 
     def __deinit__(deinit self):
         pass # Explicit deinit so it isn't considered trivial and elided.

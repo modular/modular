@@ -959,7 +959,7 @@ def test_topk_zero_k_row[dtype: DType](ctx: DeviceContext[]) raises:
 
 
 def _publish_k_late(
-    k: MutPointer[Int64, MutUntrackedOrigin],
+    k: MutPointer[Int64, MutUnsafeUntrackedOrigin],
     rows: Int32,
     value: Int64,
     delay_us: Int32,

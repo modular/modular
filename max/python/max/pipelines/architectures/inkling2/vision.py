@@ -39,6 +39,7 @@ from max.dtype import DType
 from max.graph import DeviceRef, Dim, TensorType
 from max.nn import Module, as_subgraph
 from max.nn.attention_mask import MHAMaskVariant
+from max.nn.image_preprocess import image_preprocess_input_types
 from max.nn.kernels import flash_attention_ragged_gpu
 from max.nn.legacy.graph_groups import (
     VisionHostMax,
@@ -46,14 +47,13 @@ from max.nn.legacy.graph_groups import (
     VisionRows,
     VisionSegments,
 )
-from max.nn.legacy.image_preprocess import image_preprocess_input_types
 from max.nn.linear import Linear
 from max.nn.norm import LayerNorm
 from max.nn.sequential import ModuleList
 from max.pipelines.lib import PipelineConfig, WeightRenaming, WeightRule
 from max.pipelines.lib.graph_specs import GraphSpec
 from max.tensor import Tensor, default_dtype
-from transformers import AutoTokenizer, PretrainedConfig
+from transformers import AutoTokenizer, PreTrainedConfig
 
 from .preprocess_graph import Inkling2ImagePreprocess
 from .processor import Inkling2Processor, load_processor_config
@@ -89,7 +89,7 @@ class Inkling2VisionConfig:
 
     @classmethod
     def from_hf(
-        cls, vision_config: PretrainedConfig, *, text_hidden_size: int
+        cls, vision_config: PreTrainedConfig, *, text_hidden_size: int
     ) -> Inkling2VisionConfig:
         """Builds the config from the checkpoint's ``vision_config``.
 

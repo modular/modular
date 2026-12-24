@@ -28,7 +28,6 @@ from unittest.mock import MagicMock
 import numpy as np
 import numpy.typing as npt
 import pytest
-from max.pipelines.architectures.wan.context import WanContext
 from max.pipelines.context import (
     GenerationOutput,
     GenerationStatus,
@@ -391,6 +390,18 @@ def test_text_models_point_to_generate(
     assert tokenizer.requests == []
 
 
+@dataclasses.dataclass(kw_only=True)
+class FakeVideoContext(PixelContext):
+    """A pixel context that carries a frame count, like a video model's.
+
+    The generic guard in ``max.pipelines.lib.generate`` keys off a
+    ``num_frames`` field, so any video architecture satisfies it. The
+    architecture itself is not under test here.
+    """
+
+    num_frames: int | None = None
+
+
 def test_video_models_point_to_serve(
     monkeypatch: pytest.MonkeyPatch,
     pipeline: FakeImagePipeline,
@@ -399,18 +410,17 @@ def test_video_models_point_to_serve(
     monkeypatch.setattr(
         PIPELINE_REGISTRY,
         "retrieve_context_type",
-        lambda pipeline_config: WanContext,
+        lambda pipeline_config: FakeVideoContext,
     )
     with pytest.raises(ValueError) as error:
         generate_images(pipeline, tokenizer, "a red fox", caller="AutoModel")
     assert str(error.value).splitlines() == [
         "AutoModel does not support video generation. The model uses "
-        "WanContext, which holds video frames, and AutoModel returns images.",
+        "FakeVideoContext, which holds video frames, and AutoModel returns "
+        "images.",
         "AutoModel runs the pipeline directly, outside max serve. Test video "
         "generation with this max serve command instead.",
         f"  max serve --model-path {MODEL_PATH}",
-        "Set MAX_SERVE_API_TYPES='[\"responses\"]' first, which turns on "
-        "the /v1/responses route.",
     ]
     assert tokenizer.requests == []
     assert pipeline.batch_sizes == []

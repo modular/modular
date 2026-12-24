@@ -182,7 +182,7 @@ struct _FDOpen[mode: StaticString = "a"](Movable):
         if not self.handle:
             raise Error("stream is not open")
         # getdelim will allocate the buffer using malloc().
-        var buffer = Optional[Pointer[UInt8, MutUntrackedOrigin]]()
+        var buffer = Optional[Pointer[UInt8, MutUnsafeUntrackedOrigin]]()
         var n = c_size_t(0)
         # ssize_t getdelim(char **restrict lineptr, size_t *restrict n,
         #                  int delimiter, FILE *restrict stream);
@@ -431,7 +431,7 @@ def input(prompt: String = "") raises -> String:
         if fd.handle:
             _ = setvbuf(
                 fd.handle,
-                Optional[Pointer[c_char, MutUntrackedOrigin]](),
+                Optional[Pointer[c_char, MutUnsafeUntrackedOrigin]](),
                 BufferMode.unbuffered,
                 0,
             )

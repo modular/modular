@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 from max.graph.weights import WeightsFormat
@@ -38,6 +39,13 @@ from .tool_parser import (
 )
 from .vision import Inkling2Vision
 from .weight_adapters import inkling2_weight_rules
+
+INKLING2_FORMAT_SPEC = (
+    Path(__file__).parent.parent / "inkling" / "formatspec.json"
+)
+"""Inkling's FormatSpec document. Inkling 2 frames its replies with the same
+tokens and ids, so the spec stays valid only while the two vocabularies
+match."""
 
 
 def inkling2_dspark_draft_width(
@@ -94,6 +102,9 @@ inkling2_arch = SupportedArchitecture(
     config=Inkling2Config,
     tool_parser="inkling2",
     reasoning_parser="inkling2",
+    # Every frame closes on <|end_message|>, which only the spec's parser
+    # tells apart from reply text.
+    format_spec=INKLING2_FORMAT_SPEC,
     weight_rules=inkling2_weight_rules,
     use_weight_rules=True,
     multi_gpu_supported=True,

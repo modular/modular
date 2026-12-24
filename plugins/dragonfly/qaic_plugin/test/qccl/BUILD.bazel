@@ -1,0 +1,75 @@
+load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
+load(
+    "//plugins/dragonfly/bazel:mojo_dragonfly_test.bzl",
+    "mojo_dragonfly_compile_suite",
+    "mojo_dragonfly_compile_test",
+    "mojo_dragonfly_test",
+)
+
+package(default_visibility = ["//visibility:private"])
+
+# QCCL collectives tests. Each needs 2 ranks rendezvousing on a real QAIC
+# device, so they're all 2-device and manual, naming the target to run one.
+# They drive QCCL through the legacy host API, which the HAL DeviceContext
+# doesn't serve.
+#
+# The tensor-parallel tests built on these collectives stay in the parent
+# package; this directory holds the tests of the QCCL API itself.
+_ALL_TESTS = glob(["*.mojo"])
+
+_DEPS = [
+    "//max:layout",
+    "//max:max_mojo",
+    "//plugins/dragonfly/qaic_plugin/test:common",
+    "//plugins/dragonfly/qaic_plugin/test/qaic_test_utils",
+]
+
+[
+    mojo_dragonfly_test(
+        name = src + ".test",
+        srcs = [src],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+        legacy_only = True,
+        qaic_device_count = 2,
+        tags = ["manual"],
+        deps = _DEPS,
+    )
+    for src in _ALL_TESTS
+]
+
+test_suite(
+    name = "suite",
+    visibility = ["//visibility:public"],
+)
+
+# Compile-only smoke coverage: builds every test, never runs it. The accelerator
+# follows the active config: aic100 (`--config=local-ai100`) or aic200
+# (`--config=local-ai200`).
+_COMPILE_EXCLUDE = [
+    # MOCO-4655
+    "test_qaic_qccl_all_gather_discrete.mojo",
+    "test_qaic_qccl_all_gather.mojo",
+]
+
+[
+    mojo_dragonfly_compile_test(
+        name = src + ".compile",
+        srcs = [src],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+        legacy_only = True,
+        deps = _DEPS,
+    )
+    for src in _ALL_TESTS
+    if src not in _COMPILE_EXCLUDE
+]
+
+mojo_dragonfly_compile_suite(
+    name = "compile",
+    legacy_only_targets = [
+        src + ".compile"
+        for src in _ALL_TESTS
+        if src not in _COMPILE_EXCLUDE
+    ],
+    targets = [],
+    visibility = ["//visibility:public"],
+)

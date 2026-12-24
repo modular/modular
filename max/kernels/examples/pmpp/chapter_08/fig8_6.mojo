@@ -24,8 +24,8 @@ from std.itertools import product
 
 
 def stencil_kernel(
-    in_ptr: ImmPointer[Float32, ImmUntrackedOrigin],
-    out_ptr: MutPointer[Float32, MutUntrackedOrigin],
+    in_ptr: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    out_ptr: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     n_dim: Int32,
     c0: Float32,
     c1: Float32,
@@ -61,18 +61,18 @@ def stencil_kernel(
 
     if 1 <= i < N - 1 and 1 <= j < N - 1 and 1 <= k < N - 1:
         var idx = i * N * N + j * N + k
-        out_ptr[idx] = (
-            c0 * in_ptr[idx]  # center
-            + c1 * in_ptr[i * N * N + j * N + (k - 1)]  # k-1
-            + c2 * in_ptr[i * N * N + j * N + (k + 1)]  # k+1
-            + c3 * in_ptr[i * N * N + (j - 1) * N + k]  # j-1
-            + c4 * in_ptr[i * N * N + (j + 1) * N + k]  # j+1
-            + c5 * in_ptr[(i - 1) * N * N + j * N + k]  # i-1
-            + c6 * in_ptr[(i + 1) * N * N + j * N + k]  # i+1
+        out_ptr.unsafe_offset(idx)[] = (
+            c0 * in_ptr.unsafe_offset(idx)[]  # center
+            + c1 * in_ptr.unsafe_offset(i * N * N + j * N + (k - 1))[]  # k-1
+            + c2 * in_ptr.unsafe_offset(i * N * N + j * N + (k + 1))[]  # k+1
+            + c3 * in_ptr.unsafe_offset(i * N * N + (j - 1) * N + k)[]  # j-1
+            + c4 * in_ptr.unsafe_offset(i * N * N + (j + 1) * N + k)[]  # j+1
+            + c5 * in_ptr.unsafe_offset((i - 1) * N * N + j * N + k)[]  # i-1
+            + c6 * in_ptr.unsafe_offset((i + 1) * N * N + j * N + k)[]  # i+1
         )
     else:
         # Boundary elements - set to zero
-        out_ptr[i * N * N + j * N + k] = 0.0
+        out_ptr.unsafe_offset(i * N * N + j * N + k)[] = 0.0
 
 
 def stencil_3d(
@@ -173,17 +173,17 @@ def cpu_3d_stencil(
     for i, j, k in product(range(N), range(N), range(N)):
         var idx = i * N * N + j * N + k
         if 1 <= i < N - 1 and 1 <= j < N - 1 and 1 <= k < N - 1:
-            out_ptr[idx] = (
-                c0 * in_ptr[idx]
-                + c1 * in_ptr[i * N * N + j * N + (k - 1)]
-                + c2 * in_ptr[i * N * N + j * N + (k + 1)]
-                + c3 * in_ptr[i * N * N + (j - 1) * N + k]
-                + c4 * in_ptr[i * N * N + (j + 1) * N + k]
-                + c5 * in_ptr[(i - 1) * N * N + j * N + k]
-                + c6 * in_ptr[(i + 1) * N * N + j * N + k]
+            out_ptr.unsafe_offset(idx)[] = (
+                c0 * in_ptr.unsafe_offset(idx)[]
+                + c1 * in_ptr.unsafe_offset(i * N * N + j * N + (k - 1))[]
+                + c2 * in_ptr.unsafe_offset(i * N * N + j * N + (k + 1))[]
+                + c3 * in_ptr.unsafe_offset(i * N * N + (j - 1) * N + k)[]
+                + c4 * in_ptr.unsafe_offset(i * N * N + (j + 1) * N + k)[]
+                + c5 * in_ptr.unsafe_offset((i - 1) * N * N + j * N + k)[]
+                + c6 * in_ptr.unsafe_offset((i + 1) * N * N + j * N + k)[]
             )
         else:
-            out_ptr[idx] = 0.0
+            out_ptr.unsafe_offset(idx)[] = 0.0
 
 
 def main() raises:

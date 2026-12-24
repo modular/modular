@@ -184,7 +184,7 @@ comptime _shape_types_to_3d[
     TypeList.Of[
         _shape_types_to_3d_get_first_dim[
             DType.int64,
-            *_slice_types[shape_types.reverse(), shape_types.length - 2](),
+            *_slice_types[shape_types.Reverse(), shape_types.length - 2](),
         ]
     ].values,
     _slice_types[shape_types, 2]().values,
@@ -230,11 +230,11 @@ def _reshape_tile_tensor_with_batch_to_3d(
         comptime StrideType = out_stride_types[i]
 
         comptime if StrideType.is_static_value:
-            stride_ptr.write(rebind[StrideType](Idx[StrideType.static_value]))
+            stride_ptr[] = rebind[StrideType](Idx[StrideType.static_value])
         else:
             var stride_val = tensor.layout.stride[idx]().value()
-            stride_ptr.write(
-                rebind[StrideType](Scalar[StrideType.DTYPE](stride_val))
+            stride_ptr[] = rebind[StrideType](
+                Scalar[StrideType.DTYPE](stride_val)
             )
 
         # copy the shape
@@ -242,7 +242,7 @@ def _reshape_tile_tensor_with_batch_to_3d(
         comptime ShapeType = out_shape_types[i]
 
         comptime if ShapeType.is_static_value:
-            shape_ptr.write(rebind[ShapeType](Idx[ShapeType.static_value]))
+            shape_ptr[] = rebind[ShapeType](Idx[ShapeType.static_value])
         else:
             var shape_val = Int(tensor.dim[idx]())
 
@@ -251,10 +251,10 @@ def _reshape_tile_tensor_with_batch_to_3d(
                     shape_val *= Int(tensor.dim[batch_idx]())
 
             comptime if ShapeType == Int:
-                shape_ptr.write(rebind[ShapeType](shape_val))
+                shape_ptr[] = rebind[ShapeType](shape_val)
             else:
-                shape_ptr.write(
-                    rebind[ShapeType](Scalar[ShapeType.DTYPE](shape_val))
+                shape_ptr[] = rebind[ShapeType](
+                    Scalar[ShapeType.DTYPE](shape_val)
                 )
 
     return type_of(result)(
@@ -712,24 +712,24 @@ def naive_batched_matmul_kernel[
     if x >= n or y >= m or z >= batch_size:
         return
 
-    @inline(.always)
-    @__allow_legacy_any_origin_fields
-    def entry(z: Int) {var}:
+    # Batch entries past the grid's z extent, when the batch is longer.
+    for bz in range(z, batch_size, grid_dim.z * block_dim.z):
         var val = Scalar[accum_type](0)
         for ki in range(k):
-            var b_val = b_tensor[z, x, ki] if transpose_b else b_tensor[
-                z, ki, x
+            var b_val = b_tensor[bz, x, ki] if transpose_b else b_tensor[
+                bz, ki, x
             ]
             val += (
-                a_tensor[z, y, ki].cast[accum_type]() * b_val.cast[accum_type]()
+                a_tensor[bz, y, ki].cast[accum_type]()
+                * b_val.cast[accum_type]()
             )
 
         comptime if has_epilogue_fn or has_compute_fn:
             var nd_coords = _nd_output_coord(
-                _batch_start_indices(z, c_buff_nd_shape), y, x
+                _batch_start_indices(bz, c_buff_nd_shape), y, x
             )
             comptime if has_compute_fn:
-                c_tensor[z, y, x] = compute_fn[c_type, 1, alignment=1](
+                c_tensor[bz, y, x] = compute_fn[c_type, 1, alignment=1](
                     nd_coords, val.cast[c_type]()
                 )
             else:
@@ -737,14 +737,7 @@ def naive_batched_matmul_kernel[
                     nd_coords, val.cast[c_type]()
                 )
         else:
-            c_tensor[z, y, x] = val.cast[c_type]()
-
-    entry(z)
-    # Batch entries past the grid's z extent, when the batch is longer.
-    for z_next in range(
-        z + grid_dim.z * block_dim.z, batch_size, grid_dim.z * block_dim.z
-    ):
-        entry(z_next)
+            c_tensor[bz, y, x] = val.cast[c_type]()
 
 
 @__llvm_metadata(
@@ -1256,7 +1249,7 @@ def _batched_matmul_gpu_impl[
 
     comptime use_A100_kernels = (
         ctx.target.is_nvidia_gpu()
-        and ctx.default_device_info.compute >= A100.compute
+        and ctx.default_device_info.compute >= A100.gpu_info().compute
     )
 
     comptime if has_static_NK and use_A100_kernels and multistage_gemm_cond:
@@ -2787,7 +2780,7 @@ def _batched_matmul_dynamic_scaled_fp8_impl[
     """
     comptime assert (
         _is_sm10x_gpu(ctx.default_device_info)
-        or ctx.default_device_info == H100
+        or ctx.default_device_info == H100.gpu_info()
         or ctx.target.is_amd_gpu()
     ), "Only support SM100, SM90, or AMD GPUs"
     comptime assert (
@@ -2837,7 +2830,7 @@ def _batched_matmul_dynamic_scaled_fp8_impl[
         return 1
 
     elif (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
         and type_of(c).static_shape[2] > 0
         and type_of(a).static_shape[2] > 0
     ):

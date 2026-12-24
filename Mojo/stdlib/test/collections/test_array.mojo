@@ -23,10 +23,12 @@ from std.traits import (
 )
 from test_utils import (
     CopyCounter,
+    DelCounter,
     DelRecorder,
     ExplicitDestroy,
     MoveCounter,
     MoveOnly,
+    PinnedDelRecorder,
     check_write_to,
 )
 from std.testing import assert_equal, assert_true, assert_false, TestSuite
@@ -48,6 +50,24 @@ def test_array_unsafe_get() raises:
     assert_equal(arr.unsafe_get(0), 1)
     assert_equal(arr.unsafe_get(1), 2)
     assert_equal(arr.unsafe_get(2), 3)
+
+
+def _swap_elements[i: Int, j: Int](mut values: Array[String, 3]) where i != j:
+    swap(values[i], values[j])
+
+
+def test_array_elements_have_distinct_origins() raises:
+    var values: Array[String, 3] = ["a", "b", "c"]
+    swap(values[0], values[2])
+    assert_equal(values, ["c", "b", "a"])
+
+    _swap_elements[0, 1](values)
+    assert_equal(values, ["b", "c", "a"])
+
+    var nested: Array[Array[Int, 2], 2] = [[1, 2], [3, 4]]
+    swap(nested[0][1], nested[1][1])
+    assert_equal(nested[0][1], 4)
+    assert_equal(nested[1][1], 2)
 
 
 def test_array_int() raises:
@@ -234,6 +254,37 @@ def test_array_fill_with_raises_destroys_written_elements() raises:
     assert_equal(destroyed_by_fill_with(fail_at=4), [0, 1, 2, 3])
 
 
+def test_array_fill_with_raising_closure_non_movable() raises:
+    var arr = Array[NonMovable, 3](
+        fill_with=lambda (i) raises: NonMovable(i * 10)
+    )
+    assert_equal(arr[0].value, 0)
+    assert_equal(arr[1].value, 10)
+    assert_equal(arr[2].value, 20)
+
+
+def pinned_destroyed_by_fill_with(fail_at: Int) raises -> List[Int]:
+    var destructor_recorder = List[Int]()
+    var ptr = Pointer(to=destructor_recorder).as_imm()
+
+    def fill(i: Int) raises FillError {imm} -> PinnedDelRecorder[ptr.origin]:
+        if i == fail_at:
+            raise FillError(i)
+        return PinnedDelRecorder(i, ptr)
+
+    try:
+        _ = Array[PinnedDelRecorder[ptr.origin], 4](fill_with=fill)
+    except e:
+        assert_equal(e.index, fail_at)
+    return destructor_recorder^
+
+
+def test_array_fill_with_raises_destroys_written_non_movable_elements() raises:
+    assert_equal(pinned_destroyed_by_fill_with(fail_at=0), List[Int]())
+    assert_equal(pinned_destroyed_by_fill_with(fail_at=2), [0, 1])
+    assert_equal(pinned_destroyed_by_fill_with(fail_at=4), [0, 1, 2, 3])
+
+
 def test_array_String() raises:
     var arr: Array[String, 3] = ["hi", "hello", "hey"]
 
@@ -288,7 +339,7 @@ def test_array_default_init() raises:
 def test_array_int_pointer() raises:
     var arr: Array[Int, 3] = [0, 10, 20]
 
-    var ptr = arr.unsafe_ptr()
+    var ptr = arr.ptr()
     assert_equal(ptr.unsafe_offset(0)[], 0)
     assert_equal(ptr.unsafe_offset(1)[], 10)
     assert_equal(ptr.unsafe_offset(2)[], 20)
@@ -341,6 +392,58 @@ def test_array_unsafe_assume_initialized_constructor_string() raises:
 
     # We assume the destructor was called correctly, but one
     # might want to add a test for that in the future.
+
+
+def test_array_uninitialized() raises:
+    var storage = Array[Int, 3].uninitialized()
+    comptime assert type_of(storage) == Array[MaybeUninit[Int], 3]
+    for i in range(len(storage)):
+        storage[i].write(i + 1)
+
+    assert_equal(Span(storage).unsafe_assume_init(), Span([1, 2, 3]))
+
+
+def test_array_uninitialized_empty() raises:
+    var storage = Array[String, 0].uninitialized()
+    assert_equal(len(storage^.unsafe_assume_init()), 0)
+
+
+def test_array_uninitialized_in_parametric_address_space() raises:
+    def first_of_written[address_space: AddressSpace]() -> Int:
+        @__address_space(address_space)
+        var storage = Array[Int, 2].uninitialized()
+        comptime assert (
+            type_of(Pointer(to=storage)).address_space == address_space
+        )
+        var ptr = storage.ptr().unsafe_assume_init()
+        ptr[] = 7
+        ptr.unsafe_offset(1)[] = 8
+        return Span(storage).unsafe_assume_init()[0]
+
+    assert_equal(first_of_written[.generic](), 7)
+
+
+def test_array_unsafe_assume_init() raises:
+    var storage = Array[Int, 3].uninitialized()
+    for i in range(len(storage)):
+        storage[i].write(i * 10)
+
+    var initialized = storage^.unsafe_assume_init()
+    comptime assert type_of(initialized) == Array[Int, 3]
+    assert_equal(initialized, [0, 10, 20])
+
+
+def test_array_unsafe_assume_init_destroys_each_element_once() raises:
+    var del_count = 0
+    comptime Counter = DelCounter[origin_of(del_count)]
+    var storage = Array[Counter, 3].uninitialized()
+    for i in range(len(storage)):
+        storage[i].unsafe_write(Counter(Pointer(to=del_count)))
+
+    var initialized = storage^.unsafe_assume_init()
+    assert_equal(del_count, 0)
+    _ = initialized^
+    assert_equal(del_count, 3)
 
 
 def test_array_contains() raises:
@@ -439,9 +542,38 @@ def test_unsafe_ptr() raises:
     for i in range(N):
         arr[i] = i
 
-    var ptr = arr.unsafe_ptr()
+    var ptr = arr.ptr()
     for i in range(N):
         assert_equal(arr[i], ptr.unsafe_offset(i)[])
+
+
+def test_ptr() raises:
+    var arr: Array[Int, 3] = [1, 2, 3]
+    var ptr = arr.ptr()
+    assert_equal(Int(ptr), Int(arr.ptr()))
+    assert_equal(ptr[], 1)
+    ptr[] = 10
+    assert_equal(arr[0], 10)
+
+
+def first_element(arr: Array[Int, 3]) -> Int:
+    var ptr = arr.ptr()
+    comptime assert not type_of(ptr).mut
+    return ptr[]
+
+
+def test_ptr_immutable() raises:
+    var arr: Array[Int, 3] = [4, 5, 6]
+    assert_equal(first_element(arr), 4)
+
+
+def first_of_non_empty[n: Int](arr: Array[Int, n]) -> Int where n > 0:
+    return arr.ptr()[]
+
+
+def test_ptr_generic_length() raises:
+    var arr: Array[Int, 2] = [7, 8]
+    assert_equal(first_of_non_empty(arr), 7)
 
 
 def _test_size_of_array[current_type: Copyable, capacity: Int]() raises:
@@ -600,11 +732,11 @@ def test_array_batched_copy_and_move_llvm_ir() raises:
         assert_true("initializes((0, 512))" in ir)
 
     var move_info = compile_info[
-        _return_batched_array[copy=False], emission_kind="llvm-opt"
+        _return_batched_array[copy=False], emission_kind=.llvm_opt
     ]()
     _test(move_info.asm)
     var copy_info = compile_info[
-        _return_batched_array[copy=True], emission_kind="llvm-opt"
+        _return_batched_array[copy=True], emission_kind=.llvm_opt
     ]()
     _test(copy_info.asm)
 
@@ -615,11 +747,11 @@ def test_array_copy_and_move_llvm_ir() raises:
         assert_false('asm sideeffect "nop"' in ir)
 
     var move_info = compile_info[
-        _return_array[copy=False], emission_kind="llvm-opt"
+        _return_array[copy=False], emission_kind=.llvm_opt
     ]()
     _test(move_info.asm)
     var copy_info = compile_info[
-        _return_array[copy=True], emission_kind="llvm-opt"
+        _return_array[copy=True], emission_kind=.llvm_opt
     ]()
     _test(copy_info.asm)
 

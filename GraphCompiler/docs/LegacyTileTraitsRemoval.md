@@ -26,7 +26,7 @@ These kernels use the traits. `kLegacyTileRegistrations` in
   (`mo.matmul`), `ReduceRMSNormTileTrainium`
   (`mo.composite.reduce.rms_norm`), and
   `ReduceRMSNormFusedResidualAddTrainium`
-  (`mo.composite.rms_norm_fused_residual_add`).
+  (`mo.trn_rms_norm_fused_residual_add`).
 - GPU, registered for sm_100a: `MatmulTileSM100` (`mo.matmul`), and the
   `tile_rms_norm` test kernels `RMSNormTileSM100` and `TileRMSNormStub`.
 

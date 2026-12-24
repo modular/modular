@@ -18,6 +18,10 @@
 #include "HIPApi.h"
 #include "Target/lib/Support/Utils.h"
 
+#include <memory>
+#include <mutex>
+#include <vector>
+
 using M::Target::CustomStatus;
 
 struct M_driver_driver {
@@ -36,15 +40,21 @@ public:
     return M_DRIVER_STATUS_SUCCESS;
   }
 
-  M_driver_driver(HIPApi &&rawHipApi)
-      : rawHipApi(std::move(rawHipApi)),
-        status(M_DRIVER_NUM_CUSTOM_STATUS_CODES) {}
-
-  ~M_driver_driver() { rawHipApi.unload(); }
+  // Out of line, where `M_driver_device` is complete.
+  M_driver_driver(HIPApi &&rawHipApi);
+  ~M_driver_driver();
 
   HIPApi &hip() { return rawHipApi; }
 
   DriverResult<int64_t> deviceCount();
+
+  // Returns the handle for `deviceId`, creating it on first use. The driver
+  // owns every handle it hands out, since the HAL has no device destroy.
+  DriverResult<M_driver_device_t> device(int64_t deviceId);
+
+private:
+  std::mutex devicesMutex;
+  std::vector<std::unique_ptr<M_driver_device>> devices;
 };
 
 #endif // TARGET_LIB_HIP_DRIVER_H

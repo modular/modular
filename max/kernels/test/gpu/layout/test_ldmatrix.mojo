@@ -62,12 +62,12 @@ def test_ldmatrix_fp32[
     ]()
 
     for i in range(tid, mma_m * mma_k, WARP_SIZE):
-        a_shared[i] = a_ptr[i]
+        a_shared.unsafe_offset(i)[] = a_ptr.unsafe_offset(i)[]
 
     # Transpose B to fit ld_matrix layout.
     for i in range(tid, mma_k * mma_n, WARP_SIZE):
         var y, x = divmod(i, mma_n)
-        b_shared[x * mma_k + y] = b_ptr[i]
+        b_shared.unsafe_offset(x * mma_k + y)[] = b_ptr.unsafe_offset(i)[]
 
     barrier()
 
@@ -118,11 +118,11 @@ def test_ldmatrix_transposed[
     ]()
 
     for i in range(lane, M * K, WARP_SIZE):
-        a_shared[i] = a_ptr[i]
+        a_shared.unsafe_offset(i)[] = a_ptr.unsafe_offset(i)[]
 
     # Transpose B to fit ld_matrix layout.
     for i in range(lane, N * K, WARP_SIZE):
-        b_shared[i] = b_ptr[i]
+        b_shared.unsafe_offset(i)[] = b_ptr.unsafe_offset(i)[]
 
     barrier()
 

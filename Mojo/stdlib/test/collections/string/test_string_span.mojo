@@ -1224,6 +1224,7 @@ def test_count() raises:
     var str = StringSpan("Hello world")
 
     assert_equal(12, str.count(""))
+    assert_equal(2, StringSpan("é").count(""))
     assert_equal(1, str.count("Hell"))
     assert_equal(3, str.count("l"))
     assert_equal(1, str.count("ll"))
@@ -1235,10 +1236,11 @@ def test_count() raises:
 
 
 def test_replace() raises:
-    assert_equal(StringSpan("").replace("", "hello world"), "")
+    # As in Python, an empty `old` puts `new` before and after each codepoint.
+    assert_equal(StringSpan("").replace("", "hello world"), "hello world")
     assert_equal(
         StringSpan("hello").replace("", "something"),
-        "somethinghsomethingesomethinglsomethinglsomethingo",
+        "somethinghsomethingesomethinglsomethinglsomethingosomething",
     )
     assert_equal(StringSpan("hello world").replace("world", ""), "hello ")
     assert_equal(
@@ -1256,7 +1258,7 @@ def test_replace() raises:
     )
     assert_equal(
         StringSpan("🔥").replace("", "x"),
-        "x🔥",
+        "x🔥x",
     )
     assert_equal(
         StringSpan("a🔥a🔥a").replace("🔥", "x"),

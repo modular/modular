@@ -96,8 +96,8 @@ def block_scaled_matmul_ref[
     var accum = SIMD[.float32, 2](0)
 
     for ko in range(k_groups):
-        var a_scale = am_scales_ptr[ko].cast[.float32]()
-        var b_scale = bn_scales_ptr[ko].cast[.float32]()
+        var a_scale = am_scales_ptr.unsafe_offset(ko)[].cast[.float32]()
+        var b_scale = bn_scales_ptr.unsafe_offset(ko)[].cast[.float32]()
 
         for ki in range(0, MXFP4_SF_VECTOR_SIZE // 2, 4):
             var a_data = bitcast[.int32, 1](am_ptr.unsafe_load[width=4](ki))
@@ -111,7 +111,7 @@ def block_scaled_matmul_ref[
         am_ptr = am_ptr.unsafe_offset(MXFP4_SF_VECTOR_SIZE // 2)
         bn_ptr = bn_ptr.unsafe_offset(MXFP4_SF_VECTOR_SIZE // 2)
 
-    c_ptr[m * N + n] = accum.reduce_add()
+    c_ptr.unsafe_offset(m * N + n)[] = accum.reduce_add()
 
 
 # ===----------------------------------------------------------------------=== #
@@ -391,7 +391,7 @@ def test_mxfp4_dispatch_plain_wide_n[
     ](idx: Coord, val: SIMD[_dtype, width]) {var wide_ptr, var seen_ptr}:
         comptime assert idx.rank == 2, "the matmul epilogue contract is rank 2"
         comptime if width > 1:
-            wide_ptr[0] = Int32(1)
+            wide_ptr[] = Int32(1)
         _ = Atomic[Int32].fetch_add(seen_ptr, Int32(width))
 
     # Public entry point, no explicit tile: this is the production route. The

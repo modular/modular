@@ -260,7 +260,7 @@ def main() raises:
     seed(0)
     var ctx = DeviceContext()
     comptime assert (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
     ), "test_mxfp6_matmul_amd_preb_epilogue requires MI355X"
 
     print("===> mxfp6 preb fused epilogue: equivalence + no DRAM write")

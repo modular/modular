@@ -33,11 +33,8 @@ def bench_pad_gpu[
 ](ctx: DeviceContext[], mut b: Bench) raises:
     comptime rank = shape.rank
     # Create paddings with uniform pre/post padding on all dimensions.
-    var paddings_stack = Array[Int, 2 * rank](uninitialized=True)
+    var paddings_stack = Array[Int, 2 * rank](fill=Int(pad_size))
     var paddings = TileTensor(paddings_stack, row_major[2 * rank]())
-    for i in range(rank):
-        paddings[2 * i] = Int(pad_size)
-        paddings[2 * i + 1] = Int(pad_size)
 
     var output_shape = get_padding_output_shape(shape, paddings)
     var input_size = shape.product()

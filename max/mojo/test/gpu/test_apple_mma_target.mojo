@@ -41,7 +41,7 @@ def main():
     print(
         compile_info[
             mma_kernel,
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=get_gpu_target[get_defined_string["TARGET"]()](),
         ]()
     )

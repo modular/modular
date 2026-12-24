@@ -75,9 +75,64 @@ def copy_out_pair_unproven[
     take(x)
 
 
+comptime _Trivial[T: ImplicitlyCopyable & Deinitable] = (
+    T.__unsafe_is_trivially_copyable and T.__unsafe_is_trivially_deinitable
+)
+
+
+# A short-circuit `and` under `not` is still a conjunction for the prover, so
+# the else arm knows both operands.
+def copy_in_else_of_negated_conjunction[
+    T: ImplicitlyCopyable & Deinitable, o: MutOrigin
+](p: Pointer[T, o, address_space=.shared], value: T):
+    comptime if not (
+        T.__unsafe_is_trivially_copyable and T.__unsafe_is_trivially_deinitable
+    ):
+        pass
+    else:
+        p[] = value
+
+
+def copy_in_else_of_negated_alias[
+    T: ImplicitlyCopyable & Deinitable, o: MutOrigin
+](p: Pointer[T, o, address_space=.shared], value: T):
+    comptime if not _Trivial[T]:
+        pass
+    else:
+        p[] = value
+
+
 def copy_out_unproven[T: ImplicitlyCopyable, AS: AddressSpace](ref[AS] x: T):
     # expected-error @+1 {{non-implicitly trivially copyable value cannot be copied from a non-default address space}}
     take(x)
+
+
+struct Token(Movable, RegisterPassable):
+    var id: Int
+
+    def __init__(out self, id: Int):
+        self.id = id
+
+
+# MOCO-5726: Moving an owned register-passable value into a non-default address
+# space is a plain store, so it needs no copy.
+def move_in_concrete[
+    o: Origin[mut=True], AS: AddressSpace
+](ref[o, AS] dst: Token):
+    dst = Token(1)
+
+
+def move_in_generic[
+    T: RegisterPassable & Deinitable, o: Origin[mut=True], AS: AddressSpace
+](ref[o, AS] dst: T, var src: T) where T.__unsafe_is_trivially_deinitable:
+    dst = src^
+
+
+def copy_in_borrowed_register_passable[
+    T: RegisterPassable, o: Origin[mut=True], AS: AddressSpace
+](ref[o, AS] dst: T, src: T):
+    # expected-error @+1 {{cannot be copied or moved into a non-default address space}}
+    dst = src
 
 
 def copy_in_unproven[
@@ -97,3 +152,23 @@ def copy_out_disjunction[
     # FIXME: MOCO-5482.
     # expected-error @+1 {{non-implicitly trivially copyable value cannot be copied from a non-default address space}}
     take(x)
+
+
+# MOCO-5730: Only a proven trivial move may consume the source.
+def move_out[
+    T: Movable, o: MutOrigin
+](p: Pointer[T, o, address_space=.shared]) -> T where downcast[
+    T, Movable
+].__unsafe_is_trivially_movable:
+    return __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+    ](p._mlir_value)
+
+
+def move_out_unproven[T: Movable, o: MutOrigin](
+    p: Pointer[T, o, address_space=.shared],
+) -> T:
+    # expected-error @+1 {{non-trivially movable value cannot be moved from a non-default address space}}
+    return __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+    ](p._mlir_value)

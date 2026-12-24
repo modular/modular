@@ -7,24 +7,15 @@ description: >
   methods.
 ---
 
-<!-- Sources:
-ParserStmts.cpp (parseStructStmt, parseVarStmt, parseClassStmt, parseSuite,
-parseComptimeCompoundStmt, parseAliasDeclStmtBody), DeclResolution.cpp
-(resolveSignature(StructDeclOp), resolveBody(StructDeclOp),
-resolveSignature(StructFieldOp), parseOptionalInheritanceList,
-verifyDerivedAncestorImplication, defSigDecorators), DeclResolver.cpp
-(resolveSignature dispatch, resolveBody dispatch), Signatures.cpp
-(TypeCheckeddefSignature::verifyFunctionNameBinding, checkSelfArgument,
-synthesizeFieldwiseInit), Signatures.h (ParsedArgument conventions,
-KWArgHandling, ParsedParamList), StructEmitter.cpp
-(synthesizeFieldwiseInit, synthesizeEmptyDtor,
-synthesizeEmptyMoveOrCopyInit, populateMoveCopy), StructEmitter.h,
-Traits.cpp (verifyConformanceMember,
-signatureResolveDefaultTraitdefStubs, checkMethodConstraintStatus),
-Traits.h, ASTDecl.h (traitConformanceLineage, computeSelfTypeForStruct,
-doesNominalTypeConformTo), ASTType.h, TokenKinds.def, ExprNode.h,
-MojoDiags.h, ParserBase.h
--->
+{/* Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
+Last updated: 2026-12-15 (DOCS-3197: 1.3 accuracy pass)
+VERIFIED: Mojo/lib/MojoParser/ParserStmts.cpp (struct parsing),
+Mojo/lib/MojoParser/DeclResolution.cpp (implicit AnyType, Deinitable, and
+Movable conformances; conformance lists), Mojo/lib/MojoParser/Signatures.cpp
+(self conventions, lifecycle names), Mojo/lib/MojoParser/StructEmitter.cpp
+(synthesized initializers and deinitializer), Mojo/lib/MojoParser/Traits.cpp,
+and compiler probes of each claim;
+Mojo/docs/site/code/reference/struct-declarations/tests.mojo. */}
 
 A struct defines a custom type with fields and methods.
 Structs are value types: each variable holds its own
@@ -105,8 +96,14 @@ struct Outer:
 
 ## Fields
 
-Declare each field with `var` and a type annotation. Fields can't have
-default values. All fields must be initialized in `__init__()`:
+Declare each field with `var` and a type annotation or a default value.
+If you omit the annotation, Mojo infers the field's type from the default.
+A default is a compile-time expression that can refer to the struct's
+parameters, but not to instance fields or initializer arguments. Mojo
+applies defaults before an ordinary `__init__()` body runs. Copy and move
+initializers do not receive field defaults.
+
+An ordinary initializer must initialize any fields without defaults:
 
 ```mojo
 struct Color:
@@ -118,11 +115,11 @@ struct Color:
         (self.r, self.g, self.b) = (r, g, b)
 ```
 
-Every field requires a type annotation:
+Fields without a default require a type annotation:
 
 ```mojo
 struct Unsound:
-    var x  # Error: struct field declaration must have a type
+    var x  # Error: field has neither a type nor a default value
 ```
 
 Field types must be concrete, not traits. A struct parameter
@@ -141,6 +138,30 @@ def main():
     print(g.item)       # 42
 ```
 
+### Field defaults
+
+A field default must be a parameter expression. It can refer to the struct's
+parameters, but not to other fields or initializer arguments. Mojo inserts
+defaults at the start of manually written ordinary `__init__()` methods.
+Explicit copy and move initializers do not receive field defaults.
+
+With the [`@fieldwise_init`](/docs/reference/decorators/fieldwise-init/)
+decorator, initializer arguments follow field declaration order. If a
+required field follows a defaulted field, the first defaulted field and all
+subsequent fields are keyword-only. Otherwise, all fields are
+positional-or-keyword:
+
+```mojo
+@fieldwise_init
+struct Options:
+    var retries: Int = 3
+    var name: String
+
+def main():
+    var defaults = Options(name="batch")
+    var custom = Options(retries=5, name="batch")
+```
+
 ### Synthesized initializers
 
 The `@fieldwise_init` decorator synthesizes an `__init__()`
@@ -155,18 +176,22 @@ struct Color:
 
 def main():
     var color = Color(255, 0, 0)
-    print(color.r, color.g, color.b)  # 255, 0, 0
+    print(color.r, color.g, color.b)  # 255 0 0
 ```
+
+The arguments follow field declaration order. If a required field follows a
+defaulted field, the first defaulted field and all subsequent fields are
+keyword-only. Otherwise, all fields are positional-or-keyword.
 
 Synthesis fails if any field is non-copyable and non-movable:
 
 ```mojo
 @fieldwise_init
-struct Alpha:
+struct Alpha(not Movable):
     var a: UInt8
 
 @fieldwise_init
-struct Color:
+struct Color(not Movable):
     var r: UInt8
     var g: UInt8
     var b: UInt8
@@ -178,8 +203,8 @@ struct Color:
 
 ### Recursive references
 
-Structs can't point to themselves. Mojo won't let you build a type that
-stores another instance of itself, even when nested within an Optional:
+A struct can't store an instance of itself directly, even when nested
+within an `Optional`:
 
 ```mojo
 struct Node:
@@ -188,8 +213,9 @@ struct Node:
                               # reference
 ```
 
-To build recursive data structures such as linked lists and trees, you must
-use unsafe pointers.
+To build recursive data structures such as linked lists and trees, store
+the child through a heap-allocating type such as `OwnedPointer[Node]`,
+`ArcPointer[Node]`, or `List[Node]`.
 
 ## Parameters
 
@@ -250,10 +276,11 @@ struct Pair[T: Copyable & Deinitable](
 
 ### Implicit conformances
 
-The compiler automatically conforms every struct to `AnyType` and
-`Deinitable` when all members are also `Deinitable`. With
-parameterized types, the parameter's traits must include `Deinitable`
-for this to apply:
+The compiler conforms every struct to `AnyType`, `Deinitable`, and
+`Movable`, so every field must support destruction and moving. Opt out
+with `not Deinitable` or `not Movable`. With parameterized types, a
+`Self.T` field satisfies `Deinitable` only when `T`'s bounds include
+`Deinitable`:
 
 ```mojo
 @fieldwise_init
@@ -275,20 +302,15 @@ is safe to destroy using the built-in `__deinit__()` deinitializer:
 struct Box[T: Copyable](
     Equatable where conforms_to(T, Equatable)
 ):
-    var item: Self.T
-
-def main():
-    var box = Box(42)
-    print(box.item)
-    # Error about the 'box' being abandoned without being destroyed.
+    var item: Self.T  # Error: field 'item' has a non-Deinitable type
 ```
 
 ### Synthesized lifecycle methods
 
-If a struct conforms to `Movable` but doesn't define `__init__(move:)`, the
-compiler synthesizes one that moves each field. The same applies to
-`Copyable` and `__init__(copy:)`. Synthesis fails if any field can't
-support the operation:
+Every struct is `Movable` unless it opts out, so if a struct doesn't define
+`__init__(move:)`, the compiler synthesizes one that moves each field. The
+same applies to `Copyable` and `__init__(copy:)`. Synthesis fails if any field
+can't support the operation:
 
 ```mojo
 struct Unsound(Copyable):
@@ -333,30 +355,35 @@ struct Mathematical(
     GPUComputable where is_gpu()
 ):
     # conforms only on GPU targets
+    pass
 
 @fieldwise_init
 struct FixedBuffer[T: Copyable, N: Int](
     Iterable where N > 0
 ):
     # conforms if N is one or more, but not if N is zero or negative
+    pass
 
 @fieldwise_init
 struct Tensor[dtype: DType](
     FloatMath where dtype.is_floating_point()
 ):
     # conforms when dtype is a floating point type
+    pass
 
 @fieldwise_init
 struct Tagged[kind: StringLiteral](
     Printable where kind == "debug"
 ):
-    # only conforms in debug mode
+    # conforms only when kind is "debug"
+    pass
 
 @fieldwise_init
 struct Box[T: Copyable](
     Equatable where conforms_to(T, Equatable)
 ):
     # conforms to Equatable only when T does
+    pass
 ```
 
 ### Conditional conformance and compile-time values
@@ -371,7 +398,8 @@ For example, a type might conform to a trait only on a specific platform
 constant has a given value. If the condition can be fully resolved at
 compile time, it can restrict conformance.
 
-That said, conformance can't depend on a computed compile-time member.
+That said, conformance can't depend on the struct's own `comptime`
+members, computed or not: `Self` isn't available in the conformance list.
 Trait conformance is part of the type's signature, and the signature is
 needed to resolve members. Depending on a computed member would create a
 circular dependency.
@@ -509,6 +537,60 @@ methods and general-purpose helpers.
 operators, built-in functions, and lifecycle events: `__init__()`,
 `__add__()`, `__str__()`, and so on.
 
+### Callable structs
+
+You can call instances of a struct that defines a `__call__()` method
+like you'd call functions.
+
+The following example defines a `Polynomial` struct that represents a
+single-variable polynomial of any degree. By initializing an instance with
+its coefficients, you can then call it to evaluate the polynomial at a given
+value:
+
+```mojo
+struct Polynomial:
+    var coefficients: List[Float64]  # Lowest power first
+
+    def __init__(out self, var coefficients: List[Float64]):
+        self.coefficients = coefficients^
+
+    def __call__(self, x: Float64) -> Float64:
+        var result = 0.0
+        for coefficient in reversed(self.coefficients):
+            result = result * x + coefficient
+        return result
+
+def main():
+    var p = Polynomial([1.0, 0.0, 2.0])  # 1 + 2x²
+    print(p(3.0))  # 19.0
+    print(p(0.5))  # 1.5
+```
+
+The `__call__()` method uses both its argument and the coefficients
+stored in the instance to evaluate the polynomial.
+
+Adding a `def` conformance to `Polynomial` allows it to be passed to
+generic functions expecting a callable value. You can declare
+the matching function type in the struct's conformance list as you
+see in the following:
+
+```mojo
+struct Polynomial(def(Float64) -> Float64):
+    ...same as before...
+
+def compute_n(f: Some[def(Float64) -> Float64], n: Int) -> List[Float64]:
+    return [f(Float64(index)) for index in range(n)]
+```
+
+The `compute_n()` function accepts a `Polynomial` instance just as it
+accepts a freestanding function with the same function type:
+
+```mojo
+def main():
+    var p = Polynomial([1.0, 0.0, 2.0])  # 1 + 2x²
+    print(compute_n(p, 5)) # [1.0, 3.0, 9.0, 19.0, 33.0]
+```
+
 ## Instance creation with initializers
 
 `__init__()` uses the `out self` convention to produce the newly initialized
@@ -573,6 +655,7 @@ type aliases, and computed members:
 struct Matrix2D[dtype: DType, w: Int, h: Int]:
     pass
 
+@fieldwise_init
 struct Test[dtype: DType]:
     comptime default_size = 1024
     comptime DefaultMatrixType = Matrix2D[Self.dtype, Self.default_size, Self.default_size]

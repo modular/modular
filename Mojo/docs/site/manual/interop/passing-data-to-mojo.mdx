@@ -13,12 +13,12 @@ description: >
   Mojo/docs/site/reference/decorators/export.mdx
   Rust reference: #[repr(C)], unsafe extern "C"
   C++ reference: std::unique_ptr custom deleter, std::vector::data()
-  Probes: ~/here/studio-claude/share-data/handles/
+  Compiler probes of the handle patterns
   Tests: Mojo/docs/site/code/manual/interop/passing-data-to-mojo/
     (exports_c_host.mojo, c_host.c) */}
-{/* Compiler verified: 2026-11-17, repo build at b8bcc16b3cc (bazel tests
-    on macOS ARM64, Linux x86-64, and Linux ARM64). */}
-{/* Last updated: 2026-11-17 (removes initialize_runtime()) */}
+{/* Compiler verified: 2026-12-16, Mojo 1.3.0.dev2026121017 (07012fe3) on macOS
+    ARM64 and Linux ARM64. */}
+{/* Last updated: 2026-12-16 (DOCS-3173: 1.3 sweep) */}
 
 A Mojo library exports functions with `@export` and `abi(.c)`, and foreign
 code calls them like any other C function. These examples show the Mojo

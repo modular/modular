@@ -76,7 +76,7 @@ def kernel_3[
 ](
     a_tma_op: TMATensorTile[a_type, a_tile_shape, a_desc_shape],
     b_tma_op: TMATensorTile[b_type, b_tile_shape, b_desc_shape],
-    c: TileTensor[c_type, c_layout, MutUntrackedOrigin],
+    c: TileTensor[c_type, c_layout, MutUnsafeUntrackedOrigin],
     num_iters_dev: Int32,
 ):
     var num_iters = Int(num_iters_dev)
@@ -109,7 +109,9 @@ def kernel_3[
     ]
 
     var a_smem = rebind[
-        MutPointer[Scalar[a_type], address_space=.shared, MutUntrackedOrigin]
+        MutPointer[
+            Scalar[a_type], address_space=.shared, MutUnsafeUntrackedOrigin
+        ]
     ](
         external_memory[
             Scalar[a_type],
@@ -152,8 +154,8 @@ def kernel_3[
     var ptr_tmem_addr = mma_mbar.unsafe_offset(1).unsafe_bitcast[UInt32]()
 
     if thread_idx.x == 0:
-        tma_mbar[0].init()
-        mma_mbar[0].init()
+        tma_mbar[].init()
+        mma_mbar[].init()
 
     var tma_phase: UInt32 = 0
     var mma_phase: UInt32 = 0
@@ -170,7 +172,7 @@ def kernel_3[
     # tensor memory allocation
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     # give me a tensor for matrices A and B, sliced down to the portion that this CTA is responsible for, and referring to original global tensor
     # so it's the 128 x 64 portion the CTA will copy from global tensor into smem tile A and B
@@ -202,7 +204,7 @@ def kernel_3[
     ):  # K // BK, which is K // 64 or K // 128 depending on BK
         # so only one thread per CTA does the copy
         if elect_one_thread:
-            tma_mbar[0].expect_bytes(Int32(expected_bytes))
+            tma_mbar[].expect_bytes(Int32(expected_bytes))
 
             comptime for j in range(
                 BK // 64
@@ -221,7 +223,7 @@ def kernel_3[
                 # so the async_copy takes care of that. TMA engine will copy the data from global tensor into smem tile A
                 a_tma_op.async_copy(
                     sub_a_smem_tile,
-                    tma_mbar[0],
+                    tma_mbar[],
                     (i * BK + k, block_idx.y * BM),
                 )
                 var sub_b_smem_tile = TileTensor(
@@ -229,7 +231,7 @@ def kernel_3[
                 )
                 b_tma_op.async_copy(
                     sub_b_smem_tile,
-                    tma_mbar[0],
+                    tma_mbar[],
                     (
                         i * BK + k,
                         block_idx.x * BN,
@@ -239,7 +241,7 @@ def kernel_3[
                     ),
                 )
         # wait for the copy to finish
-        tma_mbar[0].wait(tma_phase)
+        tma_mbar[].wait(tma_phase)
         tma_phase ^= 1
 
         # now we do the mma, again only one thread issues the instruction
@@ -265,7 +267,7 @@ def kernel_3[
 
             mma_arrive(mma_mbar)
 
-        mma_mbar[0].wait(mma_phase)
+        mma_mbar[].wait(mma_phase)
         mma_phase ^= 1
 
     # eventually all of c has been accumulated, so we load it from tmem_addr into c_frag registers using tcgen05_ld

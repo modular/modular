@@ -85,7 +85,7 @@ def _fill_kernel(
         var v = (u - 0.5) * 6.0
         if (h >> 40) & 0x3FF == 0:
             v *= 40.0
-        buf[i] = v.cast[dtype]()
+        buf.unsafe_offset(i)[] = v.cast[dtype]()
 
 
 def _fill(
@@ -124,7 +124,7 @@ def _differing_bytes[
     var pb = hb.unsafe_ptr().unsafe_bitcast[UInt8]()
     var diffs = 0
     for i in range(n * size_of[dt]()):
-        if pa[i] != pb[i]:
+        if pa.unsafe_offset(i)[] != pb.unsafe_offset(i)[]:
             diffs += 1
     return diffs
 

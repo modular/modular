@@ -60,7 +60,9 @@ def _in_git_repo(cwd: str = ".") -> bool:
     )
 
 
-def list_tracked_files(cwd: str = ".") -> list[str]:
+def list_tracked_files(
+    cwd: str = ".", revision: str | None = None
+) -> list[str]:
     """Lists the tracked files in a checkout, like `git ls-files`.
 
     A secondary `jj workspace add` checkout has a `.jj` directory but no
@@ -69,9 +71,23 @@ def list_tracked_files(cwd: str = ".") -> list[str]:
 
     Args:
         cwd: The repo root. Paths are relative to it.
+        revision: A commit to list instead of the working copy, such as
+            `diff_target()`.
     """
     if not _in_git_repo(cwd) and _has_jj(cwd):
         command = ["jj", "file", "list"]
+        if revision:
+            command += ["-r", revision]
+    elif revision:
+        command = [
+            "git",
+            "-c",
+            "core.quotepath=off",
+            "ls-tree",
+            "-r",
+            "--name-only",
+            revision,
+        ]
     else:
         command = ["git", "-c", "core.quotepath=off", "ls-files"]
     return subprocess.check_output(command, cwd=cwd).decode().splitlines()
@@ -203,7 +219,7 @@ def get_all_files() -> set[str]:
     return _oss_filter(files)
 
 
-def _diff_target() -> str | None:
+def diff_target() -> str | None:
     # Commit the superproject is diffed against: the merge base of the working
     # copy and main, as a git commit id. Resolving it concretely (rather than as
     # a jj revset) lets `_submodule_diff_target` reuse it to read each
@@ -248,15 +264,15 @@ def _changed_files(diff_target: str, cwd: str = ".") -> set[str]:
 
 
 def get_changed_files() -> set[str]:
-    diff_target = _diff_target()
-    if not diff_target:
+    target = diff_target()
+    if not target:
         return get_all_files()
-    files = _changed_files(diff_target)
+    files = _changed_files(target)
     for sm_path in _submodule_paths():
         # Diff each submodule from the commit the superproject pins at the merge
         # base (its gitlink there) to the submodule working copy. This matches
         # how CI lints a submodule bump and keeps the jj and git paths in sync.
-        sm_target = _submodule_diff_target(sm_path, diff_target)
+        sm_target = _submodule_diff_target(sm_path, target)
         if sm_target is None:
             continue
         files |= _prefixed(sm_path, _changed_files(sm_target, cwd=sm_path))

@@ -46,7 +46,8 @@ from max.nn.legacy.image_preprocess import (
     image_preprocess_input_types,
     video_preprocess_input_types,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import legacy_modes
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import ImageMetadata, TextContext
 from max.pipelines.lib import (
     CompilationTimer,
@@ -71,7 +72,7 @@ from max.pipelines.lib.utils import parse_state_dict_from_weights
 from max.pipelines.lib.vision_encoder_cache import VisionEncodeResult
 from max.pipelines.modeling.types import RequestID
 from max.profiler import traced
-from transformers import AutoConfig, PretrainedConfig
+from transformers import PreTrainedConfig
 
 from .batch_processor import Qwen3_5BatchProcessor
 from .context import Qwen3_5TextAndVisionContext
@@ -255,7 +256,7 @@ def _vision_spec(model: Qwen3_5) -> GraphSpec | None:
 
 
 def qwen3_5_vision_metadata(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> VisionMetadata | None:
     """Returns the media layout a Qwen3.5 checkpoint is served with.
 
@@ -305,7 +306,7 @@ def qwen3_5_vision_metadata(
     )
 
 
-def _preprocess(vision: PretrainedConfig) -> Qwen3_5ImagePreprocess:
+def _preprocess(vision: PreTrainedConfig) -> Qwen3_5ImagePreprocess:
     """Returns the preprocessing module for a checkpoint's vision config."""
     return Qwen3_5ImagePreprocess(
         patch_size=vision.patch_size,
@@ -357,8 +358,8 @@ class Qwen3_5Model(
         *,
         memory_plan: MemoryPlan,
         adapter: WeightsAdapter | None = None,
-        return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        logit_row_kind: LogitRows = LogitRows.LAST,
+        taps: tuple[TapSpec, ...] = (),
         max_batch_size: int = 1,
     ) -> None:
         """Initializes the pipeline model.
@@ -371,8 +372,8 @@ class Qwen3_5Model(
             weights: The checkpoint's weights.
             memory_plan: The memory plan the model was sized against.
             adapter: Rewrites the checkpoint's weight names, when given.
-            return_logits: Which logits the graph returns.
-            return_hidden_states: Which hidden states the graph returns.
+            logit_row_kind: The rows of the hidden states the head projects.
+            taps: The hidden-state taps the graph returns.
             max_batch_size: The largest batch the graph handles.
         """
         super().__init__(
@@ -382,8 +383,8 @@ class Qwen3_5Model(
             kv_cache_config,
             weights,
             adapter=adapter,
-            return_logits=return_logits,
-            return_hidden_states=return_hidden_states,
+            logit_row_kind=logit_row_kind,
+            taps=taps,
             max_batch_size=max_batch_size,
             memory_plan=memory_plan,
         )
@@ -461,13 +462,16 @@ class Qwen3_5Model(
             # Tokens after an image still take its positions.
             config.mrope_without_encoder = config.vision_config is not None
             config.vision_config = None
+        return_logits, return_hidden_states = legacy_modes(
+            context.logit_row_kind, context.taps
+        )
         config.finalize(
             huggingface_config=Qwen3_5Config._get_text_config(
                 huggingface_config
             ),
             state_dict=state_dict,
-            return_logits=context.return_logits,
-            return_hidden_states=context.return_hidden_states,
+            return_logits=return_logits,
+            return_hidden_states=return_hidden_states,
             norm_method=cls.norm_method,
             attention_bias=cls.attention_bias,
         )
@@ -475,7 +479,7 @@ class Qwen3_5Model(
             config.target_layer_ids = list(context.target_layer_ids)
 
         # finalize() reads tie_word_embeddings from the text sub-config,
-        # which inherits PretrainedConfig's default of True.  The correct
+        # which inherits PreTrainedConfig's default of True.  The correct
         # value lives on the top-level config.
         config.tie_word_embeddings = getattr(
             huggingface_config, "tie_word_embeddings", False

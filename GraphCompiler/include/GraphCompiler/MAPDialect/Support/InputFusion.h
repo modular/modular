@@ -60,9 +60,14 @@ bool isPureViewForeach(IterElementwiseOp op);
 /// every extra copy re-reads all of them (JSC-30 / MSTDL-2759).
 bool isCheapToDuplicate(IterElementwiseOp op);
 
-/// Whether a reshape in the load's index prevents fusion. Loop-invariant
-/// view motion cannot hoist an index transform above a reshape.
-bool crossesFusionBarrier(mlir::Value tensor);
+/// Whether a fusion barrier keeps `src` out of the loads of `tensor`, a kernel
+/// body's block argument that carries `src`'s result. Nothing fuses into a load
+/// past a `map.index.reshape`: a reshape changes rank, so
+/// `LoopInvariantViewMotion` cannot hoist a view above it. A reshape that only
+/// adds or drops unit dims maps each coordinate to one, so it is no barrier
+/// when `src` loads only at its own loop index or from one-element tensors:
+/// no view that depends on the index ends up on top of it.
+bool crossesFusionBarrier(IterElementwiseOp src, mlir::Value tensor);
 
 /// Clones `src`'s body into `dst` at each load of `src`'s result, at the
 /// load's own index, and replaces that input with `src`'s inputs. Loads of

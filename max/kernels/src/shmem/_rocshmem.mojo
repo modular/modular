@@ -158,7 +158,7 @@ struct ROCSHMEMInitAttr(ImplicitlyCopyable):
     var nranks: Int32
     var uid: SHMEMUniqueID
 
-    var mpi_comm: Optional[ImmPointer[NoneType, ImmUntrackedOrigin]]
+    var mpi_comm: Optional[ImmPointer[NoneType, ImmUnsafeUntrackedOrigin]]
 
     def __init__(out self):
         comptime assert (
@@ -445,12 +445,12 @@ def rocshmem_n_pes() -> c_int:
 
 def rocshmem_malloc[
     dtype: DType
-](size: c_size_t) raises -> MutPointer[Scalar[dtype], MutUntrackedOrigin]:
+](size: c_size_t) raises -> MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]:
     var ptr = _get_rocshmem_function[
         "rocshmem_malloc",
         def(
             c_size_t,
-        ) thin -> Optional[Pointer[Scalar[dtype], MutUntrackedOrigin]],
+        ) thin -> Optional[Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin]],
     ]()(size)
 
     return _check_rocshmem_allocation(ptr, "rochsmem_malloc", size)
@@ -459,13 +459,13 @@ def rocshmem_malloc[
 def rocshmem_calloc[
     dtype: DType
 ](count: c_size_t, size: c_size_t) raises -> MutPointer[
-    Scalar[dtype], MutUntrackedOrigin
+    Scalar[dtype], MutUnsafeUntrackedOrigin
 ]:
     var ptr = _get_rocshmem_function[
         "rocshmem_calloc",
         def(
             c_size_t, c_size_t
-        ) thin -> Optional[Pointer[Scalar[dtype], MutUntrackedOrigin]],
+        ) thin -> Optional[Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin]],
     ]()(count, size)
 
     return _check_rocshmem_allocation(ptr, "rochsmem_calloc", count * size)
@@ -474,10 +474,10 @@ def rocshmem_calloc[
 def _check_rocshmem_allocation[
     dtype: DType
 ](
-    ptr: Optional[Pointer[Scalar[dtype], MutUntrackedOrigin]],
+    ptr: Optional[Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin]],
     func_name: StaticString,
     requested_bytes: c_size_t,
-) raises -> MutPointer[Scalar[dtype], MutUntrackedOrigin]:
+) raises -> MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]:
     match ptr:
         case .some(allocated):
             return allocated
@@ -497,7 +497,7 @@ def _check_rocshmem_allocation[
 
 def rocshmem_free[
     dtype: DType, //
-](ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin]):
+](ptr: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]):
     _get_rocshmem_function[
         "rocshmem_free",
         def(type_of(ptr)) thin -> NoneType,

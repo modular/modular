@@ -1,0 +1,76 @@
+[package]
+name = "engine-kv"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+autotests = false
+description = "Unified Jenga-style KV memory manager: pure pool plus the device adapter."
+
+[features]
+default = ["device"]
+# The device adapter: everything outside `pool/`. Off, the crate is the pure,
+# GPU-free `pool` module (`cargo test -p engine-kv --no-default-features`).
+device = ["dep:engine-core", "dep:tracing"]
+# `pool::testing` (mock tier, op recorder, reference model, workload driver).
+testing = []
+# `UnifiedKvCache::for_test` over a `FakeBridge`, for other crates' tests.
+test-util = ["device", "testing", "engine-core/test-util"]
+
+[dependencies]
+engine-core = { path = "../engine-core", optional = true }
+page-hash = { path = "../page-hash" }
+smallvec = "1.13"
+thiserror = "2"
+tracing = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Enables `engine_core::test_util::FakeBridge` for the adapter tests. Only the
+# `device` tests use it.
+engine-core = { path = "../engine-core", features = ["test-util"] }
+proptest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# Gives integration tests `pool::testing` without a flag.
+engine-kv = { path = ".", default-features = false, features = ["testing"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+# Sets MODULAR_ONLY_USE_KV_CONNECTOR_LAST_LEVEL_CACHE, which every cache in
+# the process reads, so its tests need a process of their own.
+[[test]]
+name = "peer_copy_connector_only"
+path = "tests/peer_copy_connector_only.rs"
+required-features = ["device"]
+
+[[bench]]
+name = "pool_host_cost"
+harness = false
+required-features = ["device"]
+
+[[bench]]
+name = "pool_shapes"
+harness = false
+required-features = ["device"]
+
+[[bench]]
+name = "tier_publication"
+harness = false
+required-features = ["device"]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"
+
+[build-dependencies]
+engine-build-helper = { path = "../engine-build-helper" }

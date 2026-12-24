@@ -129,10 +129,7 @@ mojo_test(
         "gpu",
         "manual",
     ],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:linalg",
@@ -164,7 +161,7 @@ mojo_test(
         "manual",
     ],
     target_compatible_with = ["//:has_gpu"] + select({
-        "//:b200_gpu": [],
+        "//:sm10x_gpu": [],
         "//:mi355_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
@@ -222,10 +219,7 @@ mojo_test(
         "gpu",
         "manual",
     ],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:linalg",
@@ -319,10 +313,7 @@ mojo_test(
         "gpu",
         "manual",
     ],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:kv_cache",
@@ -360,10 +351,7 @@ mojo_test(
         "gpu",
         "manual",
     ],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:mi355_gpu",
-    ],
+    target_compatible_with = ["//:mi355_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:kv_cache",
@@ -513,10 +501,7 @@ mojo_test(
         "gpu",
         "manual",
     ],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:kv_cache",
@@ -557,10 +542,7 @@ mojo_test(
         "gpu",
         "manual",
     ],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:kv_cache",
@@ -719,10 +701,7 @@ mojo_test(
         "gpu",
         "manual",
     ],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:linalg",
@@ -754,10 +733,7 @@ mojo_test(
         "gpu",
         "manual",
     ],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:linalg",
@@ -790,10 +766,7 @@ mojo_test(
         "gpu",
         "manual",
     ],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:linalg",
@@ -828,10 +801,7 @@ mojo_test(
         "gpu",
         "manual",
     ],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:linalg",
@@ -901,7 +871,7 @@ mojo_test(
         "manual",
     ],
     target_compatible_with = ["//:has_gpu"] + select({
-        "//:b200_gpu": [],
+        "//:sm10x_gpu": [],
         "//:mi355_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
@@ -938,10 +908,7 @@ mojo_test(
         "gpu",
         "manual",
     ],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:linalg",
@@ -976,10 +943,7 @@ mojo_test(
         "gpu",
         "manual",
     ],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:linalg",

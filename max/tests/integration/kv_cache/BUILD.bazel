@@ -55,7 +55,7 @@ modular_py_test(
     srcs = glob(
         ["*_rotary_embedding.py"],
     ) + ["conftest.py"],
-    shard_count = 11,
+    shard_count = 3,
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
         "//:asan": ["@platforms//:incompatible"],
@@ -461,6 +461,7 @@ modular_py_test(
     precompile_mefs = True,
     tags = [
         "gpu",
+        "requires-device-graphs",
     ],
     # Needs attention.msa.ragged.paged, registered only by the closed-source kernels.
     target_compatible_with = REQUIRES_INTERNAL_KERNELS,
@@ -732,10 +733,10 @@ modular_py_test(
         "//max/python/max/pipelines/architectures",
         "//max/python/max/pipelines/architectures/deepseekV2",
         "//max/python/max/pipelines/architectures/deepseekV41",
-        "//max/python/max/pipelines/architectures/gemma4",
+        "//max/python/max/pipelines/architectures/gemma4_modulev3",
         "//max/python/max/pipelines/architectures/gemma_common",
         "//max/python/max/pipelines/architectures/glm5_1_modulev3",
-        "//max/python/max/pipelines/architectures/gpt_oss",
+        "//max/python/max/pipelines/architectures/gpt_oss_modulev3",
         "//max/python/max/pipelines/architectures/llama3",
         "//max/python/max/pipelines/architectures/qwen3_common",
         "//max/python/max/pipelines/kv_cache",
@@ -753,10 +754,7 @@ modular_py_test(
         "test.resources:gpu-memory": "2",
     },
     # A split KV cache's attention is the SM100 FA4 K-tail tile.
-    gpu_constraints = select({
-        "//:b200_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    gpu_constraints = ["//:b200_gpu"],
     precompile_mefs = True,
     tags = [
         "gpu",
@@ -785,10 +783,7 @@ modular_py_test(
     },
     # Building a split cache's inputs resolves its decode partition count,
     # which is modeled only for the B200 and B300 SM counts.
-    gpu_constraints = select({
-        "//:b200_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    gpu_constraints = ["//:b200_gpu"],
     precompile_mefs = True,
     tags = [
         "gpu",

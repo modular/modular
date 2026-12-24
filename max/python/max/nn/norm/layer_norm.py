@@ -143,7 +143,7 @@ class LayerNorm(Module[[Tensor], Tensor]):
     def _affine_params(self, x: Tensor) -> tuple[Tensor, Tensor]:
         if self.weight is None:
             gamma = F.broadcast_to(
-                F.constant(1.0, dtype=x.dtype, device=x.device),
+                F.constant(1.0, dtype=x.dtype, device=x.mesh),
                 shape=(x.shape[-1],),
             )
         else:
@@ -151,7 +151,7 @@ class LayerNorm(Module[[Tensor], Tensor]):
 
         if self.bias is None:
             beta = F.broadcast_to(
-                F.constant(0.0, dtype=x.dtype, device=x.device),
+                F.constant(0.0, dtype=x.dtype, device=x.mesh),
                 shape=(x.shape[-1],),
             )
         else:

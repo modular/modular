@@ -24,6 +24,9 @@ from std.os import getenv
 from std.reflection import reflect
 from std.testing import TestSuite, assert_equal
 
+from max._driver.max_license.hal.extensions.allocation_range import (
+    RawPluginAllocationRange,
+)
 from max._driver.max_license.hal.extensions.completion_flag import (
     RawPluginCompletionFlag,
     RawPluginCompletionFlagAddress,
@@ -33,6 +36,9 @@ from max._driver.max_license.hal.extensions.cpu import CPUHALExtensions
 from max._driver.max_license.hal.extensions.cuda import CUDAHALExtensions
 from max._driver.max_license.hal.extensions.device_print import (
     RawPluginDevicePrint,
+)
+from max._driver.max_license.hal.extensions.dmabuf_export import (
+    RawPluginDmabufExport,
 )
 from max._driver.max_license.hal.extensions.hip import HIPHALExtensions
 from max._driver.max_license.hal.extensions.host_register import (
@@ -50,11 +56,6 @@ from max._driver.max_license.hal.extensions.tensor_map import RawPluginTensorMap
 from max._driver.max_license.hal.extensions.trace_capture import (
     RawPluginTraceCapture,
 )
-from max._driver.max_license.hal.extensions.traits import (
-    SupportsDevicePrintV1,
-    SupportsOccupancyV1,
-    SupportsTensorMapV1,
-)
 from max._driver.max_license.hal.extensions.vmm import RawPluginVmm
 from max._driver.max_license.hal.plugins import (
     M_DRIVER_INTERFACE_VERSION_MAJOR,
@@ -67,6 +68,7 @@ from max._driver.max_license.hal.plugins.base import (
     RawPluginBase,
     RawPluginCurrentContext,
     RawPluginHostFunc,
+    RawPluginQueuePriority,
 )
 
 
@@ -95,6 +97,7 @@ def _bound_entries() -> Set[String]:
     _add_bindings[RawPluginBase](entries)
     _add_bindings[RawPluginCurrentContext](entries)
     _add_bindings[RawPluginHostFunc](entries)
+    _add_bindings[RawPluginQueuePriority](entries)
     _add_bindings[RawPluginMemoryAsync](entries)
     _add_bindings[RawPluginOccupancy](entries)
     _add_bindings[RawPluginTensorMap](entries)
@@ -106,6 +109,8 @@ def _bound_entries() -> Set[String]:
     _add_bindings[RawPluginHostRegister](entries)
     _add_bindings[RawPluginDevicePrint](entries)
     _add_bindings[RawPluginVmm](entries)
+    _add_bindings[RawPluginAllocationRange](entries)
+    _add_bindings[RawPluginDmabufExport](entries)
     return entries^
 
 
@@ -272,15 +277,23 @@ def test_extension_sets_load_their_plugins_optional_groups() raises:
     # Each extension set must load the capability its plugin's optional group
     # provides, and only that one; the C++ `OptionalGroups` tests pin which
     # groups each plugin exports.
-    comptime assert conforms_to(CUDAHALExtensions, SupportsTensorMapV1)
-    comptime assert conforms_to(CUDAHALExtensions, SupportsOccupancyV1)
-    comptime assert not conforms_to(HIPHALExtensions, SupportsTensorMapV1)
-    comptime assert conforms_to(HIPHALExtensions, SupportsOccupancyV1)
-    comptime assert not conforms_to(MetalHALExtensions, SupportsTensorMapV1)
-    comptime assert not conforms_to(MetalHALExtensions, SupportsOccupancyV1)
-    comptime assert conforms_to(MetalHALExtensions, SupportsDevicePrintV1)
-    comptime assert not conforms_to(CPUHALExtensions, SupportsTensorMapV1)
-    comptime assert not conforms_to(CPUHALExtensions, SupportsOccupancyV1)
+    comptime assert CUDAHALExtensions.has[RawPluginTensorMap]()
+    comptime assert CUDAHALExtensions.has[RawPluginOccupancy]()
+    comptime assert not HIPHALExtensions.has[RawPluginTensorMap]()
+    comptime assert HIPHALExtensions.has[RawPluginOccupancy]()
+    comptime assert not MetalHALExtensions.has[RawPluginTensorMap]()
+    comptime assert not MetalHALExtensions.has[RawPluginOccupancy]()
+    comptime assert MetalHALExtensions.has[RawPluginDevicePrint]()
+    comptime assert not CPUHALExtensions.has[RawPluginTensorMap]()
+    comptime assert not CPUHALExtensions.has[RawPluginOccupancy]()
+    comptime assert CUDAHALExtensions.has[RawPluginDmabufExport]()
+    comptime assert HIPHALExtensions.has[RawPluginDmabufExport]()
+    comptime assert not MetalHALExtensions.has[RawPluginDmabufExport]()
+    comptime assert not CPUHALExtensions.has[RawPluginDmabufExport]()
+    comptime IO = RawPluginHostRegister.IO_MEMORY
+    comptime assert CUDAHALExtensions.HostRegisterFlags == IO
+    comptime assert HIPHALExtensions.HostRegisterFlags == IO
+    comptime assert MetalHALExtensions.HostRegisterFlags == 0
 
 
 def main() raises:

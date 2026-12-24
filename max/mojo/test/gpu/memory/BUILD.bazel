@@ -11,10 +11,7 @@ mojo_filecheck_test(
     ],
     tags = ["gpu"],
     # PointerRewriter (the pass under test) is Metal/AIR-only.
-    target_compatible_with = ["//:has_gpu"] + select({
-        "//:apple_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:apple_gpu"],
     deps = [
         "//max:max_mojo",
         "@mojo//:std",

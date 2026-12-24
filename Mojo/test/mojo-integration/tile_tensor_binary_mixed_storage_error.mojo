@@ -32,7 +32,7 @@ def main():
         type_of(row_major[2, 2]()),
         origin_of(b_data),
         Engine=StaticOffsetEngine[static_offset=0],
-    ](b_data.unsafe_ptr(), row_major[2, 2]())
+    ](b_data.ptr(), row_major[2, 2]())
 
     # CHECK: in-place binary ops require operands with the same engine
     a += b

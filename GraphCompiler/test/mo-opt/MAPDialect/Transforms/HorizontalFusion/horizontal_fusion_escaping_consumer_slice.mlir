@@ -269,16 +269,19 @@ mo.graph @sole_reader(%a: !mo.tensor<[4, 8, 16], f32>, %b: !mo.tensor<[4, 8, 16]
   mo.output %y : !mo.tensor<[4, 4, 16], f32>
 }
 
-// The adds pair as siblings and the relu joins them through a select before
-// output fusion sees the pair as the matmul's one reader; the whole kernel
-// still moves into the epilogue, so the matmul's result is never stored.
+// The adds pair as siblings and the relu joins them through a select. The
+// merged kernel has three outputs, so it stays out of the matmul's epilogue.
 // PIPE-LABEL:  mo.graph @pair_and_slice
-// PIPE:        %[[MM:[0-9]+]]:3 = map.iter.opaque
+// PIPE:        %[[MM:[0-9]+]] = map.iter.opaque
 // PIPE:        map.iter.epilogue
+// PIPE-NEXT:   map.store
+// PIPE-NEXT:   }
+// PIPE:        map.call.opaque @{{.*}}.Matmul
+// PIPE:        %[[K:[0-9]+]]:3 = map.iter.elementwise<[8, 16]>
+// PIPE-NEXT:   inputs (%[[MM]]: !mo.tensor<[8, 16], f32>
 // PIPE-COUNT-2: map.call.elementwise @{{.*}}.Add
-// PIPE:        map.index.slice.select<{{.*}}> (%idx)
-// PIPE-NOT:    map.iter.elementwise
-// PIPE:        mo.output %[[MM]]#0, %[[MM]]#1, %[[MM]]#2
+// PIPE:        map.index.slice.select
+// PIPE:        mo.output %[[K]]#0, %[[K]]#1, %[[K]]#2
 mo.graph @pair_and_slice(%p: !mo.tensor<[8, 8], f32>, %q: !mo.tensor<[8, 16], f32>, %b: !mo.tensor<[8, 16], f32>, %c: !mo.tensor<[8, 16], f32>) -> (!mo.tensor<[8, 16], f32>, !mo.tensor<[8, 16], f32>, !mo.tensor<[4, 16], f32>) {
   %starts = mo.constant <#M.dense_array<1, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
   %stops = mo.constant <#M.dense_array<8, 16> : tensor<2xsi64>> : !mo.tensor<[2], si64>

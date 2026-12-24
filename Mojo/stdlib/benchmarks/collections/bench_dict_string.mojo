@@ -38,7 +38,7 @@ from std.testing import assert_equal
 # Benchmark Data
 # ===-----------------------------------------------------------------------===#
 def make_small_keys(filename: String = "UN_charter_EN.txt") -> List[String]:
-    """Make a `String` made of items in the `./data` directory.
+    """Makes a `String` made of items in the `./data` directory.
 
     Args:
         filename: The name of the file inside the `./data` directory.
@@ -58,7 +58,7 @@ def make_small_keys(filename: String = "UN_charter_EN.txt") -> List[String]:
 # Long Key Data
 # ===-----------------------------------------------------------------------===#
 def make_long_keys(filename: String = "UN_charter_EN.txt") -> List[String]:
-    """Make a `String` made of items in the `./data` directory.
+    """Makes a `String` made of items in the `./data` directory.
 
     Args:
         filename: The name of the file inside the `./data` directory.
@@ -82,9 +82,9 @@ from std.bit import bit_width, pop_count
 
 
 struct KeysContainer[KeyEndType: DType = .uint32](ImplicitlyCopyable, Sized):
-    var keys: Pointer[UInt8, MutUntrackedOrigin]
+    var keys: Pointer[UInt8, MutUnsafeUntrackedOrigin]
     var allocated_bytes: Int
-    var keys_end: Pointer[Scalar[Self.KeyEndType], MutUntrackedOrigin]
+    var keys_end: Pointer[Scalar[Self.KeyEndType], MutUnsafeUntrackedOrigin]
     var count: Int
     var capacity: Int
 
@@ -232,10 +232,12 @@ struct StringDict[
     caching_hashes: Bool = True,
 ](Sized):
     var keys: KeysContainer[Self.KeyOffsetType]
-    var key_hashes: Pointer[Scalar[Self.KeyCountType], MutUntrackedOrigin]
+    var key_hashes: Pointer[Scalar[Self.KeyCountType], MutUnsafeUntrackedOrigin]
     var values: List[Self.V]
-    var slot_to_index: Pointer[Scalar[Self.KeyCountType], MutUntrackedOrigin]
-    var deleted_mask: Pointer[UInt8, MutUntrackedOrigin]
+    var slot_to_index: Pointer[
+        Scalar[Self.KeyCountType], MutUnsafeUntrackedOrigin
+    ]
+    var deleted_mask: Pointer[UInt8, MutUnsafeUntrackedOrigin]
     var count: Int
     var capacity: Int
 

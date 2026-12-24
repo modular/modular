@@ -113,6 +113,11 @@ M_DRIVER_HAL_SYMBOL(current_context, context_set_current_driver_context)
 M_DRIVER_HAL_GROUP(host_func, 0)
 M_DRIVER_HAL_SYMBOL(host_func, queue_launch_host_func)
 
+// M_driver_queue.h: priority queues and their context's priority range.
+M_DRIVER_HAL_GROUP(queue_priority, 0)
+M_DRIVER_HAL_SYMBOL(queue_priority, context_queue_priority_range)
+M_DRIVER_HAL_SYMBOL(queue_priority, queue_create_with_priority)
+
 // M_driver_memory.h: allocation and free ordered on a queue.
 M_DRIVER_HAL_GROUP(memory_async, 0)
 M_DRIVER_HAL_SYMBOL(memory_async, memory_alloc_async)
@@ -131,6 +136,7 @@ M_DRIVER_HAL_SYMBOL(tensor_map, tensor_map_encode_im2col)
 M_DRIVER_HAL_GROUP(peer_access, 0)
 M_DRIVER_HAL_SYMBOL(peer_access, device_can_access_peer)
 M_DRIVER_HAL_SYMBOL(peer_access, context_enable_peer_access)
+M_DRIVER_HAL_SYMBOL(peer_access, device_peer_property)
 
 // M_driver_flag.h. The reset and address groups each need `completion_flag`.
 M_DRIVER_HAL_GROUP(completion_flag, 0)
@@ -140,6 +146,7 @@ M_DRIVER_HAL_SYMBOL(completion_flag, flag_signal)
 M_DRIVER_HAL_SYMBOL(completion_flag, flag_load)
 M_DRIVER_HAL_SYMBOL(completion_flag, flag_conditions)
 M_DRIVER_HAL_SYMBOL(completion_flag, queue_wait_flag)
+M_DRIVER_HAL_SYMBOL(completion_flag, queue_signal_flag)
 M_DRIVER_HAL_GROUP(completion_flag_reset, 0)
 M_DRIVER_HAL_SYMBOL(completion_flag_reset, flag_reset)
 M_DRIVER_HAL_GROUP(completion_flag_address, 0)
@@ -154,6 +161,7 @@ M_DRIVER_HAL_SYMBOL(trace_capture, trace_capture_stop)
 M_DRIVER_HAL_GROUP(host_register, 0)
 M_DRIVER_HAL_SYMBOL(host_register, memory_host_register)
 M_DRIVER_HAL_SYMBOL(host_register, memory_host_unregister)
+M_DRIVER_HAL_SYMBOL(host_register, memory_host_register_flags)
 
 // M_driver_device_print.h
 M_DRIVER_HAL_GROUP(device_print, 0)
@@ -169,6 +177,14 @@ M_DRIVER_HAL_SYMBOL(vmm, memory_physical_release)
 M_DRIVER_HAL_SYMBOL(vmm, memory_map)
 M_DRIVER_HAL_SYMBOL(vmm, memory_unmap)
 M_DRIVER_HAL_SYMBOL(vmm, memory_set_access)
+
+// M_driver_allocation_range.h
+M_DRIVER_HAL_GROUP(allocation_range, 0)
+M_DRIVER_HAL_SYMBOL(allocation_range, memory_bytes_to_allocation_end)
+
+// M_driver_dmabuf.h
+M_DRIVER_HAL_GROUP(dmabuf_export, 0)
+M_DRIVER_HAL_SYMBOL(dmabuf_export, memory_export_dmabuf)
 
 #undef M_DRIVER_HAL_GROUP
 #undef M_DRIVER_HAL_SYMBOL

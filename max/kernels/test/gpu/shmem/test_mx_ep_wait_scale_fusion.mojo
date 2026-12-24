@@ -97,7 +97,7 @@ def _scale_byte(token: Int, k: Int) -> UInt8:
 
 
 def _build_routing(
-    a_offsets_host: HostBuffer[.uint32],
+    mut a_offsets_host: HostBuffer[.uint32],
     num_tokens_by_expert: List[Int],
 ):
     """Fills `a_offsets_host` with the ragged per-expert prefix sums: [0] is 0
@@ -125,9 +125,13 @@ def _ep_wait_copy_kernel[
     warps_per_block: Int,
     aoff_origin: ImmOrigin,
 ](
-    output_tokens: TileTensor[quant_dtype, out_layout, MutUntrackedOrigin],
-    output_scales: TileTensor[scales_dtype, scales_layout, MutUntrackedOrigin],
-    recv_buf: Pointer[UInt8, MutUntrackedOrigin],
+    output_tokens: TileTensor[
+        quant_dtype, out_layout, MutUnsafeUntrackedOrigin
+    ],
+    output_scales: TileTensor[
+        scales_dtype, scales_layout, MutUnsafeUntrackedOrigin
+    ],
+    recv_buf: Pointer[UInt8, MutUnsafeUntrackedOrigin],
     a_offsets: TileTensor[.uint32, aoff_layout, aoff_origin],
     msg_bytes_dev: Int32,
     num_active_dev: Int32,
@@ -385,7 +389,7 @@ def _run_fusion_check[
 def main() raises:
     var ctx = DeviceContext()
     comptime assert (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
     ), "test_mx_ep_wait_scale_fusion currently requires MI355X"
 
     print("===> ep_wait MXFP4: slot scales vs preshuffle + quant decode")

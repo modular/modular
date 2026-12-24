@@ -31,19 +31,6 @@ using namespace M::KGEN;
 
 namespace {
 
-// Symbol path arrays for recognising known struct types. Components live in
-// MojoIdentifiers.h (`kPackage*`, `kLeaf*`).
-static constexpr std::array<llvm::StringRef, 3> kMaxManagedTensorSlice = {
-    kPackageExtensibility, kPackageManagedTensorSlice, kLeafManagedTensorSlice};
-static constexpr std::array<llvm::StringRef, 3> kMaxVariadicTensors = {
-    kPackageExtensibility, kPackageManagedTensorSlice, kLeafVariadicTensors};
-static constexpr std::array<llvm::StringRef, 3> kMaxFusedInputVariadicTensors =
-    {kPackageExtensibility, kPackageManagedTensorSlice,
-     kLeafFusedInputVariadicTensors};
-static constexpr std::array<llvm::StringRef, 3> kMaxFusedOutputVariadicTensors =
-    {kPackageExtensibility, kPackageManagedTensorSlice,
-     kLeafFusedOutputVariadicTensors};
-
 // Dict keys shared by `tensorArgContractToDict` (writer) and
 // `dictToTensorArgContract` (reader).
 static constexpr llvm::StringLiteral kRoleKey = "role";
@@ -67,20 +54,6 @@ static mlir::StringAttr buildStructTypeName(mlir::MLIRContext *ctx,
     result += "." + ref.getValue().str();
   }
   return mlir::StringAttr::get(ctx, result);
-}
-
-/// Check whether a symbol matches a dotted-path array (root + nested refs).
-static bool symbolMatches(mlir::SymbolRefAttr symbol,
-                          llvm::ArrayRef<llvm::StringRef> path) {
-  if (symbol.getNestedReferences().size() != path.size() - 1)
-    return false;
-  if (!symbol.getRootReference().strref().contains(path.front()))
-    return false;
-  for (auto [i, ref] : llvm::enumerate(symbol.getNestedReferences())) {
-    if (!ref.getValue().contains(path[i + 1]))
-      return false;
-  }
-  return true;
 }
 
 /// Strip LIT::RefType sugar and return the underlying StructType, or null.
@@ -135,8 +108,7 @@ traitContractToTensorAdaptor(const TensorArgContract &contract) {
     break;
   }
   adaptor.stable = contract.stable;
-  // Lets lowering route this arg to `mogg.tensor_arg.__init__`, unlike a
-  // `ManagedTensorSlice` arg with the same `ioSpec`.
+  // Lets lowering route this arg to `mogg.tensor_arg.__init__`.
   adaptor.traitContract = contract;
   return adaptor;
 }
@@ -1035,19 +1007,6 @@ mlir::FailureOr<TensorArgContract> distillTensorArgContract(
     return mlir::failure();
 
   return contract;
-}
-
-KGEN::LIT::StructType getLegacyTensorArgType(mlir::Type argType) {
-  KGEN::LIT::StructType structType = getAsStructType(argType);
-  if (!structType)
-    return {};
-  auto sym = structType.getSymbol();
-  if (symbolMatches(sym, kMaxManagedTensorSlice) ||
-      symbolMatches(sym, kMaxVariadicTensors) ||
-      symbolMatches(sym, kMaxFusedInputVariadicTensors) ||
-      symbolMatches(sym, kMaxFusedOutputVariadicTensors))
-    return structType;
-  return {};
 }
 
 KGEN::LIT::TraitType getTensorArgTraitType(mlir::Type argType) {

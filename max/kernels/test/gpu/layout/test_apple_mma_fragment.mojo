@@ -65,13 +65,21 @@ def _host_matmul_ref[
     var acc = Float32(0)
     for k in range(K):
         comptime if ta and tb:
-            acc += Float32(a[k * M + i]) * Float32(b[j * K + k])
+            acc += Float32(a.unsafe_offset(k * M + i)[]) * Float32(
+                b.unsafe_offset(j * K + k)[]
+            )
         elif ta and not tb:
-            acc += Float32(a[k * M + i]) * Float32(b[k * N + j])
+            acc += Float32(a.unsafe_offset(k * M + i)[]) * Float32(
+                b.unsafe_offset(k * N + j)[]
+            )
         elif not ta and tb:
-            acc += Float32(a[i * K + k]) * Float32(b[j * K + k])
+            acc += Float32(a.unsafe_offset(i * K + k)[]) * Float32(
+                b.unsafe_offset(j * K + k)[]
+            )
         else:
-            acc += Float32(a[i * K + k]) * Float32(b[k * N + j])
+            acc += Float32(a.unsafe_offset(i * K + k)[]) * Float32(
+                b.unsafe_offset(k * N + j)[]
+            )
     return acc
 
 
@@ -100,7 +108,7 @@ def _verify_fragments(
             var r = row_lo
             var c = col_base + j
             var expected = Float32(r * _N + c)
-            var got = out_ptr[base + j]
+            var got = out_ptr.unsafe_offset(base + j)[]
             if got != expected:
                 print(t"FAIL: tid {tid} lo[{j}] {got} != {expected}")
                 pass_ = False
@@ -109,7 +117,7 @@ def _verify_fragments(
             var r = row_lo + 8
             var c = col_base + j
             var expected = Float32(r * _N + c)
-            var got = out_ptr[base + 4 + j]
+            var got = out_ptr.unsafe_offset(base + 4 + j)[]
             if got != expected:
                 print(t"FAIL: tid {tid} hi[{j}] {got} != {expected}")
                 pass_ = False
@@ -149,7 +157,7 @@ def fragment_load_kernel[
     # Write 8 elements to output at offset tid * 8
     var base = Int(lid) * _FRAG_SIZE
     for i in range(_FRAG_SIZE):
-        output_ptr[base + i] = frag[i]
+        output_ptr.unsafe_offset(base + i)[] = frag[i]
 
 
 # ---------------------------------------------------------------------------
@@ -446,7 +454,7 @@ def _check_matmul_result[
                 i,
                 j,
             )
-            var got = d_ptr[i * N + j]
+            var got = d_ptr.unsafe_offset(i * N + j)[]
             if abs(got - expected) > tol:
                 print(
                     t"FAIL: {name} index {i * N + j} got {got} expected"
@@ -548,8 +556,12 @@ def mma_shared_kernel[
     # 32 threads cooperatively copy 256 elements (8 per lane, strided).
     var lid = Int(lane_id())
     for i in range(8):
-        a_shared[i * WARP_SIZE + lid] = a_ptr[i * WARP_SIZE + lid]
-        b_shared[i * WARP_SIZE + lid] = b_ptr[i * WARP_SIZE + lid]
+        a_shared.unsafe_offset(i * WARP_SIZE + lid)[] = a_ptr.unsafe_offset(
+            i * WARP_SIZE + lid
+        )[]
+        b_shared.unsafe_offset(i * WARP_SIZE + lid)[] = b_ptr.unsafe_offset(
+            i * WARP_SIZE + lid
+        )[]
     barrier()
 
     var a_tile = TileTensor(a_shared, row_major[16, 16]())
@@ -704,10 +716,14 @@ def test_parent_stride(ctx: DeviceContext) raises:
         for j in range(_N):
             var acc = Float32(0)
             for k in range(_N):
-                var av = Float32(a_ptr[(16 + i) * _P + (32 + k)])
-                var bv = Float32(b_ptr[(32 + k) * _P + (16 + j)])
+                var av = Float32(
+                    a_ptr.unsafe_offset((16 + i) * _P + (32 + k))[]
+                )
+                var bv = Float32(
+                    b_ptr.unsafe_offset((32 + k) * _P + (16 + j))[]
+                )
                 acc += av * bv
-            var got = d_ptr[i * _N + j]
+            var got = d_ptr.unsafe_offset(i * _N + j)[]
             if abs(got - acc) > 0.01:
                 print(t"FAIL: index {i * _N + j} got {got} expected {acc}")
                 pass_ = False
@@ -760,8 +776,11 @@ def test_zero_accum(ctx: DeviceContext) raises:
     var d2_ptr = d2_host.unsafe_ptr()
     var pass_ = True
     for i in range(_NUM_ELEMENTS):
-        if abs(d1_ptr[i] - d2_ptr[i]) > 0.001:
-            print(t"FAIL: index {i} d1 {d1_ptr[i]} d2 {d2_ptr[i]}")
+        if abs(d1_ptr.unsafe_offset(i)[] - d2_ptr.unsafe_offset(i)[]) > 0.001:
+            print(
+                t"FAIL: index {i} d1 {d1_ptr.unsafe_offset(i)[]} d2"
+                t" {d2_ptr.unsafe_offset(i)[]}"
+            )
             pass_ = False
 
     if pass_:
@@ -893,13 +912,13 @@ def test_bounded_mma(ctx: DeviceContext) raises:
                 # A is zero-padded: rows >= M_VALID or cols >= K_VALID
                 var av = Float32(0)
                 if i < M_VALID and k < K_VALID:
-                    av = Float32(a_ptr[i * _N + k])
+                    av = Float32(a_ptr.unsafe_offset(i * _N + k)[])
                 # B is zero-padded: rows >= K_VALID (NN layout)
                 var bv = Float32(0)
                 if k < K_VALID:
-                    bv = Float32(b_ptr[k * _N + j])
+                    bv = Float32(b_ptr.unsafe_offset(k * _N + j)[])
                 acc += av * bv
-            var got = d_ptr[i * _N + j]
+            var got = d_ptr.unsafe_offset(i * _N + j)[]
             if abs(got - acc) > 0.01:
                 print(t"FAIL: index {i * _N + j} got {got} expected {acc}")
                 pass_ = False
@@ -981,10 +1000,10 @@ def test_store_bounded(ctx: DeviceContext) raises:
                 # and j < N_VALID here, all A rows and B cols are valid.
                 var acc = Float32(0)
                 for k in range(_N):
-                    acc += Float32(a_ptr[i * _N + k]) * Float32(
-                        b_ptr[k * _N + j]
+                    acc += Float32(a_ptr.unsafe_offset(i * _N + k)[]) * Float32(
+                        b_ptr.unsafe_offset(k * _N + j)[]
                     )
-                var got = d_ptr[i * _N + j]
+                var got = d_ptr.unsafe_offset(i * _N + j)[]
                 if abs(got - acc) > 0.01:
                     print(
                         t"FAIL: in-bounds index {i * _N + j} got {got} expected"
@@ -993,7 +1012,7 @@ def test_store_bounded(ctx: DeviceContext) raises:
                     pass_ = False
             else:
                 # Outside valid region: should still be -1.0 sentinel
-                var got = d_ptr[i * _N + j]
+                var got = d_ptr.unsafe_offset(i * _N + j)[]
                 if got != Float32(-1.0):
                     print(
                         t"FAIL: OOB index {i * _N + j} got {got} expected -1.0"

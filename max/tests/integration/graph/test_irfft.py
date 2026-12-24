@@ -86,6 +86,7 @@ def test_irfft(
         session, input_shape, n, axis, normalization, input_is_complex
     )
     dtype = torch.complex64 if input_is_complex else torch.float32
+    torch.manual_seed(42)
     input_tensor = torch.randn(*input_shape, dtype=dtype).to("cuda")
     max_out = run_max_irfft(model, input_tensor, input_is_complex)
     torch_out = torch_irfft(input_tensor, n, axis, normalization)

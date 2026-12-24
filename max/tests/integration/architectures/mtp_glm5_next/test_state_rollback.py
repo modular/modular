@@ -247,7 +247,6 @@ def _compile_kda(
         table,
         TensorType(DType.int64, [len(ref_rows)], device=gpu),
         TensorType(DType.uint32, [batch + 1], device=gpu),
-        TensorType(DType.float32, [total, CONV_DIM], device=gpu),
         TensorType(DType.float32, list(window_copy.shape), device=gpu),
         TensorType(DType.float32, [CONV_DIM, CONV_KERNEL], device=gpu),
         table,
@@ -275,18 +274,17 @@ def _compile_kda(
             ring_rows_v,
             ref_rows_v,
             ref_offsets_v,
-            window_v,
             window_copy_v,
             conv_weight_v,
             conv_rows_v,
-        ) = (value.tensor for value in graph.inputs[:17])
+        ) = (value.tensor for value in graph.inputs[:16])
         (
             live,
             ring,
             reference,
             conv,
             conv_reference,
-        ) = (value.buffer for value in graph.inputs[17:])
+        ) = (value.buffer for value in graph.inputs[16:])
         verify_width = verify_width_operand(num_drafts)
         cu_seqlens = offsets_v.cast(DType.int32)
         readouts = []
@@ -311,11 +309,7 @@ def _compile_kda(
         if rollback:
             num_drafts_v = ops.constant(num_drafts, DType.int64, device=gpu)
             capture = KdaReplayInputs(
-                qkv=Tensor.from_graph_value(window_v),
-                conv_weight=Tensor.from_graph_value(conv_weight_v),
-                raw_gate=Tensor.from_graph_value(gate_v),
-                beta_logits=Tensor.from_graph_value(beta_v),
-                qkv_window=Tensor.from_graph_value(window_copy_v),
+                qkv_window=Tensor.from_graph_value(window_copy_v)
             )
             fold_kda_state_pools(
                 Tensor.from_graph_value(live),
@@ -387,7 +381,6 @@ def _compile_kda(
         ring_rows,
         ref_rows,
         ref_offsets,
-        window,
         window_copy,
         conv_weight,
         conv_rows,
@@ -709,13 +702,13 @@ def _compile_tail(
                     KpoolTailReplayInputs(
                         k=Tensor.from_graph_value(key_v),
                         gate=Tensor.from_graph_value(gate_v),
-                        tail=Tensor.from_graph_value(live),
                         slot_idx=Tensor.from_graph_value(slots_v),
                         cache_lengths=Tensor.from_graph_value(cache_lengths_v),
                         kpool=KPOOL,
                     )
                 ]
             ],
+            Tensor.from_graph_value(live),
             Tensor.from_graph_value(row_indices),
             Tensor.from_graph_value(replay_offsets),
             Tensor.from_graph_value(num_drafts_v),

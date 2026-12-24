@@ -106,7 +106,7 @@ def modular_nanobind_extension(
         tags = tags,
         testonly = testonly,
         visibility = visibility,
-        **kwargs
+        **kwargs,
     )
 
     _python_extension(

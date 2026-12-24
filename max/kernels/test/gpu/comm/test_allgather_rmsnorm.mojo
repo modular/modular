@@ -36,7 +36,7 @@ from std.sys import simd_width_of, size_of
 
 from std.math.uutils import ualign_down
 from std.math import rsqrt
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 from std.utils.index import Index
 from std.testing import assert_equal, assert_raises, assert_true
 
@@ -152,7 +152,9 @@ def _run_case[
     exactly what its reduce-scatter produced): shard `i` = `rank_units(i)` rows
     at global start `rank_unit_start(i)`, ranks past the remainder owning 0 rows
     (e.g. ranks 1-3 at M=1). Every GPU produces the full `[num_rows, H]`."""
-    comptime simd_width = simd_width_of[in_dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[
+        in_dtype, target=default_accelerator()
+    ]()
     # Crossover vs `rms_norm_gpu` was calibrated at simd==8 on AMD (block.sum
     # geometry depends on it); assert so a width change surfaces here, not
     # silently.
@@ -511,23 +513,26 @@ def _allgather_full[
         type_of(row_major(Coord(Index(0, num_cols)))),
         MutAnyOrigin,
     ]
+
     # `allgather`'s world-view output array holds every device's own
     # `group_size` outputs. Every slot has to name a real buffer, not just
     # this device's: a grouped allgather may route part of a shard through the
     # other group, whose GPUs then write these buffers directly.
-    var world_out_views = Array[OutViewType, ngpus * group_size](
-        uninitialized=True
-    )
-    for dev in range(ngpus):
+    def make_world_out_view(slot: Int) {imm} -> OutViewType:
+        var dev = slot // group_size
+        var src = slot % group_size
         var dev_base = rebind[MutPointer[Scalar[in_dtype], MutAnyOrigin]](
             out_full[dev].unsafe_ptr()
         )
-        comptime for src in range(group_size):
-            var start = config.rank_unit_start(src)
-            world_out_views[dev * group_size + src] = OutViewType(
-                dev_base.unsafe_offset(start * num_cols),
-                row_major(Coord(Index(config.rank_units(src), num_cols))),
-            )
+        var start = config.rank_unit_start(src)
+        return OutViewType(
+            dev_base.unsafe_offset(start * num_cols),
+            row_major(Coord(Index(config.rank_units(src), num_cols))),
+        )
+
+    var world_out_views = Array[OutViewType, ngpus * group_size](
+        fill_with=make_world_out_view
+    )
     allgather[group_size=group_size](
         in_shards, world_out_views, rank_sigs, ctx, my_rank
     )
@@ -1286,19 +1291,21 @@ def _run_asymmetric_fuse_gate_case[
         @inline(.always)
         @__allow_legacy_any_origin_fields
         def two_launch() raises {imm}:
-            var world_out_views = Array[FullType, ngpus * group_size](
-                uninitialized=True
-            )
-            for dev in range(ngpus):
+            def make_world_out_view(slot: Int) {imm} -> FullType:
+                var dev = slot // group_size
+                var src = slot % group_size
                 var dev_rows = rows_of(dev)
                 var dev_base = rebind[
                     MutPointer[Scalar[in_dtype], MutAnyOrigin]
                 ](sum_full[dev].unsafe_ptr())
-                comptime for src in range(group_size):
-                    world_out_views[dev * group_size + src] = FullType(
-                        dev_base.unsafe_offset(src * dev_rows * num_cols),
-                        row_major(Coord(Index(dev_rows, num_cols))),
-                    )
+                return FullType(
+                    dev_base.unsafe_offset(src * dev_rows * num_cols),
+                    row_major(Coord(Index(dev_rows, num_cols))),
+                )
+
+            var world_out_views = Array[FullType, ngpus * group_size](
+                fill_with=make_world_out_view
+            )
             allgather[group_size=group_size](
                 world_shards,
                 world_out_views,

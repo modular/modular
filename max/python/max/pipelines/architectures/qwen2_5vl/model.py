@@ -32,7 +32,8 @@ from max.graph.weights import (
 )
 from max.nn.kv_cache import KVCacheInputs
 from max.nn.legacy.layer import Module
-from max.nn.outputs import ReturnLogits
+from max.nn.legacy.outputs import legacy_modes
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import TextAndVisionContext
 from max.pipelines.lib import (
     AlwaysSignalBuffersMixin,
@@ -148,7 +149,8 @@ class Qwen2_5VLModel(
         *,
         memory_plan: MemoryPlan,
         adapter: WeightsAdapter | None = None,
-        return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN,
+        logit_row_kind: LogitRows = LogitRows.LAST,
+        taps: tuple[TapSpec, ...] = (),
         max_batch_size: int = 1,
     ) -> None:
         super().__init__(
@@ -158,10 +160,12 @@ class Qwen2_5VLModel(
             kv_cache_config,
             weights,
             adapter=adapter,
-            return_logits=return_logits,
+            logit_row_kind=logit_row_kind,
+            taps=taps,
             max_batch_size=max_batch_size,
             memory_plan=memory_plan,
         )
+        self.return_logits = legacy_modes(logit_row_kind, taps)[0]
 
         self.model_config = None
         self._session = session  # reuse for on-device casts
@@ -352,7 +356,6 @@ class Qwen2_5VLModel(
             return ModelOutputs(
                 next_token_logits=language_outputs[0],
                 logits=language_outputs[1],
-                logit_offsets=language_outputs[2],
             )
         else:
             assert isinstance(language_outputs[0], Buffer)

@@ -35,7 +35,7 @@ def warp_sum_kernel[
     var tid = global_idx.x
     if tid >= size:
         return
-    output[tid] = warp.sum(input[tid])
+    output.unsafe_offset(tid)[] = warp.sum(input.unsafe_offset(tid)[])
 
 
 def test_warp_sum(ctx: DeviceContext) raises:
@@ -96,7 +96,9 @@ def block_sum_kernel[
     var tid = global_idx.x
     if tid >= size:
         return
-    output[tid] = block.sum[block_size=block_size, broadcast=True](input[tid])
+    output.unsafe_offset(tid)[] = block.sum[
+        block_size=block_size, broadcast=True
+    ](input.unsafe_offset(tid)[])
 
 
 def test_block_sum(ctx: DeviceContext) raises:

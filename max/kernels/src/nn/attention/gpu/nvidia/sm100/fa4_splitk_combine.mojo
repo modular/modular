@@ -270,7 +270,7 @@ def _fa4_splitk_combine_kernel[
         comptime p_base = k * WARP_SIZE
         var p = p_base + lane_idx
         if p < p_count:
-            local_lse[k] = lse_partial_ptr[p * RH + rh]
+            local_lse[k] = lse_partial_ptr.unsafe_offset(p * RH + rh)[]
 
     var thread_max: Scalar[_ACC] = local_lse[0]
     comptime for k in range(1, num_lse_per_thread):
@@ -301,7 +301,9 @@ def _fa4_splitk_combine_kernel[
             comptime for j in range(max_d_per_lane):
                 var d = lane_idx + j * WARP_SIZE
                 if d < ov_depth:
-                    output_ptr[rh * ov_depth + d] = Scalar[output_type](0)
+                    output_ptr.unsafe_offset(rh * ov_depth + d)[] = Scalar[
+                        output_type
+                    ](0)
         return
 
     var thread_sum: Scalar[_ACC] = 0
@@ -426,20 +428,24 @@ def _fa4_splitk_combine_kernel[
                         acc[j] = (
                             acc[j]
                             + scale
-                            * oaccum_base[p * partition_stride + d].cast[_ACC]()
+                            * oaccum_base.unsafe_offset(
+                                p * partition_stride + d
+                            )[].cast[_ACC]()
                         )
 
         comptime for j in range(max_d_per_lane):
             var d = lane_idx + j * WARP_SIZE
             if d < ov_depth:
-                smem_warp[d] = acc[j]
+                smem_warp.unsafe_offset(d)[] = acc[j]
 
     barrier()
     for d in range(thread_idx.x, ov_depth, _COMBINE_WARPS * WARP_SIZE):
         var total = Scalar[_ACC](0)
         comptime for w in range(_COMBINE_WARPS):
-            total += smem[w * ov_depth + d]
-        output_ptr[rh * ov_depth + d] = total.cast[output_type]()
+            total += smem.unsafe_offset(w * ov_depth + d)[]
+        output_ptr.unsafe_offset(rh * ov_depth + d)[] = total.cast[
+            output_type
+        ]()
 
 
 @inline(.always)

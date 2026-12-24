@@ -29,6 +29,8 @@ def main() raises:
         or accelerator_arch == "nvidia:sm_90a"
         or accelerator_arch == "nvidia:sm_100"
         or accelerator_arch == "nvidia:sm_100a"
+        or accelerator_arch == "nvidia:sm_103a"
+        or accelerator_arch == "nvidia:sm_107a"
         # AMD
         or accelerator_arch == "amdgpu:gfx942"
         or accelerator_arch == "amdgpu:gfx950"

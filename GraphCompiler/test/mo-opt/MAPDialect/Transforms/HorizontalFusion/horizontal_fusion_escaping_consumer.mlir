@@ -153,6 +153,27 @@ mo.graph @reshape_producer(%a: !mo.tensor<[4, 8], f32>) -> (!mo.tensor<[32], f32
   mo.output %x, %y : !mo.tensor<[32], f32>, !mo.tensor<[32], f32>
 }
 
+// A slice the graph outputs stays a copy kernel, as only a kernel may read it
+// in place, so it merges with the relu like any other producer.
+// CHECK-LABEL: mo.graph @slice_producer
+// CHECK:       %[[OUT:.*]]:2 = map.iter.elementwise<[3, 8]>
+// CHECK:       map.index.slice
+// CHECK:       map.call.elementwise @{{.*}}.ReLU
+// CHECK-NOT:   map.iter.elementwise
+// CHECK:       mo.output %[[OUT]]#0, %[[OUT]]#1
+// PIPE-LABEL:  mo.graph @slice_producer
+// PIPE-COUNT-1: map.iter.elementwise
+// PIPE-NOT:    map.iter.elementwise
+// PIPE:        mo.output
+mo.graph @slice_producer(%a: !mo.tensor<[10, 8], f32>) -> (!mo.tensor<[3, 8], f32>, !mo.tensor<[3, 8], f32>) {
+  %start = mo.constant <#M.dense_array<1, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %stop = mo.constant <#M.dense_array<4, 8> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %step = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %x = mo.slice(%a, %start, %stop, %step) : (!mo.tensor<[10, 8], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[3, 8], f32>
+  %y = mo.relu(%x) : !mo.tensor<[3, 8], f32>
+  mo.output %x, %y : !mo.tensor<[3, 8], f32>, !mo.tensor<[3, 8], f32>
+}
+
 // Once view fusion folds the broadcast into the mul, the consumer iterates
 // over [4, 8], not the producer's [8]: no single iteration holds both.
 // PIPE-LABEL:  mo.graph @broadcast_consumer
@@ -225,16 +246,20 @@ mo.graph @prologue_reader_not_recomputed(%a: !mo.tensor<[3, 3], f32>, %b: !mo.te
 }
 
 // The first add is returned and also read by the relu, so the two merge,
-// then pair with the second add and move into the matmul's epilogue: one
-// kernel storing both sums and the relu.
-// EPI-LABEL:   mo.graph @escaping_pair_into_epilogue
-// EPI:         %[[MM:[0-9]+]]:3 = map.iter.opaque
+// then pair with the second add: one kernel storing both sums and the relu.
+// That kernel has three outputs, so it stays out of the matmul's epilogue.
+// EPI-LABEL:   mo.graph @escaping_pair_not_into_epilogue
+// EPI:         %[[MM:[0-9]+]] = map.iter.opaque
+// EPI:         map.iter.epilogue
+// EPI-NEXT:    map.store
+// EPI-NEXT:    }
+// EPI:         map.call.opaque @{{.*}}.Matmul
+// EPI:         %[[K:[0-9]+]]:3 = map.iter.elementwise<[8, 8]>
+// EPI-NEXT:    inputs (%[[MM]]: !mo.tensor<[8, 8], f32>
 // EPI:         %[[A:[0-9]+]] = map.call.elementwise @{{.*}}.Add
 // EPI:         map.call.elementwise @{{.*}}.ReLU(%[[A]])
-// EPI-COUNT-3: map.store
-// EPI-NOT:     map.iter.elementwise
-// EPI:         mo.output %[[MM]]#2, %[[MM]]#1, %[[MM]]#0
-mo.graph @escaping_pair_into_epilogue(%x: !mo.tensor<[8, 8], f32>, %y: !mo.tensor<[8, 8], f32>, %z: !mo.tensor<[8, 8], f32>, %w: !mo.tensor<[8, 8], f32>) -> (!mo.tensor<[8, 8], f32>, !mo.tensor<[8, 8], f32>, !mo.tensor<[8, 8], f32>) {
+// EPI:         mo.output %[[K]]#
+mo.graph @escaping_pair_not_into_epilogue(%x: !mo.tensor<[8, 8], f32>, %y: !mo.tensor<[8, 8], f32>, %z: !mo.tensor<[8, 8], f32>, %w: !mo.tensor<[8, 8], f32>) -> (!mo.tensor<[8, 8], f32>, !mo.tensor<[8, 8], f32>, !mo.tensor<[8, 8], f32>) {
   %mm = mo.matmul(%x, %y) : (!mo.tensor<[8, 8], f32>, !mo.tensor<[8, 8], f32>) -> !mo.tensor<[8, 8], f32>
   %a = mo.add(%mm, %z) : !mo.tensor<[8, 8], f32>
   %b = mo.add(%mm, %w) : !mo.tensor<[8, 8], f32>

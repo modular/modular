@@ -333,17 +333,17 @@ def test_ord_string_literal_folds() raises:
     def ord_slice() raises -> Int:
         return ord(StringSpan("🔥"))
 
-    var ascii_ir = compile_info[ord_ascii, emission_kind="llvm"]()
+    var ascii_ir = compile_info[ord_ascii, emission_kind=.llvm]()
     assert_true("ret i64 65" in ascii_ir)
     assert_false("call " in ascii_ir)
 
-    var multi_byte_ir = compile_info[ord_multi_byte, emission_kind="llvm"]()
+    var multi_byte_ir = compile_info[ord_multi_byte, emission_kind=.llvm]()
     assert_true("ret i64 128293" in multi_byte_ir)
     assert_false("call " in multi_byte_ir)
 
     # Guards against the check above passing vacuously: the `StringSpan`
     # overload decodes at runtime.
-    var slice_ir = compile_info[ord_slice, emission_kind="llvm"]()
+    var slice_ir = compile_info[ord_slice, emission_kind=.llvm]()
     assert_false("ret i64 128293" in slice_ir)
     assert_true("call " in slice_ir)
 
@@ -782,8 +782,9 @@ def test_find() raises:
 def test_replace() raises:
     # Replace empty
     var s1 = "abc"
-    assert_equal("xaxbxc", s1.replace("", "x"))
-    assert_equal("->a->b->c", s1.replace("", "->"))
+    assert_equal("xaxbxcx", s1.replace("", "x"))
+    assert_equal("->a->b->c->", s1.replace("", "->"))
+    assert_equal("-", String("").replace("", "-"))
 
     var s2 = "Hello Python"
     assert_equal("Hello Mojo", s2.replace("Python", "Mojo"))

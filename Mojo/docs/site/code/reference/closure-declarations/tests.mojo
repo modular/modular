@@ -10,419 +10,446 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# test_closure_declarations.mojo
-# Tests for closure-declarations.mdx code examples.
+# tests.mojo
+# Tests for the closure-declarations.mdx claims.
 #
-# Skip (compile-error demonstrations and timing-only side effects):
-#   - "Could not infer capture convention" diagnostic for `{}` and
-#     omitted capture list referencing outer values.
-#   - "'^' requires 'var' convention" for `{mut x^}`, `{imm x^}`,
-#     `{ref x^}`.
-#   - "default capture convention was already specified" for
-#     `{mut, imm}`.
-#   - "must be mutable for in-place operator destination" for
-#     writing to an `imm`-captured name (bare-name default case).
-#   - "register passible value can not be captured by 'mut'" for
-#     `{mut name}` on an immutable register-passable arg.
-#   - "cannot capture <name> by copy or move because it is not
-#     register passable" for a non-register-passable `var` capture
-#     inside a closure.
-#   - "use of uninitialized value '<name>'" after `{var name^}`.
-#   - `{var^}` copy-ctor timing assertion (the [copied] print at
-#     closure-value assignment, not at declaration). Verified
-#     empirically; cannot be asserted without redirecting stdout.
-from std.testing import assert_equal, assert_true
+# Compiler verified: 2026-12-14, Mojo 1.3.0.dev2026121017 (07012fe3)
+# Last updated: 2026-12-14 (1.3 rewrite of the page)
+#
+# Page claims, and where each is verified
+#
+#   1. A capture list gives a nested `def` access to enclosing-scope values.
+#      -> test_capture_list
+#   2. Without captures, a nested `def` still uses the enclosing function's
+#      parameters. -> test_parameters_substitute
+#   3. Capture-list grammar: a bare name captures by `imm`, entry order
+#      doesn't matter, a trailing comma is allowed, a named entry needn't be
+#      used, and a named entry overrides the default.
+#      -> test_capture_list_grammar
+#   4. `imm` reads the outer value at each call. -> test_imm_capture
+#   5. `mut` writes through to the outer value. -> test_mut_capture
+#   6. `var` copies at the declaration; each call starts from that copy.
+#      -> test_var_capture
+#   7. `var name^` and `name^` transfer, and the name is usable again once
+#      reassigned. -> test_transfer_capture
+#   8. `ref` keeps the outer binding's mutability. -> test_ref_capture
+#   9. A convention with no name is the default for unnamed values.
+#      -> test_default_convention
+#  10. Closures copy implicitly when their captures do; copies of a `mut`
+#      closure share the reference; `type_of(c)(copy=c)` copies explicitly,
+#      including a closure that transferred in a `List`.
+#      -> test_copying_closures
+#  11. A closure can declare parameters and effects.
+#      -> test_parametric_closure, test_raising_closure
+#  12. A capture list can name another closure. -> test_capture_closure
+#  13. A method's closure can capture `self`. -> test_capture_self
+#  14. A closure that captures nothing is thin; a parametric thin closure
+#      matches a parametric thin type, or a plain one once bound.
+#      -> test_thin_closures
+#  15. A thin closure can be stored in a field, reassigned, returned, passed
+#      as a compile-time parameter, and handed to C with `abi(.c)`.
+#      -> test_thin_closure_uses
+#  16. A struct with a function-type parameter stores a closure.
+#      -> test_store_closure_in_struct
+#
+# Not tested (each is a compile error, so there's no runtime behavior to
+# assert; each was confirmed against the compiler on the build above):
+#   - using an enclosing-scope value without capturing it
+#   - a capture list before the effects
+#   - `^` after `imm`, `mut`, or `ref`
+#   - two default entries in one capture list
+#   - naming a value that isn't in scope
+#   - a missing comma, a missing `}`, or a literal in a capture list
+#   - writing through an `imm` or bare-name capture
+#   - using a name after a transfer capture
+#   - a `var` capture of a `List`, or implicitly copying a closure that
+#     transferred one in
+#   - calling `.copy()` on a closure
+#   - `{imm}` with no names making a closure non-thin
+#   - returning a capturing closure; passing one as a `thin` type
+from std.testing import assert_equal
+
+# --- Closure declarations ---
 
 
-# --- Intro example: imm capture ---
-
-
-def test_imm_intro() raises:
+def test_capture_list() raises:
     var multiplier = 3
 
-    def scale(x: Int) {imm multiplier} -> Int:
-        return x * multiplier
+    def scale(reading: Int) {imm multiplier} -> Int:
+        return reading * multiplier
 
-    assert_equal(scale(5), 15)
-
-
-# --- imm: live updates ---
+    assert_equal(scale(14), 42)
 
 
-def test_imm_live_updates() raises:
+# --- Syntax ---
+
+
+def scaled[factor: Int](reading: Int) -> Int:
+    def apply(value: Int) {} -> Int:
+        return value * factor
+
+    return apply(reading)
+
+
+def test_parameters_substitute() raises:
+    assert_equal(scaled[3](14), 42)
+
+
+# --- Capture list grammar ---
+
+
+def test_capture_list_grammar() raises:
+    var limit = 10
+    var total = 0
+    var label = "batch-1"
+
+    def within(reading: Int) {limit} -> Bool:  # bare name: imm
+        return reading < limit
+
+    def record(
+        amount: Int,
+    ) {mut total, limit,}:  # trailing comma
+        if amount < limit:
+            total += amount
+
+    def unused() {imm label} -> Int:  # named, never used
+        return 0
+
+    def overridden() {var label, mut} -> String:  # order, override
+        total += 1
+        return label
+
+    assert_equal(within(5), True)
+    record(4)
+    assert_equal(total, 4)
+    assert_equal(unused(), 0)
+    label = "batch-2"
+    assert_equal(overridden(), "batch-1")  # label copied, not mut
+    assert_equal(label, "batch-2")
+    assert_equal(total, 5)  # default mut reached total
+
+
+# --- Capture conventions ---
+
+# --- `imm` ---
+
+
+def test_imm_capture() raises:
     var limit = 10
 
-    def check(x: Int) {imm limit} -> Bool:
-        return x < limit
+    def within(reading: Int) {imm limit} -> Bool:
+        return reading < limit
 
-    assert_equal(check(5), True)
+    assert_equal(within(5), True)
     limit = 3
-    assert_equal(check(5), False)
+    assert_equal(within(5), False)
 
 
-# --- imm: implicit form ---
+# --- `mut` ---
 
 
-def test_imm_implicit() raises:
-    var a = 1
-    var b = 2
-
-    def sum_ab() {imm} -> Int:
-        return a + b
-
-    assert_equal(sum_ab(), 3)
-
-
-# --- bare name defaults to imm ---
-
-
-def test_bare_name_default_imm() raises:
-    var x = 10
-
-    def show() {x} -> Int:
-        return x
-
-    assert_equal(show(), 10)
-
-
-# --- mut: explicit form ---
-
-
-def test_mut_explicit() raises:
+def test_mut_capture() raises:
     var total = 0
 
-    def accumulate(value: Int) {mut total}:
-        total += value
+    def record(amount: Int) {mut total}:
+        total += amount
 
-    accumulate(10)
-    accumulate(20)
-    assert_equal(total, 30)
-
-
-# --- mut: implicit form ---
+    record(120)
+    record(45)
+    assert_equal(total, 165)
 
 
-def test_mut_implicit() raises:
-    var count = 0
-    var items = List[String]()
-
-    def record(name: String) {mut}:
-        items.append(name)
-        count += 1
-
-    record("alpha")
-    record("beta")
-    assert_equal(count, 2)
-    assert_equal(len(items), 2)
-    assert_equal(items[0], "alpha")
-    assert_equal(items[1], "beta")
+# --- `var` ---
 
 
-# --- var: explicit form, snapshot at declaration ---
+def test_var_capture() raises:
+    var start = 1
+
+    def next_id() {var start} -> Int:
+        start += 1
+        return start
+
+    assert_equal(next_id(), 2)
+    assert_equal(next_id(), 2)  # each call starts from the copy
+    assert_equal(start, 1)  # the outer value is untouched
+    start = 50
+    assert_equal(next_id(), 2)  # the copy was made at the declaration
+    assert_equal(start, 50)
 
 
-def test_var_explicit_snapshot() raises:
-    var snapshot = 42
-
-    def frozen() {var snapshot} -> Int:
-        return snapshot
-
-    snapshot = 999
-    assert_equal(frozen(), 42)
-    assert_equal(snapshot, 999)  # outer survives
+# --- `var name^` ---
 
 
-# --- var: implicit form ---
+def test_transfer_capture() raises:
+    var samples: List[Int] = [5500, 5480, 5530]
+
+    def count_samples() {var samples^} -> Int:
+        return len(samples)
+
+    assert_equal(count_samples(), 3)
+    samples = [5500]  # reassigning makes the name usable again
+    assert_equal(len(samples), 1)
+
+    var joints: List[String] = ["shoulder", "elbow"]
+
+    def count_joints() {joints^} -> Int:  # same as var joints^
+        return len(joints)
+
+    assert_equal(count_joints(), 2)
 
 
-def test_var_implicit() raises:
-    var x = 10
-    var y = 20
-
-    def snap() {var} -> Int:
-        return x + y
-
-    x = 0
-    y = 0
-    assert_equal(snap(), 30)
-    _ = x
-    _ = y
+# --- `ref` ---
 
 
-# --- var name^: transfer capture ---
+def describe(ref readings: List[Int]) -> String:
+    def mutability() {ref readings} -> String:
+        comptime if origin_of(readings).mut:
+            return "mutable"
+        else:
+            return "immutable"
+
+    return mutability()
 
 
-def test_var_transfer_capture() raises:
-    var data: List[Int] = [1, 2, 3]
-
-    def take_data() {var data^} -> Int:
-        return len(data)
-
-    assert_equal(take_data(), 3)
-    # data is consumed; referencing it here would be a compile error
+def from_imm(readings: List[Int]) -> String:
+    return describe(readings)
 
 
-# --- bare name^: transfer capture (equivalent to var name^) ---
+def from_mut(mut readings: List[Int]) -> String:
+    return describe(readings)
 
 
-def test_bare_transfer_capture() raises:
-    var data: List[Int] = [1, 2, 3]
-
-    def take_data() {data^} -> Int:
-        return len(data)
-
-    assert_equal(take_data(), 3)
-    # data is consumed; referencing it here would be a compile error
+def test_ref_capture() raises:
+    var readings: List[Int] = [5500]
+    assert_equal(from_imm(readings), "immutable")
+    assert_equal(from_mut(readings), "mutable")
 
 
-# --- var^: closure value is Copyable ---
+# --- Default convention ---
 
 
-def test_var_caret_copyable_closure() raises:
+def test_default_convention() raises:
+    var processed = 0
+    var label = "batch-1"
+
+    def step() {mut, var label} -> String:
+        processed += 1
+        return label + " " + String(processed)
+
+    assert_equal(step(), "batch-1 1")
+    label = "batch-2"
+    assert_equal(step(), "batch-1 2")  # label was copied
+    assert_equal(label, "batch-2")
+    assert_equal(processed, 2)
+
+
+# --- Copying closures ---
+
+
+def test_copying_closures() raises:
+    var hits = 0
+
+    def bump() {mut hits}:
+        hits += 1
+
+    var other = bump  # implicit copy; both copies reference hits
+    other()
+    bump()
+    assert_equal(hits, 2)
+
     var label = "sensor-1"
 
     def tag() {var^} -> String:
         return label
 
-    var clone = tag
-    assert_equal(tag(), "sensor-1")
+    var clone = type_of(tag)(copy=tag)
     assert_equal(clone(), "sensor-1")
+    assert_equal(tag(), "sensor-1")
+
+    var count = 5
+
+    def get_count() {var count} -> Int:
+        return count
+
+    var count_copy = get_count  # an Int capture copies implicitly
+    assert_equal(count_copy(), 5)
+
+    var samples: List[Int] = [5500, 5480, 5530]
+
+    def report() {var samples^} -> Int:
+        return len(samples)
+
+    var report_copy = type_of(report)(copy=report)
+    assert_equal(report_copy(), 3)
+    assert_equal(report(), 3)
 
 
-# --- ref: parametric mutability ---
-#
-# Body refactored to return a Bool instead of printing, so the
-# closure's view of origin mutability is testable.
+# --- Parameters, effects, and nesting ---
 
 
-def parametric_returns_mut(ref x: List[Int]) -> Bool:
-    def borrow() {ref x} -> Bool:
-        comptime if origin_of(x).mut:
-            return True
-        else:
-            return False
+def test_parametric_closure() raises:
+    var base = 100
 
-    return borrow()
+    def offset[T: Intable](value: T) {imm base} -> Int:
+        return Int(value) + base
 
-
-def call_with_immut(imm x: List[Int]) -> Bool:
-    return parametric_returns_mut(x)
+    assert_equal(offset(5), 105)
+    assert_equal(offset[Float64](3.7), 103)
 
 
-def call_with_mut(mut x: List[Int]) -> Bool:
-    return parametric_returns_mut(x)
+def test_raising_closure() raises:
+    var limit = 3
 
+    def check(count: Int) raises {var limit} -> Int:
+        if count > limit:
+            raise Error("over limit")
+        return count
 
-def test_ref_parametric_mutability() raises:
-    var nums: List[Int] = [10, 20, 30]
-    assert_equal(call_with_immut(nums), False)
-    assert_equal(call_with_mut(nums), True)
-
-
-# --- Empty capture list `{}` ---
-
-
-def test_empty_capture_list() raises:
-    def doubled(x: Int) {} -> Int:
-        return x * 2
-
-    assert_equal(doubled(5), 10)
-
-
-# --- No capture list (equivalent to `{}`) ---
-
-
-def test_no_capture_list() raises:
-    def doubled(x: Int) -> Int:
-        return x * 2
-
-    assert_equal(doubled(6), 12)
-
-
-# --- Mixing conventions: per-entry independence ---
-
-
-def test_mixed_conventions() raises:
-    var config: String = "prod"
-    var count = 0
-    var label: String = "run-1"
-
-    def process() {imm config, mut count, var label} -> String:
-        count += 1
-        return config + ":" + String(count) + ":" + label
-
-    assert_equal(process(), "prod:1:run-1")
-    label = "run-2"  # outer mutation
-    # closure's `label` is the def-time snapshot
-    assert_equal(process(), "prod:2:run-1")
-    assert_equal(count, 2)  # mut count flowed through
-    _ = label
-
-
-# --- Default convention with explicit override ---
-
-
-def test_default_convention_override() raises:
-    var a = 1
-    var b = 2
-    var z: String = "snapshot"
-
-    def mixed() {mut, var z} -> String:
-        a += 10  # 'a' uses default: mut
-        b += 20  # 'b' uses default: mut
-        return String(a) + "," + String(b) + "," + z
-
-    assert_equal(mixed(), "11,22,snapshot")
-    z = "changed"
-    assert_equal(mixed(), "21,42,snapshot")
-    assert_equal(a, 21)
-    assert_equal(b, 42)
-    _ = z
-
-
-# --- Order independence of default-convention entry ---
-
-
-def test_default_position_independent() raises:
-    var x = 1
-    var y = 100
-
-    # `mut` as default, with explicit `var y` override
-    def first() {mut, var y} -> Int:
-        x += 1
-        return x + y
-
-    # Same list with positions reversed
-    def second() {var y, mut} -> Int:
-        x += 1
-        return x + y
-
-    assert_equal(first(), 2 + 100)  # x bumped to 2
-    assert_equal(second(), 3 + 100)  # x bumped to 3
-    assert_equal(x, 3)
-
-
-# --- Parametric closure: simple type parameter ---
-
-
-def test_parametric_closure_basic() raises:
-    def double[T: Intable](x: T) {} -> Int:
-        return Int(x) * 2
-
-    assert_equal(double[Int](5), 10)
-    assert_equal(double[Int](7), 14)
-
-
-# --- Parametric closure: captures outer value ---
-
-
-def test_parametric_closure_with_capture() raises:
-    var factor = 4
-
-    def scale_to[T: Intable](x: T) {imm factor} -> Int:
-        return Int(x) * factor
-
-    assert_equal(scale_to[Int](3), 12)
-    factor = 10
-    assert_equal(scale_to[Int](3), 30)
-
-
-# --- Effects: raises on closure ---
-
-
-def test_closure_raises() raises:
-    var divisor = 2
-
-    def divide(x: Int) raises {var divisor} -> Int:
-        if divisor == 0:
-            raise Error("divide by zero")
-        return x // divisor
-
-    assert_equal(divide(10), 5)
-
-
-def test_closure_raises_actually_raises() raises:
-    var divisor = 0
-
-    def divide(x: Int) raises {var divisor} -> Int:
-        if divisor == 0:
-            raise Error("divide by zero")
-        return x // divisor
-
-    var caught = False
+    assert_equal(check(2), 2)
+    var message = String()
     try:
-        _ = divide(10)
+        _ = check(4)
     except e:
-        caught = True
-    assert_true(caught)
+        message = String(e)
+    assert_equal(message, "over limit")
 
 
-# --- Device-passable closure behavior ---
+def test_capture_closure() raises:
+    var step = 3
+
+    def advance(position: Int) {var step} -> Int:
+        return position + step
+
+    def advance_twice(position: Int) {var advance} -> Int:
+        return advance(advance(position))
+
+    assert_equal(advance_twice(5), 11)
 
 
-def test_closure_device_passable() raises:
-    var base = 10
+@fieldwise_init
+struct Tally:
+    var count: Int
 
-    def shift(x: Int) {var base} -> Int:
-        return x + base
+    def add_twice(mut self):
+        def bump() {mut self}:
+            self.count += 1
 
-    assert_equal(shift(3), 13)
-    assert_equal(shift(7), 17)
-
-
-# --- Nesting: closure inside a closure ---
-
-
-def test_nested_closures() raises:
-    var y = 4
-
-    def outer_fn() {var y} -> Int:
-        def inner_fn() {var y} -> Int:
-            return y
-
-        return inner_fn() + y
-
-    assert_equal(outer_fn(), 8)
+        bump()
+        bump()
 
 
-# --- Nesting: inner closure captures outer closure by name ---
+def test_capture_self() raises:
+    var tally = Tally(0)
+    tally.add_twice()
+    assert_equal(tally.count, 2)
 
 
-def test_nested_capture_closure_value() raises:
-    var n = 3
+# --- Thin closures and lifetime ---
 
-    def add(x: Int) {var n} -> Int:
-        return x + n
+comptime Rounding = def[step: Int](Int) thin -> Int
 
-    def twice(x: Int) {var add} -> Int:
-        return add(add(x))
 
-    assert_equal(twice(5), 11)  # 5 + 3 + 3
-    assert_equal(twice(0), 6)  # 0 + 3 + 3
+def round_to_hundreds[F: Rounding](value: Int) -> Int:
+    return F[100](value)
+
+
+def test_thin_closures() raises:
+    def square(value: Int) -> Int:  # no capture list
+        return value * value
+
+    def cube(value: Int) {} -> Int:
+        return value * value * value
+
+    var op: def(Int) thin -> Int = square
+    assert_equal(op(4), 16)
+    op = cube
+    assert_equal(op(2), 8)
+
+    def round_to[step: Int](value: Int) {} -> Int:
+        return value // step * step
+
+    # parametric thin type
+    assert_equal(round_to_hundreds[round_to](5487), 5400)
+    # plain thin type once bound
+    var to_tens: def(Int) thin -> Int = round_to[10]
+    assert_equal(to_tens(5487), 5480)
+
+
+@fieldwise_init
+struct Transform(Copyable):
+    var apply: def(Int) thin -> Int
+
+
+def run_step[step: def(Int) thin -> Int](value: Int) -> Int:
+    return step(value)
+
+
+def pick_rounding() -> def(Int) thin -> Int:
+    def round_to_ten(value: Int) {} -> Int:
+        return (value + 5) // 10 * 10
+
+    return round_to_ten
+
+
+def test_thin_closure_uses() raises:
+    def to_tenths(value: Int) {} -> Int:
+        return value * 10
+
+    def round_down(value: Int) {} -> Int:
+        return value // 10 * 10
+
+    var step = Transform(to_tenths)  # field
+    assert_equal(step.apply(4), 40)
+
+    var rounding: def(Int) thin -> Int = round_down
+    assert_equal(rounding(5487), 5480)
+    rounding = pick_rounding()  # returned from a function
+    assert_equal(rounding(5487), 5490)
+
+    assert_equal(run_step[to_tenths](4), 40)  # compile-time parameter
+
+    def add(lhs: Int32, rhs: Int32) abi(.c) {} -> Int32:
+        return lhs + rhs
+
+    var callback: def(Int32, Int32) thin abi(.c) -> Int32 = add
+    assert_equal(callback(40, 2), 42)
+
+
+struct Calibrator[F: def(Int) -> Int](Movable):
+    var adjust: Self.F
+
+    def __init__(out self, var adjust: Self.F):
+        self.adjust = adjust^
+
+    def calibrate(self, reading: Int) -> Int:
+        return self.adjust(reading)
+
+
+def test_store_closure_in_struct() raises:
+    var gain = 4
+
+    def apply_gain(reading: Int) {var gain} -> Int:
+        return reading * gain
+
+    var calibrator = Calibrator(apply_gain)
+    assert_equal(calibrator.calibrate(5), 20)
 
 
 def main() raises:
-    test_imm_intro()
-    test_imm_live_updates()
-    test_imm_implicit()
-    test_bare_name_default_imm()
-    test_mut_explicit()
-    test_mut_implicit()
-    test_var_explicit_snapshot()
-    test_var_implicit()
-    test_var_transfer_capture()
-    test_bare_transfer_capture()
-    test_var_caret_copyable_closure()
-    test_ref_parametric_mutability()
-    test_empty_capture_list()
-    test_no_capture_list()
-    test_mixed_conventions()
-    test_default_convention_override()
-    test_default_position_independent()
-    test_parametric_closure_basic()
-    test_parametric_closure_with_capture()
-    test_closure_raises()
-    test_closure_raises_actually_raises()
-    test_closure_device_passable()
-    test_nested_closures()
-    test_nested_capture_closure_value()
+    test_capture_list()
+    test_parameters_substitute()
+    test_capture_list_grammar()
+    test_imm_capture()
+    test_mut_capture()
+    test_var_capture()
+    test_transfer_capture()
+    test_ref_capture()
+    test_default_convention()
+    test_copying_closures()
+    test_parametric_closure()
+    test_raising_closure()
+    test_capture_closure()
+    test_capture_self()
+    test_thin_closures()
+    test_thin_closure_uses()
+    test_store_closure_in_struct()

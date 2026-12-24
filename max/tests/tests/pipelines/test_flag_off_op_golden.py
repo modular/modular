@@ -35,7 +35,7 @@ from max.graph import (
     ops,
 )
 from max.nn._graph_ops.sampling import AcceptanceSampler
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.speculative.driver import (
     CarryDimNames,
     DecodeKVSwap,
@@ -70,7 +70,7 @@ class _RecordingProposer:
     draft_cache: DraftCache = DraftCache.OWN
     split_prefix: str = "stub"
     carry_dim_names: CarryDimNames = CarryDimNames()
-    step_hidden_mode: ReturnHiddenStates = ReturnHiddenStates.ALL
+    step_hidden_tap: TapSpec = TapSpec((-1,), rows=LogitRows.ALL)
     uses_thinking_phase: bool = False
     supports_zero_draft_rows: bool = False
     prefill_slots: int = K + 1
@@ -125,6 +125,8 @@ def _driver(
         _vocab_size=None,
         _skips_draft_rows=False,
         _head_free_scores=False,
+        _replica_heads=False,
+        _replica_probs=False,
         num_draft_steps=K,
         data_parallel_degree=1,
         devices=[_CPU],

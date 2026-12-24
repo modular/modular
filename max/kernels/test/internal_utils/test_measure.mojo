@@ -44,8 +44,8 @@ def test_kl_div() raises:
         )
     )
 
-    var aa = kl_div[out_type=out_dtype](a.unsafe_ptr(), a.unsafe_ptr(), len)
-    var ab = kl_div[out_type=out_dtype](a.unsafe_ptr(), b.unsafe_ptr(), len)
+    var aa = kl_div[out_type=out_dtype](a.ptr(), a.ptr(), len)
+    var ab = kl_div[out_type=out_dtype](a.ptr(), b.ptr(), len)
     assert_almost_equal(0.0, aa)
     # exact value computed using Mathematica
     assert_almost_equal(0.19430683493087375, ab)

@@ -1,0 +1,28 @@
+load("//bazel:api.bzl", "mojo_library")
+load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS")
+
+package(default_visibility = ["//visibility:public"])
+
+# `builtin_kernels.qaic`, a portion of the `builtin_kernels` namespace that the
+# graph compiler's registry loads with the base modules wherever this package is
+# on the Mojo import path. `import_path = ".."` makes this directory part of the
+# import name, as for the base modules.
+mojo_library(
+    name = "qaic",
+    srcs = glob(["qaic/**/*.mojo"]),
+    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
+    import_path = "..",
+    validate_missing_docs = False,
+    deps = [
+        "//max:algorithm",
+        "//max:builtin_kernels.logprobs",
+        "//max:extensibility",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+        "//max:nn",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
+        "//plugins/dragonfly/qaic_sdk",
+        "@mojo//:std",
+    ],
+)

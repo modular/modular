@@ -45,9 +45,9 @@ modular_py_test(
     ],
 )
 
-# The GPU targets serve Mach. The presubmit one runs only the tests that
-# share the module's two servers; the full one, postsubmit, adds the tests
-# that boot servers of their own.
+# The GPU targets serve a safetensors checkpoint, so most tests run on Mach.
+# The presubmit one runs only the tests that share the module's two servers;
+# the full one, postsubmit, adds the tests that boot servers of their own.
 [
     modular_py_test(
         name = name,
@@ -75,10 +75,7 @@ modular_py_test(
         exec_properties = {
             "test.resources:gpu-memory": "32",
         },
-        gpu_constraints = [
-            "//:has_gpu",
-            "//:nvidia_gpu",
-        ],
+        gpu_constraints = ["//:nvidia_gpu"],
         ignore_extra_deps = [
             "//max/python/max/_entrypoints:_pipelines",
             "//max/python/max/pipelines/architectures/llama3",
@@ -87,6 +84,7 @@ modular_py_test(
         tags = [
             "gpu",
             "no-sandbox",
+            "requires-device-graphs",
             "requires-network",
         ] + extra_tags,
         deps = [
@@ -101,12 +99,7 @@ modular_py_test(
         (
             "test_cascade_contract_gpu_full",
             "1",
-            # Fails on main: response_format without a FormatSpec, and the
-            # graph-API Llama falls back to the Python engine.
-            [
-                "manual",
-                "postsubmit",
-            ],
+            ["postsubmit"],
         ),
     ]
 ]

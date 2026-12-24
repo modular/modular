@@ -4473,6 +4473,27 @@ def _get_tuning_list_sm100_mxfp8() -> List[TuningConfigSM100]:
             is_small_bn=False,
             batch_size=1,
         ),
+        # Automatically generated from [tuning_table_sm100_mxfp8.yaml]
+        # index: [18]
+        TuningConfigSM100(
+            M=17,
+            M_end=65,
+            N=7168,
+            K=24576,
+            mma_shape=(256, 64, 32),
+            cta_group=2,
+            cluster_shape=(2, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=1,
+            num_accum_pipeline_stages=2,
+            num_clc_pipeline_stages=0,
+            num_split_k=2,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            batch_size=1,
+        ),
         # ----------------END-TUNING-LIST-SM100-MXFP8----------------
     ]
 
@@ -4553,6 +4574,8 @@ def _get_tuning_list_sm100_batched_fp32() -> List[TuningConfigSM100]:
 # ===----------------------------------------------------------------------=== #
 
 
+# TODO(HWABS-544): These entries were measured on B200 only. Re-sweep on B300
+# and Rubin, whose SM counts move the cp.async/tcgen05 crossover.
 def _get_tuning_list_small_MN_gemms_bf16() -> List[TuningConfigSmallMNGemms]:
     return [
         # ----------------BEGIN-TUNING-LIST-SM100-SMALL-MN-BF16----------------

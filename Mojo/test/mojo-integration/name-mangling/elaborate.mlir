@@ -77,3 +77,60 @@ kgen.generator export @get_source_name_through_thunk() {
   %0 = kgen.param.constant: string = <#kgen.get_source_name<#kgen.gen<#kgen.func.symbol<@callable_thunk<:type #wrapper128>>> : !kgen.generator<() -> ()>>>
   hlcf.return
 }
+
+// -----
+
+// The callee of a transparent thunk can depend on a comptime call that is not
+// elaborated yet. `get_source_name` resolves once that call is elaborated.
+
+kgen.generator @computeWidth() -> index {
+  %0 = kgen.param.constant = <7>
+  hlcf.return %0 : index
+}
+
+#applied = #kgen.param.expr<apply,
+    #kgen.gen<#kgen.func.symbol<@computeWidth>> : !kgen.generator<() -> index>> : index
+
+kgen.generator @width_kernel<n: index>() {
+  hlcf.return
+} <sourceName = "width_kernel">
+
+kgen.generator @pending_thunk() {
+  hlcf.return
+} <sourceName = "pending_thunk"> attributes {"kgen.transparent_thunk_callee_expr" =
+    #kgen.gen<#kgen.func.symbol<@width_kernel<:index #applied>>> : !kgen.generator<() -> ()>}
+
+// CHECK-LABEL: kgen.func export @get_source_name_through_pending_thunk
+kgen.generator export @get_source_name_through_pending_thunk() {
+  // CHECK-NEXT: constant: string = <"width_kernel">
+  %0 = kgen.param.constant: string = <#kgen.get_source_name<#kgen.gen<#kgen.func.symbol<@pending_thunk>> : !kgen.generator<() -> ()>>>
+  hlcf.return
+}
+
+// -----
+
+// `get_linkage_name` of the same thunk resolves once that call is elaborated.
+
+kgen.generator @computeWidth() -> index {
+  %0 = kgen.param.constant = <7>
+  hlcf.return %0 : index
+}
+
+#applied = #kgen.param.expr<apply,
+    #kgen.gen<#kgen.func.symbol<@computeWidth>> : !kgen.generator<() -> index>> : index
+
+kgen.generator @width_kernel<n: index>() {
+  hlcf.return
+} <sourceName = "width_kernel">
+
+kgen.generator @pending_thunk() {
+  hlcf.return
+} <sourceName = "pending_thunk"> attributes {"kgen.transparent_thunk_callee_expr" =
+    #kgen.gen<#kgen.func.symbol<@width_kernel<:index #applied>>> : !kgen.generator<() -> ()>}
+
+// CHECK-LABEL: kgen.func export @get_linkage_name_through_pending_thunk
+kgen.generator export @get_linkage_name_through_pending_thunk() {
+  // CHECK-NEXT: constant: string = <"width_kernel,n=7">
+  %0 = kgen.param.constant: string = <#kgen.get_linkage_name<current_target(), #kgen.gen<#kgen.func.symbol<@pending_thunk>> : !kgen.generator<() -> ()>>>
+  hlcf.return
+}

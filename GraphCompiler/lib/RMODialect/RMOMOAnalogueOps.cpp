@@ -132,7 +132,7 @@ void MOBroadcastShapeOp::inferMOTypesImpl(
     SmallVectorImpl<Type> &moResultTypes,
     SmallVectorImpl<SmallVector<KGEN::ParamDeclAttr>> &moInputParamDecls,
     SmallVectorImpl<SmallVector<KGEN::ParamDeclAttr>> &moOutputParamDecls) {
-  // Inputs are rank-1 shape tensors (MO_ShapeLikeIfRanked); pass through.
+  // Inputs are rank-1 shape tensors (MO_ShapeLike); pass through.
   moOperandTypes.push_back(cast<TensorType>(operands.getInputX().getType()));
   moOperandTypes.push_back(cast<TensorType>(operands.getInputY().getType()));
   moInputParamDecls.push_back({});

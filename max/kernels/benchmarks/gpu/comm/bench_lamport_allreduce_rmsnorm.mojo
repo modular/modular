@@ -58,7 +58,7 @@ from comm import Signal, group_start, group_end
 from comm.allreduce import allreduce
 from comm.allreduce_lamport_rmsnorm import lamport_allreduce_rmsnorm
 from comm.sync import enable_p2p, init_signal_buffer, is_p2p_enabled
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 from internal_utils import CacheBustingBuffer, arg_parse, assert_almost_equal
 
 from layout import Coord, TileTensor, row_major
@@ -252,7 +252,7 @@ def bench_fused_lamport_allreduce_rmsnorm[
     var length = num_rows * num_cols
 
     # ---- Shared per-GPU input + signal buffer setup. ----
-    comptime simd_size = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_size = simd_width_of[dtype, target=default_accelerator()]()
 
     var cb_inputs = List[CacheBustingBuffer[dtype]]()
     var ar_out_dev = List[DeviceBuffer[dtype]](capacity=ngpus)

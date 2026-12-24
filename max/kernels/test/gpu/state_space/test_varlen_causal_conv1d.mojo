@@ -456,15 +456,17 @@ def run_varlen_causal_conv1d_fwd_gpu[
     var flattened_size = dim * total_seqlen
     for i in range(flattened_size):
         assert_almost_equal(
-            output_gpu_h._storage[i],
-            output_cpu_h._storage[i],
+            output_gpu_h._storage.unsafe_offset(i)[],
+            output_cpu_h._storage.unsafe_offset(i)[],
             rtol=rtol,
         )
 
     var state_flattened_size = batch * dim * state_len
     for i in range(state_flattened_size):
         assert_almost_equal(
-            conv_states_gpu_heap[i], conv_states_h._storage[i], rtol=rtol
+            conv_states_gpu_heap[i],
+            conv_states_h._storage.unsafe_offset(i)[],
+            rtol=rtol,
         )
 
     # Host buffers are List-owned: RAII frees them on scope exit, including on an
@@ -932,9 +934,15 @@ def _nvidia_f32_silu_bits_kernel[
     out_LT: TensorLayout,
     Engine: TensorEngine,
 ](
-    vals: TileTensor[.float32, vals_LT, MutUntrackedOrigin, Engine=Engine],
-    got_out: TileTensor[.float32, out_LT, MutUntrackedOrigin, Engine=Engine],
-    ref_out: TileTensor[.float32, out_LT, MutUntrackedOrigin, Engine=Engine],
+    vals: TileTensor[
+        .float32, vals_LT, MutUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    got_out: TileTensor[
+        .float32, out_LT, MutUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    ref_out: TileTensor[
+        .float32, out_LT, MutUnsafeUntrackedOrigin, Engine=Engine
+    ],
 ):
     """Compares the NVIDIA f32 SiLU approximation to `silu`, four lanes at a time.
     """
@@ -1090,7 +1098,7 @@ def run_varlen_causal_conv1d_fwd_gpu_row_rule[
         length=batch * dim * state_len, fill=Scalar[dtype](0)
     )
     for i in range(batch * dim * state_len):
-        conv_states_seed_heap[i] = conv_states_h._storage[i]
+        conv_states_seed_heap[i] = conv_states_h._storage.unsafe_offset(i)[]
 
     var x_device = ctx.enqueue_create_buffer[dtype](dim * total_seqlen)
     ctx.enqueue_copy(x_device, x_h._storage)
@@ -1186,7 +1194,9 @@ def run_varlen_causal_conv1d_fwd_gpu_row_rule[
         conv_states_main_heap, row_major(batch, dim, state_len)
     )
     for i in range(batch * dim * state_len):
-        conv_states_main_h._storage[i] = conv_states_seed_heap[i]
+        conv_states_main_h._storage.unsafe_offset(i)[] = conv_states_seed_heap[
+            i
+        ]
     _conv_cpu[False,](
         x_h,
         weight_h,
@@ -1201,7 +1211,9 @@ def run_varlen_causal_conv1d_fwd_gpu_row_rule[
     )
     for i in range(dim * total_seqlen):
         assert_almost_equal(
-            output_h._storage[i], output_main_h._storage[i], rtol=0.01
+            output_h._storage.unsafe_offset(i)[],
+            output_main_h._storage.unsafe_offset(i)[],
+            rtol=0.01,
         )
 
     var real_lengths = List[Int](fill=0, length=batch)
@@ -1234,7 +1246,7 @@ def run_varlen_causal_conv1d_fwd_gpu_row_rule[
         conv_states_ref_heap, row_major(batch, dim, state_len)
     )
     for i in range(batch * dim * state_len):
-        conv_states_ref_h._storage[i] = conv_states_seed_heap[i]
+        conv_states_ref_h._storage.unsafe_offset(i)[] = conv_states_seed_heap[i]
     var output_ref_heap = List(length=dim * real_total, fill=Scalar[dtype](0))
     var output_ref_h = TileTensor(output_ref_heap, row_major(dim, real_total))
     _conv_cpu[False,](

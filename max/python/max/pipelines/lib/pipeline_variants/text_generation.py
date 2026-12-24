@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import gc
 import json
 import logging
@@ -26,6 +27,12 @@ from typing import TYPE_CHECKING, Any, Generic
 
 import numpy as np
 import numpy.typing as npt
+from huggingface_hub import hf_hub_download
+from huggingface_hub.errors import (
+    EntryNotFoundError,
+    HFValidationError,
+    RepositoryNotFoundError,
+)
 from max.driver import (
     CPU,
     Buffer,
@@ -43,7 +50,7 @@ from max.graph.weights import (
     load_weights,
     weights_format,
 )
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.context import (
     BatchLogitsProcessor,
     LogProbabilities,
@@ -88,8 +95,13 @@ if TYPE_CHECKING:
 
 from max.pipelines.sampling import (
     FusedSamplingProcessor,
+    LabelScoringGraph,
     TopKSampler,
     apply_logits_processors,
+)
+from max.pipelines.sampling.sampling_logits_processor import (
+    sample_logits_rows,
+    sampler_rows,
 )
 
 from .. import memory_ledger
@@ -106,6 +118,7 @@ from ..interfaces import (
     PipelineModel,
     PipelineModelWithKVCache,
 )
+from ..log_probabilities import LogProbabilitiesMixin
 from ..memory_plan import MemoryPlan
 from ..utils import CompilationTimer
 from ..vision_encoder_cache import VideoEncoderMetrics, VisionEncoderMetrics
@@ -119,6 +132,7 @@ def load_sampler_graphs(
     pipeline_config: PipelineConfig,
     device: DeviceRef,
     vocab_size: int | None,
+    logits_dtype: DType,
     custom_extensions: Sequence[Path] = (),
 ) -> dict[str, CompiledCallable[..., Any]]:
     """Compiles the sampler, and the bitmask sampler if constraints may fire.
@@ -128,6 +142,8 @@ def load_sampler_graphs(
     which skips the session's MEF store and gives the bitmask sampler a
     distinct graph name; see :func:`sampler_specs`. A pipeline stage before
     the last compiles neither, since it hands on hidden states, not logits.
+    A pipeline that scores labels (:func:`scores_labels`) compiles the
+    label-gather graph as its only sampler.
 
     Args:
         session: The session that compiles and initializes the samplers.
@@ -135,6 +151,8 @@ def load_sampler_graphs(
         device: The device the samplers run on.
         vocab_size: The tokenizer's token count, which bounds the ids the
             samplers produce, or ``None`` for no bound.
+        logits_dtype: The dtype of the logits the decoder returns, which
+            the samplers read (:attr:`PipelineModel.logits_dtype`).
         custom_extensions: Paths to custom kernel libraries the samplers use.
 
     Returns:
@@ -148,16 +166,59 @@ def load_sampler_graphs(
         return {}
     with CompilationTimer("sampler") as sampler_timer:
         specs = sampler_specs(
-            pipeline_config, device, vocab_size, custom_extensions
+            pipeline_config, device, vocab_size, logits_dtype, custom_extensions
         )
         sampler_timer.mark_build_complete()
         return compile_and_init_graphs(session, specs)
+
+
+_DECIDER_CONFIG = "decider_config.json"
+
+
+def scores_labels(pipeline_config: PipelineConfig) -> bool:
+    """Returns whether the pipeline's sampler scores labels, not tokens.
+
+    An artifact export of a decider checkpoint does: the checkpoint ships
+    ``decider_config.json``, the file MAX Serve's decisions route reads, and
+    a decider answers each decision from the log-probabilities of its option
+    tokens without generating text. MAX Serve keeps the token sampler for a
+    decider and scores its labels beside it.
+
+    Args:
+        pipeline_config: The pipeline's configuration.
+
+    Returns:
+        Whether the :attr:`GraphRole.SAMPLER` role is the label-gather graph.
+    """
+    if not pipeline_config.artifact_export:
+        return False
+    model = pipeline_config.model
+    return _ships_decider_config(
+        model.model_path, model.huggingface_model_revision
+    )
+
+
+@functools.cache
+def _ships_decider_config(model_path: str, revision: str) -> bool:
+    """Whether the checkpoint ships ``decider_config.json``.
+
+    Cached because an export asks twice: once for its own record, and once
+    in the sampler build.
+    """
+    if Path(model_path).is_dir():
+        return Path(model_path, _DECIDER_CONFIG).is_file()
+    try:
+        hf_hub_download(model_path, _DECIDER_CONFIG, revision=revision)
+    except (EntryNotFoundError, HFValidationError, RepositoryNotFoundError):
+        return False
+    return True
 
 
 def sampler_specs(
     pipeline_config: PipelineConfig,
     device: DeviceRef,
     vocab_size: int | None,
+    logits_dtype: DType,
     custom_extensions: Sequence[Path] = (),
 ) -> dict[str, GraphSpec]:
     """Builds the sampler specs, grouped when nothing would be reused.
@@ -171,11 +232,33 @@ def sampler_specs(
         device: The device the samplers run on.
         vocab_size: The tokenizer's token count, which bounds the ids the
             samplers produce, or ``None`` for no bound.
+        logits_dtype: The dtype of the logits the samplers read.
         custom_extensions: Paths to custom kernel libraries the samplers use.
 
     Returns:
         One spec per role, carrying a group only when the group will form.
+        A pipeline that scores labels (:func:`scores_labels`) gets the
+        label-gather graph as its :attr:`GraphRole.SAMPLER` role, and no
+        other.
+
+    Raises:
+        ValueError: If the pipeline scores labels and ``vocab_size`` is
+            ``None``.
     """
+    if scores_labels(pipeline_config):
+        if vocab_size is None:
+            raise ValueError(
+                "a label-scoring sampler needs the tokenizer's token count"
+            )
+        scorer = LabelScoringGraph(device, logits_dtype, vocab_size)
+        return {
+            GraphRole.SAMPLER: GraphSpec(
+                scorer,
+                LabelScoringGraph.GRAPH_NAME,
+                scorer.input_types,
+                custom_extensions=custom_extensions,
+            )
+        }
     # Compiling a graph costs around ten seconds before its own ops are
     # reached, so the two samplers compile as one module. Only when nothing
     # would be reused or recorded: a module of several graphs does not consult
@@ -196,8 +279,10 @@ def sampler_specs(
         sampler = TopKSampler(
             pipeline_config.sampling,
             device=device,
+            logits_dtype=logits_dtype,
             needs_bitmask_input=needs_bitmask,
             unpadded_vocab_size=vocab_size,
+            deterministic=pipeline_config.model.deterministic,
         )
         # Graphs in one group need distinct names, and a name a store recorded
         # an artifact under must not move, so the suffix appears only where
@@ -353,10 +438,7 @@ class TextGenerationPipeline(
         )
         self.session = session
         self._label_scorer = BatchLabelScorer(
-            session,
-            self._devices[0],
-            pipeline_config.sampling.in_dtype,
-            self.vocab_size,
+            session, self._devices[0], self.vocab_size
         )
 
         # Configure session with pipeline settings.
@@ -383,9 +465,9 @@ class TextGenerationPipeline(
                 kv_cache_config=model_config.kv_cache,
                 weights=load_weights(weight_paths),
                 adapter=weight_adapters.get(weights_format(weight_paths)),
-                return_logits=ReturnLogits.ALL
+                logit_row_kind=LogitRows.ALL
                 if self._pipeline_config.model.enable_echo
-                else ReturnLogits.LAST_TOKEN,
+                else LogitRows.LAST,
                 max_batch_size=max_batch_size,
                 memory_plan=memory_plan,
             )
@@ -465,6 +547,7 @@ class TextGenerationPipeline(
             pipeline_config,
             sampler_device_ref,
             self.vocab_size,
+            self._pipeline_model.logits_dtype,
             custom_extensions=sampler_extensions,
         )
         bitmask_sampler = samplers.get(GraphRole.SAMPLER_BITMASK)
@@ -475,6 +558,9 @@ class TextGenerationPipeline(
         self._sampler_without_bitmask: Model | None = (
             sampler.engine_model if sampler else None
         )
+        # Log probabilities read the logits the samplers read.
+        if samplers and isinstance(self._pipeline_model, LogProbabilitiesMixin):
+            self._pipeline_model.load_log_probabilities(session)
         self.compiled_modules = {
             **self._pipeline_model.compiled_graphs,
             **samplers,
@@ -493,16 +579,10 @@ class TextGenerationPipeline(
         ):
             self._pinned_new_tokens = Buffer(
                 shape=(max_batch_size,),
-                dtype=DType.int64,
+                dtype=DType.int32,
                 device=self._sampler_device,
                 usage=Usage.STAGING | Usage.UNTRACKED,
             )
-
-        self._identity_logit_offsets = (
-            FusedSamplingProcessor.allocate_identity_logit_offsets(
-                pipeline_config, self._sampler_device, max_batch_size
-            )
-        )
 
         if measuring:
             memory_ledger.size_kv_cache(self, memory_plan)
@@ -758,14 +838,20 @@ class TextGenerationPipeline(
             curr_step_inputs, flat_batch, step=0
         )
 
-        # Validate output. This is more of an internal check that the model
-        # is implemented correctly.
+        # An internal check that the model is implemented correctly: a
+        # variable-logits deployment needs rows beyond each request's last.
+        row_indices = sampler_rows(
+            flat_batch,
+            self._pipeline_model.logit_row_kind,
+            int(model_outputs.logits.shape[0]),
+        )
         if (
             self._pipeline_config.sampling.enable_variable_logits
-            and model_outputs.logit_offsets is None
+            and self._pipeline_model.logit_row_kind is LogitRows.LAST
         ):
             raise ValueError(
-                "Model must return logit_offsets when enable_variable_logits is True."
+                "Model must return more than each request's last row when"
+                " enable_variable_logits is True."
             )
 
         # Return early if the batch is empty.
@@ -775,7 +861,7 @@ class TextGenerationPipeline(
         # Scoring precedes sampling: the sampler's penalty and min-token
         # processors edit the logits buffer in place.
         label_log_probabilities = self._label_scorer.score(
-            model_outputs, flat_batch
+            model_outputs, flat_batch, row_indices
         )
 
         if model_outputs.next_tokens is not None:
@@ -797,6 +883,7 @@ class TextGenerationPipeline(
                 curr_step_inputs,
                 model_outputs,
                 batch_log_probabilities,
+                row_indices,
             )
 
         # Do the copy to host for each token generated. The tokens live on
@@ -843,6 +930,7 @@ class TextGenerationPipeline(
         curr_step_inputs: ModelInputs,
         model_outputs: ModelOutputs,
         batch_log_probabilities: list[list[LogProbabilities | None]],
+        row_indices: npt.NDArray[np.int64] | None,
     ) -> Buffer:
         """Runs the sampler graph over the step's logits.
 
@@ -868,7 +956,6 @@ class TextGenerationPipeline(
                 context_batch=flat_batch,
                 device=self._sampler_device,
                 pinned_new_tokens=self._pinned_new_tokens,
-                identity_logit_offsets=self._identity_logit_offsets,
                 bitmask=bitmask,
                 vocab_size=self.vocab_size,
             )
@@ -876,23 +963,26 @@ class TextGenerationPipeline(
 
         # Sample next token.
         with Tracer("sample_next_token"):
-            sample_logits, sample_offsets = (
-                sampling_processor.logits_for_sampling(
-                    logits=model_outputs.logits,
-                    next_token_logits=model_outputs.next_token_logits,
-                    logit_offsets=model_outputs.logit_offsets,
-                )
+            sample_logits = sample_logits_rows(
+                model_outputs.logits,
+                model_outputs.next_token_logits,
+                row_indices,
+                inputs.enable_log_probs,
             )
             apply_logits_processors(
                 context_batch=flat_batch,
                 batch_logits=sample_logits,
-                batch_logit_offsets=sample_offsets,
                 batch_processors=batch_processors,
             )
             new_tokens = sampling_processor.new_tokens
             assert new_tokens is not None
 
         if inputs.enable_log_probs:
+            # Log probabilities read the rows the processors edited, under
+            # every row kind, not a fresh copy of the raw logits.
+            model_outputs = dataclasses.replace(
+                model_outputs, next_token_logits=sample_logits
+            )
             with Tracer("compute_log_probabilities"):
                 try:
                     batch_log_probabilities.append(

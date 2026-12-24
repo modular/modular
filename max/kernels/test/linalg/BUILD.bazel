@@ -16,6 +16,12 @@ _FILECHECK_TESTS = [
     "test_transpose.mojo",
 ]
 
+# Tests that compile kernels for an NVIDIA GPU on every host. The host compiler
+# has no NVIDIA target, so their builds load the NVPTX compiler plugin.
+_NVIDIA_CODEGEN_TESTS = [
+    "test_portable_matmul_asm.mojo",
+]
+
 _EXTRA_CONSTRAINTS = {
     "test_apple_accelerate.mojo": ["@platforms//os:macos"],
     "test_apple_amx.mojo": ["@platforms//os:macos"],
@@ -27,6 +33,12 @@ _EXTRA_CONSTRAINTS = {
     }),
     "test_matmul_inner.mojo": select({
         # TODO: invalid read off end up buffer
+        "//:asan": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    "test_portable_matmul_asm.mojo": select({
+        # The ASan-instrumented compiler's AMDGPU backend overruns the 900 s
+        # compile timeout, and the test checks codegen, not host memory.
         "//:asan": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
@@ -52,6 +64,7 @@ _EXTRA_CONSTRAINTS = {
         name = src + ".test",
         srcs = [src],
         copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+        override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target" if src in _NVIDIA_CODEGEN_TESTS else None,
         target_compatible_with = _EXTRA_CONSTRAINTS.get(src, []),
         deps = [
             "//max:internal_utils",

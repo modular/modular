@@ -19,6 +19,10 @@
 #include "Loader/NVML.h"
 #include "Target/lib/Support/Utils.h"
 
+#include <memory>
+#include <mutex>
+#include <vector>
+
 using M::Target::CustomStatus;
 using M::Target::CUDA::CUDALoader;
 using M::Target::CUDA::NVML;
@@ -33,14 +37,21 @@ struct M_driver_driver {
   [[nodiscard]] static DriverResult<M_driver_driver_t> create();
   static M_driver_status_t destroy(M_driver_driver_t driver);
 
-  M_driver_driver(CUDALoader &&cuda, NVML &&nvml)
-      : rawCuda(std::move(cuda)), rawNvml(std::move(nvml)),
-        status(M_DRIVER_NUM_CUSTOM_STATUS_CODES) {}
+  // Out of line, where `M_driver_device` is complete.
+  M_driver_driver(CUDALoader &&cuda, NVML &&nvml);
   ~M_driver_driver();
   M_driver_driver(const M_driver_driver &) = delete;
   M_driver_driver &operator=(const M_driver_driver &) = delete;
 
   DriverResult<int64_t> deviceCount();
+
+  // Returns the handle for `deviceId`, creating it on first use. The driver
+  // owns every handle it hands out, since the HAL has no device destroy.
+  DriverResult<M_driver_device_t> device(int64_t deviceId);
+
+private:
+  std::mutex devicesMutex;
+  std::vector<std::unique_ptr<M_driver_device>> devices;
 };
 
 #endif // TARGET_LIB_CUDA_DRIVER_H

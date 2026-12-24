@@ -14,11 +14,13 @@
 #ifndef M_DRIVER_API_H
 #define M_DRIVER_API_H
 
+#include "M_driver_allocation_range.h"
 #include "M_driver_bundle.h"
 #include "M_driver_common.h"
 #include "M_driver_context.h"
 #include "M_driver_device.h"
 #include "M_driver_device_print.h"
+#include "M_driver_dmabuf.h"
 #include "M_driver_driver.h"
 #include "M_driver_event.h"
 #include "M_driver_flag.h"

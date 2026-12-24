@@ -22,14 +22,15 @@ from max.nn.common_layers.kv_cache import (
     kv_input_values,
 )
 from max.nn.kv_cache import KVCacheInputsPerDevice
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.output_tail import TailOutputs
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import Tensor, default_dtype
 
 from .model_config import Qwen3Config
 from .qwen3 import Qwen3TextModel, replicate
 
 
-class _Qwen3Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
+class _Qwen3Decoder(Module[[RowDecoderInputs[Tensor]], TailOutputs]):
     """The Qwen3 model, bound to the registered decoder's inputs."""
 
     graph_name = "qwen3"
@@ -40,7 +41,7 @@ class _Qwen3Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
     input_layout = (
         "tokens",
         "input_row_offsets",
-        "return_n_logits",
+        "logit_rows",
         "signals",
         "kv",
     )
@@ -62,7 +63,7 @@ class _Qwen3Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
         # no path segment of its own.
         self.model.name_transparent = True
 
-    def forward(self, inputs: DecoderInputs[Tensor]) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs[Tensor]) -> TailOutputs:
         """Runs the decoder over the batch."""
         mesh = self.model.norm.weight.mesh
         tokens = replicate(inputs.tokens, mesh)
@@ -78,7 +79,7 @@ class _Qwen3Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
         return self.model(
             tokens,
             replicate(inputs.input_row_offsets, mesh),
-            inputs.return_n_logits,
+            inputs.logit_rows,
             kv_collection,
         )
 

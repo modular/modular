@@ -1,0 +1,19 @@
+diff --git a/lldb/source/Host/common/HostInfoBase.cpp b/lldb/source/Host/common/HostInfoBase.cpp
+index fed7aa5..deec199 100644
+--- a/lldb/source/Host/common/HostInfoBase.cpp
++++ b/lldb/source/Host/common/HostInfoBase.cpp
+@@ -299,6 +299,14 @@ bool HostInfoBase::ComputeSharedLibraryDirectory(
+   if (helper)
+     helper(lldb_file_spec);
+ 
++#if LLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS && !defined(_WIN32)
++  // A linked-in Python script interpreter installs a helper that resolves a
++  // symlinked liblldb, so this is the directory of the real file and of what
++  // is installed next to it. A dynamic script interpreter plugin is found in
++  // this directory, so it can't provide that helper; resolve the link here.
++  FileSystem::Instance().ResolveSymbolicLink(lldb_file_spec, lldb_file_spec);
++#endif
++
+   // Remove the filename so that this FileSpec only represents the directory.
+   file_spec.SetDirectory(lldb_file_spec.GetDirectory());
+ 

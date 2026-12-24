@@ -170,7 +170,7 @@ def stamp_begin[role: Int]() -> UInt64:
         var row = _smx_row(Int(warp_id[broadcast=True]()) % _SMX_WARPS)
         if lane_id() == 0:
             comptime for k in range(_SMX_WORDS):
-                row[k] = 0
+                row.unsafe_offset(k)[] = 0
         syncwarp()
         return UInt64(UInt32(Int(row)))
     elif MLA_STAMP and (STAMP_ROLES >> role) & 1 == 1:
@@ -249,7 +249,7 @@ def stamp_finish[role: Int](base: UInt64, num_tiles: Int):
             ),
         )
         comptime for k in range(ST_EVENTS):
-            _put(gbase, ST_TILE0 + k, UInt64(row[k]))
+            _put(gbase, ST_TILE0 + k, UInt64(row.unsafe_offset(k)[]))
     elif MLA_STAMP and (STAMP_ROLES >> role) & 1 == 1:
         _put(base, ST_END, _clock64())
         _put(base, ST_END_NS, global_perf_counter_ns())
@@ -337,8 +337,8 @@ def _warp_row_global(warp: Int) -> UInt64:
     or with no buffer; the CTA index comes from the record."""
     var addr = _slot_ptr()[]
     var rec = _cta_rec_ptr()
-    var blk = rec[_REC_BLOCK]
-    var grd = rec[_REC_GRID]
+    var blk = rec.unsafe_offset(_REC_BLOCK)[]
+    var grd = rec.unsafe_offset(_REC_GRID)[]
     var cta = (blk & 0xFFFF) + (grd & 0xFFFF) * (
         ((blk >> 16) & 0xFFFFFF) + ((grd >> 16) & 0xFFFFFF) * (blk >> 40)
     )
@@ -362,12 +362,16 @@ def stamp_cta_entry():
         var t = _clock64()
         if _is_thread0():
             var rec = _cta_rec_ptr()
-            rec[_REC_START] = t
-            rec[_REC_START_NS] = global_perf_counter_ns()
-            rec[_REC_BLOCK] = _pack3(block_idx.x, block_idx.y, block_idx.z)
-            rec[_REC_GRID] = _pack3(grid_dim.x, grid_dim.y, grid_dim.z)
+            rec.unsafe_offset(_REC_START)[] = t
+            rec.unsafe_offset(_REC_START_NS)[] = global_perf_counter_ns()
+            rec.unsafe_offset(_REC_BLOCK)[] = _pack3(
+                block_idx.x, block_idx.y, block_idx.z
+            )
+            rec.unsafe_offset(_REC_GRID)[] = _pack3(
+                grid_dim.x, grid_dim.y, grid_dim.z
+            )
             comptime for e in range(_REC_WORDS - _REC_EVENT0):
-                rec[_REC_EVENT0 + e] = 0
+                rec.unsafe_offset(_REC_EVENT0 + e)[] = 0
 
 
 @inline(.always)
@@ -375,14 +379,14 @@ def stamp_cta_event(event: Int):
     comptime if MLA_STAMP and not STAMP_SMX:
         var t = _clock64()
         if _is_thread0():
-            _cta_rec_ptr()[_REC_EVENT0 + event] = t
+            _cta_rec_ptr().unsafe_offset(_REC_EVENT0 + event)[] = t
 
 
 @inline(.always)
 def stamp_cta_event_here(event: Int):
     """Records a CTA event from the calling thread; one thread calls it."""
     comptime if MLA_STAMP and not STAMP_SMX:
-        _cta_rec_ptr()[_REC_EVENT0 + event] = _clock64()
+        _cta_rec_ptr().unsafe_offset(_REC_EVENT0 + event)[] = _clock64()
 
 
 @inline(.always)
@@ -391,7 +395,7 @@ def stamp_cta_event_warp(event: Int):
     comptime if MLA_STAMP and not STAMP_SMX:
         var t = _clock64()
         if lane_id() == 0:
-            _cta_rec_ptr()[_REC_EVENT0 + event] = t
+            _cta_rec_ptr().unsafe_offset(_REC_EVENT0 + event)[] = t
 
 
 @inline(.always)
@@ -406,8 +410,8 @@ def stamp_cta_late(event: Int):
             return
         var addr = _slot_ptr()[]
         var rec = _cta_rec_ptr()
-        var blk = rec[_REC_BLOCK]
-        var grd = rec[_REC_GRID]
+        var blk = rec.unsafe_offset(_REC_BLOCK)[]
+        var grd = rec.unsafe_offset(_REC_GRID)[]
         var cta = (blk & 0xFFFF) + (grd & 0xFFFF) * (
             ((blk >> 16) & 0xFFFFFF) + ((grd >> 16) & 0xFFFFFF) * (blk >> 40)
         )
@@ -424,7 +428,7 @@ def stamp_cta_keys(num_keys: Int):
     """Records the CTA's walk length; called once the offsets are known."""
     comptime if MLA_STAMP:
         if _is_thread0():
-            _cta_rec_ptr()[_REC_KEYS] = UInt64(num_keys)
+            _cta_rec_ptr().unsafe_offset(_REC_KEYS)[] = UInt64(num_keys)
 
 
 @inline(.always)
@@ -443,8 +447,8 @@ def stamp_cta_exit():
         # the compiler would otherwise carry the entry's block and grid
         # reads across the walk, and the softmax warpgroup has no
         # registers to spare.
-        var blk = rec[_REC_BLOCK]
-        var grd = rec[_REC_GRID]
+        var blk = rec.unsafe_offset(_REC_BLOCK)[]
+        var grd = rec.unsafe_offset(_REC_GRID)[]
         var cta = (blk & 0xFFFF) + (grd & 0xFFFF) * (
             ((blk >> 16) & 0xFFFFFF) + ((grd >> 16) & 0xFFFFFF) * (blk >> 40)
         )
@@ -453,14 +457,14 @@ def stamp_cta_exit():
         var base = addr + (
             cta * UInt64(STAMP_WARPS) + UInt64(STAMP_CTA_WARP)
         ) * UInt64(STAMP_SLOTS * 8)
-        _put(base, ST_START, rec[_REC_START])
-        _put(base, ST_START_NS, rec[_REC_START_NS])
+        _put(base, ST_START, rec.unsafe_offset(_REC_START)[])
+        _put(base, ST_START_NS, rec.unsafe_offset(_REC_START_NS)[])
         _put(base, ST_BLOCK, blk)
         _put(base, ST_GRID, grd)
-        _put(base, ST_NTILES, rec[_REC_KEYS])
+        _put(base, ST_NTILES, rec.unsafe_offset(_REC_KEYS)[])
         comptime if not STAMP_SMX:
             comptime for e in range(_REC_WORDS - _REC_EVENT0):
-                _put(base, ST_TILE0 + e, rec[_REC_EVENT0 + e])
+                _put(base, ST_TILE0 + e, rec.unsafe_offset(_REC_EVENT0 + e)[])
         _put(base, ST_END, t)
         _put(base, ST_END_NS, t_ns)
         _put(

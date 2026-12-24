@@ -82,6 +82,29 @@ alias(
     for gpu in SUPPORTED_GPUS.keys()
 ]
 
+# Matches the sm_10x GPUs that the tests selecting on it are validated on.
+# `gpu_name` holds one value per platform, so the family is a group of config
+# settings and not a constraint value: it works as a `select` key, but not in a
+# list of constraints.
+# TODO(HWABS-543): Add b100 and b300 after the tests compile and pass on them.
+_SM10X_GPUS = [
+    "b200",
+    "rubin",
+]
+
+[
+    config_setting(
+        name = "{}_gpu_setting".format(gpu),
+        constraint_values = [":{}_gpu".format(gpu)],
+    )
+    for gpu in _SM10X_GPUS
+]
+
+selects.config_setting_group(
+    name = "sm10x_gpu",
+    match_any = [":{}_gpu_setting".format(gpu) for gpu in _SM10X_GPUS],
+)
+
 string_flag(
     name = "release_type",
     build_setting_default = "dev",

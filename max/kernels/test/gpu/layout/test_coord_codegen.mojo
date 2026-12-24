@@ -12,7 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 """Test for MixedTuple GPU memory codegen."""
 
-from max.gpu.host.compile import _compile_code, get_gpu_target
+from max.gpu.host.compile import _compile_code
+from max.gpu.host.info import A100, MI300X
 from layout import Coord, Idx
 from std.testing import assert_true
 
@@ -25,14 +26,14 @@ def kernel[ptr_origin: MutOrigin](v: Int, ptr: MutPointer[Int32, ptr_origin]):
         ptr: Output pointer to store results.
     """
     var l = Coord(Idx[1], Coord(v, Idx[3]))
-    ptr[0] = Int32(l[0].value())
-    ptr[1] = Int32(l[1][0].value())
+    ptr[] = Int32(l[0].value())
+    ptr.unsafe_offset(1)[] = Int32(l[1][0].value())
 
 
 def test_coord_codegen_memory() raises:
     var amd_asm = _compile_code[
-        kernel[ptr_origin=MutUntrackedOrigin],
-        target=get_gpu_target["amdgpu:gfx942"](),
+        kernel[ptr_origin=MutUnsafeUntrackedOrigin],
+        target=MI300X,
     ]().asm
 
     assert_true("buffer_load_dword" not in amd_asm)
@@ -40,7 +41,8 @@ def test_coord_codegen_memory() raises:
     assert_true("v_mov_b32_e32 v1, s0" in amd_asm)
 
     var nvidia_asm = _compile_code[
-        kernel[ptr_origin=MutUntrackedOrigin], target=get_gpu_target["sm_80"]()
+        kernel[ptr_origin=MutUnsafeUntrackedOrigin],
+        target=A100,
     ]().asm
 
     assert_true("ld.local" not in nvidia_asm)

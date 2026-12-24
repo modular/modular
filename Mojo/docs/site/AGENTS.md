@@ -5,6 +5,12 @@ See [README.md](README.md) for how the site builds and for the cheat-sheet PDF
 workflow. Write and edit pages per
 [`docs/internal/MarkdownStyleGuide.md`](../../../docs/internal/MarkdownStyleGuide.md).
 
+Adding a page here needs a DOCS ticket. Search Linear for one that asks for
+the page, and ask the user if there is none. Put the ticket in a commit
+message after `END_PUBLIC` (for example, `Related to DOCS-1234.`). The
+DOCS-ticket check reads the commit messages, not the branch name, PR
+title, or description. Editing an existing page does not need a ticket.
+
 ## Link lists use `ListingCards`
 
 To list links to other pages, use the `ListingCards` and `ListingCard`

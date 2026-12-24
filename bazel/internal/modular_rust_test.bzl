@@ -45,10 +45,7 @@ def rust_test_binary_clippy(name, binary, tags = [], target_compatible_with = []
         testonly = True,
         deps = [binary],
         tags = [t for t in tags if t != "gpu"] + ["maybe-unused"],
-        target_compatible_with = target_compatible_with + _NO_SANITIZER + select({
-            "//bazel/rust:clippy_enabled": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        target_compatible_with = target_compatible_with + _NO_SANITIZER + ["//bazel/rust:clippy_enabled"],
     )
 
 def modular_rust_test(
@@ -95,7 +92,7 @@ def modular_rust_test(
         rustc_flags = rustc_flags + _MACOS_CROSS_LINK_FLAGS,
         tags = ["manual"],
         target_compatible_with = target_compatible_with + _NO_SANITIZER,
-        **kwargs
+        **kwargs,
     )
     rust_test_binary_clippy(
         name = name,

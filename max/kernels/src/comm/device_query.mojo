@@ -14,7 +14,7 @@
 
 from internal_utils import TuningConfig, Table
 
-from max.gpu.host.info import get_gpu_info
+from max.gpu.host.info import default_accelerator
 
 comptime KB = 1 << 10
 comptime MB = 1 << 20
@@ -24,8 +24,8 @@ comptime GB = 1 << 30
 trait CommTuningConfig(TuningConfig):
     """Tuning-table entry for a multi-GPU communication collective.
 
-    Extends `TuningConfig` with the four dimensions that drive kernel-launch
-    selection: SM version, GPU count, total data size, and thread-block count.
+    An entry carries the four dimensions that drive kernel-launch selection:
+    SM version, GPU count, total data size, and thread-block count.
     Implement this trait to supply custom tuning tables to
     `dispatch_select_comm_config`.
     """
@@ -222,10 +222,10 @@ def get_sm_version() -> StaticString:
     Queries the GPU info for the default accelerator architecture and returns
     its version identifier (e.g. `"sm_90a"` for Hopper, `"sm_100a"` for
     Blackwell). The result is a comptime constant derived from
-    `get_gpu_info`.
+    `gpu_info()`.
 
     Returns:
         The SM version string for the target GPU architecture.
     """
-    comptime default_device_info = get_gpu_info()
+    comptime default_device_info = default_accelerator().gpu_info()
     return default_device_info.version

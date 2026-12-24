@@ -146,7 +146,7 @@ struct _ExtensionCache(Movable):
         var published = Int(self.count.load[ordering=.acquire]())
         var entries = self.entries.unsafe_ptr()
         for i in range(published):
-            if entries[unsafe_offset=i].name == name:
+            if entries.unsafe_offset(i)[].name == name:
                 return i
         return -1
 
@@ -155,7 +155,8 @@ struct _ExtensionCache(Movable):
     ](ref[origin] self, index: Int) -> ref[ImmOrigin(origin)] E:
         """Returns the published set at `index`, as an `E`."""
         return (
-            self.entries.unsafe_ptr()[unsafe_offset=index]
+            self.entries.unsafe_ptr()
+            .unsafe_offset(index)[]
             .storage.unsafe_ptr()
             .unsafe_bitcast[E]()
             .as_imm()
@@ -244,9 +245,13 @@ struct RawDriver(Movable):
     # immutably.
     var _extension_cache: OwnedPointer[_ExtensionCache]
 
+    # Nonzero once a device of this plugin has passed `check_plugin_groups`.
+    # Devices may open on several threads, so access it atomically.
+    var _groups_checked: UInt8
+
     @staticmethod
     def load(entry: DriverPluginEntry) raises HALError -> Self:
-        """Load a plugin and create its driver.
+        """Loads a plugin and creates its driver.
 
         A bare path's name is its path. A failure keeps the status the plugin
         or the loader reported.
@@ -265,7 +270,12 @@ struct RawDriver(Movable):
             so_path=entry.path,
         )
         var driver_handle = raw._create_init_driver()
-        return RawDriver(raw^, driver_handle, OwnedPointer(_ExtensionCache()))
+        return RawDriver(
+            raw^,
+            driver_handle,
+            OwnedPointer(_ExtensionCache()),
+            _groups_checked=0,
+        )
 
     def __deinit__(deinit self):
         # Move `_plugin` into a local so its `OwnedDLHandle` stays alive
@@ -336,12 +346,21 @@ struct RawDriver(Movable):
     # ===-------------------------------------------------------------------===#
 
     def create_queue(
-        self, context: ContextHandle
+        self, context: ContextHandle, *, priority_hint: Int32 = 0
     ) raises HALError -> QueueHandle:
         var queue = MaybeUninit[QueueHandle]()
-        var status = self._raw.base.queue_create.get()(
-            context, OutParam[QueueHandle](to=queue)
-        )
+        var status = STATUS_SUCCESS
+        var created_with_priority = False
+        if priority_hint != 0:
+            if case .some(group) = self._raw.queue_priority:
+                status = group.queue_create_with_priority.get()(
+                    context, priority_hint, OutParam[QueueHandle](to=queue)
+                )
+                created_with_priority = True
+        if not created_with_priority:
+            status = self._raw.base.queue_create.get()(
+                context, OutParam[QueueHandle](to=queue)
+            )
         if status != STATUS_SUCCESS:
             var err = self.get_status_message(status)
             raise HALError(
@@ -349,6 +368,28 @@ struct RawDriver(Movable):
                 message=String(t"failed to create queue: {err.message}"),
             )
         return queue.unsafe_assume_init()
+
+    def context_queue_priority_range(
+        self, context: ContextHandle
+    ) raises HALError -> Tuple[Int32, Int32]:
+        if case .some(group) = self._raw.queue_priority:
+            var least = MaybeUninit[Int32]()
+            var greatest = MaybeUninit[Int32]()
+            var status = group.context_queue_priority_range.get()(
+                context,
+                OutParam[Int32](to=least),
+                OutParam[Int32](to=greatest),
+            )
+            if status != STATUS_SUCCESS:
+                var err = self.get_status_message(status)
+                raise HALError(
+                    err.status,
+                    message=String(
+                        t"failed to query queue priority range: {err.message}"
+                    ),
+                )
+            return (least.unsafe_assume_init(), greatest.unsafe_assume_init())
+        return (Int32(0), Int32(0))
 
     def destroy_queue[
         ctx_origin: Origin, //
@@ -567,7 +608,7 @@ struct RawDriver(Movable):
     def get_memory_property[
         name: StringLiteral, T: TrivialRegisterPassable
     ](self, mem: MemoryHandle) raises HALError -> T:
-        """Query a named property of a device memory allocation."""
+        """Queries a named property of a device memory allocation."""
         var value = MaybeUninit[T]()
         var status = self._raw.base.memory_property.get()(
             mem,
@@ -587,7 +628,7 @@ struct RawDriver(Movable):
     def get_queue_property[
         name: StringLiteral, T: TrivialRegisterPassable
     ](self, queue: QueueHandle) raises HALError -> T:
-        """Query a named property of a queue."""
+        """Queries a named property of a queue."""
         var value = MaybeUninit[T]()
         var status = self._raw.base.queue_property.get()(
             queue,
@@ -631,7 +672,7 @@ struct RawDriver(Movable):
     def get_device_property[
         name: StringLiteral, T: TrivialRegisterPassable
     ](self, device: DeviceHandle) raises HALError -> T:
-        """Query a named property of a device."""
+        """Queries a named property of a device."""
         var value = MaybeUninit[T]()
         var status = self._raw.base.device_property.get()(
             device,
@@ -1161,12 +1202,12 @@ struct RawDriver(Movable):
             )
 
     def api_name(self) raises HALError -> String:
-        """Retrieve the plugin-reported API name (e.g. "CUDA", "Metal")."""
-        var value = MaybeUninit[OpaquePointer[ImmUntrackedOrigin]]()
+        """Retrieves the plugin-reported API name (e.g. "CUDA", "Metal")."""
+        var value = MaybeUninit[OpaquePointer[ImmUnsafeUntrackedOrigin]]()
         var status = self._raw.base.property.get()(
             self._driver_handle,
             "api".as_c_string_span(),
-            OutParam[OpaquePointer[ImmUntrackedOrigin]](to=value),
+            OutParam[OpaquePointer[ImmUnsafeUntrackedOrigin]](to=value),
         )
         if status != STATUS_SUCCESS:
             var err = self.get_status_message(status)
@@ -1189,5 +1230,6 @@ struct RawDriver(Movable):
     # ===-------------------------------------------------------------------===#
 
     def get_status_message(self, status: Int64) raises HALError -> HALError:
-        """Retrieve the human-readable message associated with a status code."""
+        """Retrieves the human-readable message associated with a status
+        code."""
         return self._raw.status_message(self._driver_handle, status)

@@ -23,25 +23,25 @@ from std.math import align_down
 
 @inline(.always)
 def vectorize[
-    func: def[width: Int](idx: Int) -> None,
+    Func: def[width: Int](idx: Int) -> None,
     //,
     simd_width: Int,
     /,
     *,
     unroll_factor: Int = 1,
-](size: Int, closure: func):
+](size: Int, closure: Func):
     """Simplifies SIMD optimized loops by mapping a function across a range from
     0 to `size`, incrementing by `simd_width` at each step. The remainder of
     `size % simd_width` will run in separate iterations.
 
     Parameters:
-        func: The function that will be called in the loop body.
+        Func: The function that will be called in the loop body.
         simd_width: The SIMD vector width.
         unroll_factor: The unroll factor for the main loop (Default 1).
 
     Args:
         size: The upper limit for the loop.
-        closure: The captured state of the function bound to func.
+        closure: The captured state of the function bound to `Func`.
 
     The below example demonstrates how you could improve the performance of a
     loop, by setting multiple values at the same time using SIMD registers on
@@ -130,13 +130,13 @@ def vectorize[
 
 @inline(.always)
 def vectorize[
-    func: def[width: Int](idx: Int, evl: Int) -> None,
+    Func: def[width: Int](idx: Int, evl: Int) -> None,
     //,
     simd_width: Int,
     /,
     *,
     unroll_factor: Int = 1,
-](size: Int, closure: func):
+](size: Int, closure: Func):
     """Simplifies SIMD optimized loops by mapping a function across a range from
     0 to `size`, incrementing by `simd_width` at each step. The main loop runs
     with a fixed SIMD width of `simd_width`. Any remainder (`size % simd_width`)
@@ -150,7 +150,7 @@ def vectorize[
     to avoid out-of-bounds accesses.
 
     Parameters:
-        func: The function that will be called in the loop body. It must accept
+        Func: The function that will be called in the loop body. It must accept
             an `idx` and an `evl` (effective vector length). For all full SIMD
             iterations `evl == simd_width`. For the final partial iteration
             `0 < evl < simd_width`.
@@ -159,7 +159,7 @@ def vectorize[
 
     Args:
         size: The upper limit for the loop.
-        closure: The captured state of the function bound to func.
+        closure: The captured state of the function bound to `Func`.
 
     The below example demonstrates how to set multiple values at the same time
     using SIMD registers, while handling the tail with `evl` by generating a mask:
@@ -257,27 +257,27 @@ def vectorize[
 
 @inline(.always)
 def vectorize[
-    func: def[width: Int](idx: Int) -> None,
+    Func: def[width: Int](idx: Int) -> None,
     //,
     simd_width: Int,
     /,
     *,
     size: Int,
     unroll_factor: Int = 1,
-](closure: func):
+](closure: Func):
     """Simplifies SIMD optimized loops by mapping a function across a range from
     0 to `size`, incrementing by `simd_width` at each step. The remainder of
     `size % simd_width` will run in a single iteration if it's an exponent of
     2.
 
     Parameters:
-        func: The function that will be called in the loop body.
+        Func: The function that will be called in the loop body.
         simd_width: The SIMD vector width.
         size: The upper limit for the loop.
         unroll_factor: The unroll factor for the main loop (Default 1).
 
     Args:
-        closure: The captured state of the function bound to func.
+        closure: The captured state of the function bound to `Func`.
 
     The below example demonstrates how you could improve the performance of a
     loop, by setting multiple values at the same time using SIMD registers on

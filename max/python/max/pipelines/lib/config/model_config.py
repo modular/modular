@@ -67,7 +67,7 @@ from pydantic import (
     computed_field,
     field_validator,
 )
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 from transformers.generation import GenerationConfig
 from typing_extensions import Self
 
@@ -730,7 +730,7 @@ class MAXModelConfigBase(ConfigFileModel):
     in :class:`MAXModelConfig`.
     """
 
-    # Allow arbitrary types (like DeviceRef, AutoConfig) to avoid schema generation errors.
+    # Allow arbitrary types (like DeviceRef, PreTrainedConfig) to avoid schema generation errors.
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
 
@@ -748,6 +748,18 @@ class MAXModelConfig(MAXModelConfigBase):
         ),
     )
     """Whether to use subgraphs for the model."""
+
+    deterministic: bool = Field(
+        default=True,
+        description=(
+            "Whether the model's graphs take the deterministic form of the "
+            "ops that have one: the sparse attention indexer's top-k and the "
+            "fused top-k/top-p token sampler. Those ops then return the same "
+            "result for the same input on every launch. False lets them take "
+            "faster kernels without that guarantee. Default is true."
+        ),
+    )
+    """Whether the model's top-k and sampling ops are deterministic."""
 
     data_parallel_degree: int = Field(
         default=1,
@@ -1037,7 +1049,7 @@ class MAXModelConfig(MAXModelConfigBase):
     )
     """The KV cache configuration."""
 
-    _huggingface_config: PretrainedConfig | None = PrivateAttr(default=None)
+    _huggingface_config: PreTrainedConfig | None = PrivateAttr(default=None)
     """Hugging Face config. This should only be set by internal code."""
 
     _weights_repo_id: str | None = PrivateAttr(default=None)
@@ -1284,6 +1296,7 @@ class MAXModelConfig(MAXModelConfigBase):
             enable_echo=args.enable_echo,
             chat_template=args.chat_template,
             use_subgraphs=args.use_subgraphs,
+            deterministic=args.deterministic,
             data_parallel_degree=args.data_parallel_degree,
             decode_context_parallel_degree=args.decode_context_parallel_degree,
             decode_context_parallel_interleave=args.decode_context_parallel_interleave,
@@ -1449,7 +1462,7 @@ class MAXModelConfig(MAXModelConfigBase):
         return None
 
     @property
-    def huggingface_config(self) -> PretrainedConfig:
+    def huggingface_config(self) -> PreTrainedConfig:
         """Returns the Hugging Face model config.
 
         Loaded once at construction (see :meth:`_populate_hf_config`) and
@@ -1457,9 +1470,9 @@ class MAXModelConfig(MAXModelConfigBase):
         on demand -- without caching -- for a never-populated config (such as a
         placeholder with no ``model_path``).
 
-        For transformers models this is the ``AutoConfig`` subclass; for
+        For transformers models this is a ``PreTrainedConfig`` subclass; for
         non-transformers models (such as diffusers components) it is the raw
-        ``config.json`` wrapped in a ``PretrainedConfig``.
+        ``config.json`` wrapped in a ``PreTrainedConfig``.
 
         Raises:
             FileNotFoundError: If no ``config.json`` can be found for the

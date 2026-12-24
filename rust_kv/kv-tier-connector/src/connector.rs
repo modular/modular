@@ -31,13 +31,72 @@ use std::sync::{
 use kv_core::pool::block_pool::{JengaBlockPool, PoolOptions};
 
 use crate::{
-    copy_engine::CopyEngine,
+    copy_engine::{BlockRun, CopyEngine},
     disk_tier::DiskTier,
     lane::{AlreadyComplete, Pollable, TransferLane},
     trace,
     transfer::Counter,
     utils::{BlockHash, LeafHash},
 };
+
+/// The fields of a load hit the run builder reads.
+#[derive(Clone, Copy, Debug)]
+struct HitSpec {
+    leaf: usize,
+    host_bid: usize,
+    dst_bid: usize,
+    disk: bool,
+}
+
+/// One copy: the run's first hit and how many blocks it moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Run {
+    first: usize,
+    blocks: usize,
+}
+
+/// Groups a load's hits into runs that one device copy can move.
+///
+/// A hit joins the run before it while: both are host hits (a disk hit's host
+/// block is filled by the disk lane, and disk pins are consumed in hit order),
+/// the leaf is the same, `host_bid` and `dst_bid` each step by one, the host
+/// side stays inside one staging chunk (`host_room`), and the run stays under
+/// its leaf's cap (`run_caps`).
+///
+/// Only the host side bounds a run: the driver refuses a copy whose host span
+/// crosses two pinned chunks. The device side needs no bound: every byte a run
+/// writes belongs to one of its allocated blocks, and the driver copies across
+/// the separate mappings of a VMM arena.
+fn coalesce_runs(
+    hits: &[HitSpec],
+    coalescable: &[bool],
+    run_caps: &[usize],
+    host_room: impl Fn(usize, usize) -> usize,
+) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
+    for (i, hit) in hits.iter().enumerate() {
+        let joins = i > 0 && {
+            let prev = &hits[i - 1];
+            let run = runs.last().expect("the first hit makes a run");
+            !hit.disk
+                && !prev.disk
+                && coalescable[hit.leaf]
+                && prev.leaf == hit.leaf
+                && hit.host_bid == prev.host_bid + 1
+                && hit.dst_bid == prev.dst_bid + 1
+                && run.blocks < host_room(hit.leaf, hits[run.first].host_bid)
+                && run.blocks < run_caps[hit.leaf]
+        };
+        match runs.last_mut() {
+            Some(run) if joins => run.blocks += 1,
+            _ => runs.push(Run {
+                first: i,
+                blocks: 1,
+            }),
+        }
+    }
+    runs
+}
 
 /// Result of a `load`/`offload`: the device (G0) blocks the manager pins until
 /// completion, and the completion the scheduler polls.
@@ -697,7 +756,36 @@ impl TieredConnector {
         let counter = Counter::new(hits.len());
         let gate = Arc::new(self.engine.snapshot_compute(replica_idx));
 
-        for hit in &hits {
+        // A leaf's consecutive blocks are one copy when the host row is
+        // unpadded (`CopyEngine::run_coalesces`), so group the hits into runs
+        // per leaf and submit one lane item a run. A run holding a disk hit
+        // stays per block: its host block is filled by the disk lane, and the
+        // disk pins are consumed one per hit in hit order.
+        let specs = hits
+            .iter()
+            .map(|hit| HitSpec {
+                leaf: hit.hash.leaf_idx,
+                host_bid: hit.host_bid,
+                dst_bid: hit.device_bid,
+                disk: hit.is_disk,
+            })
+            .collect::<Vec<_>>();
+        let coalescable = (0..self.bytes_per_leaf.len())
+            .map(|leaf| {
+                self.engine
+                    .run_coalesces(replica_idx, leaf, self.bytes_per_leaf[leaf])
+            })
+            .collect::<Vec<_>>();
+        let run_caps = (0..self.bytes_per_leaf.len())
+            .map(|leaf| self.engine.run_blocks_capped(replica_idx, leaf))
+            .collect::<Vec<_>>();
+        let host_room =
+            |leaf: usize, host_bid: usize| self.engine.run_blocks_that_fit(leaf, host_bid);
+        let runs = coalesce_runs(&specs, &coalescable, &run_caps, host_room);
+
+        for run in runs {
+            let (first, count) = (run.first, run.blocks);
+            let hit = &hits[first];
             let engine = Arc::clone(&self.engine);
             let gate = Arc::clone(&gate);
             let counter = counter.clone();
@@ -712,38 +800,54 @@ impl TieredConnector {
             let (lane_idx, onload_lane) = self.pick_onload_lane();
 
             // The H2D work item (onload lane): copy host -> device, mark done,
-            // then release the host source. The H2D is that block's last reader,
+            // then release the host source. The H2D is that run's last reader,
             // so its pin (the `touch` on a host hit, the alloc on a disk
             // promotion) has to outlive the copy, not just its submission --
             // releasing earlier would let another transfer reallocate the block
-            // and overwrite it before this copy read it.
+            // and overwrite it before this copy read it. A run of `count` blocks
+            // is one copy (`h2d_batch_sync`), so it marks and releases `count`.
             let make_h2d = move || {
                 let engine = Arc::clone(&engine);
                 let gate = Arc::clone(&gate);
                 let counter = counter.clone();
                 let events = Arc::clone(&events);
+                let (run_dst, run_host) = (device_bid, host_bid);
                 (
                     Box::new(move || -> Box<dyn Pollable> {
                         let _r = trace::Range::new("kv-onload h2d", trace::color::ONLOAD);
-                        // Blocks this onload lane until the H2D lands (one
+                        // Blocks this onload lane until the copies land (one
                         // in-flight on this stream); already complete on
-                        // return. A failed copy aborts inside `h2d_sync`.
-                        engine.h2d_sync(
-                            replica_idx,
-                            leaf_idx,
-                            device_bid,
-                            host_bid,
-                            lane_idx,
-                            &gate,
-                        );
+                        // return. A failed copy aborts inside the copy call.
+                        if count == 1 {
+                            engine.h2d_sync(
+                                replica_idx,
+                                leaf_idx,
+                                run_dst,
+                                run_host,
+                                lane_idx,
+                                &gate,
+                            );
+                        } else {
+                            engine.h2d_batch_sync(
+                                replica_idx,
+                                leaf_idx,
+                                BlockRun {
+                                    host_bid: run_host,
+                                    dst_bid: run_dst,
+                                    count,
+                                },
+                                lane_idx,
+                                &gate,
+                            );
+                        }
                         Box::new(AlreadyComplete)
                     }) as Box<dyn FnOnce() -> Box<dyn Pollable> + Send>,
                     Box::new(move || {
-                        counter.mark_one();
-                        events
-                            .lock()
-                            .unwrap()
-                            .push(HostBlockEvent::Release(leaf_idx, host_bid));
+                        counter.mark(count);
+                        let mut ev = events.lock().unwrap();
+                        for i in 0..count {
+                            ev.push(HostBlockEvent::Release(leaf_idx, run_host + i));
+                        }
                     }) as Box<dyn FnOnce() + Send>,
                 )
             };
@@ -797,9 +901,16 @@ impl TieredConnector {
         hashes_per_leaf: &[Vec<BlockHash>],
         replica_idx: usize,
     ) -> crate::error::Result<TransferResult> {
+        /// An offload this slow logs where its time went (`slow kv offload`).
+        const SLOW_OFFLOAD: std::time::Duration = std::time::Duration::from_millis(5);
+        let started = std::time::Instant::now();
+        let blocks: usize = block_ids.iter().map(Vec::len).sum();
         self.reclaim();
+        let reclaimed = started.elapsed();
+        let planned_at = std::time::Instant::now();
         let (plan, already_held) =
             plan_offload(&mut self.pool, self.num_leaves, block_ids, hashes_per_leaf)?;
+        let planned = planned_at.elapsed();
 
         if plan.is_empty() {
             return Ok(TransferResult {
@@ -820,7 +931,10 @@ impl TieredConnector {
         for hit in &plan {
             g0_blocks_per_leaf[hit.hash.leaf_idx].push(hit.device_bid);
         }
+        let gate_at = std::time::Instant::now();
         let gate = Arc::new(self.engine.snapshot_compute(replica_idx));
+        let gated = gate_at.elapsed();
+        let submit_at = std::time::Instant::now();
 
         for hit in &plan {
             let engine = Arc::clone(&self.engine);
@@ -882,6 +996,24 @@ impl TieredConnector {
                         }),
                     );
                 }),
+            );
+        }
+
+        let submitted = submit_at.elapsed();
+        let total = started.elapsed();
+        if total >= SLOW_OFFLOAD {
+            let ms = |d: std::time::Duration| format!("{:.1}", d.as_secs_f64() * 1e3);
+            tracing::info!(
+                target: "engine::kv_poll",
+                total_ms = %ms(total),
+                reclaim_ms = %ms(reclaimed),
+                plan_ms = %ms(planned),
+                gate_ms = %ms(gated),
+                submit_ms = %ms(submitted),
+                blocks,
+                planned_blocks = plan.len(),
+                already_held,
+                "slow kv offload"
             );
         }
 
@@ -1017,6 +1149,117 @@ impl TieredConnector {
 
 #[cfg(test)]
 mod tests {
+
+    use super::{HitSpec, Run, coalesce_runs};
+
+    /// `count` hits of one leaf, `host_bid` and `dst_bid` both stepping by one.
+    fn run_of(leaf: usize, host0: usize, dst0: usize, count: usize) -> Vec<HitSpec> {
+        (0..count)
+            .map(|i| HitSpec {
+                leaf,
+                host_bid: host0 + i,
+                dst_bid: dst0 + i,
+                disk: false,
+            })
+            .collect()
+    }
+
+    /// The device side never ends a run: a run that starts five blocks into a
+    /// seven-block device huge page carries on into the next one.
+    #[test]
+    fn a_run_crosses_device_huge_pages() {
+        let hits = run_of(0, 100, 5, 9);
+        assert_eq!(
+            coalesce_runs(&hits, &[true], &[usize::MAX], |_, _| usize::MAX),
+            vec![Run {
+                first: 0,
+                blocks: 9
+            }]
+        );
+    }
+
+    #[test]
+    fn a_run_splits_at_a_host_chunk_boundary() {
+        let hits = run_of(0, 10, 0, 6);
+        // Four blocks fit the chunk the run starts in.
+        let runs = coalesce_runs(&hits, &[true], &[usize::MAX], |_, _| 4);
+        assert_eq!(
+            runs,
+            vec![
+                Run {
+                    first: 0,
+                    blocks: 4
+                },
+                Run {
+                    first: 4,
+                    blocks: 2
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_run_does_not_cross_a_leaf_or_a_disk_hit() {
+        let mut hits = run_of(0, 0, 0, 2);
+        hits.extend(run_of(1, 100, 100, 2));
+        assert_eq!(
+            coalesce_runs(&hits, &[true, true], &[usize::MAX, usize::MAX], |_, _| {
+                usize::MAX
+            }),
+            vec![
+                Run {
+                    first: 0,
+                    blocks: 2
+                },
+                Run {
+                    first: 2,
+                    blocks: 2
+                },
+            ]
+        );
+
+        let mut with_disk = run_of(0, 0, 0, 3);
+        with_disk[1].disk = true;
+        assert_eq!(
+            coalesce_runs(&with_disk, &[true], &[usize::MAX], |_, _| usize::MAX),
+            vec![
+                Run {
+                    first: 0,
+                    blocks: 1
+                },
+                Run {
+                    first: 1,
+                    blocks: 1
+                },
+                Run {
+                    first: 2,
+                    blocks: 1
+                },
+            ],
+            "a disk hit is filled by the disk lane and keeps its own item"
+        );
+    }
+
+    #[test]
+    fn a_run_stops_at_its_leaf_cap() {
+        let mut hits = run_of(0, 0, 0, 9);
+        hits.extend(run_of(1, 100, 100, 3));
+        let runs = coalesce_runs(&hits, &[true, true], &[4, 2], |_, _| usize::MAX);
+        assert_eq!(
+            runs.iter().map(|r| r.blocks).collect::<Vec<_>>(),
+            vec![4, 4, 1, 2, 1]
+        );
+    }
+
+    #[test]
+    fn a_padded_leaf_keeps_one_block_a_copy() {
+        let hits = run_of(0, 0, 0, 3);
+        let runs = coalesce_runs(&hits, &[false], &[usize::MAX], |_, _| usize::MAX);
+        assert_eq!(
+            runs.iter().map(|r| r.blocks).collect::<Vec<_>>(),
+            vec![1, 1, 1]
+        );
+    }
     use std::{
         collections::HashSet,
         sync::atomic::{AtomicUsize, Ordering},

@@ -54,14 +54,17 @@ def conv_layer_forward(
         for h in range(H_out):  # for each output element
             for w in range(W_out):
                 var out_idx = m * H_out * W_out + h * W_out + w
-                Y[out_idx] = 0.0
+                Y.unsafe_offset(out_idx)[] = 0.0
 
                 for c in range(C):  # sum over all input feature maps
                     for p in range(K):  # KxK filter
                         for q in range(K):
                             var x_idx = c * H * W + (h + p) * W + (w + q)
                             var f_idx = m * C * K * K + c * K * K + p * K + q
-                            Y[out_idx] += X[x_idx] * F[f_idx]
+                            Y.unsafe_offset(out_idx)[] += (
+                                X.unsafe_offset(x_idx)[]
+                                * F.unsafe_offset(f_idx)[]
+                            )
 
 
 def main():

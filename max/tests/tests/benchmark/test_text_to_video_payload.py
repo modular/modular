@@ -206,6 +206,23 @@ def test_mach_image_default_does_not_advertise_unsupported_image_editing() -> (
         get_pixel_gen_endpoint("mach", "image-to-image")
 
 
+@pytest.mark.parametrize(
+    ("task", "expected"),
+    [
+        ("text-to-image", "/v1/images/generations"),
+        ("text-to-video", "/v1/videos"),
+        ("image-to-video", "/v1/videos"),
+    ],
+)
+def test_trtllm_pixel_gen_endpoint(task: BenchmarkTask, expected: str) -> None:
+    assert get_pixel_gen_endpoint("trtllm", task) == expected
+
+
+def test_trtllm_image_default_does_not_advertise_image_editing() -> None:
+    with pytest.raises(ValueError, match="default pixel-generation endpoint"):
+        get_pixel_gen_endpoint("trtllm", "image-to-image")
+
+
 # ---------------------------------------------------------------------------
 # image-to-video: routes to the same video endpoints as text-to-video, and
 # uploads the conditioning image as a multipart `input_reference` file on the

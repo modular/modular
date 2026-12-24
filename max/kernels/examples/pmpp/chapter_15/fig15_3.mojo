@@ -61,15 +61,17 @@ def loadTile(
         row += subtile * num_rows_per_tile
 
         if row < maxRow and col < maxCol:
-            T_s[row * ldas + col] = T[row * lda + col]
+            T_s.unsafe_offset(row * ldas + col)[] = T.unsafe_offset(
+                row * lda + col
+            )[]
         else:
-            T_s[row * ldas + col] = 0.0
+            T_s.unsafe_offset(row * ldas + col)[] = 0.0
 
 
 def mm_tiled_kernel(
-    A: ImmPointer[Float32, ImmUntrackedOrigin],
-    B: ImmPointer[Float32, ImmUntrackedOrigin],
-    C: MutPointer[Float32, MutUntrackedOrigin],
+    A: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    B: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    C: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     M: UInt32,
     N: UInt32,
     K: UInt32,
@@ -133,7 +135,9 @@ def mm_tiled_kernel(
                 for k in range(bK):
                     var a_idx = (tRow + row) * bK + k
                     var b_idx = k * bN + (tCol + col)
-                    Cr[row * tN + col] += A_s[a_idx] * B_s[b_idx]
+                    Cr[row * tN + col] += (
+                        A_s.unsafe_offset(a_idx)[] * B_s.unsafe_offset(b_idx)[]
+                    )
 
         barrier()
 
@@ -144,7 +148,9 @@ def mm_tiled_kernel(
             var out_col = bCol + tCol + col
 
             if out_row < Int(M) and out_col < Int(N):
-                C[out_row * Int(N) + out_col] = Cr[row * tN + col]
+                C.unsafe_offset(out_row * Int(N) + out_col)[] = Cr[
+                    row * tN + col
+                ]
 
 
 def cpu_mm(
@@ -168,8 +174,8 @@ def cpu_mm(
     for i, j in product(range(M), range(N)):
         var sum = Float32(0.0)
         for k in range(K):
-            sum += A[i * K + k] * B[k * N + j]
-        C[i * N + j] = sum
+            sum += A.unsafe_offset(i * K + k)[] * B.unsafe_offset(k * N + j)[]
+        C.unsafe_offset(i * N + j)[] = sum
 
 
 def main() raises:

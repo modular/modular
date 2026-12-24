@@ -154,7 +154,7 @@ def _reduce_generator[
     reduce_function: ReduceFnType,
     context: DeviceContext.Optional = DeviceContext.NoneValue,
 ) raises:
-    """Reduce the given tensor using the given reduction function. The
+    """Reduces the given tensor using the given reduction function. The
     num_reductions parameter enables callers to execute fused reductions. The
     reduce_0_fn and output_0_fn should be implemented in a way which routes
     between the fused reduction methods using their reduction_idx parameter.
@@ -229,7 +229,7 @@ def _reduce_generator[
     reduce_function: ReduceFnType,
     context: DeviceContext.Optional = DeviceContext.NoneValue,
 ) raises:
-    """Reduce the given tensor using the given reduction function.
+    """Reduces the given tensor using the given reduction function.
 
     Parameters:
         InputFnType: The type of `input_0_fn` (inferred).
@@ -431,10 +431,7 @@ def reduce[
 
 
 @inline(.always)
-def _simd_max[
-    dtype: DType,
-    simd_width: SIMDLength,
-](x: SIMD[dtype, simd_width]) -> Scalar[dtype]:
+def _simd_max[dtype: DType](x: SIMD[dtype, _]) -> Scalar[dtype]:
     """Computes the max element in a simd vector and is
     compatible with the function signature expected by reduce_fn in reduce."""
     return x.reduce_max()
@@ -513,9 +510,7 @@ def min[dtype: DType](src: Span[Scalar[dtype], _]) raises -> Scalar[dtype]:
 
 
 @inline(.always)
-def _simd_sum[
-    dtype: DType, simd_width: SIMDLength
-](x: SIMD[dtype, simd_width]) -> Scalar[dtype]:
+def _simd_sum[dtype: DType](x: SIMD[dtype, _]) -> Scalar[dtype]:
     """Computes the sum of elements in a simd vector and is
     compatible with the function signature expected by reduce_fn in reduce."""
     return x.reduce_add()

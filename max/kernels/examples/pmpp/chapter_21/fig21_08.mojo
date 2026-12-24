@@ -31,8 +31,8 @@ comptime COARSEN_FACTOR = 4
 
 
 def cenergy_coarsening_kernel(
-    energygrid: MutPointer[Float32, MutUntrackedOrigin],
-    atoms: ImmPointer[Float32, ImmUntrackedOrigin],
+    energygrid: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    atoms: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
     grid_x_dev: Int32,
     grid_y_dev: Int32,
     gridspacing: Float32,
@@ -74,16 +74,16 @@ def cenergy_coarsening_kernel(
         var energy3: Float32 = 0.0
 
         for n in range(0, atomarrdim, 4):
-            var dx0 = x - atoms[n]
+            var dx0 = x - atoms.unsafe_offset(n)[]
             # Sequential points handled by this thread
             var dx1 = dx0 + gridspacing
             var dx2 = dx0 + 2 * gridspacing
             var dx3 = dx0 + 3 * gridspacing
 
-            var dy = y - atoms[n + 1]
-            var dz = z - atoms[n + 2]
+            var dy = y - atoms.unsafe_offset(n + 1)[]
+            var dz = z - atoms.unsafe_offset(n + 2)[]
             var dysqdzsq = dy * dy + dz * dz
-            var charge = atoms[n + 3]
+            var charge = atoms.unsafe_offset(n + 3)[]
 
             energy0 += charge / sqrt(dx0 * dx0 + dysqdzsq)
             energy1 += charge / sqrt(dx1 * dx1 + dysqdzsq)
@@ -94,13 +94,13 @@ def cenergy_coarsening_kernel(
 
         # Boundary checks for coarsened points
         if i < grid_x:
-            energygrid[base_idx] += energy0
+            energygrid.unsafe_offset(base_idx)[] += energy0
         if i + 1 < grid_x:
-            energygrid[base_idx + 1] += energy1
+            energygrid.unsafe_offset(base_idx + 1)[] += energy1
         if i + 2 < grid_x:
-            energygrid[base_idx + 2] += energy2
+            energygrid.unsafe_offset(base_idx + 2)[] += energy2
         if i + 3 < grid_x:
-            energygrid[base_idx + 3] += energy3
+            energygrid.unsafe_offset(base_idx + 3)[] += energy3
 
 
 def cenergy_cpu_reference(
@@ -120,12 +120,16 @@ def cenergy_cpu_reference(
         var energy: Float32 = 0.0
 
         for n in range(0, numatoms * 4, 4):
-            var dx = x - atoms[n]
-            var dy = y - atoms[n + 1]
-            var dz = z - atoms[n + 2]
-            energy += atoms[n + 3] / sqrt(dx * dx + dy * dy + dz * dz)
+            var dx = x - atoms.unsafe_offset(n)[]
+            var dy = y - atoms.unsafe_offset(n + 1)[]
+            var dz = z - atoms.unsafe_offset(n + 2)[]
+            energy += atoms.unsafe_offset(n + 3)[] / sqrt(
+                dx * dx + dy * dy + dz * dz
+            )
 
-        energygrid[grid.x * grid.y * k + grid.x * j + i] = energy
+        energygrid.unsafe_offset(
+            grid.x * grid.y * k + grid.x * j + i
+        )[] = energy
 
 
 def main() raises:

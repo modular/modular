@@ -18,7 +18,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -41,6 +41,7 @@ from .datasets import (
     DistributionParameter,
     TurnSelector,
 )
+from .datasets.image_augmentation import DEFAULT_IMAGE_REUSE_POOL_SIZE
 from .goodput import GoodputTargets, goodput_tokens
 from .tasks import (
     PIXEL_GENERATION_TASKS,
@@ -81,7 +82,7 @@ def current_option_name(name: str) -> str:
 
 
 @contextlib.contextmanager
-def deprecated_env_vars_renamed(prefix: str) -> Iterator[None]:
+def deprecated_env_vars_renamed(prefix: str) -> Generator[None]:
     """Exposes renamed options' old environment variables under their new names.
 
     The copies exist only inside the ``with`` block, so each parse sees the
@@ -163,6 +164,9 @@ PIXEL_GEN_DEFAULT_ENDPOINT: Mapping[Backend, Endpoint] = {
 # image driver. Video backends can still supply a registered schema.
 IMAGE_ONLY_GEN_DEFAULT_ENDPOINT: Mapping[Backend, Endpoint] = {
     "mach": "/v1/responses",
+    # TRT-LLM edits images through /v1/images/edits, which no driver sends.
+    "trtllm": "/v1/images/generations",
+    "trtllm-chat": "/v1/images/generations",
 }
 
 # Override endpoint per backend for video tasks (text-to-video and
@@ -173,6 +177,8 @@ VIDEO_GEN_DEFAULT_ENDPOINT: Mapping[Backend, Endpoint] = {
     "vllm-chat": "/v1/videos/sync",
     "sglang": "/v1/videos",
     "sglang-chat": "/v1/videos",
+    "trtllm": "/v1/videos",
+    "trtllm-chat": "/v1/videos",
 }
 
 # Valid endpoints for pixel generation tasks (union of all backend defaults).
@@ -916,7 +922,7 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
 
     steady_state_filtering: bool = Field(
         default=True,
-        description="Report metrics over an auto-detected steady-state window, with per-request latency outlier rejection. With --no-steady-state-filtering, report over every successful request instead (after manual filters such as --skip-first-n-requests and --skip-last-n-requests) and with no outlier rejection.",
+        description="Report metrics over every request in an auto-detected steady-state window. With --no-steady-state-filtering, report over every successful request instead (after manual filters such as --skip-first-n-requests and --skip-last-n-requests).",
         json_schema_extra={"group": "Traffic Control"},
     )
 
@@ -983,7 +989,8 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
 
     warmup_concurrency: int = Field(
         default=128,
-        description="Maximum in-flight requests during prefix-cache priming (--warm-shared-prefix) and multi-turn session warmup (--warmup-multiturn).",
+        ge=1,
+        description="Maximum in-flight requests during prefix-cache priming (--warm-shared-prefix), image-pool priming (--image-reuse-fraction), and multi-turn session warmup (--warmup-multiturn).",
         json_schema_extra={"group": "Traffic Control"},
     )
 
@@ -1084,6 +1091,29 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
             "selected for images (used with --image-fraction). A longer "
             "session is cut to the drawn length; a shorter one is kept. "
             "Unset leaves image sessions as sampled."
+        ),
+        json_schema_extra={"group": "Multimodal"},
+    )
+    image_reuse_fraction: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        allow_inf_nan=False,
+        description=(
+            "Fraction (0.0-1.0) of the image-bearing requests or sessions "
+            "(see --image-fraction) whose images come from a shared pool, so "
+            "the same bytes reach the server in several sessions. Before it "
+            "measures, the benchmark sends each pooled image once to warm the "
+            "server's caches. 0 draws every image fresh."
+        ),
+        json_schema_extra={"group": "Multimodal"},
+    )
+    image_reuse_pool_size: int = Field(
+        default=DEFAULT_IMAGE_REUSE_POOL_SIZE,
+        ge=1,
+        description=(
+            "Number of distinct images in the pool that "
+            "--image-reuse-fraction draws from."
         ),
         json_schema_extra={"group": "Multimodal"},
     )

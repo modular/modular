@@ -156,13 +156,13 @@ def _widen_e2m1_to_e4m3_gpu(
     var i = global_idx.x
     var stride = grid_dim.x * block_dim.x
     while i < Int(num_bytes):
-        var byte = packed[unsafe_offset=i]
-        widened[unsafe_offset=2 * i] = E2M1_TO_FLOAT32[Int(byte & 0xF)].cast[
+        var byte = packed.unsafe_offset(i)[]
+        widened.unsafe_offset(2 * i)[] = E2M1_TO_FLOAT32[Int(byte & 0xF)].cast[
             .float8_e4m3fn
         ]()
-        widened[unsafe_offset=2 * i + 1] = E2M1_TO_FLOAT32[Int(byte >> 4)].cast[
-            .float8_e4m3fn
-        ]()
+        widened.unsafe_offset(2 * i + 1)[] = E2M1_TO_FLOAT32[
+            Int(byte >> 4)
+        ].cast[.float8_e4m3fn]()
         i += stride
 
 
@@ -201,8 +201,10 @@ def _pow2_e4m3_scales_gpu(
     var i = global_idx.x
     var stride = grid_dim.x * block_dim.x
     while i < Int(length):
-        var exponent = Int(random_bytes[unsafe_offset=i] & 3)
-        scales[unsafe_offset=i] = Float32(1 << exponent).cast[.float8_e4m3fn]()
+        var exponent = Int(random_bytes.unsafe_offset(i)[] & 3)
+        scales.unsafe_offset(i)[] = Float32(1 << exponent).cast[
+            .float8_e4m3fn
+        ]()
         i += stride
 
 
@@ -307,8 +309,8 @@ def _verify_buffers_gpu[
     var i = global_idx.x
     var stride = grid_dim.x * block_dim.x
     while i < Int(length):
-        var x = output[i].cast[.float32]()
-        var y = reference[i].cast[.float32]()
+        var x = output.unsafe_offset(i)[].cast[.float32]()
+        var y = reference.unsafe_offset(i)[].cast[.float32]()
         abs_diff_sum += abs(x - y)
         abs_ref_sum += abs(y)
         max_violation = max(max_violation, abs(x - y) - (atol + rtol * abs(y)))
@@ -328,11 +330,11 @@ def _verify_buffers_gpu[
     # Each block writes its partial results
     if thread_idx.x == 0:
         var base = block_idx.x * 5
-        result[base + 0] = abs_diff_sum
-        result[base + 1] = abs_ref_sum
-        result[base + 2] = max_violation
-        result[base + 3] = out_nz
-        result[base + 4] = ref_nz
+        result.unsafe_offset(base + 0)[] = abs_diff_sum
+        result.unsafe_offset(base + 1)[] = abs_ref_sum
+        result.unsafe_offset(base + 2)[] = max_violation
+        result.unsafe_offset(base + 3)[] = out_nz
+        result.unsafe_offset(base + 4)[] = ref_nz
 
 
 def verify_matmul[

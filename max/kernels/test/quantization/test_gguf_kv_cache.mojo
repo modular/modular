@@ -57,7 +57,7 @@ def check_paged_qkv[
     var lookup_storage: List[UInt32] = [3, 1, 2, 0]
     var lookup = TileTensor(Span(lookup_storage), row_major((2, 2)))
     var cache = PagedKVCacheCollection[
-        .float32, params, PAGE, scales_origin=MutUntrackedOrigin
+        .float32, params, PAGE, scales_origin=MutUnsafeUntrackedOrigin
     ](blocks, lengths.as_imm(), lookup.as_imm(), UInt32(2), UInt32(17))
 
     var hidden = q.a().reshape(row_major((M, Idx[K]))).as_imm()

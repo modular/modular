@@ -46,11 +46,10 @@ equivalent guard there would assert different things.
 """
 
 from max.gpu.host.compile import _compile_code
-from max.gpu.host.info import get_gpu_target
+from max.gpu.host.info import MI355X
 from nn.topk import _topk_stage1, _topk_stage2, _topk_warp
 from std.testing import assert_equal, assert_true
 
-comptime GFX950 = get_gpu_target["mi355x"]()
 
 # One `_warp_reduce_topk` over a 64-lane wavefront: 6 butterfly steps, each
 # shuffling the value and the index. A block reduction would be twice this.
@@ -78,8 +77,8 @@ def test_warp_kernel_stays_warp_scoped() raises:
     var asm = String(
         _compile_code[
             _topk_warp[DType.float32, DType.int64, True],
-            emission_kind="asm",
-            target=GFX950,
+            emission_kind=.asm,
+            target=MI355X,
         ]()
     )
     assert_no_scratch(asm, "_topk_warp")
@@ -121,8 +120,8 @@ def test_two_stage_kernels_do_not_spill() raises:
         String(
             _compile_code[
                 _topk_stage1[DType.float32, DType.int64, True],
-                emission_kind="asm",
-                target=GFX950,
+                emission_kind=.asm,
+                target=MI355X,
             ]()
         ),
         "_topk_stage1",
@@ -131,8 +130,8 @@ def test_two_stage_kernels_do_not_spill() raises:
         String(
             _compile_code[
                 _topk_stage2[DType.float32, DType.int64, False, True],
-                emission_kind="asm",
-                target=GFX950,
+                emission_kind=.asm,
+                target=MI355X,
             ]()
         ),
         "_topk_stage2[sampling=False]",
@@ -141,8 +140,8 @@ def test_two_stage_kernels_do_not_spill() raises:
         String(
             _compile_code[
                 _topk_stage2[DType.float32, DType.int64, True, True],
-                emission_kind="asm",
-                target=GFX950,
+                emission_kind=.asm,
+                target=MI355X,
             ]()
         ),
         "_topk_stage2[sampling=True]",

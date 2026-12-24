@@ -17,7 +17,7 @@ It holds the samplers, the logits processors, and the acceptance runners used in
 speculative decoding.
 """
 
-from .label_scoring import LabelScorer
+from .label_scoring import LabelScorer, LabelScoringGraph
 from .logits_processor import apply_logits_processors
 from .sampling import (
     RejectionRunner,
@@ -54,6 +54,7 @@ __all__ = [
     "FrequencyData",
     "FusedSamplingProcessor",
     "LabelScorer",
+    "LabelScoringGraph",
     "PenaltyInputs",
     "RejectionRunner",
     "SamplerInputs",

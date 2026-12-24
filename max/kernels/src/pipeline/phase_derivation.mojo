@@ -25,7 +25,6 @@ Contains:
   - derive_prologue_from_program
 """
 
-from std.builtin._enum import EnumLike
 from std.collections import List
 
 from .config import PipelineConfig, ScheduleConfig
@@ -46,40 +45,12 @@ from .types import (
 # =============================================================================
 
 
-@fieldwise_init
-struct PhaseAction(EnumLike, ImplicitlyCopyable, Movable):
+enum PhaseAction(Equatable, ImplicitlyCopyable, Movable):
     """Action type for a recipe step."""
 
-    var value: Int
-
-    comptime EMIT = Self(0)  # Match body ops and emit them
-    comptime BARRIER = Self(1)  # Emit s_barrier
-    comptime FENCE = Self(2)  # Emit schedule_barrier fence
-
-    comptime _enum_case_names = ParameterList.Of[
-        "EMIT".value,
-        "BARRIER".value,
-        "FENCE".value,
-    ].values
-
-    comptime _enum_case_types = TypeList.Splat[
-        ParameterList[Self._enum_case_names].length, Tuple[]
-    ].values
-
-    @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        return Int(self.value)
-
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "PhaseAction has no payload"
-
-    def __eq__(self, other: Self) -> Bool:
-        return self.value == other.value
+    case EMIT
+    case BARRIER
+    case FENCE
 
 
 @fieldwise_init
@@ -115,7 +86,7 @@ struct PhaseStep(ImplicitlyCopyable, Movable):
     ) -> Self:
         """Emit body ops matching the given role and predicates."""
         return Self(
-            action=PhaseAction.EMIT,
+            action=.EMIT,
             match_role=role,
             match_subtile=subtile,
             exclude_lc=exclude_lc,
@@ -127,7 +98,7 @@ struct PhaseStep(ImplicitlyCopyable, Movable):
     def barrier() -> Self:
         """Emit an s_barrier infrastructure op."""
         return Self(
-            action=PhaseAction.BARRIER,
+            action=.BARRIER,
             match_role=OpRole.NONE,
             match_subtile=-1,
             exclude_lc=False,
@@ -139,7 +110,7 @@ struct PhaseStep(ImplicitlyCopyable, Movable):
     def fence() -> Self:
         """Emit a schedule_barrier fence infrastructure op."""
         return Self(
-            action=PhaseAction.FENCE,
+            action=.FENCE,
             match_role=OpRole.NONE,
             match_subtile=-1,
             exclude_lc=False,
@@ -167,7 +138,7 @@ def apply_phase_recipe(
     for s in range(len(steps)):
         var step = steps[s]
 
-        if step.action == PhaseAction.BARRIER:
+        if step.action == .BARRIER:
             result.append(
                 ScheduleEntry(
                     op=OpDesc.barrier(),
@@ -179,7 +150,7 @@ def apply_phase_recipe(
             slot += 1
             continue
 
-        if step.action == PhaseAction.FENCE:
+        if step.action == .FENCE:
             result.append(
                 ScheduleEntry(
                     op=OpDesc.schedule_barrier(),

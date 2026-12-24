@@ -217,4 +217,3 @@ Validation functions
    validate_only_one_image
    validate_requires_vision_context
    validate_vision_position_ids
-   validate_wan_max_pixel_area

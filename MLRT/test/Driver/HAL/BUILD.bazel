@@ -482,8 +482,9 @@ exports_files(
     for src in UKL_TEST_SRCS
 ]
 
-# Launches the typed `Queue.execute` rejects at compile time. The accelerator is
-# pinned in each RUN line, so they need no device.
+# Code the HAL rejects at compile time: launches the typed `Queue.execute`
+# rejects, and a group read without a `has` check. The accelerator is pinned in
+# each RUN line, so they need no device.
 lit_tests(
     name = "lit",
     size = "small",
@@ -493,6 +494,7 @@ lit_tests(
         "test_execute_launch_attributes_fail.mojo",
         "test_execute_non_passable_arg_fail.mojo",
         "test_execute_vendor_config_fail.mojo",
+        "test_extension_unchecked_fail.mojo",
     ],
     mojo_deps = [
         "//max:max_mojo",

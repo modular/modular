@@ -151,12 +151,12 @@ func.func @tryUnusedResult(%arg0: index) -> index {
 
 // Duplicate `!mef.chain` outputs are collapsed to a single output, and uses of
 // the removed chain results are rewired to the surviving one.
-mgp.model @remove_redundant_chains devices [#M.device_ref<"cpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @remove_redundant_chains devices [#M.device_ref<"cpu", 0>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"cpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
   %2 = mgp.runtime.create %0, %1[1]
-  mef.output %2, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain) {
+  mef.output %2, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain) {
   %true = index.bool.constant true
   %true_0 = index.bool.constant true
   %0:2 = mogg.routine.async (%true, %true_0) : (%arg4: i1, %arg5: i1)  -> (!mef.chain, !mef.chain) {
@@ -176,12 +176,12 @@ mgp.model @remove_redundant_chains devices [#M.device_ref<"cpu", 0>] init (%arg0
 // -----
 
 // Op attributes (e.g. emitsMojo) are preserved when a region is left unchanged.
-mgp.model @preserve_kernel_attributes devices [#M.device_ref<"cpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @preserve_kernel_attributes devices [#M.device_ref<"cpu", 0>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"cpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
   %2 = mgp.runtime.create %0, %1[1]
-  mef.output %2, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain) {
+  mef.output %2, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain) {
   %true = index.bool.constant true
   %true_0 = index.bool.constant true
   mogg.routine.async (%true, %true_0) : (%arg4: i1, %arg5: i1)  -> () {

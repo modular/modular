@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mojo IR reference</title>
+<!-- The hosted fonts load without blocking rendering: offline, or where the
+     request is blocked, the page shows the fallback fonts at once. -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Spectral:wght@500;600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" media="print" onload="this.media='all'">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#e7e7ef);--mute:light-dark(#5d6170,#9aa0b4);--rule:light-dark(#e3e5ec,#262a3d);--soft:light-dark(#f4f5f9,#151829);--blue:light-dark(#1d2bd8,#8c96ff);--code:light-dark(#f6f7fb,#121527);--k-op:light-dark(#1d2bd8,#7d88ff);--k-attr:light-dark(#6f7ae8,#5059c4);--k-type:light-dark(#a9afe9,#3a4090);--k-enum:light-dark(#8a8f9e,#5b6074);--k-constraint:light-dark(#c3c6d1,#3c4052);--k-iface:light-dark(#14110f,#d7d9e6)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+a{color:var(--blue);text-decoration:none}
+a:hover{text-decoration:underline}
+code,pre{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:.86em}
+code{overflow-wrap:anywhere}
+h1,h2,h3{font-family:Spectral,Georgia,serif;font-weight:500;letter-spacing:-.02em;line-height:1.1;text-wrap:balance}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px) 24px;border-bottom:1px solid var(--rule)}
+.top{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(34px,5vw,52px);margin:0 0 14px}
+.meta{color:var(--mute);font-size:14px;margin:0;max-width:60em}
+.wrap{max-width:1240px;margin:0 auto;padding:0 max(5vw,16px);display:grid;grid-template-columns:270px minmax(0,1fr);gap:48px}
+nav{padding:24px 0;font-size:14px}
+nav>div{position:sticky;top:0;max-height:100vh;overflow:auto;padding:8px 4px 24px 0}
+.search{position:relative;margin-bottom:12px}
+.search input{width:100%;font:16px Inter,sans-serif;padding:10px 12px;border:1px solid var(--rule);border-radius:6px;background:var(--bg);color:var(--ink);min-height:44px}
+.search input:focus{outline:2px solid var(--blue);outline-offset:1px}
+#hits{color:var(--mute);font-size:13px;margin:6px 2px 0;min-height:1.2em}
+nav ul{list-style:none;margin:0;padding:0}
+nav .td{border-top:1px solid var(--rule);padding:4px 0}
+nav summary{cursor:pointer;padding:4px 0;list-style-position:outside}
+nav summary span,.kh span{color:var(--mute);font-weight:400;font-size:13px;font-family:Inter,sans-serif}
+nav details details{margin-left:14px}
+nav details details ul{margin:0 0 6px 4px;border-left:1px solid var(--rule)}
+nav li li a{display:block;padding:2px 0 2px 10px;color:var(--ink);font-family:"JetBrains Mono",monospace;font-size:12.5px;overflow-wrap:anywhere}
+nav li li a:hover{color:var(--blue)}
+nav li li.hide{display:none}
+nav .gh{font:600 13px Inter,sans-serif;color:var(--mute);padding:14px 0 6px}
+nav .kg ul{margin:0 0 6px 4px;border-left:1px solid var(--rule)}
+nav li li a em{font-style:normal;color:var(--mute);font-family:Inter,sans-serif;font-size:12px;margin-left:4px}
+nav a.cur{font-weight:600;color:var(--blue)}
+main{padding:24px 0 80px}
+.dialect{border-top:2px solid var(--ink);margin-top:40px;padding-top:8px}
+.dialect:first-child{margin-top:8px}
+.dh h2{font-size:clamp(30px,4vw,42px);margin:10px 0 4px}
+.dh h2 code{font-size:.9em;color:var(--blue)}
+.tag{color:var(--mute);margin:0 0 12px;font-size:17px}
+.kh{font-size:26px;margin:40px 0 4px;padding-bottom:6px;border-bottom:1px solid var(--rule)}
+.e{padding:18px 0 10px;border-bottom:1px solid var(--rule)}
+.e h4{margin:0;font-size:18px;font-weight:600;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px}
+.e h4 a{color:var(--blue)}
+.e h4 code{font-size:17px}
+.cls{font-family:"JetBrains Mono",monospace;font-size:12.5px;color:var(--mute);font-weight:400;overflow-wrap:anywhere}
+.sum{margin:2px 0 6px;color:var(--mute);font-style:italic}
+.prose{max-width:860px}
+.prose p{margin:.55em 0}
+.prose h5{font:600 14px Inter,sans-serif;margin:16px 0 6px;color:var(--ink)}
+.prose h6{font:500 14px "JetBrains Mono",monospace;margin:14px 0 4px}
+.prose ul,.prose ol{padding-left:1.3em}
+.prose :not(pre)>code{background:var(--code);padding:.08em .3em;border-radius:3px}
+.cb{position:relative}
+pre{background:var(--code);border:1px solid var(--rule);border-radius:6px;padding:12px 14px;overflow-x:auto;line-height:1.5;margin:.7em 0}
+.copy{position:absolute;top:6px;right:6px;font:500 12px Inter,sans-serif;padding:4px 10px;border:1px solid var(--rule);border-radius:4px;background:var(--bg);color:var(--mute);cursor:pointer;opacity:0;min-height:28px}
+.cb:hover .copy,.copy:focus{opacity:1}
+@media(hover:none){.copy{opacity:1}}
+.scroll{overflow-x:auto;margin:.5em 0}
+table{border-collapse:collapse;font-size:14px;min-width:min(100%,520px)}
+th,td{text-align:left!important;padding:6px 12px 6px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:600;border-bottom-color:var(--ink)}
+td:first-child{white-space:nowrap}
+.cd{margin:.4em 0 .8em;font-size:14px;color:var(--mute)}
+.src{margin:12px 0 2px;font-size:13px;color:var(--mute)}
+details.parser>summary{cursor:pointer;font:600 14px Inter,sans-serif;margin:16px 0 6px}
+.e:target h4 code{background:color-mix(in srgb,var(--blue) 14%,transparent);border-radius:3px}
+.toc-mobile{display:none}
+@media(max-width:900px){.top{grid-template-columns:minmax(0,1fr)}.wrap{grid-template-columns:minmax(0,1fr);gap:0}nav{padding:16px 0 0}nav>div{position:static;max-height:none;overflow:visible}nav>div>details:not([open])>ul{display:none}.toc-mobile{display:block}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 8px 6px 0}}
+@media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
+</style>
+</head>
+<body>
+<header class="band">
+<div class="top">
+<h1>Mojo IR reference</h1>
+<p class="meta">Generated with <code>mlir-tblgen</code> from the TableGen definitions in <code>Mojo/include/Mojo</code> and <code>Support/include/Support/DebugInfoDialect</code>. The text is the compiler's own documentation, and the code under custom directives comes from the dialects' C++ sources. Press <kbd>/</kbd> to search.</p>
+</div>
+</header>
+<div class="wrap">
+<nav aria-label="Contents">
+<div>
+<div class="search">
+<input id="q" type="search" aria-label="Search entries" placeholder="Search, e.g. pop.add or simd" autocomplete="off" spellcheck="false">
+<p id="hits"></p>
+</div>
+<details class="toc-mobile-wrap" open><summary class="toc-mobile">Contents</summary>
+<ul>@@TOC@@</ul>
+</details>
+</div>
+</nav>
+<main>@@MAIN@@</main>
+</div>
+<script>
+{
+const q = document.getElementById('q');
+const hits = document.getElementById('hits');
+const links = [...document.querySelectorAll('nav li li a')];
+const groups = [...document.querySelectorAll('nav details')];
+const narrow = matchMedia('(max-width:900px)');
+const wrap = document.querySelector('.toc-mobile-wrap');
+// Above 900px the contents toggle is hidden, so the list must stay open.
+wrap.open = !narrow.matches;
+narrow.addEventListener('change', () => { wrap.open = !narrow.matches; });
+const filter = () => {
+  const t = q.value.trim().toLowerCase();
+  const seen = new Set();
+  for (const a of links) {
+    const ok = !t || a.dataset.n.includes(t);
+    a.parentElement.classList.toggle('hide', !ok);
+    if (ok) seen.add(a.getAttribute('href'));
+  }
+  for (const d of groups) {
+    if (d === wrap) continue;
+    if (!t) { d.open = false; continue; }
+    d.open = [...d.querySelectorAll('li li')].some(li => !li.classList.contains('hide'));
+  }
+  if (t) wrap.open = true;
+  const n = seen.size;
+  hits.textContent = t ? (n ? n + (n === 1 ? ' match. Press Enter to open the first.' : ' matches. Press Enter to open the first.') : 'No entries match.') : '';
+};
+q.addEventListener('input', filter);
+q.addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    const t = q.value.trim().toLowerCase();
+    const a = links.find(x => x.dataset.n === t) || links.find(x => !x.parentElement.classList.contains('hide'));
+    if (a) location.hash = a.getAttribute('href').slice(1);
+  }
+  if (e.key === 'Escape') { q.value = ''; filter(); }
+});
+document.addEventListener('keydown', e => {
+  if (e.key === '/' && document.activeElement !== q && !e.metaKey && !e.ctrlKey) { e.preventDefault(); q.focus(); }
+});
+const openFor = id => {
+  const a = document.querySelector('nav a[href="#' + CSS.escape(id) + '"]');
+  if (!a) return;
+  for (let p = a.parentElement; p; p = p.parentElement) if (p.tagName === 'DETAILS' && (p !== wrap || !narrow.matches)) p.open = true;
+  for (const x of document.querySelectorAll('nav a.cur')) x.classList.remove('cur');
+  a.classList.add('cur');
+};
+const go = () => {
+  let id;
+  try { id = decodeURIComponent(location.hash.slice(1)); } catch { return; }
+  if (!id) return;
+  const el = document.getElementById(id);
+  if (el) { el.scrollIntoView(); openFor(id); }
+};
+addEventListener('hashchange', go);
+go();
+for (const p of document.querySelectorAll('main pre')) {
+  const w = document.createElement('div');
+  w.className = 'cb';
+  p.replaceWith(w);
+  w.append(p);
+  const b = document.createElement('button');
+  b.className = 'copy';
+  b.type = 'button';
+  b.textContent = 'Copy';
+  b.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(p.textContent); b.textContent = 'Copied'; }
+    catch { b.textContent = 'Select and copy'; }
+    setTimeout(() => { b.textContent = 'Copy'; }, 1600);
+  });
+  w.append(b);
+}
+}
+</script>
+</body>
+</html>

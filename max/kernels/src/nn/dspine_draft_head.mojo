@@ -27,7 +27,7 @@ from max.gpu.host import DeviceContext
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 
@@ -79,8 +79,8 @@ def batched_dot_fp32_gpu(
         var b_col = b_base.unsafe_offset(col * _k)
         var acc = Scalar[DType.float32](0)
         for ki in range(_k):
-            acc += a_row[ki] * b_col[ki]
-        c_base[row * _n + col] = acc
+            acc += a_row.unsafe_offset(ki)[] * b_col.unsafe_offset(ki)[]
+        c_base.unsafe_offset(row * _n + col)[] = acc
         t += stride
     launch_dependent_grids()
 
@@ -119,7 +119,9 @@ def batched_dot_fp32(
         a,
         b,
         c,
-        grid_dim=batch,
-        block_dim=(block,),
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=batch,
+            block_dim=(block,),
+            pdl_level=PDLLevel.ON,
+        ),
     )

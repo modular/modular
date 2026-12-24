@@ -24,9 +24,9 @@ from std.memory import unsafe_stack_allocation
 
 
 def matrix_mul_tiled_boundary_kernel(
-    M: MutPointer[Float32, MutUntrackedOrigin],
-    N: MutPointer[Float32, MutUntrackedOrigin],
-    P: MutPointer[Float32, MutUntrackedOrigin],
+    M: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    N: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    P: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     width_dev: Int32,
 ):
     """Tiled matrix multiplication kernel with boundary checking.
@@ -68,26 +68,33 @@ def matrix_mul_tiled_boundary_kernel(
     for ph in range(num_phases):
         # Collaborative loading of M and N tiles into shared memory with boundary checks
         if Row < Width and (ph * TILE_WIDTH + tx) < Width:
-            Mds[ty * TILE_WIDTH + tx] = M[Row * Width + ph * TILE_WIDTH + tx]
+            Mds.unsafe_offset(ty * TILE_WIDTH + tx)[] = M.unsafe_offset(
+                Row * Width + ph * TILE_WIDTH + tx
+            )[]
         else:
-            Mds[ty * TILE_WIDTH + tx] = 0.0
+            Mds.unsafe_offset(ty * TILE_WIDTH + tx)[] = 0.0
 
         if (ph * TILE_WIDTH + ty) < Width and Col < Width:
-            Nds[ty * TILE_WIDTH + tx] = N[(ph * TILE_WIDTH + ty) * Width + Col]
+            Nds.unsafe_offset(ty * TILE_WIDTH + tx)[] = N.unsafe_offset(
+                (ph * TILE_WIDTH + ty) * Width + Col
+            )[]
         else:
-            Nds[ty * TILE_WIDTH + tx] = 0.0
+            Nds.unsafe_offset(ty * TILE_WIDTH + tx)[] = 0.0
 
         barrier()
 
         # Compute partial dot product
         for k in range(TILE_WIDTH):
-            Pvalue += Mds[ty * TILE_WIDTH + k] * Nds[k * TILE_WIDTH + tx]
+            Pvalue += (
+                Mds.unsafe_offset(ty * TILE_WIDTH + k)[]
+                * Nds.unsafe_offset(k * TILE_WIDTH + tx)[]
+            )
 
         barrier()
 
     # Write result to global memory with boundary check
     if Row < Width and Col < Width:
-        P[Row * Width + Col] = Pvalue
+        P.unsafe_offset(Row * Width + Col)[] = Pvalue
 
 
 def matmul_tiled_boundary(
@@ -167,9 +174,12 @@ def cpu_matmul(
     """
     for row in range(width):
         for col in range(width):
-            c[row * width + col] = 0
+            c.unsafe_offset(row * width + col)[] = 0
             for k in range(width):
-                c[row * width + col] += a[row * width + k] * b[k * width + col]
+                c.unsafe_offset(row * width + col)[] += (
+                    a.unsafe_offset(row * width + k)[]
+                    * b.unsafe_offset(k * width + col)[]
+                )
 
 
 def initialize(
@@ -185,8 +195,8 @@ def initialize(
         width: Matrix dimension.
     """
     for i in range(width * width):
-        a[i] = Float32(i)
-        b[i] = Float32(i)
+        a.unsafe_offset(i)[] = Float32(i)
+        b.unsafe_offset(i)[] = Float32(i)
 
 
 def main() raises:

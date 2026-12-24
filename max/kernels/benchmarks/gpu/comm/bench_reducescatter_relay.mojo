@@ -60,7 +60,7 @@ from max.gpu import (
     global_idx,
     grid_dim,
 )
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 
 from std.testing import assert_true
 
@@ -427,7 +427,7 @@ def main() raises:
     def gbps(part: Int, ms: Float64) {imm} -> Float64:
         return Float64(GROUP * part * size_of[dtype]()) / (ms * 1.0e6)
 
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
     print(
         t"# relay reduce-scatter: {WORLD} GPUs, {WORLD // GROUP} groups of"
         t" {GROUP} | dtype {dtype} | simd_width {simd_width} | iters {iters} |"

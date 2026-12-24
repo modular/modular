@@ -7,6 +7,11 @@ _APPLE_GPU_INCOMPATIBLE_TESTS = [
     "test_reduce.mojo",
 ]
 
+# PDL (griddepcontrol) + llvm.nvvm.nanosleep: NVIDIA SM90+ only.
+_NVIDIA_GPU_ONLY_TESTS = [
+    "test_elementwise_pdl_race.mojo",
+]
+
 [
     mojo_test(
         name = src + ".test",
@@ -16,7 +21,9 @@ _APPLE_GPU_INCOMPATIBLE_TESTS = [
         target_compatible_with = ["//:has_gpu"] + (select({
             "//:apple_gpu": ["@platforms//:incompatible"],
             "//conditions:default": [],
-        }) if src in _APPLE_GPU_INCOMPATIBLE_TESTS else []),
+        }) if src in _APPLE_GPU_INCOMPATIBLE_TESTS else []) + (
+            ["//:nvidia_gpu"] if src in _NVIDIA_GPU_ONLY_TESTS else []
+        ),
         deps = [
             "//max:max_mojo",
             "@mojo//:std",

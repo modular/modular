@@ -75,7 +75,7 @@ struct BlackwellWarpProfilingWorkspaceManager[
         "time_start,time_end,sm_id,block_idx_x,block_idx_y,role,entry_idx\n"
     )
 
-    comptime sm_count = B200.sm_count
+    comptime sm_count = B200.gpu_info().sm_count
     comptime entries_per_sm = Self.total_warp_roles * Self.max_entries_per_warp
 
     @staticmethod
@@ -120,13 +120,13 @@ struct BlackwellWarpProfilingWorkspaceManager[
     @inline(.always)
     def get_workspace(
         ctx: DeviceContext,
-    ) raises -> Span[UInt64, MutUntrackedOrigin]:
+    ) raises -> Span[UInt64, MutUnsafeUntrackedOrigin]:
         var length = Int(Self._calculate_buffer_length())
         var device_buffer = ctx.enqueue_create_buffer[.uint64](length)
         device_buffer.enqueue_fill(0)
-        return Span[UInt64, MutUntrackedOrigin](
+        return Span[UInt64, MutUnsafeUntrackedOrigin](
             unsafe_ptr=device_buffer.unsafe_ptr().unsafe_origin_cast[
-                MutUntrackedOrigin
+                MutUnsafeUntrackedOrigin
             ](),
             length=length,
         )

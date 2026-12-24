@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
+import regex
 from max.experimental.cascade.core import InvalidRequestError, Runtime
 from max.experimental.cascade.interfaces.gen_ai import (
     GenAIChunk,
@@ -82,7 +83,8 @@ def chat_parser_config(config: PipelineConfig) -> ChatParserConfig:
 
     MAX Serve splits reasoning in the token domain; the cascade parser worker
     runs after detokenization and needs the same region as text, which it takes
-    from the delimiters the named :class:`ReasoningParser` declares.
+    from the delimiters the named :class:`ReasoningParser` declares, or from
+    its patterns for a delimiter that is not one fixed string.
 
     A parser that declares neither delimiter has no text form, so reasoning
     stays in the assistant's content -- the same output MAX Serve produces for
@@ -95,6 +97,7 @@ def chat_parser_config(config: PipelineConfig) -> ChatParserConfig:
     """
     reasoning_start: str | None = None
     reasoning_end: str | None = None
+    drop: str | None = None
     parser_name = config.runtime.reasoning_parser
     if parser_name and (parser_cls := reasoning_parser_cls(parser_name)):
         reasoning_start = parser_cls.REASONING_START
@@ -102,7 +105,18 @@ def chat_parser_config(config: PipelineConfig) -> ChatParserConfig:
         # Gemma 4 opens its block with ``<|channel>thought\n``, and its
         # parser drops the text after the token as part of the opener.
         if reasoning_start is not None:
-            reasoning_start += getattr(parser_cls, "reasoning_prefix", "")
+            reasoning_start = (
+                parser_cls.REASONING_START_PATTERN
+                or regex.escape(
+                    reasoning_start
+                    + getattr(parser_cls, "reasoning_prefix", "")
+                )
+            )
+        if reasoning_end is not None:
+            reasoning_end = parser_cls.REASONING_END_PATTERN or regex.escape(
+                reasoning_end
+            )
+        drop = parser_cls.DROP_PATTERN
         if (reasoning_start is None) != (reasoning_end is None):
             raise ValueError(
                 f"Reasoning parser {parser_name!r} declares "
@@ -116,6 +130,7 @@ def chat_parser_config(config: PipelineConfig) -> ChatParserConfig:
     return ChatParserConfig(
         reasoning_start=reasoning_start,
         reasoning_end=reasoning_end,
+        drop=drop,
         tool_parser=config.runtime.tool_parser,
     )
 
@@ -219,14 +234,15 @@ class CommonTextGenPipeline(GenAIPipeline):
 
         The parser decides from the prompt whether a reply starts in
         reasoning, as it does on the standard server, from the model's own
-        tokenizer. The FormatSpec document decides that on its own path.
+        tokenizer. The FormatSpec document decides that on its own path, but
+        a raw completion takes the text parsers on every pipeline.
         """
         await super().deploy(runtime)
         name = self._config.runtime.reasoning_parser
         parser_cls = reasoning_parser_cls(name) if name else None
         start = parser_cls.REASONING_START if parser_cls else None
         end = parser_cls.REASONING_END if parser_cls else None
-        if name and start and end and self.format_parser is None:
+        if name and start and end:
             tokenizer = PIPELINE_REGISTRY.retrieve_tokenizer(self._config)
             self._reasoning = (
                 await create_reasoning_parser(name, tokenizer),
@@ -349,18 +365,21 @@ class CommonTextGenPipeline(GenAIPipeline):
         The model's reasoning parser decides, but a parser may also predict
         reasoning the model has yet to open, as Gemma 4 does from its
         ``<|think|>`` hint. The text parser finds an opener the model writes,
-        so only one the prompt leaves open starts the reply in reasoning. A
-        raw completion prompt is not a rendered template, so it never does.
+        so when the delimiters are single tokens, only one the prompt leaves
+        open starts the reply in reasoning. Kimi K3's are several tokens, and
+        its parser reads them itself. A raw completion prompt is not a
+        rendered template, so it never does.
         """
         if req.prompt is not None or self._reasoning is None:
             return False
         parser, opener, closer = self._reasoning
         ids = prompt.tolist()
-        last = next((i for i in reversed(ids) if i in (opener, closer)), None)
+        if opener is not None and closer is not None:
+            last = next(
+                (i for i in reversed(ids) if i in (opener, closer)), None
+            )
+            if last != opener:
+                return False
         # Every request shares the parser, so clear what the last one left.
         parser.reset()
-        return (
-            last is not None
-            and last == opener
-            and parser.will_reason_after_prompt(ids)
-        )
+        return parser.will_reason_after_prompt(ids)

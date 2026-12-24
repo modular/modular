@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 # RUN: mkdir -p %t.dir
-# RUN: mojo build -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t.dir/test_nested
+# RUN: mojo build -Xlinker %S/libc_abi_reference.lo %s -o %t.dir/test_nested
 # RUN: %t.dir/test_nested | FileCheck %s %if x86_64-linux %{--check-prefixes=CHECK,X86%}
 
 from std.collections import Array

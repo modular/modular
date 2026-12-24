@@ -53,17 +53,13 @@ from max.gpu.memory import (
     fence_mbarrier_init,
 )
 from max.gpu.primitives.cluster import elect_one_sync
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from max.gpu.sync import cp_async_bulk_commit_group, cp_async_bulk_wait_group
 from max.gpu.host import (
     DeviceBuffer,
     DeviceContext,
     GridBlockLaunchConfig,
-    get_gpu_target,
+    default_accelerator,
 )
 from max.gpu.host.info import _is_sm10x_gpu
 
@@ -286,7 +282,7 @@ def _allgather_p2p_kernel[
     Each GPU directly reads from all other GPUs and writes to its output buffers.
     Uses round-robin access pattern to balance NVLink traffic.
     """
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
     comptime alignment = align_of[SIMD[dtype, simd_width]]()
 
     var global_tid = global_idx.x
@@ -363,9 +359,9 @@ def _allgather_p2p_kernel[
                 if global_tid < WARP_SIZE:
                     for i in range(global_tid, remainder, WARP_SIZE):
                         var elem_idx = tail_start + i
-                        out_ptrs_rr[gpu_idx][elem_idx] = src_ptrs_rr[gpu_idx][
+                        out_ptrs_rr[gpu_idx].unsafe_offset(
                             elem_idx
-                        ]
+                        )[] = src_ptrs_rr[gpu_idx].unsafe_offset(elem_idx)[]
 
         # Synchronize after writing.
         _multi_gpu_barrier[
@@ -421,7 +417,7 @@ def _allgather_tma_kernel[
     var is_leader = elect_one_sync()
 
     if is_leader:
-        mbar_base[warp].init()
+        mbar_base.unsafe_offset(warp)[].init()
     fence_mbarrier_init()
     barrier()
 
@@ -545,10 +541,12 @@ def _allgather_p2p_tma[
         rank_sigs,
         lengths,
         Int32(my_rank),
-        grid_dim=tma_grid,
-        block_dim=TMA_BLOCK_SIZE,
-        shared_mem_bytes=tma_smem,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=tma_grid,
+            block_dim=TMA_BLOCK_SIZE,
+            shared_mem_bytes=tma_smem,
+            pdl_level=PDLLevel.ON,
+        ),
     )
     return
 
@@ -592,7 +590,7 @@ def _allgather_relay_kernel[
     by id across GPUs and an early return would hang the node.
     """
     comptime world_size = 2 * ngpus
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
     comptime alignment = align_of[SIMD[dtype, simd_width]]()
 
     var _my_rank = Int(my_rank)
@@ -657,7 +655,7 @@ def _allgather_relay_kernel[
             for i in range(
                 num_simd_vectors * simd_width + tid, length, WARP_SIZE
             ):
-                out_ptr[i] = src.raw_load(i)
+                out_ptr.unsafe_offset(i)[] = src.raw_load(i)
     else:
         # Relay role: forward the trailing slices of the *other* group's
         # shards over links that a grouped collective leaves idle. This GPU
@@ -1076,9 +1074,11 @@ def _allgather_p2p[
         lengths_i32,
         Int32(max_num_blocks),
         Int32(loc_rank),
-        grid_dim=grid_size,
-        block_dim=BLOCK_SIZE,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=grid_size,
+            block_dim=BLOCK_SIZE,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 

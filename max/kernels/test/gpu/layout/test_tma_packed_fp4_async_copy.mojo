@@ -85,15 +85,15 @@ def packed_fp4_load_kernel[
     ]()
 
     if thread_idx.x == 0:
-        mbar[0].init()
-        mbar[0].expect_bytes(Int32(tile_rows * FP4_BOX_GMEM_BYTES))
+        mbar[].init()
+        mbar[].expect_bytes(Int32(tile_rows * FP4_BOX_GMEM_BYTES))
         tma_tile.async_copy(
             smem_tile,
-            mbar[0],
+            mbar[],
             (block_idx.x * FP4_BOX_ELEMS, block_idx.y * tile_rows),
         )
     barrier()
-    mbar[0].wait()
+    mbar[].wait()
 
     var row0 = Int(block_idx.y) * tile_rows
     var col0 = Int(block_idx.x) * FP4_BOX_SMEM_BYTES

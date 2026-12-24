@@ -37,6 +37,7 @@
 #include "AsyncRT/Runtime/Globals/VirtualDeviceGlobals.h"
 #include "CompilationDevice.h"
 #include "ErrorMacros.h"
+#include "HostRegisterFlags.h"
 #include "LaunchTraceEntry.h"
 #include "Support/Buffer.h"
 #include "Support/Configuration.h"
@@ -229,9 +230,6 @@ public:
 
   virtual int deviceCount() const = 0;
 
-  MemoryManager &memoryManager() const;
-  MemoryManager &hostMemoryManager() const;
-
   // Exact byte extent of the device allocation whose base pointer is `ptr`, or
   // 0 if `ptr` is not a current allocation base from this device's
   // MemoryManager. Lets a device backend map only a tensor's own bytes instead
@@ -395,6 +393,13 @@ protected:
   void clearMemoryManager();
 
 private:
+  friend class DeviceContext;
+  friend class DeviceGraphMemoryPool;
+  friend struct DeviceContextInternal;
+
+  MemoryManager &memoryManager() const;
+  MemoryManager &hostMemoryManager() const;
+
   std::string name_;
   int id_;
   API api_;
@@ -576,7 +581,7 @@ public:
   lookup(const std::vector<DeviceContextRef> &contexts);
 };
 
-class DeviceEvent : public ReferenceCounted<DeviceEvent> {
+class MODULAR_CXX_EXPORT DeviceEvent : public ReferenceCounted<DeviceEvent> {
 public:
   virtual ~DeviceEvent() = default;
   Device &device() const;
@@ -715,8 +720,7 @@ public:
   /// Set the launch trace recorded for the device graph.
   void setLaunchTrace(std::vector<KernelLaunchMetadata> baselineLaunchTrace);
 
-  /// Take ownership of the graph's output async values so their stable backing
-  /// memory lives as long as the graph that references it. Transferred in by
+  /// Take ownership of the graph's output async values. Transferred in by
   /// `DeviceGraphBuilder::instantiate()`.
   void setOutputs(SmallVector<AsyncRT::AnyAsyncValueRef> outputs) {
     outputs_ = std::move(outputs);
@@ -967,7 +971,7 @@ private:
   DeviceContextRef context_;
 };
 
-class DeviceTimer : public ReferenceCounted<DeviceTimer> {
+class MODULAR_CXX_EXPORT DeviceTimer : public ReferenceCounted<DeviceTimer> {
 public:
   virtual ~DeviceTimer() = default;
 
@@ -1042,7 +1046,12 @@ public:
   /// Ex: Metal aliases whole VM pages, so base and size must be page-multiples.
   ///
   /// CUDA, HIP and Metal only. Rejected while recording a device graph.
-  ErrorOr<DeviceBufferRef> wrapHostMemory(void *ptr, size_t byteSize);
+  /// Pass `IoMemory` for a peer device's mapped BAR pages (CUDA and HIP
+  /// only). These mappings support kernel loads and stores only. Copies
+  /// through them are unsupported.
+  ErrorOr<DeviceBufferRef>
+  wrapHostMemory(void *ptr, size_t byteSize,
+                 HostRegisterFlags flags = HostRegisterFlags::None);
 
   /// Exports `buffer`, device memory that starts and ends on host page
   /// boundaries, as a dma-buf for another driver to import, for example with
@@ -1317,10 +1326,6 @@ public:
   // Clears the bound context for the current thread.
   static void unbindFromCurrentThread();
 
-  MemoryManagerFreeList &freeList() const;
-  MemoryManagerFreeList &hostFreeList() const;
-  MemoryManagerFreeList &graphFreeList() const;
-
   static ErrorOr<DeviceContextRef> create(StringRef api, int id = 0);
 
   static ErrorOr<DeviceContextRef> getOrCreate(StringRef api, int id = 0);
@@ -1396,8 +1401,8 @@ protected:
 
   // Writes the address the device must use to `*devPtr`, which need not be
   // `hostPtr`. Undone by `memFree(*devPtr, WRAPPED)`.
-  virtual ErrorOrSuccess memWrap(void **devPtr, void *hostPtr,
-                                 size_t byteSize) {
+  virtual ErrorOrSuccess memWrap(void **devPtr, void *hostPtr, size_t byteSize,
+                                 HostRegisterFlags flags) {
     return Error("memWrap is not supported on this device");
   }
 
@@ -1438,6 +1443,7 @@ protected:
 private:
   friend class PinnedCompletionFlag;
   friend class DeviceAllocatorContext;
+  friend struct DeviceContextInternal;
   friend class DeviceBuffer;
   // Frees run from a `DeviceBuffer` destructor, so a failure can only be
   // recorded as a pending error on the context.
@@ -1552,7 +1558,7 @@ enum class Device::Attribute : int {
 // Internal implementation details follow.
 //
 
-class DeviceFunctionCacheEntry
+class MODULAR_CXX_EXPORT DeviceFunctionCacheEntry
     : public ReferenceCounted<DeviceFunctionCacheEntry> {
 public:
   explicit DeviceFunctionCacheEntry(const std::string name);

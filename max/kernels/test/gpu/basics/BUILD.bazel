@@ -7,6 +7,7 @@ package(default_visibility = ["//max:consumers"])
 exports_files([
     "test_attribute_launch_config.mojo",
     "test_launch_dims.mojo",
+    "test_pdl_launch_config.mojo",
     "test_pdl_launch_wait_check.mojo",
 ])
 
@@ -31,7 +32,27 @@ _FILECHECK_TESTS = [
     "test_tensor_core_fp8_mma_sync.mojo",
 ]
 
+# Tests that compile kernels for an NVIDIA GPU on every GPU host. The host
+# compiler has no NVIDIA target, so their builds load the NVPTX compiler plugin.
+_NVIDIA_CODEGEN_TESTS = [
+    "test_comptime_math_cross_compile.mojo",
+    "test_convert_asm.mojo",
+    "test_fast_div_ptx.mojo",
+    "test_grid_dependence_control.mojo",
+    "test_invariant_load.mojo",
+    "test_is_sm90.mojo",
+    "test_load_width_codegen.mojo",
+    "test_mulhi_mulwide_ptx.mojo",
+    "test_sync.mojo",
+]
+
 _EXTRA_COPTS = {
+    "test_kernel_with_list.mojo": [
+        "-D",
+        "DUMP_ACCEL=TRUE",
+        "-D",
+        "DUMP_ACCEL_FORMS=vendor_ir",
+    ],
     "test_metal_atomic_ordering.mojo": ["--target-accelerator=apple-m4-metal4"],
     "test_pdl_launch_wait_check.mojo": [
         "-D",
@@ -64,16 +85,15 @@ _EXTRA_CONSTRAINTS = {
     "test_sleep.mojo": ["//:nvidia_gpu"],  # Tests NVIDIA-specific sleep loop fix
     "test_semaphore.mojo": ["//:nvidia_gpu"],
     "test_constant_memory.mojo": ["//:nvidia_gpu"],  # FIXME: KERN-1377
-    "test_grid_dependence_control.mojo": ["//:h100_gpu"],
     # Clusters and PDL need SM90+.
     "test_attribute_launch_config.mojo": select({
-        "//:b200_gpu": [],
+        "//:sm10x_gpu": [],
         "//:h100_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     # PDL needs SM90+; `pdl_launch_attributes` is empty on older NVIDIA GPUs.
     "test_pdl_launch_wait_check.mojo": select({
-        "//:b200_gpu": [],
+        "//:sm10x_gpu": [],
         "//:h100_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
@@ -102,14 +122,14 @@ _EXTRA_CONSTRAINTS = {
     "test_verify_buffers_gpu.mojo": _APPLE_GPU_INCOMPATIBLE,  # Uses block.sum/block.max (llvm.ctlz issue)
     # PDL needs SM90+, and the test sleeps with the NVIDIA nanosleep intrinsic.
     "test_pdl_wait_readonly_loads.mojo": select({
-        "//:b200_gpu": ["//:b200_gpu"],
+        "//:sm10x_gpu": [],
         "//:h100_gpu": ["//:h100_gpu"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     "test_fast_div.mojo": _APPLE_GPU_INCOMPATIBLE,  # FIXME: MOCO-3587 — Metal compilation failure (originally wrong FastDiv remainder)
     # Compiles PDL consumers for SM90 and SM100 and reads their SASS.
     "test_pdl_wait_sass.mojo": select({
-        "//:b200_gpu": ["//:b200_gpu"],
+        "//:sm10x_gpu": [],
         "//:h100_gpu": ["//:h100_gpu"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
@@ -162,7 +182,6 @@ _GPU_MEMORY = {
     "test_cast_roundtrip.mojo": "1",
     "test_constant_memory.mojo": "1",
     "test_convert.mojo": "1",
-    "test_function_mts.mojo": "1",
     "test_grid_dim.mojo": "1",
     "test_id.mojo": "1",
     "test_init_vector_gpu.mojo": "1",
@@ -190,6 +209,7 @@ _GPU_MEMORY = {
         exec_properties = {
             "test.resources:gpu-memory": _GPU_MEMORY.get(src, "0.8"),
         },
+        override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target" if src in _NVIDIA_CODEGEN_TESTS else None,
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"] + _EXTRA_CONSTRAINTS.get(src, []),
         deps = [
@@ -234,6 +254,7 @@ mojo_test(
         data = _EXTRA_DATA.get(src, []),
         env = _EXTRA_ENV.get(src, {}),
         expect_crash = src == "test_debug_assert_gpu_error.mojo",
+        override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target" if src in _NVIDIA_CODEGEN_TESTS else None,
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"] + _EXTRA_CONSTRAINTS.get(src, []),
         deps = [
@@ -252,6 +273,12 @@ lit_tests(
     name = "lit",
     size = "large",
     srcs = _LIT_TESTS,
+    # The NVIDIA tests here run on every GPU host. The toolchain provides the
+    # plugin only to NVIDIA builds.
+    data = ["//bazel/internal:mojo_compiler_nvptx_plugin"],
+    env = {
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //bazel/internal:mojo_compiler_nvptx_plugin)",
+    },
     gpu_constraints = ["//:has_gpu"],
     mojo_deps = [
         "//max:internal_utils",

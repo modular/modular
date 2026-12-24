@@ -110,15 +110,14 @@ LogicalResult M::MO::checkReshapeShapesCompatible(
 
 ErrorOr<int64_t> M::MO::getReductionAxis(Value input, TypeRange results) {
   auto inputTy = dyn_cast<TensorType>(input.getType());
-  if (!inputTy || !inputTy.hasRank())
-    return Error("needs a ranked tensor input");
+  if (!inputTy)
+    return Error("needs a tensor input");
   MOSH::ShapeAttr inShape = inputTy.getShape();
 
   std::optional<int64_t> axis;
   for (Type type : results) {
     auto resultTy = dyn_cast<TensorType>(type);
-    if (!resultTy || !resultTy.hasRank() ||
-        resultTy.getRank() != inputTy.getRank())
+    if (!resultTy || resultTy.getRank() != inputTy.getRank())
       return Error("results must be tensors of the input's rank");
     MOSH::ShapeAttr outShape = resultTy.getShape();
     SmallVector<int64_t> changed;

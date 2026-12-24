@@ -271,3 +271,53 @@ def test_host_input_contents_key_the_graph() -> None:
     np.testing.assert_allclose(
         out.to(CPU()).to_numpy(), np.full([4], 3.0, dtype=np.float32)
     )
+
+
+@pytest.mark.parametrize("is_device_graph", [False, True], ids=["plain", "dg"])
+def test_host_scalars_get_their_own_buffers(is_device_graph: bool) -> None:
+    """Row offsets `[0, K, 2K, ...]` with `K` moved to the GPU through a
+    one-element range, as the DSpark token merger builds them. The recording
+    writes several host scalars of one size, and each kernel reads its own
+    when it is recorded, so each scalar needs its own host buffer."""
+    if accelerator_count() == 0:
+        pytest.skip("GPU not available")
+
+    gpu = DeviceRef.GPU(0)
+    session = InferenceSession(devices=[CPU(), Accelerator()])
+    with Graph(
+        f"host_scalars_{'device_graph' if is_device_graph else 'plain'}",
+        input_types=[
+            TensorType(DType.int64, ["rows"], device=gpu),
+            TensorType(DType.int64, ["k"], device=gpu),
+            TensorType(DType.int64, ["k_plus_1"], device=gpu),
+        ],
+        is_device_graph=is_device_graph,
+    ) as graph:
+        rows, k_dim, k_end = (value.tensor for value in graph.inputs)
+        k = ops.range(
+            start=ops.shape_to_tensor([k_dim.shape[0]])[0],
+            stop=ops.shape_to_tensor([k_end.shape[0]])[0],
+            out_dim=1,
+            dtype=DType.int64,
+            device=gpu,
+        )[0]
+        indices = ops.range(
+            start=0,
+            stop=ops.shape_to_tensor([rows.shape[0]])[0],
+            out_dim=rows.shape[0],
+            dtype=DType.int64,
+            device=gpu,
+        )
+        graph.output(indices * k)
+
+    model = session.load(graph)
+    num_rows, k_value = 5, 7
+    (out,) = model.execute(
+        *(
+            Buffer.from_numpy(np.zeros([n], dtype=np.int64)).to(Accelerator())
+            for n in (num_rows, k_value, k_value + 1)
+        )
+    )
+    np.testing.assert_array_equal(
+        out.to(CPU()).to_numpy(), np.arange(num_rows, dtype=np.int64) * k_value
+    )

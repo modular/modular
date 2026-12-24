@@ -1,0 +1,44 @@
+[package]
+name = "engine-host-tier"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+description = "In-process host/disk KV tier for mach over the rust_kv tiered connector."
+
+[dependencies]
+# The tier seam this crate implements (`LeafStore`, `LeafTier`) and, for the
+# layout half, the `FabricLayout` the descriptors are derived from.
+engine-kv = { path = "../engine-kv" }
+# `LeafDeclKind`, the leaf kinds the layout half maps onto the connector's
+# recency policies.
+engine-core = { path = "../engine-core" }
+# `statvfs`, for the free space under the disk level's directory.
+nix = { workspace = true, features = ["fs"] }
+# The host + disk tier itself: pinned-host `JengaBlockPool`, slot-file disk
+# last level, and the copy engine that DMAs against mach's arenas. A path
+# dependency, as for `max-profiler`: the crate dlopens the GPU driver runtime,
+# so nothing here needs a CUDA or ROCm toolkit.
+kv-tier-connector = { path = "../../../../rust_kv/kv-tier-connector" }
+# Logs for the offload directory's claim, reclaim and cleanup, and the
+# rate-limited warning a dropped touch logs.
+tracing.workspace = true
+
+[dev-dependencies]
+# `PageKey`, so the store's test drives the pool's own `LeafTier` end to end.
+page-hash = { path = "../page-hash" }
+
+[build-dependencies]
+engine-build-helper = { path = "../engine-build-helper" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"

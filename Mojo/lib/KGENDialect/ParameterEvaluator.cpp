@@ -216,6 +216,29 @@ bool ParameterEvaluationContext::isMaterializationContext() const {
   return false;
 }
 
+/// Read the default from the IR declaration. A null result means no default;
+/// failure means the index did not name a field.
+FailureOr<TypedAttr> ParameterEvaluationContext::resolveStructFieldDefault(
+    ResolvedStructHandle resolved, size_t index) {
+  auto result = resolved.decl.getFieldDefault(index);
+  if (failed(result))
+    emitMaterializationError("struct field index " + Twine(index) +
+                             " is out of bounds");
+  return result;
+}
+
+/// The IR is already resolved in the base context. Inspect it directly so
+/// this query cannot dispatch to the parser's lazy initializer resolution.
+FailureOr<bool>
+ParameterEvaluationContext::hasStructFieldDefault(ResolvedStructHandle resolved,
+                                                  size_t index) {
+  auto result =
+      ParameterEvaluationContext::resolveStructFieldDefault(resolved, index);
+  if (failed(result))
+    return failure();
+  return static_cast<bool>(*result);
+}
+
 Operation *ParameterEvaluationContext::resolveConformanceForStruct(
     ResolvedStructHandle resolved, TraitSymbolAttr traitSymbol,
     StringAttr /*witnessName*/) {
@@ -572,6 +595,18 @@ Attribute ParameterEvaluator::doReplace(Attribute attr, size_t depth) {
       result = replaceImpl(op.getOperands()[1], depth);
     if (!result)
       return nullptr;
+  } else if (auto chain = dyn_cast<PropositionChainAttr>(attr)) {
+    // Like `cond`, stop at a deciding operand and leave the rest unevaluated.
+    SmallVector<TypedAttr> operands;
+    for (TypedAttr operand : chain.getOperands()) {
+      auto newOperand = cast_if_present<TypedAttr>(replaceImpl(operand, depth));
+      if (!newOperand)
+        return nullptr;
+      if (PropositionChainAttr::isDecidingConstant(chain.getKind(), newOperand))
+        return newOperand;
+      operands.push_back(newOperand);
+    }
+    result = PropositionChainAttr::get(chain.getKind(), operands);
   } else if (auto bindParams = dyn_cast<BindParamsAttr>(attr)) {
     bool changed = false;
     // BindParamsAttr must always be re-created using an Evaluation Context.

@@ -34,7 +34,7 @@ struct ZeroedMmap[*, mut: Bool = False]:
     a syscall that touches few of its pages.
     """
 
-    var _ptr: MutOpaquePointer[MutUntrackedOrigin]
+    var _ptr: MutOpaquePointer[MutUnsafeUntrackedOrigin]
     var _length: Int
 
     comptime _InteriorOrigin[origin: Origin] = origin._get_owned_interior[

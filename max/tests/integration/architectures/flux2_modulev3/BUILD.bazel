@@ -10,9 +10,11 @@ modular_py_test(
     name = "tests",
     srcs = glob(["*.py"]),
     deps = [
+        "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
+        "//max/python/max/nn",
         "//max/python/max/nn:core",
         "//max/python/max/pipelines/architectures",
         "//max/python/max/pipelines/architectures/flux2",

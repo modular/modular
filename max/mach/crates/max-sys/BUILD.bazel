@@ -1,0 +1,66 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_rs//rs:rules_rust_bindgen.bzl", "rust_bindgen")
+load("//bazel:api.bzl", "modular_cc_library")
+load("//bazel/rust:defs.bzl", "rust_library", "rust_test_per_process")
+
+package(default_visibility = ["//max/mach:__subpackages__"])
+
+# Re-export non-bazel sources (Cargo.toml, build.rs, wrapper.h) so the
+# find_unreferenced_files lint still sees them; this subpackage hides them
+# from the parent workspace's exports_files glob.
+exports_files(glob(["**/*"]))
+
+# rust_bindgen needs its header to belong to `cc_lib`.
+modular_cc_library(
+    name = "wrapper",
+    hdrs = ["wrapper.h"],
+    # Headers only: just :bindings depends on this, so the alwayslink
+    # DriverCAPI.cpp stays out of Rust binaries; libmax implements it.
+    deps = [
+        "//Kernels/lib/max_license:AttnDispatch",
+        "//MLRT:Driver/CAPI",
+        "//max/lib/max_license:max.import",
+    ],
+)
+
+# The bindings cargo's build.rs generates, with its bindgen options.
+rust_bindgen(
+    name = "bindings",
+    bindgen_flags = [
+        "--allowlist-function=M_.*",
+        "--allowlist-type=M_.*",
+        "--allowlist-var=M_.*",
+        "--default-enum-style=rust",
+        "--newtype-enum=M_Driver.*",
+        "--with-derive-default",
+        "--no-layout-tests",
+    ],
+    cc_lib = ":wrapper",
+    header = "wrapper.h",
+)
+
+# src/lib.rs `include!`s OUT_DIR/bindings.rs. With :bindings among the srcs,
+# rules_rust lays every source out in one tree, so it sits one directory above
+# src/lib.rs.
+rust_library(
+    name = "max-sys",
+    srcs = [
+        "src/lib.rs",
+        "src/weight_loader.rs",
+        ":bindings",
+    ],
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    rustc_env = {"OUT_DIR": ".."},
+    version = "0.1.0",
+    deps = ["//max/lib/max_license:max.import"] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "max-sys_test",
+    crate = ":max-sys",
+    target_compatible_with = ["@platforms//os:linux"],
+)

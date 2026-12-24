@@ -40,11 +40,7 @@ from max.gpu import (
     global_idx,
     grid_dim,
 )
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from max.gpu.host import DeviceContext
 from std.utils import StaticTuple
 
@@ -185,9 +181,11 @@ def _launch_all_to_all[
         Int64(in_row),
         Int64(out_inner),
         Int32(loc_rank),
-        grid_dim=grid_size,
-        block_dim=BLOCK_SIZE,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=grid_size,
+            block_dim=BLOCK_SIZE,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 

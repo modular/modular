@@ -20,7 +20,7 @@ from typing import ClassVar
 
 from max.pipelines.lib import MAXModelConfig, PipelineConfig
 from max.pipelines.modeling.config_enums import SupportedEncoding
-from transformers import GenerationConfig, PretrainedConfig
+from transformers import GenerationConfig, PreTrainedConfig
 from typing_extensions import Self
 
 from ..lfm3.model_config import CONV, SLIDING_ATTENTION, Lfm3Config
@@ -51,7 +51,7 @@ class Lfm3StackConfig:
     """Whether attention has LFM3's per-head sigmoid output gate."""
 
     @classmethod
-    def from_lfm3(cls, lfm3: PretrainedConfig, *, sliding_window: int) -> Self:
+    def from_lfm3(cls, lfm3: PreTrainedConfig, *, sliding_window: int) -> Self:
         """Builds the stack shape from an LFM3 config and a band width."""
         (rope,) = lfm3.rope_parameters.values()
         return cls(
@@ -77,7 +77,7 @@ class Lfm3AudioEncoderConfig(Lfm3StackConfig):
     conv_channels: int
 
     @classmethod
-    def from_hf(cls, encoder: PretrainedConfig) -> Self:
+    def from_hf(cls, encoder: PreTrainedConfig) -> Self:
         """Builds the encoder config from the checkpoint's encoder config."""
         lfm2 = encoder.text_config
         intermediate = lfm2.intermediate_size
@@ -130,7 +130,7 @@ class Lfm3SpeechConfig:
 
     @classmethod
     def from_hf(
-        cls, hf: PretrainedConfig, generation: GenerationConfig
+        cls, hf: PreTrainedConfig, generation: GenerationConfig
     ) -> Self:
         """Reads the checkpoint's config and its generation config."""
         return cls(
@@ -176,7 +176,7 @@ class Lfm3CodecConfig:
     sample_rate: int
 
     @classmethod
-    def from_hf(cls, codec: PretrainedConfig) -> Self:
+    def from_hf(cls, codec: PreTrainedConfig) -> Self:
         """Builds the codec decoder config from the checkpoint's."""
         # LiquidCodecConfig.lfm_config fixes the stack rather than exporting it.
         decoder = Lfm3StackConfig(
@@ -247,7 +247,7 @@ class Lfm3AudioConfig(Lfm3Config):
         hf = model.huggingface_config
         assert hf is not None
         repo = model.huggingface_model_repo
-        codec = PretrainedConfig.from_pretrained(
+        codec = PreTrainedConfig.from_pretrained(
             repo.repo_id, subfolder=CODEC_SUBFOLDER, revision=repo.revision
         )
         return cls(

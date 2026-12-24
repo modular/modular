@@ -23,7 +23,7 @@ def custom_op_example_py_binary(
         ],
         visibility = ["//visibility:private"],
         testonly = True,
-        **kwargs
+        **kwargs,
     )
 
     # Run each example as a simple non-zero-exit-code test.

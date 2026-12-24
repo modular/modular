@@ -22,6 +22,7 @@
 
 #include "GraphCompiler/MAPDialect/Dialect/MAPOps.h"
 #include "GraphCompiler/MAPDialect/Transforms/MAPTransforms.h"
+#include "GraphCompiler/MODialect/MOTypes.h"
 #include "GraphCompiler/Support/DataflowUtils.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/IRMapping.h"
@@ -131,6 +132,57 @@ void hoistChain(LoadOp loadOp, ArrayRef<IndexTransformOpInterface> chain,
   loadOp.getIndexMutable().assign(outermost.getIndex());
 }
 
+// Whether `load` reads a tensor of one element, the same value at every index.
+bool readsOneElement(LoadOp load) {
+  auto type = dyn_cast<MO::TensorType>(load.getTensor().getType());
+  return type && type.getNumElements() == 1;
+}
+
+// Length of the leading run of `chain` that feeds no index.
+size_t indexFreePrefixLen(ArrayRef<IndexTransformOpInterface> chain) {
+  return llvm::find_if(chain, transitivelyFeedsIndex) - chain.begin();
+}
+
+// Whether a view in `chain` needs a contiguous source over one that isn't.
+bool stacksViewOnNonContiguousView(ArrayRef<IndexTransformOpInterface> chain) {
+  for (size_t n = 0; n < chain.size(); ++n)
+    if (readsNonContiguousSource(chain[n], chain.take_front(n)))
+      return true;
+  return false;
+}
+
+// Hoists the views a one-element tensor is read through as one broadcast to
+// the shape the chain's outermost op addresses. Any chain of views reads that
+// one element, so this replaces a reshape over a broadcast, which would need a
+// contiguous source:
+//
+//   load %t[broadcast(reshape(%i))]  =>  %v = broadcast.stride(%t)
+//                                        load %v[%i]
+//
+// Returns false, hoisting nothing, when `%t` has more dims than that shape.
+bool hoistOneElementChain(LoadOp loadOp,
+                          ArrayRef<IndexTransformOpInterface> chain,
+                          OpBuilder &builder, CapturingFusionClosure closure,
+                          const IRMapping &outerValues) {
+  IndexTransformOpInterface outermost = chain.back();
+  MOSH::ShapeAttr shape = outermost.getSignature().getOut();
+  Value outerTensor = outerValues.lookupOrDefault(loadOp.getTensor());
+  auto inputTy = M::MO::castFromTensorLike(outerTensor.getType());
+  if (inputTy.getShape().getRank() > shape.getRank())
+    return false;
+
+  MLIRContext *ctx = loadOp.getContext();
+  auto spec = BroadcastSpecAttr::get(
+      ctx, ViewSignatureAttr::get(ctx, inputTy.getShape(), shape));
+  Value view = BroadcastStrideOp::create(
+      builder, loadOp.getLoc(),
+      M::MO::TensorType::get(shape, inputTy.getElementType()), spec,
+      outerTensor);
+  loadOp.getTensorMutable().assign(closure.addCapture(view));
+  loadOp.getIndexMutable().assign(outermost.getIndex());
+  return true;
+}
+
 void loopInvariantViewMotionInClosure(CapturingFusionClosure closure) {
   Region &body = closure.getBody();
   OpBuilder builder(closure.getOperation());
@@ -148,6 +200,11 @@ void loopInvariantViewMotionInClosure(CapturingFusionClosure closure) {
   for (LoadOp loadOp : loads) {
     SmallVector<IndexTransformOpInterface> chain =
         collectIndexTransformChain(loadOp.getIndex());
+    ArrayRef<IndexTransformOpInterface> indexFree =
+        ArrayRef(chain).take_front(indexFreePrefixLen(chain));
+    if (readsOneElement(loadOp) && stacksViewOnNonContiguousView(indexFree) &&
+        hoistOneElementChain(loadOp, indexFree, builder, closure, outerValues))
+      continue;
     size_t prefix = hoistablePrefixLen(chain);
     if (prefix == 0)
       continue;

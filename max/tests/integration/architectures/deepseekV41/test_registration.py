@@ -30,10 +30,13 @@ from max.dtype import DType
 from max.graph import DeviceRef, TensorType
 from max.graph.weights import WeightsFormat
 from max.nn.kv_cache import KVCacheInputsPerDevice
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.deepseekV41 import registration
 from max.pipelines.architectures.deepseekV41.arch import (
     deepseekV41_arch,
+)
+from max.pipelines.architectures.deepseekV41.deepseekV41 import (
+    _check_served_taps,
 )
 from max.pipelines.architectures.deepseekV41.interface import (
     V41Config,
@@ -57,11 +60,15 @@ from max.pipelines.architectures.deepseekV41.weight_adapters import (
 )
 from max.pipelines.context import TextContext
 from max.pipelines.context.tokens import TokenBuffer
-from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
+from max.pipelines.lib.interfaces.arch_config import (
+    ModelOutputConfig,
+    check_taps,
+)
 from max.pipelines.lib.interfaces.batch_processor import BatchProcessorRuntime
+from max.pipelines.lib.module_registration import finalize_config
 from max.pipelines.lib.role_contracts import DecoderInputs
 from max.pipelines.lib.weight_transform import WeightTransform
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 def _config(
@@ -164,6 +171,35 @@ def test_finalization_consumes_adapter_sidecars_after_pinning(
     assert finalized.token_map is token_map
 
 
+def test_the_load_serves_no_tap_form_the_tail_returns_no_rows_for() -> None:
+    """The tail builds LAST and normalized all rows only."""
+    served = (
+        TapSpec((-1,), rows=LogitRows.LAST),
+        TapSpec((-1,), final_norm=True, rows=LogitRows.ALL),
+    )
+    _check_served_taps(served)
+    unserved = (
+        TapSpec((-1,), rows=LogitRows.VERIFY),
+        TapSpec((-1,), rows=LogitRows.ALL),
+        TapSpec((-1,), rows=LogitRows.LAST, per_device=True),
+    )
+    for tap in unserved:
+        with pytest.raises(ValueError):
+            _check_served_taps((tap,))
+
+
+def test_the_config_refuses_a_tap_over_an_inner_layer() -> None:
+    config = _config()
+    check_taps(type(config), (TapSpec((-1,)),))
+    with pytest.raises(ValueError, match="captures only the final"):
+        finalize_config(
+            config,
+            NonCallableMock(),
+            {},
+            ModelOutputConfig(taps=(TapSpec((1,)),)),
+        )
+
+
 def test_composed_batching_binds_providers_and_keeps_the_dspark_extras_view() -> (
     None
 ):
@@ -175,7 +211,7 @@ def test_composed_batching_binds_providers_and_keeps_the_dspark_extras_view() ->
     runtime = BatchProcessorRuntime(
         pipeline_config=config.pipeline_config,
         devices=[CPU()],
-        return_logits=ReturnLogits.LAST_TOKEN,
+        logit_row_kind=LogitRows.LAST,
         max_batch_size=4,
         max_seq_len=128,
         max_batch_input_tokens=16,
@@ -219,7 +255,7 @@ def test_state_store_bounds_merged_verify_rows(
     runtime = BatchProcessorRuntime(
         pipeline_config=config.pipeline_config,
         devices=[CPU()],
-        return_logits=ReturnLogits.LAST_TOKEN,
+        logit_row_kind=LogitRows.LAST,
         max_batch_size=4,
         max_seq_len=128,
         max_batch_input_tokens=16,
@@ -245,12 +281,12 @@ def test_composition_keeps_trunk_heads_separate_from_adapter_verify_outputs() ->
     None
 ):
     config = _config()
-    config.return_logits = ReturnLogits.VARIABLE
-    config.return_hidden_states = ReturnHiddenStates.SELECTED_LAYERS
+    config.logit_row_kind = LogitRows.VERIFY
+    config.taps = (TapSpec((2,), rows=LogitRows.ALL),)
     context: Any = SimpleNamespace(target_layer_ids=[])
     composed = config.apply_model_load_context(context)
-    assert composed.return_logits == ReturnLogits.LAST_TOKEN
-    assert composed.return_hidden_states == ReturnHiddenStates.NONE
+    assert composed.logit_row_kind is LogitRows.LAST
+    assert composed.taps == ()
     assert composed.dspark_trailing_inputs
 
 
@@ -377,7 +413,7 @@ def test_only_an_artifact_export_loads_raw_weights_and_artifact_inputs(
     so a bare export declares the inputs Mach's bare contract checks.
     """
     adapter = deepseekV41_arch.checkpoint_adapters(
-        PretrainedConfig(), artifact_export=artifact_export
+        PreTrainedConfig(), artifact_export=artifact_export
     )[WeightsFormat.safetensors]
     if artifact_export:
         assert isinstance(adapter, WeightTransform)

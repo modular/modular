@@ -22,21 +22,13 @@ from max.gpu.host import (
     LaunchAttribute,
     NearComputeGeneralPurposeScratchpadExecutionConfig,
 )
-from max.gpu.host import _DumpPath
-from max.gpu.host._dump import _dump_requested, _KernelDumps
 from max.gpu.host.nvidia import LaunchAttributeHolderExecutionConfig
 from max.gpu.host.nvidia.launch_config import (
     _CLUSTER_DIM_ATTRIBUTE_ERROR,
     _holds_cluster_dim_attribute,
 )
 from ..status import STATUS_INVALID_ARG, STATUS_UNSUPPORTED, HALError
-from . import (
-    AsmDumpableExecutionConfig,
-    ConstantMemoryMappingExecutionConfig,
-    LlvmDumpableExecutionConfig,
-    PtxasInfoExecutionConfig,
-    VendorIRDumpableExecutionConfig,
-)
+from . import ConstantMemoryMappingExecutionConfig
 
 
 # ===-----------------------------------------------------------------------===#
@@ -49,12 +41,7 @@ struct GPUExecutionConfiguration[
     has_cluster_dim: Bool = False,
     has_launch_attributes: Bool = False,
     has_constant_memory: Bool = False,
-    has_asm: Bool = False,
-    has_vendor_ir: Bool = False,
-    has_ptxas_info: Bool = False,
-    dumps: _KernelDumps = _KernelDumps(),
 ](
-    AsmDumpableExecutionConfig where has_asm,
     BlockExecutionConfig,
     ClusterExecutionConfig where has_cluster_dim,
     ConstantMemoryMappingExecutionConfig where has_constant_memory,
@@ -62,11 +49,8 @@ struct GPUExecutionConfiguration[
     ExecutionConfig,
     GridBlockExecutionConfig,
     LaunchAttributeHolderExecutionConfig where has_launch_attributes,
-    LlvmDumpableExecutionConfig,
     Movable,
     NearComputeGeneralPurposeScratchpadExecutionConfig,
-    PtxasInfoExecutionConfig where has_ptxas_info,
-    VendorIRDumpableExecutionConfig where has_vendor_ir,
 ):
     """Describes the execution configuration of a GPU kernel launch.
 
@@ -84,21 +68,7 @@ struct GPUExecutionConfiguration[
         has_constant_memory: Whether the target supports constant memory
             mappings. If so, the configuration holds them and conforms to
             `ConstantMemoryMappingExecutionConfig`.
-        has_asm: Whether the target has an assembly form to dump.
-        has_vendor_ir: Whether the target has a vendor IR form to dump.
-        has_ptxas_info: Whether the target can print `ptxas -v` resource usage.
-        dumps: Where to dump each form of the kernel, and whether to print
-            `ptxas -v` output.
     """
-
-    comptime asm_dump_path: _DumpPath = Self.dumps.asm
-    """Where to dump the kernel's assembly."""
-    comptime llvm_dump_path: _DumpPath = Self.dumps.llvm
-    """Where to dump the kernel's optimized LLVM IR."""
-    comptime vendor_ir_dump_path: _DumpPath = Self.dumps.vendor_ir
-    """Where to dump the kernel's vendor IR."""
-    comptime ptxas_info_verbose: Bool = Self.dumps.ptxas_info_verbose
-    """Whether to print `ptxas -v` resource usage."""
 
     # ===-------------------------------------------------------------------===#
     # Fields
@@ -127,15 +97,6 @@ struct GPUExecutionConfiguration[
         var shared_mem_bytes: Int = 0,
     ):
         """The 'all members' constructor with reasonable defaults set."""
-        comptime assert (
-            Self.has_asm or not _dump_requested[Self.dumps.asm]()
-        ), "an assembly dump needs a configuration with `has_asm`"
-        comptime assert (
-            Self.has_vendor_ir or not _dump_requested[Self.dumps.vendor_ir]()
-        ), "a vendor IR dump needs a configuration with `has_vendor_ir`"
-        comptime assert (
-            Self.has_ptxas_info or not Self.dumps.ptxas_info_verbose
-        ), "`ptxas -v` output needs a configuration with `has_ptxas_info`"
         self.grid_dim = grid_dim
         self.block_dim = block_dim
         comptime if Self.has_cluster_dim:
@@ -367,6 +328,26 @@ struct GPUExecutionConfiguration[
 # ===-----------------------------------------------------------------------===#
 
 
+def _check_launch_dims(dim: Dim, name: StaticString) raises HALError:
+    # Drivers take launch dims as 32-bit values, so a larger one would be
+    # truncated.
+    _check_launch_dim(dim.x(), name, "x")
+    _check_launch_dim(dim.y(), name, "y")
+    _check_launch_dim(dim.z(), name, "z")
+
+
+def _check_launch_dim(
+    value: Int, name: StaticString, axis: StaticString
+) raises HALError:
+    if value <= 0 or value > Int(Int32.max):
+        raise HALError(
+            STATUS_INVALID_ARG,
+            message=String(
+                name, ".", axis, " must be in [1, Int32.max], but it is ", value
+            ),
+        )
+
+
 def _to_gpu_execution_config[
     ExecutionConfigType: GridBlockExecutionConfig,
     attributes_origin: ImmOrigin,
@@ -375,21 +356,15 @@ def _to_gpu_execution_config[
     has_cluster_dim: Bool = False,
     has_launch_attributes: Bool = False,
     has_constant_memory: Bool = False,
-    has_asm: Bool = False,
-    has_vendor_ir: Bool = False,
-    has_ptxas_info: Bool = False,
 ](
     execution_config: ExecutionConfigType,
     attributes: Optional[
         ImmSpan[LaunchAttribute, attributes_origin]
-    ] = Optional[ImmSpan[LaunchAttribute, ImmUntrackedOrigin]](),
+    ] = Optional[ImmSpan[LaunchAttribute, ImmUnsafeUntrackedOrigin]](),
 ) raises HALError -> GPUExecutionConfiguration[
     has_cluster_dim=has_cluster_dim,
     has_launch_attributes=has_launch_attributes,
     has_constant_memory=has_constant_memory,
-    has_asm=has_asm,
-    has_vendor_ir=has_vendor_ir,
-    has_ptxas_info=has_ptxas_info,
 ]:
     """Converts a generic execution config to a concrete GPU config.
 
@@ -405,32 +380,16 @@ def _to_gpu_execution_config[
         `execution_config`, and the caller's attributes followed by its own.
 
     Raises:
-        If the config holds a cluster dimension launch attribute, or the
-        launch has attributes and the result can't hold them.
+        If a grid or block dimension is outside `[1, Int32.max]`, the
+        near-compute scratchpad usage is outside `[0, UInt32.max]`, the config
+        holds a cluster dimension launch attribute, or the launch has
+        attributes and the result can't hold them.
     """
     var grid_dim = execution_config.get_grid_dim()
     var block_dim = execution_config.get_block_dim()
 
-    debug_assert(
-        grid_dim.x() > 0 and grid_dim.y() > 0 and grid_dim.z() > 0,
-        "grid dimensions must be positive",
-    )
-    debug_assert(
-        block_dim.x() > 0 and block_dim.y() > 0 and block_dim.z() > 0,
-        "block dimensions must be positive",
-    )
-    debug_assert(
-        grid_dim.x() <= 0xFFFFFFFF
-        and grid_dim.y() <= 0xFFFFFFFF
-        and grid_dim.z() <= 0xFFFFFFFF,
-        "grid dimensions must fit in 32 bits",
-    )
-    debug_assert(
-        block_dim.x() <= 0xFFFFFFFF
-        and block_dim.y() <= 0xFFFFFFFF
-        and block_dim.z() <= 0xFFFFFFFF,
-        "block dimensions must fit in 32 bits",
-    )
+    _check_launch_dims(grid_dim, "grid_dim")
+    _check_launch_dims(block_dim, "block_dim")
 
     var near_compute_scratchpad_usage: Int = 0
     comptime if conforms_to(
@@ -441,10 +400,21 @@ def _to_gpu_execution_config[
             execution_config.get_near_compute_scratchpad_usage()
         )
 
-    debug_assert(
-        near_compute_scratchpad_usage <= 0xFFFFFFFF,
-        "near compute scratchpad usage must fit in 32 bits",
-    )
+    # Drivers take the scratchpad usage as a 32-bit value too.
+    if (
+        near_compute_scratchpad_usage < 0
+        or near_compute_scratchpad_usage > Int(UInt32.max)
+    ):
+        raise HALError(
+            STATUS_INVALID_ARG,
+            message=String(
+                (
+                    "near-compute scratchpad usage must be in [0, UInt32.max],"
+                    " but it is "
+                ),
+                near_compute_scratchpad_usage,
+            ),
+        )
 
     # Attributes the config carries are appended to the caller's. A
     # 1x1x1 cluster, the vendor configurations' default, emits no
@@ -484,9 +454,6 @@ def _to_gpu_execution_config[
         has_cluster_dim=has_cluster_dim,
         has_launch_attributes=has_launch_attributes,
         has_constant_memory=has_constant_memory,
-        has_asm=has_asm,
-        has_vendor_ir=has_vendor_ir,
-        has_ptxas_info=has_ptxas_info,
     ](
         grid_dim=grid_dim,
         block_dim=block_dim,

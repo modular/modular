@@ -36,7 +36,7 @@ from max.dtype import DType
 from max.functional import collective_ops
 from max.graph import DeviceRef, TensorValue
 from max.nn import _graph_ops as kernels
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.nemotron_h_modulev3.layers.attention import (
     NemotronHAttention,
 )
@@ -87,12 +87,21 @@ MIB = 1024**2
 Scheme = Callable[[NemotronHConfig], NemotronHQuantScheme]
 
 
-def _trace(model: NemotronH, config: NemotronHConfig) -> None:
-    """Traces ``model`` as serving registers it, on its named inputs."""
-    _DecoderGraph(model).trace(
+def _trace(
+    model: NemotronH,
+    config: NemotronHConfig,
+    derived_rows: LogitRows | None = None,
+) -> None:
+    """Traces ``model`` as serving registers it, on its named inputs.
+
+    Without ``derived_rows`` the graph takes the head's rows as an input.
+    """
+    _DecoderGraph(model, derived_rows=derived_rows).trace(
         decoder_input_types(
             config.kv_params,
             config.devices[0],
+            logit_rows=True,
+            derived_rows=derived_rows,
             input_layout=NemotronH.input_layout,
         )
     )
@@ -218,6 +227,7 @@ def _trace_on_devices(
     n: int,
     dims: dict[str, int] = TINY,
     scheme: Scheme | None = None,
+    derived_rows: LogitRows | None = None,
 ) -> tuple[list[DType], int, list[str]]:
     """Traces the tiny model at TP=``n`` on a CPU mesh.
 
@@ -229,6 +239,7 @@ def _trace_on_devices(
         n: The number of devices.
         dims: The tiny model's dimensions.
         scheme: Makes the model's quantization from its config.
+        derived_rows: The rows the graph builds itself, instead of taking.
 
     Returns:
         The dtypes broadcast to the other devices, the allreduce count, and
@@ -258,7 +269,7 @@ def _trace_on_devices(
         auto_reshard(mode="raise"),
     ):
         warnings.simplefilter("always")
-        _trace(model, config)
+        _trace(model, config, derived_rows)
     peer_copies = [
         str(m.message) for m in moves if "cross_mesh_transfer" in str(m.message)
     ]
@@ -275,12 +286,25 @@ def test_inputs_reach_the_other_devices_by_collective(
     """Device graph capture records each device's stream on its own.
 
     A peer copy of the inputs makes one device's stream wait on another's,
-    which invalidates the capture, so the tokens and row offsets reach the
-    other devices through the broadcast collective, and nothing else does:
-    every device routes its own bit-identical replica of the router input, so
-    the MoE layer's expert ids and weights cost no broadcast at any width.
+    which invalidates the capture, so the tokens, row offsets and the head's
+    rows reach the other devices through the broadcast collective: every
+    device routes its own bit-identical replica of the router input, so the
+    MoE layer's expert ids and weights cost no broadcast at any width. The
+    rows here are uploaded, so they are broadcast too.
     """
     broadcast, _, _ = _trace_on_devices(monkeypatch, n, WIDE)
+    assert broadcast == [DType.int64, DType.uint32, DType.int32]
+
+
+@pytest.mark.parametrize("n", [2, 4, 8])
+def test_derived_last_rows_add_no_broadcast(
+    monkeypatch: pytest.MonkeyPatch, n: int
+) -> None:
+    """A graph that builds its own last rows broadcasts only tokens and
+    offsets: each device derives the rows from the offsets it holds."""
+    broadcast, _, _ = _trace_on_devices(
+        monkeypatch, n, WIDE, derived_rows=LogitRows.LAST
+    )
     assert broadcast == [DType.int64, DType.uint32]
 
 
@@ -731,6 +755,6 @@ def test_nvfp4_experts_split_between_blocks(
 
 def test_per_device_hidden_states_are_refused() -> None:
     config = model_config(TINY_LAYERS, TINY)
-    config.return_hidden_states = ReturnHiddenStates.LAST_PER_DEVICE
+    config.taps = (TapSpec((0,), per_device=True),)
     with pytest.raises(ValueError, match="per-device hidden states"):
         _model(config)
