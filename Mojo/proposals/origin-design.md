@@ -198,6 +198,29 @@ By contrast, a plain `mut a: MemExample` argument gets a fixed-mutability
 origin (`mut a`) without the extra `Bool` — mutability is known from the
 argument convention, not inferred.
 
+### Access through a `ref` with parametric mutability
+
+A `ref` whose origin has parametric mutability can bind to either a mutable or
+an immutable origin. The callee can read through the reference but cannot
+write through it, even in a `comptime if` branch that tests the origin's
+mutability. Callers therefore treat the argument as a read-only borrow: the
+direct access permits other reads of the same storage and does not invalidate
+references derived from it.
+
+This rule applies to the referent, not to memory reached through nested
+origins carried by the value. Those origins have their own access rules and
+may still permit mutation. If the signature instead specifies a `ref` whose
+origin is statically known to be mutable, the callee can write through it and
+the caller checks it as a mutable argument.
+
+Allowing writes only in specializations with mutable origins is possible in
+principle, but makes generic APIs harder to use. The same read-only-looking
+call could require exclusive access or invalidate live references merely
+because the caller passed a mutable origin. Callers would need to reason
+about the specialization or force an immutable borrow to avoid those
+effects. The design keeps the direct access read-only for either binding
+and requires a statically mutable reference when the callee needs to write.
+
 ## Origin attribute algebra
 
 Origin *values* are compile-time `TypedAttr`s typed as `!lit.origin<mut>`. They
