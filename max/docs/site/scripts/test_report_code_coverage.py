@@ -15,8 +15,12 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
+import shutil
+import subprocess
 import sys
+import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
 from types import ModuleType
@@ -640,3 +644,152 @@ def test_main_warns_about_files_missing_from_test_map(
     err = capsys.readouterr().err
     assert "1 docs code files are not in the test map" in err
     assert "max/docs/site/code/develop/page/unused.py" in err
+
+
+_CODE_A = "max/docs/site/code/develop/page/a.py"
+_PAGE = "max/docs/site/docs/develop/page.mdx"
+
+
+def _base_and_head(tmp_path: Path) -> tuple[Path, Path]:
+    base, head = tmp_path / "base", tmp_path / "head"
+    _write_tree(base)
+    _write_tree(head)
+    return base, head
+
+
+def test_compare_flags_code_change(cov: ModuleType, tmp_path: Path) -> None:
+    base, head = _base_and_head(tmp_path)
+    (head / _CODE_A).write_text(
+        "# DOC: develop/page.mdx\nalpha = 1\nbeta = 2\nchanged = 3\n"
+    )
+    drifts = cov.compare_pages(
+        cov.match_pages(base), cov.match_pages(head), [_CODE_A]
+    )
+    assert len(drifts) == 1
+    drift = drifts[0]
+    assert drift.page == "develop/page.mdx"
+    assert drift.line == 3
+    assert (drift.base_level, drift.head_level) == (2, 1)
+    assert drift.base_source == _CODE_A
+
+    assert (
+        cov.compare_pages(cov.match_pages(base), cov.match_pages(head), [])
+        == []
+    )
+
+
+def test_compare_flags_edited_snippet(cov: ModuleType, tmp_path: Path) -> None:
+    base, head = _base_and_head(tmp_path)
+    (head / _PAGE).write_text(
+        "# Page\n\nNew intro.\n\n```python\n"
+        "alpha = 1\nsomething = 2\nelse_ = 3\nentirely = 4\n```\n\n"
+        "```python\nprint(1)\n```\n\n"
+        "```python\nbrand = 1\nnew = 2\nblock = 3\nhere = 4\n```\n"
+    )
+    drifts = cov.compare_pages(
+        cov.match_pages(base), cov.match_pages(head), [_PAGE]
+    )
+    assert [(d.line, d.base_level, d.head_level) for d in drifts] == [(5, 2, 0)]
+    assert drifts[0].head_source is None
+
+
+def test_unused_changed_sources(cov: ModuleType, tmp_path: Path) -> None:
+    _write_tree(tmp_path)
+    unused = "max/docs/site/code/develop/page/unused.py"
+    head = cov.match_pages(tmp_path)
+    assert cov.unused_changed_sources(
+        tmp_path, head, [_CODE_A, unused, "max/docs/site/code/gone.py"]
+    ) == [unused]
+
+
+def test_render_drift_markdown(cov: ModuleType) -> None:
+    clean = cov.DriftReport(
+        base_ref="origin/main", changed_files=[], drifts=[], unused_sources=[]
+    )
+    assert "No drift: this change touches no" in cov.render_drift_markdown(
+        clean
+    )
+    checked = cov.DriftReport(
+        base_ref="origin/main",
+        changed_files=[_CODE_A],
+        drifts=[],
+        unused_sources=[],
+        checked_pages=["develop/page.mdx"],
+    )
+    text = cov.render_drift_markdown(checked)
+    assert "No drift: every code block on the 1 page below" in text
+    assert "1 changed docs file, 1 page checked" in text
+    assert "- `develop/page.mdx`" in text
+    assert f"- `{_CODE_A}`" in text
+
+    report = cov.DriftReport(
+        base_ref="origin/main",
+        changed_files=[_CODE_A],
+        drifts=[
+            cov.Drift(
+                page="develop/page.mdx",
+                line=3,
+                language="python",
+                base_source=_CODE_A,
+                head_source=_CODE_A,
+                base_ratio=1.0,
+                head_ratio=0.75,
+                base_level=2,
+                head_level=1,
+            )
+        ],
+        unused_sources=["max/docs/site/code/x.py"],
+    )
+    text = cov.render_drift_markdown(report)
+    assert "This change makes 1 code block on" in text
+    assert (
+        f"- `develop/page.mdx` line 3 (python): went from a full match (100% "
+        f"of lines found) in `{_CODE_A}` to a partial match (75% of lines "
+        "found)\n" in text
+    )
+    assert "no `# DOC:` header" in text
+    assert "- `max/docs/site/code/x.py`" in text
+
+
+def test_extract_files_skips_unsafe_paths(
+    cov: ModuleType, tmp_path: Path
+) -> None:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        for name in ["max/docs/a.md", "../escape.md"]:
+            info = tarfile.TarInfo(name)
+            info.size = 2
+            tar.addfile(info, io.BytesIO(b"hi"))
+    root = tmp_path / "root"
+    cov._extract_files(buffer.getvalue(), root)
+    assert (root / "max" / "docs" / "a.md").read_text() == "hi"
+    assert not (tmp_path / "escape.md").exists()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_main_compare_base(
+    cov: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_tree(tmp_path)
+
+    def git(*args: str) -> None:
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    args = ["--repo-root", str(tmp_path), "--compare-base", "HEAD"]
+    assert cov.main(args) == 0
+    assert "No drift: this change touches no" in capsys.readouterr().out
+
+    (tmp_path / _CODE_A).write_text("# DOC: develop/page.mdx\nalpha = 1\n")
+    assert cov.main(args) == 1
+    assert "went from a full match" in capsys.readouterr().out
+
+    assert cov.main([*args[:-1], "no-such-ref"]) == 2
+    assert "names no commit" in capsys.readouterr().err
