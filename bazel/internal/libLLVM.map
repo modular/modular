@@ -1,4 +1,4 @@
-# Exports of libLLVM and libLLVMSupport on Linux, linked with --version-script.
+# Exports of libLLVM, libLLVMSupport, and libclangBasic.
 #
 # Without a version, another LLVM in the same process (ROCm 10.1 comgr links
 # libLLVM.so.24.0git, symbols versioned LLVM_24.0) binds its versioned

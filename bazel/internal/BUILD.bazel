@@ -511,6 +511,25 @@ cc_shared_library(
     ],
 )
 
+sh_test(
+    name = "llvm_symbol_versions_test",
+    size = "small",
+    srcs = ["llvm_symbol_versions_test.sh"],
+    args = [
+        "$(rootpath @llvm-project//llvm:llvm-readelf)",
+        "$(rootpath @llvm-project//llvm:LLVM)",
+        "$(rootpath :LLVMSupport)",
+        "$(rootpath @llvm-project//clang:clangBasic)",
+    ],
+    data = [
+        ":LLVMSupport",
+        "@llvm-project//clang:clangBasic",
+        "@llvm-project//llvm:LLVM",
+        "@llvm-project//llvm:llvm-readelf",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
 # MLIR as a single shared library, like CMake's libMLIR (MLIR_LINK_MLIR_DYLIB),
 # so a process that loads several shared libraries built on MLIR has one copy
 # of its process-wide state. Linked against libLLVM under
