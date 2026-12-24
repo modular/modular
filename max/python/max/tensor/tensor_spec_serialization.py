@@ -64,7 +64,13 @@ def _device_to_json(device: Device) -> dict[str, ArtifactType]:
 
 def _placement_to_json(placement: Placement) -> dict[str, ArtifactType]:
     if isinstance(placement, Sharded):
-        return {"type": "sharded", "axis": placement.axis}
+        fields: dict[str, ArtifactType] = {
+            "type": "sharded",
+            "axis": placement.axis,
+        }
+        if placement.block > 1:
+            fields["block"] = placement.block
+        return fields
     for name, kind in _PLACEMENTS.items():
         if type(placement) is kind:
             return {"type": name}
@@ -175,7 +181,9 @@ def _placement_from_json(value: ArtifactType) -> Placement:
     fields = expect(value, dict)
     name = expect(fields["type"], str)
     if name == "sharded":
-        return Sharded(expect(fields["axis"], int))
+        return Sharded(
+            expect(fields["axis"], int), expect(fields.get("block", 1), int)
+        )
     if name not in _PLACEMENTS:
         raise ValueError(f"unknown placement {name!r}")
     return _PLACEMENTS[name]()

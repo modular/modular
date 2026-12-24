@@ -25,8 +25,10 @@ from max.tensor.sharding import (
     Sharded,
 )
 from max.tensor.sharding.placements import (
+    ShardingError,
     even_shard_sizes,
     local_shard_shape_from_global,
+    shard_sizes,
 )
 
 
@@ -59,6 +61,23 @@ class TestEvenShardSizes:
         assert even_shard_sizes(8, 1) == [8]
 
 
+class TestShardSizes:
+    def test_block_of_one_is_balanced(self) -> None:
+        assert shard_sizes(10, 4) == even_shard_sizes(10, 4)
+
+    def test_boundaries_fall_on_blocks(self) -> None:
+        assert shard_sizes(2880, 4, 32) == [736, 736, 704, 704]
+
+    def test_partial_last_block_goes_to_the_last_piece(self) -> None:
+        assert shard_sizes(2880, 4, 128) == [768, 768, 768, 576]
+
+    def test_fewer_blocks_than_shards_leaves_empty_pieces(self) -> None:
+        assert shard_sizes(64, 4, 32) == [32, 32, 0, 0]
+
+    def test_minus_one_preserved(self) -> None:
+        assert shard_sizes(-1, 2, 32) == [-1, -1]
+
+
 # ═════════════════════════════════════════════════════════════════════════
 #  local_shard_shape_from_global
 # ═════════════════════════════════════════════════════════════════════════
@@ -84,6 +103,41 @@ class TestLocalShardShapeFromGlobal:
         assert int(shapes[1][0]) == 3
         assert int(shapes[2][0]) == 2
         assert int(shapes[3][0]) == 2
+
+    def test_block_aligned_1d(self) -> None:
+        mesh = mesh_1d(4)
+        shapes = local_shard_shape_from_global(
+            Shape([4, 2880]), mesh, [Sharded(1, block=32)]
+        )
+        assert [int(s[1]) for s in shapes] == [736, 736, 704, 704]
+
+    def test_block_aligned_symbolic_raises(self) -> None:
+        mesh = mesh_1d(2)
+        with pytest.raises(ShardingError, match="needs a static extent"):
+            local_shard_shape_from_global(
+                Shape([SymbolicDim("n")]), mesh, [Sharded(0, block=32)]
+            )
+
+    def test_block_of_a_one_device_mesh_axis_does_not_count(self) -> None:
+        mesh = mesh_2d(1, 4)
+        shapes = local_shard_shape_from_global(
+            Shape([10]), mesh, [Sharded(0), Sharded(0, block=2)]
+        )
+        assert [int(s[0]) for s in shapes] == [4, 2, 2, 2]
+
+    def test_block_of_a_one_device_mesh_axis_takes_a_symbolic_dim(self) -> None:
+        mesh = mesh_1d(1)
+        shape = Shape([SymbolicDim("n")])
+        assert local_shard_shape_from_global(
+            shape, mesh, [Sharded(0, block=32)]
+        ) == local_shard_shape_from_global(shape, mesh, [Sharded(0)])
+
+    def test_two_blocks_on_one_axis_raise(self) -> None:
+        mesh = mesh_2d(2, 2)
+        with pytest.raises(ValueError, match="different blocks"):
+            local_shard_shape_from_global(
+                Shape([18]), mesh, [Sharded(0), Sharded(0, block=4)]
+            )
 
     def test_replicated(self) -> None:
         mesh = mesh_1d(4)

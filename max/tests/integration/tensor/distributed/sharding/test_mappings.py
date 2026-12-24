@@ -177,6 +177,33 @@ class TestNamedMapping:
         ns = NamedMapping(mesh, ("tp", None), unreduced=("dp",))
         assert ns.placements == (Partial(), Sharded(0))
 
+    def test_blocks_set_the_sharded_block(self) -> None:
+        mesh = mesh_2d(2, 4)
+        ns = NamedMapping(mesh, (None, "tp"), blocks={1: 32})
+        assert [p.block for p in ns.placements if isinstance(p, Sharded)] == [
+            32
+        ]
+
+    def test_resolve_keeps_blocks(self) -> None:
+        ns = NamedMapping(mesh_1d(2), (None, "tp"), blocks={1: 32})
+        (placement,) = ns._resolve(mesh_1d(4)).placements
+        assert isinstance(placement, Sharded)
+        assert placement.block == 32
+
+    def test_resolve_applies_the_block_of_an_axis_the_mesh_lacked(self) -> None:
+        ns = NamedMapping(mesh_1d(2, "dp"), (None, "tp"), blocks={1: 32})
+        assert ns.placements == (Replicated(),)
+        (placement,) = ns._resolve(mesh_1d(4)).placements
+        assert isinstance(placement, Sharded)
+        assert placement.block == 32
+
+    @pytest.mark.parametrize("dim", [0, 2, -1])
+    def test_blocks_reject_a_dim_the_spec_does_not_shard(
+        self, dim: int
+    ) -> None:
+        with pytest.raises(ValueError, match="does not shard"):
+            NamedMapping(mesh_1d(4), (None, "tp"), blocks={dim: 32})
+
 
 class TestNamedMappingRepr:
     """``NamedMapping.__repr__`` renders placements in spec form."""
@@ -187,6 +214,10 @@ class TestNamedMappingRepr:
         r = repr(ns)
         assert "NamedMapping" in r
         assert "'dp'" in r and "'tp'" in r
+
+    def test_renders_blocks(self) -> None:
+        ns = NamedMapping(mesh_1d(4), (None, "tp"), blocks={1: 32})
+        assert "blocks={1: 32}" in repr(ns)
 
     def test_renders_unreduced(self) -> None:
         mesh = mesh_2d(2, 4)

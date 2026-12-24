@@ -55,6 +55,7 @@ from max.functional import (
     allgather_rms_norm,
     allreduce_sum,
     collective_ops,
+    lazy,
     reduce_scatter,
     reduce_scatter_rms_norm,
     transfer_to,
@@ -70,6 +71,7 @@ from max.tensor.sharding import (
     Sharded,
     ShardingError,
     TensorLayout,
+    Unknown,
 )
 from max.tensor.sharding.placements import local_shard_shape_from_global
 
@@ -547,6 +549,244 @@ class CollectivesTests:
                 Tensor(np.ones((1, 8), dtype=np.float32)),
                 DeviceMapping(self.MESH_1D, (Sharded(0),)),
             )
+
+    # ─── block-aligned splits ────────────────────────────────────
+
+    # 10 rows on 2-row blocks over 4 devices: 5 blocks split 2, 1, 1, 1.
+    _BLOCK_BOUNDS = ((0, 4), (4, 6), (6, 8), (8, 10))
+
+    def _assert_block_shards(self, result: Tensor, full: np.ndarray) -> None:
+        assert result.placements == (Sharded(0),)
+        for shard, (lo, hi) in zip(
+            result.local_shards, self._BLOCK_BOUNDS, strict=True
+        ):
+            np.testing.assert_allclose(shard.to_numpy(), full[lo:hi], rtol=1e-5)
+
+    def test_scatter_splits_on_blocks(self) -> None:
+        a = np.arange(40, dtype=np.float32).reshape(10, 4)
+        result = transfer_to(
+            Tensor(a), DeviceMapping(self.MESH_1D, (Sharded(0, block=2),))
+        )
+        self._assert_block_shards(result, a)
+
+    def test_replicated_splits_on_blocks(self) -> None:
+        a = np.arange(40, dtype=np.float32).reshape(10, 4)
+        t = transfer_to(Tensor(a), DeviceMapping(self.MESH_1D, (Replicated(),)))
+        result = transfer_to(
+            t, DeviceMapping(self.MESH_1D, (Sharded(0, block=2),))
+        )
+        self._assert_block_shards(result, a)
+
+    def test_partial_to_blocks_reduces_then_splits(self) -> None:
+        """The reduce-scatter kernel only makes balanced shards, so a
+        block-aligned target all-reduces and splits locally instead."""
+        a = np.arange(40, dtype=np.float32).reshape(10, 4)
+        t = self.partial_fn(a, self.MESH_1D, (Partial(),))
+        with _collectives_called() as names:
+            result = transfer_to(
+                t, DeviceMapping(self.MESH_1D, (Sharded(0, block=2),))
+            )
+        assert names == ["allreduce_sum"]
+        self._assert_block_shards(result, a * self.MESH_1D.num_devices)
+
+    def test_partial_does_not_reduce_scatter_a_split_axis_onto_blocks(
+        self,
+    ) -> None:
+        """A reduce-scatter would cut each 4-row shard into 2 and 2 rows,
+        which are on no 4-row block."""
+        mesh = self.MESH_2D
+        with lazy():
+            t = Tensor.from_shard_values(
+                [
+                    Tensor(np.ones((4, 4), dtype=np.float32)).to(device)
+                    for device in mesh.devices
+                ],
+                DeviceMapping(mesh, (Sharded(0), Partial())),
+            )
+            target = DeviceMapping(
+                mesh, (Sharded(0, block=4), Sharded(0, block=4))
+            )
+            with pytest.raises(NotImplementedError, match="further"):
+                transfer_to(t, target)
+
+    def test_scatter_rejects_two_blocks_on_one_axis(self) -> None:
+        with pytest.raises(ValueError, match="different blocks"):
+            transfer_to(
+                Tensor(np.ones((18, 4), dtype=np.float32)),
+                DeviceMapping(self.MESH_2D, (Sharded(0), Sharded(0, block=4))),
+            )
+
+    def test_split_rejects_two_blocks_on_one_axis(self) -> None:
+        with lazy():
+            t = transfer_to(
+                Tensor(np.ones((18, 4), dtype=np.float32)),
+                DeviceMapping(self.MESH_2D, (Replicated(), Replicated())),
+            )
+            with pytest.raises(ValueError, match="different blocks"):
+                transfer_to(
+                    t,
+                    DeviceMapping(
+                        self.MESH_2D, (Sharded(0, block=4), Sharded(0))
+                    ),
+                )
+
+    def test_further_split_rejects_two_blocks_on_one_axis(self) -> None:
+        """The block of the mesh axis that keeps its split counts too."""
+        with lazy():
+            t = transfer_to(
+                Tensor(np.ones((18, 4), dtype=np.float32)),
+                DeviceMapping(self.MESH_2D, (Sharded(0), Replicated())),
+            )
+            with pytest.raises(ValueError, match="different blocks"):
+                transfer_to(
+                    t,
+                    DeviceMapping(
+                        self.MESH_2D, (Sharded(0, block=4), Sharded(0))
+                    ),
+                )
+
+    def test_scatter_and_layout_agree_past_a_one_device_mesh_axis(self) -> None:
+        """A mesh axis of one device splits nothing, so its block does not
+        count, for a tensor and for the layout that describes it."""
+        mesh = DeviceMesh(self.MESH_1D.devices, (1, 4), ("dp", "tp"))
+        mapping = DeviceMapping(mesh, (Sharded(0), Sharded(0, block=2)))
+        with lazy():
+            t = transfer_to(Tensor(np.ones((10, 4), dtype=np.float32)), mapping)
+        layout = TensorLayout(DType.float32, [10, 4], mapping)
+        assert [int(s.shape[0]) for s in t.local_shards] == [4, 2, 2, 2]
+        assert [int(ty.shape[0]) for ty in layout.local_types] == [4, 2, 2, 2]
+
+    def test_transfer_rejects_blocks_a_kept_split_is_not_on(self) -> None:
+        """A balanced split of 10 rows cuts at 3, 6 and 8, and a move to the
+        same placement keeps it, so it cannot be brought onto 2-row blocks."""
+        target = DeviceMapping(self.MESH_1D, (Sharded(0, block=2),))
+        with lazy():
+            t = transfer_to(
+                Tensor(np.ones((10, 4), dtype=np.float32)),
+                DeviceMapping(self.MESH_1D, (Sharded(0),)),
+            )
+            with pytest.raises(NotImplementedError, match="Cannot bring"):
+                transfer_to(t, target)
+
+    def test_transfer_keeps_a_balanced_split_that_is_on_blocks(self) -> None:
+        """The split was made without a block, so only its shard sizes show
+        that it is on 2-row blocks."""
+        target = DeviceMapping(self.MESH_1D, (Sharded(0, block=2),))
+        with lazy():
+            t = transfer_to(
+                Tensor(np.ones((8, 4), dtype=np.float32)),
+                DeviceMapping(self.MESH_1D, (Sharded(0),)),
+            )
+            with _collectives_called() as names:
+                result = transfer_to(t, target)
+        assert names == []
+        assert [int(s.shape[0]) for s in result.local_shards] == [2, 2, 2, 2]
+
+    def test_transfer_keeps_a_split_on_a_multiple_of_the_block(self) -> None:
+        target = DeviceMapping(self.MESH_1D, (Sharded(0, block=2),))
+        with lazy():
+            t = transfer_to(
+                Tensor(np.ones((16, 4), dtype=np.float32)),
+                DeviceMapping(self.MESH_1D, (Sharded(0, block=4),)),
+            )
+            with _collectives_called() as names:
+                result = transfer_to(t, target)
+        assert names == []
+        assert [int(s.shape[0]) for s in result.local_shards] == [4, 4, 4, 4]
+
+    def test_transfer_gives_the_result_the_blocks_of_the_target(self) -> None:
+        """A kept split, a reduce-scatter and an all-to-all make no block
+        split of their own, and a later move splits on the blocks that the
+        tensor names."""
+        mesh = self.MESH_1D
+        smaller = DeviceMesh(mesh.devices[:3], (3,), ("tp",))
+        target = DeviceMapping(mesh, (Sharded(0, block=4),))
+        with lazy():
+            host = Tensor(np.ones((16, 4), dtype=np.float32))
+            sources = [
+                transfer_to(host, DeviceMapping(mesh, (Sharded(0),))),
+                Tensor.from_shard_values(
+                    [host.to(device) for device in mesh.devices],
+                    DeviceMapping(mesh, (Partial(),)),
+                ),
+                transfer_to(host, DeviceMapping(mesh, (Sharded(1),))),
+            ]
+            results = [transfer_to(source, target) for source in sources]
+            moved = [result.to(smaller) for result in results]
+        for result, on_smaller in zip(results, moved, strict=True):
+            (placement,) = result.placements
+            assert isinstance(placement, Sharded)
+            assert placement.block == 4
+            assert [int(s.shape[0]) for s in on_smaller.local_shards] == [
+                8,
+                4,
+                4,
+            ]
+
+    def test_transfer_gathers_a_split_onto_blocks(self) -> None:
+        """Four 3-row shards end on no 6-row block, but the gather over the
+        second mesh axis joins them into two 6-row shards."""
+        with lazy():
+            t = transfer_to(
+                Tensor(np.ones((12, 4), dtype=np.float32)),
+                DeviceMapping(self.MESH_2D, (Sharded(0), Sharded(0))),
+            )
+            result = transfer_to(
+                t,
+                DeviceMapping(
+                    self.MESH_2D, (Sharded(0, block=6), Replicated())
+                ),
+            )
+        assert result.placements == (Sharded(0), Replicated())
+        assert [int(s.shape[0]) for s in result.local_shards] == [6, 6, 6, 6]
+
+    def test_transfer_rejects_blocks_a_gathered_split_is_not_on(self) -> None:
+        """Shards of 3, 3, 2 and 2 rows join into 6 and 4 rows, and 6 is not
+        on a 4-row block."""
+        with lazy():
+            t = transfer_to(
+                Tensor(np.ones((10, 4), dtype=np.float32)),
+                DeviceMapping(self.MESH_2D, (Sharded(0), Sharded(0))),
+            )
+            with pytest.raises(NotImplementedError, match="Cannot bring"):
+                transfer_to(
+                    t,
+                    DeviceMapping(
+                        self.MESH_2D, (Sharded(0, block=4), Replicated())
+                    ),
+                )
+
+    def test_transfer_checks_each_group_of_a_kept_split(self) -> None:
+        """The two rows of the mesh hold different splits, of 3 and 3 rows
+        and of 4 and 4, and only the second is on 2-row blocks."""
+        with lazy():
+            t = Tensor.from_shard_values(
+                [
+                    Tensor(np.ones((rows, 4), dtype=np.float32)).to(device)
+                    for rows, device in zip(
+                        (3, 3, 4, 4), self.MESH_2D.devices, strict=True
+                    )
+                ],
+                DeviceMapping(self.MESH_2D, (Unknown(), Sharded(0))),
+            )
+            target = DeviceMapping(t.mesh, (Unknown(), Sharded(0, block=2)))
+            with pytest.raises(NotImplementedError, match="Cannot bring"):
+                transfer_to(t, target)
+
+    def test_transfer_to_blocks_gathers_instead_of_all_to_all(self) -> None:
+        """Twelve columns split evenly over four devices, but not on
+        2-column blocks, so the move cannot run an all-to-all."""
+        with lazy():
+            t = transfer_to(
+                Tensor(np.ones((8, 12), dtype=np.float32)),
+                DeviceMapping(self.MESH_1D, (Sharded(0),)),
+            )
+            with _collectives_called() as names:
+                result = transfer_to(
+                    t, DeviceMapping(self.MESH_1D, (Sharded(1, block=2),))
+                )
+        assert names == ["allgather"]
+        assert [int(s.shape[1]) for s in result.local_shards] == [4, 4, 2, 2]
 
     def test_all_to_all_reads_a_negative_sharded_axis(self) -> None:
         t_np = np.arange(32, dtype=np.float32).reshape(4, 8)

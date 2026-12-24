@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Sequence
+from dataclasses import replace
 
 from max import _validation_hooks
 from max.driver import Device
@@ -49,18 +50,27 @@ from max.tensor.sharding import (
     Unknown,
 )
 from max.tensor.sharding.action import PerShard
-from max.tensor.sharding.placements import even_shard_sizes
+from max.tensor.sharding.placements import (
+    even_shard_sizes,
+    shard_sizes,
+    split_block,
+)
 from max.tensor.tensor import Tensor
 
 from .dispatch import _device_groups, _op, call_on_mesh
 
 
-def _even_chunk(
-    value: TensorValue, axis: int, num_shards: int, index: int
+def _shard_chunk(
+    value: TensorValue,
+    axis: int,
+    num_shards: int,
+    index: int,
+    block: int = 1,
 ) -> TensorValue:
-    """Returns shard ``index`` of ``num_shards`` balanced shards along ``axis``.
+    """Returns shard ``index`` of ``num_shards`` shards along ``axis``.
 
-    The larger shards come first, as the reduce-scatter kernel orders them.
+    The shards are balanced, the larger ones first as the reduce-scatter
+    kernel orders them, with every boundary on a multiple of ``block``.
     """
     axis %= value.rank
     dim = value.shape[axis]
@@ -68,10 +78,15 @@ def _even_chunk(
         return value
     indices: list[SliceIndex] = [slice(None)] * (axis + 1)
     if isinstance(dim, StaticDim):
-        sizes = even_shard_sizes(int(dim), num_shards)
+        sizes = shard_sizes(int(dim), num_shards, block)
         start = sum(sizes[:index])
         indices[axis] = slice(start, start + sizes[index])
         return value[tuple(indices)]
+    if block > 1:
+        raise ShardingError(
+            f"Cannot split symbolic {dim!r} on {block}-element blocks: a "
+            "block-aligned split needs a static extent."
+        )
     begin: Dim = Dim(0)
     for i in range(index):
         begin = begin + (dim + (num_shards - 1 - i)) // num_shards
@@ -92,7 +107,7 @@ def _split(value: TensorValue, axis: int, num_shards: int) -> list[TensorValue]:
         return list(
             ops.split(value, even_shard_sizes(int(dim), num_shards), axis=axis)
         )
-    return [_even_chunk(value, axis, num_shards, i) for i in range(num_shards)]
+    return [_shard_chunk(value, axis, num_shards, i) for i in range(num_shards)]
 
 
 def _mesh_axes(
@@ -1290,6 +1305,9 @@ def _place_stack(values: Sequence[Tensor], target: DeviceMapping) -> Tensor:
             and not others
             and isinstance(dim, StaticDim)
             and int(dim) % group_size == 0
+            and _is_balanced(
+                dim, group_size, split_block(mesh, target.placements, group)
+            )
         ):
             # One ``shard_and_stack`` call per group of devices that share
             # their coordinates on the other mesh axes.
@@ -1322,9 +1340,10 @@ def _place_stack(values: Sequence[Tensor], target: DeviceMapping) -> Tensor:
             for device_idx, device in enumerate(devices):
                 own = sources
                 if 0 in groups:
-                    sizes = even_shard_sizes(
+                    sizes = shard_sizes(
                         len(sources),
                         mesh.axis_size(groups[0]),
+                        split_block(mesh, target.placements, groups[0]),
                     )
                     index = mesh.device_coord(device_idx, groups[0])
                     start = sum(sizes[:index])
@@ -1333,11 +1352,12 @@ def _place_stack(values: Sequence[Tensor], target: DeviceMapping) -> Tensor:
                 for source in own:
                     for tensor_axis, split in groups.items():
                         if tensor_axis > 0:
-                            source = _even_chunk(
+                            source = _shard_chunk(
                                 source,
                                 tensor_axis - 1,
                                 mesh.axis_size(split),
                                 mesh.device_coord(device_idx, split),
+                                split_block(mesh, target.placements, split),
                             )
                     pieces.append(ops.transfer_to(source, device))
                 shards.append(ops.stack(pieces))
@@ -1349,10 +1369,15 @@ def _nonnegative(mapping: DeviceMapping, rank: int) -> DeviceMapping:
     return DeviceMapping(
         mapping.mesh,
         tuple(
-            Sharded(p.axis % rank) if isinstance(p, Sharded) else p
+            replace(p, axis=p.axis % rank) if isinstance(p, Sharded) else p
             for p in mapping.placements
         ),
     )
+
+
+def _blocks(placements: Sequence[Placement]) -> list[int]:
+    """Returns the block of each placement, which equality ignores."""
+    return [p.block if isinstance(p, Sharded) else 1 for p in placements]
 
 
 def _relabel(t: Tensor, placements: Sequence[Placement]) -> Tensor:
@@ -1388,11 +1413,14 @@ def _scatter(t: Tensor, target: DeviceMapping) -> Tensor:
                 p.axis for p in placements if isinstance(p, Sharded)
             }:
                 axes = _splitting_axes(mesh, placements, tensor_axis)
-                shard = _even_chunk(
+                if not axes:
+                    continue
+                shard = _shard_chunk(
                     shard,
                     tensor_axis,
                     mesh.axis_size(axes),
                     mesh.device_coord(index, axes),
+                    split_block(mesh, placements, axes),
                 )
             shards.append(ops.transfer_to(shard, DeviceRef.from_device(device)))
         return Tensor.from_shard_values(shards, target)
@@ -1411,6 +1439,68 @@ def _splitting_axes(
     ]
 
 
+def _is_balanced(dim: Dim, num_shards: int, block: int) -> bool:
+    """Whether a ``block``-aligned split of ``dim`` is the balanced split."""
+    if block == 1:
+        return True
+    return isinstance(dim, StaticDim) and shard_sizes(
+        int(dim), num_shards, block
+    ) == even_shard_sizes(int(dim), num_shards)
+
+
+def _check_kept_splits(t: Tensor, target: DeviceMapping) -> None:
+    """Raises if a split that ``t`` keeps is not on ``target``'s blocks.
+
+    A move keeps the split of a tensor axis over the mesh axes that source
+    and target both split it by, so it cannot bring that split onto blocks.
+    """
+    mesh = t.mesh
+    placements = _nonnegative(t.mapping, t.rank).placements
+    want = _nonnegative(target, t.rank).placements
+    for tensor_axis in {p.axis for p in want if isinstance(p, Sharded)}:
+        have = _splitting_axes(mesh, placements, tensor_axis)
+        wanted = _splitting_axes(mesh, want, tensor_axis)
+        kept = _common_prefix(have, wanted)
+        if not kept:
+            continue
+        block = split_block(mesh, want, wanted)
+        if block == 1:
+            continue
+        # Devices that differ along the other mesh axes can hold different
+        # splits, so each such group has its own boundaries.
+        others = [axis for axis in range(mesh.ndim) if axis not in have]
+        groups: dict[tuple[int, ...], dict[int, Dim]] = {}
+        for index, shard in enumerate(t.local_shards):
+            group = tuple(mesh.device_coord(index, axis) for axis in others)
+            groups.setdefault(group, {})[mesh.device_coord(index, have)] = (
+                shard.shape[tensor_axis]
+            )
+        # The move gathers the mesh axes after ``kept``, so each shard it
+        # keeps is the pieces under one ``kept`` coordinate, joined.
+        joined = mesh.axis_size(have) // mesh.axis_size(kept)
+        for cells in groups.values():
+            pieces = [cells[coord] for coord in range(len(cells))]
+            shards = [
+                pieces[start : start + joined]
+                for start in range(0, len(pieces), joined)
+            ]
+            # Every boundary is a multiple of the block when every shard
+            # but the last is.
+            if all(
+                all(isinstance(piece, StaticDim) for piece in shard)
+                and sum(int(piece) for piece in shard) % block == 0
+                for shard in shards[:-1]
+            ):
+                continue
+            sizes = ", ".join(" + ".join(map(str, shard)) for shard in shards)
+            raise NotImplementedError(
+                f"Cannot bring tensor axis {tensor_axis} onto {block}-element "
+                f"blocks: the move keeps its split over mesh axes {kept}, in "
+                f"shards of {sizes} elements. Gather it first, with "
+                "Replicated() on those mesh axes."
+            )
+
+
 def _common_prefix(source: list[int], target: list[int]) -> list[int]:
     """Returns the leading mesh axes both placements split a tensor axis by."""
     length = 0
@@ -1423,10 +1513,10 @@ def _common_prefix(source: list[int], target: list[int]) -> list[int]:
 
 
 def _local_split_group(
-    copies: list[Tensor], tensor_axis: int
+    copies: list[Tensor], tensor_axis: int, block: int
 ) -> list[TensorValue]:
     return [
-        _even_chunk(TensorValue(c), tensor_axis, len(copies), i)
+        _shard_chunk(TensorValue(c), tensor_axis, len(copies), i, block)
         for i, c in enumerate(copies)
     ]
 
@@ -1490,16 +1580,25 @@ def transfer_to(
       :class:`~max.tensor.sharding.Partial` sets every copy except the first
       to zero, so the copies sum to the original tensor.
 
+    :func:`reduce_scatter` and :func:`all_to_all` make a balanced split.
+    When the :attr:`~max.tensor.sharding.Sharded.block` of the target gives
+    a different split, ``transfer_to()`` runs :func:`allreduce_sum` or
+    :func:`allgather` in their place, then slices each device's copy on the
+    blocks.
+
     Between two meshes of the same shape, each shard moves to the device at
     the same position. Between meshes of different shapes, the tensor is
     gathered first.
 
-    A tensor axis split over several mesh axes is one balanced split over
-    every device they span, in row-major order. For example, on a 2x2 mesh,
-    ``Sharded(0)`` on both axes splits 10 rows into 3, 3, 2, and 2 rows on
-    devices 0 to 3. When the source and the target split a tensor axis
-    over the same leading mesh axes, those pieces stay where they are, and
-    only the other mesh axes gather or split.
+    A tensor axis split over several mesh axes is one split over every
+    device they span, in row-major order. The split is balanced unless the
+    placements of those mesh axes name a ``block``, and they must name the
+    same one. For example, on a 2x2 mesh, ``Sharded(0)`` on both axes
+    splits 10 rows into 3, 3, 2, and 2 rows on devices 0 to 3. When the
+    source and the target split a tensor axis over the same leading mesh
+    axes, those pieces stay where they are, and only the other mesh axes
+    gather or split. Pieces that stay are not cut again, so they must
+    already end on the blocks of the target.
 
     Args:
         t: The source tensor, distributed or single-device.
@@ -1510,21 +1609,36 @@ def transfer_to(
 
     Returns:
         A tensor with the requested placements on the target device or
-        mesh. When ``t`` already has the target mapping, returns ``t``.
+        mesh. When ``t`` already has the target mapping and its blocks,
+        returns ``t``. When only the blocks differ, returns the same shards
+        under the target mapping.
 
     Raises:
         ShardingError: If the move would change an
             :class:`~max.tensor.sharding.Unknown` placement, whose
-            shards have no global value to preserve.
-        NotImplementedError: If no supported collective performs the move.
+            shards have no global value to preserve, or split a symbolic
+            dim on blocks.
+        ValueError: If the placements that split one tensor axis name
+            different blocks.
+        NotImplementedError: If the move keeps a split whose shards do not
+            end on the blocks of the target, or splits further, on blocks,
+            a tensor axis that stays split. Gather the tensor axis first,
+            with :class:`~max.tensor.sharding.Replicated`. Also if no
+            supported collective performs the move.
     """
     if isinstance(target, DeviceRef):
         target = target.to_device()
     if isinstance(target, Device):
         target = DeviceMapping(DeviceMesh.single(target), (Replicated(),))
     source = t.mapping
+    if source.mesh == target.mesh:
+        _check_kept_splits(t, target)
     if source == target:
-        return t
+        # Equality ignores the block, and a later move splits on the blocks
+        # that the tensor names.
+        if _blocks(source.placements) == _blocks(target.placements):
+            return t
+        return t.rebind_mapping(target)
     if source.mesh.mesh_shape == target.mesh.mesh_shape:
         changes_unknown = any(
             old != new and Unknown in (type(old), type(new))
@@ -1596,12 +1710,18 @@ def transfer_to(
     # Partial: reduce-scatter into a target split, else all-reduce.
     for tensor_axis in {p.axis for p in want if isinstance(p, Sharded)}:
         have = _splitting_axes(mesh, t.placements, tensor_axis)
-        kept = _common_prefix(have, _splitting_axes(mesh, want, tensor_axis))
-        to_split = _splitting_axes(mesh, want, tensor_axis)[len(kept) :]
+        wanted = _splitting_axes(mesh, want, tensor_axis)
+        kept = _common_prefix(have, wanted)
+        to_split = wanted[len(kept) :]
         if (
             to_split
             and have == kept
             and all(isinstance(t.placements[a], Partial) for a in to_split)
+            and _is_balanced(
+                t.shape[tensor_axis],
+                mesh.axis_size(to_split),
+                split_block(mesh, want, wanted),
+            )
         ):
             t = reduce_scatter(t, tensor_axis, to_split)
     partial = [
@@ -1627,6 +1747,11 @@ def transfer_to(
             and _splitting_axes(mesh, want, q.axis) == axes
             and not _splitting_axes(mesh, t.placements, q.axis)
             and int(shape[q.axis]) % mesh.axis_size(axes) == 0
+            and _is_balanced(
+                shape[q.axis],
+                mesh.axis_size(axes),
+                split_block(mesh, want, axes),
+            )
         ]
         if swaps:
             concat_axis, split_axis, axes = swaps[0]
@@ -1644,14 +1769,22 @@ def transfer_to(
             t = allgather(t, tensor_axis, to_gather)
     for tensor_axis in {p.axis for p in want if isinstance(p, Sharded)}:
         have = _splitting_axes(mesh, t.placements, tensor_axis)
-        to_split = _splitting_axes(mesh, want, tensor_axis)[len(have) :]
+        wanted = _splitting_axes(mesh, want, tensor_axis)
+        to_split = wanted[len(have) :]
         if to_split:
+            block = split_block(mesh, want, wanted)
+            if have and block > 1:
+                raise NotImplementedError(
+                    f"Cannot split tensor axis {tensor_axis} further on "
+                    f"{block}-element blocks: it is already split over mesh "
+                    f"axes {have}."
+                )
             t = call_on_mesh(
                 _local_split_group,
                 mesh,
                 to_split,
-                out_specs=_placed(t, to_split, Sharded(tensor_axis)),
-            )(t, tensor_axis)
+                out_specs=_placed(t, to_split, Sharded(tensor_axis, block)),
+            )(t, tensor_axis, block)
 
     # Replicated to Partial: one copy, zeros elsewhere.
     to_partial = [
@@ -1672,8 +1805,8 @@ def transfer_to(
         raise NotImplementedError(
             f"No transition from {t.placements} to {want}."
         )
-    return (
-        t
-        if t.placements == target.placements
-        else _relabel(t, target.placements)
-    )
+    if t.placements == target.placements and _blocks(t.placements) == _blocks(
+        target.placements
+    ):
+        return t
+    return _relabel(t, target.placements)

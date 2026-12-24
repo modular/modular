@@ -647,6 +647,8 @@ def _placement_constructor_expr(p: Placement) -> str:
     if isinstance(p, Partial) and p == Partial():
         return "Partial()"
     if isinstance(p, Sharded):
+        if p.block > 1:
+            return f"Sharded({p.axis}, block={p.block})"
         return f"Sharded({p.axis})"
     return repr(p)
 

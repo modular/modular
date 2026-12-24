@@ -73,6 +73,18 @@ class TestSharded:
 
         assert isinstance(Sharded(0), Placement)
 
+    def test_block_repr(self) -> None:
+        assert repr(Sharded(1, block=32)) == "Sharded(axis=1, block=32)"
+
+    def test_block_takes_no_part_in_equality(self) -> None:
+        assert Sharded(1, block=32) == Sharded(1)
+        assert hash(Sharded(1, block=32)) == hash(Sharded(1))
+        assert Sharded(1, block=32) != Sharded(0, block=32)
+
+    def test_nonpositive_block_raises(self) -> None:
+        with pytest.raises(ValueError, match="block must be positive"):
+            Sharded(0, block=0)
+
 
 class TestPartial:
     def test_repr(self) -> None:
