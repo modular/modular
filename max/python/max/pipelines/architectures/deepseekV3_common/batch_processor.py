@@ -24,16 +24,20 @@ from max.driver import (
     Usage,
 )
 from max.dtype import DType
+from max.graph import BufferType, DeviceRef, TensorType
 from max.nn.kv_cache import KVCacheInputs
-from max.pipelines.architectures.llama3.batch_processor import (
-    Llama3EpBatchProcessorBase,
-)
+from max.nn.kv_cache.cache_params import KVCacheParamInterface
+from max.nn.legacy.comm.ep import EPCommInitializer
 from max.pipelines.context import TextContext
 from max.pipelines.lib.interfaces.arch_config import ArchConfig
 from max.pipelines.lib.interfaces.batch_processor import (
     BatchProcessorRuntime,
     InputsT,
+    RaggedBatchProcessor,
+    process_ragged_kv_outputs,
+    ragged_kv_symbolic_inputs,
 )
+from max.pipelines.lib.interfaces.pipeline_model import ModelOutputs
 from max.pipelines.lib.utils import compute_data_parallel_splits
 from max.support.algorithm import flatten2d
 
@@ -41,17 +45,16 @@ if TYPE_CHECKING:
     from .model import DeepseekV3Inputs
 
 
-class DeepseekV3BatchProcessorBase(Llama3EpBatchProcessorBase[InputsT]):
+class DeepseekV3BatchProcessorBase(RaggedBatchProcessor[TextContext, InputsT]):
     """Ragged batching for DeepseekV3 with MLA context lengths and EP MoE.
 
-    Extends :class:`Llama3EpBatchProcessorBase` with:
-
-    - Per-device preallocated ``batch_context_lengths`` buffers that track
-      page-aligned KV context length for MLA prefill.
-    - Unconditional ``host_input_row_offsets`` emission (required for MLA
-      latent decode regardless of data-parallel degree).
-    - Unconditional ``data_parallel_splits`` emission (always present in the
-      DeepseekV3 graph ABI, even when DP == 1).
+    Self-contained ragged batching: per-device preallocated
+    ``batch_context_lengths`` buffers that track page-aligned KV context
+    length for MLA prefill, unconditional ``host_input_row_offsets``
+    emission (required for MLA latent decode regardless of data-parallel
+    degree), unconditional ``data_parallel_splits`` emission (always
+    present in the DeepseekV3 graph ABI, even when DP == 1), and the EP
+    MoE communication buffers.
     """
 
     def __init__(
@@ -67,13 +70,31 @@ class DeepseekV3BatchProcessorBase(Llama3EpBatchProcessorBase[InputsT]):
         self._kv_cache_page_size = (
             runtime.pipeline_config.model.kv_cache.kv_cache_page_size
         )
+        self._ep_comm_initializer: EPCommInitializer | None = None
 
-    def _host_input_row_offsets_for_dp(
-        self, host_row_offsets: Buffer, dp: int
-    ) -> Buffer | None:
-        # DeepseekV3 always emits host offsets (needed for MLA latent decode,
-        # not only for DP); override the parent which returns None when dp <= 1.
-        return host_row_offsets
+    def bind_ep_comm_initializer(
+        self, initializer: EPCommInitializer | None
+    ) -> None:
+        """Wires EP buffers created during model ``load_model``."""
+        self._ep_comm_initializer = initializer
+
+    def _ep_inputs(self) -> tuple[Buffer, ...]:
+        if self._ep_comm_initializer is None:
+            return ()
+        return tuple(self._ep_comm_initializer.model_inputs())
+
+    def get_symbolic_inputs(
+        self,
+        *,
+        kv_params: KVCacheParamInterface,
+        device_refs: list[DeviceRef],
+    ) -> list[TensorType | BufferType]:
+        """The symbolic inputs one ragged step declares."""
+        return ragged_kv_symbolic_inputs(
+            kv_params=kv_params,
+            device_refs=device_refs,
+            include_signal_buffers=len(device_refs) > 1,
+        )
 
     def _update_batch_context_lengths(
         self,
@@ -231,6 +252,16 @@ class DeepseekV3BatchProcessorBase(Llama3EpBatchProcessorBase[InputsT]):
             ),
             data_parallel_splits=data_parallel_splits,
             ep_inputs=self._ep_inputs(),
+        )
+
+    def process_outputs(
+        self, outputs: Sequence[Buffer | object]
+    ) -> ModelOutputs:
+        """Turns the graph outputs into the batch's results."""
+        return process_ragged_kv_outputs(
+            outputs,
+            logit_row_kind=self.runtime.logit_row_kind,
+            taps=self.runtime.taps,
         )
 
     @abstractmethod
