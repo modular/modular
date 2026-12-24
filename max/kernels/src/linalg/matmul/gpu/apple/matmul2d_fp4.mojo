@@ -695,18 +695,18 @@ struct Matmul2dFp4[
             # zero-fill them (the ragged-M A over-read fix) rather than reading
             # OOB. (The reg `run` is the test-only path; the deep-K production
             # path is `run_smem_decode` below.)
-            var a_frag = Array[SIMD[.bfloat16, 8], Self.tm](
-                fill_with_unrolled=lambda [im](): loader.load_a_frag[
-                    bounded=True
-                ](sg_row0 + im * Self.MMA_M, k0, a_rc)
-            )
+            var a_frag = Array[SIMD[.bfloat16, 8], Self.tm](uninitialized=True)
+            comptime for im in range(Self.tm):
+                a_frag[im] = loader.load_a_frag[bounded=True](
+                    sg_row0 + im * Self.MMA_M, k0, a_rc
+                )
 
             # B fragments: decode packed FP4 -> bf16, K-contiguous (coalesced).
-            var b_frag = Array[SIMD[.bfloat16, 16], Self.tn](
-                fill_with_unrolled=lambda [jn](): loader.decode_b_frag_regc(
+            var b_frag = Array[SIMD[.bfloat16, 16], Self.tn](uninitialized=True)
+            comptime for jn in range(Self.tn):
+                b_frag[jn] = loader.decode_b_frag_regc(
                     sg_col0 + jn * Self.MMA_N, k0, rb, cb
                 )
-            )
 
             comptime for im in range(Self.tm):
                 comptime for jn in range(Self.tn):
@@ -884,12 +884,17 @@ struct Matmul2dFp4[
                 var ks = 0
                 while ks < BK:
                     var a_frag = Array[SIMD[Self.in_type, 8], Self.tm](
-                        fill_with_unrolled=lambda [im](): loader.load_a_frag[
-                            bounded=bounded
-                        ](sg_row0 + im * Self.MMA_M, k0 + ks, a_rc)
+                        uninitialized=True
                     )
+                    comptime for im in range(Self.tm):
+                        a_frag[im] = loader.load_a_frag[bounded=bounded](
+                            sg_row0 + im * Self.MMA_M, k0 + ks, a_rc
+                        )
 
-                    def b_frag_at[jn: Int]() {imm} -> SIMD[Self.in_type, 16]:
+                    var b_frag = Array[SIMD[Self.in_type, 16], Self.tn](
+                        uninitialized=True
+                    )
+                    comptime for jn in range(Self.tn):
                         # SG's N-subtile within the (BN) strip.
                         var n_local0 = (sg_n * Self.tn + jn) * Self.MMA_N
                         var v = SIMD[Self.in_type, 16](0)
@@ -897,9 +902,7 @@ struct Matmul2dFp4[
                             var nl = n_local0 + b_nk[i][0]  # local N in [0, BN)
                             var kl = ks + b_nk[i][1]  # local K in [0, BK)
                             v[i] = b_view[nl, kl][0]
-                        return v
-
-                    var b_frag = Array[_, Self.tn](fill_with_unrolled=b_frag_at)
+                        b_frag[jn] = v
 
                     comptime for im in range(Self.tm):
                         comptime for jn in range(Self.tn):
