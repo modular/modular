@@ -599,17 +599,18 @@ LogicalResult StmtParser::emitPatternBinding(IREmitter &emitter,
                                              CValue value) {
   DeclRefNode nameNode(binding.name);
   ExprDest dest(EC_VarInitMatchBinding);
+  PatternDecl decl{binding.bindingKind, /*isExplicit=*/false};
   if (binding.declaration) {
     ExprDest declDest(LValueInitializerType{value.getRValueType()},
                       EC_VarInitMatchBinding);
-    declDest.setPatternDeclKind(binding.bindingKind);
+    declDest.setPatternDecl(decl);
     LValue bindingLV = emitter.emitExprLValue(&nameNode, declDest);
     if (!bindingLV)
       return failure();
     dest = ExprDest(bindingLV, EC_VarInitMatchBinding);
   } else {
     dest = ExprDest(&nameNode, EC_VarInitMatchBinding);
-    dest.setPatternDeclKind(binding.bindingKind);
+    dest.setPatternDecl(decl);
   }
   return success(
       static_cast<bool>(emitter.emitCResult(value, &nameNode, dest)));
@@ -3528,7 +3529,7 @@ LoopResult StmtParser::emitForStmt(SMLoc forLoc, ExprNode *targetExpr,
     // parse.
     ExprDest indvarDest(targetExpr, EC_ForIterator);
     // Lexically scope the indvarDest as a 'bind' pattern like an 'imm' arg.
-    indvarDest.setPatternDeclKind(PatternDeclKind::kBind);
+    indvarDest.setPatternDecl({PatternDeclKind::kBind, /*isExplicit=*/false});
 
     if (!loopEmitter.emitNamedMethodCall(
             "__next__", CallOperands(CallSyntax::kMethodCall, seqExpr,
@@ -4243,8 +4244,7 @@ ParseResult StmtParser::parseSingleWithStmt(size_t curIndent, SMLoc smLoc,
   if (targetExpr) {
     // Initialize the target expression with the result of the __enter__ call.
     enterDest = ExprDest(targetExpr, EC_WithContextMgr);
-    // Bind a mutable target variable.
-    enterDest.setPatternDeclKind(PatternDeclKind::kVar);
+    enterDest.setPatternDecl({PatternDeclKind::kVar, /*isExplicit=*/false});
   }
 
   // Interrogate the caller to see what convention the first argument to the
