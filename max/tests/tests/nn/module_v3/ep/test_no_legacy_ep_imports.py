@@ -34,7 +34,7 @@ from legacy_ep_scan import legacy_ep_imports, scan
 _MODULEV2_ARCHITECTURES = frozenset(
     {
         "deepseekV3_common",
-        "llama3",
+        "llama3_common",
         "minimax_m2",
     }
 )

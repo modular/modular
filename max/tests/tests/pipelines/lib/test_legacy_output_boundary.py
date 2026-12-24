@@ -38,6 +38,7 @@ _GRAPH_API = frozenset(
         "gemma4_assistant",
         "gemma_common",
         "llama3",
+        "llama3_common",
         "mamba",
         "minimax_m2",
         "qwen3_5",
