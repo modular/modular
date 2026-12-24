@@ -14,39 +14,56 @@
 
 A pointer kernel argument is mapped for the whole launch, so the KV pool is
 bounded by what one launch can map. In deferred mode the pool arrives as a
-`DeferredBuffer` instead and the kernels map, on demand, only the blocks they
-touch, releasing each before mapping the next. This module holds every piece
-of that mechanism the kernels share:
+`DeferredBuffer` instead and the kernels map, on demand, the blocks they
+touch. The driver pins whole 16 MiB granules, so each map covers a granule
+window that serves every block inside it. This module holds every piece of
+that mechanism the kernels share:
 
 - `KVCacheArg`, the pool's kernel-argument type in either mode;
-- `KVBlockMapping`, a storing thread's one-block-at-a-time mapping state;
-- `KVPageMap`, a load thread's map of runs of consecutive blocks;
+- `KVBlockMapping`, a storing thread's single granule window;
+- `KVPageMap`, a load thread's LRU set of granule windows over the blocks
+  it reads;
 - `deferred_kv_blocks`, which builds the pool's `DeferredBuffer` from its
   rank-6 tensor.
 
-A kernel whose storing threads map one block at a time and whose load
-thread maps runs holds the union of the two: `KVBlockMapping` for the
-blocks written, `KVPageMap` for the runs read.
+A kernel with both storing threads and a load thread holds both:
+`KVBlockMapping` for the blocks written, `KVPageMap` for the blocks read.
 """
 
+from std.math import align_down, align_up, ceildiv
 from std.os import abort
 from std.sys import size_of
 
 from layout import TensorEngine, TensorLayout, TileTensor
 
-from qaic_max.mapping import DeferredBuffer, MappedSpan, unsafe_unmap
+from qaic_max.mapping import (
+    MAP_ALIGN,
+    DeferredBuffer,
+    MappedSpan,
+    unsafe_unmap,
+)
 
-# The kernels' share of one NSP's per-core mapping window: what the driver
-# reports as the max single allocation, kMaxMappableAllocBytes minus
-# kPerCommandBufferWorkingSetReserveBytes in
-# plugins/dragonfly/runtime/lib/QAICDriver/QAICHardware.h -- the room a
-# launch's auto-mapped arguments leave for the kernel's own maps. The page
-# map's defaults hold exactly this: `KV_PAGE_MAP_DEFAULT_SLOTS` runs of
-# `KV_PAGE_MAP_DEFAULT_MAX_RUN_BYTES` each.
+# The mapping window is pinned in whole granules of the buffer, shared by the
+# live maps in one granule; a map that crosses a boundary costs two.
+comptime KV_MAP_GRANULE_BYTES: Int = 16 * 1024 * 1024
+# Granules the kernels' own maps may hold on one core: the page map's 64 plus
+# 32 for storing threads' block windows. The rest of the ~235 is the launch's.
+# AI200 check: granule size and ~235/core measured on AI100 only; unverified.
+comptime KV_MAP_GRANULE_BUDGET: Int = 96
+# A mapper's phase before its first map tells it where the granules start.
+comptime KV_MAP_PHASE_UNKNOWN: UInt32 = UInt32.max
+
+# A page map's default share: the room the driver leaves for the kernel's own
+# maps (kMaxMappableAllocBytes less kPerCommandBufferWorkingSetReserveBytes in
+# plugins/dragonfly/runtime/lib/QAICDriver/QAICHardware.h), 64 granules.
 comptime KV_PAGE_MAP_WINDOW_BYTES: Int = 1024 * 1024 * 1024
 comptime KV_PAGE_MAP_DEFAULT_SLOTS: Int = 8
 comptime KV_PAGE_MAP_DEFAULT_MAX_RUN_BYTES: Int = (
     KV_PAGE_MAP_WINDOW_BYTES // KV_PAGE_MAP_DEFAULT_SLOTS
+)
+# The most granules one page map may hold: its share of the budget.
+comptime KV_PAGE_MAP_MAX_GRANULES: Int = (
+    KV_PAGE_MAP_WINDOW_BYTES // KV_MAP_GRANULE_BYTES
 )
 
 
@@ -59,6 +76,88 @@ comptime KVCacheArg[dtype: DType, deferred_kv: Bool] = (
 mode a `DeferredBuffer` the kernel maps block by block."""
 
 
+@fieldwise_init
+struct GranuleWindow(TrivialRegisterPassable):
+    """A granule-aligned region of a buffer: its first element, its element
+    count and the granules a map of it pins."""
+
+    var first: UInt64
+    var count: Int
+    var granules: Int
+
+    @always_inline
+    def covers(self, first: UInt64, count: Int) -> Bool:
+        """Returns whether elements `[first, first + count)` lie inside the
+        window."""
+        var stop = self.first + UInt64(self.count)
+        return first >= self.first and first + UInt64(count) <= stop
+
+
+@always_inline
+def granules_spanned(lo: UInt64, hi: UInt64, phase: UInt32) -> Int:
+    """Returns the granules a map of bytes `[lo, hi)` of a buffer pins, where
+    the buffer starts `phase` bytes past a granule boundary. The map starts
+    `MAP_ALIGN`-aligned, at or below `lo`. With the phase unknown, the most it
+    can pin."""
+    comptime G = UInt64(KV_MAP_GRANULE_BYTES)
+    var base = align_down(lo, MAP_ALIGN)
+    if phase == KV_MAP_PHASE_UNKNOWN:
+        return Int(ceildiv(hi - base, G)) + 1
+    var p = UInt64(phase)
+    return Int((hi + p - 1) // G - (base + p) // G) + 1
+
+
+@always_inline
+def granule_window(
+    lo: UInt64, hi: UInt64, end: UInt64, phase: UInt32, elem_bytes: Int
+) -> GranuleWindow:
+    """Rounds bytes `[lo, hi)` out to whole granules, clamped to the buffer.
+
+    The window never starts where the map's `MAP_ALIGN` rounding would reach
+    back into the previous granule, unless `lo` itself is that close to the
+    boundary. With the phase unknown the window is `[lo, hi)` itself. Bytes
+    past `end` are cut off, so check the window `covers` the block.
+
+    Args:
+        lo: First byte needed, a multiple of `elem_bytes`.
+        hi: One past the last byte needed, a multiple of `elem_bytes`.
+        end: The buffer's byte count.
+        phase: Bytes the buffer starts past a granule boundary, or
+            `KV_MAP_PHASE_UNKNOWN`.
+        elem_bytes: The element size.
+
+    Returns:
+        The window, in elements, and its granule cost.
+    """
+    comptime G = UInt64(KV_MAP_GRANULE_BYTES)
+    var start = lo
+    var stop = hi
+    if phase != KV_MAP_PHASE_UNKNOWN:
+        var p = UInt64(phase)
+        start = align_down(lo + p, G)
+        start = start - p if start > p else UInt64(0)
+        start = align_up(start, MAP_ALIGN)
+        if start > lo:
+            start = align_down(lo, MAP_ALIGN)
+        stop = min(align_up(hi + p, G) - p, end)
+    var eb = UInt64(elem_bytes)
+    start = align_down(start, eb)
+    stop = max(align_down(stop, eb), start)
+    return GranuleWindow(
+        start // eb,
+        Int((stop - start) // eb),
+        granules_spanned(start, stop, phase),
+    )
+
+
+@always_inline
+def granule_phase(va: Int, first_byte: UInt64) -> UInt32:
+    """Returns the buffer's phase from a map of byte `first_byte` at `va`: a
+    mapped address keeps the offset within its granule. Only the granule
+    accounting depends on it, never which bytes a map holds."""
+    return (UInt32(va) - UInt32(first_byte)) & UInt32(KV_MAP_GRANULE_BYTES - 1)
+
+
 trait PageMap:
     """A body's page map: the on-demand mapping of paged-KV blocks."""
 
@@ -69,6 +168,18 @@ trait PageMap:
         page_idx: Int,
         live_pages: Int,
     ) -> Int:
+        ...
+
+    def reserve(
+        mut self,
+        block_id: Int,
+        lut_row: Pointer[UInt32, _],
+        page_idx: Int,
+        live_pages: Int,
+    ) -> Bool:
+        ...
+
+    def fence(mut self):
         ...
 
     def release(mut self):
@@ -93,26 +204,42 @@ struct NoPageMap(PageMap):
     ) -> Int:
         abort("NoPageMap.address: the launch maps the whole pool")
 
+    def reserve(
+        mut self,
+        block_id: Int,
+        lut_row: Pointer[UInt32, _],
+        page_idx: Int,
+        live_pages: Int,
+    ) -> Bool:
+        abort("NoPageMap.reserve: the launch maps the whole pool")
+
+    def fence(mut self):
+        pass
+
     def release(mut self):
         pass
 
 
 struct KVBlockMapping[dtype: DType](Movable):
-    """One storing thread's deferred-KV mapping state.
-
-    Holds the block currently mapped and the `MappedSpan` owning its mapping.
-    When an item writes a different block the old span is released -- unmapped
-    -- before the new block is mapped, so a thread never holds two mappings at
-    once; the span is dropped, unmapping, when the thread finishes.
+    """One storing thread's deferred-KV mapping state: one granule window,
+    replaced only for a block outside it, and unmapped by the span's deinit.
     `cur_block` starts at -1, which no block id equals.
     """
 
     var cur_block: Int
     var span: Optional[MappedSpan[Self.dtype]]
+    var _first: UInt64
+    var _phase: UInt32
+    var _va: Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
 
     def __init__(out self):
         self.cur_block = -1
         self.span = None
+        self._first = 0
+        self._phase = KV_MAP_PHASE_UNKNOWN
+        self._va = Pointer[
+            Scalar[Self.dtype], MutUnsafeUntrackedOrigin
+        ].unsafe_dangling()
 
     def block(
         mut self,
@@ -122,14 +249,9 @@ struct KVBlockMapping[dtype: DType](Movable):
     ) -> Pointer[Scalar[Self.dtype], MutUnsafeAnyOrigin]:
         """Returns block `block_idx`'s start, mapping it on a change of block.
 
-        One mapping at a time, covering the whole block: the mapping is
-        replaced only when an item writes a different block, the old span
-        released before the new block is mapped. The block's element offset is
-        a full 64-bit count, so a pool past 2^31 elements has block starts a
-        32-bit element offset cannot name. The span owns the mapping (its
-        deinit unmaps), keeping the RAII discipline; the mapping must outlive
-        every store through the returned pointer, which it does wherever this
-        serves a work loop.
+        The offset is a 64-bit element count: a pool can pass 2^31 elements.
+        The caller drains its stores before asking for another block, because
+        the old window is unmapped first.
 
         Args:
             kv_blocks: The pool, unmapped by the launch.
@@ -137,57 +259,106 @@ struct KVBlockMapping[dtype: DType](Movable):
             block_elems: Elements per block (the rank-6 block stride).
 
         Returns:
-            The mapped block's first element.
+            The block's first element.
         """
+        comptime eb = size_of[Scalar[Self.dtype]]()
         if block_idx != self.cur_block:
             self.cur_block = block_idx
-            if self.span:
-                _ = self.span.take()
-            self.span = kv_blocks.map(
-                UInt64(block_idx) * UInt64(block_elems), block_elems
-            )
-        guard case .some(ref span) = self.span else:
-            abort("KVBlockMapping.block: the block is not mapped")
-        return span.unsafe_ptr().as_unsafe_any_origin()
+            var off = UInt64(block_idx) * UInt64(block_elems)
+            var held = False
+            if case .some(ref span) = self.span:
+                held = GranuleWindow(self._first, len(span), 0).covers(
+                    off, block_elems
+                )
+            if not held:
+                self.span = None
+                var w = granule_window(
+                    off * UInt64(eb),
+                    (off + UInt64(block_elems)) * UInt64(eb),
+                    kv_blocks.count64() * UInt64(eb),
+                    self._phase,
+                    eb,
+                )
+                if not w.covers(off, block_elems):
+                    abort("KVBlockMapping.block: the block is past the pool")
+                self._first = w.first
+                self.span = kv_blocks.map(w.first, w.count)
+            guard case .some(ref span) = self.span else:
+                abort("KVBlockMapping.block: the block is not mapped")
+            if not held:
+                self._phase = granule_phase(
+                    Int(span.unsafe_ptr()), self._first * UInt64(eb)
+                )
+            self._va = Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin](
+                unsafe_from_address=Int(span.unsafe_ptr())
+            ).unsafe_offset(Int(off - self._first))
+        return self._va.as_unsafe_any_origin()
+
+
+def check_page_map_config[slots: Int, max_granules: Int]():
+    """Fails compilation for a `KVPageMap` with no slot, fewer than two
+    granules, or more granules than its share of `KV_MAP_GRANULE_BUDGET`.
+    One block can span two granules, so one granule never fits a miss."""
+    comptime assert KV_PAGE_MAP_MAX_GRANULES < KV_MAP_GRANULE_BUDGET
+    comptime assert (
+        slots > 0 and max_granules >= 2
+    ), "KVPageMap: needs a slot and two granules"
+    comptime assert (
+        max_granules <= KV_PAGE_MAP_MAX_GRANULES
+    ), "KVPageMap: max_granules passes KV_PAGE_MAP_MAX_GRANULES"
+
+
+def check_page_map_in_flight[slots: Int, max_run_bytes: Int]():
+    """Fails compilation when `slots` full windows of `max_run_bytes` pass
+    `KV_PAGE_MAP_MAX_GRANULES`: a miss could then evict a window a DMA still
+    reads. A caller that keeps DMAs in flight through `address` needs this."""
+    comptime assert (
+        slots * max(max_run_bytes // KV_MAP_GRANULE_BYTES, 2)
+        <= KV_PAGE_MAP_MAX_GRANULES
+    ), "KVPageMap: slots full windows pass KV_PAGE_MAP_MAX_GRANULES"
 
 
 struct KVPageMap[
     dtype: DType,
     slots: Int = KV_PAGE_MAP_DEFAULT_SLOTS,
     max_run_bytes: Int = KV_PAGE_MAP_DEFAULT_MAX_RUN_BYTES,
+    max_granules: Int = min(
+        slots * max(max_run_bytes // KV_MAP_GRANULE_BYTES, 2),
+        KV_PAGE_MAP_MAX_GRANULES,
+    ),
 ](PageMap):
-    """Up to `slots` mapped runs of consecutive cache blocks, LRU-evicted.
-
-    Owned by one load thread, which is the only thread that forms KV DDR
-    addresses in the paged attention bodies. A run is mapped on the first
-    access to any of its blocks and extended forward along the row's lookup
-    table while the block ids stay consecutive, the pages stay live and the
-    run stays within `max_run_bytes` (one block is always mapped, so a
-    `max_run_bytes` below one block's size caps runs at one block). Rows can
-    share prefix pages, so a run mapped for one row serves every later row
-    that reaches the same blocks -- and an old slot can still have a DMA in
-    flight, which is why eviction is LRU rather than FIFO.
+    """Mapped granule windows of a paged cache, LRU-evicted, owned by the one
+    load thread that forms KV addresses. Any block inside a window hits it. An
+    old window can still have a DMA in flight, so eviction is by last use.
 
     Parameters:
         dtype: The cache's element type.
-        slots: How many runs stay mapped at once. Must exceed the body's
-            maximum number of K/V tiles in flight, so an evicted run's DMAs
-            have all completed.
-        max_run_bytes: Byte cap on one mapped run, bounding the address
-            window the map holds open.
+        slots: How many windows stay mapped at once.
+        max_run_bytes: Cap on one window that the lookup-table extension
+            builds, rounded down to granules. One block is always mapped.
+        max_granules: Cap on the granules all windows pin together, at most
+            `KV_PAGE_MAP_MAX_GRANULES`. A caller of `address` must keep its
+            DMAs in flight within it; a caller of `reserve` is told when they
+            do not fit.
     """
 
     comptime _ELEM_BYTES = size_of[Scalar[Self.dtype]]()
+    # Each window pins a granule or more, so the table needs no more entries.
+    comptime _N = min(Self.slots, Self.max_granules)
 
     var _buf: DeferredBuffer[Self.dtype]
     var _block_elems: Int
-    var _first: Array[UInt32, Self.slots]
-    var _count: Array[UInt32, Self.slots]
+    var _first: Array[UInt64, Self._N]
+    var _count: Array[Int, Self._N]
+    var _cost: Array[Int, Self._N]
     var _va: Array[
-        Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin], Self.slots
+        Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin], Self._N
     ]
-    var _stamp: Array[UInt64, Self.slots]
+    var _stamp: Array[UInt64, Self._N]
     var _tick: UInt64
+    var _fence: UInt64
+    var _phase: UInt32
+    var _held: Int
     var _used: Int
 
     def __init__(out self, buf: DeferredBuffer[Self.dtype], block_elems: Int):
@@ -197,20 +368,30 @@ struct KVPageMap[
             buf: The cache, unmapped until `address` needs a block.
             block_elems: Elements per block (the rank-6 block stride).
         """
+        check_page_map_config[Self.slots, Self.max_granules]()
         self._buf = buf
         self._block_elems = block_elems
-        self._first = Array[UInt32, Self.slots](fill=0)
-        self._count = Array[UInt32, Self.slots](fill=0)
+        self._first = Array[UInt64, Self._N](fill=0)
+        self._count = Array[Int, Self._N](fill=0)
+        self._cost = Array[Int, Self._N](fill=0)
         self._va = Array[
-            Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin], Self.slots
+            Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin], Self._N
         ](
             fill=Pointer[
                 Scalar[Self.dtype], MutUnsafeUntrackedOrigin
             ].unsafe_dangling()
         )
-        self._stamp = Array[UInt64, Self.slots](fill=0)
+        self._stamp = Array[UInt64, Self._N](fill=0)
         self._tick = 0
+        self._fence = 0
+        self._phase = KV_MAP_PHASE_UNKNOWN
+        self._held = 0
         self._used = 0
+
+    def held_granules(self) -> Int:
+        """Returns the granules the mapped windows pin, at most
+        `max_granules`."""
+        return self._held
 
     def address(
         mut self,
@@ -221,14 +402,8 @@ struct KVPageMap[
     ) -> Int:
         """Returns the VA of block `block_id`'s start, mapping it on a miss.
 
-        A hit is any run covering the block. A miss extends a run forward
-        from `block_id` along `lut_row` -- the row's lookup-table entries at
-        `page_idx + j` must name `block_id + j` -- while the pages stay live
-        (`page_idx + j < live_pages`, so the extension never reads
-        lookup-table entries past the live pages) and the run stays within
-        `max_run_bytes`; the run is mapped with `DeferredBuffer.unsafe_map`,
-        and, when every slot is full, the least-recently-used run is unmapped
-        first.
+        A miss extends the run along `lut_row` over consecutive blocks of live
+        pages, and unmaps the least recently used windows until it fits.
 
         Args:
             block_id: The block the next K/V DMA reads.
@@ -240,50 +415,138 @@ struct KVPageMap[
         Returns:
             The virtual address of the block's first element.
         """
+        var slot = self._find(block_id)
+        if slot < 0:
+            slot = self._map(block_id, lut_row, page_idx, live_pages, False)
+        return self._hit(slot, block_id)
+
+    def reserve(
+        mut self,
+        block_id: Int,
+        lut_row: Pointer[UInt32, _],
+        page_idx: Int,
+        live_pages: Int,
+    ) -> Bool:
+        """Maps block `block_id` as `address` does, unless that would unmap a
+        window used since the last `fence`.
+
+        Args:
+            block_id: The block a coming DMA reads.
+            lut_row: The row's lookup table in VTCM.
+            page_idx: The block's position in the row.
+            live_pages: The row's live page count.
+
+        Returns:
+            False if the DMAs in flight must be waited first.
+        """
+        var slot = self._find(block_id)
+        if slot < 0:
+            slot = self._map(block_id, lut_row, page_idx, live_pages, True)
+            if slot < 0:
+                return False
+        _ = self._hit(slot, block_id)
+        return True
+
+    def fence(mut self):
+        """Declares every DMA through the windows complete."""
+        self._fence = self._tick
+
+    def _find(self, block_id: Int) -> Int:
+        var lo = UInt64(block_id) * UInt64(self._block_elems)
         for i in range(self._used):
-            var first = Int(self._first[i])
-            if block_id >= first and block_id < first + Int(self._count[i]):
-                self._tick += 1
-                self._stamp[i] = self._tick
-                return Int(self._va[i]) + (
-                    (block_id - first) * self._block_elems * Self._ELEM_BYTES
-                )
+            if GranuleWindow(self._first[i], self._count[i], 0).covers(
+                lo, self._block_elems
+            ):
+                return i
+        return -1
+
+    def _hit(mut self, slot: Int, block_id: Int) -> Int:
+        self._tick += 1
+        self._stamp[slot] = self._tick
+        var lo = UInt64(block_id) * UInt64(self._block_elems)
+        return Int(self._va[slot]) + (
+            Int(lo - self._first[slot]) * Self._ELEM_BYTES
+        )
+
+    def _window(self, block_id: Int, blocks: Int) -> GranuleWindow:
+        var block_bytes = UInt64(self._block_elems) * UInt64(Self._ELEM_BYTES)
+        var lo = UInt64(block_id) * block_bytes
+        return granule_window(
+            lo,
+            lo + UInt64(blocks) * block_bytes,
+            self._buf.count64() * UInt64(Self._ELEM_BYTES),
+            self._phase,
+            Self._ELEM_BYTES,
+        )
+
+    def _map(
+        mut self,
+        block_id: Int,
+        lut_row: Pointer[UInt32, _],
+        page_idx: Int,
+        live_pages: Int,
+        fenced: Bool,
+    ) -> Int:
+        var w = self._window(block_id, 1)
+        var cap = max(Self.max_run_bytes // KV_MAP_GRANULE_BYTES, w.granules)
         var k = 1
         while page_idx + k < live_pages:
             if Int(lut_row.unsafe_offset(page_idx + k)[]) != block_id + k:
                 break
-            if (
-                k + 1
-            ) * self._block_elems * Self._ELEM_BYTES > Self.max_run_bytes:
+            var next = self._window(block_id, k + 1)
+            if next.granules > min(cap, Self.max_granules):
                 break
+            w = next
             k += 1
-        var slot = self._used
-        if slot == Self.slots:
-            # Rows can share prefix pages, so the oldest slot can still have
+        if not w.covers(
+            UInt64(block_id) * UInt64(self._block_elems), self._block_elems
+        ):
+            abort("KVPageMap: the block is past the pool")
+        if w.granules > Self.max_granules:
+            abort("KVPageMap: one block exceeds the granule cap")
+        while (
+            self._used == Self._N or self._held + w.granules > Self.max_granules
+        ):
+            # Rows can share prefix pages, so the oldest window can still have
             # a DMA in flight: evict by last use, not by age.
-            slot = 0
-            for i in range(1, Self.slots):
-                if self._stamp[i] < self._stamp[slot]:
-                    slot = i
-            unsafe_unmap(self._va[slot])
-        else:
-            self._used += 1
+            var old = 0
+            for i in range(1, self._used):
+                if self._stamp[i] < self._stamp[old]:
+                    old = i
+            if fenced and self._stamp[old] > self._fence:
+                return -1
+            self._drop(old)
+        var slot = self._used
         # The offset is a full 64-bit element count, so a pool larger than
-        # 2^32 elements maps the right block past that point. The map size
-        # is a 32-bit parameter, so the count is passed as its unsigned
-        # 32-bit bit pattern; `max_run_bytes` keeps the byte count well under
-        # the 4 GiB - 1 map ceiling.
-        var off = UInt64(block_id) * UInt64(self._block_elems)
-        var count = UInt64(k) * UInt64(self._block_elems)
-        self._first[slot] = UInt32(block_id)
-        self._count[slot] = UInt32(k)
-        self._va[slot] = self._buf.unsafe_map(off, Int(UInt32(count)))
-        self._tick += 1
-        self._stamp[slot] = self._tick
-        return Int(self._va[slot])
+        # 2^32 elements maps the right block past that point.
+        var va = self._buf.unsafe_map(w.first, w.count)
+        var first_byte = w.first * UInt64(Self._ELEM_BYTES)
+        self._phase = granule_phase(Int(va), first_byte)
+        var cost = granules_spanned(
+            first_byte,
+            first_byte + UInt64(w.count) * UInt64(Self._ELEM_BYTES),
+            self._phase,
+        )
+        self._first[slot] = w.first
+        self._count[slot] = w.count
+        self._cost[slot] = cost
+        self._va[slot] = va
+        self._held += cost
+        self._used += 1
+        return slot
+
+    def _drop(mut self, slot: Int):
+        unsafe_unmap(self._va[slot])
+        self._held -= self._cost[slot]
+        self._used -= 1
+        self._first[slot] = self._first[self._used]
+        self._count[slot] = self._count[self._used]
+        self._cost[slot] = self._cost[self._used]
+        self._va[slot] = self._va[self._used]
+        self._stamp[slot] = self._stamp[self._used]
 
     def release(mut self):
-        """Unmaps every mapped run.
+        """Unmaps every mapped window.
 
         Call only after the last DMA reading the cache has completed: the
         load thread of each body waits its ring empty before it returns.
@@ -291,6 +554,7 @@ struct KVPageMap[
         for i in range(self._used):
             unsafe_unmap(self._va[i])
         self._used = 0
+        self._held = 0
 
 
 def deferred_kv_blocks[

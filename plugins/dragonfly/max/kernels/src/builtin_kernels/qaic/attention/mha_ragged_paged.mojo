@@ -92,6 +92,7 @@ from ..kv_cache.deferred import (
     KV_PAGE_MAP_DEFAULT_SLOTS,
     KVCacheArg,
     KVPageMap,
+    check_page_map_in_flight,
     NoPageMap,
     deferred_kv_blocks,
 )
@@ -629,6 +630,7 @@ def flash_attention_ragged_paged[
             "flash_attention_ragged_paged: the deferred-KV page map needs"
             " more slots than the K/V ring keeps DMAs in flight"
         )
+        check_page_map_in_flight[kv_map_slots, kv_map_max_run_bytes]()
     comptime assert not (has_sink and deferred_kv), (
         "flash_attention_ragged_paged: attention sinks are not wired into"
         " the deferred entry"

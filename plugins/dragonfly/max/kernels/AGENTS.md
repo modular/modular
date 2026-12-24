@@ -44,11 +44,15 @@ launch side ("Deferred buffer arguments"); the API is in
 - Build on `src/builtin_kernels/qaic/kv_cache/deferred.mojo` rather than on
   raw maps. `KVCacheArg[dtype, deferred_kv]` is the pool parameter's type in
   either mode, `deferred_kv_blocks` wraps the rank-6 pool on the host,
-  `KVBlockMapping` maps the block a storing thread writes, one at a time, and
-  `KVPageMap` maps runs of consecutive blocks for the load thread.
-- Give `KVPageMap` more slots than the body has K/V tiles in flight, so an
-  evicted run has no DMA pending. Its defaults fill the kernels' share of the
-  window, `KV_PAGE_MAP_WINDOW_BYTES`.
+  `KVBlockMapping` maps the granule window of the block a storing thread
+  writes, one window at a time, and `KVPageMap` maps granule windows over
+  the blocks the load thread reads.
+- The driver pins a map in whole 16 MiB granules, about 235 per core, so
+  budget maps in granules (`KV_MAP_GRANULE_BUDGET`), not bytes. Give
+  `KVPageMap` more slots and granules than the body's K/V tiles in flight
+  pin, so an evicted window has no DMA pending, or wait the tiles through
+  `reserve` and `fence`. Its defaults hold 64 granules, the most it compiles
+  with (`KV_PAGE_MAP_MAX_GRANULES`).
 - For other buffers, `DeferredBuffer.map` gives one thread a `MappedSpan`
   that unmaps at the end of its scope, and `core_map` maps one region for a
   group of threads on one core inside a `with` block. Every thread in the

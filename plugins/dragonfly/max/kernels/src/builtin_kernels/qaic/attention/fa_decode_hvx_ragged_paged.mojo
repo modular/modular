@@ -80,6 +80,7 @@ from ..kv_cache.deferred import (
     KV_PAGE_MAP_DEFAULT_SLOTS,
     KVCacheArg,
     KVPageMap,
+    check_page_map_in_flight,
     NoPageMap,
     PageMap,
 )
@@ -2272,6 +2273,7 @@ def fa_decode_hvx_ragged_paged[
             "fa_decode_hvx_ragged_paged: the deferred-KV page map needs more"
             " slots than the K/V ring keeps DMAs in flight"
         )
+        check_page_map_in_flight[kv_map_slots, kv_map_max_run_bytes]()
 
     comptime assert (
         BN <= page_size
