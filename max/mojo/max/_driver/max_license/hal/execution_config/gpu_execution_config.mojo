@@ -90,9 +90,9 @@ struct GPUExecutionConfiguration[
     # Life cycle methods
     # ===-------------------------------------------------------------------===#
 
-    # TODO(HWABS-611): Remove this constructor. `normalize_to()` builds the
-    # plugin's config type with it. Find a way to build that config without a
-    # default constructor.
+    # TODO(HWABS-611): Remove this constructor. The default
+    # `_normalize_config()` needs an empty config of the plugin's type to fill
+    # in. Find a way to build that config without a default constructor.
     @doc_hidden
     def __init__(out self):
         """Creates a configuration with a 1x1x1 grid and block."""
@@ -315,7 +315,11 @@ struct GPUExecutionConfiguration[
 
         Args:
             grid_dim: The grid dimensions as a `Dim` value.
+
+        Raises:
+            If a dimension is outside `[1, Int32.max]`.
         """
+        _check_launch_dims(grid_dim, "grid_dim")
         self.grid_dim = grid_dim
 
     def get_block_dim(self) -> Dim:
@@ -331,7 +335,11 @@ struct GPUExecutionConfiguration[
 
         Args:
             block_dim: The block dimensions as a `Dim` value.
+
+        Raises:
+            If a dimension is outside `[1, Int32.max]`.
         """
+        _check_launch_dims(block_dim, "block_dim")
         self.block_dim = block_dim
 
     def get_near_compute_scratchpad_usage(self) -> Int:
@@ -349,7 +357,11 @@ struct GPUExecutionConfiguration[
 
         Args:
             usage: The amount of scratchpad to use in bytes.
+
+        Raises:
+            If `usage` is outside `[0, UInt32.max]`.
         """
+        _check_scratchpad_usage(usage)
         self.shared_mem_bytes = usage
 
     # ===-------------------------------------------------------------------===#
@@ -435,6 +447,21 @@ def _check_launch_dims(dim: Dim, name: StaticString) raises HALError:
     _check_launch_dim(dim.z(), name, "z")
 
 
+def _check_scratchpad_usage(usage: Int) raises HALError:
+    # Drivers take the scratchpad usage as a 32-bit value too.
+    if usage < 0 or usage > Int(UInt32.max):
+        raise HALError(
+            STATUS_INVALID_ARG,
+            message=String(
+                (
+                    "near-compute scratchpad usage must be in [0, UInt32.max],"
+                    " but it is "
+                ),
+                usage,
+            ),
+        )
+
+
 def _check_launch_dim(
     value: Int, name: StaticString, axis: StaticString
 ) raises HALError:
@@ -499,21 +526,7 @@ def _to_gpu_execution_config[
             execution_config.get_near_compute_scratchpad_usage()
         )
 
-    # Drivers take the scratchpad usage as a 32-bit value too.
-    if (
-        near_compute_scratchpad_usage < 0
-        or near_compute_scratchpad_usage > Int(UInt32.max)
-    ):
-        raise HALError(
-            STATUS_INVALID_ARG,
-            message=String(
-                (
-                    "near-compute scratchpad usage must be in [0, UInt32.max],"
-                    " but it is "
-                ),
-                near_compute_scratchpad_usage,
-            ),
-        )
+    _check_scratchpad_usage(near_compute_scratchpad_usage)
 
     # Attributes the config carries are appended to the caller's. A
     # 1x1x1 cluster, the vendor configurations' default, emits no

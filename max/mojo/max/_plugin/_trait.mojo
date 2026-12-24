@@ -56,7 +56,7 @@ from max._driver.max_license.hal.kernel_args import (
 )
 from max._driver.max_license.hal.plugins import FunctionHandle
 from max._driver.max_license.hal.queue import Queue
-from max._driver.max_license.hal.status import HALError
+from max._driver.max_license.hal.status import HALError, STATUS_UNSUPPORTED
 from max._driver.max_license.hal.execution_config.cpu_execution_config import (
     CPUExecutionConfiguration,
 )
@@ -197,7 +197,7 @@ trait MaxPluginHooks:
     # Kernel Launch Hooks
     # ===-------------------------------------------------------------------===#
 
-    comptime ExecutionConfigType: ExecutionConfig & Deinitable
+    comptime ExecutionConfigType: ExecutionConfig & Deinitable & Movable
     """The type of execution configuration a launch on this target takes.
 
     Every plugin names one: a default would give an accelerator the CPU's
@@ -220,6 +220,12 @@ trait MaxPluginHooks:
     ) raises HALError -> Self.ExecutionConfigType:
         """Converts the config of a launch to this target's config type.
 
+        The default implementation calls `normalize_to()` on `config` with the
+        target's type, and refuses any launch attributes.
+
+        The default implementation will fail to compile if the config type has
+        no default constructor.
+
         Parameters:
             ExecutionConfigType: The type of the config the caller passed.
             o: The origin of `attributes`.
@@ -234,10 +240,18 @@ trait MaxPluginHooks:
         Raises:
             If the target can't launch `config` or `attributes`.
         """
-        comptime assert False, (
-            "this plugin's `MaxPluginHooks` doesn't implement"
-            " `_normalize_config`"
-        )
+        comptime if conforms_to(Self.ExecutionConfigType, Defaultable):
+            if len(attributes) != 0:
+                raise HALError(
+                    STATUS_UNSUPPORTED,
+                    message="this target doesn't take launch attributes",
+                )
+            return config.normalize_to[Self.ExecutionConfigType]()
+        else:
+            comptime assert False, (
+                "this plugin's `MaxPluginHooks` doesn't implement"
+                " `_normalize_config`"
+            )
 
     @staticmethod
     def enqueue[

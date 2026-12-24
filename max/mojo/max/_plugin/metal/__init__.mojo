@@ -29,7 +29,6 @@ from .._trait import MaxPlugin, MaxPluginHooks
 from max._driver.max_license.hal.extensions.metal import MetalHALExtensions
 from max._driver.max_license.hal.execution_config.gpu_execution_config import (
     GPUExecutionConfiguration,
-    _to_gpu_execution_config,
 )
 from max._driver.max_license.hal.kernel_args import (
     HalKernelArgs,
@@ -38,11 +37,6 @@ from max._driver.max_license.hal.kernel_args import (
 from max._driver.max_license.hal.plugins import FunctionHandle
 from max._driver.max_license.hal.queue import Queue
 from max._driver.max_license.hal.status import HALError
-from max.gpu.host import (
-    ExecutionConfig,
-    GridBlockExecutionConfig,
-    LaunchAttribute,
-)
 
 
 @inline(.always)
@@ -189,24 +183,6 @@ struct MetalMaxPluginHooks(MaxPluginHooks):
                 compile_options=compile_options,
                 link_options=link_options,
             ](stem)
-
-    @inline(.always)
-    @staticmethod
-    def _normalize_config[
-        ExecutionConfigType: ExecutionConfig,
-        o: ImmOrigin,
-        //,
-    ](
-        config: ExecutionConfigType,
-        attributes: Span[LaunchAttribute, o],
-    ) raises HALError -> Self.ExecutionConfigType:
-        """Converts a grid/block config to this target's config type."""
-        comptime assert conforms_to(
-            ExecutionConfigType, GridBlockExecutionConfig
-        ), "this target only launches grid/block configs"
-        return _to_gpu_execution_config[has_constant_memory=True](
-            config, attributes=Optional(attributes)
-        )
 
     @staticmethod
     def enqueue[
