@@ -4102,21 +4102,32 @@ def _powi(
                 " floating point base, e.g. 'Float64(x) ** n'"
             )
 
-    var a = base
     # Negating in the unsigned type gives `min` a magnitude too.
     var b = exp.cast[_unsigned_integral_type_of[exp.dtype]()]()
     if exp < 0:
         b = 0 - b
+    var res = _powi_unsigned(base, b)
+
+    comptime if base.dtype.is_floating_point():
+        if exp < 0:
+            # `base ** b` can overflow while `base ** exp` is still a
+            # subnormal, and `1 / inf` would make that 0.
+            if _isinf(res):
+                return _powi_unsigned(1.0 / base, b)
+            return 1.0 / res
+    return res
+
+
+@inline(.always)
+def _powi_unsigned(base: Scalar, exp: Scalar) -> type_of(base):
+    var a = base
+    var b = exp
     var res: Scalar[base.dtype] = 1
     while b > 0:
         if b & 1:
             res *= a
         a *= a
         b >>= 1
-
-    comptime if base.dtype.is_floating_point():
-        if exp < 0:
-            return 1.0 / res
     return res
 
 
