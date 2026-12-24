@@ -89,6 +89,11 @@ This version is still a work in progress.
 
 ## Library changes
 
+- `logger.Level` is now an `enum`. Its cases and their ordering are unchanged,
+  and it is now `Hashable`. A `match` over `Level` is exhaustive, so remove any
+  `case _` arm. A `Level` can no longer be built from an integer, and its
+  `_value` field is gone.
+
 - `reflect[T].field_default[idx]` returns the declared field default as a
   compile-time `Optional`. The `Defaultable` initializer now uses declared
   defaults before falling back to each field type's default constructor.
