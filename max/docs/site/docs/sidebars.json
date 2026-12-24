@@ -559,7 +559,6 @@
                 "api/python/pipelines.architectures.dspark_gemma4",
                 "api/python/pipelines.architectures.dspark_muse_spark",
                 "api/python/pipelines.architectures.dspark_qwen3",
-                "api/python/pipelines.architectures.eagle_llama3",
                 "api/python/pipelines.architectures.flint",
                 "api/python/pipelines.architectures.flux2",
                 "api/python/pipelines.architectures.gemma4",

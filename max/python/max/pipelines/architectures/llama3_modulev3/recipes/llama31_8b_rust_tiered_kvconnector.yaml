@@ -19,4 +19,4 @@ model:
       disk_offload_max_gb: 50
 
 runtime:
-  prefer_module_v3: false
+  prefer_module_v3: true

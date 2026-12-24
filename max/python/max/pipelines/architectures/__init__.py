@@ -187,10 +187,6 @@ def register_all_models() -> None:
             "eagle3_draft_arch",
         ),
         _LazyArch(
-            "LlamaForCausalLMEagle3", ".eagle_llama3", "eagle3_llama_arch"
-        ),
-        _LazyArch("LlamaForCausalLMEagle", ".eagle_llama3", "eagle_llama_arch"),
-        _LazyArch(
             "ErgoForCausalLM_ModuleV3", ".ergo_modulev3", "ergo_modulev3_arch"
         ),
         _LazyArch("FlintForCausalLM_ModuleV3", ".flint", "flint_arch"),

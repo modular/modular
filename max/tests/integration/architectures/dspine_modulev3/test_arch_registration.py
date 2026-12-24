@@ -658,12 +658,8 @@ def test_registered_draft_requires_a_target_verify_adapter(
         draft = PIPELINE_REGISTRY.retrieve_architecture(
             _DRAFT, prefer_module_v3=True
         )
-        graph_arch = PIPELINE_REGISTRY.retrieve_architecture(
-            "LlamaForCausalLMEagle"
-        )
-        assert draft is not None and graph_arch is not None
-        assert issubclass(graph_arch.modules[GraphRole.DRAFT], GraphApiModule)
-        graph_draft = replace(draft, modules=graph_arch.modules)
+        assert draft is not None
+        graph_draft = replace(draft, modules={GraphRole.DRAFT: GraphApiModule})
         monkeypatch.setitem(
             PIPELINE_REGISTRY.architectures, draft.name, graph_draft
         )
@@ -677,46 +673,6 @@ def test_registered_draft_requires_a_target_verify_adapter(
         r"for 'dspine'\.",
     ):
         _pipeline_with_width(pipeline_args, None)
-
-
-@pytest.mark.parametrize(
-    "names_its_target", [False, True], ids=["legacy_fallback", "named_target"]
-)
-def test_registered_eagle_draft_mismatch_raises_only_for_named_targets(
-    monkeypatch: pytest.MonkeyPatch,
-    names_its_target: bool,
-) -> None:
-    target = PIPELINE_REGISTRY.retrieve_architecture(
-        "Qwen3_5ForCausalLM_ModuleV3"
-    )
-    draft = PIPELINE_REGISTRY.retrieve_architecture("LlamaForCausalLMEagle")
-    assert target is not None and draft is not None
-    assert draft.draft is not None
-    assert _builds_modulev3(target)
-    assert issubclass(draft.modules[GraphRole.DRAFT], GraphApiModule)
-    if names_its_target:
-        named = replace(
-            draft, draft=replace(draft.draft, pairs_with=lambda arch: True)
-        )
-        monkeypatch.setitem(PIPELINE_REGISTRY.architectures, draft.name, named)
-        assert _draft_architecture(target, "eagle", draft.name) is named
-        with pytest.raises(
-            ValueError,
-            match=rf"Draft {draft.name} cannot pair with target variant "
-            rf"{target.name}\. Select a graph-API target\.",
-        ):
-            spec_decode_architecture(
-                target.name, "eagle", draft.name, prefer_module_v3=True
-            )
-    else:
-        # A registration that names no target falls back to the legacy
-        # chain.
-        assert (
-            spec_decode_architecture(
-                target.name, "eagle", draft.name, prefer_module_v3=True
-            )
-            is None
-        )
 
 
 def test_registered_draft_requires_the_serving_variant_to_pair() -> None:

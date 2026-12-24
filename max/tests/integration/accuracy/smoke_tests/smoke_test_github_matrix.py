@@ -99,7 +99,6 @@ MODELS: Mapping[str, set[str]] = {
     "Mapika/decider-2b": MACH | _1xB200,
     "meta-llama/Llama-3.1-8B-Instruct": NIGHTLY | _1xB200 | _1xMI355,
     "meta-llama/Llama-3.1-8B-Instruct__dflash": VARIANT | _1xB200 | _1xMI355,  # TODO(SERVOPT-1168)
-    "meta-llama/Llama-3.1-8B-Instruct__eagle": VARIANT | _1xB200 | _1xMI355,  # TODO(SERVOPT-1168)
     "meta-llama/Llama-3.1-8B-Instruct__modulev3": VARIANT | _1xB200 | _1xMI355,
     "meta-llama/Llama-3.1-8B-Instruct__rust_tiered_kvconnector": VARIANT | _1xB200 | _1xMI355,
     "meta-llama/Llama-3.2-1B-Instruct": NIGHTLY | _CPU,

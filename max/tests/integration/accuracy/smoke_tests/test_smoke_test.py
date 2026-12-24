@@ -60,10 +60,10 @@ def test_all_model_recipes_load() -> None:
 def test_hf_repos_for_model_includes_draft_model() -> None:
     """Recipes with draft_model expose both base and draft repos."""
     repos = smoke_test.hf_repos_for_model(
-        "meta-llama/Llama-3.1-8B-Instruct__eagle"
+        "meta-llama/Llama-3.1-8B-Instruct__dflash"
     )
     assert "meta-llama/Llama-3.1-8B-Instruct" in repos
-    assert "atomicapple0/EAGLE-LLaMA3.1-Instruct-8B" in repos
+    assert "z-lab/LLaMA3.1-8B-Instruct-DFlash-UltraChat" in repos
 
 
 def test_hf_repos_for_model_includes_variant_repos() -> None:
@@ -80,7 +80,7 @@ def test_hf_repos_for_model_prefers_recipe_casing() -> None:
     prefix so the casefold dedup keeps the canonical casing.
     """
     repos = smoke_test.hf_repos_for_model(
-        "meta-llama/llama-3.1-8b-instruct__eagle"
+        "meta-llama/llama-3.1-8b-instruct__dflash"
     )
     assert repos[0] == "meta-llama/Llama-3.1-8B-Instruct"
 
@@ -114,7 +114,7 @@ def test_recipe_gpu_overrides_preserve_intentional_fixed_parallelism() -> None:
 
 def test_recipe_gpu_overrides_preserve_single_gpu_recipes() -> None:
     recipe = smoke_test._load_recipe(
-        "max/pipelines/architectures/llama3/recipes/llama31_8b_eagle.yaml"
+        "max/pipelines/architectures/llama3_modulev3/recipes/llama31_8b_dflash.yaml"
     )
 
     args = smoke_test._recipe_gpu_overrides(recipe, gpu_count=4)

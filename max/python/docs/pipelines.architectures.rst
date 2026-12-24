@@ -30,7 +30,6 @@ family.
    pipelines.architectures.dspark_gemma4
    pipelines.architectures.dspark_muse_spark
    pipelines.architectures.dspark_qwen3
-   pipelines.architectures.eagle_llama3
    pipelines.architectures.flint
    pipelines.architectures.flux2
    pipelines.architectures.gemma4
@@ -76,7 +75,6 @@ Text generation
    ~max.pipelines.architectures.dspark_gemma4
    ~max.pipelines.architectures.dspark_muse_spark
    ~max.pipelines.architectures.dspark_qwen3
-   ~max.pipelines.architectures.eagle_llama3
    ~max.pipelines.architectures.flint
    ~max.pipelines.architectures.gemma4
    ~max.pipelines.architectures.gemma4_assistant

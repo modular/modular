@@ -42,7 +42,6 @@ from max.pipelines.architectures.llama3_modulev3 import Llama3Decoder
 from max.pipelines.lib import (
     OverlapTextGenerationPipeline,
     TextGenerationPipeline,
-    _hf_config,
     auto_model,
     generate_local_model_path,
 )
@@ -568,22 +567,6 @@ def _assert_points_to_serve(
         "AutoModel runs the pipeline directly, outside max serve."
     )
     assert lines[2].startswith("  max serve --model-path ")
-
-
-def test_loads_speculative_decoding(
-    model_path: str,
-    built_configs: list[PipelineConfig],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Resolving a speculative config rewrites the cached Hugging Face
-    # config's architecture in place, which would leak into later tests.
-    monkeypatch.setattr(_hf_config, "_config_cache", {})
-    with pytest.raises(_StopBeforeBuild):
-        _load_accelerator(
-            model_path, speculative_method="eagle", draft_model_path=model_path
-        )
-    [config] = built_configs
-    assert config.speculative is not None
 
 
 def test_rejects_lora(

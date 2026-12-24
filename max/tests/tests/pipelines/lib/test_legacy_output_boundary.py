@@ -33,7 +33,6 @@ _GRAPH_API = frozenset(
     {
         "deepseekV3_common",
         "dflash2_qwen3_5",
-        "eagle_llama3",
         "gemma4",
         "gemma4_assistant",
         "gemma_common",
