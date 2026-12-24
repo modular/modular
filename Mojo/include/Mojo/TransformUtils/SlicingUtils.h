@@ -18,6 +18,7 @@
 #include "Mojo/KGENDialect/KGENUtils.h"
 #include "Mojo/TransformUtils/SplitPlanner.h"
 #include "Support/LLVMCompilerForwardDecls.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/OwningOpRef.h"
@@ -100,6 +101,14 @@ public:
     return outlinedFunctions;
   }
 
+  /// The functions that more than one slice clones, each with the linkage it
+  /// had before `plan` made the clones linkonce_odr. `MCLinker` restores that
+  /// linkage in the emitted definition. Call after `plan`.
+  ArrayRef<std::pair<StringAttr, mlir::LLVM::Linkage>>
+  getSharedClonedLinkages() const {
+    return sharedClonedLinkages;
+  }
+
   /// Maps each function that more than one slice defines to the slices that
   /// define it, in increasing order. Call after `plan`.
   llvm::StringMap<llvm::SmallVector<unsigned>> getSharedFunctions() const;
@@ -134,6 +143,9 @@ private:
   SmallVector<Operation *> moduleOps;
 
   SmallVector<StringAttr> outlinedFunctions;
+
+  /// Each function that several slices clone, with its original linkage.
+  SmallVector<std::pair<StringAttr, mlir::LLVM::Linkage>> sharedClonedLinkages;
 
   /// The number of slices that hold each symbol. A symbol in one slice moves
   /// there; a symbol in several stays in the module and each slice clones it.
