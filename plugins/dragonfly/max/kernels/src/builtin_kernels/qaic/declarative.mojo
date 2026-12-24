@@ -56,6 +56,7 @@ from extensibility import (
     Workspace,
     workspace_to_tile_tensor,
 )
+from max._driver.max_license.hal.status import HALError
 from max.gpu.host import Dim, GridBlockExecutionConfig
 from std.math import align_up
 from std.utils.coord import Coord
@@ -152,6 +153,17 @@ struct LaunchConfig(Copyable, GridBlockExecutionConfig, Movable):
                 nothing.
         """
         self.config = NPUExecutionConfiguration(num_cores=num_cores)
+
+    def normalize_to[
+        U: Defaultable & Deinitable & Movable
+    ](self) raises HALError -> U:
+        comptime assert conforms_to(
+            U, GridBlockExecutionConfig
+        ), "the destination of `normalize_to` must take a grid and block"
+        var canonical = U()
+        canonical.set_grid_dim(self.get_grid_dim())
+        canonical.set_block_dim(self.get_block_dim())
+        return canonical^
 
     def get_grid_dim(self) -> Dim:
         """Returns the grid dims: one block per core to run."""

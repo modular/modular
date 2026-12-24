@@ -15,6 +15,7 @@
 from std.sys.info import CompilationTarget
 from max._driver import Driver
 from max._driver.max_license.hal.queue import Queue
+from max._driver.max_license.hal.status import HALError, STATUS_UNSUPPORTED
 from max.gpu.host import Dim, GridBlockExecutionConfig, LaunchAttribute
 from max.gpu.host.nvidia import LaunchAttributeHolderExecutionConfig
 
@@ -27,6 +28,26 @@ struct AttributeConfig(
     def __init__(out self):
         self.attributes = []
 
+    def normalize_to[
+        U: Defaultable & Deinitable & Movable
+    ](self) raises HALError -> U:
+        comptime assert conforms_to(
+            U, GridBlockExecutionConfig
+        ), "the destination of `normalize_to` must take a grid and block"
+        var canonical = U()
+        canonical.set_grid_dim(Dim(1))
+        canonical.set_block_dim(Dim(1))
+        comptime if conforms_to(U, LaunchAttributeHolderExecutionConfig):
+            canonical.set_launch_attributes(self.attributes.copy())
+        else:
+            if self.attributes:
+                raise HALError(
+                    STATUS_UNSUPPORTED,
+                    message="this target doesn't take launch attributes",
+                )
+
+        return canonical^
+
     def get_grid_dim(self) -> Dim:
         return Dim(1)
 
@@ -37,6 +58,11 @@ struct AttributeConfig(
         o: ImmOrigin
     ](ref[o] self) -> Span[LaunchAttribute, o]:
         return rebind[Span[LaunchAttribute, o]](Span(self.attributes))
+
+    def set_launch_attributes(
+        mut self, var attributes: List[LaunchAttribute]
+    ) raises HALError:
+        self.attributes = attributes^
 
 
 def scale(x: Float32, result: MutPointer[Float32, MutUnsafeUntrackedOrigin]):

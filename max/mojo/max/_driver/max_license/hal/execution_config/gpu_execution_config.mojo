@@ -46,6 +46,7 @@ struct GPUExecutionConfiguration[
     ClusterExecutionConfig where has_cluster_dim,
     ConstantMemoryMappingExecutionConfig where has_constant_memory,
     Copyable,
+    Defaultable,
     ExecutionConfig,
     GridBlockExecutionConfig,
     LaunchAttributeHolderExecutionConfig where has_launch_attributes,
@@ -88,6 +89,14 @@ struct GPUExecutionConfiguration[
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
     # ===-------------------------------------------------------------------===#
+
+    # TODO(HWABS-611): Remove this constructor. `normalize_to()` builds the
+    # plugin's config type with it. Find a way to build that config without a
+    # default constructor.
+    @doc_hidden
+    def __init__(out self):
+        """Creates a configuration with a 1x1x1 grid and block."""
+        self = Self(grid_dim=Dim(1, 1, 1), block_dim=Dim(1, 1, 1))
 
     def __init__(
         out self,
@@ -202,6 +211,94 @@ struct GPUExecutionConfiguration[
         self.cluster_dim = cluster_dim
 
     # ===-------------------------------------------------------------------===#
+    # Normalization
+    # ===-------------------------------------------------------------------===#
+
+    def normalize_to[
+        U: Defaultable & Deinitable & Movable
+    ](self) raises HALError -> U:
+        """Makes a `U` with the grid, block and shared memory sizes, and the
+        cluster dimension, launch attributes and constant memory mappings this
+        type holds.
+
+        `U` must have a grid and block. It can lack the other fields if this
+        configuration leaves them at their defaults: no shared memory, a 1x1x1
+        cluster, no attributes or mappings.
+
+        Parameters:
+            U: The type of the destination configuration.
+
+        Returns:
+            The destination configuration, filled in.
+
+        Raises:
+            If a field has a non-default value that `U` can't hold, or `U`
+            refuses a value.
+        """
+        comptime assert conforms_to(
+            U, GridBlockExecutionConfig
+        ), "the destination of `normalize_to` must take a grid and block"
+        var canonical = U()
+        canonical.set_grid_dim(self.get_grid_dim())
+        canonical.set_block_dim(self.get_block_dim())
+
+        # TODO(HWABS-611): Fail to compile when `canonical` statically can't
+        #   hold a field, even if the runtime value of the source field is at
+        #   its default value, and drop the runtime checks below. Fields that
+        #   are not statically supported should always statically be rejected.
+        comptime if conforms_to(
+            U, NearComputeGeneralPurposeScratchpadExecutionConfig
+        ):
+            canonical.set_near_compute_scratchpad_usage(self.shared_mem_bytes)
+        else:
+            if self.shared_mem_bytes != 0:
+                raise HALError(
+                    STATUS_UNSUPPORTED,
+                    message="this target doesn't take dynamic shared memory",
+                )
+
+        comptime if Self.has_cluster_dim:
+            comptime if conforms_to(U, ClusterExecutionConfig):
+                canonical.set_cluster_dim(self.get_cluster_dim())
+            else:
+                var cluster_dim = self.get_cluster_dim()
+                if (
+                    cluster_dim.x() != 1
+                    or cluster_dim.y() != 1
+                    or cluster_dim.z() != 1
+                ):
+                    raise HALError(
+                        STATUS_UNSUPPORTED,
+                        message="this target doesn't take cluster dims",
+                    )
+
+        comptime if Self.has_launch_attributes:
+            comptime if conforms_to(U, LaunchAttributeHolderExecutionConfig):
+                canonical.set_launch_attributes(
+                    List(self.get_launch_attributes())
+                )
+            else:
+                if len(self.get_launch_attributes()) != 0:
+                    raise HALError(
+                        STATUS_UNSUPPORTED,
+                        message="this target doesn't take launch attributes",
+                    )
+
+        comptime if Self.has_constant_memory:
+            comptime if conforms_to(U, ConstantMemoryMappingExecutionConfig):
+                canonical.set_constant_memory_mappings(
+                    List(self.get_constant_memory_mappings())
+                )
+            else:
+                if len(self.get_constant_memory_mappings()) != 0:
+                    raise HALError(
+                        STATUS_UNSUPPORTED,
+                        message="this target doesn't take constant memory",
+                    )
+
+        return canonical^
+
+    # ===-------------------------------------------------------------------===#
     # Methods
     # ===-------------------------------------------------------------------===#
 
@@ -213,7 +310,7 @@ struct GPUExecutionConfiguration[
         """
         return self.grid_dim
 
-    def set_grid_dim(mut self, var grid_dim: Dim):
+    def set_grid_dim(mut self, var grid_dim: Dim) raises HALError:
         """Sets the grid dimensions for the kernel launch.
 
         Args:
@@ -229,7 +326,7 @@ struct GPUExecutionConfiguration[
         """
         return self.block_dim
 
-    def set_block_dim(mut self, var block_dim: Dim):
+    def set_block_dim(mut self, var block_dim: Dim) raises HALError:
         """Sets the block dimensions for the kernel launch.
 
         Args:
@@ -245,7 +342,9 @@ struct GPUExecutionConfiguration[
         """
         return self.shared_mem_bytes
 
-    def set_near_compute_scratchpad_usage(mut self, var usage: Int):
+    def set_near_compute_scratchpad_usage(
+        mut self, var usage: Int
+    ) raises HALError:
         """Sets the near-compute scratchpad usage configuration.
 
         Args:
@@ -267,7 +366,7 @@ struct GPUExecutionConfiguration[
 
     def set_cluster_dim(
         mut self, var cluster_dim: Dim
-    ) where Self.has_cluster_dim:
+    ) raises HALError where Self.has_cluster_dim:
         """Sets the cluster dimensions for the kernel launch.
 
         Args:
@@ -289,7 +388,7 @@ struct GPUExecutionConfiguration[
 
     def set_launch_attributes(
         mut self, var attributes: List[LaunchAttribute]
-    ) where Self.has_launch_attributes:
+    ) raises HALError where Self.has_launch_attributes:
         """Sets launch attributes used for kernel launch.
 
         Args:

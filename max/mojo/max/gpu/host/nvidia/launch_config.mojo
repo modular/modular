@@ -42,6 +42,7 @@ with DeviceContext() as ctx:
 from max._driver.max_license.hal.execution_config.gpu_execution_config import (
     GPUExecutionConfiguration,
 )
+from max._driver.max_license.hal.status import HALError
 
 from .._legacy.launch_attribute import LaunchAttribute, LaunchAttributeID
 from ..launch_config import ExecutionConfig
@@ -66,6 +67,19 @@ trait LaunchAttributeHolderExecutionConfig(ExecutionConfig):
 
         Returns:
             The attributes to apply to the launch.
+        """
+        ...
+
+    def set_launch_attributes(
+        mut self, var attributes: List[LaunchAttribute]
+    ) raises HALError:
+        """Sets the launch attributes.
+
+        Args:
+            attributes: The attributes to apply to the launch.
+
+        Raises:
+            If the configuration can't hold `attributes`.
         """
         ...
 
