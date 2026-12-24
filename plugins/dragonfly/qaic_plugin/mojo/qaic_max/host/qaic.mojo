@@ -2002,9 +2002,9 @@ def _enqueue_function_non_device_passable[
         Supported=DeviceContext[target].MaxPlugin.ExecutionConfigType,
         api_name="DeviceContext.enqueue_function",
     ]()
-    var config = DeviceContext[target].MaxPlugin._normalize_config(
-        launch_config
-    )
+    var config = launch_config.normalize_to[
+        DeviceContext[target].MaxPlugin.ExecutionConfigType
+    ]()
     ctx._hal_stream()[]._pack_and_launch_chained[
         hal_f.Wrapper, hal_f.declared_arg_types
     ](hal_f._inner[]._func_handle, config, *args)

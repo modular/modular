@@ -100,7 +100,7 @@ struct QAICMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
 
     comptime FunctionWrapper = NpuWrapper
 
-    comptime ExecutionConfigType: ExecutionConfig & Deinitable & Movable = (
+    comptime ExecutionConfigType: ExecutionConfig & Deinitable & Movable & Defaultable = (
         ExecutionConfigForTarget[Self.hooks_target]
     )
     comptime extensions = DragonflyHALExtensions

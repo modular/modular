@@ -200,7 +200,9 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         ]()
 
         try:
-            var config = Self.MaxPlugin._normalize_config(execution_config)
+            var config = execution_config.normalize_to[
+                Self.MaxPlugin.ExecutionConfigType
+            ]()
             self._pack_and_launch[
                 Self.MaxPlugin.FunctionWrapper, declared_arg_types
             ](function, config, *args)

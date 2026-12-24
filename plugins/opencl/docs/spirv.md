@@ -180,9 +180,9 @@ The std hooks are in `max/mojo/max/_plugin/opencl/std_plugin.mojo`:
 The MAX hooks (`max/mojo/max/_plugin/opencl/__init__.mojo`) set `barrier_fn` to
 `_Z7barrierj(3)`, a work-group barrier that also orders global memory, which
 lowers to `OpControlBarrier` with Workgroup scopes and semantics 784. The same
-struct implements the launch hooks. The default `_normalize_config()` converts a
-launch to a grid/block config. A launch with launch attributes or dynamic shared
-memory raises. `enqueue` passes the config to `Queue.execute_grid_block()`.
+struct implements the launch hooks. A launch converts to a grid/block config
+with `normalize_to()`. A launch with launch attributes or dynamic shared memory
+raises. `enqueue` passes the config to `Queue.execute_grid_block()`.
 
 ## Runtime tests
 
@@ -253,7 +253,7 @@ on macOS:
   (kernel pointer parameters become CrossWorkgroup) for the `byval` pointer,
   and makes `SpirvReflect` recognize the `ByVal` parameter.
 - There is no dynamic shared memory. A typed launch with
-  `shared_mem_bytes > 0` raises in the default `_normalize_config()`, and the
+  `shared_mem_bytes > 0` raises in `normalize_to()`, and the
   driver returns
   `M_DRIVER_STATUS_UNSUPPORTED` for any other launch that asks for it. Dynamic
   local memory is a sized `__local` pointer argument in OpenCL, which this

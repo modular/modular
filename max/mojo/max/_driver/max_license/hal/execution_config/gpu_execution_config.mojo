@@ -98,9 +98,9 @@ struct GPUExecutionConfiguration[
     # Life cycle methods
     # ===-------------------------------------------------------------------===#
 
-    # TODO(HWABS-611): Remove this constructor. The default
-    # `_normalize_config()` needs an empty config of the plugin's type to fill
-    # in. Find a way to build that config without a default constructor.
+    # TODO(HWABS-611): Remove this constructor. `normalize_to()` builds the
+    # plugin's config type with it. Find a way to build that config without a
+    # default constructor.
     @doc_hidden
     def __init__(out self):
         """Creates a configuration with a 1x1x1 grid and block."""

@@ -613,7 +613,9 @@ struct DeviceFunction[
         ):
             self._check_pdl_wait(execution_config.get_launch_attributes())
         try:
-            var config = Self._MaxPlugin._normalize_config(execution_config)
+            var config = execution_config.normalize_to[
+                Self._MaxPlugin.ExecutionConfigType
+            ]()
             comptime if conforms_to(
                 Self._MaxPlugin.ExecutionConfigType,
                 LaunchAttributeHolderExecutionConfig,

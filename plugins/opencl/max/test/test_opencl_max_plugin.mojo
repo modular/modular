@@ -25,7 +25,12 @@ from max._plugin.opencl.targets import (
     INTEL_CPU,
     POCL_CPU,
 )
-from max.gpu.host import Dim, GridBlockLaunchConfig, LaunchAttribute
+from max.gpu.host import (
+    Dim,
+    GridBlockLaunchConfig,
+    LaunchAttribute,
+    SharedMemoryMode,
+)
 from max.gpu.host.nvidia import GridBlockAttributeLaunchConfig
 
 
@@ -68,25 +73,29 @@ def _is_unsupported(e: HALError) -> Bool:
     return e.status == STATUS_UNSUPPORTED
 
 
-def test_normalize_config_rejects_unsupported_launches() raises:
+def test_normalize_to_rejects_unsupported_launches() raises:
     comptime Hooks = OpenCLMaxPluginHooks[POCL_CPU]
 
     var grid_block = GridBlockLaunchConfig(grid_dim=Dim(4), block_dim=Dim(8))
-    _ = Hooks._normalize_config(grid_block)
+    _ = grid_block.normalize_to[Hooks.ExecutionConfigType]()
 
     var with_attributes = GridBlockAttributeLaunchConfig(
         grid_dim=Dim(4),
         block_dim=Dim(8),
-        attributes=[LaunchAttribute.from_cluster_dim(Dim(2, 1, 1))],
+        attributes=[
+            LaunchAttribute.from_shared_memory_mode(
+                SharedMemoryMode.allow_oversized
+            )
+        ],
     )
     with assert_raises(check=_is_unsupported):
-        _ = Hooks._normalize_config(with_attributes)
+        _ = with_attributes.normalize_to[Hooks.ExecutionConfigType]()
 
     var shared_mem = GridBlockLaunchConfig(
         grid_dim=Dim(4), block_dim=Dim(8), shared_mem_bytes=64
     )
     with assert_raises(check=_is_unsupported):
-        _ = Hooks._normalize_config(shared_mem)
+        _ = shared_mem.normalize_to[Hooks.ExecutionConfigType]()
 
 
 def main() raises:

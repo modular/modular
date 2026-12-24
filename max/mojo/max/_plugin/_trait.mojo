@@ -197,50 +197,20 @@ trait MaxPluginHooks:
     # Kernel Launch Hooks
     # ===-------------------------------------------------------------------===#
 
-    comptime ExecutionConfigType: ExecutionConfig & Deinitable & Movable
+    comptime ExecutionConfigType: ExecutionConfig & Deinitable & Movable & Defaultable
     """The type of execution configuration a launch on this target takes.
 
     Every plugin names one: a default would give an accelerator the CPU's
     thread-mask config, and generic launch code would then fail to compile
     far from the missing member.
+
+    A launch calls `normalize_to()` on the caller's config with this type, which
+    makes the config with the default constructor and fills it in.
     """
 
     comptime ArgPacker: HalArgPacker = DenseArgPacker
     """Packs a launch's arguments into the slots the plugin's runtime reads,
     before `enqueue` launches them."""
-
-    @staticmethod
-    def _normalize_config[
-        ExecutionConfigType: ExecutionConfig,
-        //,
-    ](config: ExecutionConfigType) raises HALError -> Self.ExecutionConfigType:
-        """Converts the config of a launch to this target's config type.
-
-        The default implementation calls `normalize_to()` on `config` with the
-        target's type.
-
-        The default implementation will fail to compile if the config type has
-        no default constructor.
-
-        Parameters:
-            ExecutionConfigType: The type of the config the caller passed.
-
-        Args:
-            config: The config the caller passed.
-
-        Returns:
-            The same launch, as this target's config type.
-
-        Raises:
-            If the target can't launch `config`.
-        """
-        comptime if conforms_to(Self.ExecutionConfigType, Defaultable):
-            return config.normalize_to[Self.ExecutionConfigType]()
-        else:
-            comptime assert False, (
-                "this plugin's `MaxPluginHooks` doesn't implement"
-                " `_normalize_config`"
-            )
 
     @staticmethod
     def enqueue[
@@ -259,9 +229,9 @@ trait MaxPluginHooks:
         A plugin that launches typed kernels implements this for its own
         launch ABI. The default fails to compile, so a plugin that doesn't
         launch typed kernels needs no implementation. `execution_config` comes
-        from `_normalize_config`, whose conversion has already rejected grid
-        and block dimensions outside `[1, Int32.max]`, so `enqueue` need not
-        check them again.
+        from `normalize_to()`, whose setters have already rejected grid and
+        block dimensions outside `[1, Int32.max]`, so `enqueue` need not check
+        them again.
 
         The caller keeps the packed arguments alive until `enqueue` returns.
 

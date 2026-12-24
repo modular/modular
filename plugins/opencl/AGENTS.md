@@ -110,7 +110,7 @@ apply here. This plugin adds the following:
   never through `clSetKernelArg` with a `cl_mem`
   (`M_driver_queue_execute` in `Target/lib/OpenCLDriver/M_driver_queue.cpp`).
 - There is no dynamic shared memory: a typed launch with `shared_mem_bytes > 0`
-  raises in the default `_normalize_config()`, because the OpenCL config type
+  raises in `normalize_to()`, because the OpenCL config type
   has no shared memory (`max/mojo/max/_plugin/opencl/__init__.mojo`), and the
   driver returns `M_DRIVER_STATUS_UNSUPPORTED` for any other launch that asks
   for it

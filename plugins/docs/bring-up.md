@@ -511,11 +511,11 @@ compiles.
 
 ### Change
 
-1. In your MAX hooks, implement the three launch members that
-   [execution config](#execution-config) describes: `ExecutionConfigType`,
-   `_normalize_config`, and `enqueue`. Every typed launch calls the last two,
-   from `DeviceContext.enqueue_function()`, a `DeviceFunction`, or
-   `Queue.execute()`, and both default to `comptime assert False`. Keep the
+1. In your MAX hooks, implement the two launch members that
+   [execution config](#execution-config) describes: `ExecutionConfigType` and
+   `enqueue`. Every typed launch calls `enqueue`, from
+   `DeviceContext.enqueue_function()`, a `DeviceFunction`, or
+   `Queue.execute()`, and it defaults to `comptime assert False`. Keep the
    defaults of the other launch members, `ArgPacker` and `FunctionWrapper`,
    until your device needs more.
 2. Write the first kernel test, `max/test/test_vector_add.mojo`; the template
@@ -620,23 +620,19 @@ To find out which case your runtime is, see
 ## Execution config
 
 Every typed launch first checks that your config type supports what the caller
-asked for, such as clusters or launch attributes, and calls your
-`_normalize_config`. Then `Queue._pack_and_launch()` (`hal/queue.mojo`) packs
+asked for, such as clusters or launch attributes, and makes your
+`ExecutionConfigType` from the caller's config with `normalize_to()`. Then
+`Queue._pack_and_launch()` (`hal/queue.mojo`) packs
 the arguments with your `ArgPacker` and calls your `enqueue`. A plugin that
 launches typed kernels implements these members of its MAX hooks
 (`MaxPluginHooks` in `max/mojo/max/_plugin/_trait.mojo`):
 
-- `ExecutionConfigType`, required with no default: the config type your
-  launch takes. The template names the CPU config of `DefaultMaxPluginHooks`,
-  which has no grid or block dimensions. A device that launches a grid of
-  blocks names a grid/block config, such as `GPUExecutionConfiguration`
+- `ExecutionConfigType`, required with no default: the config type your launch
+  takes. It needs a default constructor, because `normalize_to()` builds it. The
+  template names the CPU config of `DefaultMaxPluginHooks`, which has no grid or
+  block dimensions. A device that launches a grid of blocks names a grid/block
+  config, such as `GPUExecutionConfiguration`
   (`hal/execution_config/gpu_execution_config.mojo`).
-- `_normalize_config`: converts the config the caller passed into your
-  `ExecutionConfigType`. The default makes an empty config of that type and has
-  the caller's config copy its fields onto it with `normalize_to()`, so your
-  config type needs a default constructor. Override it only for a conversion
-  that `normalize_to()` can't express. A launch that carries extra launch
-  attributes raises unless your config type holds launch attributes.
 - `enqueue`: launches the loaded function on the queue with the packed arguments
   and your normalized config. The conversion before it has already rejected grid
   and block dimensions outside `[1, Int32.max]`. `Queue.execute_grid_block()`
