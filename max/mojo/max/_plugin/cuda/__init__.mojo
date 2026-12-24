@@ -260,7 +260,6 @@ struct CudaMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
         ), "this target only launches grid/block configs"
         return _to_gpu_execution_config[
             has_cluster_dim=_supports_cluster_launch[Self.hooks_target](),
-            has_launch_attributes=True,
             has_constant_memory=True,
         ](config, attributes=Optional(attributes))
 

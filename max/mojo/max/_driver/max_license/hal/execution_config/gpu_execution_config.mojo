@@ -499,7 +499,6 @@ def _to_gpu_execution_config[
     //,
     *,
     has_cluster_dim: Bool = False,
-    has_launch_attributes: Bool = False,
     has_constant_memory: Bool = False,
 ](
     execution_config: ExecutionConfigType,
@@ -508,7 +507,7 @@ def _to_gpu_execution_config[
     ] = Optional[ImmSpan[LaunchAttribute, ImmUnsafeUntrackedOrigin]](),
 ) raises HALError -> GPUExecutionConfiguration[
     has_cluster_dim=has_cluster_dim,
-    has_launch_attributes=has_launch_attributes,
+    has_launch_attributes=True,
     has_constant_memory=has_constant_memory,
 ]:
     """Converts a generic execution config to a concrete GPU config.
@@ -574,22 +573,13 @@ def _to_gpu_execution_config[
         all_attributes.extend(caller_attributes)
     all_attributes.extend(config_attributes^)
 
-    comptime if not has_launch_attributes:
-        if all_attributes:
-            raise HALError(
-                STATUS_UNSUPPORTED,
-                message="this target doesn't take launch attributes",
-            )
-
-    var result = GPUExecutionConfiguration[
+    return GPUExecutionConfiguration[
         has_cluster_dim=has_cluster_dim,
-        has_launch_attributes=has_launch_attributes,
+        has_launch_attributes=True,
         has_constant_memory=has_constant_memory,
     ](
         grid_dim=grid_dim,
         block_dim=block_dim,
         shared_mem_bytes=near_compute_scratchpad_usage,
+        attributes=all_attributes^,
     )
-    comptime if has_launch_attributes:
-        result.attributes = all_attributes^
-    return result^
