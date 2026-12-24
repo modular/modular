@@ -19,6 +19,7 @@ process covers every case.
 
 from std.ffi import OwnedDLHandle
 from std.os import getenv, setenv, unsetenv
+from std.sys import CompilationTarget
 from max._driver import Driver
 from max._driver.max_license.hal.extensions.completion_flag import (
     RawPluginCompletionFlag,
@@ -26,13 +27,28 @@ from max._driver.max_license.hal.extensions.completion_flag import (
 from max._driver.max_license.hal.extensions.peer_access import (
     RawPluginPeerAccess,
 )
+from max._driver.max_license.hal.extensions.occupancy import RawPluginOccupancy
+from max._driver.max_license.hal.extensions.required_groups import (
+    parse_required_groups,
+    require_groups,
+)
+from max._driver.max_license.hal.extensions.traits import (
+    GroupState,
+    HALExtensions,
+    extension,
+    try_extension,
+)
 from max._driver.max_license.hal.plugins import (
     HOST_DRIVER_VERSION,
+    OptionalGroup,
     load_optional,
 )
 from max._driver.max_license.hal.status import (
     STATUS_INCOMPATIBLE,
     STATUS_INCOMPATIBLE_VERSION,
+    STATUS_INVALID_ARG,
+    STATUS_UNKNOWN_SYMBOL,
+    HALError,
 )
 from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
@@ -155,6 +171,179 @@ def test_complete_optional_group_loads() raises:
     _ = lib^
 
 
+struct _MockExtensions(HALExtensions):
+    """Lists one group the mock plugin exports and one it does not."""
+
+    var peer: OptionalGroup[RawPluginPeerAccess]
+    var flag: OptionalGroup[RawPluginCompletionFlag]
+
+
+def test_extension_set_reports_the_groups_it_lists() raises:
+    comptime assert _MockExtensions.has[RawPluginPeerAccess]()
+    comptime assert _MockExtensions.has[RawPluginCompletionFlag]()
+    comptime assert not _MockExtensions.has[RawPluginOccupancy]()
+
+
+def test_extension_set_gets_a_group_the_plugin_exports() raises:
+    var lib = OwnedDLHandle(_mock_path())
+    var ext = _MockExtensions(lib, _mock_path())
+    comptime assert _MockExtensions.has[RawPluginPeerAccess]()
+    assert_true(Bool(try_extension[RawPluginPeerAccess](ext)))
+    _ = extension[RawPluginPeerAccess](ext)
+
+
+def test_extension_set_raises_for_a_group_the_plugin_lacks() raises:
+    var lib = OwnedDLHandle(_mock_path())
+    var ext = _MockExtensions(lib, _mock_path())
+    comptime assert _MockExtensions.has[RawPluginCompletionFlag]()
+    assert_false(Bool(try_extension[RawPluginCompletionFlag](ext)))
+    try:
+        _ = extension[RawPluginCompletionFlag](ext)
+    except e:
+        assert_equal(e.status, STATUS_UNKNOWN_SYMBOL)
+        assert_true("'completion_flag'" in e.message, e.message)
+        return
+    raise Error("getting a group the plugin lacks succeeded")
+
+
+def test_extension_set_reports_group_state_by_name() raises:
+    var lib = OwnedDLHandle(_mock_path())
+    var ext = _MockExtensions(lib, _mock_path())
+    assert_true(ext.group_state("peer_access") == GroupState.loaded)
+    assert_true(ext.group_state("completion_flag") == GroupState.absent)
+    assert_true(ext.group_state("occupancy") == GroupState.unlisted)
+    assert_equal(ext.describe_groups(), "peer_access, completion_flag (absent)")
+
+
+def test_required_groups_parse_per_plugin() raises:
+    var plugins: List[String] = ["CUDA", "HIP", "Metal"]
+    var spec = " CUDA : peer_access , occupancy ;; hip:occupancy;"
+    var cuda = parse_required_groups(spec, "cuda", plugins)
+    assert_equal(len(cuda), 2)
+    assert_equal(cuda[0], "peer_access")
+    assert_equal(cuda[1], "occupancy")
+    assert_equal(len(parse_required_groups(spec, "HIP", plugins)), 1)
+    assert_equal(len(parse_required_groups(spec, "Metal", plugins)), 0)
+    try:
+        _ = parse_required_groups("peer_access", "CUDA", plugins)
+    except e:
+        assert_equal(e.status, STATUS_INVALID_ARG)
+        assert_true("'peer_access'" in e.message, e.message)
+        return
+    raise Error("an entry with no plugin name parsed")
+
+
+def test_required_groups_refuse_an_unknown_plugin() raises:
+    try:
+        _ = parse_required_groups(
+            "CUAD:peer_access", "CUDA", ["CUDA", "/b/CPUPlugin.so"]
+        )
+    except e:
+        assert_equal(e.status, STATUS_INVALID_ARG)
+        assert_true("'CUAD:peer_access'" in e.message, e.message)
+        assert_true("CUDA, /b/CPUPlugin.so" in e.message, e.message)
+        return
+    raise Error("an entry naming no plugin parsed")
+
+
+def _require_error(group: String) raises -> String:
+    var lib = OwnedDLHandle(_mock_path())
+    var ext = _MockExtensions(lib, _mock_path())
+    try:
+        require_groups(ext, [group], "Mock", _mock_path())
+    except e:
+        assert_equal(e.status, STATUS_INCOMPATIBLE)
+        return e.message
+    return String()
+
+
+def test_required_group_the_plugin_exports_passes() raises:
+    assert_equal(_require_error("peer_access"), "")
+
+
+def test_required_group_the_plugin_lacks_is_refused() raises:
+    var message = _require_error("completion_flag")
+    assert_true("'completion_flag'" in message, message)
+    assert_true("does not export" in message, message)
+    assert_true("plugin 'Mock'" in message, message)
+    assert_true("peer_access, completion_flag (absent)" in message, message)
+
+
+def test_required_group_the_set_does_not_list_is_refused() raises:
+    var message = _require_error("occupancy")
+    assert_true("'occupancy'" in message, message)
+    assert_true("does not list" in message, message)
+
+
+def _open_with_required_groups(
+    driver: Driver, spec: String
+) raises -> Optional[HALError]:
+    """Opens the mock's device under `spec`, and returns the error, if any.
+
+    `MODULAR_DRIVER_PLUGINS` lists the mock and a plugin named `Other`. Both
+    variables are restored before it returns, so a failure here cannot leak
+    into the other tests of this process.
+    """
+    var plugins = getenv("MODULAR_DRIVER_PLUGINS")
+    _ = setenv(
+        "MODULAR_DRIVER_PLUGINS", _mock_spec() + ";Other@/no/OtherPlugin.so"
+    )
+    _ = setenv("MODULAR_DRIVER_REQUIRED_GROUPS", spec)
+    var error: Optional[HALError] = None
+    try:
+        _ = driver.get_device[Int64(0), CompilationTarget._unknown()]()
+    except e:
+        error = e^
+    _ = unsetenv("MODULAR_DRIVER_REQUIRED_GROUPS")
+    if plugins:
+        _ = setenv("MODULAR_DRIVER_PLUGINS", plugins)
+    else:
+        _ = unsetenv("MODULAR_DRIVER_PLUGINS")
+    return error^
+
+
+def _open_new_with_required_groups(spec: String) raises -> Optional[HALError]:
+    """Loads the mock afresh and opens its device under `spec`."""
+    _reset_mock()
+    var driver = Driver.create(_mock_spec())
+    return _open_with_required_groups(driver[], spec)
+
+
+def test_device_open_applies_required_groups() raises:
+    var error = _open_new_with_required_groups("mock:no_such_group")
+    assert_true(Bool(error), "a device opened without its required group")
+    assert_equal(error.value().status, STATUS_INCOMPATIBLE)
+    assert_true(
+        "'no_such_group'" in error.value().message, error.value().message
+    )
+
+
+def test_device_open_ignores_another_plugins_groups() raises:
+    var error = _open_new_with_required_groups("other:no_such_group")
+    assert_false(Bool(error), "another plugin's requirement applied")
+
+
+def test_device_open_refuses_an_unknown_plugin_name() raises:
+    var error = _open_new_with_required_groups("Mokc:peer_access")
+    assert_true(Bool(error), "a misspelled plugin name required nothing")
+    assert_equal(error.value().status, STATUS_INVALID_ARG)
+    assert_true("'Mokc:peer_access'" in error.value().message)
+
+
+def test_required_groups_apply_once_per_plugin() raises:
+    _reset_mock()
+    var driver = Driver.create(_mock_spec())
+    var bad = "mock:no_such_group"
+    # A failed check does not count, so each open repeats it.
+    assert_true(Bool(_open_with_required_groups(driver[], bad)))
+    assert_true(Bool(_open_with_required_groups(driver[], bad)))
+    assert_false(Bool(_open_with_required_groups(driver[], "")))
+    assert_false(
+        Bool(_open_with_required_groups(driver[], bad)),
+        "a passed check ran again for the plugin's next device",
+    )
+
+
 def test_part_of_an_optional_group_is_refused() raises:
     var path = getenv("PARTIAL_GROUP_PLUGIN")
     var lib = OwnedDLHandle(path)
@@ -169,6 +358,7 @@ def test_part_of_an_optional_group_is_refused() raises:
         assert_true(
             "M_driver_context_enable_peer_access" in e.message, e.message
         )
+        assert_true("M_driver_device_peer_property" in e.message, e.message)
         assert_true(path in e.message, e.message)
     # `borrow()` does not keep the library loaded, and macOS unmaps it at
     # `dlclose`, after which every lookup finds nothing.

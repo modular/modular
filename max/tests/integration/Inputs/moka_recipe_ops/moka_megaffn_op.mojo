@@ -16,8 +16,9 @@
 dispatch names a recipe. The op generates the fused kernel from that recipe
 (`megaffn_recipe.mojo`) when the graph compiler elaborates it, and runs it
 for launches within the recipe's rows per expert; a larger launch runs the
-parent's `mega_ffn_nvfp4_dispatch`. Both keep their arrival counters in the
-same persistent buffer, under the same protocol."""
+parent's `mega_ffn_nvfp4_dispatch`. Each keeps its arrival counters in its
+own half of the persistent buffer, so a launch only ever inherits counter
+state from an earlier launch of the same kernel."""
 
 import extensibility
 from extensibility import Input, MutableInput, Output, Tensor, TileTensorable
@@ -128,7 +129,8 @@ struct MokaMegaFfnNvfp4:
             c_input_scales: The intermediate's NVFP4 input scale per expert.
             estimated_total_m: The routed rows, on the host.
             num_active_experts: The active experts, on the host.
-            arrival_count: The persistent arrival counters, zeroed once.
+            arrival_count: The persistent arrival counters, zeroed once: the
+                dispatch's half, then the recipe kernel's.
             ctx: The device context.
         """
         comptime assert (
@@ -177,13 +179,13 @@ struct MokaMegaFfnNvfp4:
         if num_active == 0:
             return
         var m_total = Int(hidden_states.shape()[0].value())
-        var arrival_words = Int(arrival_count.shape()[0].value())
-        if (ceildiv(m_total, 8) + num_experts + 1) * ATOMIC_PAD > arrival_words:
+        var half_words = Int(arrival_count.shape()[0].value()) // 2
+        if (ceildiv(m_total, 8) + num_experts + 1) * ATOMIC_PAD > half_words:
             raise Error(
                 "moka.mega_ffn_nvfp4: ",
                 m_total,
-                " routed rows overflow the ",
-                arrival_words,
+                " routed rows overflow a kernel's ",
+                half_words,
                 " arrival counter words; raise the graph's max_total_m",
             )
 
@@ -208,11 +210,12 @@ struct MokaMegaFfnNvfp4:
                 Idx[SF_ATOM_K],
             ),
         )
-        var arrival_ptr = (
+        var dispatch_counters = (
             arrival_count.to_tile_tensor[.uint32]()
             .as_unsafe_any_origin()
             .unsafe_ptr()
         )
+        var recipe_counters = dispatch_counters.unsafe_offset(half_words)
         comptime act = get_swiglu_activation[
             activation, swiglu_alpha, swiglu_limit
         ]
@@ -271,7 +274,7 @@ struct MokaMegaFfnNvfp4:
                 c_in,
                 num_active,
                 ctx,
-                arrival_ptr,
+                recipe_counters,
             )
         else:
             mega_ffn_nvfp4_dispatch[
@@ -298,7 +301,7 @@ struct MokaMegaFfnNvfp4:
                 num_active,
                 Int(estimated_total_m),
                 ctx,
-                arrival_ptr,
+                dispatch_counters,
             )
         _ = c_packed_buf^
         _ = c_scales_buf^

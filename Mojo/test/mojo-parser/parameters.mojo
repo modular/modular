@@ -1744,9 +1744,9 @@ struct IO(TrivialRegisterPassable):
 struct IOSpec[input: IO](TrivialRegisterPassable):
     pass
 @fieldwise_init
-struct ManagedTensorSlice[input: IO, //, io_spec: IOSpec[input]](TrivialRegisterPassable):
+struct TensorSlice[input: IO, //, io_spec: IOSpec[input]](TrivialRegisterPassable):
     pass
-comptime InputTensor = ManagedTensorSlice[IOSpec[IO()]()]
+comptime InputTensor = TensorSlice[IOSpec[IO()]()]
 
 
 # We should be able to infer parameter from generator type.
@@ -1851,8 +1851,8 @@ def _copy_nd_buffer_to_layout_tensor[shape: DimList](src: NDBuffer[shape]):
 comptime ImmOrigin = Origin[mut=False]
 # CHECK-LABEL: lit.alias.decl *"ImmAnyOrigin{{.*}}": !lit.struct<#Origin <:!Bool {:scalar<bool> false}, :origin<false> #lit.any.origin>>
 comptime ImmAnyOrigin = AnyOrigin[mut=False]
-# CHECK-LABEL: lit.alias.decl *"ImmUntrackedOrigin{{.*}}": !lit.struct<#Origin <:!Bool {:scalar<bool> false}, :origin<false> {}>>
-comptime ImmUntrackedOrigin = UntrackedOrigin[mut=False]
+# CHECK-LABEL: lit.alias.decl *"ImmUnsafeUntrackedOrigin{{.*}}": !lit.struct<#Origin <:!Bool {:scalar<bool> false}, :origin<false> {}>>
+comptime ImmUnsafeUntrackedOrigin = UnsafeUntrackedOrigin[mut=False]
 
 
 def upcast_typelist_callee[y: TypeList[Trait=AnyType, ...]]():

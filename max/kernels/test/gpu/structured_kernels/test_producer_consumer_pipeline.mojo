@@ -87,7 +87,7 @@ def pingpong_kernel[
     if thread_idx.x == 0:
         pipeline.init_mbars(1, 1)
         for s in range(num_stages):
-            data[s] = Int32(0)
+            data.unsafe_offset(s)[] = Int32(0)
     # A plain block barrier publishes the init writes to the whole block before
     # first use.
     barrier()
@@ -100,7 +100,7 @@ def pingpong_kernel[
             pipeline.wait_consumer()
             var slot = pipeline.producer_stage()
             if is_leader:
-                data[Int(slot)] = _produced_value(i)
+                data.unsafe_offset(Int(slot))[] = _produced_value(i)
             # Publish the slot write before raising `full`.
             fence[ordering=.release, scope=StaticString("")]()
             if is_leader:
@@ -112,7 +112,7 @@ def pingpong_kernel[
             var slot = pipeline.consumer_stage()
             fence[ordering=.acquire, scope=StaticString("")]()
             if is_leader:
-                result[i] = data[Int(slot)]
+                result.unsafe_offset(i)[] = data.unsafe_offset(Int(slot))[]
             # Retire the read before freeing the slot for the producer's next
             # lap, so the producer cannot overwrite a slot mid-read.
             fence[ordering=.release, scope=StaticString("")]()

@@ -101,8 +101,12 @@ def execute_ragged_flash_attention[
     for bs_idx in range(batch_size):
         var mixed_ce_prompt_len = mixed_ce_prompt_lens[bs_idx]
 
-        var true_ce_row_offset = Int(true_ce_row_offsets_host_ptr[bs_idx])
-        var mixed_ce_row_offset = Int(mixed_ce_row_offsets_host_ptr[bs_idx])
+        var true_ce_row_offset = Int(
+            true_ce_row_offsets_host_ptr.unsafe_offset(bs_idx)[]
+        )
+        var mixed_ce_row_offset = Int(
+            mixed_ce_row_offsets_host_ptr.unsafe_offset(bs_idx)[]
+        )
 
         var mixed_ce_cache_len = mixed_ce_cache_lens[bs_idx]
 
@@ -198,8 +202,12 @@ def execute_ragged_flash_attention[
 
     for bs in range(batch_size):
         var mixed_ce_prompt_len = mixed_ce_prompt_lens[bs]
-        var mixed_ce_row_offset = Int(mixed_ce_row_offsets_host_ptr[bs])
-        var true_ce_row_offset = Int(true_ce_row_offsets_host_ptr[bs])
+        var mixed_ce_row_offset = Int(
+            mixed_ce_row_offsets_host_ptr.unsafe_offset(bs)[]
+        )
+        var true_ce_row_offset = Int(
+            true_ce_row_offsets_host_ptr.unsafe_offset(bs)[]
+        )
         var mixed_ce_cache_len = mixed_ce_cache_lens[bs]
 
         var true_ce_ragged_offset = true_ce_row_offset + mixed_ce_cache_len

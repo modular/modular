@@ -167,23 +167,27 @@ mo.graph @sink_consecutive_elemwise_with_parameters<D8431, P49533, P49878>(
 // CHECK-NEXT: %[[RESHAPE_AT_END:.*]] = mo.static.reshape(%[[MUL3]])
 // CHECK-NEXT: mo.output %[[RESHAPE_AT_END]]
 
-mo.graph @sink_unary_reshape_that_squeezes_final_dim(
+// A reshape that only adds or drops unit dims stays: MAP fuses elementwise ops
+// through it.
+
+// CHECK-LABEL: mo.graph @keep_unary_reshape_that_squeezes_final_dim
+// CHECK-NEXT:  %[[RESHAPE:.*]] = mo.static.reshape(%{{.*}}) : !mo.tensor<[2, 1], f32> -> !mo.tensor<[2], f32>
+// CHECK-NEXT:  %[[EXP:.*]] = mo.exp(%[[RESHAPE]]) : !mo.tensor<[2], f32>
+// CHECK-NEXT:  mo.output %[[EXP]]
+mo.graph @keep_unary_reshape_that_squeezes_final_dim(
     %input: !mo.tensor<[2, 1], f32>
 ) -> !mo.tensor<[2], f32> {
     %reshaped_input = mo.static.reshape(%input) : !mo.tensor<[2, 1], f32> -> !mo.tensor<[2], f32>
     %exp = mo.exp(%reshaped_input) : !mo.tensor<[2], f32>
     mo.output %exp : !mo.tensor<[2], f32>
 }
-// A reshape that drops a trailing 1 sinks like any other.
-// CHECK: mo.graph @sink_unary_reshape_that_squeezes_final_dim(
-// CHECK-SAME: %[[INPUT:.*]]: !mo.tensor<[2, 1], f32>
-// CHECK-SAME: ) -> !mo.tensor<[2], f32>
-//
-// CHECK-NEXT: %[[EXP:.*]] = mo.exp(%[[INPUT]]) : !mo.tensor<[2, 1], f32>
-// CHECK-NEXT: %[[RESHAPE:.*]] = mo.static.reshape(%[[EXP]]) : !mo.tensor<[2, 1], f32> -> !mo.tensor<[2], f32>
-// CHECK-NEXT: mo.output %[[RESHAPE]] : !mo.tensor<[2], f32>
 
-mo.graph @sink_binary_reshape_that_squeezes_final_dim(
+// CHECK-LABEL: mo.graph @keep_binary_reshape_that_squeezes_final_dim
+// CHECK-NEXT:  %[[LHS:.*]] = mo.static.reshape(%{{.*}}) : !mo.tensor<[2, 1], f32> -> !mo.tensor<[2], f32>
+// CHECK-NEXT:  %[[RHS:.*]] = mo.static.reshape(%{{.*}}) : !mo.tensor<[2, 1], f32> -> !mo.tensor<[2], f32>
+// CHECK-NEXT:  %[[ADD:.*]] = mo.add(%[[LHS]], %[[RHS]]) : !mo.tensor<[2], f32>
+// CHECK-NEXT:  mo.output %[[ADD]]
+mo.graph @keep_binary_reshape_that_squeezes_final_dim(
     %lhs: !mo.tensor<[2, 1], f32>,
     %rhs: !mo.tensor<[2, 1], f32>
 ) -> !mo.tensor<[2], f32> {
@@ -192,16 +196,13 @@ mo.graph @sink_binary_reshape_that_squeezes_final_dim(
     %add = mo.add(%reshaped_lhs, %reshaped_rhs) : !mo.tensor<[2], f32>
     mo.output %add : !mo.tensor<[2], f32>
 }
-// CHECK: mo.graph @sink_binary_reshape_that_squeezes_final_dim(
-// CHECK-SAME: %[[LHS:.*]]: !mo.tensor<[2, 1], f32>,
-// CHECK-SAME: %[[RHS:.*]]: !mo.tensor<[2, 1], f32>
-// CHECK-SAME: ) -> !mo.tensor<[2], f32>
-//
-// CHECK-NEXT: %[[ADD:.*]] = mo.add(%[[LHS]], %[[RHS]]) : !mo.tensor<[2, 1], f32>
-// CHECK-NEXT: %[[RESHAPE:.*]] = mo.static.reshape(%[[ADD]]) : !mo.tensor<[2, 1], f32> -> !mo.tensor<[2], f32>
-// CHECK-NEXT: mo.output %[[RESHAPE]] : !mo.tensor<[2], f32>
 
-mo.graph @sink_binary_bcast_reshape_that_squeezes_final_dim(
+// CHECK-LABEL: mo.graph @keep_binary_bcast_reshape_that_squeezes_final_dim
+// CHECK-NEXT:  %[[LHS:.*]] = mo.static.reshape(%{{.*}}) : !mo.tensor<[2, 1], f32> -> !mo.tensor<[2], f32>
+// CHECK-NEXT:  %[[BCAST:.*]] = mo.static.broadcast_to(%{{.*}}) : !mo.tensor<[], f32> -> !mo.tensor<[2], f32>
+// CHECK-NEXT:  %[[ADD:.*]] = mo.add(%[[LHS]], %[[BCAST]]) : !mo.tensor<[2], f32>
+// CHECK-NEXT:  mo.output %[[ADD]]
+mo.graph @keep_binary_bcast_reshape_that_squeezes_final_dim(
     %lhs: !mo.tensor<[2, 1], f32>,
     %rhs: !mo.tensor<[], f32>
 ) -> !mo.tensor<[2], f32> {
@@ -210,16 +211,6 @@ mo.graph @sink_binary_bcast_reshape_that_squeezes_final_dim(
     %add = mo.add(%reshaped_lhs, %bcast_rhs) : !mo.tensor<[2], f32>
     mo.output %add : !mo.tensor<[2], f32>
 }
-// CHECK: mo.graph @sink_binary_bcast_reshape_that_squeezes_final_dim(
-// CHECK-SAME: %[[LHS:.*]]: !mo.tensor<[2, 1], f32>,
-// CHECK-SAME: %[[RHS:.*]]: !mo.tensor<[], f32>
-// CHECK-SAME: ) -> !mo.tensor<[2], f32>
-//
-// CHECK-NEXT: %[[BCAST:.*]] = mo.static.broadcast_to(%[[RHS]]) : !mo.tensor<[], f32> -> !mo.tensor<[2, 1], f32>
-// CHECK-NEXT: %[[ADD:.*]] = mo.add(%[[LHS]], %[[BCAST]]) : !mo.tensor<[2, 1], f32>
-// CHECK-NEXT: %[[RESHAPE:.*]] = mo.static.reshape(%[[ADD]]) : !mo.tensor<[2, 1], f32> -> !mo.tensor<[2], f32>
-// CHECK-NEXT: mo.output %[[RESHAPE]] : !mo.tensor<[2], f32>
-
 
 mo.graph @sink_rebind_through_unary_elemwise<D0, D1>(%in: !mo.tensor<[D0, 2, 4], f32>) -> !mo.tensor<[D1, 2, 4], f32> {
   %0 = mo.rebind(%in) : !mo.tensor<[D0, 2, 4], f32> -> !mo.tensor<[D1, 2, 4], f32>

@@ -100,7 +100,7 @@ def mixed_storage_binary_ops_kernel(a: _GlobalTile, result: _GlobalTile):
         type_of(row_major[_ROWS, _COLS]()),
         origin_of(off_data),
         Engine=StaticOffsetEngine[static_offset=1],
-    ](off_data.unsafe_ptr(), row_major[_ROWS, _COLS]())
+    ](off_data.ptr(), row_major[_ROWS, _COLS]())
     _add_into(result, off_tile)
 
 

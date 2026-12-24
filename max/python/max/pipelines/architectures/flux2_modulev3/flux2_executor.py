@@ -39,6 +39,7 @@ from max.tensor import Tensor
 from .components import Denoiser, TextEncoder
 from .flux2_inputs import Flux2ModelInputs
 from .flux2_outputs import Flux2ExecutorOutputs
+from .weight_adapters import convert_bfl_nvfp4
 
 logger = logging.getLogger("max.pipelines")
 
@@ -69,6 +70,9 @@ class FLUXModule(Module[..., Tensor]):
     4. Driving the resulting ``CompiledCallable`` against
        :meth:`prepare_inputs` and :meth:`from_outputs` for each batch.
     """
+
+    default_num_inference_steps: int = 28
+    """Default number of denoising steps when the user does not specify one."""
 
     # Fallback VAE scale factor when not derivable from the manifest.
     _DEFAULT_VAE_SCALE_FACTOR: int = 8
@@ -276,6 +280,8 @@ class FLUXModule(Module[..., Tensor]):
         ) -> Tensor:
             return step[0] < num_inference_steps[0]
 
+        denoiser = convert_bfl_nvfp4(self.denoiser)
+
         def body(
             latents: Tensor,
             step: Tensor,
@@ -292,7 +298,7 @@ class FLUXModule(Module[..., Tensor]):
             step_device = step.to(self._transformer_device)
             timestep = F.gather(timesteps, step_device, axis=0)
             dt = F.gather(dts, step_device, axis=0)
-            updated = self.denoiser(
+            updated = denoiser(
                 latents,
                 image_latents,
                 text_embeddings,

@@ -332,7 +332,7 @@ struct DType(
 
     @always_inline("builtin")
     def __init__(out self, *, mlir_value: Self._mlir_type):
-        """Construct a DType from MLIR dtype.
+        """Constructs a DType from MLIR dtype.
 
         Args:
             mlir_value: The MLIR dtype.
@@ -341,7 +341,7 @@ struct DType(
 
     @staticmethod
     def _from_str(str: StringSpan) -> Optional[DType]:
-        """Construct a DType from a string.
+        """Constructs a DType from a string.
 
         Args:
             str: The name of the DType.
@@ -496,7 +496,7 @@ struct DType(
 
     @inline(.nodebug)
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the string representation of the DType.
+        """Writes the string representation of the DType.
 
         Args:
             writer: The value to write to.
@@ -942,7 +942,7 @@ def _unsigned_integral_type_of[dtype: DType]() -> DType:
 def _scientific_notation_digits[
     dtype: DType
 ]() -> StaticString where dtype.is_floating_point():
-    """Get the number of digits as a StaticString for the scientific notation
+    """Gets the number of digits as a StaticString for the scientific notation
     representation of a float.
     """
 

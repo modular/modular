@@ -18,7 +18,7 @@ decorated: decorators (classdef | funcdef | async_funcdef | if_stmt | for_stmt |
 async_funcdef: ASYNC funcdef
 where_clause: WHERE top_test ['else' test]
 accesses_clause: '__accesses' '(' (STRING | [access_spec (',' access_spec)* [',']]) ')'
-access_spec: (NAME | IMM | MUT) dotted_name
+access_spec: NAME ('=' test | dotted_name) | (IMM | MUT) dotted_name
 # Mojo terms: metaparams [..] = parameter list; parameters (..) = argument list;
 # captures {..} = capture list (production names kept from black's Python grammar).
 funcdef: ('def' | MLIR_REGION) NAME [metaparams] parameters [named_effect*] [global_effects] [captures] ['->' result_type] (where_clause)* [accesses_clause] ':' suite
@@ -150,7 +150,7 @@ conditional_if_clause_tail: (inline_if_conditions ':' suite | multiline_if_condi
 inline_if_conditions: if_condition (';' if_condition)*
 multiline_if_conditions: NEWLINE INDENT if_condition (';' NEWLINE if_condition)*
 while_stmt: 'while' if_condition ':' suite ['else' ':' suite]
-guard_stmt: ('guard' | '__guard') if_condition ('else' ':' suite | ';' conditional_guard_clause_tail)
+guard_stmt: 'guard' if_condition ('else' ':' suite | ';' conditional_guard_clause_tail)
 conditional_guard_clause_tail: (inline_if_conditions 'else' ':' suite | multiline_if_conditions 'else' ':' suite DEDENT)
 for_stmt: 'for' exprlist 'in' testlist_star_expr ':' suite ['else' ':' suite]
 try_stmt: ('try' ':' suite

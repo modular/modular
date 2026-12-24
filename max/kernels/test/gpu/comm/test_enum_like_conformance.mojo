@@ -18,12 +18,14 @@ materialized into runtime values so the `match` dispatch is exercised at
 runtime, not just at compile time.
 """
 
-from std.testing import TestSuite, assert_equal
+from std.testing import TestSuite, assert_equal, assert_true
 
 from comm.allreduce import AllReduceAlgorithm
 from layout.tile_io import ThreadScope
 from linalg.fp6_utils import FP6Format
 from linalg.mx_format import MXFormat
+from linalg.matmul.gpu.amd.amd_ping_pong_schedule import PingPongOps
+from linalg.matmul.gpu.sm90.tuning_configs import TuningGroup
 from linalg.matmul.gpu.tile_scheduler import MatmulSchedule, RasterOrder
 from linalg.matmul.gpu.tile_scheduler_splitk import ReductionMode
 from linalg.matmul.gpu.sm100_structured.structured_kernels.config import (
@@ -323,6 +325,35 @@ def test_backend_match() raises:
     backends.append(Backend.HIPBLASLT)
     for i in range(len(backends)):
         assert_equal(_backend_rank(backends[i]), i, "wrong Backend case")
+        assert_equal(backends[i].__int__(), i, "wrong Backend integer code")
+    assert_true(Backend.CUBLAS == .CUBLAS)
+    assert_true(Backend.CUBLAS != .ROCBLAS)
+    assert_equal(String(Backend.CUBLAS), "CUBLAS")
+
+
+def test_tuning_group_match() raises:
+    var group = TuningGroup.INTERNVL
+    match group:
+        case .INTERNVL:
+            assert_true(group != .CORE)
+        case _:
+            raise Error("wrong TuningGroup case")
+
+
+def test_ping_pong_tags() raises:
+    comptime assert PingPongOps.from_tag(0) == .LOAD_A
+    comptime assert PingPongOps.from_tag(1) == .LOAD_B
+    comptime assert PingPongOps.from_tag(2) == .COMPUTE
+    comptime assert PingPongOps.from_tag(3) == .MMA_LOAD_A
+    comptime assert PingPongOps.from_tag(4) == .MMA_LOAD_B
+    comptime assert PingPongOps.from_tag(5) == .MMA
+    comptime assert PingPongOps.from_tag(128) == .BARRIER
+    comptime assert PingPongOps.from_tag(129) == .WAIT_VM
+    comptime assert PingPongOps.from_tag(130) == .WAIT_LGKM
+    comptime assert PingPongOps.from_tag(131) == .SET_PRIO
+    comptime assert PingPongOps.from_tag(132) == .SCHEDULE_BARRIER
+    comptime assert PingPongOps.from_tag(133) == .UNKNOWN
+    comptime assert PingPongOps.from_tag(-1) == .UNKNOWN
 
 
 def test_flash_attention_algorithm_match() raises:

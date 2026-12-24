@@ -84,35 +84,37 @@ comptime SPARE_TILES = 2
 def publish_after_delay[
     num_experts: Int
 ](
-    row_offsets: MutPointer[UInt32, MutUntrackedOrigin],
-    scales_offsets: MutPointer[UInt32, MutUntrackedOrigin],
-    expert_ids: MutPointer[Int32, MutUntrackedOrigin],
-    sf_tensor: MutPointer[Float32, MutUntrackedOrigin],
-    src_row_offsets: MutPointer[UInt32, MutUntrackedOrigin],
-    src_scales_offsets: MutPointer[UInt32, MutUntrackedOrigin],
-    src_expert_ids: MutPointer[Int32, MutUntrackedOrigin],
-    src_sf_tensor: MutPointer[Float32, MutUntrackedOrigin],
+    row_offsets: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    scales_offsets: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    expert_ids: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    sf_tensor: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    src_row_offsets: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    src_scales_offsets: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    src_expert_ids: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    src_sf_tensor: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     """Releases dependents at once, then publishes the operands late."""
     launch_dependent_grids()
     sleep(0.05)
     for i in range(num_experts + 1):
-        row_offsets[i] = src_row_offsets[i]
+        row_offsets.unsafe_offset(i)[] = src_row_offsets.unsafe_offset(i)[]
     for i in range(num_experts):
-        scales_offsets[i] = src_scales_offsets[i]
-        expert_ids[i] = src_expert_ids[i]
-        sf_tensor[i] = src_sf_tensor[i]
+        scales_offsets.unsafe_offset(i)[] = src_scales_offsets.unsafe_offset(
+            i
+        )[]
+        expert_ids.unsafe_offset(i)[] = src_expert_ids.unsafe_offset(i)[]
+        sf_tensor.unsafe_offset(i)[] = src_sf_tensor.unsafe_offset(i)[]
 
 
 def copy_back_to_front_after_wait(
-    out_src: MutPointer[Scalar[out_dtype], MutUntrackedOrigin],
-    out_dst: MutPointer[Scalar[out_dtype], MutUntrackedOrigin],
+    out_src: MutPointer[Scalar[out_dtype], MutUnsafeUntrackedOrigin],
+    out_dst: MutPointer[Scalar[out_dtype], MutUnsafeUntrackedOrigin],
     out_n: Int32,
-    scales_src: MutPointer[Scalar[scales_dtype], MutUntrackedOrigin],
-    scales_dst: MutPointer[Scalar[scales_dtype], MutUntrackedOrigin],
+    scales_src: MutPointer[Scalar[scales_dtype], MutUnsafeUntrackedOrigin],
+    scales_dst: MutPointer[Scalar[scales_dtype], MutUnsafeUntrackedOrigin],
     scales_n: Int32,
-    rs_src: MutPointer[Scalar[DType.bfloat16], MutUntrackedOrigin],
-    rs_dst: MutPointer[Scalar[DType.bfloat16], MutUntrackedOrigin],
+    rs_src: MutPointer[Scalar[DType.bfloat16], MutUnsafeUntrackedOrigin],
+    rs_dst: MutPointer[Scalar[DType.bfloat16], MutUnsafeUntrackedOrigin],
     rs_n: Int32,
 ):
     """A dependent grid: copies all three outputs, last element first.
@@ -128,15 +130,15 @@ def copy_back_to_front_after_wait(
     var stride = Int(grid_dim.x * block_dim.x)
     var i = Int(out_n) - 1 - tid
     while i >= 0:
-        out_dst[i] = out_src[i]
+        out_dst.unsafe_offset(i)[] = out_src.unsafe_offset(i)[]
         i -= stride
     i = Int(scales_n) - 1 - tid
     while i >= 0:
-        scales_dst[i] = scales_src[i]
+        scales_dst.unsafe_offset(i)[] = scales_src.unsafe_offset(i)[]
         i -= stride
     i = Int(rs_n) - 1 - tid
     while i >= 0:
-        rs_dst[i] = rs_src[i]
+        rs_dst.unsafe_offset(i)[] = rs_src.unsafe_offset(i)[]
         i -= stride
 
 
@@ -600,7 +602,9 @@ def _globaltimer() -> UInt64:
     ]()
 
 
-def stamp_wait_gap(gaps: MutPointer[UInt64, MutUntrackedOrigin], slot: Int32):
+def stamp_wait_gap(
+    gaps: MutPointer[UInt64, MutUnsafeUntrackedOrigin], slot: Int32
+):
     """A one-thread dependent grid: times how long its own wait blocks.
 
     A single thread, so no other lane of its warp waits ahead of the first
@@ -608,7 +612,7 @@ def stamp_wait_gap(gaps: MutPointer[UInt64, MutUntrackedOrigin], slot: Int32):
     """
     var before = _globaltimer()
     wait_on_dependent_grids()
-    gaps[Int(slot)] = _globaltimer() - before
+    gaps.unsafe_offset(Int(slot))[] = _globaltimer() - before
 
 
 def test_dependents_released_after_the_wait[

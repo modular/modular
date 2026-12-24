@@ -32,17 +32,23 @@ struct Result(TrivialRegisterPassable):
 # name of the weight backed by data[i].
 @export
 def create_weights_registry(
-    weights: Pointer[OpaquePointer[MutUntrackedOrigin], MutUntrackedOrigin],
-    names: Pointer[Pointer[UInt8, ImmUntrackedOrigin], MutUntrackedOrigin],
-    data: Pointer[OpaquePointer[ImmUntrackedOrigin], MutUntrackedOrigin],
+    weights: Pointer[
+        OpaquePointer[MutUnsafeUntrackedOrigin], MutUnsafeUntrackedOrigin
+    ],
+    names: Pointer[
+        Pointer[UInt8, ImmUnsafeUntrackedOrigin], MutUnsafeUntrackedOrigin
+    ],
+    data: Pointer[
+        OpaquePointer[ImmUnsafeUntrackedOrigin], MutUnsafeUntrackedOrigin
+    ],
     size: Int,
 ) abi(.c) -> Result:
-    var weights_dict = Dict[String, OpaquePointer[ImmUntrackedOrigin]](
+    var weights_dict = Dict[String, OpaquePointer[ImmUnsafeUntrackedOrigin]](
         capacity=size
     )
     for i in range(size):
-        var name = String(unsafe_from_utf8_ptr=names[unsafe_offset=i])
-        weights_dict[name] = data[unsafe_offset=i]
+        var name = String(unsafe_from_utf8_ptr=names.unsafe_offset(i)[])
+        weights_dict[name] = data.unsafe_offset(i)[]
 
     # Emplace a new weights registry into the output pointer.
     var ptr = OwnedPointer(WeightsRegistry(weights_dict^))
@@ -54,7 +60,7 @@ def create_weights_registry(
 
 @export
 def destroy_weights_registry(
-    weights: MutOpaquePointer[MutUntrackedOrigin],
+    weights: MutOpaquePointer[MutUnsafeUntrackedOrigin],
 ) abi(.c) -> None:
     _ = OwnedPointer[WeightsRegistry](unsafe_from_opaque_pointer=weights)
 
@@ -63,9 +69,11 @@ def destroy_weights_registry(
 # Returns Result.FAILURE if not found.
 @export
 def weights_registry_lookup(
-    data: Pointer[OpaquePointer[ImmUntrackedOrigin], MutUntrackedOrigin],
-    weights: OpaquePointer[MutUntrackedOrigin],
-    name: Pointer[UInt8, ImmUntrackedOrigin],
+    data: Pointer[
+        OpaquePointer[ImmUnsafeUntrackedOrigin], MutUnsafeUntrackedOrigin
+    ],
+    weights: OpaquePointer[MutUnsafeUntrackedOrigin],
+    name: Pointer[UInt8, ImmUnsafeUntrackedOrigin],
 ) abi(.c) -> Result:
     var weights_ptr = weights.unsafe_bitcast[WeightsRegistry]()
     try:
@@ -80,9 +88,11 @@ def weights_registry_lookup(
 # Returns Result.FAILURE if not found.
 @export
 def weights_registry_lookup_mojo_string(
-    data: Pointer[OpaquePointer[ImmUntrackedOrigin], MutUntrackedOrigin],
-    weights: OpaquePointer[MutUntrackedOrigin],
-    name: Pointer[String, ImmUntrackedOrigin],
+    data: Pointer[
+        OpaquePointer[ImmUnsafeUntrackedOrigin], MutUnsafeUntrackedOrigin
+    ],
+    weights: OpaquePointer[MutUnsafeUntrackedOrigin],
+    name: Pointer[String, ImmUnsafeUntrackedOrigin],
 ) abi(.c) -> Result:
     var weights_ptr = weights.unsafe_bitcast[WeightsRegistry]()
     try:

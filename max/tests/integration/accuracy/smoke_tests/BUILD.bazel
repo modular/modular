@@ -19,7 +19,10 @@ modular_py_library(
 modular_py_library(
     name = "eval_runner",
     testonly = True,
-    srcs = ["eval_runner.py"],
+    srcs = [
+        "eval_runner.py",
+        "lm_eval_wrapper.py",
+    ],
     data = glob([
         "tasks/**",
     ]),
@@ -68,6 +71,7 @@ modular_py_binary(
         ":inference_server_harness",
         ":reasoning_parser_selection",
         requirement("click"),
+        requirement("huggingface-hub"),
         requirement("pydantic"),
         requirement("pyyaml"),
         "//max/python/max/_entrypoints:pipelines",
@@ -204,5 +208,9 @@ modular_py_test(
 modular_py_test(
     name = "test_eval_metrics",
     srcs = ["test_eval_metrics.py"],
-    deps = [":eval_runner"],
+    deps = [
+        ":eval_runner",
+        requirement("lm-eval"),
+        requirement("pillow"),
+    ],
 )

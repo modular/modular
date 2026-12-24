@@ -18,7 +18,7 @@ Expert Parallelism (EP) Communication Kernel.
 
 import extensibility
 from comm.sync import is_p2p_enabled
-from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_attributes
+from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_config
 from max.gpu.host import DeviceBuffer, DeviceContext, DeviceContextArray
 from max.gpu.host.info import is_gpu
 from std.memory.pointer import pointer_to_int
@@ -286,13 +286,15 @@ struct Struct_ep_init:
         ]().to_device_buffer(gpu_ctx)
         gpu_ctx.enqueue_memset(atomic_counters_1_buf, Int32(0))
 
-        var dispatch_send_p: MutPointer[UInt8, MutUntrackedOrigin]
-        var dispatch_recv_p: MutPointer[UInt8, MutUntrackedOrigin]
-        var dispatch_recv_count_p: MutPointer[UInt64, MutUntrackedOrigin]
+        var dispatch_send_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
+        var dispatch_recv_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
+        var dispatch_recv_count_p: MutPointer[UInt64, MutUnsafeUntrackedOrigin]
 
-        var combine_send_p: Optional[MutPointer[UInt8, MutUntrackedOrigin]]
-        var combine_recv_p: MutPointer[UInt8, MutUntrackedOrigin]
-        var combine_recv_count_p: MutPointer[UInt64, MutUntrackedOrigin]
+        var combine_send_p: Optional[
+            MutPointer[UInt8, MutUnsafeUntrackedOrigin]
+        ]
+        var combine_recv_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
+        var combine_recv_count_p: MutPointer[UInt64, MutUnsafeUntrackedOrigin]
 
         comptime if n_nodes > 1:
             # Initialize the SHMEM library for this GPU
@@ -757,14 +759,14 @@ struct Struct_ep_dispatch_async_mxfp4:
 @inline(.always)
 def _mut_pointer_tile(
     tile: TileTensor[mut=True, address_space=.generic, ...],
-) -> TileTensor[tile.dtype, tile.LayoutType, MutUntrackedOrigin]:
+) -> TileTensor[tile.dtype, tile.LayoutType, MutUnsafeUntrackedOrigin]:
     """Rebuilds `tile` as a mutable view over its pointer.
 
     The EP token formats hold pointer-backed tiles, so a projected argument
     with another storage policy aborts here at run time.
     """
-    return TileTensor[tile.dtype, tile.LayoutType, MutUntrackedOrigin](
-        ptr=tile.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+    return TileTensor[tile.dtype, tile.LayoutType, MutUnsafeUntrackedOrigin](
+        ptr=tile.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         layout=tile.layout,
     )
 
@@ -781,12 +783,12 @@ def _expert_load_tally(
     comptime assert type_of(expert_load).rank == 2
     comptime assert type_of(layer_idx).rank == 1
     return ExpertLoadTally(
-        MutPointer[UInt64, MutUntrackedOrigin](
+        MutPointer[UInt64, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(
                 expert_load.to_tile_tensor[.uint64]().unsafe_ptr()
             )
         ),
-        ImmPointer[Int32, ImmUntrackedOrigin](
+        ImmPointer[Int32, ImmUnsafeUntrackedOrigin](
             unsafe_from_address=Int(
                 layer_idx.to_tile_tensor[.int32]().unsafe_ptr()
             )
@@ -4933,9 +4935,11 @@ struct Struct_ep_fused_silu:
                 output_tensor,
                 input_tensor,
                 row_offsets_tensor,
-                grid_dim=hw_info.sm_count,
-                block_dim=hw_info.max_thread_block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=hw_info.sm_count,
+                    block_dim=hw_info.max_thread_block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
 
@@ -5053,9 +5057,11 @@ struct Struct_ep_fused_silu_mxfp4:
                 input_tensor,
                 row_offsets_tensor,
                 Int32(max_padded_M),
-                grid_dim=hw_info.sm_count,
-                block_dim=hw_info.max_thread_block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=hw_info.sm_count,
+                    block_dim=hw_info.max_thread_block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
 
@@ -5151,6 +5157,13 @@ struct Struct_ep_fused_silu_mxfp6:
         comptime assert (
             max_padded_M > 0 and max_padded_M % 32 == 0
         ), "max_padded_M must be a positive multiple of 32"
+        comptime assert FP6_FORMAT in (
+            0,
+            1,
+        ), "FP6_FORMAT must be 0 (E2M3) or 1 (E3M2)"
+        comptime fp6_format = (
+            FP6Format.E2M3 if FP6_FORMAT == 0 else FP6Format.E3M2
+        )
 
         var output_tensor = output.to_tile_tensor[.uint8]()
         var scales_tensor = scales.to_tile_tensor()
@@ -5177,7 +5190,7 @@ struct Struct_ep_fused_silu_mxfp6:
             row_offsets_tensor.LayoutType,
             hw_info.max_thread_block_size,
             hw_info.sm_count,
-            fp6_format=FP6Format(FP6_FORMAT),
+            fp6_format=fp6_format,
             activation=act,
         ]
 
@@ -5203,9 +5216,11 @@ struct Struct_ep_fused_silu_mxfp6:
                 input_tensor,
                 row_offsets_tensor,
                 Int32(max_padded_M),
-                grid_dim=hw_info.sm_count,
-                block_dim=hw_info.max_thread_block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=hw_info.sm_count,
+                    block_dim=hw_info.max_thread_block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
 
@@ -5226,6 +5241,7 @@ struct Struct_ep_fused_silu_nvfp4:
         row_offsets: Some[Input & Tensor],
         scales_offsets: Some[Input & Tensor],
         input_scales: Some[Input & Tensor],
+        expert_ids: Some[Input & Tensor],
         context: DeviceContext,
     ) raises:
         """Execute the Expert Parallelism fused SILU kernel with NVFP4
@@ -5249,6 +5265,7 @@ struct Struct_ep_fused_silu_nvfp4:
         comptime assert conforms_to(type_of(row_offsets), TileTensorable)
         comptime assert conforms_to(type_of(scales_offsets), TileTensorable)
         comptime assert conforms_to(type_of(input_scales), TileTensorable)
+        comptime assert conforms_to(type_of(expert_ids), TileTensorable)
         comptime fp4_dtype = type_of(output).dtype
         comptime scales_dtype = type_of(scales).dtype
         comptime input_dtype = type_of(input).dtype
@@ -5258,6 +5275,7 @@ struct Struct_ep_fused_silu_nvfp4:
         comptime assert type_of(row_offsets).rank == 1
         comptime assert type_of(scales_offsets).rank == 1
         comptime assert type_of(input_scales).rank == 1
+        comptime assert type_of(expert_ids).rank == 1
         # Ensure this kernel only runs on GPU targets
         comptime assert context.target.is_gpu(), "EP is only supported on GPU."
 
@@ -5273,6 +5291,14 @@ struct Struct_ep_fused_silu_nvfp4:
         var input_scales_tensor = input_scales.to_tile_tensor[
             .float32, mut=False
         ]()
+        var expert_ids_tensor = expert_ids.to_tile_tensor[.int32]().as_imm()
+        if Int(expert_ids_tensor.dim[0]()) != Int(
+            scales_offsets_tensor.dim[0]()
+        ):
+            raise Error(
+                "ep.fused_silu.nvfp4: expert_ids must have one entry per"
+                " expert group"
+            )
 
         var gpu_ctx = context
         comptime hw_info = gpu_ctx.default_device_info
@@ -5293,6 +5319,7 @@ struct Struct_ep_fused_silu_nvfp4:
             row_offsets_tensor.LayoutType,
             scales_offsets_tensor.LayoutType,
             input_scales_tensor.LayoutType,
+            expert_ids_tensor.LayoutType,
             hw_info.max_thread_block_size,
             hw_info.sm_count,
             activation=act,
@@ -5302,6 +5329,7 @@ struct Struct_ep_fused_silu_nvfp4:
             RowOffsetsEngine=row_offsets_tensor.Engine,
             ScalesOffsetsEngine=scales_offsets_tensor.Engine,
             InputScalesEngine=input_scales_tensor.Engine,
+            ExpertIdsEngine=expert_ids_tensor.Engine,
         ]
 
         @inline(.always)
@@ -5327,7 +5355,10 @@ struct Struct_ep_fused_silu_nvfp4:
                 row_offsets_tensor,
                 scales_offsets_tensor,
                 input_scales_tensor,
-                grid_dim=hw_info.sm_count,
-                block_dim=hw_info.max_thread_block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                expert_ids_tensor,
+                execution_config=pdl_launch_config(
+                    grid_dim=hw_info.sm_count,
+                    block_dim=hw_info.max_thread_block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )

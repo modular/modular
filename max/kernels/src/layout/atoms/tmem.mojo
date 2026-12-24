@@ -38,9 +38,6 @@ from layout.atoms.tmem import Tcgen05LdEngine, Tcgen05StEngine
 
 from layout import ImmTileTensor, MutTileTensor
 from layout.atoms import (
-    INDEX_LANE,
-    INDEX_VALUE,
-    INDEX_WARP,
     TMEM_COLUMN,
     TMEM_LANE,
     AddressEncoding,
@@ -49,42 +46,38 @@ from layout.atoms import (
     HasCount,
     LoadAtom,
     OperandMap,
+    index_layout,
     registers_map,
     StoreAtom,
     same_engine,
 )
-from layout.bit_layout import BitLayout, bits
+from layout.bit_layout import bits
 from layout.tensor_engine import TensorEngine
 from layout.layout import TensorLayout
 from layout.tmem_engine import TMemEngine
 
 from max.gpu.compute.arch.tcgen05 import tcgen05_load_wait, tcgen05_store_wait
 
-from std.bit import count_trailing_zeros
-
 comptime _WARP_LANE_BITS = 5
 comptime _MAX_ASYNC_COLS = 64
-
-
-def _log2(n: Int) -> Int:
-    return Int(count_trailing_zeros(UInt64(n)))
 
 
 def tmem_32x32b_map(cols: Int) -> OperandMap:
     """Returns the TMEM operand of a `32x32b` access of `cols` columns.
 
     Args:
-        cols: The columns one issue moves, a power of two.
+        cols: The columns one issue moves.
 
     Returns:
-        The map from index bits to `tcgen05` address bits.
+        The map from the index coordinate to a `tcgen05` address.
     """
     return {
         AddressEncoding.TMEM,
-        BitLayout()
-        .run(INDEX_LANE, _WARP_LANE_BITS, TMEM_LANE)
-        .run(INDEX_WARP, 2, TMEM_LANE + _WARP_LANE_BITS)
-        .run(INDEX_VALUE, _log2(cols), TMEM_COLUMN),
+        index_layout(
+            (cols, 1 << TMEM_COLUMN),
+            lanes=(1 << _WARP_LANE_BITS, 1 << TMEM_LANE),
+            warps=(4, 1 << (TMEM_LANE + _WARP_LANE_BITS)),
+        ),
         bits(TMEM_LANE + _WARP_LANE_BITS, 2),
         1,
     }

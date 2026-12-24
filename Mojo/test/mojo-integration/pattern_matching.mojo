@@ -76,6 +76,12 @@ struct NestedTrackedBox(ImplicitlyCopyable, Movable):
     var second: NestedTrackedPayload
 
 
+@fieldwise_init
+struct LinearBox(Movable):
+    var first: LinearPayload
+    var second: LifetimeTrackedPayload
+
+
 struct FirstError(Writable):
     def __init__(out self):
         pass
@@ -299,6 +305,12 @@ def match_nested_binding_from_owned_tuple():
     ):
         case (NestedTrackedBox(first=var value), var other):
             print("nested arm", value.value, other.value)
+
+
+def take_struct_field(var box: LinearBox) -> Int:
+    match box^:
+        case LinearBox(first=var value):
+            return value^.take()
 
 
 @no_inline
@@ -732,10 +744,22 @@ def test_optional():
 
     # CHECK-LABEL: == nested tuple binding lifetime
     print("== nested tuple binding lifetime")
-    # CHECK-NOT: nested deinit a
-    # CHECK: nested copy a
-    # CHECK: nested arm a' c
+    # CHECK-NOT: nested copy
+    # CHECK: nested arm a c
     match_nested_binding_from_owned_tuple()
+
+    # CHECK-LABEL: == move-only struct field
+    print("== move-only struct field")
+    # CHECK-NEXT: lifetime init 83
+    # CHECK: lifetime deinit 83
+    # CHECK-NEXT: moved field 82
+    # CHECK-NOT: lifetime deinit 83
+    print(
+        "moved field",
+        take_struct_field(
+            LinearBox(LinearPayload(82), LifetimeTrackedPayload(83))
+        ),
+    )
 
     # CHECK: destructured-tuple-linear: 42
     print("destructured-tuple-linear:", take_destructured_linear_payload_pair())
@@ -1084,6 +1108,88 @@ def test_comptime_match():
     comptime_guard_does_not_enter_else[True]()
 
 
+def classify_mixed_product(opt: Optional[Int], n: Int, flag: Bool) -> Int:
+    match opt, n:
+        case (.some(0), _):
+            return 1
+        case (.some(_), 13):
+            return 2
+        case (.some(_), _) if flag:
+            return 3
+        case (.none, _):
+            return 4
+        case (.some(_), _):
+            return 5
+
+
+def classify_correlated_product(opt: Optional[Int], n: Int, flag: Bool) -> Int:
+    match flag, n, opt:
+        case (True, _, .none):
+            return 1
+        case (False, _, .some(_)):
+            return 2
+        case (_, _, .none):
+            return 3
+        case (_, _, .some(_)):
+            return 4
+
+
+def test_mixed_product():
+    # Exhaustiveness must not skip earlier refinements or correlated cases.
+    # CHECK-LABEL: == test_mixed_product
+    print("== test_mixed_product")
+    # CHECK-NEXT: 1
+    print(classify_mixed_product(Optional[Int](0), 13, False))
+    # CHECK-NEXT: 2
+    print(classify_mixed_product(Optional[Int](1), 13, False))
+    # CHECK-NEXT: 3
+    print(classify_mixed_product(Optional[Int](1), 14, True))
+    # CHECK-NEXT: 4
+    print(classify_mixed_product(Optional[Int](), 13, False))
+    # CHECK-NEXT: 5
+    print(classify_mixed_product(Optional[Int](1), 14, False))
+    # CHECK-NEXT: 1
+    print(classify_correlated_product(Optional[Int](), 17, True))
+    # CHECK-NEXT: 2
+    print(classify_correlated_product(Optional[Int](1), 17, False))
+    # CHECK-NEXT: 3
+    print(classify_correlated_product(Optional[Int](), 17, False))
+    # CHECK-NEXT: 4
+    print(classify_correlated_product(Optional[Int](1), 17, True))
+
+
+def count_failing_guard(mut count: Int) -> Bool:
+    count += 1
+    return False
+
+
+def test_guarded_reachability():
+    # CHECK-LABEL: == test_guarded_reachability
+    print("== test_guarded_reachability")
+    var count = 0
+    var flag = False
+    match flag:
+        case True:
+            print("true")
+        case False if count_failing_guard(count):
+            print("guarded")
+        case False:
+            # CHECK-NEXT: fallback
+            print("fallback")
+
+    var number = 7
+    match number:
+        case 0:
+            print("zero")
+        case 0 | _ if count_failing_guard(count):
+            print("guarded")
+        case _:
+            # CHECK-NEXT: literal fallback
+            print("literal fallback")
+    # CHECK-NEXT: guards: 2
+    print("guards:", count)
+
+
 def main():
     test_optional()
     test_guard()
@@ -1097,3 +1203,5 @@ def main():
     test_if_case()
     test_while_case()
     test_comptime_match()
+    test_mixed_product()
+    test_guarded_reachability()

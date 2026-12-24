@@ -466,7 +466,7 @@ struct MLA_SM100_Decode_KV_BF16[
         if warp_idx < 4:  # softmax warpgroup
             warpgroup_reg_alloc[num_reg_softmax]()
             Self.Common_MLA_Op.Softmax(
-                ptr_tmem_addr[0],
+                ptr_tmem_addr[],
                 s_bars,
                 p_bars,
                 kv_smem.unsafe_bitcast[
@@ -488,7 +488,7 @@ struct MLA_SM100_Decode_KV_BF16[
         elif warp_idx >= 4 and warp_idx < 8:  # correction warpgroup
             warpgroup_reg_alloc[num_reg_correction]()
             Self.Common_MLA_Op.Correction(
-                ptr_tmem_addr[0],
+                ptr_tmem_addr[],
                 o_bars,
                 c_bars,
                 corr_done_bars,
@@ -509,7 +509,7 @@ struct MLA_SM100_Decode_KV_BF16[
                 )
             elif warp_idx == 9:
                 Self.mmaQK(
-                    ptr_tmem_addr[0],
+                    ptr_tmem_addr[],
                     q_smem.as_unsafe_any_origin(),
                     (kv_smem)
                     .unsafe_bitcast[Scalar[Self.q_type]]()
@@ -521,7 +521,7 @@ struct MLA_SM100_Decode_KV_BF16[
                 )
             elif warp_idx == 10:
                 Self.mmaPV(
-                    ptr_tmem_addr[0],
+                    ptr_tmem_addr[],
                     (kv_smem)
                     .unsafe_bitcast[Scalar[Self.q_type]]()
                     .as_unsafe_any_origin(),
@@ -547,7 +547,7 @@ struct MLA_SM100_Decode_KV_BF16[
         if warp_idx == 9:
             tcgen05_release_allocation_lock[Int32(Self.config.cta_group)]()
             tcgen05_dealloc[Int32(Self.config.cta_group)](
-                ptr_tmem_addr[0], Self.config.sm100_tmem_cols
+                ptr_tmem_addr[], Self.config.sm100_tmem_cols
             )
 
     # --------------------------------------------------------------------------

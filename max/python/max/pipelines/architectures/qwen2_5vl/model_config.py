@@ -21,7 +21,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParamInterface
-from max.nn.outputs import ReturnLogits
+from max.nn.legacy.outputs import ReturnLogits
 from max.nn.quant_config import QuantConfig
 from max.pipelines.architectures.llama3.model_config import Llama3Config
 from max.pipelines.lib import (
@@ -35,7 +35,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchVLConfigWithTextSubconfig,
 )
 from max.pipelines.modeling.config_enums import SupportedEncoding
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 
@@ -95,7 +95,7 @@ class VisionConfig:
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        hf_vision_config: AutoConfig,
+        hf_vision_config: PreTrainedConfig,
     ) -> VisionConfig:
         """Initialize VisionConfig from HuggingFace vision config.
 
@@ -126,7 +126,7 @@ class VisionConfig:
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         vision_state_dict: dict[str, WeightData],
         vision_dtype: DType,
         llm_dtype: DType,
@@ -194,7 +194,7 @@ class Qwen2_5VLConfig(ArchVLConfigWithTextSubconfig, ArchConfigWithKVCache):
         return self.llm_config.get_kv_params()
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """The language model's hidden layer count."""
         # Delegate to Llama3Config for language model parameters.
         llm_config = getattr(
@@ -238,7 +238,7 @@ class Qwen2_5VLConfig(ArchVLConfigWithTextSubconfig, ArchConfigWithKVCache):
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         max_seq_len: int,
     ) -> Self:
@@ -297,7 +297,7 @@ class Qwen2_5VLConfig(ArchVLConfigWithTextSubconfig, ArchConfigWithKVCache):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         llm_state_dict: dict[str, WeightData],
         vision_state_dict: dict[str, WeightData],

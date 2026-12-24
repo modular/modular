@@ -44,11 +44,10 @@ def _tensor(array: npt.NDArray[np.integer[Any]]) -> Tensor:
 
 
 def test_each_replica_gets_its_sequences() -> None:
-    (first_tokens, first_offsets), (second_tokens, second_offsets) = (
-        _split_batch(
-            [DeviceRef.CPU(), DeviceRef.CPU()], _inputs([0, 2, 5], [0, 1, 2])
-        )
+    replicas, _ = _split_batch(
+        [DeviceRef.CPU(), DeviceRef.CPU()], _inputs([0, 2, 5], [0, 1, 2])
     )
+    (first_tokens, first_offsets), (second_tokens, second_offsets) = replicas
 
     assert first_tokens.real and first_offsets.real
     assert first_tokens.to_numpy().tolist() == [0, 1]
@@ -65,7 +64,7 @@ def test_each_replica_gets_its_sequences() -> None:
 def test_a_replica_with_no_sequences_gets_no_rows(
     splits: list[int], empty: int, full: int
 ) -> None:
-    replicas = _split_batch(
+    replicas, _ = _split_batch(
         [DeviceRef.CPU(), DeviceRef.CPU()], _inputs([0, 2, 5], splits)
     )
 

@@ -29,7 +29,11 @@ from std.utils.numerics import get_accum_type
 @inline(.always)
 def _get_b[
     dtype: DType
-](out B: TileTensor[dtype, type_of(row_major[4, 4]()), MutUntrackedOrigin]):
+](
+    out B: TileTensor[
+        dtype, type_of(row_major[4, 4]()), MutUnsafeUntrackedOrigin
+    ]
+):
     B = stack_allocation[dtype=dtype](row_major[4, 4]())
     # fmt:off
     B[0,0] = 1.0; B[0,1] =  0.0; B[0,2] = -1.0; B[0,3] =  0.0
@@ -42,7 +46,11 @@ def _get_b[
 @inline(.always)
 def _get_g[
     dtype: DType
-](out G: TileTensor[dtype, type_of(row_major[4, 3]()), MutUntrackedOrigin]):
+](
+    out G: TileTensor[
+        dtype, type_of(row_major[4, 3]()), MutUnsafeUntrackedOrigin
+    ]
+):
     G = stack_allocation[dtype=dtype](row_major[4, 3]())
     # fmt:off
     G[0,0] = 1.0; G[0,1] =  0.0; G[0,2] = 0.0
@@ -55,7 +63,11 @@ def _get_g[
 @inline(.always)
 def _get_a[
     dtype: DType
-](out A: TileTensor[dtype, type_of(row_major[2, 4]()), MutUntrackedOrigin]):
+](
+    out A: TileTensor[
+        dtype, type_of(row_major[2, 4]()), MutUnsafeUntrackedOrigin
+    ]
+):
     A = stack_allocation[dtype=dtype](row_major[2, 4]())
     # fmt:off
     A[0,0] = 1.0; A[0,1] = 1.0; A[0,2] =  1.0; A[0,3] =  0.0
@@ -118,7 +130,7 @@ def get_tile[
 ) -> TileTensor[
     dtype,
     type_of(row_major[tile_size, tile_size]()),
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
 ]:
     comptime assert input_tensor.rank == input_tensor.flat_rank == 4
     comptime assert input_tensor.element_size == 1

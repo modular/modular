@@ -31,6 +31,8 @@ _MOJO_TO_C: dict[str, tuple[str, ...]] = {
     "Int32": ("int32_t",),
     "Int": ("intptr_t",),
     "Int64": ("int64_t",),
+    "UInt8": ("uint8_t",),
+    "UInt32": ("uint32_t",),
     "UInt64": ("uint64_t",),
     "_DeviceContextBoxPtr": ("MojoHALContextBox *",),
     "_DeviceBufferBoxPtr": ("MojoHALBufferBox *",),
@@ -39,10 +41,10 @@ _MOJO_TO_C: dict[str, tuple[str, ...]] = {
     "_DeviceContextScopeBoxPtr": ("MojoHALScopeBox *",),
     "_CompletionFlagBoxPtr": ("MojoHALCompletionFlagBox *",),
     "_RawMemoryPtr": ("void *", "const void *"),
-    "OpaquePointer[MutUntrackedOrigin]": ("void *",),
-    "Pointer[c_char, MutUntrackedOrigin]": ("char *",),
-    "Pointer[mut=False, c_char, ImmUntrackedOrigin]": ("const char *",),
-    "def(OpaquePointer[MutUntrackedOrigin]) thin -> None": (
+    "OpaquePointer[MutUnsafeUntrackedOrigin]": ("void *",),
+    "Pointer[c_char, MutUnsafeUntrackedOrigin]": ("char *",),
+    "Pointer[mut=False, c_char, ImmUnsafeUntrackedOrigin]": ("const char *",),
+    "def(OpaquePointer[MutUnsafeUntrackedOrigin]) thin -> None": (
         "void (*)(void *)",
     ),
 }

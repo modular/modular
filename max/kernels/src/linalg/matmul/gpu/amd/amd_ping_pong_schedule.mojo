@@ -21,7 +21,6 @@ The schedule has 2 halves of 4 MMA blocks each, with double-buffered
 global→LDS→register data flow and warp staggering for latency hiding.
 """
 
-from std.builtin._enum import EnumLike
 from std.collections import List
 
 from .pipeline_body import PipelineBody
@@ -30,8 +29,8 @@ from pipeline.types import (
     OpDesc,
     OpRole,
     ResourceKind,
-    ScheduleOps,
     TargetCostModel,
+    _Ops,
     annotate_ops,
 )
 from pipeline.config import (
@@ -50,93 +49,85 @@ from .amd_target import mi355x_target
 
 
 # =============================================================================
-# Ping-pong op tags — extends ScheduleOps with kernel-specific data ops (0-5)
+# Ping-pong op tags
 # =============================================================================
 
+# Integer tags used by op factories and external imports.
+comptime LOAD_A = 0
+comptime LOAD_B = 1
+comptime COMPUTE = 2
+comptime MMA_LOAD_A = 3
+comptime MMA_LOAD_B = 4
+comptime MMA = 5
 
-@fieldwise_init
-struct PingPongOps(EnumLike, ScheduleOps):
+
+enum PingPongOps(Equatable, TrivialRegisterPassable):
     """Op tags for the ping-pong double-buffered matmul kernel.
 
     Kernel-specific data ops in the 0-127 range; framework infrastructure ops
-    inherited from ScheduleOps at 128+.
+    use the shared framework tags at 128+.
     """
 
-    var value: Int
+    case LOAD_A
+    """Loads an A tile from global memory."""
+    case LOAD_B
+    """Loads a B tile from global memory."""
+    case COMPUTE
+    """Marks a compute operation."""
+    case MMA_LOAD_A
+    """Loads an A fragment for MMA."""
+    case MMA_LOAD_B
+    """Loads a B fragment for MMA."""
+    case MMA
+    """Runs an MMA operation."""
+    case BARRIER
+    """Synchronizes the workgroup."""
+    case WAIT_VM
+    """Waits for global-memory operations."""
+    case WAIT_LGKM
+    """Waits for LDS operations."""
+    case SET_PRIO
+    """Sets the wave priority."""
+    case SCHEDULE_BARRIER
+    """Emits a scheduling barrier."""
+    case UNKNOWN
+    """An unhandled schedule tag."""
 
-    comptime LOAD_A = Self(0)
-    comptime LOAD_B = Self(1)
-    comptime COMPUTE = Self(2)
-    comptime MMA_LOAD_A = Self(3)
-    comptime MMA_LOAD_B = Self(4)
-    comptime MMA = Self(5)
-
-    # Op tags are open-ended Ints (`OpDesc.tag` interchange), so the enum is
-    # not exhaustive. An unknown tag maps past the case indices.
-    comptime _enum_is_exhaustive = False
-
-    comptime _enum_case_names = ParameterList.Of[
-        "LOAD_A".value,
-        "LOAD_B".value,
-        "COMPUTE".value,
-        "MMA_LOAD_A".value,
-        "MMA_LOAD_B".value,
-        "MMA".value,
-        "BARRIER".value,
-        "WAIT_VM".value,
-        "WAIT_LGKM".value,
-        "SET_PRIO".value,
-        "SCHEDULE_BARRIER".value,
-    ].values
-
-    comptime _enum_case_types = TypeList.Splat[
-        ParameterList[Self._enum_case_names].length, Tuple[]
-    ].values
-
+    @staticmethod
     @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        match self.value:
-            case Self.LOAD_A.value:
-                return 0
-            case Self.LOAD_B.value:
-                return 1
-            case Self.COMPUTE.value:
-                return 2
-            case Self.MMA_LOAD_A.value:
-                return 3
-            case Self.MMA_LOAD_B.value:
-                return 4
-            case Self.MMA.value:
-                return 5
-            case Self.BARRIER.value:
-                return 6
-            case Self.WAIT_VM.value:
-                return 7
-            case Self.WAIT_LGKM.value:
-                return 8
-            case Self.SET_PRIO.value:
-                return 9
-            case Self.SCHEDULE_BARRIER.value:
-                return 10
-            case _:
-                return self.value + ParameterList[Self._enum_case_names].length
+    def from_tag(tag: Int) -> Self:
+        """Maps an open-ended schedule tag to a ping-pong operation.
 
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "PingPongOps has no payload"
+        Args:
+            tag: The integer tag from an `OpDesc`.
 
+        Returns:
+            The corresponding operation, or `UNKNOWN` for an unhandled tag.
+        """
+        if tag == LOAD_A:
+            return .LOAD_A
+        if tag == LOAD_B:
+            return .LOAD_B
+        if tag == COMPUTE:
+            return .COMPUTE
+        if tag == MMA_LOAD_A:
+            return .MMA_LOAD_A
+        if tag == MMA_LOAD_B:
+            return .MMA_LOAD_B
+        if tag == MMA:
+            return .MMA
+        if tag == _Ops.BARRIER.value:
+            return .BARRIER
+        if tag == _Ops.WAIT_VM.value:
+            return .WAIT_VM
+        if tag == _Ops.WAIT_LGKM.value:
+            return .WAIT_LGKM
+        if tag == _Ops.SET_PRIO.value:
+            return .SET_PRIO
+        if tag == _Ops.SCHEDULE_BARRIER.value:
+            return .SCHEDULE_BARRIER
+        return .UNKNOWN
 
-# Convenience aliases (Int values) for use in op factories and external imports.
-comptime LOAD_A = PingPongOps.LOAD_A.value
-comptime LOAD_B = PingPongOps.LOAD_B.value
-comptime COMPUTE = PingPongOps.COMPUTE.value
-comptime MMA_LOAD_A = PingPongOps.MMA_LOAD_A.value
-comptime MMA_LOAD_B = PingPongOps.MMA_LOAD_B.value
-comptime MMA = PingPongOps.MMA.value
 
 # =============================================================================
 # Ping-pong op factories

@@ -1329,11 +1329,9 @@ static OptionalParseResult parseOptionalLITFuncType(AsmParser &p,
   }
   bool definesInteriorOrigins =
       succeeded(p.parseOptionalKeyword("defines_interior_origins"));
-  NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted;
-  if (succeeded(p.parseOptionalKeyword("no_nested_origin_exclusivity")))
-    nestedOriginAccess = NestedOriginAccess::ReadOnly;
-  else if (succeeded(p.parseOptionalKeyword("no_nested_origin_access")))
-    nestedOriginAccess = NestedOriginAccess::ReadNone;
+  TypedAttr nestedOriginAccess;
+  if (parseOptionalNestedOriginAccess(p, nestedOriginAccess))
+    return failure();
 
   SmallVector<StringAttr> argNames;
   SmallVector<TypedAttr> defaultValues;
@@ -1391,9 +1389,12 @@ static OptionalParseResult parseOptionalLITFuncType(AsmParser &p,
   auto pogList = PogListAttr::get(ctx, argNames, argPassingKinds, argVariadics,
                                   defaultValues, origVariadicConvention,
                                   /*bodyConstraints=*/{});
-  auto metadata = FnOriginMetadataAttr::get(ctx, numOriginDecls, captureOrigins,
-                                            definesInteriorOrigins,
-                                            nestedOriginAccess, accessSets);
+  auto metadata = FnOriginMetadataAttr::getChecked(
+      [&] { return p.emitError(startLoc); }, ctx, numOriginDecls,
+      captureOrigins, definesInteriorOrigins, nestedOriginAccess,
+      ArrayRef(accessSets));
+  if (!metadata)
+    return failure();
   signature =
       FuncType::getChecked([&] { return p.emitError(startLoc); }, functionType,
                            argConventions, effects, metadata, pogList);
@@ -1546,7 +1547,7 @@ FuncType FuncType::getWithCaptureOrigins(TypedAttr origins) {
   return getWithMetadata(
       FnOriginMetadataAttr::get(getContext(), getNumImplicitOriginDecls(),
                                 origins, getDefinesInteriorOrigins(),
-                                metadata.getNestedOriginAccess(),
+                                metadata.getNestedOriginAccessExpr(),
                                 metadata.getAccessSets()),
       getArgListAttrs());
 }

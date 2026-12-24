@@ -43,8 +43,8 @@ def _probe_mm_kernel(
     ](a, b, c)
 
     if Int(lane_id()) == 0:
-        out_ptr[unsafe_offset=0] = d[0]
-        out_ptr[unsafe_offset=1] = d[1]
+        out_ptr.unsafe_offset(0)[] = d[0]
+        out_ptr.unsafe_offset(1)[] = d[1]
 
 
 def main() raises:

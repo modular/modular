@@ -32,7 +32,7 @@ def main():
 ```
 
 Provide named deinitializer methods that use the [`deinit self` argument
-convention](/docs/reference/function-declarations/#deinit).
+convention](/docs/reference/function-declarations/#argument-conventions).
 
 Values that require explicit destruction must be consumed by a named
 deinitializer or transferred out of scope. Otherwise, the compiler reports
@@ -73,8 +73,8 @@ struct MutexGuard(not Deinitable else "call 'unlock()' to release the lock"):
 ### Raising deinitializers
 
 `__deinit__()` can't raise; the compiler rejects the
-[`raises`](/docs/reference/function-declarations/#raises) keyword on it. A named
-deinitializer can raise, which lets cleanup report failure to its caller.
+[`raises`](/docs/reference/function-declarations/#effects) keyword on it. A
+named deinitializer can raise, which lets cleanup report failure to its caller.
 
 Because `deinit self` consumes the value at the call, the binding is consumed
 whether the call returns or raises. The caller can't invoke another

@@ -20,13 +20,18 @@ with no device-to-host copy enqueued, and the copy must remain elsewhere.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 import pytest
 import torch
 from max import driver
+from max import functional as F
 from max.driver import Accelerator, LaunchTraceEntry
 from max.driver.driver import accelerator_architecture_name
 from max.dtype import DType
+from max.graph import DeviceRef, TensorType
+from max.nn import Module
 from max.nn import _graph_ops as kernels
 from max.nn.common_layers.quant_moe import QuantizedMoE
 from max.nn.common_layers.quant_tensor import FP8BlockTensor
@@ -77,9 +82,74 @@ def _fp8_config() -> QuantConfig:
     )
 
 
+def _compile() -> Callable[..., Tensor]:
+    with F.lazy():
+        moe = QuantizedMoE(
+            hidden_dim=_HIDDEN,
+            num_experts=_E,
+            num_experts_per_token=_TOP_K,
+            moe_dim=_MOE_DIM,
+            quant_config=_fp8_config(),
+        )
+
+    class _RoutedExperts(Module[..., Tensor]):
+        def forward(
+            self,
+            x: Tensor,
+            router_idx: Tensor,
+            router_weight: Tensor,
+            gate_up_weight: Tensor,
+            gate_up_scale: Tensor,
+            down_weight: Tensor,
+            down_scale: Tensor,
+        ) -> Tensor:
+            gate_up = FP8BlockTensor(
+                weight=gate_up_weight,
+                weight_scale_inv=gate_up_scale,
+                block_size=(_BLOCK, _BLOCK),
+            )
+            down = FP8BlockTensor(
+                weight=down_weight,
+                weight_scale_inv=down_scale,
+                block_size=(_BLOCK, _BLOCK),
+            )
+            return moe._routed_experts(
+                x, router_idx, router_weight, gate_up, down
+            )
+
+    gpu = DeviceRef.GPU()
+    return _RoutedExperts().compile(
+        TensorType(DType.bfloat16, ["tokens", _HIDDEN], gpu),
+        TensorType(DType.int32, ["tokens", _TOP_K], gpu),
+        TensorType(DType.float32, ["tokens", _TOP_K], gpu),
+        TensorType(DType.float8_e4m3fn, [_E, 2 * _MOE_DIM, _HIDDEN], gpu),
+        TensorType(
+            DType.float32,
+            [_E, 2 * _MOE_DIM // _BLOCK, _HIDDEN // _BLOCK],
+            gpu,
+        ),
+        TensorType(DType.float8_e4m3fn, [_E, _HIDDEN, _MOE_DIM], gpu),
+        TensorType(
+            DType.float32,
+            [_E, _HIDDEN // _BLOCK, _MOE_DIM // _BLOCK],
+            gpu,
+        ),
+    )
+
+
+@pytest.fixture(scope="session")
+def compiled_models() -> tuple[Callable[..., Tensor], Callable[..., Tensor]]:
+    """Compiles both SM100 and host-copy control graphs up front on CPU."""
+    sm10x_model = _compile()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(kernels, "_is_sm10x_gpu", lambda: False)
+        control_model = _compile()
+    return sm10x_model, control_model
+
+
 def _stacked(
-    generator: torch.Generator, device: Accelerator, n: int, k: int
-) -> FP8BlockTensor:
+    generator: torch.Generator, n: int, k: int
+) -> tuple[Tensor, Tensor]:
     weight = (torch.randn(_E, n, k, generator=generator) * 0.2).to(
         torch.float8_e4m3fn
     )
@@ -87,28 +157,19 @@ def _stacked(
         torch.rand(_E, n // _BLOCK, k // _BLOCK, generator=generator) * 0.02
         + 0.005
     )
-    return FP8BlockTensor(
-        weight=Tensor.from_dlpack(weight.cuda()),
-        weight_scale_inv=Tensor.from_dlpack(scale.cuda()),
-        block_size=(_BLOCK, _BLOCK),
-    )
+    return Tensor.from_dlpack(weight.cuda()), Tensor.from_dlpack(scale.cuda())
 
 
 @pytest.mark.parametrize("tokens", _TOKENS)
 def test_routed_experts_match_the_host_copy_without_a_d2h_copy(
-    tokens: int, monkeypatch: pytest.MonkeyPatch
+    tokens: int,
+    compiled_models: tuple[Callable[..., Tensor], Callable[..., Tensor]],
 ) -> None:
+    sm10x_model, control_model = compiled_models
     device = Accelerator()
     generator = torch.Generator().manual_seed(5)
-    moe = QuantizedMoE(
-        hidden_dim=_HIDDEN,
-        num_experts=_E,
-        num_experts_per_token=_TOP_K,
-        moe_dim=_MOE_DIM,
-        quant_config=_fp8_config(),
-    )
-    gate_up = _stacked(generator, device, 2 * _MOE_DIM, _HIDDEN)
-    down = _stacked(generator, device, _HIDDEN, _MOE_DIM)
+    gate_up_w, gate_up_s = _stacked(generator, 2 * _MOE_DIM, _HIDDEN)
+    down_w, down_s = _stacked(generator, _HIDDEN, _MOE_DIM)
     x = Tensor.from_dlpack(
         torch.randn(tokens, _HIDDEN, generator=generator)
         .to(torch.bfloat16)
@@ -122,12 +183,12 @@ def test_routed_experts_match_the_host_copy_without_a_d2h_copy(
     router_weight = Tensor.from_dlpack(
         torch.rand(tokens, _TOP_K, generator=generator).cuda()
     )
+    args = (x, router_idx, router_weight, gate_up_w, gate_up_s, down_w, down_s)
 
-    def run() -> tuple[torch.Tensor, list[str]]:
-        args = (x, router_idx, router_weight, gate_up, down)
-        moe._routed_experts(*args)
+    def run(model: Callable[..., Tensor]) -> tuple[torch.Tensor, list[str]]:
+        model(*args)
         with driver.launch_trace() as entries:
-            out = moe._routed_experts(*args)
+            out = model(*args)
             assert out.real
         d2h = [
             e.name
@@ -137,11 +198,10 @@ def test_routed_experts_match_the_host_copy_without_a_d2h_copy(
         ]
         return torch.from_dlpack(out).cpu().clone(), d2h
 
-    got, copies = run()
+    got, copies = run(sm10x_model)
     assert copies == []
 
     # The control: without the SM100 path the stats are copied back.
-    monkeypatch.setattr(kernels, "_is_sm10x_gpu", lambda: False)
-    want, control_copies = run()
+    want, control_copies = run(control_model)
     assert control_copies != []
     assert torch.equal(got, want)

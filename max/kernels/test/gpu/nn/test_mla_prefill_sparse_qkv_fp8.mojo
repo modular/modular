@@ -129,8 +129,10 @@ def host_reference[
                     var dot = Float64(0)
                     for d in range(qk_depth):
                         dot += (
-                            q_ptr[q_base + d].cast[.float64]()
-                            * kv_sparse_ptr[kv_base + d].cast[.float64]()
+                            q_ptr.unsafe_offset(q_base + d)[].cast[.float64]()
+                            * kv_sparse_ptr.unsafe_offset(kv_base + d)[].cast[
+                                .float64
+                            ]()
                         )
                     s_buf[k] = dot * scale_log2e
                     if s_buf[k] > mi:
@@ -154,9 +156,11 @@ def host_reference[
                         var kv_base = (bs * topk + k) * qk_depth
                         acc += (
                             s_buf[k]
-                            * kv_sparse_ptr[kv_base + d].cast[.float64]()
+                            * kv_sparse_ptr.unsafe_offset(kv_base + d)[].cast[
+                                .float64
+                            ]()
                         )
-                    output_ptr[o_base + d] = acc.cast[q_type]()
+                    output_ptr.unsafe_offset(o_base + d)[] = acc.cast[q_type]()
 
 
 # ===-----------------------------------------------------------------------===#

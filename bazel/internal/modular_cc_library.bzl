@@ -63,7 +63,7 @@ def modular_cc_library(
         include_prefix = include_prefix,
         visibility = visibility,
         tags = tags,
-        **kwargs
+        **kwargs,
     )
 
     modular_clang_tidy_test(

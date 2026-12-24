@@ -27,13 +27,13 @@ from max.driver import DeviceSpec
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import MHAKVCacheParams
-from max.nn.outputs import ReturnLogits
+from max.nn.legacy.outputs import ReturnLogits
 from max.pipelines.architectures.qwen2_5vl.model_config import Qwen2_5VLConfig
 from max.pipelines.architectures.qwen2_5vl.tokenizer import (
     Qwen2_5VLTokenizer,
 )
 from max.pipelines.lib import KVCacheConfig, PipelineRuntimeConfig
-from transformers import AutoConfig
+from transformers import AutoConfig, PreTrainedConfig
 
 CONFIG_DIR = Path(__file__).parent / "configs" / "qwen2_5vl_3b"
 
@@ -41,12 +41,12 @@ CONFIG_DIR = Path(__file__).parent / "configs" / "qwen2_5vl_3b"
 _MAX_SEQ_LEN = 1024
 
 
-def _load_hf_config() -> AutoConfig:
+def _load_hf_config() -> PreTrainedConfig:
     return AutoConfig.from_pretrained(str(CONFIG_DIR), trust_remote_code=True)
 
 
 def _mock_pipeline_config(
-    hf_config: AutoConfig | None = None,
+    hf_config: PreTrainedConfig | None = None,
 ) -> Mock:
     """Builds a minimal PipelineConfig mock for config init."""
     model = Mock()

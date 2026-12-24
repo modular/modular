@@ -13,8 +13,9 @@
 """One GLM-5.3-Flash ModuleV3 KDA layer and its pools, for the layer tests.
 
 Every projection gets exactly representable operands, so the row count a
-matmul sees cannot change its result, and two arms that batch rows
-differently can be compared bit for bit.
+matmul sees cannot change its result. ``o_proj`` reads the recurrence's
+non-dyadic outputs, so a readout is compared to a tolerance wherever two arms
+give its GEMM different row counts.
 """
 
 from __future__ import annotations

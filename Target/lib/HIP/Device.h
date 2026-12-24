@@ -36,8 +36,6 @@ public:
   [[nodiscard]] static DriverResult<M_driver_device_t>
   create(M_driver_driver &drv, int64_t deviceId);
 
-  static M_driver_status_t destroy(M_driver_device_t device);
-
   explicit M_driver_device(M_driver_driver &driver, int deviceId)
       : driver(driver), deviceId(deviceId) {}
 
@@ -49,6 +47,8 @@ public:
   M_driver_status_t attribute(int32_t attribute, int32_t *value);
   M_driver_status_t canAccessPeer(const M_driver_device &peer,
                                   bool *out_can_access);
+  M_driver_status_t peerProperty(const M_driver_device &peer,
+                                 llvm::StringRef name, int64_t *value);
 };
 
 #endif // TARGET_LIB_HIP_DEVICE_H

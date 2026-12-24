@@ -52,12 +52,35 @@ MOJO_SRCS = glob(
     ]
 ]
 
+# The compile-time library for "Call a library at compile time", with a
+# version in its name as the page recommends.
+[
+    modular_cc_binary(
+        name = "libsequences_v1." + ext,
+        testonly = True,
+        srcs = ["sequences.c"],
+        copts = ["-fvisibility=default"],
+        linkshared = True,
+        target_compatible_with = [os],
+    )
+    for ext, os in [
+        ("dylib", "@platforms//os:macos"),
+        ("so", "@platforms//os:linux"),
+    ]
+]
+
 lit_tests(
     name = "lit_tests",
     srcs = LIT_SRCS,
     data = select({
-        "@platforms//os:macos": [":libcustom.dylib"],
-        "//conditions:default": [":libcustom.so"],
+        "@platforms//os:macos": [
+            ":libcustom.dylib",
+            ":libsequences_v1.dylib",
+        ],
+        "//conditions:default": [
+            ":libcustom.so",
+            ":libsequences_v1.so",
+        ],
     }),
     mojo_deps = [
         "@mojo//:std",

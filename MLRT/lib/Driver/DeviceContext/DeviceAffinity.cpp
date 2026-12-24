@@ -65,14 +65,20 @@ static std::map<int, int> inferGpuToCpuCoreMapping() {
     if (numaNode == -1)
       break;
 
+    // A node outside the cpuset has no CPUs; only this GPU falls back to
+    // round-robin.
     std::vector<size_t> cpuIds = numaTopology.getCpuIdsForNumaNode(numaNode);
     if (cpuIds.empty())
-      break;
+      continue;
 
-    size_t cpuCoreIndex =
-        (1 + nextCpuCoreIndexPerNuma[numaNode]++ % (cpuIds.size() - 1));
-
-    gpuToCpuCoreMapping[i] = cpuIds[cpuCoreIndex];
+    size_t nth = nextCpuCoreIndexPerNuma[numaNode]++;
+    if (cpuIds.size() == 1) {
+      // Worker 0 is the MEF executor thread.
+      if (cpuIds[0] != 0)
+        gpuToCpuCoreMapping[i] = cpuIds[0];
+      continue;
+    }
+    gpuToCpuCoreMapping[i] = cpuIds[1 + nth % (cpuIds.size() - 1)];
   }
   return gpuToCpuCoreMapping;
 #endif // MODULAR_HAL_DEVICE_CONTEXT

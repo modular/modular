@@ -67,7 +67,7 @@ def printInt(x: Int):
 
 def main():
     var buffer: Array[Int, 3] = [0, 0, 0]
-    var my_list = MyList(buffer.unsafe_ptr(), 3)
+    var my_list = MyList(buffer.ptr(), 3)
     my_list[0] = 25
     my_list[1] = 23
     my_list[2] = 19

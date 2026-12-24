@@ -29,8 +29,6 @@ struct M_driver_device {
   [[nodiscard]] static DriverResult<M_driver_device_t>
   create(M_driver_driver &driver, int64_t deviceId);
 
-  static M_driver_status_t destroy(M_driver_device_t device);
-
   explicit M_driver_device(M_driver_driver &driver, CUdevice id)
       : driver(driver), deviceId(id) {}
 
@@ -42,6 +40,9 @@ struct M_driver_device {
   // The same rule, for raw device ids.
   static CUresult peerAccess(CUDALoader &cuda, CUdevice from, CUdevice to,
                              bool *out_can_access, const char **failedCall);
+  M_driver_status_t peerProperty(const M_driver_device &peer,
+                                 llvm::StringRef name, int64_t *value) const;
+  bool canExportDmaBuf();
 
   // A granularity of 0 means the device cannot map memory.
   struct Vmm {

@@ -12,11 +12,11 @@
 # ===----------------------------------------------------------------------=== #
 
 import pytest
-from max.pipelines.architectures.deepseekV3.tool_parser import (
+from max.pipelines.architectures.deepseekV3_common.tool_parser import (
     DeepseekV3_1ToolParser,
     DeepseekV3ToolParser,
 )
-from max.pipelines.architectures.deepseekV4.tool_parser import (
+from max.pipelines.architectures.deepseekV4_modulev3.tool_parser import (
     DeepseekV4ToolParser,
 )
 from max.pipelines.architectures.gemma4.tool_parser import Gemma4ToolParser
@@ -26,7 +26,9 @@ from max.pipelines.architectures.glm5_1_modulev3.tool_parser import (
 from max.pipelines.architectures.inkling.tool_parser import (
     InklingToolParser,
 )
-from max.pipelines.architectures.kimik2_5.tool_parser import KimiToolParser
+from max.pipelines.architectures.kimik2_5_modulev3.tool_parser import (
+    KimiToolParser,
+)
 from max.pipelines.architectures.minimax_m2.tool_parser import (
     MinimaxM2ToolParser,
 )

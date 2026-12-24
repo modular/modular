@@ -1,0 +1,575 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_rust//rust:defs.bzl", "rust_test")
+load("//bazel:internal_deps.bzl", "MINIMAX_M3_TEST_DATA")
+load("//bazel/rust:defs.bzl", "run_rust_test_per_process", "rust_library", "rust_test_per_process")
+load("//max/tests/integration/test_common:pipeline_mef_precompile.bzl", "precompiled_pipeline_mefs")
+
+package(default_visibility = ["//max/mach:__subpackages__"])
+
+# Re-export non-bazel sources (Cargo.toml, testdata, ...) so the
+# find_unreferenced_files lint still sees them; this subpackage hides them
+# from the parent workspace's exports_files glob.
+exports_files(glob(["**/*"]))
+
+# Fixtures outside this crate that its code and tests embed or read.
+filegroup(
+    name = "outside_files",
+    srcs = [
+        "//max/mach/crates/engine-core:crate_files",
+        "//max/mach/crates/vision-preprocess:crate_files",
+        "//max/tests/tests/pipelines:testdata/minimax_m3_vision_metadata.json",
+        "//max/tests/tests/pipelines:testdata/vision_input_trees.json",
+        "//max/tests/tests/pipelines:testdata/vision_metadata.json",
+    ],
+)
+
+_DATA = [":outside_files"]
+
+# Every file in the crate: the fixtures and data its code and tests embed
+# or read, and the sources some tests inspect.
+filegroup(
+    name = "crate_files",
+    srcs = glob(
+        ["**/*"],
+        exclude = ["BUILD.bazel"],
+    ),
+)
+
+rust_library(
+    name = "engine-rt",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = [
+            "src/main.rs",
+            "src/bin/**",
+        ],
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [],
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    version = "0.1.0",
+    deps = [
+        "//max/mach/crates/engine-batch",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-pp",
+        "//max/mach/crates/engine-proto",
+        "//max/mach/crates/engine-spec-step",
+        "//max/mach/crates/engine-telemetry",
+        "//max/mach/crates/max-sys",
+        "//max/mach/crates/max-sys-internal",
+        "//max/mach/crates/multimodal",
+        "//max/mach/crates/vision-preprocess",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# The tests run as cargo-nextest runs them in CI: a process per test. Their
+# CARGO_MANIFEST_DIR is /proc/self/cwd/<package>, which resolves to the
+# execroot while rustc runs and to the runfiles root while the test runs, so
+# a fixture path works both for include_bytes! and for a run-time read; that
+# is Linux-only.
+rust_test_per_process(
+    name = "engine-rt_test",
+    compile_data = [":crate_files"] + _DATA,
+    crate = ":engine-rt",
+    crate_features = [],
+    data = [":crate_files"] + _DATA,
+    rustc_env = {"CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name()},
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//formatspec/crates/formatspec-engine",
+        "//max/mach/crates/engine-sched",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal_dev = True,
+    ),
+)
+
+# The #[ignore]d GPU tests, one target per module.
+_GPU_TEST_ENV = {"RUST_TEST_PER_PROCESS_REQUIRE_TESTS": "1"}
+
+# The kernels' decode dispatch through its C entry. No model: it resolves
+# shapes on the device's context, so it needs a GPU but little of its memory.
+run_rust_test_per_process(
+    name = "attn_dispatch_gpu_test",
+    args = [
+        "--ignored",
+        "driver::attn_dispatch::gpu_tests::",
+    ],
+    binary = ":engine-rt_test_binary",
+    env = _GPU_TEST_ENV,
+    exec_properties = {"test.resources:gpu-memory": "2"},
+    tags = ["gpu"],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "//:has_gpu",
+    ],
+)
+
+# Postsubmit because the model compile costs about a B200-minute and the
+# ordering rarely changes.
+run_rust_test_per_process(
+    name = "driver_gpu_test",
+    args = [
+        "--ignored",
+        "driver::gpu_tests::",
+    ],
+    binary = ":engine-rt_test_binary",
+    data = ["//max/mach/tools/test-mefs:ordering_matmul_gpu"],
+    env = _GPU_TEST_ENV | {"MACH_TEST_MEFS_DIR": "max/mach/tools/test-mefs"},
+    # Measured 3.25 GiB peak per process on B200, four at once, plus 1 GiB.
+    exec_properties = {"test.resources:gpu-memory": "14"},
+    tags = [
+        "gpu",
+        "postsubmit",
+    ],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "//:has_gpu",
+    ],
+)
+
+run_rust_test_per_process(
+    name = "bridge_gpu_test",
+    args = [
+        "--ignored",
+        "runtime_bridge::gpu_tests::",
+    ],
+    binary = ":engine-rt_test_binary",
+    env = _GPU_TEST_ENV,
+    # Measured 2.05 GB peak on B200 (0.68 on MI355), plus 1 GB.
+    exec_properties = {"test.resources:gpu-memory": "4"},
+    tags = ["gpu"],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "//:has_gpu",
+    ],
+)
+
+# A captured graph replayed behind gated host tasks. Postsubmit because the
+# test MEF compiles on the GPU executor, as driver_gpu_test's does.
+run_rust_test_per_process(
+    name = "gated_graph_gpu_test",
+    args = [
+        "--ignored",
+        "runtime_bridge::gated_graph_gpu_tests::",
+    ],
+    binary = ":engine-rt_test_binary",
+    data = ["//max/mach/tools/test-mefs:gated_wait_gpu"],
+    env = _GPU_TEST_ENV | {"MACH_TEST_MEFS_DIR": "max/mach/tools/test-mefs"},
+    exec_properties = {"test.resources:gpu-memory": "4"},
+    tags = [
+        "gpu",
+        "postsubmit",
+    ],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "//:has_gpu",
+    ],
+)
+
+# Separate from the bridge tests because driver-allocated staging on AMD needs
+# HSA_USERPTR_FOR_PAGED_MEM=0 at process start, as `--host-staging-alloc=driver`
+# does.
+run_rust_test_per_process(
+    name = "host_region_gpu_test",
+    args = [
+        "--ignored",
+        "runtime_bridge::host_region_gpu_tests::",
+    ],
+    binary = ":engine-rt_test_binary",
+    env = _GPU_TEST_ENV | select({
+        "//:amd_gpu": {"HSA_USERPTR_FOR_PAGED_MEM": "0"},
+        "//conditions:default": {},
+    }),
+    exec_properties = {"test.resources:gpu-memory": "4"},
+    tags = ["gpu"],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "//:has_gpu",
+    ],
+)
+
+run_rust_test_per_process(
+    name = "peer_gpu_test",
+    args = [
+        "--ignored",
+        "runtime_bridge::peer_gpu_tests::",
+    ],
+    binary = ":engine-rt_test_binary",
+    env = _GPU_TEST_ENV,
+    # Measured 4.25 GB peak on B200 (1.63 on MI355), plus 1 GB.
+    exec_properties = {"test.resources:gpu-memory": "6"},
+    tags = ["gpu"],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "//:has_multi_gpu",
+    ],
+)
+
+rust_test_per_process(
+    name = "diffusion_executor_fake_bridge_test",
+    srcs = ["tests/diffusion_executor_fake_bridge_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [],
+    crate_root = "tests/diffusion_executor_fake_bridge_test.rs",
+    data = [":crate_files"] + _DATA,
+    edition = "2024",
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-rt",
+        "//formatspec/crates/formatspec-engine",
+        "//max/mach/crates/engine-batch",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-pp",
+        "//max/mach/crates/engine-proto",
+        "//max/mach/crates/engine-sched",
+        "//max/mach/crates/engine-spec-step",
+        "//max/mach/crates/engine-telemetry",
+        "//max/mach/crates/max-sys",
+        "//max/mach/crates/max-sys-internal",
+        "//max/mach/crates/multimodal",
+        "//max/mach/crates/vision-preprocess",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "diffusion_av_executor_fake_bridge_test",
+    srcs = ["tests/diffusion_av_executor_fake_bridge_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [],
+    crate_root = "tests/diffusion_av_executor_fake_bridge_test.rs",
+    data = [":crate_files"] + _DATA,
+    edition = "2024",
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-rt",
+        "//formatspec/crates/formatspec-engine",
+        "//max/mach/crates/engine-batch",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-pp",
+        "//max/mach/crates/engine-proto",
+        "//max/mach/crates/engine-sched",
+        "//max/mach/crates/engine-spec-step",
+        "//max/mach/crates/engine-telemetry",
+        "//max/mach/crates/max-sys",
+        "//max/mach/crates/max-sys-internal",
+        "//max/mach/crates/multimodal",
+        "//max/mach/crates/vision-preprocess",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "vision_preprocess_graph_test",
+    srcs = ["tests/vision_preprocess_graph_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [],
+    crate_root = "tests/vision_preprocess_graph_test.rs",
+    data = [
+        ":crate_files",
+        "//max/mach:test_mefs",
+    ] + _DATA,
+    edition = "2024",
+    env = {"MACH_TEST_MEFS_DIR": "max/mach/tools/test-mefs"},
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-rt",
+        "//formatspec/crates/formatspec-engine",
+        "//max/mach/crates/engine-batch",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-pp",
+        "//max/mach/crates/engine-proto",
+        "//max/mach/crates/engine-sched",
+        "//max/mach/crates/engine-spec-step",
+        "//max/mach/crates/engine-telemetry",
+        "//max/mach/crates/max-sys",
+        "//max/mach/crates/max-sys-internal",
+        "//max/mach/crates/multimodal",
+        "//max/mach/crates/vision-preprocess",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "vision_preprocess_graph_m3_test",
+    srcs = ["tests/vision_preprocess_graph_m3_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [],
+    crate_root = "tests/vision_preprocess_graph_m3_test.rs",
+    # MINIMAX_M3_TEST_DATA makes the target incompatible in the open-source
+    # tree, which doesn't build M3's MEFs.
+    data = [
+        ":crate_files",
+        "//max/mach:test_mefs",
+    ] + _DATA + MINIMAX_M3_TEST_DATA,
+    edition = "2024",
+    env = {"MACH_TEST_MEFS_DIR": "max/mach/tools/test-mefs"},
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-rt",
+        "//formatspec/crates/formatspec-engine",
+        "//max/mach/crates/engine-batch",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-pp",
+        "//max/mach/crates/engine-proto",
+        "//max/mach/crates/engine-sched",
+        "//max/mach/crates/engine-spec-step",
+        "//max/mach/crates/engine-telemetry",
+        "//max/mach/crates/max-sys",
+        "//max/mach/crates/max-sys-internal",
+        "//max/mach/crates/multimodal",
+        "//max/mach/crates/vision-preprocess",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "vision_preprocess_bench",
+    srcs = ["tests/vision_preprocess_bench.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [],
+    crate_root = "tests/vision_preprocess_bench.rs",
+    data = [":crate_files"] + _DATA,
+    edition = "2024",
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-rt",
+        "//formatspec/crates/formatspec-engine",
+        "//max/mach/crates/engine-batch",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-pp",
+        "//max/mach/crates/engine-proto",
+        "//max/mach/crates/engine-sched",
+        "//max/mach/crates/engine-spec-step",
+        "//max/mach/crates/engine-telemetry",
+        "//max/mach/crates/max-sys",
+        "//max/mach/crates/max-sys-internal",
+        "//max/mach/crates/multimodal",
+        "//max/mach/crates/vision-preprocess",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "planned_vision_encoder_test",
+    srcs = ["tests/planned_vision_encoder_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [],
+    crate_root = "tests/planned_vision_encoder_test.rs",
+    data = [":crate_files"] + _DATA,
+    edition = "2024",
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-rt",
+        "//formatspec/crates/formatspec-engine",
+        "//max/mach/crates/engine-batch",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-pp",
+        "//max/mach/crates/engine-proto",
+        "//max/mach/crates/engine-sched",
+        "//max/mach/crates/engine-spec-step",
+        "//max/mach/crates/engine-telemetry",
+        "//max/mach/crates/max-sys",
+        "//max/mach/crates/max-sys-internal",
+        "//max/mach/crates/multimodal",
+        "//max/mach/crates/vision-preprocess",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "sampler_fake_bridge_test",
+    srcs = ["tests/sampler_fake_bridge_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [],
+    crate_root = "tests/sampler_fake_bridge_test.rs",
+    data = [":crate_files"] + _DATA,
+    edition = "2024",
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-rt",
+        "//formatspec/crates/formatspec-engine",
+        "//max/mach/crates/engine-batch",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-pp",
+        "//max/mach/crates/engine-proto",
+        "//max/mach/crates/engine-sched",
+        "//max/mach/crates/engine-spec-step",
+        "//max/mach/crates/engine-telemetry",
+        "//max/mach/crates/max-sys",
+        "//max/mach/crates/max-sys-internal",
+        "//max/mach/crates/multimodal",
+        "//max/mach/crates/vision-preprocess",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "submodel_output_info_test",
+    srcs = ["tests/submodel_output_info_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [],
+    crate_root = "tests/submodel_output_info_test.rs",
+    data = [":crate_files"] + _DATA,
+    edition = "2024",
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-rt",
+        "//formatspec/crates/formatspec-engine",
+        "//max/mach/crates/engine-batch",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-pp",
+        "//max/mach/crates/engine-proto",
+        "//max/mach/crates/engine-sched",
+        "//max/mach/crates/engine-spec-step",
+        "//max/mach/crates/engine-telemetry",
+        "//max/mach/crates/max-sys",
+        "//max/mach/crates/max-sys-internal",
+        "//max/mach/crates/multimodal",
+        "//max/mach/crates/vision-preprocess",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+precompiled_pipeline_mefs(
+    name = "h3_stub_av_bundle",
+    producer = "//max/mach/tools/gen-mef:precompile_tiny_av_bundle",
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "//:nvidia_gpu",
+    ],
+)
+
+rust_test(
+    name = "h3_stub_av_gpu_test_binary",
+    srcs = ["tests/h3_stub_av_gpu_test.rs"],
+    compile_data = [":crate_files"] + _DATA,
+    crate_root = "tests/h3_stub_av_gpu_test.rs",
+    data = [":crate_files"] + _DATA,
+    edition = "2024",
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-rt",
+        "//max/mach/crates/av-mux",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-telemetry",
+        "@crates//:smallvec",
+        "@crates//:tokio",
+    ],
+)
+
+run_rust_test_per_process(
+    name = "h3_stub_av_gpu_test",
+    size = "medium",
+    binary = ":h3_stub_av_gpu_test_binary",
+    data = [":h3_stub_av_bundle"],
+    env = _GPU_TEST_ENV | {"H3_STUB_AV_BUNDLE": "$(rootpath :h3_stub_av_bundle)"},
+    exec_properties = {"test.resources:gpu-memory": "4"},
+    tags = [
+        "gpu",
+        "skip-ci-mi355",
+    ],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "//:nvidia_gpu",
+    ],
+)

@@ -53,7 +53,6 @@ column this thread's element occupies.
 The design is written up in `Mojo/docs/stdlib/internal/gpua/tmem_engine.md`.
 """
 
-from std.builtin._enum import EnumLike
 from std.math import ceildiv
 from std.sys import align_of, bit_width_of, size_of
 from std.sys.info import is_gpu
@@ -174,37 +173,27 @@ Parameters:
 """
 
 
-@fieldwise_init
-struct TMemAccessShape(EnumLike, Equatable, TrivialRegisterPassable):
+enum TMemAccessShape(Equatable, TrivialRegisterPassable):
     """Names a supported `tcgen05.ld` or `tcgen05.st` data movement shape."""
 
-    var _value: Int32
-
-    comptime ROW_32X32B = Self(0)
+    case ROW_32X32B
     """Selects the 32x32b row access shape."""
 
-    comptime BLOCK_16X256B = Self(1)
+    case BLOCK_16X256B
     """Selects the 16x256b block access shape."""
 
-    comptime _enum_case_names = ParameterList.Of[
-        "ROW_32X32B".value,
-        "BLOCK_16X256B".value,
-    ].values
-    comptime _enum_case_types = TypeList.Splat[
-        ParameterList[Self._enum_case_names].length, Tuple[]
-    ].values
-
     @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        return Int(self._value)
+    def value(self) -> Int:
+        """Returns the table index for this TMEM access shape.
 
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "TMemAccessShape has no payload"
+        Returns:
+            `0` for the 32x32b row shape or `1` for the 16x256b block shape.
+        """
+        match self:
+            case .ROW_32X32B:
+                return 0
+            case .BLOCK_16X256B:
+                return 1
 
 
 def _access_shape_for_layout[L: TensorLayout]() -> TMemAccessShape:
@@ -367,7 +356,7 @@ struct TMemEngine(TensorEngine):
     """Data movement shapes indexed by `TMemAccessShape`."""
 
     comptime _access_shape[shape: TMemAccessShape]: Tuple[Int, Int] = (
-        Self._ACCESS_SHAPES[Int(shape._value)]
+        Self._ACCESS_SHAPES[shape.value()]
     )
     """The `tcgen05` shape a copy issues, lanes by bits per lane.
 

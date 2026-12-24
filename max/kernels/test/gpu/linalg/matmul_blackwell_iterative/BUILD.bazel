@@ -15,10 +15,7 @@ package(default_visibility = ["//max:consumers"])
             "test.resources:gpu-memory": "2",
         },
         tags = ["gpu"],
-        target_compatible_with = [
-            "//:has_gpu",
-            "//:b200_gpu",
-        ],
+        target_compatible_with = ["//:b200_gpu"],
         deps = [
             "//max:internal_utils",
             "//max:linalg",

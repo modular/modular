@@ -21,16 +21,19 @@ where the verify left them, each request's accepted prefix addressed by its
 own ``(start, end)``. No full state is recorded per token, no input is copied,
 and no target projection is repeated.
 
-A step either verifies drafts or it does not, and the two commit differently:
+A step either verifies drafts or it does not, and the two commit differently.
+The rule is the step's verify width, not the draft bound: a per-row export
+picks the arm by ``verify_width``, which is zero on a context step even while
+``K`` drafts are bound.
 
-- With drafts (``K > 0``), every request's rows are the anchor plus its ``K``
-  drafts. The verify captures exactly those ``K + 1`` rows of each Mamba
-  layer's replay inputs, and replay applies the accepted ``1 + num_accepted``
-  of them to the live rows.
-- Without drafts (``K == 0``, a prefill or any batch advancing draft-less),
-  every row of every request is committed, so the verify sets ``update_state``
-  and advances the live rows itself. Replay changes nothing: every request's
-  accepted range is empty.
+- At a positive width, every request's rows are the anchor plus its packed
+  drafts. The verify captures exactly those rows of each Mamba layer's replay
+  inputs, and replay applies the accepted ``1 + num_accepted`` of them to the
+  live rows.
+- At width zero (a prefill or any batch advancing draft-less), every row of
+  every request is committed, so the verify sets ``update_state`` and advances
+  the live rows itself. Replay changes nothing: every request's accepted range
+  is empty.
 
 A row longer than ``K + 1`` tokens is a prefill row: the verify commits its
 conv and SSM state at its last real token whatever ``update_state`` says, and
@@ -47,7 +50,11 @@ from collections.abc import Sequence
 from max.dtype import DType
 from max.graph import BufferValue, DeviceRef, Dim, TensorValue, ops
 from max.nn._graph_ops.state_space import mamba2_replay_fold
-from max.pipelines.speculative.gated_delta_rollback import accepted_lengths
+from max.pipelines.speculative.draft_prefix import prefix_row_indices
+from max.pipelines.speculative.gated_delta_rollback import (
+    accepted_lengths,
+    ring_accepted_lengths,
+)
 from max.pipelines.speculative.ragged_token_merger import _shape_to_scalar
 
 from .layers.mamba2 import MambaReplayInputs
@@ -61,23 +68,24 @@ __all__ = [
 
 
 def verify_update_state(
-    num_draft_tokens: Dim, batch_size: Dim, device: DeviceRef
+    verify_width: Dim, batch_size: Dim, device: DeviceRef
 ) -> TensorValue:
-    """Returns the verify's ``update_state`` flags: set only without drafts.
+    """Returns the verify's ``update_state`` flags: set only at width zero.
 
-    With drafts the verify must leave the live state alone for the replay to
-    start from. Without them nothing can be rejected, so the verify advances
-    the live rows itself and nothing replays.
+    With drafts packed the verify must leave the live state alone for the
+    replay to start from. At width zero nothing can be rejected, so the
+    verify advances the live rows itself and nothing replays.
 
     Args:
-        num_draft_tokens: ``K``.
+        verify_width: The step's verify width: ``K`` when drafts pack,
+            zero on a context step.
         batch_size: The batch's request count.
         device: The device the flags are built on.
 
     Returns:
-        The ``[batch_size]`` bool flags, all ``K == 0``.
+        The ``[batch_size]`` bool flags, all ``verify_width == 0``.
     """
-    no_drafts = _shape_to_scalar(num_draft_tokens, device) == 0
+    no_drafts = _shape_to_scalar(verify_width, device) == 0
     return ops.broadcast_to(no_drafts, [batch_size])
 
 
@@ -108,7 +116,7 @@ def replay_state_pools(
             replays, from :func:`replay_plan`.
         merged_offsets: This device's ``[batch_size + 1]`` merged row
             offsets.
-        verify_width: The ``[K]`` operand from
+        verify_width: The ``[0..K]`` operand from
             :func:`~max.nn._graph_ops.state_space.verify_width_operand`.
     """
     mamba2_replay_fold(
@@ -130,17 +138,23 @@ def verify_window(
     merged_offsets: TensorValue,
     num_draft_tokens: Dim,
     device: DeviceRef,
+    verify_lengths: TensorValue | None = None,
 ) -> tuple[TensorValue, TensorValue]:
     """Returns the token rows a verify captures, and their ragged offsets.
 
     Each request's window is its last ``K + 1`` rows. With drafts that is the
     whole request, the anchor and its ``K`` drafts. Without, it is the last
-    row, which keeps the capture to one row per request.
+    row, which keeps the capture to one row per request. A per-row verify
+    (``verify_lengths``) keeps the ``K + 1`` slot but fills it with the
+    request's own ``1 + k_r`` prefix rows from the slot's start, the last
+    one repeated: the logits gather's layout.
 
     Args:
         merged_offsets: ``[batch + 1]`` offsets of the verified sequences.
-        num_draft_tokens: ``K``.
+        num_draft_tokens: ``K``, the bound the slots are sized from.
         device: The device of the offsets.
+        verify_lengths: ``[batch]`` merged draft counts per request, or
+            ``None`` for the fixed-``K`` window.
 
     Returns:
         ``(rows, offsets)``: the ``[batch * (K + 1)]`` int64 token rows, and
@@ -152,14 +166,29 @@ def verify_window(
     steps = ops.range(
         0, width, 1, out_dim=width, dtype=DType.int64, device=device
     )
-    # Named, since the rows' extent crosses the Mamba subgraph boundary,
-    # whose signature cannot hold an expression of the batch and ``K``.
-    rows = ops.rebind(
-        (
-            ops.unsqueeze(ends, -1) - width_value + ops.unsqueeze(steps, 0)
-        ).reshape((-1,)),
-        ["verify_window_rows"],
-    )
+    if verify_lengths is None:
+        # Named, since the rows' extent crosses the Mamba subgraph boundary,
+        # whose signature cannot hold an expression of the batch and ``K``.
+        rows = ops.rebind(
+            (
+                ops.unsqueeze(ends, -1) - width_value + ops.unsqueeze(steps, 0)
+            ).reshape((-1,)),
+            ["verify_window_rows"],
+        )
+    else:
+        lengths = verify_lengths.cast(DType.int64).rebind(["batch_size"])
+        drafts = ops.unsqueeze(lengths, -1)
+        # The offsets' extent and the lengths agree at runtime; the symbolic
+        # dims do not, so rebind before the elementwise ops.
+        window_ends = ops.unsqueeze(ends, -1).rebind(["batch_size", 1])
+        rows = ops.rebind(
+            prefix_row_indices(
+                window_ends - drafts - 1,
+                drafts,
+                steps,
+            ).reshape((-1,)),
+            ["verify_window_rows"],
+        )
     offsets = (
         ops.range(
             0,
@@ -179,23 +208,39 @@ def replay_plan(
     num_accepted: TensorValue,
     num_draft_tokens: Dim,
     device: DeviceRef,
+    merged_offsets: TensorValue | None = None,
+    verify_lengths: TensorValue | None = None,
+    verify_width: TensorValue | None = None,
 ) -> TensorValue:
     """Plans the replay over the captured windows.
 
     A request replays its ``1 + num_accepted`` accepted rows when there are
     drafts, and none when there are not (see the module docstring). Those rows
-    open its window, so the replay reads them in place.
+    open its window, so the replay reads them in place. A per-row verify
+    (``merged_offsets`` and ``verify_lengths``) charges each request the
+    drafts it merged, and a context step (``verify_width`` of length zero)
+    replays nothing, through the gate and not the count.
 
     Args:
         window_offsets: The ``[batch + 1]`` offsets from :func:`verify_window`.
         num_accepted: ``[batch]`` accepted draft tokens per request.
         num_draft_tokens: ``K``.
         device: The device the plan is built on.
+        merged_offsets: ``[batch + 1]`` offsets of the verified sequences,
+            for the per-row plan; set with ``verify_lengths`` and
+            ``verify_width``, or none of them.
+        verify_lengths: ``[batch]`` merged draft counts per request.
+        verify_width: The verify's width operand; an empty operand gates the
+            whole fold off.
 
     Returns:
         The ``[2 * batch]`` int32 ``(start, end)`` captured rows of each
         request's replay.
     """
+    per_row = (merged_offsets, verify_lengths, verify_width)
+    assert all(v is None for v in per_row) or all(
+        v is not None for v in per_row
+    ), "the per-row plan needs merged_offsets, verify_lengths and verify_width"
     k = _shape_to_scalar(num_draft_tokens, device)
     one = ops.constant(1, DType.int64, device=device)
     # A window is ``K + 1`` rows and a request keeps ``rows - n + accepted``,
@@ -205,5 +250,28 @@ def replay_plan(
         one - ops.min(k, one), ops.constant(0, DType.int64, device=device)
     )
     starts = ops.rebind(window_offsets.cast(DType.int64)[:-1], ["batch_size"])
-    ends = starts + accepted_lengths(window_offsets, num_accepted, drafts)
+    if verify_lengths is None:
+        counts = accepted_lengths(window_offsets, num_accepted, drafts)
+    else:
+        assert merged_offsets is not None and verify_width is not None
+        merged = merged_offsets.cast(DType.int64)
+        merged_lengths = ops.rebind(merged[1:], ["batch_size"]) - ops.rebind(
+            merged[:-1], ["batch_size"]
+        )
+        counts = ring_accepted_lengths(
+            merged_lengths,
+            num_accepted,
+            k,
+            merged_drafts=verify_lengths,
+        )
+        # A context step's operand is empty: the verify committed every
+        # row itself, so no count may leave the gate.
+        counts = ops.where(
+            _shape_to_scalar(verify_width.shape[0], device) == 0,
+            ops.constant(0, DType.int64, device=device).broadcast_to(
+                ["batch_size"]
+            ),
+            counts,
+        )
+    ends = starts + counts
     return ops.stack([starts, ends], axis=1).reshape([-1]).cast(DType.int32)

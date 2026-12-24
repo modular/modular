@@ -25,7 +25,7 @@ from max.engine import InferenceSession, Model
 from max.graph.weights import SafetensorWeights, WeightsAdapter
 from max.pipelines.lib import MemoryPlan
 from test_common.mocks import DummyPipelineConfig
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 from transformers.models.llama.configuration_llama import LlamaConfig
 from transformers.models.llama.modeling_llama import LlamaForCausalLM
 
@@ -48,7 +48,7 @@ def make_small_llama_config(**overrides: Any) -> LlamaConfig:
 
 
 def make_zero_weights(
-    hf_config: PretrainedConfig,
+    hf_config: PreTrainedConfig,
     model_cls: type = LlamaForCausalLM,
 ) -> SafetensorWeights:
     """Generate zero-valued SafetensorWeights from a HF model class."""
@@ -66,7 +66,7 @@ def make_zero_weights(
 
 
 def make_pipeline_config_factory(
-    hf_config: PretrainedConfig,
+    hf_config: PreTrainedConfig,
     repo_id: str,
 ) -> Callable[..., DummyPipelineConfig]:
     """Return a factory that creates a DummyPipelineConfig for the given config."""

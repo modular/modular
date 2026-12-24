@@ -1,0 +1,29 @@
+load("//bazel:api.bzl", "mojo_test")
+
+package(default_visibility = ["//visibility:private"])
+
+# Every test deps the switched aliases, `//max:max_mojo` and `@mojo//:std`,
+# never this plugin's labels, so every package in a test's closure sees the
+# same `max`.
+_DEPS = [
+    "//max:max_mojo",
+    "@mojo//:std",
+]
+
+# `max._plugin.template_accel` exists only when `//max:max_mojo` selects this
+# plugin's overlay. The overlay is HAL-only, and the constraint is a sufficient
+# gate because `:template-platform` turns HAL on with it.
+#
+# `mock_device_visible` is the end-to-end check through the HAL DeviceContext.
+# It is gated rather than tagged: without the platform, `has_accelerator()` is
+# false and it would pass vacuously. No `local`/`no-remote` tags: the device is
+# synthetic. A real backend's equivalent test needs them.
+[
+    mojo_test(
+        name = src + ".test",
+        srcs = [src],
+        target_compatible_with = ["//plugins/example:template_accelerator"],
+        deps = _DEPS,
+    )
+    for src in glob(["*.mojo"])
+]

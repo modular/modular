@@ -223,3 +223,26 @@ TEST(BreakpointTest, testSymbolBreakpoints) {
       "# parametrized_method stop");
   EXPECT_EQ(ctx.frame.GetLineEntry().GetLine(), expectedLine);
 }
+
+TEST(BreakpointTest, testNestedFunctionsReuseFunctionDecl) {
+  // Looking up worker again must reuse its DefASTDecl from the current scope.
+
+  StopContext ctx = buildAndLaunch("nested_function_decls.mojo");
+  int line = ctx.binary.getSource().findFirstLineWithText("# breakpoint");
+  ASSERT_GT(line, 0);
+
+  EXPECT_EQ(ctx.frame.GetLineEntry().GetLine(), line);
+  SBValue value = ctx.frame.FindVariable("value");
+  ASSERT_TRUE(value.IsValid());
+  EXPECT_EQ(value.GetChildAtIndex(0).GetValueAsSigned(-1), 10);
+
+  ctx.resume();
+  EXPECT_EQ(ctx.frame.GetLineEntry().GetLine(), line);
+  value = ctx.frame.FindVariable("value");
+  ASSERT_TRUE(value.IsValid());
+  EXPECT_EQ(value.GetChildAtIndex(0).GetValueAsSigned(-1), 20);
+
+  ctx.process.Continue();
+  EXPECT_EQ(ctx.process.GetState(), lldb::eStateExited);
+  EXPECT_EQ(ctx.process.GetExitStatus(), 0);
+}

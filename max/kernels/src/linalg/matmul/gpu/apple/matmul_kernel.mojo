@@ -167,9 +167,10 @@ struct DenseALoader[
     (KGEN lowers the fp8 B fragment to AIR `<8 x i8>`); the K-loop and
     accumulation order are byte-for-byte the dense path.
 
-    Lifetime: the `a_slab` view is held with `UntrackedOrigin` (struct fields
-    cannot expose an `AnyOrigin`); the kernel arg it derives from outlives the
-    K-loop, so this is the explicit-lifetime case the field-origin rule allows.
+    Lifetime: the `a_slab` view is held with `UnsafeUntrackedOrigin` (struct
+    fields cannot expose an `AnyOrigin`); the kernel arg it derives from
+    outlives the K-loop, so this is the explicit-lifetime case the field-origin
+    rule allows.
 
     Parameters:
         dtype: Element type of the A operand (fp16, bf16, fp32).
@@ -193,7 +194,7 @@ struct DenseALoader[
     comptime num_m_mmas = 2
     comptime num_n_mmas = 2
 
-    var a_slab: TileTensor[Self.dtype, Self.a_layout, ImmUntrackedOrigin]
+    var a_slab: TileTensor[Self.dtype, Self.a_layout, ImmUnsafeUntrackedOrigin]
 
     @inline(.always)
     def accumulate_strip[
@@ -261,8 +262,8 @@ struct Im2colALoader[
     MTLCompilerService -- so it is threaded as an `accumulate_strip` arg. The
     prebaked anchors are plain `Int32` arrays (safe, like `DenseALoader`'s slab).
 
-    Lifetime: `input_ptr` uses `UntrackedOrigin` (struct fields cannot expose
-    `AnyOrigin`); the NHWC input kernel arg outlives the K-loop gather.
+    Lifetime: `input_ptr` uses `UnsafeUntrackedOrigin` (struct fields cannot
+    expose `AnyOrigin`); the NHWC input kernel arg outlives the K-loop gather.
 
     Parameters:
         dtype: Element type of the NHWC input operand (bf16 for now).
@@ -282,7 +283,7 @@ struct Im2colALoader[
     comptime num_n_mmas = Self.num_n
     comptime NUM_ROWS = Self.num_m * 2  # 2 row-halves x num_m M-fragments
 
-    var input_ptr: ImmPointer[Scalar[Self.dtype], ImmUntrackedOrigin]
+    var input_ptr: ImmPointer[Scalar[Self.dtype], ImmUnsafeUntrackedOrigin]
     var h_base: Array[Int32, Self.NUM_ROWS]
     var w_base: Array[Int32, Self.NUM_ROWS]
     var batch_base: Array[Int32, Self.NUM_ROWS]
@@ -307,7 +308,7 @@ struct Im2colALoader[
     @inline(.always)
     def __init__(
         out self,
-        input_ptr: ImmPointer[Scalar[Self.dtype], ImmUntrackedOrigin],
+        input_ptr: ImmPointer[Scalar[Self.dtype], ImmUnsafeUntrackedOrigin],
         row_base: Int32,
         rb: Int32,
         cb: Int32,
@@ -1383,16 +1384,19 @@ struct AppleM5MatMul[
 
         # Pre-tile the SG_M-row A slab ONCE here, outside the K-loop: the
         # hot-loop `.tile[SG_M, BK](0, k_strip)` then only adds `k_strip * BK`,
-        # keeping the invariant `sg_row * SG_M * K` base out of the K-loop (worth
-        # ~+3-6% on large shapes; the B slab is hoisted the same way in the
-        # body). The row base comes via `_sg_row_base` so it matches the body's
-        # inline `row_base` bit-for-bit; OOB simdgroups build a slab they never
-        # read (the body early-returns before the K-loop), so this is cheap and
-        # side-effect-free. `UntrackedOrigin` so the slab can be a loader field
-        # (struct fields cannot expose `AnyOrigin`); `a` outlives the body.
+        # keeping the invariant `sg_row * SG_M * K` base out of the K-loop
+        # (worth ~+3-6% on large shapes; the B slab is hoisted the same way in
+        # the body). The row base comes via `_sg_row_base` so it matches the
+        # body's inline `row_base` bit-for-bit; OOB simdgroups build a slab they
+        # never read (the body early-returns before the K-loop), so this is
+        # cheap and side-effect-free. `UnsafeUntrackedOrigin` so the slab can be
+        # a loader field (struct fields cannot expose `AnyOrigin`); `a` outlives
+        # the body.
         var row_base = Self._sg_row_base(log2_grid_m, log2_grid_n)
         var sg_row_idx = row_base // Int32(SG_M)
-        var a_ptr = a.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin]()
+        var a_ptr = a.unsafe_ptr().unsafe_origin_cast[
+            ImmUnsafeUntrackedOrigin
+        ]()
 
         var a_mat = TileTensor[linear_idx_type=Self.linear_idx_type](
             a_ptr, Layout(Coord(m, k), Coord(k, Idx[1]))
@@ -1470,7 +1474,9 @@ struct AppleM5MatMul[
 
         var row_base = Self._sg_row_base(log2_grid_m, log2_grid_n)
         var sg_row_idx = row_base // Int32(SG_M)
-        var a_ptr = a.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin]()
+        var a_ptr = a.unsafe_ptr().unsafe_origin_cast[
+            ImmUnsafeUntrackedOrigin
+        ]()
 
         # Same A-slab clamp shift as `run` (see its comment). Unconditional
         # here since the `comptime assert` above guarantees `clamp_edge=True`.
@@ -1765,8 +1771,8 @@ struct AppleM5MatMul[
         var lid = Int(lane_id())
         var rb = Int32(((lid & 7) >> 1) + ((lid & 16) >> 2))
         var cb = Int32(((lid & 1) << 2) + (lid & 8))
-        # `UntrackedOrigin` so `input_ptr` can be a loader field (struct fields
-        # cannot expose `AnyOrigin`); `input` outlives the body's gather.
+        # `UnsafeUntrackedOrigin` so `input_ptr` can be a loader field (struct
+        # fields cannot expose `AnyOrigin`); `input` outlives the body's gather.
         var loader = Im2colALoader[
             Self.in_type,
             Self.BK,
@@ -1774,7 +1780,7 @@ struct AppleM5MatMul[
             Self.NUM_MMA_N,
             c_aligned=c_aligned,
         ](
-            input.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
+            input.unsafe_ptr().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             row_base,
             rb,
             cb,
@@ -2119,21 +2125,21 @@ struct AppleM5MatMul[
         var acc = Float32(0)
         var mn = m * n
         for s in range(_num_splits):
-            acc += partials_ptr[s * mn + idx]
+            acc += partials_ptr.unsafe_offset(s * mn + idx)[]
 
         var y = acc.cast[Self.c_type]()
         comptime if has_compute_fn:
             var row, col = divmod(idx, n)
-            c_ptr[idx] = compute_fn[Self.c_type, 1, alignment=1](
-                (row, col), SIMD[Self.c_type, 1](y)
-            )
+            c_ptr.unsafe_offset(idx)[] = compute_fn[
+                Self.c_type, 1, alignment=1
+            ]((row, col), SIMD[Self.c_type, 1](y))
         elif has_epilogue_fn:
             var row, col = divmod(idx, n)
             epilogue_fn[Self.c_type, 1, alignment=1](
                 (row, col), SIMD[Self.c_type, 1](y)
             )
         else:
-            c_ptr[idx] = y
+            c_ptr.unsafe_offset(idx)[] = y
 
 
 # === Host-side launchers (standalone for testing) ========================== #

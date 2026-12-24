@@ -107,6 +107,8 @@ def test_huggingface_repo__encodings_supported_online_fp8_fallback() -> None:
         {"quant_method": "mxfp8"},
         # ModelOpt nests quant_algo under "quantization".
         {"quant_method": "modelopt", "quantization": {"quant_algo": "MXFP8"}},
+        # The flat form `max quantize` writes.
+        {"quant_method": "modelopt", "quant_algo": "MXFP8"},
     ],
 )
 def test_huggingface_repo__encodings_supported_mxfp8_scales_not_fp4(

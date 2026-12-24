@@ -366,6 +366,9 @@ struct ExampleRegTriviallyCopyable(ImplicitlyCopyable, RegisterPassable):
     def __init__(out self):
         self.value = 0
 
+    def __deinit__(deinit self):
+        pass
+
 
 def take_reg_trivially_copyable(value: ExampleRegTriviallyCopyable):
     pass

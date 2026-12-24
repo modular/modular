@@ -35,11 +35,7 @@ from layout.tile_tensor import ImmTileTensor, MutTileTensor
 from layout.layout import row_major
 from max.gpu import WARP_SIZE, block_idx, lane_id, thread_idx
 from max.gpu.primitives import warp
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from max.gpu.compute.mma import mma as gpu_mma
 from max.gpu.host import (
     DeviceContext,
@@ -329,7 +325,7 @@ def fp8_index_kernel[
                 for col_idx in range(thread_dim_y):
                     row_sum += scratch[tid, col_idx][0]
 
-                o_ptr[unsafe_offset=i * BN + tid] = k_s_reg * row_sum
+                o_ptr.unsafe_offset(i * BN + tid)[] = k_s_reg * row_sum
 
 
 @inline(.always)
@@ -397,7 +393,7 @@ def _fp8_index_score_amd_kernel[
     chunk_begin: Int32,
     chunk_rows: Int32,
     kv_splits: Int32,
-    cp_rank: ImmPointer[Int32, ImmUntrackedOrigin],
+    cp_rank: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
 ):
     """Scores a row group against one KV split with a two-stage LDS K ring.
 
@@ -694,9 +690,11 @@ def _fp8_index_score_amd_kernel[
                 var ks_ptr = ks_operand.block_paged_ptr[1](
                     UInt32(b), row, UInt32(0), UInt32(0)
                 )
-                key_scale = ks_ptr.unsafe_address_space_cast[.global]()[
-                    col * pool_row_tokens * scale_row_stride
-                ].cast[.float32]()
+                key_scale = (
+                    ks_ptr.unsafe_address_space_cast[.global]()
+                    .unsafe_offset(col * pool_row_tokens * scale_row_stride)[]
+                    .cast[.float32]()
+                )
             else:
                 var ks_ptr = ks_operand.block_paged_ptr[1](
                     UInt32(b),
@@ -704,7 +702,7 @@ def _fp8_index_score_amd_kernel[
                     UInt32(0),
                     UInt32(0),
                 )
-                key_scale = ks_ptr[0].cast[.float32]()
+                key_scale = ks_ptr[].cast[.float32]()
         if tile_idx + 1 < last_tile:
             stage_k(tile_idx + 1, stage ^ 1)
             s_waitcnt[vmcnt=UInt32(DMAS_PER_STAGE)]()
@@ -771,7 +769,9 @@ def _fp8_index_score_amd_kernel[
                                 UInt32(key_start),
                             )
                         )
-                        o_ptr[key_local] = key_scale * col_sums[t]
+                        o_ptr.unsafe_offset(key_local)[] = (
+                            key_scale * col_sums[t]
+                        )
         s_waitcnt[lgkmcnt=0]()
 
 
@@ -800,8 +800,8 @@ def fp8_index_score_amd[
     max_num_keys: Int,
     ctx: DeviceContext,
     chunk_begin: Int = 0,
-    cp_rank: ImmPointer[Int32, ImmUntrackedOrigin] = ImmPointer[
-        Int32, ImmUntrackedOrigin
+    cp_rank: ImmPointer[Int32, ImmUnsafeUntrackedOrigin] = ImmPointer[
+        Int32, ImmUnsafeUntrackedOrigin
     ].unsafe_dangling(),
 ) raises:
     """Enqueues the gfx950 MFMA FP8 indexer scorer (`_fp8_index_score_amd_kernel`).
@@ -1162,14 +1162,16 @@ def fp8_index[
             k_operand,
             ks_operand,
             valid_length,
-            grid_dim=(
-                batch_size,
-                max_seq_len,
-                ceildiv(max_num_keys, BM),
+            execution_config=pdl_launch_config(
+                grid_dim=(
+                    batch_size,
+                    max_seq_len,
+                    ceildiv(max_num_keys, BM),
+                ),
+                block_dim=(16, 8, 1),
+                shared_mem_bytes=smem_use,
+                pdl_level=PDLLevel.ON,
             ),
-            block_dim=(16, 8, 1),
-            shared_mem_bytes=smem_use,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
 
 
@@ -1367,13 +1369,15 @@ def fp8_index_naive[
         k,
         valid_length,
         cache_row_offsets,
-        grid_dim=(
-            ceildiv(max_seq_len, 16),
-            ceildiv(max_num_keys, 16),
-            batch_size * num_heads,
+        execution_config=pdl_launch_config(
+            grid_dim=(
+                ceildiv(max_seq_len, 16),
+                ceildiv(max_num_keys, 16),
+                batch_size * num_heads,
+            ),
+            block_dim=(16, 16, 1),
+            pdl_level=PDLLevel.ON,
         ),
-        block_dim=(16, 16, 1),
-        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
     comptime reduce_logits = _reduce_logits[
@@ -1390,13 +1394,15 @@ def fp8_index_naive[
         k_s,
         valid_length,
         cache_row_offsets,
-        grid_dim=(
-            ceildiv(max_seq_len, 16),
-            ceildiv(max_num_keys, 16),
-            batch_size,
+        execution_config=pdl_launch_config(
+            grid_dim=(
+                ceildiv(max_seq_len, 16),
+                ceildiv(max_num_keys, 16),
+                batch_size,
+            ),
+            block_dim=(16, 16, 1),
+            pdl_level=PDLLevel.ON,
         ),
-        block_dim=(16, 16, 1),
-        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
     _ = logits_dev

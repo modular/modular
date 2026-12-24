@@ -37,13 +37,13 @@ comptime PRIVATE_FRONTIER_CAPACITY = 256
 
 
 def bfs_kernel(
-    src_ptrs: ImmPointer[UInt32, ImmUntrackedOrigin],
-    dst: ImmPointer[UInt32, ImmUntrackedOrigin],
-    level: MutPointer[UInt32, MutUntrackedOrigin],
-    prev_frontier: ImmPointer[UInt32, ImmUntrackedOrigin],
-    curr_frontier: MutPointer[UInt32, MutUntrackedOrigin],
+    src_ptrs: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    dst: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    level: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    prev_frontier: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    curr_frontier: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     num_prev_frontier_dev: Int32,
-    num_curr_frontier: MutPointer[UInt32, MutUntrackedOrigin],
+    num_curr_frontier: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     curr_level: UInt32,
 ):
     """BFS kernel with private frontier in shared memory."""
@@ -61,40 +61,40 @@ def bfs_kernel(
     ]()
 
     if thread_idx.x == 0:
-        num_curr_frontier_s[0] = 0
+        num_curr_frontier_s[] = 0
 
     barrier()
 
     var i = block_idx.x * block_dim.x + thread_idx.x
 
     if i < num_prev_frontier:
-        var vertex = Int(prev_frontier[i])
+        var vertex = Int(prev_frontier.unsafe_offset(i)[])
 
-        var edge_start = Int(src_ptrs[vertex])
-        var edge_end = Int(src_ptrs[vertex + 1])
+        var edge_start = Int(src_ptrs.unsafe_offset(vertex)[])
+        var edge_end = Int(src_ptrs.unsafe_offset(vertex + 1)[])
 
         for edge in range(edge_start, edge_end):
-            var neighbor = Int(dst[edge])
-            if level[neighbor] == UNVISITED:
-                level[neighbor] = curr_level
+            var neighbor = Int(dst.unsafe_offset(edge)[])
+            if level.unsafe_offset(neighbor)[] == UNVISITED:
+                level.unsafe_offset(neighbor)[] = curr_level
                 var idx_s = Int(
                     Atomic.fetch_add(num_curr_frontier_s, UInt32(1))
                 )
 
                 if idx_s < PRIVATE_FRONTIER_CAPACITY:
-                    curr_frontier_s[idx_s] = UInt32(neighbor)
+                    curr_frontier_s.unsafe_offset(idx_s)[] = UInt32(neighbor)
                 else:
-                    num_curr_frontier_s[0] = UInt32(PRIVATE_FRONTIER_CAPACITY)
+                    num_curr_frontier_s[] = UInt32(PRIVATE_FRONTIER_CAPACITY)
                     var idx = Int(
                         Atomic.fetch_add(num_curr_frontier, UInt32(1))
                     )
-                    curr_frontier[idx] = UInt32(neighbor)
+                    curr_frontier.unsafe_offset(idx)[] = UInt32(neighbor)
 
     barrier()
 
     if thread_idx.x == 0:
-        if num_curr_frontier_s[0] > PRIVATE_FRONTIER_CAPACITY:
-            num_curr_frontier_s[0] = UInt32(PRIVATE_FRONTIER_CAPACITY)
+        if num_curr_frontier_s[] > PRIVATE_FRONTIER_CAPACITY:
+            num_curr_frontier_s[] = UInt32(PRIVATE_FRONTIER_CAPACITY)
 
     barrier()
 
@@ -104,19 +104,21 @@ def bfs_kernel(
         address_space=.shared,
     ]()
     if thread_idx.x == 0:
-        var local_count = Int(num_curr_frontier_s[0])
-        start_idx_ptr[0] = Atomic.fetch_add(
+        var local_count = Int(num_curr_frontier_s[])
+        start_idx_ptr[] = Atomic.fetch_add(
             num_curr_frontier, UInt32(local_count)
         )
 
     barrier()
 
-    var curr_frontier_start_idx = Int(start_idx_ptr[0])
-    var local_frontier_size = Int(num_curr_frontier_s[0])
+    var curr_frontier_start_idx = Int(start_idx_ptr[])
+    var local_frontier_size = Int(num_curr_frontier_s[])
 
     var tid = thread_idx.x
     while tid < local_frontier_size:
-        curr_frontier[curr_frontier_start_idx + tid] = curr_frontier_s[tid]
+        curr_frontier.unsafe_offset(
+            curr_frontier_start_idx + tid
+        )[] = curr_frontier_s.unsafe_offset(tid)[]
         tid += block_dim.x
 
 

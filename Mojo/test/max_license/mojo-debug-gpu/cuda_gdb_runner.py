@@ -68,7 +68,6 @@ class CudaGDBTest(FileBasedTest):
             return lit.TestRunner.executeShTest(
                 test,
                 litConfig,
-                False,  # execute_external
             )
 
         # In order to run multiple cuda-gdb sessions at the same time, the
@@ -139,6 +138,5 @@ class CudaGDBTest(FileBasedTest):
         return lit.TestRunner.executeShTest(
             test,
             litConfig,
-            False,  # execute_external
             extra_substitutions=extra_substitutions,
         )

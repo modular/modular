@@ -176,6 +176,18 @@ def test_bench_metric_write_repr_to() raises:
     assert_true("unit=" in s)
 
 
+def test_format_from_string() raises:
+    assert_true(Format("csv") == Format.csv)
+    assert_true(Format("tabular") == Format.tabular)
+    assert_true(Format("table") == Format.table)
+    with assert_raises(
+        contains=(
+            "Invalid format option: json valid formats: csv, tabular, table"
+        )
+    ):
+        _ = Format("json")
+
+
 def test_format_write_repr_to() raises:
     var s = String()
     Format.csv.write_repr_to(s)
@@ -269,6 +281,28 @@ def test_bencher_iter_unified_raising_propagates() raises:
     assert_equal(count, 2)
 
 
+def test_bencher_iter_typed_raising_propagates() raises:
+    """Tests Bencher.iter propagating a typed error out of a closure."""
+    var bencher = Bencher(3)
+
+    var count = 0
+
+    @inline(.always)
+    def fail_on_second() raises Int {mut count}:
+        count += 1
+        if count == 2:
+            raise count
+
+    var caught = 0
+    try:
+        bencher.iter(fail_on_second)
+    except e:
+        caught = e
+
+    assert_equal(caught, 2)
+    assert_equal(count, 2)
+
+
 def test_bencher_iter_preproc_unified() raises:
     """Tests Bencher.iter_preproc with unified closures."""
     var bencher = Bencher(2)
@@ -346,6 +380,38 @@ def test_bench_with_input_unified() raises:
     bench.bench_with_input(my_bench, BenchId("test_with_input_unified"), 42)
     assert_true(call_count > 0)
     assert_equal(len(bench.info_vec), 1)
+
+
+def test_bench_with_input_string() raises:
+    """Tests Bench.bench_with_input with raising and non-raising bodies that
+    take a `String` input."""
+    var bench = Bench(BenchConfig(max_iters=2, max_runtime_secs=0.01))
+    var total_length = 0
+
+    @inline(.always)
+    def noop():
+        pass
+
+    @inline(.always)
+    def measure(mut b: Bencher, input: String) {mut total_length}:
+        total_length += input.byte_length()
+        b.iter(noop)
+
+    @inline(.always)
+    def measure_raising(
+        mut b: Bencher, input: String
+    ) raises {mut total_length}:
+        if input.byte_length() == 0:
+            raise Error("empty input")
+        total_length += input.byte_length()
+        b.iter(noop)
+
+    bench.bench_with_input(measure, BenchId("string_input"), String("abc"))
+    bench.bench_with_input(
+        measure_raising, BenchId("string_input_raising"), String("abc")
+    )
+    assert_true(total_length > 0)
+    assert_equal(len(bench.info_vec), 2)
 
 
 def test_bench_function_no_arg_unified() raises:

@@ -69,7 +69,9 @@ def _gpu_order_reference[
         var source = position - (width - 1 - tap)
         var product = Float64(0)
         if source >= 0:
-            product = Float64(input_row[source]) * Float64(weights[tap])
+            product = Float64(input_row.unsafe_offset(source)[]) * Float64(
+                weights.unsafe_offset(tap)[]
+            )
         products[tap] = _rounded[dtype](product)
         exact_pre += product
         magnitude += abs(product)

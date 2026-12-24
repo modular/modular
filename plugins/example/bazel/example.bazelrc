@@ -1,0 +1,9 @@
+# example: the in-tree hardware-plugin template. Targeting its platform is
+# what selects the plugin, and the platform turns on the HAL DeviceContext
+# itself. Tests also need it as an execution platform: the default test
+# toolchain requires the executing platform to carry the target's constraints.
+# `--remote_executor=` keeps the build local: `./bazelw` enables `remote-macos`
+# on a Mac, and no remote executor offers this synthetic device.
+build:example --platforms=//plugins/example:template-platform
+build:example --extra_execution_platforms=//plugins/example:template-platform
+build:example --remote_executor=

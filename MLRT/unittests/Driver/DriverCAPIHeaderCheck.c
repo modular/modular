@@ -30,6 +30,10 @@
 
 #include "MLRT/Driver/CAPI/DriverCAPI.h"
 
+// C++ sees this enum with a fixed `int` underlying type.
+_Static_assert(sizeof(M_DriverStreamPriority) == sizeof(int),
+               "M_DriverStreamPriority must be int-sized in C as in C++");
+
 int M_DriverCAPIHeaderIsConsumableFromC(void) {
   // Version.
   uint32_t (*capi_version)(void) = M_DriverCApiVersion;
@@ -69,9 +73,6 @@ int M_DriverCAPIHeaderIsConsumableFromC(void) {
       M_DriverDeviceSynchronize;
   M_DriverStatus (*device_memory_info)(const M_DriverDevice *, uint64_t *,
                                        uint64_t *) = M_DriverDeviceMemoryInfo;
-  M_DriverStatus (*device_allocation_range)(const M_DriverDevice *,
-                                            const void *, void **, uint64_t *) =
-      M_DriverDeviceAllocationRange;
   M_DriverStatus (*device_allocator_memory_info)(const M_DriverDevice *,
                                                  uint64_t *, uint64_t *) =
       M_DriverDeviceAllocatorMemoryInfo;
@@ -101,6 +102,9 @@ int M_DriverCAPIHeaderIsConsumableFromC(void) {
   // Streams.
   M_DriverStatus (*stream_create)(const M_DriverDevice *, M_DriverStream **) =
       M_DriverStreamCreate;
+  M_DriverStatus (*stream_create_with_priority)(
+      const M_DriverDevice *, M_DriverStreamPriority, M_DriverStream **) =
+      M_DriverStreamCreateWithPriority;
   M_DriverStatus (*stream_from_context)(void *, M_DriverStream **) =
       M_DriverStreamFromContextHandle;
   M_DriverStatus (*stream_from_native)(const M_DriverDevice *, void *,
@@ -178,11 +182,18 @@ int M_DriverCAPIHeaderIsConsumableFromC(void) {
       M_DriverBufferByteSize;
   M_DriverStatus (*buffer_is_host)(const M_DriverBuffer *, bool *) =
       M_DriverBufferIsHost;
+  M_DriverStatus (*buffer_bytes_to_allocation_end)(const M_DriverBuffer *,
+                                                   uint64_t, uint64_t *) =
+      M_DriverBufferBytesToAllocationEnd;
 
   // Host memory registration.
   M_DriverStatus (*memory_register)(const M_DriverDevice *, void *, uint64_t,
                                     M_DriverMapping **) =
       M_DriverMemoryRegister;
+  M_DriverStatus (*memory_register_with_flags)(
+      const M_DriverDevice *, void *, uint64_t, uint32_t, M_DriverMapping **) =
+      M_DriverMemoryRegisterWithFlags;
+  uint32_t io_memory_flag = M_DRIVER_MEMORY_REGISTER_IO_MEMORY;
   M_DriverStatus (*mapping_destroy)(M_DriverMapping *) = M_DriverMappingDestroy;
   M_DriverStatus (*mapping_destroy_sync)(M_DriverMapping *) =
       M_DriverMappingDestroySync;
@@ -243,7 +254,6 @@ int M_DriverCAPIHeaderIsConsumableFromC(void) {
          device_pci_bus_id != NULL && device_uuid != NULL &&
          device_can_access != NULL && device_enable_peer_access != NULL &&
          device_synchronize != NULL && device_memory_info != NULL &&
-         device_allocation_range != NULL &&
          device_allocator_memory_info != NULL && device_get_attribute != NULL &&
          device_allocator_stats != NULL &&
          device_allocator_request_sizes != NULL &&
@@ -254,22 +264,24 @@ int M_DriverCAPIHeaderIsConsumableFromC(void) {
          device_context_handle != NULL &&
          device_bind_to_current_thread != NULL &&
          unbind_from_current_thread != NULL && stream_create != NULL &&
-         stream_from_context != NULL && stream_from_native != NULL &&
-         stream_destroy != NULL && stream_native_handle != NULL &&
-         stream_context_handle != NULL && stream_device != NULL &&
-         stream_synchronize != NULL && stream_is_capturing != NULL &&
-         stream_wait_for != NULL && stream_wait_for_device != NULL &&
-         stream_wait_for_event != NULL && stream_record_event != NULL &&
-         stream_record_new_event != NULL && event_create != NULL &&
-         event_destroy != NULL && event_synchronize != NULL &&
-         event_is_ready != NULL && event_elapsed_ms != NULL &&
-         completion_flag_create != NULL && completion_flag_destroy != NULL &&
-         completion_flag_signal != NULL && completion_flag_reset != NULL &&
-         stream_wait_flag != NULL && completion_flag_graph_handle != NULL &&
-         buffer_allocate != NULL && buffer_from_pointer != NULL &&
-         buffer_destroy != NULL && buffer_pointer != NULL &&
-         buffer_byte_size != NULL && buffer_is_host != NULL &&
-         memory_register != NULL && mapping_destroy != NULL &&
+         stream_create_with_priority != NULL && stream_from_context != NULL &&
+         stream_from_native != NULL && stream_destroy != NULL &&
+         stream_native_handle != NULL && stream_context_handle != NULL &&
+         stream_device != NULL && stream_synchronize != NULL &&
+         stream_is_capturing != NULL && stream_wait_for != NULL &&
+         stream_wait_for_device != NULL && stream_wait_for_event != NULL &&
+         stream_record_event != NULL && stream_record_new_event != NULL &&
+         event_create != NULL && event_destroy != NULL &&
+         event_synchronize != NULL && event_is_ready != NULL &&
+         event_elapsed_ms != NULL && completion_flag_create != NULL &&
+         completion_flag_destroy != NULL && completion_flag_signal != NULL &&
+         completion_flag_reset != NULL && stream_wait_flag != NULL &&
+         completion_flag_graph_handle != NULL && buffer_allocate != NULL &&
+         buffer_from_pointer != NULL && buffer_destroy != NULL &&
+         buffer_pointer != NULL && buffer_byte_size != NULL &&
+         buffer_is_host != NULL && buffer_bytes_to_allocation_end != NULL &&
+         memory_register != NULL && memory_register_with_flags != NULL &&
+         io_memory_flag != 0 && mapping_destroy != NULL &&
          mapping_destroy_sync != NULL && mapping_pointer != NULL &&
          mapping_byte_size != NULL && host_region_create != NULL &&
          host_region_destroy != NULL && host_region_chunk_count != NULL &&

@@ -35,7 +35,9 @@ def _amdgcn_gpu_id_fn[
 def _implicitarg_load[offset: Int, dtype: DType]() -> Int:
     var ptr = llvm_intrinsic[
         "llvm.amdgcn.implicitarg.ptr",
-        Pointer[Scalar[dtype], MutUntrackedOrigin, address_space=.constant],
+        Pointer[
+            Scalar[dtype], MutUnsafeUntrackedOrigin, address_space=.constant
+        ],
         has_side_effect=False,
     ]()
     return Int(ptr.unsafe_load(offset))

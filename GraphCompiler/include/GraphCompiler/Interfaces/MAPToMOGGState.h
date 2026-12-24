@@ -39,7 +39,7 @@ struct MAPToMOGGState {
   MOGG::MojoRegistry &registry;
   mlir::OpBuilder builder;
 
-  // Whether an epilogue feeding a `_FusedComputeOutputTensor` may become a
+  // Whether an epilogue feeding a `_LegacyComputeOutput` may become a
   // compute lambda; mirrors the `EmitMojo` option.
   bool enableComputeLambdas = true;
 

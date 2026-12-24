@@ -139,31 +139,47 @@ def test_histogram_mean() -> None:
     assert hist_zero.mean == 0.0
 
 
-def test_get_metrics_url_supported_backends() -> None:
-    """Test get_metrics_url returns correct URLs for supported backends."""
-    url = get_metrics_url("modular", "http://localhost:8000")
-    assert url == "http://localhost:8001/metrics"
-
-    # Test vllm backend (uses same port as base_url)
-    url = get_metrics_url("vllm", "http://localhost:8000")
-    assert url == "http://localhost:8000/metrics"
-
-
-def test_get_metrics_url_mach_uses_engine_metrics_port() -> None:
-    """The mach backend scrapes the engine's Prometheus endpoint on the
-    engine-cli ``--metrics-address`` default, not the orchestrator's HTTP
-    port the base URL points at."""
-    url = get_metrics_url("mach", "http://localhost:8091")
-    assert url == "http://localhost:9090/metrics"
-
-
-def test_get_metrics_url_ipv6() -> None:
-    """Bracketed IPv6 base_url must produce bracketed metrics URL."""
-    url = get_metrics_url("modular", "http://[fdc3:5d58:ceb7::8:91fa]:8000")
-    assert url == "http://[fdc3:5d58:ceb7::8:91fa]:8001/metrics"
-
-    url = get_metrics_url("vllm", "http://[::1]:8000")
-    assert url == "http://[::1]:8000/metrics"
+@pytest.mark.parametrize(
+    ("backend", "base_url", "expected"),
+    [
+        pytest.param(
+            "modular",
+            "http://localhost:8000",
+            "http://localhost:8001/metrics",
+            id="modular",
+        ),
+        pytest.param(
+            "vllm",
+            "http://localhost:8000",
+            "http://localhost:8000/metrics",
+            id="vllm",
+        ),
+        pytest.param(
+            "mach",
+            "http://localhost:8091",
+            "http://localhost:9090/metrics",
+            id="mach",
+        ),
+        pytest.param(
+            "modular",
+            "http://[fdc3:5d58:ceb7::8:91fa]:8000",
+            "http://[fdc3:5d58:ceb7::8:91fa]:8001/metrics",
+            id="modular-ipv6",
+        ),
+        pytest.param(
+            "vllm",
+            "http://[::1]:8000",
+            "http://[::1]:8000/metrics",
+            id="vllm-ipv6",
+        ),
+    ],
+)
+def test_get_metrics_url(
+    backend: Backend, base_url: str, expected: str
+) -> None:
+    """mach scrapes the engine-cli ``--metrics-address`` default, not the
+    orchestrator port the base URL points at; IPv6 hosts stay bracketed."""
+    assert get_metrics_url(backend, base_url) == expected
 
 
 def test_parse_metrics_success(sample_metrics: str) -> None:
@@ -1563,23 +1579,6 @@ max_request_count_total 12.0
             verify_required_metrics=True,
         )
         assert "prefill" in result
-
-    @patch("max.benchmark.benchmark_shared.server_metrics.fetch_metrics")
-    def test_missing_optional_metric_does_not_raise(
-        self, mock_fetch: MagicMock
-    ) -> None:
-        """The mach fixture carries no spec-decode families (speculative
-        decoding off): a complete engine scrape must pass untouched."""
-        mock_fetch.return_value = MACH_ENGINE_METRICS
-
-        result = collect_benchmark_metrics(
-            urls={},
-            backend="mach",
-            base_url="http://localhost:8091",
-            verify_required_metrics=True,
-        )
-
-        assert result["server"].backend == "mach"
 
     @patch("max.benchmark.benchmark_shared.server_metrics.fetch_metrics")
     def test_baseline_scrape_is_never_verified(

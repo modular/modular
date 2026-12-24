@@ -15,7 +15,7 @@ genrule(
     name = "nvptxcompiler_rewritten",
     srcs = ["lib/libnvptxcompiler_static.a"],
     outs = ["rewritten_libnvptxcompiler_static.a"],
-    cmd = "$(location @//bazel/internal/cc-toolchain/tools:llvm-objcopy) --rename-section .ctors=.init_array --rename-section .dtors=.fini_array $(location lib/libnvptxcompiler_static.a) $(location rewritten_libnvptxcompiler_static.a)",
+    cmd = "$(execpath @//bazel/internal/cc-toolchain/tools:llvm-objcopy) --rename-section .ctors=.init_array --rename-section .dtors=.fini_array $(execpath lib/libnvptxcompiler_static.a) $(execpath rewritten_libnvptxcompiler_static.a)",
     tools = ["@//bazel/internal/cc-toolchain/tools:llvm-objcopy"],
 )
 

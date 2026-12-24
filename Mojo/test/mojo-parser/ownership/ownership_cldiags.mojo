@@ -16,6 +16,138 @@
 def use(x: Some[AnyType]):
     pass
 
+
+def consume_trivially_deinitable[T: Deinitable](var value: T):
+    _ = value
+
+
+def test_trivial_destroy_still_tracks_moves[T: Deinitable & Movable](
+    var value: T,  # expected-note {{'value' declared here}}
+) where T.__unsafe_is_trivially_deinitable:
+    consume_trivially_deinitable(value^)
+    use(value)  # expected-error {{use of uninitialized value 'value'}}
+
+
+# MOCO-5725: Assigning through a pointer outside the default address space
+# destroys the old value there. The arms of an enclosing `comptime if` prove
+# that the destructor is trivial the same way a `where` clause does.
+comptime _Trivial[T: ImplicitlyCopyable & Deinitable] = (
+    T.__unsafe_is_trivially_copyable and T.__unsafe_is_trivially_deinitable
+)
+
+
+def store_where[T: ImplicitlyCopyable & Deinitable, o: MutOrigin](
+    p: Pointer[T, o, address_space=.shared], value: T
+) where _Trivial[T]:
+    p[] = value
+
+
+def store_if[T: ImplicitlyCopyable & Deinitable, o: MutOrigin](
+    p: Pointer[T, o, address_space=.shared], value: T
+):
+    comptime if _Trivial[T]:
+        p[] = value
+
+
+# The else arm assumes the negation of every earlier condition.
+def store_else[T: ImplicitlyCopyable & Deinitable, o: MutOrigin](
+    p: Pointer[T, o, address_space=.shared], value: T
+):
+    comptime if not T.__unsafe_is_trivially_deinitable:
+        pass
+    elif not T.__unsafe_is_trivially_copyable:
+        pass
+    else:
+        p[] = value
+
+
+# The continuation of a `comptime guard` is its successful arm.
+def store_guard[T: ImplicitlyCopyable & Deinitable, o: MutOrigin](
+    p: Pointer[T, o, address_space=.shared], value: T
+):
+    comptime guard _Trivial[T] else:
+        return
+    p[] = value
+
+
+def store_elif[T: ImplicitlyCopyable & Deinitable, o: MutOrigin](
+    p: Pointer[T, o, address_space=.shared], value: T
+):
+    comptime if T.__unsafe_is_trivially_movable:
+        pass
+    elif _Trivial[T]:
+        p[] = value
+
+
+def store_nested[T: ImplicitlyCopyable & Deinitable, o: MutOrigin](
+    p: Pointer[T, o, address_space=.shared], value: T
+):
+    comptime if T.__unsafe_is_trivially_deinitable:
+        comptime if T.__unsafe_is_trivially_copyable:
+            p[] = value
+
+
+def store_copy_only[T: ImplicitlyCopyable & Deinitable, o: MutOrigin](
+    p: Pointer[T, o, address_space=.shared], value: T
+):
+    comptime if T.__unsafe_is_trivially_copyable:
+        # expected-error @+1 {{cannot destroy value in non-default address space}}
+        p[] = value
+
+
+# The condition of an earlier `comptime if` does not hold after it.
+def store_after_if[T: ImplicitlyCopyable & Deinitable, o: MutOrigin](
+    p: Pointer[T, o, address_space=.shared], value: T
+):
+    comptime if _Trivial[T]:
+        pass
+    comptime if T.__unsafe_is_trivially_copyable:
+        # expected-error @+1 {{cannot destroy value in non-default address space}}
+        p[] = value
+
+
+# MOCO-5725: A `conforms_to(T, Deinitable)` arm refines `T`, so values of type
+# `T` can be destroyed inside it. The arm does not mention `value`, so the
+# parser does not rebind it to the refined type.
+def destroy_if_deinitable[T: Movable](var value: T):
+    comptime if conforms_to(T, Deinitable):
+        pass
+    else:
+        abort()
+
+
+# The refinement does not apply to a destructor that runs after the arm.
+def destroy_after_deinitable_if[T: Movable](var value: T):
+    comptime if conforms_to(T, Deinitable):
+        use(value)
+    # expected-error @+2 {{abandoned without being explicitly destroyed}}
+    # expected-note @+1 {{consider adding trait conformance to Deinitable}}
+    use(value)
+
+
+struct CondDeinitable[T: Movable](
+    Deinitable where conforms_to(T, Deinitable), Movable
+):
+    var value: Self.T
+
+
+# The arm proves the condition of the conditional `Deinitable` conformance.
+def destroy_cond_deinitable[T: Movable](var value: CondDeinitable[T]):
+    comptime if conforms_to(T, Deinitable):
+        use(value)
+    else:
+        abort()
+
+
+def destroy_after_cond_deinitable_if[T: Movable](
+    var value: CondDeinitable[T],
+):
+    comptime if conforms_to(T, Deinitable):
+        use(value)
+    # expected-error @+1 {{abandoned without being explicitly destroyed}}
+    use(value)
+
+
 struct Empty(ImplicitlyCopyable):
     def __init__(out self):
         pass
@@ -366,6 +498,16 @@ def issue15404():
     consume(c^)  # expected-error {{use of uninitialized value 'c'}}
 
 
+def consume_register(var x: RegExample):
+    pass
+
+
+def use_after_owned_register_call():
+    var resource = RegExample()  # expected-note {{'resource' declared here}}
+    consume_register(resource^)
+    consume_register(resource^)  # expected-error {{use of uninitialized value 'resource'}}
+
+
 @fieldwise_init
 struct SP[n: Int](Movable where False):
     pass
@@ -487,9 +629,11 @@ def testConditionalMut(cond: __mlir_type.`!kgen.scalar<bool>`):
 # address space.
 def bad_addr_space[
     addr_space: AddressSpace
-](ptr: Pointer[MemExample, address_space=addr_space, ...]):
+](ptr: Pointer[mut=True, MemExample, address_space=addr_space, ...]):
     # expected-error @+1 {{cannot destroy value in non-default address space}}
-    _ = __get_address_as_owned_value(ptr._get_kgen_pointer())
+    _ = __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+    ](ptr._mlir_value)
 
 
 # Returning a reference to the caller's stack.
@@ -560,6 +704,141 @@ struct TrivialAggregate(TrivialRegisterPassable):
         self.b = 0
 
 
+struct MemoryOutFields:
+    var a: Int
+    var b: Int
+
+    def __init__(out self):
+        # expected-warning @+1 {{assignment to 'self.a' was never used}}
+        self.a = 1
+        self.a = 2
+        self.b = 3
+
+    def __init__(out self, used: Bool):
+        self.a = 1
+        use(self.a)
+        self.a = 2
+        self.b = 3
+
+    def __init__(out self, condition: Bool, marker: Int):
+        self.a = 1
+        if condition:
+            use(self.a)
+        self.a = 2
+        self.b = marker
+
+    def update(mut self):
+        # expected-warning @+1 {{assignment to 'self.a' was never used}}
+        self.a = 1
+        self.a = 2
+
+
+struct RegisterOutFields(TrivialRegisterPassable):
+    var a: Int
+    var b: Int
+
+    def __init__(out self):
+        # expected-warning @+1 {{assignment to 'self.a' was never used}}
+        self.a = 1
+        self.a = 2
+        self.b = 3
+
+
+def named_memory_out(out result: MemoryOutFields):
+    result = MemoryOutFields()
+    # expected-warning @+1 {{assignment to 'result.a' was never used}}
+    result.a = 1
+    result.a = 2
+
+
+def named_register_out(out result: RegisterOutFields):
+    result = RegisterOutFields()
+    # expected-warning @+1 {{assignment to 'result.a' was never used}}
+    result.a = 1
+    result.a = 2
+
+
+def mutable_argument_overwrite(mut result: MemoryOutFields):
+    # expected-warning @+1 {{assignment to 'result.a' was never used}}
+    result.a = 1
+    result.a = 2
+
+
+def mutable_register_argument_overwrite(mut result: RegisterOutFields):
+    # expected-warning @+1 {{assignment to 'result.a' was never used}}
+    result.a = 1
+    result.a = 2
+
+
+def mutable_argument_used(mut result: MemoryOutFields, condition: Bool):
+    result.a = 1
+    if condition:
+        use(result.a)
+    result.a = 2
+
+
+def mutable_argument_whole_value(mut result: MemoryOutFields):
+    result = MemoryOutFields()
+    result = MemoryOutFields()
+
+
+def mutable_argument_underscored(mut _result: MemoryOutFields):
+    # expected-warning @+1 {{assignment to '_result.a' was never used}}
+    _result.a = 1
+    _result.a = 2
+
+
+def underscored_out(out _result: MemoryOutFields):
+    _result = MemoryOutFields()
+    # expected-warning @+1 {{assignment to '_result.a' was never used}}
+    _result.a = 1
+    _result.a = 2
+
+
+def underscored_register_out(out _result: RegisterOutFields):
+    _result = RegisterOutFields()
+    # expected-warning @+1 {{assignment to '_result.a' was never used}}
+    _result.a = 1
+    _result.a = 2
+
+
+def explicit_result_name(out __result__: MemoryOutFields):
+    __result__ = MemoryOutFields()
+    # expected-warning @+1 {{assignment to '__result__.a' was never used}}
+    __result__.a = 1
+    __result__.a = 2
+
+
+def explicit_register_result_name(out __result__: RegisterOutFields):
+    __result__ = RegisterOutFields()
+    # expected-warning @+1 {{assignment to '__result__.a' was never used}}
+    __result__.a = 1
+    __result__.a = 2
+
+
+struct ReadOnDestroy:
+    var a: Int
+
+    def __init__(out self):
+        self.a = 0
+
+    def __deinit__(deinit self):
+        use(self.a)
+
+
+struct OutWithDestructor:
+    var field: ReadOnDestroy
+
+    def __init__(out self):
+        self.field = ReadOnDestroy()
+        self.field.a = 1
+        self.field = ReadOnDestroy()
+
+    def update(mut self):
+        self.field.a = 1
+        self.field = ReadOnDestroy()
+
+
 def param_for_merge_diagnostic():
     # NOTE: shouldn't produce a "unused store" warning.
     var array_ptr = Int()
@@ -604,6 +883,27 @@ struct LinearType(
 
     def use(self):
         pass
+
+
+def test_materialized_linear():
+    var tok: LinearType
+    # expected-warning @+1 {{assignment to 'tok' was never used}}
+    __mlir_op.`lit.materialize_into`[value=LinearType()](
+        __get_mvalue_as_litref(tok)
+    )
+    __mlir_op.`lit.materialize_into`[value=LinearType()](
+        __get_mvalue_as_litref(tok)
+    )
+    tok^.consume()
+
+
+def test_used_materialized_linear():
+    var tok: LinearType
+    __mlir_op.`lit.materialize_into`[value=LinearType()](
+        __get_mvalue_as_litref(tok)
+    )
+    # expected-error @+1 {{'tok' abandoned without being explicitly destroyed}}
+    tok.use()
 
 
 def do_something() raises:
@@ -831,3 +1131,17 @@ def use_only_before_noreturn(n: Int, flag: Bool):
     if flag:
         use(v)
         abort()
+
+
+def make_string_for_emplacement() raises -> String:
+    return "value"
+
+
+def emplacement_requires_live_pointee_on_error(
+    p: Pointer[String, MutUnsafeUntrackedOrigin],
+) raises:
+    # expected-note @below {{'(reference value)' declared here}}
+    __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<initialize>`
+        # expected-error @below {{use of uninitialized value '(reference value)'}}
+    ](p._mlir_value) = make_string_for_emplacement()

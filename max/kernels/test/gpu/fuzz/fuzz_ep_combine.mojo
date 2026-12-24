@@ -124,8 +124,8 @@ def corrupt_src_info_kernel[
     var n_rows = Int(n_rows_dev)
     var gid = global_idx.x
     if gid < n_rows:
-        src_info[gid * 2] = bad_src_idx
-        src_info[gid * 2 + 1] = bad_topk_idx
+        src_info.unsafe_offset(gid * 2)[] = bad_src_idx
+        src_info.unsafe_offset(gid * 2 + 1)[] = bad_topk_idx
 
 
 @fieldwise_init
@@ -235,7 +235,7 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
         def dup() {imm} -> Int:
             for i in range(top_k):
                 for j in range(i + 1, top_k):
-                    if base[i] == base[j]:
+                    if base.unsafe_offset(i)[] == base.unsafe_offset(j)[]:
                         return i
             return -1
 
@@ -276,26 +276,32 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
 
     var format_handler = token_fmt_type(out_t)
 
-    var recv_bufs: Array[MutPointer[UInt8, MutUntrackedOrigin], n_ranks] = [
-        dispatch_recv.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+    var recv_bufs: Array[
+        MutPointer[UInt8, MutUnsafeUntrackedOrigin], n_ranks
+    ] = [
+        dispatch_recv.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ](),
     ]
     var recv_count_bufs: Array[
-        MutPointer[UInt64, MutUntrackedOrigin], n_ranks
+        MutPointer[UInt64, MutUnsafeUntrackedOrigin], n_ranks
     ] = [
         dispatch_recv_count.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ](),
     ]
     var combine_recv_bufs: Array[
-        MutPointer[UInt8, MutUntrackedOrigin], n_ranks
+        MutPointer[UInt8, MutUnsafeUntrackedOrigin], n_ranks
     ] = [
-        combine_recv.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        combine_recv.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ](),
     ]
     var combine_recv_count_bufs: Array[
-        MutPointer[UInt64, MutUntrackedOrigin], n_ranks
+        MutPointer[UInt64, MutUnsafeUntrackedOrigin], n_ranks
     ] = [
         combine_recv_count.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ](),
     ]
 

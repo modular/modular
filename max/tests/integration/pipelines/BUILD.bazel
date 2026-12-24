@@ -80,13 +80,12 @@ modular_py_test(
     # Offline unit tests; Linux CI passes HF_HUB_OFFLINE=1 for the whole
     # invocation (ci/default/test.sh), the macOS lane does not.
     env = {"HF_HUB_OFFLINE": "1"},
-    # The root package registers the lazy architecture table; flux2/wan are
+    # The root package registers the lazy architecture table; flux2 is
     # materialized at runtime by the construction-time architecture lookup.
     ignore_extra_deps = [
         "//max/python/max/pipelines",
         "//max/python/max/pipelines/architectures/flux2",
         "//max/python/max/pipelines/architectures/flux2_modulev3",
-        "//max/python/max/pipelines/architectures/wan",
     ],
     tags = ["skip-external-ci"],
     deps = [
@@ -94,7 +93,6 @@ modular_py_test(
         "//max/python/max/pipelines",
         "//max/python/max/pipelines/architectures/flux2",
         "//max/python/max/pipelines/architectures/flux2_modulev3",
-        "//max/python/max/pipelines/architectures/wan",
         "//max/python/max/pipelines/diffusion",
         "//max/python/max/pipelines/lib",
         "//max/tests/integration/test_common:fake_weights",
@@ -189,7 +187,6 @@ modular_py_test(
         # variant by name at runtime.
         "//max/python/max/pipelines/architectures/eagle_llama3",
         "//max/python/max/pipelines/architectures/llama3",
-        "//max/python/max/pipelines/architectures/mpnet",
         "//max/python/max/pipelines/architectures/mpnet_modulev3",
         # Renders the chat template.
         requirement("jinja2"),
@@ -204,7 +201,6 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/eagle_llama3",
         "//max/python/max/pipelines/architectures/llama3",
         "//max/python/max/pipelines/architectures/llama3_modulev3",
-        "//max/python/max/pipelines/architectures/mpnet",
         "//max/python/max/pipelines/architectures/mpnet_modulev3",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
@@ -221,12 +217,11 @@ modular_py_test(
     # Offline unit tests. Linux CI passes HF_HUB_OFFLINE=1 for the whole
     # invocation (ci/default/test.sh), the macOS lane does not.
     env = {"HF_HUB_OFFLINE": "1"},
-    # The architecture lookup materializes FLUX.2, Wan and Z-Image by name at
+    # The architecture lookup materializes FLUX.2 and Z-Image by name at
     # runtime.
     ignore_extra_deps = [
         "//max/python/max/pipelines/architectures/flux2",
         "//max/python/max/pipelines/architectures/flux2_modulev3",
-        "//max/python/max/pipelines/architectures/wan",
         "//max/python/max/pipelines/architectures/z_image_modulev3",
     ],
     tags = ["skip-external-ci"],
@@ -234,7 +229,6 @@ modular_py_test(
         "//max/python/max/pipelines",
         "//max/python/max/pipelines/architectures/flux2",
         "//max/python/max/pipelines/architectures/flux2_modulev3",
-        "//max/python/max/pipelines/architectures/wan",
         "//max/python/max/pipelines/architectures/z_image_modulev3",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
@@ -381,9 +375,11 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/llama3_modulev3",
     ],
     precompile_mefs = True,
+    precompile_shards = 2,
     tags = [
         "gpu",
         "no-sandbox",
+        "requires-device-graphs",
         "requires-network",
     ],
     deps = [
@@ -422,35 +418,6 @@ modular_py_library(
 
 # One model per test, so each test process compiles one. CI caps every test
 # at 800s.
-modular_py_test(
-    name = "test_auto_model_vision_internvl_gpu",
-    size = "large",
-    srcs = ["test_auto_model_vision_internvl_gpu.py"],
-    exec_properties = {
-        "test.resources:gpu-memory": "23",
-    },
-    gpu_constraints = ["//:has_gpu"] + select({
-        "//:apple_gpu": ["@platforms//:incompatible"],  # FIXME: MOCO-2411
-        "//conditions:default": [],
-    }),
-    ignore_extra_deps = [
-        # Resolves InternVL by name at runtime.
-        "//max/python/max/pipelines/architectures/internvl",
-    ],
-    tags = [
-        "gpu",
-        # Loads a full checkpoint, so it stays out of presubmit. Run it by name.
-        "manual",
-        "no-sandbox",
-        "requires-network",
-    ],
-    deps = [
-        ":auto_model_vision_checks",
-        "//max/python/max/pipelines",
-        "//max/python/max/pipelines/architectures/internvl",
-    ],
-)
-
 modular_py_test(
     name = "test_auto_model_vision_gemma3_gpu",
     size = "large",
@@ -526,7 +493,6 @@ modular_py_test(
         "//max/python/max/nn:core",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/pipelines/architectures/gemma4_modulev3",
-        "//max/python/max/pipelines/architectures/internvl",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
@@ -580,9 +546,7 @@ modular_py_test(
         "//max/python/max/dtype",
         "//max/python/max/graph",
         "//max/python/max/nn/kv_cache",
-        "//max/python/max/pipelines/architectures/deepseekV3_2",
         "//max/python/max/pipelines/architectures/deepseekV3_2_modulev3",
-        "//max/python/max/pipelines/architectures/deepseekV3_2_nextn",
         "//max/python/max/pipelines/lib",
         requirement("transformers"),
     ],
@@ -637,13 +601,16 @@ modular_py_test(
     precompile_mefs = True,
     tags = [
         "gpu",
+        "requires-device-graphs",
     ],
     deps = [
         "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
+        "//max/python/max/graph",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
         requirement("numpy"),
     ],
 )
@@ -688,11 +655,11 @@ modular_py_test(
     ],
     deps = [
         "//max/python/max/driver",
+        "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
         "//max/python/max/nn:core",
         "//max/python/max/pipelines/architectures/gemma4_modulev3",
-        "//max/python/max/pipelines/architectures/internvl",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",
         "//max/tests/integration/test_common:numerics",

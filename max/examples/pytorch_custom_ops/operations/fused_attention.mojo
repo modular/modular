@@ -170,7 +170,7 @@ def matmul_b_transpose(
     out res: TileTensor[
         lhs.dtype,
         type_of(row_major[lhs.static_shape[0], rhs.static_shape[0]]()),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ],
 ):
     res = stack_allocation[lhs.dtype](
@@ -295,7 +295,7 @@ def matmul[
                 rhs.static_shape[0] if transpose_b else rhs.static_shape[1],
             ]()
         ),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=lhs.address_space,
     ],
 ):
@@ -381,10 +381,10 @@ def fused_attention_kernel[
     BN: Int,
     BD: Int,
 ](
-    Q: ImmTileTensor[q_dtype, q_layout, ImmUntrackedOrigin],
-    K: ImmTileTensor[k_dtype, k_layout, ImmUntrackedOrigin],
-    V: ImmTileTensor[v_dtype, v_layout, ImmUntrackedOrigin],
-    O: MutTileTensor[o_dtype, o_layout, MutUntrackedOrigin],
+    Q: ImmTileTensor[q_dtype, q_layout, ImmUnsafeUntrackedOrigin],
+    K: ImmTileTensor[k_dtype, k_layout, ImmUnsafeUntrackedOrigin],
+    V: ImmTileTensor[v_dtype, v_layout, ImmUnsafeUntrackedOrigin],
+    O: MutTileTensor[o_dtype, o_layout, MutUnsafeUntrackedOrigin],
 ):
     comptime N = Q.static_shape[0]
     comptime D = Q.static_shape[1]

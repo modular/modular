@@ -273,7 +273,7 @@ def run_one_case(
 
     # A scales: zero everything, then fill the in-range region per active expert.
     for i in range(a_scales_host.num_elements()):
-        a_scales_host._storage[i] = Scalar[scales_dtype](0.0)
+        a_scales_host._storage.unsafe_offset(i)[] = Scalar[scales_dtype](0.0)
     for i in range(num_active_experts):
         var start = Int(a_offsets_host_ptr[i])
         var actual_start = (
@@ -711,7 +711,7 @@ def _run_batch_composition(
 
     # A scales: zero, then fill fillers (filler_seed) and the probe (probe_seed).
     for i in range(a_scales_host.num_elements()):
-        a_scales_host._storage[i] = Scalar[scales_dtype](0.0)
+        a_scales_host._storage.unsafe_offset(i)[] = Scalar[scales_dtype](0.0)
 
     # Fillers (slots 1..) from the filler stream.
     seed(filler_seed)

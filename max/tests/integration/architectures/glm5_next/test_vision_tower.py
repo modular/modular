@@ -52,7 +52,7 @@ from max.pipelines.lib import GraphRole, WeightTransform
 from max.pipelines.lib.module_registration import VisionBatchProcessor
 from max.pipelines.modeling.types import InputModality
 from max.tensor import default_device
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 _HIDDEN_SIZE = 64
 
@@ -110,7 +110,7 @@ def _tower_weights(encoder: Glm5NextVisionEncoder) -> dict[str, WeightData]:
         text_config=SimpleNamespace(num_hidden_layers=1)
     )
     adapted = WeightTransform(
-        glm5_next_weight_rules(cast(AutoConfig, hf_config))
+        glm5_next_weight_rules(cast(PreTrainedConfig, hf_config))
     )(_checkpoint(encoder))
     return {
         name.removeprefix(VISION_WEIGHT_PREFIX): weight

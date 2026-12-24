@@ -112,3 +112,17 @@ struct TraitBoundValue[T: Copyable & Deinitable, v: T]:
 struct TraitAlias[T: Tagged]:
     @__annotation(Self.T.tag)
     var value: Int
+
+
+trait DefaultTag:
+    comptime tag: Int = 42
+
+
+# The annotation forces the fieldwise signature to resolve. Its typed default
+# needs the associated alias inherited from DefaultTag.
+# CHECK: lit.struct.decl @AnnotatedDefault
+# CHECK: } <{{.*}}annotations = [#kgen.annotation<
+@__annotation(Self())
+@fieldwise_init
+struct AnnotatedDefault(DefaultTag):
+    var value: Int = Self.tag

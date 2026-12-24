@@ -37,8 +37,6 @@ Q, K, and V load from memory each tile.
 `flash_attention_dispatch` selects `fa_prefill_apple` for Apple prefill by
 default; set `MODULAR_ENABLE_APPLE_FA_PREFILL=0` to fall back to `mha_gpu_naive`.
 """
-
-from std.collections import OptionalReg
 from max.gpu import (
     WARP_SIZE,
     block_idx,
@@ -72,7 +70,7 @@ from linalg.arch.apple.mma import MmaOpApple
 
 from nn.attention.mha_mask import CausalMask, MHAMask, TileMaskStatus
 from nn.attention.mha_operand import MHAOperand
-from nn.attention.gpu.nvidia.common import (
+from nn.attention.mha_utils import (
     ImmutTileTensor1D,
 )
 
@@ -321,7 +319,7 @@ def fa_prefill_apple_core[
     valid_length: TileTensor[
         .uint32, valid_length_layout, ImmAnyOrigin, Engine=valid_length_engine
     ],
-    sink_weights: OptionalReg[
+    sink_weights: Optional[
         TileTensor[q_type, sink_layout, ImmAnyOrigin, Engine=sink_engine]
     ],
     scale: Float32,
@@ -565,7 +563,7 @@ def fa_prefill_apple_core[
         # post-scale row max, so seed the raw weight (no `scale`) in base-2 units
         # (`* log2e`) to match the log2e-folded scores. The deref is comptime-gated
         # on `sink`, so None is never reached.
-        var sw = rebind[Scalar[q_type]](sink_weights.value()[head_id])
+        var sw = rebind[Scalar[q_type]](sink_weights.unsafe_value()[head_id])
         _softmax_seed_sink(sm_m, sm_l, sw.cast[.float32]() * Float32(log2e))
 
     # Fold log2e into the scale so per-element scaling lands scores directly in
@@ -901,7 +899,7 @@ def fa_prefill_apple[
     depth: Int,
     group: Int,
     ctx: DeviceContext,
-    sink_weights: OptionalReg[ImmutTileTensor1D[q.dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[q.dtype]] = None,
 ) raises:
     """Host launcher for the Apple M5 flash-attention prefill kernel.
 

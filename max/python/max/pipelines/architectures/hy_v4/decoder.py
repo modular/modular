@@ -22,20 +22,22 @@ from max.graph import DeviceRef, TensorType
 from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.output_tail import TailOutputs
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import default_dtype
 
 from .hy_v4 import HYV4TextModel
 from .model_config import HYV4Config, HYV4VLConfig
 
 
-class HYV4Decoder(Module[[DecoderInputs], DecoderOutputs]):
+class HYV4Decoder(Module[[RowDecoderInputs], TailOutputs]):
     """Runs Hy4 with the shared decoder input and output trees."""
 
     graph_name: ClassVar[str] = "HYV4"
     input_layout: ClassVar[tuple[str, ...]] = (
         "tokens",
         "return_n_logits",
+        "logit_rows",
         "input_row_offsets",
         "batch_context_lengths",
         "kv",
@@ -55,7 +57,7 @@ class HYV4Decoder(Module[[DecoderInputs], DecoderOutputs]):
         if self.language_model.embed_tokens.weight.mesh.num_devices > 1:
             self.language_model.shard()
 
-    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
         """Runs the decoder with the existing graph signature and weights."""
         assert inputs.batch_context_lengths is not None
         (batch_context_length,) = inputs.batch_context_lengths
@@ -75,16 +77,16 @@ class HYV4Decoder(Module[[DecoderInputs], DecoderOutputs]):
             )
             for params in self.cache_params
         )
-        logits = self.language_model(
+        return self.language_model(
             tokens,
             mla,
             indexer,
+            inputs.logit_rows,
             input_row_offsets,
             batch_context_length,
             positions,
             inputs.vision,
         )
-        return DecoderOutputs(next_token_logits=logits.to(mesh.devices[0]))
 
 
 class HYV4VLDecoder(HYV4Decoder):

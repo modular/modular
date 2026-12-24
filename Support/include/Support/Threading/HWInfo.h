@@ -93,7 +93,9 @@ struct MODULAR_CXX_EXPORT CPUSystemInfo {
 constexpr int kAnyNumaNode = -1;
 
 /// Describes the NUMA topology of the system, including NUMA nodes, CPU IDs
-/// per node, and PCI bus to NUMA node mappings.
+/// per node, and PCI bus to NUMA node mappings. Lists only the nodes and CPUs
+/// in the affinity mask of the thread that first calls get(); a node with no
+/// such CPUs, such as a memory-only node, is left out.
 struct MODULAR_CXX_EXPORT NUMATopology {
   std::vector<int> numaNodes;
   std::map<int, std::vector<size_t>> cpuIdsPerNumaNode;
@@ -187,6 +189,13 @@ getLinuxX86CPUSystemInfoImpl(const cpu_set_t &availableCpus,
                              std::unique_ptr<llvm::MemoryBuffer> buf);
 ErrorOr<CPUSystemInfo> getLinuxX86CPUSystemInfo();
 #endif // HAVE_LINUX_X86_SYSTEM_INFO
+
+#ifdef __linux__
+/// Reads the NUMA topology from the sysfs tree at |sysfsRoot|. Keeps only the
+/// nodes and CPUs in |allowedCpus|.
+MODULAR_CXX_EXPORT ErrorOr<NUMATopology>
+queryNumaTopology(StringRef sysfsRoot, const cpu_set_t &allowedCpus);
+#endif // __linux__
 
 } // namespace Detail
 } // namespace M

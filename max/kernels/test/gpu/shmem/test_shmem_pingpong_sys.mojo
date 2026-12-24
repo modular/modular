@@ -34,12 +34,12 @@ from shmem import *
 
 
 def pingpong(
-    sig: MutPointer[UInt64, MutUntrackedOrigin],
-    payload: MutPointer[UInt8, MutUntrackedOrigin],
+    sig: MutPointer[UInt64, MutUnsafeUntrackedOrigin],
+    payload: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
     payload_bytes_dev: Int32,
     base_dev: UInt64,
     rounds_dev: Int32,
-    out_ns: MutPointer[UInt64, MutUntrackedOrigin],
+    out_ns: MutPointer[UInt64, MutUnsafeUntrackedOrigin],
 ):
     var mype = shmem_my_pe()
     var npes = shmem_n_pes()
@@ -64,7 +64,7 @@ def pingpong(
         # have set round k + 1's value, so wait for at least v, not exactly v.
         shmem_signal_wait_until(sig, SHMEM_CMP_GE, v)
 
-    out_ns[unsafe_offset=0] = UInt64(global_perf_counter_ns()) - t0
+    out_ns.unsafe_offset(0)[] = UInt64(global_perf_counter_ns()) - t0
 
 
 def _cell(

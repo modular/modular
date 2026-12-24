@@ -71,8 +71,8 @@ def divide[
 def floordiv_kernel[
     dtype: DType, d: Scalar[dtype], benjoffe: Bool
 ](
-    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    src: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
+    dst: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    src: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
 ):
     var offset = global_idx.x * CHAINS
     var x = src.unsafe_load[width=CHAINS](offset)
@@ -103,8 +103,8 @@ def permute_kernel[
     D: Int,
     benjoffe: Bool,
 ](
-    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    src: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
+    dst: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    src: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
 ):
     comptime I = Scalar[idx_dtype]
     var stride = I(GRID_DIM * BLOCK_DIM)
@@ -114,7 +114,7 @@ def permute_kernel[
         var ab, c = split[idx_dtype, C, benjoffe](abc)
         var a, b = split[idx_dtype, B, benjoffe](ab)
         var out = ((d * I(C) + c) * I(B) + b) * I(A) + a
-        dst[unsafe_offset=Int(out)] = src[unsafe_offset=Int(i)]
+        dst.unsafe_offset(Int(out))[] = src.unsafe_offset(Int(i))[]
         i += stride
 
 

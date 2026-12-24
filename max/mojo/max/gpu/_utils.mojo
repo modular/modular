@@ -30,7 +30,7 @@ def to_llvm_shared_cluster_mem_ptr[
 ](
     ptr: Pointer[type, address_space=.shared_cluster, ...]
 ) -> __mlir_type.`!llvm.ptr<7>`:
-    """Cast shared cluster memory pointer to LLVMPointer Type.
+    """Casts shared cluster memory pointer to LLVMPointer Type.
 
     Args:
         ptr: Shared cluster memory pointer.
@@ -44,7 +44,7 @@ def to_llvm_shared_cluster_mem_ptr[
 def to_llvm_global_mem_ptr[
     type: AnyType
 ](ptr: Pointer[type, address_space=.global, ...]) -> __mlir_type.`!llvm.ptr<1>`:
-    """Cast global memory pointer to LLVMPointer Type.
+    """Casts global memory pointer to LLVMPointer Type.
 
     Args:
         ptr: Global memory pointer.
@@ -61,7 +61,7 @@ def to_llvm_global_mem_ptr[
 def to_llvm_shared_mem_ptr[
     type: AnyType
 ](ptr: Pointer[type, address_space=.shared, ...]) -> __mlir_type.`!llvm.ptr<3>`:
-    """Cast shared memory pointer to LLVMPointer Type.
+    """Casts shared memory pointer to LLVMPointer Type.
 
     Args:
         ptr: Shared memory pointer.
@@ -78,7 +78,7 @@ def to_llvm_shared_mem_ptr[
 def to_llvm_ptr[
     type: AnyType
 ](ptr: Pointer[type, ...]) -> __mlir_type.`!llvm.ptr`:
-    """Cast a pointer to LLVMPointer Type.
+    """Casts a pointer to LLVMPointer Type.
 
     Args:
         ptr: A pointer.
@@ -93,7 +93,7 @@ def to_llvm_ptr[
 
 @inline(.always)
 def to_i32(val: Int32) -> __mlir_type.i32:
-    """Cast Scalar I32 value into MLIR i32.
+    """Casts Scalar I32 value into MLIR i32.
 
     Args:
         val: Scalar I32 value.
@@ -108,7 +108,7 @@ def to_i32(val: Int32) -> __mlir_type.i32:
 
 @inline(.always)
 def to_i16(val: UInt16) -> __mlir_type.i16:
-    """Cast a scalar UInt16 value into MLIR i16.
+    """Casts a scalar UInt16 value into MLIR i16.
 
     Args:
         val: Scalar I16 value.
@@ -123,7 +123,7 @@ def to_i16(val: UInt16) -> __mlir_type.i16:
 
 @inline(.always)
 def to_i64(val: Int64) -> __mlir_type.i64:
-    """Cast Scalar I64 value into MLIR i64.
+    """Casts Scalar I64 value into MLIR i64.
 
     Args:
         val: Scalar I64 value.

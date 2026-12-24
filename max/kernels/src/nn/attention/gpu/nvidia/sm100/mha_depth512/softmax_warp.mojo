@@ -383,7 +383,10 @@ def depth512_softmax[
             out_head_idx * UInt32(group) + (m_row % UInt32(group))
         ) if fuse_gqa else out_head_idx
         # The sink is a scaled logit, but `row_max` holds unscaled scores.
-        sink_raw = sink_weights.value()[q_head_idx].cast[accum_dtype]() / scale
+        sink_raw = (
+            sink_weights.value().unsafe_offset(q_head_idx)[].cast[accum_dtype]()
+            / scale
+        )
 
     # ---- TMEM addresses --------------------------------------------------
     # `tmem_addr` passed in by register (read once post-`cluster_sync` in the
@@ -509,25 +512,25 @@ def depth512_softmax[
         """
         # Step 1: Lower half writes its partial value.
         if is_lower:
-            correction_smem[m_row] = partial_val
+            correction_smem.unsafe_offset(m_row)[] = partial_val
         named_barrier[Int32(WARPGROUP_SIZE)](_SOFTMAX_EXCHANGE_BARRIER)
 
         # Step 2: Upper half reads partner, computes combined, writes back.
         var combined: Float32
         if not is_lower:
-            var partner_val = correction_smem[m_row]
+            var partner_val = correction_smem.unsafe_offset(m_row)[]
             comptime if op == "max":
                 combined = max_ftz(partial_val, partner_val)
             else:
                 combined = partial_val + partner_val
-            correction_smem[m_row] = combined
+            correction_smem.unsafe_offset(m_row)[] = combined
         else:
             combined = partial_val
         named_barrier[Int32(WARPGROUP_SIZE)](_SOFTMAX_EXCHANGE_BARRIER)
 
         # Step 3: Lower half reads combined result.
         if is_lower:
-            combined = correction_smem[m_row]
+            combined = correction_smem.unsafe_offset(m_row)[]
         return combined
 
     # ---- load_mask_max: pipelined S load + mask + max --------------------
@@ -863,9 +866,9 @@ def depth512_softmax[
         # !split_o: all threads have unique m_rows.
         comptime if config.split_o:
             if is_lower:
-                correction_smem[m_row] = correction
+                correction_smem.unsafe_offset(m_row)[] = correction
         else:
-            correction_smem[m_row] = correction
+            correction_smem.unsafe_offset(m_row)[] = correction
         pipeline_c.commit()
 
         row_sum = fma_ftz(row_sum, f32x2(correction), f32x2(local_sum, 0))

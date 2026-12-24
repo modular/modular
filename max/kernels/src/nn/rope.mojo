@@ -148,7 +148,7 @@ def rope_ragged[
     freqs_cis: TileTensor[freq_dtype, ...],
     context: DeviceContext,
     output_fn: OutputFn,
-    position_ids: OptionalReg[
+    position_ids: Optional[
         TileTensor[
             .uint32,
             PositionIdsLayoutType,
@@ -185,7 +185,7 @@ def rope_ragged[
 
     # Extract the position_ids raw pointer + row stride into primitive locals so
     # they can be copy-captured (`{var}`) into the device kernel closure. Capturing
-    # the `OptionalReg[TileTensor]` directly does not marshal its device pointer
+    # the `Optional[TileTensor]` directly does not marshal its device pointer
     # into the Metal kernel arg struct -- the closure then reads a null/stale
     # pointer, so every token reads freqs row 0 and RoPE collapses to identity
     # (producing incoherent FLUX latents -> noise). Mirrors the validated
@@ -194,7 +194,9 @@ def rope_ragged[
     # start_pos' (uint32) storage so the captured value has the same type in
     # both branches.
     var has_position_ids: Bool = Bool(position_ids)
-    comptime PtrType = type_of(position_ids.value().unsafe_ptr().as_imm())
+    comptime PtrType = type_of(
+        position_ids.unsafe_value().unsafe_ptr().as_imm()
+    )
     var pos_ids_ptr: PtrType
     var pos_ids_stride: Int
     if case .some(pos_ids) = position_ids:
@@ -294,12 +296,14 @@ def rope_ragged[
                                 section_idx = i
                                 break
                         position_ids_idx = Int(
-                            pos_ids_ptr[
+                            pos_ids_ptr.unsafe_offset(
                                 section_idx * pos_ids_stride + global_token_idx
-                            ]
+                            )[]
                         )
                     else:
-                        position_ids_idx = Int(pos_ids_ptr[global_token_idx])
+                        position_ids_idx = Int(
+                            pos_ids_ptr.unsafe_offset(global_token_idx)[]
+                        )
 
                 var f_idx = (
                     Scalar[freqs_cis.linear_idx_type](position_ids_idx),

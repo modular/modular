@@ -25,7 +25,7 @@ from max.gpu.host import (
     DeviceBuffer,
     DeviceContext,
     GridBlockLaunchConfig,
-    get_gpu_target,
+    default_accelerator,
 )
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.host.info import H100, _is_sm10x_gpu, _is_sm12x_gpu, is_gpu
@@ -41,7 +41,7 @@ import max.gpu.primitives.warp as warp
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 from max.runtime.tracing import Trace, TraceLevel, get_safe_task_id
@@ -810,7 +810,7 @@ def grouped_matmul[
     # feature existed).
     comptime a_plane_select_on = a_plane_splits[0] > 0
     comptime is_sm90_kernel_applicable = (
-        ctx.default_device_info == H100
+        ctx.default_device_info == H100.gpu_info()
         and is_expert_shape_static
         and not c_is_fp32
         and not a_plane_select_on
@@ -1391,8 +1391,8 @@ def _stage_usage_stats_kernel[
         # when it is removed, so no test pins it.
         launch_dependent_grids()
         wait_on_dependent_grids()
-    stats[0] = max_num_tokens_per_expert
-    stats[1] = num_active_experts
+    stats[] = max_num_tokens_per_expert
+    stats.unsafe_offset(1)[] = num_active_experts
 
 
 # Tile geometry of the tiled CUDA-core rowwise FP8 grouped matmul (the
@@ -1565,7 +1565,7 @@ def grouped_matmul_rowwise_scaled_fp8_kernel[
         # is a compile-time fact -- a contiguous view can begin one byte into a
         # larger buffer -- so the base is checked at runtime. Both terms are
         # uniform over the grid, so this branch is not divergent.
-        comptime k_tile = simd_width_of[a_type, target=get_gpu_target()]()
+        comptime k_tile = simd_width_of[a_type, target=default_accelerator()]()
         var base_aligned = (
             Int(a_flat.unsafe_ptr()) % k_tile == 0
             and Int(b_flat.unsafe_ptr()) % k_tile == 0
@@ -1775,9 +1775,11 @@ def grouped_matmul_rowwise_dynamic_scaled_fp8[
             usage_stats.unsafe_ptr().as_unsafe_any_origin(),
             UInt32(max_num_tokens_per_expert),
             UInt32(num_active_experts),
-            grid_dim=1,
-            block_dim=1,
-            attributes=pdl_launch_attributes(pdl_level),
+            execution_config=pdl_launch_config(
+                grid_dim=1,
+                block_dim=1,
+                pdl_level=pdl_level,
+            ),
         )
 
         @inline(.always)
@@ -1884,16 +1886,18 @@ def grouped_matmul_rowwise_dynamic_scaled_fp8[
             b_scales.as_imm(),
             a_offsets,
             expert_ids,
-            grid_dim=(
-                ceildiv(Int(c.dim[1]()), _ROW_TILE_N),
-                ceildiv(
-                    max_num_tokens_per_expert,
-                    rows_per_block * _ROW_TILE_REG_M,
+            execution_config=pdl_launch_config(
+                grid_dim=(
+                    ceildiv(Int(c.dim[1]()), _ROW_TILE_N),
+                    ceildiv(
+                        max_num_tokens_per_expert,
+                        rows_per_block * _ROW_TILE_REG_M,
+                    ),
+                    num_active_experts,
                 ),
-                num_active_experts,
+                block_dim=(_ROW_TILE_THREADS_N, rows_per_block, 1),
+                pdl_level=pdl_level,
             ),
-            block_dim=(_ROW_TILE_THREADS_N, rows_per_block, 1),
-            attributes=pdl_launch_attributes(pdl_level),
         )
 
 

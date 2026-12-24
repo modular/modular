@@ -120,7 +120,7 @@ def mojo_sweep_benchmark(
         size = size,
         tags = run_tags,
         target_compatible_with = target_compatible_with,
-        **kwargs
+        **kwargs,
     )
     targets.append(name + ".run")
 
@@ -149,7 +149,7 @@ def mojo_sweep_benchmark(
             size = size,
             tags = run_tags,
             target_compatible_with = target_compatible_with,
-            **kwargs
+            **kwargs,
         )
         arm_targets.append(arm_name)
 

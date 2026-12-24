@@ -4,12 +4,12 @@
 // CHECK-LABEL: --- Running 'basic_test':
 // CHECK: 'basic_test' returned tensor<2xsi64> [29, 13]
 // CHECK: , tensor<2x2xui8> [1, 1, 1, 1]
-mgp.model @basic_test devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @basic_test devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 2
   %ch2 = mgp.runtime.create %ch0, %ctx[1]
-  mef.output %ch2, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-} execute(%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>, %in_tensor: !mgp.tensor<2x2xui8>) -> (!mef.chain, !mgp.tensor<2xsi64>, !mgp.tensor<2x2xui8>) {
+  mef.output %ch2, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+} execute(%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>, %in_tensor: !mgp.tensor<2x2xui8>) -> (!mef.chain, !mgp.tensor<2xsi64>, !mgp.tensor<2x2xui8>) {
 
   %idx0 = index.constant 29
   %idx1 = index.constant 13

@@ -34,5 +34,13 @@ def test_size_of_dtypes() raises:
     assert_equal(size_of[DType.float16](), 2)
 
 
+def test_size_of_bool_vectors() raises:
+    assert_equal(size_of[SIMD[DType.bool, 1]](), 1)
+    assert_equal(size_of[SIMD[DType.bool, 2]](), 1)
+    assert_equal(size_of[SIMD[DType.bool, 8]](), 1)
+    assert_equal(size_of[SIMD[DType.bool, 16]](), 2)
+    assert_equal(size_of[SIMD[DType.bool, 64]](), 8)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

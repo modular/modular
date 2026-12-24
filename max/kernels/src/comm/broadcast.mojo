@@ -14,17 +14,13 @@
 
 from std.collections import Array
 from std.math import align_down, ceildiv
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import DeviceContext, default_accelerator
 from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
     global_idx,
     grid_dim,
 )
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 
 from std.sys import align_of, is_amd_gpu, simd_width_of, size_of
 from max.gpu.memory import Consistency, multimem_st
@@ -57,7 +53,7 @@ def broadcast_multimem_kernel[
     ngpus: Int,
     out_engine: TensorEngine,
     in_engine: TensorEngine,
-    simd_width: Int = simd_width_of[dtype, target=get_gpu_target()](),
+    simd_width: Int = simd_width_of[dtype, target=default_accelerator()](),
 ](
     output: TileTensor[dtype, Layout, MutAnyOrigin, Engine=out_engine],
     input: TileTensor[dtype, Layout, ImmAnyOrigin, Engine=in_engine],
@@ -182,7 +178,7 @@ def broadcast_pull_1stage_kernel[
     ngpus: Int,
     out_engine: TensorEngine,
     in_engine: TensorEngine,
-    simd_width: Int = simd_width_of[dtype, target=get_gpu_target()](),
+    simd_width: Int = simd_width_of[dtype, target=default_accelerator()](),
 ](
     output: TileTensor[dtype, layout, MutAnyOrigin, Engine=out_engine],
     input: TileTensor[dtype, layout, ImmAnyOrigin, Engine=in_engine],
@@ -313,7 +309,7 @@ def broadcast_pull_2stage_kernel[
     var global_tid = global_idx.x
     var stride = grid_dim.x * BLOCK_SIZE
 
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
     comptime alignment = align_of[SIMD[dtype, simd_width]]()
 
     # Partition data among all ngpus GPUs
@@ -572,9 +568,11 @@ def broadcast[
             rank_sigs,
             Int32(my_rank),
             Int32(root),
-            grid_dim=grid_size,
-            block_dim=BLOCK_SIZE,
-            attributes=pdl_launch_attributes(pdl_level),
+            execution_config=pdl_launch_config(
+                grid_dim=grid_size,
+                block_dim=BLOCK_SIZE,
+                pdl_level=pdl_level,
+            ),
         )
     else:
         if _should_use_2stage[ngpus](num_bytes):
@@ -603,9 +601,11 @@ def broadcast[
                 input_tensor.as_imm(),
                 rank_sigs,
                 Int32(my_rank),
-                grid_dim=grid_size,
-                block_dim=BLOCK_SIZE,
-                attributes=pdl_launch_attributes(pdl_level),
+                execution_config=pdl_launch_config(
+                    grid_dim=grid_size,
+                    block_dim=BLOCK_SIZE,
+                    pdl_level=pdl_level,
+                ),
             )
 
 
@@ -705,7 +705,9 @@ def broadcast_2stage[
         Int32(num_elements),
         Int32(my_rank),
         Int32(root),
-        grid_dim=grid_size,
-        block_dim=BLOCK_SIZE,
-        attributes=pdl_launch_attributes(pdl_level),
+        execution_config=pdl_launch_config(
+            grid_dim=grid_size,
+            block_dim=BLOCK_SIZE,
+            pdl_level=pdl_level,
+        ),
     )

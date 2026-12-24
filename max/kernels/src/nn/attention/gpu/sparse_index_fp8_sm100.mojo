@@ -399,14 +399,14 @@ def _fp8_index_body[
     comptime q_flat_layout = tt_row_major[q_elems]()
 
     if tid == 0:
-        k_mbar[0].init()
+        k_mbar[].init()
         comptime for i in range(_N_Q_BUF):
-            q_mbar[i].init()
+            q_mbar.unsafe_offset(i)[].init()
         comptime for i in range(_N_S_STAGES):
             # `s_full` is armed by a single tcgen05 commit; `s_empty` is the WAR
             # release, so every consumer thread arrives on it once per tile.
-            s_full[i].init()
-            s_empty[i].init(Int32(NTHREADS))
+            s_full.unsafe_offset(i)[].init()
+            s_empty.unsafe_offset(i)[].init(Int32(NTHREADS))
     named_barrier[Int32(NTHREADS)]()
 
     # tcgen05 alloc is warp-collective (.sync.aligned): exactly one warp.
@@ -417,7 +417,7 @@ def _fp8_index_body[
         tcgen05_alloc[1](ptr_tmem, TMEM_COLS)
         tcgen05_release_allocation_lock[1]()
     named_barrier[Int32(NTHREADS)]()
-    var tmem_addr: UInt32 = ptr_tmem[0]
+    var tmem_addr: UInt32 = ptr_tmem[]
 
     # --- Stage the K tile once (A operand). A full BM_key-row tile is always
     # staged; rows past this batch's num_keys hold unrelated pool data (the
@@ -427,7 +427,7 @@ def _fp8_index_body[
     comptime k_bytes = k_elems * size_of[dtype]()
     comptime q_bytes = q_elems * size_of[dtype]()
     if tid == 0:
-        k_mbar[0].expect_bytes(Int32(k_bytes))
+        k_mbar[].expect_bytes(Int32(k_bytes))
         # One copy per page the tile spans. A key is `pool_row_tokens` token
         # rows, so its token is `pool_row_tokens * key` and the descriptor's
         # row is that token's page row over `pool_row_tokens`. A copy past this
@@ -445,7 +445,7 @@ def _fp8_index_body[
             ](k_smem.unsafe_offset(c * K_BOX * depth), k_box_layout)
             k_tma.async_copy_4d(
                 k_dst,
-                k_mbar[0],
+                k_mbar[],
                 (0, 0, Int(k_tok) // pool_row_tokens, Int(k_block)),
             )
         # The first token tile's Q TMA is independent of K, so it rides
@@ -455,10 +455,10 @@ def _fp8_index_body[
         var q_dst = TileTensor[
             dtype, type_of(q_flat_layout), address_space=.shared
         ](q_smem, q_flat_layout)
-        q_mbar[0].expect_bytes(Int32(q_bytes))
+        q_mbar[].expect_bytes(Int32(q_bytes))
         q_tma.async_copy_3d(
             q_dst,
-            q_mbar[0],
+            q_mbar[],
             (0, 0, (start_of_seq + tok_base) * num_heads),
         )
 
@@ -474,21 +474,21 @@ def _fp8_index_body[
                 UInt32(0),
                 UInt32(0),
             )
-            ks_smem[tid] = ks_ptr[0].cast[.float32]()
+            ks_smem.unsafe_offset(tid)[] = ks_ptr[].cast[.float32]()
         else:
-            ks_smem[tid] = 0.0
+            ks_smem.unsafe_offset(tid)[] = 0.0
 
     # Tile 0's q_scale staging: the loop below only stages tile nt+1 during
     # iteration nt, so the first tile's buffer must be filled here (published
     # by the pre-loop named_barrier).
     if tok_base + Int(tid) // num_heads < seq_len:
-        qs_smem[tid] = q_s[
+        qs_smem.unsafe_offset(tid)[] = q_s[
             start_of_seq + tok_base + Int(tid) // num_heads,
             Int(tid) % num_heads,
         ][0]
     else:
-        qs_smem[tid] = 0.0
-    k_mbar[0].wait(0)
+        qs_smem.unsafe_offset(tid)[] = 0.0
+    k_mbar[].wait(0)
 
     # `tcgen05_ld[datapaths=32]` maps warp w, lane l -> accumulator row
     # `WARP_SIZE * w + l`, picking its TMEM sub-partition warpgroup-relative, so
@@ -505,7 +505,7 @@ def _fp8_index_body[
 
     # Pre-arm the WAR release so the first MMA's `s_empty` wait falls through.
     comptime for i in range(_N_S_STAGES):
-        _ = s_empty[i].arrive()
+        _ = s_empty.unsafe_offset(i)[].arrive()
     named_barrier[Int32(NTHREADS)]()
 
     # Producer (warp 0) and consumer (every thread) views of the accumulator
@@ -517,7 +517,7 @@ def _fp8_index_body[
     # resident for the whole CTA), so this hoists out of the tile loop. It has to
     # stay live across the fold either way now that the stores are interleaved
     # into it.
-    var k_scale = ks_smem[row]
+    var k_scale = ks_smem.unsafe_offset(row)[]
 
     # Software pipeline over token tiles: everything tile nt+1 needs that does
     # not depend on tile nt's results (its Q TMA into the other Q buffer, the
@@ -539,8 +539,10 @@ def _fp8_index_body[
             var q_dst = TileTensor[
                 dtype, type_of(q_flat_layout), address_space=.shared
             ](q1_smem if q_next == 1 else q_smem, q_flat_layout)
-            q_mbar[q_next].expect_bytes(Int32(q_bytes))
-            q_tma.async_copy_3d(q_dst, q_mbar[q_next], (0, 0, q_row0))
+            q_mbar.unsafe_offset(q_next)[].expect_bytes(Int32(q_bytes))
+            q_tma.async_copy_3d(
+                q_dst, q_mbar.unsafe_offset(q_next)[], (0, 0, q_row0)
+            )
 
         var qs_tok, qs_head = divmod(Int(tid), num_heads)
         var qs_next: Float32 = 0.0
@@ -551,13 +553,13 @@ def _fp8_index_body[
 
         # Buffer q_buf completes once per round trip of the ring: local
         # iteration it is its (it // 2)-th completion, hence the wait parity.
-        q_mbar[q_buf].wait(UInt32((it >> 1) & 1))
+        q_mbar.unsafe_offset(q_buf)[].wait(UInt32((it >> 1) & 1))
 
         if warp_id() == 0:
             var st = Int(p_state.index())
             # WAR: hold the MMA until every consumer has drained the stage it is
             # about to overwrite. Pre-armed above, so tile 0 falls through.
-            s_empty[st].wait(p_state.phase())
+            s_empty.unsafe_offset(st)[].wait(p_state.phase())
             QK.mma(
                 smem_descriptor[
                     BMN=BM_key,
@@ -579,7 +581,7 @@ def _fp8_index_body[
             p_state.step()
 
         var cs = Int(c_state.index())
-        s_full[cs].wait(c_state.phase())
+        s_full.unsafe_offset(cs)[].wait(c_state.phase())
         var s_it = tmem_addr + UInt32(cs * S_COLS)
 
         # Drain this thread's key row in `epilogue_chunk`-column chunks. A token owns a
@@ -647,11 +649,11 @@ def _fp8_index_body[
                             ).cast[out_dtype]()
                         acc = SIMD[AT, 2](0)
         tcgen05_load_wait()
-        _ = s_empty[cs].arrive()
+        _ = s_empty.unsafe_offset(cs)[].arrive()
         c_state.step()
 
         if has_next:
-            qs_smem[q_next * MMA_N + Int(tid)] = qs_next
+            qs_smem.unsafe_offset(q_next * MMA_N + Int(tid))[] = qs_next
 
         named_barrier[Int32(NTHREADS)]()
 

@@ -26,7 +26,7 @@ from max.pipelines.context import (
     TextContext,
     TextGenerationOutput,
 )
-from max.pipelines.lib import PipelineConfig
+from max.pipelines.lib import PipelineConfig, PipelineRuntimeConfig
 from max.pipelines.modeling.types import (
     Pipeline,
     PipelineTask,
@@ -34,11 +34,13 @@ from max.pipelines.modeling.types import (
     RequestID,
     TextGenerationInputs,
 )
+from max.pipelines.speculative import SpeculativeConfig
 from max.serve import api_server
 from max.serve.config import Settings
 from max.serve.pipelines.echo_gen import EchoTokenGenerator
 from max.serve.pipelines.model_worker import start_model_worker
 from max.serve.process_control import SubprocessExit
+from max.serve.scheduler import config as scheduler_config
 from max.serve.telemetry.metrics import NoopClient
 from max.serve.worker_interface._zmq_queue import generate_zmq_ipc_path
 from max.serve.worker_interface.zmq_interface import ZmqModelWorkerInterface
@@ -119,6 +121,47 @@ async def test_model_worker_propagates_construction_exception(
                 context_type=TextContext,
             ),
             metric_client=NoopClient(),
+            zmq_endpoint_base=generate_zmq_ipc_path(),
+            memory_plan=None,
+        ):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_model_worker_refuses_unverifiable_mixed_batches_before_spawning(
+    mock_pipeline_config: PipelineConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A config the scheduler would refuse fails before the worker loads the
+    model, so the error surfaces here and not as a worker exit."""
+    arch = Mock()
+    arch.name = "test-arch"
+    arch.supports_spec_decode_mixed_batches = False
+    monkeypatch.setattr(
+        scheduler_config.PIPELINE_REGISTRY,
+        "architecture_for_config",
+        lambda _: arch,
+    )
+    pipeline_config = mock_pipeline_config.model_copy(
+        update={
+            "runtime": PipelineRuntimeConfig.model_construct(
+                max_batch_size=1, enable_in_flight_batching=True
+            ),
+            "speculative": SpeculativeConfig(
+                speculative_method="eagle", num_speculative_tokens=3
+            ),
+        }
+    )
+
+    with pytest.raises(ValueError, match="'test-arch'"):
+        async with start_model_worker(
+            MockInvalidTokenGenerator,
+            pipeline_config,
+            settings=Settings(),
+            metric_client=NoopClient(),
+            model_worker_interface=ZmqModelWorkerInterface(
+                PipelineTask.TEXT_GENERATION, context_type=TextContext
+            ),
             zmq_endpoint_base=generate_zmq_ipc_path(),
             memory_plan=None,
         ):

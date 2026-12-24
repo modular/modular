@@ -21,16 +21,17 @@ path in `MhaPrefillV2`'s `_maybe_apply_mask` works.
 
 Eligibility (must all hold):
   comptime: BF16 + AMD CDNA + depth in {64,128} + not sink + page_size
-            in {0, >=64}
+            >= 64
   runtime:  max_prompt_len >= 4096 (perf gate, not correctness)
 
-The paged-vs-continuous comparison is NOT an independent correctness
-reference; both routes hit the same `MhaPrefillV2` kernel. The signal
+The comparison of a 256-row page table against one page per sequence is NOT
+an independent correctness reference; both routes hit the same
+`MhaPrefillV2` kernel. The signal
 this test provides:
   - gate compiles and dispatches without crashing through ragged
   - per-sequence rank-3 -> rank-4 BSHD Q-view construction is well-formed
   - output is finite (no NaN/Inf) at the gate-firing length
-  - paged and continuous agree on the same `MhaPrefillV2` kernel
+  - both page sizes agree on the same `MhaPrefillV2` kernel
 An independent gpu_naive-based correctness check is a follow-up.
 """
 
@@ -38,7 +39,6 @@ from std.math import ceildiv, rsqrt
 from std.random import seed
 from max.gpu.host import DeviceContext
 from kv_cache.types import (
-    ContinuousBatchingKVCacheCollection,
     KVCacheStaticParams,
     PagedKVCacheCollection,
 )
@@ -94,16 +94,18 @@ def _run_ragged_at[
     `pass_sink=True` forces the Phase-5b sink branch
     (`mha_prefill_v2_ragged[sink=True]`). Allocates a per-q-head
     `sink_weights` tensor with small random values and passes it
-    through. Self-consistency check between paged and continuous
-    paths catches regressions in the seeded `(max_vec, norm_vec)`
+    through. Self-consistency check between the two page sizes
+    catches regressions in the seeded `(max_vec, norm_vec)`
     init state.
     """
     # Trimmed clone of `execute_ragged_flash_attention` from
     # `test_batch_kv_cache_flash_attention_causal_mask_ragged_paged.mojo`:
-    # paged + continuous at one shape with no NaN/Inf + paged-vs-continuous
-    # agreement. The 16-repeat reproducibility loop is omitted — gate-firing
+    # two page sizes at one shape with no NaN/Inf + agreement between
+    # them. The 16-repeat reproducibility loop is omitted — gate-firing
     # smoke test, not stress test.
     comptime page_size = 256
+    # The reference holds each sequence in one page.
+    comptime ref_page_size = 8192
 
     var batch_size = len(valid_lengths)
     assert len(valid_lengths) == len(
@@ -119,6 +121,9 @@ def _run_ragged_at[
         )
         max_prompt_length = max(max_prompt_length, valid_lengths[i])
         total_length += valid_lengths[i]
+    assert (
+        max_full_context_length <= ref_page_size
+    ), "every context must fit in one reference page"
 
     var q_layout = row_major(
         total_length, Idx[num_q_heads], Idx[kv_params.head_size]
@@ -150,16 +155,16 @@ def _run_ragged_at[
     random(q_ragged.host_tensor())
     q_ragged.to_device()
 
-    var num_continuous_blocks = batch_size + 2
+    var num_ref_blocks = batch_size + 2
     var num_paged_blocks = (
         ceildiv(max_full_context_length, page_size) * batch_size
     )
 
-    var kv_block_continuous_shape = (
-        num_continuous_blocks,
+    var kv_block_ref_shape = (
+        num_ref_blocks,
         2,
         num_layers,
-        max_full_context_length,
+        ref_page_size,
         kv_params.num_heads,
         kv_params.head_size,
     )
@@ -176,12 +181,12 @@ def _run_ragged_at[
         padded_lut_cols(ceildiv(max_full_context_length, page_size)),
     )
 
-    var kv_block_continuous = HostDeviceTileTensor[dtype](
+    var kv_block_ref = HostDeviceTileTensor[dtype](
         row_major(
-            Int64(num_continuous_blocks),
-            Int64(2),
+            Int64(num_ref_blocks),
+            Idx[2],
             Int64(num_layers),
-            Int64(max_full_context_length),
+            Idx[ref_page_size],
             Idx[kv_params.num_heads],
             Idx[kv_params.head_size],
         ),
@@ -198,33 +203,42 @@ def _run_ragged_at[
         ),
         ctx,
     )
-    var lookup_table = HostDeviceTileTensor[.uint32](lengths_layout, ctx)
+    var lookup_table = HostDeviceTileTensor[.uint32](
+        row_major(Int64(batch_size), Int64(padded_lut_cols(1))), ctx
+    )
     var paged_lut = HostDeviceTileTensor[.uint32](
         row_major(Int64(paged_lut_shape[0]), Int64(paged_lut_shape[1])),
         ctx,
     )
 
-    var kv_block_continuous_tensor = kv_block_continuous.host_tensor()
-    random(kv_block_continuous_tensor)
+    var kv_block_ref_tensor = kv_block_ref.host_tensor()
+    random(kv_block_ref_tensor)
     var lookup_table_host = lookup_table.host_tensor()
+    _ = lookup_table_host.fill(0)
 
-    # Assign each batch entry a distinct continuous block. `random_ui64` is
-    # inclusive, so the draw range `[0, num_continuous_blocks - 1]` is a
-    # population of `num_continuous_blocks` blocks.
-    var continuous_blocks = random_distinct(num_continuous_blocks, batch_size)
+    # Assign each batch entry a distinct reference page. `random_ui64` is
+    # inclusive, so the draw range `[0, num_ref_blocks - 1]` is a
+    # population of `num_ref_blocks` pages.
+    var ref_blocks = random_distinct(num_ref_blocks, batch_size)
     for idx in range(batch_size):
-        lookup_table_host[idx] = UInt32(continuous_blocks[idx])
-    kv_block_continuous.to_device()
+        lookup_table_host[idx, 0] = UInt32(ref_blocks[idx])
+    kv_block_ref.to_device()
     lookup_table.to_device()
 
-    comptime ContinuousCollection = ContinuousBatchingKVCacheCollection[
-        dtype, kv_params, MutAnyOrigin, ImmAnyOrigin, ImmAnyOrigin
+    comptime RefCollection = PagedKVCacheCollection[
+        dtype,
+        kv_params,
+        ref_page_size,
+        MutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
+        MutAnyOrigin,
     ]
     var cache_lengths_device = (
         cache_lengths_managed.device_tensor().as_imm().as_unsafe_any_origin()
     )
-    var kv_collection_continuous_device = ContinuousCollection(
-        kv_block_continuous.device_tensor().as_unsafe_any_origin(),
+    var kv_collection_ref_device = RefCollection(
+        kv_block_ref.device_tensor().as_unsafe_any_origin(),
         cache_lengths_device,
         lookup_table.device_tensor().as_imm().as_unsafe_any_origin(),
         UInt32(max_prompt_length),
@@ -245,7 +259,7 @@ def _run_ragged_at[
     var page_pos = 0
     for bs in range(batch_size):
         var seq_len = cache_lengths[bs] + valid_lengths[bs]
-        var continuous_idx = Int(lookup_table_host[bs])
+        var ref_idx = Int(lookup_table_host[bs, 0])
 
         for block_idx in range(0, ceildiv(seq_len, page_size)):
             var randval = paged_blocks[page_pos]
@@ -271,34 +285,34 @@ def _run_ragged_at[
                     * kv_block_paged_shape[4]
                     * kv_block_paged_shape[5]
                 )
-                var continuous_offset = (
-                    continuous_idx
-                    * kv_block_continuous_shape[1]
-                    * kv_block_continuous_shape[2]
-                    * kv_block_continuous_shape[3]
-                    * kv_block_continuous_shape[4]
-                    * kv_block_continuous_shape[5]
+                var ref_offset = (
+                    ref_idx
+                    * kv_block_ref_shape[1]
+                    * kv_block_ref_shape[2]
+                    * kv_block_ref_shape[3]
+                    * kv_block_ref_shape[4]
+                    * kv_block_ref_shape[5]
                     + kv_idx
-                    * kv_block_continuous_shape[2]
-                    * kv_block_continuous_shape[3]
-                    * kv_block_continuous_shape[4]
-                    * kv_block_continuous_shape[5]
+                    * kv_block_ref_shape[2]
+                    * kv_block_ref_shape[3]
+                    * kv_block_ref_shape[4]
+                    * kv_block_ref_shape[5]
                     + layer_idx
-                    * kv_block_continuous_shape[3]
-                    * kv_block_continuous_shape[4]
-                    * kv_block_continuous_shape[5]
+                    * kv_block_ref_shape[3]
+                    * kv_block_ref_shape[4]
+                    * kv_block_ref_shape[5]
                     + block_idx
                     * page_size
-                    * kv_block_continuous_shape[4]
-                    * kv_block_continuous_shape[5]
+                    * kv_block_ref_shape[4]
+                    * kv_block_ref_shape[5]
                 )
                 var n_cpy = block_sz * kv_params.num_heads * kv_params.head_size
                 unsafe_memcpy(
                     dest=kv_block_paged_tensor.unsafe_ptr().unsafe_offset(
                         paged_offset
                     ),
-                    src=kv_block_continuous_tensor.unsafe_ptr().unsafe_offset(
-                        continuous_offset
+                    src=kv_block_ref_tensor.unsafe_ptr().unsafe_offset(
+                        ref_offset
                     ),
                     count=n_cpy,
                 )
@@ -336,16 +350,15 @@ def _run_ragged_at[
     var ref_output_lt = ref_output.device_tensor()
     var test_output_lt = test_output.device_tensor()
 
-    # Continuous-KV ragged path. On AMD CDNA + BF16 + depth in {64,128}
-    # + any MHAMask + not-sink + seq_len>=4096 this routes through the
-    # ragged prefill gate in `flash_attention_dispatch`
-    # (k_t.page_size == 0 branch).
+    # Reference ragged path, one page per sequence. On AMD CDNA + BF16 +
+    # depth in {64,128} + any MHAMask + not-sink + seq_len>=4096 this routes
+    # through the ragged prefill gate in `flash_attention_dispatch`.
     #
     # `pass_kv_input_row_offsets=True` routes through the Phase-10
     # cross_attention branch of the dispatcher; the offsets are
     # equal to `input_row_offsets`, so the kernel arrives at the
     # same `num_keys` as the self-attention path. Output must
-    # match the paged-vs-continuous reference under the same
+    # match the one-page reference under the same
     # tolerance.
     #
     # The `kv_input_row_offsets` dispatcher contract is an immutable 1-D
@@ -375,8 +388,8 @@ def _run_ragged_at[
         flash_attention[ragged=True, sink=True](
             ref_output_lt,
             q_ragged_lt,
-            kv_collection_continuous_device.get_key_cache(layer_idx),
-            kv_collection_continuous_device.get_value_cache(layer_idx),
+            kv_collection_ref_device.get_key_cache(layer_idx),
+            kv_collection_ref_device.get_value_cache(layer_idx),
             mask,
             input_row_offsets_dt,
             rsqrt(Float32(kv_params.head_size)),
@@ -387,8 +400,8 @@ def _run_ragged_at[
         flash_attention[ragged=True](
             ref_output_lt,
             q_ragged_lt,
-            kv_collection_continuous_device.get_key_cache(layer_idx),
-            kv_collection_continuous_device.get_value_cache(layer_idx),
+            kv_collection_ref_device.get_key_cache(layer_idx),
+            kv_collection_ref_device.get_value_cache(layer_idx),
             mask,
             input_row_offsets_dt,
             rsqrt(Float32(kv_params.head_size)),
@@ -399,15 +412,15 @@ def _run_ragged_at[
         flash_attention[ragged=True](
             ref_output_lt,
             q_ragged_lt,
-            kv_collection_continuous_device.get_key_cache(layer_idx),
-            kv_collection_continuous_device.get_value_cache(layer_idx),
+            kv_collection_ref_device.get_key_cache(layer_idx),
+            kv_collection_ref_device.get_value_cache(layer_idx),
             mask,
             input_row_offsets_dt,
             rsqrt(Float32(kv_params.head_size)),
             ctx,
         )
 
-    # Paged-KV ragged path. Same gate, page_size>=64 branch.
+    # 256-row page path. Same gate.
     comptime if pass_sink:
         flash_attention[ragged=True, sink=True](
             test_output_lt,
@@ -497,7 +510,7 @@ def _run_ragged_at[
             ctx,
         )
 
-    assert_no_nan_inf(ref_output, "ref_output_continuous")
+    assert_no_nan_inf(ref_output, "ref_output_one_page")
     assert_no_nan_inf(test_output, "test_output_paged")
 
     var ref_out = ref_output.host_tensor()
@@ -510,12 +523,13 @@ def _run_ragged_at[
             for h in range(num_q_heads):
                 for hd in range(kv_params.head_size):
                     try:
-                        # Paged-vs-continuous tolerance: 2e-2 accommodates
-                        # BF16 accumulation-order differences over the
-                        # longer multi-seq shapes (seq_len up to ~5K vs
-                        # the upstream test's ~1K). Both paths exercise
-                        # the same kernel; this is a self-consistency
-                        # check, not an independent correctness reference.
+                        # Page-size self-consistency tolerance: 2e-2
+                        # accommodates BF16 accumulation-order differences
+                        # over the longer multi-seq shapes (seq_len up to
+                        # ~5K vs the upstream test's ~1K). Both paths
+                        # exercise the same kernel; this is a
+                        # self-consistency check, not an independent
+                        # correctness reference.
                         assert_almost_equal(
                             ref_out[ragged_offset + s, h, hd],
                             test_out[ragged_offset + s, h, hd],
@@ -689,7 +703,7 @@ def main() raises:
         # `mha_prefill_v2_ragged[cross_attention=True]` launcher.
         # Because the kv-side offsets match the Q-side, `num_keys`
         # derives identically to the self-attention path and the
-        # output must match the paged-vs-continuous reference at
+        # output must match the one-page reference at
         # the same tolerance (2e-2) used by the other cases.
         print(
             (
@@ -720,7 +734,7 @@ def main() raises:
         # `comptime if sink:` init seeds `max_vec / max_vec_prev` to
         # `log2e * sink_weight[head_idx]` and `norm_vec = 1` —
         # equivalent to a virtual sink token contributing to the
-        # softmax denominator. Paged-vs-continuous self-consistency
+        # softmax denominator. Page-size self-consistency
         # catches regressions in the seeded init.
         print(
             (

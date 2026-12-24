@@ -20,6 +20,7 @@
 ///     MOCK_VERSION_MAJOR and MOCK_VERSION_MINOR name
 ///   - status_message returns standard strings for all predefined codes
 ///   - no device pair is peer-accessible; enabling peer access is refused
+///   - every peer property is 0
 ///   - trace capture is refused
 ///   - memory alloc returns malloc'd blocks; free calls free()
 ///   - queue/event/bundle/function operations succeed silently
@@ -27,6 +28,11 @@
 ///     M_DRIVER_STATUS_UNSUPPORTED
 ///   - MOCK_MAX_CONTEXTS_PER_DEVICE caps the live contexts on each device and
 ///     reports the cap as `max_contexts_per_device`
+///   - MOCK_RUNTIME_SUBALLOCATION=1 reports `runtime_suballocation` and an
+///     `allocation_alignment` of 256 bytes, or of MOCK_ALLOCATION_ALIGNMENT
+///     when that is set (=none leaves the alignment out); =0 reports
+///     `runtime_suballocation` as 0; =error refuses both with
+///     M_DRIVER_STATUS_UNKNOWN_ERROR
 
 #include "HAL/M_driver_api.h"
 
@@ -369,6 +375,26 @@ M_driver_status_t M_driver_device_property(M_driver_device_t device,
     *(int64_t *)value = max_contexts;
     return M_DRIVER_STATUS_SUCCESS;
   }
+  const char *suballocation = getenv("MOCK_RUNTIME_SUBALLOCATION");
+  const bool is_suballocation =
+      strcmp(property_name, M_DRIVER_DEVICE_PROPERTY_RUNTIME_SUBALLOCATION) ==
+      0;
+  const bool is_alignment =
+      strcmp(property_name, M_DRIVER_DEVICE_PROPERTY_ALLOCATION_ALIGNMENT) == 0;
+  if (suballocation && (is_suballocation || is_alignment)) {
+    if (strcmp(suballocation, "error") == 0)
+      return M_DRIVER_STATUS_UNKNOWN_ERROR;
+    const bool on = strcmp(suballocation, "1") == 0;
+    if (is_suballocation) {
+      *(int64_t *)value = on ? 1 : 0;
+      return M_DRIVER_STATUS_SUCCESS;
+    }
+    const char *alignment = getenv("MOCK_ALLOCATION_ALIGNMENT");
+    if (on && !(alignment && strcmp(alignment, "none") == 0)) {
+      *(uint64_t *)value = alignment ? strtoull(alignment, NULL, 10) : 256;
+      return M_DRIVER_STATUS_SUCCESS;
+    }
+  }
   // Opt-in, so tests that expect no arch from the mock keep getting none.
   const char *arch = getenv("MOCK_DEVICE_ARCH");
   if (arch && strcmp(property_name, M_DRIVER_DEVICE_PROPERTY_ARCH) == 0 &&
@@ -404,6 +430,23 @@ M_driver_status_t M_driver_device_can_access_peer(M_driver_device_t device,
   if (!out_can_access)
     return M_DRIVER_STATUS_INVALID_ARG;
   *out_can_access = false;
+  return M_DRIVER_STATUS_SUCCESS;
+}
+
+M_DRIVER_API_EXPORT
+M_driver_status_t M_driver_device_peer_property(M_driver_device_t device,
+                                                M_driver_device_t peer,
+                                                const char *property_name,
+                                                int64_t *value) {
+  mock_maybe_stall(__func__);
+  if (!device || !peer)
+    return M_DRIVER_STATUS_BAD_DEVICE;
+  if (!property_name || !value || device == peer)
+    return M_DRIVER_STATUS_INVALID_ARG;
+  if (strcmp(property_name, M_DRIVER_PEER_PROPERTY_ACCESS) != 0 &&
+      strcmp(property_name, M_DRIVER_PEER_PROPERTY_NATIVE_ATOMICS) != 0)
+    return M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME;
+  *value = 0;
   return M_DRIVER_STATUS_SUCCESS;
 }
 

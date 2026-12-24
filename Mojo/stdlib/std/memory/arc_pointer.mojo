@@ -53,7 +53,7 @@ struct _ArcPointerInner[T: AnyType](
 
     @doc_hidden
     def __init__(out self):
-        """Create an instance with strong=1, weak=1 and an uninitialized
+        """Creates an instance with strong=1, weak=1 and an uninitialized
         payload, which the caller must initialize.
 
         The weak counter starts at 1 to represent the implicit weak
@@ -100,7 +100,7 @@ struct _ArcPointerInner[T: AnyType](
         return True
 
     def try_add_strong(mut self) -> Bool:
-        """Increment the strong refcount only if it is not already zero.
+        """Increments the strong refcount only if it is not already zero.
 
         Used by `WeakPointer.try_upgrade` to refuse resurrecting a destroyed payload.
         """
@@ -116,7 +116,7 @@ struct _ArcPointerInner[T: AnyType](
         return False
 
     def strong_count(self) -> UInt64:
-        """Return the current strong refcount."""
+        """Returns the current strong refcount."""
         return self.strong.load[ordering=.relaxed]()
 
     def add_weak(mut self):
@@ -132,7 +132,7 @@ struct _ArcPointerInner[T: AnyType](
         return True
 
     def weak_count_with_implicit(self) -> UInt64:
-        """Return the raw weak counter, including the implicit +1 held
+        """Returns the raw weak counter, including the implicit +1 held
         collectively by all strong references."""
         return self.weak.load[ordering=.relaxed]()
 
@@ -142,7 +142,7 @@ struct _ArcPointerInner[T: AnyType](
         self.payload.unsafe_ptr().unsafe_deinit_pointee_with(deinit_func)
 
     def payload_ref(ref self) -> ref[self.payload] Self.T:
-        """Return a reference to the (assumed-initialized) payload."""
+        """Returns a reference to the (assumed-initialized) payload."""
         return self.payload.unsafe_assume_init()
 
 
@@ -202,8 +202,8 @@ struct ArcPointer[T: AnyType](
     comptime WeakPointer = WeakPointer[Self.T]
     """Convenience alias: `WeakPointer[T]` for this `ArcPointer[T]`."""
 
-    comptime _inner_type = _ArcPointerInner[Self.T]
-    var _inner: Pointer[Self._inner_type, MutUntrackedOrigin]
+    comptime _InnerType = _ArcPointerInner[Self.T]
+    var _inner: Pointer[Self._InnerType, MutUnsafeUntrackedOrigin]
 
     def __init__(
         out self, var value: Self.T
@@ -218,7 +218,7 @@ struct ArcPointer[T: AnyType](
         self._inner[].payload.unsafe_write(value^)
 
     def __init__(out self, *, var init_with: Some[def() -> Self.T]):
-        """Construct a new thread-safe, reference-counted smart pointer
+        """Constructs a new thread-safe, reference-counted smart pointer
         holding the value returned by `init_with`.
 
         The value is constructed directly into heap memory managed by the new
@@ -245,22 +245,24 @@ struct ArcPointer[T: AnyType](
         self._inner[].payload.unsafe_write(init_with=init_with^)
 
     @staticmethod
-    def _alloc_inner() -> Pointer[Self._inner_type, MutUntrackedOrigin]:
+    def _alloc_inner() -> Pointer[Self._InnerType, MutUnsafeUntrackedOrigin]:
         """Allocates a control block whose payload the caller must initialize.
 
         Returns:
             A pointer to the new control block, with both refcounts at 1.
         """
-        var inner = alloc(Layout[Self._inner_type].single()).unsafe_leak()
+        var inner = alloc(Layout[Self._InnerType].single()).unsafe_leak()
         inner.unsafe_write(
-            init_with=lambda () -> Self._inner_type: Self._inner_type()
+            init_with=lambda () -> Self._InnerType: Self._InnerType()
         )
         return inner
 
     def __init__(
         out self,
         *,
-        unsafe_from_raw_pointer: Pointer[Self._inner_type, MutUntrackedOrigin],
+        unsafe_from_raw_pointer: Pointer[
+            Self._InnerType, MutUnsafeUntrackedOrigin
+        ],
     ):
         """Constructs an `ArcPointer` from a raw pointer.
 
@@ -289,7 +291,7 @@ struct ArcPointer[T: AnyType](
         self._inner = unsafe_from_raw_pointer
 
     def __init__(out self, *, copy: Self):
-        """Copy an existing reference. Increment the refcount to the object.
+        """Copies an existing reference. Increments the refcount to the object.
 
         Args:
             copy: The existing reference.
@@ -302,7 +304,7 @@ struct ArcPointer[T: AnyType](
     def __init__(
         out self,
         *,
-        _inner: Pointer[Self._inner_type, MutUntrackedOrigin],
+        _inner: Pointer[Self._InnerType, MutUnsafeUntrackedOrigin],
     ):
         """Internal: construct from an already-incremented inner pointer.
 
@@ -314,7 +316,7 @@ struct ArcPointer[T: AnyType](
 
     @inline(.never)
     def __deinit__(deinit self) where conforms_to(Self.T, Deinitable):
-        """Delete the smart pointer.
+        """Deletes the smart pointer.
 
         Decrement the reference count for the stored value. If there are no more
         references, delete the object and free its memory.
@@ -437,8 +439,8 @@ struct ArcPointer[T: AnyType](
         # is from a strong and there _must_ be exactly one implicit.
         return self._inner[].weak_count_with_implicit() - 1
 
-    def unsafe_take_allocation(deinit self) -> Allocation[Self._inner_type]:
-        """Consume this `ArcPointer`, returning the owning handle to its allocation.
+    def unsafe_take_allocation(deinit self) -> Allocation[Self._InnerType]:
+        """Consumes this `ArcPointer`, returning the owning handle to its allocation.
 
         Returns:
             The `Allocation` that owns the reference-counted control block
@@ -452,7 +454,7 @@ struct ArcPointer[T: AnyType](
         restores the `ArcPointer` and its reference-counting bookkeeping.
         """
         return ThinAllocation(unsafe_owned_ptr=self._inner).unsafe_with_layout(
-            Layout[Self._inner_type].single()
+            Layout[Self._InnerType].single()
         )
 
     def __is__(self, rhs: Self) -> Bool:
@@ -486,7 +488,7 @@ struct ArcPointer[T: AnyType](
     def __hash__[
         H: Hasher
     ](self, mut hasher: H) where conforms_to(Self.T, Hashable):
-        """Hash the managed value.
+        """Hashes the managed value.
 
         Delegates to the underlying value's `__hash__` method, so two
         `ArcPointer` instances holding equal values produce the same hash.
@@ -516,7 +518,7 @@ struct ArcPointer[T: AnyType](
     def write_repr_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.T, Writable):
-        """Write the string representation of the `ArcPointer`.
+        """Writes the string representation of the `ArcPointer`.
 
         Args:
             writer: The object to write to.
@@ -552,19 +554,19 @@ struct WeakPointer[T: AnyType](ImplicitlyCopyable, RegisterPassable):
         T: The type of the stored value.
     """
 
-    comptime _inner_type = _ArcPointerInner[Self.T]
-    comptime _inner_ptr_type = Pointer[Self._inner_type, MutUntrackedOrigin]
-    var _inner: Optional[Self._inner_ptr_type]
+    comptime _InnerType = _ArcPointerInner[Self.T]
+    comptime _InnerPtrType = Pointer[Self._InnerType, MutUnsafeUntrackedOrigin]
+    var _inner: Optional[Self._InnerPtrType]
 
     def __init__(
         out self,
     ):
         """
-        Create a null WeakPointer, with _no_ inner.
+        Creates a null WeakPointer, with _no_ inner.
         This can be used for transient construction states for
         self-referential structures.
         """
-        self._inner = Optional[Self._inner_ptr_type]()
+        self._inner = Optional[Self._InnerPtrType]()
 
     def __init__(
         out self,
@@ -586,7 +588,7 @@ struct WeakPointer[T: AnyType](ImplicitlyCopyable, RegisterPassable):
     def __init__(
         out self,
         *,
-        _inner: Self._inner_ptr_type,
+        _inner: Self._InnerPtrType,
     ):
         """Internal: construct from an already-incremented inner pointer.
 

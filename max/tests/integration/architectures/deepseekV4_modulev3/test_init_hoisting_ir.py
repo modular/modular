@@ -47,6 +47,7 @@ set_virtual_device_count(2)
 from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef
+from max.nn.outputs import LogitRows
 from max.nn.quant_config import QuantConfig
 from max.pipelines.architectures.deepseekV4_modulev3.model_config import (
     DeepseekV4Config,
@@ -68,7 +69,7 @@ from max.pipelines.lib.module_registration import (
 from max.tensor import default_device
 from max.tensor.sharding import DeviceMesh
 from test_common.mef_callables import mef_callable_bodies
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 NUM_DEVICES = 2
 # Two layers keep every rules-path op kind live: the attention and expert
@@ -89,9 +90,9 @@ _QUANT_CONFIG = QuantConfig.blockscaled_fp8(
 )
 
 
-def _hf_config() -> PretrainedConfig:
+def _hf_config() -> PreTrainedConfig:
     """The fixture's shape: 2 layers, 64 experts, full widths."""
-    return PretrainedConfig(
+    return PreTrainedConfig(
         vocab_size=129280,
         hidden_size=_HIDDEN,
         num_hidden_layers=_LAYERS,
@@ -132,7 +133,7 @@ def _hf_config() -> PretrainedConfig:
     )
 
 
-def _config(hf: PretrainedConfig, devices: list[DeviceRef]) -> DeepseekV4Config:
+def _config(hf: PreTrainedConfig, devices: list[DeviceRef]) -> DeepseekV4Config:
     kv_params = DeepseekV4Config.construct_kv_params(
         hf,
         _pipeline_config(),
@@ -201,10 +202,13 @@ def test_the_weight_stacks_and_casts_run_in_init(tmp_path: Path) -> None:
             zeros[key] = Buffer.zeros(list(shape), parameter.dtype)
         weights[name] = zeros[key]
 
-    staged, registry = _DecoderGraph(decoder).stage(
+    staged, registry = _DecoderGraph(
+        decoder, derived_rows=LogitRows.LAST
+    ).stage(
         decoder_input_types(
             config.kv_params,
             config.devices[0],
+            derived_rows=LogitRows.LAST,
             input_layout=RegisteredDeepseekV4Decoder.input_layout,
         ),
         weights=weights,

@@ -17,8 +17,15 @@ splits, coordinating per-split workspace reductions and lock-based
 synchronization across CTAs that contribute to the same output tile.
 """
 
-from .tile_scheduler import TileScheduler as B200TileScheduler
-from .tile_scheduler import WorkInfo as B200WorkInfo
+from .tile_scheduler import (
+    CLCScheduler,
+    CLCWorkInfo,
+    SchedulerWorkIterator,
+    TileScheduler as B200TileScheduler,
+    WaitAndAdvanceContext,
+    WorkInfo as B200WorkInfo,
+    WorkIterator,
+)
 from linalg.matmul.gpu.tile_scheduler import RasterOrder
 from layout import (
     Coord,
@@ -51,7 +58,7 @@ from .tmem import TmemAddress, TmemTensor
 
 
 @fieldwise_init
-struct WorkInfo(TrivialRegisterPassable, Writable):
+struct WorkInfo(CLCWorkInfo, Writable):
     """Describes a unit of split-K work for a single output tile.
 
     Holds the output-tile coordinates (m, n), the starting K index and
@@ -104,241 +111,6 @@ struct WorkInfo(TrivialRegisterPassable, Writable):
         )
 
 
-struct WaitAndAdvanceContextSplitK[
-    work_origin: MutOrigin,
-](TrivialRegisterPassable):
-    """Context for waiting on CLC barrier and advancing work iterator (Split-K).
-
-    Encapsulates the CLC response barrier synchronization:
-    - Construction: Waits for CLC response, fetches next work
-    - __enter__: Returns current work_info for processing
-    - __exit__: Assigns fetched work as current
-
-    Parameters:
-        work_origin: Memory origin of the work info pointer (inferred).
-    """
-
-    var work_info_ptr: Pointer[WorkInfo, Self.work_origin]
-    var next_work: WorkInfo
-
-    @inline(.always)
-    def __init__(
-        out self,
-        work_info_ptr: Pointer[WorkInfo, Self.work_origin],
-        next_work: WorkInfo,
-    ):
-        self.work_info_ptr = work_info_ptr
-        self.next_work = next_work
-
-    @inline(.always)
-    def __enter__(self) -> WorkInfo:
-        return self.work_info_ptr[]
-
-    @inline(.always)
-    def __exit__(mut self):
-        self.work_info_ptr[] = self.next_work
-
-
-# =============================================================================
-# WorkIteratorSplitK - Per-warp iterator encapsulating scheduler + pipeline state
-# =============================================================================
-
-
-struct WorkIteratorSplitK[
-    num_stages: Int,
-    reduction_tile_shape: Tuple[Int, Int, Int],
-    cluster_shape: Coord[Int, Int, Int],
-    rasterize_order: RasterOrder,
-    block_swizzle_size: Int,
-    num_split_k: Int,
-](Copyable, Iterable, Iterator, RegisterPassable):
-    """Per-warp work iterator for split-K using __next__-style iteration.
-
-    Usage:
-        var work_iter = scheduler.work_iterator()
-        for current in work_iter:
-            scheduler.throttle_signal(ctx.is_first_cta_in_cluster)
-            do_work(current)
-
-    Parameters:
-        num_stages: Number of CLC pipeline stages for work distribution.
-        reduction_tile_shape: The `(BM, MMA_N, BK)` per-block reduction tile
-            shape used for the split-K workspace layout.
-        cluster_shape: Cluster tile counts as `(m, n, k)`.
-        rasterize_order: Order CLC rasterizes tiles across the cluster grid.
-        block_swizzle_size: Block swizzle factor for tile remapping, one of
-            0, 1, 2, 4, or 8.
-        num_split_k: Number of splits the K dimension is partitioned into.
-    """
-
-    comptime Element = WorkInfo
-
-    comptime SchedulerType = TileScheduler[
-        Self.num_stages,
-        Self.reduction_tile_shape,
-        Self.cluster_shape,
-        Self.rasterize_order,
-        Self.block_swizzle_size,
-        Self.num_split_k,
-    ]
-
-    var scheduler: Self.SchedulerType
-    var work_info: WorkInfo
-    var consumer_state: PipelineState[Self.num_stages]
-    var needs_fetch: Bool
-
-    comptime IteratorType[
-        iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
-    ]: Iterator = Self
-
-    @inline(.always)
-    def __init__(out self, scheduler: Self.SchedulerType, work_info: WorkInfo):
-        """Create work iterator with initial work_info.
-
-        Args:
-            scheduler: The split-K tile scheduler owning the CLC state.
-            work_info: Initial work descriptor for the first output tile.
-        """
-        self.scheduler = scheduler
-        self.work_info = work_info
-        self.consumer_state = PipelineState[Self.num_stages]()
-        self.needs_fetch = False
-
-    @inline(.always)
-    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        return self.copy()
-
-    @inline(.always)
-    def __next__(mut self) raises StopIteration -> WorkInfo:
-        """Return current work item, deferring fetch to next call.
-
-        Raises:
-            StopIteration: When there is no more work to process.
-        """
-        if self.needs_fetch:
-            self.work_info = self.scheduler.fetch_next_work(
-                self.work_info, self.consumer_state
-            )
-            self.consumer_state.step()
-        if not self.work_info.is_valid():
-            raise StopIteration()
-        self.needs_fetch = True
-        return self.work_info
-
-
-# =============================================================================
-# SchedulerWorkIteratorSplitK - For Scheduler warp (split-K variant)
-# =============================================================================
-
-
-struct SchedulerWorkIteratorSplitK[
-    num_stages: Int,
-    reduction_tile_shape: Tuple[Int, Int, Int],
-    cluster_shape: Coord[Int, Int, Int],
-    rasterize_order: RasterOrder,
-    block_swizzle_size: Int,
-    num_split_k: Int,
-](Copyable, Iterable, Iterator, RegisterPassable):
-    """Work iterator for Scheduler warp (split-K) using __next__-style iteration.
-
-    Usage:
-        var sched_iter = scheduler.scheduler_iterator()
-        for _ in sched_iter:
-            sched_iter.signal_and_advance()
-        sched_iter.drain()
-
-    Parameters:
-        num_stages: Number of CLC pipeline stages for work distribution.
-        reduction_tile_shape: The `(BM, MMA_N, BK)` per-block reduction tile
-            shape used for the split-K workspace layout.
-        cluster_shape: Cluster tile counts as `(m, n, k)` (defaults to
-            `(1, 1, 1)`).
-        rasterize_order: Order CLC rasterizes tiles across the cluster
-            grid (defaults to `RasterOrder.AlongM`).
-        block_swizzle_size: Block swizzle factor for tile remapping, one
-            of 0, 1, 2, 4, or 8 (defaults to 8).
-        num_split_k: Number of splits the K dimension is partitioned into.
-    """
-
-    comptime Element = WorkInfo
-
-    comptime SchedulerType = TileScheduler[
-        Self.num_stages,
-        Self.reduction_tile_shape,
-        Self.cluster_shape,
-        Self.rasterize_order,
-        Self.block_swizzle_size,
-        Self.num_split_k,
-    ]
-    comptime ThrottlePipeline = Self.SchedulerType.ThrottlePipeline
-
-    var scheduler: Self.SchedulerType
-    var work_info: WorkInfo
-    var consumer_state: PipelineState[Self.num_stages]
-    var producer_state: PipelineState[Self.num_stages]
-    var throttle_pipeline: Self.ThrottlePipeline
-    var needs_fetch: Bool
-
-    comptime IteratorType[
-        iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
-    ]: Iterator = Self
-
-    @inline(.always)
-    def __init__(out self, scheduler: Self.SchedulerType, work_info: WorkInfo):
-        """Create scheduler iterator. Throttle pipeline from scheduler.
-
-        Args:
-            scheduler: The split-K tile scheduler owning the CLC state.
-            work_info: Initial work descriptor for the first output tile.
-        """
-        self.scheduler = scheduler
-        self.work_info = work_info
-        self.consumer_state = PipelineState[Self.num_stages]()
-        self.producer_state = PipelineState[Self.num_stages](0, 1, 0)
-        self.throttle_pipeline = scheduler.throttle_pipeline
-        self.needs_fetch = False
-
-    @inline(.always)
-    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        return self.copy()
-
-    @inline(.always)
-    def __next__(mut self) raises StopIteration -> WorkInfo:
-        """Return current work item, deferring fetch to next call.
-
-        Raises:
-            StopIteration: When there is no more work to process.
-        """
-        if self.needs_fetch:
-            self.work_info = self.scheduler.fetch_next_work(
-                self.work_info, self.consumer_state
-            )
-            self.consumer_state.step()
-        if not self.work_info.is_valid():
-            raise StopIteration()
-        self.needs_fetch = True
-        return self.work_info
-
-    @inline(.always)
-    def signal_and_advance(mut self):
-        """Signal CLC throttle consumer and advance to next work request."""
-        self.throttle_pipeline.consumer_signal_and_step()
-        self.producer_state = self.scheduler.advance_to_next_work(
-            self.producer_state
-        )
-
-    @inline(.always)
-    def drain(mut self):
-        """Drain all pending CLC requests before kernel exit."""
-
-        comptime for i in range(Self.num_stages):
-            # Split-K wraps underlying scheduler, so access via scheduler.scheduler
-            self.scheduler.scheduler.empty_mbar[
-                self.producer_state.index()
-            ].wait(self.producer_state.phase())
-            self.producer_state.step()
-
-
 struct TileScheduler[
     num_stages: Int,
     reduction_tile_shape: Tuple[Int, Int, Int],
@@ -346,7 +118,7 @@ struct TileScheduler[
     rasterize_order: RasterOrder = RasterOrder.AlongM,
     block_swizzle_size: Int = 8,
     num_split_k: Int = 1,
-](TrivialRegisterPassable):
+](CLCScheduler):
     """Tile scheduler that partitions the K dimension into multiple splits.
 
     Wraps the B200 tile scheduler and remaps its work info into split-K
@@ -379,6 +151,8 @@ struct TileScheduler[
     comptime BK = Self.reduction_tile_shape[2]
     comptime ROW_SIZE = Self.MMA_N if Self.BM == 128 else Self.MMA_N // 2
     comptime ThrottlePipeline = Self.UnderlyingScheduler.ThrottlePipeline
+    comptime num_clc_stages = Self.num_stages
+    comptime WorkInfoType = WorkInfo
 
     # Typed barrier array aliases (delegate to underlying scheduler)
     comptime ClcResponseArray = Self.UnderlyingScheduler.ClcResponseArray
@@ -498,6 +272,14 @@ struct TileScheduler[
             self.scheduler.fetch_next_work(underlying_workinfo, consumer_state)
         )
 
+    @inline(.always)
+    def clc_throttle_pipeline(self) -> Self.ThrottlePipeline:
+        return self.throttle_pipeline
+
+    @inline(.always)
+    def clc_empty_mbar(self) -> SMemPtr[SharedMemBarrier]:
+        return self.scheduler.empty_mbar
+
     # =========================================================================
     # CLC Throttle (Producer Side)
     # =========================================================================
@@ -523,7 +305,7 @@ struct TileScheduler[
         self,
         ref[work_origin] work_info: WorkInfo,
         mut consumer_state: PipelineState[Self.num_stages],
-    ) -> WaitAndAdvanceContextSplitK[work_origin]:
+    ) -> WaitAndAdvanceContext[WorkInfo, work_origin]:
         """Wait for next work from CLC and advance (Split-K).
 
         Encapsulates the CLC barrier wait (called on scheduler directly).
@@ -545,39 +327,25 @@ struct TileScheduler[
         """
         var next = self.fetch_next_work(work_info, consumer_state)
         consumer_state.step()
-        return WaitAndAdvanceContextSplitK(Pointer(to=work_info), next)
+        return WaitAndAdvanceContext(Pointer(to=work_info), next)
 
     @inline(.always)
     def work_iterator(
         self,
-    ) -> WorkIteratorSplitK[
-        Self.num_stages,
-        Self.reduction_tile_shape,
-        Self.cluster_shape,
-        Self.rasterize_order,
-        Self.block_swizzle_size,
-        Self.num_split_k,
-    ]:
+    ) -> WorkIterator[Self]:
         """Create a per-warp work iterator that owns work_info internally.
         Throttle pipeline is obtained from the scheduler.
         """
-        return WorkIteratorSplitK(self, self.initial_work_info())
+        return WorkIterator(self, self.initial_work_info())
 
     @inline(.always)
     def scheduler_iterator(
         self,
-    ) -> SchedulerWorkIteratorSplitK[
-        Self.num_stages,
-        Self.reduction_tile_shape,
-        Self.cluster_shape,
-        Self.rasterize_order,
-        Self.block_swizzle_size,
-        Self.num_split_k,
-    ]:
+    ) -> SchedulerWorkIterator[Self]:
         """Create iterator for Scheduler warp (owns work_info and both states).
         Throttle pipeline is obtained from the scheduler.
         """
-        return SchedulerWorkIteratorSplitK(self, self.initial_work_info())
+        return SchedulerWorkIterator(self, self.initial_work_info())
 
     @inline(.always)
     def is_last_split(self, work_tile_info: WorkInfo) -> Bool:
@@ -820,6 +588,38 @@ struct TileScheduler[
     ):
         """Stores this split's accumulator to its own workspace slot.
 
+        Parameters:
+            accum_type: Accumulator dtype.
+
+        Args:
+            tmem: TMEM address of the accumulator stage.
+            workspace: Base of the fp32 workspace.
+            epilogue_thread_idx: Thread index in the epilogue warpgroup.
+            work_info: The split's work tile.
+        """
+        Self.store_partial_slot_at(
+            tmem,
+            workspace,
+            epilogue_thread_idx,
+            Int(self.output_tile_index(work_info)),
+            Int(work_info.k_start // self.k_tiles_per_split),
+            Self.MMA_N,
+        )
+
+    @inline(.always)
+    @staticmethod
+    def store_partial_slot_at[
+        accum_type: DType
+    ](
+        tmem: TmemAddress,
+        workspace: MutPointer[Scalar[accum_type], MutAnyOrigin],
+        epilogue_thread_idx: Int,
+        tile: Int,
+        split: Int,
+        valid_cols: Int,
+    ):
+        """Stores this split's accumulator to its own workspace slot.
+
         Slot `tile * num_split_k + split` holds the BM x MMA_N fp32 tile in
         16-byte pieces, piece `q * BM + row` holding columns 4q .. 4q + 3 of
         the row, so a warp's 32 rows of one piece column are contiguous.
@@ -832,12 +632,13 @@ struct TileScheduler[
             workspace: Base of the fp32 workspace.
             epilogue_thread_idx: Thread index in the epilogue warpgroup,
                 which is the accumulator row it holds.
-            work_info: The split's work tile.
+            tile: The output tile's index.
+            split: The split's index.
+            valid_cols: Accumulator columns that reach the output; pieces
+                past them are neither stored nor reduced.
         """
         comptime assert Self.BM == 128, "one accumulator row per thread"
         comptime assert Self.MMA_N % 4 == 0, "rows store in 16-byte pieces"
-        var tile = Int(self.output_tile_index(work_info))
-        var split = Int(work_info.k_start // self.k_tiles_per_split)
         var row0 = (
             tile * Self.num_split_k + split
         ) * Self.BM * Self.MMA_N + 4 * epilogue_thread_idx
@@ -854,13 +655,14 @@ struct TileScheduler[
             ](tmem.addr + UInt32(c0))
             tcgen05_load_wait()
             comptime for q in range(CH // 4):
-                workspace.unsafe_offset(row0).unsafe_offset(
-                    4 * (c0 // 4 + q) * Self.BM
-                ).unsafe_store[alignment=16](
-                    SIMD[accum_type, 4](
-                        v[4 * q], v[4 * q + 1], v[4 * q + 2], v[4 * q + 3]
+                if 4 * (c0 // 4 + q) < valid_cols:
+                    workspace.unsafe_offset(row0).unsafe_offset(
+                        4 * (c0 // 4 + q) * Self.BM
+                    ).unsafe_store[alignment=16](
+                        SIMD[accum_type, 4](
+                            v[4 * q], v[4 * q + 1], v[4 * q + 2], v[4 * q + 3]
+                        )
                     )
-                )
 
     @inline(.always)
     def reduce_slice_to_output[
@@ -880,23 +682,14 @@ struct TileScheduler[
         shape: Tuple[UInt32, UInt32],
     ):
         """Publishes this split's slot, waits for the tile's other splits and
-        writes slice `split` of the summed tile to C.
-
-        The tile's 16-byte pieces are cut into `num_split_k` slices, one per
-        split. Every split sums its slice over all the tile's slots in split
-        order, so the output does not depend on which split finished first,
-        and the reduction is spread over the tile's CTAs. The tile's counter
-        word counts arrivals in its low half and finished readers in its
-        high half; the last reader resets it, so it is zero again for the
-        next launch on this tile.
+        writes slice `split` of the summed tile to C; see `reduce_slice_at`.
 
         Parameters:
             accum_type: Accumulator dtype (inferred).
             c_type: Output dtype (inferred).
-            transpose_c: Whether the kernel computes C transposed (swapped
-                A and B): accumulator rows are then output columns.
-            pieces_per_batch: Pieces per thread whose loads from every slot
-                are in flight together; bounds the registers held.
+            transpose_c: Whether the kernel computes C transposed.
+            pieces_per_batch: Pieces per thread whose loads are in flight
+                together.
 
         Args:
             workspace: Base of the fp32 workspace.
@@ -907,15 +700,105 @@ struct TileScheduler[
             work_info: The split's work tile.
             shape: The output's (rows, columns).
         """
+        Self.reduce_slice_at[
+            transpose_c=transpose_c, pieces_per_batch=pieces_per_batch
+        ](
+            workspace,
+            counters,
+            c,
+            c_row_stride,
+            epilogue_thread_idx,
+            Int(self.output_tile_index(work_info)),
+            Int(work_info.k_start // self.k_tiles_per_split),
+            Int(work_info.m),
+            Int(work_info.n),
+            shape,
+            Float32(1),
+            Self.MMA_N,
+        )
+
+    @inline(.always)
+    @staticmethod
+    def reduce_slice_at[
+        accum_type: DType,
+        c_type: DType,
+        //,
+        transpose_c: Bool,
+        pieces_per_batch: Int,
+        monotonic_counters: Bool = False,
+    ](
+        workspace: MutPointer[Scalar[accum_type], MutAnyOrigin],
+        counters: SplitKTileCounters,
+        c: MutPointer[Scalar[c_type], MutAnyOrigin],
+        c_row_stride: Int,
+        epilogue_thread_idx: Int,
+        tile: Int,
+        split: Int,
+        tile_m: Int,
+        tile_n: Int,
+        shape: Tuple[UInt32, UInt32],
+        alpha: Float32,
+        valid_cols: Int,
+    ):
+        """Publishes this split's slot, waits for the tile's other splits and
+        writes slice `split` of the summed tile to C.
+
+        The tile's 16-byte pieces are cut into `num_split_k` slices, one per
+        split. Every split sums its slice over all the tile's slots in split
+        order, so the output does not depend on which split finished first,
+        and the reduction is spread over the tile's CTAs. The tile's counter
+        word counts arrivals in its low half and finished readers in its
+        high half; the last reader resets it, so it is zero again for the
+        next launch on this tile.
+
+        With `monotonic_counters` a tile's counter only ever counts up, by
+        `num_split_k` per launch, and no split counts itself out: each split
+        waits for the next multiple of `num_split_k`, which holds because
+        every split of the previous launch finished before this launch's
+        epilogue starts (the caller waits on the predecessor grid first).
+        That drops the second atomic from the CTA's exit path.
+
+        Parameters:
+            accum_type: Accumulator dtype (inferred).
+            c_type: Output dtype (inferred).
+            transpose_c: Whether the kernel computes C transposed (swapped
+                A and B): accumulator rows are then output columns.
+            pieces_per_batch: Pieces per thread whose loads from every slot
+                are in flight together; bounds the registers held.
+            monotonic_counters: Whether the counters count up across launches
+                instead of being reset by the last reader.
+
+        Args:
+            workspace: Base of the fp32 workspace.
+            counters: The kernel's tile counters (`splitk_tile_counters`).
+            c: Base of the row-major output.
+            c_row_stride: Elements between consecutive rows of the output.
+            epilogue_thread_idx: Thread index in the epilogue warpgroup.
+            tile: The output tile's index.
+            split: The split's index.
+            tile_m: The tile's block row.
+            tile_n: The tile's block column.
+            shape: The output's (rows, columns).
+            alpha: Scale applied to the summed tile.
+            valid_cols: Accumulator columns the splits stored; the slices
+                cover only their pieces.
+        """
         comptime S = Self.num_split_k
         comptime pieces = Self.BM * Self.MMA_N // 4
         comptime per = ceildiv(pieces, S)
         comptime PT = ceildiv(per, WARPGROUP_SIZE)
         comptime RB = min(pieces_per_batch, PT)
         comptime NB = ceildiv(PT, RB)
-        var tile = Int(self.output_tile_index(work_info))
-        var split = Int(work_info.k_start // self.k_tiles_per_split)
         var count = counters.unsafe_offset(tile * SPLITK_COUNTER_STRIDE)
+
+        # The next multiple of S above the count: a split that already
+        # arrived may have added its one.
+        var target = UInt32(0)
+        comptime if monotonic_counters:
+            var base = Atomic[UInt32, scope="device"].load[ordering=.relaxed](
+                count
+            )
+            target = (base // UInt32(S) + 1) * UInt32(S)
 
         # Every thread's slot stores precede thread 0's release add.
         named_barrier[Int32(WARPGROUP_SIZE)](Int32(Self.PARALLEL_BARRIER_ID))
@@ -924,15 +807,25 @@ struct TileScheduler[
                 count, 1
             )
         var seen = Atomic[UInt32, scope="device"].load[ordering=.acquire](count)
-        while (seen & 0xFFFF) < UInt32(S):
-            seen = Atomic[UInt32, scope="device"].load[ordering=.acquire](count)
+        comptime if monotonic_counters:
+            while Int32(bitcast[DType.int32](seen - target)) < 0:
+                seen = Atomic[UInt32, scope="device"].load[ordering=.acquire](
+                    count
+                )
+        else:
+            while (seen & 0xFFFF) < UInt32(S):
+                seen = Atomic[UInt32, scope="device"].load[ordering=.acquire](
+                    count
+                )
 
-        var lo = min(split * per, pieces)
-        var hi = min(lo + per, pieces)
+        var live = Self.BM * ceildiv(valid_cols, 4)
+        var per_live = ceildiv(live, S)
+        var lo = min(split * per_live, live)
+        var hi = min(lo + per_live, live)
         var last = max(hi - 1, 0)
         var base = tile * S * Self.BM * Self.MMA_N
-        var row0 = Int(work_info.m) * Self.BM
-        var col0 = Int(work_info.n) * Self.MMA_N
+        var row0 = tile_m * Self.BM
+        var col0 = tile_n * Self.MMA_N
         var rows = Int(shape[0])
         var cols = Int(shape[1])
         comptime for jb in range(NB):
@@ -960,31 +853,35 @@ struct TileScheduler[
                         var sum = vals[uu]
                         comptime for k in range(1, S):
                             sum += vals[k * RB + uu]
+                        sum *= SIMD[accum_type, 4](alpha.cast[accum_type]())
                         var i = row0 + p % Self.BM
                         comptime for e in range(4):
                             var j = col0 + 4 * (p // Self.BM) + e
                             comptime if transpose_c:
                                 if j < rows and i < cols:
-                                    c[j * c_row_stride + i] = sum[e].cast[
-                                        c_type
-                                    ]()
+                                    c.unsafe_offset(
+                                        j * c_row_stride + i
+                                    )[] = sum[e].cast[c_type]()
                             else:
                                 if i < rows and j < cols:
-                                    c[i * c_row_stride + j] = sum[e].cast[
-                                        c_type
-                                    ]()
+                                    c.unsafe_offset(
+                                        i * c_row_stride + j
+                                    )[] = sum[e].cast[c_type]()
 
         # Every thread has read the slots before thread 0 counts this split
         # out; the last split out resets the word.
-        named_barrier[Int32(WARPGROUP_SIZE)](Int32(Self.PARALLEL_BARRIER_ID))
-        if epilogue_thread_idx == 0:
-            var old = Atomic[UInt32, scope="device"].fetch_add[
-                ordering=.acquire_release
-            ](count, 0x10000)
-            if (old >> 16) == UInt32(S - 1):
-                Atomic[UInt32, scope="device"].store[ordering=.relaxed](
-                    count, 0
-                )
+        comptime if not monotonic_counters:
+            named_barrier[Int32(WARPGROUP_SIZE)](
+                Int32(Self.PARALLEL_BARRIER_ID)
+            )
+            if epilogue_thread_idx == 0:
+                var old = Atomic[UInt32, scope="device"].fetch_add[
+                    ordering=.acquire_release
+                ](count, 0x10000)
+                if (old >> 16) == UInt32(S - 1):
+                    Atomic[UInt32, scope="device"].store[ordering=.relaxed](
+                        count, 0
+                    )
 
     @inline(.always)
     def reduction[
@@ -1117,7 +1014,7 @@ comptime SPLITK_SLOT_WORDS = SPLITK_TILE_COUNTERS * SPLITK_COUNTER_STRIDE
 """Words in one counter slot."""
 
 comptime SplitKTileCounters = MutPointer[
-    UInt32, MutUntrackedOrigin, address_space=AddressSpace.global
+    UInt32, MutUnsafeUntrackedOrigin, address_space=AddressSpace.global
 ]
 """Pointer to a kernel's tile counters (see `splitk_tile_counters`)."""
 
@@ -1143,6 +1040,39 @@ def splitk_tile_counters() -> SplitKTileCounters:
             name=_get_kgen_string["splitk_tile_counters"](),
             count=(SPLITK_COUNTER_SLOTS * SPLITK_SLOT_WORDS).__mlir_index__(),
             _type=SplitKTileCounters._mlir_kgen_pointer_type,
+            alignment=Int(128).__mlir_index__(),
+        ]()
+    }
+
+
+comptime SplitKPartials = MutPointer[
+    Float32, MutUnsafeUntrackedOrigin, address_space=AddressSpace.global
+]
+"""Pointer to a kernel's fp32 split-K partials (see `splitk_partials`)."""
+
+
+@inline(.always)
+def splitk_partials[words: Int]() -> SplitKPartials:
+    """Returns the calling kernel's fp32 partials for the split-K reduction.
+
+    Like the tile counters, the partials are a device global of the kernel's
+    module. A buffer allocated at the first launch would live in the graph
+    memory pool when that launch is recorded into a device graph, and a replay
+    of any other graph could hand the same memory to another buffer. Every
+    launch overwrites the words it reads, so they need no initialization.
+    Call it once per kernel.
+
+    Parameters:
+        words: Number of fp32 words to reserve.
+
+    Returns:
+        A pointer to `words` fp32 words.
+    """
+    return {
+        kgen_pointer = __mlir_op.`pop.global_alloc`[
+            name=_get_kgen_string["splitk_partials"](),
+            count=words.__mlir_index__(),
+            _type=SplitKPartials._mlir_kgen_pointer_type,
             alignment=Int(128).__mlir_index__(),
         ]()
     }

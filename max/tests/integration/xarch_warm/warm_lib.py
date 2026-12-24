@@ -39,6 +39,7 @@ from types import ModuleType
 
 from max.driver import Device
 from max.engine import InferenceSession, MefStore
+from max.support._host_cpu import process_cpu_count
 
 # How many (family, device) jobs run at once. Each job is a graph-compiler run
 # of its own that uses ~2.5 cores and ~2.5 GiB, so the default cap keeps a
@@ -52,7 +53,7 @@ def _max_workers() -> int:
     override = os.environ.get(_MAX_JOBS_ENV)
     if override:
         return max(1, int(override))
-    return max(1, min(os.cpu_count() or 1, _DEFAULT_MAX_JOBS))
+    return min(process_cpu_count(), _DEFAULT_MAX_JOBS)
 
 
 def _virtual_device_params() -> tuple[int, str, str, str]:

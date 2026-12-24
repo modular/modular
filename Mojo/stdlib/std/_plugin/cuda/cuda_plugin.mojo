@@ -111,7 +111,11 @@ def _printf_emit[
 @inline(.always)
 def _prefetch[
     address_space: AddressSpace
-](addr: Pointer[NoneType, ImmUntrackedOrigin, address_space=address_space]):
+](
+    addr: Pointer[
+        NoneType, ImmUnsafeUntrackedOrigin, address_space=address_space
+    ]
+):
     """Prefetches `addr` into the L2 cache."""
     # PTX `prefetch` takes a global, local, or generic address. Other address
     # spaces, such as shared memory, have no form, and dropping a hint keeps
@@ -130,7 +134,7 @@ def _prefetch[
 @inline(.always)
 def _prefetch_l2[
     asm: StaticString, constraints: StaticString
-](addr: Pointer[NoneType, ImmUntrackedOrigin, address_space=_]):
+](addr: Pointer[NoneType, ImmUnsafeUntrackedOrigin, address_space=_]):
     inlined_assembly[
         asm,
         NoneType,

@@ -50,21 +50,21 @@ comptime N = NUM_BLOCKS * BLOCK_SIZE
 comptime LARGE_SMEM_BYTES = 64 * 1024
 
 
-def produce(dst: MutPointer[Int32, MutUntrackedOrigin], value: Int32):
+def produce(dst: MutPointer[Int32, MutUnsafeUntrackedOrigin], value: Int32):
     # The previous iteration's `consume` reads `dst`, so wait for it.
     wait_on_dependent_grids()
     var i = Int(block_idx.x * BLOCK_SIZE + thread_idx.x)
-    dst[i] = value + Int32(i)
+    dst.unsafe_offset(i)[] = value + Int32(i)
     launch_dependent_grids()
 
 
 def consume(
-    dst: MutPointer[Int32, MutUntrackedOrigin],
-    src: MutPointer[Int32, MutUntrackedOrigin],
+    dst: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    src: MutPointer[Int32, MutUnsafeUntrackedOrigin],
 ):
     wait_on_dependent_grids()
     var i = Int(block_idx.x * BLOCK_SIZE + thread_idx.x)
-    dst[i] = 2 * src[i]
+    dst.unsafe_offset(i)[] = 2 * src.unsafe_offset(i)[]
     launch_dependent_grids()
 
 
@@ -73,8 +73,8 @@ def noop():
 
 
 def cluster_large_smem(
-    dst: MutPointer[Int32, MutUntrackedOrigin],
-    ranks: MutPointer[Int32, MutUntrackedOrigin],
+    dst: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    ranks: MutPointer[Int32, MutUnsafeUntrackedOrigin],
 ):
     comptime last = LARGE_SMEM_BYTES // size_of[Int32]() - BLOCK_SIZE
     wait_on_dependent_grids()
@@ -82,20 +82,22 @@ def cluster_large_smem(
         Int32, address_space=.shared, alignment=align_of[Int32]()
     ]()
     var t = Int(thread_idx.x)
-    smem[t] = Int32(t)
-    smem[last + t] = Int32(t)
+    smem.unsafe_offset(t)[] = Int32(t)
+    smem.unsafe_offset(last + t)[] = Int32(t)
     barrier()
-    dst[Int(block_idx.x) * BLOCK_SIZE + t] = smem[t] + smem[last + t]
+    dst.unsafe_offset(Int(block_idx.x) * BLOCK_SIZE + t)[] = (
+        smem.unsafe_offset(t)[] + smem.unsafe_offset(last + t)[]
+    )
     if t == 0:
-        ranks[Int(block_idx.x)] = Int32(block_rank_in_cluster())
+        ranks.unsafe_offset(Int(block_idx.x))[] = Int32(block_rank_in_cluster())
 
 
 def apply_closure[
     F: ImplicitlyCopyable & RegisterPassable & def(Int32) -> Int32
-](dst: MutPointer[Int32, MutUntrackedOrigin], f: F):
+](dst: MutPointer[Int32, MutUnsafeUntrackedOrigin], f: F):
     wait_on_dependent_grids()
     var i = Int(block_idx.x * BLOCK_SIZE + thread_idx.x)
-    dst[i] = f(Int32(i))
+    dst.unsafe_offset(i)[] = f(Int32(i))
 
 
 def test_execution_config_type() raises:

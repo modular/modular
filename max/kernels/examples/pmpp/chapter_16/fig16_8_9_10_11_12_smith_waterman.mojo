@@ -58,9 +58,9 @@ def max4(a: Int, b: Int, c: Int, d: Int) -> Int:
 
 
 def sw_kernel_square(
-    sw: MutPointer[Int32, MutUntrackedOrigin],
-    rea: ImmPointer[UInt8, ImmUntrackedOrigin],
-    ref_seq: ImmPointer[UInt8, ImmUntrackedOrigin],
+    sw: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    rea: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    ref_seq: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
     L_dev: Int32,
     d_dev: Int32,
     tile_width_dev: Int32,
@@ -109,27 +109,33 @@ def sw_kernel_square(
                 # load_n - load value from north (previous row)
                 var n: Int32
                 if r_tile == 0:
-                    n = sw[(r - 1) * L + q]
+                    n = sw.unsafe_offset((r - 1) * L + q)[]
                 else:
-                    n = swTile[(r_tile - 1) * tile_width + q_tile]
+                    n = swTile.unsafe_offset(
+                        (r_tile - 1) * tile_width + q_tile
+                    )[]
 
                 # load_w - load value from west (previous column)
                 var w: Int32
                 if q_tile == 0:
-                    w = sw[r * L + (q - 1)]
+                    w = sw.unsafe_offset(r * L + (q - 1))[]
                 else:
-                    w = swTile[r_tile * tile_width + (q_tile - 1)]
+                    w = swTile.unsafe_offset(
+                        r_tile * tile_width + (q_tile - 1)
+                    )[]
 
                 # load_nw - load value from northwest (diagonal)
                 var nw: Int32
                 if r_tile == 0 or q_tile == 0:
-                    nw = sw[(r - 1) * L + (q - 1)]
+                    nw = sw.unsafe_offset((r - 1) * L + (q - 1))[]
                 else:
-                    nw = swTile[(r_tile - 1) * tile_width + (q_tile - 1)]
+                    nw = swTile.unsafe_offset(
+                        (r_tile - 1) * tile_width + (q_tile - 1)
+                    )[]
 
                 # Similarity score
                 var subs_val: Int
-                if rea[r - 1] == ref_seq[q - 1]:
+                if rea.unsafe_offset(r - 1)[] == ref_seq.unsafe_offset(q - 1)[]:
                     subs_val = MATCH
                 else:
                     subs_val = MISMATCH
@@ -141,7 +147,9 @@ def sw_kernel_square(
                     Int(w) + DELETION,
                     Int(n) + INSERTION,
                 )
-                swTile[r_tile * tile_width + q_tile] = Int32(score)
+                swTile.unsafe_offset(r_tile * tile_width + q_tile)[] = Int32(
+                    score
+                )
 
             barrier()  # Thread block synchronization
 
@@ -150,7 +158,9 @@ def sw_kernel_square(
             var r = tile_width * tile_row + row + 1
             var q = tile_width * tile_col + thread_idx.x + 1
             if r < L and q < L:
-                sw[r * L + q] = swTile[row * tile_width + thread_idx.x]
+                sw.unsafe_offset(r * L + q)[] = swTile.unsafe_offset(
+                    row * tile_width + thread_idx.x
+                )[]
 
 
 # ========================== CPU REFERENCE ==========================
@@ -194,23 +204,23 @@ def cpu_smith_waterman(
     """
     # Initialize first row and column to 0
     for i in range(L):
-        sw[i] = 0  # First row
-        sw[i * L] = 0  # First column
+        sw.unsafe_offset(i)[] = 0  # First row
+        sw.unsafe_offset(i * L)[] = 0  # First column
 
     # Fill the scoring matrix
     for r in range(1, L):
         for q in range(1, L):
-            var nw = sw[(r - 1) * L + (q - 1)]
-            var n = sw[(r - 1) * L + q]
-            var w = sw[r * L + (q - 1)]
+            var nw = sw.unsafe_offset((r - 1) * L + (q - 1))[]
+            var n = sw.unsafe_offset((r - 1) * L + q)[]
+            var w = sw.unsafe_offset(r * L + (q - 1))[]
 
             var subs_val: Int
-            if rea[r - 1] == ref_seq[q - 1]:
+            if rea.unsafe_offset(r - 1)[] == ref_seq.unsafe_offset(q - 1)[]:
                 subs_val = MATCH
             else:
                 subs_val = MISMATCH
 
-            sw[r * L + q] = Int32(
+            sw.unsafe_offset(r * L + q)[] = Int32(
                 max4_host(
                     0, Int(nw) + subs_val, Int(w) + DELETION, Int(n) + INSERTION
                 )
@@ -242,13 +252,13 @@ def generate_random_sequence(
         # 'A' = 65, 'C' = 67, 'G' = 71, 'T' = 84
         match base_idx:
             case 0:
-                seq[i] = 65  # 'A'
+                seq.unsafe_offset(i)[] = 65  # 'A'
             case 1:
-                seq[i] = 67  # 'C'
+                seq.unsafe_offset(i)[] = 67  # 'C'
             case 2:
-                seq[i] = 71  # 'G'
+                seq.unsafe_offset(i)[] = 71  # 'G'
             case _:
-                seq[i] = 84  # 'T'
+                seq.unsafe_offset(i)[] = 84  # 'T'
     return seed
 
 
@@ -270,7 +280,7 @@ def print_matrix(
     for i in range(print_rows):
         var row_str = String("")
         for j in range(print_cols):
-            row_str += String(Int(matrix[i * cols + j])) + " "
+            row_str += String(Int(matrix.unsafe_offset(i * cols + j)[])) + " "
         if cols > 20:
             row_str += "..."
         print(row_str)
@@ -297,7 +307,7 @@ def print_sequence(
     var s = String("")
     var print_len = min(length, max_chars)
     for i in range(print_len):
-        s += chr(Int(seq[i]))
+        s += chr(Int(seq.unsafe_offset(i)[]))
     if length > max_chars:
         s += "..."
     return s

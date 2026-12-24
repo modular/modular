@@ -32,15 +32,7 @@ mojo_library(
         "//max:linalg",
         "//max:max_mojo",
         "//max:quantization",
-        "//max:shmem",
         "//max:structured_kernels",
         "@mojo//:std",
     ],
-)
-
-# Mach's engine-kv tests read these to pin its dispatch against the kernels.
-filegroup(
-    name = "sm100_attention_sources",
-    srcs = glob(["attention/gpu/nvidia/sm100/*.mojo"]),
-    visibility = ["//max/mach:__subpackages__"],
 )

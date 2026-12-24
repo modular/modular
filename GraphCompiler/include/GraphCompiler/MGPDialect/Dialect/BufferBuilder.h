@@ -97,14 +97,14 @@ public:
                        TypedValue<ContextType> context, ElementsAttr value);
 
   /// Returns an undefined, external constant with the given name.
-  /// The name is an SSA value of type !mgp.opaque<"mojo_string">.
-  Value bufferConstantExternal(OpBuilder &builder, Location loc,
-                               TypedValue<MLRT::MEF::ChainType> inChain,
-                               TypedValue<ContextType> context,
-                               TypedValue<MGP::OpaqueType> weightsRegistry,
-                               TypedValue<MGP::OpaqueType> name, uint64_t size,
-                               uint64_t align, bool hasAlias,
-                               bool isPlaceholder);
+  /// The name is an SSA value of type !mgp.string.
+  Value
+  bufferConstantExternal(OpBuilder &builder, Location loc,
+                         TypedValue<MLRT::MEF::ChainType> inChain,
+                         TypedValue<ContextType> context,
+                         TypedValue<MGP::WeightsRegistryType> weightsRegistry,
+                         TypedValue<MGP::StringType> name, uint64_t size,
+                         uint64_t align, bool hasAlias, bool isPlaceholder);
 
   /// Returns the buffer held by tensor.
   Value tensorExtractBuffer(OpBuilder &builder, Location loc, Value tensor);

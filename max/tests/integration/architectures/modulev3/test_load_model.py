@@ -33,10 +33,10 @@ from max.driver import (
 from max.engine import InferenceSession, Model
 from max.graph.weights import SafetensorWeights
 from max.nn import Module
-from max.pipelines.architectures.gemma4.weight_adapters import (
+from max.pipelines.architectures.gemma4_modulev3.model import Gemma4Model
+from max.pipelines.architectures.gemma4_modulev3.weight_adapters import (
     GEMMA4_WEIGHT_RULES,
 )
-from max.pipelines.architectures.gemma4_modulev3.model import Gemma4Model
 from max.pipelines.architectures.granite_modulev3 import granite_modulev3_arch
 from max.pipelines.architectures.llama3_modulev3.model import Llama3Model
 from max.pipelines.architectures.llama3_modulev3.weight_adapters import (
@@ -51,7 +51,7 @@ from test_common.load_model_helpers import (
     make_small_llama_config,
     make_zero_weights,
 )
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 @pytest.mark.parametrize(
@@ -76,10 +76,10 @@ def test_load_model(model_cls: type, repo_id: str) -> None:
     )
 
 
-def make_small_gemma4_config() -> PretrainedConfig:
+def make_small_gemma4_config() -> PreTrainedConfig:
     """Synthetic 6-layer gemma4 config: one full 5:1 sliding:full period."""
     layer_types = ["sliding_attention"] * 5 + ["full_attention"]
-    text_config = PretrainedConfig(
+    text_config = PreTrainedConfig(
         vocab_size=256,
         hidden_size=64,
         intermediate_size=128,
@@ -121,7 +121,7 @@ def make_small_gemma4_config() -> PretrainedConfig:
             },
         },
     )
-    hf_config = PretrainedConfig(
+    hf_config = PreTrainedConfig(
         text_config=text_config,
         vision_config={},  # non-None sentinel; unified model_type skips it
         # Read by make_pipeline_config_factory to size max_length.
@@ -134,7 +134,7 @@ def make_small_gemma4_config() -> PretrainedConfig:
     return hf_config
 
 
-def make_small_gemma4_vision_config() -> PretrainedConfig:
+def make_small_gemma4_vision_config() -> PreTrainedConfig:
     """Small gemma4 config WITH a vision tower (model_type ``gemma4``).
 
     ``Gemma4VisionConfig.initialize_from_config`` reads every field set here;
@@ -144,7 +144,7 @@ def make_small_gemma4_vision_config() -> PretrainedConfig:
     hf_config = make_small_gemma4_config()
     hf_config.model_type = "gemma4"
     hf_config.architectures = ["Gemma4ForConditionalGeneration"]
-    hf_config.vision_config = PretrainedConfig(
+    hf_config.vision_config = PreTrainedConfig(
         hidden_size=64,
         intermediate_size=128,
         num_hidden_layers=2,
@@ -165,7 +165,7 @@ def make_small_gemma4_vision_config() -> PretrainedConfig:
     return hf_config
 
 
-def make_small_gemma4_moe_config() -> PretrainedConfig:
+def make_small_gemma4_moe_config() -> PreTrainedConfig:
     """The small vision config with a 26B-A4B-style MoE block per layer."""
     hf_config = make_small_gemma4_vision_config()
     text_config = hf_config.text_config
@@ -177,7 +177,7 @@ def make_small_gemma4_moe_config() -> PretrainedConfig:
 
 
 def _gemma4_vision_zero_weights(
-    wm: dict[str, torch.Tensor], hf_config: PretrainedConfig
+    wm: dict[str, torch.Tensor], hf_config: PreTrainedConfig
 ) -> None:
     """Add checkpoint-shaped vision keys to ``wm``.
 
@@ -232,7 +232,7 @@ def _gemma4_vision_zero_weights(
 
 
 def _gemma4_language_zero_weights(
-    hf_config: PretrainedConfig,
+    hf_config: PreTrainedConfig,
 ) -> dict[str, torch.Tensor]:
     t = hf_config.text_config
 
@@ -311,12 +311,12 @@ def _as_safetensor_weights(wm: dict[str, torch.Tensor]) -> SafetensorWeights:
     )
 
 
-def make_gemma4_zero_weights(hf_config: PretrainedConfig) -> SafetensorWeights:
+def make_gemma4_zero_weights(hf_config: PreTrainedConfig) -> SafetensorWeights:
     return _as_safetensor_weights(_gemma4_language_zero_weights(hf_config))
 
 
 def make_gemma4_vision_zero_weights(
-    hf_config: PretrainedConfig,
+    hf_config: PreTrainedConfig,
 ) -> SafetensorWeights:
     wm = _gemma4_language_zero_weights(hf_config)
     _gemma4_vision_zero_weights(wm, hf_config)
@@ -340,7 +340,7 @@ def test_load_model_gemma4_modulev3() -> None:
 
 
 def _build_gemma4_model(
-    hf_config: PretrainedConfig,
+    hf_config: PreTrainedConfig,
     weights: SafetensorWeights,
     num_devices: int = 1,
 ) -> Gemma4Model:
@@ -391,7 +391,7 @@ def test_load_model_gemma4_modulev3_vision() -> None:
     ids=["dense", "moe"],
 )
 def test_gemma4_modulev3_entries_name_every_declared_weight(
-    make_config: Callable[[], PretrainedConfig],
+    make_config: Callable[[], PreTrainedConfig],
 ) -> None:
     """Each graph's entries name every weight its module declares.
 
@@ -428,7 +428,7 @@ def test_load_model_gemma4_modulev3_text_only_skips_vision() -> None:
     assert model.language_model is not None
 
 
-def make_small_gemma4_tp2_config() -> PretrainedConfig:
+def make_small_gemma4_tp2_config() -> PreTrainedConfig:
     """Small gemma4 vision config with TP=2-divisible head counts.
 
     The base small config's global KV head count (1) is not divisible by 2,

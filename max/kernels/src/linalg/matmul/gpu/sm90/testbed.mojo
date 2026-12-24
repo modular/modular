@@ -284,9 +284,9 @@ def test_matmul_sm90[
     comptime if has_compute_fn:
         for i in range(M):
             for j in range(N):
-                c_host_ref[i * N + j] = compute_fn[c_type, 1, alignment=1](
-                    (i, j), c_host_ref[i * N + j]
-                )
+                c_host_ref.unsafe_offset(i * N + j)[] = compute_fn[
+                    c_type, 1, alignment=1
+                ]((i, j), c_host_ref.unsafe_offset(i * N + j)[])
 
     comptime if case .some(threshold) = measure_threshold:
         assert_with_measure[relative_difference](

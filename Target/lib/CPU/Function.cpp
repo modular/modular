@@ -20,61 +20,59 @@
 #include "Common.h"
 #include "HAL/M_driver_bundle.h"
 #include "HAL/M_driver_function.h"
+#include "Target/lib/Support/Validate.h"
+
+using M::Target::checkArgs;
 
 M_driver_status_t M_driver_bundle_load(
-    [[maybe_unused]] M_driver_context_t context,
-    [[maybe_unused]] M_driver_static_bundle_t bundle,
+    M_driver_context_t context, M_driver_static_bundle_t bundle,
     [[maybe_unused]] M_driver_bundle_compilation_options_t opts,
-    [[maybe_unused]] M_driver_runtime_bundle_t *runtime_bundle) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
+    M_driver_runtime_bundle_t *runtime_bundle) {
+  if (M_driver_status_t status = checkArgs(context, bundle, runtime_bundle))
+    return status;
+  return M_DRIVER_STATUS_UNIMPLEMENTED;
+}
+
+M_driver_status_t M_driver_bundle_unload(M_driver_context_t context,
+                                         M_driver_runtime_bundle_t bundle) {
+  if (M_driver_status_t status = checkArgs(context, bundle))
+    return status;
   return M_DRIVER_STATUS_UNIMPLEMENTED;
 }
 
 M_driver_status_t
-M_driver_bundle_unload([[maybe_unused]] M_driver_context_t context,
-                       [[maybe_unused]] M_driver_runtime_bundle_t bundle) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  return M_DRIVER_STATUS_UNIMPLEMENTED;
-}
-
-M_driver_status_t
-M_driver_function_load([[maybe_unused]] M_driver_context_t context,
-                       [[maybe_unused]] M_driver_runtime_bundle_t bundle,
+M_driver_function_load(M_driver_context_t context,
+                       M_driver_runtime_bundle_t bundle,
                        [[maybe_unused]] const char *function_name,
                        [[maybe_unused]] uint64_t function_name_len,
-                       [[maybe_unused]] M_driver_function_t *function) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
+                       M_driver_function_t *function) {
+  if (M_driver_status_t status =
+          checkArgs(context, bundle, function_name, function))
+    return status;
   return M_DRIVER_STATUS_UNIMPLEMENTED;
 }
 
-M_driver_status_t
-M_driver_function_unload([[maybe_unused]] M_driver_context_t context,
-                         [[maybe_unused]] M_driver_function_t function) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
+M_driver_status_t M_driver_function_unload(M_driver_context_t context,
+                                           M_driver_function_t function) {
+  if (M_driver_status_t status = checkArgs(context, function))
+    return status;
   return M_DRIVER_STATUS_UNIMPLEMENTED;
 }
 
-M_driver_status_t
-M_driver_function_property([[maybe_unused]] M_driver_context_t context,
-                           [[maybe_unused]] M_driver_function_t function,
-                           const char *property_name, void *value) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (property_name == nullptr || value == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+M_driver_status_t M_driver_function_property(M_driver_context_t context,
+                                             M_driver_function_t function,
+                                             const char *property_name,
+                                             void *value) {
+  if (M_driver_status_t status =
+          checkArgs(context, function, property_name, value))
+    return status;
   return M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME;
 }
 
-M_driver_status_t
-M_driver_function_set_attribute([[maybe_unused]] M_driver_context_t context,
-                                [[maybe_unused]] M_driver_function_t function,
-                                [[maybe_unused]] int32_t attribute,
-                                [[maybe_unused]] int32_t value) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
+M_driver_status_t M_driver_function_set_attribute(
+    M_driver_context_t context, M_driver_function_t function,
+    [[maybe_unused]] int32_t attribute, [[maybe_unused]] int32_t value) {
+  if (M_driver_status_t status = checkArgs(context, function))
+    return status;
   return M_DRIVER_STATUS_UNIMPLEMENTED;
 }

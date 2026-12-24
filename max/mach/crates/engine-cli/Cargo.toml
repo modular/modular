@@ -1,0 +1,86 @@
+[package]
+name = "engine-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+description = "The Mach engine binary: parses flags, builds an Engine, serves gRPC."
+
+# Default binary name = crate name = "engine-cli". Consistent with
+# engine-server. No [[bin]] override needed.
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"
+
+[dependencies]
+# The MiniMax-H3 audio-video encoder: H.264 + AAC muxing through av-mux.
+# Opt-in for H3 bring-up: the shipped CI lane and release image enable HEVC
+# but not this encoder, even though their FFmpeg build supports AAC/MP4.
+# This serving path is not covered by that lane or shipped in that image;
+# a schema v2 bundle refuses to boot without it, naming the flag.
+av-mux = { path = "../av-mux", optional = true }
+multimodal = { path = "../multimodal" }
+engine-core = { path = "../engine-core" }
+engine-driver = { path = "../engine-driver" }
+engine-pp = { path = "../engine-pp" }
+engine-proto = { path = "../engine-proto" }
+engine-kv = { path = "../engine-kv" }
+engine-rt = { path = "../engine-rt" }
+engine-sched = { path = "../engine-sched" }
+engine-server = { path = "../engine-server" }
+engine-telemetry = { path = "../engine-telemetry" }
+formatspec = { workspace = true }
+clap = { version = "4", features = ["derive", "env"] }
+libc = "0.2"
+tokio = { version = "1", features = ["full"] }
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+tonic = { version = "0.14.6", features = ["transport"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+
+[dev-dependencies]
+# Writes pipeline-artifact fixtures for the `--model <dir>.m` tests.
+engine-core = { path = "../engine-core", features = ["test-util"] }
+# Pins the scheduler simulator's default policy to the artifact boot's.
+sched-sim = { path = "../sched-sim" }
+# Signals and reaps the pipeline tests' child processes.
+nix = { workspace = true, features = ["process", "signal"] }
+# Config files for the `--config-file` tests, deleted on drop.
+tempfile.workspace = true
+
+[features]
+default = []
+# Forwards to engine-telemetry: enables vendor-neutral OTLP export of
+# traces+metrics.
+otel = ["engine-telemetry/otel"]
+# Forwards to engine-driver: compiles the dKV external KV-cache tier
+# (control-plane bring-up + connector), and to engine-server: READs pulled
+# embeddings over NIXL. Pulls in NIXL via the dkv crates, so it is off by
+# default.
+dkv = ["engine-driver/dkv", "engine-server/rdma"]
+# Test-only: a `dkv` build whose embedding pulls honour
+# `EPD_RDMA_READ_DEADLINE_US`. Never in a production build.
+epd-fault-injection = ["dkv", "engine-server/rdma-fault-injection"]
+# Forwards to engine-core: decodes H.265/HEVC MiniMax-M3 clips through
+# libavcodec. Links the system FFmpeg (libavcodec, libavutil, libswscale), so
+# it is off by default.
+hevc = ["engine-core/hevc"]
+# Serves schema v2 (audio-video) diffusion bundles by muxing the decoded clip
+# into mp4 through av-mux. Links the system FFmpeg too (needs FFMPEG_DIR), and
+# is what makes `engine-cli` answer GenerateAudioVideo; without it a v2 bundle
+# refuses to boot rather than serving audio alone.
+av-mux = ["dep:av-mux", "av-mux/ffmpeg"]
+
+[build-dependencies]
+engine-build-helper = { path = "../engine-build-helper" }

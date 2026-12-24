@@ -4,6 +4,13 @@ description: Mojo's `@deprecated` decorator marks outdated APIs and schedules th
 codeTitle: true
 ---
 
+{/* Compiler verified: 2026-12-16, Mojo 1.3.0.dev2026121017 (07012fe3)
+     Last updated: 2026-12-16 (DOCS-3175: use= names a sibling comptime
+     member)
+     VERIFIED: Mojo/lib/MojoParser/DeclResolution.cpp
+     (handleMessageDecorator, member lookup for `use`),
+     Mojo/lib/MojoParser/StabilityMarkers.cpp, and compiler probes. */}
+
 The `@deprecated` [decorator](/docs/reference/decorators/)
 marks a declaration as obsolete and scheduled for removal.
 It actively signals to callers that an API still works today but won't
@@ -35,8 +42,9 @@ Mojo offers the `@deprecated` decorator with two styles:
   should really start using the other thing instead."
   - The argument for `use` is the actual symbol. Don't quote it.
   - The symbol must be valid or the compiler will error.
-  - On a member of a struct, trait, or extension, such as a method or a
-    `comptime` member, the symbol names another member of the same type.
+  - On a member of a struct or trait, such as a method or a `comptime`
+    member, the symbol names another member of the same type. Uses of the
+    deprecated member get a fix-it that renames it.
 
 - **`@deprecated("message")`**:
 
@@ -144,4 +152,13 @@ In Mojo, you can deprecate any of the following items:
   ```mojo
   @deprecated("Use tau instead")
   comptime pi = 3.141592
+  ```
+
+- **`comptime` members**, which can name a sibling member:
+
+  ```mojo
+  struct Buffer:
+      comptime capacity = 128
+      @deprecated(use=capacity)
+      comptime size = 128
   ```

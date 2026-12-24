@@ -19,7 +19,7 @@ from std.sys._build import is_debug_build
 from std.sys.info import CompilationTarget, align_of, simd_width_of, size_of
 from std.sys.intrinsics import masked_store
 from std.algorithm import vectorize
-from layout import TileTensor, Coord, TensorLayout
+from layout import Coord, MutTileTensor, TensorLayout, TileTensor
 from layout.layout import Layout as _NewLayout, row_major
 from std.builtin._enum import EnumLike
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
@@ -64,7 +64,7 @@ def partial_simd_load[
     # accelerator target, and the bounds only ever clip one partial vector.
     var result = SIMD[dtype, width](pad_value)
     for i in range(max(lbound, 0), min(width, rbound)):
-        result[i] = storage[i]
+        result[i] = storage.unsafe_offset(i)[]
     return result
 
 
@@ -194,6 +194,57 @@ comptime no_epilogue_fn = _as_epilogue_fn(_no_epilogue_body)
 the output directly."""
 
 
+comptime _elementwise_output_epilogue_fn_signature = def[
+    dtype: DType, width: SIMDLength, *, alignment: Int
+](MutTileTensor[dtype, ...], Coord, SIMD[dtype, width]) -> None
+
+comptime ElementwiseOutputEpilogueFn = (
+    ImplicitlyCopyable
+    & RegisterPassable
+    & _elementwise_output_epilogue_fn_signature
+)
+"""An `ElementwiseEpilogueFn` that receives the output to store into.
+
+Called as `fn(output, idx, val)`, where `output` is the kernel's rank-2 view
+of its output and `idx` is a (row, column) coordinate in it. The closure
+stores through `output` instead of capturing the output, so it cannot alias
+the output argument the caller also passes to the kernel.
+"""
+
+
+@inline(.always)
+def _no_output_epilogue_body[
+    dtype: DType, width: SIMDLength, *, alignment: Int
+](output: MutTileTensor[dtype, ...], idx: Coord, val: SIMD[dtype, width]):
+    pass
+
+
+@inline(.always)
+def _as_output_epilogue_fn[
+    EpilogueFnType: ElementwiseOutputEpilogueFn
+](epilogue_fn: EpilogueFnType) -> EpilogueFnType:
+    """Binds a parametric function to its `ElementwiseOutputEpilogueFn`
+    closure type.
+
+    Parameters:
+        EpilogueFnType: Type of the epilogue function (inferred).
+
+    Args:
+        epilogue_fn: The epilogue function to bind.
+
+    Returns:
+        `epilogue_fn` as a value of its closure type.
+    """
+    return epilogue_fn
+
+
+comptime no_output_epilogue_fn = _as_output_epilogue_fn(
+    _no_output_epilogue_body
+)
+"""Stands in for an `ElementwiseOutputEpilogueFn` argument on code paths that
+store the output directly."""
+
+
 @inline(.always)
 def identity_compute_fn[
     dtype: DType, width: SIMDLength, *, alignment: Int
@@ -230,7 +281,9 @@ comptime no_compute_fn = _as_compute_fn(identity_compute_fn)
 argument."""
 
 
-trait TileConsumer(DevicePassable, TrivialRegisterPassable):
+trait TileConsumer(
+    Deinitable, DevicePassable, ImplicitlyCopyable, RegisterPassable
+):
     """Trait for an epilogue operation which consumes a tile of data.
 
     The kernel feeds the consumer a tile (in `src_address_space`); the
@@ -279,7 +332,9 @@ trait TileConsumer(DevicePassable, TrivialRegisterPassable):
         ...
 
 
-trait TileOperation(DevicePassable, TrivialRegisterPassable):
+trait TileOperation(
+    Deinitable, DevicePassable, ImplicitlyCopyable, RegisterPassable
+):
     """Non-terminal counterpart to `TileConsumer`: mutates a tile in
     place between MMA and store. Composes additively with capability
     subtraits like `AuxLoading` for ops that need pre-loaded data.

@@ -105,7 +105,6 @@ def _calculate(
     tokenizer: MagicMock,
     skip_first_n_requests: int = 0,
     skip_last_n_requests: int = 0,
-    reject_outliers: bool = False,
     record_request_text: bool = False,
     goodput_targets: GoodputTargets | None = None,
     num_gpus: int | None = None,
@@ -123,7 +122,6 @@ def _calculate(
         max_concurrent_conversations=None,
         collect_gpu_stats=False,
         kv_block_size=128,
-        reject_outliers=reject_outliers,
         record_request_text=record_request_text,
         goodput_targets=goodput_targets,
         num_gpus=num_gpus,
@@ -1326,15 +1324,12 @@ def test_build_text_generation_result_too_few_but_some_success_warns(
     assert any("Steady-state detection:" in r.message for r in caplog.records)
 
 
-def test_build_text_generation_result_detected_uses_window_with_rejection() -> (
-    None
-):
-    """With enough stable requests, build_text_generation_result uses the MAD window + rejection.
+def test_build_text_generation_result_detected_uses_window() -> None:
+    """With enough stable requests, build_text_generation_result uses the MAD window.
 
     Checks that:
     - steady_state_detected is True
     - the single reported metric set reflects the window (not full run)
-    - outlier rejection diagnostic is present
     """
     outputs = [_make_stable_request_func_output(float(i)) for i in range(200)]
     tokenizer = _make_tokenizer_mock(tokens_per_output=5)
@@ -1347,7 +1342,6 @@ def test_build_text_generation_result_detected_uses_window_with_rejection() -> (
     assert result.steady_state_window_count > 0
     assert result.steady_state_mode == "full"
     assert result.steady_state_warning is None
-    assert result.num_outliers_rejected is not None
     assert result.text_data is not None
     # The reported TTFT should be very close to 50 ms (all inputs are 0.05 s).
     assert result.text_data.ttft_ms is not None
@@ -1415,10 +1409,7 @@ def test_per_gpu_throughput_spans_full_run_on_steady_state_path() -> None:
 
 
 def test_build_text_generation_result_concurrency_one_falls_back() -> None:
-    """At concurrency=1 detection is skipped; the full-run path (with trim) is used.
-
-    Outlier rejection is NOT applied on the concurrency-1 fallback path.
-    """
+    """At concurrency=1 detection is skipped; the full-run path (with trim) is used."""
     outputs = [_make_stable_request_func_output(float(i)) for i in range(50)]
     tokenizer = _make_tokenizer_mock(tokens_per_output=5)
     result = _build_text_result(
@@ -1431,7 +1422,6 @@ def test_build_text_generation_result_concurrency_one_falls_back() -> None:
     # Detection was skipped → not detected.
     assert result.steady_state_detected is False
     assert result.steady_state_warning is None  # skipped, not failed
-    assert result.num_outliers_rejected == 0  # no rejection on fallback
     assert result.text_data is not None
     assert result.text_data.completed == 50
 
@@ -1441,8 +1431,8 @@ def test_build_text_generation_result_filtering_disabled_uses_skip_counts() -> (
 ):
     """With filtering disabled, a run detection would accept uses the trim path.
 
-    The caller's skip counts apply, no outliers are rejected, and the
-    diagnostics report ``"disabled"`` rather than a failed detection.
+    The caller's skip counts apply, and the diagnostics report
+    ``"disabled"`` rather than a failed detection.
     """
     outputs = [_make_stable_request_func_output(float(i)) for i in range(200)]
     tokenizer = _make_tokenizer_mock(tokens_per_output=5)
@@ -1459,7 +1449,6 @@ def test_build_text_generation_result_filtering_disabled_uses_skip_counts() -> (
     assert result.steady_state_detected is None
     assert result.steady_state_window_count is None
     assert result.steady_state_warning is None
-    assert result.num_outliers_rejected is None
     assert result.text_data is not None
     assert result.text_data.completed == 185
     assert result.to_result_dict()["steady_state_mode"] == "disabled"
@@ -1476,8 +1465,9 @@ def test_build_text_generation_result_filtering_disabled_keeps_all_requests() ->
     """Requests the detector would drop are kept when filtering is disabled.
 
     A reply that arrives in one chunk has no per-chunk TPOT, so detection
-    treats it as invalid and leaves it out of the window, and a TTFT outlier
-    is rejected inside the window. Neither happens with filtering disabled.
+    treats it as invalid and leaves it out of the window. That does not
+    happen with filtering disabled. A slow request inside the window counts
+    either way.
     """
     outputs = [_make_stable_request_func_output(float(i)) for i in range(200)]
     for i in range(10):
@@ -1485,9 +1475,6 @@ def test_build_text_generation_result_filtering_disabled_keeps_all_requests() ->
         single_chunk.itl = []
         single_chunk.tpot = []
         outputs.append(single_chunk)
-    # Spread TTFTs so the outlier rejection's MAD is nonzero.
-    for i, output in enumerate(outputs):
-        output.ttft = 0.05 + 0.001 * (i % 5)
     ttft_outlier = _make_stable_request_func_output(100.5)
     ttft_outlier.ttft = 10.0
     ttft_outlier.latency = 11.0
@@ -1510,8 +1497,10 @@ def test_build_text_generation_result_filtering_disabled_keeps_all_requests() ->
     assert unfiltered.text_data is not None
     assert filtered.steady_state_detected is True
     assert filtered.text_data.completed <= 201
+    # The 10 s TTFT is inside the window, so it raises the mean well above
+    # the other requests' 50 ms.
     assert filtered.text_data.ttft_ms is not None
-    assert filtered.text_data.ttft_ms.mean < 60.0
+    assert filtered.text_data.ttft_ms.mean > 60.0
     assert unfiltered.text_data.completed == 211
     assert unfiltered.text_data.ttft_ms is not None
     assert unfiltered.text_data.ttft_ms.mean == pytest.approx(
@@ -1592,11 +1581,9 @@ def test_build_text_generation_result_all_failed_still_counts_failures() -> (
 def test_build_text_generation_result_with_outlier_inputs() -> None:
     """Synthetic run: stable-phase requests with realistic spread + extreme TTFT outliers.
 
-    Validates three properties end-to-end:
-    (a) detection selects a steady window (from the stable phase),
-    (b) outlier rejection drops the extreme TTFT values when the window
-        has enough natural spread for MAD > 0,
-    (c) the not-detected fallback path handles concurrency=1 without rejection.
+    Validates two properties end-to-end:
+    (a) detection selects a steady window and keeps the slow requests in it,
+    (b) the not-detected fallback path handles concurrency=1.
     """
     random.seed(42)
 
@@ -1616,7 +1603,6 @@ def test_build_text_generation_result_with_outlier_inputs() -> None:
         for i in range(110)
     ]
     # Inject 3 extreme TTFT outliers mixed into the stable range.
-    # |mz| = 0.6745 * (50.0 - 0.05) / 0.01 ≈ 3372 >> 3.5 → must be rejected.
     extreme_outliers = [
         RequestFuncOutput(
             success=True,
@@ -1633,9 +1619,8 @@ def test_build_text_generation_result_with_outlier_inputs() -> None:
     all_outputs = stable + extreme_outliers
     tokenizer = _make_tokenizer_mock(tokens_per_output=5)
 
-    # (a+b) With concurrency > 1, detection may find a window; if it does,
-    # rejection should drop the extreme TTFTs so the mean stays near 50 ms.
-    # We also simply verify the result is sane and completes without error.
+    # (a) With concurrency > 1, detection may find a window; the slow
+    # requests inside it still count toward the reported TTFT.
     result_high = _build_text_result(
         all_outputs,
         benchmark_duration=120.0,
@@ -1644,11 +1629,12 @@ def test_build_text_generation_result_with_outlier_inputs() -> None:
     )
     assert result_high.text_data is not None
     assert result_high.steady_state_detected is not None
-    # num_outliers_rejected diagnostic is always present on the text path.
-    assert result_high.num_outliers_rejected is not None
+    assert result_high.text_data.ttft_ms is not None
+    if result_high.steady_state_detected:
+        assert result_high.text_data.ttft_ms.mean > 60.0
 
-    # (c) At concurrency=1, detection is skipped; trim is used; outliers are
-    # included but the fallback path should still complete without error.
+    # (b) At concurrency=1, detection is skipped and the fallback path trims
+    # the head and tail instead.
     result_one = _build_text_result(
         all_outputs,
         benchmark_duration=120.0,
@@ -1657,7 +1643,6 @@ def test_build_text_generation_result_with_outlier_inputs() -> None:
     )
     assert result_one.steady_state_detected is False
     assert result_one.steady_state_warning is None  # skipped, not failed
-    assert result_one.num_outliers_rejected == 0  # no rejection on fallback
     assert result_one.text_data is not None
     assert result_one.text_data.ttft_ms is not None
     assert not math.isnan(result_one.text_data.ttft_ms.mean)
@@ -2568,14 +2553,12 @@ def _calculate_interactivity(
     *,
     num_gpus: int | None = None,
     dur_s: float = 2.0,
-    reject_outliers: bool = False,
 ) -> BenchmarkResult:
     return _calculate(
         outputs=outputs,
         dur_s=dur_s,
         tokenizer=_make_mock_tokenizer(_INTERACTIVITY_TOKENIZER_COUNTS),
         num_gpus=num_gpus,
-        reject_outliers=reject_outliers,
     )
 
 
@@ -2639,8 +2622,8 @@ def test_interactivity_pins_both_bases_on_a_trailing_usage_chunk() -> None:
 
 
 def test_full_response_interactivity_matches_tpot_ms_statistics() -> None:
-    """Without outlier rejection, every full-response interactivity
-    statistic is exactly 1000 / the matching ``tpot_ms`` statistic."""
+    """Every full-response interactivity statistic is exactly 1000 / the
+    matching ``tpot_ms`` statistic."""
     outputs = _interactivity_outputs()
     # A third request: (2.0 - 0.5) / (6 - 1) = 0.3 s TPOT.
     outputs.append(
@@ -2688,45 +2671,6 @@ def test_e2e_normalized_interactivity_is_content_bounded() -> None:
     # TTFT is included: dropping request A's ttft from its basis would give
     # 0.45 / 10 = 0.045 s and a visibly larger figure.
     assert e2e.mean < 1.0 / 0.045
-
-
-def test_interactivity_uses_unrejected_per_request_values() -> None:
-    """The published figures apply no outlier rejection, so interactivity
-    must come from the raw series even when ``tpot_ms`` rejects outliers.
-
-    The third request's 2.0 s TPOT is an Iglewicz-Hoaglin outlier the
-    rejection path drops from ``tpot_ms``; the full-response interactivity
-    still inverts the raw mean (0.1, 0.2, 2.0) -> 0.7667 s.
-    """
-    outputs = _interactivity_outputs()
-    # TPOT = (18.3 - 0.3) / 9 = 2.0 s; content ITL = 1.8 / 9 = 0.2 s.
-    outputs.append(
-        RequestFuncOutput(
-            success=True,
-            latency=18.3,
-            ttft=0.3,
-            prompt_len=7,
-            generated_text="ten tokens out",
-            itl=[0.2] * 9,
-        )
-    )
-    metrics = _calculate_interactivity(outputs, reject_outliers=True)
-    text = metrics.text_data
-    assert text is not None
-    assert text.tpot_ms is not None
-    assert text.full_response_interactivity_tok_s is not None
-
-    # The outlier was rejected from tpot_ms ...
-    assert text.tpot_ms.mean < 1000.0 * 0.7667
-    # ... but not from the interactivity series.
-    assert text.full_response_interactivity_tok_s.mean == pytest.approx(
-        1.0 / ((0.1 + 0.2 + 2.0) / 3)
-    )
-    assert not math.isclose(
-        text.full_response_interactivity_tok_s.mean,
-        1000.0 / text.tpot_ms.mean,
-        rel_tol=1e-6,
-    )
 
 
 def test_interactivity_reaches_result_groups_and_flat_dict() -> None:

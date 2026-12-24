@@ -34,7 +34,7 @@ from max.nn import Module as ModuleV3
 from max.nn.kv_cache import KVCacheInputsPerDevice
 from max.nn.legacy.graph_groups import DecoderGraphInputs, RaggedBatch
 from max.nn.legacy.layer import Module
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import TextContext
 from max.pipelines.lib import (
     GraphRole,
@@ -55,6 +55,7 @@ from max.pipelines.lib.module_registration import (
 from max.pipelines.lib.module_registration import (
     _DecoderGraph as ModuleV3DecoderGraph,
 )
+from max.pipelines.lib.output_tail import TailOutputs
 from max.pipelines.lib.registration_graph_api import (
     GraphApiDecoderBatchProcessor,
     GraphApiDecoderPipelineModel,
@@ -71,7 +72,7 @@ from max.pipelines.lib.request_state import (
 from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
 from max.pipelines.modeling.types import PipelineTask, RequestID
 from max.tensor import Tensor
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 CPU_REF = DeviceRef.CPU()
@@ -96,13 +97,13 @@ class ToyConfig:
 
     @classmethod
     def calculate_max_seq_len(
-        cls, huggingface_config: AutoConfig, model_config: Any
+        cls, huggingface_config: PreTrainedConfig, model_config: Any
     ) -> int:
         return 16
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> ToyConfig:
@@ -222,7 +223,7 @@ def _runtime() -> BatchProcessorRuntime:
     return BatchProcessorRuntime(
         pipeline_config=NonCallableMock(),
         devices=[CPU()],
-        return_logits=ReturnLogits.LAST_TOKEN,
+        logit_row_kind=LogitRows.LAST,
         max_batch_size=4,
         max_seq_len=16,
         max_batch_input_tokens=16,
@@ -273,24 +274,12 @@ def test_an_in_place_state_takes_no_outputs() -> None:
     assert state.released == request_id
 
 
-@pytest.mark.parametrize(
-    ("return_logits", "return_hidden_states", "count"),
-    [
-        (ReturnLogits.LAST_TOKEN, ReturnHiddenStates.NONE, 1),
-        (ReturnLogits.VARIABLE, ReturnHiddenStates.NONE, 3),
-        (ReturnLogits.ALL, ReturnHiddenStates.LAST, 4),
-        (ReturnLogits.LAST_TOKEN, ReturnHiddenStates.ALL, 2),
-    ],
-)
-def test_state_follows_the_role_outputs(
-    return_logits: ReturnLogits,
-    return_hidden_states: ReturnHiddenStates,
-    count: int,
-) -> None:
+@pytest.mark.parametrize("tap_count", [0, 1, 2])
+def test_state_follows_the_role_outputs(tap_count: int) -> None:
+    taps = tuple(TapSpec((layer,)) for layer in range(tap_count))
+    count = 1 + tap_count
     outputs = list(range(count + 2))
-    role, state = split_state_outputs(
-        outputs, return_logits, return_hidden_states
-    )
+    role, state = split_state_outputs(outputs, taps)
     assert list(role) == outputs[:count]
     assert list(state) == [count, count + 1]
 
@@ -413,7 +402,9 @@ def test_modulev3_state_follows_the_lora_inputs() -> None:
 
 
 def test_the_modulev3_graph_feeds_state_and_returns_it() -> None:
-    run = ModuleV3DecoderGraph(StatefulModuleV3Decoder(ToyConfig())).compile(
+    run = ModuleV3DecoderGraph(
+        StatefulModuleV3Decoder(ToyConfig()), derived_rows=LogitRows.LAST
+    ).compile(
         DecoderGraphInputs(
             tokens=X,
             input_row_offsets=X,
@@ -435,9 +426,11 @@ def test_the_modulev3_graph_feeds_state_and_returns_it() -> None:
             state=(state,),
         )
     )
-    # The state follows the named outputs.
-    assert isinstance(grouped, tuple)
+    # The state follows the named outputs. TailOutputs is also a tuple, so
+    # the assert narrows past it to the grouped pair.
+    assert isinstance(grouped, tuple) and not isinstance(grouped, TailOutputs)
     outputs = _role_outputs(grouped)
+    assert outputs.next_token_logits is not None
     np.testing.assert_array_equal(
         np.from_dlpack(outputs.next_token_logits.driver_tensor), np.full(2, 6)
     )

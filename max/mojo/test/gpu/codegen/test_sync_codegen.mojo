@@ -17,7 +17,7 @@ from std.compile import compile_info
 from std.sys.info import CompilationTarget
 from std.testing import TestSuite, assert_false, assert_true
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import A100, MI300X, MetalM4
 from max.gpu.memory import (
     async_copy_commit_group,
     async_copy_wait_all,
@@ -36,11 +36,11 @@ def _compile_sync_kernel[target: CompilationTarget]() raises -> String:
         async_copy_wait_group(1)
         async_copy_wait_all()
 
-    return String(compile_info[kernel, emission_kind="llvm", target=target]())
+    return String(compile_info[kernel, emission_kind=.llvm, target=target]())
 
 
 def test_nvidia() raises:
-    var llvm = _compile_sync_kernel[get_gpu_target["sm_80"]()]()
+    var llvm = _compile_sync_kernel[A100]()
     assert_true(
         "call void @llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)" in llvm
     )
@@ -72,7 +72,7 @@ def test_nvidia_bare_triple() raises:
 
 
 def test_amd() raises:
-    var llvm = _compile_sync_kernel[get_gpu_target["mi300x"]()]()
+    var llvm = _compile_sync_kernel[MI300X]()
     assert_true('fence syncscope("workgroup") release' in llvm)
     assert_true("call void @llvm.amdgcn.s.barrier()" in llvm)
     assert_true('fence syncscope("workgroup") acquire' in llvm)
@@ -81,7 +81,7 @@ def test_amd() raises:
 
 
 def test_apple() raises:
-    var llvm = _compile_sync_kernel[get_gpu_target["apple-m4"]()]()
+    var llvm = _compile_sync_kernel[MetalM4]()
     assert_true("call void @air.wg.barrier(i32 2, i32 1)" in llvm)
     assert_true("call void @air.simdgroup.barrier(i32 0, i32 4)" in llvm)
     assert_false("cp.async" in llvm)

@@ -71,16 +71,16 @@ mo.graph @sliceDynamicBounds(
 
 // CHECK-LABEL: mo.graph @sliceNegativeStartDynamicInDim
 // CHECK: mogg.tensor.create.slice(%{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}) {{.*}}staticStart = array<i64: -9223372036854775808, 0>{{.*}}staticStep = array<i64: 1, 1>{{.*}}
-mo.graph @sliceNegativeStartDynamicInDim(
-    %input: !mo.tensor<[?, 64], f32>,
+mo.graph @sliceNegativeStartDynamicInDim<D -> R>(
+    %input: !mo.tensor<[D, 64], f32>,
     %stop: !mo.tensor<[2], si64>)
-    -> !mo.tensor<[?, 64], f32> {
+    -> !mo.tensor<[R, 64], f32> {
   %start = mo.constant <#M.dense_array<-8, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
   %step = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
-  %res = mo.slice(%input, %start, %stop, %step) : (
-    !mo.tensor<[?, 64], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
-  ) -> !mo.tensor<[?, 64], f32>
-  mo.output %res : !mo.tensor<[?, 64], f32>
+  %res = mo.slice<() -> S>(%input, %start, %stop, %step) : (
+    !mo.tensor<[D, 64], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
+  ) -> !mo.tensor<[S, 64], f32>
+  mo.output<S> %res : !mo.tensor<[S, 64], f32>
 }
 
 // A NON-negative constant start indexing a DYNAMIC input dim: `2` is already an
@@ -90,14 +90,14 @@ mo.graph @sliceNegativeStartDynamicInDim(
 
 // CHECK-LABEL: mo.graph @slicePositiveStartDynamicInDim
 // CHECK: mogg.tensor.create.slice(%{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}) {{.*}}staticStart = array<i64: 2, 0>{{.*}}staticStep = array<i64: 1, 1>{{.*}}
-mo.graph @slicePositiveStartDynamicInDim(
-    %input: !mo.tensor<[?, 64], f32>,
+mo.graph @slicePositiveStartDynamicInDim<D -> R>(
+    %input: !mo.tensor<[D, 64], f32>,
     %stop: !mo.tensor<[2], si64>)
-    -> !mo.tensor<[?, 64], f32> {
+    -> !mo.tensor<[R, 64], f32> {
   %start = mo.constant <#M.dense_array<2, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
   %step = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
-  %res = mo.slice(%input, %start, %stop, %step) : (
-    !mo.tensor<[?, 64], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
-  ) -> !mo.tensor<[?, 64], f32>
-  mo.output %res : !mo.tensor<[?, 64], f32>
+  %res = mo.slice<() -> S>(%input, %start, %stop, %step) : (
+    !mo.tensor<[D, 64], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
+  ) -> !mo.tensor<[S, 64], f32>
+  mo.output<S> %res : !mo.tensor<[S, 64], f32>
 }

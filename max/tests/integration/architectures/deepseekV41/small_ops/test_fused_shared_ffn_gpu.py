@@ -21,12 +21,17 @@ paths must give the same bits at the production shapes: the served 66 and
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import ml_dtypes
 import numpy as np
 import pytest
 import torch
+from max import functional as F
 from max.driver import CPU, Accelerator, Buffer, Device, accelerator_count
 from max.dtype import DType
+from max.graph import DeviceRef, Dim, TensorType
+from max.nn.module import Module
 from max.pipelines.architectures.deepseekV41.layers import moe
 from max.pipelines.architectures.deepseekV41.layers.moe import (
     StackedSharedExpert,
@@ -38,9 +43,8 @@ from max.pipelines.architectures.deepseekV41.layers.mxfp8_linear import (
 from max.pipelines.architectures.deepseekV41.model_config import (
     FUSED_SHARED_FFN_ENV,
 )
-from max.tensor import realization_context as rc
 from max.tensor.sharding import DeviceMesh
-from max.tensor.tensor import Tensor, realization_context
+from max.tensor.tensor import Tensor
 
 _HIDDEN = 5120
 _INTER = 2304
@@ -92,11 +96,8 @@ def _token_scales(rng: np.random.Generator, rows: int) -> np.ndarray:
     return out
 
 
-def _run(
-    rows: int, enabled: bool, monkeypatch: pytest.MonkeyPatch
-) -> tuple[np.ndarray, int]:
-    """The layer's partial for `rows` tokens, and the fused op's call count."""
-    monkeypatch.setenv(FUSED_SHARED_FFN_ENV, "1" if enabled else "0")
+def _compile(enabled: bool) -> tuple[Callable[..., Tensor], int]:
+    """Compiles the layer's partial with symbolic rows, and counts fused calls."""
     calls = 0
     fused_op = moe.shared_ffn_op
 
@@ -105,10 +106,9 @@ def _run(
         calls += 1
         return fused_op(*args)
 
-    monkeypatch.setattr(moe, "shared_ffn_op", counted)
-    rng = np.random.default_rng(rows)
-    with rc.EagerRealizationContext() as ctx, realization_context(ctx):
-        device = Accelerator()
+    device = Accelerator()
+    ref = DeviceRef.from_device(device)
+    with F.lazy():
         mesh = DeviceMesh((device,), (1,), ("tp",))
         expert = StackedSharedExpert(
             _HIDDEN,
@@ -117,47 +117,104 @@ def _run(
             swiglu_limit=_LIMIT,
             data_parallel=True,
         )
-        w13 = expert.w13
-        assert isinstance(w13, MXFP8Linear)
-        w13.weight = _bytes_tensor(
-            _e4m3(rng, (2 * _INTER, _HIDDEN)), DType.float8_e4m3fn, device
-        )
-        w13.scale = _bytes_tensor(
-            _compact_scales(rng, 2 * _INTER, _HIDDEN, -6, -4),
-            DType.float8_e8m0fnu,
-            device,
-        )
-        expert.w2.weight = _bytes_tensor(
-            _e4m3(rng, (_HIDDEN, _INTER)), DType.float8_e4m3fn, device
-        )
-        expert.w2.scale = _bytes_tensor(
-            _compact_scales(rng, _HIDDEN, _INTER, -6, -5),
-            DType.float8_e8m0fnu,
-            device,
-        )
-        x_rows = Mxfp8Rows(
-            _bytes_tensor(
-                _e4m3(rng, (rows, _HIDDEN)), DType.float8_e4m3fn, device
+
+    class _SharedExpertPartial(Module[..., Tensor]):
+        def forward(
+            self,
+            x: Tensor,
+            codes: Tensor,
+            scales: Tensor,
+            w13_weight: Tensor,
+            w13_scale: Tensor,
+            w2_weight: Tensor,
+            w2_scale: Tensor,
+        ) -> Tensor:
+            w13 = expert.w13
+            assert isinstance(w13, MXFP8Linear)
+            w13.weight = w13_weight
+            w13.scale = w13_scale
+            expert.w2.weight = w2_weight
+            expert.w2.scale = w2_scale
+            return expert.partial(x, Mxfp8Rows(codes, scales))
+
+    rows = Dim("rows")
+    groups = Dim("groups")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv(FUSED_SHARED_FFN_ENV, "1" if enabled else "0")
+        mp.setattr(moe, "shared_ffn_op", counted)
+        compiled = _SharedExpertPartial().compile(
+            TensorType(DType.bfloat16, [rows, _HIDDEN], ref),
+            TensorType(DType.float8_e4m3fn, [rows, _HIDDEN], ref),
+            TensorType(
+                DType.float8_e8m0fnu,
+                [groups, _HIDDEN // 128, 32, 4, 4],
+                ref,
             ),
-            _bytes_tensor(
-                _token_scales(rng, rows), DType.float8_e8m0fnu, device
+            TensorType(DType.float8_e4m3fn, [2 * _INTER, _HIDDEN], ref),
+            TensorType(
+                DType.float8_e8m0fnu, [2 * _INTER // 32, _HIDDEN // 32], ref
+            ),
+            TensorType(DType.float8_e4m3fn, [_HIDDEN, _INTER], ref),
+            TensorType(
+                DType.float8_e8m0fnu, [_HIDDEN // 32, _INTER // 32], ref
             ),
         )
-        # The bf16 activation is unread once its MXFP8 rows are given.
-        x = Tensor.zeros((rows, _HIDDEN), dtype=DType.bfloat16, device=device)
-        out = expert.partial(x, x_rows)
-    return torch.from_dlpack(out.to(CPU())).numpy(), calls
+    return compiled, calls
+
+
+@pytest.fixture(scope="session")
+def compiled_arms() -> tuple[Callable[..., Tensor], Callable[..., Tensor]]:
+    """Compiles both arms up front so precompile_mefs records them on CPU."""
+    unfused, unfused_calls = _compile(False)
+    fused, fused_calls = _compile(True)
+    assert unfused_calls == 0
+    assert fused_calls == 1, "the switch did not route through the fused op"
+    return unfused, fused
+
+
+def _inputs(rows: int, device: Device) -> tuple[Tensor, ...]:
+    rng = np.random.default_rng(rows)
+    w13_weight = _bytes_tensor(
+        _e4m3(rng, (2 * _INTER, _HIDDEN)), DType.float8_e4m3fn, device
+    )
+    w13_scale = _bytes_tensor(
+        _compact_scales(rng, 2 * _INTER, _HIDDEN, -6, -4),
+        DType.float8_e8m0fnu,
+        device,
+    )
+    w2_weight = _bytes_tensor(
+        _e4m3(rng, (_HIDDEN, _INTER)), DType.float8_e4m3fn, device
+    )
+    w2_scale = _bytes_tensor(
+        _compact_scales(rng, _HIDDEN, _INTER, -6, -5),
+        DType.float8_e8m0fnu,
+        device,
+    )
+    codes = _bytes_tensor(
+        _e4m3(rng, (rows, _HIDDEN)), DType.float8_e4m3fn, device
+    )
+    scales = _bytes_tensor(
+        _token_scales(rng, rows), DType.float8_e8m0fnu, device
+    )
+    # The bf16 activation is unread once its MXFP8 rows are given.
+    x = Tensor(
+        storage=Buffer.from_numpy(np.zeros((rows, _HIDDEN), dtype=np.uint16))
+        .view(DType.bfloat16)
+        .to(device)
+    )
+    return x, codes, scales, w13_weight, w13_scale, w2_weight, w2_scale
 
 
 @_requires_gpu
 @pytest.mark.parametrize("rows", _ROWS)
 def test_fused_shared_expert_matches_the_unfused_layer(
-    rows: int, monkeypatch: pytest.MonkeyPatch
+    rows: int,
+    compiled_arms: tuple[Callable[..., Tensor], Callable[..., Tensor]],
 ) -> None:
-    unfused, unfused_calls = _run(rows, False, monkeypatch)
-    fused, fused_calls = _run(rows, True, monkeypatch)
-    assert unfused_calls == 0
-    assert fused_calls == 1, "the switch did not route through the fused op"
+    unfused_arm, fused_arm = compiled_arms
+    args = _inputs(rows, Accelerator())
+    unfused = torch.from_dlpack(unfused_arm(*args).to(CPU())).numpy()
+    fused = torch.from_dlpack(fused_arm(*args).to(CPU())).numpy()
     assert unfused.dtype == np.float32 and fused.shape == unfused.shape
     assert float(np.abs(unfused).max()) > 0.0
     differing = int((fused.view(np.uint32) != unfused.view(np.uint32)).sum())

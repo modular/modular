@@ -15,5 +15,27 @@ package(default_visibility = ["//max:consumers"])
             "@mojo//:test_utils",
         ],
     )
-    for src in glob(["*.mojo"])
+    for src in glob(
+        ["*.mojo"],
+        exclude = ["test_rubin_sparsity.mojo"],
+    )
 ]
+
+# Rubin-only: the GPU probes call the SM107 structured-sparsity and TMEM
+# reduce-load instructions, and the descriptor test checks the SM107A
+# sparsity-version bit.
+mojo_test(
+    name = "test_rubin_sparsity.mojo.test",
+    size = "large",
+    srcs = ["test_rubin_sparsity.mojo"],
+    tags = ["gpu"],
+    target_compatible_with = [
+        "//:has_gpu",
+        "//:rubin_gpu",
+    ],
+    deps = [
+        "//max:max_mojo",
+        "@mojo//:std",
+        "@mojo//:test_utils",
+    ],
+)

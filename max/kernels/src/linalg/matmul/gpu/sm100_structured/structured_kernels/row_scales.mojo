@@ -86,7 +86,7 @@ struct RealRowScales(RowScales):
     comptime Enabled = True
     comptime device_type: AnyType = Self
 
-    var ptr: ImmPointer[BFloat16, ImmUntrackedOrigin]
+    var ptr: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin]
     """Device pointer to the per-row scales, indexed like the output rows."""
 
     @inline(.always)
@@ -96,7 +96,7 @@ struct RealRowScales(RowScales):
         Args:
             ptr: Device pointer to one scale per output row.
         """
-        self.ptr = ptr.unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.ptr = ptr.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
 
     @inline(.always)
     def load(self, row: Int) -> Float32:
@@ -108,7 +108,7 @@ struct RealRowScales(RowScales):
         Returns:
             The row's scale, widened to `float32`.
         """
-        return self.ptr[unsafe_offset=row].cast[.float32]()
+        return self.ptr.unsafe_offset(row)[].cast[.float32]()
 
     def _to_device_type(
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]

@@ -188,7 +188,7 @@ def _split_k_reduce_impl[
     while tid < _total_elems:
         var acc = Float32(0.0)
         comptime for s in range(num_splits):
-            acc += scratch[s * _elems_per_split + tid]
+            acc += scratch.unsafe_offset(s * _elems_per_split + tid)[]
         comptime if has_epilogue_fn:
             var m = tid // _n_dim
             var n = tid - m * _n_dim

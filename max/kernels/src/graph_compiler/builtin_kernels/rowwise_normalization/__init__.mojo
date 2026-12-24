@@ -744,7 +744,7 @@ def layer_norm_quantize_dynamic_scaled_fp8[
     activation layout the block-scaled matmuls take).
 
     The group-scale epilogue is the one
-    ``Kernels/test/gpu/Moka/kernels/normq/normq_plan.mojo`` specifies, but
+    ``Kernels/moka/kernels/moka_normq/normq_plan.mojo`` specifies, but
     this kernel's statistics half has no component: Welford's state is joined
     by `algorithm.rowwise`'s generic reducer, a Chan merge with no regime where
     its rounding is exact, so a component would have no inputs on which it
@@ -911,7 +911,9 @@ def layer_norm_quantize_dynamic_scaled_fp8[
             comptime if staged:
                 comptime al = align_of[SIMD[dtype, width]]()
                 MutPointer[
-                    Scalar[dtype], MutUntrackedOrigin, address_space=.shared
+                    Scalar[dtype],
+                    MutUnsafeUntrackedOrigin,
+                    address_space=.shared,
                 ](unsafe_from_address=x_addr).unsafe_store[alignment=al](
                     Int(idx[reduce_dim]), tile
                 )
@@ -976,7 +978,9 @@ def layer_norm_quantize_dynamic_scaled_fp8[
             comptime if staged:
                 x = (
                     MutPointer[
-                        Scalar[dtype], MutUntrackedOrigin, address_space=.shared
+                        Scalar[dtype],
+                        MutUnsafeUntrackedOrigin,
+                        address_space=.shared,
                     ](unsafe_from_address=x_addr)
                     .unsafe_load[width=gw, alignment=gw_align](col)
                     .cast[accum]()
@@ -1124,11 +1128,11 @@ def rms_norm_quantize_dynamic_scaled_fp8_dual[
     `[num_cols // group_size, rows]` group scales.
 
     The Moka component for this kernel is
-    ``Kernels/test/gpu/Moka/kernels/normq/normq_plan.mojo`` (one CTA per row,
+    ``Kernels/moka/kernels/moka_normq/normq_plan.mojo`` (one CTA per row,
     a sum-of-squares rendezvous, then the group-scale epilogue), with its ops
-    in ``kernels/normq/block_ops_normq.mojo`` and its oracle test in
-    ``test/test_normq_plan.mojo``. ``ptx/ptx_normq.mojo`` dumps the plan the
-    sync certificate checks.
+    in ``kernels/moka_normq/block_ops_normq.mojo`` and its oracle test in
+    ``test/test_normq_plan.mojo``. ``test/ptx/ptx_normq.mojo`` dumps the plan
+    the sync certificate checks.
 
     Parameters:
         dtype: The normalization's working dtype; its reduction runs here.
@@ -1259,7 +1263,9 @@ def rms_norm_quantize_dynamic_scaled_fp8_dual[
             comptime if staged:
                 comptime al = align_of[SIMD[dtype, width]]()
                 MutPointer[
-                    Scalar[dtype], MutUntrackedOrigin, address_space=.shared
+                    Scalar[dtype],
+                    MutUnsafeUntrackedOrigin,
+                    address_space=.shared,
                 ](unsafe_from_address=x_addr).unsafe_store[alignment=al](
                     Int(idx[reduce_dim]), tile
                 )
@@ -1317,7 +1323,9 @@ def rms_norm_quantize_dynamic_scaled_fp8_dual[
             comptime if staged:
                 x = (
                     MutPointer[
-                        Scalar[dtype], MutUntrackedOrigin, address_space=.shared
+                        Scalar[dtype],
+                        MutUnsafeUntrackedOrigin,
+                        address_space=.shared,
                     ](unsafe_from_address=x_addr)
                     .unsafe_load[width=gw, alignment=gw_align](col)
                     .cast[accum]()

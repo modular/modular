@@ -14,38 +14,25 @@
 
 A local layer's K and V each run a short convolution, then K's heads clip and
 V's heads norm, then both stores scatter into the paged cache. This op does
-all six in one launch (``Kernels/lib/inkling2_kv_prologue``), for any ragged
-batch: decode, prefill chunks, mixed batches and speculative verify, with
-``short_conv_ring``'s chunk semantics.
+all six in one launch (``Kernels/lib/attn_res/inkling2_kv_prologue.mojo``),
+for any ragged batch: decode, prefill chunks, mixed batches and speculative
+verify, with ``short_conv_ring``'s chunk semantics. When the sites carry
+in-forward checkpoint operands, ``inkling2.kv_prologue_checkpoint`` also
+writes both rings' checkpoints in the same launch.
 """
 
 from __future__ import annotations
 
-import os
-
 from max import functional as F
 from max.dtype import DType
 from max.graph import BufferValue, Dim, TensorValue, ops
+from max.nn._graph_ops.state_space import ring_checkpoint_operands
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kv_cache.input_types import KVCacheInputsPerDevice
 from max.tensor import Tensor
 from max.tensor.sharding.per_shard_dim import is_static, local_dim_at
 
 from .short_convolution import SiteState
-
-_ENV_FLAG = "INKLING2_FUSED_KV_PROLOGUE"
-"""Read when the graph is built; default off, so the composed path stays."""
-
-_WARP = 32
-"""Threads per warp, as ``Kernels/lib/inkling2_kv_prologue`` splits a head."""
-
-_MAX_THREADS = 1024
-"""One CTA holds a thread per channel of K and V."""
-
-
-def enabled() -> bool:
-    """Whether ``INKLING2_FUSED_KV_PROLOGUE=1`` asks for the fused op."""
-    return os.environ.get(_ENV_FLAG, "0") == "1"
 
 
 def _kv_prologue(
@@ -63,14 +50,25 @@ def _kv_prologue(
     k_layer_row: TensorValue,
     v_layer_row: TensorValue,
     layer_idx: TensorValue,
+    checkpoint_tokens: TensorValue | None,
+    k_checkpoint_rows: TensorValue | None,
+    v_checkpoint_rows: TensorValue | None,
     *,
     clip: float,
     clip_eps: float,
     eps: float,
     out_divisor: float,
 ) -> None:
+    k_checkpoints = ring_checkpoint_operands(
+        "inkling2.kv_prologue", checkpoint_tokens, k_checkpoint_rows, k_rows
+    )
+    v_checkpoints = ring_checkpoint_operands(
+        "inkling2.kv_prologue", checkpoint_tokens, v_checkpoint_rows, v_rows
+    )
     ops.inplace_custom(
-        "inkling2.kv_prologue",
+        "inkling2.kv_prologue_checkpoint"
+        if k_checkpoints
+        else "inkling2.kv_prologue",
         device=TensorValue(k_in).device,
         values=[
             k_in,
@@ -90,6 +88,8 @@ def _kv_prologue(
             k_layer_row,
             v_layer_row,
             layer_idx,
+            *k_checkpoints,
+            *v_checkpoints[1:],
         ],
         parameters={
             "clip": clip,
@@ -123,9 +123,9 @@ def can_fuse(
     kernel: int,
     head_dim: int,
 ) -> bool:
-    """Whether the flag is on and the op is compiled for these shapes.
+    """Whether the op supports this layer's dtypes and cache layout.
 
-    Only static properties: the op is exact for any ragged batch, so the
+    Only static properties: the op handles any ragged batch, so the
     token and sequence counts never matter. The widths are one rank's, as the
     op sees them.
 
@@ -137,8 +137,6 @@ def can_fuse(
         kernel: The conv's tap count.
         head_dim: The layer's head width, from the config.
     """
-    if not enabled():
-        return False
     blocks = kv_collection.kv_blocks
     if (
         k_in.dtype != DType.bfloat16
@@ -162,8 +160,6 @@ def can_fuse(
     return (
         planes == 2
         and cache_head_dim == head_dim
-        and head_dim % _WARP == 0
-        and 2 * kv_dim <= _MAX_THREADS
         and ring_dims[2] == kv_dim
         and ring_dims[4:6] == [ring_len, kv_dim]
         and ring_len >= kernel - 1
@@ -196,7 +192,8 @@ def kv_prologue(
         v_in: The same for values.
         k_taps: ``[kv_dim, kernel]`` K taps, the last on the current token.
         v_taps: The same for values.
-        k_site: K's ring, slot table and layer row.
+        k_site: K's ring, slot table and layer row, and its in-forward
+            checkpoint operands, if any.
         v_site: The same for values.
         kv_collection: The layer's cache leaf, written in place.
         positions: ``[rows]`` absolute position per token.
@@ -222,6 +219,9 @@ def kv_prologue(
         k_site.layer_row,
         v_site.layer_row,
         layer_idx,
+        k_site.checkpoint_tokens,
+        k_site.checkpoint_rows,
+        v_site.checkpoint_rows,
         clip=clip,
         clip_eps=clip_eps,
         eps=eps,

@@ -28,7 +28,6 @@ from max.gpu.primitives.cluster import (
     elect_one_sync_with_mask,
 )
 from std.math.uutils import udivmod, ufloordiv
-from layout.tma_async import SharedMemBarrier
 from layout import (
     ComptimeInt,
     Coord,
@@ -43,8 +42,7 @@ from std.utils.static_tuple import StaticTuple
 
 from .smem_types import SMemPtr, SMemArray
 from .pipeline import ProducerConsumerPipeline
-
-comptime MbarPtr = SMemPtr[SharedMemBarrier]
+from .pipeline_backend import MbarPtr
 
 
 # =============================================================================
@@ -618,8 +616,8 @@ def init_clc_barriers[
             each CLC empty barrier.
     """
     comptime for i in range(num_clc_stages):
-        clc_full_ptr[i].init(clc_producer_arv_count)
-        clc_empty_ptr[i].init(clc_consumer_arv_count)
+        clc_full_ptr.unsafe_offset(i)[].init(clc_producer_arv_count)
+        clc_empty_ptr.unsafe_offset(i)[].init(clc_consumer_arv_count)
 
 
 # =============================================================================

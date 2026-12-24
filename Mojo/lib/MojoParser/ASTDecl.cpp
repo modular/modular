@@ -520,7 +520,8 @@ StructFieldASTDecl::StructFieldASTDecl(SharedState &shared,
                                        LexerCursor endCursor,
                                        ssize_t indentation)
     : OpASTDecl(Kind::StructField, shared, *fieldOp.getOperation(), loc,
-                parentDecl, cursor, endCursor, indentation) {}
+                parentDecl, cursor, endCursor, indentation),
+      hasDefault(static_cast<bool>(fieldOp.getInitValueAttr())) {}
 
 WitnessASTDecl::WitnessASTDecl(SharedState &shared,
                                UnresolvedDecls unresolvedDecls,
@@ -759,6 +760,16 @@ TypeScopeASTDecl *DefASTDecl::tryGetMethodParentDecl() const {
 
 void StructASTDecl::setParamDecls(ArrayRef<ASTDecl *> decls) {
   paramDecls = shared.persistentAllocator.internElements(decls);
+}
+
+SmallVector<StructFieldASTDecl *> StructASTDecl::getFieldDecls() const {
+  SmallVector<StructFieldASTDecl *> fields;
+  for (StructFieldOp field : getOp().getFieldDecls()) {
+    auto entries = lookupInCurrentScope(field.getNameAttr());
+    assert(entries.size() == 1 && "expected a unique field declaration");
+    fields.push_back(cast<StructFieldASTDecl>(entries.front()));
+  }
+  return fields;
 }
 
 SmallVector<ASTDecl *> StructASTDecl::getUserParamDecls() const {

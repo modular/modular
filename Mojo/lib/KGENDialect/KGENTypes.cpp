@@ -54,6 +54,7 @@ const char *KGEN::getUserSyntax(ArgConvention convention) {
   case ArgConvention::OwnedMem:
   case ArgConvention::PackOwnedMem:
     return "var";
+  case ArgConvention::DeinitReg:
   case ArgConvention::DeinitMem:
     return "deinit";
   case ArgConvention::Mut:
@@ -98,6 +99,7 @@ void KGENDialect::registerTypes() {
   registerMnemonicType<ParamListType>();
   registerMnemonicType<TargetType>();
   registerMnemonicType<BuildInfoType>();
+  registerMnemonicType<AnyFnPtrType>();
   registerMnemonicType<StructType>();
   registerMnemonicType<StructInstanceType>();
   registerMnemonicType<TypeValueType>();
@@ -196,6 +198,11 @@ Type ParamType::get(TypedAttr param) {
   // time.
   if (auto upcast = sugarDynCast<UpcastAttr>(param))
     return get(upcast.getInputTypeValue());
+
+  // A rebind that only realigns sugar, e.g. binding a value to a parameter
+  // whose bound is a trait alias, must not block the folds above.
+  if (isSugarOnlyRebind(param))
+    return get(sugarCast<ParamOperatorAttr>(param).getOperand(0));
 
   // An extension is physically transparent: it augments the trait view but its
   // underlying physical type is its anchor.
@@ -743,6 +750,13 @@ bool FuncType::isAnyVarArg(size_t index) {
 
 bool FuncType::isPosVarArg(size_t index) {
   return getArgListAttrs().isPosVarArg(index);
+}
+
+std::optional<size_t> FuncType::findPosVarArgIndex() {
+  for (size_t i = 0, e = getNumArguments(); i != e; ++i)
+    if (isPosVarArg(i))
+      return i;
+  return std::nullopt;
 }
 
 /// For a PosVarArg/PackVarArg, return the declared ArgConvention of the
@@ -1786,7 +1800,8 @@ layOutElements(ArrayRef<Type> types, TargetInfoAttr target,
   for (Type type : types) {
     std::optional<int64_t> typeAlign =
         DataLayoutInterface::getTypeABIAlign(target, type);
-    std::optional<int64_t> typeSize = getStructFieldSize(target, type);
+    std::optional<int64_t> typeSize =
+        DataLayoutInterface::getTypeAllocSize(target, type);
     if (!typeAlign || !typeSize)
       return {};
     offsets.push_back(llvm::alignTo(end, *typeAlign));
@@ -2230,7 +2245,10 @@ UntaggedUnionType::getTypeSize(TargetInfoAttr target) const {
       return {};
     size = std::max(size, *memberSize);
   }
-  return size;
+  std::optional<int64_t> align = getTypeAlign(target);
+  if (!align)
+    return {};
+  return llvm::alignTo(size, *align);
 }
 
 std::optional<int64_t>
@@ -2243,13 +2261,6 @@ UntaggedUnionType::getTypeAlign(TargetInfoAttr target) const {
         return ParamType::get(member);
       });
   return getMaxAlignmentAmongTypes(types, target);
-}
-
-std::optional<int64_t> KGEN::getStructFieldSize(TargetInfoAttr target,
-                                                Type type) {
-  if (isa<UntaggedUnionType>(type))
-    return DataLayoutInterface::getTypeStoreSize(target, type);
-  return DataLayoutInterface::getTypeAllocSize(target, type);
 }
 
 ErrorOrSuccess UntaggedUnionType::writeTo(TypedAttr value, int64_t addr,
@@ -2596,6 +2607,10 @@ std::optional<int64_t> SIMDType::getTypeSize(TargetInfoAttr target) const {
   case KGENDType::index:
   case KGENDType::uindex:
     return llvm::divideCeil(target.resolveIndexBitWidth() * *size, CHAR_BIT);
+  case KGENDType::kBool:
+    // A bool vector is packed one bit per element, as LLVM lays out
+    // `vector<N x i1>` in memory. A scalar bool takes one byte.
+    return llvm::divideCeil(*size, CHAR_BIT);
   default:
     break;
   }
@@ -2607,12 +2622,16 @@ std::optional<int64_t> SIMDType::getTypeSize(TargetInfoAttr target) const {
 }
 
 std::optional<int64_t> SIMDType::getTypeAlign(TargetInfoAttr target) const {
-  // FIXME: this is inconsistent with the alignment after lowering to LLVM.
-  // e.g., Scalar<Int256> will have 32 byte alignment, but i256 in llvm has 16
-  // bytes alignment, this seems fine as the KGEN alignment is larger, but we
-  // could end up allocating a larger-than-necessary heap memory. Besides, it
-  // also cause value mismatch between `sizeof[T]()` and
-  // `unsafe_pointer[T] + 1 - unsafe_pointer[T]`.
+  // The alignment of SIMD is the size rounded up to a power of two, on all
+  // targets. Note that depending on the underlying LLVM target, this could end
+  // up more than the required LLVM ABI alignment of the lowered type:
+  //
+  //   !kgen.simd<si64> has size_of = 8, align_of = 8
+  //
+  // When lowered to LLVM that type would end up as i64. The LLVM data layout
+  // *may* only require i64 to align to 4 bytes (e.g., if it were the default
+  // data layout of i64:32:64). We must carry the KGEN alignment through the IR
+  // regardless to preserve semantics.
   if (std::optional<int64_t> size = getTypeSize(target))
     return std::max((int64_t)llvm::PowerOf2Ceil(*size), (int64_t)1);
   return {};
@@ -2635,15 +2654,15 @@ ErrorOrSuccess SIMDType::writeTo(TypedAttr value, int64_t addr,
 
   ArrayRef<DTypeValue> values = sv.getValues();
 
-  // Integer dtypes s/ui1/2/4 are densely packed. Handle them here.
-  if (dtype.isInt()) {
-    unsigned bitWidth = dtype.getIntegerWidthInBits();
+  // Bool and integer dtypes s/ui1/2/4 are densely packed. Handle them here.
+  if (dtype.isInt() || dtype.isBool()) {
+    unsigned bitWidth = dtype.isBool() ? 1 : dtype.getIntegerWidthInBits();
     if (bitWidth < CHAR_BIT) {
       assert(CHAR_BIT % bitWidth == 0);
       for (unsigned i = 0, e = values.size(); i != e;) {
         APInt value(CHAR_BIT, 0);
         for (unsigned j = 0; j != CHAR_BIT && i != e; j += bitWidth, ++i)
-          value |= values[i].getIntVal().zext(CHAR_BIT).shl(j);
+          value |= values[i].getIntVal().trunc(bitWidth).zext(CHAR_BIT).shl(j);
         llvm::StoreIntToMemory(value, data++, 1);
       }
       return success();
@@ -2669,17 +2688,22 @@ ErrorOr<TypedAttr> SIMDType::readFrom(int64_t addr,
   auto *data = reinterpret_cast<const uint8_t *>(*mem);
   int64_t count = *getResolvedSize();
 
-  // Integer dtypes s/ui1/2/4 are densely packed. Handle them here.
-  if (dtype.isInt()) {
-    unsigned bitWidth = dtype.getIntegerWidthInBits();
+  // Bool and integer dtypes s/ui1/2/4 are densely packed. Handle them here.
+  if (dtype.isInt() || dtype.isBool()) {
+    unsigned bitWidth = dtype.isBool() ? 1 : dtype.getIntegerWidthInBits();
     if (bitWidth < CHAR_BIT) {
       assert(CHAR_BIT % bitWidth == 0);
       SmallVector<DTypeValue> values;
       for (unsigned i = 0; i != count;) {
         APInt value(CHAR_BIT, 0);
         llvm::LoadIntFromMemory(value, data++, 1);
-        for (unsigned j = 0; j != CHAR_BIT && i != count; j += bitWidth, ++i)
-          values.emplace_back(value.lshr(j).trunc(bitWidth), dtype);
+        for (unsigned j = 0; j != CHAR_BIT && i != count; j += bitWidth, ++i) {
+          APInt elt = value.lshr(j).trunc(bitWidth);
+          if (dtype.isBool())
+            values.emplace_back(!elt.isZero(), dtype);
+          else
+            values.emplace_back(elt, dtype);
+        }
       }
       return SIMDAttr::get(values, *this);
     }

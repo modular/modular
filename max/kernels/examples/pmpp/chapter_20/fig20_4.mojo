@@ -46,7 +46,7 @@ def block_reduce[
     var smem = shared_mem
 
     # Write to shared memory
-    smem[tid] = val
+    smem.unsafe_offset(tid)[] = val
 
     barrier()
 
@@ -54,18 +54,18 @@ def block_reduce[
     var res = val
 
     if tid == 0:
-        var acc = smem[0]
+        var acc = smem[]
         for i in range(1, BLOCK_SIZE):
-            acc = op(acc, smem[i])
+            acc = op(acc, smem.unsafe_offset(i)[])
         res = acc
 
     return res
 
 
 def softmax_kernel(
-    S: ImmPointer[Float32, ImmUntrackedOrigin],
-    D: MutPointer[Float32, MutUntrackedOrigin],
-    P: MutPointer[Float32, MutUntrackedOrigin],
+    S: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    D: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    P: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     N_dev: Int32,
 ):
     # Int is not device-passable; widen the fixed-width arg.
@@ -96,7 +96,7 @@ def softmax_kernel(
     var col = tid
     while col < N:
         if col <= row:
-            var val = S_row[col]
+            var val = S_row.unsafe_offset(col)[]
             if val > max_val_thread:
                 max_val_thread = val
         col += block_dim.x
@@ -106,15 +106,15 @@ def softmax_kernel(
     var max_val_row = block_reduce[max_op](max_val_thread, temp_store)
 
     if tid == 0:
-        broadcast_slot[0] = max_val_row
+        broadcast_slot[] = max_val_row
     barrier()
-    max_val_row = broadcast_slot[0]
+    max_val_row = broadcast_slot[]
 
     var sum_thread = Float32(0.0)
     col = tid
     while col < N:
         if col <= row:
-            sum_thread += exp(S_row[col] - max_val_row)
+            sum_thread += exp(S_row.unsafe_offset(col)[] - max_val_row)
         col += block_dim.x
 
     barrier()
@@ -122,20 +122,20 @@ def softmax_kernel(
     var sum_row = block_reduce[sum_op](sum_thread, temp_store)
 
     if tid == 0:
-        broadcast_slot[0] = sum_row
+        broadcast_slot[] = sum_row
     barrier()
-    sum_row = broadcast_slot[0]
+    sum_row = broadcast_slot[]
 
     col = tid
     while col < N:
         var val = Float32(0.0)
         if col <= row:
-            val = exp(S_row[col] - max_val_row) / sum_row
-        P_row[col] = val
+            val = exp(S_row.unsafe_offset(col)[] - max_val_row) / sum_row
+        P_row.unsafe_offset(col)[] = val
         col += block_dim.x
 
     if tid == 0:
-        D_ptr[row] = sum_row
+        D_ptr.unsafe_offset(row)[] = sum_row
 
 
 def cpu_softmax(
@@ -149,19 +149,21 @@ def cpu_softmax(
         var max_val = neg_inf
         for j in range(N):
             if j <= i:
-                if h_S[i * N + j] > max_val:
-                    max_val = h_S[i * N + j]
+                if h_S.unsafe_offset(i * N + j)[] > max_val:
+                    max_val = h_S.unsafe_offset(i * N + j)[]
 
         var sum_val = Float32(0.0)
         for j in range(N):
             if j <= i:
-                sum_val += exp(h_S[i * N + j] - max_val)
+                sum_val += exp(h_S.unsafe_offset(i * N + j)[] - max_val)
 
         for j in range(N):
             if j <= i:
-                P_ptr[i * N + j] = exp(h_S[i * N + j] - max_val) / sum_val
+                P_ptr.unsafe_offset(i * N + j)[] = (
+                    exp(h_S.unsafe_offset(i * N + j)[] - max_val) / sum_val
+                )
             else:
-                P_ptr[i * N + j] = 0.0
+                P_ptr.unsafe_offset(i * N + j)[] = 0.0
 
 
 def main() raises:

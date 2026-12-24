@@ -64,7 +64,7 @@ def _populate_kernel[
         batch_idx=UInt32(0), base_kv_row=base_kv_row
     )
     comptime for i in range(num_pages):
-        output_ptr[i] = rows.rows[i]
+        output_ptr.unsafe_offset(i)[] = rows.rows[i]
 
 
 def run_one[

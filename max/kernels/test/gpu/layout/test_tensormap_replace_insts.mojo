@@ -85,13 +85,13 @@ def test_tma_replace_global_addr_in_gmem_descriptor_kernel[
     ]()
 
     if thread_idx.x == 0:
-        mbar[0].init()
-        mbar[0].expect_bytes(Int32(expected_bytes))
-        device_tma_tile[block_idx.x][].async_copy(tile, mbar[0], (0, 0))
+        mbar[].init()
+        mbar[].expect_bytes(Int32(expected_bytes))
+        device_tma_tile[block_idx.x][].async_copy(tile, mbar[], (0, 0))
 
     # Ensure all threads sees initialized mbarrier
     barrier()
-    mbar[0].wait()
+    mbar[].wait()
 
     var dst_tile = dst.tile[M, N](block_idx.x, 0)
     copy_sram_to_dram[thread_layout](dst_tile, tile)
@@ -131,15 +131,9 @@ def test_tma_replace_global_addr_in_gmem_descriptor[
     ](device_tensormaps)
 
     var tensormaps_host_storage = Array[UInt8, num_of_tensormaps * 128](
-        uninitialized=True
+        fill_with=lambda i: template_tma_tensormap.descriptor.data[i % 128]
     )
     var tensormaps_host_ptr = tensormaps_host_storage.unsafe_ptr()
-
-    for i in range(num_of_tensormaps):
-        for j in range(128):
-            tensormaps_host_ptr[
-                i * 128 + j
-            ] = template_tma_tensormap.descriptor.data[j]
     ctx.enqueue_copy(device_tensormaps, tensormaps_host_ptr)
 
     ctx.synchronize()
@@ -256,13 +250,13 @@ def test_tma_replace_global_addr_in_smem_descriptor_kernel[
     ]()
 
     if thread_idx.x == 0:
-        mbar[0].init()
-        mbar[0].expect_bytes(Int32(expected_bytes))
-        device_tma_tile[block_idx.x][].async_copy(tile, mbar[0], (0, 0))
+        mbar[].init()
+        mbar[].expect_bytes(Int32(expected_bytes))
+        device_tma_tile[block_idx.x][].async_copy(tile, mbar[], (0, 0))
 
     # Ensure all threads sees initialized mbarrier
     barrier()
-    mbar[0].wait()
+    mbar[].wait()
 
     var dst_tile = dst.tile[M, N](0, 0)
     copy_sram_to_dram[thread_layout](dst_tile, tile)
@@ -301,15 +295,9 @@ def test_tma_replace_global_addr_in_smem_descriptor[
     ](device_tensormaps)
 
     var tensormaps_host_storage = Array[UInt8, num_of_tensormaps * 128](
-        uninitialized=True
+        fill_with=lambda i: template_tma_tensormap.descriptor.data[i % 128]
     )
     var tensormaps_host_ptr = tensormaps_host_storage.unsafe_ptr()
-
-    for i in range(num_of_tensormaps):
-        for j in range(128):
-            tensormaps_host_ptr[
-                i * 128 + j
-            ] = template_tma_tensormap.descriptor.data[j]
     ctx.enqueue_copy(device_tensormaps, tensormaps_host_ptr)
 
     ctx.synchronize()
@@ -443,13 +431,13 @@ def test_tma_replace_global_dim_in_smem_descriptor_kernel[
     ]()
 
     if thread_idx.x == 0:
-        mbar[0].init()
-        mbar[0].expect_bytes(Int32(expected_bytes))
-        device_tma_tile[block_idx.x][].async_copy(tile, mbar[0], (0, 0))
+        mbar[].init()
+        mbar[].expect_bytes(Int32(expected_bytes))
+        device_tma_tile[block_idx.x][].async_copy(tile, mbar[], (0, 0))
 
     # Ensure all threads sees initialized mbarrier
     barrier()
-    mbar[0].wait()
+    mbar[].wait()
 
     var dst_tile = dst.tile[tile_M, tile_N](block_idx.x, 0)
     copy_sram_to_dram[row_major[tile_M, tile_N]()](dst_tile, tile)
@@ -503,15 +491,9 @@ def test_tma_replace_global_dim_in_smem_descriptor[
         128 * num_of_subtensors
     )
     var tensormaps_host_storage = Array[UInt8, num_of_subtensors * 128](
-        uninitialized=True
+        fill_with=lambda i: template_tma_tensormap.descriptor.data[i % 128]
     )
     var tensormaps_host_ptr = tensormaps_host_storage.unsafe_ptr()
-
-    for i in range(num_of_subtensors):
-        for j in range(128):
-            tensormaps_host_ptr[
-                i * 128 + j
-            ] = template_tma_tensormap.descriptor.data[j]
     ctx.enqueue_copy(device_tensormaps, tensormaps_host_ptr)
 
     var tensormaps = TMATensorTileArray[

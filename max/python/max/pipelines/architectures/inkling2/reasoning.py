@@ -34,6 +34,9 @@ class InklingReasoningParser(ReasoningParser):
 
     REASONING_START: ClassVar[str] = "<|content_thinking|>"
     REASONING_END: ClassVar[str] = "<|end_message|>"
+    # Every message ends with the reasoning end, so outside reasoning it is
+    # markup to drop, as a detokenizer that skips special tokens does.
+    DROP_PATTERN: ClassVar[str] = r"<\|end_message\|>"
 
     def __init__(
         self,

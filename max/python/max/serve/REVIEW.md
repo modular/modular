@@ -17,7 +17,7 @@ Changes should keep it working, apart from the exceptions listed below.
 - A change another team's refactor forces. The PR names that refactor.
 - dKV and KV-connector observability in `scheduler/utils.py` and
   `telemetry/metrics.py`, if the PR also adds a row in
-  `max/docs/site/serve/metrics.mdx`, a name check in
+  `max/docs/site/docs/serve/metrics.mdx`, a name check in
   `max/tests/tests/serve/test_metrics_exported_names.py`, and states what the
   metric emits when the connector never fires (zero, or nothing).
 - Behavior or a config default that matches what production already runs. The

@@ -454,7 +454,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     ](
         q_warp_2d: TileTensor[Self.config.dtype, layout, ...],
     ) -> RegTile[
-        Self.config.dtype, Self._Q_LAYOUT_T, MutUntrackedOrigin
+        Self.config.dtype, Self._Q_LAYOUT_T, MutUnsafeUntrackedOrigin
     ]:
         """Loads the warp's Q sub-tile from gmem into a row_l register
         tile via `RegTileLoader`.
@@ -556,7 +556,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     ](
         q_warp_2d: TileTensor[Self.config.dtype, layout, ...],
         scale_log2e: Float32,
-    ) -> RegTile[Self.config.dtype, Self._Q_LAYOUT_T, MutUntrackedOrigin]:
+    ) -> RegTile[Self.config.dtype, Self._Q_LAYOUT_T, MutUnsafeUntrackedOrigin]:
         """Loads Q from gmem and (when `Self.prescale_q` is True) prescales
         it by `scale * log2e`.
 
@@ -759,7 +759,9 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         v_t: MHAOperand,
         //,
     ](
-        v_smem_slot: SMemTile[Self.config.dtype, _, MutUntrackedOrigin, ...],
+        v_smem_slot: SMemTile[
+            Self.config.dtype, _, MutUnsafeUntrackedOrigin, ...
+        ],
         v_op: v_t,
         batch_idx: UInt32,
         kv_head_idx: UInt32,
@@ -797,9 +799,11 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     @inline(.always)
     def _load_k_reg(
         mut k_reg: RegTile[
-            Self.config.dtype, Self._K_LAYOUT_T, MutUntrackedOrigin
+            Self.config.dtype, Self._K_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
-        k_smem_slot: SMemTile[Self.config.dtype, _, MutUntrackedOrigin, ...],
+        k_smem_slot: SMemTile[
+            Self.config.dtype, _, MutUnsafeUntrackedOrigin, ...
+        ],
     ):
         Self._MmaOp.load_K(k_reg, k_smem_slot)
 
@@ -807,13 +811,13 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     @inline(.always)
     def _qk_with_kreg(
         mut att_block: RegTile[
-            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUntrackedOrigin
+            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
         mut k_reg: RegTile[
-            Self.config.dtype, Self._K_LAYOUT_T, MutUntrackedOrigin
+            Self.config.dtype, Self._K_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
         mut q_reg: RegTile[
-            Self.config.dtype, Self._Q_LAYOUT_T, MutUntrackedOrigin
+            Self.config.dtype, Self._Q_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
         scale_log2e: Float32,
     ):
@@ -874,9 +878,11 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     @inline(.always)
     def _load_v_reg(
         mut v_reg: RegTile[
-            Self.config.dtype, Self._V_LAYOUT_T, MutUntrackedOrigin
+            Self.config.dtype, Self._V_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
-        v_smem_slot: SMemTile[Self.config.dtype, _, MutUntrackedOrigin, ...],
+        v_smem_slot: SMemTile[
+            Self.config.dtype, _, MutUnsafeUntrackedOrigin, ...
+        ],
     ):
         """LDS→register V load. No waitcnt: the consumer PV cluster
         drains LDS via its own `s_waitcnt[lgkmcnt=0]()`."""
@@ -888,10 +894,10 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         subtile_idx: Int,
     ](
         att_block: RegTile[
-            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUntrackedOrigin
+            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
     ) -> RegTile[
-        Self.config.dtype, Self._ATT_BF16_SUB_LAYOUT_T, MutUntrackedOrigin
+        Self.config.dtype, Self._ATT_BF16_SUB_LAYOUT_T, MutUnsafeUntrackedOrigin
     ]:
         """JIT-cast one PV-A subtile (MMA_K-row strip) from `att_block`.
         The narrow lifetime lets RA fold the cast registers into the
@@ -943,10 +949,12 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     @inline(.always)
     def _att_bf16_full(
         mut dst: RegTile[
-            Self.config.dtype, Self._ATT_BF16_FULL_LAYOUT_T, MutUntrackedOrigin
+            Self.config.dtype,
+            Self._ATT_BF16_FULL_LAYOUT_T,
+            MutUnsafeUntrackedOrigin,
         ],
         att_block: RegTile[
-            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUntrackedOrigin
+            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
     ):
         """Bulk-casts `att_block` to the PV-A input dtype, writing into
@@ -1001,11 +1009,17 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     @staticmethod
     @inline(.always)
     def _pv_whole(
-        v_reg: RegTile[Self.config.dtype, Self._V_LAYOUT_T, MutUntrackedOrigin],
-        att_bf16_full: RegTile[
-            Self.config.dtype, Self._ATT_BF16_FULL_LAYOUT_T, MutUntrackedOrigin
+        v_reg: RegTile[
+            Self.config.dtype, Self._V_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
-        mut o_reg: RegTile[.float32, Self._O_LAYOUT_T, MutUntrackedOrigin],
+        att_bf16_full: RegTile[
+            Self.config.dtype,
+            Self._ATT_BF16_FULL_LAYOUT_T,
+            MutUnsafeUntrackedOrigin,
+        ],
+        mut o_reg: RegTile[
+            .float32, Self._O_LAYOUT_T, MutUnsafeUntrackedOrigin
+        ],
     ):
         """Whole-V PV MFMA over a pre-cast `att_bf16_full`. No fused
         softmax; used by the epilogue PV clusters."""
@@ -1022,14 +1036,20 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     def _pv_strip_with_partial_softmax[
         sched_group: Int,
     ](
-        v_reg: RegTile[Self.config.dtype, Self._V_LAYOUT_T, MutUntrackedOrigin],
-        mut att_bf16_full: RegTile[
-            Self.config.dtype, Self._ATT_BF16_FULL_LAYOUT_T, MutUntrackedOrigin
+        v_reg: RegTile[
+            Self.config.dtype, Self._V_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
-        mut o_reg: RegTile[.float32, Self._O_LAYOUT_T, MutUntrackedOrigin],
+        mut att_bf16_full: RegTile[
+            Self.config.dtype,
+            Self._ATT_BF16_FULL_LAYOUT_T,
+            MutUnsafeUntrackedOrigin,
+        ],
+        mut o_reg: RegTile[
+            .float32, Self._O_LAYOUT_T, MutUnsafeUntrackedOrigin
+        ],
         mut softmax: OnlineSoftmax[Self._SOFTMAX_DTYPE],
         mut att_block_qk: RegTile[
-            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUntrackedOrigin
+            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
     ) -> Bool:
         """Main-loop C2/C6 body: strip-interleaved PV (using pre-loaded
@@ -1097,14 +1117,20 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     def _pv_whole_with_partial_softmax[
         sched_group: Int,
     ](
-        v_reg: RegTile[Self.config.dtype, Self._V_LAYOUT_T, MutUntrackedOrigin],
-        att_bf16_full: RegTile[
-            Self.config.dtype, Self._ATT_BF16_FULL_LAYOUT_T, MutUntrackedOrigin
+        v_reg: RegTile[
+            Self.config.dtype, Self._V_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
-        mut o_reg: RegTile[.float32, Self._O_LAYOUT_T, MutUntrackedOrigin],
+        att_bf16_full: RegTile[
+            Self.config.dtype,
+            Self._ATT_BF16_FULL_LAYOUT_T,
+            MutUnsafeUntrackedOrigin,
+        ],
+        mut o_reg: RegTile[
+            .float32, Self._O_LAYOUT_T, MutUnsafeUntrackedOrigin
+        ],
         mut softmax: OnlineSoftmax[Self._SOFTMAX_DTYPE],
         mut att_block_qk: RegTile[
-            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUntrackedOrigin
+            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
     ):
         """Epilogue C2/C6 body: whole-V PV then UNCONDITIONAL rescale +
@@ -1139,7 +1165,9 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         output_dtype: DType,
         epilogue_chunk_width: Int = 1,
     ](
-        o_reg_t: RegTile[.float32, Self._O_T_LAYOUT_T, MutUntrackedOrigin],
+        o_reg_t: RegTile[
+            .float32, Self._O_T_LAYOUT_T, MutUnsafeUntrackedOrigin
+        ],
         epilogue_writer: RegTileEpilogue[output_dtype, epilogue_chunk_width],
         l_id: Int,
         valid_q_rows_in_warp: Int,
@@ -1174,7 +1202,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
             comptime k_in_base = k_local % 16
             comptime d_within_4 = (k_in_base // 4) * 8 + (k_in_base % 4)
             var output_col = i * 32 + d_within_4 + d_extra
-            var v_fp32 = Float32(o_reg_t.unsafe_ptr()[k_local])
+            var v_fp32 = Float32(o_reg_t.unsafe_ptr().unsafe_offset(k_local)[])
             if q_in_bounds:
                 comptime if output_dtype == .float32:
                     epilogue_writer.store(
@@ -1195,7 +1223,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         sched_group: Int,
     ](
         mut att_block: RegTile[
-            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUntrackedOrigin
+            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
         mut softmax: OnlineSoftmax[Self._SOFTMAX_DTYPE],
     ):
@@ -1226,19 +1254,21 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         sched_group: Int,
     ](
         mut att_block_qk: RegTile[
-            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUntrackedOrigin
+            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
         mut att_block_softmax: RegTile[
-            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUntrackedOrigin
+            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
         mut att_block_bf16: RegTile[
-            Self.config.dtype, Self._ATT_BF16_FULL_LAYOUT_T, MutUntrackedOrigin
+            Self.config.dtype,
+            Self._ATT_BF16_FULL_LAYOUT_T,
+            MutUnsafeUntrackedOrigin,
         ],
         mut k_reg: RegTile[
-            Self.config.dtype, Self._K_LAYOUT_T, MutUntrackedOrigin
+            Self.config.dtype, Self._K_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
         mut q_reg: RegTile[
-            Self.config.dtype, Self._Q_LAYOUT_T, MutUntrackedOrigin
+            Self.config.dtype, Self._Q_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
         mut softmax: OnlineSoftmax[Self._SOFTMAX_DTYPE],
         pending_scale: Bool,
@@ -1276,7 +1306,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         sched_group: Int,
     ](
         mut att_block: RegTile[
-            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUntrackedOrigin
+            Self._SOFTMAX_DTYPE, Self._ATT_LAYOUT_T, MutUnsafeUntrackedOrigin
         ],
         mut softmax: OnlineSoftmax[Self._SOFTMAX_DTYPE],
     ):
@@ -1697,7 +1727,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
             # to the single-element row state. `1.4426950408889634` is
             # `log2(e)` (same constant used for Q prescale at line
             # `scale_log2e = scale * 1.4426950408889634`).
-            var sw_raw = sink_weights_ptr[head_idx]
+            var sw_raw = sink_weights_ptr.unsafe_offset(head_idx)[]
             var sw_log2 = sw_raw.cast[.float32]() * 1.4426950408889634
             softmax.reseed_with_sink(sw_log2)
 
@@ -2319,8 +2349,10 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         # TileTensor layout abstraction; ISA + bench confirmed no
         # effect.
         var batch_idx = block_idx.z
-        var start_of_seq = Int(input_row_offsets_ptr[batch_idx])
-        var end_of_seq = Int(input_row_offsets_ptr[batch_idx + 1])
+        var start_of_seq = Int(input_row_offsets_ptr.unsafe_offset(batch_idx)[])
+        var end_of_seq = Int(
+            input_row_offsets_ptr.unsafe_offset(batch_idx + 1)[]
+        )
         var seq_len = end_of_seq - start_of_seq
 
         # Out-of-range block guard: grid is sized by max_prompt_len;
@@ -2335,8 +2367,12 @@ struct MhaPrefillV2[config: MhaConfigV2]:
             # Encoder/decoder cross-attention: K/V length is independent
             # of the Q-side seq_len and comes from a separate
             # kv-side input_row_offsets table.
-            var kv_start = Int(kv_input_row_offsets_ptr[batch_idx])
-            var kv_end = Int(kv_input_row_offsets_ptr[batch_idx + 1])
+            var kv_start = Int(
+                kv_input_row_offsets_ptr.unsafe_offset(batch_idx)[]
+            )
+            var kv_end = Int(
+                kv_input_row_offsets_ptr.unsafe_offset(batch_idx + 1)[]
+            )
             num_keys = (kv_end - kv_start) + start_pos
         else:
             num_keys = start_pos + seq_len

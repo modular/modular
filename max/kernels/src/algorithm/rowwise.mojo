@@ -978,7 +978,7 @@ struct RowCache[
                 thread_idx.x // _lanes_per_row[Self.params]() * Self.cols
             ) if Self.params._tier == ReduceTier.Warp else 0
             var sh = MutPointer[
-                Scalar[Self.T], MutUntrackedOrigin, address_space=.shared
+                Scalar[Self.T], MutUnsafeUntrackedOrigin, address_space=.shared
             ](unsafe_from_address=self._shmem_addr)
             return sh.unsafe_load[width=w, alignment=al](
                 warp_off + Int(coord[Self.axis])

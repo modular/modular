@@ -164,7 +164,7 @@ def _run_mfma_32x32x64_smoke(ctx: DeviceContext) raises:
 def main() raises:
     var ctx = DeviceContext()
     comptime assert (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
     ), "32x32x64 f8f6f4 MFMA test requires MI355X"
 
     print("== test_mfma_32x32x64_f8f6f4_smoke")

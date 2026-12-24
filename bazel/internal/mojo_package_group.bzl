@@ -35,7 +35,7 @@ split into several, as `builtin_kernels` is, keeps one name for the targets
 that want all of it.
 
 It is not a Mojo package and has no import name. A target that needs one file
-per package -- anything taking `$(location)` of each, or installing them --
+per package -- anything taking `$(rootpath)` of each, or installing them --
 names the packages instead.
 """,
     attrs = {

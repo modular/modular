@@ -811,7 +811,7 @@ params:
   N: 76032
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 1
+  DISPATCH_GROUP: MISCELLANEOUS
   TUNE_WGMMA_N: 32
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -827,7 +827,7 @@ params:
   N: 1536
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 1
+  DISPATCH_GROUP: MISCELLANEOUS
   TUNE_WGMMA_N: 32
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -842,7 +842,7 @@ params:
   K: 1536
   N: 4096
 - <<: *custom
-  DISPATCH_GROUP: 1
+  DISPATCH_GROUP: MISCELLANEOUS
   TUNE_WGMMA_N: 32
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -858,7 +858,7 @@ params:
   N: 1536
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 32
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -874,7 +874,7 @@ params:
   N: 2560
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 64
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -890,7 +890,7 @@ params:
   N: 2560
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 64
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 2
@@ -906,7 +906,7 @@ params:
   N: 2560
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 40
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -922,7 +922,7 @@ params:
   N: 5120
 - <<: *custom
   _template: custom_scaled_grid
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 40
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -938,7 +938,7 @@ params:
   N: 5120
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 80
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 2
@@ -954,7 +954,7 @@ params:
   N: 5120
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 64
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -970,7 +970,7 @@ params:
   N: 5120
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 40
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -986,7 +986,7 @@ params:
   N: 5120
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 80
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 2
@@ -1002,7 +1002,7 @@ params:
   N: 5120
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 64
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1018,7 +1018,7 @@ params:
   N: 13824
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 128
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -1034,7 +1034,7 @@ params:
   N: 13824
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 2
@@ -1050,7 +1050,7 @@ params:
   N: 13824
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 32
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1066,7 +1066,7 @@ params:
   N: 3200
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 32
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1082,7 +1082,7 @@ params:
   N: 3200
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 64
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 2
@@ -1098,7 +1098,7 @@ params:
   N: 3200
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 64
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1114,7 +1114,7 @@ params:
   N: 6400
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 64
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1130,7 +1130,7 @@ params:
   N: 6400
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 128
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 2
@@ -1146,7 +1146,7 @@ params:
   N: 6400
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 32
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1162,7 +1162,7 @@ params:
   N: 3200
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 32
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1178,7 +1178,7 @@ params:
   N: 3200
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 64
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 2
@@ -1194,7 +1194,7 @@ params:
   N: 3200
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 32
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1210,7 +1210,7 @@ params:
   N: 3200
 - <<: *custom
   _template: custom_scaled_grid
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 64
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1226,7 +1226,7 @@ params:
   N: 3200
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 64
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 2
@@ -1242,7 +1242,7 @@ params:
   N: 3200
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 16
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1258,7 +1258,7 @@ params:
   N: 1664
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 32
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1274,7 +1274,7 @@ params:
   N: 1664
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 64
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 2
@@ -1290,7 +1290,7 @@ params:
   N: 1664
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 16
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1306,7 +1306,7 @@ params:
   N: 1536
 - <<: *custom
   _template: custom_scaled_grid
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 32
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1322,7 +1322,7 @@ params:
   N: 1536
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 64
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 2
@@ -1338,7 +1338,7 @@ params:
   N: 1536
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 64
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1354,7 +1354,7 @@ params:
   N: 5120
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 40
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1370,7 +1370,7 @@ params:
   N: 5120
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 80
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 2
@@ -1386,7 +1386,7 @@ params:
   N: 5120
 - <<: *custom
   _template: custom_scaled_grid
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 128
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1402,7 +1402,7 @@ params:
   N: 12800
 - <<: *custom
   _template: custom_scaled_grid
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 128
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1418,7 +1418,7 @@ params:
   N: 12800
 - <<: *custom
   _template: custom_scaled_grid
-  DISPATCH_GROUP: 2
+  DISPATCH_GROUP: INTERNVL
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1434,7 +1434,7 @@ params:
   N: 12800
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 3
+  DISPATCH_GROUP: LLAMA_3_3_70B
   TUNE_WGMMA_N: 64
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -1450,7 +1450,7 @@ params:
   N: 2560
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 3
+  DISPATCH_GROUP: LLAMA_3_3_70B
   TUNE_WGMMA_N: 64
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1466,7 +1466,7 @@ params:
   N: 2560
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 3
+  DISPATCH_GROUP: LLAMA_3_3_70B
   TUNE_WGMMA_N: 80
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 2
@@ -1482,7 +1482,7 @@ params:
   N: 2560
 - <<: *custom
   _template: custom_scaled
-  DISPATCH_GROUP: 3
+  DISPATCH_GROUP: LLAMA_3_3_70B
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -1498,7 +1498,7 @@ params:
   N: 2560
 - <<: *custom
   _template: custom_scaled_grid
-  DISPATCH_GROUP: 3
+  DISPATCH_GROUP: LLAMA_3_3_70B
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1514,7 +1514,7 @@ params:
   N: 2560
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 64
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -1530,7 +1530,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 64
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1546,7 +1546,7 @@ params:
   N: 8192
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 192
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1562,7 +1562,7 @@ params:
   N: 43008
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 96
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -1578,7 +1578,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 64
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -1594,7 +1594,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 64
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1610,7 +1610,7 @@ params:
   N: 8192
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 112
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1626,7 +1626,7 @@ params:
   N: 43008
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 96
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1642,7 +1642,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 96
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -1658,7 +1658,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 128
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1674,7 +1674,7 @@ params:
   N: 8192
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 224
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1690,7 +1690,7 @@ params:
   N: 43008
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 96
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -1706,7 +1706,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 128
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1722,7 +1722,7 @@ params:
   N: 8192
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 224
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1738,7 +1738,7 @@ params:
   N: 43008
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 96
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -1754,7 +1754,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 96
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1770,7 +1770,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -1786,7 +1786,7 @@ params:
   N: 8192
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 168
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -1802,7 +1802,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 192
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1818,7 +1818,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1834,7 +1834,7 @@ params:
   N: 8192
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 224
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1850,7 +1850,7 @@ params:
   N: 43008
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 168
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1866,7 +1866,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 168
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1882,7 +1882,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1898,7 +1898,7 @@ params:
   N: 8192
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 224
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -1914,7 +1914,7 @@ params:
   N: 43008
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 168
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -1930,7 +1930,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 224
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -1946,7 +1946,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1962,7 +1962,7 @@ params:
   N: 8192
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1978,7 +1978,7 @@ params:
   N: 43008
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 224
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -1994,7 +1994,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 224
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -2010,7 +2010,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -2026,7 +2026,7 @@ params:
   N: 8192
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -2042,7 +2042,7 @@ params:
   N: 43008
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 224
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -2058,7 +2058,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -2074,7 +2074,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -2090,7 +2090,7 @@ params:
   N: 8192
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 224
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -2106,7 +2106,7 @@ params:
   N: 43008
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -2122,7 +2122,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 192
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -2138,7 +2138,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -2154,7 +2154,7 @@ params:
   N: 8192
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -2170,7 +2170,7 @@ params:
   N: 43008
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 192
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -2186,7 +2186,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 224
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -2202,7 +2202,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -2218,7 +2218,7 @@ params:
   N: 8192
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -2234,7 +2234,7 @@ params:
   N: 43008
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 224
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -2250,7 +2250,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 224
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -2266,7 +2266,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -2282,7 +2282,7 @@ params:
   N: 8192
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -2298,7 +2298,7 @@ params:
   N: 43008
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 224
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -2314,7 +2314,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 224
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -2330,7 +2330,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -2346,7 +2346,7 @@ params:
   N: 8192
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -2362,7 +2362,7 @@ params:
   N: 43008
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 224
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -2378,7 +2378,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 224
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -2394,7 +2394,7 @@ params:
   N: 5376
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 256
   TUNE_CLUSTER_DIM_X: 1
   TUNE_CLUSTER_DIM_Y: 1
@@ -2410,7 +2410,7 @@ params:
   N: 8192
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 192
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1
@@ -2426,7 +2426,7 @@ params:
   N: 43008
 - <<: *custom
   _template: custom_grid
-  DISPATCH_GROUP: 4
+  DISPATCH_GROUP: GEMMA_3_27B
   TUNE_WGMMA_N: 224
   TUNE_CLUSTER_DIM_X: 2
   TUNE_CLUSTER_DIM_Y: 1

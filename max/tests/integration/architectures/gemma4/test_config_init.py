@@ -42,7 +42,7 @@ from max.pipelines.architectures.gemma4_modulev3.model_config import (
 )
 from max.pipelines.lib import KVCacheConfig
 from max.pipelines.lib.pipeline_parallel import PipelineStage
-from transformers import AutoConfig, PretrainedConfig
+from transformers import AutoConfig, PreTrainedConfig
 
 CONFIG_DIR = Path(__file__).parent / "configs" / "gemma4_e4b"
 
@@ -50,7 +50,7 @@ CONFIG_DIR = Path(__file__).parent / "configs" / "gemma4_e4b"
 _MAX_SEQ_LEN = 1024
 
 
-def _load_hf_config() -> PretrainedConfig:
+def _load_hf_config() -> PreTrainedConfig:
     # No trust_remote_code: importing model_config above registers the
     # gemma4 config shim, so AutoConfig resolves the local fixture natively.
     return AutoConfig.from_pretrained(str(CONFIG_DIR))

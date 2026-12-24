@@ -80,12 +80,12 @@ struct _RefIter[
 struct MoveOnlyList[T: Movable & Deinitable]:
     """A simple list that holds move-only types."""
 
-    var _data: Pointer[Self.T, MutUntrackedOrigin]
+    var _data: Pointer[Self.T, MutUnsafeUntrackedOrigin]
     var _len: Int
     var _capacity: Int
 
     def __init__(out self):
-        self._data = Pointer[Self.T, MutUntrackedOrigin].unsafe_dangling()
+        self._data = Pointer[Self.T, MutUnsafeUntrackedOrigin].unsafe_dangling()
         self._len = 0
         self._capacity = 0
 
@@ -106,9 +106,9 @@ struct MoveOnlyList[T: Movable & Deinitable]:
     def append(mut self, var value: Self.T):
         if self._len >= self._capacity:
             var new_cap = self._capacity * 2 if self._capacity > 0 else 4
-            var new_data: Pointer[Self.T, MutUntrackedOrigin] = alloc[Self.T](
-                {length = new_cap}
-            ).unsafe_leak()
+            var new_data: Pointer[Self.T, MutUnsafeUntrackedOrigin] = alloc[
+                Self.T
+            ]({length = new_cap}).unsafe_leak()
             for i in range(self._len):
                 new_data.unsafe_offset(i).unsafe_write(
                     self._data.unsafe_offset(i).unsafe_take_pointee()

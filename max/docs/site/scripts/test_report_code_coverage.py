@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -204,7 +205,7 @@ def test_parse_doc_header_strips_site_prefix(cov: ModuleType) -> None:
         == "develop/basic-ops.mdx"
     )
     assert (
-        cov.parse_doc_header("# DOC: max/docs/site/develop/basic-ops.mdx")
+        cov.parse_doc_header("# DOC: max/docs/site/docs/develop/basic-ops.mdx")
         == "develop/basic-ops.mdx"
     )
     assert cov.parse_doc_header("# DOC: Mojo/docs/site/manual.mdx") is None
@@ -214,19 +215,12 @@ def test_parse_doc_header_strips_site_prefix(cov: ModuleType) -> None:
 def test_discover_pages_excludes_configured_trees(
     cov: ModuleType, tmp_path: Path
 ) -> None:
-    site = tmp_path / "site"
+    site = tmp_path / "docs"
     (site / "develop").mkdir(parents=True)
-    (site / "code" / "develop").mkdir(parents=True)
     (site / "_includes").mkdir()
-    (site / "releases").mkdir()
-    (site / "scripts").mkdir()
     (site / "develop" / "page.mdx").write_text("# Page\n")
-    (site / "README.md").write_text("# readme\n")
-    (site / "README.INTERNAL.md").write_text("# internal\n")
-    (site / "code" / "develop" / "notes.md").write_text("# notes\n")
     (site / "_includes" / "install.mdx").write_text("# include\n")
-    (site / "releases" / "v26.1.md").write_text("# release\n")
-    (site / "scripts" / "README.md").write_text("# scripts\n")
+    (site / "README.md").write_text("# readme\n")
 
     pages = [p.relative_to(site).as_posix() for p in cov.discover_pages(site)]
     assert pages == ["develop/page.mdx"]
@@ -319,8 +313,8 @@ def test_markdown_defaults_to_script_dir(
     assert cov.DEFAULT_MARKDOWN_PATH == _SCRIPT.parent / "code-coverage.md"
 
     site = tmp_path / "max" / "docs" / "site"
-    (site / "develop").mkdir(parents=True)
-    (site / "develop" / "empty.mdx").write_text("# Empty\n")
+    (site / "docs" / "develop").mkdir(parents=True)
+    (site / "docs" / "develop" / "empty.mdx").write_text("# Empty\n")
     (site / "code").mkdir(parents=True)
     (tmp_path / "max" / "examples").mkdir(parents=True)
 
@@ -340,9 +334,9 @@ def test_markdown_defaults_to_script_dir(
 
 def test_json_is_optional(cov: ModuleType, tmp_path: Path) -> None:
     site = tmp_path / "max" / "docs" / "site"
-    (site / "develop").mkdir(parents=True)
-    (site / "develop" / "empty.mdx").write_text("# Empty\n")
-    (tmp_path / "max" / "docs" / "site" / "code").mkdir(parents=True)
+    (site / "docs" / "develop").mkdir(parents=True)
+    (site / "docs" / "develop" / "empty.mdx").write_text("# Empty\n")
+    (site / "code").mkdir(parents=True)
     (tmp_path / "max" / "examples").mkdir(parents=True)
 
     markdown_path = tmp_path / "report.md"
@@ -371,8 +365,9 @@ def test_json_is_optional(cov: ModuleType, tmp_path: Path) -> None:
     )
     assert exit_code == 0
     assert json_path.is_file()
-    payload = json_path.read_text()
-    assert '"schema_version": 1' in payload
+    payload = json.loads(json_path.read_text())
+    assert payload["schema_version"] == 1
+    assert [page["path"] for page in payload["pages"]] == ["develop/empty.mdx"]
 
 
 def test_render_markdown_lists_pages_before_summary(cov: ModuleType) -> None:

@@ -41,6 +41,16 @@ DeviceRefAttr getDeviceOrDefaultAny(Type type);
 /// duplicates removed.
 SmallVector<DeviceRefAttr> getUniqueDevicesFromKernel(Operation *op);
 
+/// Whether `device` compiles its fusions tile-based: an accelerator whose
+/// `mo.device_info_mapping` entry sets `tile_based_fusion`. `op` locates the
+/// module that holds the mapping.
+bool usesTileBasedFusion(Operation *op, DeviceRefAttr device);
+
+/// Whether a device that `kernel`'s tensors live on compiles its fusions
+/// tile-based. Reads the devices from the tensor types, so it also works for
+/// a kernel with no device attribute, such as `map.iter.elementwise`.
+bool usesTileBasedFusion(Operation *kernel);
+
 // (See also getHostDevice, declared in MOOps.h so can be used in MOOps.td)
 
 /// Returns true if op should execute on the 'host'.

@@ -13,9 +13,9 @@
 """Provides the unified `reflect[T]` / `Reflected[T]` reflection API.
 
 `reflect[T]` is a `comptime` alias for the `Reflected[T]` handle type, which
-exposes type introspection through static methods. The handle has no runtime
-state — `T` is carried entirely in the compile-time parameter — so all queries
-are spelled as `reflect[T].method()` (no parens after `[T]`).
+exposes type introspection through static methods and compile-time members.
+The handle has no runtime state; `T` is carried entirely in the compile-time
+parameter.
 
 - `is_struct()` - whether `T` is a Mojo struct type.
 - `field_count()` - number of fields.
@@ -24,6 +24,7 @@ are spelled as `reflect[T].method()` (no parens after `[T]`).
 - `field_index[name]()` - index of the named field.
 - `Field[name]` - `Reflected[FieldT]` for the named field's type.
 - `FieldAt[idx]` - `Reflected[FieldT]` for the field at index `idx`.
+- `field_default[idx]` - declared default at index `idx`, if any.
 - `field_offset[name=...]()` / `field_offset[index=...]()` - byte offset.
 - `field_ref[idx](s)` - reference to field at index `idx` in value `s`.
 - `annotations()` - the struct's `@__annotation` values as a `Tuple`.
@@ -504,11 +505,6 @@ struct Reflected[T: AnyType]:
         ```
     """
 
-    @doc_hidden
-    @deprecated(use=Field)
-    comptime field[name: StringLiteral] = Self.Field[name]
-    """Alias for `Field`."""
-
     # A separate name (not an overload of `Field`) because `comptime`
     # member aliases cannot be overloaded on parameter type.
     comptime FieldAt[idx: Int] = Reflected[_field_types_of[Self.T]()[idx]]
@@ -537,10 +533,39 @@ struct Reflected[T: AnyType]:
         ```
     """
 
-    @doc_hidden
-    @deprecated(use=FieldAt)
-    comptime field_at[idx: Int] = Self.FieldAt[idx]
-    """Alias for `FieldAt`."""
+    comptime _has_field_default[idx: Int]: Bool = __mlir_attr[
+        `#kgen.struct_field_has_default<`,
+        Self.T,
+        `, `,
+        idx.__mlir_index__(),
+        `> : i1`,
+    ]
+
+    comptime _field_default_value[idx: Int]: Self.FieldAt[idx].T = __mlir_attr[
+        `#kgen.struct_field_default<`,
+        Self.T,
+        `, `,
+        idx.__mlir_index__(),
+        `> : `,
+        +Self.FieldAt[idx].T,
+    ]
+
+    comptime field_default[idx: Int]: Optional[Self.FieldAt[idx].T] = (
+        Optional[Self.FieldAt[idx].T](
+            init_with=materialize[Self._field_default_value[idx]]
+        ) if Self._has_field_default[idx] else Optional[Self.FieldAt[idx].T]()
+    )
+    """The declared default of the field at the given index, if any.
+
+    For a parameterized struct, the default uses the parameter values of `T`.
+    An explicit `None` default is present even though its value is `None`.
+
+    Parameters:
+        idx: The zero-based index of the field.
+
+    Constraints:
+        `T` must be a struct type. `idx` must be in range `[0, field_count())`.
+    """
 
     # `nodebug` (not `builtin`) because the body emits a `lit.ref.struct.ger`
     # MLIR op, which is not legal inside a `@always_inline("builtin")` function.

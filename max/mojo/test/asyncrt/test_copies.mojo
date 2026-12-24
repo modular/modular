@@ -124,12 +124,14 @@ def _run_fake_memcpy(
     in_host.enqueue_copy_to(in_dev)
     in_dev.enqueue_copy_to(out_dev)
 
-    var out_ptr: Pointer[Int64, MutUntrackedOrigin]
+    var out_ptr: Pointer[Int64, MutUnsafeUntrackedOrigin]
     var out_dev_owner = Optional[DeviceBuffer[.int64]]()
     if use_take_ptr:
         out_ptr = out_dev.take_ptr()
     else:
-        out_ptr = out_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        out_ptr = out_dev.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ]()
         # An untracked pointer doesn't keep `out_dev` alive, and the wrappers
         # below don't own its memory, so hold it until the copies finish.
         out_dev_owner = out_dev^

@@ -94,9 +94,9 @@ genrule(
     cmd = """
   set -eu
   mkdir -p mojosite_unpack
-  tar -xf $(location :mojosite_docs) -C mojosite_unpack
+  tar -xf $(execpath :mojosite_docs) -C mojosite_unpack
   chmod -R +w mojosite_unpack
-  $(location //Mojo/docs/site/scripts:post-process-mojodocs) mojosite_unpack
+  $(execpath //Mojo/docs/site/scripts:post-process-mojodocs) mojosite_unpack
   ( cd mojosite_unpack && tar -cf ../$@ . )
   """,
     tags = ["manual"],
@@ -107,7 +107,7 @@ genrule(
 genrule(
     name = "mojosite_releases_nightly_gen",
     outs = ["nightly.md"],
-    cmd = "$(location //Mojo/docs/site/scripts:write-nightly-release) $@",
+    cmd = "$(execpath //Mojo/docs/site/scripts:write-nightly-release) $@",
     tags = ["manual"],
     tools = ["//Mojo/docs/site/scripts:write-nightly-release"],
 )
@@ -123,7 +123,7 @@ pkg_files(
 
 pkg_files(
     name = "mojosite_releases_pack",
-    srcs = glob(["releases/**"]),
+    srcs = [f for f in glob(["releases/**"]) if not f.split("/")[-1].split(".")[0].isupper()],
     strip_prefix = strip_prefix.from_pkg("releases"),
     tags = ["manual"],
 )
@@ -155,30 +155,38 @@ pkg_tar(
 # Sources in this package (manual, reference, …) before prefixing into the inner docs/ tree.
 pkg_files(
     name = "mojosite_docs_docs_package",
-    srcs = glob(
-        [
-            "**",
-        ],
-        exclude = [
-            "README.md",
-            "BUILD.bazel",
-            "code/**",
-            "docs_root/**",
-            "nightly-changelog.md",
-            "project/**",
-            "releases/**",
-            "scripts/**",
-        ],
-    ),
+    # ALL_CAPS file names (AGENTS.md, README.md, CLAUDE.md, BUILD.bazel) are
+    # repo metadata, not site pages, so they never ship in the docs.
+    srcs = [
+        f
+        for f in glob(
+            [
+                "**",
+            ],
+            exclude = [
+                "code/**",
+                "docs_root/**",
+                "nightly-changelog.md",
+                "project/**",
+                "releases/**",
+                "scripts/**",
+            ],
+        )
+        if not f.split("/")[-1].split(".")[0].isupper()
+    ],
     strip_prefix = strip_prefix.from_pkg(""),
 )
 
 pkg_files(
     name = "mojosite_docs_root",
-    srcs = glob(
-        ["docs_root/**"],
-        allow_empty = True,
-    ),
+    srcs = [
+        f
+        for f in glob(
+            ["docs_root/**"],
+            allow_empty = True,
+        )
+        if not f.split("/")[-1].split(".")[0].isupper()
+    ],
     strip_prefix = strip_prefix.from_pkg("docs_root"),
     tags = ["manual"],
 )
@@ -244,7 +252,7 @@ pkg_tar(
 # are unversioned on mojosite, so they stay out of mojodocs.tar.
 pkg_files(
     name = "mojosite_project_pages",
-    srcs = glob(["project/**"]),
+    srcs = [f for f in glob(["project/**"]) if not f.split("/")[-1].split(".")[0].isupper()],
     strip_prefix = strip_prefix.from_pkg("project"),
     tags = ["manual"],
 )

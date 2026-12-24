@@ -351,10 +351,10 @@ struct AttentionRDNA[
     var softmax: Self.SoftmaxType
 
     var k_smem_ptr: MutPointer[
-        Scalar[Self.k_t.dtype], MutUntrackedOrigin, address_space=.shared
+        Scalar[Self.k_t.dtype], MutUnsafeUntrackedOrigin, address_space=.shared
     ]
     var v_smem_ptr: MutPointer[
-        Scalar[Self.v_t.dtype], MutUntrackedOrigin, address_space=.shared
+        Scalar[Self.v_t.dtype], MutUnsafeUntrackedOrigin, address_space=.shared
     ]
 
     var q_buffer: Self.QRegisterBufferType
@@ -673,7 +673,9 @@ struct AttentionRDNA[
                 sink_weights
             ), "expect sink_weights to be non-null when sink=true"
             var sink_weight = (
-                sink_weights.value()[self.q_head_idx()].cast[Self.accum_type]()
+                sink_weights.value()
+                .unsafe_offset(self.q_head_idx())[]
+                .cast[Self.accum_type]()
                 * log2e
             )
             _ = self.softmax.rowmax_tensor.fill(sink_weight)
@@ -802,5 +804,5 @@ struct AttentionRDNA[
             if thread_idx.x < Self.group:
                 var row_sum = self.softmax.rowsum_tensor[0, 0][0]
                 var row_max = self.softmax.rowmax_tensor[0, 0][0]
-                exp_sum_ptr[q_head_idx] = row_sum
-                qk_max_ptr[q_head_idx] = row_max
+                exp_sum_ptr.unsafe_offset(q_head_idx)[] = row_sum
+                qk_max_ptr.unsafe_offset(q_head_idx)[] = row_max

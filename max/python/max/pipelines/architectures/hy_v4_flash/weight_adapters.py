@@ -22,13 +22,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from max.pipelines.lib import Ignore, WeightRenaming, WeightRule
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 from .quant import quantization_config
 
 
 def hy_v4_flash_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that map a Hy4-flash checkpoint onto the decoder.
 
@@ -78,4 +78,31 @@ def hy_v4_flash_weight_rules(
         ),
         WeightRenaming(r"^model\.", "language_model."),
         WeightRenaming(r"^lm_head\.", "language_model.lm_head."),
+    )
+
+
+def hy_v4_flash_dfly_weight_rules(
+    huggingface_config: PreTrainedConfig,
+) -> Sequence[WeightRule]:
+    """Returns the rules that map ``model.dfly_layers.*`` onto the drafter.
+
+    The drafter ships in the target's checkpoint and reads the target's
+    embedding and head.
+
+    Args:
+        huggingface_config: The checkpoint's config.
+    """
+    del huggingface_config
+    return (
+        Ignore(
+            r"^(?:model\.(?:layers|embed_tokens|norm|hc_head)|lm_head|vit)\.",
+            reason="the target's weights, which the target's rules name",
+        ),
+        Ignore(
+            r"^model\.dfly_layers\.confidence_head\.",
+            reason="the head of adaptive verification, which no step runs",
+        ),
+        WeightRenaming(r"^model\.dfly_layers\.final_norm\.", "norm."),
+        WeightRenaming(r"^model\.dfly_layers\.(\d+)\.", r"layers.\1."),
+        WeightRenaming(r"^model\.dfly_layers\.", ""),
     )

@@ -20,6 +20,9 @@ from ``test_dspark_numerics`` because each host graph compiles on first use.
 
 from __future__ import annotations
 
+import functools
+from collections.abc import Callable
+
 import numpy as np
 from max import functional as F
 from max.driver import CPU
@@ -88,16 +91,24 @@ def _head(
     return head, weights
 
 
-def test_the_draft_loop_matches_the_reference_sampler() -> None:
-    rng = np.random.default_rng(2)
-    seqs, steps, unpadded, cap = 3, CONFIG.block_size - 1, VOCAB - 2, 30.0
-    block_hidden = _bf16(
-        rng.normal(size=(seqs * CONFIG.block_size, HIDDEN)).astype(np.float32)
-    )
-    f_rnn = _bf16(rng.normal(size=(seqs, HIDDEN)).astype(np.float32))
-    lm_head = _bf16(rng.normal(size=(VOCAB, HIDDEN)).astype(np.float32))
-    anchors = rng.integers(0, unpadded, size=(seqs,))
+SEQS, UNPADDED, CAP = 3, VOCAB - 2, 30.0
 
+
+def _draft(
+    sampler: Callable[[Tensor, int], Tensor] | None = None,
+) -> tuple[np.ndarray, dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Drafts from fixed random inputs; returns the drafts, inputs and weights."""
+    rng = np.random.default_rng(2)
+    inputs = {
+        "block_hidden": _bf16(
+            rng.normal(size=(SEQS * CONFIG.block_size, HIDDEN)).astype(
+                np.float32
+            )
+        ),
+        "f_rnn": _bf16(rng.normal(size=(SEQS, HIDDEN)).astype(np.float32)),
+        "lm_head": _bf16(rng.normal(size=(VOCAB, HIDDEN)).astype(np.float32)),
+        "anchors": rng.integers(0, UNPADDED, size=(SEQS,)),
+    }
     kv_params = construct_dspark_kv_params(
         CONFIG, KVCacheConfig(), [DeviceRef.CPU()], DType.bfloat16
     )
@@ -115,14 +126,31 @@ def test_the_draft_loop_matches_the_reference_sampler() -> None:
         drafter.load_state_dict(weights, auto_cast=True)
         got = np.from_dlpack(
             drafter.draft(
-                _tensor(block_hidden, DType.bfloat16),
-                _tensor(anchors.astype(np.int64), DType.int64),
-                _tensor(f_rnn, DType.bfloat16),
-                _tensor(lm_head, DType.bfloat16),
-                final_logit_softcapping=cap,
-                unpadded_vocab_size=unpadded,
+                _tensor(inputs["block_hidden"], DType.bfloat16),
+                _tensor(inputs["anchors"].astype(np.int64), DType.int64),
+                _tensor(inputs["f_rnn"], DType.bfloat16),
+                _tensor(inputs["lm_head"], DType.bfloat16),
+                final_logit_softcapping=CAP,
+                unpadded_vocab_size=UNPADDED,
+                sampler=sampler,
             ).to(CPU())
         )
+    return got, inputs, w
+
+
+@functools.cache
+def _argmax_draft() -> tuple[
+    np.ndarray, dict[str, np.ndarray], dict[str, np.ndarray]
+]:
+    """The argmax draft, compiled once for every test that compares to it."""
+    return _draft()
+
+
+def test_the_draft_loop_matches_the_reference_sampler() -> None:
+    seqs, steps, unpadded, cap = SEQS, CONFIG.block_size - 1, UNPADDED, CAP
+    got, inputs, w = _argmax_draft()
+    block_hidden, f_rnn = inputs["block_hidden"], inputs["f_rnn"]
+    lm_head, anchors = inputs["lm_head"], inputs["anchors"]
     assert got.shape == (seqs, steps)
 
     # vLLM's _sample_sequential: base logits from a bf16 GEMM, hidden_out
@@ -157,3 +185,23 @@ def test_the_draft_loop_matches_the_reference_sampler() -> None:
         chosen = logits[np.arange(seqs), picked]
         np.testing.assert_array_less(best - chosen, 0.25 + 1e-6)
         previous = picked.astype(np.int64)
+
+
+def test_a_sampled_draft_sees_the_padded_width_with_the_tail_masked() -> None:
+    """A sampled draft keeps the target's padded width, so its distributions
+    need no pad copy; the tail must still never be drafted."""
+    seen: list[np.ndarray] = []
+
+    def sampler(logits: Tensor, position: int) -> Tensor:
+        seen.append(np.from_dlpack(logits.cast(DType.float32).to(CPU())))
+        return F.argmax(logits, axis=-1).reshape([-1])
+
+    got, _, _ = _draft(sampler)
+    argmax, _, _ = _argmax_draft()
+    assert len(seen) == CONFIG.block_size - 1
+    for logits in seen:
+        assert logits.shape == (SEQS, VOCAB)
+        assert np.all(np.isneginf(logits[:, UNPADDED:]))
+        assert np.all(np.isfinite(logits[:, :UNPADDED]))
+    # Masking the tail to -inf picks what slicing it off picked.
+    np.testing.assert_array_equal(got, argmax)

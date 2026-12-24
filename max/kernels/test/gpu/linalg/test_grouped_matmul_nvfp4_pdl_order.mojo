@@ -67,12 +67,12 @@ comptime bf16 = DType.bfloat16
 
 
 def publish_after_delay(
-    offsets: MutPointer[UInt32, MutUntrackedOrigin],
-    scale_offsets: MutPointer[UInt32, MutUntrackedOrigin],
-    expert_ids: MutPointer[Int32, MutUntrackedOrigin],
-    src_offsets: MutPointer[UInt32, MutUntrackedOrigin],
-    src_scale_offsets: MutPointer[UInt32, MutUntrackedOrigin],
-    src_expert_ids: MutPointer[Int32, MutUntrackedOrigin],
+    offsets: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    scale_offsets: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    expert_ids: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    src_offsets: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    src_scale_offsets: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    src_expert_ids: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     num_active_experts: Int32,
 ):
     """Releases dependents at once, then publishes the routing late."""
@@ -81,10 +81,10 @@ def publish_after_delay(
     for _ in range(5):
         llvm_intrinsic["llvm.nvvm.nanosleep", NoneType](Int32(1_000_000))
     for i in range(Int(num_active_experts) + 1):
-        offsets[i] = src_offsets[i]
+        offsets.unsafe_offset(i)[] = src_offsets.unsafe_offset(i)[]
     for i in range(Int(num_active_experts)):
-        scale_offsets[i] = src_scale_offsets[i]
-        expert_ids[i] = src_expert_ids[i]
+        scale_offsets.unsafe_offset(i)[] = src_scale_offsets.unsafe_offset(i)[]
+        expert_ids.unsafe_offset(i)[] = src_expert_ids.unsafe_offset(i)[]
 
 
 def _bits(
@@ -96,7 +96,7 @@ def _bits(
     var raw = host.unsafe_ptr().unsafe_bitcast[UInt16]()
     var out = List[UInt16]()
     for i in range(n):
-        out.append(raw[i])
+        out.append(raw.unsafe_offset(i)[])
     return out^
 
 

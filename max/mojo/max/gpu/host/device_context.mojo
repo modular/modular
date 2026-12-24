@@ -62,4 +62,4 @@ from max._driver.max_license.device_context_dispatch.host_types import (
 
 @__doc_inline
 from max.gpu.host._legacy.device_context import DefaultDeviceTypeEncoder
-from max.gpu.host._driver_common import StreamPriorityRange
+from max.gpu.host._driver_common import HostRegisterFlags, StreamPriorityRange

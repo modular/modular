@@ -129,7 +129,7 @@ def _forward_mlir(monkeypatch: pytest.MonkeyPatch, architecture: str) -> str:
 # patched to report the architecture under test. GB10 reports ``sm_121a``:
 # above SM100 numerically, without tcgen05.
 NO_TCGEN05 = ["sm_86", "sm_90a", "sm_121a"]
-TCGEN05 = ["sm_100a", "sm_103"]
+TCGEN05 = ["sm_100a", "sm_103", "sm_107a"]
 
 
 @pytest.mark.parametrize("architecture", NO_TCGEN05)
@@ -149,6 +149,7 @@ def test_no_tcgen05_prefill_stays_sequential(
         ("sm_90a", False),
         ("sm_100a", True),
         ("sm_103", True),
+        ("sm_107a", True),
         ("sm_121a", False),
         ("gfx942", False),
         ("", False),

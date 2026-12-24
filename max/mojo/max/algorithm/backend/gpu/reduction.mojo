@@ -696,7 +696,7 @@ def twophase_reduce_kernel[
         if thread_idx.x == 0:
             var base = block_idx.x * num_reductions
             comptime for i in range(num_reductions):
-                partials[unsafe_offset=base + i] = partial[i]
+                partials.unsafe_offset(base + i)[] = partial[i]
 
             var finished = Atomic[Int32].fetch_add(
                 counters.unsafe_offset(row_idx), Int32(1)
@@ -719,9 +719,9 @@ def twophase_reduce_kernel[
                 comptime for i in range(num_reductions):
                     thread_accum[i] = reduce_fn[accum_type, 1, i](
                         thread_accum[i],
-                        partials[
-                            unsafe_offset=row_base + b * num_reductions + i
-                        ],
+                        partials.unsafe_offset(
+                            row_base + b * num_reductions + i
+                        )[],
                     )
 
             # Note this is currently no-op since we insist simd_width==1
@@ -1106,7 +1106,7 @@ def _reduce_generator_gpu[
     reduce_function: ReduceFnType,
     ctx: DeviceContext,
 ) raises:
-    """Reduce the given tensor using the given reduction function on GPU. The
+    """Reduces the given tensor using the given reduction function on GPU. The
     num_reductions parameter enables callers to execute fused reductions. The
     reduce_0_fn and output_0_fn should be implemented in a way which routes
     between the fused reduction methods using their reduction_idx parameter.

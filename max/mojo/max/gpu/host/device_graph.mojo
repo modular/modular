@@ -14,9 +14,8 @@
 A device graph captures a sequence of GPU operations (such as kernel launches,
 memory copies, and memsets) as a reusable graph that can be replayed at a lower
 overhead than re-enqueueing each operation individually. The main entry point
-is [`DeviceGraph.create()`](/api/mojo/max/gpu/host/device_graph/DeviceGraph/#create),
-which hands a [`DeviceGraphBuilder`](/api/mojo/max/gpu/host/device_graph/DeviceGraphBuilder/)
-to a scoped callback.
+is `DeviceGraph.create()`, which hands a `DeviceGraphBuilder` to a scoped
+callback.
 
 Graph capture is currently implemented for CUDA and HIP devices only.
 Creating a graph on any other device, such as an Apple GPU or a CPU, raises."""

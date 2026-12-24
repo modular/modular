@@ -428,11 +428,7 @@ void ShapeOfOp::build(OpBuilder &odsBuilder, OperationState &odsState,
                 << "`mo.shape_of` returns si32 or si64");
   Type intTy = odsBuilder.getIntegerType(width, /*isSigned=*/true);
 
-  int64_t outputSize = mlir::ShapedType::kDynamic;
-  if (input.getType().hasRank())
-    outputSize = input.getType().getRank();
-
-  // TODO(#18749): don't introduce `?` with operations.
+  int64_t outputSize = input.getType().getRank();
   build(odsBuilder, odsState,
         MO::TensorType::get({outputSize}, intTy,
                             getHostDevice(odsBuilder.getContext())),

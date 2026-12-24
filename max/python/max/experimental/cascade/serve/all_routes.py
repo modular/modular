@@ -31,13 +31,13 @@ from max.experimental.cascade.serve import (
     completions,
     open_responses,
 )
-from max.serve.config import APIType, MetricRecordingMethod, Settings
+from max.serve.config import MetricRecordingMethod, Settings
 from max.serve.schemas.openai import ListModelsResponse, MaxModel
 from prometheus_client import generate_latest
 
 logger = logging.getLogger(__name__)
 
-_FAMILY_HEADER = re.compile(r"^# HELP (\S+)", re.MULTILINE)
+_FAMILY_HEADER = re.compile(r"^# (?:HELP|TYPE) (\S+)")
 
 
 def merge_prometheus_expositions(expositions: list[str]) -> str:
@@ -47,24 +47,26 @@ def merge_prometheus_expositions(expositions: list[str]) -> str:
     the first exposition that declares it. Cascade's own ``cascade_*``
     families and the model worker's ``max_*`` families do not overlap, so the
     merged text is the same set of names a scrape of either process finds
-    alone. When two processes do declare the same family (two model workers),
-    the first one wins rather than summing samples, which would corrupt
-    histograms.
+    alone. When two expositions do declare the same family (two model
+    workers, or the Mach engine and the frontend), the first one wins rather
+    than summing samples, which would corrupt histograms. A family may have
+    no ``HELP`` line, as the Rust encoder writes none for an empty
+    description.
     """
     seen: set[str] = set()
-    blocks: list[str] = []
+    lines: list[str] = []
     for exposition in expositions:
-        for block in re.split(r"(?=^# HELP )", exposition, flags=re.MULTILINE):
-            if not block.strip():
-                continue
-            header = _FAMILY_HEADER.match(block)
-            if header is not None:
+        family: str | None = None
+        keep = True
+        for line in exposition.splitlines():
+            header = _FAMILY_HEADER.match(line)
+            if header is not None and header.group(1) != family:
                 family = header.group(1)
-                if family in seen:
-                    continue
+                keep = family not in seen
                 seen.add(family)
-            blocks.append(block.rstrip("\n"))
-    return "\n".join(blocks) + "\n"
+            if keep and line.strip():
+                lines.append(line)
+    return "\n".join(lines) + "\n"
 
 
 async def _worker_metrics(settings: Settings | None) -> str | None:
@@ -133,16 +135,9 @@ async def build_router(
     """Auto-configure routes based on what the pipeline can generate.
 
     ``runtime`` is the one ``pipeline`` was deployed on; routes that need
-    serving-side workers of their own deploy them there. ``settings`` gates the
-    route set by ``MAX_SERVE_API_TYPES``, as the standard server does; without
-    it, every route the pipeline's modality supports is mounted.
+    serving-side workers of their own deploy them there.
     """
     router = APIRouter()
-    api_types = (
-        settings.api_types
-        if settings is not None
-        else [APIType.OPENAI, APIType.SAGEMAKER]
-    )
 
     # The router is only built (and served) after the pipeline's workers are
     # deployed, so a plain 200 here signals readiness. This matches the
@@ -162,9 +157,19 @@ async def build_router(
             return JSONResponse({"version": "unknown"})
 
     @router.get("/metrics", response_class=PlainTextResponse)
+    @pipeline_method
     async def get_metrics() -> str:
         """Expose this process's and the model worker's metrics together."""
-        expositions = [generate_latest().decode("utf-8")]
+        frontend = generate_latest().decode("utf-8")
+        engine_metrics = getattr(
+            getattr(pipeline, "model", None), "engine_metrics", None
+        )
+        if callable(engine_metrics):
+            engine = await engine_metrics()
+            if inspect.isawaitable(engine):
+                engine = await engine
+            return merge_prometheus_expositions([frontend, engine])
+        expositions = [frontend]
         worker = await _worker_metrics(settings)
         if worker is not None:
             expositions.append(worker)
@@ -193,45 +198,41 @@ async def build_router(
             )
         return Response(status_code=200, content="Success")
 
-    if APIType.OPENAI in api_types:
-        # The probes production runs hit the versioned path; the unversioned
-        # one above stays for the load balancers that already use it.
-        @router.get("/v1/health")
-        async def v1_health() -> Response:
-            """Health check on the OpenAI-prefixed path."""
-            return Response(status_code=200)
+    # The probes production runs hit the versioned path; the unversioned
+    # one above stays for the load balancers that already use it.
+    @router.get("/v1/health")
+    async def v1_health() -> Response:
+        """Health check on the OpenAI-prefixed path."""
+        return Response(status_code=200)
 
-        @router.get("/v1/models", response_model=None)
-        @pipeline_method
-        async def models() -> ListModelsResponse:
-            """List the model this server serves."""
-            return ListModelsResponse(
-                object="list",
-                data=[
-                    MaxModel(
-                        id=pipeline.model_name,
-                        object="model",
-                        created=int(time.time()),
-                        owned_by="",
-                        max_model_len=await _max_model_len(pipeline),
-                    )
-                ],
-            )
-
-        if Modality.TEXT in output_modalities:
-            router.include_router(
-                await chat_completions.build_router(
-                    pipeline, runtime, emit_reasoning_content, settings
+    @router.get("/v1/models", response_model=None)
+    @pipeline_method
+    async def models() -> ListModelsResponse:
+        """List the model this server serves."""
+        return ListModelsResponse(
+            object="list",
+            data=[
+                MaxModel(
+                    id=pipeline.model_name,
+                    object="model",
+                    created=int(time.time()),
+                    owned_by="",
+                    max_model_len=await _max_model_len(pipeline),
                 )
-            )
-            router.include_router(
-                await completions.build_router(pipeline, settings)
-            )
+            ],
+        )
 
-    if (
-        Modality.IMAGE in output_modalities
-        and APIType.OPENRESPONSES in api_types
-    ):
+    if Modality.TEXT in output_modalities:
+        router.include_router(
+            await chat_completions.build_router(
+                pipeline, runtime, emit_reasoning_content, settings
+            )
+        )
+        router.include_router(
+            await completions.build_router(pipeline, settings)
+        )
+
+    if Modality.IMAGE in output_modalities:
         router.include_router(open_responses.build_router(pipeline))
 
     return router

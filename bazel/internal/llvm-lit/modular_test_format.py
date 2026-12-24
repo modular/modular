@@ -32,7 +32,6 @@ class ModularShTest(ShTest):
         result = lit.TestRunner.executeShTest(
             test,
             litConfig,
-            self.execute_external,
         )
 
         new_output = _MODULAR_PATH_REGEX.sub(r"\1", result.output)

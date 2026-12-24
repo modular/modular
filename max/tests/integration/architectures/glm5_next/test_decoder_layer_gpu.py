@@ -172,6 +172,7 @@ def _op_chain_only() -> Iterator[None]:
         patch.setattr(
             hyper_connection_module, "mhc_pre_supports", lambda *args: False
         )
+        patch.setattr(decoder_module, "mhc_pre_supports", lambda *args: False)
         patch.setattr(decoder_module, "_mega_mhc_applies", lambda *args: False)
         yield
 
@@ -200,7 +201,13 @@ def test_input_norms_fold_into_mhc_pre(fn_dtype: DType) -> None:
     layer = _layer(fn_dtype, mesh)
     graph = str(layer.trace(_input_type(mesh)))
     uses_kernel = _uses_mhc_pre(fn_dtype)
-    assert graph.count("hyper_connection.mhc.pre") == (2 if uses_kernel else 0)
+    # The attention site has no write back pending, so it is a bare mhc.pre;
+    # the feed-forward site follows the attention write back, so it is a
+    # post_pre.
+    assert graph.count("hyper_connection.mhc.pre") == (1 if uses_kernel else 0)
+    assert graph.count("hyper_connection.mhc.post_pre") == (
+        1 if uses_kernel else 0
+    )
     assert (_RMS_NORM_OP.search(graph) is None) == uses_kernel
     assert graph.count("hyper_connection.mega_mhc") == (
         1 if _uses_mega_mhc() else 0
@@ -209,6 +216,7 @@ def test_input_norms_fold_into_mhc_pre(fn_dtype: DType) -> None:
     with _op_chain_only():
         chain = str(layer.trace(_input_type(mesh)))
     assert "hyper_connection.mhc.pre" not in chain
+    assert "hyper_connection.mhc.post_pre" not in chain
     assert "hyper_connection.mega_mhc" not in chain
     assert len(_RMS_NORM_OP.findall(chain)) == 2
 

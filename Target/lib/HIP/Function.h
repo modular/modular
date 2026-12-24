@@ -33,6 +33,7 @@ struct M_driver_runtime_bundle {
 
 struct M_driver_function {
   hipFunction_t function;
+  hipModule_t module;
 
   [[nodiscard]] static DriverResult<M_driver_function_t>
   load(M_driver_context &ctx, M_driver_runtime_bundle_t bundle,

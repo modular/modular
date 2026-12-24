@@ -15,11 +15,19 @@
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
 #include "Support/PlatformUtils.h"
 #include "Support/Preprocessor.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/Process.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstring>
+#include <fcntl.h>
+#include <thread>
+#include <unistd.h>
 
 // `madvise(MADV_WILLNEED)` is worth issuing on macOS only. Linux's mmap read
 // path already read-aheads aggressively, and its `MADV_WILLNEED` submits the
@@ -94,6 +102,9 @@ static void prefetchPages(const M::Driver::DeviceBuffer &buffer, size_t offset,
   X(si32, I32)                                                                 \
   X(si64, I64)                                                                 \
   X(f4e2m1fn, F4)                                                              \
+  X(f6e2m3fn, F6_E2M3)                                                         \
+  X(f6e3m2fn, F6_E3M2)                                                         \
+  X(complex_f32, C64)                                                          \
   X(f8e8m0fnu, F8_E8M0)                                                        \
   X(f8e4m3fn, F8_E4M3)                                                         \
   X(f8e5m2, F8_E5M2)                                                           \
@@ -122,7 +133,7 @@ static ErrorOr<DType> getDType(std::optional<StringRef> nameOr) {
   return Error(Twine("unknown dtype: ") + name);
 }
 
-static ErrorOr<std::string> fromDType(DType dtype) {
+ErrorOr<std::string> SafeTensor::getDTypeName(DType dtype) {
   switch (dtype.getValue()) {
   default:
     return Error(Twine("cannot convert dtype: ") + dtype.getAsString());
@@ -195,7 +206,7 @@ size_t SafeTensor::TensorInfo::getSizeInBytes() const {
 
 llvm::json::Value SafeTensor::TensorInfo::toJSON() const {
   llvm::json::Object json;
-  json["dtype"] = *fromDType(dtype);
+  json["dtype"] = *SafeTensor::getDTypeName(dtype);
   json["shape"] = llvm::json::Array(shape);
   json["data_offsets"] = llvm::json::Array({offsets.first, offsets.second});
   return json;
@@ -213,7 +224,8 @@ ErrorOr<SafeTensor> SafeTensor::get(M::Driver::DeviceContextRef device,
 
 ErrorOr<SafeTensor> SafeTensor::get(M::Driver::DeviceContextRef device,
                                     M::Driver::DeviceBufferRef parentBuffer,
-                                    bool isFileMapping) {
+                                    bool isFileMapping,
+                                    std::optional<size_t> dataRegionSize) {
   size_t bufferSize = parentBuffer->byteSize();
 
   if (bufferSize < kHeaderBinarySize)
@@ -256,8 +268,11 @@ ErrorOr<SafeTensor> SafeTensor::get(M::Driver::DeviceContextRef device,
     return Error("failed to convert JSON value to object");
 
   // The data region starts after the header and is what every tensor's
-  // `data_offsets` indexes into.
-  const size_t dataRegionSize = bufferSize - kHeaderBinarySize - headerLength;
+  // `data_offsets` indexes into. A caller that parsed a header on its own
+  // passes the region's size, since it does not hold the region itself.
+  const size_t dataRegionByteSize =
+      dataRegionSize ? *dataRegionSize
+                     : bufferSize - kHeaderBinarySize - headerLength;
 
   llvm::json::Object metadata;
   llvm::DenseMap<std::string, TensorInfo> tensorInfo;
@@ -280,7 +295,7 @@ ErrorOr<SafeTensor> SafeTensor::get(M::Driver::DeviceContextRef device,
     auto tensorInfoOr = TensorInfo::get(*tensorInfoObject);
     if (tensorInfoOr.isError())
       return tensorInfoOr.takeError();
-    if (tensorInfoOr->offsets.second > dataRegionSize)
+    if (tensorInfoOr->offsets.second > dataRegionByteSize)
       return Error(Twine("tensor '") + key.str() +
                    "' has data_offsets outside the data region");
 
@@ -295,11 +310,116 @@ ErrorOr<SafeTensor> SafeTensor::get(M::Driver::DeviceContextRef device,
 
 ErrorOr<SafeTensor> SafeTensor::get(const std::filesystem::path &path,
                                     M::Driver::DeviceContextRef device) {
+  if (device->device().api() != M::Driver::Device::cpuAPI) {
+    // An accelerator cannot map a file: read its header, then stream the
+    // tensors straight into device memory.
+    auto safeTensor = getWithoutMapping(path, std::move(device));
+    if (safeTensor.isError())
+      return safeTensor.takeError();
+    safeTensor->filePath = path;
+    auto loaded = safeTensor->loadTensorsOntoDevice();
+    if (loaded)
+      return loaded.takeError();
+    return safeTensor;
+  }
+
   auto result = device->memmapFile(path);
   if (result)
     return result.takeError();
 
-  return get(std::move(device), std::move(*result), /*isFileMapping=*/true);
+  auto safeTensor =
+      get(std::move(device), std::move(*result), /*isFileMapping=*/true);
+  if (safeTensor.isError())
+    return safeTensor.takeError();
+  safeTensor->filePath = path;
+  return safeTensor;
+}
+
+ErrorOr<SafeTensor>
+SafeTensor::getWithoutMapping(const std::filesystem::path &path,
+                              M::Driver::DeviceContextRef device) {
+  uint64_t fileSize = 0;
+  if (std::error_code ec =
+          llvm::sys::fs::file_size(Twine(path.string()), fileSize))
+    return Error(Twine("cannot size ") + path.string() + ": " + ec.message());
+  if (fileSize < kHeaderBinarySize)
+    return Error("file is too small to be a safetensor");
+
+  auto fileOr = llvm::sys::fs::openNativeFileForRead(Twine(path.string()));
+  if (!fileOr)
+    return Error(Twine("cannot open ") + path.string() + ": " +
+                 toString(fileOr.takeError()));
+  llvm::sys::fs::file_t fileDescriptor = *fileOr;
+  auto closeFile = [&]() { llvm::sys::fs::closeFile(fileDescriptor); };
+
+  uint64_t headerLength = 0;
+  {
+    char lengthBytes[kHeaderBinarySize];
+    auto read = llvm::sys::fs::readNativeFileSlice(
+        fileDescriptor, llvm::MutableArrayRef<char>(lengthBytes), 0);
+    if (!read) {
+      closeFile();
+      return Error(Twine("cannot read the header length of ") + path.string());
+    }
+    if (*read != static_cast<size_t>(kHeaderBinarySize)) {
+      closeFile();
+      return Error(Twine("cannot read the header length of ") + path.string());
+    }
+    headerLength =
+        llvm::support::endian::read<uint64_t, llvm::support::unaligned>(
+            lengthBytes, llvm::endianness::little);
+  }
+
+  if (headerLength > kHeaderMaxSize) {
+    closeFile();
+    return Error("header length is greater than the max header size");
+  }
+  if (headerLength + kHeaderBinarySize > fileSize) {
+    closeFile();
+    return Error("header length is greater than the file size");
+  }
+
+  auto bufferOr = device->createHostBuffer(kHeaderBinarySize + headerLength);
+  if (bufferOr.isError()) {
+    closeFile();
+    return bufferOr.takeError();
+  }
+  M::Driver::DeviceBufferRef header = bufferOr.takeValue();
+  {
+    // Read the length prefix with the header, as the mapped path does, so the
+    // parser sees the same bytes either way.
+    auto read = llvm::sys::fs::readNativeFileSlice(
+        fileDescriptor,
+        llvm::MutableArrayRef<char>(static_cast<char *>(header->ptr()),
+                                    header->byteSize()),
+        0);
+    if (!read) {
+      closeFile();
+      return Error(Twine("cannot read the header of ") + path.string());
+    }
+    if (*read != header->byteSize()) {
+      closeFile();
+      return Error(Twine("cannot read the header of ") + path.string());
+    }
+  }
+  closeFile();
+
+  return get(std::move(device), std::move(header), /*isFileMapping=*/false,
+             /*dataRegionSize=*/fileSize - kHeaderBinarySize - headerLength);
+}
+
+ErrorOr<std::pair<const void *, size_t>> SafeTensor::getMapping() const {
+  if (!isFileMapping)
+    return Error("the tensor data does not come from a file mapping");
+  return std::pair<const void *, size_t>{parentBuffer->ptr(),
+                                         parentBuffer->byteSize()};
+}
+
+ErrorOr<size_t> SafeTensor::getDataRegionSize() const {
+  const size_t bufferSize = parentBuffer->byteSize();
+  if (bufferSize < kHeaderBinarySize + headerLength)
+    return Error("file is shorter than its header");
+  return bufferSize - kHeaderBinarySize - headerLength;
 }
 
 ErrorOr<SafeTensor::TensorInfo>
@@ -314,6 +434,10 @@ SafeTensor::getTensorInfo(StringRef name) const {
 
 M::Driver::DeviceBufferRef
 SafeTensor::getTensorMemory(const TensorInfo &info) const {
+  if (auto it = deviceTensors.find(info.offsets.first);
+      it != deviceTensors.end())
+    return it->second;
+
   const size_t byteOffset =
       kHeaderBinarySize + headerLength + info.offsets.first;
   const size_t byteSize = info.getSizeInBytes();
@@ -328,7 +452,229 @@ SafeTensor::getTensorMemory(const TensorInfo &info) const {
   assert(!subBuffer.isError() &&
          "sub-buffer dimensions should already have been validated");
 
+  if (pageCachePrefetcher)
+    pageCachePrefetcher->release(byteSize);
+
   return std::move(*subBuffer);
+}
+
+//===----------------------------------------------------------------------===//
+// Device load
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+// One bounce buffer and the copy that last read from it. Each reader owns one
+// slot: the read fills the slot, the copy drains it, and the next read waits
+// for that copy before overwriting the slot.
+constexpr size_t kMaxBounceSlots = 4;
+constexpr size_t kMaxBounceChunkBytes = 32ULL << 20;
+/// Device memory is allocated per contiguous segment of the checkpoint, capped
+/// here so a large shard becomes a sequence of ordinary allocations instead of
+/// one request no allocator serves. A tensor larger than the cap gets a
+/// segment of its own.
+constexpr size_t kMaxDeviceSegmentBytes = 128ULL << 20;
+/// The block alignment an O_DIRECT read needs for its offset and length.
+constexpr size_t kDirectAlign = 4096;
+
+struct BounceSlot {
+  M::Driver::DeviceBufferRef buffer;
+  M::Driver::DeviceEventRef copy;
+  /// The error this slot's reader stopped on, empty when it finished.
+  std::string failure;
+};
+
+/// One read request: `byteSize` bytes at `fileOffset`, copied into `dst`.
+struct DeviceJob {
+  size_t fileOffset;
+  char *dst;
+  size_t byteSize;
+};
+
+/// Opens `path` for reading, bypassing the page cache where the platform
+/// offers direct reads and the filesystem accepts them. The flag reports
+/// which path the handle took: a filesystem with no direct path (tmpfs, for
+/// one) refuses O_DIRECT at open, and the read keeps the page-cache path it
+/// always had.
+ErrorOr<std::pair<llvm::sys::fs::file_t, bool>>
+openForRead(const std::string &path) {
+#if MODULAR_LINUX
+  if (const int fd = ::open(path.c_str(), O_RDONLY | O_DIRECT); fd >= 0)
+    return std::make_pair(static_cast<llvm::sys::fs::file_t>(fd), true);
+#endif
+  auto fileOr = llvm::sys::fs::openNativeFileForRead(Twine(path));
+  if (!fileOr)
+    return Error(Twine("cannot open ") + path + ": " +
+                 toString(fileOr.takeError()));
+  return std::make_pair(*fileOr, false);
+}
+
+} // namespace
+
+ErrorOrSuccess SafeTensor::loadTensorsOntoDevice() {
+  if (tensorInfo.empty())
+    return success();
+
+  const std::string pathString = filePath.string();
+  uint64_t fileSize = 0;
+  if (std::error_code ec =
+          llvm::sys::fs::file_size(Twine(pathString), fileSize))
+    return Error(Twine("cannot size ") + pathString + ": " + ec.message());
+
+  // Tensors in file order, so adjacent ones share a segment and a copy.
+  SmallVector<const TensorInfo *> ordered;
+  ordered.reserve(tensorInfo.size());
+  for (const auto &[_name, info] : tensorInfo)
+    ordered.push_back(&info);
+  std::sort(ordered.begin(), ordered.end(),
+            [](const TensorInfo *lhs, const TensorInfo *rhs) {
+              return lhs->offsets.first < rhs->offsets.first;
+            });
+
+  const size_t dataRegionStart = kHeaderBinarySize + headerLength;
+  struct SegmentPlan {
+    size_t fileOffset;
+    size_t byteSize;
+    size_t firstTensor;
+    size_t endTensor;
+  };
+  SmallVector<SegmentPlan> plans;
+  size_t largestSegment = 0;
+  for (const auto &[index, info] : llvm::enumerate(ordered)) {
+    const size_t tensorBytes = info->getSizeInBytes();
+    const size_t absoluteOffset = dataRegionStart + info->offsets.first;
+    if (plans.empty() ||
+        plans.back().fileOffset + plans.back().byteSize != absoluteOffset ||
+        plans.back().byteSize + tensorBytes > kMaxDeviceSegmentBytes)
+      plans.push_back({absoluteOffset, 0, index, index});
+    plans.back().endTensor = index + 1;
+    plans.back().byteSize += tensorBytes;
+    largestSegment = std::max(largestSegment, plans.back().byteSize);
+  }
+
+  // Each slot holds one request, so a segment is cut into about one request
+  // per slot and a checkpoint of small tensors pins small bounce buffers
+  // rather than the chunk cap.
+  const size_t chunkBytes = std::clamp<size_t>(
+      largestSegment / kMaxBounceSlots, kDirectAlign, kMaxBounceChunkBytes);
+
+  SmallVector<DeviceJob> jobs;
+  // Jobs hold raw pointers into each segment, and deviceTensors may drop a
+  // view whose start offset repeats, so keep the allocations themselves alive
+  // until the copies have completed.
+  SmallVector<M::Driver::DeviceBufferRef> segments;
+  segments.reserve(plans.size());
+  for (const SegmentPlan &plan : plans) {
+    // A segment of only empty tensors still needs a parent for its views.
+    auto bufferOr =
+        device->enqueueCreateBuffer(std::max<size_t>(plan.byteSize, 1));
+    if (bufferOr.isError())
+      return bufferOr.takeError();
+    segments.push_back(bufferOr.takeValue());
+    M::Driver::DeviceBufferRef &segment = segments.back();
+    size_t offset = 0;
+    for (size_t i = plan.firstTensor; i < plan.endTensor; ++i) {
+      const TensorInfo *info = ordered[i];
+      const size_t tensorBytes = info->getSizeInBytes();
+      auto viewOr = segment->createSubBuffer(offset, tensorBytes);
+      if (viewOr.isError())
+        return viewOr.takeError();
+      deviceTensors.try_emplace(info->offsets.first, viewOr.takeValue());
+      offset += tensorBytes;
+    }
+    char *base = static_cast<char *>(segment->ptr());
+    for (size_t done = 0; done < plan.byteSize; done += chunkBytes)
+      jobs.push_back({plan.fileOffset + done, base + done,
+                      std::min(chunkBytes, plan.byteSize - done)});
+  }
+  if (jobs.empty())
+    return success();
+
+  const size_t slotCount = std::min(kMaxBounceSlots, jobs.size());
+  SmallVector<BounceSlot> slots(slotCount);
+  // The slack holds the unaligned head and tail a direct read has to widen to,
+  // plus enough to align the base of a host buffer the backend did not.
+  const size_t slotBytes = chunkBytes + 3 * kDirectAlign;
+  for (BounceSlot &slot : slots) {
+    auto bufferOr = device->createHostBuffer(slotBytes);
+    if (bufferOr.isError())
+      return bufferOr.takeError();
+    slot.buffer = bufferOr.takeValue();
+  }
+
+  auto openedOr = openForRead(pathString);
+  if (openedOr.isError())
+    return openedOr.takeError();
+  auto [fileDescriptor, direct] = openedOr.takeValue();
+
+  std::atomic<bool> failed{false};
+
+  auto readJobs = [&](size_t worker) {
+    BounceSlot &slot = slots[worker];
+    char *const base = reinterpret_cast<char *>(llvm::alignTo(
+        reinterpret_cast<uintptr_t>(slot.buffer->ptr()), kDirectAlign));
+    auto fail = [&](std::string message) {
+      slot.failure = std::move(message);
+      failed.store(true);
+    };
+    for (size_t index = worker; index < jobs.size() && !failed.load();
+         index += slotCount) {
+      const DeviceJob &job = jobs[index];
+      if (slot.copy) {
+        if (auto synced = slot.copy->synchronize(); synced) {
+          fail(synced.takeError().get());
+          break;
+        }
+      }
+      size_t readOffset = job.fileOffset;
+      size_t readLength = job.byteSize;
+      if (direct) {
+        // O_DIRECT needs aligned offset and length: widen the request to the
+        // enclosing blocks and hand the copy the tensor's slice of the slot.
+        readOffset = llvm::alignDown(job.fileOffset, kDirectAlign);
+        const size_t alignedEnd =
+            llvm::alignTo(job.fileOffset + job.byteSize, kDirectAlign);
+        readLength = alignedEnd - readOffset;
+      }
+      const size_t expectedRead =
+          std::min<size_t>(readLength, fileSize - readOffset);
+      const char *source = base + (job.fileOffset - readOffset);
+      auto read = llvm::sys::fs::readNativeFileSlice(
+          fileDescriptor, llvm::MutableArrayRef<char>(base, readLength),
+          readOffset);
+      if (!read || *read != expectedRead) {
+        fail("short read of " + pathString);
+        break;
+      }
+      auto copied = device->enqueueCopyToDevice(job.dst, source, job.byteSize);
+      if (copied) {
+        fail(copied.takeError().get());
+        break;
+      }
+      auto eventOr = device->enqueueEvent();
+      if (eventOr.isError()) {
+        fail(eventOr.takeError().get());
+        break;
+      }
+      slot.copy = eventOr.takeValue();
+    }
+  };
+
+  SmallVector<std::thread> workers;
+  workers.reserve(slotCount);
+  for (size_t i = 0; i < slotCount; ++i)
+    workers.emplace_back(readJobs, i);
+  for (auto &worker : workers)
+    worker.join();
+  llvm::sys::fs::closeFile(fileDescriptor);
+
+  auto synced = device->synchronize();
+  for (const BounceSlot &slot : slots)
+    if (!slot.failure.empty())
+      return Error(slot.failure);
+  if (synced)
+    return synced.takeError();
+  return success();
 }
 
 //===----------------------------------------------------------------------===//

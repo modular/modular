@@ -316,8 +316,8 @@ def matmul_sm100_grouped_blockwise_scaled_fp8_1d2d_kernel[
     var mma_mbar = tma_mbar.unsafe_offset(1)
 
     if thread_idx.x == 0:
-        tma_mbar[0].init()
-        mma_mbar[0].init()
+        tma_mbar[].init()
+        mma_mbar[].init()
 
     var tma_phase: UInt32 = 0
     var mma_phase: UInt32 = 0
@@ -333,7 +333,7 @@ def matmul_sm100_grouped_blockwise_scaled_fp8_1d2d_kernel[
 
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     var mma_op = MmaOpSM100_SS[
         c_type,
@@ -366,25 +366,25 @@ def matmul_sm100_grouped_blockwise_scaled_fp8_1d2d_kernel[
 
     for k_iter in range(_num_iters):
         if elect_one_thread:
-            tma_mbar[0].expect_bytes(Int32(expected_bytes))
+            tma_mbar[].expect_bytes(Int32(expected_bytes))
 
             var k_start = k_iter * BK
             a_tma_op.async_copy(
                 a_smem_tile,
-                tma_mbar[0],
+                tma_mbar[],
                 (k_start, a_m_start),
             )
 
             b_tma_op.async_copy(
                 b_smem_tile,
-                tma_mbar[0],
+                tma_mbar[],
                 (k_start, b_n_start) if transpose_b else (
                     b_n_start,
                     k_start,
                 ),
             )
 
-        tma_mbar[0].wait(tma_phase)
+        tma_mbar[].wait(tma_phase)
         tma_phase ^= 1
 
         if elect_one_thread:
@@ -397,7 +397,7 @@ def matmul_sm100_grouped_blockwise_scaled_fp8_1d2d_kernel[
 
             mma_op.commit(mma_mbar)
 
-        mma_mbar[0].wait(mma_phase)
+        mma_mbar[].wait(mma_phase)
         mma_phase ^= 1
 
         comptime for ld_iter in range(total_repeat):
@@ -1181,7 +1181,7 @@ def load_AB[
             expert_end_row,
             work_tile_coord[0],
             iter_idx,
-            tma_mbar[0].unsafe_ptr(),
+            tma_mbar[].unsafe_ptr(),
         )
         syncwarp()
 
@@ -1193,7 +1193,7 @@ def load_AB[
 
     if elect_one_sync():
         if elect_one_cta:
-            tma_mbar[0].expect_bytes(
+            tma_mbar[].expect_bytes(
                 Int32(
                     expected_bytes
                     - (a_scales_expected_bytes if scales_by_warp else 0)
@@ -1202,14 +1202,14 @@ def load_AB[
 
         a_tma_op.async_multicast_load[cta_group](
             a_smem_slice,
-            tma_mbar[0],
+            tma_mbar[],
             (iter_idx * BK, a_gmem_slice_coord),
             a_multicast_mask,
         )
 
         b_tma_op.async_multicast_load[cta_group](
             b_smem_slice,
-            tma_mbar[0],
+            tma_mbar[],
             (iter_idx * BK, b_gmem_slice_coord),
             b_multicast_mask,
         )
@@ -1217,7 +1217,7 @@ def load_AB[
         if not scales_by_warp:
             a_scales_tma_op.async_copy[cta_group](
                 a_scales_smem_tile,
-                tma_mbar[0],
+                tma_mbar[],
                 (work_tile_coord[0], iter_idx),
             )
 
@@ -1665,8 +1665,8 @@ def _promote_and_store_swapped[
         mma_output_pipeline.consumer_step()
         syncwarp()
         if lane_id() < Int(CLUSTER_SIZE):
-            _ = load_mma_pipeline.consumer_mbar(ls0)[0].arrive()
-            _ = load_mma_pipeline.consumer_mbar(ls1)[0].arrive()
+            _ = load_mma_pipeline.consumer_mbar(ls0)[].arrive()
+            _ = load_mma_pipeline.consumer_mbar(ls1)[].arrive()
         syncwarp()
         var f0 = tcgen05_ld[
             datapaths=32, bits=32, repeat=BM, dtype=accum_type, pack=False
@@ -1694,7 +1694,7 @@ def _promote_and_store_swapped[
         mma_output_pipeline.consumer_step()
         syncwarp()
         if lane_id() < Int(CLUSTER_SIZE):
-            _ = load_mma_pipeline.consumer_mbar(ls0)[0].arrive()
+            _ = load_mma_pipeline.consumer_mbar(ls0)[].arrive()
         syncwarp()
         var f0 = tcgen05_ld[
             datapaths=32, bits=32, repeat=BM, dtype=accum_type, pack=False
@@ -2001,7 +2001,7 @@ def promote_accumulators[
 
     syncwarp()
     if lane_id() < Int(CLUSTER_SIZE):
-        _ = load_mma_pipeline.consumer_mbar(tma_load_stage_index)[0].arrive()
+        _ = load_mma_pipeline.consumer_mbar(tma_load_stage_index)[].arrive()
     syncwarp()
 
     comptime for stage in range(num_stages):
@@ -2344,8 +2344,8 @@ def blackwell_gmm_tma_umma_warp_specialized_blockwise_fp8_kernel[
         tmem_dealloc_mbar[].init(Int32(EPILOGUE_THREADS * config.cta_group))
 
     comptime for i in range(config.num_clc_pipeline_stages):
-        clc_full_mbar[i].init(clc_producer_arv_count)
-        clc_empty_mbar[i].init(Int32(clc_consumer_arv_count))
+        clc_full_mbar.unsafe_offset(i)[].init(clc_producer_arv_count)
+        clc_empty_mbar.unsafe_offset(i)[].init(Int32(clc_consumer_arv_count))
 
     fence_mbarrier_init()
     cluster_sync()
@@ -2534,7 +2534,7 @@ def blackwell_gmm_tma_umma_warp_specialized_blockwise_fp8_kernel[
         comptime if pdl_level == PDLLevel.OVERLAP_AT_BEGINNING:
             launch_dependent_grids()
 
-        var tmem_addr = ptr_tmem_addr[0]
+        var tmem_addr = ptr_tmem_addr[]
 
         while not work_info.is_done():
             if (
@@ -2615,7 +2615,7 @@ def blackwell_gmm_tma_umma_warp_specialized_blockwise_fp8_kernel[
 
     if WarpRole.is_epilogue():
         named_barrier[Int32(MMA_THREADS + EPILOGUE_THREADS)](1)
-        var tmem_addr = ptr_tmem_addr[0]
+        var tmem_addr = ptr_tmem_addr[]
 
         while not work_info.is_done():
             if not work_info.is_valid():
@@ -2961,7 +2961,7 @@ def grouped_matmul_sm100_blockwise_scaled_fp8_persistent[
         swizzle_mode=config.c_swizzle,
     ](ctx, c)
 
-    comptime b200_smem = B200.shared_memory_per_multiprocessor - 1024
+    comptime b200_smem = B200.gpu_info().shared_memory_per_multiprocessor - 1024
     comptime a_smem_bytes_per_stage = BM * BK * size_of[a_type]()
     comptime b_smem_bytes_per_stage = BN * BK * size_of[b_type]()
     comptime a_scales_smem_bytes_per_stage = max(
@@ -3071,7 +3071,7 @@ def grouped_matmul_sm100_blockwise_scaled_fp8_persistent[
 
     # TODO
     var grid_dim = (
-        B200.sm_count,
+        B200.gpu_info().sm_count,
         1,
         1,
     )
@@ -3186,7 +3186,7 @@ def grouped_matmul_dynamic_scaled_fp8[
 
     comptime assert (
         _is_sm10x_gpu(ctx.default_device_info)
-        or ctx.default_device_info == H100
+        or ctx.default_device_info == H100.gpu_info()
         or ctx.target.is_amd_gpu()
     ), "Only support SM100, SM90, or AMD GPUs"
     comptime assert (
@@ -3336,7 +3336,7 @@ def grouped_matmul_dynamic_scaled_fp8[
             comptime N = c.static_shape[1]
             comptime K = a.static_shape[1]
             comptime amd_tiled = (
-                ctx.default_device_info == MI355X
+                ctx.default_device_info == MI355X.gpu_info()
                 and a_scales_type == .float32
                 and b_scales_type == .float32
                 and N > 0

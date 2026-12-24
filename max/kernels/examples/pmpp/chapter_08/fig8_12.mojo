@@ -28,9 +28,9 @@ comptime IN_TILE_DIM = OUT_TILE_DIM + ((STENCIL_WIDTH - 1) // STENCIL_ORDER)
 
 # ========================== KERNEL CODE (REGISTER TILING) ==========================
 def stencil_kernel(
-    d_in: ImmPointer[Float32, ImmUntrackedOrigin],
-    d_out: MutPointer[Float32, MutUntrackedOrigin],
-    d_c: ImmPointer[Float32, ImmUntrackedOrigin],  # Stencil coefficients
+    d_in: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    d_out: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    d_c: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],  # Stencil coefficients
     n_dev: Int32,
 ):
     """3D stencil kernel with register tiling.
@@ -82,7 +82,7 @@ def stencil_kernel(
         and in_col < N
     ):
         var global_idx = i_prev * N * N + in_row * N + in_col
-        prev = d_in[global_idx]
+        prev = d_in.unsafe_offset(global_idx)[]
 
     # Load curr plane (i_start) into SHARED MEMORY
     if (
@@ -94,7 +94,7 @@ def stencil_kernel(
         and in_col < N
     ):
         var global_idx = i_start * N * N + in_row * N + in_col
-        curr_in_s[shared_idx] = d_in[global_idx]
+        curr_in_s.unsafe_offset(shared_idx)[] = d_in.unsafe_offset(global_idx)[]
 
     barrier()
 
@@ -111,7 +111,7 @@ def stencil_kernel(
             and in_col < N
         ):
             var global_idx = next_z * N * N + in_row * N + in_col
-            next = d_in[global_idx]
+            next = d_in.unsafe_offset(global_idx)[]
 
         barrier()
 
@@ -125,27 +125,33 @@ def stencil_kernel(
             ):
                 # Calculate stencil: x-y neighbors from shared, z-neighbors from registers
                 var result = Float32(0)
-                result += d_c[0] * Float32(curr_in_s[shared_idx])  # center
-                result += d_c[1] * Float32(curr_in_s[shared_idx - 1])  # k-1
-                result += d_c[2] * Float32(curr_in_s[shared_idx + 1])  # k+1
-                result += d_c[3] * Float32(
-                    curr_in_s[shared_idx - IN_TILE_DIM]
+                result += d_c[] * Float32(
+                    curr_in_s.unsafe_offset(shared_idx)[]
+                )  # center
+                result += d_c.unsafe_offset(1)[] * Float32(
+                    curr_in_s.unsafe_offset(shared_idx - 1)[]
+                )  # k-1
+                result += d_c.unsafe_offset(2)[] * Float32(
+                    curr_in_s.unsafe_offset(shared_idx + 1)[]
+                )  # k+1
+                result += d_c.unsafe_offset(3)[] * Float32(
+                    curr_in_s.unsafe_offset(shared_idx - IN_TILE_DIM)[]
                 )  # j-1
-                result += d_c[4] * Float32(
-                    curr_in_s[shared_idx + IN_TILE_DIM]
+                result += d_c.unsafe_offset(4)[] * Float32(
+                    curr_in_s.unsafe_offset(shared_idx + IN_TILE_DIM)[]
                 )  # j+1
-                result += d_c[5] * prev  # i-1 (from register!)
-                result += d_c[6] * next  # i+1 (from register!)
+                result += d_c.unsafe_offset(5)[] * prev  # i-1 (from register!)
+                result += d_c.unsafe_offset(6)[] * next  # i+1 (from register!)
 
                 # Write result to global memory
                 var output_idx = in_z * N * N + in_row * N + in_col
-                d_out[output_idx] = result
+                d_out.unsafe_offset(output_idx)[] = result
 
         barrier()
 
         # Rotate buffers: prev <- curr (from shared), curr <- next (from register)
-        prev = Float32(curr_in_s[shared_idx])
-        curr_in_s[shared_idx] = next
+        prev = Float32(curr_in_s.unsafe_offset(shared_idx)[])
+        curr_in_s.unsafe_offset(shared_idx)[] = next
 
 
 # ========================== TEST CODE ==========================
@@ -159,17 +165,23 @@ def cpu_3d_stencil(
     for i, j, k in product(range(N), range(N), range(N)):
         var idx = i * N * N + j * N + k
         if 1 <= i < N - 1 and 1 <= j < N - 1 and 1 <= k < N - 1:
-            h_out[idx] = (
-                coeffs[0] * h_in[idx]
-                + coeffs[1] * h_in[i * N * N + j * N + (k - 1)]
-                + coeffs[2] * h_in[i * N * N + j * N + (k + 1)]
-                + coeffs[3] * h_in[i * N * N + (j - 1) * N + k]
-                + coeffs[4] * h_in[i * N * N + (j + 1) * N + k]
-                + coeffs[5] * h_in[(i - 1) * N * N + j * N + k]
-                + coeffs[6] * h_in[(i + 1) * N * N + j * N + k]
+            h_out.unsafe_offset(idx)[] = (
+                coeffs[] * h_in.unsafe_offset(idx)[]
+                + coeffs.unsafe_offset(1)[]
+                * h_in.unsafe_offset(i * N * N + j * N + (k - 1))[]
+                + coeffs.unsafe_offset(2)[]
+                * h_in.unsafe_offset(i * N * N + j * N + (k + 1))[]
+                + coeffs.unsafe_offset(3)[]
+                * h_in.unsafe_offset(i * N * N + (j - 1) * N + k)[]
+                + coeffs.unsafe_offset(4)[]
+                * h_in.unsafe_offset(i * N * N + (j + 1) * N + k)[]
+                + coeffs.unsafe_offset(5)[]
+                * h_in.unsafe_offset((i - 1) * N * N + j * N + k)[]
+                + coeffs.unsafe_offset(6)[]
+                * h_in.unsafe_offset((i + 1) * N * N + j * N + k)[]
             )
         else:
-            h_out[idx] = Float32(0.0)
+            h_out.unsafe_offset(idx)[] = Float32(0.0)
 
 
 def main() raises:

@@ -19,6 +19,7 @@ from typing import Any, ClassVar, Literal
 
 from max.pipelines.context import TextContext
 from max.pipelines.lib import ModuleV3PipelineModelWithKVCache
+from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
 from max.pipelines.lib.log_probabilities import LogProbabilitiesMixin
 from max.pipelines.lora import LoRATargetModule
 
@@ -58,10 +59,11 @@ class Llama3Model(
         model_config.finalize(
             huggingface_config=self.huggingface_config,
             state_dict=state_dict,
+            outputs=ModelOutputConfig(
+                logit_row_kind=self.logit_row_kind, taps=self.taps
+            ),
             norm_method=self.norm_method,
             attention_bias=self.attention_bias,
-            return_logits=self.return_logits,
-            return_hidden_states=self.return_hidden_states,
         )
         return model_config
 

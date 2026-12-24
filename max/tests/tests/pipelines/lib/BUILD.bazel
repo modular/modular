@@ -1,4 +1,5 @@
 load("//bazel:api.bzl", "modular_py_test", "requirement")
+load("//max/python/max/pipelines/architectures:all_arches.bzl", "ALL_ARCHITECTURES")
 
 package(default_visibility = [
     "//:__pkg__",
@@ -24,12 +25,14 @@ modular_py_test(
         exclude = _SPECULATIVE_TEST_SRCS + _SPECULATIVE_SWEEP_SRCS + [
             "test_artifact.py",
             "test_overlap_helpers.py",
+            "test_overlap_helper_graphs.py",
             "test_export.py",
             "test_bounded_cache.py",
             "test_chat_encoder.py",
             "test_reasoning.py",
             "test_serve_engine.py",
             "test_graph_specs.py",
+            "test_graph_capture.py",
             "test_sampler_specs.py",
             "test_hf_dynamic_modules.py",
             "test_module_registration.py",
@@ -38,6 +41,10 @@ modular_py_test(
             "test_registration_encoder.py",
             "test_request_state.py",
             "test_shape_dispatch.py",
+            "test_dp_model_heads.py",
+            "test_logit_rows_config.py",
+            "test_logit_rows_input_layout.py",
+            "test_legacy_output_boundary.py",
             "test_structured_output_backend.py",
         ],
     ),
@@ -69,17 +76,18 @@ modular_py_test(
         "//max/python/max/nn/legacy",
         "//max/python/max/pipelines:graph_input_stager",
         "//max/python/max/pipelines:logging_utils",
-        "//max/python/max/pipelines/architectures/deepseekV3",
-        "//max/python/max/pipelines/architectures/deepseekV4",
+        "//max/python/max/pipelines/architectures/deepseekV3_2_modulev3",
+        "//max/python/max/pipelines/architectures/deepseekV3_common",
+        "//max/python/max/pipelines/architectures/deepseekV4_modulev3",
         "//max/python/max/pipelines/architectures/gemma4",
         "//max/python/max/pipelines/architectures/glm5_1_modulev3",
         "//max/python/max/pipelines/architectures/inkling",
-        "//max/python/max/pipelines/architectures/kimik2_5",
+        "//max/python/max/pipelines/architectures/kimik2_5_modulev3",
         "//max/python/max/pipelines/architectures/llama3",
         "//max/python/max/pipelines/architectures/llama3_modulev3",
         "//max/python/max/pipelines/architectures/minimax_m2",
         "//max/python/max/pipelines/architectures/qwen3_5",
-        "//max/python/max/pipelines/architectures/wan",
+        "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/lora",
@@ -118,17 +126,13 @@ modular_py_test(
     name = "speculative_tests",
     srcs = _SPECULATIVE_TEST_SRCS,
     target_compatible_with = _SPECULATIVE_TEST_PLATFORMS,
-    deps = _SPECULATIVE_BASE_DEPS + [
-        "//max/python/max:tensor",
-        "//max/python/max/mlir",
-    ],
+    deps = _SPECULATIVE_BASE_DEPS + ["//max/python/max/mlir"],
 )
 
 modular_py_test(
     name = "speculative_layout_tests",
     srcs = _SPECULATIVE_SWEEP_SRCS,
     per_test_shard_count = {
-        "test_draft_scores_sweep.py": 2,
         "test_verify_budget_sweep.py": 4,
     },
     tags = ["postsubmit"],
@@ -183,9 +187,24 @@ modular_py_test(
         "//max/python/max/_artifact:model_artifact",
         "//max/python/max/driver",
         "//max/python/max/dtype",
+        "//max/python/max/nn:core",
         "//max/python/max/pipelines/lib",
         requirement("huggingface-hub"),
         requirement("typing-extensions"),
+    ],
+)
+
+modular_py_test(
+    name = "test_overlap_helper_graphs",
+    srcs = ["test_overlap_helper_graphs.py"],
+    shard_count = 3,
+    deps = [
+        "//max/python/max/_artifact:overlap_helpers",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
     ],
 )
 
@@ -194,6 +213,7 @@ modular_py_test(
     srcs = ["test_overlap_helpers.py"],
     deps = [
         "//max/python/max:tensor",
+        "//max/python/max:tree",
         "//max/python/max/_artifact",
         "//max/python/max/_artifact:model_artifact",
         "//max/python/max/_artifact:overlap_helpers",
@@ -202,6 +222,7 @@ modular_py_test(
         "//max/python/max/engine",
         "//max/python/max/graph",
         "//max/python/max/nn/kv_cache",
+        "//max/python/max/nn/legacy",
         requirement("numpy"),
     ],
 )
@@ -210,6 +231,7 @@ modular_py_test(
     name = "test_sampler_specs",
     srcs = ["test_sampler_specs.py"],
     deps = [
+        "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
         "//max/python/max/pipelines/lib",
@@ -235,6 +257,44 @@ modular_py_test(
 )
 
 modular_py_test(
+    name = "test_logit_rows_config",
+    srcs = ["test_logit_rows_config.py"],
+    deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/legacy",
+        "//max/python/max/pipelines/architectures/deepseekV3_2_modulev3",
+        "//max/python/max/pipelines/architectures/deepseekV3_modulev3",
+        "//max/python/max/pipelines/architectures/glm5_1_modulev3",
+        "//max/python/max/pipelines/architectures/glm5_next",
+        "//max/python/max/pipelines/architectures/kimik2_5_modulev3",
+        "//max/python/max/pipelines/architectures/mamba",
+        "//max/python/max/pipelines/lib",
+    ],
+)
+
+# Real model heads through the data-parallel tail, trace only.
+modular_py_test(
+    name = "test_dp_model_heads",
+    srcs = ["test_dp_model_heads.py"],
+    deps = [
+        requirement("numpy"),
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/deepseekV3_2_modulev3",
+        "//max/python/max/pipelines/architectures/deepseekV3_modulev3",
+        "//max/python/max/pipelines/context",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/modeling",
+    ],
+)
+
+modular_py_test(
     name = "test_module_registration",
     srcs = ["test_module_registration.py"],
     deps = [
@@ -249,6 +309,12 @@ modular_py_test(
         "//max/python/max/nn:core",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/nn/legacy",
+        "//max/python/max/pipelines/architectures/d1",
+        "//max/python/max/pipelines/architectures/flint",
+        "//max/python/max/pipelines/architectures/lfm2_vl",
+        "//max/python/max/pipelines/architectures/muse_glimmer",
+        "//max/python/max/pipelines/architectures/muse_spark",
+        "//max/python/max/pipelines/architectures/qwen3vl_moe",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/lora",
@@ -332,10 +398,11 @@ modular_py_test(
     ignore_extra_deps = [
         "//max/python/max/pipelines/architectures/beam_modulev3",
         "//max/python/max/pipelines/architectures/deepseekV41",
-        "//max/python/max/pipelines/architectures/gemma4",
+        "//max/python/max/pipelines/architectures/ergo_modulev3",
+        "//max/python/max/pipelines/architectures/gemma4_modulev3",
         "//max/python/max/pipelines/architectures/glm5_1_modulev3",
         "//max/python/max/pipelines/architectures/inkling",
-        "//max/python/max/pipelines/architectures/laguna",
+        "//max/python/max/pipelines/architectures/laguna_modulev3",
         "//max/python/max/pipelines/architectures/lfm3",
         "//max/python/max/pipelines/architectures/mimo_v2_modulev3",
         "//max/python/max/pipelines/architectures/muse_glimmer",
@@ -356,15 +423,17 @@ modular_py_test(
         "//max/python/max/graph",
         "//max/python/max/nn",
         "//max/python/max/nn:core",
+        "//max/python/max/nn/_graph_ops",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/nn/legacy",
         "//max/python/max/pipelines",
         "//max/python/max/pipelines/architectures/beam_modulev3",
         "//max/python/max/pipelines/architectures/deepseekV41",
-        "//max/python/max/pipelines/architectures/gemma4",
+        "//max/python/max/pipelines/architectures/ergo_modulev3",
+        "//max/python/max/pipelines/architectures/gemma4_modulev3",
         "//max/python/max/pipelines/architectures/glm5_1_modulev3",
         "//max/python/max/pipelines/architectures/inkling",
-        "//max/python/max/pipelines/architectures/laguna",
+        "//max/python/max/pipelines/architectures/laguna_modulev3",
         "//max/python/max/pipelines/architectures/lfm3",
         "//max/python/max/pipelines/architectures/llama3",
         "//max/python/max/pipelines/architectures/mimo_v2_modulev3",
@@ -451,11 +520,89 @@ modular_py_test(
         "//conditions:default": [],
     }),  # FIXME: MOCO-2411
     deps = [
-        "//max/python/max/pipelines/architectures/kimik2_5",
+        "//max/python/max/pipelines/architectures/kimik2_5_modulev3",
         "//max/python/max/pipelines/architectures/minimax_m2",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
         requirement("numpy"),
         requirement("pytest-asyncio"),
     ],
+)
+
+# The captured-output mapping of device-graph warmup: a directly compiled
+# ModuleV3 decoder's tree, a positional graph's and a registered one's.
+modular_py_test(
+    name = "test_graph_capture",
+    srcs = ["test_graph_capture.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max:tree",
+        "//max/python/max/driver",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/legacy",
+        "//max/python/max/pipelines/lib",
+        requirement("numpy"),
+    ],
+)
+
+# Layout (a): every decoder that takes logit rows takes them in the slot
+# of the logit-count position in DecoderInputs.
+modular_py_test(
+    name = "test_logit_rows_input_layout",
+    srcs = ["test_logit_rows_input_layout.py"],
+    deps = [
+        requirement("numpy"),
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/nn/legacy",
+        "//max/python/max/pipelines/architectures/llama3_modulev3",
+        "//max/python/max/pipelines/architectures/muse_glimmer",
+        "//max/python/max/pipelines/architectures/muse_spark",
+        "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
+        "//max/python/max/pipelines/lib",
+    ],
+)
+
+_BOUNDARY_ARCHITECTURES = ALL_ARCHITECTURES + [
+    "//max/python/max/pipelines/architectures/deepseekV3_common",
+    "//max/python/max/pipelines/architectures/gemma_common",
+    "//max/python/max/pipelines/architectures/qwen3_common",
+    "//max/python/max/pipelines/architectures/speculators_common",
+]
+
+# The legacy output enums live only in the legacy layer and the graph-API
+# architectures; the boundary test parses every other architecture and the
+# shared trees to keep it so. The sources are staged as data and never
+# imported.
+modular_py_test(
+    name = "test_legacy_output_boundary",
+    srcs = ["test_legacy_output_boundary.py"],
+    data = _BOUNDARY_ARCHITECTURES + [
+        "//max/contrib/python/max_contrib/architectures",
+        "//max/python/max/nn",
+        "//max/python/max/pipelines/architectures",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/sampling",
+        "//max/python/max/pipelines/speculative",
+        "//max/python/max/serve",
+        "//max/python/max/serve/dependencies",
+        "//max/python/max/serve/media",
+        "//max/python/max/serve/mocks",
+        "//max/python/max/serve/parser",
+        "//max/python/max/serve/pipelines",
+        "//max/python/max/serve/recordreplay",
+        "//max/python/max/serve/router",
+        "//max/python/max/serve/scheduler",
+        "//max/python/max/serve/schemas",
+        "//max/python/max/serve/telemetry",
+        "//max/python/max/serve/worker_interface",
+    ],
+    env = {
+        "ARCHITECTURE_PACKAGES": " ".join([
+            label.removeprefix("//max/python/max/pipelines/architectures/")
+            for label in _BOUNDARY_ARCHITECTURES
+        ]),
+    },
 )

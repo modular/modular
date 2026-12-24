@@ -24,7 +24,7 @@ import torch
 from torch import nn
 from transformers.activations import ACT2FN
 from transformers.cache_utils import Cache
-from transformers.configuration_utils import PreTrainedConfig
+from transformers import PreTrainedConfig
 from transformers.modeling_flash_attention_utils import FlashAttentionKwargs
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.generic import maybe_autocast
@@ -117,7 +117,7 @@ def _compute_proportional_rope_parameters(
     Computes the inverse frequencies with proportional RoPE.
 
     Args:
-        config ([`~transformers.PretrainedConfig`]):
+        config ([`~transformers.PreTrainedConfig`]):
             The model configuration. This function assumes that the config will provide at least the following
             properties:
 

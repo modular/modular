@@ -23,9 +23,18 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from max.driver import Device, DeviceSpec
+from max.dtype import DType
+from max.graph import DeviceRef
+from max.nn.kv_cache import (
+    MHAKVCacheParams,
+    MultiKVCacheParams,
+    RecurrentStateParams,
+    RecurrentStateRegion,
+)
 from max.nn.legacy.comm import MulticastPool
-from max.pipelines.lib import memory_ledger
+from max.pipelines.lib import memory_ledger, memory_plan
 from max.pipelines.lib.memory_plan import FreeMemory, MemoryPlan
+from max.pipelines.lib.vision_encoder_cache import VisionCachePlan
 from test_common.mocks import DummyPipelineConfig
 from test_common.pipeline_model_dummy import DUMMY_LLAMA_ARCH
 
@@ -36,6 +45,7 @@ _CONFIG = "max.pipelines.lib.config.config"
 def _device_with_stats(**stats: int | None) -> MagicMock:
     device = MagicMock(spec=Device)
     device.stats = stats
+    device.is_host_unified = False
     return device
 
 
@@ -360,6 +370,17 @@ def test_check_capture__without_a_ledger_is_a_no_op() -> None:
     memory_ledger.check_capture(pipeline)
 
 
+def _kv_params(maps_pages_on_demand: bool = False) -> MHAKVCacheParams:
+    return MHAKVCacheParams(
+        dtype=DType.bfloat16,
+        head_dim=8,
+        num_layers=1,
+        devices=[DeviceRef.CPU()],
+        n_kv_heads=1,
+        maps_pages_on_demand=maps_pages_on_demand,
+    )
+
+
 def _sizing_pipeline(max_batch_size: int | None) -> MagicMock:
     from max.pipelines.kv_cache import NullKVCache
 
@@ -374,6 +395,7 @@ def _sizing_pipeline(max_batch_size: int | None) -> MagicMock:
     }
     pipeline = MagicMock()
     pipeline._devices = [device]
+    pipeline._pipeline_model.kv_params = _kv_params()
     pipeline.kv_manager = MagicMock(spec=NullKVCache, slab_bytes=0)
     config = pipeline.pipeline_config
     config.model.kv_cache.device_memory_utilization = 0.9
@@ -419,6 +441,40 @@ def test_size_kv_cache__claims_eager_plus_capture_and_installs_once(
     installs = pipeline.install_kv_manager.call_args_list
     assert [c.args[0] for c in installs] == [None, load.return_value]
     assert pipeline.memory_ledger.devices[0].capture_bytes == 2 * GIB
+
+
+def test_size_kv_cache__unified_memory_reserves_for_the_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(memory_ledger.MARGIN_ENV, str(GIB))
+    pipeline = _sizing_pipeline(max_batch_size=None)
+    pipeline._devices[0].is_host_unified = True
+    pipeline._devices[0].api = "cuda"
+    plan = MemoryPlan(
+        planned_max_batch_size=64,
+        footprint=0,
+        planned_max_length=32768,
+        device_specs=(),
+    )
+    with (
+        patch.object(
+            memory_ledger,
+            "run_warmups",
+            return_value={"prefill": [9 * GIB], "decode": [2 * GIB]},
+        ),
+        patch("max.pipelines.kv_cache.kv_cache_memory_size", return_value=GIB),
+        patch(
+            "max.pipelines.kv_cache.max_seq_len_fitting_in_cache",
+            return_value=None,
+        ),
+        patch("max.pipelines.kv_cache.load_kv_manager"),
+    ):
+        got = memory_ledger.size_kv_cache(pipeline, plan)
+    # 90 - 50 resident - 9 eager - 2 capture - 1 margin - the host reserve.
+    assert (
+        got.available_cache_memory
+        == 28 * GIB - memory_ledger._UNIFIED_HOST_RESERVE_BYTES
+    )
 
 
 def test_size_kv_cache__eager_skips_the_warmups(
@@ -537,6 +593,109 @@ def test_size_kv_cache__the_capped_cache_must_hold_one_chunk(
     load.assert_not_called()
 
 
+def test_size_kv_cache__a_cache_that_maps_pages_on_demand_skips_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(memory_ledger.MARGIN_ENV, str(GIB))
+    plan = MemoryPlan(
+        planned_max_batch_size=64,
+        footprint=0,
+        planned_max_length=4096,
+        device_specs=(),
+    )
+    with (
+        patch.object(
+            memory_ledger, "run_warmups", return_value={"decode": [GIB]}
+        ),
+        patch("max.pipelines.kv_cache.kv_cache_memory_size", return_value=GIB),
+        patch(
+            "max.pipelines.kv_cache.max_seq_len_fitting_in_cache",
+            return_value=None,
+        ),
+        patch("max.pipelines.kv_cache.load_kv_manager"),
+    ):
+        # The budget is ample, but the device's largest allocation is not,
+        # so a cache whose kernels map the whole buffer stays capped below
+        # one prefill chunk.
+        whole_buffer = _sizing_pipeline(max_batch_size=64)
+        whole_buffer._devices[0].max_single_alloc_size = GIB // 2
+        whole_buffer._pipeline_model.kv_params = _kv_params()
+        with pytest.raises(RuntimeError, match="one prefill chunk needs"):
+            memory_ledger.size_kv_cache(whole_buffer, plan)
+
+        # One whose kernels map only the pages they touch keeps the
+        # free-memory budget: 90 - 50 resident - 1 eager - 1 capture - 1
+        # margin.
+        paged = _sizing_pipeline(max_batch_size=64)
+        paged._devices[0].max_single_alloc_size = GIB // 2
+        paged._pipeline_model.kv_params = _kv_params(maps_pages_on_demand=True)
+        got = memory_ledger.size_kv_cache(paged, plan)
+    assert got.available_cache_memory == 37 * GIB
+
+
+def test_size_kv_cache__one_child_that_does_not_map_pages_keeps_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(memory_ledger.MARGIN_ENV, str(GIB))
+    pipeline = _sizing_pipeline(max_batch_size=64)
+    pipeline._devices[0].max_single_alloc_size = GIB // 2
+    pipeline._pipeline_model.kv_params = MultiKVCacheParams.from_params(
+        {"paged": _kv_params(maps_pages_on_demand=True), "plain": _kv_params()}
+    )
+    plan = MemoryPlan(
+        planned_max_batch_size=64,
+        footprint=0,
+        planned_max_length=4096,
+        device_specs=(),
+    )
+    with (
+        patch.object(
+            memory_ledger, "run_warmups", return_value={"decode": [GIB]}
+        ),
+        patch("max.pipelines.kv_cache.kv_cache_memory_size", return_value=GIB),
+        patch("max.pipelines.kv_cache.load_kv_manager") as load,
+        pytest.raises(RuntimeError, match="one prefill chunk needs"),
+    ):
+        memory_ledger.size_kv_cache(pipeline, plan)
+    load.assert_not_called()
+
+
+def test_multi_kv_cache_params__maps_pages_on_demand_needs_every_child() -> (
+    None
+):
+    paged = _kv_params(maps_pages_on_demand=True)
+    plain = _kv_params()
+    state = RecurrentStateParams(
+        regions=(
+            RecurrentStateRegion(
+                leaf_id="state",
+                num_layers=1,
+                row_shape=(4,),
+                dtype=DType.bfloat16,
+            ),
+        ),
+        devices=[DeviceRef.CPU()],
+    )
+    assert MultiKVCacheParams.from_params({"a": paged}).maps_pages_on_demand
+    # One child that maps the whole buffer keeps the cap for the tree.
+    assert not MultiKVCacheParams.from_params(
+        {"a": paged, "b": plain}
+    ).maps_pages_on_demand
+    # A child that does not define the flag counts as False too.
+    assert not MultiKVCacheParams.from_params(
+        {"a": paged, "s": state}
+    ).maps_pages_on_demand
+
+
+def test_default_batch_size__batches_on_the_host_too() -> None:
+    host = MagicMock(is_host=True)
+    gpu = MagicMock(is_host=False)
+    assert memory_plan._default_batch_size(True, [host]) == 64
+    assert memory_plan._default_batch_size(True, [gpu]) == 512
+    assert memory_plan._default_batch_size(False, [host]) == 1
+    assert memory_plan._default_batch_size(False, [gpu]) == 1
+
+
 def test_size_kv_cache__halves_an_unset_batch_after_an_oom(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -552,7 +711,11 @@ def test_size_kv_cache__halves_an_unset_batch_after_an_oom(
         footprint=0,
         planned_max_length=4096,
         device_specs=(),
+        vision_cache_plan=VisionCachePlan(
+            bytes_per_device=0, hidden_size=8, dtype=DType.bfloat16
+        ),
     )
+    pipeline.pipeline_config.runtime.vision_cache_utilization = 0.1
     calls: list[int] = []
 
     def warmups(
@@ -575,6 +738,35 @@ def test_size_kv_cache__halves_an_unset_batch_after_an_oom(
         got = memory_ledger.size_kv_cache(pipeline, plan)
     assert calls == [64, 32, 16]
     assert got.planned_max_batch_size == 16
+    null_plans = [
+        c.args[1]
+        for c in pipeline.install_kv_manager.call_args_list
+        if c.args[0] is not None
+    ][:-1]
+    assert [p.planned_max_batch_size for p in null_plans] == [32, 16]
+    assert all(p.vision_cache_plan is None for p in null_plans)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "CUDA error: out of memory",
+        "Memory manager cannot satisfy allocation (request exceeds memory "
+        "manager chunk size)",
+    ],
+)
+def test_is_oom__driver_and_memory_manager_errors(
+    message: str,
+) -> None:
+    assert memory_ledger._is_oom(RuntimeError(message))
+
+
+def test_is_oom__memory_manager_setup_failure_is_not_oom() -> None:
+    assert not memory_ledger._is_oom(
+        RuntimeError(
+            "Memory manager cannot satisfy allocation (arena unavailable)"
+        )
+    )
 
 
 def test_size_kv_cache__a_user_batch_that_does_not_fit_raises(

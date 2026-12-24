@@ -170,7 +170,7 @@ def run_reduce[
     ctx.enqueue_copy(res_host, res_buffer)
 
     for i in range(out_size):
-        assert_equal(res_host[i], expected_vals[unsafe_offset=i])
+        assert_equal(res_host[i], expected_vals.unsafe_offset(i)[])
 
     _ = cb_in
     _ = res_device

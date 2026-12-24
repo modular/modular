@@ -12,8 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 """FLUX.2 dual-stream and single-stream transformer blocks.
 
-Single-device only: the legacy ``Allreduce`` / ``Signals`` plumbing and
-sharded attention paths are deferred to a multi-device follow-up.
+Built on a device mesh, a block is tensor parallel over it. See
+:mod:`.layers.attention`.
 """
 
 from __future__ import annotations
@@ -100,7 +100,7 @@ class Flux2TransformerBlock(Module[..., tuple[Tensor, Tensor]]):
         temb_mod_params_txt: tuple[
             tuple[Tensor, Tensor, Tensor], tuple[Tensor, Tensor, Tensor]
         ],
-        image_rotary_emb: tuple[Tensor, Tensor] | None = None,
+        image_rotary_emb: Tensor | None = None,
     ) -> tuple[Tensor, Tensor]:
         """Run the dual-stream block.
 
@@ -111,7 +111,8 @@ class Flux2TransformerBlock(Module[..., tuple[Tensor, Tensor]]):
                 for the image stream (msa, mlp).
             temb_mod_params_txt: Two ``(shift, scale, gate)`` triples
                 for the text stream.
-            image_rotary_emb: Optional ``(cos, sin)`` RoPE.
+            image_rotary_emb: Optional packed RoPE, as
+                :func:`~.layers.attention.flux2_rope_freqs_cis` returns.
 
         Returns:
             Tuple ``(encoder_hidden_states, hidden_states)``, matching
@@ -220,7 +221,7 @@ class Flux2SingleTransformerBlock(Module[..., Tensor]):
         self,
         hidden_states: Tensor,
         temb_mod_params: tuple[Tensor, Tensor, Tensor],
-        image_rotary_emb: tuple[Tensor, Tensor] | None = None,
+        image_rotary_emb: Tensor | None = None,
     ) -> Tensor:
         """Run the single-stream block: pre-norm + mod + parallel attn+MLP."""
         mod_shift, mod_scale, mod_gate = temb_mod_params

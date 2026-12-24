@@ -145,3 +145,34 @@ comptime B[T: AnyType, *, a: Int = 0] = Q[T, a=a]
 def test_defaulted_alias_param():
     # CHECK: lit.call {{.*}}__init__
     _ = B(1)
+
+
+# // -----
+
+# Resolving an inherited initializer can remove it from the overload set when
+# the struct supplies an override. The trait signature cannot bind the struct's
+# parameters.
+
+
+trait DefaultInit:
+    def __init__(out self):
+        __mlir_op.`lit.ownership.mark_initialized`(
+            __get_mvalue_as_litref(self)
+        )
+
+
+struct S[n: Int, T: AnyType](DefaultInit):
+    def __init__(out self):
+        pass
+
+    def __init__(out self, v: Self.T):
+        pass
+
+
+comptime A = S[0, _]
+
+
+# CHECK-LABEL: lit.fn @"test_overridden_default_init
+def test_overridden_default_init(x: Int):
+    # CHECK: lit.call {{.*}}::@S::@"__init__
+    _ = A(x)

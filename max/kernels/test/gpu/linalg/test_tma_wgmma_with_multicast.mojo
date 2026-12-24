@@ -142,7 +142,7 @@ def multicast_tma_wgmma_kernel[
         alignment=8,
     ]()
     if thread_idx.x == 0:
-        mbar[0].init()
+        mbar[].init()
 
     var phase: UInt32 = 0
 
@@ -151,7 +151,7 @@ def multicast_tma_wgmma_kernel[
 
     for i in range(num_iters):
         if thread_idx.x == 0:
-            mbar[0].expect_bytes(expected_bytes)
+            mbar[].expect_bytes(expected_bytes)
 
             comptime if CLUSTER_N > 1:
                 var multicast_mask = ((1 << CLUSTER_N) - 1) << (

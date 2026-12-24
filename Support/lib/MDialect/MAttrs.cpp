@@ -1343,8 +1343,10 @@ DeviceRefAttr M::getHostDevice(Operation *op) {
 }
 
 bool M::isHostPlaced(DeviceRefAttr device) {
-  return device.getLabel() == kCPULabel;
+  return isHostPlaced(device.getLabel());
 }
+
+bool M::isHostPlaced(StringRef label) { return label == kCPULabel; }
 
 //===----------------------------------------------------------------------===//
 // DeviceSpecAttr

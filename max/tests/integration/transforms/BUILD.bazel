@@ -1,0 +1,92 @@
+load("//bazel:api.bzl", "modular_py_library", "requirement")
+load("//max/tests/integration/xarch_warm:eager_py_test.bzl", "modular_eager_py_test")
+
+package(default_visibility = [
+    "//:__pkg__",
+    "//max/tests:__subpackages__",
+    "//oss/modular/max/tests:__subpackages__",
+])
+
+_DEPS = [
+    ":transform_cases",
+    "//max/python/max:tensor",
+    "//max/python/max:tree",
+    "//max/python/max/driver",
+    "//max/python/max/dtype",
+    "//max/python/max/nn",
+    "//max/python/max/transforms",
+    requirement("numpy"),
+    requirement("torch"),
+]
+
+# A test that needs a compile has the needs_compile marker.
+_NEEDS_A_COMPILE = "needs_compile"
+
+# Runs before a merge, on the interpreter only: a test that would compile a
+# graph fails here unless it has the marker, and then it runs after the merge.
+modular_eager_py_test(
+    name = "tests",
+    size = "large",
+    srcs = glob(["test_*.py"]) + ["conftest.py"],
+    args = [
+        "-m",
+        "'not {}'".format(_NEEDS_A_COMPILE),
+    ],
+    cpu_only = True,
+    imports = ["."],
+    target_compatible_with = select({
+        "//:asan": ["@platforms//:incompatible"],
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = _DEPS,
+)
+
+# Runs after a merge: the tests that need a compile, from the files that have
+# one. Each file runs alone and fails if it has no such test.
+modular_eager_py_test(
+    name = "tests_postsubmit",
+    size = "large",
+    srcs = [
+        "conftest.py",
+        "test_remat.py",
+        "test_training.py",
+        "test_vjp.py",
+    ],
+    args = [
+        "-m",
+        _NEEDS_A_COMPILE,
+    ],
+    cpu_only = True,
+    env = {
+        # Compile what the interpreter refuses or has no warmed op for.
+        "MAX_EAGER_EXECUTOR": "fallback-internal",
+    },
+    # A file of these can use fewer deps than the files of :tests together.
+    ignore_extra_deps = _DEPS,
+    imports = ["."],
+    tags = ["postsubmit"],
+    target_compatible_with = select({
+        "//:asan": ["@platforms//:incompatible"],
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    test_name_prefix = "postsubmit_",
+    deps = _DEPS,
+)
+
+modular_py_library(
+    name = "transform_cases",
+    testonly = True,
+    srcs = ["transform_cases.py"],
+    imports = ["."],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max:tree",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        requirement("numpy"),
+        requirement("pytest"),
+        requirement("torch"),
+    ],
+)

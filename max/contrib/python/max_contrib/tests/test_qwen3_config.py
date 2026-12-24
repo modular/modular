@@ -26,6 +26,7 @@ from max.nn.common_layers.rotary_embedding import (
     RotaryEmbedding,
     YarnRotaryEmbedding,
 )
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.rope_scaling import (
     Llama3RopeScalingParams,
     LongRoPEScalingParams,
@@ -38,6 +39,7 @@ from max.pipelines.lib import (
     PipelineConfig,
 )
 from max.pipelines.lib.config.model_config import HuggingFaceRepo
+from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
 from max.pipelines.lib.model_manifest import ModelManifest
 from max.pipelines.lib.module_registration import (
     ModuleV3DecoderPipelineModel,
@@ -54,7 +56,7 @@ from max_contrib.architectures.qwen3.layers.rotary_embedding import (
     LongRoPERotaryEmbedding,
     build_rotary_embedding,
 )
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 def test_dense_qwen3_registers_its_decoder() -> None:
@@ -75,7 +77,7 @@ def test_the_registered_graph_keeps_its_input_order() -> None:
     assert Qwen3Decoder.input_layout == (
         "tokens",
         "input_row_offsets",
-        "return_n_logits",
+        "logit_rows",
         "signals",
         "kv",
     )
@@ -159,7 +161,7 @@ def _checkpoint_config(
 ) -> Qwen3Config:
     """Builds a Qwen3 config from a checkpoint's rope_scaling, no weights."""
     huggingface_config = cast(
-        PretrainedConfig,
+        PreTrainedConfig,
         SimpleNamespace(
             hidden_size=16,
             num_attention_heads=2,
@@ -262,3 +264,17 @@ def test_a_default_rope_scaling_selects_no_scaling() -> None:
 def test_an_unknown_rope_scheme_is_refused_by_name() -> None:
     with pytest.raises(ValueError, match="dynamo"):
         _checkpoint_config({"type": "dynamo"})
+
+
+def test_a_hidden_state_request_becomes_a_tap() -> None:
+    config = _checkpoint_config(None)
+    assert config.logit_row_kind is LogitRows.LAST
+    assert config.taps == ()
+    config.finalize(
+        PreTrainedConfig.from_dict(
+            {"rms_norm_eps": 1e-6, "tie_word_embeddings": False}
+        ),
+        {},
+        ModelOutputConfig(taps=(TapSpec(layers=(3, 5)),)),
+    )
+    assert config.taps == (TapSpec(layers=(3, 5)),)

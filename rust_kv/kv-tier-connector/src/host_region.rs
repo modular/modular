@@ -12,11 +12,11 @@
 //===----------------------------------------------------------------------===//
 //! Byte offsets into the pinned host staging region, resolved to addresses.
 //!
-//! MAX hands the region over as one or more chunks, each a whole number of
-//! huge blocks. A single registered mapping is the one-chunk case; pinned
-//! memory allocated by the GPU driver arrives as many separately allocated
-//! chunks. Every leaf's row divides a huge block, so no row straddles two
-//! chunks.
+//! MAX hands the region over as chunks, each a whole number of huge blocks and
+//! each pinned on its own: one registration of a larger mapping, or one
+//! allocation from the GPU driver. The driver refuses a copy whose host side
+//! spans two pins, so a copy stays inside one chunk. Every leaf's row divides a
+//! huge block, so no row straddles two chunks.
 
 use crate::{
     disk_tier::DIRECT_IO_ALIGN,
@@ -76,6 +76,14 @@ impl HostRegion {
             chunk_bases,
             chunk_bytes: rows_per_chunk * huge_block_bytes,
         })
+    }
+
+    /// Bytes left in the chunk that holds `offset`. A coalesced run must fit
+    /// inside one chunk, because [`Self::addr`] refuses a span that crosses a
+    /// boundary.
+    #[must_use]
+    pub fn room_from(&self, offset: usize) -> usize {
+        self.chunk_bytes - offset % self.chunk_bytes
     }
 
     /// The host address of region byte `offset`, the start of a `len`-byte

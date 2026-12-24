@@ -24,6 +24,7 @@ The main components include:
 - `LaunchAttribute`: Combines an ID and value to form a complete attribute
 - `AccessPolicyWindow`: Configures memory access patterns and caching behavior
 - `AccessProperty`: Defines cache persistence properties for memory access
+- `SharedMemoryMode`: Selects the shared memory configuration of a launch
 
 These structures enable optimizing GPU kernel performance by controlling execution parameters
 at a granular level, similar to CUDA's native launch attribute system.
@@ -159,6 +160,10 @@ struct LaunchAttributeID(Equatable, TrivialRegisterPassable, Writable):
     and the CUDA driver can choose a different configuration if required for
     the launch."""
 
+    comptime SHARED_MEMORY_MODE = Self(18)
+    """Valid for launches. Sets the `SharedMemoryMode`, which a launch needs to
+    exceed `MAX_SHARED_MEMORY_PER_BLOCK_OPTIN`."""
+
     @inline(.nodebug)
     def __eq__(self, other: Self) -> Bool:
         """Checks if two `LaunchAttribute` instances are equal.
@@ -244,6 +249,14 @@ struct LaunchAttributeValue(Defaultable, TrivialRegisterPassable):
         """
         self = Self._zero_extended(UInt32(Int(value)))
 
+    def __init__(out self, mode: SharedMemoryMode):
+        """Initializes a `LaunchAttributeValue` from a `SharedMemoryMode`.
+
+        Args:
+            mode: The shared memory mode.
+        """
+        self = Self._zero_extended(mode._cuda_value())
+
     @staticmethod
     def _zero_extended[T: AnyType](value: T) -> Self:
         # The bytes past `value` must be zero, not stack contents: the launch
@@ -319,6 +332,30 @@ struct AccessProperty(Equatable, TrivialRegisterPassable, Writable):
         return writer.write("PERSISTING")
 
 
+enum SharedMemoryMode(Equatable, TrivialRegisterPassable):
+    """Selects the shared memory configuration of a launch."""
+
+    case default
+    """Uses the limit that `CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES`
+    sets."""
+
+    case allow_oversized
+    """Allows up to 327 KiB per block on Rubin; the L1 cache drops to 8 KiB."""
+
+    case prefer_oversized
+    """Allows the oversized shared memory configuration, and prefers it."""
+
+    def _cuda_value(self) -> Int32:
+        # The values of `CUsharedMemoryMode` in `cuda.h`.
+        match self:
+            case .default:
+                return 0
+            case .allow_oversized:
+                return 3
+            case .prefer_oversized:
+                return 4
+
+
 @fieldwise_init
 struct LaunchAttribute(Defaultable, TrivialRegisterPassable):
     """Represents a complete launch attribute with ID and value.
@@ -387,7 +424,24 @@ struct LaunchAttribute(Defaultable, TrivialRegisterPassable):
         res.value = LaunchAttributeValue(dim)
         return res
 
+    @staticmethod
+    def from_shared_memory_mode(mode: SharedMemoryMode) -> Self:
+        """Creates a `LaunchAttribute` for a shared memory mode.
 
+        Set it only on Rubin (sm_107); B200 fails the launch for every mode.
+
+        Args:
+            mode: The shared memory mode of the launch.
+
+        Returns:
+            A new `LaunchAttribute` with the `SHARED_MEMORY_MODE` ID.
+        """
+        return Self(
+            LaunchAttributeID.SHARED_MEMORY_MODE, LaunchAttributeValue(mode)
+        )
+
+
+@fieldwise_init
 struct AccessPolicyWindow(
     Defaultable, ImplicitlyCopyable, RegisterPassable, Writable
 ):
@@ -407,31 +461,23 @@ struct AccessPolicyWindow(
         The CUDA driver may align the `base_ptr` and restrict the maximum size.
     """
 
-    var base_ptr: Optional[OpaquePointer[MutUntrackedOrigin]]
+    var base_ptr: Optional[OpaquePointer[MutUnsafeUntrackedOrigin]] = None
     """Starting address of the access policy window. Driver may align it."""
 
-    var num_bytes: Int
+    var num_bytes: Int = 0
     """Size in bytes of the window policy. CUDA driver may restrict the
     maximum size and alignment."""
 
-    var hit_ratio: Float32
+    var hit_ratio: Float32 = 0
     """Specifies percentage of lines assigned hit_prop, rest are assigned
     miss_prop. Value should be between 0.0 and 1.0."""
 
-    var hit_prop: AccessProperty
+    var hit_prop: AccessProperty = AccessProperty.NORMAL
     """AccessProperty applied to hit segments within the window."""
 
-    var miss_prop: AccessProperty
+    var miss_prop: AccessProperty = AccessProperty.NORMAL
     """AccessProperty applied to miss segments within the window.
     Must be either NORMAL or STREAMING."""
-
-    def __init__(out self):
-        """Initializes a new AccessPolicyWindow with default values."""
-        self.base_ptr = None
-        self.num_bytes = 0
-        self.hit_ratio = 0
-        self.hit_prop = AccessProperty.NORMAL
-        self.miss_prop = AccessProperty.NORMAL
 
     def __init__[
         T: AnyType
@@ -456,11 +502,11 @@ struct AccessPolicyWindow(
             hit_prop: Access property for hit segments (default: NORMAL).
             miss_prop: Access property for miss segments (default: NORMAL).
         """
-        self.base_ptr = Optional[OpaquePointer[MutUntrackedOrigin]](
+        self.base_ptr = Optional[OpaquePointer[MutUnsafeUntrackedOrigin]](
             base_ptr.unsafe_bitcast[NoneType]()
             .unsafe_mut_cast[True]()
             .unsafe_address_space_cast[.generic]()
-            .unsafe_origin_cast[MutUntrackedOrigin]()
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         )
         self.num_bytes = count * size_of[T]()
         self.hit_ratio = hit_ratio

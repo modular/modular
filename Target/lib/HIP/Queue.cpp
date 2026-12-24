@@ -22,18 +22,17 @@
 
 using M::Target::HIP::hipErrorStatus;
 
-DriverResult<M_driver_queue_t> M_driver_queue::create(M_driver_context &ctx) {
+DriverResult<M_driver_queue_t> M_driver_queue::create(M_driver_context &ctx,
+                                                      int priority) {
   M_driver_device &dev = ctx.getDevice();
   if (auto preamble = dev.deviceMethodPreamble(); !preamble)
     return tl::unexpected(preamble.error());
 
   HIPApi &hip = dev.getDriver().hip();
 
-  int constexpr kDefaultHipPriority = 0;
-
   hipStream_t stream;
   if (hipError_t r = hip.hipStreamCreateWithPriority(
-          &stream, hipStreamNonBlocking, kDefaultHipPriority);
+          &stream, hipStreamNonBlocking, priority);
       r != hipSuccess)
     return tl::unexpected(
         hipErrorStatus(&dev.getDriver(), r, "hipStreamCreateWithPriority"));
@@ -317,5 +316,16 @@ M_driver_queue::waitFlag(M_driver_flag_t flag, uint64_t value,
           value, hipCondition, /*mask=*/~0ULL);
       r != hipSuccess)
     return hipErrorStatus(&driver, r, "hipStreamWaitValue64");
+  return M_DRIVER_STATUS_SUCCESS;
+}
+
+M_driver_status_t M_driver_queue::signalFlag(M_driver_flag_t flag,
+                                             uint64_t value) {
+  M_driver_driver &driver = context.getDevice().getDriver();
+  if (hipError_t r = driver.hip().hipStreamWriteValue64(
+          stream, reinterpret_cast<void *>(flag->deviceAddress()), value,
+          /*flags=*/0);
+      r != hipSuccess)
+    return hipErrorStatus(&driver, r, "hipStreamWriteValue64");
   return M_DRIVER_STATUS_SUCCESS;
 }

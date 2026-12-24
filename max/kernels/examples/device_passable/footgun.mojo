@@ -24,11 +24,11 @@ comptime N = 8
 # Launched with `host_args=`: `cb` is bit-copied in host layout.
 def read_host_closure[
     CbType: ImplicitlyCopyable & RegisterPassable & def(Int) -> Float32
-](dst: MutPointer[Float32, MutUntrackedOrigin], n: Int32, cb: CbType):
+](dst: MutPointer[Float32, MutUnsafeUntrackedOrigin], n: Int32, cb: CbType):
     var i = global_idx.x
     if i >= Int(n):
         return
-    dst[unsafe_offset=i] = cb(i)
+    dst.unsafe_offset(i)[] = cb(i)
 
 
 def report(label: String, buf: DeviceBuffer[.float32]) raises:

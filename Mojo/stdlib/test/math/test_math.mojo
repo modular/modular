@@ -151,7 +151,7 @@ def test_perm() raises:
     assert_equal(perm(5, 1), 5)
     assert_equal(perm(5, 2), 20)
     assert_equal(perm(5, 5), 120)
-    # perm(n) with default k=-1 delegates to factorial(n)
+    assert_equal(perm(5, k=2), 20)
     assert_equal(perm(5), factorial(5))
     assert_equal(perm(0), 1)
     assert_equal(perm(10, 3), 720)
@@ -390,6 +390,21 @@ def test_sqrt() raises:
     assert_equal(s2_f64[1], 0.5)
     assert_almost_equal(s2_f64[2], 0.70710)
     assert_almost_equal(s2_f64[3], 0.86602)
+
+
+def test_sqrt_wide_integers() raises:
+    # Integer sqrt must not narrow its operand through Int.
+    assert_equal(sqrt(UInt64(10**19)), 3162277660)
+    assert_equal(sqrt(UInt64.max), 4294967295)
+    assert_equal(sqrt(Int128(10**20)), 10000000000)
+    assert_equal(sqrt(UInt128.max), 18446744073709551615)
+    assert_equal(sqrt(Int256(10**60)), 10**30)
+    assert_equal(sqrt(UInt256.max), (UInt256(1) << 128) - 1)
+    assert_equal(sqrt(Int128(-1)), 0)
+
+    var xs = SIMD[.uint64, 4](4, 10**18, 10**19, 2**64 - 1)
+    var expected = SIMD[.uint64, 4](2, 1000000000, 3162277660, 4294967295)
+    assert_equal(sqrt(xs), expected)
 
 
 def test_rsqrt() raises:
@@ -1608,6 +1623,37 @@ def test_cbrt_f32_mixed_lanes() raises:
     assert_equal(got[5], (127 - 49) << 23)
     assert_equal(got[6], 0x80000000 | ((127 - 48) << 23))
     assert_equal(bitcast[.float32](got[7]), -3.0)
+
+
+def test_acos_outside_domain() raises:
+    comptime inf = FloatLiteral.infinity
+    comptime for dtype in [DType.float16, DType.bfloat16, DType.float32]:
+        comptime assert dtype.is_floating_point()
+        comptime S = Scalar[dtype]
+        for v in [S(1.01), S(-1.01), S(2.0), S(-2.0), S(inf), S(-inf)]:
+            assert_true(isnan(acos(v)), String(t"acos({v}) is not NaN"))
+        assert_true(isnan(acos(nan[dtype]())))
+        assert_equal(acos(S(1.0)), 0.0)
+        assert_equal(acos(S(-1.0)), S(pi))
+
+
+def test_acos_mixed_lanes() raises:
+    # Valid lanes on both sides of the |x| < 0.5 split keep their scalar
+    # results next to invalid lanes.
+    comptime inf = FloatLiteral.infinity
+    comptime for dtype in [DType.float16, DType.bfloat16, DType.float32]:
+        comptime assert dtype.is_floating_point()
+        var x = SIMD[dtype, 8](
+            0.25, 2.0, -0.75, nan[dtype](), -1.0, -inf, -0.3, 1.0
+        )
+        var got = acos(x)
+        comptime for i in range(8):
+            var want = acos(x[i])
+            if isnan(want):
+                assert_true(isnan(got[i]), String(t"acos({x[i]}) lane {i}"))
+            else:
+                assert_equal(got[i], want, String(t"acos({x[i]}) lane {i}"))
+        assert_true(isnan(got[1]) and isnan(got[3]) and isnan(got[5]))
 
 
 def test_acos() raises:

@@ -23,7 +23,7 @@ from max.pipelines.architectures.dspark_muse_spark import (
     MuseSparkDraftConfig,
     check_pairing,
 )
-from transformers import AutoConfig, PretrainedConfig
+from transformers import AutoConfig, PreTrainedConfig
 
 TESTDATA = Path(__file__).parent / "testdata"
 CONFIGS = ["config_nvfp4.json", "config_bf16.json"]
@@ -37,9 +37,9 @@ def _raw(name: str) -> dict[str, Any]:
 
 
 def _assert_preserved(
-    raw: dict[str, Any], out: dict[str, Any], config: PretrainedConfig
+    raw: dict[str, Any], out: dict[str, Any], config: PreTrainedConfig
 ) -> None:
-    allowed_extra = set(PretrainedConfig().to_dict()) | set(
+    allowed_extra = set(PreTrainedConfig().to_dict()) | set(
         getattr(config, "_defaults", {})
     )
     for key, value in raw.items():
@@ -48,7 +48,7 @@ def _assert_preserved(
         assert key in out, key
         if isinstance(value, dict) and key.endswith("_config"):
             sub = getattr(config, key)
-            if isinstance(sub, PretrainedConfig):
+            if isinstance(sub, PreTrainedConfig):
                 _assert_preserved(value, out[key], sub)
                 continue
         assert out[key] == value, key

@@ -277,7 +277,10 @@ def KGEN_ArgConvention : I32EnumAttr<"ArgConvention",
 
   // A special convention that ONLY exists in a partially resolved fn
   // type.
-  I32EnumAttrCase<"Unresolved", 13, "unresolved">
+  I32EnumAttrCase<"Unresolved", 13, "unresolved">,
+
+  /// A deinit argument whose owned value is passed directly.
+  I32EnumAttrCase<"DeinitReg", 14, "deinit_in_reg">
 ]> {
   let cppNamespace = "M::KGEN";
 }
@@ -393,6 +396,19 @@ def KGEN_SugarKind : I32EnumAttr<"SugarKind",
 
   /// This is an expansion of an alias reference "x" or "A.x".
   I32EnumAttrCase<"Alias", 3, "alias">,
+]> {
+  let cppNamespace = "M::KGEN";
+  let genSpecializedAttr = 0;
+}
+
+//===----------------------------------------------------------------------===//
+// PropositionChainKind
+//===----------------------------------------------------------------------===//
+
+def KGEN_PropositionChainKind : I32EnumAttr<"PropositionChainKind",
+    "How a proposition chain joins its operands", [
+  I32EnumAttrCase<"And", 0, "and">,
+  I32EnumAttrCase<"Or", 1, "or">,
 ]> {
   let cppNamespace = "M::KGEN";
   let genSpecializedAttr = 0;

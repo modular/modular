@@ -46,13 +46,13 @@ comptime d_size = D_MODEL // WARP_SIZE  # 4
 
 
 def flashattention_forward_kernel(
-    Q: ImmPointer[Float32, ImmUntrackedOrigin],
-    K: ImmPointer[Float32, ImmUntrackedOrigin],
-    V: ImmPointer[Float32, ImmUntrackedOrigin],
+    Q: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    K: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    V: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
     N_dev: Int32,
     scaling: Float32,
-    out_D: MutPointer[Float32, MutUntrackedOrigin],
-    out_O: MutPointer[Float32, MutUntrackedOrigin],
+    out_D: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    out_O: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     # Int is not device-passable; widen the fixed-width arg.
     var N = Int(N_dev)
@@ -103,7 +103,7 @@ def flashattention_forward_kernel(
                 var row_idx = (
                     B_r * i + B_r_warp * warp_id() + ii
                 ) * D_MODEL + dd
-                Q_i[ii * d_size + ddd] = Q[row_idx]
+                Q_i[ii * d_size + ddd] = Q.unsafe_offset(row_idx)[]
                 dd += WARP_SIZE
                 ddd += 1
 
@@ -113,8 +113,12 @@ def flashattention_forward_kernel(
                 var dd = thread_idx.x
                 while dd < D_MODEL:
                     var g_row = B_c * j + jj
-                    KT_j[dd * B_c + jj] = K[g_row * D_MODEL + dd]
-                    V_j[jj * D_MODEL + dd] = V[g_row * D_MODEL + dd]
+                    KT_j.unsafe_offset(dd * B_c + jj)[] = K.unsafe_offset(
+                        g_row * D_MODEL + dd
+                    )[]
+                    V_j.unsafe_offset(jj * D_MODEL + dd)[] = V.unsafe_offset(
+                        g_row * D_MODEL + dd
+                    )[]
                     dd += block_dim.x
 
             barrier()
@@ -139,7 +143,7 @@ def flashattention_forward_kernel(
                             Q_i[ii * d_size + (dd // WARP_SIZE)],
                             UInt32(dd % WARP_SIZE),
                         )
-                        var kt_val = KT_j[dd * B_c + jj]
+                        var kt_val = KT_j.unsafe_offset(dd * B_c + jj)[]
                         S_ij += q_val * kt_val
 
                     var col_global = B_c * j + jj
@@ -150,7 +154,7 @@ def flashattention_forward_kernel(
                     else:
                         S_ij = scaling * S_ij
 
-                    S_i[row_in_block * B_c + jj] = S_ij
+                    S_i.unsafe_offset(row_in_block * B_c + jj)[] = S_ij
 
                     if S_ij > curr_max:
                         curr_max = S_ij
@@ -173,13 +177,13 @@ def flashattention_forward_kernel(
                 jj = lane_id()
                 while jj < B_c:
                     var col_global = B_c * j + jj
-                    var s_val = S_i[row_in_block * B_c + jj]
+                    var s_val = S_i.unsafe_offset(row_in_block * B_c + jj)[]
 
                     var P_ij = Float32(0.0)
                     if row_global >= col_global:
                         P_ij = exp(s_val - m_i[ii])
 
-                    S_i[row_in_block * B_c + jj] = P_ij
+                    S_i.unsafe_offset(row_in_block * B_c + jj)[] = P_ij
                     curr_sum += P_ij
 
                     jj += WARP_SIZE
@@ -199,8 +203,8 @@ def flashattention_forward_kernel(
 
                     var O_ij = Float32(0.0)
                     for kk in range(B_c):
-                        var p_val = S_i[row_in_block * B_c + kk]
-                        var v_val = V_j[kk * D_MODEL + dd]
+                        var p_val = S_i.unsafe_offset(row_in_block * B_c + kk)[]
+                        var v_val = V_j.unsafe_offset(kk * D_MODEL + dd)[]
                         O_ij += p_val * v_val
 
                     O_i[ii * d_size + ddd] += O_ij
@@ -217,11 +221,13 @@ def flashattention_forward_kernel(
             for k in range(d_size):
                 var col = k * WARP_SIZE + lane_id()
                 if row < N and col < D_MODEL:
-                    out_O[row * D_MODEL + col] = O_i[ii * d_size + k] / D_i[ii]
+                    out_O.unsafe_offset(row * D_MODEL + col)[] = (
+                        O_i[ii * d_size + k] / D_i[ii]
+                    )
 
             if lane_id() == 0:
                 if row < N:
-                    out_D[row] = D_i[ii]
+                    out_D.unsafe_offset(row)[] = D_i[ii]
 
         i += grid_dim.x
 
@@ -244,7 +250,10 @@ def cpu_attention(
         for j in range(N):
             var dot = Float32(0.0)
             for k in range(D):
-                dot += h_Q[i * D + k] * h_K[j * D + k]
+                dot += (
+                    h_Q.unsafe_offset(i * D + k)[]
+                    * h_K.unsafe_offset(j * D + k)[]
+                )
 
             if j > i:
                 scores[j] = neg_inf
@@ -265,8 +274,10 @@ def cpu_attention(
         for k in range(D):
             var out_val = Float32(0.0)
             for j in range(N):
-                out_val += (scores[j] / sum_exp) * h_V[j * D + k]
-            h_O[i * D + k] = out_val
+                out_val += (scores[j] / sum_exp) * h_V.unsafe_offset(
+                    j * D + k
+                )[]
+            h_O.unsafe_offset(i * D + k)[] = out_val
 
 
 def main() raises:

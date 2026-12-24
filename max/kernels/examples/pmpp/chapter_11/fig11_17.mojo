@@ -51,10 +51,10 @@ def warp_scan(val: Float32) -> Float32:
 
 # ========================== TEST CODE ==========================
 def test_interblock_scan(
-    input: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
-    partial_sums: MutPointer[Float32, MutUntrackedOrigin],
-    flags: MutPointer[UInt32, MutUntrackedOrigin],
+    input: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    partial_sums: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    flags: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     N: UInt32,
 ):
     """Test kernel for inter-block scan.
@@ -67,7 +67,7 @@ def test_interblock_scan(
         N: Number of elements.
     """
     var i = block_idx.x * BLOCK_DIM + thread_idx.x
-    var val = Float32(0.0) if i >= Int(N) else input[i]
+    var val = Float32(0.0) if i >= Int(N) else input.unsafe_offset(i)[]
 
     # Allocate shared memory
     var warp_sums = unsafe_stack_allocation[
@@ -86,7 +86,7 @@ def test_interblock_scan(
 
     # Collect warp sums
     if UInt32(lane_id()) == UInt32(WARP_SIZE - 1):
-        warp_sums[warp_id()] = result
+        warp_sums.unsafe_offset(warp_id())[] = result
 
     barrier()
 
@@ -94,16 +94,16 @@ def test_interblock_scan(
     if warp_id() == 0:
         var warp_sum = Float32(0.0)
         if thread_idx.x < NUM_WARPS:
-            warp_sum = warp_sums[thread_idx.x]
+            warp_sum = warp_sums.unsafe_offset(thread_idx.x)[]
         warp_sum = warp_scan(warp_sum)
         if thread_idx.x < NUM_WARPS:
-            warp_sums[thread_idx.x] = warp_sum
+            warp_sums.unsafe_offset(thread_idx.x)[] = warp_sum
 
     barrier()
 
     # Add previous warp's scanned sum
     if warp_id() > 0:
-        result += warp_sums[warp_id() - 1]
+        result += warp_sums.unsafe_offset(warp_id() - 1)[]
 
     # Inter-block scan - all threads call but only last thread does the work
     if thread_idx.x == BLOCK_DIM - 1:
@@ -114,12 +114,12 @@ def test_interblock_scan(
                 pass
 
             # Read previous block's partial sum
-            prev_block_sum_ptr[0] = partial_sums[bid - 1]
+            prev_block_sum_ptr[] = partial_sums.unsafe_offset(bid - 1)[]
         else:
-            prev_block_sum_ptr[0] = 0.0
+            prev_block_sum_ptr[] = 0.0
 
         # Write this block's partial sum
-        partial_sums[bid] = prev_block_sum_ptr[0] + result
+        partial_sums.unsafe_offset(bid)[] = prev_block_sum_ptr[] + result
 
         # Set this block's flag
         _ = Atomic.fetch_add(flags.unsafe_offset(bid), UInt32(1))
@@ -127,10 +127,10 @@ def test_interblock_scan(
     barrier()
 
     # Add previous blocks' sum
-    val = result + prev_block_sum_ptr[0]
+    val = result + prev_block_sum_ptr[]
 
     if i < Int(N):
-        output[i] = val
+        output.unsafe_offset(i)[] = val
 
 
 def cpu_scan(
@@ -145,9 +145,11 @@ def cpu_scan(
         output: Output array for scan result.
         N: Number of elements.
     """
-    output[0] = input[0]
+    output[] = input[]
     for i in range(1, Int(N)):
-        output[i] = output[i - 1] + input[i]
+        output.unsafe_offset(i)[] = (
+            output.unsafe_offset(i - 1)[] + input.unsafe_offset(i)[]
+        )
 
 
 def main() raises:

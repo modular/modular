@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import H100
 from max.gpu.host.compile import _compile_code
 
 
@@ -22,7 +22,7 @@ def outer[y: Int]():
     print(
         _compile_code[
             param[y],
-            target=get_gpu_target["sm_90a"](),
+            target=H100,
         ]()
     )
 

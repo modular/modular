@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Tests "Handle missing functions and unsafe signatures" in interop/libraries.mdx: external_call()
+# Tests "Handle missing functions" in interop/libraries.mdx: external_call()
 # with a name no library defines fails when you build, and `mojo run` fails
 # before the program starts. Neither failure reaches code the program could
 # catch.

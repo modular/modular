@@ -16,7 +16,7 @@
 # RUN: FileCheck %s --check-prefix=LINUX --input-file=%t.linux.ll
 # RUN: mojo build --emit llvm --target-triple x86_64-unknown-linux-gnu --target-cpu x86-64 %s -o %t.x86.ll
 # RUN: FileCheck %s --check-prefix=X86 --input-file=%t.x86.ll
-# RUN: mojo build -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t
+# RUN: mojo build -Xlinker %S/libc_abi_reference.lo %s -o %t
 # RUN: %t | FileCheck %s --check-prefix=RUNTIME --match-full-lines
 
 # Apple's arm64 ABI passes variadic arguments on the stack, and passes a

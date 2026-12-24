@@ -123,7 +123,7 @@ def _enqueue_marks(
     ctx: DeviceContext, marks: MutPointer[Int, _], count: Int
 ) raises:
     def mark(i: Int) {var marks} -> None:
-        marks[unsafe_offset=i] = 1
+        marks.unsafe_offset(i)[] = 1
 
     ctx.enqueue_cpu_range(mark, count=count)
 

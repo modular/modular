@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from max.dtype import DType
 from max.graph.weights import WeightData, Weights
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 # MLA projections the attention module holds raw, not in a
 # ``QuantizedLinear``. A bf16 one is a plain tensor at ``<proj>``, so its
@@ -113,7 +113,7 @@ def _convert_fp8_state_dict(
 
 def convert_safetensor_state_dict(
     state_dict: dict[str, Weights],
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
     **unused_kwargs,
 ) -> dict[str, WeightData]:
     """Remap an HF safetensors state dict to DeepseekV3 ModuleV3 names.
