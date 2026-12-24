@@ -20,11 +20,22 @@ from hypothesis import given
 from hypothesis import strategies as st
 from max.dtype import DType
 from max.graph import DeviceRef, Graph, TensorType, ops
+from max.graph.ops._pure_collectives import PURE_COLLECTIVES_ENV_VAR
 from max.nn.legacy import Signals
 
 shared_types = st.shared(tensor_types())
 
 
+@pytest.fixture(params=[False, True], ids=["legacy", "pure"])
+def pure_collectives(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> bool:
+    """Runs a test with the pure collectives switch off, then on."""
+    monkeypatch.setenv(PURE_COLLECTIVES_ENV_VAR, "1" if request.param else "0")
+    return request.param
+
+
+@pytest.mark.usefixtures("pure_collectives")
 def test_allreduce_rep_device() -> None:
     """Test unique device error for allreduce."""
     devices = [
@@ -72,6 +83,7 @@ def test_allreduce_rep_device() -> None:
             )
 
 
+@pytest.mark.usefixtures("pure_collectives")
 def test_allreduce_wrong_shape() -> None:
     """Test wrong shape error for allreduce."""
     devices = [
@@ -150,7 +162,7 @@ def test_allreduce_wrong_dtype(dtype_pair: tuple[DType, DType]) -> None:
             )
 
 
-def test_allreduce_basic() -> None:
+def test_allreduce_basic(pure_collectives: bool) -> None:
     """Test basic allreduce use case."""
     devices = [
         DeviceRef.GPU(id=0),
@@ -182,6 +194,13 @@ def test_allreduce_basic() -> None:
         )
         for output, device in zip(allreduce_outputs, devices, strict=True):
             assert device == output.device
+
+    ir = str(graph)
+    if pure_collectives:
+        assert "mo.distributed.pure.allreduce.sum" in ir
+        assert "mo.distributed.allreduce.sum" not in ir
+    else:
+        assert "mo.distributed.allreduce.sum" in ir
 
 
 def test_allreduce_layer_stages_bundled_ir() -> None:
@@ -223,6 +242,7 @@ def test_allreduce_layer_stages_bundled_ir() -> None:
     )
 
 
+@pytest.mark.usefixtures("pure_collectives")
 def test_allreduce_group_size_one_is_noop() -> None:
     """Tests that one-device allreduce groups return the original tensors."""
     devices = [DeviceRef.GPU(id=0), DeviceRef.GPU(id=1)]

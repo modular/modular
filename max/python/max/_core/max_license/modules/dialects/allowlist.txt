@@ -214,6 +214,7 @@ MO_PadRepeatOp                                       # PadRepeatOp
 MO_ParallelOp                                        # ParallelOp
 MO_ParamDeclaration                                  # ParamDeclarationInterface
 MO_PowOp                                             # PowOp
+MO_PureAllReduceSumOp                                # DistributedPureAllreduceSumOp
 MO_RandomNormalOp                                    # RandomNormalOp
 MO_RandomUniformOp                                   # RandomUniformOp
 MO_RangeOp                                           # RangeOp
