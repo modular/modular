@@ -125,7 +125,8 @@ def _nvptx_unary_math_fn[
             return comptime (
                 _lowering[
                     _tanh,
-                    dtype in (DType.float16, DType.bfloat16, DType.float32),
+                    dtype in (DType.float16, DType.bfloat16, DType.float32)
+                    and target._is_sm_75_or_newer(),
                 ]
             )
         case .log:
