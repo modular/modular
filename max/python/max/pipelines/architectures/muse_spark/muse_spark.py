@@ -33,6 +33,7 @@ from max.pipelines.architectures.muse_glimmer.muse_glimmer import (
     MuseModelBase,
     MuseTextModelBase,
 )
+from max.pipelines.lib.output_tail import LogitRowsArg, TailOutputs
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh, Sharded
 
@@ -158,18 +159,17 @@ class MuseSparkTextModel(MuseTextModelBase):
             layer.defer_join = True
         self.layers = ModuleList(layers)
         self._layer_kv_key = list(text_config.layer_types)
-        self.return_logits = text_config.return_logits
 
     def forward(
         self,
         tokens: Tensor,
         kv_by_type: dict[str, PagedCacheValues],
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         image_embeddings: Tensor,
         image_token_indices: Tensor,
         **layer_kwargs: object,
-    ) -> tuple[Tensor, ...]:
+    ) -> TailOutputs:
         """Runs the language model on mesh-replicated inputs.
 
         ``layer_kwargs`` go to every decoder layer: under expert
@@ -179,7 +179,7 @@ class MuseSparkTextModel(MuseTextModelBase):
         return super().forward(
             replicate(tokens, self.mesh),
             kv_by_type,
-            return_n_logits,
+            logit_rows,
             replicate(input_row_offsets, self.mesh),
             replicate(image_embeddings, self.mesh),
             replicate(image_token_indices, self.mesh),
@@ -187,11 +187,8 @@ class MuseSparkTextModel(MuseTextModelBase):
         )
 
     def _compute_logits(self, h: Tensor) -> Tensor:
-        # The pipeline reads one buffer: the vocab-sharded logits gather on
-        # the first device.
-        return self._mask_padded_tail(super()._compute_logits(h)).to(
-            self.mesh.devices[0]
-        )
+        # Masks before the tail gathers the vocabulary shards.
+        return self._mask_padded_tail(super()._compute_logits(h))
 
     def _mask_padded_tail(self, logits: Tensor) -> Tensor:
         # lm_head has rows past the tokenizer, and spec decoding samples these

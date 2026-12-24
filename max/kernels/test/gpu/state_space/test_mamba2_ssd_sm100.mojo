@@ -74,11 +74,11 @@ def softplus(x: Float32) -> Float32:
 
 
 def ref_state_kernel(
-    xbc: MutPointer[BFloat16, MutUntrackedOrigin],
-    dt: MutPointer[Float32, MutUntrackedOrigin],
-    cs: MutPointer[Float32, MutUntrackedOrigin],
-    info: MutPointer[Int32, MutUntrackedOrigin],
-    st: MutPointer[Float32, MutUntrackedOrigin],
+    xbc: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
+    dt: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    cs: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    info: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    st: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     nh: Int32,
     g: Int32,
     slots: Int32,
@@ -93,38 +93,38 @@ def ref_state_kernel(
     var S = Int(slots)
     if p >= P or hi >= H or slot >= S:
         return
-    var length = Int(info[unsafe_offset=S + slot])
-    var start = Int(info[unsafe_offset=slot])
+    var length = Int(info.unsafe_offset(S + slot)[])
+    var start = Int(info.unsafe_offset(slot)[])
     var gi = hi // (H // Int(g))
     var vrow = (hi * S + slot) * L
     var acc = Float32(0)
     if length > 0:
-        var last = cs[unsafe_offset=vrow + length - 1]
+        var last = cs.unsafe_offset(vrow + length - 1)[]
         for t in range(length):
             var w = (
-                exp2(last - cs[unsafe_offset=vrow + t])
-                * dt[unsafe_offset=vrow + t]
+                exp2(last - cs.unsafe_offset(vrow + t)[])
+                * dt.unsafe_offset(vrow + t)[]
             )
             var row = (start + t) * Int(ld)
             acc += (
                 w
-                * xbc[unsafe_offset=row + hi * P + p].cast[DType.float32]()
-                * xbc[unsafe_offset=row + H * P + gi * N + n].cast[
+                * xbc.unsafe_offset(row + hi * P + p)[].cast[DType.float32]()
+                * xbc.unsafe_offset(row + H * P + gi * N + n)[].cast[
                     DType.float32
                 ]()
             )
-    st[unsafe_offset=((slot * H + hi) * P + p) * N + n] = acc
+    st.unsafe_offset(((slot * H + hi) * P + p) * N + n)[] = acc
 
 
 def ref_out_kernel(
-    xbc: MutPointer[BFloat16, MutUntrackedOrigin],
-    d: MutPointer[BFloat16, MutUntrackedOrigin],
-    dt: MutPointer[Float32, MutUntrackedOrigin],
-    cs: MutPointer[Float32, MutUntrackedOrigin],
-    h: MutPointer[BFloat16, MutUntrackedOrigin],
-    info: MutPointer[Int32, MutUntrackedOrigin],
-    tok_slot: MutPointer[Int32, MutUntrackedOrigin],
-    y: MutPointer[Float32, MutUntrackedOrigin],
+    xbc: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
+    d: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
+    dt: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    cs: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    h: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
+    info: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    tok_slot: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    y: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     t: Int32,
     nh: Int32,
     g: Int32,
@@ -143,18 +143,18 @@ def ref_out_kernel(
     var S = Int(slots)
     var LD = Int(ld)
     var gi = hi // (H // Int(g))
-    var slot = Int(tok_slot[unsafe_offset=ti])
-    var start = Int(info[unsafe_offset=slot])
+    var slot = Int(tok_slot.unsafe_offset(ti)[])
+    var start = Int(info.unsafe_offset(slot)[])
     var i = ti - start
     var vrow = (hi * S + slot) * L
-    var csi = cs[unsafe_offset=vrow + i]
+    var csi = cs.unsafe_offset(vrow + i)[]
     var cr = xbc.unsafe_offset(ti * LD + H * P + Int(g) * N + gi * N)
     var hr = h.unsafe_offset(((slot * H + hi) * P + p) * N)
     var carry = Float32(0)
     for n in range(N):
         carry += (
-            cr[unsafe_offset=n].cast[DType.float32]()
-            * hr[unsafe_offset=n].cast[DType.float32]()
+            cr.unsafe_offset(n)[].cast[DType.float32]()
+            * hr.unsafe_offset(n)[].cast[DType.float32]()
         )
     var acc = carry * exp2(csi)
     for j in range(i + 1):
@@ -163,23 +163,24 @@ def ref_out_kernel(
         var cb = Float32(0)
         for n in range(N):
             cb += (
-                cr[unsafe_offset=n].cast[DType.float32]()
-                * br[unsafe_offset=n].cast[DType.float32]()
+                cr.unsafe_offset(n)[].cast[DType.float32]()
+                * br.unsafe_offset(n)[].cast[DType.float32]()
             )
         var w = (
-            exp2(csi - cs[unsafe_offset=vrow + j]) * dt[unsafe_offset=vrow + j]
+            exp2(csi - cs.unsafe_offset(vrow + j)[])
+            * dt.unsafe_offset(vrow + j)[]
         )
         acc += (
             cb
             * w
-            * xbc[unsafe_offset=tj * LD + hi * P + p].cast[DType.float32]()
+            * xbc.unsafe_offset(tj * LD + hi * P + p)[].cast[DType.float32]()
         )
     if has_d != 0:
         acc += (
-            d[unsafe_offset=hi].cast[DType.float32]()
-            * xbc[unsafe_offset=ti * LD + hi * P + p].cast[DType.float32]()
+            d.unsafe_offset(hi)[].cast[DType.float32]()
+            * xbc.unsafe_offset(ti * LD + hi * P + p)[].cast[DType.float32]()
         )
-    y[unsafe_offset=(ti * H + hi) * P + p] = acc
+    y.unsafe_offset((ti * H + hi) * P + p)[] = acc
 
 
 @fieldwise_init
@@ -222,7 +223,8 @@ def make_case(
     var nx = (t + poison_rows) * ld
     var nv = nh * slots * L
     var nst = slots * nh * P * N
-    var ninfo = 3 * slots + 2 * batch
+    # The chunk table ends with the state slots (`ssd_chunk_map`).
+    var ninfo = 3 * slots + 2 * batch + 1
     var hx = ctx.enqueue_create_host_buffer[DType.bfloat16](max(nx, 1))
     var hd = ctx.enqueue_create_host_buffer[DType.bfloat16](nh)
     var hdt = ctx.enqueue_create_host_buffer[DType.float32](nv)
@@ -275,6 +277,7 @@ def make_case(
                     hcs[o] = acc * LOG2E
             next += 1
         tok += n
+    hinfo[3 * slots + 2 * batch] = Int32(next)
     var xbc = ctx.enqueue_create_buffer[DType.bfloat16](max(nx, 1))
     var d = ctx.enqueue_create_buffer[DType.bfloat16](nh)
     var dt = ctx.enqueue_create_buffer[DType.float32](nv)
@@ -377,7 +380,7 @@ def run(
         Int(k.info.unsafe_ptr()),
     )
     var hinfo = ctx.enqueue_create_host_buffer[DType.int32](
-        3 * k.slots + 2 * k.batch
+        3 * k.slots + 2 * k.batch + 1
     )
     ctx.enqueue_copy(hinfo, k.info)
     ctx.synchronize()

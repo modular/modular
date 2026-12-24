@@ -72,7 +72,7 @@ ErrorOr<bool> useInTreeMetallib() {
   std::optional<std::string> env =
       llvm::sys::Process::GetEnv(kInTreeMetallibEnv);
   if (!env || env->empty())
-    return !llvm::sys::fs::can_execute(kXcrunPath);
+    return true;
   std::string value = llvm::StringRef(*env).lower();
   if (value == "1" || value == "true" || value == "on" || value == "yes")
     return true;
@@ -332,6 +332,9 @@ public:
       (*buf) << *metallib;
       return buf;
     }
+
+    if (!llvm::sys::fs::can_execute(kXcrunPath))
+      return Error("Missing xcrun binary");
 
     // Convert AIR to metallib using `xcrun metallib`.
     llvm::SmallString<256> metallibTempFile;

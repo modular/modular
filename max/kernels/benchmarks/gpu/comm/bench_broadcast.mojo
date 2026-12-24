@@ -41,7 +41,6 @@ from max.gpu.host import (
     DeviceContext,
     DeviceMulticastBuffer,
     default_accelerator,
-    get_gpu_target,
 )
 from layout import TileTensor, row_major
 from internal_utils import arg_parse, human_readable_size, CacheBustingBuffer
@@ -104,7 +103,7 @@ def bench_broadcast[
 
     var length = num_bytes // size_of[dtype]()
 
-    comptime simd_size = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_size = simd_width_of[dtype, target=default_accelerator()]()
     var cb_in = CacheBustingBuffer[dtype](
         length, simd_size, list_of_ctx[root], cache_busting
     )
@@ -180,22 +179,26 @@ def bench_broadcast[
     comptime OutputTileType = TileTensor[
         dtype, type_of(row_major(length)), MutAnyOrigin
     ]
-    var out_tiles = Array[OutputTileType, ngpus](uninitialized=True)
+    var out_tiles: Array[OutputTileType, ngpus]
 
     comptime if use_multimem:
         # All GPUs use the same multicast pointer for output
-        for i in range(ngpus):
-            # out_multicast_ptr is set when use_multimem == True
-            out_tiles[i] = OutputTileType(
+        # out_multicast_ptr is set when use_multimem == True
+        out_tiles = Array[OutputTileType, ngpus](
+            fill=OutputTileType(
                 out_multicast_ptr.unsafe_value(), row_major(length)
             )
+        )
+        for i in range(ngpus):
             list_of_ctx[i].synchronize()
     else:
-        for i in range(ngpus):
-            out_tiles[i] = OutputTileType(
+        out_tiles = Array[OutputTileType, ngpus](
+            fill_with=lambda i {ref}: OutputTileType(
                 out_bufs_list[i].unsafe_ptr().as_unsafe_any_origin(),
                 row_major(length),
             )
+        )
+        for i in range(ngpus):
             # Ensure setup has propagated.
             list_of_ctx[i].synchronize()
 

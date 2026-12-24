@@ -29,6 +29,23 @@
 // CHECK-SAME: #lit.fn_origin_metadata<2, false, true>
 "some.metadata5"() {metadata = #lit.fn_origin_metadata<2, false, true>} : () -> ()
 
+// CHECK-LABEL: "constant.metadata"
+// CHECK-SAME: #lit.fn_origin_metadata<2 nested_origin_access = 2 : i32>
+"constant.metadata"() {metadata = #lit.fn_origin_metadata<2 nested_origin_access = 2 : i32>} : () -> ()
+
+// CHECK-LABEL: kgen.generator @nested_origin_access
+kgen.generator @nested_origin_access<mode: i32>() {
+  // CHECK: #lit.fn_origin_metadata<0 nested_origin_access = #kgen.param.decl.ref<"mode"> : i32>
+  "symbolic.metadata"() {
+    metadata = #lit.fn_origin_metadata<0 nested_origin_access = #kgen.param.decl.ref<"mode"> : i32>
+  } : () -> ()
+  // CHECK: !lit.fn<nested_origin_access(
+  "symbolic.fn_type"() {
+    type = !lit.fn<nested_origin_access(#kgen.param.decl.ref<"mode"> : i32)() -> ()>
+  } : () -> ()
+  hlcf.return
+}
+
 // CHECK-LABEL: kgen.generator @origin_access_attrs
 kgen.generator @origin_access_attrs<
     x: !lit.origin<false>, y: !lit.origin<true>>() {
@@ -80,6 +97,16 @@ lit.struct.decl @Foo {
 // CHECK-LABEL: "struct.attr"
 // CHECK-SAME: #lit.struct<{foo = 5, bar: dtype = f32}>
 "struct.attr"() {a = #lit.struct<{foo = 5, bar: dtype = f32}> : !lit.struct<@Foo>} : () -> ()
+
+// CHECK-LABEL: lit.struct.decl @FieldDefaults<n>
+// CHECK-NEXT: lit.struct.field required : index{{$}}
+// CHECK-NEXT: lit.struct.field literal : index = 3 : index{{$}}
+// CHECK-NEXT: lit.struct.field parametric : index = #kgen.param.decl.ref<"n"> : index{{$}}
+lit.struct.decl @FieldDefaults<n> {
+  lit.struct.field required : index
+  lit.struct.field literal : index = 3 : index
+  lit.struct.field parametric : index = #kgen.param.decl.ref<"n"> : index
+}
 
 // CHECK-LABEL: "origin.attr"
 // CHECK: #lit.any.origin : !lit.origin<true>
@@ -228,13 +255,13 @@ kgen.generator @lifetime_union<x: !lit.origin<false>, y: !lit.origin<false>>() {
   kgen.param.declare b: origin<false> = <#lit.any.origin>
   kgen.param.declare c: origin<is_mut> = <#lit.any.origin>
 
-  // CHECK: <{(is_mut) c, mut a, imm b}>
+  // CHECK: <{(is_mut) c, imm b, mut a}>
   kgen.param.constant: origin.set = <{imm b, mut a, (is_mut) c, mut a}>
   // CHECK-NEXT: <{mut a}>
   kgen.param.constant: origin.set = <{imm (mutcast mut a)}>
-  // CHECK-NEXT: <{mut a, imm b, mut #lit.any.origin}>
+  // CHECK-NEXT: <{imm b, mut a, mut #lit.any.origin}>
   kgen.param.constant: origin.set = <{mut #lit.any.origin, mut a, imm b}>
-  // CHECK-NEXT: <{mut a, imm b}>
+  // CHECK-NEXT: <{imm b, mut a}>
   kgen.param.constant: origin.set = <{mut {(mutcast imm b), a}}>
 
   // CHECK-NEXT: <{(mutcast mut a), b}>

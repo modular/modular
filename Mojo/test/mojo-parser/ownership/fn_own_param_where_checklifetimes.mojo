@@ -36,3 +36,46 @@ def take_and_peek[Iter: MyIterator](var it: Iter) where conforms_to(
 ):
     var x = it.next()
     _ = x
+
+
+# MOCO-5725: The arms of a `comptime if` are assumptions when CheckLifetimes
+# decides whether a destructor is trivial. Only the arm that proves the
+# destructor trivial skips the call; the else arm and the code after the
+# `comptime if` do not get that assumption.
+
+# CHECK-LABEL: lit.fn @"store
+# CHECK: hlcf.comptime.if {{.*}}"__unsafe_is_trivially_deinitable"
+# CHECK-NOT: "__deinit__
+# CHECK: Copyable, "__init__(copy:$0)"
+# CHECK: } else {
+# CHECK: Deinitable, "__deinit__
+# CHECK: Copyable, "__init__(copy:$0)"
+# CHECK: }
+# CHECK: Deinitable, "__deinit__
+# CHECK: Copyable, "__init__(copy:$0)"
+def store[T: ImplicitlyCopyable & Deinitable, o: MutOrigin](
+    p: Pointer[T, o], value: T
+):
+    comptime if T.__unsafe_is_trivially_deinitable:
+        p[] = value
+    else:
+        p[] = value
+    p[] = value
+
+
+# Each elif arm assumes that the earlier arms' conditions are false.
+# CHECK-LABEL: lit.fn @"store_elif
+# CHECK: hlcf.comptime.if
+# CHECK: Deinitable, "__deinit__
+# CHECK: Copyable, "__init__(copy:$0)"
+# CHECK: } elif {{.*}} {
+# CHECK-NOT: "__deinit__
+# CHECK: lit.memcpy
+# CHECK: } else {
+def store_elif[T: ImplicitlyCopyable & Deinitable, o: MutOrigin](
+    p: Pointer[T, o], value: T
+):
+    comptime if not T.__unsafe_is_trivially_deinitable:
+        p[] = value
+    elif T.__unsafe_is_trivially_copyable:
+        p[] = value

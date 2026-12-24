@@ -67,13 +67,13 @@ def _naive_rms_norm_kernel[
     var n = Int(cols)
     var ssq = Float32(0)
     for c in range(n):
-        var v = x[unsafe_offset=r * n + c].cast[.float32]()
+        var v = x.unsafe_offset(r * n + c)[].cast[.float32]()
         ssq += v * v
     var inv_rms = rsqrt(ssq / Float32(n) + EPS)
     for c in range(n):
-        var v = x[unsafe_offset=r * n + c].cast[.float32]()
-        var g = gamma[unsafe_offset=c].cast[.float32]()
-        normed[unsafe_offset=r * n + c] = ((v * inv_rms) * g).cast[IN_DTYPE]()
+        var v = x.unsafe_offset(r * n + c)[].cast[.float32]()
+        var g = gamma.unsafe_offset(c)[].cast[.float32]()
+        normed.unsafe_offset(r * n + c)[] = ((v * inv_rms) * g).cast[IN_DTYPE]()
 
 
 def _reference_rms_norm(
@@ -240,7 +240,7 @@ def test_matches_unfused[
         var b = raw.unsafe_ptr().unsafe_bitcast[Scalar[IN_DTYPE]]()
         for i in range(len(a)):
             var x32 = a[i].cast[DType.float32]()
-            var y32 = b[i].cast[DType.float32]()
+            var y32 = b.unsafe_offset(i)[].cast[DType.float32]()
             # A different sum order moves a value by at most one bf16 ulp.
             if x32 != y32:
                 kv_bad += 1

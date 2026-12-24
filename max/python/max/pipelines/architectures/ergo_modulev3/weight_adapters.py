@@ -18,11 +18,11 @@ from collections.abc import Sequence
 
 from max.dtype import DType
 from max.pipelines.lib import Bitcast, WeightRenaming, WeightRule
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 def ergo_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that map an Ergo checkpoint onto the decoder.
 

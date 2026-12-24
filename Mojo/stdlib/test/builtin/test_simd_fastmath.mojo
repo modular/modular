@@ -21,7 +21,7 @@ def test_simd_fma_fastmath() raises:
     def my_fma(a: Float32, b: Float32, c: Float32) -> Float32:
         return a.fma[.fast](c, b)
 
-    var asm = compile_info[my_fma, emission_kind="llvm"]()
+    var asm = compile_info[my_fma, emission_kind=.llvm]()
 
     assert_true(" call fast float @llvm.fma.f32" in asm)
 

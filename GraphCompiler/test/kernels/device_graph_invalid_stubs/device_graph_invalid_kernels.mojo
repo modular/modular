@@ -24,7 +24,6 @@ import extensibility
 from extensibility import (
     Fused,
     Input,
-    InputTensor,
     LoadAccess,
     Output,
     Stable,
@@ -32,29 +31,6 @@ from extensibility import (
     Tensor,
     _LegacyComputeOutput,
 )
-
-
-# A `ManagedTensorSlice` on `build_graph`: the graph compiler routes only
-# tensor trait arguments through stable address slots.
-@extensibility.register("mts_on_build_graph")
-struct MtsOnBuildGraph:
-    @staticmethod
-    def execute(
-        output: Some[Output & Tensor],
-        x: Some[Input & Tensor],
-        ctx: DeviceContext,
-    ):
-        pass
-
-    @staticmethod
-    def build_graph[
-        dtype: DType, rank: Int
-    ](
-        output: Some[Output & Tensor],
-        x: InputTensor[dtype=dtype, rank=rank, ...],
-        builder: DeviceGraphBuilder,
-    ):
-        pass
 
 
 # A stable argument over a fused `execute` input: the slot publishes the

@@ -180,7 +180,7 @@ def _build_shared_b[
     rand(b_bytes, b_size, min=0, max=255)
     comptime if b_type == DType.float8_e4m3fn:
         for i in range(b_size):
-            b_bytes[i] &= E4M3_FINITE_MASK
+            b_bytes.unsafe_offset(i)[] &= E4M3_FINITE_MASK
 
     # sigma-permute W on the N axis: W_perm[e, 2i, :] = W[e, i, :],
     # W_perm[e, 2i+1, :] = W[e, H + i, :].
@@ -436,7 +436,7 @@ def _test_swiglu_mxfp8_dispatch[
     var a_bytes = a_host_ptr.unsafe_ptr().unsafe_bitcast[UInt8]()
     rand(a_bytes, a_size, min=0, max=255)
     for i in range(a_size):
-        a_bytes[i] &= E4M3_FINITE_MASK
+        a_bytes.unsafe_offset(i)[] &= E4M3_FINITE_MASK
 
     var a_scales_host = TileTensor(a_scales_host_ptr, a_scales_shape)
     var sf_small = e8m0(Float32(0.0078125))
@@ -585,7 +585,7 @@ def _test_swiglu_mxfp8_dispatch[
     for i in range(O_size):
         var ref_b = bitcast[.uint8, 1](SIMD[fp8_dtype, 1](O_ref_host_ptr[i]))[0]
         ref_nan += Int((ref_b & 0x7F) == 0x7F)
-        ref_varies = ref_varies or ref_b != ref_bytes[0]
+        ref_varies = ref_varies or ref_b != ref_bytes[]
         var test_b = bitcast[.uint8, 1](SIMD[fp8_dtype, 1](O_test_host_ptr[i]))[
             0
         ]

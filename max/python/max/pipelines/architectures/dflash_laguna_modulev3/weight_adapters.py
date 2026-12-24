@@ -17,11 +17,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from max.pipelines.lib.weight_transform import WeightRule
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 def dflash_laguna_weight_rules(
-    huggingface_config: PretrainedConfig | None = None,
+    huggingface_config: PreTrainedConfig | None = None,
 ) -> Sequence[WeightRule]:
     """Returns the rules that map the drafter's checkpoint onto its module.
 

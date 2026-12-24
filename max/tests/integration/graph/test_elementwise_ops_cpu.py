@@ -292,8 +292,13 @@ _BOOL_VALUES = [0, 1, 0, 1, 0, 1, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0]
 
 _INT64_SYMBOLIC = _cpu(DType.int64, ["d0", "d1", "d2"])
 
-with _graph("compare_int64", _INT64_SYMBOLIC, _INT64_SYMBOLIC) as compare_int64:
-    values, x = (v.tensor for v in compare_int64.inputs)
+with _graph("compare_int64", _INT64_SYMBOLIC) as compare_int64:
+    (x,) = (v.tensor for v in compare_int64.inputs)
+    # The rebind checks d0 == 2, d1 == 2 and d2 == 4 at run time, which
+    # lowers as identical(d0, d1, 2) and identical(d2, 4).
+    values = ops.constant(
+        np.array(_INT64_VALUES).reshape(2, 2, 4), DType.int64, device=_CPU
+    ).rebind(x.shape, message="compare_int64 rebind")
     compare_int64.output(ops.equal(values, x), ops.not_equal(values, x))
 
 with _graph("compare_bool", _cpu(DType.bool, [2, 2, 4])) as compare_bool:
@@ -333,9 +338,13 @@ def test_compare_int64_and_bool(models: dict[str, Model], fill: int) -> None:
     """Compares int64 values over symbolic dimensions, and bool values."""
     x = np.full((2, 2, 4), fill, dtype=np.int64)
     values = np.array(_INT64_VALUES, dtype=np.int64).reshape(2, 2, 4)
-    equal, not_equal = execute(models[compare_int64.name], values, x)
+    equal, not_equal = execute(models[compare_int64.name], x)
     np.testing.assert_array_equal(equal, values == x)
     np.testing.assert_array_equal(not_equal, values != x)
+
+    # d0 == d1 but not 2: the check must compare each dim with 2.
+    with pytest.raises(Exception, match="compare_int64 rebind"):
+        execute(models[compare_int64.name], np.full((3, 3, 4), fill))
 
     b = np.full((2, 2, 4), bool(fill))
     bools = np.array(_BOOL_VALUES, dtype=bool).reshape(2, 2, 4)

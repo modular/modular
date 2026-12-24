@@ -35,7 +35,7 @@ import logging
 import os
 import shlex
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from functools import cache
 from pathlib import Path
@@ -45,9 +45,11 @@ from typing import NamedTuple
 import click
 import yaml
 from eval_runner import (
+    DECISIONS_TASK,
     TEXT_TASK,
     VISION_TASK,
     build_eval_summary,
+    call_decisions,
     call_eval,
     get_gpu_name_and_count,
     print_samples,
@@ -57,6 +59,8 @@ from eval_runner import (
     write_github_output,
     write_results,
 )
+from huggingface_hub import hf_hub_download
+from huggingface_hub.errors import EntryNotFoundError, HFValidationError
 from inference_server_harness import (
     RunningServer,
     _inside_bazel,
@@ -67,6 +71,7 @@ from reasoning_parser_selection import get_reasoning_parser_arg
 from requests.structures import CaseInsensitiveDict
 
 URL = "http://127.0.0.1:8000/v1/chat/completions"
+DECISIONS_URL = "http://127.0.0.1:8000/v1/decisions"
 
 GPU_ARGS = {
     "nvidia": ["--device", "nvidia.com/gpu=all"],
@@ -76,6 +81,7 @@ GPU_ARGS = {
         "--group-add", "video",
         "--security-opt", "seccomp=unconfined",
     ],
+    "cpu": [],
 }  # fmt: skip
 
 logging.basicConfig(level=logging.INFO)
@@ -101,15 +107,14 @@ def _metrics_url(framework: str) -> str:
 MODEL_RECIPES = CaseInsensitiveDict({
     "RecursiveSI/flint": "max/pipelines/architectures/flint/recipes/flint_bf16_1x_b200.yaml",
     "deepseek-ai/DeepSeek-V4-Flash-0731__modulev3": "max/pipelines/architectures/deepseekV4_modulev3/recipes/flash_0731_fp8_tp2_b200.yaml",
-    "deepseek-ai/DeepSeek-V4-Flash-0731__tp2": "max/pipelines/architectures/deepseekV4/recipes/flash_0731_fp8_tp2_b200.yaml",
-    "google/gemma-4-12B-it__device_graph_synthesis": "max/pipelines/architectures/gemma4/recipes/gemma4_12b_device_graph_synthesis.yaml",
+    "google/gemma-4-12B-it__device_graph_synthesis": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_12b_device_graph_synthesis.yaml",
     "google/gemma-4-12B-it__dspark": "max/pipelines/architectures/gemma4/recipes/gemma4_12b_dspark.yaml",
     "google/gemma-4-26B-A4B-it__modulev3": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_26b_a4b.yaml",
-    "google/gemma-4-31B-it__cascade": "max/pipelines/architectures/gemma4/recipes/gemma4_31b_cascade.yaml",
-    "google/gemma-4-31B-it__device_graph_synthesis_tp2": "max/pipelines/architectures/gemma4/recipes/gemma4_31b_device_graph_synthesis_tp2.yaml",
+    "google/gemma-4-31B-it__cascade": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_31b.yaml",
+    "google/gemma-4-31B-it__device_graph_synthesis_tp2": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_31b_device_graph_synthesis_tp2.yaml",
     "google/gemma-4-31B-it__modulev3": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_31b.yaml",
     "nvidia/Gemma-4-26B-A4B-NVFP4__modulev3": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_26b_a4b_nvfp4.yaml",
-    "meta-llama/Llama-3.1-8B-Instruct__dflash": "max/pipelines/architectures/llama3/recipes/llama31_8b_dflash.yaml",
+    "meta-llama/Llama-3.1-8B-Instruct__dflash": "max/pipelines/architectures/llama3_modulev3/recipes/llama31_8b_dflash.yaml",
     "meta-llama/Llama-3.1-8B-Instruct__eagle": "max/pipelines/architectures/llama3/recipes/llama31_8b_eagle.yaml",
     "meta-llama/Llama-3.1-8B-Instruct__modulev3": "max/pipelines/architectures/llama3_modulev3/recipes/llama31_8b.yaml",
     "meta-llama/Llama-3.1-8B-Instruct__rust_tiered_kvconnector": "max/pipelines/architectures/llama3/recipes/llama31_8b_rust_tiered_kvconnector.yaml",
@@ -123,14 +128,12 @@ MODEL_RECIPES = CaseInsensitiveDict({
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4__modulev3_dspark": "max/pipelines/architectures/nemotron_h_modulev3/recipes/lightning_nvfp4_dspark.yaml",
     "XiaomiMiMo/MiMo-V2.6-Flash-RL": "max/pipelines/architectures/mimo_v2_modulev3/recipes/mimo_v2_6_flash_b200.yaml",
     "XiaomiMiMo/MiMo-V2.6-Flash-RL__dflash": "max/pipelines/architectures/mimo_v2_modulev3/recipes/mimo_v2_6_flash_dflash_b200.yaml",
+    "XiaomiMiMo/MiMo-V2.6-Pro-MOPD__dflash": "max/pipelines/architectures/mimo_v2_modulev3/recipes/mimo_v2_6_pro_dflash_b200.yaml",
     "thinkingmachines/Inkling-Small-NVFP4__mtp": "max/pipelines/architectures/inkling/recipes/inkling_small_nvfp4_mtp.yaml",
-    "RadixArk/Qwen3.8-27B-NVFP4__mtp": "max/pipelines/architectures/qwen3_5/recipes/qwen38_27b_nvfp4_mtp.yaml",
-    "RadixArk/Qwen3.8-27B-NVFP4__dflash2": "max/pipelines/architectures/qwen3_5/recipes/qwen38_27b_nvfp4_dflash2.yaml",
     "RadixArk/Qwen3.8-27B-NVFP4__modulev3_mtp": "max/pipelines/architectures/qwen3_5_modulev3/recipes/qwen38_27b_nvfp4_mtp.yaml",
     "RadixArk/Qwen3.8-27B-NVFP4__modulev3_dflash2": "max/pipelines/architectures/qwen3_5_modulev3/recipes/qwen38_27b_nvfp4_dflash2.yaml",
     "Qwen/Qwen3.8-27B__modulev3": "max/pipelines/architectures/qwen3_5_modulev3/recipes/qwen38_27b.yaml",
     "reflection/Beam-1.0-501B-A23B-NVFP4": "max/pipelines/architectures/beam_modulev3/recipes/beam_1_0_nvfp4_tp4_ep4_4x_b200.yaml",
-    "Qwen/Qwen3.8-27B__rust_tiered_kvconnector": "max/pipelines/architectures/qwen3_5/recipes/qwen38_27b_rust_tiered_kvconnector.yaml",
 })
 # fmt: on
 
@@ -191,6 +194,7 @@ VARIANT_REPOS: Mapping[str, tuple[str, ...]] = {
     "google/gemma-4-26B-A4B-it__tuned": (
         "google/gemma-4-26B-A4B-it-assistant",
     ),
+    "google/gemma-4-31B-it__dflash": ("z-lab/gemma-4-31B-it-DFlash",),
     "google/gemma-4-31B-it__mtp": ("google/gemma-4-31B-it-assistant",),
     "google/gemma-4-31B-it__pp_mtp": ("google/gemma-4-31B-it-assistant",),
     "google/gemma-4-31B-it__tuned": ("google/gemma-4-31B-it-assistant",),
@@ -248,11 +252,12 @@ def is_vision_model(model: str) -> bool:
             "gemma-4",
             "hy4-fp8",
             "inkling",
+            "liquidai/d1-",
             "minimax-m3",
+            "mimo-v2.6-pro",
             "muse-glimmer",
             "muse-spark",
             "qwen3-vl",
-            "qwen3.5",
             "vision",
         )
     )
@@ -275,10 +280,31 @@ def is_cascade_row(model: str) -> bool:
     return model.casefold().endswith("__cascade")
 
 
+def is_decider_model(model: str) -> bool:
+    """Returns whether the model's cached checkpoint ships
+    ``decider_config.json``.
+
+    A decider answers ``/v1/decisions`` and generates no text. MAX Serve and
+    ``max export`` read the same file. The smoke test serves cached weights,
+    so the check reads the cache only.
+    """
+    try:
+        hf_hub_download(
+            model.split("__", 1)[0],
+            "decider_config.json",
+            local_files_only=True,
+        )
+    except (EntryNotFoundError, HFValidationError):
+        return False
+    return True
+
+
 def tasks_for(model: str, override: tuple[str, ...]) -> list[str]:
     """The eval tasks this run uses."""
     if override:
         return list(override)
+    if is_decider_model(model):
+        return [DECISIONS_TASK]
     if is_vision_model(model):
         return [VISION_TASK, TEXT_TASK]
     return [TEXT_TASK]
@@ -461,20 +487,59 @@ def merge_serve_extra_args(args: list[str], extra: str) -> list[str]:
     return merged + ["--serve-extra-args", extra]
 
 
+def _parse_serve_env(pairs: tuple[str, ...]) -> dict[str, str]:
+    """Parses ``--serve-env`` values, each ``KEY=VALUE``, into a mapping."""
+    env = {}
+    for pair in pairs:
+        key, sep, value = pair.partition("=")
+        if not sep or not key:
+            raise click.BadParameter(
+                f"{pair!r} is not KEY=VALUE", param_hint="--serve-env"
+            )
+        env[key] = value
+    return env
+
+
+def _masked(cmd: Sequence[str], serve_env: Mapping[str, str]) -> list[str]:
+    """Returns ``cmd`` for logging, with each ``--serve-env`` value masked.
+
+    A value can be a token, and a container takes it on its command line.
+    """
+    masks = {f"{key}={value}": f"{key}=***" for key, value in serve_env.items()}
+    return [masks.get(arg, arg) for arg in cmd]
+
+
 def accelerator(image: str) -> str:
-    return "amd" if "rocm" in image.lower() else "nvidia"
+    image = image.lower()
+    if "rocm" in image:
+        return "amd"
+    # vLLM's CPU image is vllm-openai-cpu; SGLang's is the -xeon tag.
+    if "-cpu" in image or "-xeon" in image:
+        return "cpu"
+    return "nvidia"
 
 
 def container_argv(image: str, env: Mapping[str, str]) -> list[str]:
-    """Build the ``docker run`` prefix that serves ``image`` on the local GPUs."""
+    """Build the ``docker run`` prefix that serves ``image`` on the local
+    GPUs, or on the host for a CPU image."""
     offline = {
         key: os.environ[key] for key in ("HF_HUB_OFFLINE",) if key in os.environ
     }
-    hf_hub_cache = Path("~/.cache/huggingface/hub").expanduser()
+    # HF_HUB_CACHE, when set, is where the runner cached the model: the CPU
+    # runners keep it under the job's work volume, which their Docker daemon
+    # shares, rather than in a home directory it cannot see.
+    # The CPU runners' Docker daemon has a 64 MiB /dev/shm, so a CPU
+    # container gets its own rather than sharing the host's.
+    ipc = (
+        ["--shm-size", "8g"] if accelerator(image) == "cpu" else ["--ipc=host"]
+    )
+    hf_hub_cache = Path(
+        os.environ.get("HF_HUB_CACHE", "~/.cache/huggingface/hub")
+    ).expanduser()
     return [
         "docker", "run", "--rm", "--name", "smoke-server",
         *GPU_ARGS[accelerator(image)],
-        "--ipc=host",
+        *ipc,
         "-p", "127.0.0.1:8000:8000",
         "-v", f"{hf_hub_cache}:/root/.cache/huggingface/hub:ro",
         *[f for k, v in {**offline, **env}.items() for f in ("-e", f"{k}={v}")],
@@ -490,6 +555,7 @@ def get_server_cmd(
     *,
     serve_image: str = "",
     serve_extra_args: str = "",
+    serve_env: Mapping[str, str] | None = None,
     recipe_path: str | None = None,
     autoscale_devices: bool = True,
     gpu_spec: tuple[str, int],
@@ -552,6 +618,10 @@ def get_server_cmd(
     # the flag is newer than the wheels the ``max`` framework installs.
     if framework == "max-ci":
         MAX += ["--eager-usage-validator", "enabled"]
+    # A host with no GPU serves on the CPU. vLLM's CPU image needs no flag.
+    if gpu_count == 0:
+        MAX += ["--devices", "cpu"]
+        SGLANG += ["--device", "cpu"]
 
     if gpu_count > 1:
         if recipe is not None:
@@ -615,6 +685,8 @@ def get_server_cmd(
         if gpu_name.startswith("AMD") and gpu_count <= 4:
             env["MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_VMM"] = "1"
 
+    env.update(serve_env or {})
+
     if _inside_bazel():
         assert framework == "max-ci", "bazel invocation only supports max-ci"
         cmd = [sys.executable, "-m", "max._entrypoints.pipelines", *MAX]
@@ -638,12 +710,7 @@ def get_server_cmd(
         cmd += ["--trust-remote-code", "--model", model]
 
     if serve_extra_args:
-        if framework in ["max-ci", "max"]:
-            cmd += shlex.split(serve_extra_args)
-        else:
-            logger.warning(
-                "Ignoring --serve-extra-args for framework %s", framework
-            )
+        cmd += shlex.split(serve_extra_args)
     return ServerCommand(cmd, env)
 
 
@@ -724,8 +791,20 @@ def valid_tasks() -> set[str]:
     type=str,
     default="",
     help=(
-        "Extra args appended to MAX serve command, for example: "
+        "Extra args appended to the MAX, vLLM or SGLang server command, "
+        "for example: "
         '"--device-graph-capture --max-batch-size=16"'
+    ),
+)
+@click.option(
+    "--serve-env",
+    "serve_env",
+    multiple=True,
+    type=str,
+    help=(
+        "An environment variable for the MAX, vLLM or SGLang server, as "
+        "KEY=VALUE. Repeatable. A vLLM or SGLang server gets it inside its "
+        "container."
     ),
 )
 @click.option(
@@ -778,6 +857,7 @@ def smoke_test(
     max_concurrent: int,
     num_questions: int,
     serve_extra_args: str,
+    serve_env: tuple[str, ...],
     disable_timeouts: bool,
     recipe_path: str | None,
     autoscale_devices: bool,
@@ -812,6 +892,10 @@ def smoke_test(
     if recipe_path and framework in SERVERS:
         raise ValueError(f"{framework} serves its own config, not a recipe")
     hf_model_path, recipe_path = resolve_model_path(model, recipe_path)
+    if serve_env and framework in SERVERS:
+        raise click.UsageError(
+            f"--serve-env applies to MAX, vLLM and SGLang, not {framework}"
+        )
     cascade_gate(framework, is_cascade_row(model))
     vision = is_vision_model(model)
     # A recipe can serve its weights under another name; requests must use it.
@@ -829,16 +913,21 @@ def smoke_test(
         served = model.split("__", 1)[0]
         serving = SERVERS[framework](model, timeout, vision)
     else:
+        extra_env = _parse_serve_env(serve_env)
         cmd, server_env = get_server_cmd(
             framework,
             hf_model_path,
             serve_image=serve_image,
             serve_extra_args=serve_extra_args,
+            serve_env=extra_env,
             recipe_path=recipe_path,
             autoscale_devices=autoscale_devices,
             gpu_spec=get_gpu_name_and_count(),
         )
-        logger.info(f"Starting server with command:\n {shlex.join(cmd)}")
+        logger.info(
+            "Starting server with command:\n "
+            f"{shlex.join(_masked(cmd, extra_env))}"
+        )
         serving = start_server(cmd, timeout, env_overrides=server_env)
 
     tasks = tasks_for(model, override_tasks)
@@ -855,21 +944,27 @@ def smoke_test(
         write_github_output("startup_time", f"{started.startup_time:.2f}")
 
         for task in tasks:
-            test_single_request(
-                URL, served, task, disable_timeouts=disable_timeouts
-            )
-            result, samples = call_eval(
-                URL,
-                served,
-                task,
-                max_concurrent=max_concurrent,
-                num_questions=num_questions,
-                disable_timeouts=disable_timeouts,
-                metrics_url=metrics_url,
-                # Mach refreshes /metrics every 2s; wait so reads aren't stale.
-                metrics_delay_s=2 if framework == "mach-ci" else 0,
-                lm_eval_metadata=lm_eval_metadata,
-            )
+            if task == DECISIONS_TASK:
+                result, samples = call_decisions(
+                    DECISIONS_URL, served, disable_timeouts=disable_timeouts
+                )
+            else:
+                test_single_request(
+                    URL, served, task, disable_timeouts=disable_timeouts
+                )
+                result, samples = call_eval(
+                    URL,
+                    served,
+                    task,
+                    max_concurrent=max_concurrent,
+                    num_questions=num_questions,
+                    disable_timeouts=disable_timeouts,
+                    metrics_url=metrics_url,
+                    # Mach refreshes /metrics every 2s; wait so reads aren't
+                    # stale.
+                    metrics_delay_s=2 if framework == "mach-ci" else 0,
+                    lm_eval_metadata=lm_eval_metadata,
+                )
 
             if print_responses:
                 print_samples(samples, print_cot)

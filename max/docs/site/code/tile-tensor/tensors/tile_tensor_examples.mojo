@@ -177,7 +177,7 @@ def tile_iterator_example() raises:
     # The tile layout's dimensions are all known, so the tiles sit back to
     # back: the iterator steps by the tile's element count.
     var tiles = TileTensorIter[.int16, _, _](
-        storage.unsafe_ptr(),
+        storage.ptr(),
         row_major[tile_rows, tile_cols](),
         bound=buf_size,
     )
@@ -203,7 +203,7 @@ def circular_tile_iterator_example() raises:
     )
 
     var stages = TileTensorIter[.int16, _, _, circular=True](
-        ring_storage.unsafe_ptr(),
+        ring_storage.ptr(),
         row_major[tile_rows, tile_cols](),
         bound=ring_size,
     )

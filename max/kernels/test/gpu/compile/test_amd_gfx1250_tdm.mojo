@@ -27,14 +27,13 @@ reserves a small frame for the failing path's message, which is the only
 allowance made.
 """
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import MI455X
 from max.gpu.host.compile import _compile_code
 from max.gpu.tdm import TDMDescriptor, tensor_load_to_lds, tensor_store_from_lds
 from std.sys import get_defined_string
 from std.sys._build import is_debug_build
 from std.testing import assert_equal, assert_false, assert_true
 
-comptime MI455X_TARGET = get_gpu_target["mi455x"]()
 
 comptime ASSERT_MODE = get_defined_string["ASSERT", "safe"]()
 """The `-D ASSERT=` level this test was compiled with; `safe` when unset."""
@@ -140,7 +139,7 @@ def _assert_register_budget(asm: String, label: String, marker: String) raises:
 
 def test_tdm_intrinsics_in_ir() raises:
     var ir = _compile_code[
-        _tdm_kernel, target=MI455X_TARGET, emission_kind="llvm"
+        _tdm_kernel, target=MI455X, emission_kind=.llvm
     ]().asm
     assert_true(
         "llvm.amdgcn.tensor.load.to.lds" in ir,
@@ -161,7 +160,7 @@ def test_tdm_intrinsics_in_ir() raises:
 
 def test_tdm_instructions_in_asm() raises:
     var asm = _compile_code[
-        _tdm_kernel, target=MI455X_TARGET, emission_kind="asm"
+        _tdm_kernel, target=MI455X, emission_kind=.asm
     ]().asm
     var row = ""
     for line in asm.splitlines():
@@ -189,7 +188,7 @@ def test_tdm_instructions_in_asm() raises:
 
 def test_tdm_cache_policy() raises:
     var asm = _compile_code[
-        _policied_kernel, target=MI455X_TARGET, emission_kind="asm"
+        _policied_kernel, target=MI455X, emission_kind=.asm
     ]().asm
     # 17 is scope 2 (device) and temporal hint 1 (non-temporal load), which is
     # the 5-bit split: bits 0-2 the temporal hint, bits 3-4 the scope.

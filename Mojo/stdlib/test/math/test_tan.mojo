@@ -11,13 +11,20 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.math import exp2, inf, isinf, isnan, nan, nextafter, pi, tan, ulp
-from std.math.math import _call_libm
+from std.math import exp2, inf, isfinite, isnan, nan, nextafter, pi, tan
+from std.sys import CompilationTarget
+from std.utils.numerics import FPUtils
+
+from test_utils.math import inputs_across_magnitudes, libm_call_f64, ulp_diff
 from std.testing import assert_equal, assert_true, TestSuite
 
-comptime max_ulp = 2.0
-comptime max_ulp_reference = 1.0
-comptime width = 4
+# The bounds below cover the generic CPU implementation.
+
+# The sweeps use the host's float64 libm result rounded to the test dtype.
+# The extra precision usually gives the correctly rounded result for narrower
+# types, but rounding near a midpoint can still go the other way. For float64
+# the bounds allow for error in both implementations.
+comptime tan_reference = libm_call_f64["tan"]
 comptime num_dense = 20000
 comptime dense_bound = 100.0
 comptime num_half_pi_multiples = 2000
@@ -25,51 +32,66 @@ comptime num_huge = 8000
 comptime two_pow_neg53 = 1.0 / 9007199254740992.0
 
 
-def _ulp_error[
-    dtype: DType, //
+def _check_known_values[
+    dtype: DType
 ](
-    got: Scalar[dtype], expected: Scalar[dtype]
-) -> Float64 where dtype.is_floating_point():
-    if isnan(expected) or isnan(got):
-        return 0.0 if isnan(expected) and isnan(got) else inf[.float64]()
-    if got == expected:
-        if (
-            got == 0
-            and 1.0 / got.cast[.float64]() != 1.0 / expected.cast[.float64]()
-        ):
-            return inf[.float64]()
-        return 0.0
-    if isinf(got) or isinf(expected):
-        return inf[.float64]()
-    var diff = abs(got.cast[.float64]() - expected.cast[.float64]())
-    return diff / ulp(expected).cast[.float64]()
-
-
-def _check_inputs[
-    dtype: DType, //
-](
-    name: String, inputs: List[Scalar[dtype]]
+    inputs: List[Scalar[dtype]], expected: List[Scalar[dtype]], ulp_bound: Int
 ) raises where dtype.is_floating_point():
-    # Evaluate in vectors so lanes on both sides of the Cody-Waite /
-    # Payne-Hanek switch share a vector.
-    var worst = 0.0
-    var worst_x = Scalar[dtype](0)
-    for i in range(0, len(inputs) - width + 1, width):
-        var v = SIMD[dtype, width]()
-        for j in range(width):
-            v[j] = inputs[i + j]
-        var got = tan(v)
-        for j in range(width):
-            var want = _call_libm["tan"](v[j])
-            var e = max(_ulp_error(got[j], want), _ulp_error(tan(v[j]), want))
-            if e > worst:
-                worst = e
-                worst_x = v[j]
-    print(t"tan {dtype} {name} max ulp = {worst} at {worst_x}")
-    assert_true(worst <= max_ulp, String(t"tan {dtype} {name} > {max_ulp} ulp"))
+    var worst_ulp_error = 0
+    for i in range(len(inputs)):
+        var ulp_error = ulp_diff(tan(inputs[i]), expected[i])
+        assert_true(
+            ulp_error <= ulp_bound,
+            String(t"tan({inputs[i]}) is {ulp_error} ulp from exact"),
+        )
+        worst_ulp_error = max(worst_ulp_error, ulp_error)
+    print(t"tan {dtype} vs correctly rounded max ulp = {worst_ulp_error}")
 
 
-def _sweep[dtype: DType]() raises where dtype.is_floating_point():
+def _check_sweep[
+    dtype: DType
+](
+    name: String, inputs: List[Scalar[dtype]], ulp_bound: Int
+) raises where dtype.is_floating_point():
+    var worst_ulp_error = 0
+    var worst_input = Scalar[dtype](0)
+    var num_nonfinite = 0
+    for i in range(0, len(inputs) - 3, 4):
+        # Vector lanes on both sides of the Cody-Waite / Payne-Hanek switch
+        # share a vector, so check the vector result and each scalar result.
+        var x = SIMD[dtype, 4](
+            inputs[i], inputs[i + 1], inputs[i + 2], inputs[i + 3]
+        )
+        if not isfinite(x).reduce_and():
+            num_nonfinite += 1
+        var vector_result = tan(x)
+        for j in range(4):
+            var expected = tan_reference(x[j])
+            var ulp_error = max(
+                ulp_diff(vector_result[j], expected),
+                ulp_diff(tan(x[j]), expected),
+            )
+            if ulp_error > worst_ulp_error:
+                worst_ulp_error = ulp_error
+                worst_input = x[j]
+    print(
+        t"tan {dtype} {name} vs libm float64 max ulp = {worst_ulp_error} at"
+        t" {worst_input}"
+    )
+    assert_true(
+        worst_ulp_error <= ulp_bound,
+        String(
+            t"tan({worst_input}) is {worst_ulp_error} ulp from libm ({name})"
+        ),
+    )
+    # tan and libm both return NaN for an infinite input, which would pass
+    # as a match.
+    assert_equal(num_nonfinite, 0, String(t"Nonfinite {name} inputs"))
+
+
+def _check_sweeps[
+    dtype: DType
+](ulp_bound: Int) raises where dtype.is_floating_point():
     var dense = List[Scalar[dtype]]()
     for i in range(num_dense):
         dense.append(
@@ -78,17 +100,17 @@ def _sweep[dtype: DType]() raises where dtype.is_floating_point():
                 + 2 * dense_bound * Float64(i) / Float64(num_dense - 1)
             )
         )
-    _check_inputs(String(t"[{-dense_bound}, {dense_bound}]"), dense)
+    _check_sweep(String(t"[{-dense_bound}, {dense_bound}]"), dense, ulp_bound)
 
-    var near = List[Scalar[dtype]]()
+    var near_poles = List[Scalar[dtype]]()
     var up = Scalar[dtype].max_finite
     for k in range(1, num_half_pi_multiples + 1):
         var c = Scalar[dtype](Float64(k) * (pi / 2))
-        near.append(c)
-        near.append(nextafter(c, -up))
-        near.append(nextafter(c, up))
-        near.append(-c)
-    _check_inputs("near k*pi/2", near)
+        near_poles.append(c)
+        near_poles.append(nextafter(c, -up))
+        near_poles.append(nextafter(c, up))
+        near_poles.append(-c)
+    _check_sweep("near k*pi/2", near_poles, ulp_bound)
 
     var huge = List[Scalar[dtype]]()
     var max_exp = 127.9 if dtype == .float32 else 1023.9
@@ -96,75 +118,44 @@ def _sweep[dtype: DType]() raises where dtype.is_floating_point():
     for _ in range(num_huge):
         state = state * 6364136223846793005 + 1442695040888963407
         var u = Float64(state >> 11) * two_pow_neg53
-        var mag = Scalar[dtype](exp2(3.0 + (max_exp - 3.0) * u))
+        # exp2 overflows for an exponent of 1023.5 or more.
+        var mag = Scalar[dtype](2.0 * exp2(2.0 + (max_exp - 3.0) * u))
         huge.append(mag if (state >> 7) & 1 == 0 else -mag)
-    _check_inputs("huge", huge)
+    _check_sweep("huge", huge, ulp_bound)
+
+    # From the subnormals to the largest finite values.
+    comptime bias = FPUtils[dtype].exponent_bias()
+    comptime per_power_of_two = 16 if dtype == .float32 else 4
+    _check_sweep(
+        "every magnitude",
+        inputs_across_magnitudes[dtype](-bias, bias, per_power_of_two),
+        ulp_bound,
+    )
 
 
-def test_tan_float32() raises:
-    _sweep[.float32]()
-
-
-def test_tan_float64() raises:
-    _sweep[.float64]()
-
-
-def test_tan_hard_cases() raises:
-    # Inputs that once had more than 1.5 ulp of error, with correctly rounded
-    # results from mpmath.
-    var x32: List[Float32] = [
-        -3992.179,
-        -1541.7366943359375,
-        -5.193172931671143,
+def _check_simd_matches_scalar[
+    dtype: DType
+]() raises where dtype.is_floating_point():
+    # Each vector mixes lanes that take the Cody-Waite and the Payne-Hanek
+    # range reduction.
+    var vectors = [
+        SIMD[dtype, 4](0.5, 2.2272157892193393e21, -1.5707963267948966, 100.0),
+        SIMD[dtype, 4](-960366.8100446416, 1e-10, 3.593053805778685e33, 4.0),
+        SIMD[dtype, 4](-1.7742597946605568e16, 600297408.0, -24.5, 8016639.0),
     ]
-    var want32: List[Float32] = [0.999819, 0.99980086, 1.9171497]
-    for i in range(len(x32)):
-        assert_true(
-            _ulp_error(tan(x32[i]), want32[i]) <= 1.0, String(t"x = {x32[i]}")
-        )
-    var x64: List[Float64] = [1.3745834964292172e291, 7.386753707202125]
-    var want64: List[Float64] = [1.9923528895765197, 1.9822256111149423]
-    for i in range(len(x64)):
-        assert_true(
-            _ulp_error(tan(x64[i]), want64[i]) <= 1.0, String(t"x = {x64[i]}")
-        )
+    for x in vectors:
+        var vector_result = tan(x)
+        for i in range(4):
+            assert_equal(vector_result[i], tan(x[i]), String(t"tan({x[i]})"))
 
 
-def test_tan_near_quarter_pi() raises:
-    # Source emulation found a 1.494-ULP case outside the pole sweeps.
-    # The reference is rounded once from mpmath at 450 decimal digits.
-    var x = Float64(-960366.8100446416)
-    var want = Float64(-0.9999999999096455)
-    assert_true(_ulp_error(tan(x), want) <= max_ulp)
-    assert_true(_ulp_error(tan(-x), -want) <= max_ulp)
-    var got = tan(SIMD[.float64, 4](x, -x, x, -x))
-    for i in range(4):
-        assert_true(
-            _ulp_error(got[i], want if i % 2 == 0 else -want) <= max_ulp
-        )
-
-
-def _check_reference[
-    dtype: DType, //
-](
-    x: List[Scalar[dtype]], want: List[Scalar[dtype]]
-) raises where dtype.is_floating_point():
-    var worst = 0.0
-    for i in range(len(x)):
-        var e = _ulp_error(tan(x[i]), want[i])
-        worst = max(worst, e)
-        assert_true(
-            e <= max_ulp_reference,
-            String(t"tan {dtype} x = {x[i]} want {want[i]} ulp = {e}"),
-        )
-    print(t"tan {dtype} vs mpmath max ulp = {worst}")
-
-
-def test_tan_correctly_rounded_reference() raises:
-    # Inputs spread over the dense range, multiples of pi/2 and the full
-    # exponent range, with results correctly rounded from mpmath. Unlike the
-    # libm comparison above, these have no reference error.
-    var x32: List[Float32] = [
+def test_tan_float32_known_values() raises:
+    # Each result is correctly rounded. The inputs spread over the dense
+    # range, multiples of pi/2 and the full exponent range.
+    var inputs: List[Float32] = [
+        -3992.179,  # Once had more than 1.5 ulp of error.
+        -1541.7366943359375,  # Once had more than 1.5 ulp of error.
+        -5.193172931671143,  # Once had more than 1.5 ulp of error.
         24.580339431762695,
         48.357398986816406,
         59.03871154785156,
@@ -199,8 +190,12 @@ def test_tan_correctly_rounded_reference() raises:
         464311.71875,
         -2.8950492854759483e37,
         -600297408.0,
+        1907.7213134765625,
     ]
-    var w32: List[Float32] = [
+    var expected: List[Float32] = [
+        0.999819,
+        0.99980086,
+        1.9171497,
         -0.6164147207149244,
         2.8515417642609635,
         -0.76265126131732,
@@ -235,8 +230,18 @@ def test_tan_correctly_rounded_reference() raises:
         0.032524157478649854,
         0.505377602935248,
         2.599281231677147,
+        0.9785802364349365,
     ]
-    var x64: List[Float64] = [
+    _check_known_values(inputs, expected, ulp_bound=1)
+
+
+def test_tan_float64_known_values() raises:
+    # Each result is correctly rounded.
+    var inputs: List[Float64] = [
+        1.3745834964292172e291,  # Once had more than 1.5 ulp of error.
+        7.386753707202125,  # Once had more than 1.5 ulp of error.
+        -960366.8100446416,  # Once had 1.494 ulp of error.
+        960366.8100446416,  # Once had 1.494 ulp of error.
         -99.83999199959997,
         -3.0049329364669744e152,
         -56.903766155053546,
@@ -273,8 +278,14 @@ def test_tan_correctly_rounded_reference() raises:
         8.470043124657052e214,
         -6.19237338839139e148,
         -2.634525703167884e18,
+        9.614357245693173e218,
+        3.220616911755962e196,  # Apple's libm is over 2 ulp from exact here.
     ]
-    var w64: List[Float64] = [
+    var expected: List[Float64] = [
+        1.9923528895765197,
+        1.9822256111149423,
+        -0.9999999999096455,
+        0.9999999999096455,
         0.8269730656298917,
         -1.3654261010554134,
         -0.37081704737656795,
@@ -311,23 +322,28 @@ def test_tan_correctly_rounded_reference() raises:
         -4.422809497415507,
         10.8243303193624,
         0.8897804755781987,
+        -0.7937810083409339,
+        -0.9702627857856007,
     ]
-    _check_reference(x32, w32)
-    _check_reference(x64, w64)
+    _check_known_values(inputs, expected, ulp_bound=1)
+
+
+def test_tan_simd_matches_scalar() raises:
+    _check_simd_matches_scalar[.float32]()
+    _check_simd_matches_scalar[.float64]()
+
+
+def test_tan_float32_sweep() raises:
+    _check_sweeps[.float32](ulp_bound=1)
+
+
+def test_tan_float64_sweep() raises:
+    _check_sweeps[.float64](ulp_bound=1)
 
 
 def test_tan_half_overflow() raises:
     assert_equal(tan(Float16(177.5)), -inf[.float16]())
     assert_equal(tan(Float16(-177.5)), inf[.float16]())
-
-
-def test_ulp_error() raises:
-    assert_equal(_ulp_error(Float64(0), -inf[.float64]()), inf[.float64]())
-    assert_equal(_ulp_error(inf[.float64](), -inf[.float64]()), inf[.float64]())
-    assert_equal(_ulp_error(Float32(0), -inf[.float32]()), inf[.float64]())
-    assert_equal(_ulp_error(inf[.float32](), -inf[.float32]()), inf[.float64]())
-    assert_equal(_ulp_error(nan[.float64](), Float64(1)), inf[.float64]())
-    assert_equal(_ulp_error(Float64(0), Float64(-0.0)), inf[.float64]())
 
 
 def _check_special_values[
@@ -336,10 +352,12 @@ def _check_special_values[
     assert_true(isnan(tan(inf[dtype]())))
     assert_true(isnan(tan(-inf[dtype]())))
     assert_true(isnan(tan(nan[dtype]())))
-    var pz = tan(Scalar[dtype](0))
-    var nz = tan(-Scalar[dtype](0))
-    assert_equal(String(pz), String(Scalar[dtype](0)))
-    assert_equal(String(nz), String(-Scalar[dtype](0)), "tan(-0) must be -0")
+    assert_equal(String(tan(Scalar[dtype](0))), String(Scalar[dtype](0)))
+    assert_equal(
+        String(tan(-Scalar[dtype](0))),
+        String(-Scalar[dtype](0)),
+        "tan(-0) must be -0",
+    )
 
 
 def test_tan_special_values() raises:
@@ -350,4 +368,9 @@ def test_tan_special_values() raises:
 
 
 def main() raises:
-    TestSuite.discover_tests[__functions_in_module()]().run()
+    var suite = TestSuite.discover_tests[__functions_in_module()]()
+    comptime if not CompilationTarget.is_linux():
+        # This sweep uses the host libm as the reference, and only glibc's
+        # float64 tan is accurate enough for the 1-ulp bound.
+        suite.skip[test_tan_float64_sweep]()
+    suite^.run()

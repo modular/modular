@@ -17,13 +17,18 @@ import json
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Generator, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from max import tree
-from max.driver import CPU, Accelerator, accelerator_count
-from max.nn import Module
+from max.driver import (
+    CPU,
+    Accelerator,
+    accelerator_architecture_name,
+    accelerator_count,
+)
+from max.nn import Embedding, Module
 from max.nn._weight_utils import (
     _ExternalWeight,
     name_weights,
@@ -33,7 +38,9 @@ from max.nn.common_layers.quant_tensor import (
     MXFP4Quantizer,
     MXFP8Quantizer,
     NVFP4TensorQuantizer,
+    QTensor,
 )
+from max.nn.quant_config import MXFP4_BLOCK_SIZE, NVFP4_BLOCK_SIZE
 from max.pipelines import PIPELINE_REGISTRY
 from max.pipelines.lib import (
     PipelineArgs,
@@ -48,9 +55,12 @@ from max.pipelines.lib.quantization import (
     _check_expert_parallel_target,
     _enable_error_prints,
     _graphs_without_compile,
+    _projection_hits,
     _retarget_dispatch,
+    fused_quantizer_groups,
     insert_quantized_linears,
     on_the_fly_config,
+    pin_fused_global_amax,
     quant_formats,
     quantizing_factory,
 )
@@ -65,6 +75,7 @@ from max.pipelines.weights.fp4_quantization import (
     FP4Format,
     nvfp4_quantization_config,
 )
+from max.pipelines.weights.hf_utils import fetch_repo_file
 from max.tensor import Tensor, compilation
 from max.tensor.support import _session
 
@@ -79,6 +90,7 @@ __all__ = [
     "_enable_error_prints",
     "_graphs_without_compile",
     "_retarget_dispatch",
+    "check_device_support",
     "checkpoint_quantization_config",
     "export_quantized_checkpoint",
     "insert_quantized_linears",
@@ -112,29 +124,107 @@ def quantized_host_tensors(
     ]
 
 
-def checkpoint_quantization_config(
-    fmt: str, ignored: Sequence[str]
-) -> dict[str, object]:
-    """The ``quantization_config`` block ``fmt``'s loader already reads.
+#: Each format's ``quantized_layers`` entry: its modelopt algorithm name and
+#: the inputs one weight scale covers. Both MX formats scale 32 inputs.
+_MODULE_QUANT: dict[str, dict[str, object]] = {
+    "nvfp4": {"quant_algo": "NVFP4", "group_size": NVFP4_BLOCK_SIZE},
+    "mxfp8": {"quant_algo": "MXFP8", "group_size": MXFP4_BLOCK_SIZE},
+    "mxfp4": {"quant_algo": "MXFP4", "group_size": MXFP4_BLOCK_SIZE},
+}
 
-    MXFP8 is modelopt: encoding detection reads ``quantization.quant_algo``,
-    and the layer parser reads ``ignore`` from that same nested section.
-    MXFP4's parser keys only on ``quant_method`` and quantizes every MLP,
-    leaving attention in bf16.
+
+def checkpoint_quantization_config(
+    fmt: str, ignored: Sequence[str], quantized: Iterable[str] = ()
+) -> dict[str, object]:
+    """The ``quantization_config`` block written for a ``fmt`` checkpoint.
+
+    Every format records which modules are quantized in two ways. ``ignore``
+    holds globs for the modules copied unchanged, which the generic parser
+    reads. ``quantized_layers`` maps each quantized module to its algorithm
+    and group size, as a modelopt ``MIXED_PRECISION`` export does, for the
+    architectures that read the format of each module. Both describe the same
+    set of modules.
+
+    NVFP4 and MXFP8 are flat modelopt configs with one ``quant_algo``, the
+    shape of a modelopt ``config.json``. MXFP4 keeps ``quant_method``
+    ``mxfp4``: every MXFP4 loader dispatches on it.
+
+    Args:
+        fmt: The format name, one of :func:`quant_formats`.
+        ignored: Globs for the modules left at the source dtype.
+        quantized: Checkpoint names of the quantized modules, without the
+            ``.weight`` suffix.
     """
+    entry = _MODULE_QUANT.get(fmt)
+    if entry is None:
+        raise ValueError(
+            f"unknown quantization format {fmt!r}; this command can "
+            f"produce {', '.join(quant_formats())}"
+        )
+    config: dict[str, object]
     if fmt == "nvfp4":
-        return nvfp4_quantization_config(FP4Format.NVFP4, ignored)
-    if fmt == "mxfp8":
-        patterns = list(ignored)
-        return {
+        config = nvfp4_quantization_config(FP4Format.NVFP4, ignored)
+        config["group_size"] = entry["group_size"]
+    elif fmt == "mxfp8":
+        config = {
             "quant_method": "modelopt",
-            "quantization": {"quant_algo": "MXFP8", "ignore": patterns},
+            "quant_algo": "MXFP8",
+            "group_size": entry["group_size"],
+            "ignore": list(ignored),
         }
-    if fmt == "mxfp4":
-        return {"quant_method": "mxfp4"}
+    else:
+        config = {"quant_method": "mxfp4", "ignore": list(ignored)}
+    config["quantized_layers"] = {
+        module: dict(entry) for module in sorted(quantized)
+    }
+    return config
+
+
+#: Architecture prefixes each quantization format's GPU kernel supports.
+#: NVFP4 runs on NVIDIA Blackwell (SM100/SM120), MXFP4 runs on AMD CDNA4
+#: (gfx950), and MXFP8 runs on both.
+_SUPPORTED_DEVICE_ARCHS: dict[str, tuple[str, ...]] = {
+    "nvfp4": ("sm_10", "sm_12"),
+    "mxfp4": ("gfx950",),
+    "mxfp8": ("sm_10", "sm_12", "gfx950"),
+}
+
+_FORMAT_DEVICE_DESCRIPTION: dict[str, str] = {
+    "nvfp4": "NVIDIA Blackwell GPUs (sm_10x/sm_12x)",
+    "mxfp4": "AMD CDNA4 GPUs (gfx950)",
+    "mxfp8": "NVIDIA Blackwell (sm_10x/sm_12x) or AMD CDNA4 (gfx950) GPUs",
+}
+
+
+def check_device_support(
+    quantization_format: str,
+    device_arch: str | None = None,
+) -> None:
+    """Raises when the current accelerator cannot run this format's quantizer.
+
+    Args:
+        quantization_format: One of ``nvfp4``, ``mxfp4``, or ``mxfp8``.
+        device_arch: Accelerator architecture name (for example ``sm_100a`` or
+            ``gfx950``). Defaults to the host's accelerator architecture, or
+            raises when no accelerator is present.
+    """
+    prefixes = _SUPPORTED_DEVICE_ARCHS.get(quantization_format)
+    if prefixes is None:
+        return
+    if device_arch is None:
+        if accelerator_count() == 0:
+            raise ValueError(
+                f"Quantization format {quantization_format!r} requires a GPU "
+                f"({_FORMAT_DEVICE_DESCRIPTION[quantization_format]}), but no "
+                "accelerator was detected."
+            )
+        device_arch = accelerator_architecture_name()
+    if any(device_arch.startswith(prefix) for prefix in prefixes):
+        return
     raise ValueError(
-        f"unknown quantization format {fmt!r}; this command can "
-        f"produce {', '.join(quant_formats())}"
+        f"Quantization format {quantization_format!r} is not supported on "
+        f"this device ({device_arch!r}); it requires "
+        f"{_FORMAT_DEVICE_DESCRIPTION[quantization_format]}."
     )
 
 
@@ -192,6 +282,71 @@ def _ignore_pattern(name: str, quantized_stems: Iterable[str]) -> str | None:
     return f"{top}*"
 
 
+def _block_of(path: str) -> str:
+    """The block that holds the linear at ``path``.
+
+    Siblings share a block. A numeric segment after the layer index is an
+    element of an expert list, and the whole list is one block.
+    """
+    parts = path.split(".")[:-1]
+    numeric = [i for i, part in enumerate(parts) if part.isdigit()]
+    return ".".join(parts[: numeric[1]] if len(numeric) > 1 else parts)
+
+
+def _require_whole_blocks(
+    module: Module[..., Any], targets: Iterable[str]
+) -> None:
+    """Rejects targets that quantize only part of a block.
+
+    Loaders decide quantization per block, not per projection: one flag
+    per layer for the MLP and for attention, and all routed experts
+    together. They then build every projection in the block with the
+    quantized dtype and shape, so a bf16 sibling fails to load. Linears
+    are found as in ``insert_quantized_linears``, before or after its
+    quantizers are inserted. An embedding is a lookup table, not a
+    projection, so it is never part of a block.
+
+    Raises:
+        ValueError: If a block is partly targeted.
+    """
+    patterns = [re.compile(pattern) for pattern in targets]
+    blocks: dict[str, dict[str, None]] = defaultdict(dict)
+    for path, node in tree.nodes(module, Module, leaf=QTensor).items():
+        if isinstance(node, Embedding):
+            continue
+        weight = (
+            node if isinstance(node, QTensor) else getattr(node, "weight", None)
+        )
+        if isinstance(weight, QTensor) or (
+            type(weight) is Tensor and weight.rank == 2
+        ):
+            linear = path.removesuffix(".weight")
+            blocks[_block_of(linear)][linear] = None
+    for block, linears in blocks.items():
+        paths = list(linears)
+        hits = _projection_hits(paths, patterns)
+        if not hits or len(hits) == len(paths):
+            continue
+        names = sorted(
+            {
+                r"\.".join(
+                    r"\d+" if part.isdigit() else re.escape(part)
+                    for part in path.removeprefix(f"{block}.").split(".")
+                )
+                for path in paths
+            }
+        )
+        parent = block.rsplit(".", 1)[-1]
+        prefix = rf"{re.escape(parent)}\." if parent else "^"
+        suggestion = f"{prefix}({'|'.join(names)})$"
+        raise ValueError(
+            f"{block} is built with one dtype, so quantize all of it or "
+            f"none of it. Matched {hits}; left out "
+            f"{[path for path in paths if path not in hits]}. Target the "
+            f"whole block, for example '{suggestion}'."
+        )
+
+
 def _state_key(path: str) -> str:
     """The checkpoint key for a quantizer found at ``path``."""
     return path if path.endswith(".weight") else f"{path}.weight"
@@ -205,6 +360,29 @@ def _source_files(model: Any) -> dict[str, str]:
         return {}
     weight_map = json.loads(index_path.read_text()).get("weight_map", {})
     return weight_map if isinstance(weight_map, dict) else {}
+
+
+def _write_checkpoint_metadata(
+    model: Any, dest: Path, quantization_config: Mapping[str, object]
+) -> None:
+    """Writes ``config.json`` and the tokenizer files beside the shards.
+
+    The files come from the model repo, which is where the pipeline read its
+    config. The directory that holds the weight shards does not always hold
+    them: the weights can come from another repo or subfolder, and a Hub
+    cache snapshot holds only the files a process downloaded.
+    """
+    model_config = model.pipeline_config.model
+    config_path = fetch_repo_file(
+        model_config.huggingface_model_repo, "config.json"
+    )
+    src = (
+        config_path.parent
+        if config_path is not None
+        else Path(model_config.resolved_weight_paths()[0]).parent
+    )
+    write_quantization_config(src, dest, quantization_config)
+    copy_auxiliary_files(src, dest)
 
 
 def _release_cached_weight(model: Any, checkpoint_name: str) -> None:
@@ -231,7 +409,7 @@ def _module_at_paths(quantizers: Mapping[str, Any]) -> Module[Any, Any]:
 
 
 @contextlib.contextmanager
-def _place_host_quantizers(module: Module[..., Any]) -> Iterator[None]:
+def _place_host_quantizers(module: Module[..., Any]) -> Generator[None]:
     """Moves host-only quantizers onto a GPU for the body of the block.
 
     The block-scaled quantize kernel runs on a GPU. MiniMax keeps each
@@ -263,6 +441,24 @@ def _place_host_quantizers(module: Module[..., Any]) -> Iterator[None]:
             quantizer.to(CPU())
 
 
+def _quantized_leaves(
+    module: Module[..., Any],
+) -> dict[str, dict[str, Tensor]]:
+    """Reads the packed weight and scales of each quantizer in ``module``.
+
+    Call it inside the export trace. No forward runs there, so the fused
+    NVFP4 groups are pinned to their shared global amax before any
+    quantizer is read (see :func:`pin_fused_global_amax`).
+    """
+    pin_fused_global_amax(module)
+    exported: dict[str, dict[str, Tensor]] = {}
+    for cls, names in _QUANTIZER_LEAVES:
+        for path, quantizer in tree.nodes(module, cls).items():
+            quantized = quantizer.quant_tensor
+            exported[path] = {name: getattr(quantized, name) for name in names}
+    return exported
+
+
 def _materialize_quantizers(
     module: Module[..., Any],
     state_dict: Mapping[str, Any],
@@ -280,14 +476,7 @@ def _materialize_quantizers(
         registry = shard_checkpoint(declared, state_dict)
 
         def export_quants() -> dict[str, dict[str, Tensor]]:
-            exported: dict[str, dict[str, Tensor]] = {}
-            for cls, names in _QUANTIZER_LEAVES:
-                for path, quantizer in tree.nodes(declared, cls).items():
-                    quantized = quantizer.quant_tensor
-                    exported[path] = {
-                        name: getattr(quantized, name) for name in names
-                    }
-            return exported
+            return _quantized_leaves(declared)
 
         # ``compile`` returns a function of input types. This graph takes none.
         # The session is the process-wide one: the weights carry their devices.
@@ -308,7 +497,10 @@ def export_quantized_checkpoint(
 
     Quantizers are grouped by the safetensors file that holds their source
     weight. Each file is quantized, written, and dropped from the loader
-    cache before the next file is read. Tensors left unquantized are copied
+    cache before the next file is read. The members of a fused NVFP4 group
+    share one global amax, so they are quantized together, in the batch of
+    the first file that holds one of them. A member from a later file is
+    written with that file. Tensors left unquantized are copied
     under their original names. Anything not on the decoder is copied from
     the source shard unchanged.
 
@@ -341,9 +533,19 @@ def export_quantized_checkpoint(
     def source_file(checkpoint_name: str) -> str:
         return str(files.get(checkpoint_name, ""))
 
+    batch_file = {path: source_file(name) for path, _, name in found}
+    nvfp4_paths = [
+        path
+        for path, quantizer, _ in found
+        if isinstance(quantizer, NVFP4TensorQuantizer)
+    ]
+    for group in fused_quantizer_groups(nvfp4_paths):
+        first = min(batch_file[path] for path in group)
+        for path in group:
+            batch_file[path] = first
     groups: dict[str, list[tuple[str, Any]]] = defaultdict(list)
-    for path, quantizer, checkpoint_name in found:
-        groups[source_file(checkpoint_name)].append((path, quantizer))
+    for path, quantizer, _ in found:
+        groups[batch_file[path]].append((path, quantizer))
     copied: dict[str, list[tuple[str, Any]]] = defaultdict(list)
     for key, value in state_dict.items():
         if key not in quantized_keys:
@@ -354,6 +556,8 @@ def export_quantized_checkpoint(
     writer = ShardWriter(dest)
     ignore: set[str] = set()
     exported = 0
+    # Leaves quantized in an earlier file's batch, keyed by their own file.
+    deferred: dict[str, dict[str, _SavedTensor]] = defaultdict(dict)
     for filename in sorted(set(groups) | set(copied) | shards):
         batch = groups.get(filename, [])
         ready: dict[str, dict[str, Tensor]] = {}
@@ -367,12 +571,14 @@ def export_quantized_checkpoint(
                 _module_at_paths(dict(batch)), state_dict
             )
             exported += len(ready)
-        saved: dict[str, _SavedTensor] = {}
+        saved = deferred.pop(filename, {})
         for path, leaves in ready.items():
             source = state_dict[_state_key(path)]
             checkpoint_path = source.name.removesuffix(".weight")
+            own_file = source_file(source.name)
+            target = saved if own_file == filename else deferred[own_file]
             for name, tensor in quantized_host_tensors(checkpoint_path, leaves):
-                saved[name] = tensor
+                target[name] = tensor
             _release_cached_weight(model, source.name)
         if filename in shards:
             for name in writer.copy_except(src / filename, saved):
@@ -389,14 +595,19 @@ def export_quantized_checkpoint(
             _release_cached_weight(model, value.name)
             del state_dict[key]
         del ready
+    if deferred:
+        raise RuntimeError(
+            f"quantized weights for {sorted(deferred)} were never written"
+        )
     writer.close()
 
-    write_quantization_config(
-        src,
+    _write_checkpoint_metadata(
+        model,
         dest,
-        checkpoint_quantization_config(quantization_format, sorted(ignore)),
+        checkpoint_quantization_config(
+            quantization_format, sorted(ignore), quantized_stems
+        ),
     )
-    copy_auxiliary_files(src, dest)
     logger.info("Exported %d quantized weights to %s", exported, dest)
 
 
@@ -411,12 +622,16 @@ def quantize_pipeline(
     (``nvfp4``, ``mxfp4``, or ``mxfp8``) and related fields, assembled into
     ``PipelineConfig.quant_config``. The pipeline is built with
     ``export_only`` so no generate graph is compiled. A warning is logged
-    up front if the architecture could not serve the checkpoint.
+    up front if the architecture could not serve the checkpoint. Targets
+    that cover part of a block raise before any weight is quantized (see
+    :func:`_require_whole_blocks`).
     """
     if pipeline_args.quantization_format is None:
         raise ValueError("quantize needs quantization_format")
+    check_device_support(pipeline_args.quantization_format)
     pipeline_config = PipelineConfig.from_args(pipeline_args)
-    if pipeline_config.quant_config is None:
+    quant_config = pipeline_config.quant_config
+    if quant_config is None:
         raise ValueError("quantize needs a QuantConfig on the pipeline config")
     arch = PIPELINE_REGISTRY.architecture_for_config(pipeline_config)
     if arch is not None:
@@ -436,6 +651,14 @@ def quantize_pipeline(
         raise TypeError(
             f"{type(pipeline).__name__} has no pipeline model to export"
         )
+    # The quantizers are in place but hold no quantized bytes until export.
+    module = getattr(pipeline._pipeline_model, "nn_module", None)
+    if not isinstance(module, Module):
+        raise TypeError(
+            f"{type(module).__name__} is not a ModuleV3 module, so its "
+            "quantizers cannot be exported"
+        )
+    _require_whole_blocks(module, quant_config.targets)
     logger.info(
         "Exporting quantized weights to %s",
         output,

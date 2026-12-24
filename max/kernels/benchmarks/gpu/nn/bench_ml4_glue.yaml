@@ -1,0 +1,33 @@
+##===----------------------------------------------------------------------===##
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions:
+# https://llvm.org/LICENSE.txt
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+##===----------------------------------------------------------------------===##
+
+# The decode glue kernels of a 6144-wide MLA + MoE model served at TP8, at the
+# per-rank row counts of 1, 2 and 8 sequences with 3 draft tokens (M = 4, 8,
+# 32): the fused RMSNorm + fp8 quantize, the per-group fp8 quantize of the
+# attention output (1024 columns) and of the shared-expert hidden (768
+# columns), and the LayerNorm + fp8 quantize of the indexer key. Each call is
+# one launch in a device graph of GRAPH_CALLS launches, so us/call is
+# back-to-back stream throughput.
+#
+# The sweep leaves the candidate arm off. A kernel lane edits the `candidate_*`
+# functions and adds `cand: [True]`: the arm is timed beside production and
+# checked against it bitwise. Until a candidate replaces production, that arm
+# times production twice.
+name: bench_ml4_glue
+file: $KERNEL_BENCHMARKS_ROOT/gpu/nn/bench_ml4_glue.mojo
+
+params:
+- cand: [False]
+  GRAPH_CALLS: [100]
+  $op: [rms_normq, fp8_quant_o, fp8_quant_se, ln_quant]
+  $M: [4, 8, 32]

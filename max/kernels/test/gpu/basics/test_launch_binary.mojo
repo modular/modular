@@ -29,7 +29,9 @@ def vec_func[
     len: Int,
 ):
     var tid = global_idx.x
-    output[tid] = in0[tid] + in1[tid]
+    output.unsafe_offset(tid)[] = (
+        in0.unsafe_offset(tid)[] + in1.unsafe_offset(tid)[]
+    )
 
 
 def test_vec_add(ctx: DeviceContext) raises:
@@ -54,7 +56,7 @@ def test_vec_add(ctx: DeviceContext) raises:
                 ImmOrigin(origin_of(in1_device)),
                 origin_of(out_device),
             ],
-            emission_kind="object",
+            emission_kind=.object,
         ](),
     )
     ctx.enqueue_function(

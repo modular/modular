@@ -45,10 +45,10 @@ from layout import TileTensor
 def _nan_check_gpu_kernel[
     dtype: DType,
 ](
-    src_ptr: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
+    src_ptr: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
     total_elements: Int32,
-    out_nan: MutPointer[Int32, MutUntrackedOrigin],
-    out_inf: MutPointer[Int32, MutUntrackedOrigin],
+    out_nan: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    out_inf: MutPointer[Int32, MutUnsafeUntrackedOrigin],
 ):
     """GPU kernel: count NaN/Inf values via parallel reduction."""
     @__address_space(.shared)
@@ -71,9 +71,9 @@ def _nan_check_gpu_kernel[
         elif isinf(val):
             my_inf = Int32(1)
     if my_nan > 0:
-        _ = Atomic.fetch_add(nan_local.unsafe_ptr(), my_nan)
+        _ = Atomic.fetch_add(nan_local.ptr(), my_nan)
     if my_inf > 0:
-        _ = Atomic.fetch_add(inf_local.unsafe_ptr(), my_inf)
+        _ = Atomic.fetch_add(inf_local.ptr(), my_inf)
 
     barrier()
 
@@ -141,8 +141,8 @@ def nan_check_count[
 
         @__name(t"nan_check_zero_counts")
         def zero_counts(
-            nan_ptr: MutPointer[Int32, MutUntrackedOrigin],
-            inf_ptr: MutPointer[Int32, MutUntrackedOrigin],
+            nan_ptr: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+            inf_ptr: MutPointer[Int32, MutUnsafeUntrackedOrigin],
         ):
             nan_ptr[] = Int32(0)
             inf_ptr[] = Int32(0)

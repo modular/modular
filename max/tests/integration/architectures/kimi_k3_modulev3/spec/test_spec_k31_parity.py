@@ -37,7 +37,7 @@ from pathlib import Path
 import pytest
 import spec_parity
 from _tiny_pair import K31_DRAFT_WIDTH, MAX_LENGTH, build_tiny_pair
-from spec_parity import ParityReport
+from spec_parity import ParityReport, SpecRunConfig
 
 _DEVICE_MEMORY_UTILIZATION = 0.5
 """The device fraction these pipelines plan against, as the capture test does.
@@ -72,71 +72,6 @@ def tiny_k31_pair(
     return pair.target, pair.drafter, pair.prompts
 
 
-def _run(
-    tiny_k31_pair: tuple[Path, Path, Path],
-    *,
-    max_new_tokens: int,
-    repeat: int = 1,
-    synthetic_acceptance: float | None = None,
-) -> ParityReport:
-    target, drafter, prompts = tiny_k31_pair
-    return spec_parity.run(
-        target,
-        drafter,
-        prompts,
-        devices=1,
-        max_new_tokens=max_new_tokens,
-        repeat=repeat,
-        num_speculative_tokens=K31_DRAFT_WIDTH,
-        max_length=MAX_LENGTH,
-        trust_remote_code=True,
-        teacher_forced=True,
-        synthetic_acceptance=synthetic_acceptance,
-        device_memory_utilization=_DEVICE_MEMORY_UTILIZATION,
-    )
-
-
-def test_the_tiny_k31_pair_decodes_the_plain_greedy_tokens(
-    tiny_k31_pair: tuple[Path, Path, Path],
-) -> None:
-    """Chained DSA verify steps must reproduce plain decode, token for token."""
-    report = _run(tiny_k31_pair, max_new_tokens=16, repeat=2)
-
-    assert report.deterministic, "two speculative runs disagreed"
-    assert report.identical, [
-        (prompt.index, prompt.divergence) for prompt in report.prompts
-    ]
-    # Parity alone holds for a pipeline whose draft path never ran.
-    assert report.drafts_proposed > 0, "no draft was ever proposed"
-    # A random drafter almost never agrees with the target, so the committed
-    # tokens are all target-chosen: each must be the plain argmax at its own
-    # position, a rounding near-tie at worst.
-    assert report.near_ties_only, report.teacher_forced_misses
-
-
-def test_the_tiny_k31_pair_accepts_and_folds_drafts(
-    tiny_k31_pair: tuple[Path, Path, Path],
-) -> None:
-    """Accept-everything traffic folds the whole block through the DSA layers.
-
-    The graded positions are the ones the verify chose itself -- the step
-    bonuses -- so a state fold short of the accepted block shows up there even
-    though the accepted drafts are the drafter's own choice.
-    """
-    report = _run(tiny_k31_pair, max_new_tokens=33, synthetic_acceptance=1.0)
-
-    assert report.drafts_proposed > 0
-    assert report.drafts_accepted > 0, (
-        f"{report.drafts_proposed} drafts proposed, none accepted"
-    )
-    # At least one graded bonus must sit past the first verify, or the
-    # near-tie check below would pass vacuously.
-    assert report.fold_sensitive_graded >= 1, (
-        "the run graded no position past the first verify"
-    )
-    assert report.near_ties_only, report.teacher_forced_misses
-
-
 @pytest.fixture(scope="module")
 def tiny_k31_pair_without_draft_embedding(
     tmp_path_factory: pytest.TempPathFactory,
@@ -158,8 +93,90 @@ def tiny_k31_pair_without_draft_embedding(
     return pair.target, pair.drafter, pair.prompts
 
 
+@pytest.fixture(scope="module")
+def k31_reports(
+    tiny_k31_pair: tuple[Path, Path, Path],
+    tiny_k31_pair_without_draft_embedding: tuple[Path, Path, Path],
+) -> tuple[ParityReport, ParityReport, ParityReport]:
+    """Runs all three speculative configs sequentially, then grades against one
+    shared plain target pipeline build."""
+    target, drafter, prompts = tiny_k31_pair
+    _, no_embed_drafter, _ = tiny_k31_pair_without_draft_embedding
+    greedy, synthetic, no_embed = spec_parity.run_many(
+        target,
+        prompts,
+        [
+            SpecRunConfig(
+                drafter=drafter,
+                max_new_tokens=16,
+                repeat=2,
+                num_speculative_tokens=K31_DRAFT_WIDTH,
+            ),
+            SpecRunConfig(
+                drafter=drafter,
+                max_new_tokens=33,
+                num_speculative_tokens=K31_DRAFT_WIDTH,
+                synthetic_acceptance=1.0,
+            ),
+            SpecRunConfig(
+                drafter=no_embed_drafter,
+                max_new_tokens=16,
+                num_speculative_tokens=K31_DRAFT_WIDTH,
+            ),
+        ],
+        devices=1,
+        max_length=MAX_LENGTH,
+        trust_remote_code=True,
+        teacher_forced=True,
+        device_memory_utilization=_DEVICE_MEMORY_UTILIZATION,
+    )
+    return greedy, synthetic, no_embed
+
+
+def test_the_tiny_k31_pair_decodes_the_plain_greedy_tokens(
+    k31_reports: tuple[ParityReport, ParityReport, ParityReport],
+) -> None:
+    """Chained DSA verify steps must reproduce plain decode, token for token."""
+    report = k31_reports[0]
+
+    assert report.deterministic, "two speculative runs disagreed"
+    assert report.identical, [
+        (prompt.index, prompt.divergence) for prompt in report.prompts
+    ]
+    # Parity alone holds for a pipeline whose draft path never ran.
+    assert report.drafts_proposed > 0, "no draft was ever proposed"
+    # A random drafter almost never agrees with the target, so the committed
+    # tokens are all target-chosen: each must be the plain argmax at its own
+    # position, a rounding near-tie at worst.
+    assert report.near_ties_only, report.teacher_forced_misses
+
+
+def test_the_tiny_k31_pair_accepts_and_folds_drafts(
+    k31_reports: tuple[ParityReport, ParityReport, ParityReport],
+) -> None:
+    """Accept-everything traffic folds the whole block through the DSA layers.
+
+    The graded positions are the ones the verify chose itself -- the step
+    bonuses -- so a state fold short of the accepted block shows up there even
+    though the accepted drafts are the drafter's own choice.
+    """
+    report = k31_reports[1]
+
+    assert report.drafts_proposed > 0
+    assert report.drafts_accepted > 0, (
+        f"{report.drafts_proposed} drafts proposed, none accepted"
+    )
+    # At least one graded bonus must sit past the first verify, or the
+    # near-tie check below would pass vacuously.
+    assert report.fold_sensitive_graded >= 1, (
+        "the run graded no position past the first verify"
+    )
+    assert report.near_ties_only, report.teacher_forced_misses
+
+
 def test_a_drafter_without_its_own_embedding_decodes_the_same_tokens(
     tiny_k31_pair_without_draft_embedding: tuple[Path, Path, Path],
+    k31_reports: tuple[ParityReport, ParityReport, ParityReport],
 ) -> None:
     """The target's table must land on the drafter, not be silently skipped."""
     assert (
@@ -167,7 +184,7 @@ def test_a_drafter_without_its_own_embedding_decodes_the_same_tokens(
         .read_bytes()
         .count(b"embed_tokens.weight")
     ), "the fixture drafter must ship no embedding"
-    report = _run(tiny_k31_pair_without_draft_embedding, max_new_tokens=16)
+    report = k31_reports[2]
 
     assert report.identical, [
         (prompt.index, prompt.divergence) for prompt in report.prompts

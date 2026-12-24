@@ -11,9 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.testing import assert_equal, assert_true, TestSuite
-
-from std.runtime._asyncrt import _create_task
+from std.testing import assert_true, TestSuite
 
 from max.runtime.asyncrt import task_id_for_device
 
@@ -28,23 +26,6 @@ def test_task_id_for_device_returns_int() raises:
     print("== test_task_id_for_device_returns_int")
     var result = task_id_for_device(0)
     assert_true(result >= -1)
-
-
-def test_create_task_with_affinity_runs_coroutine() raises:
-    """Verify _create_task executes the coroutine to completion.
-
-    The desired_worker_id hint is advisory; correctness must hold regardless
-    of whether the runtime honours the hint.
-    """
-    print("== test_create_task_with_affinity_runs_coroutine")
-
-    __async def compute() -> Int:
-        return 42
-
-    var worker_id = task_id_for_device(0)
-    var task = _create_task(compute(), desired_worker_id=worker_id)
-    # affinity task result == 42
-    assert_equal(task.wait(), 42)
 
 
 def main() raises:

@@ -47,9 +47,10 @@ gh workflow run minimaxM3AgentClassDatasetEval.yaml --ref <branch> \
 `$OUT/deepswe/<trial>/` (agent trajectory with per-turn token counts, verifier
 output, `result.json`) and `$OUT/score.json`; `pier view $OUT` browses them.
 `$OUT/results.jsonl` (a row per trial) and `$OUT/config.json` are what
-`internal/upload_results.py` loads into S3 and BigQuery, as the weekly eval in
-`mcloudEvalMaxModel.yaml` does; that workflow also packs the scrubbed
-`$OUT/deepswe` into `trials.tar.gz`, which S3 keeps beside them. A row also
+`internal/upload_results.py` loads into S3 and BigQuery, as the weekly eval's
+[`run_deepswe.sh`](../../../../../ci/accuracy_eval/run_deepswe.sh) does; that
+script also packs the scrubbed `$OUT/deepswe` into `trials.tar.gz`, which S3
+keeps beside them. A row also
 carries the trial's turns from its trajectory, one per model call with the
 commands it ran and their output, which the uploader writes to `turns.parquet`
 beside the responses. The agent can print its environment, so the endpoint's API

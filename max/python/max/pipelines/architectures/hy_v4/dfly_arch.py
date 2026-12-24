@@ -17,16 +17,15 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 
-from max.dtype import DType
-from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import MultiKVCacheParams
 from max.pipelines.context import TextContext
-from max.pipelines.lib import KVCacheConfig, PipelineConfig
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
-from max.pipelines.lib.registration_dfly import dfly_draft_arch
+from max.pipelines.lib.registration_dfly import (
+    NoOwnKvDraftConfig,
+    dfly_draft_arch,
+)
 from max.pipelines.weights.quant import parse_quant_config
-from transformers import AutoConfig
 
 from .dfly import HYV4DFlyDrafter, draft_config
 from .model_config import HYV4VLConfig
@@ -36,20 +35,8 @@ from .weight_adapters import hy_v4_dfly_weight_rules
 __all__ = ["hy_v4_dfly_draft_arch"]
 
 
-class HYV4DFlyDraftArchConfig(HYV4VLConfig):
+class HYV4DFlyDraftArchConfig(NoOwnKvDraftConfig, HYV4VLConfig):
     """The drafter's config: its target's, with no cache of its own."""
-
-    @staticmethod
-    def construct_kv_params(  # type: ignore[override]
-        huggingface_config: AutoConfig,
-        pipeline_config: PipelineConfig,
-        devices: list[DeviceRef],
-        kv_cache_config: KVCacheConfig,
-        cache_dtype: DType,
-    ) -> None:
-        """Returns ``None``: the drafter reads and writes the target's MLA."""
-        del huggingface_config, pipeline_config, devices
-        del kv_cache_config, cache_dtype
 
     @property
     def mask_token_id(self) -> int:
@@ -74,7 +61,11 @@ def _configure(
             pipeline.model.huggingface_config, dict(state_dict), config.dtype
         ),
     )
-    return draft_config(config, pipeline.speculative.draft_width)
+    return draft_config(
+        config,
+        pipeline.speculative.draft_width,
+        pipeline.model.huggingface_config,
+    )
 
 
 # The drafter ships in the target's checkpoint, which has no config of its

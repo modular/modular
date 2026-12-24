@@ -11,536 +11,340 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 # tests.mojo
-# Tests for lambda-expressions.mdx code examples.
+# Tests for the lambda-expressions.mdx claims.
 #
-# Not tested (rejected forms have no runnable behavior to assert). Each is
-# documented in the page as a paraphrased error gist; the compiler tests that
-# pin the exact diagnostics live in
-# KGEN/test/mojo-parser/exprs/expressions_diags.mojo:
-#   - `lambda x, y: x + y` (unparenthesized arguments)
-#   - `lambda (x) {} -> Int: x` (untyped argument)
-#   - `lambda: 5` and `lambda (x: Int) {}: x + 1` (non-`None` body under an
-#     elided return type)
-#   - `lambda (x: Int) {} -> Int: x + z` (free variable under explicit `{}`)
-#   - `lambda (x: Int) {imm list} -> None: list.append(x)` (mutation through an
-#     `imm` capture)
-#   - a lambda closure in a `comptime` initializer, a type parameter, or a
-#     default parameter
-#   - a lambda closure, capturing or parametric, assigned where a `thin`
-#     function pointer is required
-from std.testing import assert_equal, assert_raises
+# Compiler verified: 2026-12-14, Mojo 1.3.0.dev2026121017 (07012fe3)
+# Last updated: 2026-12-14 (1.3 rewrite of the page)
+#
+# Page claims, and where each is verified
+#
+#   1. A lambda's body is one expression, and its value is the result.
+#      -> test_fully_typed
+#   2. With a contextual type, a lambda can leave out every type.
+#      -> test_untyped_with_context
+#   3. Without an argument list, a lambda takes no arguments.
+#      -> test_no_arguments
+#   4. An unparenthesized argument list ends at `:`, `->`, or `{`, and allows
+#      a trailing comma. -> test_unparenthesized_arguments
+#   5. A fully typed lambda without `->` takes its return type from the body.
+#      -> test_result_from_body
+#   6. Each form in the inference table works with a contextual type.
+#      -> test_inference_forms
+#   7. Arguments, parameters, default values, returns, and annotations supply
+#      a contextual type. -> test_contextual_types
+#   8. Context supplies variadic forms, conventions, parameter kinds, error
+#      types, and `abi(.c)`. -> test_context_supplies
+#   9. An open return type, as in `map`, needs `->`; `filter` needs no
+#      types. -> test_open_result_types
+#  10. Inside a generic function, an untyped lambda takes its types from the
+#      context. -> test_lambdas_in_generic_code
+#  11. A lambda can declare type parameters or use `Some[Trait]`; a result
+#      that depends on them is written out. -> test_generic_lambdas
+#  12. Without a capture list, a lambda captures what it uses by `imm`; a
+#      capture list can say `mut`. -> test_captures
+#  13. A thin lambda binds to `comptime` and runs at compile time, passes as
+#      a `thin` parameter, goes in a field, returns from a function, and uses
+#      `abi(.c)`; a struct's `comptime` lambda uses the struct's parameters.
+#      -> test_thin_lambdas
+#  14. A parametric lambda can be thin; once bound, it converts to a plain
+#      `thin` type. -> test_parametric_thin_lambda
+#  15. A capturing lambda passes to a type parameter bounded by a function
+#      type. -> test_capturing_lambda_bounds
+#  16. A lambda can contain another lambda and can be called in place.
+#      -> test_nested_and_in_place
+#  17. A `raises` lambda raises by calling a function that raises.
+#      -> test_raising_lambda
+#
+# Not tested (each is a compile error, so there's no runtime behavior to
+# assert; each was confirmed against the compiler on the build above):
+#   - effects after an unparenthesized argument list
+#   - an untyped lambda with no contextual type, including one called in place
+#   - an argument count that doesn't match the context
+#   - a fully typed lambda without `abi(.c)` assigned to an `abi(.c)` type
+#   - an explicit `-> None` with a body that produces a value
+#   - `map` with an untyped result
+#   - a generic lambda whose result depends on its own type parameter, with
+#     no `->`
+#   - mutation through an implicit `imm` capture
+#   - an outer value used under `{}` or in a `thin` context
+#   - `{imm}` with no names making a lambda non-thin
+#   - a capturing lambda bound to `comptime` or passed as a `thin` type
+#   - `thin` in a lambda signature; a statement such as `raise` in the body
+#
+# Headings with no banner: Inference edge cases (every claim is a compile
+# error listed above), Nested `def` versus `lambda` (a summary table; its
+# rows are tested here and in the closure-declarations suite), and Errors.
+from std.testing import assert_equal
 
-# --- Helpers used across the thin-pointer and parameter tests ---
-
-
-def apply_thin(f: def(x: Int) thin -> Int, arg: Int) -> Int:
-    return f(arg)
-
-
-def apply_raising(f: def(x: Int) raises thin -> Int, arg: Int) raises -> Int:
-    return f(arg)
-
-
-def call_with[f: def(x: Int) thin -> Int]() -> Int:
-    return f(10)
-
-
-def call_with_default[
-    f: def(x: Int) thin -> Int = lambda (x: Int) -> Int: x + 5
-]() -> Int:
-    return f(10)
-
-
-def make_adder() -> def(x: Int) thin -> Int:
-    return lambda (x: Int) -> Int: x + 10
-
-
-def with_default_arg(
-    x: Int, cb: def(x: Int) thin -> Int = lambda (x: Int) -> Int: x + 1
-) -> Int:
-    return cb(x)
-
-
-def take_two(*fs: def(x: Int) thin -> Int) -> Int:
-    return fs[0](1) + fs[1](1)
-
-
-def total_as_ints[T: Intable & Copyable](args: List[T]) -> Int:
-    var to_int: def(v: T) thin -> Int = lambda (v: T) -> Int: Int(v)
-    var total = 0
-    for ref a in args:
-        total += to_int(a)
-    return total
-
-
-# `T` is inferred from the lambda passed for `f`, so both a thin lambda
-# and a lambda closure bind here.
-def call_inferred[T: def(x: Int) -> Int, //](f: T, arg: Int) -> Int:
-    return f(arg)
-
-
-# `R` appears only inside the function-trait bound on `F`, so it is solved
-# from the lambda's return type.
-def call_for_result[R: AnyType, F: def(x: Int) -> R, //](f: F, arg: Int) -> R:
-    return f(arg)
+# --- Lambda expressions ---
 
 
-# --- Syntax: the fully explicit form ---
+def area(measure: Some[def(Int, Int) -> Int]) -> Int:
+    return measure(4, 5)
 
 
-def test_explicit_form() raises:
-    var f = lambda (x: Int) {} -> Int: x + 1
-    assert_equal(f(4), 5)
+def test_fully_typed() raises:
+    var next_count = lambda (count: Int) -> Int: count + 1
+    assert_equal(next_count(41), 42)
 
 
-def test_conventions() raises:
-    var read_arg = lambda (x: Int) {} -> Int: x + 1
-    # AKA: var read_arg = lambda (imm x: Int) {} -> Int: x + 1
-    var own_arg = lambda (var x: Int) {} -> Int: x + 1
-    var mut_arg = lambda (mut x: Int) {}: x.__iadd__(1)
-
-    var list: List[Int] = [1, 2, 3]
-    mut_arg(list[0])
-    assert_equal(list, [2, 2, 3])
-    assert_equal(read_arg(1), 2)
-    assert_equal(own_arg(1), 2)
+def test_untyped_with_context() raises:
+    assert_equal(area(lambda width, height: width * height), 20)
 
 
-def test_parameterized() raises:
-    var inc = lambda [T: Intable](x: T) -> Int: Int(x) + 1
-    assert_equal(inc[Float64](3.5), 4)
-    assert_equal(inc[Int](3), 4)
-    assert_equal(inc(3.5), 4)
+# --- Syntax ---
 
 
-def test_concrete() raises:
-    var hello = lambda (x: String) {} -> String: "Hello, " + x
-    assert_equal(hello("World"), "Hello, World")
-    assert_equal(hello("Mojo"), "Hello, Mojo")
+def apply_one(step: Some[def(Int) -> Int]) -> Int:
+    return step(20)
 
 
 def test_no_arguments() raises:
-    var no_args = lambda -> Int: 42
-    assert_equal(no_args(), 42)
+    var answer = lambda: 42
+    assert_equal(answer(), 42)
 
 
-def test_base_capture() raises:
-    var z = 10
-    var f = lambda (x: Int) -> Int: x + z  # `z` is captured
-    assert_equal(f(5), 15)
+def test_unparenthesized_arguments() raises:
+    var offset = 1
+    assert_equal(apply_one(lambda reading: reading + 1), 21)  # ends at :
+    assert_equal(apply_one(lambda reading -> Int: reading * 2), 40)  # at ->
+    assert_equal(apply_one(lambda reading {imm offset}: reading + offset), 21)
+    assert_equal(apply_one(lambda reading,: reading + 2), 22)  # trailing comma
 
 
-def test_mut_capture() raises:
-    var list: List[Int] = [1, 2, 3]
-    var f = lambda (x: Int) {mut list}: list.append(x)
-    f(10)
-    assert_equal(list, [1, 2, 3, 10])
+# --- Type inference ---
 
 
-def test_parameter_capture() raises:
-    # N is lambda-owned, bound at each call
-    var f = lambda [N: Int](x: Int) {} -> Int: x + N
-    assert_equal(f[5](3), 8)
+def test_result_from_body() raises:
+    var double = lambda (reading: Int): reading * 2
+    var doubled: Int = double(21)
+    assert_equal(doubled, 42)
 
 
-def test_thin_parameter_enclosing_scope() raises:
-    assert_equal(total_as_ints([1.5, 2.5, 3.9]), 6)
-
-
-# --- Elision: the capture list may be omitted ---
-
-
-def test_elided_capture_list() raises:
-    var f = lambda (x: Int) -> Int: x * 2
-    assert_equal(f(4), 8)
-
-
-# --- Elision: an omitted return type defaults to `None` ---
-
-
-def test_elided_return_type() raises:
-    var list: List[Int] = [1]
-    var push = lambda (x: Int) {mut list}: list.append(x)
-    push(2)
-    push(3)
-    assert_equal(len(list), 3)
-    assert_equal(list[2], 3)
-
-
-# --- Elision: the bare form takes no arguments ---
-
-
-def test_bare_lambda() raises:
-    var count = 0
-    var bump = lambda {mut count}: count.__iadd__(1)
-    bump()
-    bump()
-    assert_equal(count, 2)
-
-
-# --- Captures: an omitted capture list captures free variables by `imm` ---
-
-
-def test_omitted_capture_list_is_imm() raises:
-    var z = 3
-    var f = lambda (x: Int) -> Int: x + z
-    assert_equal(f(1), 4)
-    # An `imm` capture holds a reference, so the lambda observes the
-    # current value at each call, not a snapshot.
-    z = 30
-    assert_equal(f(1), 31)
-
-
-# --- Captures: a named capture ---
-
-
-def test_named_capture() raises:
-    var z = 3
-    var f = lambda (x: Int) {imm z} -> Int: x + z
-    assert_equal(f(1), 4)
-
-
-# --- Captures: a `mut` capture-all mutates the outer value ---
-
-
-def test_mut_capture_all() raises:
-    var total = 0
-    var add = lambda (x: Int) {mut}: total.__iadd__(x)
-    add(5)
-    add(7)
-    assert_equal(total, 12)
-
-
-# --- Captures: a `var` capture takes an owned copy (a snapshot) ---
-
-
-def test_var_capture_snapshot() raises:
-    var z = 3
-    var f = lambda (x: Int) {var z} -> Int: x + z
-    assert_equal(f(1), 4)
-    z = 30
-    assert_equal(z, 30)
-    # The copy was taken when the lambda was created.
-    assert_equal(f(1), 4)
-
-
-# --- Captures: mixed conventions in one list ---
-
-
-def test_mixed_conventions() raises:
-    var counts: List = [0]
-    var step = 2
-    var bump = lambda (x: Int) {mut counts, imm step}: counts.append(x + step)
-    bump(1)
-    assert_equal(len(counts), 2)
-    assert_equal(counts[1], 3)
-
-
-# --- Compile-time: a thin lambda binds to a `comptime` ---
-
-comptime INC = lambda (x: Int) -> Int: x + 1
-
-
-struct Ops:
-    comptime inc = lambda (x: Int) {} -> Int: x + 1
-
-
-def test_comptime_bind() raises:
-    comptime local_inc = lambda (x: Int) {} -> Int: x + 1
-    assert_equal(local_inc(1), 2)
-    assert_equal(INC(1), 2)
-    assert_equal(Ops.inc(3), 4)
-
-
-# --- Compile-time: applying a lambda at comptime folds the result ---
-
-
-def test_comptime_apply() raises:
-    comptime whole = (lambda (x: Int) {} -> Int: x * 2)(21)
-    assert_equal(whole, 42)
-
-
-# --- Compile-time: a comptime lambda is one promoted function ---
-
-
-def test_comptime_reference() raises:
-    comptime dbl = lambda (x: Int) {} -> Int: x * 2
-    comptime compose = lambda (x: Int) {} -> Int: dbl(x) + 1
-    assert_equal(compose(4), 9)
-
-
-# --- Compile-time: an enclosing parameter folds in and keeps the lambda thin ---
-
-comptime ADD_GEN[N: Int] = lambda (x: Int) {} -> Int: x + N
-comptime ADD_LAM = lambda [N: Int](x: Int) {} -> Int: x + N
-
-
-def add_local[N: Int](v: Int) -> Int:
-    comptime f = lambda (x: Int) {} -> Int: x + N
-    return f(v)
-
-
-def test_comptime_parameters() raises:
-    assert_equal(ADD_GEN[7](3), 10)
-    assert_equal(ADD_LAM[7](3), 10)
-    assert_equal(add_local[7](3), 10)
-
-
-# --- Compile-time: a thin lambda binds to a `thin` function-typed parameter ---
-
-
-def call_with_enclosing[N: Int]() -> Int:
-    return call_with[lambda (x: Int) {} -> Int: x + N]()
-
-
-def test_thin_fn_typed_parameter() raises:
-    assert_equal(call_with[lambda (x: Int) {} -> Int: x * 2](), 20)
-    # The capture list may be elided and the lambda is still thin.
-    assert_equal(call_with[lambda (x: Int) -> Int: x * 4](), 40)
-    assert_equal(call_with_default(), 15)
-    assert_equal(call_with_enclosing[7](), 17)
-
-
-# --- Compile-time: the parameter can be on a struct, including its default ---
-
-
-struct Scaled[f: def(x: Int) thin -> Int = lambda (x: Int) {} -> Int: x * 3]:
-    var v: Int
-
-    def __init__(out self, arg: Int):
-        self.v = Self.f(arg)
-
-
-def test_struct_fn_parameter() raises:
-    assert_equal(Scaled[lambda (x: Int) {} -> Int: x + 1](4).v, 5)
-    assert_equal(Scaled(4).v, 12)
-
-
-# --- Runtime: a thin lambda works as a `thin` function pointer ---
-
-
-struct Holder:
-    var cb: def(x: Int) thin -> Int
-
-    def __init__(out self):
-        self.cb = lambda (x: Int) -> Int: x * 2
-
-
-def thin_with_enclosing_param[N: Int]() -> Int:
-    var f: def(x: Int) thin -> Int = lambda (x: Int) -> Int: x + N
-    return f(1)
-
-
-struct SelfParamDecay[P: Int]:
-    var v: Int
-
-    def __init__(out self):
-        var f: def(x: Int) thin -> Int = lambda (x: Int) -> Int: x + Self.P
-        self.v = f(1)
-
-
-def test_thin_pointer_typed_var() raises:
-    var t: def(x: Int) thin -> Int = lambda (x: Int) -> Int: x + 1
-    assert_equal(t(1), 2)
-    # The variable holds a function value, so it is rebindable.
-    t = lambda (x: Int) -> Int: x * 3
-    assert_equal(t(2), 6)
-    # An explicit `{}` is thin too, and works the same way.
-    t = lambda (x: Int) {} -> Int: x + 7
-    assert_equal(t(2), 9)
-
-
-def test_thin_pointer_untyped_var() raises:
-    var u = lambda (x: Int) -> Int: x + 100
-    assert_equal(u(1), 101)
-    u = lambda (x: Int) -> Int: x + 1000
-    assert_equal(u(1), 1001)
-
-
-def test_thin_pointer_return_value() raises:
-    assert_equal(make_adder()(5), 15)
-
-
-def test_thin_pointer_argument() raises:
-    assert_equal(apply_thin(lambda (x: Int) -> Int: x - 1, 4), 3)
-
-
-def test_thin_pointer_default_argument() raises:
-    assert_equal(with_default_arg(4), 5)
-    assert_equal(with_default_arg(4, lambda (x: Int) -> Int: x * 10), 40)
-
-
-def test_thin_pointer_struct_field() raises:
-    var h = Holder()
-    assert_equal(h.cb(3), 6)
-    h.cb = lambda (x: Int) -> Int: x + 30
-    assert_equal(h.cb(3), 33)
-
-
-def test_thin_pointer_enclosing_parameter() raises:
-    assert_equal(thin_with_enclosing_param[5](), 6)
-    assert_equal(SelfParamDecay[7]().v, 8)
-
-
-def test_thin_pointer_variadic_pack() raises:
+def test_inference_forms() raises:
     assert_equal(
-        take_two(lambda (x: Int) -> Int: x + 1, lambda (x: Int) -> Int: x * 2),
-        4,
+        area(lambda (width: Int, height: Int) -> Int: width * height), 20
+    )
+    assert_equal(area(lambda (width: Int, height): width * height), 20)
+    assert_equal(area(lambda (width, height): width * height), 20)
+    assert_equal(area(lambda width, height: width * height), 20)
+    assert_equal(apply_one(lambda width -> Int: width * 2), 40)
+
+
+# --- Contextual types ---
+
+
+def apply_thin[step: def(Int) thin -> Int]() -> Int:
+    return step(41)
+
+
+def combine[
+    F: def(Int, Int) -> Int, //
+](value: Int, merge: F = lambda left, right: left + right) -> Int:
+    return merge(value, value)
+
+
+def pick(negate: Bool) -> def(Int) thin -> Int:
+    if negate:
+        return lambda value: -value
+    return lambda value: value
+
+
+def test_contextual_types() raises:
+    assert_equal(area(lambda width, height: width * height), 20)
+    assert_equal(apply_thin[lambda count: count + 1](), 42)
+    assert_equal(combine(4), 8)
+    assert_equal(combine(4, lambda left, right: left * right), 16)
+    assert_equal(pick(True)(5), -5)
+    assert_equal(pick(False)(5), 5)
+
+    var halve: def(Int) thin -> Float64 = lambda total: Float64(total) / 2
+    assert_equal(halve(3), 1.5)
+
+
+# --- What context supplies ---
+
+
+def run_all(step: Some[def(*x: Int) -> Int]) -> Int:
+    return step(120, 45, 300)
+
+
+def exclaim(step: Some[def(var x: String) -> String]) -> String:
+    return step("ready")
+
+
+def count_fields(step: Some[def[*Ts: AnyType](*x: *Ts) -> Int]) -> Int:
+    return step("shoulder", 1.57, 5500)
+
+
+def checked(count: Int) raises -> Int:
+    if count < 0:
+        raise Error("negative count")
+    return count
+
+
+def run_checked[
+    E: AnyType
+](step: Some[def(Int) raises E -> Int]) raises E -> Int:
+    return step(2)
+
+
+def test_context_supplies() raises:
+    assert_equal(run_all(lambda (*readings): len(readings)), 3)
+    assert_equal(exclaim(lambda (var name): name + "!"), "ready!")
+    assert_equal(count_fields(lambda [*Ts](*fields): fields.__len__()), 3)
+    assert_equal(run_checked(lambda (count) raises: checked(count)), 2)
+    assert_equal(run_checked(lambda count: count * 3), 6)
+
+    var c_add: def(Int32, Int32) thin abi(.c) -> Int32 = lambda lhs, rhs: (
+        lhs + rhs
+    )
+    assert_equal(c_add(40, 2), 42)
+
+
+# --- Open return types ---
+
+
+def test_open_result_types() raises:
+    var sides: List[Int] = [1, 2, 3, 4]
+    assert_equal(
+        List(map(sides, lambda side -> Int: side * side)), [1, 4, 9, 16]
+    )
+
+    var readings: List[Int] = [5500, -1, 5480, -1]
+    assert_equal(
+        List(filter(readings, lambda reading: reading > 0)), [5500, 5480]
     )
 
 
-# --- Effects: a raising lambda fills a `raises thin` parameter ---
+# --- Generic lambdas ---
+
+# --- Lambdas in generic code ---
+
+
+def sort_descending[T: Comparable & Copyable](mut items: List[T]):
+    sort(items, lambda lhs, rhs: lhs > rhs)
+
+
+def test_lambdas_in_generic_code() raises:
+    var readings: List[Int] = [5480, 5530, 5500]
+    sort_descending(readings)
+    assert_equal(readings, [5530, 5500, 5480])
+
+    var joints: List[String] = ["elbow", "wrist", "shoulder"]
+    sort_descending(joints)
+    assert_equal(joints, ["wrist", "shoulder", "elbow"])
+
+
+# --- Lambdas with their own type parameters ---
+
+
+def test_generic_lambdas() raises:
+    var to_count = lambda (value: Some[Intable]): Int(value) + 1
+    assert_equal(to_count(41), 42)
+    assert_equal(to_count(Float64(2.5)), 3)
+
+    var same = lambda [T: Writable & ImplicitlyCopyable, //](value: T) -> T: (
+        value
+    )
+    assert_equal(same(5500), 5500)
+    assert_equal(same("shoulder"), "shoulder")
+
+
+# --- Captures ---
+
+
+def test_captures() raises:
+    var offset = 10
+    var shift = lambda (reading: Int): reading + offset  # imm capture
+    assert_equal(shift(5), 15)
+
+    var log: List[Int] = [5500]
+    var record = lambda (reading: Int) {mut log}: log.append(reading)
+    record(5480)
+    assert_equal(log, [5500, 5480])
+
+
+# --- Thin lambdas ---
+
+
+@fieldwise_init
+struct Transform(Copyable):
+    var apply: def(Int) thin -> Int
+
+
+struct Grid[columns: Int]:
+    comptime index = lambda (row: Int, column: Int): row * Self.columns + column
+
+
+def test_thin_lambdas() raises:
+    comptime twice = lambda (value: Int): value * 2
+    comptime answer = twice(21)
+    assert_equal(answer, 42)
+
+    assert_equal(apply_thin[lambda (count: Int): count + 1](), 42)
+
+    var scale = Transform(lambda (value: Int): value * 10)
+    assert_equal(scale.apply(4), 40)
+    assert_equal(Grid[4].index(2, 3), 11)
+
+    var c_add = lambda (lhs: Int32, rhs: Int32) abi(.c) -> Int32: lhs + rhs
+    assert_equal(c_add(40, 2), 42)
+
+
+def test_parametric_thin_lambda() raises:
+    comptime round_to = lambda [step: Int](value: Int): value // step * step
+    var to_tens: def(Int) thin -> Int = round_to[10]
+    assert_equal(to_tens(5487), 5480)
+
+
+def scale_all[F: def(Int) -> Int, //](scale: F, value: Int) -> Int:
+    return scale(value)
+
+
+def test_capturing_lambda_bounds() raises:
+    var factor = 3
+    assert_equal(scale_all(lambda reading: reading * factor, 5), 15)
+
+
+# --- Body rules ---
+
+
+def test_nested_and_in_place() raises:
+    assert_equal((lambda (side: Int): side * side)(7), 49)
+
+    var add_after = lambda (base: Int) {}: (
+        lambda (step: Int) {imm base}: step + base
+    )(3)
+    assert_equal(add_after(6), 9)
 
 
 def test_raising_lambda() raises:
-    assert_equal(apply_raising(lambda (x: Int) raises -> Int: x + 1, 2), 3)
-
-
-def checked(x: Int) raises -> Int:
-    if x < 0:
-        raise Error("negative")
-    return x
-
-
-def test_raising_lambda_actually_raises() raises:
-    var f = lambda (x: Int) raises -> Int: checked(x) + 1
-    assert_equal(f(1), 2)
-    with assert_raises(contains="negative"):
-        _ = f(-1)
-
-
-# --- C ABI: a thin lambda fills a C-ABI function pointer ---
-
-
-def test_c_abi_callback() raises:
-    # `abi(.c)` goes on the lambda; the variable's type is inferred.
-    var fp = lambda (a: Int32, b: Int32) abi(.c) -> Int32: a + b
-    assert_equal(fp(1, 2), 3)
-
-    # With explicit typing, the annotation must carry `abi(.c)` as well.
-    var typed: def(Int32, Int32) thin abi(.c) -> Int32 = (
-        lambda (a: Int32, b: Int32) abi(.c) -> Int32: a * b
-    )
-    assert_equal(typed(3, 4), 12)
-
-
-# --- Parameters: a lambda can declare its own compile-time parameters ---
-
-
-def test_parametric_lambda() raises:
-    var pf = lambda [N: Int](x: Int) {} -> Int: x + N
-    assert_equal(pf[5](3), 8)
-    assert_equal(pf[10](3), 13)
-
-
-def test_parametric_lambda_nested() raises:
-    var pn = lambda [N: Int](x: Int) {} -> Int: (
-        lambda (y: Int) {} -> Int: y + N
-    )(x)
-    assert_equal(pn[10](3), 13)
-
-
-# --- Arguments: variadic forms ---
-
-
-def test_variadic_args() raises:
-    var va = lambda (*args: Int) {} -> Int: len(args)
-    assert_equal(va(10, 20, 30), 3)
-
-
-def test_variadic_kwargs() raises:
-    var kw = lambda (var **kwargs: Int) {} -> Int: len(kwargs)
-    assert_equal(kw(a=1, b=2), 2)
-
-
-def test_variadic_both() raises:
-    var both = lambda (*args: Int, var **kwargs: Int) {} -> Int: len(
-        args
-    ) + len(kwargs)
-    assert_equal(both(1, 2, a=3), 3)
-
-
-def test_variadic_thin_pointer() raises:
-    var vd: def(*args: Int) thin -> Int = lambda (*args: Int) -> Int: len(args)
-    assert_equal(vd(1, 2, 3), 3)
-
-
-# --- Arguments: argument conventions ---
-
-
-def test_argument_conventions() raises:
-    var imm_arg = lambda (imm x: Int) {} -> Int: x + 1
-    assert_equal(imm_arg(1), 2)
-    var var_arg = lambda (var x: Int) {} -> Int: x + 1
-    assert_equal(var_arg(1), 2)
-    var mut_arg = lambda (mut x: Int) {}: x.__iadd__(1)
-    var v = 1
-    mut_arg(v)
-    assert_equal(v, 2)
-
-
-# --- Nesting: a lambda body can contain another lambda ---
-
-
-def test_nested_lambda() raises:
-    var f = lambda (x: Int) {} -> Int: (lambda (y: Int) {imm x} -> Int: y + x)(
-        3
-    )
-    assert_equal(f(6), 9)
-
-
-# --- Inference: a lambda binds an inferred function-typed parameter ---
-
-
-def test_inferred_parameter_type() raises:
-    assert_equal(call_inferred(lambda (x: Int) {} -> Int: x + 1, 4), 5)
-    var z = 10
-    # Inference works for a lambda closure too.
-    assert_equal(call_inferred(lambda (x: Int) {mut} -> Int: x + z, 5), 15)
-    assert_equal(call_for_result(lambda (x: Int) {} -> Int: x * 2, 6), 12)
+    var check = lambda (count: Int) raises -> Int: checked(count)
+    assert_equal(check(2), 2)
+    var message = String()
+    try:
+        _ = check(-1)
+    except e:
+        message = String(e)
+    assert_equal(message, "negative count")
 
 
 def main() raises:
-    test_explicit_form()
-    test_conventions()
-    test_parameterized()
+    test_fully_typed()
+    test_untyped_with_context()
     test_no_arguments()
-    test_concrete()
-    test_base_capture()
-    test_mut_capture()
-    test_parameter_capture()
-    test_thin_parameter_enclosing_scope()
-    test_elided_capture_list()
-    test_elided_return_type()
-    test_bare_lambda()
-    test_omitted_capture_list_is_imm()
-    test_named_capture()
-    test_mut_capture_all()
-    test_var_capture_snapshot()
-    test_mixed_conventions()
-    test_comptime_bind()
-    test_comptime_apply()
-    test_comptime_reference()
-    test_comptime_parameters()
-    test_thin_fn_typed_parameter()
-    test_struct_fn_parameter()
-    test_thin_pointer_typed_var()
-    test_thin_pointer_untyped_var()
-    test_thin_pointer_return_value()
-    test_thin_pointer_argument()
-    test_thin_pointer_default_argument()
-    test_thin_pointer_struct_field()
-    test_thin_pointer_enclosing_parameter()
-    test_thin_pointer_variadic_pack()
-    test_c_abi_callback()
+    test_unparenthesized_arguments()
+    test_result_from_body()
+    test_inference_forms()
+    test_contextual_types()
+    test_context_supplies()
+    test_open_result_types()
+    test_lambdas_in_generic_code()
+    test_generic_lambdas()
+    test_captures()
+    test_thin_lambdas()
+    test_parametric_thin_lambda()
+    test_capturing_lambda_bounds()
+    test_nested_and_in_place()
     test_raising_lambda()
-    test_raising_lambda_actually_raises()
-    test_parametric_lambda()
-    test_parametric_lambda_nested()
-    test_variadic_args()
-    test_variadic_kwargs()
-    test_variadic_both()
-    test_variadic_thin_pointer()
-    test_argument_conventions()
-    test_nested_lambda()
-    test_inferred_parameter_type()

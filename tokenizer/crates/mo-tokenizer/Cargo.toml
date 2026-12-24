@@ -1,0 +1,12 @@
+[package]
+name = "mo-tokenizer"
+version.workspace = true
+edition.workspace = true
+license-file = "../../../Licenses/MAX_LICENSE"
+
+[[bin]]
+name = "mo_tokenizer"
+path = "src/main.rs"
+
+[dependencies]
+tokenizer-core = { workspace = true }

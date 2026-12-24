@@ -221,14 +221,14 @@ public:
   LogicalResult matchSingleEltStruct(TypedAttr actual, TypedAttr expected);
 
   /// When matching parameters, we sometimes try different options.  This object
-  /// gives us a scoped way to revert() a series of matches that didn't work
-  /// out - making sure to remove any bindings that were tentatively inferred.
-  struct FailableScope {
-    FailableScope(ParamMatcher &matcher);
-    FailableScope(const FailableScope &other) = default;
+  /// gives us a scoped way to revert() a series of matches, failed or not,
+  /// making sure to remove any bindings that were tentatively inferred.
+  struct InvertibleScope {
+    InvertibleScope(ParamMatcher &matcher);
+    InvertibleScope(const InvertibleScope &other) = default;
 
-    /// This reverts the error code and any matches that were formed between the
-    /// creation of the FailableScope and its call.
+    /// Removes the bindings inferred since this scope was created, restores
+    /// the implicit conversion count, and clears the failure reason, if any.
     void revert();
 
     /// Save the current state of the matcher in an error state so we can

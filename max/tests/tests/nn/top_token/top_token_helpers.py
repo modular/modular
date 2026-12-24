@@ -19,7 +19,7 @@ import numpy.typing as npt
 from max.driver import Buffer
 from max.engine import Model
 from max.graph import Graph, TensorType
-from max.nn._graph_ops import top_token_logit, top_token_pieces
+from max.nn._graph_ops import top_token_logit
 
 
 def run_model(
@@ -49,19 +49,4 @@ def logit_graph(input_type: TensorType) -> Graph:
     """
     with Graph("top_token_logit", input_types=[input_type]) as graph:
         graph.output(top_token_logit(graph.inputs[0].tensor))
-    return graph
-
-
-def pieces_graph(input_type: TensorType, start: int) -> Graph:
-    """Builds the per-row shard reduction graph.
-
-    Args:
-        input_type: The shape, device and dtype of the input rows.
-        start: The shard's global vocabulary offset.
-
-    Returns:
-        A graph returning each maximum, global index and excluded mass.
-    """
-    with Graph("top_token_pieces", input_types=[input_type]) as graph:
-        graph.output(top_token_pieces(graph.inputs[0].tensor, start))
     return graph

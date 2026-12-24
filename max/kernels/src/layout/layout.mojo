@@ -44,6 +44,7 @@ from layout.layout import Layout, TensorLayout, row_major, col_major
 
 import std.sys
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.builtin.variadics import _MLIR
 from std.math.uutils import udivmod_unchecked
 from std.memory import MutOpaquePointer
 
@@ -58,12 +59,34 @@ from layout.coord import (
     _IntToComptimeInt,
     _CoordToDynamic,
     _NestedDynamicCoord,
-    _Divide,
-    _Multiply,
-    _MultiplyByScalar,
+    _unflatten,
+    _MapLeaves,
     _Flattened,
     _is_not_tuple_predicate,
 )
+
+
+@inline(.nodebug)
+def _as_coord[T: CoordLike](c: T) -> Coord[*T.ParamListType]:
+    """Returns a tuple as itself and a scalar as a one-element tuple."""
+    comptime if T.is_tuple:
+        return c.tuple()
+    else:
+        return rebind[Coord[*T.ParamListType]](Coord(c))
+
+
+def _leaves_to_dynamic[
+    dtype: DType
+](c: Coord) -> Coord[*_NestedDynamicCoord[dtype, *c.Ts]]:
+    """Converts every leaf of `c` to `Scalar[dtype]`, keeping the nesting."""
+    var leaves = c.copy().flatten()
+    comptime FlatTypes = _CoordToDynamic[dtype, type_of(leaves).Ts]
+    var flat = Coord[*FlatTypes]()
+
+    comptime for i in range(FlatTypes.length):
+        flat[i] = rebind[FlatTypes[i]](Scalar[dtype](leaves[i].value()))
+
+    return _unflatten[_NestedDynamicCoord[dtype, *c.Ts]](flat)
 
 
 @inline(.nodebug)
@@ -96,7 +119,9 @@ def _mod_by_shape[ShapeType: CoordLike](val: Int, shape_val: Int) -> Int:
         return r
 
 
-trait TensorLayout(DevicePassable, TrivialRegisterPassable):
+trait TensorLayout(
+    Deinitable, DevicePassable, ImplicitlyCopyable, RegisterPassable
+):
     """Trait defining the interface for mixed compile-time/runtime layouts.
 
     Implementors map logical multi-dimensional coordinates to linear memory
@@ -334,8 +359,8 @@ struct Layout[
     Defaultable,
     DevicePassable,
     ImplicitlyCopyable,
+    RegisterPassable,
     TensorLayout,
-    TrivialRegisterPassable,
     Writable,
 ):
     """A layout that supports mixed compile-time and runtime dimensions.
@@ -428,18 +453,27 @@ struct Layout[
         TileShape: The tile's extent along each mode.
     """
 
+    comptime ModeLayout[i: Int] = Layout[
+        Self.shape_types[i].ParamListType, Self.stride_types[i].ParamListType
+    ]
+    """The layout of mode `i` on its own, as `get[i]` returns it.
+
+    Parameters:
+        i: The mode.
+    """
+
     comptime _TransposedLayout: TensorLayout = Layout[
-        shape_types=Self.shape_types.reverse(),
-        stride_types=Self.stride_types.reverse(),
+        shape_types=Self.shape_types.Reverse(),
+        stride_types=Self.stride_types.Reverse(),
     ]
     """The layout returned by `transpose`: shape and stride reversed."""
 
     comptime _DynamicLayout[dtype: DType]: TensorLayout = Layout[
-        shape_types=_CoordToDynamic[dtype, Self.shape_types],
-        stride_types=_CoordToDynamic[dtype, Self.stride_types],
+        shape_types=_NestedDynamicCoord[dtype, *Self.shape_types],
+        stride_types=_NestedDynamicCoord[dtype, *Self.stride_types],
     ]
-    """The layout returned by `make_dynamic[dtype]`, with every dimension as
-    a runtime `Scalar[dtype]`.
+    """The layout returned by `make_dynamic[dtype]`, with every leaf as a
+    runtime `Scalar[dtype]` and the nesting kept.
 
     Parameters:
         dtype: The data type for the resulting `Scalar` values.
@@ -570,47 +604,23 @@ struct Layout[
             - layout.idx2crd(5) returns (1, 1).
             - layout.idx2crd(11) returns (2, 3).
         """
-        comptime ResultType = Coord[
-            *_NestedDynamicCoord[out_dtype, *Self.shape_types]
-        ]
-        var result = ResultType()
-        var shape_t = self._shape.tuple()
-        var stride_t = self._stride.tuple()
+        comptime FlatTypes = _CoordToDynamic[out_dtype, Self._flat_shape_types]
+        var flat_shape = self._shape.flatten()
+        var flat_stride = self._stride.flatten()
+        var flat = Coord[*FlatTypes]()
 
-        comptime for i in range(Self.rank):
-            comptime if Self.shape_types[i].is_tuple:
-                # Nested dimension: compute sub-coordinates.
-                comptime sub_rank = Self.shape_types[i].__len__()
-                comptime SubResultType = DynamicCoord[out_dtype, sub_rank]
-                var sub_result = SubResultType()
-                var sub_shape = shape_t[i].tuple()
-                var sub_stride = stride_t[i].tuple()
-                comptime for j in range(sub_rank):
-                    var divided = _divide_by_stride[
-                        Self.stride_types[i].ParamListType[j]
-                    ](idx, Int(sub_stride[j]))
-                    var coord_val = _mod_by_shape[
-                        Self.shape_types[i].ParamListType[j]
-                    ](divided, Int(sub_shape[j]))
-                    Pointer(to=sub_result[j]).write(
-                        rebind[SubResultType.Ts[j]](
-                            Scalar[out_dtype](coord_val)
-                        )
-                    )
-                Pointer(to=result[i]).write(
-                    rebind[ResultType.Ts[i]](sub_result)
-                )
-            else:
-                var divided = _divide_by_stride[Self.stride_types[i]](
-                    idx, Int(stride_t[i])
-                )
-                var coord_val = _mod_by_shape[Self.shape_types[i]](
-                    divided, Int(shape_t[i])
-                )
-                Pointer(to=result[i]).write(
-                    rebind[ResultType.Ts[i]](Scalar[out_dtype](coord_val))
-                )
-        return result
+        comptime for i in range(Self.flat_rank):
+            var divided = _divide_by_stride[Self._flat_stride_types[i]](
+                idx, Int(flat_stride[i])
+            )
+            var coord_val = _mod_by_shape[Self._flat_shape_types[i]](
+                divided, Int(flat_shape[i])
+            )
+            flat[i] = rebind[FlatTypes[i]](Scalar[out_dtype](coord_val))
+
+        return _unflatten[_NestedDynamicCoord[out_dtype, *Self.shape_types]](
+            flat
+        )
 
     @inline(.nodebug)
     def product(self) -> Int:
@@ -655,7 +665,7 @@ struct Layout[
     @inline(.nodebug)
     def reverse(
         self,
-    ) -> Layout[Self.shape_types.reverse(), Self.stride_types.reverse(),]:
+    ) -> Layout[Self.shape_types.Reverse(), Self.stride_types.Reverse(),]:
         """Reverse the order of dimensions in the layout.
 
         Turns row-major into column-major ordering where the stride-1
@@ -689,6 +699,21 @@ struct Layout[
         return self.reverse()
 
     @inline(.nodebug)
+    def get[i: Int](self) -> Self.ModeLayout[i]:
+        """Returns mode `i` as a layout of its own: a nested mode's elements
+        become its modes, and a scalar mode becomes a rank-1 layout.
+
+        For example, mode 1 of `zipped_divide`'s result is the grid of tiles.
+
+        Parameters:
+            i: The mode.
+
+        Returns:
+            The mode's shape and stride as a layout.
+        """
+        return {_as_coord(self._shape[i]), _as_coord(self._stride[i])}
+
+    @inline(.nodebug)
     def make_dynamic[dtype: DType](self) -> Self._DynamicLayout[dtype]:
         """Convert all elements in shape and stride to Scalar[dtype].
 
@@ -696,8 +721,8 @@ struct Layout[
             dtype: The data type for the resulting Scalar values.
 
         Returns:
-            A new Layout where all elements in shape and stride are
-            converted to Scalar[dtype].
+            A new Layout with the same nesting, where every leaf of shape
+            and stride is converted to Scalar[dtype].
 
         Examples:
             ```mojo
@@ -708,8 +733,8 @@ struct Layout[
             ```
         """
         return Layout(
-            self._shape.make_dynamic[dtype](),
-            self._stride.make_dynamic[dtype](),
+            _leaves_to_dynamic[dtype](self._shape),
+            _leaves_to_dynamic[dtype](self._stride),
         )
 
     @inline(.nodebug)
@@ -811,126 +836,70 @@ comptime _UnwrapSingleTuple[*element_types: CoordLike] = TypeList[
 
 
 # ===-------------------------------------------------------------------=== #
-# Nested-shape support for `_RowMajor` / `_ColMajor` (CuTe `local_tile`).
+# Re-nesting a flat list of leaves.
 #
-# Strides over a nested shape `((a, b), (c, d))` = strides over the
-# flattened shape `(a, b, c, d)`, re-nested to mirror the original. The
-# helpers below splice the flat-strides list back into the nested shape.
-# Depth-1 only; the in-tree kernel suite never goes deeper.
+# Many layout ops are simplest on the flattened shape and stride: row- and
+# col-major strides over `((a, b), (c, d))` are the strides over `(a, b, c,
+# d)`, and `upcast` acts on each leaf. `_Renest` puts such a flat result back
+# into the original nesting with a `#kgen.type_tree.rec` over the shape tree, at
+# any depth. A leaf does not know its flat offset when the fold reaches it,
+# so each node folds to a generator that takes the offset of its first leaf.
+# `_unflatten` does the same for runtime values.
 # ===-------------------------------------------------------------------=== #
 
 
-comptime _ElementFlatRank[T: CoordLike] = (
-    _Flattened[*T.ParamListType].length if T.is_tuple else 1
-)
-"""Number of leaf dims contributed by one (possibly nested) `CoordLike`."""
+comptime _LeafAtOffset = __generator_type[base: Int] CoordLike
+"""The re-nested type of a subtree whose first leaf is flat leaf `base`."""
 
 
-comptime _CumulativeFlatRankReducer[
-    upto: Int,
-    Prev: Int,
-    Element: CoordLike,
-    list_idx: Int,
-] = Prev + _ElementFlatRank[Element] if list_idx < upto else Prev
-
-
-comptime _CumulativeFlatRankAt[
-    ShapeTL: TypeList[Trait=CoordLike, ...],
-    upto: Int,
-] = ShapeTL.reduce_idx[
-    0,
-    _CumulativeFlatRankReducer[upto, ...],
+comptime _RenestChild[
+    kids: _MLIR.KGENParamListType[_LeafAtOffset],
+    Children: TypeList[Trait=CoordLike, ...],
+    base: Int,
+    idx: Int,
+]: CoordLike = ParameterList[kids].__getitem_param__[idx][
+    base + _Flattened[*Children.Slice[0, idx]()].length
 ]
-"""Flat-leaf offset of outer-mode `upto` in `ShapeTL`."""
 
 
-# Re-nesting tabulators form a chain `Leaf → D1 → D2 → D3` mirroring the
-# `_FlattenOnce → _Flatten2 → _Flattened` doubling: each Dk handles up to
-# `k` levels of nesting under `SubShape[sub_idx]` by delegating to
-# `D(k-1)` in its tuple branch. The outer entry point is `D3` (depth-3
-# nesting at the entry), which is more than any in-tree kernel needs.
-# Mojo comptime aliases cannot self-recurse, hence the layered names.
-
-
-comptime _NestedStrideLeaf[
-    SubShape: TypeList[Trait=CoordLike, ...],
-    FlatStrides: TypeList[Trait=CoordLike, ...],
+comptime _RenestNode[
+    Flat: TypeList[Trait=CoordLike, ...],
+    Shape: CoordLike,
+    kids: _MLIR.KGENParamListType[_LeafAtOffset],
     base: Int,
-    sub_idx: Int,
-]: CoordLike = FlatStrides[base + _CumulativeFlatRankAt[SubShape, upto=sub_idx]]
-"""Scalar-leaf case: pick one entry of `FlatStrides`."""
-
-
-comptime _NestedStrideD1[
-    SubShape: TypeList[Trait=CoordLike, ...],
-    FlatStrides: TypeList[Trait=CoordLike, ...],
-    base: Int,
-    sub_idx: Int,
 ]: CoordLike = Coord[
     *TypeList.Tabulate[
         Trait=CoordLike,
-        SubShape[sub_idx].ParamListType.length,
-        _NestedStrideLeaf[
-            SubShape[sub_idx].ParamListType,
-            FlatStrides,
-            base + _CumulativeFlatRankAt[SubShape, upto=sub_idx],
-            ...,
-        ],
+        ParameterList[kids].length,
+        _RenestChild[kids, Shape.ParamListType, base, _],
     ]()
-] if SubShape[
-    sub_idx
-].is_tuple else _NestedStrideLeaf[
-    SubShape, FlatStrides, base, sub_idx
+] if Shape.is_tuple else Flat[
+    base
 ]
 
 
-comptime _NestedStrideD2[
-    SubShape: TypeList[Trait=CoordLike, ...],
-    FlatStrides: TypeList[Trait=CoordLike, ...],
-    base: Int,
-    sub_idx: Int,
-]: CoordLike = Coord[
-    *TypeList.Tabulate[
-        Trait=CoordLike,
-        SubShape[sub_idx].ParamListType.length,
-        _NestedStrideD1[
-            SubShape[sub_idx].ParamListType,
-            FlatStrides,
-            base + _CumulativeFlatRankAt[SubShape, upto=sub_idx],
-            ...,
-        ],
-    ]()
-] if SubShape[
-    sub_idx
-].is_tuple else _NestedStrideLeaf[
-    SubShape, FlatStrides, base, sub_idx
-]
+comptime _RenestStep[
+    Flat: TypeList[Trait=CoordLike, ...],
+    Shape: CoordLike,
+    kids: _MLIR.KGENParamListType[_LeafAtOffset],
+]: _LeafAtOffset = _RenestNode[Flat, Shape, kids, ...]
 
 
-comptime _NestedStrideTabulator[
-    SubShape: TypeList[Trait=CoordLike, ...],
-    FlatStrides: TypeList[Trait=CoordLike, ...],
-    base: Int,
-    sub_idx: Int,
-]: CoordLike = Coord[
-    *TypeList.Tabulate[
-        Trait=CoordLike,
-        SubShape[sub_idx].ParamListType.length,
-        _NestedStrideD2[
-            SubShape[sub_idx].ParamListType,
-            FlatStrides,
-            base + _CumulativeFlatRankAt[SubShape, upto=sub_idx],
-            ...,
-        ],
-    ]()
-] if SubShape[
-    sub_idx
-].is_tuple else _NestedStrideLeaf[
-    SubShape, FlatStrides, base, sub_idx
-]
-"""Entry point: stride type for `sub_idx`-th element of `SubShape`
-rooted at flat offset `base`. Handles up to depth-3 nesting under
-`SubShape[sub_idx]` (four total levels including the entry's outer)."""
+comptime _Renest[
+    Flat: TypeList[Trait=CoordLike, ...], *shape_types: CoordLike
+] = TypeList[
+    __mlir_attr[
+        `#kgen.type_tree.rec<`,
+        CoordLike,
+        `, `,
+        _RenestStep[Flat, ...],
+        `, `,
+        Coord[*shape_types],
+        `> : `,
+        _LeafAtOffset,
+    ][0]._ParamListType
+]()
+"""The `Flat` leaves, in order, nested like `shape_types`."""
 
 
 comptime _RowMajorMapperIdx[
@@ -974,26 +943,19 @@ comptime _AnyTuple[*element_types: CoordLike] = (
 
 comptime _RowMajor[*element_types: CoordLike] = TypeList[
     _UnwrapSingleTuple[*element_types]
-    .reverse()
+    .Reverse()
     .reduce_idx[
         TypeList.Of[Trait=CoordLike]().values,
-        _RowMajorMapperIdx[_UnwrapSingleTuple[*element_types].reverse(), ...],
+        _RowMajorMapperIdx[_UnwrapSingleTuple[*element_types].Reverse(), ...],
     ]
 ]()
 """Row-major (C-order) strides for a flat shape variadic. For nested
 shapes use `_RowMajorNested`."""
 
 
-comptime _RowMajorNested[*element_types: CoordLike] = TypeList.Tabulate[
-    Trait=CoordLike,
-    element_types.length,
-    _NestedStrideTabulator[
-        TypeList[element_types.values](),
-        _RowMajor[*_Flattened[*element_types]],
-        0,
-        ...,
-    ],
-]()
+comptime _RowMajorNested[*element_types: CoordLike] = _Renest[
+    _RowMajor[*_Flattened[*element_types]], *element_types
+]
 """Row-major strides for a nested shape variadic (CuTe semantics):
 row-major over the flattened shape, then re-nested."""
 
@@ -1027,21 +989,19 @@ def row_major(var shape: Coord) -> RowMajorLayout[*shape.Ts]:
         comptime if i == 0:
             # Rightmost dimension always has stride 1.
             comptime StrideType = RowMajorTypes[idx]
-            stride_ptr.write(rebind[StrideType](Idx[1]))
+            stride_ptr[] = rebind[StrideType](Idx[1])
         else:
             # stride[i] = shape[i+1] * stride[i+1]
             comptime StrideType = RowMajorTypes[idx]
 
             comptime if StrideType.is_static_value:
                 comptime stride_val = StrideType.static_value
-                stride_ptr.write(rebind[StrideType](Idx[stride_val]))
+                stride_ptr[] = rebind[StrideType](Idx[stride_val])
             else:
                 var stride_val = Int(shape[idx + 1]) * Int(strides[idx + 1])
-                stride_ptr.write(
-                    rebind[StrideType](
-                        Scalar[StrideType.DTYPE](
-                            Scalar[StrideType.DTYPE](stride_val)
-                        )
+                stride_ptr[] = rebind[StrideType](
+                    Scalar[StrideType.DTYPE](
+                        Scalar[StrideType.DTYPE](stride_val)
                     )
                 )
 
@@ -1081,21 +1041,19 @@ def row_major[
         comptime if i == 0:
             # Rightmost dimension always has stride 1.
             comptime StrideType = RowMajorTypes[idx]
-            stride_ptr.write(rebind[StrideType](Idx[1]))
+            stride_ptr[] = rebind[StrideType](Idx[1])
         else:
             # stride[i] = shape[i+1] * stride[i+1]
             comptime StrideType = RowMajorTypes[idx]
 
             comptime if StrideType.is_static_value:
                 comptime stride_val = StrideType.static_value
-                stride_ptr.write(rebind[StrideType](Idx[stride_val]))
+                stride_ptr[] = rebind[StrideType](Idx[stride_val])
             else:
                 var stride_val = Int(elements[idx + 1]) * Int(strides[idx + 1])
-                stride_ptr.write(
-                    rebind[StrideType](
-                        Scalar[StrideType.DTYPE](
-                            Scalar[StrideType.DTYPE](stride_val)
-                        )
+                stride_ptr[] = rebind[StrideType](
+                    Scalar[StrideType.DTYPE](
+                        Scalar[StrideType.DTYPE](stride_val)
                     )
                 )
 
@@ -1132,8 +1090,7 @@ def row_major_nested(
     For a nested shape `((a, b), (c, d))` the result has nested strides
     `((b*c*d, c*d), (d, 1))`: row-major over the flattened shape, re-nested.
 
-    Currently restricted to all-static (compile-time) leaf dimensions
-    and one level of nesting. For flat shapes use `row_major`.
+    For flat shapes use `row_major`.
 
     Args:
         shape: The nested shape as a `Coord` whose top-level elements
@@ -1142,18 +1099,8 @@ def row_major_nested(
     Returns:
         A `Layout` with the matching nested row-major strides.
     """
-    comptime RowMajorTypes = _RowMajorNested[*shape.Ts]
-    comptime rank = shape.Ts.length
-
-    var strides = Tuple[*RowMajorTypes]()
-
-    comptime for i in range(rank):
-        comptime idx = rank - 1 - i
-        var stride_ptr = Pointer(to=strides[idx])
-        comptime StrideType = RowMajorTypes[idx]
-        stride_ptr.write(StrideType())
-
-    return {shape, Coord(strides^)}
+    var flat = row_major(shape.copy().flatten())
+    return {shape, _unflatten[_RowMajorNested[*shape.Ts]](flat.stride_coord())}
 
 
 # ===----------------------------------------------------------------------=== #
@@ -1194,16 +1141,9 @@ comptime _ColMajor[*element_types: CoordLike] = TypeList[
 nested shapes use `_ColMajorNested`."""
 
 
-comptime _ColMajorNested[*element_types: CoordLike] = TypeList.Tabulate[
-    Trait=CoordLike,
-    element_types.length,
-    _NestedStrideTabulator[
-        TypeList[element_types.values](),
-        _ColMajor[*_Flattened[*element_types]],
-        0,
-        ...,
-    ],
-]()
+comptime _ColMajorNested[*element_types: CoordLike] = _Renest[
+    _ColMajor[*_Flattened[*element_types]], *element_types
+]
 """Column-major strides for a nested shape variadic (CuTe semantics):
 col-major over the flattened shape, then re-nested."""
 
@@ -1292,21 +1232,19 @@ def col_major(var shape: Coord) -> ColMajorLayout[shape.Ts]:
         comptime if i == 0:
             # Leftmost dimension always has stride 1.
             comptime StrideType = ColMajorTypes[i]
-            stride_ptr.write(rebind[StrideType](Idx[1]))
+            stride_ptr[] = rebind[StrideType](Idx[1])
         else:
             # stride[i] = shape[i-1] * stride[i-1]
             comptime StrideType = ColMajorTypes[i]
 
             comptime if StrideType.is_static_value:
                 comptime stride_val = StrideType.static_value
-                stride_ptr.write(rebind[StrideType](Idx[stride_val]))
+                stride_ptr[] = rebind[StrideType](Idx[stride_val])
             else:
                 var stride_val = Int(shape[i - 1]) * Int(strides[i - 1])
-                stride_ptr.write(
-                    rebind[StrideType](
-                        Scalar[StrideType.DTYPE](
-                            Scalar[StrideType.DTYPE](stride_val)
-                        )
+                stride_ptr[] = rebind[StrideType](
+                    Scalar[StrideType.DTYPE](
+                        Scalar[StrideType.DTYPE](stride_val)
                     )
                 )
 
@@ -1345,8 +1283,7 @@ def col_major_nested(
     For a nested shape `((a, b), (c, d))` the result has nested strides
     `((1, a), (a*b, a*b*c))`: col-major over the flattened shape, re-nested.
 
-    Currently restricted to all-static (compile-time) leaf dimensions
-    and one level of nesting. For flat shapes use `col_major`.
+    For flat shapes use `col_major`.
 
     Args:
         shape: The nested shape as a `Coord` whose top-level elements
@@ -1355,17 +1292,10 @@ def col_major_nested(
     Returns:
         A `Layout` with the matching nested column-major strides.
     """
-    comptime ColMajorTypes = _ColMajorNested[*shape.Ts]
-    comptime rank = shape.Ts.length
-
-    var strides = Tuple[*ColMajorTypes]()
-
-    comptime for i in range(rank):
-        var stride_ptr = Pointer(to=strides[i])
-        comptime StrideType = ColMajorTypes[i]
-        stride_ptr.write(StrideType())
-
-    return Layout(shape, Coord[*ColMajorTypes](strides^))
+    var flat = col_major(shape.copy().flatten())
+    return Layout(
+        shape, _unflatten[_ColMajorNested[*shape.Ts]](flat.stride_coord())
+    )
 
 
 @inline(.nodebug)
@@ -1413,6 +1343,10 @@ def zipped_divide[
     inner component has the tile shape with the original strides, and the outer
     component has shape = original_shape / tile with scaled strides.
 
+    As in CuTe, the tile may have fewer modes than the layout: it divides the
+    layout's first modes, and the modes past it join the outer component
+    undivided.
+
     Parameters:
         LayoutType: The type of the input layout.
         tile: The tile shape to divide by.
@@ -1423,33 +1357,186 @@ def zipped_divide[
     Returns:
         A `ZippedDivideLayout` with inner and outer components.
     """
+    comptime Result = ZippedDivideLayout[LayoutType, tile.Ts]
+    comptime InnerShape = Result._shape_types[0]
+    comptime OuterShape = Result._shape_types[1]
+    comptime InnerStride = Result._stride_types[0]
+    comptime OuterStride = Result._stride_types[1]
+
+    comptime assert (
+        tile.rank <= LayoutType.rank
+    ), "zipped_divide: the tile has more modes than the layout"
+
     var shape = layout.shape_coord()
-    var outer_shape = Coord[*_Divide[LayoutType._shape_types, tile.Ts]]()
-    var outer_stride = Coord[*_Multiply[LayoutType._stride_types, tile.Ts]]()
-    var inner_shape = tile
-    var inner_stride = layout.stride_coord()
+    var stride = layout.stride_coord()
+    var inner_shape = Coord[*InnerShape.ParamListType]()
+    var outer_shape = Coord[*OuterShape.ParamListType]()
+    var inner_stride = Coord[*InnerStride.ParamListType]()
+    var outer_stride = Coord[*OuterStride.ParamListType]()
 
-    comptime for i in range(outer_shape.rank):
-        comptime if (
-            outer_shape.Ts[i].is_value and not outer_shape.Ts[i].is_static_value
-        ):
-            outer_shape[i] = rebind[outer_shape.Ts[i]](
-                Scalar[outer_shape.Ts[i].DTYPE](Int(shape[i]) // Int(tile[i]))
+    comptime for i in range(tile.rank):
+        comptime if LayoutType._shape_types[i].is_tuple:
+            comptime assert (
+                Coord[
+                    LayoutType._shape_types[i], LayoutType._stride_types[i]
+                ].all_dims_known
+                and tile.Ts[i].is_static_value
+            ), "zipped_divide: a nested mode and its tile must be static"
+            comptime Leaves = _ModeLeaves[LayoutType._shape_types[i]]
+            comptime size = tile.Ts[i].static_value
+            comptime kept = _TileKeptLeaves[Leaves, size]
+            comptime Inner = InnerShape.ParamListType[i]
+            # The last kept leaf may be cut short, so it must split evenly
+            # or the tile would cross into the next leaf.
+            comptime assert (
+                Coord[Inner].static_product == size
+                and Leaves[kept - 1].static_value
+                % _ModeLeaves[Inner][kept - 1].static_value
+                == 0
+            ), String(
+                t"zipped_divide: size {size} doesn't split nested mode {i} on"
+                t" leaf boundaries"
             )
+        else:
+            inner_shape[i] = rebind[InnerShape.ParamListType[i]](tile[i])
+            inner_stride[i] = rebind[InnerStride.ParamListType[i]](stride[i])
 
-        comptime if (
-            outer_stride.Ts[i].is_value
-            and not outer_stride.Ts[i].is_static_value
-        ):
-            outer_stride[i] = rebind[outer_stride.Ts[i]](
-                Scalar[outer_stride.Ts[i].DTYPE](
-                    Int(inner_stride[i]) * Int(tile[i])
+            comptime if not OuterShape.ParamListType[i].is_static_value:
+                outer_shape[i] = rebind[OuterShape.ParamListType[i]](
+                    Scalar[OuterShape.ParamListType[i].DTYPE](
+                        Int(shape[i]) // Int(tile[i])
+                    )
                 )
-            )
-    var out_layout = Layout(
+
+            comptime if not OuterStride.ParamListType[i].is_static_value:
+                outer_stride[i] = rebind[OuterStride.ParamListType[i]](
+                    Scalar[OuterStride.ParamListType[i].DTYPE](
+                        Int(stride[i]) * Int(tile[i])
+                    )
+                )
+
+    comptime for i in range(tile.rank, LayoutType.rank):
+        outer_shape[i] = rebind[OuterShape.ParamListType[i]](shape[i])
+        outer_stride[i] = rebind[OuterStride.ParamListType[i]](stride[i])
+
+    return Result(
         Coord(inner_shape, outer_shape), Coord(inner_stride, outer_stride)
     )
-    return out_layout
+
+
+# A nested mode is divided on its leaves, first leaf first, as in
+# `TileTensor.tile`: the inner part keeps the leading leaves a tile of `size`
+# spans, the last one cut short, and the outer part keeps the rest of that
+# leaf and the leaves after it.
+
+
+comptime _CutLeaf[Leaves: TypeList[Trait=CoordLike, ...], size: Int]: Int = (
+    _TileKeptLeaves[Leaves, size] - 1
+)
+"""The index of the leaf a tile of `size` elements ends in."""
+
+comptime _CutUsed[Leaves: TypeList[Trait=CoordLike, ...], size: Int]: Int = (
+    size // _LeafPrefixProduct[Leaves, _CutLeaf[Leaves, size]]
+)
+"""The extent of the cut leaf that lies inside the tile."""
+
+comptime _CutRest[Leaves: TypeList[Trait=CoordLike, ...], size: Int]: Int = (
+    Leaves[_CutLeaf[Leaves, size]].static_value // _CutUsed[Leaves, size]
+)
+"""The extent of the cut leaf that lies outside the tile."""
+
+comptime _OuterLeaves[
+    Leaves: TypeList[Trait=CoordLike, ...],
+    cut: Int,
+    CutPart: CoordLike,
+    keep_cut: Bool,
+] = TypeList._Concat[
+    TypeList.Of[Trait=CoordLike, CutPart]()
+    .values if keep_cut else TypeList.Of[Trait=CoordLike]()
+    .values,
+    Leaves.Slice[cut + 1, Leaves.length]().values,
+]()
+"""The leaves of a nested mode outside a tile: `CutPart`, the part of leaf
+`cut` outside the tile, when `keep_cut`, then the leaves after leaf `cut`."""
+
+comptime _NestedOuterModeShape[ShapeMode: CoordLike, size: Int]: CoordLike = (
+    _OuterMode[
+        _OuterLeaves[
+            _ModeLeaves[ShapeMode],
+            _CutLeaf[_ModeLeaves[ShapeMode], size],
+            ComptimeInt[_CutRest[_ModeLeaves[ShapeMode], size]],
+            _CutRest[_ModeLeaves[ShapeMode], size] > 1,
+        ],
+        ComptimeInt[1],
+    ]
+)
+
+comptime _NestedOuterModeStride[
+    ShapeMode: CoordLike, StrideMode: CoordLike, size: Int
+]: CoordLike = _OuterMode[
+    _OuterLeaves[
+        _ModeLeaves[StrideMode],
+        _CutLeaf[_ModeLeaves[ShapeMode], size],
+        ComptimeInt[
+            _ModeLeaves[StrideMode][
+                _CutLeaf[_ModeLeaves[ShapeMode], size]
+            ].static_value
+            * _CutUsed[_ModeLeaves[ShapeMode], size]
+        ],
+        _CutRest[_ModeLeaves[ShapeMode], size] > 1,
+    ],
+    ComptimeInt[0],
+]
+
+comptime _OuterMode[
+    Leaves: TypeList[Trait=CoordLike, ...], Empty: CoordLike
+]: CoordLike = Empty if Leaves.length == 0 else _AsMode[Leaves]
+"""The mode made of `Leaves`, or `Empty` when the tile spans the whole mode."""
+
+
+comptime _DivInnerShape[
+    L: TensorLayout, Tile: TypeList[Trait=CoordLike, ...], i: Int
+]: CoordLike = (
+    _NestedTileModeShape[
+        L._shape_types[i], Tile[i].static_value
+    ] if L._shape_types[i].is_tuple else Tile[i]
+)
+
+comptime _DivInnerStride[
+    L: TensorLayout, Tile: TypeList[Trait=CoordLike, ...], i: Int
+]: CoordLike = (
+    _NestedTileModeStride[
+        L._shape_types[i], L._stride_types[i], Tile[i].static_value
+    ] if L._shape_types[i].is_tuple else L._stride_types[i]
+)
+
+comptime _DivideMode[S: CoordLike, T: CoordLike]: CoordLike = (
+    ComptimeInt[S.static_value // T.static_value] if S.is_static_value
+    and T.is_static_value else Scalar[S.DTYPE]
+)
+
+comptime _MultiplyMode[D: CoordLike, T: CoordLike]: CoordLike = (
+    ComptimeInt[D.static_value * T.static_value] if D.is_static_value
+    and T.is_static_value else Scalar[D.DTYPE]
+)
+
+comptime _DivOuterShape[
+    L: TensorLayout, Tile: TypeList[Trait=CoordLike, ...], i: Int
+]: CoordLike = (
+    _NestedOuterModeShape[
+        L._shape_types[i], Tile[i].static_value
+    ] if L._shape_types[i].is_tuple else _DivideMode[L._shape_types[i], Tile[i]]
+)
+
+comptime _DivOuterStride[
+    L: TensorLayout, Tile: TypeList[Trait=CoordLike, ...], i: Int
+]: CoordLike = (
+    _NestedOuterModeStride[
+        L._shape_types[i], L._stride_types[i], Tile[i].static_value
+    ] if L._shape_types[i].is_tuple else _MultiplyMode[
+        L._stride_types[i], Tile[i]
+    ]
+)
 
 
 comptime ZippedDivideLayout[
@@ -1457,27 +1544,63 @@ comptime ZippedDivideLayout[
     tile: TypeList[Trait=CoordLike, ...],
 ] = Layout[
     Coord[
-        Coord[*tile],  # inner_shape = tile
         Coord[
-            *_Divide[LayoutType._shape_types, tile]
-        ],  # outer_shape = shape / tile
+            *TypeList.Tabulate[
+                Trait=CoordLike,
+                tile.length,
+                _DivInnerShape[LayoutType, tile, _],
+            ]()
+        ],
+        Coord[
+            *TypeList._Concat[
+                TypeList.Tabulate[
+                    Trait=CoordLike,
+                    tile.length,
+                    _DivOuterShape[LayoutType, tile, _],
+                ]().values,
+                LayoutType._shape_types.Slice[
+                    tile.length, LayoutType.rank
+                ]().values,
+            ]()
+        ],
     ].Ts,
     Coord[
-        Coord[*LayoutType._stride_types],  # inner_stride = original stride
         Coord[
-            *_Multiply[LayoutType._stride_types, tile]
-        ],  # outer_stride = stride * tile
+            *TypeList.Tabulate[
+                Trait=CoordLike,
+                tile.length,
+                _DivInnerStride[LayoutType, tile, _],
+            ]()
+        ],
+        Coord[
+            *TypeList._Concat[
+                TypeList.Tabulate[
+                    Trait=CoordLike,
+                    tile.length,
+                    _DivOuterStride[LayoutType, tile, _],
+                ]().values,
+                LayoutType._stride_types.Slice[
+                    tile.length, LayoutType.rank
+                ]().values,
+            ]()
+        ],
     ].Ts,
 ]
 """Type alias for the result of `zipped_divide`.
 
 Splits a layout into inner (tile-sized) and outer (number-of-tiles)
-components. The result is a 2-level hierarchical layout where:
+components. For a flat mode:
 
 - ``inner_shape  = tile``
 - ``outer_shape  = shape / tile``
 - ``inner_stride = original stride``
 - ``outer_stride = stride * tile``
+
+A nested mode, which must be static, splits on its leaves, first leaf
+first: the inner part keeps the leading leaves a tile spans, the last one
+cut short, and the outer part keeps the rest. A tile with fewer modes than
+the layout divides its first modes, and the modes past it join the outer
+component undivided, as in CuTe.
 
 For fully-static layouts, this can be used directly at the type level:
 
@@ -1510,7 +1633,8 @@ def _compose_leaf[
     """Composes a flat static layout `AS:AD` with one leaf `s:d`.
 
     The leaf walks `AS:AD`'s domain in colexicographic order, so it splits
-    into one result leaf per mode of A it crosses. `what` selects the
+    into one result leaf per mode of A it crosses. This is the integral case
+    of CuTe's `composition_impl`. `what` selects the
     answer: 0 for the number of result leaves, 1 for leaf `i`'s shape, 2
     for its stride.
     """
@@ -1546,82 +1670,73 @@ def _compose_leaf[
     return shape_i if what == 1 else stride_i
 
 
-def _compose_mode[
+comptime _ComposedPiece[
     AS: TypeList[Trait=CoordLike, ...],
     AD: TypeList[Trait=CoordLike, ...],
-    BS: TypeList[Trait=CoordLike, ...],
-    BD: TypeList[Trait=CoordLike, ...],
-    j: Int,
+    s: Int,
+    d: Int,
     what: Int,
-]() -> Int:
-    """Composes `AS:AD` with one mode of B, whose leaves are `BS:BD`, and
-    answers as `_compose_leaf` does for the mode's `j`-th result leaf."""
-    var base = 0
-    var out = 0
-    comptime for l in range(BS.length):
-        comptime s = BS[l].static_value
-        comptime d = BD[l].static_value
-        comptime count = _compose_leaf[AS, AD, s, d, 0, 0]()
-        if what != 0 and j >= base and j < base + count:
-            comptime for k in range(count):
-                if j - base == k:
-                    out = _compose_leaf[AS, AD, s, d, k, what]()
-        base += count
-    return base if what == 0 else out
+    k: Int,
+]: CoordLike = ComptimeInt[_compose_leaf[AS, AD, s, d, k, what]()]
 
 
-comptime _ComposeLeafTabulator[
+comptime _ComposedLeaf[
     AS: TypeList[Trait=CoordLike, ...],
     AD: TypeList[Trait=CoordLike, ...],
-    BS: TypeList[Trait=CoordLike, ...],
-    BD: TypeList[Trait=CoordLike, ...],
+    s: Int,
+    d: Int,
     what: Int,
-    j: Int,
-]: CoordLike = ComptimeInt[_compose_mode[AS, AD, BS, BD, j, what]()]
+]: CoordLike = _AsMode[
+    TypeList.Tabulate[
+        Trait=CoordLike,
+        _compose_leaf[AS, AD, s, d, 0, 0](),
+        _ComposedPiece[AS, AD, s, d, what, _],
+    ]()
+]
+"""`AS:AD` composed with one leaf `s:d` of B: a scalar when the leaf stays in
+one mode of A, else a tuple of the pieces it splits into."""
 
 
-comptime _ComposeModeTabulator[
+comptime _ComposedLeafTabulator[
     A: TensorLayout,
     B: TensorLayout,
     what: Int,
-    m: Int,
-]: CoordLike = Coord[
-    *TypeList.Tabulate[
-        Trait=CoordLike,
-        _compose_mode[
-            _Flattened[*A._shape_types],
-            _Flattened[*A._stride_types],
-            _Flattened[B._shape_types[m]],
-            _Flattened[B._stride_types[m]],
-            0,
-            0,
-        ](),
-        _ComposeLeafTabulator[
-            _Flattened[*A._shape_types],
-            _Flattened[*A._stride_types],
-            _Flattened[B._shape_types[m]],
-            _Flattened[B._stride_types[m]],
-            what,
-            ...,
-        ],
-    ]()
+    j: Int,
+]: CoordLike = _ComposedLeaf[
+    _CoalescedShapeTypes[A._shape_types, A._stride_types],
+    _CoalescedStrideTypes[A._shape_types, A._stride_types],
+    _Flattened[*B._shape_types][j].static_value,
+    _Flattened[*B._stride_types][j].static_value,
+    what,
 ]
 
 
 comptime ComposedLayout[A: TensorLayout, B: TensorLayout] = Layout[
-    TypeList.Tabulate[
-        Trait=CoordLike, B.rank, _ComposeModeTabulator[A, B, 1, ...]
-    ](),
-    TypeList.Tabulate[
-        Trait=CoordLike, B.rank, _ComposeModeTabulator[A, B, 2, ...]
-    ](),
+    _Renest[
+        TypeList.Tabulate[
+            Trait=CoordLike,
+            _Flattened[*B._shape_types].length,
+            _ComposedLeafTabulator[A, B, 1, _],
+        ](),
+        *B._shape_types,
+    ],
+    _Renest[
+        TypeList.Tabulate[
+            Trait=CoordLike,
+            _Flattened[*B._shape_types].length,
+            _ComposedLeafTabulator[A, B, 2, _],
+        ](),
+        *B._shape_types,
+    ],
 ]
 """Type alias for the result of `composition`: `A` after `B`.
 
 `B` maps its coordinates to a linear index into `A`'s domain, read in
 colexicographic order (the first mode fastest), and the result maps `B`'s
-coordinates through `A`. The result has `B`'s rank; each of its modes is the
-flat tuple of leaves `B`'s mode splits into as it crosses `A`'s modes.
+coordinates through `A`. As in CuTe, `A` is coalesced first and the result
+keeps `B`'s nesting: each leaf of `B` becomes a scalar mode when it stays
+inside one mode of `A`, else a tuple of the pieces it splits into. For
+example, `(6, 2):(8, 2)` after `(4, 3):(3, 1)` is `((2, 2), 3):((24, 2), 8)`.
 
 Both layouts must be fully static.
 
@@ -1649,7 +1764,7 @@ def composition[
         b: The inner layout, applied first.
 
     Returns:
-        The composed layout, with `B`'s rank.
+        The composed layout, with `B`'s nesting.
 
     Constraints:
         Both layouts are fully static, and `B`'s image lies in `A`'s domain.
@@ -1663,8 +1778,13 @@ def composition[
     return {}
 
 
-comptime _ModeLeaves[Mode: CoordLike] = _Flattened[*Mode.ParamListType]
+comptime _ModeLeaves[Mode: CoordLike] = _Flattened[Mode]
 """The leaves of one layout mode, in order. A scalar mode is its own leaf."""
+
+comptime _AsMode[Leaves: TypeList[Trait=CoordLike, ...]]: CoordLike = (
+    Leaves[0] if Leaves.length == 1 else Coord[*Leaves]
+)
+"""A mode made of `Leaves`: the leaf itself when there is one, else a tuple."""
 
 
 # ===----------------------------------------------------------------------=== #
@@ -1710,11 +1830,8 @@ comptime _TileShapeLeaf[
 )
 
 comptime _NestedTileModeShape[ShapeMode: CoordLike, size: Int]: CoordLike = (
-    _TileShapeLeaf[_ModeLeaves[ShapeMode], size, 0] if _TileKeptLeaves[
-        _ModeLeaves[ShapeMode], size
-    ]
-    == 1 else Coord[
-        *TypeList.Tabulate[
+    _AsMode[
+        TypeList.Tabulate[
             Trait=CoordLike,
             _TileKeptLeaves[_ModeLeaves[ShapeMode], size],
             _TileShapeLeaf[_ModeLeaves[ShapeMode], size, _],
@@ -1724,14 +1841,11 @@ comptime _NestedTileModeShape[ShapeMode: CoordLike, size: Int]: CoordLike = (
 
 comptime _NestedTileModeStride[
     ShapeMode: CoordLike, StrideMode: CoordLike, size: Int
-]: CoordLike = (
-    _ModeLeaves[StrideMode][0] if _TileKeptLeaves[_ModeLeaves[ShapeMode], size]
-    == 1 else Coord[
-        *_ModeLeaves[StrideMode].Slice[
-            0, _TileKeptLeaves[_ModeLeaves[ShapeMode], size]
-        ]()
-    ]
-)
+]: CoordLike = _AsMode[
+    _ModeLeaves[StrideMode].Slice[
+        0, _TileKeptLeaves[_ModeLeaves[ShapeMode], size]
+    ]()
+]
 
 comptime _NestedTileShapeTabulator[
     ParentLayoutType: TensorLayout,
@@ -1786,6 +1900,26 @@ comptime _BlockedProductShapeTypes[
     ],
 ]()
 
+comptime _BlockSize[L: TensorLayout]: Int = Coord[
+    *L._shape_types
+].static_product if Coord[*L._shape_types].all_dims_known else -1
+"""The number of elements in `L`, or -1 when a shape extent is runtime.
+`static_product` alone multiplies the -1 of each runtime extent."""
+
+comptime _ScaleLeaf[factor: Int, T: CoordLike]: CoordLike = ComptimeInt[
+    T.static_value * factor
+] if T.is_static_value and factor != -1 else Scalar[T.DTYPE]
+"""`T` times `factor`, or a runtime scalar when either is unknown (-1)."""
+
+comptime _ScaledMode[Mode: CoordLike, factor: Int]: CoordLike = TypeList[
+    _MapLeaves[_ScaleLeaf[factor, _], Mode]
+]()[0]
+"""`Mode` with every leaf multiplied by `factor`, at any depth."""
+
+comptime _ScaledModeTabulator[
+    Modes: TypeList[Trait=CoordLike, ...], factor: Int, idx: Int
+]: CoordLike = _ScaledMode[Modes[idx], factor]
+
 comptime _BlockedProductStrideTabulator[
     BlockLayoutType: TensorLayout,
     TilerLayoutType: TensorLayout,
@@ -1793,7 +1927,7 @@ comptime _BlockedProductStrideTabulator[
     idx: Int,
 ]: CoordLike = Coord[
     BlockLayoutType._stride_types[idx],
-    ComptimeInt[block_cosize * TilerLayoutType._stride_types[idx].static_value],
+    _ScaledMode[TilerLayoutType._stride_types[idx], block_cosize],
 ]
 
 comptime _BlockedProductStrideTypes[
@@ -1805,7 +1939,7 @@ comptime _BlockedProductStrideTypes[
     _BlockedProductStrideTabulator[
         BlockLayoutType,
         TilerLayoutType,
-        Coord[*BlockLayoutType._shape_types].static_product,
+        _BlockSize[BlockLayoutType],
         ...,
     ],
 ]()
@@ -1819,10 +1953,8 @@ comptime _CoalescedBlockedShapeTabulator[
     # Coalesce: merge into flat ComptimeInt[block_s * tiler_s].
     BlockLayoutType._shape_types[idx].static_value
     * TilerLayoutType._shape_types[idx].static_value
-] if _can_coalesce_mode[
-    BlockLayoutType._shape_types[idx].static_value,
-    BlockLayoutType._stride_types[idx].static_value,
-    block_cosize * TilerLayoutType._stride_types[idx].static_value,
+] if _can_coalesce_blocked_mode[
+    BlockLayoutType, TilerLayoutType, block_cosize, idx
 ] else Coord[  # No coalesce: keep nested Coord[*(block_s, tiler_s)].
     BlockLayoutType._shape_types[idx],
     TilerLayoutType._shape_types[idx],
@@ -1838,7 +1970,7 @@ comptime _CoalescedBlockedProductShapeTypes[
     _CoalescedBlockedShapeTabulator[
         BlockLayoutType,
         TilerLayoutType,
-        Coord[*BlockLayoutType._shape_types].static_product,
+        _BlockSize[BlockLayoutType],
         ...,
     ],
 ]()
@@ -1849,15 +1981,16 @@ comptime _CoalescedBlockedStrideTabulator[
     TilerLayoutType: TensorLayout,
     block_cosize: Int,
     idx: Int,
-]: CoordLike = BlockLayoutType._stride_types[idx] if _can_coalesce_mode[
+]: CoordLike = BlockLayoutType._stride_types[idx] if _can_coalesce_blocked_mode[
     # Coalesce: stride is the inner (block) stride.
-    BlockLayoutType._shape_types[idx].static_value,
-    BlockLayoutType._stride_types[idx].static_value,
-    block_cosize * TilerLayoutType._stride_types[idx].static_value,
+    BlockLayoutType,
+    TilerLayoutType,
+    block_cosize,
+    idx,
 ] else Coord[
     # No coalesce: keep nested Coord[*(block_d, outer_d)].
     BlockLayoutType._stride_types[idx],
-    ComptimeInt[block_cosize * TilerLayoutType._stride_types[idx].static_value],
+    _ScaledMode[TilerLayoutType._stride_types[idx], block_cosize],
 ]
 
 comptime _CoalescedBlockedProductStrideTypes[
@@ -1869,7 +2002,7 @@ comptime _CoalescedBlockedProductStrideTypes[
     _CoalescedBlockedStrideTabulator[
         BlockLayoutType,
         TilerLayoutType,
-        Coord[*BlockLayoutType._shape_types].static_product,
+        _BlockSize[BlockLayoutType],
         ...,
     ],
 ]()
@@ -1922,6 +2055,27 @@ Parameters:
     TilerLayoutType: The outer tiler layout type.
     coalesce_output: Whether to coalesce contiguous modes. Default is False.
 """
+
+
+comptime _can_coalesce_blocked_mode[
+    BlockLayoutType: TensorLayout,
+    TilerLayoutType: TensorLayout,
+    block_cosize: Int,
+    idx: Int,
+]: Bool = (
+    not BlockLayoutType._shape_types[idx].is_tuple
+    and not TilerLayoutType._shape_types[idx].is_tuple
+    and block_cosize != -1
+    and BlockLayoutType._stride_types[idx].is_static_value
+    and TilerLayoutType._stride_types[idx].is_static_value
+    and _can_coalesce_mode[
+        BlockLayoutType._shape_types[idx].static_value,
+        BlockLayoutType._stride_types[idx].static_value,
+        block_cosize * TilerLayoutType._stride_types[idx].static_value,
+    ]
+)
+"""Whether mode `idx` of a blocked product merges into one leaf. Only a static
+mode whose block and tiler parts are both scalars can merge."""
 
 
 comptime _can_coalesce_mode[
@@ -1982,38 +2136,31 @@ def blocked_product[
     # Result: shape ((2,2), (2,3)), stride ((2,12), (1,4))
     ```
     """
-    comptime BlockShape = Coord[*BlockLayoutType._shape_types]
-    comptime OuterStrideTypes = _MultiplyByScalar[
-        TilerLayoutType._stride_types,
-        BlockShape.static_product,
-    ]
+    comptime block_size = _BlockSize[BlockLayoutType]
+    comptime OuterStrideTypes = TypeList.Tabulate[
+        Trait=CoordLike,
+        TilerLayoutType.rank,
+        _ScaledModeTabulator[TilerLayoutType._stride_types, block_size, _],
+    ]()
+    comptime FlatOuterStrideTypes = _Flattened[*OuterStrideTypes]
 
-    # Build inner shape/stride from block layout
     var inner_shape = block.shape_coord()
     var inner_stride = block.stride_coord()
-
-    # Build outer shape from tiler layout
     var outer_shape = tiler.shape_coord()
 
-    # Build outer stride = block.cosize * tiler.stride
-    var outer_stride = Coord[*OuterStrideTypes]()
+    # outer stride = block size * tiler stride, on every leaf.
+    var tiler_stride = tiler.stride_coord().flatten()
+    var flat_outer_stride = Coord[*FlatOuterStrideTypes]()
 
-    comptime for i in range(outer_shape.rank):
-        comptime if OuterStrideTypes[i].is_static_value:
-            Pointer(to=outer_stride[i]).write(
-                rebind[OuterStrideTypes[i]](
-                    ComptimeInt[OuterStrideTypes[i].static_value]()
+    comptime for j in range(FlatOuterStrideTypes.length):
+        comptime if not FlatOuterStrideTypes[j].is_static_value:
+            flat_outer_stride[j] = rebind[FlatOuterStrideTypes[j]](
+                Scalar[FlatOuterStrideTypes[j].DTYPE](
+                    Int(tiler_stride[j]) * Int(block.shape_coord().product())
                 )
             )
-        else:
-            var block_cosize = Int(block.shape_coord().product())
-            Pointer(to=outer_stride[i]).write(
-                rebind[OuterStrideTypes[i]](
-                    Scalar[OuterStrideTypes[i].DTYPE](
-                        Int(tiler.stride_coord()[i]) * block_cosize
-                    )
-                )
-            )
+
+    var outer_stride = _unflatten[OuterStrideTypes](flat_outer_stride)
 
     # Zip per dimension: mode i = (block[i], tiler[i])
     comptime ResultType = BlockedProductLayout[BlockLayoutType, TilerLayoutType]
@@ -2021,15 +2168,11 @@ def blocked_product[
     var result_stride = Coord[*ResultType._stride_types]()
 
     comptime for i in range(inner_shape.rank):
-        Pointer(to=result_shape[i]).write(
-            rebind[ResultType._shape_types[i]](
-                Coord(inner_shape[i], outer_shape[i])
-            )
+        result_shape[i] = rebind[ResultType._shape_types[i]](
+            Coord(inner_shape[i], outer_shape[i])
         )
-        Pointer(to=result_stride[i]).write(
-            rebind[ResultType._stride_types[i]](
-                Coord(inner_stride[i], outer_stride[i])
-            )
+        result_stride[i] = rebind[ResultType._stride_types[i]](
+            Coord(inner_stride[i], outer_stride[i])
         )
 
     return Layout(result_shape, result_stride)
@@ -2063,6 +2206,9 @@ def blocked_product[
         A new layout representing the blocked structure, coalesced if
         requested.
 
+    Constraints:
+        The block and the tiler must be fully static.
+
     Example:
 
     ```mojo
@@ -2074,6 +2220,11 @@ def blocked_product[
     var coalesced = blocked_product[coalesce_output=True](block, tiler)
     ```
     """
+    # The result is built from its type alone, so a runtime extent or stride
+    # would read as 0.
+    comptime assert (
+        BlockLayoutType.all_dims_known and TilerLayoutType.all_dims_known
+    ), "blocked_product: coalesce_output needs a fully static block and tiler"
     return BlockedProductLayout[
         BlockLayoutType, TilerLayoutType, coalesce_output
     ]()
@@ -2167,15 +2318,24 @@ comptime UpcastLayout[
     LayoutType: TensorLayout,
     factor: Int,
 ] = Layout[
-    _UpcastShapeTypes[
-        factor, LayoutType._shape_types, LayoutType._stride_types
+    _Renest[
+        _UpcastShapeTypes[
+            factor,
+            _Flattened[*LayoutType._shape_types],
+            _Flattened[*LayoutType._stride_types],
+        ],
+        *LayoutType._shape_types,
     ],
-    _UpcastStrideTypes[factor, LayoutType._stride_types],
+    _Renest[
+        _UpcastStrideTypes[factor, _Flattened[*LayoutType._stride_types]],
+        *LayoutType._stride_types,
+    ],
 ]
 """Type alias for the result of `upcast`.
 
-Fuses ``factor`` consecutive elements per dimension, producing a layout
-with coarser granularity. For fully-static layouts, this can be used
+Fuses ``factor`` consecutive elements per leaf dimension, producing a
+layout with coarser granularity and the same nesting. For fully-static
+layouts, this can be used
 directly at the type level without calling `upcast`:
 
 ```mojo
@@ -2217,7 +2377,7 @@ def upcast[
     For example, if a layout describes byte-level offsets and you want to
     treat every 2 bytes as one ``bf16`` element, use ``upcast[2](layout)``.
 
-    For each dimension with shape ``s`` and stride ``d``:
+    For each leaf dimension, at any depth, with shape ``s`` and stride ``d``:
     - ``new_stride = shape_div(d, factor)``
     - ``new_shape  = shape_div(s, shape_div(factor, d))``
 
@@ -2248,49 +2408,41 @@ def upcast[
     ```
     """
     comptime ResultType = UpcastLayout[LayoutType, factor]
-    comptime ResultShapeTypes = ResultType._shape_types
-    comptime ResultStrideTypes = ResultType._stride_types
+    comptime FlatShapeTypes = _Flattened[*LayoutType._shape_types]
+    comptime FlatStrideTypes = _Flattened[*LayoutType._stride_types]
+    comptime NewShapeTypes = _UpcastShapeTypes[
+        factor, FlatShapeTypes, FlatStrideTypes
+    ]
+    comptime NewStrideTypes = _UpcastStrideTypes[factor, FlatStrideTypes]
 
-    var new_shape = Coord[*ResultShapeTypes]()
-    var new_stride = Coord[*ResultStrideTypes]()
+    var shape = layout.shape_coord().flatten()
+    var stride = layout.stride_coord().flatten()
+    var new_shape = Coord[*NewShapeTypes]()
+    var new_stride = Coord[*NewStrideTypes]()
 
-    comptime for i in range(LayoutType.rank):
-        comptime s_static = LayoutType._shape_types[i].static_value
-        comptime d_static = LayoutType._stride_types[i].static_value
-
-        # Compute new_stride[i] = shape_div(stride[i], factor).
-        comptime if ResultStrideTypes[i].is_static_value:
-            Pointer(to=new_stride[i]).write(ResultStrideTypes[i]())
-        else:
-            Pointer(to=new_stride[i]).write(
-                rebind[ResultStrideTypes[i]](
-                    Scalar[ResultStrideTypes[i].DTYPE](
-                        _runtime_shape_div(
-                            Int(layout.stride_coord()[i]), factor
-                        )
+    comptime for i in range(FlatShapeTypes.length):
+        # new_stride[i] = shape_div(stride[i], factor).
+        comptime if not NewStrideTypes[i].is_static_value:
+            new_stride[i] = rebind[NewStrideTypes[i]](
+                Scalar[NewStrideTypes[i].DTYPE](
+                    _runtime_shape_div(Int(stride[i]), factor)
+                )
+            )
+        # new_shape[i] = shape_div(shape[i], shape_div(factor, stride[i])).
+        comptime if not NewShapeTypes[i].is_static_value:
+            new_shape[i] = rebind[NewShapeTypes[i]](
+                Scalar[NewShapeTypes[i].DTYPE](
+                    _runtime_shape_div(
+                        Int(shape[i]),
+                        _runtime_shape_div(factor, Int(stride[i])),
                     )
                 )
             )
 
-        # Compute new_shape[i] = shape_div(shape[i], shape_div(factor, stride[i])).
-        comptime if ResultShapeTypes[i].is_static_value:
-            Pointer(to=new_shape[i]).write(ResultShapeTypes[i]())
-        else:
-            Pointer(to=new_shape[i]).write(
-                rebind[ResultShapeTypes[i]](
-                    Scalar[ResultShapeTypes[i].DTYPE](
-                        _runtime_shape_div(
-                            Int(layout.shape_coord()[i]),
-                            _runtime_shape_div(
-                                factor,
-                                Int(layout.stride_coord()[i]),
-                            ),
-                        )
-                    )
-                )
-            )
-
-    return Layout(new_shape, new_stride)
+    return Layout(
+        _unflatten[ResultType._shape_types](new_shape),
+        _unflatten[ResultType._stride_types](new_stride),
+    )
 
 
 # ===----------------------------------------------------------------------=== #
@@ -2298,132 +2450,72 @@ def upcast[
 # ===----------------------------------------------------------------------=== #
 
 
-comptime _DropLast2[
-    types: TypeList.Of[Trait=CoordLike]._mlir_type,
-] = TypeList[
-    types
-]().Slice[0, TypeList[types].length - 2]()
-"""Remove the last two elements from a variadic."""
+def _coalesce_mode[
+    S: TypeList[Trait=CoordLike, ...],
+    D: TypeList[Trait=CoordLike, ...],
+    k: Int,
+    what: Int,
+]() -> Int:
+    """Coalesces the flat static layout `S:D` and answers for its mode `k`.
+
+    Leaves of extent 1 are dropped, and a leaf whose stride is the extent
+    times the stride of the leaf before it merges into that leaf's mode.
+    `what` selects the answer: 0 for the number of modes, 1 for mode `k`'s
+    shape, 2 for its stride. A layout with no leaf above extent 1 coalesces
+    to `1:0`.
+    """
+    var count = 0
+    var shape = 1
+    var stride = 0
+    var shape_k = 1
+    var stride_k = 0
+    comptime for i in range(S.length):
+        comptime s = S[i].static_value
+        comptime d = D[i].static_value
+        if s != 1:
+            if count > 0 and shape * stride == d:
+                shape *= s
+            else:
+                count += 1
+                shape = s
+                stride = d
+            if count - 1 == k:
+                shape_k = shape
+                stride_k = stride
+    if what == 0:
+        return max(count, 1)
+    return shape_k if what == 1 else stride_k
 
 
-comptime _CoalesceReducerIdx[
-    flat_stride_types: TypeList[Trait=CoordLike, ...],
-    Prev: TypeList.Of[Trait=CoordLike]._mlir_type,
-    element: CoordLike,
-    list_idx: Int,
-] = Prev if element.static_value == 1 else (
-    # prev_shape == 1: replace last pair with current (shape, stride)
-    TypeList._Concat[
-        _DropLast2[Prev].values,
-        TypeList.Of[
-            Trait=CoordLike,
-            ComptimeInt[element.static_value],
-            ComptimeInt[flat_stride_types[list_idx].static_value],
-        ]().values,
-    ]()
-    .values if TypeList[Prev]()[TypeList[Prev].length - 2]
-    .static_value
-    == 1 else (
-        # Contiguous: merge into previous (prev_shape * cur_shape, prev_stride)
-        TypeList._Concat[
-            _DropLast2[Prev].values,
-            TypeList.Of[
-                Trait=CoordLike,
-                ComptimeInt[
-                    TypeList[Prev]()[TypeList[Prev].length - 2].static_value
-                    * element.static_value
-                ],
-                TypeList[Prev]()[TypeList[Prev].length - 1],
-            ]().values,
-        ]()
-        .values if TypeList[Prev]()[TypeList[Prev].length - 2]
-        .static_value
-        * TypeList[Prev]()[TypeList[Prev].length - 1].static_value
-        == flat_stride_types[list_idx].static_value else
-        # Non-contiguous: append new (shape, stride) pair
-        TypeList._Concat[
-            Prev,
-            TypeList.Of[
-                Trait=CoordLike,
-                ComptimeInt[element.static_value],
-                ComptimeInt[flat_stride_types[list_idx].static_value],
-            ]().values,
-        ]().values
-    )
-)
-"""Reducer for coalescing a flattened layout.
-
-Accumulates interleaved (shape, stride) pairs in ``Prev``.  At each step
-the current dimension is either skipped (shape == 1), merged into the
-previous pair (contiguous strides), or appended as a new pair.
-
-Parameters:
-    flat_stride_types: Flattened stride types of the input layout.
-    Prev: Accumulated interleaved (shape, stride) pairs so far.
-    element: The flattened shape type at ``list_idx``.
-    list_idx: Current dimension index.
-"""
+comptime _CoalescedModeTabulator[
+    S: TypeList[Trait=CoordLike, ...],
+    D: TypeList[Trait=CoordLike, ...],
+    what: Int,
+    k: Int,
+]: CoordLike = ComptimeInt[_coalesce_mode[S, D, k, what]()]
 
 
-comptime _CoalescedInterleaved[
+comptime _CoalescedTypes[
     shape_types: TypeList[Trait=CoordLike, ...],
     stride_types: TypeList[Trait=CoordLike, ...],
-] = TypeList[
-    _Flattened[*shape_types].reduce_idx[
-        TypeList.Of[Trait=CoordLike, ComptimeInt[1], ComptimeInt[0]]().values,
-        _CoalesceReducerIdx[
-            _Flattened[*stride_types],
-            ...,
-        ],
-    ]
+    what: Int,
+] = TypeList.Tabulate[
+    Trait=CoordLike,
+    _coalesce_mode[_Flattened[*shape_types], _Flattened[*stride_types], 0, 0](),
+    _CoalescedModeTabulator[
+        _Flattened[*shape_types], _Flattened[*stride_types], what, _
+    ],
 ]()
-"""Interleaved (shape0, stride0, shape1, stride1, ...) after coalescing."""
-
-
-comptime _HalfSizeDriver[
-    N: Int,
-] = TypeList.Splat[Trait=CoordLike, count=N // 2, T=ComptimeInt[0]]()
-"""A dummy variadic of size N//2 used to drive even/odd extraction."""
-
-
-comptime _ExtractEvenTabulator[
-    interleaved: TypeList[Trait=CoordLike, ...],
-    idx: Int,
-]: CoordLike = interleaved[idx * 2]
-"""Extracts even-indexed elements from interleaved given as parameter."""
-
-
-comptime _ExtractOddTabulator[
-    interleaved: TypeList[Trait=CoordLike, ...],
-    idx: Int,
-]: CoordLike = interleaved[idx * 2 + 1]
-"""Extracts odd-indexed elements from interleaved given as parameter."""
-
 
 comptime _CoalescedShapeTypes[
     shape_types: TypeList[Trait=CoordLike, ...],
     stride_types: TypeList[Trait=CoordLike, ...],
-] = TypeList.Tabulate[
-    Trait=CoordLike,
-    _HalfSizeDriver[
-        _CoalescedInterleaved[shape_types, stride_types].length
-    ].length,
-    _ExtractEvenTabulator[_CoalescedInterleaved[shape_types, stride_types], _],
-]()
-"""Coalesced shape types extracted from the interleaved result."""
-
+] = _CoalescedTypes[shape_types, stride_types, 1]
 
 comptime _CoalescedStrideTypes[
     shape_types: TypeList[Trait=CoordLike, ...],
     stride_types: TypeList[Trait=CoordLike, ...],
-] = TypeList.Tabulate[
-    Trait=CoordLike,
-    _HalfSizeDriver[
-        _CoalescedInterleaved[shape_types, stride_types].length
-    ].length,
-    _ExtractOddTabulator[_CoalescedInterleaved[shape_types, stride_types], _],
-]()
-"""Coalesced stride types extracted from the interleaved result."""
+] = _CoalescedTypes[shape_types, stride_types, 2]
 
 
 comptime CoalesceLayout[
@@ -2492,73 +2584,64 @@ def coalesce[
 
 
 # ===--- Weakly Compatible ---=== #
-# Checks structural compatibility between two CoordLike types up to 4 levels
-# of nesting.  A scalar coord is always compatible.  A tuple coord requires
-# the other type to be a tuple of the same length, with all sub-elements
-# recursively compatible.
-#
-# Because reducers cannot recurse, the check is manually unrolled into four
-# depth layers (_WCPair3 → _WCPair2 → _WCPair1 → top-level), each using
-# a dedicated reducer to AND-accumulate pair checks over element pairs.
-# Returns ``True`` (compatible) or ``False`` (incompatible) as a
-# compile-time Bool.
+# Structural compatibility between a layout shape and a coordinate. A scalar
+# coord is always compatible. A tuple coord requires the shape to be a tuple
+# of the same length, with all element pairs compatible. A
+# `#kgen.type_tree.rec` over the coord tree turns each coord node into a
+# predicate on the shape node at the same position.
 
 
-comptime _WCPair3[L: CoordLike, C: CoordLike]: Bool = (
-    True if not C.is_tuple else (
-        False if not L.is_tuple else (
-            L.ParamListType.length == C.ParamListType.length
-        )
-    )
-)
-"""Depth-3 pair check (innermost): scalar coords pass, tuple coords only
-check length match without descending further."""
-
-comptime _WCPair2[L: CoordLike, C: CoordLike]: Bool = (
-    True if not C.is_tuple else (
-        False if not L.is_tuple else _AllEltsSatisfy[
-            L.ParamListType, C.ParamListType, _WCPair3
-        ]
-    )
-)
-"""Depth-2 pair check: delegates sub-element checks to depth-3."""
-
-comptime _WCPair1[L: CoordLike, C: CoordLike]: Bool = (
-    True if not C.is_tuple else (
-        False if not L.is_tuple else _AllEltsSatisfy[
-            L.ParamListType, C.ParamListType, _WCPair2
-        ]
-    )
-)
-"""Depth-1 pair check: delegates sub-element checks to depth-2."""
+comptime _ShapePredicate = __generator_type[Shape: CoordLike] Bool
 
 
 comptime _BoolIsTrue[a: Bool]: Bool = a
 
-comptime _tabulatePredicate[
-    a: TypeList[Trait=CoordLike, ...],
-    b: TypeList[Trait=CoordLike, ...],
-    pred: __generator_type[LHS: CoordLike, RHS: CoordLike] Bool,
-    idx: Int,
-]: Bool = pred[a[idx], b[idx]]
 
-comptime _AllEltsSatisfy[
-    a: TypeList[Trait=CoordLike, ...],
-    b: TypeList[Trait=CoordLike, ...],
-    pred: __generator_type[LHS: CoordLike, RHS: CoordLike] Bool,
-]: Bool = a.length == b.length and ParameterList.Tabulate[
-    a.length, _tabulatePredicate[a, b, pred, _]
-]().all[
-    _BoolIsTrue,
-]()
+comptime _WCChild[
+    kids: _MLIR.KGENParamListType[_ShapePredicate],
+    Shapes: TypeList[Trait=CoordLike, ...],
+    idx: Int,
+]: Bool = ParameterList[kids].__getitem_param__[idx][Shapes[idx]]
+
+
+comptime _WCNode[
+    C: CoordLike,
+    kids: _MLIR.KGENParamListType[_ShapePredicate],
+    Shape: CoordLike,
+]: Bool = (
+    True if not C.is_tuple else (
+        False if not Shape.is_tuple
+        or Shape.ParamListType.length
+        != ParameterList[kids]
+        .length else ParameterList.Tabulate[
+            ParameterList[kids].length,
+            _WCChild[kids, Shape.ParamListType, _],
+        ]()
+        .all[_BoolIsTrue]()
+    )
+)
+
+
+comptime _WCStep[
+    C: CoordLike, kids: _MLIR.KGENParamListType[_ShapePredicate]
+]: _ShapePredicate = _WCNode[C, kids, ...]
 
 
 comptime _WeaklyCompatible[
     layout_types: TypeList[Trait=CoordLike, ...],
     coord_types: TypeList[Trait=CoordLike, ...],
-] = _AllEltsSatisfy[layout_types, coord_types, _WCPair1]
-"""Top-level variadic pair check (depth 0): checks that both variadics have
-the same length and all element pairs are weakly compatible."""
+] = __mlir_attr[
+    `#kgen.type_tree.rec<`,
+    CoordLike,
+    `, `,
+    _WCStep[...],
+    `, `,
+    Coord[*coord_types],
+    `> : `,
+    _ShapePredicate,
+][
+    Coord[*layout_types]
+]
 
 
 comptime WeaklyCompatible[
@@ -2570,8 +2653,7 @@ comptime WeaklyCompatible[
 Returns ``True`` if compatible, ``False`` otherwise.  A scalar coordinate
 element is always compatible.  A tuple coordinate element requires the
 corresponding layout shape element to also be a tuple of the same length,
-with all sub-elements recursively compatible.  Handles up to 4 levels of
-nesting; beyond that, only length equality is verified.
+with all sub-elements recursively compatible, at any depth.
 
 Parameters:
     L: The layout type whose shape structure is checked.

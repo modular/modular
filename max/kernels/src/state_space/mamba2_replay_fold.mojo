@@ -96,25 +96,25 @@ def mamba2_replay_fold_gpu[
     convolved_stride: Int32,
     ngroups: Int32,
     conv_pool: TileTensor[
-        conv_dtype, conv_pool_LT, MutUntrackedOrigin, Engine=Engine
+        conv_dtype, conv_pool_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     ssm_pool: TileTensor[
-        state_dtype, ssm_pool_LT, MutUntrackedOrigin, Engine=Engine
+        state_dtype, ssm_pool_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     conv_rows: TileTensor[
-        .uint32, conv_rows_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, conv_rows_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     ssm_rows: TileTensor[
-        .uint32, ssm_rows_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, ssm_rows_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     replay_bounds: TileTensor[
-        .int32, bounds_LT, ImmUntrackedOrigin, Engine=Engine
+        .int32, bounds_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     merged_offsets: TileTensor[
-        .uint32, offsets_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, offsets_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     verify_width: TileTensor[
-        .int64, width_LT, ImmUntrackedOrigin, Engine=Engine
+        .int64, width_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
 ):
     """GPU kernel: folds each request's accepted rows into every layer's state.
@@ -241,11 +241,9 @@ def mamba2_replay_fold_gpu[
             var row = count - W + s
             if row >= 0:
                 window[s] = (
-                    proj[
-                        unsafe_offset=(start + row) * proj_stride
-                        + intermediate
-                        + d
-                    ]
+                    proj.unsafe_offset(
+                        (start + row) * proj_stride + intermediate + d
+                    )[]
                     .cast[.float32]()
                     .cast[conv_dtype]()
                 )
@@ -266,8 +264,8 @@ def mamba2_replay_fold_gpu[
     var heads_per_group = UInt32(nheads) // UInt32(ngroups)
     var group_id = Int(UInt32(h) // heads_per_group)
     var head = _HeadScalars(
-        _layer_pointer(A, layer)[unsafe_offset=h].cast[.float32]() * LOG2E,
-        _layer_pointer(dt_bias, layer)[unsafe_offset=h].cast[.float32](),
+        _layer_pointer(A, layer).unsafe_offset(h)[].cast[.float32]() * LOG2E,
+        _layer_pointer(dt_bias, layer).unsafe_offset(h)[].cast[.float32](),
         0,
     )
     var slot = Int(ssm_rows.load[width=1]((layer, b)))
@@ -283,7 +281,7 @@ def mamba2_replay_fold_gpu[
 
     for t in range(start, end):
         var delta = head.delta[dt_softplus](
-            proj[unsafe_offset=t * proj_stride + dt_col].cast[.float32]()
+            proj.unsafe_offset(t * proj_stride + dt_col)[].cast[.float32]()
         )
         var dA = head.decay(delta)
         var B_vals = conv.unsafe_load[width=L, alignment=L * size_of[dtype]()](
@@ -292,9 +290,9 @@ def mamba2_replay_fold_gpu[
         comptime for i in range(P):
             var x_val = Float32(0)
             if p0 + i * NY < head_dim:
-                x_val = conv[
-                    unsafe_offset=t * conv_stride + h * head_dim + p0 + i * NY
-                ].cast[.float32]()
+                x_val = conv.unsafe_offset(
+                    t * conv_stride + h * head_dim + p0 + i * NY
+                )[].cast[.float32]()
             state[i] = fma(
                 B_vals, SIMD[.float32, L](delta * x_val), state[i] * dA
             )

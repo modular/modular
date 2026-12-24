@@ -23,9 +23,9 @@ mojo_library(
     copts = select({
         "//:linux_x86_64": [
             "--bitcode-libs",
-            "$(location @nvshmem_prebuilt//:device)",
+            "$(execpath @nvshmem_prebuilt//:device)",
             "--bitcode-libs",
-            "$(location @rocshmem//:device)",
+            "$(execpath @rocshmem//:device)",
         ],
         "//conditions:default": [],
     }),

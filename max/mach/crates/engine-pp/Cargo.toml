@@ -1,0 +1,35 @@
+[package]
+name = "engine-pp"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+description = "Pipeline stage artifact validation and completion-driven coordination."
+autotests = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[dependencies]
+engine-proto = { path = "../engine-proto" }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-stream = "0.1"
+tonic = { version = "0.14.6", features = ["transport"] }
+
+[dev-dependencies]
+tokio-stream = { version = "0.1", features = ["net"] }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"

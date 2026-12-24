@@ -37,7 +37,7 @@ blocked rather than only that one did.
 """
 
 from std.os import getenv
-from std.runtime._asyncrt import TaskGroup
+from std.runtime._asyncrt import Fork
 from std.testing import assert_true
 from std.time import global_perf_counter_ns, monotonic, sleep
 
@@ -221,7 +221,7 @@ def _assert_peer_arrived(
     flag_buf.enqueue_copy_to(host_flag)
     ctx.synchronize()
     assert_true(
-        host_flag.unsafe_ptr()[0] == 1,
+        host_flag.unsafe_ptr()[] == 1,
         (
             "peer never released the spin: its launch was stranded behind a"
             " blocking driver call parked on its worker"
@@ -263,27 +263,21 @@ def _run_round[call: Int](ctx0: DeviceContext[], ctx1: DeviceContext[]) raises:
     # in a blocking driver call starves the launch queued behind it. The sleep
     # holds that worker until device 0 is saturated, landing the call
     # mid-fan-out, before the peer has launched. See DRIV-462.
-    var tg = TaskGroup()
-    # Resolved before the coroutine exists: a raise between the two would
-    # abandon it, and Coroutine is not implicitly destroyable.
     var caller_worker = task_id_for_device(Int(ctx1.device().id))
 
     @inline(.always)
-    __async def lane() {var} -> None:
+    def lane() {var}:
         sleep(CALLER_DELAY_SEC)
         comptime if call != _CONTROL:
             _make_call[call](ctx0, src, clock)
         else:
             clock.mark("lane: no call")
 
-    tg._create_task(lane(), desired_worker_id=caller_worker)
+    var fork = Fork(lane)
+    fork.start(desired_worker_id=caller_worker)
 
     var collective_error = _spin_and_release(ctx0, ctx1, flag, clock)
-    tg.wait()
-    # The coroutine reads the closure's captures, but `TaskGroup` drops the
-    # coroutine's origins (MOCO-771), so nothing else keeps `lane` alive
-    # until the task finishes.
-    _ = lane
+    fork.wait()
     clock.mark("lane: joined")
     if collective_error:
         raise collective_error.take()

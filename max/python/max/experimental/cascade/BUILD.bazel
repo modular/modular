@@ -25,8 +25,7 @@ modular_py_library(
 )
 
 # Whether the build carries the Mach engine in the cascade Rust runtime, which
-# `max serve` then serves on. The open-source build currently turns it off,
-# because the Mach crates are not yet exported.
+# `max serve` then serves on. The flag defaults to on in both builds.
 bool_flag(
     name = "with_mach",
     build_setting_default = True,

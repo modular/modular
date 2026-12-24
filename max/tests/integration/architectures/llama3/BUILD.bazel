@@ -83,3 +83,18 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/llama3",
     ],
 )
+
+# Llama 3's data-parallel tail through the real split, frame and join, and the
+# scaling's place against main. Traced on CPU stand-ins, no compile.
+modular_py_test(
+    name = "test_dp_tail_trace",
+    srcs = ["test_dp_tail_trace.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/pipelines/architectures/llama3_modulev3",
+        "//max/python/max/pipelines/lib",
+    ],
+)

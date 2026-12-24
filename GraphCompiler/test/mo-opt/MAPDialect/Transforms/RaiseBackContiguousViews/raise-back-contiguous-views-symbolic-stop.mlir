@@ -1,15 +1,13 @@
 // RUN: mo-opt %s --mogg-import-packages --mo-to-map --map-raise-back-contiguous-views | FileCheck %s
 
 // A prefix of a static input along one dim, with a symbolic extent, raises to
-// mogg.slice. The stop operand is the output extent. Any other slice with a
-// symbolic extent stays a map.iter.elementwise.
+// mogg.slice when a kernel reads it, with the slice's runtime bounds. Any other
+// slice with a symbolic extent stays a map.iter.elementwise.
 
 // CHECK-LABEL: mo.graph @symbolicStopLeadingDim
+// CHECK-SAME:    ({{%[^:]+}}: !mo.tensor<[4, 512], f32>, [[STOPS:%[^:]+]]: !mo.tensor<[2], si64>)
 // CHECK-NOT:     map.iter.elementwise
-// CHECK:         [[START:%.*]] = mo.constant <#M.dense_array<0> : !M.array<1xsi64>>
-// CHECK:         [[EXTENT:%.*]] = mosh.param.to_value{{.*}}<R>
-// CHECK:         [[STOP:%.*]] = mo.index.to_tensor([[EXTENT]]) -> !mo.tensor<[], si64>
-// CHECK:         mogg.slice(%arg0, [[START]], [[STOP]]) : (!mo.tensor<[4, 512], f32>, !mo.tensor<[], si64>, !mo.tensor<[], si64>) -> !mo.tensor<[R, 512], f32>
+// CHECK:         mogg.slice(%arg0, %{{.*}}, [[STOPS]], %{{.*}}) : (!mo.tensor<[4, 512], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[R, 512], f32>
 mo.graph @symbolicStopLeadingDim<R -> OR>(
     %input: !mo.tensor<[4, 512], f32>,
     %stop: !mo.tensor<[2], si64>
@@ -19,7 +17,8 @@ mo.graph @symbolicStopLeadingDim<R -> OR>(
   %res = mo.slice(%input, %start, %stop, %step) : (
     !mo.tensor<[4, 512], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
   ) -> !mo.tensor<[R, 512], f32>
-  mo.output<R> %res : !mo.tensor<[R, 512], f32>
+  %neg = mo.negative(%res) : !mo.tensor<[R, 512], f32>
+  mo.output<R> %neg : !mo.tensor<[R, 512], f32>
 }
 
 // The input's leading dim has extent 1, so it is the sliced dim even though
@@ -27,7 +26,7 @@ mo.graph @symbolicStopLeadingDim<R -> OR>(
 
 // CHECK-LABEL: mo.graph @symbolicStopOneRow
 // CHECK-NOT:     map.iter.elementwise
-// CHECK:         mogg.slice(%arg0, %{{.*}}, %{{.*}}) : (!mo.tensor<[1, 512], f32>, !mo.tensor<[], si64>, !mo.tensor<[], si64>) -> !mo.tensor<[R, 512], f32>
+// CHECK:         mogg.slice(%arg0, %{{.*}}, %{{.*}}, %{{.*}}) : (!mo.tensor<[1, 512], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[R, 512], f32>
 mo.graph @symbolicStopOneRow<R -> OR>(
     %input: !mo.tensor<[1, 512], f32>,
     %stop: !mo.tensor<[2], si64>
@@ -37,7 +36,8 @@ mo.graph @symbolicStopOneRow<R -> OR>(
   %res = mo.slice(%input, %start, %stop, %step) : (
     !mo.tensor<[1, 512], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
   ) -> !mo.tensor<[R, 512], f32>
-  mo.output<R> %res : !mo.tensor<[R, 512], f32>
+  %neg = mo.negative(%res) : !mo.tensor<[R, 512], f32>
+  mo.output<R> %neg : !mo.tensor<[R, 512], f32>
 }
 
 // The symbolic dim is not the leading dim, so the rows of the result are not

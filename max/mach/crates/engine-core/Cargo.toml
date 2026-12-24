@@ -1,0 +1,80 @@
+[package]
+name = "engine-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+description = "Shared types and trait surfaces. Lands content in T3-T8 (T8 added the scheduling value types in scheduling_types)."
+autotests = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[dependencies]
+# The graph input and output trees a pipeline artifact records.
+engine-batch = { path = "../engine-batch" }
+engine-spec-step = { path = "../engine-spec-step" }
+engine-telemetry = { path = "../engine-telemetry" }
+libc.workspace = true
+max-profiler = { path = "../../../../rust_kv/max-profiler" }
+max-sys = { path = "../max-sys" }
+block-hash = { path = "../block-hash" }
+# The KV page-hash contract: media hash spans ride the scheduler-facing
+# claim surface, so the trait crate needs the span type.
+page-hash = { path = "../page-hash" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+# Applies the weight transform a pipeline artifact carries.
+regex = "1"
+sha2 = "0.10"
+smallvec = "1.13"
+tokio = { version = "1", default-features = false, features = ["sync"] }
+tracing.workspace = true
+# `test_logs` under `test-util`.
+tracing-subscriber = { workspace = true, default-features = true, features = ["env-filter", "json"], optional = true }
+vision-preprocess = { path = "../vision-preprocess" }
+# Shared media-identity + layout math. A real dependency, not dev-only:
+# per-frame video cache keys must be byte-identical to the router's.
+multimodal = { path = "../multimodal" }
+
+hashbrown = "0.17"
+# The page cache read-ahead of a mapped checkpoint.
+memmap2 = "0.9"
+nix = { workspace = true, features = ["feature", "fs"] }
+thiserror = "2"
+
+[dev-dependencies]
+# Gives this crate's unit and integration tests `test_util` and `test_models`
+# without a `--features test-util` flag. Dev-dependency features never reach
+# normal builds (resolver 3).
+engine-core = { path = ".", features = ["test-util"] }
+# PNG fixtures + gemma4 profile lookup for the media-ingest tests.
+image = { version = "0.25", default-features = false, features = ["png"] }
+tokio = { version = "1", default-features = false, features = ["sync", "rt", "macros", "time"] }
+# `test_logs` in this crate's own tests.
+tracing-subscriber = { workspace = true, default-features = true, features = ["env-filter", "json"] }
+
+[features]
+default = []
+# Exposes `capi_handle::test_sentinel`, the fake bridge and `test_logs` for
+# test fixtures. Production engine binaries never enable this.
+test-util = ["dep:tracing-subscriber"]
+# Decodes H.265/HEVC MiniMax-M3 clips through the system FFmpeg; see
+# vision-preprocess's `hevc` feature.
+hevc = ["vision-preprocess/hevc"]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"
+
+[build-dependencies]
+engine-build-helper = { path = "../engine-build-helper" }

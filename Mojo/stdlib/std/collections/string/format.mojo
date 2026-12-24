@@ -132,7 +132,7 @@ struct _PrecompiledEntriesRuntime[format_origin: ImmOrigin, //, *Ts: Writable](
 def _comptime_list_to_span[
     T: Deinitable & Copyable, //, list: List[T]
 ]() -> Span[T, ImmStaticOrigin]:
-    """Convert a comptime list to a runtime span of static constant origin."""
+    """Converts a comptime list to a runtime span of static constant origin."""
 
     def list_to_array[list: List[T]]() -> Array[T, len(list)]:
         var array = Array[T, len(list)](uninitialized=True)
@@ -156,7 +156,7 @@ struct _FormatUtils:
         compiled: _PrecompiledEntries[*Ts],
         *args: *Ts,
     ):
-        """Format the arguments using the given format string and precompiled entries.
+        """Formats the arguments using the given format string and precompiled entries.
         """
         var offset = 0
         var ptr = compiled.format.as_bytes().unsafe_ptr()
@@ -184,7 +184,7 @@ struct _FormatUtils:
 
     @staticmethod
     def format[*Ts: Writable](format: StringSpan, *args: *Ts) raises -> String:
-        """Format the arguments using the given format string.
+        """Formats the arguments using the given format string.
 
         Parameters:
             Ts: The types of the format substitution values; each must be
@@ -202,7 +202,7 @@ struct _FormatUtils:
     def format_to_runtime[
         *Ts: Writable,
     ](mut writer: Some[Writer], format: StringSpan, *args: *Ts,) raises:
-        """Format arguments into a writer using a runtime format string.
+        """Formats arguments into a writer using a runtime format string.
 
         This function parses and compiles the format string at runtime, then
         writes the formatted output to the provided writer. Use this when the
@@ -239,7 +239,7 @@ struct _FormatUtils:
         format: StaticString,
         *Ts: Writable,
     ](mut writer: Some[Writer], *args: *Ts):
-        """Format arguments into a writer using a compile-time format string.
+        """Formats arguments into a writer using a compile-time format string.
 
         This function parses and compiles the format string at compile time,
         enabling zero-allocation formatting and catching format errors during
@@ -461,7 +461,7 @@ struct _FormatCurlyEntry[origin: ImmOrigin](ImplicitlyCopyable):
         field: Self._FieldVariantType,
         conversion_flag: UInt8 = 0,
     ):
-        """Construct a format entry.
+        """Constructs a format entry.
 
         Args:
             first_curly: The index of an opening brace around a substitution

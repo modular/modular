@@ -294,7 +294,9 @@ def qk_mma_kernel[
 
     var q_smem = rebind[
         MutPointer[
-            Scalar[ab_type], address_space=.shared, UntrackedOrigin[mut=True]
+            Scalar[ab_type],
+            address_space=.shared,
+            UnsafeUntrackedOrigin[mut=True],
         ]
     ](
         external_memory[
@@ -329,8 +331,8 @@ def qk_mma_kernel[
     var mma_mbar = tma_mbar.unsafe_offset(1)
 
     if thread_idx.x == 0:
-        tma_mbar[0].init()
-        mma_mbar[0].init()
+        tma_mbar[].init()
+        mma_mbar[].init()
 
     var tma_phase: UInt32 = 0
     var mma_phase: UInt32 = 0
@@ -344,7 +346,7 @@ def qk_mma_kernel[
 
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     # ---- MMA operand descriptors ------------------------------------------
     # A (Q) and B (K) are both k-major. SBO/LBO derived exactly as in
@@ -374,15 +376,15 @@ def qk_mma_kernel[
 
     for i in range(num_iters):
         if elect_one_thread:
-            tma_mbar[0].expect_bytes(Int32(expected_bytes))
+            tma_mbar[].expect_bytes(Int32(expected_bytes))
             var m = block_idx.y * BM
             var n = block_idx.x * BN
             var k = i * BK
             # A=Q k-major : (k, m).   B=K k-major (transpose_b=True) : (k, n).
-            q_tma_op.async_copy(q_smem_tile, tma_mbar[0], (k, m))
-            k_tma_op.async_copy(k_smem_tile, tma_mbar[0], (k, n))
+            q_tma_op.async_copy(q_smem_tile, tma_mbar[], (k, m))
+            k_tma_op.async_copy(k_smem_tile, tma_mbar[], (k, n))
 
-        tma_mbar[0].wait(tma_phase)
+        tma_mbar[].wait(tma_phase)
         tma_phase ^= 1
 
         if elect_one_thread:
@@ -415,7 +417,7 @@ def qk_mma_kernel[
                     )
             mma_arrive(mma_mbar)
 
-        mma_mbar[0].wait(mma_phase)
+        mma_mbar[].wait(mma_phase)
         mma_phase ^= 1
 
     c_frag = tcgen05_ld[

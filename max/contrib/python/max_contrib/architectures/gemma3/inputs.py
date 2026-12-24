@@ -26,7 +26,7 @@ class Gemma3MultiModalModelInputs(ModelInputs):
 
     tokens: Buffer
     input_row_offsets: Buffer
-    return_n_logits: Buffer
+    logit_rows: Buffer
     pixel_values: Buffer | None = None
     image_token_indices: Buffer | None = None
 

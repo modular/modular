@@ -55,7 +55,7 @@ def mef(name, src, args = [], target_compatible_with = [], mojo_deps = MOJO_DEPS
         target_compatible_with = target_compatible_with,
         mojo_deps = mojo_deps,
         testonly = testonly,
-        **kwargs
+        **kwargs,
     )
 
     modular_genrule(
@@ -67,21 +67,28 @@ def mef(name, src, args = [], target_compatible_with = [], mojo_deps = MOJO_DEPS
             "//:asan": ["@platforms//:incompatible"],  # TODO: SDLC-4011
             "//conditions:default": [],
         }),
-        cmd = " ".join([
+        # A HAL libmax creates even its CPU device from a plugin.
+        cmd = select({
+            "//:hal_device_context_enabled": "MODULAR_DRIVER_PLUGINS=CPU@$$PWD/$(execpath //Target:CPUPlugin.so) ",
+            "//conditions:default": "",
+        }) + " ".join([
             "MODULAR_HOME=.",
             "MODULAR_MOJO_MAX_IMPORT_PATH=" + ",".join([
-                "$$(dirname $(location {}))".format(dep)
+                "$$(dirname $(execpath {}))".format(dep)
                 for dep in mojo_deps
             ] + [
                 # The built-in kernels are a namespace: their packages sit in
                 # `builtin_kernels/`, which resolves from its parent. One entry
                 # covers them all, so the list stays the length of `mojo_deps`.
-                "$$(dirname $$(dirname $(location {})))".format(
+                "$$(dirname $$(dirname $(execpath {})))".format(
                     BUILTIN_KERNEL_MOJOPKGS[0],
                 ),
             ]),
-            "$(location :" + py_binary_name + ")",
-            "$(location :" + mef_name + ")",
+            "$(execpath :" + py_binary_name + ")",
+            "$(execpath :" + mef_name + ")",
         ] + args),
-        tools = [":" + py_binary_name] + mojo_deps + BUILTIN_KERNEL_MOJOPKGS,
+        tools = [":" + py_binary_name] + mojo_deps + BUILTIN_KERNEL_MOJOPKGS + select({
+            "//:hal_device_context_enabled": ["//Target:CPUPlugin.so"],
+            "//conditions:default": [],
+        }),
     )

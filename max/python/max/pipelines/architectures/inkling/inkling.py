@@ -22,7 +22,7 @@ from max import functional as F
 from max import tree
 from max.driver import CPU
 from max.dtype import DType
-from max.graph import BufferType, DeviceRef, Dim, TensorType, TensorValue, ops
+from max.graph import BufferType, Dim, TensorType, TensorValue, ops
 from max.nn import Module, as_subgraph
 from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
@@ -35,10 +35,16 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
     RecurrentStateInputsPerDevice,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.quant_config import QuantConfig
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    gather_vocabulary,
+    unified_tail,
+)
 from max.pipelines.lib.vlm_utils import merge_multimodal_embeddings
 from max.tensor import Tensor
 from max.tensor.sharding import (
@@ -116,28 +122,55 @@ class _ConvSites:
 
     The tensors follow :class:`ConvSite` order. The kernels index the whole
     ``[num_layers, batch]`` slot table, so no per-layer slice is materialized.
+    When the cache declares in-forward checkpoints, ``checkpoint_tokens`` is
+    the step's ``[batch, C]`` request table and ``checkpoint_rows`` each
+    site's whole ``[num_layers, batch, C]`` table, read at the layer row too.
     """
 
     def __init__(
-        self, pools: list[Tensor], rows: list[Tensor], layer_rows: list[Tensor]
+        self,
+        pools: list[Tensor],
+        rows: list[Tensor],
+        layer_rows: list[Tensor],
+        checkpoint_tokens: Tensor | None = None,
+        checkpoint_rows: list[Tensor] | None = None,
     ) -> None:
-        """Carries the three per-site tensor lists."""
+        """Carries the per-site tensor lists."""
+        assert (checkpoint_tokens is None) == (checkpoint_rows is None)
         self.pools = pools
         self.rows = rows
         self.layer_rows = layer_rows
+        self.checkpoint_tokens = checkpoint_tokens
+        self.checkpoint_rows = checkpoint_rows
+
+    def checkpoints(
+        self, site: ConvSite
+    ) -> tuple[Tensor | None, Tensor | None]:
+        """Returns ``site``'s checkpoint tokens and rows, or ``None``s."""
+        if self.checkpoint_rows is None:
+            return None, None
+        return self.checkpoint_tokens, self.checkpoint_rows[site]
 
     def __tree_flatten__(self) -> tuple[dict[str, Any], None]:
         return {
             "pools": self.pools,
             "rows": self.rows,
             "layer_rows": self.layer_rows,
+            "checkpoint_tokens": self.checkpoint_tokens,
+            "checkpoint_rows": self.checkpoint_rows,
         }, None
 
     @classmethod
     def __tree_unflatten__(
         cls, meta: None, children: dict[str, Any]
     ) -> _ConvSites:
-        return cls(children["pools"], children["rows"], children["layer_rows"])
+        return cls(
+            children["pools"],
+            children["rows"],
+            children["layer_rows"],
+            children["checkpoint_tokens"],
+            children["checkpoint_rows"],
+        )
 
 
 class InklingDecoderLayer(Module[..., tuple[Tensor, Tensor]]):
@@ -234,6 +267,8 @@ class InklingDecoderLayer(Module[..., tuple[Tensor, Tensor]]):
         """
         mesh = h.mesh
         h = h + reduce_partial(delta_in)
+        tokens, k_checkpoint_rows = conv.checkpoints(ConvSite.K)
+        _, v_checkpoint_rows = conv.checkpoints(ConvSite.V)
         attention = self.attn(
             self.attn_norm(h),
             kv_collection=kv_collection,
@@ -247,6 +282,9 @@ class InklingDecoderLayer(Module[..., tuple[Tensor, Tensor]]):
             v_conv_rows=conv.rows[ConvSite.V],
             v_layer_row=conv.layer_rows[ConvSite.V],
             cache_layer_idx=cache_layer_idx,
+            checkpoint_tokens=tokens,
+            k_checkpoint_rows=k_checkpoint_rows,
+            v_checkpoint_rows=v_checkpoint_rows,
         )
         attn_delta = self._convolve(
             self.attn_sconv,
@@ -280,6 +318,7 @@ class InklingDecoderLayer(Module[..., tuple[Tensor, Tensor]]):
         mesh: DeviceMesh,
     ) -> Tensor:
         """Convolves each rank's full-width partial sum of a branch's output."""
+        tokens, checkpoint_rows = conv.checkpoints(site)
         return as_partial(
             sconv(
                 partial,
@@ -288,21 +327,17 @@ class InklingDecoderLayer(Module[..., tuple[Tensor, Tensor]]):
                 conv.layer_rows[site],
                 input_row_offsets,
                 positions,
+                tokens,
+                checkpoint_rows,
             ),
             mesh,
         )
 
 
-class Inkling(Module[..., ModuleV3Outputs]):
+class Inkling(Module[..., TailOutputs]):
     """The Inkling text model: embedding, decoder layers, LM head."""
 
-    def __init__(
-        self,
-        config: InklingArchConfig,
-        *,
-        return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
-    ) -> None:
+    def __init__(self, config: InklingArchConfig) -> None:
         """Builds the embedding, decoder layers, and LM head.
 
         Collects the attention leaves of ``config.kv_params`` into local and
@@ -310,20 +345,11 @@ class Inkling(Module[..., ModuleV3Outputs]):
         masks the padded vocabulary tail with ``-inf`` when the unpadded size
         is the smaller one.
         """
-        if return_hidden_states not in (
-            ReturnHiddenStates.NONE,
-            ReturnHiddenStates.ALL_NORMALIZED,
-        ):
-            raise NotImplementedError(
-                "Inkling ModuleV3 returns no"
-                f" {return_hidden_states.value} hidden states"
-            )
         text_config = config.text_config
         self.text_config = text_config
         self.devices = config.devices
         self.num_devices = len(config.devices)
         self.dtype = config.dtype
-        self.return_logits = return_logits
 
         # Only used to address leaves and rows; the kernels take the ring
         # length from the pool's shape.
@@ -403,14 +429,13 @@ class Inkling(Module[..., ModuleV3Outputs]):
         self,
         tokens: Tensor,
         input_row_offsets: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         image_embeddings: Tensor,
         image_indices: Tensor,
         *kv_inputs: Tensor,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Runs the whole text model over one ragged batch."""
         mesh = self.norm.weight.mesh
-        first_row_offsets = input_row_offsets
         (
             tokens,
             input_row_offsets,
@@ -448,9 +473,7 @@ class Inkling(Module[..., ModuleV3Outputs]):
                 kv_tree[STATE_CACHE_KEY], leaf=RecurrentStateInputsPerDevice
             ),
         )
-        return self._logits(
-            h, input_row_offsets, first_row_offsets, return_n_logits
-        )
+        return self._logits(h, logit_rows, input_row_offsets)
 
     def hidden_states(
         self,
@@ -474,7 +497,9 @@ class Inkling(Module[..., ModuleV3Outputs]):
             next(iter(kv_collections.values())).cache_lengths,
             tokens.shape[0],
         )
-        pools, slot_rows = self._conv_state(conv_state, mesh, tokens.mapping)
+        pools, slot_rows, checkpoint_tokens, checkpoint_rows = self._conv_state(
+            conv_state, mesh, tokens.mapping
+        )
 
         # Every rank needs the positions for its conv rings.
         log_scaling = as_replicated(
@@ -505,6 +530,10 @@ class Inkling(Module[..., ModuleV3Outputs]):
                     F.constant(row, DType.uint32, device=CPU())
                     for _, row in sites
                 ],
+                checkpoint_tokens=checkpoint_tokens,
+                checkpoint_rows=None
+                if checkpoint_rows is None
+                else [checkpoint_rows[leaf] for leaf, _ in sites],
             )
             call: Callable[..., tuple[Tensor, Tensor]] = layer
             if layer_idx in self.subgraph_names:
@@ -548,16 +577,19 @@ class Inkling(Module[..., ModuleV3Outputs]):
         per_device: Sequence[RecurrentStateInputsPerDevice[Any, Any]],
         mesh: DeviceMesh,
         replicated: DeviceMapping,
-    ) -> tuple[list[Tensor], list[Tensor]]:
+    ) -> tuple[list[Tensor], list[Tensor], Tensor | None, list[Tensor] | None]:
         """Builds one pool tensor and one slot table per conv-state leaf.
 
         The K and V pools hold each device's channels. The residual pools are
         full width on every device and hold that device's partial sums. The
-        slot tables are the same on every device.
+        slot tables are the same on every device, as are the in-forward
+        checkpoint tokens and each leaf's ``[num_layers, batch, C]``
+        checkpoint slots, returned when the cache declares them.
         """
         k_and_v = {ConvSite.K, ConvSite.V}
         pools = []
         rows = []
+        checkpoint_rows: list[Tensor] = []
         for index in range(len(per_device[0].leaves)):
             site = ConvSite(index % len(ConvSite))
             mapping = (
@@ -582,13 +614,49 @@ class Inkling(Module[..., ModuleV3Outputs]):
                     replicated,
                 )
             )
-        return pools, rows
+            leaf_checkpoints = [
+                ids
+                for device in per_device
+                if (ids := device.leaves[index].checkpoint_row_ids) is not None
+            ]
+            if leaf_checkpoints:
+                assert len(leaf_checkpoints) == len(per_device)
+                checkpoint_rows.append(
+                    Tensor.from_shard_values(leaf_checkpoints, replicated)
+                )
+        if per_device[0].checkpoint_tokens is None:
+            assert not checkpoint_rows, (
+                "a leaf has checkpoint rows but the cache has no checkpoint tokens"
+            )
+            return pools, rows, None, None
+        assert len(checkpoint_rows) == len(pools), (
+            "every conv leaf checkpoints in the forward, or none does"
+        )
+        tokens = Tensor.from_shard_values(
+            [
+                device_tokens
+                for device in per_device
+                if (device_tokens := device.checkpoint_tokens) is not None
+            ],
+            replicated,
+        )
+        return pools, rows, tokens, checkpoint_rows
 
-    def project_logits(self, h: Tensor) -> Tensor:
-        """Projects normed rows to float32 logits on the first device."""
-        logits = self.unembed(self.norm(h))
-        if logits.is_distributed:
-            logits = F.allgather(logits, tensor_axis=-1).local_shards[0]
+    def logits_head(self) -> LogitsHead:
+        """Returns the head that turns hidden rows into float32 logits."""
+        return LogitsHead(
+            norm=self.norm,
+            project=self._project_logits,
+            convert=self._convert_logits,
+            scaling=self.text_config.logits_mup_width_multiplier,
+        )
+
+    def _project_logits(self, h: Tensor) -> Tensor:
+        """Projects normed rows to logits, gathered over the vocabulary."""
+        return gather_vocabulary(self.unembed(h))
+
+    def _convert_logits(self, logits: Tensor) -> Tensor:
+        """Masks the untrained vocabulary tail."""
         if self._padded_tail_mask is not None:
             # Sends the untrained tail of the vocabulary to negative
             # infinity. Materialized row: concatenated stride-zero broadcasts
@@ -596,65 +664,18 @@ class Inkling(Module[..., ModuleV3Outputs]):
             logits = logits + F.constant(
                 self._padded_tail_mask, DType.float32, device=logits.device
             ).cast(logits.dtype)
-        logits = logits.cast(DType.float32)
-        scaling = self.text_config.logits_mup_width_multiplier
-        if scaling != 1.0:
-            logits = logits / scaling
         return logits
 
     def _logits(
-        self,
-        h: Tensor,
-        input_row_offsets: Tensor,
-        first_row_offsets: Tensor,
-        return_n_logits: Tensor,
-    ) -> ModuleV3Outputs:
-        last_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        last_logits = self.project_logits(last_h)
-        logits: Tensor | None = None
-        offsets: Tensor | None = None
-        if self.return_logits == ReturnLogits.VARIABLE:
-            logits, offsets = self.variable_logits(
-                h, input_row_offsets, return_n_logits
-            )
-        elif self.return_logits == ReturnLogits.ALL:
-            logits = self.project_logits(h)
-            offsets = first_row_offsets
-        return ModuleV3Outputs(
-            next_token_logits=last_logits,
-            logits=logits,
-            logit_offsets=offsets,
+        self, h: Tensor, logit_rows: LogitRowsArg, input_row_offsets: Tensor
+    ) -> TailOutputs:
+        return unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(()),
+            self.logits_head(),
+            input_row_offsets=input_row_offsets,
         )
-
-    def variable_logits(
-        self, h: Tensor, input_row_offsets: Tensor, return_n_logits: Tensor
-    ) -> tuple[Tensor, Tensor]:
-        """Returns the logits of each sequence's last ``return_n_logits`` rows.
-
-        Also returns their row offsets, on the first device.
-        """
-        count = return_n_logits[0]
-        distance = F.range(
-            count,
-            0,
-            -1,
-            out_dim="return_n_logits_range",
-            dtype=DType.int64,
-            device=h.mesh,
-        )
-        indices = (input_row_offsets[1:].unsqueeze(-1) - distance).reshape(
-            (-1,)
-        )
-        logits = self.project_logits(F.gather(h, indices, axis=0))
-        offsets = F.range(
-            0,
-            indices.shape[0] + count,
-            count,
-            out_dim="logit_offsets",
-            dtype=DType.int64,
-            device=h.mesh,
-        ).local_shards[0]
-        return logits, offsets
 
     def input_types(self) -> tuple[TensorType | BufferType, ...]:
         """Graph input types, in the order :meth:`forward` consumes them."""
@@ -664,9 +685,7 @@ class Inkling(Module[..., ModuleV3Outputs]):
             TensorType(
                 DType.uint32, shape=["input_row_offsets_len"], device=device
             ),
-            TensorType(
-                DType.int64, shape=["return_n_logits"], device=DeviceRef.CPU()
-            ),
+            TensorType(DType.int32, shape=["logit_rows"], device=device),
             TensorType(
                 self.dtype,
                 shape=["total_image_tokens", self.text_config.hidden_size],

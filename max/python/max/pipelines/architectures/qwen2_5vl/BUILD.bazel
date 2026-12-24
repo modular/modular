@@ -15,7 +15,6 @@ modular_py_library(
     deps = [
         requirement("numpy"),
         requirement("pillow"),
-        requirement("pydantic"),
         requirement("requests"),
         requirement("transformers"),
         requirement("typing-extensions"),
@@ -36,7 +35,6 @@ modular_py_library(
         "//max/python/max/profiler",
         "//max/python/max/support",
         "//max/python/max:_core",
-        "//max/python/max:tensor",
         "//max/python/max:tree",
     ],
 )

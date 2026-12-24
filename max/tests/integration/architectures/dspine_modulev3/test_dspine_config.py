@@ -34,7 +34,7 @@ from max.pipelines.architectures.dspine_modulev3.model_config import (
 )
 from max.pipelines.lib import KVCacheConfig, PipelineConfig
 from max.pipelines.speculative.config import SpeculativeConfig
-from transformers import AutoConfig, PretrainedConfig
+from transformers import AutoConfig, PreTrainedConfig
 
 TESTDATA = Path(__file__).parent / "testdata"
 CONFIG_8B = TESTDATA / "dspine_qwen3_8b_config.json"
@@ -88,7 +88,7 @@ def test_the_27b_config_parses_with_its_own_taps_and_window() -> None:
 
 def _transformers_config(
     path: Path, top_overrides: dict[str, object] | None = None
-) -> PretrainedConfig:
+) -> PreTrainedConfig:
     """Builds the config class the pipeline's AutoConfig load returns."""
     raw = json.loads(path.read_text())
     raw.update(top_overrides or {})

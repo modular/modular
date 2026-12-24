@@ -23,6 +23,7 @@ from std.builtin.builtin_slice import ContiguousSlice
 from std.reflection import reflect
 from std.bit.mask import splat
 from std.memory import (
+    unsafe_destroy_n,
     unsafe_uninit_copy_n,
     unsafe_memcpy,
     MaybeUninit,
@@ -236,16 +237,6 @@ struct Span[
     ]
     """The owned iterator type for this `Span`."""
 
-    comptime _is_generic_as = Self.address_space == .generic
-    """Whether this `Span` views the default (generic) address space.
-
-    Most element-copying operations are only available on
-    generic-address-space spans: the compiler rejects copying a value that is
-    not register passable into or out of a non-default address space. `fill()`
-    is the exception, accepting any address space when the element type
-    conforms to `TrivialRegisterPassable`.
-    """
-
     # Fields
     var _data: Self._PointerType
     var _len: Int
@@ -255,7 +246,7 @@ struct Span[
 
     def _to_device_type(
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
-    ) where Self._is_generic_as:
+    ) where Self.address_space == .generic:
         """Device type mapping is the identity function."""
         encoder.encode(self, target)
 
@@ -281,7 +272,7 @@ struct Span[
     @inline(.nodebug)
     @stable(since="1.0")
     def __init__(out self):
-        """Create an empty / zero-length span."""
+        """Creates an empty / zero-length span."""
         self._data = Self._PointerType.unsafe_dangling()
         self._len = 0
 
@@ -303,6 +294,7 @@ struct Span[
         self = rebind[type_of(self)](other)
 
     @always_inline("builtin")
+    @stable(since="1.4")
     def __init__(
         out self,
         *,
@@ -332,7 +324,7 @@ struct Span[
         /,
         out self: Span[Self.T, List[Self.T]._InteriorOrigin[list_origin]],
     ):
-        """Construct a `Span` from a `List`.
+        """Constructs a `Span` from a `List`.
 
         The span carries the list's interior origin. Mutating or reassigning
         the list can move its storage, so the compiler rejects any use of the
@@ -354,7 +346,7 @@ struct Span[
         ref[Self.origin, Self.address_space] array: Array[Self.T, _],
         /,
     ):
-        """Construct a `Span` from an `Array`.
+        """Constructs a `Span` from an `Array`.
 
         Args:
             array: The array to which the span refers.
@@ -364,8 +356,7 @@ struct Span[
 
     @inline(.always)
     def _unchecked_get(
-        self,
-        index: Int,
+        self, index: Int, /
     ) -> ref[Self.origin, Self.address_space] Self.T:
         return self._data.unsafe_offset(index)[]
 
@@ -449,7 +440,7 @@ struct Span[
     def __getitem__(
         self, slice: ContiguousSlice
     ) -> Self __accesses(none Self.origin):
-        """Get a new span from a slice of the current span.
+        """Gets a new span from a slice of the current span.
 
         Aborts if `slice`'s start or end index is out of bounds (valid range is
         `0` to `len(self)`, inclusive), or if start is greater than end.
@@ -467,7 +458,7 @@ struct Span[
     @inline(.always)
     def __iter__(
         var self,
-    ) -> Self.IteratorOwnedType where Self._is_generic_as __accesses(
+    ) -> Self.IteratorOwnedType where Self.address_space == .generic __accesses(
         none Self.origin
     ):
         """Consume the span and return an iterator over its elements.
@@ -486,8 +477,10 @@ struct Span[
     @inline(.always)
     def __iter__(
         ref self,
-    ) -> Self.IteratorType[origin_of(self)] where Self._is_generic_as:
-        """Get an iterator over the elements of the `Span`.
+    ) -> Self.IteratorType[origin_of(self)] where (
+        Self.address_space == .generic
+    ):
+        """Gets an iterator over the elements of the `Span`.
 
         Returns:
             An iterator over the elements of the `Span`.
@@ -504,8 +497,8 @@ struct Span[
         self,
     ) -> _SpanIter[
         downcast[Self.T, Copyable], Self.origin, forward=False
-    ] where Self._is_generic_as __accesses(none Self.origin):
-        """Iterate backwards over the `Span`.
+    ] where (Self.address_space == .generic) __accesses(none Self.origin):
+        """Iterates backwards over the `Span`.
 
         Returns:
             A reversed iterator of the `Span` elements.
@@ -540,7 +533,7 @@ struct Span[
         self: Span[Scalar[dtype], _, address_space=_],
         value: Scalar[dtype],
     ) -> Bool __accesses(imm self.origin):
-        """Verify if a given value is present in the Span.
+        """Verifies if a given value is present in the Span.
 
         Parameters:
             dtype: The DType of the scalars stored in the Span.
@@ -581,7 +574,7 @@ struct Span[
     def __contains__(
         self: Span[Self.T, _], value: Self.T
     ) -> Bool where conforms_to(Self.T, Equatable):
-        """Verify if a given value is present in the span.
+        """Verifies if a given value is present in the span.
 
         Performs a linear scan over all elements comparing with `==`.
 
@@ -599,7 +592,7 @@ struct Span[
 
     def _write_self_to[
         f: def(Self.T, mut Some[Writer]) thin
-    ](self, mut writer: Some[Writer]) where Self._is_generic_as:
+    ](self, mut writer: Some[Writer]) where Self.address_space == .generic:
         var iterator = self.__iter__()
 
         def iterate(mut w: Some[Writer]) raises StopIteration {mut iterator}:
@@ -611,8 +604,8 @@ struct Span[
     @inline(.never)
     def write_to(
         self, mut writer: Some[Writer]
-    ) where conforms_to(Self.T, Writable) and Self._is_generic_as:
-        """Write this span to a `Writer`.
+    ) where conforms_to(Self.T, Writable) and Self.address_space == .generic:
+        """Writes this span to a `Writer`.
 
         Args:
             writer: The object to write to.
@@ -622,8 +615,8 @@ struct Span[
     @inline(.never)
     def write_repr_to(
         self, mut writer: Some[Writer]
-    ) where conforms_to(Self.T, Writable) and Self._is_generic_as:
-        """Write this span to a `Writer`.
+    ) where conforms_to(Self.T, Writable) and Self.address_space == .generic:
+        """Writes this span to a `Writer`.
 
         Args:
             writer: The object to write to.
@@ -643,7 +636,7 @@ struct Span[
     def __hash__[
         H: Hasher
     ](self, mut hasher: H) where (
-        conforms_to(Self.T, Hashable) and Self._is_generic_as
+        conforms_to(Self.T, Hashable) and Self.address_space == .generic
     ):
         """Updates hasher with the hash of each element in the span.
 
@@ -686,7 +679,7 @@ struct Span[
 
     @inline(.always)
     def as_imm(self) -> Self.Immutable __accesses(none Self.origin):
-        """Return an immutable version of this `Span`.
+        """Returns an immutable version of this `Span`.
 
         Returns:
             An immutable version of the same `Span`.
@@ -722,7 +715,7 @@ struct Span[
         }
 
     # TODO(MSTDL-3326): Promote to a safe implicit conversion, once the compiler
-    #   can prove `Self.origin` is not `UntrackedOrigin`.
+    #   can prove `Self.origin` is not `UnsafeUntrackedOrigin`.
     @inline(.always)
     def _as_origin_superset[
         target_origin: Origin[mut=Self.mut]
@@ -739,20 +732,21 @@ struct Span[
 
         Safety:
 
-        The `contains` constraint does not reject `UntrackedOrigin`, because the
-        empty origin is contained by every origin. Do not call this on a span
-        whose origin is `UntrackedOrigin` (or `UnsafeAnyOrigin`); doing so
-        silently attaches an arbitrary tracked origin to untracked memory.
+        The `contains` constraint does not reject `UnsafeUntrackedOrigin`,
+        because the empty origin is contained by every origin. Do not call
+        this on a span whose origin is `UnsafeUntrackedOrigin` (or
+        `UnsafeAnyOrigin`); doing so silently attaches an arbitrary tracked
+        origin to untracked memory.
         """
         return self.unsafe_origin_cast[target_origin]()
 
     @inline(.always)
     def unsafe_get(
-        self, idx: Some[Indexer]
+        self, idx: Some[Indexer], /
     ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
         none Self.origin
     ):
-        """Get a reference to the element at `index` without bounds checking.
+        """Gets a reference to the element at `index` without bounds checking.
 
         Args:
             idx: The index of the element to get.
@@ -771,6 +765,7 @@ struct Span[
         return self._data.unsafe_offset(idx)[]
 
     @always_inline("builtin")
+    @stable(since="1.4")
     def unsafe_ptr(
         self,
     ) -> Pointer[
@@ -784,9 +779,17 @@ struct Span[
 
         Returns:
             The pointer to the underlying memory.
+
+        Safety:
+
+        - The pointer does not carry the span's length. Dereferencing it, or
+          an offset from it, is undefined behavior unless the result is in
+          `[0, len(self))` elements from the start. When the span is empty,
+          the pointer dangles and must not be dereferenced at all.
         """
         return self._data
 
+    @deprecated(use=unsafe_ptr)
     @inline(.always)
     def as_ref(
         self,
@@ -803,10 +806,14 @@ struct Span[
         return self._data
 
     @inline(.always)
-    @__allow_legacy_custom_self_type
+    @stable(since="1.4")
     def copy_from(
-        self: MutSpan[Self.T, _], other: Span[Self.T, _]
-    ) where conforms_to(Self.T, Copyable & Deinitable):
+        self, other: ImmSpan[Self.T, _], /
+    ) where (
+        conforms_to(Self.T, Copyable & Deinitable)
+        and Self.mut
+        and Self.address_space == .generic
+    ):
         """
         Performs an element wise copy from all elements of `other` into all elements of `self`.
 
@@ -814,6 +821,14 @@ struct Span[
             other: The `Span` to copy all elements from.
         """
         assert len(self) == len(other), "Spans must be of equal length"
+        # The `where` clause guarantees a mutable span in the generic address
+        # space, but doesn't narrow `Self`.
+        # TODO(MOCO-4220): Drop the cast once `Self.mut` narrows the origin.
+        var dest = (
+            rebind[Span[Self.T, Self.origin]](self)
+            .unsafe_ptr()
+            .unsafe_mut_cast[True]()
+        )
         # For trivial types, unsafe_uninit_copy_n is a single memcpy (no destroy
         # needed). For non-trivial types, we keep the single-pass assignment
         # loop rather than unsafe_destroy_n + unsafe_uninit_copy_n, which would
@@ -822,16 +837,17 @@ struct Span[
             Self.T
         ]:
             unsafe_uninit_copy_n[overlapping=False](
-                dest=self.unsafe_ptr(),
+                dest=dest,
                 src=other.unsafe_ptr(),
                 count=len(self),
             )
         else:
             for i in range(len(self)):
-                self[i] = other[i].copy()
+                dest.unsafe_offset(i)[] = other[i].copy()
 
+    @stable(since="1.4")
     def __bool__(self) -> Bool __accesses(none Self.origin):
-        """Check if a span is non-empty.
+        """Checks if a span is non-empty.
 
         Returns:
            True if a span is non-empty, False otherwise.
@@ -839,99 +855,150 @@ struct Span[
         # FIXME(accesses): Use len() once it preserves no-access contracts.
         return self._len > 0
 
-    # These methods also promise read-only access to origins nested in `T`.
-    # Explicit access sets cannot name those origins through `Equatable` yet.
-    # TODO: We require these first two overload of `__eq/ne__` to conform to the
-    # `Equatable` trait as the `__eq/ne__` signature must match exactly. Ideally
-    # we don't need overloads to have origins work correctly.
-    @__unsafe_nested_origins_read_only
-    @inline(.always)
-    def __eq__(
-        self, rhs_same: Self
-    ) -> Bool where conforms_to(Self.T, Equatable) and Self._is_generic_as:
-        """Verify if span is equal to another span with the same origin.
-
-        Args:
-            rhs_same: The span to compare against.
-
-        Returns:
-            True if the spans are equal in length and contain the same
-            elements, False otherwise.
-        """
-        comptime Generic = Span[Self.T, Self.origin]
-        return rebind[Generic](self).__eq__(rhs=rebind[Generic](rhs_same))
-
-    @__unsafe_nested_origins_read_only
-    @inline(.always)
-    def __ne__(
-        self, rhs_same: Self
-    ) -> Bool where conforms_to(Self.T, Equatable) and Self._is_generic_as:
-        """Verify if span is not equal to another span with the same origin.
-
-        Args:
-            rhs_same: The span to compare against.
-
-        Returns:
-            True if the spans are not equal in length or contents, False
-            otherwise.
-        """
-        comptime Generic = Span[Self.T, Self.origin]
-        return rebind[Generic](self).__ne__(rhs=rebind[Generic](rhs_same))
-
-    # TODO: These follow two overloads of `__eq/ne__` are required so that we
-    # can compare `Span`s with different origins. Ideally we'd only need a
-    # single eq/ne method that handles origins and conforms to the `Equatable`
-    # trait properly.
     @__unsafe_nested_origins_read_only
     @__allow_legacy_custom_self_type
-    def __eq__(
-        self: Span[Self.T, _], rhs: Span[Self.T, _]
+    def _eq(
+        self: ImmSpan[Self.T, _], rhs: ImmSpan[Self.T, _], /
     ) -> Bool where conforms_to(Self.T, Equatable):
-        """Verify if span is equal to another span.
+        """Shared implementation of all `__eq__` and `__ne__` overloads.
 
-        Args:
-            rhs: The span to compare against.
+        Two `__eq__`/`__ne__` overload pairs exist: one taking `Self`, which
+        `Equatable` requires, and one taking a span of any origin. A
+        positional-only call with operands of identical type matches both,
+        so one overload cannot call the other unambiguously. Keeping the
+        comparison in this separately named method lets every overload
+        delegate to one implementation.
 
-        Returns:
-            True if the spans are equal in length and contain the same elements, False otherwise.
+        `self` and `rhs` may have different origins, so this method also
+        serves the cross-origin overloads directly.
         """
-        # both empty
-        if not self and not rhs:
-            return True
         if len(self) != len(rhs):
             return False
-        # same pointer and length, so equal
-        if self.unsafe_ptr() == rhs.unsafe_ptr():
+        # Shortcut for empty spans and spans with the same pointer.
+        if len(self) == 0 or self.unsafe_ptr() == rhs.unsafe_ptr():
             return True
         for i in range(len(self)):
             if self[i] != rhs[i]:
                 return False
         return True
 
-    @inline(.always)
-    @__allow_legacy_custom_self_type
+    # These methods also promise read-only access to origins nested in `T`.
+    # Explicit access sets cannot name those origins through `Equatable` yet.
+    # TODO: We require these first two overload of `__eq/ne__` to conform to the
+    # `Equatable` trait as the `__eq/ne__` signature must match exactly. Ideally
+    # we wouldn't need a separate overload to match origins and conform to the
+    # trait.
     @__unsafe_nested_origins_read_only
+    @inline(.always)
+    @stable(since="1.4")
+    def __eq__(
+        self, rhs_exact: Self, /
+    ) -> Bool where (
+        conforms_to(Self.T, Equatable) and Self.address_space == .generic
+    ):
+        """Verifies if span is equal to another span of exactly the same type.
+
+        Args:
+            rhs_exact: The span to compare against.
+
+        Returns:
+            True if the spans are equal in length and contain the same
+            elements, False otherwise.
+        """
+        comptime Generic = Span[Self.T, Self.origin]
+        return (
+            rebind[Generic](self)
+            .as_imm()
+            ._eq(rebind[Generic](rhs_exact).as_imm())
+        )
+
+    @__unsafe_nested_origins_read_only
+    @inline(.always)
+    @stable(since="1.4")
     def __ne__(
-        self: Span[Self.T, _], rhs: Span[Self.T, _]
-    ) -> Bool where conforms_to(Self.T, Equatable):
-        """Verify if span is not equal to another span.
+        self, rhs_exact: Self, /
+    ) -> Bool where (
+        conforms_to(Self.T, Equatable) and Self.address_space == .generic
+    ):
+        """Verifies if span is not equal to another span of exactly the same
+        type.
+
+        Args:
+            rhs_exact: The span to compare against.
+
+        Returns:
+            True if the spans are not equal in length or contents, False
+            otherwise.
+        """
+        comptime Generic = Span[Self.T, Self.origin]
+        return (
+            not rebind[Generic](self)
+            .as_imm()
+            ._eq(rebind[Generic](rhs_exact).as_imm())
+        )
+
+    # TODO: These follow two overloads of `__eq/ne__` are required so that we
+    # can compare `Span`s with different origins. Ideally we'd only need a
+    # single eq/ne method that handles origins and conforms to the `Equatable`
+    # trait properly.
+    @__unsafe_nested_origins_read_only
+    @inline(.always)
+    @stable(since="1.4")
+    def __eq__(
+        self, rhs: ImmSpan[Self.T, _], /
+    ) -> Bool where (
+        conforms_to(Self.T, Equatable) and Self.address_space == .generic
+    ):
+        """Verifies if span is equal to another span.
+
+        Overload resolution selects this overload when the two spans have
+        different origins. Spans of identical type use the `rhs_exact`
+        overload.
 
         Args:
             rhs: The span to compare against.
 
         Returns:
-            True if the spans are not equal in length or contents, False otherwise.
+            True if the spans are equal in length and contain the same
+            elements, False otherwise.
         """
-        return not self == rhs
+        return rebind[Span[Self.T, Self.origin]](self).as_imm()._eq(rhs)
 
+    @__unsafe_nested_origins_read_only
+    @inline(.always)
+    @stable(since="1.4")
+    def __ne__(
+        self, rhs: ImmSpan[Self.T, _], /
+    ) -> Bool where (
+        conforms_to(Self.T, Equatable) and Self.address_space == .generic
+    ):
+        """Verifies if span is not equal to another span.
+
+        Overload resolution selects this overload when the two spans have
+        different origins. Spans of identical type use the `rhs_exact`
+        overload.
+
+        Args:
+            rhs: The span to compare against.
+
+        Returns:
+            True if the spans are not equal in length or contents, False
+            otherwise.
+        """
+        return not rebind[Span[Self.T, Self.origin]](self).as_imm()._eq(rhs)
+
+    @stable(since="1.4")
     def fill(
-        self, value: Self.T
+        self, value: Self.T, /
     ) where Self.mut and (
-        (Self._is_generic_as and conforms_to(Self.T, Copyable & Deinitable))
+        (
+            Self.address_space == .generic
+            and conforms_to(Self.T, Copyable & Deinitable)
+        )
         or conforms_to(Self.T, TrivialRegisterPassable)
     ):
         """
-        Fill the memory that a span references with a given value.
+        Fills the memory that a span references with a given value.
 
         Args:
             value: The value to assign to each element.
@@ -948,7 +1015,7 @@ struct Span[
                 var p = self._data.unsafe_offset(i).unsafe_mut_cast[True]()
                 p[] = value
         else:
-            comptime assert Self._is_generic_as
+            comptime assert Self.address_space == .generic
             comptime assert conforms_to(Self.T, Copyable & Deinitable)
             for ref element in self:
                 # TODO(MOCO-4220) once fixed update body to:
@@ -961,7 +1028,7 @@ struct Span[
     def unsafe_swap_elements(
         self: MutSpan[Self.T, _], a: Int, b: Int
     ) where conforms_to(Self.T, Movable):
-        """Swap the values at indices `a` and `b` without performing bounds checking.
+        """Swaps the values at indices `a` and `b` without performing bounds checking.
 
         Args:
             a: The first element's index.
@@ -993,17 +1060,17 @@ struct Span[
         self: MutSpan[Self.T, _], a: Int, b: Int
     ) raises where conforms_to(Self.T, Movable):
         """
-        Swap the values at indices `a` and `b`.
+        Swaps the values at indices `a` and `b`.
 
         Args:
             a: The first argument index.
             b: The second argument index.
 
         Raises:
-            If a or b are larger than the length of the span.
+            If `a` or `b` is greater than or equal to the length of the span.
         """
         var length = len(self)
-        if a > length or b > length:
+        if a >= length or b >= length:
             raise Error(
                 "index out of bounds (length: ",
                 length,
@@ -1044,7 +1111,7 @@ struct Span[
 
     @__allow_legacy_custom_self_type
     def reverse[dtype: DType, //](self: MutSpan[Scalar[dtype], _]):
-        """Reverse the elements of the `Span` inplace.
+        """Reverses the elements of the `Span` inplace.
 
         Parameters:
             dtype: The DType of the scalars the `Span` stores.
@@ -1084,7 +1151,7 @@ struct Span[
         self: MutSpan[Scalar[dtype], _],
         func: Some[def[w: SIMDLength](SIMD[dtype, w]) -> SIMD[dtype, w]],
     ):
-        """Apply the function to the `Span` inplace.
+        """Applies the function to the `Span` inplace.
 
         Parameters:
             dtype: The DType.
@@ -1122,7 +1189,7 @@ struct Span[
         *,
         cond: Some[def[w: SIMDLength](SIMD[dtype, w]) -> SIMD[.bool, w]],
     ):
-        """Apply the function to the `Span` inplace where the condition is
+        """Applies the function to the `Span` inplace where the condition is
         `True`.
 
         Parameters:
@@ -1227,7 +1294,7 @@ struct Span[
         //,
         F: def[w: SIMDLength](v: SIMD[dtype, w]) -> SIMD[.bool, w],
     ](self: Span[Scalar[dtype], _, address_space=_], func: F) -> Int:
-        """Count the amount of times the function returns `True`.
+        """Counts the amount of times the function returns `True`.
 
         Parameters:
             dtype: The DType.
@@ -1296,7 +1363,9 @@ struct Span[
 
     def binary_search_by[
         FuncType: def(Self.T) -> Int,
-    ](self, func: FuncType) -> Optional[Int] where Self._is_generic_as:
+    ](self, func: FuncType) -> Optional[Int] where (
+        Self.address_space == .generic
+    ):
         """Finds an element using binary search with a custom comparison function.
 
         The comparison function should return:
@@ -1433,14 +1502,17 @@ struct Span[
     @__allow_legacy_custom_self_type
     def unsafe_assume_init[
         U: AnyType
-    ](self: Span[MaybeUninit[U], _]) -> Span[U, self.origin]:
+    ](self: Span[MaybeUninit[U], _, address_space=Self.address_space]) -> Span[
+        U, self.origin, address_space=Self.address_space
+    ]:
         """Reinterprets this span as a span of initialized `U` elements.
 
         Parameters:
             U: The type held by this span's `MaybeUninit` elements.
 
         Returns:
-            A span of the same length over the same memory, typed as `U`.
+            A span of the same length over the same memory, typed as `U`, in
+            the same address space.
 
         Safety:
 
@@ -1466,13 +1538,19 @@ struct Span[
     def unsafe_init_with[
         U: AnyType
     ](
-        self: MutSpan[MaybeUninit[U], _],
+        self: MutSpan[MaybeUninit[U], _, address_space=Self.address_space],
         f: Some[def(Int) -> U],
         /,
     ) -> MutSpan[
-        U, self.origin
-    ]:
+        U, self.origin, address_space=Self.address_space
+    ] where Self.address_space == .generic or conforms_to(
+        U, TrivialRegisterPassable
+    ):
         """Initializes every element with the result of `f(i)`.
+
+        Constraints:
+            The span must be in the generic address space unless `U`
+            conforms to `TrivialRegisterPassable`.
 
         Parameters:
             U: The type held by this span's `MaybeUninit` elements.
@@ -1507,19 +1585,113 @@ struct Span[
             data.unsafe_offset(i).unsafe_write(init_with=lambda () {ref}: f(i))
         return {unsafe_ptr = data, length = len(self)}
 
+    # TODO: Merge into the non-raising overload above once a call that
+    # `raises Never` counts as non-raising. Until then, a merged overload
+    # can't run in a comptime initializer, and its cleanup on error requires
+    # `U: Deinitable` even when `E` is `Never`.
+    @inline(.always)
+    @__allow_legacy_custom_self_type
+    def unsafe_init_with[
+        U: Deinitable, E: Movable, //
+    ](
+        self: MutSpan[MaybeUninit[U], _, address_space=Self.address_space],
+        f: Some[def(Int) raises E -> U],
+        /,
+    ) raises E -> MutSpan[
+        U, self.origin, address_space=Self.address_space
+    ] where Self.address_space == .generic or conforms_to(
+        U, TrivialRegisterPassable
+    ):
+        """Initializes every element with the result of `f(i)`, where `f` can
+        raise.
+
+        `U` does not need to be `Movable`. If `f` raises, this destroys the
+        elements it already initialized and propagates the error, leaving
+        every element uninitialized.
+
+        Constraints:
+            The span must be in the generic address space unless `U`
+            conforms to `TrivialRegisterPassable`.
+
+        Parameters:
+            U: The type held by this span's `MaybeUninit` elements.
+            E: The type of error that `f` raises.
+
+        Args:
+            f: A function called with each index in `[0, len(self))`,
+                whose result is written to that position.
+
+        Returns:
+            A span over the newly initialized elements, covering all of `self`.
+
+        Raises:
+            E: If `f` raises for any index.
+
+        Safety:
+
+        - Writing over an element does not destroy what it held, so an
+          element already holding a live `U` leaks whatever that `U` owns.
+          Deinitialize those first.
+
+        Examples:
+
+        ```mojo
+        def parse(i: Int) raises -> Int:
+            if i == 2:
+                raise "no value at index 2"
+            return i
+
+        var storage = Array[Int, 3].uninitialized()
+        try:
+            _ = Span(storage).unsafe_init_with(parse)
+        except e:
+            print(e)  # no value at index 2
+        ```
+        """
+        # SAFETY: `MaybeUninit[U]` has the layout of `U`.
+        var data = self._data.unsafe_bitcast[U]()
+        var initialized = 0
+        try:
+            for i in range(len(self)):
+                # SAFETY: `i` is in bounds, and the caller accepts that the
+                # write does not destroy what the element held.
+                data.unsafe_offset(i).unsafe_write(
+                    init_with=lambda () raises E {ref}: f(i)
+                )
+                initialized += 1
+        except e:
+            # Other address spaces hold only `TrivialRegisterPassable`
+            # elements, which have nothing to destroy.
+            comptime if Self.address_space == .generic:
+                # SAFETY: The loop wrote exactly the first `initialized`
+                # elements, and nothing else owns them.
+                unsafe_destroy_n(
+                    data.unsafe_address_space_cast[.generic](), initialized
+                )
+            raise e^
+        return {unsafe_ptr = data, length = len(self)}
+
     @inline(.always)
     @__allow_legacy_custom_self_type
     def unsafe_init_copy_from[
         U: Copyable
     ](
-        self: MutSpan[MaybeUninit[U], _],
+        self: MutSpan[MaybeUninit[U], _, address_space=Self.address_space],
         copy_from: ImmSpan[U, _],
         /,
-    ) -> MutSpan[U, self.origin]:
+    ) -> MutSpan[
+        U, self.origin, address_space=Self.address_space
+    ] where Self.address_space == .generic or conforms_to(
+        U, TrivialRegisterPassable
+    ):
         """Initializes every element with a copy of the matching `copy_from`
         element.
 
         Aborts if `copy_from` is not the same length as `self`.
+
+        Constraints:
+            The span must be in the generic address space unless `U`
+            conforms to `TrivialRegisterPassable`.
 
         Parameters:
             U: The type held by this span's `MaybeUninit` elements.
@@ -1553,18 +1725,24 @@ struct Span[
             ),
         )
 
-        comptime if is_trivially_copyable[U]:
+        # SAFETY: `MaybeUninit[U]` has the layout of `U`.
+        var data = self._data.unsafe_bitcast[U]()
+        comptime if Self.address_space == .generic and is_trivially_copyable[U]:
+            # SAFETY: `data` is already in the generic address space, both
+            # spans have `len(self)` elements, and the caller's uninitialized
+            # storage cannot overlap the initialized `copy_from`.
             unsafe_memcpy(
-                dest=self._data.unsafe_bitcast[U](),
+                dest=data.unsafe_address_space_cast[.generic](),
                 src=copy_from._data,
                 count=len(self),
             )
         else:
             for i in range(len(self)):
-                self._data.unsafe_offset(i)[].unsafe_write(
-                    init_with=lambda (): copy_from._data.unsafe_offset(
-                        i
-                    )[].copy()
+                # SAFETY: `i` is in bounds of both spans, and the caller
+                # accepts that the write does not destroy what the element
+                # held.
+                data.unsafe_offset(i).unsafe_write(
+                    copy=copy_from._data.unsafe_offset(i)[]
                 )
 
         return self._unsafe_bitcast_span[U]()

@@ -16,8 +16,6 @@
 Each vendor's test file instantiates `MLATests` with its `MLATestVendor`, so
 a test binary reaches only that vendor's MLA kernels.
 """
-
-from std.collections import OptionalReg
 from std.random import randn
 from std.sys import argv
 
@@ -433,7 +431,7 @@ struct MLATests[V: MLATestVendor]:
         var cache_offsets_buffer = ctx.enqueue_create_buffer[.uint32](
             batch_size if use_cache_offsets else 0
         )
-        var cache_offsets = OptionalReg[ImmutTileTensor1D[.uint32]]()
+        var cache_offsets = Optional[ImmutTileTensor1D[.uint32]]()
         comptime if use_cache_offsets:
             ctx.enqueue_memset(cache_offsets_buffer, 0)
             cache_offsets = immut_tile_tensor_1d(

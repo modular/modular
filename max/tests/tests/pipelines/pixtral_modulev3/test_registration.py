@@ -21,7 +21,6 @@ from max.driver import CPU
 from max.dtype import DType
 from max.graph import DeviceRef, TensorType
 from max.graph.weights import Weights
-from max.pipelines.architectures.pixtral.tokenizer import PixtralTokenizer
 from max.pipelines.architectures.pixtral_modulev3.batch_processor import (
     PixtralModuleV3BatchProcessor,
 )
@@ -34,6 +33,7 @@ from max.pipelines.architectures.pixtral_modulev3.model_config import (
 from max.pipelines.architectures.pixtral_modulev3.modules import PixtralDecoder
 from max.pipelines.architectures.pixtral_modulev3.tokenizer import (
     PixtralModuleV3Tokenizer,
+    PixtralTokenizer,
 )
 from max.pipelines.architectures.pixtral_modulev3.weight_adapters import (
     convert_registered_state_dict,

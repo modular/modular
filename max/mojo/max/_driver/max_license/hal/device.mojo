@@ -21,8 +21,15 @@ from .plugin import (
     M_driver_dlpack_device,
 )
 from max._plugin import MaxPluginForTarget
-from .status import STATUS_SUCCESS, STATUS_INVALID_ARG, HALError
+from .extensions.required_groups import check_plugin_groups
+from .status import (
+    STATUS_SUCCESS,
+    STATUS_INVALID_ARG,
+    STATUS_UNKNOWN_PROPERTY_NAME,
+    HALError,
+)
 
+from std.atomic import Atomic
 from std.collections import Array
 from std.ffi import c_char
 
@@ -133,9 +140,12 @@ struct Device[target: CompilationTarget](
             unchecked_from_core: The target-independent state of the device.
         """
         ref raw = unchecked_from_core[]._raw[]
-        _ = raw._unsafe_mut_extension_cache().get_or_build[Self.Extensions](
-            raw._raw._lib, raw._raw.so_path
-        )
+        ref extensions = raw._unsafe_mut_extension_cache().get_or_build[
+            Self.Extensions
+        ](raw._raw._lib, raw._raw.so_path)
+        if not Atomic.load(Pointer(to=raw._groups_checked)):
+            check_plugin_groups(extensions, raw._raw.name, raw._raw.so_path)
+            Atomic.store(Pointer(to=raw._groups_checked), 1)
         self._core = unchecked_from_core
 
     # ===-------------------------------------------------------------------===#
@@ -269,13 +279,64 @@ struct Device[target: CompilationTarget](
             return None
         return Int(limit)
 
+    def runtime_suballocation(self) raises HALError -> Bool:
+        """Returns whether the plugin asks the runtime to place its buffers
+        inside larger plugin allocations.
+
+        Returns:
+            False when the plugin reports 0 or doesn't say.
+
+        Raises:
+            If the property query fails.
+        """
+        var value = (
+            self._core[]
+            ._raw[]
+            .get_optional_device_property["runtime_suballocation", Int64](
+                self._core[]._handle
+            )
+        )
+        return value.or_else(0) != 0
+
+    def allocation_alignment(self) raises HALError -> Int:
+        """Returns the start alignment, in bytes, a sub-allocator gives every
+        block on this device.
+
+        Returns:
+            The alignment, a power of two.
+
+        Raises:
+            If the plugin reports no alignment or one that is not a power of
+            two, or the property query fails.
+        """
+        var value = (
+            self._core[]
+            ._raw[]
+            .get_optional_device_property["allocation_alignment", UInt64](
+                self._core[]._handle
+            )
+        )
+        guard case .some(alignment) = value else:
+            raise HALError(
+                STATUS_UNKNOWN_PROPERTY_NAME,
+                message="the plugin reports no allocation_alignment",
+            )
+        if alignment == 0 or (alignment & (alignment - 1)) != 0:
+            raise HALError(
+                STATUS_INVALID_ARG,
+                message=String(
+                    t"allocation_alignment {alignment} is not a power of two"
+                ),
+            )
+        return Int(alignment)
+
     def name(self) raises HALError -> String:
         """Queries the device's human-readable name."""
         var buf = Array[c_char, _DEVICE_PROPERTY_MAX_LEN](fill=0)
         self._core[]._raw[].get_device_property_string["name"](
             self._core[]._handle, buf
         )
-        return String(unsafe_from_utf8_ptr=buf.unsafe_ptr())
+        return String(unsafe_from_utf8_ptr=buf.ptr())
 
     def arch(self) raises HALError -> String:
         """Queries the device's compile-target architecture name.
@@ -288,4 +349,4 @@ struct Device[target: CompilationTarget](
         self._core[]._raw[].get_device_property_string["arch"](
             self._core[]._handle, buf
         )
-        return String(unsafe_from_utf8_ptr=buf.unsafe_ptr())
+        return String(unsafe_from_utf8_ptr=buf.ptr())

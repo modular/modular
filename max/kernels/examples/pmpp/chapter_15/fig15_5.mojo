@@ -51,9 +51,11 @@ def loadTile(
         row += subtile * num_rows_per_tile
 
         if row < maxRow and col < maxCol:
-            T_s[row * ldas + col] = Float32(T[row * lda + col])
+            T_s.unsafe_offset(row * ldas + col)[] = Float32(
+                T.unsafe_offset(row * lda + col)[]
+            )
         else:
-            T_s[row * ldas + col] = Float32(0.0)
+            T_s.unsafe_offset(row * ldas + col)[] = Float32(0.0)
 
 
 def main():

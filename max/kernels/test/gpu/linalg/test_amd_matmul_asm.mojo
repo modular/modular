@@ -12,7 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 
 
-from max.gpu.host import get_gpu_target, default_accelerator
+from max.gpu.host import default_accelerator
+from max.gpu.host.info import MI355X
 from max.gpu.host.compile import _compile_code
 from layout import ComptimeInt, RowMajorLayout
 from layout.tensor_engine import DefaultEngine
@@ -153,7 +154,7 @@ def compile_kernel_to_asm[
     # Compile for AMD GPU
     var compiled = _compile_code[
         kernel,
-        target=get_gpu_target["gfx950"](),
+        target=MI355X,
     ]()
     return compiled.asm
 
@@ -211,7 +212,7 @@ def compile_pingpong_kernel_to_asm[
     # Compile for AMD GPU
     var compiled = _compile_code[
         kernel,
-        target=get_gpu_target["gfx950"](),
+        target=MI355X,
     ]()
     return compiled.asm
 

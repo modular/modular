@@ -165,6 +165,7 @@ class Gemma4ModuleV3BatchProcessor(
             device_ref=device_ref,
             hidden_size=hidden_size,
             embedding_dtype=embedding_dtype,
+            logit_rows=True,
         )
 
     def _make_inputs(
@@ -178,6 +179,6 @@ class Gemma4ModuleV3BatchProcessor(
         return Gemma4Inputs(
             tokens=tokens,
             input_row_offsets=input_row_offsets,
-            return_n_logits=return_n_logits,
+            logit_rows=None,
             kv_cache_inputs=kv_cache_inputs,
         )

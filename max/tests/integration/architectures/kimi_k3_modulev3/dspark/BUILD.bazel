@@ -59,8 +59,8 @@ modular_py_test(
         ":dspark_test_data",
         "//max/python/max/dtype",
         "//max/python/max/graph",
+        "//max/python/max/nn:core",
         "//max/python/max/nn/kv_cache",
-        "//max/python/max/nn/legacy",
         "//max/python/max/pipelines/architectures",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3/dspark",
         "//max/python/max/pipelines/lib",
@@ -145,10 +145,7 @@ modular_eager_py_test(
     },
     # MI355-only: the tiny fixture's 4 MLA heads are not bound in the
     # NVIDIA SM100 dispatch table (compute_mla_dispatch_scalars_runtime).
-    gpu_constraints = ["//:has_gpu"] + select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    gpu_constraints = ["//:mi355_gpu"],
     tags = ["gpu"],
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
@@ -201,10 +198,7 @@ modular_eager_py_test(
         "test.resources:gpu-memory": "16",
     },
     # MI355-only, like the presubmit target above.
-    gpu_constraints = ["//:has_gpu"] + select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    gpu_constraints = ["//:mi355_gpu"],
     tags = [
         "gpu",
         "postsubmit",
@@ -261,10 +255,7 @@ modular_eager_py_test(
     },
     # MI355-only: the tiny fixture's 2 MLA heads are not bound in the
     # NVIDIA SM100 dispatch table (compute_mla_dispatch_scalars_runtime).
-    gpu_constraints = ["//:has_gpu"] + select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    gpu_constraints = ["//:mi355_gpu"],
     tags = ["gpu"],
     target_compatible_with = ["//:has_multi_gpu"],
     deps = [
@@ -303,10 +294,7 @@ modular_eager_py_test(
         "test.resources:gpu-memory": "24",
     },
     # MI355-only, like the reference numerics targets above.
-    gpu_constraints = ["//:has_gpu"] + select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    gpu_constraints = ["//:mi355_gpu"],
     tags = ["gpu"],
     target_compatible_with = ["//:has_multi_gpu"],
     deps = [

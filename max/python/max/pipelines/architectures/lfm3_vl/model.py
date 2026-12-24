@@ -31,7 +31,7 @@ from max.engine import InferenceSession
 from max.graph import BufferType, DeviceRef, TensorType
 from max.graph.weights import WeightData, Weights, WeightsAdapter
 from max.nn.kv_cache import KVCacheInputs
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import ImageMetadata, TextAndVisionContext
 from max.pipelines.lib import (
     GraphSpec,
@@ -44,8 +44,13 @@ from max.pipelines.lib import (
 from max.pipelines.lib.interfaces.batch_processor import (
     modulev3_gemma_multimodal_language_symbolic_inputs,
 )
+from max.pipelines.lib.interfaces.pipeline_model import next_token_logits_for
 from max.pipelines.lib.log_probabilities import LogProbabilitiesMixin
 from max.pipelines.lib.memory_plan import MemoryPlan
+from max.pipelines.lib.output_tail import (
+    rows_arguments,
+    without_last_rows_input,
+)
 from max.pipelines.lib.vision_encoder_cache import VisionEncodeResult
 from max.tensor import default_dtype
 
@@ -67,12 +72,13 @@ class Lfm3VlInputs(Llama3Inputs):
     def buffers(self) -> tuple[Buffer, ...]:
         """The graph inputs, with the media inputs after the row offsets."""
         base = super().buffers
+        head = 2 + len(rows_arguments(self.logit_rows))
         return (
-            *base[:3],
+            *base[:head],
             *self.vision_embeddings,
             *self.vision_scatter_indices,
             *self.extras,
-            *base[3:],
+            *base[head:],
         )
 
 
@@ -90,7 +96,7 @@ class Lfm3VlBatchProcessor(Llama3ModuleV3BatchProcessor):
         return Lfm3VlInputs(
             tokens=tokens,
             input_row_offsets=input_row_offsets,
-            return_n_logits=return_n_logits,
+            logit_rows=None,
             kv_cache_inputs=kv_cache_inputs,
         )
 
@@ -194,7 +200,8 @@ class Lfm3MediaModel(
         *,
         memory_plan: MemoryPlan,
         adapter: WeightsAdapter | None = None,
-        return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN,
+        logit_row_kind: LogitRows = LogitRows.LAST,
+        taps: tuple[TapSpec, ...] = (),
         max_batch_size: int = 1,
     ) -> None:
         super().__init__(
@@ -204,7 +211,8 @@ class Lfm3MediaModel(
             kv_cache_config,
             weights,
             adapter=adapter,
-            return_logits=return_logits,
+            logit_row_kind=logit_row_kind,
+            taps=taps,
             max_batch_size=max_batch_size,
             memory_plan=memory_plan,
         )
@@ -230,7 +238,8 @@ class Lfm3MediaModel(
         config = self.model_config_cls.initialize(
             self.pipeline_config, max_seq_len=self.max_seq_len
         )
-        config.return_logits = self.return_logits
+        config.logit_row_kind = self.logit_row_kind
+        config.taps = self.taps
         self._config = config
         return config
 
@@ -240,10 +249,15 @@ class Lfm3MediaModel(
         with F.lazy(), default_dtype(model_config.dtype):
             language = self.language_cls(model_config)
             language.to(self.devices[0])
-        return GraphSpec(
+        module, input_types = without_last_rows_input(
             language,
-            type(language).__qualname__,
             self._language_input_types(model_config),
+            self.logit_row_kind,
+        )
+        return GraphSpec(
+            module,
+            type(language).__qualname__,
+            input_types,
             weights=state_dict,
         )
 
@@ -252,14 +266,15 @@ class Lfm3MediaModel(
     ) -> list[TensorType | BufferType]:
         """Returns the graph inputs in :class:`Lfm3VlInputs` order.
 
-        The tokens, logit count and row offsets, the media inputs, then the
-        cache inputs.
+        The tokens, the head's rows and row offsets, the media inputs, then
+        the cache inputs.
         """
         return modulev3_gemma_multimodal_language_symbolic_inputs(
             kv_params=self.kv_params,
             device_ref=DeviceRef.from_device(self.devices[0]),
             hidden_size=model_config.hidden_size,
             embedding_dtype=model_config.dtype,
+            logit_rows=True,
         )
 
     def empty_vision_embeddings(self, devices: list[Device]) -> list[Buffer]:
@@ -269,21 +284,16 @@ class Lfm3MediaModel(
     def execute(self, model_inputs: ModelInputs) -> ModelOutputs:
         """Runs the language graph on the inputs."""
         outputs = self.language_model(*model_inputs.buffers)
-        logits = outputs.logits
-        if logits is None:
-            logits = outputs.next_token_logits
+        # The tail returns one logits tensor; the host row builder owns
+        # the rows, so no offsets buffer rides beside it.
+        logits = outputs.logits.driver_tensor
         return ModelOutputs(
-            logits=logits.driver_tensor,
-            next_token_logits=outputs.next_token_logits.driver_tensor,
-            logit_offsets=(
-                None
-                if outputs.logit_offsets is None
-                else outputs.logit_offsets.driver_tensor
+            logits=logits,
+            next_token_logits=next_token_logits_for(
+                logits, None, self.logit_row_kind
             ),
-            hidden_states=(
-                None
-                if outputs.hidden_states is None
-                else outputs.hidden_states.driver_tensor
+            hidden_states=tuple(
+                tap.driver_tensor for tap in outputs.hidden_states
             ),
         )
 

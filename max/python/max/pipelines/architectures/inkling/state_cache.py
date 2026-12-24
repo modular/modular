@@ -27,6 +27,13 @@ that starts after rolling back every draft token.
 
 Slots are never cleared. Taps before position zero read as zero, so a fresh
 request never sees the previous tenant's inputs.
+
+Every op that runs a row through a ring writes its in-forward checkpoints, at
+any token (:data:`CONV_CHECKPOINT_GRANULARITY`): a position-indexed ring needs
+only the inputs before the checkpoint, so decode, prefill, mixed and verify
+rows all take them. Every leaf is therefore declared
+:class:`~max.nn.kv_cache.CheckpointWritten`, and the engine never cuts a
+prompt's prefill at a page boundary to land a conv checkpoint.
 """
 
 from __future__ import annotations
@@ -37,7 +44,7 @@ from enum import IntEnum
 from typing import TYPE_CHECKING, Final
 
 from max.dtype import DType
-from max.nn.kv_cache import RecurrentStateRegion
+from max.nn.kv_cache import CheckpointWritten, RecurrentStateRegion
 from typing_extensions import Self
 
 if TYPE_CHECKING:
@@ -47,6 +54,14 @@ if TYPE_CHECKING:
 
 # The conv kernel accumulates in float32 regardless of the model dtype.
 CONV_STATE_DTYPE: Final = DType.float32
+
+CONV_CHECKPOINT_GRANULARITY: Final = 1
+"""Token multiple a conv checkpoint lands on: the ring ops write one at any
+token."""
+
+CONV_CHECKPOINT_SLOTS: Final = 2
+"""Checkpoints a forward writes per row: the engine asks for at most a branch
+point and the prompt's last page boundary."""
 
 
 class ConvSite(IntEnum):
@@ -128,7 +143,8 @@ class InklingConvStateLayout:
         One leaf per (site, layer kind), because a leaf is uniformly shaped
         and only the K and V widths vary, and only between the two kinds. The
         two residual sites split by kind as well, so a layer's row index
-        within a leaf is its ordinal among its own kind at every site.
+        within a leaf is its ordinal among its own kind at every site. Each
+        leaf's checkpoints are written in the forward (see the module docs).
         """
         return tuple(
             RecurrentStateRegion(
@@ -136,6 +152,9 @@ class InklingConvStateLayout:
                 num_layers=len(self.layers_of_kind(is_local)),
                 row_shape=(self.ring_len, self.layers[first][site]),
                 dtype=CONV_STATE_DTYPE,
+                checkpoint=CheckpointWritten(
+                    granularity=CONV_CHECKPOINT_GRANULARITY
+                ),
             )
             for is_local in self.kinds()
             for site in ConvSite

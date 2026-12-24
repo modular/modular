@@ -14,7 +14,7 @@
 
 from std.math import ceildiv, exp, exp2, log
 from std.math.uutils import umod, ufloordiv, udivmod
-from std.collections import Optional, OptionalReg
+from std.collections import Optional
 
 from std.sys import is_nvidia_gpu, align_of
 from std.sys._assembly import inlined_assembly
@@ -29,11 +29,7 @@ from max.algorithm.reduction import (
     _get_nd_indices_from_flat_index,
     _reduce_generator,
 )
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from std.bit import log2_floor
 from max.gpu import (
     WARP_SIZE,
@@ -804,7 +800,7 @@ def _softmax_gpu[
     output: TileTensor[mut=True, dtype, ...],
     axis: Int,
     ctx: DeviceContext,
-    sink_weights: OptionalReg[
+    sink_weights: Optional[
         TileTensor[sink_type, _SinkWeightsTTLayout, ImmAnyOrigin]
     ] = None,
 ) raises:
@@ -861,10 +857,12 @@ def _softmax_gpu[
                 ]
                 ctx.enqueue_function[warp_kernel](
                     output,
+                    execution_config=pdl_launch_config(
+                        grid_dim=warp_num_blocks,
+                        block_dim=WARP_BLOCK_SIZE,
+                        pdl_level=PDLLevel.ON,
+                    ),
                     host_args=(input_fn_wrapper,),
-                    grid_dim=warp_num_blocks,
-                    block_dim=WARP_BLOCK_SIZE,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
                 )
             else:
                 var num_blocks = min(
@@ -939,10 +937,12 @@ def _softmax_gpu[
                             Int32(num_splits),
                             partial_max,
                             partial_sum,
+                            execution_config=pdl_launch_config(
+                                grid_dim=num_pairs,
+                                block_dim=BLOCK_SIZE,
+                                pdl_level=PDLLevel.ON,
+                            ),
                             host_args=(input_fn_wrapper,),
-                            grid_dim=num_pairs,
-                            block_dim=BLOCK_SIZE,
-                            attributes=pdl_launch_attributes(PDLLevel.ON),
                         )
 
                         comptime combine_kernel = _softmax_split_combine_kernel[
@@ -964,10 +964,12 @@ def _softmax_gpu[
                             Int32(num_splits),
                             partial_max,
                             partial_sum,
+                            execution_config=pdl_launch_config(
+                                grid_dim=num_pairs,
+                                block_dim=BLOCK_SIZE,
+                                pdl_level=PDLLevel.ON,
+                            ),
                             host_args=(input_fn_wrapper,),
-                            grid_dim=num_pairs,
-                            block_dim=BLOCK_SIZE,
-                            attributes=pdl_launch_attributes(PDLLevel.ON),
                         )
                         _ = partial_max^
                         _ = partial_sum^
@@ -989,10 +991,12 @@ def _softmax_gpu[
                         output,
                         Float32(1),
                         null_temp_arr,
+                        execution_config=pdl_launch_config(
+                            grid_dim=num_blocks,
+                            block_dim=BLOCK_SIZE,
+                            pdl_level=PDLLevel.ON,
+                        ),
                         host_args=(input_fn_wrapper,),
-                        grid_dim=num_blocks,
-                        block_dim=BLOCK_SIZE,
-                        attributes=pdl_launch_attributes(PDLLevel.ON),
                     )
 
                 unswitch(
@@ -1021,14 +1025,26 @@ def _softmax_gpu[
             sink=sink,
             logsoftmax=logsoftmax,
         ]
+        # The kernel reads `sink_weights` only under `sink`, so a missing one
+        # becomes an empty view it never dereferences.
+        var sink_weights_tt = sink_weights.or_else(
+            TileTensor[sink_type, _SinkWeightsTTLayout, ImmAnyOrigin](
+                ImmPointer[Scalar[sink_type], ImmUnsafeUntrackedOrigin]
+                .unsafe_dangling()
+                .unsafe_origin_cast[ImmAnyOrigin](),
+                _SinkWeightsTTLayout(Coord(Int64(0)), Coord(ComptimeInt[1]())),
+            )
+        )
         ctx.enqueue_function[kernel](
             shape,
             output,
-            sink_weights.unsafe_value(),
+            sink_weights_tt,
+            execution_config=pdl_launch_config(
+                grid_dim=num_blocks,
+                block_dim=BLOCK_SIZE,
+                pdl_level=PDLLevel.ON,
+            ),
             host_args=(input_fn_wrapper,),
-            grid_dim=num_blocks,
-            block_dim=BLOCK_SIZE,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
 
 
@@ -1073,7 +1089,7 @@ def softmax_inline[
 
     # FIXME: Input closures may read output in place, but origin tracking
     # cannot express that each row is fully read before it is written.
-    var output_untracked = output.unsafe_origin_cast[MutUntrackedOrigin]()
+    var output_untracked = output.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     with Trace[TraceLevel.OP, target=context.T.target.device_kind_label()](
         "softmax",
         Trace[TraceLevel.OP]._get_detail_str(trace_information),
@@ -1368,8 +1384,8 @@ def _softmax_split_partial_kernel[
             var chunk_sum = block.sum[block_size=BLOCK_SIZE](exp_sum)
 
             if tid == 0:
-                partial_max[pair_idx] = chunk_max
-                partial_sum[pair_idx] = chunk_sum
+                partial_max.unsafe_offset(pair_idx)[] = chunk_max
+                partial_sum.unsafe_offset(pair_idx)[] = chunk_sum
 
 
 @__name(t"softmax_split_combine_{dtype}_{temp_dtype}_{simd_width}")
@@ -1442,8 +1458,8 @@ def _softmax_split_combine_kernel[
             var my_max = Scalar[accum_type].min
             var my_sum = Scalar[accum_type](0)
             if tid < num_splits:
-                my_max = partial_max[row_idx * num_splits + tid]
-                my_sum = partial_sum[row_idx * num_splits + tid]
+                my_max = partial_max.unsafe_offset(row_idx * num_splits + tid)[]
+                my_sum = partial_sum.unsafe_offset(row_idx * num_splits + tid)[]
 
             var global_max = block.max[block_size=BLOCK_SIZE](my_max)
             if my_max > NEG_INF:

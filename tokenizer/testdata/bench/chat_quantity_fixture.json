@@ -1,0 +1,10 @@
+{
+  "turns": 2,
+  "nonce": 7,
+  "vary_all": true,
+  "shape": "toolcalls",
+  "quantity": {
+    "kind": "bytes",
+    "units": 500
+  }
+}

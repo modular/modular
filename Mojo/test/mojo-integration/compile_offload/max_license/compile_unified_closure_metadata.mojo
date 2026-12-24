@@ -67,6 +67,6 @@ def enqueue_function[
     print(
         compile_info[
             FuncType.__call__,
-            target=A100.target,
+            target=A100,
         ]()
     )

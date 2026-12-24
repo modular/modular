@@ -40,7 +40,7 @@ from max.pipelines.lib.interfaces.pipeline_model import PipelineModel
 from max.pipelines.lib.registry import PipelineRegistry
 from max.pipelines.lib.tokenizer import TextTokenizer
 from max.pipelines.modeling.types import PipelineTask
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 
 class StubPipelineModel(PipelineModel[TextContext]):
@@ -62,7 +62,7 @@ class StubArchConfig(ArchConfig):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         return 1
@@ -381,6 +381,23 @@ def test_find_architecture_task_returns_none_without_a_registration() -> None:
     lookup = ArchLookup()
     assert lookup.find_architecture_task("UnknownForCausalLM") is None
     assert lookup.find_architecture_task(None) is None
+
+
+def test_find_architecture_task_reads_the_module_v3_variant_first() -> None:
+    """A ModuleV3 preference answers without importing the bare name."""
+    lookup = ArchLookup()
+    lookup.register_lazy(
+        "Flux2Pipeline", "max.pipelines.architectures.not_installed", "arch"
+    )
+    lookup.register(
+        make_arch("Flux2Pipeline_ModuleV3", PipelineTask.PIXEL_GENERATION)
+    )
+    assert (
+        lookup.find_architecture_task("Flux2Pipeline", prefer_module_v3=True)
+        is PipelineTask.PIXEL_GENERATION
+    )
+    with pytest.raises(ModuleNotFoundError):
+        lookup.find_architecture_task("Flux2Pipeline")
 
 
 def test_find_architecture_task_names_the_extra_a_qwen3_text_model_needs() -> (

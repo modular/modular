@@ -9,5 +9,5 @@ def mojo_shared_library(
     _upstream_mojo_shared_library(
         name = name,
         tags = ["mojo-fixits"] + tags,
-        **kwargs
+        **kwargs,
     )

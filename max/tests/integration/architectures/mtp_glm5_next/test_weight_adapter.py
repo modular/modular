@@ -26,7 +26,7 @@ from max.pipelines.architectures.glm5_next.weight_adapters import (
     glm5_next_with_mtp_weight_rules,
 )
 from max.pipelines.lib import WeightRule, WeightTransform
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 NUM_HIDDEN_LAYERS = 4
 
@@ -61,15 +61,15 @@ def _checkpoint() -> dict[str, Weights]:
     return {name: _weight(name) for name in (*_MTP_KEYS, *_TARGET_KEYS)}
 
 
-def _hf_config() -> PretrainedConfig:
-    return PretrainedConfig(
+def _hf_config() -> PreTrainedConfig:
+    return PreTrainedConfig(
         num_hidden_layers=NUM_HIDDEN_LAYERS,
         quantization_config={"quant_method": "fp8"},
     )
 
 
 def _apply(
-    rules: Callable[[PretrainedConfig], Sequence[WeightRule]],
+    rules: Callable[[PreTrainedConfig], Sequence[WeightRule]],
 ) -> dict[str, WeightData]:
     return WeightTransform(rules(_hf_config()))(_checkpoint())
 

@@ -82,9 +82,9 @@ def late_producer[
         remaining -= 1000
     var stride = Int(grid_dim.x * block_dim.x)
     for i in range(global_idx.x, Int(resid_len), stride):
-        resid_dst[i] = resid_src[i]
+        resid_dst.unsafe_offset(i)[] = resid_src.unsafe_offset(i)[]
     for i in range(global_idx.x, Int(bias_len), stride):
-        bias_dst[i] = bias_src[i]
+        bias_dst.unsafe_offset(i)[] = bias_src.unsafe_offset(i)[]
 
 
 def run_conv[

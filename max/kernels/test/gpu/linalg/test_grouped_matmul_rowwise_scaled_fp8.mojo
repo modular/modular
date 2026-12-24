@@ -284,14 +284,14 @@ def test_grouped_matmul_rowwise_scaled_fp8[
 
 
 def late_producer(
-    a_dst: MutPointer[Scalar[DType.float8_e4m3fn], MutUntrackedOrigin],
-    a_src: MutPointer[Scalar[DType.float8_e4m3fn], MutUntrackedOrigin],
-    s_dst: MutPointer[Scalar[DType.float32], MutUntrackedOrigin],
-    s_src: MutPointer[Scalar[DType.float32], MutUntrackedOrigin],
-    o_dst: MutPointer[Scalar[DType.uint32], MutUntrackedOrigin],
-    o_src: MutPointer[Scalar[DType.uint32], MutUntrackedOrigin],
-    e_dst: MutPointer[Scalar[DType.int32], MutUntrackedOrigin],
-    e_src: MutPointer[Scalar[DType.int32], MutUntrackedOrigin],
+    a_dst: MutPointer[Scalar[DType.float8_e4m3fn], MutUnsafeUntrackedOrigin],
+    a_src: MutPointer[Scalar[DType.float8_e4m3fn], MutUnsafeUntrackedOrigin],
+    s_dst: MutPointer[Scalar[DType.float32], MutUnsafeUntrackedOrigin],
+    s_src: MutPointer[Scalar[DType.float32], MutUnsafeUntrackedOrigin],
+    o_dst: MutPointer[Scalar[DType.uint32], MutUnsafeUntrackedOrigin],
+    o_src: MutPointer[Scalar[DType.uint32], MutUnsafeUntrackedOrigin],
+    e_dst: MutPointer[Scalar[DType.int32], MutUnsafeUntrackedOrigin],
+    e_src: MutPointer[Scalar[DType.int32], MutUnsafeUntrackedOrigin],
     a_len: Int32,
     s_len: Int32,
     groups: Int32,
@@ -310,18 +310,18 @@ def late_producer(
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(a_len), stride):
-        a_dst[i] = a_src[i]
+        a_dst.unsafe_offset(i)[] = a_src.unsafe_offset(i)[]
     for i in range(tid, Int(s_len), stride):
-        s_dst[i] = s_src[i]
+        s_dst.unsafe_offset(i)[] = s_src.unsafe_offset(i)[]
     for i in range(tid, Int(groups) + 1, stride):
-        o_dst[i] = o_src[i]
+        o_dst.unsafe_offset(i)[] = o_src.unsafe_offset(i)[]
     for i in range(tid, Int(groups), stride):
-        e_dst[i] = e_src[i]
+        e_dst.unsafe_offset(i)[] = e_src.unsafe_offset(i)[]
 
 
 def copy_consumer(
-    src: MutPointer[Scalar[DType.bfloat16], MutUntrackedOrigin],
-    dst: MutPointer[Scalar[DType.bfloat16], MutUntrackedOrigin],
+    src: MutPointer[Scalar[DType.bfloat16], MutUnsafeUntrackedOrigin],
+    dst: MutPointer[Scalar[DType.bfloat16], MutUnsafeUntrackedOrigin],
     length: Int32,
 ):
     """Waits for the matmul grid, then copies its output."""
@@ -329,7 +329,7 @@ def copy_consumer(
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(length), stride):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 def test_pdl_chain[

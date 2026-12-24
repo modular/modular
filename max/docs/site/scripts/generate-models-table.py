@@ -43,7 +43,7 @@ ARCH_BASE = REPO_ROOT / "max" / "python" / "max" / "pipelines" / "architectures"
 
 INIT_FILE = ARCH_BASE / "__init__.py"
 
-OUTPUT_FILE = REPO_ROOT / "max" / "docs" / "site" / "models.mdx"
+OUTPUT_FILE = REPO_ROOT / "max" / "docs" / "site" / "docs" / "models.mdx"
 
 GITHUB_ARCH_URL = (
     "https://github.com/modular/modular/tree/main/"
@@ -58,19 +58,10 @@ OUTPUT_LABELS: dict[str, str] = {
     "PIXEL_GENERATION": "image",
 }
 
-# Per-architecture label overrides for cases where the task enum does not
-# capture the output type precisely enough (e.g. video vs. image generation
-# both use PIXEL_GENERATION at runtime).
-ARCH_LABEL_OVERRIDES: dict[str, list[str]] = {
-    "WanPipeline": ["text-to-video"],
-    "WanImageToVideoPipeline": ["image-to-video"],
-}
-
 # Registered architectures kept out of the public docs until they are ready
 # to announce, by module directory.
 UNLISTED_MODULES: frozenset[str] = frozenset(
     {
-        "dfly_hy_v4_flash",
         "ergo_modulev3",
         "hy_v4",
         "hy_v4_flash",
@@ -405,8 +396,8 @@ def parse_arch_file(arch_path: Path) -> list[dict[str, Any]]:
         class_trees += _parse_modules(
             _relative_import_modules(model_config, arch_path.parent)
         )
-    # An arch that reuses another architecture's config (mtp_qwen3_5 on
-    # qwen3_5) names it through a relative import, so the constant is in
+    # An arch that reuses another architecture's config (dspark_deepseekV41 on
+    # deepseekV41) names it through a relative import, so the constant is in
     # neither file above and the encodings column would render empty.
     class_trees += _parse_modules(
         _relative_import_modules(tree, arch_path.parent)
@@ -673,19 +664,13 @@ def format_table(archs: list[dict[str, Any]]) -> str:
             )
         examples_inner = ",<br/>\n".join(repo_links)
 
-        # Derive modality labels from all (task, input_modalities) pairs,
-        # with a name-based override for architectures whose runtime task enum
-        # does not precisely reflect the output type (e.g. video pipelines that
-        # share PIXEL_GENERATION with image pipelines).
-        if display_name in ARCH_LABEL_OVERRIDES:
-            all_labels: set[str] = set(ARCH_LABEL_OVERRIDES[display_name])
-        else:
-            all_labels = set()
-            for task, input_mods in sorted(
-                arch["modality_input_pairs"],
-                key=lambda p: p[0] or "",
-            ):
-                all_labels.update(derive_modality_labels(task, input_mods))
+        # Derive modality labels from all (task, input_modalities) pairs.
+        all_labels = set()
+        for task, input_mods in sorted(
+            arch["modality_input_pairs"],
+            key=lambda p: p[0] or "",
+        ):
+            all_labels.update(derive_modality_labels(task, input_mods))
         modality_cell = (
             ",<br/>".join(sorted(all_labels)) if all_labels else "Unknown"
         )

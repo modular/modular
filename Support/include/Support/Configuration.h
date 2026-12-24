@@ -79,7 +79,8 @@ public:
 
   /// Get a path with a possible override from the environment.
   /// If not found, returns getValue("package_root") / relativePath, using the
-  /// same config section as `key`.
+  /// same config section as `key`. When there is no `package_root`, the
+  /// `MODULAR_DERIVED_PATH` environment variable is the root.
   StringRef getPath(StringRef key, StringRef relativePath);
 
   /// Get a value, and if that's missing return the default value.

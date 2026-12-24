@@ -451,8 +451,8 @@ def main() raises:
         ](1, 600, CausalMask(), ctx)
 
         comptime if (
-            ctx.default_device_info == A100
-            or ctx.default_device_info == H100
+            ctx.default_device_info == A100.gpu_info()
+            or ctx.default_device_info == H100.gpu_info()
             or _is_sm10x_gpu(ctx.default_device_info)
         ):
             test[
@@ -482,7 +482,7 @@ def main() raises:
         # are needed for that. Returning the view alone would destroy the
         # buffer at the helper's return, so the helper hands back the
         # `DeviceBuffer` and the view is built at the call site. That is not
-        # sufficient on its own: `MutUntrackedOrigin` opts the view out of
+        # sufficient on its own: `MutUnsafeUntrackedOrigin` opts the view out of
         # origin tracking, so the buffer's last use is the `vl_view(...)`
         # argument expression, and ASAP destruction is free to free it before
         # `test` has launched anything. Each call site therefore consumes its
@@ -501,10 +501,12 @@ def main() raises:
         def vl_view(
             mut buf: DeviceBuffer[.uint32],
         ) -> TileTensor[
-            .uint32, RowMajorLayout[ComptimeInt[1]], MutUntrackedOrigin
+            .uint32, RowMajorLayout[ComptimeInt[1]], MutUnsafeUntrackedOrigin
         ]:
             return {
-                ptr = buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+                ptr = buf.unsafe_ptr().unsafe_origin_cast[
+                    MutUnsafeUntrackedOrigin
+                ](),
                 layout = row_major[1](),
             }
 

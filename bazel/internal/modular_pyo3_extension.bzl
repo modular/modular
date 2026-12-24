@@ -63,5 +63,5 @@ def modular_pyo3_extension(
             "//conditions:default": [],
         }),
         deps = deps,
-        **kwargs
+        **kwargs,
     )

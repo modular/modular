@@ -38,7 +38,7 @@ _LinearLayer = TypeVar("_LinearLayer", bound=_LinearProtocol)
 
 def col_parallel(
     layer: _LinearLayer,
-    tp_axis: str | None = None,
+    tp_axis: str | tuple[str, ...] | None = None,
     *,
     mesh: DeviceMesh | None = None,
 ) -> _LinearLayer:
@@ -82,7 +82,8 @@ def col_parallel(
     Args:
         layer: The linear layer to shard.
         mesh: Destination mesh. Defaults to the parameter mesh.
-        tp_axis: The name of the mesh axis to shard along. Defaults to
+        tp_axis: The name of the mesh axis to shard along, or a tuple of
+            names to shard over every device they span. Defaults to
             :data:`~max.nn.common_layers.mesh_axis.TP`.
 
     Returns:
@@ -264,10 +265,11 @@ class ColumnParallelLinear(Linear):
 
     The constructor shards the layer's weight and bias the way
     :func:`~max.nn.common_layers.linear.col_parallel` does, along ``tp_axis``
-    (by default :data:`~max.nn.common_layers.mesh_axis.TP`). On a mesh with
-    no such axis, the weight stays replicated.
+    (by default :data:`~max.nn.common_layers.mesh_axis.TP`). A tuple of
+    axis names shards over every device they span. Names the mesh lacks are
+    left out, so on a mesh with none of them the weight stays replicated.
 
-    Build a sharded layer on a ``(dp, tp)`` mesh:
+    Build sharded layers on a ``(dp, tp)`` mesh:
 
     .. code-block:: python
 
@@ -286,21 +288,34 @@ class ColumnParallelLinear(Linear):
 
         with default_device(mesh):
             layer = ColumnParallelLinear(8, 8, bias=True)
+            every_device = ColumnParallelLinear(
+                8, 8, bias=True, tp_axis=(DP, TP)
+            )
 
         # layer.weight.placements is (Replicated(), Sharded(axis=0))
+        # every_device.weight.placements is (Sharded(axis=0), Sharded(axis=0))
 
     .. invisible-code-block: python
 
         assert layer.weight.placements == (Replicated(), Sharded(axis=0))
         assert layer.bias.placements == (Replicated(), Sharded(axis=0))
+        sharded = (Sharded(axis=0), Sharded(axis=0))
+        assert every_device.weight.placements == sharded
+        assert every_device.bias.placements == sharded
     """
 
-    def __init__(self, *args, tp_axis: str | None = None, **kwargs):
+    def __init__(
+        self,
+        *args,
+        tp_axis: str | tuple[str, ...] | None = None,
+        **kwargs,
+    ):
         """Constructs a linear layer and shards its weight and bias.
 
         Args:
             *args: Positional arguments passed to :class:`~max.nn.Linear`.
-            tp_axis: The name of the mesh axis to shard along. Defaults to
+            tp_axis: The name of the mesh axis to shard along, or a tuple of
+                names to shard over every device they span. Defaults to
                 :data:`~max.nn.common_layers.mesh_axis.TP`.
             **kwargs: Keyword arguments passed to :class:`~max.nn.Linear`.
         """

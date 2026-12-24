@@ -136,7 +136,8 @@ def grouped_matmul_swiglu_nvfp4_dispatch[
         expert_scales: Per-expert output scaling, shape `(num_experts,)`.
             Applied inside the matmul.
         c_input_scales: Per-expert input scales for the SwiGLU+quant kernel,
-            shape `(num_active_experts,)`. The `tensor_sf` of `ep_comm.mojo`.
+            indexed by expert id, shape `(num_experts,)`. The `tensor_sf` of
+            `ep_comm.mojo`.
         num_active_experts: Number of active experts.
         estimated_total_m: Estimated total non-padded token count, used to
             size the BF16 scratch buffer.
@@ -155,7 +156,7 @@ def grouped_matmul_swiglu_nvfp4_dispatch[
     # SF tile shape (n_blocks, sf_dim1, SF_ATOM_M[0], SF_ATOM_M[1], SF_ATOM_K).
     # The static dim1 is ceildiv(D, NVFP4_SF_VECTOR_SIZE * SF_ATOM_K).
     comptime sf_dim1 = type_of(c_swiglu_scales).static_shape[1]
-    var c_packed_ptr = rebind[MutPointer[UInt8, MutUntrackedOrigin]](
+    var c_packed_ptr = rebind[MutPointer[UInt8, MutUnsafeUntrackedOrigin]](
         c_packed._storage
     )
 
@@ -166,11 +167,11 @@ def grouped_matmul_swiglu_nvfp4_dispatch[
         row_major(Idx[1], Idx[N]),
     )
     var c_swiglu_scales_ptr = rebind[
-        MutPointer[Scalar[NVFP4_SF_DTYPE], MutUntrackedOrigin]
+        MutPointer[Scalar[NVFP4_SF_DTYPE], MutUnsafeUntrackedOrigin]
     ](c_swiglu_scales._storage)
-    var c_input_scales_ptr = rebind[ImmPointer[Float32, ImmUntrackedOrigin]](
-        c_input_scales._storage
-    )
+    var c_input_scales_ptr = rebind[
+        ImmPointer[Float32, ImmUnsafeUntrackedOrigin]
+    ](c_input_scales._storage)
     var swiglu_out = RealSwiGLUOutput[
         c_packed_row_stride,
         sf_dim1,

@@ -22,7 +22,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import TapSpec
 from max.nn.rope_scaling import Llama3RopeScalingParams, LongRoPEScalingParams
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import (
@@ -37,6 +37,7 @@ from max.pipelines.lib.config.model_config import (
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithStoredKVParams,
+    LogitRowsConfig,
     ModelOutputConfig,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
@@ -44,14 +45,16 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from .layers.rotary_embedding import LongRoPERotaryEmbedding
 
 
 @dataclass(kw_only=True)
-class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
+class Llama3Config(
+    LogitRowsConfig, ArchConfigWithStoredKVParams, ArchConfigWithKVCache
+):
     """Model configuration for Llama3 graph construction/execution."""
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
@@ -72,7 +75,6 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     vocab_size: int
     dtype: DType
     kv_params: KVCacheParams
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
     norm_method: Literal["rms_norm", "layer_norm"] = "rms_norm"
     attention_bias: bool = False
     rms_norm_eps: float | None = None
@@ -87,16 +89,14 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     norm_elementwise_affine: bool = True
     longrope_scaling_params: LongRoPEScalingParams | None = None
     logits_scaling: float = 1.0
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
-    target_layer_ids: list[int] | None = None
-    """For ``ReturnHiddenStates.SELECTED_LAYERS``, the layers whose outputs
-    (post-residual, before the final norm) are returned, in layer order."""
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the decoder returns, one output each."""
     quantization_encoding: SupportedEncoding | None = None
 
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -129,13 +129,13 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         return config.kv_params.head_dim
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """The checkpoint's hidden layer count."""
         return huggingface_config.num_hidden_layers
 
     @staticmethod
     def calculate_attention_multiplier(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
     ) -> float:
         """The attention scale, from the checkpoint or the head width."""
         return getattr(
@@ -265,10 +265,9 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: dict[str, WeightData],
-        return_logits: ReturnLogits,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        outputs: ModelOutputConfig,
         norm_method: Literal["rms_norm", "layer_norm"] = "rms_norm",
         attention_bias: bool = False,
     ) -> None:
@@ -321,41 +320,27 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
             "layers.0.self_attn.qkv_proj.weight" in normalized_state_dict
         )
         self.attention_bias = attention_bias
-        self.return_logits = return_logits
-        self.return_hidden_states = return_hidden_states
+        self.taps = tuple(outputs.taps)
+        self.logit_row_kind = outputs.logit_row_kind
 
 
 @dataclass(kw_only=True)
 class Llama3DecoderConfig(Llama3Config):
-    """The config of the registered :class:`~.llama3.Llama3Decoder`.
+    """The config of the registered :class:`~.llama3.Llama3Decoder`."""
 
-    The framework finalizes a registered config with one
-    :class:`~max.pipelines.lib.interfaces.arch_config.ModelOutputConfig`,
-    which :meth:`finalize` also takes in place of ``return_logits``.
-    """
-
-    # TODO(kathywu): Fold into Llama3Config.finalize once OlmoConfig and
-    # Idefics3Config finalize through ModelOutputConfig too.
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: dict[str, WeightData],
-        return_logits: ReturnLogits | ModelOutputConfig,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        outputs: ModelOutputConfig,
         norm_method: Literal["rms_norm", "layer_norm"] = "rms_norm",
         attention_bias: bool = False,
     ) -> None:
         """Completes the config in place with checkpoint-dependent fields."""
-        if isinstance(return_logits, ModelOutputConfig):
-            if return_logits.target_layer_ids:
-                self.target_layer_ids = list(return_logits.target_layer_ids)
-            return_hidden_states = return_logits.return_hidden_states
-            return_logits = return_logits.return_logits
         super().finalize(
             huggingface_config=huggingface_config,
             state_dict=state_dict,
-            return_logits=return_logits,
-            return_hidden_states=return_hidden_states,
+            outputs=outputs,
             norm_method=norm_method,
             attention_bias=attention_bias,
         )

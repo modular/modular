@@ -6,7 +6,7 @@
 
 // CHECK-LABEL: mgp.model @unfused_mutable_load_store
 // CHECK: execute
-// CHECK-SAME: !mgp.opaque{{.*}}, [[buf:%.*]]: !mgp.tensor<2x2xf32, mut>, [[rhs:%.*]]: !mgp.tensor<2x2xf32>)
+// CHECK-SAME: !mgp.weights_registry{{.*}}, [[buf:%.*]]: !mgp.tensor<2x2xf32, mut>, [[rhs:%.*]]: !mgp.tensor<2x2xf32>)
 // CHECK: grt.chain.create ([[buf]]
 // CHECK: [[ebuf:%.*]] = mgp.tensor.extract.buffer{{.*}} [[buf]]
 // The check below corresponds to the (lowered) mo.mutable.load

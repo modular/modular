@@ -80,6 +80,43 @@ MODULAR_API_EXPORT const void *
 M_getSafetensorData(const M_Safetensors *safetensors, const char *name,
                     M_Status *status);
 
+/// Returns the start of the file mapping the loaded tensors view.
+///
+/// A caller that registers pages with a driver, or releases them, works on
+/// `[M_getSafetensorMappingBase(), +M_getSafetensorMappingSize())`: the whole
+/// file, header included.
+///
+/// @param safetensors The loaded Safetensors.
+///
+/// @returns The mapping's start, or `NULL` for an empty handle or a load that
+/// did not map a file.
+MODULAR_API_EXPORT const void *
+M_getSafetensorMappingBase(const M_Safetensors *safetensors);
+
+/// Returns the size in bytes of the file mapping.
+///
+/// @param safetensors The loaded Safetensors.
+///
+/// @returns The mapping's size, or `0` for an empty handle or a load that did
+/// not map a file.
+MODULAR_API_EXPORT size_t
+M_getSafetensorMappingSize(const M_Safetensors *safetensors);
+
+/// Returns the offset the header records for the named tensor, in bytes from
+/// the start of the data region.
+///
+/// Unlike `M_getSafetensorData()`, this is meaningful for a zero-length
+/// tensor, which has no address of its own.
+///
+/// @param safetensors The loaded Safetensors.
+/// @param name The null-terminated tensor name.
+/// @param status The status object for reporting errors.
+///
+/// @returns The offset, or `0` if `name` is not present, with an error message
+/// in `status`.
+MODULAR_API_EXPORT size_t M_getSafetensorDataOffset(
+    const M_Safetensors *safetensors, const char *name, M_Status *status);
+
 /// Returns the size in bytes of the named tensor's data.
 ///
 /// @param safetensors The loaded Safetensors.
@@ -128,6 +165,45 @@ MODULAR_API_EXPORT void M_getSafetensorShape(const M_Safetensors *safetensors,
                                              const char *name,
                                              int64_t *shapeOut,
                                              M_Status *status);
+
+/// Returns the start of the raw-tensor-data region of the first loaded file.
+///
+/// A tensor's `M_getSafetensorName()`-indexed slot starts at
+/// `M_getSafetensorDataRegion() + data_offset`, where `data_offset` is the
+/// offset the file's header declares. A caller that needs those offsets to be
+/// stable addresses loads one file per handle.
+///
+/// @param safetensors The loaded Safetensors.
+///
+/// @returns The region's start, or `NULL` for an empty handle.
+MODULAR_API_EXPORT const void *
+M_getSafetensorDataRegion(const M_Safetensors *safetensors);
+
+/// Returns the size in bytes of the first loaded file's raw-tensor-data
+/// region, which its header's `data_offsets` index into.
+///
+/// @param safetensors The loaded Safetensors.
+///
+/// @returns The region's size, or `0` for an empty handle.
+MODULAR_API_EXPORT size_t
+M_getSafetensorDataRegionSize(const M_Safetensors *safetensors);
+
+/// Returns the spelling the safetensors header uses for the named tensor's
+/// dtype (`F32`, `BF16`, `F8_E4M3`, ...), which is what a loader compares
+/// against a compiled model's contract.
+///
+/// The returned string is owned by the `M_Safetensors` object and must not be
+/// freed by the caller.
+///
+/// @param safetensors The loaded Safetensors.
+/// @param name The null-terminated tensor name.
+/// @param status The status object for reporting errors.
+///
+/// @returns The dtype name, or `NULL` if `name` is not present, with an error
+/// message in `status`.
+MODULAR_API_EXPORT const char *
+M_getSafetensorDtypeName(const M_Safetensors *safetensors, const char *name,
+                         M_Status *status);
 
 /// Builds a weights registry mapping every loaded tensor name to its data.
 ///

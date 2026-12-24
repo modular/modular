@@ -17,9 +17,11 @@ from dataclasses import dataclass
 from typing import Literal
 
 from max.graph.weights import WeightData
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
-from max.pipelines.architectures.llama3.model_config import Llama3Config
-from transformers import AutoConfig
+from max.pipelines.architectures.llama3_modulev3.model_config import (
+    Llama3Config,
+)
+from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
+from transformers import PreTrainedConfig
 
 
 @dataclass(kw_only=True)
@@ -28,18 +30,16 @@ class Qwen2Config(Llama3Config):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: dict[str, WeightData],
-        return_logits: ReturnLogits,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        outputs: ModelOutputConfig,
         norm_method: Literal["rms_norm", "layer_norm"] = "rms_norm",
         attention_bias: bool = False,
     ) -> None:
         super().finalize(
             huggingface_config=huggingface_config,
             state_dict=state_dict,
-            return_logits=return_logits,
-            return_hidden_states=return_hidden_states,
+            outputs=outputs,
             norm_method=norm_method,
             attention_bias=True,  # Qwen2 uses attention bias
         )

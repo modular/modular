@@ -48,7 +48,7 @@ from std.testing import assert_equal
 
 
 def _fill_random_bf16(
-    buf: HostBuffer[.bfloat16],
+    mut buf: HostBuffer[.bfloat16],
     n: Int,
     lo: Float64 = -4.0,
     hi: Float64 = 4.0,
@@ -60,7 +60,7 @@ def _fill_random_bf16(
 
 
 def _build_routing(
-    a_offsets_host: HostBuffer[.uint32],
+    mut a_offsets_host: HostBuffer[.uint32],
     num_tokens_by_expert: List[Int],
 ):
     """Ragged per-expert prefix sums: row_offsets[0]=0, row_offsets[e+1]=sum."""
@@ -434,7 +434,7 @@ def main() raises:
     seed(0)
     var ctx = DeviceContext()
     comptime assert (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
     ), "test_mxfp4_fused_silu_scale_fusion currently requires MI355X"
 
     # KS64 = down proj: intermediate (hidden) = 2048 → scale_K = 64.

@@ -1,0 +1,153 @@
+---
+title: '@unavailable'
+description: Mojo's `@unavailable` decorator declares a function or method that's intentionally not available, so each use is a compile error that points callers to the right API.
+codeTitle: true
+---
+
+{/* Compiler verified: 2026-12-16, Mojo 1.3.0.dev2026121017 (07012fe3)
+     Last updated: 2026-12-16 (DOCS-3175: new page)
+     VERIFIED: Mojo/lib/MojoParser/DeclResolution.cpp (handleMessageDecorator,
+     handleUnavailable, the `...` body rule, @unavailable with @deprecated),
+     Mojo/lib/MojoParser/StabilityMarkers.cpp (checkUnavailableAndError:
+     the use-site error and fix-it), stdlib uses in
+     Mojo/stdlib/std/collections/string/string.mojo, Mojo/stdlib/std/builtin/
+     len.mojo, and Mojo/stdlib/std/memory/pointer.mojo, and compiler probes
+     of each claim; Mojo/docs/site/code/reference/decorators/unavailable/. */}
+
+The `@unavailable` [decorator](/docs/reference/decorators/) declares a
+function or method that's intentionally not available. Each use is a compile
+error that shows your message or names a replacement.
+
+Use it as a permanent signpost. When callers will reach for an operation
+your type doesn't support, declare that operation, mark it `@unavailable`,
+and explain what to use instead. The declaration stays in the code for good,
+and it never has a body.
+
+The standard library declares `String`'s `__len__()` this way. A UTF-8
+string has more than one length, such as the byte length, the grapheme
+length, and so forth. So `len(name)` fails with a message that
+points to `byte_length()` and the other explicit lengths:
+
+```mojo
+def main():
+    var name = String("Zoë")
+    print(name.byte_length())  # 4
+    print(len(name))           # Error: a single length is ambiguous for UTF-8
+```
+
+[`@deprecated`](/docs/reference/decorators/deprecated) is different. It
+marks an API that works today and is going away. `@unavailable` marks an API
+that never worked, was intentionally left out, and stays to guide callers.
+
+## Syntax
+
+```mojo
+@unavailable("message")         # The error shows your message
+@unavailable(reason="message")  # The same, with a keyword
+@unavailable(use=replacement)   # The error names the replacement
+```
+
+The message must be a string literal. The `use` argument is a symbol, not a
+string, and it must exist.
+
+## Declare an unavailable method
+
+An unavailable method has a signature and `...` as its body. Write a message
+that says why the operation isn't supported and what to use instead:
+
+```mojo
+struct Handle:
+    var fd: Int
+
+    def __init__(out self, fd: Int):
+        self.fd = fd
+
+    @unavailable(
+        "A Handle is always valid, so Bool(handle) isn't meaningful. Use"
+        " Optional[Handle] to model a missing handle."
+    )
+    def __bool__(self) -> Bool:
+        ...
+
+def main():
+    var log = Handle(3)
+    if log:  # Error: Bool(handle) isn't meaningful; use Optional[Handle]
+        print("open")
+```
+
+The `if` statement calls `__bool__()` implicitly, and that's an error too.
+
+## Point to a replacement
+
+When another member of the same type is the operation callers want, name it
+with `use`. The error names the replacement, and the compiler offers a fix-it
+that renames the call:
+
+```mojo
+struct Inventory:
+    var items: List[String]
+
+    def __init__(out self):
+        self.items = ["bolts", "nuts"]
+
+    def item_count(self) -> Int:
+        return len(self.items)
+
+    @unavailable(use=item_count)
+    def size(self) -> Int:
+        ...
+
+def main():
+    var stock = Inventory()
+    print(stock.item_count())  # 2
+    print(stock.size())        # Error: 'size' is unavailable; use 'item_count'
+```
+
+On a method, `use` names another member of the same struct or trait, such as
+a method or a `comptime` member. On a function outside a type, `use` names
+another declaration in scope.
+
+The fix-it renames only the name at a direct call or a method call, and keeps
+the arguments. Use `use` when the replacement is a drop-in with the same call
+signature. When it isn't, write a message that explains what to call.
+
+## Behavior
+
+- Every use is an error: a call, a reference to the function without
+  calling it, and an implicit call, such as an operator that calls an
+  unavailable method or an `if` that calls an unavailable `__bool__()`.
+- A declaration that nothing uses compiles.
+- The fix-it doesn't apply to operator or subscript syntax.
+
+## Rules
+
+- `@unavailable` applies only to functions and methods, including trait
+  methods. On a struct, a trait, or a `comptime` value, it's an error.
+- The body must be exactly `...`. Any other body is an error.
+- `@unavailable` needs a message or `use`. A bare `@unavailable` is an error.
+- A declaration can't be both `@unavailable` and `@deprecated`.
+
+## Compared with `@deprecated`
+
+| Aspect           | `@deprecated`                                   | `@unavailable`                         |
+|------------------|-------------------------------------------------|----------------------------------------|
+| Intent           | The API works today and is going away           | The API never works; it guides callers |
+| At each use      | A warning; the program still builds             | An error                               |
+| Applies to       | Structs, functions, methods, traits, `comptime` | Functions and methods                  |
+| Body             | Any body                                        | `...`                                  |
+| Message or `use` | Required                                        | Required                               |
+
+## Errors
+
+{/* markdownlint-disable MD013 */}
+
+| Error                                    | Trigger                                                |
+|------------------------------------------|--------------------------------------------------------|
+| Your message, or `'name' is unavailable` | Any use of the function                                |
+| Unexpected function body                 | A body other than `...`                                |
+| Functions and methods only               | `@unavailable` on a struct, trait, or `comptime` value |
+| Requires a message or `use`              | A bare `@unavailable`                                  |
+| Unknown value                            | A `use` target that doesn't exist                      |
+| Can't combine                            | `@unavailable` with `@deprecated` on one declaration   |
+
+{/* markdownlint-enable MD013 */}

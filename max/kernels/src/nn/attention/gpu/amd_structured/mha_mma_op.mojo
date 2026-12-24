@@ -559,7 +559,7 @@ struct MhaMmaOp[T: DType, config: MhaConfigV2]:
         layout_src: TensorLayout,
         //,
     ](
-        mut dst: RegTile[Self.T, layout_dst, MutUntrackedOrigin],
+        mut dst: RegTile[Self.T, layout_dst, MutUnsafeUntrackedOrigin],
         src: SMemTile[Self.T, layout_src, MutAnyOrigin, _],
     ):
         """Loads the whole `(KV_BLOCK, DEPTH)` K tile from SMEM into the
@@ -777,7 +777,7 @@ struct MhaMmaOp[T: DType, config: MhaConfigV2]:
         layout_src: TensorLayout,
         //,
     ](
-        mut dst: RegTile[Self.T, layout_dst, MutUntrackedOrigin],
+        mut dst: RegTile[Self.T, layout_dst, MutUnsafeUntrackedOrigin],
         src: SMemTile[Self.T, layout_src, MutAnyOrigin, _],
     ):
         """Loads the whole V tile from SMEM into the col_l register tile.
@@ -1052,9 +1052,9 @@ struct MhaMmaOp[T: DType, config: MhaConfigV2]:
         layout_q: TensorLayout,
         //,
     ](
-        mut att: RegTile[T_att, layout_att, MutUntrackedOrigin],
-        mut k: RegTile[Self.T, layout_k, MutUntrackedOrigin],
-        mut q: RegTile[Self.T, layout_q, MutUntrackedOrigin],
+        mut att: RegTile[T_att, layout_att, MutUnsafeUntrackedOrigin],
+        mut k: RegTile[Self.T, layout_k, MutUnsafeUntrackedOrigin],
+        mut q: RegTile[Self.T, layout_q, MutUnsafeUntrackedOrigin],
     ):
         """QK MFMA: `att += k @ q^T`. K is A (M-outer), Q is B (N-outer).
 
@@ -1118,9 +1118,9 @@ struct MhaMmaOp[T: DType, config: MhaConfigV2]:
         layout_p: TensorLayout,
         //,
     ](
-        mut o: RegTile[T_o, layout_o, MutUntrackedOrigin],
-        mut v: RegTile[Self.T, layout_v, MutUntrackedOrigin],
-        mut p: RegTile[Self.T, layout_p, MutUntrackedOrigin],
+        mut o: RegTile[T_o, layout_o, MutUnsafeUntrackedOrigin],
+        mut v: RegTile[Self.T, layout_v, MutUnsafeUntrackedOrigin],
+        mut p: RegTile[Self.T, layout_p, MutUnsafeUntrackedOrigin],
     ):
         """PV MFMA: `o += v^T @ p`. V is A (K-outer), P is B (K-outer,
         JIT-cast to `Self.T` from `att_block`).
@@ -1185,7 +1185,7 @@ struct MhaMmaOp[T: DType, config: MhaConfigV2]:
         //,
         start: Int,
         end: Int,
-    ](mut tile: RegTile[T_att, layout, MutUntrackedOrigin],):
+    ](mut tile: RegTile[T_att, layout, MutUnsafeUntrackedOrigin],):
         """In-place `exp2` over a base-tile-aligned per-lane slice
         `tile[start:end]`. `start` and `end` must be multiples of the
         fragment width so the slice maps to whole base tiles. Used to
@@ -1311,9 +1311,9 @@ struct MlaMmaOp[T: DType, config: MhaConfigV2]:
         layout_q: TensorLayout,
         //,
     ](
-        mut att: RegTile[T_att, layout_att, MutUntrackedOrigin],
-        mut k: RegTile[Self.T, layout_k, MutUntrackedOrigin],
-        mut q: RegTile[Self.T, layout_q, MutUntrackedOrigin],
+        mut att: RegTile[T_att, layout_att, MutUnsafeUntrackedOrigin],
+        mut k: RegTile[Self.T, layout_k, MutUnsafeUntrackedOrigin],
+        mut q: RegTile[Self.T, layout_q, MutUnsafeUntrackedOrigin],
     ):
         """QK MFMA: delegates to `MhaMmaOp.mma_QK` (body identical).
 
@@ -1345,9 +1345,9 @@ struct MlaMmaOp[T: DType, config: MhaConfigV2]:
         layout_p: TensorLayout,
         //,
     ](
-        mut o: RegTile[T_o, layout_o, MutUntrackedOrigin],
-        mut v: RegTile[Self.T, layout_v, MutUntrackedOrigin],
-        mut p: RegTile[Self.T, layout_p, MutUntrackedOrigin],
+        mut o: RegTile[T_o, layout_o, MutUnsafeUntrackedOrigin],
+        mut v: RegTile[Self.T, layout_v, MutUnsafeUntrackedOrigin],
+        mut p: RegTile[Self.T, layout_p, MutUnsafeUntrackedOrigin],
     ):
         """PV MFMA: delegates to `MhaMmaOp.mma_PV` (body identical).
 
@@ -1379,7 +1379,7 @@ struct MlaMmaOp[T: DType, config: MhaConfigV2]:
         //,
         start: Int,
         end: Int,
-    ](mut tile: RegTile[T_att, layout, MutUntrackedOrigin],):
+    ](mut tile: RegTile[T_att, layout, MutUnsafeUntrackedOrigin],):
         """`exp2` over a slice: delegates to `MhaMmaOp.exp2_inplace_range`.
 
         Parameters:
@@ -1618,7 +1618,7 @@ struct MlaMmaOp[T: DType, config: MhaConfigV2]:
     def load_V_from_lane_base[
         layout_dst: TensorLayout,
     ](
-        mut dst: RegTile[Self.T, layout_dst, MutUntrackedOrigin],
+        mut dst: RegTile[Self.T, layout_dst, MutUnsafeUntrackedOrigin],
         v_lane_base: Pointer[Scalar[Self.T], _, address_space=.shared],
     ):
         """FP8 32x32x64 V load consuming a pre-computed per-lane base

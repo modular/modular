@@ -45,7 +45,7 @@ from max.nn.kv_cache import KVCacheParams
 from max.nn.kv_cache import PagedCacheValues as PagedCacheGraphValues
 from max.tensor import Tensor, default_dtype
 
-from .model_config import DSparkSpeculatorsDraftConfig
+from ..speculators_common.draft_config import DSparkSpeculatorsDraftConfig
 
 __all__ = ["DSparkDrafter", "DSparkDrafterConfig"]
 

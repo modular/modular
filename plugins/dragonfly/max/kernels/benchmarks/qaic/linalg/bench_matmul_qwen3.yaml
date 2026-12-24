@@ -1,0 +1,31 @@
+##===----------------------------------------------------------------------===##
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the MAX License:
+# https://modular.com/legal/max-license
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+##===----------------------------------------------------------------------===##
+
+name: bench_qaic_matmul_qwen3
+file: $DRAGONFLY_BENCHMARKS_ROOT/qaic/linalg/bench_matmul.mojo
+
+# `$`-prefixed keys become runtime args (--M=…); bare keys become Mojo
+# compile-time defines (-DN=…). The benchmark reads N, K, num_cores,
+# b_transposed via `get_defined_*`; M and verify via `arg_parse`.
+params:
+
+  # Qwen3 projection shapes — M sweep across two (N, K).
+  - $M: [1, 1024, 4096, 16384, 32768]
+    N: 5120
+    K: 13824
+    b_transposed: False
+
+  - $M: [1024, 4096, 16384, 32768]
+    N: 6912
+    K: 5120
+    b_transposed: False

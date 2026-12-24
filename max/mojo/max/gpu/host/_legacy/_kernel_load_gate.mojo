@@ -19,22 +19,42 @@ collective side never waits; see `CollectiveGate`.
 
 Every type here is a no-op on a backend without a gate. The scopes release in
 `__exit__`, which also runs when the `with` body raises.
+
+TODO(DRIV-781): The HAL backend has no gate yet, so on HAL with the CUDA plugin
+a first-time load can still deadlock against a multi-device collective.
 """
 
 from std.atomic import Atomic
-from std.builtin._coroutine import AnyCoroutine, _suspend_async
 from std.ffi import external_call
-from std.runtime._asyncrt import _Chain, _async_and_then, _del_asyncrt_chain
+from std.runtime._asyncrt import (
+    _Chain,
+    _async_and_then_call,
+    _del_asyncrt_chain,
+)
 
+from max._driver.max_license.device_context_dispatch.device_context import (
+    HAL_DEVICE_CONTEXT,
+)
 from max.gpu.host import DeviceContext
+
+
+def _call_gate[entry_point: StaticString](ctx: DeviceContext.Unknown):
+    """Calls an AsyncRT gate entry point that takes only the context.
+
+    A no-op on the HAL backend, which has no gate yet.
+    """
+    comptime guard not HAL_DEVICE_CONTEXT else:
+        return
+    external_call[entry_point, NoneType](ctx._handle_ptr())
 
 
 struct CollectiveGate:
     """Claims the gate for one collective's enqueues, without blocking.
 
     `try_acquire` either grants the gate now or leaves a pending grant in
-    `grant`, which a task awaits before dispatching. Each per-device enqueue
-    then calls `enqueue_done`, and the last one releases the gate.
+    `grant`, which runs the dispatch through `call_when_granted`. Each
+    per-device enqueue then calls `enqueue_done`, and the last one releases
+    the gate.
 
     Nothing here waits: a frame that held the gate across a donating wait
     could be buried beneath a task that needs the gate.
@@ -65,36 +85,38 @@ struct CollectiveGate:
             True if this collective owns the gate now. False if it must
             await the gate before dispatching.
         """
+        comptime guard not HAL_DEVICE_CONTEXT else:
+            return True
         return external_call[
             "AsyncRT_KernelLoadGate_tryAcquireCollective", Bool
         ](self._ctx._handle_ptr(), Pointer(to=self.grant))
 
-    @inline(.always)
-    def __await__(self):
-        """Suspends the calling task until the pending grant is available.
+    @staticmethod
+    def call_when_granted[F: def() -> None](var grant: _Chain, mut func: F):
+        """Runs `func()` once the pending grant is available.
 
-        Only valid after `try_acquire` returned False. Suspending frees the
-        worker instead of donating it, so nothing can bury the dispatch beneath
-        a task that needs the gate. The task resumes on any worker, which is
-        fine for a dispatch that only creates pinned tasks. This function must
-        be force inlined into the calling async function.
+        Only valid after `try_acquire` returned False. Nothing waits here, so
+        nothing can bury the dispatch beneath a task that needs the gate. The
+        body runs on any worker, which is fine for a dispatch that only
+        starts pinned lanes.
+
+        This takes a copy of the gate's `grant` rather than the gate, because
+        the body's lanes usually hold the gate mutably. Registration only
+        reads the chain's value, and the gate keeps the chain alive.
+
+        Parameters:
+            F: The body's type.
+
+        Args:
+            grant: A copy of the gate's `grant`.
+            func: The body to run. It must stay alive until it has run.
         """
-        # Registration only reads the chain's value; `self.grant` keeps it
-        # alive.
-        var grant = self.grant
-
-        @inline(.always)
-        def await_body(hdl: AnyCoroutine) {var grant}:
-            _async_and_then(hdl, Pointer(to=grant))
-
-        _suspend_async(await_body)
+        _async_and_then_call(func, Pointer(to=grant))
 
     def enqueue_done(mut self):
         """Records one per-device enqueue as finished; the last releases."""
         if self._remaining.fetch_sub(1) == 1:
-            external_call["AsyncRT_KernelLoadGate_releaseCollective", NoneType](
-                self._ctx._handle_ptr()
-            )
+            _call_gate["AsyncRT_KernelLoadGate_releaseCollective"](self._ctx)
 
 
 struct CollectiveEnqueueScope:
@@ -111,14 +133,10 @@ struct CollectiveEnqueueScope:
         self._ctx = ctx.copy().into_unknown_target()
 
     def __enter__(self):
-        external_call["AsyncRT_KernelLoadGate_beginEnqueue", NoneType](
-            self._ctx._handle_ptr()
-        )
+        _call_gate["AsyncRT_KernelLoadGate_beginEnqueue"](self._ctx)
 
     def __exit__(self):
-        external_call["AsyncRT_KernelLoadGate_endEnqueue", NoneType](
-            self._ctx._handle_ptr()
-        )
+        _call_gate["AsyncRT_KernelLoadGate_endEnqueue"](self._ctx)
 
 
 struct KernelLoadScope:
@@ -137,11 +155,7 @@ struct KernelLoadScope:
         self._ctx = ctx.copy().into_unknown_target()
 
     def __enter__(self):
-        external_call["AsyncRT_KernelLoadGate_beginLoad", NoneType](
-            self._ctx._handle_ptr()
-        )
+        _call_gate["AsyncRT_KernelLoadGate_beginLoad"](self._ctx)
 
     def __exit__(self):
-        external_call["AsyncRT_KernelLoadGate_endLoad", NoneType](
-            self._ctx._handle_ptr()
-        )
+        _call_gate["AsyncRT_KernelLoadGate_endLoad"](self._ctx)

@@ -70,7 +70,7 @@ def MO_ShapedTypeInterface : TypeInterface<"MOShapedTypeInterface"> {
 
     InterfaceMethod<
       [{
-        Returns the rank of this shaped type, excluding unknown dimensions.
+        Returns the rank of this shaped type, or 1 for a rank-0 type.
       }],
       "size_t", "getRankNonZero", (ins )
     >,

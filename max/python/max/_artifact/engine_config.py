@@ -76,12 +76,17 @@ class EngineSamplingConfig:
             repetition penalties.
         enable_min_tokens: Whether the sampler takes the ``min_tokens_mask``
             that keeps EOS out of a request's first ``min_new_tokens``.
+        label_scores: Whether the sampler graph returns each row's
+            candidate-label log-probabilities instead of a token: it takes
+            the logits and the ``[rows, labels]`` candidate ids, and none of
+            the inputs above.
     """
 
     needs_bitmask_constraints: bool
     enable_variable_logits: bool
     enable_penalties: bool
     enable_min_tokens: bool = False
+    label_scores: bool = False
 
 
 @dataclass(frozen=True)
@@ -429,6 +434,8 @@ class SpecGraphFacts:
             checkpoint, which an engine must be pointed at to boot.
         synthetic_acceptance_length: The mean accepted length the graph's
             synthetic verdict targets, or ``None`` when it verifies for real.
+        watermark_profile: The text watermark profile the graph applies, or
+            ``None``.
     """
 
     verify_takes_prefill_rows: bool
@@ -437,6 +444,7 @@ class SpecGraphFacts:
     draft_query_len: int | None = None
     drafter_checkpoint: bool = False
     synthetic_acceptance_length: float | None = None
+    watermark_profile: str | None = None
 
 
 @dataclass(frozen=True)
@@ -460,6 +468,18 @@ class EngineStepLimits:
     rows_by_row_tokens: Mapping[int, int]
     max_batch_size: int
     max_batch_input_tokens: int
+
+
+@dataclass(frozen=True)
+class EngineWatermarkConfig:
+    """The text watermark the graphs apply.
+
+    Args:
+        profile: The watermark profile's name. An engine serving the artifact
+            runs that profile.
+    """
+
+    profile: str
 
 
 @dataclass(frozen=True)
@@ -504,6 +524,8 @@ class EngineConfig:
         step_limits: The steps the graphs run, or ``None`` for graphs that
             run any step within the batch limits. The artifact records it
             only when set.
+        watermark: The text watermark the graphs apply, or ``None``. The
+            artifact records it only when set.
 
     Raises:
         ArtifactError: If the devices are not ``dp * tp``, the prefill
@@ -527,6 +549,7 @@ class EngineConfig:
     prefill_context_parallel: EnginePrefillContextParallel | None = None
     pipeline_partition: tuple[int, ...] | None = None
     step_limits: EngineStepLimits | None = None
+    watermark: EngineWatermarkConfig | None = None
 
     def __post_init__(self) -> None:
         if len(self.devices) != self.parallel.num_devices:
@@ -614,6 +637,7 @@ class EngineConfig:
                 "enable_variable_logits": self.sampling.enable_variable_logits,
                 "enable_penalties": self.sampling.enable_penalties,
                 "enable_min_tokens": self.sampling.enable_min_tokens,
+                "label_scores": self.sampling.label_scores,
             },
             "speculative": None
             if speculative is None
@@ -684,6 +708,8 @@ class EngineConfig:
         }
         if self.step_limits is not None:
             serialized["step_limits"] = _serialize_step_limits(self.step_limits)
+        if self.watermark is not None:
+            serialized["watermark"] = {"profile": self.watermark.profile}
         return serialized
 
     @classmethod
@@ -729,6 +755,9 @@ class EngineConfig:
                 value, "step_limits", decode_optional(_step_limits)
             )
             if "step_limits" in value
+            else None,
+            watermark=decode_field(value, "watermark", _watermark)
+            if "watermark" in value
             else None,
         )
 
@@ -820,6 +849,7 @@ def _sampling(value: ArtifactType) -> EngineSamplingConfig:
         enable_variable_logits=_bool(obj["enable_variable_logits"]),
         enable_penalties=_bool(obj["enable_penalties"]),
         enable_min_tokens=_bool(obj.get("enable_min_tokens", False)),
+        label_scores=_bool(obj["label_scores"]),
     )
 
 
@@ -893,6 +923,11 @@ def _prefill_context_parallel(
         min_rows_per_request=expect(obj["min_rows_per_request"], int),
         max_batch_context=expect(obj["max_batch_context"], int),
     )
+
+
+def _watermark(value: ArtifactType) -> EngineWatermarkConfig:
+    obj = decode_object(value, EngineWatermarkConfig)
+    return EngineWatermarkConfig(profile=expect(obj["profile"], str))
 
 
 def _partition(value: ArtifactType) -> tuple[int, ...]:

@@ -329,7 +329,9 @@ def _test_impl[
 
     comptime if normal_epilogue:
         for i in range(c_host_ref.num_elements()):
-            c_host_ref._storage[i] = c_host_ref._storage[i] * Scalar[c_type](2)
+            c_host_ref._storage.unsafe_offset(
+                i
+            )[] = c_host_ref._storage.unsafe_offset(i)[] * Scalar[c_type](2)
 
     assert_almost_equal(
         c_host._storage,

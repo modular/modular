@@ -1,0 +1,14 @@
+Dragonfly: the MAX plugin for Qualcomm Cloud AI accelerators
+
+Copyright (c) 2026, Modular Inc. All rights reserved.
+
+Unless a file states otherwise in its header, every file in this directory
+and its subdirectories, except internal/, is licensed under the MAX License:
+https://modular.com/legal/max-license
+
+Some files are not covered by the MAX License. They carry their own notice
+and are listed, with their licenses, in packaging/NOTICE. In particular, the
+qaic_sdk/ directory holds declarations reproduced from the Qualcomm Cloud AI
+SDK, which remain under Qualcomm's terms, and
+qaic_plugin/mojo/qaic_max/_qhmath/ holds code derived from Qualcomm's QHLHub
+under the BSD-3-Clause-Clear license.

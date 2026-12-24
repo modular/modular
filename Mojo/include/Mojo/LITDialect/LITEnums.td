@@ -102,4 +102,14 @@ def LIT_VarDeclKind : I32EnumAttr<"VarDeclKind",
   let genSpecializedAttr = 0;
 }
 
+def LIT_ReferentLifetimeMode : I32EnumAttr<"ReferentLifetimeMode",
+    "Ownership contract for storage under a fresh origin", [
+  I32EnumAttrCase<"Initialize", 0, "initialize">,
+  I32EnumAttrCase<"InitializeOnSuccess", 1, "initialize_on_success">,
+  I32EnumAttrCase<"TakeOwnership", 2, "take_ownership">
+]> {
+  let cppNamespace = "M::KGEN::LIT";
+  let genSpecializedAttr = 0;
+}
+
 #endif // KGEN_LITDIALECT_LITENUMS_TD

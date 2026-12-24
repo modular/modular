@@ -60,13 +60,9 @@ import max.gpu.primitives.block as block
 import max.gpu.primitives.warp as warp
 from max.gpu.primitives.warp import shuffle_idx
 from max.gpu.host import DeviceContext
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from max.gpu.sync import barrier
-from shmem.ep_comm import BLOCK_SCOPE
+from max.gpu.sync import BLOCK_SCOPE
 
 from kv_cache.context_parallel import CPRankPtr
 
@@ -123,14 +119,14 @@ def _select_digit[
     var top = _BINS - 1 - lane * PER_LANE
     var lane_sum = UInt32(0)
     comptime for i in range(PER_LANE):
-        lane_sum += hist[top - i]
+        lane_sum += hist.unsafe_offset(top - i)[]
     var incl = warp.prefix_sum(lane_sum)
     var above = incl - lane_sum
     var digit = UInt16(0)
     var take = UInt32(0)
     if above < need and incl >= need:
         comptime for i in range(PER_LANE):
-            var count = hist[top - i]
+            var count = hist.unsafe_offset(top - i)[]
             if above < need and above + count >= need:
                 digit = UInt16(top - i)
                 take = need - above
@@ -153,10 +149,10 @@ def _select_digit[
 def _cp_merge_topk_kernel[
     dcp: Int, top_k: Int, halves: Int
 ](
-    local_rows: ImmPointer[Int32, ImmUntrackedOrigin],
-    scores: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    local_rows: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
+    scores: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
     cp_rank: CPRankPtr,
-    out_selection: MutPointer[Int32, MutUntrackedOrigin],
+    out_selection: MutPointer[Int32, MutUnsafeUntrackedOrigin],
 ):
     """Merges one token row; see `cp_merge_topk`."""
     comptime N = dcp * top_k
@@ -179,7 +175,7 @@ def _cp_merge_topk_kernel[
     @__address_space(.shared)
     var hist_storage = Array[UInt32, _BINS](uninitialized=True)
     var hist = hist_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     # Per-warp totals of the walk's reductions: `[0, NW)` the threshold ties
     # in lower ranks' columns, `[NW, 2 * NW)` this rank's own tie counts,
@@ -189,7 +185,7 @@ def _cp_merge_topk_kernel[
     var warp_tot = warp_tot_storage.unsafe_ptr()
 
     with PDL():
-        var rank = Int(cp_rank[0])
+        var rank = Int(cp_rank[])
         # The rank is read from the device; out of range, `own_begin` below
         # would index past the `dcp * top_k` staged keys.
         debug_assert(
@@ -200,12 +196,12 @@ def _cp_merge_topk_kernel[
 
         # Pass 1: stage the keys, and histogram their high digit.
         for i in range(tid, _BINS, NT):
-            hist[i] = 0
+            hist.unsafe_offset(i)[] = 0
         barrier()
         var n_valid = UInt32(0)
         for i in range(tid, N, NT):
-            var key = _score_key(row_scores[i])
-            keys[i] = key
+            var key = _score_key(row_scores.unsafe_offset(i)[])
+            keys.unsafe_offset(i)[] = key
             if key != 0:
                 n_valid += 1
                 _ = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[
@@ -229,10 +225,10 @@ def _cp_merge_topk_kernel[
             barrier()
             # Pass 2: the low digit among keys with high digit `hi`.
             for i in range(tid, _BINS, NT):
-                hist[i] = 0
+                hist.unsafe_offset(i)[] = 0
             barrier()
             for i in range(tid, N, NT):
-                var key = keys[i]
+                var key = keys.unsafe_offset(i)[]
                 if key != 0 and key >> _DIGIT_BITS == hi:
                     _ = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[
                         ordering=.relaxed
@@ -241,7 +237,7 @@ def _cp_merge_topk_kernel[
             var (lo, take) = _select_digit(hist, need)
             threshold = (hi << _DIGIT_BITS) | lo
             ties_needed = take
-            ties_total = hist[unsafe_offset=Int(lo)]
+            ties_total = hist.unsafe_offset(Int(lo))[]
 
         # Phase A: count the threshold ties in the lower ranks' columns and
         # this rank's own, leaving every warp's totals in `warp_tot`.
@@ -250,13 +246,13 @@ def _cp_merge_topk_kernel[
         var tb_cnt = UInt32(0)
         if ties_needed < ties_total:
             for i in range(tid, own_begin, NT):
-                if keys[i] == threshold:
+                if keys.unsafe_offset(i)[] == threshold:
                     tb_cnt += 1
         var tie_cnt = UInt32(0)
         comptime for e in range(PER):
             var j = base + e
             if j < top_k:
-                var key = keys[unsafe_offset=own_begin + j]
+                var key = keys.unsafe_offset(own_begin + j)[]
                 if key == threshold and key != 0:
                     tie_cnt += 1
         var incl_tie = warp.prefix_sum(tie_cnt)
@@ -264,26 +260,26 @@ def _cp_merge_topk_kernel[
         var incl_tb = warp.prefix_sum(tb_cnt)
         var w = warp_id()
         if lane_id() == WARP_SIZE - 1:
-            warp_tot[unsafe_offset=NW + w] = incl_tie
-            warp_tot[unsafe_offset=w] = incl_tb
+            warp_tot.unsafe_offset(NW + w)[] = incl_tie
+            warp_tot.unsafe_offset(w)[] = incl_tb
         barrier()
 
         # Phase B: rank each tie among all ties by column, and select.
         var ties_before = UInt32(0)
         var warp_tie = UInt32(0)
         for i in range(0, NW):
-            ties_before += warp_tot[unsafe_offset=i]
+            ties_before += warp_tot.unsafe_offset(i)[]
             if i < w:
-                warp_tie += warp_tot[unsafe_offset=NW + i]
+                warp_tie += warp_tot.unsafe_offset(NW + i)[]
         var row_sel = local_rows.unsafe_offset(row * W)
         var sel_cnt = UInt32(0)
         var tie_run = UInt32(0)
         comptime for e in range(PER):
             var j = base + e
             var live = j < top_k
-            var key = keys[own_begin + j] if live else UInt16(0)
+            var key = keys.unsafe_offset(own_begin + j)[] if live else UInt16(0)
             var tie = live and key == threshold and key != 0
-            var local_row = row_sel[unsafe_offset=j] if live else Int32(-1)
+            var local_row = row_sel.unsafe_offset(j)[] if live else Int32(-1)
             var keep = (
                 key != 0
                 and local_row >= 0
@@ -298,14 +294,14 @@ def _cp_merge_topk_kernel[
         var incl_sel = warp.prefix_sum(sel_cnt)
         var lane_sel = incl_sel - sel_cnt
         if lane_id() == WARP_SIZE - 1:
-            warp_tot[unsafe_offset=2 * NW + w] = incl_sel
+            warp_tot.unsafe_offset(2 * NW + w)[] = incl_sel
         barrier()
 
         # Phase C: compact the selected rows to the front, in column order.
         var n_sel = UInt32(0)
         var warp_sel = UInt32(0)
         for i in range(0, NW):
-            var sel_w = warp_tot[unsafe_offset=2 * NW + i]
+            var sel_w = warp_tot.unsafe_offset(2 * NW + i)[]
             n_sel += sel_w
             if i < w:
                 warp_sel += sel_w
@@ -315,9 +311,9 @@ def _cp_merge_topk_kernel[
         comptime for e in range(PER):
             var j = base + e
             var live = j < top_k
-            var key = keys[unsafe_offset=own_begin + j] if live else UInt16(0)
+            var key = keys.unsafe_offset(own_begin + j)[] if live else UInt16(0)
             var tie = live and key == threshold and key != 0
-            var local_row = row_sel[unsafe_offset=j] if live else Int32(-1)
+            var local_row = row_sel.unsafe_offset(j)[] if live else Int32(-1)
             var keep = (
                 key != 0
                 and local_row >= 0
@@ -330,17 +326,17 @@ def _cp_merge_topk_kernel[
                 tie_run += 1
             if keep:
                 var slot = warp_sel + lane_sel + sel_run
-                out_row[unsafe_offset=Int(slot)] = local_row
+                out_row.unsafe_offset(Int(slot))[] = local_row
                 comptime for h in range(1, halves):
-                    out_row[unsafe_offset=h * top_k + Int(slot)] = row_sel[
-                        unsafe_offset=h * top_k + j
-                    ]
+                    out_row.unsafe_offset(
+                        h * top_k + Int(slot)
+                    )[] = row_sel.unsafe_offset(h * top_k + j)[]
             sel_run += UInt32(Int(keep))
         for i in range(Int(n_sel) + tid, top_k, NT):
             comptime for h in range(halves):
-                out_row[unsafe_offset=h * top_k + i] = -1
+                out_row.unsafe_offset(h * top_k + i)[] = -1
         if tid == 0:
-            out_row[unsafe_offset=W] = Int32(n_sel)
+            out_row.unsafe_offset(W)[] = Int32(n_sel)
 
 
 def cp_merge_topk[
@@ -430,11 +426,15 @@ def cp_merge_topk[
         return
     comptime kernel = _cp_merge_topk_kernel[dcp, top_k, halves]
     ctx.enqueue_function[kernel](
-        local_rows.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
-        scores.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
-        cp_rank.unsafe_origin_cast[ImmUntrackedOrigin](),
-        out_selection.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        grid_dim=rows,
-        block_dim=_MERGE_THREADS,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        local_rows.unsafe_ptr().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        scores.unsafe_ptr().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        cp_rank.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        out_selection.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ](),
+        execution_config=pdl_launch_config(
+            grid_dim=rows,
+            block_dim=_MERGE_THREADS,
+            pdl_level=PDLLevel.ON,
+        ),
     )

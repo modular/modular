@@ -266,6 +266,15 @@ def test_pipeline_stage_is_not_a_config_field() -> None:
     assert pickle.loads(pickle.dumps(config)).pipeline_stage == stage
 
 
+def test_a_pickled_stage_keeps_the_types_it_takes() -> None:
+    # An export sends each stage's config to a helper process to build.
+    config = MAXModelConfig()
+    hidden = TensorType(DType.bfloat16, ["tokens", 8], CPU_REF)
+    stage = PipelineStage(1, 2, range(2, 4), boundary_types=(hidden, hidden))
+    config._pipeline_stage = stage
+    assert pickle.loads(pickle.dumps(config)).pipeline_stage == stage
+
+
 def test_a_pickled_model_config_keeps_its_set_fields() -> None:
     # A spawned exporter rebuilds the serve config from pickled args and
     # reads which draft-model fields the user set.

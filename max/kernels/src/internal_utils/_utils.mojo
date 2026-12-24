@@ -129,11 +129,10 @@ def bench_compile_time[
         @inline(.always)
         def bench_iter() raises {}:
             comptime match emission_kind:
-                case "asm" | "llvm":
-                    var s = compile_info[
-                        func, emission_kind=emission_kind
-                    ]().asm
-                    keep(s)
+                case "asm":
+                    keep(compile_info[func, emission_kind=.asm]().asm)
+                case "llvm":
+                    keep(compile_info[func, emission_kind=.llvm]().asm)
                 case "ptx":
                     with DeviceContext() as ctx:
                         var func = DeviceFunction[func](ctx)
@@ -176,18 +175,20 @@ def parse_shape[name: StaticString]() -> List[Int]:
     Returns:
         A List[Int] parameter value.
     """
-    comptime zero = "0".ptr()[unsafe_offset=0]
-    comptime x_ptr = "x".ptr()[unsafe_offset=0]
+    comptime zero = "0".ptr().unsafe_offset(0)[]
+    comptime x_ptr = "x".ptr().unsafe_offset(0)[]
     comptime name_unsafe_ptr = name.as_bytes().unsafe_ptr()
 
     var vals: List[Int] = List[Int]()
     var sum: Int = 0
 
     comptime for i in range(name.byte_length()):
-        comptime diff = Int(name_unsafe_ptr[i] - zero)
-        comptime assert name_unsafe_ptr[i] == x_ptr or 0 <= diff <= 9
+        comptime diff = Int(name_unsafe_ptr.unsafe_offset(i)[] - zero)
+        comptime assert (
+            name_unsafe_ptr.unsafe_offset(i)[] == x_ptr or 0 <= diff <= 9
+        )
 
-        comptime if name_unsafe_ptr[i] == x_ptr:
+        comptime if name_unsafe_ptr.unsafe_offset(i)[] == x_ptr:
             vals.append(sum)
             sum = 0
             continue
@@ -407,7 +408,7 @@ def init_vector_gpu[
             # strides has threads whose first stores already land past the end.
             if tid >= _len:
                 return
-            x[tid] = values[i]
+            x.unsafe_offset(tid)[] = values[i]
             tid += stride
 
     var values = SIMD[dtype, 4]()
@@ -488,7 +489,7 @@ def _init_block_scaled_scales_gpu[
             # check does not protect the first three.
             if tid >= _len:
                 return
-            x[tid] = Scalar[dtype](values[i])
+            x.unsafe_offset(tid)[] = Scalar[dtype](values[i])
             tid += stride
 
     # Generate 4 random exponents per thread for better throughput.

@@ -22,7 +22,7 @@ what the model's routed batch has.
 
 Nothing here compiles: no `session.load`, no `Module.compile`. The op's numerics
 are gated bit for bit in Mojo
-(`Kernels/test/gpu/Moka/test/test_megaffn_mimo_port.mojo` against the component,
+(`Kernels/moka/test/test_megaffn_mimo_port.mojo` against the component,
 `Kernels/test/gpu/linalg/test_mega_ffn_mimo_port.mojo` against the chain), and
 its execution through a graph in `test_megaffn_mimo_gpu.py`.
 """

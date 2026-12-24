@@ -582,12 +582,14 @@ def _max_seq_len_fitting_in_geometry(
     cache_ratios: Mapping[str, int],
     *,
     enable_prefix_caching: bool,
+    max_num_input_tokens: int | None = None,
 ) -> int | None:
     """Returns the longest single request an empty pool of this geometry serves.
 
     Binary search over the fit, which is monotonic because no leaf's demand
     decreases with length. ``None`` when no length exhausts the pool, which
-    happens when every leaf's demand plateaus (sliding windows, states).
+    happens when every leaf's demand plateaus: states always, and windowed
+    leaves once a chunk no longer covers their window.
 
     Args:
         leaves: The leaves the pool serves.
@@ -595,13 +597,19 @@ def _max_seq_len_fitting_in_geometry(
         allocatable_huge_blocks: Huge blocks allocation may hand out.
         cache_ratios: Little pages of each leaf per huge block.
         enable_prefix_caching: Whether states hold a checkpoint block.
+        max_num_input_tokens: Tokens one prefill chunk encodes, or ``None``
+            when a prompt is encoded whole. A windowed leaf holds the
+            chunk's pages -- or, with ``None``, every page the prompt
+            writes -- on top of its window while the forward runs.
     """
 
     def fits(seq_len: int) -> bool:
         num_blocks = ceildiv(seq_len, block_size)
         demand = {
-            leaf_id: leaf.blocks_to_reserve(
-                num_blocks, enable_prefix_caching=enable_prefix_caching
+            leaf_id: leaf.blocks_to_reserve_during_prefill(
+                num_blocks,
+                enable_prefix_caching=enable_prefix_caching,
+                max_num_input_tokens=max_num_input_tokens,
             )
             for leaf_id, leaf in leaves.items()
         }
@@ -2664,7 +2672,12 @@ class JengaBlockManager:
 
     @property
     def effective_max_seq_length(self) -> int | None:
-        """Returns the longest single request an empty pool serves."""
+        """Returns the longest single request an empty pool serves.
+
+        Chunk-aware, like the planner's clamp: a windowed leaf holds the
+        chunk's pages -- or, without chunking, every page the prompt
+        writes -- on top of its window while the forward runs.
+        """
         pool = self.pools[0]
         return _max_seq_len_fitting_in_geometry(
             self._leaves,
@@ -2672,6 +2685,7 @@ class JengaBlockManager:
             pool.num_allocatable_huge_blocks,
             pool.cache_ratios,
             enable_prefix_caching=self._enable_prefix_caching,
+            max_num_input_tokens=self._max_num_input_tokens,
         )
 
     def _blocks_to_reserve(self, seq_len: int) -> dict[str, int]:
@@ -2685,10 +2699,22 @@ class JengaBlockManager:
         }
 
     def _fits_in_cache(self, seq_len: int) -> bool:
-        """Whether an empty pool could serve one ``seq_len``-token request."""
-        return self.pools[0].can_satisfy_demand(
-            self._blocks_to_reserve(seq_len), at_capacity=True
-        )
+        """Whether an empty pool could serve one ``seq_len``-token request.
+
+        Chunk-aware, like the planner's clamp: a windowed leaf holds the
+        chunk's pages -- or, without chunking, every page the prompt
+        writes -- on top of its window while the forward runs.
+        """
+        num_blocks = ceildiv(seq_len, self._block_size)
+        demand = {
+            leaf_id: leaf.blocks_to_reserve_during_prefill(
+                num_blocks,
+                enable_prefix_caching=self._enable_prefix_caching,
+                max_num_input_tokens=self._max_num_input_tokens,
+            )
+            for leaf_id, leaf in self._leaves.items()
+        }
+        return self.pools[0].can_satisfy_demand(demand, at_capacity=True)
 
     def get_req_blocks_per_leaf(self, ctx: TextContext) -> dict[str, list[int]]:
         """Returns the pages the request holds, per leaf.

@@ -32,7 +32,7 @@ def set_and_shift_kernel[
 
     # set the corresponding element of send_data
     if thread_idx < num_elems:
-        send_data[thread_idx] = Float32(mype)
+        send_data.unsafe_offset(thread_idx)[] = Float32(mype)
 
     var peer = (mype + 1) % npes
     var block_offset = block_idx.x * block_dim.x

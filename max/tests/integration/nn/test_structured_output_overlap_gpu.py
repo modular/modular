@@ -206,12 +206,12 @@ def _build_overlap_smoke_graph(
         "overlap_h2d_smoke",
         input_types=[
             TensorType(DType.int32, shape, device=DeviceRef.CPU()),
-            BufferType(DType.int64, [2], device=DeviceRef.CPU()),
+            TensorType(DType.int64, [2], device=DeviceRef.CPU()),
             BufferType(DType.int32, shape, device=device_ref),
         ],
     ) as graph:
         pinned = graph.inputs[0].tensor
-        payload = graph.inputs[1].buffer
+        payload = graph.inputs[1].tensor
         scratch = graph.inputs[2].buffer
         wait_host_value_with_dep(payload, scratch, device=device_ref)
         inplace_memcpy(scratch, pinned)
@@ -418,12 +418,12 @@ def _build_overlap_smoke_graph_with_output(
         "overlap_h2d_smoke_with_output",
         input_types=[
             TensorType(DType.int32, shape, device=DeviceRef.CPU()),
-            BufferType(DType.int64, [2], device=DeviceRef.CPU()),
+            TensorType(DType.int64, [2], device=DeviceRef.CPU()),
             BufferType(DType.int32, shape, device=device_ref),
         ],
     ) as graph:
         pinned = graph.inputs[0].tensor
-        payload = graph.inputs[1].buffer
+        payload = graph.inputs[1].tensor
         scratch = graph.inputs[2].buffer
         wait_host_value_with_dep(payload, scratch, device=device_ref)
         inplace_memcpy(scratch, pinned)

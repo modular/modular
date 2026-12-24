@@ -1,0 +1,3186 @@
+{
+  "repo": "XiaomiMiMo/MiMo-V2.6-Flash-RL",
+  "sources": {
+    "vllm": "ddd6fbca148a867aad1fcab7ec72f582b9977db4",
+    "sglang": "0e2aac500bbd7010503bff67bd221bfbd7f04389"
+  },
+  "tools": {
+    "weather_search": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "search",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "filters": {
+                "type": "object"
+              },
+              "exact": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        }
+      }
+    ],
+    "coding": [
+      {
+        "type": "function",
+        "function": {
+          "name": "edit_file",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "old_string": {
+                "type": "string"
+              },
+              "new_string": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "old_string",
+              "new_string"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "write_file",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "content": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "content"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "reasoning_then_content",
+      "output": "<think>The user wants 2 + 2.</think>2 + 2 = 4.",
+      "enable_thinking": null,
+      "tools": null,
+      "pieces": [
+        "<think>",
+        "The",
+        " user",
+        " wants",
+        " ",
+        "2",
+        " +",
+        " ",
+        "2",
+        ".",
+        "</think>",
+        "2",
+        " +",
+        " ",
+        "2",
+        " =",
+        " ",
+        "4",
+        "."
+      ],
+      "vllm": {
+        "reasoning": "The user wants 2 + 2.",
+        "content": "2 + 2 = 4.",
+        "calls": []
+      },
+      "vllm_stream": {
+        "reasoning": "The user wants 2 + 2.",
+        "content": "2 + 2 = 4.",
+        "calls": []
+      },
+      "sglang": {
+        "reasoning": "The user wants 2 + 2.",
+        "content": "2 + 2 = 4.",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": "The user wants 2 + 2.",
+        "content": "2 + 2 = 4.",
+        "calls": []
+      }
+    },
+    {
+      "name": "multiline_reasoning",
+      "output": "<think>\nStep one.\nStep two.\n</think>\n\nThe answer is 4.",
+      "enable_thinking": null,
+      "tools": null,
+      "pieces": [
+        "<think>",
+        "\n",
+        "Step",
+        " one",
+        ".\n",
+        "Step",
+        " two",
+        ".\n",
+        "</think>",
+        "\n\n",
+        "The",
+        " answer",
+        " is",
+        " ",
+        "4",
+        "."
+      ],
+      "vllm": {
+        "reasoning": "\nStep one.\nStep two.\n",
+        "content": "\n\nThe answer is 4.",
+        "calls": []
+      },
+      "vllm_stream": {
+        "reasoning": "\nStep one.\nStep two.\n",
+        "content": "\n\nThe answer is 4.",
+        "calls": []
+      },
+      "sglang": {
+        "reasoning": "\nStep one.\nStep two.\n",
+        "content": "\n\nThe answer is 4.",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": "\nStep one.\nStep two.\n",
+        "content": "\n\nThe answer is 4.",
+        "calls": []
+      }
+    },
+    {
+      "name": "empty_reasoning",
+      "output": "<think></think>Hello!",
+      "enable_thinking": null,
+      "tools": null,
+      "pieces": [
+        "<think>",
+        "</think>",
+        "Hello",
+        "!"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "Hello!",
+        "calls": []
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "Hello!",
+        "calls": []
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "Hello!",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "Hello!",
+        "calls": []
+      }
+    },
+    {
+      "name": "no_reasoning_markers",
+      "output": "The answer is 4.",
+      "enable_thinking": null,
+      "tools": null,
+      "pieces": [
+        "The",
+        " answer",
+        " is",
+        " ",
+        "4",
+        "."
+      ],
+      "vllm": {
+        "reasoning": "The answer is 4.",
+        "content": "",
+        "calls": []
+      },
+      "vllm_stream": {
+        "reasoning": "The answer is 4.",
+        "content": "",
+        "calls": []
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "The answer is 4.",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "The answer is 4.",
+        "calls": []
+      }
+    },
+    {
+      "name": "no_reasoning_markers_thinking_on",
+      "output": "The answer is 4.",
+      "enable_thinking": true,
+      "tools": null,
+      "pieces": [
+        "The",
+        " answer",
+        " is",
+        " ",
+        "4",
+        "."
+      ],
+      "vllm": {
+        "reasoning": "The answer is 4.",
+        "content": "",
+        "calls": []
+      },
+      "vllm_stream": {
+        "reasoning": "The answer is 4.",
+        "content": "",
+        "calls": []
+      },
+      "sglang": {
+        "reasoning": "The answer is 4.",
+        "content": "",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": "The answer is 4.",
+        "content": "",
+        "calls": []
+      }
+    },
+    {
+      "name": "close_without_open",
+      "output": "I should add them.</think>4",
+      "enable_thinking": null,
+      "tools": null,
+      "pieces": [
+        "I",
+        " should",
+        " add",
+        " them",
+        ".",
+        "</think>",
+        "4"
+      ],
+      "vllm": {
+        "reasoning": "I should add them.",
+        "content": "4",
+        "calls": []
+      },
+      "vllm_stream": {
+        "reasoning": "I should add them.",
+        "content": "4",
+        "calls": []
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "I should add them.</think>4",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "I should add them.</think>4",
+        "calls": []
+      }
+    },
+    {
+      "name": "thinking_off",
+      "output": "4",
+      "enable_thinking": false,
+      "tools": null,
+      "pieces": [
+        "4"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "4",
+        "calls": []
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "4",
+        "calls": []
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "4",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "4",
+        "calls": []
+      }
+    },
+    {
+      "name": "thinking_off_stray_block",
+      "output": "<think>x</think>4",
+      "enable_thinking": false,
+      "tools": null,
+      "pieces": [
+        "<think>",
+        "x",
+        "</think>",
+        "4"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "<think>x4",
+        "calls": []
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "<think>x4",
+        "calls": []
+      },
+      "sglang": {
+        "reasoning": "x",
+        "content": "4",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": "x",
+        "content": "4",
+        "calls": []
+      }
+    },
+    {
+      "name": "think_marker_in_the_answer",
+      "output": "<think>R</think>Wrap it in <think> tags.",
+      "enable_thinking": null,
+      "tools": null,
+      "pieces": [
+        "<think>",
+        "R",
+        "</think>",
+        "Wrap",
+        " it",
+        " in",
+        " ",
+        "<think>",
+        " tags",
+        "."
+      ],
+      "vllm": {
+        "reasoning": "R",
+        "content": "Wrap it in <think> tags.",
+        "calls": []
+      },
+      "vllm_stream": {
+        "reasoning": "R",
+        "content": "Wrap it in <think> tags.",
+        "calls": []
+      },
+      "sglang": {
+        "reasoning": "R",
+        "content": "Wrap it in <think> tags.",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": "R",
+        "content": "Wrap it in <think> tags.",
+        "calls": []
+      }
+    },
+    {
+      "name": "think_marker_in_an_answer_without_a_block",
+      "output": "Use the <think> tag to open a block.",
+      "enable_thinking": null,
+      "tools": null,
+      "pieces": [
+        "Use",
+        " the",
+        " ",
+        "<think>",
+        " tag",
+        " to",
+        " open",
+        " a",
+        " block",
+        "."
+      ],
+      "vllm": {
+        "reasoning": "Use the  tag to open a block.",
+        "content": "",
+        "calls": []
+      },
+      "vllm_stream": {
+        "reasoning": "Use the  tag to open a block.",
+        "content": "",
+        "calls": []
+      },
+      "sglang": {
+        "reasoning": "Use the <think> tag to open a block.",
+        "content": "",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": " tag to open a block.",
+        "content": "Use the ",
+        "calls": []
+      }
+    },
+    {
+      "name": "single_call",
+      "output": "<think>Need the weather.</think><tool_call><function=get_weather><parameter=city>Paris</parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "weather_search",
+      "pieces": [
+        "<think>",
+        "Need",
+        " the",
+        " weather",
+        ".",
+        "</think>",
+        "<tool_call>",
+        "<",
+        "function",
+        "=get",
+        "_weather",
+        "><",
+        "parameter",
+        "=",
+        "city",
+        ">",
+        "Paris",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "Need the weather.",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "Need the weather.",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "Need the weather.",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "Need the weather.",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "call_without_reasoning",
+      "output": "<tool_call><function=get_weather><parameter=city>Paris</parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "weather_search",
+      "pieces": [
+        "<tool_call>",
+        "<",
+        "function",
+        "=get",
+        "_weather",
+        "><",
+        "parameter",
+        "=",
+        "city",
+        ">",
+        "Paris",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "content_before_call",
+      "output": "<think>R</think>Let me check.<tool_call><function=get_weather><parameter=city>Paris</parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "weather_search",
+      "pieces": [
+        "<think>",
+        "R",
+        "</think>",
+        "Let",
+        " me",
+        " check",
+        ".",
+        "<tool_call>",
+        "<",
+        "function",
+        "=get",
+        "_weather",
+        "><",
+        "parameter",
+        "=",
+        "city",
+        ">",
+        "Paris",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "R",
+        "content": "Let me check.",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "R",
+        "content": "Let me check.",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "R",
+        "content": "Let me check.",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "R",
+        "content": "Let me check.",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "content_after_call",
+      "output": "<think>R</think><tool_call><function=get_weather><parameter=city>Paris</parameter></function></tool_call>Done.",
+      "enable_thinking": null,
+      "tools": "weather_search",
+      "pieces": [
+        "<think>",
+        "R",
+        "</think>",
+        "<tool_call>",
+        "<",
+        "function",
+        "=get",
+        "_weather",
+        "><",
+        "parameter",
+        "=",
+        "city",
+        ">",
+        "Paris",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>",
+        "Done",
+        "."
+      ],
+      "vllm": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "R",
+        "content": "Done.",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "typed_arguments",
+      "output": "<think>R</think><tool_call><function=search><parameter=query>rust</parameter><parameter=limit>5</parameter><parameter=filters>{\"lang\": \"en\", \"tags\": [\"a\", \"b\"]}</parameter><parameter=exact>true</parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "weather_search",
+      "pieces": [
+        "<think>",
+        "R",
+        "</think>",
+        "<tool_call>",
+        "<",
+        "function",
+        "=search",
+        "><",
+        "parameter",
+        "=query",
+        ">",
+        "rust",
+        "</",
+        "parameter",
+        "><",
+        "parameter",
+        "=",
+        "limit",
+        ">",
+        "5",
+        "</",
+        "parameter",
+        "><",
+        "parameter",
+        "=f",
+        "ilters",
+        ">{\"",
+        "lang",
+        "\":",
+        " \"",
+        "en",
+        "\",",
+        " \"",
+        "tags",
+        "\":",
+        " [\"",
+        "a",
+        "\",",
+        " \"",
+        "b",
+        "\"]",
+        "}</",
+        "parameter",
+        "><",
+        "parameter",
+        "=",
+        "exact",
+        ">true",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "rust",
+              "limit": 5,
+              "filters": {
+                "lang": "en",
+                "tags": [
+                  "a",
+                  "b"
+                ]
+              },
+              "exact": true
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "rust",
+              "limit": 5,
+              "filters": {
+                "lang": "en",
+                "tags": [
+                  "a",
+                  "b"
+                ]
+              },
+              "exact": true
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "rust",
+              "limit": 5,
+              "filters": {
+                "lang": "en",
+                "tags": [
+                  "a",
+                  "b"
+                ]
+              },
+              "exact": true
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "rust",
+              "limit": 5,
+              "filters": {
+                "lang": "en",
+                "tags": [
+                  "a",
+                  "b"
+                ]
+              },
+              "exact": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "parallel_calls",
+      "output": "<think>R</think><tool_call><function=get_weather><parameter=city>Paris</parameter></function></tool_call><tool_call><function=get_weather><parameter=city>Rome</parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "weather_search",
+      "pieces": [
+        "<think>",
+        "R",
+        "</think>",
+        "<tool_call>",
+        "<",
+        "function",
+        "=get",
+        "_weather",
+        "><",
+        "parameter",
+        "=",
+        "city",
+        ">",
+        "Paris",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>",
+        "<tool_call>",
+        "<",
+        "function",
+        "=get",
+        "_weather",
+        "><",
+        "parameter",
+        "=",
+        "city",
+        ">R",
+        "ome",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          },
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Rome"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          },
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Rome"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          },
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Rome"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          },
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Rome"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "parallel_mixed_calls",
+      "output": "<think>R</think><tool_call><function=get_weather><parameter=city>Paris</parameter></function></tool_call><tool_call><function=search><parameter=query>rust</parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "weather_search",
+      "pieces": [
+        "<think>",
+        "R",
+        "</think>",
+        "<tool_call>",
+        "<",
+        "function",
+        "=get",
+        "_weather",
+        "><",
+        "parameter",
+        "=",
+        "city",
+        ">",
+        "Paris",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>",
+        "<tool_call>",
+        "<",
+        "function",
+        "=search",
+        "><",
+        "parameter",
+        "=query",
+        ">",
+        "rust",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          },
+          {
+            "name": "search",
+            "arguments": {
+              "query": "rust"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          },
+          {
+            "name": "search",
+            "arguments": {
+              "query": "rust"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          },
+          {
+            "name": "search",
+            "arguments": {
+              "query": "rust"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          },
+          {
+            "name": "search",
+            "arguments": {
+              "query": "rust"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "call_opens_inside_reasoning",
+      "output": "<think>R<tool_call><function=get_weather><parameter=city>Paris</parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "weather_search",
+      "pieces": [
+        "<think>",
+        "R",
+        "<tool_call>",
+        "<",
+        "function",
+        "=get",
+        "_weather",
+        "><",
+        "parameter",
+        "=",
+        "city",
+        ">",
+        "Paris",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "truncated_mid_value",
+      "output": "<think>R</think><tool_call><function=get_weather><parameter=city>Par",
+      "enable_thinking": null,
+      "tools": "weather_search",
+      "pieces": [
+        "<think>",
+        "R",
+        "</think>",
+        "<tool_call>",
+        "<",
+        "function",
+        "=get",
+        "_weather",
+        "><",
+        "parameter",
+        "=",
+        "city",
+        ">",
+        "Par"
+      ],
+      "vllm": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {}
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "__unparsed__": "{\"city\": \"Par"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "R",
+        "content": "",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": "R",
+        "content": "",
+        "calls": []
+      }
+    },
+    {
+      "name": "truncated_mid_name",
+      "output": "<think>R</think><tool_call><function=get_wea",
+      "enable_thinking": null,
+      "tools": "weather_search",
+      "pieces": [
+        "<think>",
+        "R",
+        "</think>",
+        "<tool_call>",
+        "<",
+        "function",
+        "=get",
+        "_we",
+        "a"
+      ],
+      "vllm": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_wea",
+            "arguments": {}
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "R",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_wea",
+            "arguments": {}
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "R",
+        "content": "",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": "R",
+        "content": "",
+        "calls": []
+      }
+    },
+    {
+      "name": "missing_function_close",
+      "output": "<tool_call><function=get_weather><parameter=city>Paris</parameter></tool_call>",
+      "enable_thinking": null,
+      "tools": "weather_search",
+      "pieces": [
+        "<tool_call>",
+        "<",
+        "function",
+        "=get",
+        "_weather",
+        "><",
+        "parameter",
+        "=",
+        "city",
+        ">",
+        "Paris",
+        "</",
+        "parameter",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": []
+      }
+    },
+    {
+      "name": "missing_call_close_before_the_next_call",
+      "output": "<tool_call><function=get_weather><parameter=city>Paris</parameter></function><tool_call><function=get_weather><parameter=city>Rome</parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "weather_search",
+      "pieces": [
+        "<tool_call>",
+        "<",
+        "function",
+        "=get",
+        "_weather",
+        "><",
+        "parameter",
+        "=",
+        "city",
+        ">",
+        "Paris",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "<tool_call>",
+        "<",
+        "function",
+        "=get",
+        "_weather",
+        "><",
+        "parameter",
+        "=",
+        "city",
+        ">R",
+        "ome",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          },
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Rome"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          },
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Rome"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "frame_without_function",
+      "output": "<tool_call>oops</tool_call>Done.",
+      "enable_thinking": null,
+      "tools": "weather_search",
+      "pieces": [
+        "<tool_call>",
+        "oops",
+        "</tool_call>",
+        "Done",
+        "."
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "Done.",
+        "calls": []
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "Done.",
+        "calls": []
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "Done.",
+        "calls": []
+      }
+    },
+    {
+      "name": "undeclared_function",
+      "output": "<tool_call><function=lookup><parameter=x>1</parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "weather_search",
+      "pieces": [
+        "<tool_call>",
+        "<",
+        "function",
+        "=",
+        "lookup",
+        "><",
+        "parameter",
+        "=x",
+        ">",
+        "1",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "lookup",
+            "arguments": {
+              "x": "1"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "lookup",
+            "arguments": {
+              "x": "1"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "<tool_call><function=lookup><parameter=x>1</parameter></function></tool_call>",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "<tool_call><function=lookup><parameter=x>1</parameter></function></tool_call>",
+        "calls": []
+      }
+    },
+    {
+      "name": "html_entity_in_a_string",
+      "output": "<tool_call><function=search><parameter=query>fish &amp; chips</parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "weather_search",
+      "pieces": [
+        "<tool_call>",
+        "<",
+        "function",
+        "=search",
+        "><",
+        "parameter",
+        "=query",
+        ">",
+        "fish",
+        " &",
+        "amp",
+        ";",
+        " chips",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "fish &amp; chips"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "fish &amp; chips"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "fish & chips"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "fish & chips"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "null_spelled_in_a_string",
+      "output": "<tool_call><function=search><parameter=query>null</parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "weather_search",
+      "pieces": [
+        "<tool_call>",
+        "<",
+        "function",
+        "=search",
+        "><",
+        "parameter",
+        "=query",
+        ">null",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "null"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "null"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": null
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "value_with_edge_newlines",
+      "output": "<tool_call><function=search><parameter=query>\nline one\nline two\n</parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "weather_search",
+      "pieces": [
+        "<tool_call>",
+        "<",
+        "function",
+        "=search",
+        "><",
+        "parameter",
+        "=query",
+        ">\n",
+        "line",
+        " one",
+        "\n",
+        "line",
+        " two",
+        "\n",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "line one\nline two"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "line one\nline two"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "\nline one\nline two\n"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "\nline one\nline two\n"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "value_with_edge_spaces",
+      "output": "<tool_call><function=search><parameter=query> padded </parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "weather_search",
+      "pieces": [
+        "<tool_call>",
+        "<",
+        "function",
+        "=search",
+        "><",
+        "parameter",
+        "=query",
+        ">",
+        " padded",
+        " </",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": " padded "
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": " padded "
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": " padded "
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": " padded "
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "value_containing_function_close",
+      "output": "<tool_call><function=search><parameter=query>x = \"</function>\"</parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "weather_search",
+      "pieces": [
+        "<tool_call>",
+        "<",
+        "function",
+        "=search",
+        "><",
+        "parameter",
+        "=query",
+        ">x",
+        " =",
+        " \"</",
+        "function",
+        ">\"",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {}
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "__unparsed__": "{\"query\": \"x = \\\""
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {}
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {}
+          }
+        ]
+      }
+    },
+    {
+      "name": "value_containing_call_open",
+      "output": "<tool_call><function=search><parameter=query>see <tool_call> docs</parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "weather_search",
+      "pieces": [
+        "<tool_call>",
+        "<",
+        "function",
+        "=search",
+        "><",
+        "parameter",
+        "=query",
+        ">",
+        "see",
+        " ",
+        "<tool_call>",
+        " docs",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "see <tool_call> docs"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "see <tool_call> docs"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "see <tool_call> docs"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "see <tool_call> docs"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "call_text_without_tools",
+      "output": "<think>R</think><tool_call><function=get_weather><parameter=city>Paris</parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": null,
+      "pieces": [
+        "<think>",
+        "R",
+        "</think>",
+        "<tool_call>",
+        "<",
+        "function",
+        "=get",
+        "_weather",
+        "><",
+        "parameter",
+        "=",
+        "city",
+        ">",
+        "Paris",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "R",
+        "content": "",
+        "calls": []
+      },
+      "vllm_stream": {
+        "reasoning": "R",
+        "content": "",
+        "calls": []
+      },
+      "sglang": {
+        "reasoning": "R",
+        "content": "<tool_call><function=get_weather><parameter=city>Paris</parameter></function></tool_call>",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": "R",
+        "content": "<tool_call><function=get_weather><parameter=city>Paris</parameter></function></tool_call>",
+        "calls": []
+      }
+    },
+    {
+      "name": "indented_code_edit",
+      "output": "<think>Widen the product before it overflows.</think><tool_call><function=edit_file><parameter=path>src/rect.rs</parameter><parameter=old_string>    fn area(&self) -> u32 {\n        self.w * self.h\n    }\n</parameter><parameter=new_string>    fn area(&self) -> u64 {\n        u64::from(self.w) * u64::from(self.h)\n    }\n</parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "coding",
+      "template_turn": {
+        "reasoning_content": "Widen the product before it overflows.",
+        "tool_calls": [
+          {
+            "name": "edit_file",
+            "arguments": {
+              "path": "src/rect.rs",
+              "old_string": "    fn area(&self) -> u32 {\n        self.w * self.h\n    }\n",
+              "new_string": "    fn area(&self) -> u64 {\n        u64::from(self.w) * u64::from(self.h)\n    }\n"
+            }
+          }
+        ]
+      },
+      "pieces": [
+        "<think>",
+        "W",
+        "iden",
+        " the",
+        " product",
+        " before",
+        " it",
+        " over",
+        "flows",
+        ".",
+        "</think>",
+        "<tool_call>",
+        "<",
+        "function",
+        "=",
+        "edit",
+        "_file",
+        "><",
+        "parameter",
+        "=path",
+        ">",
+        "src",
+        "/",
+        "rect",
+        ".rs",
+        "</",
+        "parameter",
+        "><",
+        "parameter",
+        "=",
+        "old",
+        "_string",
+        ">",
+        "   ",
+        " fn",
+        " area",
+        "(&",
+        "self",
+        ")",
+        " ->",
+        " u",
+        "3",
+        "2",
+        " {\n",
+        "       ",
+        " self",
+        ".w",
+        " *",
+        " self",
+        ".h",
+        "\n",
+        "   ",
+        " }\n",
+        "</",
+        "parameter",
+        "><",
+        "parameter",
+        "=new",
+        "_string",
+        ">",
+        "   ",
+        " fn",
+        " area",
+        "(&",
+        "self",
+        ")",
+        " ->",
+        " u",
+        "6",
+        "4",
+        " {\n",
+        "       ",
+        " u",
+        "6",
+        "4",
+        "::",
+        "from",
+        "(self",
+        ".w",
+        ")",
+        " *",
+        " u",
+        "6",
+        "4",
+        "::",
+        "from",
+        "(self",
+        ".h",
+        ")\n",
+        "   ",
+        " }\n",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "Widen the product before it overflows.",
+        "content": "",
+        "calls": [
+          {
+            "name": "edit_file",
+            "arguments": {
+              "path": "src/rect.rs",
+              "old_string": "    fn area(&self) -> u32 {\n        self.w * self.h\n    }",
+              "new_string": "    fn area(&self) -> u64 {\n        u64::from(self.w) * u64::from(self.h)\n    }"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "Widen the product before it overflows.",
+        "content": "",
+        "calls": [
+          {
+            "name": "edit_file",
+            "arguments": {
+              "path": "src/rect.rs",
+              "old_string": "    fn area(&self) -> u32 {\n        self.w * self.h\n    }",
+              "new_string": "    fn area(&self) -> u64 {\n        u64::from(self.w) * u64::from(self.h)\n    }"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "Widen the product before it overflows.",
+        "content": "",
+        "calls": [
+          {
+            "name": "edit_file",
+            "arguments": {
+              "path": "src/rect.rs",
+              "old_string": "    fn area(&self) -> u32 {\n        self.w * self.h\n    }\n",
+              "new_string": "    fn area(&self) -> u64 {\n        u64::from(self.w) * u64::from(self.h)\n    }\n"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "Widen the product before it overflows.",
+        "content": "",
+        "calls": [
+          {
+            "name": "edit_file",
+            "arguments": {
+              "path": "src/rect.rs",
+              "old_string": "    fn area(&self) -> u32 {\n        self.w * self.h\n    }\n",
+              "new_string": "    fn area(&self) -> u64 {\n        u64::from(self.w) * u64::from(self.h)\n    }\n"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "file_content_ending_in_a_newline",
+      "output": "<think></think><tool_call><function=write_file><parameter=path>hello.py</parameter><parameter=content>def main():\n    print(\"hi\")\n</parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "coding",
+      "template_turn": {
+        "reasoning_content": "",
+        "tool_calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "hello.py",
+              "content": "def main():\n    print(\"hi\")\n"
+            }
+          }
+        ]
+      },
+      "pieces": [
+        "<think>",
+        "</think>",
+        "<tool_call>",
+        "<",
+        "function",
+        "=",
+        "write",
+        "_file",
+        "><",
+        "parameter",
+        "=path",
+        ">",
+        "hello",
+        ".py",
+        "</",
+        "parameter",
+        "><",
+        "parameter",
+        "=",
+        "content",
+        ">",
+        "def",
+        " main",
+        "():\n",
+        "   ",
+        " print",
+        "(\"",
+        "hi",
+        "\")\n",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "hello.py",
+              "content": "def main():\n    print(\"hi\")"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "hello.py",
+              "content": "def main():\n    print(\"hi\")"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "hello.py",
+              "content": "def main():\n    print(\"hi\")\n"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "hello.py",
+              "content": "def main():\n    print(\"hi\")\n"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "value_with_edge_spaces_on_both_sides",
+      "output": "<think></think><tool_call><function=write_file><parameter=path>notes.txt</parameter><parameter=content>  two spaces each side  </parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "coding",
+      "template_turn": {
+        "reasoning_content": "",
+        "tool_calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "notes.txt",
+              "content": "  two spaces each side  "
+            }
+          }
+        ]
+      },
+      "pieces": [
+        "<think>",
+        "</think>",
+        "<tool_call>",
+        "<",
+        "function",
+        "=",
+        "write",
+        "_file",
+        "><",
+        "parameter",
+        "=path",
+        ">",
+        "notes",
+        ".txt",
+        "</",
+        "parameter",
+        "><",
+        "parameter",
+        "=",
+        "content",
+        ">",
+        " ",
+        " two",
+        " spaces",
+        " each",
+        " side",
+        " ",
+        " </",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "notes.txt",
+              "content": "  two spaces each side  "
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "notes.txt",
+              "content": "  two spaces each side  "
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "notes.txt",
+              "content": "  two spaces each side  "
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "notes.txt",
+              "content": "  two spaces each side  "
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "value_with_edge_tabs",
+      "output": "<think></think><tool_call><function=write_file><parameter=path>Makefile</parameter><parameter=content>\tcc -o app main.c\t</parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "coding",
+      "template_turn": {
+        "reasoning_content": "",
+        "tool_calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "Makefile",
+              "content": "\tcc -o app main.c\t"
+            }
+          }
+        ]
+      },
+      "pieces": [
+        "<think>",
+        "</think>",
+        "<tool_call>",
+        "<",
+        "function",
+        "=",
+        "write",
+        "_file",
+        "><",
+        "parameter",
+        "=path",
+        ">",
+        "Make",
+        "file",
+        "</",
+        "parameter",
+        "><",
+        "parameter",
+        "=",
+        "content",
+        ">",
+        "\tcc",
+        " -",
+        "o",
+        " app",
+        " main",
+        ".c",
+        "\t",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "Makefile",
+              "content": "\tcc -o app main.c\t"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "Makefile",
+              "content": "\tcc -o app main.c\t"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "Makefile",
+              "content": "\tcc -o app main.c\t"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "Makefile",
+              "content": "\tcc -o app main.c\t"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "value_with_edge_carriage_returns",
+      "output": "<think></think><tool_call><function=write_file><parameter=path>run.bat</parameter><parameter=content>\r\necho hi\r\n</parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "coding",
+      "template_turn": {
+        "reasoning_content": "",
+        "tool_calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "run.bat",
+              "content": "\r\necho hi\r\n"
+            }
+          }
+        ]
+      },
+      "pieces": [
+        "<think>",
+        "</think>",
+        "<tool_call>",
+        "<",
+        "function",
+        "=",
+        "write",
+        "_file",
+        "><",
+        "parameter",
+        "=path",
+        ">",
+        "run",
+        ".bat",
+        "</",
+        "parameter",
+        "><",
+        "parameter",
+        "=",
+        "content",
+        ">\r\n",
+        "echo",
+        " hi",
+        "\r\n",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "run.bat",
+              "content": "\r\necho hi\r"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "run.bat",
+              "content": "\r\necho hi\r"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "run.bat",
+              "content": "\r\necho hi\r\n"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "run.bat",
+              "content": "\r\necho hi\r\n"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "value_of_only_whitespace",
+      "output": "<think></think><tool_call><function=write_file><parameter=path>blank.txt</parameter><parameter=content> \t\n \r\n</parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "coding",
+      "template_turn": {
+        "reasoning_content": "",
+        "tool_calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "blank.txt",
+              "content": " \t\n \r\n"
+            }
+          }
+        ]
+      },
+      "pieces": [
+        "<think>",
+        "</think>",
+        "<tool_call>",
+        "<",
+        "function",
+        "=",
+        "write",
+        "_file",
+        "><",
+        "parameter",
+        "=path",
+        ">",
+        "blank",
+        ".txt",
+        "</",
+        "parameter",
+        "><",
+        "parameter",
+        "=",
+        "content",
+        ">",
+        " \t\n",
+        " \r\n",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "blank.txt",
+              "content": " \t\n \r"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "blank.txt",
+              "content": " \t\n \r"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "blank.txt",
+              "content": " \t\n \r\n"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "blank.txt",
+              "content": " \t\n \r\n"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "value_of_one_space",
+      "output": "<think></think><tool_call><function=edit_file><parameter=path>a.txt</parameter><parameter=old_string>x</parameter><parameter=new_string> </parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "coding",
+      "template_turn": {
+        "reasoning_content": "",
+        "tool_calls": [
+          {
+            "name": "edit_file",
+            "arguments": {
+              "path": "a.txt",
+              "old_string": "x",
+              "new_string": " "
+            }
+          }
+        ]
+      },
+      "pieces": [
+        "<think>",
+        "</think>",
+        "<tool_call>",
+        "<",
+        "function",
+        "=",
+        "edit",
+        "_file",
+        "><",
+        "parameter",
+        "=path",
+        ">a",
+        ".txt",
+        "</",
+        "parameter",
+        "><",
+        "parameter",
+        "=",
+        "old",
+        "_string",
+        ">x",
+        "</",
+        "parameter",
+        "><",
+        "parameter",
+        "=new",
+        "_string",
+        ">",
+        " </",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "edit_file",
+            "arguments": {
+              "path": "a.txt",
+              "old_string": "x",
+              "new_string": " "
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "edit_file",
+            "arguments": {
+              "path": "a.txt",
+              "old_string": "x",
+              "new_string": " "
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "edit_file",
+            "arguments": {
+              "path": "a.txt",
+              "old_string": "x",
+              "new_string": " "
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "edit_file",
+            "arguments": {
+              "path": "a.txt",
+              "old_string": "x",
+              "new_string": " "
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "value_of_one_newline",
+      "output": "<think></think><tool_call><function=edit_file><parameter=path>a.txt</parameter><parameter=old_string>\n\n</parameter><parameter=new_string>\n</parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "coding",
+      "template_turn": {
+        "reasoning_content": "",
+        "tool_calls": [
+          {
+            "name": "edit_file",
+            "arguments": {
+              "path": "a.txt",
+              "old_string": "\n\n",
+              "new_string": "\n"
+            }
+          }
+        ]
+      },
+      "pieces": [
+        "<think>",
+        "</think>",
+        "<tool_call>",
+        "<",
+        "function",
+        "=",
+        "edit",
+        "_file",
+        "><",
+        "parameter",
+        "=path",
+        ">a",
+        ".txt",
+        "</",
+        "parameter",
+        "><",
+        "parameter",
+        "=",
+        "old",
+        "_string",
+        ">\n\n",
+        "</",
+        "parameter",
+        "><",
+        "parameter",
+        "=new",
+        "_string",
+        ">\n",
+        "</",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "edit_file",
+            "arguments": {
+              "path": "a.txt",
+              "old_string": "",
+              "new_string": ""
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "edit_file",
+            "arguments": {
+              "path": "a.txt",
+              "old_string": "",
+              "new_string": ""
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "edit_file",
+            "arguments": {
+              "path": "a.txt",
+              "old_string": "\n\n",
+              "new_string": "\n"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "edit_file",
+            "arguments": {
+              "path": "a.txt",
+              "old_string": "\n\n",
+              "new_string": "\n"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty_value",
+      "output": "<think></think><tool_call><function=write_file><parameter=path>empty.txt</parameter><parameter=content></parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "coding",
+      "template_turn": {
+        "reasoning_content": "",
+        "tool_calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "empty.txt",
+              "content": ""
+            }
+          }
+        ]
+      },
+      "pieces": [
+        "<think>",
+        "</think>",
+        "<tool_call>",
+        "<",
+        "function",
+        "=",
+        "write",
+        "_file",
+        "><",
+        "parameter",
+        "=path",
+        ">",
+        "empty",
+        ".txt",
+        "</",
+        "parameter",
+        "><",
+        "parameter",
+        "=",
+        "content",
+        "></",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "empty.txt",
+              "content": ""
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "empty.txt",
+              "content": ""
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "empty.txt",
+              "content": ""
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "empty.txt",
+              "content": ""
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "several_empty_values",
+      "output": "<think></think><tool_call><function=edit_file><parameter=path>a.txt</parameter><parameter=old_string></parameter><parameter=new_string></parameter></function></tool_call>",
+      "enable_thinking": null,
+      "tools": "coding",
+      "template_turn": {
+        "reasoning_content": "",
+        "tool_calls": [
+          {
+            "name": "edit_file",
+            "arguments": {
+              "path": "a.txt",
+              "old_string": "",
+              "new_string": ""
+            }
+          }
+        ]
+      },
+      "pieces": [
+        "<think>",
+        "</think>",
+        "<tool_call>",
+        "<",
+        "function",
+        "=",
+        "edit",
+        "_file",
+        "><",
+        "parameter",
+        "=path",
+        ">a",
+        ".txt",
+        "</",
+        "parameter",
+        "><",
+        "parameter",
+        "=",
+        "old",
+        "_string",
+        "></",
+        "parameter",
+        "><",
+        "parameter",
+        "=new",
+        "_string",
+        "></",
+        "parameter",
+        "></",
+        "function",
+        ">",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "edit_file",
+            "arguments": {
+              "path": "a.txt",
+              "old_string": "",
+              "new_string": ""
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "edit_file",
+            "arguments": {
+              "path": "a.txt",
+              "old_string": "",
+              "new_string": ""
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "edit_file",
+            "arguments": {
+              "path": "a.txt",
+              "old_string": "",
+              "new_string": ""
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "edit_file",
+            "arguments": {
+              "path": "a.txt",
+              "old_string": "",
+              "new_string": ""
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

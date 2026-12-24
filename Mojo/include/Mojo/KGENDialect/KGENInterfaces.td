@@ -120,6 +120,10 @@ def StructDeclInterface : OpInterface<"StructDeclInterface"> {
       "void", "getFieldTypes",
       (ins "SmallVectorImpl<TypedAttr> &":$types, "Type": $metaType)
     >,
+    InterfaceMethod<[{
+      Get the unbound default of a stored field. Returns null when the field
+      has no default, or failure if the index is out of bounds.
+    }], "FailureOr<TypedAttr>", "getFieldDefault", (ins "size_t":$index)>,
     InterfaceMethod<
       "Get the input parameter declarations for this struct.",
       "ArrayRef<ParamDeclAttr>", "getInputParams"

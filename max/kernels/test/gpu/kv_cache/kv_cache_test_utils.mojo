@@ -224,8 +224,8 @@ struct CacheLengthsTable(Copyable):
         for batch, (prompt_len, cache_len) in enumerate(
             zip(prompt_lens, cache_lens)
         ):
-            cache_lengths_ptr[batch] = UInt32(cache_len)
-            input_row_offsets_ptr[batch] = UInt32(total_length)
+            cache_lengths_ptr.unsafe_offset(batch)[] = UInt32(cache_len)
+            input_row_offsets_ptr.unsafe_offset(batch)[] = UInt32(total_length)
 
             max_full_context_length = max(
                 max_full_context_length, cache_len + prompt_len
@@ -233,7 +233,9 @@ struct CacheLengthsTable(Copyable):
             max_seq_length_batch = max(max_seq_length_batch, prompt_len)
             total_length += prompt_len
 
-        input_row_offsets_ptr[self.batch_size] = UInt32(total_length)
+        input_row_offsets_ptr.unsafe_offset(self.batch_size)[] = UInt32(
+            total_length
+        )
 
         self.max_full_context_length = max_full_context_length
         self.max_seq_length_batch = max_seq_length_batch

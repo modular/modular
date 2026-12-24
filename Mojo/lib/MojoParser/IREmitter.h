@@ -74,6 +74,10 @@ struct RaiseContext {
   void recordRaiseSite(MLValue errorSlot, LIT::RaiseOp terminator,
                        Operation *sourceOperation, SMLoc sourceLoc);
 
+  /// Returns the type that every deferred error converts to, or null when the
+  /// errors have no such type. At least one error must have been raised.
+  ASTType findUnifiedErrorType(IREmitter &emitter) const;
+
   /// Converts deferred errors to a common slot, optionally constrained to
   /// `requiredErrorType`. When `isSlotRequired`, creates an `Error` slot if
   /// no error was raised and no type was specified.
@@ -421,6 +425,12 @@ public:
                     ASTType resultType = {});
   LValue emitLValue(ASTExprAnd<AnyValue> value, ExprDest &dest);
 
+  /// Diagnose attempts to materialize a type object or a value whose type
+  /// contains an origin that cannot exist at runtime, such as a pointer into
+  /// compile-time storage.
+  LogicalResult checkMaterializableValue(ASTExprAnd<PValue> value,
+                                         ExprContext context);
+
   /// Emit a register passable PValue to an SRValue.
   SRValue emitPValueToSRValue(ASTExprAnd<PValue> value, ExprContext context);
 
@@ -651,10 +661,9 @@ public:
   /// there is no consuming dest, otherwise a BValue.
   CValue emitCopyOfValue(ASTExprAnd<CValue> value, ExprDest &dest);
 
-  /// Copy a reference outside the default address space to a new owned value
-  /// in the default address space, where argument conventions take values.
-  /// Emits an error and returns null if the type is not provably trivially
-  /// copyable.
+  /// Bring a reference into the default address space as an owned value.
+  /// An owned source requires a trivial move; other sources require an
+  /// implicit trivial copy.
   RValue emitCopyFromNonDefaultAddressSpace(ASTExprAnd<AnyValue> value,
                                             ExprContext context);
 
@@ -739,6 +748,10 @@ public:
   /// emitting an error at `expr` and returning failure when one does not.
   LogicalResult checkRootOriginsOutliveBlock(TypedAttr origin, Block &block,
                                              const ExprNode *expr);
+
+  /// Returns a variable declared in `block` that an origin in `type` is rooted
+  /// at, or null when `type` names no such origin.
+  VarDeclOp findOriginDeclaredIn(ASTType type, Block &block);
 
   /// Emit a normal return (not a 'raise' return) out of the function, along
   /// with any special logic that goes with it.  `funcDecl` indicates the

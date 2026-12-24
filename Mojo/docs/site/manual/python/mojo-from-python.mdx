@@ -37,7 +37,7 @@ that Python can create and use like a regular class.
 :::note
 
 To call Python libraries from Mojo, see
-[Calling Python from Mojo](/docs/manual/interop/python-from-mojo).
+[Calling Python from Mojo](/docs/manual/python/python-from-mojo/).
 
 :::
 
@@ -131,13 +131,13 @@ def PyInit_fast_primes() abi(.c) -> PythonObject:
 The `py_count_primes()` wrapper handles conversion between Python and
 Mojo. Python passes the argument as a
 [`PythonObject`](/docs/std/python/python_object/PythonObject/).
-The wrapper [converts](/docs/manual/interop/datatypes#python-type-conversions)
+The wrapper [converts](/docs/manual/python/types/#python-types-in-mojo)
 it to a Mojo `Int`, calls the native `count_primes()` function, and
 returns the result as a `PythonObject`.
 
 As in this example, keep `PythonObject` operations at the module boundary. Each
 operation
-[goes through the Python interpreter](/docs/manual/interop/python-from-mojo#keep-boundary-crossings-coarse).
+[goes through the Python interpreter](/docs/manual/python/python-from-mojo/#overhead).
 The overhead of repeated conversions can make Mojo code slower than the Python
 code it replaces. Convert values at the module boundary and perform your
 computations on native Mojo values.
@@ -159,9 +159,9 @@ modules written in Mojo, C, C++, or Rust all expose `PyInit_<modulename>`
 as a C-ABI symbol.
 
 Since Python calls the entry point through the
-[C ABI](/docs/manual/interop/#the-shared-c-abi-agreement), it requires
+[C ABI](/docs/manual/interop/interoperability/#what-is-the-c-abi), it requires
 the [`@export`](/docs/reference/decorators/export/) decorator and
-the [`abi(.c)`](/docs/reference/function-declarations#abi-c) effect.
+the [`abi(.c)`](/docs/reference/function-declarations/#effects) effect.
 Because an `abi(.c)` function can't raise, the entry point catches
 errors and calls [`abort()`](/docs/std/os/os/abort/) instead.
 
@@ -290,7 +290,7 @@ methods, and passes them around, so each Mojo type needs a bridge that
 Python can use.
 
 This direction differs from [converting Python objects to
-Mojo](/docs/manual/interop/python-datatypes), where Mojo code copies a
+Mojo](/docs/manual/python/types/), where Mojo code copies a
 Python value into a Mojo struct. Here, the Mojo struct is the
 definition. Python gets a type whose objects hold Mojo values, and each
 method call runs Mojo code on them.
@@ -420,7 +420,7 @@ Each chained call adds one thing Python can do with the type:
   [`downcast_value_ptr()`](/docs/std/python/python_object/PythonObject/#downcast_value_ptr).
 - **Accept objects back.** `merge()` receives another `RunningStats` as
   a `PythonObject` and
-  [downcasts](/docs/manual/interop/datatypes#conversion-and-downcasting)
+  [downcasts](/docs/manual/interop/safety/#python-specific-interoperability)
   it the same way. The downcast checks the type, so passing a list raises
   an error that names the expected type. Mojo doesn't track aliasing
   through a downcast pointer, so see [Interop
@@ -468,7 +468,7 @@ and [`PythonTypeBuilder`](/docs/std/python/bindings/PythonTypeBuilder/).
   to Mojo using a `py=` initializer before your loop starts when possible.
   A failed conversion raises a Python exception. For conversion rules and
   your own types, see [Converting between Mojo and Python
-  types](/docs/manual/interop/python-datatypes).
+  types](/docs/manual/python/types/).
 - **Python sees methods, not fields.** The struct's fields aren't Python
   attributes, and the bindings don't support properties. Python can't add
   attributes of its own either, because the object has no `__dict__`. To
@@ -508,7 +508,7 @@ mojo build fast_primes.mojo --emit shared-lib -o fast_primes.so
 ```
 
 The `--emit shared-lib` option is one of several
-[emit options](/docs/manual/interop/compilation#emit-options). Python
+[emit options](/docs/tools/compilation/#emit-options). Python
 imports `fast_primes.so` like any other extension module, without
 `mojo.importer`. Ship the `.so` file with your Python package.
 
@@ -528,7 +528,7 @@ needs, see [Interop safety](/docs/manual/interop/safety/).
   array, borrow its memory instead of converting it element by element.
   Each borrow has a small fixed cost, so pass large arrays. See
   [Share memory with
-  NumPy](/docs/manual/interop/python-from-mojo#share-memory-with-numpy).
+  NumPy](/docs/manual/python/python-from-mojo/#share-memory-with-numpy).
 - **Compile-time choices happen at build time.**
   [Parameters](/docs/manual/parameters/) and
   [`comptime` values](/docs/manual/metaprogramming/comptime-evaluation/)

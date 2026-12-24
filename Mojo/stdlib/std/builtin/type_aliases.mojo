@@ -15,9 +15,5 @@
 These are Mojo built-ins, so you don't need to import them.
 """
 
-comptime Never = __mlir_type.`!kgen.never`
-"""A type that can never have an instance constructed, used as a function result
-by functions that never return."""
-
 comptime EllipsisType = __mlir_type.`!lit.ellipsis`
 """The type of the `...` literal."""

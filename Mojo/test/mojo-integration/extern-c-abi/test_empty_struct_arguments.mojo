@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 # RUN: mkdir -p %t.dir
-# RUN: mojo build -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t.dir/test_empty_struct_arguments
+# RUN: mojo build -Xlinker %S/libc_abi_reference.lo %s -o %t.dir/test_empty_struct_arguments
 # RUN: %t.dir/test_empty_struct_arguments | FileCheck %s
 #
 # An empty struct between two arguments takes no register or stack slot, as in

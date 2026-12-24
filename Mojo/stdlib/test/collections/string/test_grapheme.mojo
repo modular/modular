@@ -26,7 +26,7 @@ from std.testing import (
 
 
 def _string_from_codepoints(*cps: Int) -> String:
-    """Build a String from a sequence of Unicode codepoint values."""
+    """Builds a String from a sequence of Unicode codepoint values."""
     var s = String()
     for i in range(len(cps)):
         s += chr(cps[i])

@@ -76,7 +76,7 @@ struct InterpreterDelegateOpInterfaceTraits
   class Model : public Concept {
   public:
     using Interface = InterpreterDelegateOpInterface;
-    Model() : Concept{getInterpretHook} {}
+    constexpr Model() : Concept{getInterpretHook} {}
 
     /// This method defines the delegate `interpret` hook to call into the
     /// concrete operation's `interpret` method.
@@ -102,7 +102,7 @@ struct BytecodeDelegateOpInterfaceTraits
   class Model : public Concept {
   public:
     using Interface = InterpreterDelegateOpInterface;
-    Model() : Concept{.getBytecodeGenerator = getInterpretHook} {}
+    constexpr Model() : Concept{.getBytecodeGenerator = getInterpretHook} {}
 
     static inline OpBytecodeGenerator getInterpretHook() {
       using Payload = typename ConcreteOp::Payload;

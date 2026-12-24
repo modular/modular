@@ -96,12 +96,12 @@ kgen.func @struct_gep_nested_padded(
   hlcf.return %0 : !kgen.pointer<i32>
 }
 
-// An untagged union occupies the largest of its members without that member's
-// tail padding, so the field after it sits at the union's store size, 40, and
-// not at its alloc size, 64.
+// An untagged union occupies its full size, 64: the largest member's 40 bytes,
+// rounded up to the union's alignment. The LLVM type of the union fills these
+// 64 bytes, so the field after it needs no padding field.
 // CHECK-LABEL: @struct_gep_union_field
 // CHECK: llvm.getelementptr %{{.*}}[0, 1] : (!llvm.ptr) -> !llvm.ptr,
-// CHECK-SAME: !llvm.struct<(struct<(array<4 x i64>, i64)>, i64, array<16 x i8>)>
+// CHECK-SAME: !llvm.struct<(struct<(vector<4xi64>, i64, array<3 x i64>)>, i64)>
 kgen.func @struct_gep_union_field(
     %a: !kgen.pointer<struct<(!union1, i64)>>) -> !kgen.pointer<i64> {
   %0 = kgen.struct.gep %a[1] : <struct<(!union1, i64)>>
@@ -111,7 +111,7 @@ kgen.func @struct_gep_union_field(
 // A chain reaches past a union the same way a step at a time does.
 // CHECK-LABEL: @struct_gep_union_nested
 // CHECK: llvm.getelementptr %{{.*}}[0, 0, 1] : (!llvm.ptr) -> !llvm.ptr,
-// CHECK-SAME: !llvm.struct<(struct<(struct<(array<4 x i64>, i64)>, i64, array<16 x i8>)>)>
+// CHECK-SAME: !llvm.struct<(struct<(struct<(vector<4xi64>, i64, array<3 x i64>)>, i64)>)>
 kgen.func @struct_gep_union_nested(
     %a: !kgen.pointer<struct<(struct<(!union1, i64)>)>>) -> !kgen.pointer<i64> {
   %0 = kgen.struct.gep %a[0][1] : <struct<(struct<(!union1, i64)>)>>
@@ -121,7 +121,7 @@ kgen.func @struct_gep_union_nested(
 // A union reached by the chain, rather than walked past.
 // CHECK-LABEL: @struct_gep_union_element
 // CHECK: llvm.getelementptr %{{.*}}[0, 0, 0] : (!llvm.ptr) -> !llvm.ptr,
-// CHECK-SAME: !llvm.struct<(struct<(struct<(array<4 x i64>, i64)>, i64, array<16 x i8>)>)>
+// CHECK-SAME: !llvm.struct<(struct<(struct<(vector<4xi64>, i64, array<3 x i64>)>, i64)>)>
 kgen.func @struct_gep_union_element(
     %a: !kgen.pointer<struct<(struct<(!union1, i64)>)>>) -> !kgen.pointer<!union1> {
   %0 = kgen.struct.gep %a[0][0] : <struct<(struct<(!union1, i64)>)>>
@@ -294,6 +294,33 @@ kgen.func @struct_replace_inner_padded(
     : !kgen.struct<(!kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>)>
   hlcf.return %0
     : !kgen.struct<(!kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>)>
+}
+
+// A bool field has its memory type, `i8`.
+// CHECK-LABEL: @struct_bool_field
+// CHECK-SAME: !llvm.struct<(i32, i8)>
+kgen.func @struct_bool_field(%a: !kgen.scalar<si32>, %b: !kgen.scalar<bool>,
+                             %s: !kgen.struct<(scalar<si32>, scalar<bool>)>)
+    -> !kgen.scalar<bool> {
+  // CHECK: %[[B:.*]] = llvm.zext %arg1 : i1 to i8
+  // CHECK: llvm.insertvalue %[[B]], %{{.*}}[1] : !llvm.struct<(i32, i8)>
+  %0 = kgen.struct.create(%a, %b) : !kgen.struct<(scalar<si32>, scalar<bool>)>
+  // CHECK: %[[R:.*]] = llvm.zext %arg1 : i1 to i8
+  // CHECK: %[[S:.*]] = llvm.insertvalue %[[R]], %arg2[1] : !llvm.struct<(i32, i8)>
+  %1 = kgen.struct.replace %b, %s[1] : !kgen.struct<(scalar<si32>, scalar<bool>)>
+  // CHECK: %[[BYTE:.*]] = llvm.extractvalue %[[S]][1] : !llvm.struct<(i32, i8)>
+  // CHECK: llvm.trunc %[[BYTE]] overflow<nuw> : i8 to i1
+  %2 = kgen.struct.extract %1[1] : !kgen.struct<(scalar<si32>, scalar<bool>)>
+  hlcf.return %2 : !kgen.scalar<bool>
+}
+
+// CHECK-LABEL: @struct_bool_field_constant
+kgen.func @struct_bool_field_constant() -> !kgen.struct<(scalar<si32>, scalar<bool>)> {
+  // CHECK: %[[TRUE:.*]] = llvm.mlir.constant(true) : i1
+  // CHECK: %[[B:.*]] = llvm.zext %[[TRUE]] : i1 to i8
+  // CHECK: llvm.insertvalue %[[B]], %{{.*}}[1] : !llvm.struct<(i32, i8)>
+  %0 = kgen.param.constant: struct<(scalar<si32>, scalar<bool>)> = <{ 7, true }>
+  hlcf.return %0 : !kgen.struct<(scalar<si32>, scalar<bool>)>
 }
 
 }

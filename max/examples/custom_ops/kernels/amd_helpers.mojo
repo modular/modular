@@ -119,9 +119,9 @@ def compute_relative_error_kernel[
     dtype: DType,
     layout: TensorLayout,
 ](
-    reference: ImmTileTensor[dtype, layout, ImmUntrackedOrigin],
-    computed: ImmTileTensor[dtype, layout, ImmUntrackedOrigin],
-    output: MutTileTensor[dtype, layout, MutUntrackedOrigin],
+    reference: ImmTileTensor[dtype, layout, ImmUnsafeUntrackedOrigin],
+    computed: ImmTileTensor[dtype, layout, ImmUnsafeUntrackedOrigin],
+    output: MutTileTensor[dtype, layout, MutUnsafeUntrackedOrigin],
 ):
     """
     GPU kernel that computes element-wise relative error between two TileTensors.
@@ -180,7 +180,7 @@ def max_reduce_kernel[
     dtype: DType,
     layout: TensorLayout,
 ](
-    relative_error: MutTileTensor[dtype, layout, MutUntrackedOrigin],
+    relative_error: MutTileTensor[dtype, layout, MutUnsafeUntrackedOrigin],
     elements_dev: Int32,
     offset_dev: Int32,
     max_idx_dev: Int32,
@@ -207,9 +207,9 @@ def max_reduce_kernel[
     var tid = thread_idx.x
     var bid = block_idx.x
 
-    var local_relative_error = relative_error._storage[
-        unsafe_offset=offset * elements * bid
-    ]
+    var local_relative_error = relative_error._storage.unsafe_offset(
+        offset * elements * bid
+    )[]
 
     # Parallel reduction loop: for(int i = elements >> 1; i > 0; i = i >> 1)
     var i = elements >> 1

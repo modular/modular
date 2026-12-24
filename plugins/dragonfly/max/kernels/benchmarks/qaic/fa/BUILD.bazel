@@ -1,0 +1,448 @@
+load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
+load("//plugins/dragonfly/bazel:mojo_dragonfly_test.bzl", "mojo_dragonfly_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# QAIC FlashAttention profile + microbenchmarks.
+#
+# These are heavy multi-shape PCYCLE sweeps used for manual perf
+# measurement. They are NOT auto-built as test targets and NOT picked
+# up by CI sweeps — a long bench can exceed the device's kernel timeout
+# budget on a contended CI runner, which poisons device state
+# (`QS_DEV_ERROR`) and cascades into unrelated test failures on the
+# same device.
+#
+# To add a target for a specific bench, declare it explicitly with
+# `tags = ["manual"]` so it stays runnable via `bazel test <name>`
+# but does not gate CI.
+#
+# `exports_files` keeps the source files referenced for lint /
+# unreferenced-files checks even though no test target consumes them.
+
+exports_files(glob(["*.mojo"]))
+
+mojo_dragonfly_test(
+    name = "bench_fa_decode_int8_ab_sweep.mojo.test",
+    srcs = ["bench_fa_decode_int8_ab_sweep.mojo"],
+    tags = ["manual"],
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+mojo_dragonfly_test(
+    name = "bench_fa_prefill_int8_ab_sweep.mojo.test",
+    srcs = ["bench_fa_prefill_int8_ab_sweep.mojo"],
+    tags = ["manual"],
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+mojo_dragonfly_test(
+    name = "bench_fa_prefill_ab_sweep.mojo.test",
+    srcs = ["bench_fa_prefill_ab_sweep.mojo"],
+    tags = ["manual"],
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+# One binary per cores-per-unit value (`-D UNIT_CORES`); 0 is the default
+# distribution. `GRID` picks the cases: 0 the grid the unit-size rule was fitted
+# on, 1 a held-out grid, 2 short caches.
+[
+    mojo_dragonfly_test(
+        name = "bench_fa_sparse_ab{}_g{}.mojo.test".format(variant, cores),
+        srcs = ["bench_fa_sparse_ab.mojo"],
+        copts = [
+            "-D",
+            "UNIT_CORES={}".format(cores),
+            "-D",
+            "GRID={}".format(grid),
+        ],
+        tags = ["manual"],
+        deps = [
+            "//max:layout",
+            "//max:linalg",
+            "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+        ],
+    )
+    for variant, grid in [
+        ("", 0),
+        ("_heldout", 1),
+        ("_short", 2),
+    ]
+    for cores in [
+        0,
+        1,
+        2,
+        4,
+        8,
+        16,
+    ]
+]
+
+mojo_dragonfly_test(
+    name = "bench_fa_sparse_engines.mojo.test",
+    srcs = ["bench_fa_sparse_engines.mojo"],
+    tags = ["manual"],
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+mojo_dragonfly_test(
+    name = "bench_fa_paged_prod_wall.mojo.test",
+    srcs = ["bench_fa_paged_prod_wall.mojo"],
+    tags = ["manual"],
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+# The same bench with per-slot pipes, with and without the lock-step team
+# barriers (an A/B of the pipe protocol).
+[
+    mojo_dragonfly_test(
+        name = "bench_fa_paged_prod_wall" + suffix + ".mojo.test",
+        srcs = ["bench_fa_paged_prod_wall.mojo"],
+        copts = defines,
+        tags = ["manual"],
+        deps = [
+            "//max:layout",
+            "//max:linalg",
+            "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+        ],
+    )
+    for suffix, defines in {
+        "_slot_only": [
+            "-D",
+            "QAIC_SLOT_PIPES=1",
+        ],
+        "_slot_pipes": [
+            "-D",
+            "QAIC_SLOT_PIPES=1",
+            "-D",
+            "FA_PIPE_LOCKSTEP=0",
+        ],
+    }.items()
+]
+
+mojo_dragonfly_test(
+    name = "bench_fa_prefill_hmx_profile.mojo.test",
+    srcs = ["bench_fa_prefill_hmx_profile.mojo"],
+    tags = ["manual"],
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+mojo_dragonfly_test(
+    name = "bench_fa_decode_hvx_ragged_paged_profile.mojo.test",
+    srcs = ["bench_fa_decode_hvx_ragged_paged_profile.mojo"],
+    tags = ["manual"],
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+mojo_dragonfly_test(
+    name = "bench_fa_mla_decode.mojo.test",
+    srcs = ["bench_fa_mla_decode.mojo"],
+    tags = ["manual"],
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+mojo_dragonfly_test(
+    name = "bench_fa_mla_verify.mojo.test",
+    srcs = ["bench_fa_mla_verify.mojo"],
+    tags = ["manual"],
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+mojo_dragonfly_test(
+    name = "bench_fa_decode_ab_sweep.mojo.test",
+    srcs = ["bench_fa_decode_ab_sweep.mojo"],
+    tags = ["manual"],
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+mojo_dragonfly_test(
+    name = "bench_fa_decode_hvx_ragged_paged.mojo.test",
+    srcs = ["bench_fa_decode_hvx_ragged_paged.mojo"],
+    tags = ["manual"],
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+mojo_dragonfly_test(
+    name = "bench_fa_decode_fp8_kv.mojo.test",
+    srcs = ["bench_fa_decode_fp8_kv.mojo"],
+    tags = ["manual"],
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+mojo_dragonfly_test(
+    name = "bench_fa_prefill_int8_kv.mojo.test",
+    srcs = ["bench_fa_prefill_int8_kv.mojo"],
+    tags = ["manual"],
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+mojo_dragonfly_test(
+    name = "bench_fa_prefill_lowq_maware.mojo.test",
+    srcs = ["bench_fa_prefill_lowq_maware.mojo"],
+    tags = ["manual"],
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+test_suite(name = "suite")
+
+mojo_dragonfly_test(
+    name = "bench_msa_ab.mojo.test",
+    srcs = ["bench_msa_ab.mojo"],
+    tags = ["manual"],
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+mojo_dragonfly_test(
+    name = "bench_qsa_decode_ab.mojo.test",
+    srcs = ["bench_qsa_decode_ab.mojo"],
+    tags = ["manual"],
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+# FLUX.2-dev joint attention at TP=4 (12 heads, head_dim 128, S 1536 and
+# 4608), launched as `flash_attention_dispatch[causal=False]` launches it.
+mojo_dragonfly_test(
+    name = "bench_fa_flux2_noncausal.mojo.test",
+    srcs = ["bench_fa_flux2_noncausal.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    enable_assertions = False,
+    tags = ["manual"],
+    deps = [
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+# The same at TP=8: 6 heads per device.
+mojo_dragonfly_test(
+    name = "bench_fa_flux2_noncausal_tp8.mojo.test",
+    srcs = ["bench_fa_flux2_noncausal.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        "-D",
+        "FA_HEADS=6",
+    ],
+    enable_assertions = False,
+    tags = ["manual"],
+    deps = [
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+# TP=8 variants for sweeps: `FA_BN`, `FA_NQ`, `FA_INTERLEAVED` and
+# `FA_NUM_HVX` override the dispatcher choice.
+[
+    mojo_dragonfly_test(
+        name = "bench_fa_flux2_noncausal_tp8_{}.mojo.test".format(name),
+        srcs = ["bench_fa_flux2_noncausal.mojo"],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+            "-D",
+            "FA_HEADS=6",
+        ] + flags,
+        enable_assertions = False,
+        tags = ["manual"],
+        deps = [
+            "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+        ],
+    )
+    for name, flags in [
+        (
+            "hvx4",
+            [
+                "-D",
+                "FA_NUM_HVX=4",
+            ],
+        ),
+        (
+            "bn256",
+            [
+                "-D",
+                "FA_BN=256",
+            ],
+        ),
+        (
+            "bn1024",
+            [
+                "-D",
+                "FA_BN=1024",
+            ],
+        ),
+        (
+            "seq",
+            [
+                "-D",
+                "FA_INTERLEAVED=0",
+            ],
+        ),
+    ]
+]
+
+# The other two FLUX.2 calls into the same dispatcher, at TP=8 and 512x512:
+# the text encoder (causal, 4 heads after the K/V repeat, 512 tokens) and the
+# VAE mid-block (1 head of 512 over the 64x64 latent). The `_hvx4` variants
+# are the 4-thread split for A/B.
+[
+    mojo_dragonfly_test(
+        name = "bench_fa_flux2_{}.mojo.test".format(name),
+        srcs = ["bench_fa_flux2_noncausal.mojo"],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + flags,
+        enable_assertions = False,
+        tags = ["manual"],
+        deps = [
+            "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+        ],
+    )
+    for name, flags in [
+        (
+            "text_encoder_tp8",
+            [
+                "-D",
+                "FA_HEADS=4",
+                "-D",
+                "FA_CAUSAL=1",
+                "-D",
+                "FA_SEQ=512",
+            ],
+        ),
+        (
+            "text_encoder_tp8_hvx4",
+            [
+                "-D",
+                "FA_HEADS=4",
+                "-D",
+                "FA_CAUSAL=1",
+                "-D",
+                "FA_SEQ=512",
+                "-D",
+                "FA_NUM_HVX=4",
+            ],
+        ),
+        (
+            "vae",
+            [
+                "-D",
+                "FA_HEADS=1",
+                "-D",
+                "FA_HEAD_DIM=512",
+                "-D",
+                "FA_SEQ=4096",
+            ],
+        ),
+        (
+            "vae_hvx4",
+            [
+                "-D",
+                "FA_HEADS=1",
+                "-D",
+                "FA_HEAD_DIM=512",
+                "-D",
+                "FA_SEQ=4096",
+                "-D",
+                "FA_NUM_HVX=4",
+            ],
+        ),
+    ]
+]
+
+# The Qwen3.8 vision tower's dense attention: non-causal, head_dim 72 padded to
+# 96, over every patch row (1024 at 512x512, 4096 at 1024x1024). `sp8` is the
+# default 8-way Ulysses split, 2 of the 16 heads per device; `sp1` is the
+# one-device tower. The `_hvx4` variants are the 4-thread split for A/B.
+[
+    mojo_dragonfly_test(
+        name = "bench_fa_qwen38_vision_{}_s{}{}.mojo.test".format(sp, seq, suffix),
+        srcs = ["bench_fa_flux2_noncausal.mojo"],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+            "-D",
+            "FA_HEADS={}".format(heads),
+            "-D",
+            "FA_HEAD_DIM=96",
+            "-D",
+            "FA_SEQ={}".format(seq),
+        ] + hvx,
+        enable_assertions = False,
+        tags = ["manual"],
+        deps = [
+            "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+        ],
+    )
+    for sp, heads in [
+        ("sp8", 2),
+        ("sp1", 16),
+    ]
+    for seq in [
+        1024,
+        4096,
+    ]
+    for suffix, hvx in [
+        ("", []),
+        (
+            "_hvx4",
+            [
+                "-D",
+                "FA_NUM_HVX=4",
+            ],
+        ),
+    ]
+]

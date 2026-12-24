@@ -45,16 +45,16 @@ def two_warpgroup_barrier[
     var published = published_storage.unsafe_ptr()
 
     if wg == 1:
-        published[unsafe_offset=slot] = Int32(slot + 1)
+        published.unsafe_offset(slot)[] = Int32(slot + 1)
         barrier()
-        dst[unsafe_offset=tid] = Int32(slot + 1)
+        dst.unsafe_offset(tid)[] = Int32(slot + 1)
         return
 
     var acc = Int32(0)
     for i in range(slot + 1):
         acc += Int32(i)
     barrier()
-    dst[unsafe_offset=tid] = published[unsafe_offset=slot] + acc
+    dst.unsafe_offset(tid)[] = published.unsafe_offset(slot)[] + acc
 
 
 def main() raises:

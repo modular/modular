@@ -11,12 +11,9 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import A100, MI355X
 from max.gpu.host.compile import _compile_code
 from std.testing import assert_true, TestSuite
-
-comptime A100_TARGET = get_gpu_target["sm_80"]()
-comptime MI355X_TARGET = get_gpu_target["mi355x"]()
 
 
 def test_abs() raises:
@@ -32,20 +29,15 @@ def test_abs() raises:
         x.unsafe_store(0, abs(val))
 
     # Check the NVIDIA PTX.
-    assert_true(
-        "abs.f16 " in _compile_code[do_abs[.float16], target=A100_TARGET]()
-    )
-    assert_true(
-        "abs.bf16 " in _compile_code[do_abs[.bfloat16], target=A100_TARGET]()
-    )
+    assert_true("abs.f16 " in _compile_code[do_abs[.float16], target=A100]())
+    assert_true("abs.bf16 " in _compile_code[do_abs[.bfloat16], target=A100]())
 
     assert_true(
-        "abs.f16x2 "
-        in _compile_code[do_abs[.float16, width=2], target=A100_TARGET]()
+        "abs.f16x2 " in _compile_code[do_abs[.float16, width=2], target=A100]()
     )
     assert_true(
         "abs.bf16x2 "
-        in _compile_code[do_abs[.bfloat16, width=2], target=A100_TARGET]()
+        in _compile_code[do_abs[.bfloat16, width=2], target=A100]()
     )
 
     # Check the AMD CDNA assembly.
@@ -53,36 +45,28 @@ def test_abs() raises:
     # Set the sign bit to zero.
     assert_true(
         "s_and_b32 s0, s4, 0x7fffffff"
-        in _compile_code[do_abs_noreturn[.float32], target=MI355X_TARGET]()
+        in _compile_code[do_abs_noreturn[.float32], target=MI355X]()
     )
 
     # Mask out the lower half sign bit.
     assert_true(
         "s_and_b32 s0, s4, 0x7fff"
-        in _compile_code[
-            do_abs_noreturn[.float16, width=1], target=MI355X_TARGET
-        ]()
+        in _compile_code[do_abs_noreturn[.float16, width=1], target=MI355X]()
     )
     # Mask out the lower and upper half sign bit
     assert_true(
         "s_and_b32 s0, s4, 0x7fff7fff"
-        in _compile_code[
-            do_abs_noreturn[.float16, width=2], target=MI355X_TARGET
-        ]()
+        in _compile_code[do_abs_noreturn[.float16, width=2], target=MI355X]()
     )
     # Mask out the sign bit.
     assert_true(
         "s_and_b32 s0, s4, 0x7fff"
-        in _compile_code[
-            do_abs_noreturn[.bfloat16, width=1], target=MI355X_TARGET
-        ]()
+        in _compile_code[do_abs_noreturn[.bfloat16, width=1], target=MI355X]()
     )
     # Mask out the lower and upper half sign bit.
     assert_true(
         "s_and_b32 s0, s4, 0x7fff7fff"
-        in _compile_code[
-            do_abs_noreturn[.bfloat16, width=2], target=MI355X_TARGET
-        ]()
+        in _compile_code[do_abs_noreturn[.bfloat16, width=2], target=MI355X]()
     )
 
 

@@ -358,7 +358,7 @@ def _run_amd_decode_arm[
     ctx.enqueue_copy(out_host_buf, out_device)
     ctx.synchronize()
     for i in range(out_size):
-        out_host[i] = out_host_buf[i]
+        out_host.unsafe_offset(i)[] = out_host_buf[i]
 
     _ = scalar_args_buf^
     _ = blocks_device
@@ -773,7 +773,7 @@ def _run_amd_prefill_arm[
     ctx.enqueue_copy(out_host_buf, out_device)
     ctx.synchronize()
     for i in range(out_size):
-        out_host[i] = out_host_buf[i]
+        out_host.unsafe_offset(i)[] = out_host_buf[i]
 
     _ = blocks_device
     _ = cache_lengths_device

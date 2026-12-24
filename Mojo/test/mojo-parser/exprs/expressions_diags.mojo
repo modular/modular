@@ -13,7 +13,9 @@
 
 # RUN: %parse-mojo-isolated %s -verify-diagnostics
 
-struct SomeNonTrivRegPassable(RegisterPassable): pass
+struct SomeNonTrivRegPassable(RegisterPassable):
+    def __deinit__(deinit self):
+        pass
 
 struct MemType(Movable where False):
   def __init__(out self):
@@ -161,7 +163,7 @@ def invalid_conversion(a: Int) raises:
   _ = __mlir_type.index(4)
 
   # expected-error @+1 {{cannot construct type 'Never'}}
-  _ = Never()
+  _ = __mlir_type.`!kgen.never`()
 
 struct NotBoolConvertible(Movable where False):
   pass
@@ -193,8 +195,6 @@ def throws_int() raises Int:
 def test_func_type():
     # expected-error @below {{def(Int) thin -> Int}}
     comptime float0: def(Int) thin -> Int = test_func_type
-    # expected-error @below {{__async def() thin -> None}}
-    comptime float1: __async def() thin -> None = test_func_type
     # expected-error @below {{def[a: Int]() thin -> MemType}}
     comptime float2: def[a: Int]() thin -> MemType = test_func_type
     # expected-error @below {{def[a: Int](var Int) thin -> MemType}}
@@ -620,9 +620,6 @@ def unused_assignments():
   var a = 1
   a = a  # ok of course.
   a := a # expected-warning {{'Int' value is unused; assign to '_' to discard the result}}
-
-__async def async_function() -> Int:
-    return 0
 
 # See Issue #15578
 def doIs(a: Int, b: Int) raises:
@@ -1255,10 +1252,47 @@ def test_mergewith(cond: Bool, a: TypeA, b: TypeB, c: TypeC):
   # expected-note @+1 {{'TypeC' does not implicitly convert to 'Int'}}
   _ = a if cond else c
 
+struct LiteralA:
+    pass
+
+
+struct LiteralB:
+    pass
+
+
+# Regression test for https://github.com/modular/modular/issues/8037.
+def incompatible_collection_elements(a: LiteralA, b: LiteralB):
+    # expected-error @below {{value of type 'LiteralA' is not compatible with value of type 'LiteralB'}}
+    var list = [a, b]
+    # expected-error @below {{value of type 'LiteralA' is not compatible with value of type 'LiteralB'}}
+    var items = {a, b}
+
+
 def test_var_decl_error():
   var a = Y # expected-error {{use of unknown declaration 'Y'}}
   var b = a # no secondary error.
   var c = b+1 # no tertiary error.
+
+def deprecated_address_lifetime_builtins(p: Pointer[Int, MutUnsafeUntrackedOrigin]):
+    # expected-warning @below {{'__get_address_as_uninit_lvalue' is deprecated; use '__unsafe_assume_referent_lifetime' with 'initialize' mode and a mutable '!lit.ref' operand}}
+    __get_address_as_uninit_lvalue(p._get_kgen_pointer()) = 42
+    # expected-warning @below {{'__get_address_as_owned_value' is deprecated; use '__unsafe_assume_referent_lifetime' with 'take_ownership' mode and a mutable '!lit.ref' operand}}
+    _ = __get_address_as_owned_value(p._get_kgen_pointer())
+
+
+def invalid_referent_lifetime(
+    p: Pointer[Int, MutUnsafeUntrackedOrigin], imm_p: Pointer[Int, ImmUnsafeUntrackedOrigin]
+):
+    _ = __unsafe_assume_referent_lifetime[
+        # expected-error @below {{expected a '#lit.referent_lifetime_mode' attribute}}
+        __mlir_attr.`#lit.type_convention<memory_only>`
+    ](p._mlir_value)
+
+    _ = __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`,
+        # expected-error @below {{operand must be a mutable '!lit.ref', not 'ref[ImmUnsafeUntrackedOrigin] Int'}}
+    ](imm_p._mlir_value)
+
 
 # MOCO-2094 - String memory leak observed in _get_dylib_function
 def test_comptime_materialize():
@@ -1377,7 +1411,7 @@ struct MemberAliasSugarCrash(TrivialRegisterPassable):
         self._value = v
 
     def method(self) -> Self:
-      # expected-error @below {{cannot implicitly convert 'MemberAliasSugarCrash.ValueType' value to 'MemberAliasSugarCrash'}}
+      # expected-error @below {{cannot implicitly convert 'MemberAliasSugarCrash.ValueType' value to 'MemberAliasSugarCrash': no implicit constructor found}}
       # expected-note @below {{'MemberAliasSugarCrash.ValueType' is aka 'Int'}}
         return self._value
 
@@ -1481,10 +1515,10 @@ def test_inferred_attribute_ref():
   var palette: List[Color] = [.red, .hsb_to_rgb(120, 100, 50)]
 
   # The member resolves on Color, but its type is Int rather than Color.
-  # expected-error @below {{cannot implicitly convert 'Int' value to 'Color'}}
+  # expected-error @below {{cannot implicitly convert 'Int' value to 'Color': no implicit constructor found}}
   var wrong: Color = .size
 
-  # expected-error @below {{cannot implicitly convert 'Int' value to 'Color'}}
+  # expected-error @below {{cannot implicitly convert 'Int' value to 'Color': no implicit constructor found}}
   takes_color(.size)
 
 def test_dtype_error_message():

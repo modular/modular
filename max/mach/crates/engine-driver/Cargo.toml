@@ -1,0 +1,90 @@
+[package]
+name = "engine-driver"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+description = "Top-level Engine driver. Ports Engine.h / Engine.cpp from the C++ prototype."
+autotests = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[[bin]]
+name = "h3_av_e2e"
+path = "src/bin/h3_av_e2e.rs"
+required-features = ["h3-e2e"]
+
+[dependencies]
+engine-batch = { path = "../engine-batch" }
+# The MiniMax-H3 E2E binary's mux and WAV writer, and its prompt tokenizer
+# (`h3-e2e` only).
+av-mux = { path = "../av-mux", optional = true }
+tokenizer-models = { path = "../../../../tokenizer/crates/tokenizer-models", optional = true }
+engine-core = { path = "../engine-core" }
+# Prefill/decode disaggregation: the transfer connector the engine attaches
+# when a role is configured.
+engine-disagg = { path = "../engine-disagg" }
+engine-kv = { path = "../engine-kv" }
+# The in-process host/disk KV tier (`HostTierStore`), brought up beside dKV's
+# when its byte budget is configured. Not feature-gated: nothing in it needs
+# the external dKV stack, and the tier exists so a hybrid can offload without
+# one.
+engine-host-tier = { path = "../engine-host-tier" }
+engine-rt = { path = "../engine-rt" }
+engine-pp = { path = "../engine-pp" }
+engine-proto = { path = "../engine-proto" }
+engine-sched = { path = "../engine-sched" }
+engine-spec-step = { path = "../engine-spec-step" }
+engine-telemetry = { path = "../engine-telemetry" }
+page-hash = { path = "../page-hash" }
+sha2 = "0.10"
+serde.workspace = true
+serde_json.workspace = true
+smallvec = "1.13"
+# External dKV cache tier. Off by default; the `dkv` feature turns it on and
+# pulls in the connector's native NIXL stack (via `engine-dkv/dkv`).
+engine-dkv = { path = "../engine-dkv", optional = true }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "macros", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+# `test-util` exposes `CAPIHandle::test_sentinel`, which the fake bridges use
+# to hand back non-null handles whose Drop skips the MAX deleter.
+engine-core = { path = "../engine-core", features = ["test-util"] }
+# The unified cache over a fake bridge (`UnifiedKvCache::for_scheduler_test`).
+engine-kv = { path = "../engine-kv", features = ["test-util"] }
+# `Engine::scheduler_mut` for the tests in `tests/`.
+engine-driver = { path = ".", features = ["test-util"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic = { version = "0.14.6", features = ["transport"] }
+# The fatal-launch test's child logs to stderr for the parent to read.
+tracing-subscriber = { workspace = true, default-features = true, features = ["env-filter", "json"] }
+
+[features]
+default = []
+# Also builds the NIXL fabric P/D disaggregation reads KV through: one native
+# NIXL lane serves both.
+dkv = ["dep:engine-dkv", "engine-dkv/dkv", "engine-disagg/nixl"]
+# Test hooks: `Engine::scheduler_mut`. Never enabled by a release build.
+test-util = ["engine-sched/test-util"]
+# The `h3_av_e2e` binary: prompt -> MiniMax-H3 bundle -> out.mp4 + out.wav.
+# Links the system LGPL FFmpeg through av-mux (needs FFMPEG_DIR); cargo only,
+# no Bazel target.
+h3-e2e = ["dep:av-mux", "av-mux/ffmpeg", "dep:tokenizer-models"]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"
+
+[build-dependencies]
+engine-build-helper = { path = "../engine-build-helper" }

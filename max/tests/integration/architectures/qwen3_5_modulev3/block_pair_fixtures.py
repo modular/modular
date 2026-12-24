@@ -16,12 +16,13 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from copy import copy
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import NonCallableMock, patch
 
 from beam_dflash2_fixtures import fake_weights
@@ -31,12 +32,12 @@ from fixture import config as reference_config
 from max import functional as F
 from max.driver import CPU, DeviceSpec
 from max.dtype import DType
-from max.graph import BufferValue, DeviceRef
+from max.graph import BufferValue, DeviceRef, TensorValue
 from max.graph.weights import Weights
 from max.nn import Module
 from max.nn import _graph_ops as kernels
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures import register_all_models
 from max.pipelines.architectures.qwen3_5_modulev3 import (
     Qwen3_5Config,
@@ -59,19 +60,28 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
 from max.pipelines.speculative import SpeculativeConfig, unified_graph_ops
 from max.tensor import default_device, default_dtype
 from max.tensor.compilation import StagedGraph
-from transformers import AutoConfig, PretrainedConfig
+from transformers import AutoConfig, PreTrainedConfig
 
 HIDDEN = 256
 VOCAB = 512
 MAX_LENGTH = 128
 FusedGraph = StagedGraph[..., Mapping[str, object]]
 
+TargetConfigBuilder = Callable[..., Any]
+"""Builds the target's config from the pipeline config, at ``MAX_LENGTH``."""
+
+TargetDecoderBuilder = Callable[[Any], Module[Any, Any]]
+"""Builds the target's decoder module from its finalized config."""
+
+LoadContextHook = Callable[[Any, PipelineConfig], Any]
+"""Completes a target's config from its load context, before it finalizes."""
+
 
 def target_hf_config(
     *, hidden_size: int = HIDDEN, vocab_size: int = VOCAB
-) -> PretrainedConfig:
+) -> PreTrainedConfig:
     """The target's config, at the width the fused tests stage it."""
-    return PretrainedConfig(
+    return PreTrainedConfig(
         dtype="bfloat16",
         hidden_size=hidden_size,
         vocab_size=vocab_size,
@@ -91,9 +101,9 @@ def target_hf_config(
     )
 
 
-def tiny_dflash2_checkpoint() -> PretrainedConfig:
+def tiny_dflash2_checkpoint() -> PreTrainedConfig:
     """The DFlash2 drafter's config, at the tiny fixture's widths."""
-    return PretrainedConfig(
+    return PreTrainedConfig(
         hidden_size=HIDDEN,
         vocab_size=VOCAB,
         num_hidden_layers=1,
@@ -117,7 +127,7 @@ def tiny_dflash2_checkpoint() -> PretrainedConfig:
     )
 
 
-def tiny_draft_hf_config() -> AutoConfig:
+def tiny_draft_hf_config() -> PreTrainedConfig:
     """The published draft config at the tiny fixture's widths and two taps."""
     raw = json.loads(CONFIG_27B.read_text())
     tiny = reference_config()
@@ -154,7 +164,7 @@ def tiny_draft_hf_config() -> AutoConfig:
 
 
 def pipeline_config(
-    draft_arch: str, draft_hf: PretrainedConfig, speculative: SpeculativeConfig
+    draft_arch: str, draft_hf: PreTrainedConfig, speculative: SpeculativeConfig
 ) -> PipelineConfig:
     # Fills ARCH_LOOKUP, which the pairing resolves the target and draft from.
     register_all_models()
@@ -203,13 +213,19 @@ class BlockPair:
         )
 
     def build_module(
-        self, *, checkpoint: Weights | None = None
+        self,
+        *,
+        checkpoint: Weights | None = None,
+        target_config_builder: TargetConfigBuilder = Qwen3_5Config.initialize,
+        target_decoder_builder: TargetDecoderBuilder = Qwen3_5Decoder,
+        load_context_hook: LoadContextHook | None = None,
+        n_devices: int = 1,
     ) -> _SpecDecodeModule:
         pc = self.config
         pairing = _Pairing.from_pipeline_config(pc)
         registration = pairing.draft.draft
         assert registration is not None and pc.speculative is not None
-        target = Qwen3_5Config.initialize(pc, max_seq_len=MAX_LENGTH)
+        target = target_config_builder(pc, max_seq_len=MAX_LENGTH)
         kv_tree = _kv_tree(pc, pairing, target.kv_params)
         draft_config = registration.configure(
             NonCallableMock(
@@ -217,6 +233,7 @@ class BlockPair:
                 pipeline_config=pc,
                 kv_params=kv_tree.children["draft"],
                 weights=checkpoint,
+                max_seq_len=MAX_LENGTH,
             ),
             {},
         )
@@ -226,21 +243,27 @@ class BlockPair:
             pc.speculative, draft_config, hf.get_text_config(), reads.layer_ids
         )
         target.kv_params = kv_tree.child("target", MultiKVCacheParams)
+        if load_context_hook is not None:
+            # A target that completes its config from the load context, such
+            # as one capturing replay inputs, does so before it finalizes.
+            target = load_context_hook(target, pc)
         target.finalize(
             hf,
             {},
             ModelOutputConfig(
-                ReturnLogits.VARIABLE, reads.mode, reads.layer_ids
+                logit_row_kind=LogitRows.VERIFY,
+                taps=(reads.tap,),
+                target_layer_ids=reads.layer_ids,
             ),
         )
-        mesh = device_mesh([CPU()], 1)
+        mesh = device_mesh([CPU() for _ in range(n_devices)], 1)
         draft_cls = pairing.draft.modules[GraphRole.DRAFT]
         assert issubclass(draft_cls, Module)
         with F.lazy(), default_dtype(DType.bfloat16), default_device(mesh):
-            decoder = Qwen3_5Decoder(target)
+            decoder = target_decoder_builder(target)
             drafter = construct_module(draft_cls, draft_config, mesh)
             _share_target_slots(
-                _Modules(decoder, target, drafter, draft_config, reads.mode, {})
+                _Modules(decoder, target, drafter, draft_config, reads.tap, {})
             )
             return _SpecDecodeModule(
                 decoder,
@@ -253,7 +276,7 @@ class BlockPair:
                     include_signal_buffers=True,
                     target_config=target,
                     draft_config=draft_config,
-                    hidden_states=reads.mode,
+                    tap=reads.tap,
                 ),
             )
 
@@ -277,7 +300,7 @@ class BlockPair:
 
 
 def _stage_host_wait(
-    payload: BufferValue, dep: BufferValue, *, device: DeviceRef
+    payload: TensorValue, dep: BufferValue, *, device: DeviceRef
 ) -> None:
     # The CPU trace needs the stream dependency even though it never executes.
     with patch.object(device, "is_gpu", return_value=True):

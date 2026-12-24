@@ -2,7 +2,7 @@
 
 load("@rules_python//python:defs.bzl", "py_binary")
 load("//bazel:config.bzl", "ALLOW_UNUSED_TAG")
-load("//bazel/internal:config.bzl", "RUNTIME_SANITIZER_DATA", "env_for_available_tools", "runtime_sanitizer_env")  # buildifier: disable=bzl-visibility
+load("//bazel/internal:config.bzl", "HAL_DRIVER_PLUGINS_ENV", "RUNTIME_SANITIZER_DATA", "env_for_available_tools", "runtime_sanitizer_env")  # buildifier: disable=bzl-visibility
 load("//bazel/pip/pydeps:pydeps_test.bzl", "pydeps_test")
 load(":modular_py_library.bzl", "modular_py_library")
 load(":modular_py_venv.bzl", "modular_py_venv")
@@ -60,6 +60,7 @@ def modular_py_binary(
     ]
     extra_env = {
         "PYTHONUNBUFFERED": "set",
+        "MODULAR_COMPILER_PLUGINS": "$(MODULAR_COMPILER_PLUGINS)",
         "MODULAR_MOJO_MAX_COMPILERRT_PATH": "$(COMPILER_RT_PATH)",
         "MODULAR_MOJO_MAX_DRIVER_PATH": "$(MOJO_BINARY_PATH)",
         "MODULAR_MOJO_MAX_IMPORT_PATH": "$(COMPUTED_IMPORT_PATH)",
@@ -93,14 +94,14 @@ def modular_py_binary(
         ],
         srcs = srcs,
         main = main,
-        env = env_for_available_tools() | extra_env | env | {"MODULAR_CANNOT_DEBUG": "1"},
+        env = env_for_available_tools() | extra_env | HAL_DRIVER_PLUGINS_ENV | env | {"MODULAR_CANNOT_DEBUG": "1"},
         toolchains = extra_toolchains + toolchains,
         imports = imports,
         tags = tags,
         args = args,
         testonly = testonly,
         target_compatible_with = target_compatible_with,
-        **kwargs
+        **kwargs,
     )
 
     # This library exists only so mypy sees srcs that the manual binary hides
@@ -140,7 +141,7 @@ def modular_py_binary(
         args = [native.package_name() + "/" + (main or srcs[0])],
         srcs = srcs,
         toolchains = extra_toolchains + toolchains,
-        **kwargs
+        **kwargs,
     )
 
     if "no-pydeps" not in tags:

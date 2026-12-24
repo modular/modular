@@ -52,8 +52,8 @@ def warp_scan(val: Float32) -> Float32:
 
 # ========================== KERNEL CODE ==========================
 def scan_kernel(
-    input: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    input: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     N: UInt32,
 ):
     """Scan kernel with register tiling and thread coarsening.
@@ -84,19 +84,23 @@ def scan_kernel(
 
     # Load data to shared memory
     for c in range(COARSE_FACTOR):
-        buffer_s[c * BLOCK_DIM + thread_idx.x] = input[
+        buffer_s.unsafe_offset(
+            c * BLOCK_DIM + thread_idx.x
+        )[] = input.unsafe_offset(
             block_segment + c * BLOCK_DIM + thread_idx.x
-        ]
+        )[]
 
     barrier()
 
     # Scan thread subsegment using registers
     var thread_segment = thread_idx.x * COARSE_FACTOR
     var buffer_r = StaticTuple[Float32, COARSE_FACTOR]()
-    buffer_r[0] = buffer_s[thread_segment]
+    buffer_r[0] = buffer_s.unsafe_offset(thread_segment)[]
 
     comptime for c in range(1, COARSE_FACTOR):
-        buffer_r[c] = buffer_s[thread_segment + c] + buffer_r[c - 1]
+        buffer_r[c] = (
+            buffer_s.unsafe_offset(thread_segment + c)[] + buffer_r[c - 1]
+        )
 
     # Block-wide scan of thread sums using warp primitives
     var thread_sum = buffer_r[COARSE_FACTOR - 1]
@@ -106,7 +110,7 @@ def scan_kernel(
 
     # Collect warp sums
     if UInt32(lane_id()) == UInt32(WARP_SIZE - 1):
-        warp_sums[warp_id()] = result
+        warp_sums.unsafe_offset(warp_id())[] = result
 
     barrier()
 
@@ -114,37 +118,39 @@ def scan_kernel(
     if warp_id() == 0:
         var warp_sum = Float32(0.0)
         if thread_idx.x < NUM_WARPS:
-            warp_sum = warp_sums[thread_idx.x]
+            warp_sum = warp_sums.unsafe_offset(thread_idx.x)[]
         warp_sum = warp_scan(warp_sum)
         if thread_idx.x < NUM_WARPS:
-            warp_sums[thread_idx.x] = warp_sum
+            warp_sums.unsafe_offset(thread_idx.x)[] = warp_sum
 
     barrier()
 
     # Add previous warp's scanned sum
     if warp_id() > 0:
-        result += warp_sums[warp_id() - 1]
+        result += warp_sums.unsafe_offset(warp_id() - 1)[]
 
     # Store thread partial sums
-    thread_sums[thread_idx.x] = result
+    thread_sums.unsafe_offset(thread_idx.x)[] = result
 
     barrier()
 
     # Add previous thread's partial sums
     var prev_partial_sum = Float32(0.0)
     if thread_idx.x > 0:
-        prev_partial_sum = thread_sums[thread_idx.x - 1]
+        prev_partial_sum = thread_sums.unsafe_offset(thread_idx.x - 1)[]
 
     comptime for c in range(COARSE_FACTOR):
-        buffer_s[thread_segment + c] = buffer_r[c] + prev_partial_sum
+        buffer_s.unsafe_offset(thread_segment + c)[] = (
+            buffer_r[c] + prev_partial_sum
+        )
 
     barrier()
 
     # Write output
     for c in range(COARSE_FACTOR):
-        output[block_segment + c * BLOCK_DIM + thread_idx.x] = buffer_s[
-            c * BLOCK_DIM + thread_idx.x
-        ]
+        output.unsafe_offset(
+            block_segment + c * BLOCK_DIM + thread_idx.x
+        )[] = buffer_s.unsafe_offset(c * BLOCK_DIM + thread_idx.x)[]
 
 
 # ========================== TEST CODE ==========================
@@ -160,9 +166,11 @@ def cpu_scan(
         output: Output array for scan result.
         N: Number of elements.
     """
-    output[0] = input[0]
+    output[] = input[]
     for i in range(1, Int(N)):
-        output[i] = output[i - 1] + input[i]
+        output.unsafe_offset(i)[] = (
+            output.unsafe_offset(i - 1)[] + input.unsafe_offset(i)[]
+        )
 
 
 def main() raises:

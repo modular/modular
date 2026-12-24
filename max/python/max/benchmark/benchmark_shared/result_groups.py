@@ -177,7 +177,6 @@ class DiagnosticsGroup(BaseModel):
     steady_state_window_count: int | None = None
     steady_state_mode: str | None = None
     steady_state_warning: str | None = None
-    num_outliers_rejected: int | None = None
     # The benchmark client's own event loop: how late its timer ran in ms,
     # the worst single wakeup (process pauses included), the loop thread's
     # CPU share in percent, and a warning when the client's delay reached

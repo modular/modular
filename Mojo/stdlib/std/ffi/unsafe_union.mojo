@@ -40,7 +40,7 @@ from std.sys import align_of, size_of
 
 
 def _all_types_unique[*Ts: AnyType]() -> Bool:
-    """Check if all types in the variadic pack are unique.
+    """Checks if all types in the variadic pack are unique.
 
     Returns True if no type appears more than once, False otherwise.
     """
@@ -172,7 +172,7 @@ struct UnsafeUnion[*Ts: AnyType](ImplicitlyCopyable, Movable, Writable):
         __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(self))
 
     def __init__[T: Movable](out self, var value: T):
-        """Create a union initialized with the given value.
+        """Creates a union initialized with the given value.
 
         Parameters:
             T: The type of the value. Must be one of the union's element types.
@@ -228,7 +228,7 @@ struct UnsafeUnion[*Ts: AnyType](ImplicitlyCopyable, Movable, Writable):
     ](ref[origin, address_space] self) -> Pointer[
         T, origin, address_space=address_space
     ]:
-        """Get a pointer to the storage interpreted as type T."""
+        """Gets a pointer to the storage interpreted as type T."""
         comptime assert Self._is_element[
             T
         ](), "type is not a union element type"
@@ -247,7 +247,7 @@ struct UnsafeUnion[*Ts: AnyType](ImplicitlyCopyable, Movable, Writable):
     def unsafe_get[
         origin: Origin, address_space: AddressSpace, //, T: AnyType
     ](ref[origin, address_space] self) -> ref[origin, address_space] T:
-        """Get a reference to the stored value as type T.
+        """Gets a reference to the stored value as type T.
 
         Parameters:
             T: The type to interpret the stored value as. Must be one of the
@@ -311,7 +311,7 @@ struct UnsafeUnion[*Ts: AnyType](ImplicitlyCopyable, Movable, Writable):
 
     @inline(.nodebug)
     def unsafe_take[T: Movable](mut self) -> T:
-        """Move the stored value out of the union.
+        """Moves the stored value out of the union.
 
         This takes ownership of the stored value, leaving the union in an
         uninitialized state. The caller is responsible for ensuring that
@@ -345,7 +345,7 @@ struct UnsafeUnion[*Ts: AnyType](ImplicitlyCopyable, Movable, Writable):
 
     @inline(.nodebug)
     def unsafe_set[T: Movable](mut self, var value: T):
-        """Set the union to hold the given value.
+        """Sets the union to hold the given value.
 
         This overwrites whatever was previously stored. Since all union element
         types must be trivial, no destructor needs to be called on the old
@@ -377,7 +377,7 @@ struct UnsafeUnion[*Ts: AnyType](ImplicitlyCopyable, Movable, Writable):
     ](ref[origin, address_space] self) -> Pointer[
         T, origin, address_space=address_space
     ]:
-        """Get a pointer to the storage interpreted as type T.
+        """Gets a pointer to the storage interpreted as type T.
 
         This allows direct manipulation of the union's storage. Useful for
         C FFI where you need to pass a pointer to union members.
@@ -410,7 +410,7 @@ struct UnsafeUnion[*Ts: AnyType](ImplicitlyCopyable, Movable, Writable):
 
     @staticmethod
     def _is_element[T: AnyType]() -> Bool:
-        """Check if T is one of the union's element types.
+        """Checks if T is one of the union's element types.
 
         Returns True if found, False otherwise.
         """

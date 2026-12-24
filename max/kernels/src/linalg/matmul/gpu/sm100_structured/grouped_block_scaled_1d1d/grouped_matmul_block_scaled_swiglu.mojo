@@ -89,8 +89,8 @@ def grouped_matmul_block_scaled_swiglu_sm100_dispatch[
         expert_scales: Per-expert output scaling, shape
             `(num_experts,)`. Applied inside the matmul.
         c_input_scales: Per-expert input scales for the SwiGLU+quant
-            kernel, shape `(num_active_experts,)`. Used only on the
-            NVFP4 path; ignored for MXFP8.
+            kernel, indexed by expert id, shape `(num_experts,)`. Used only
+            on the NVFP4 path; ignored for MXFP8.
         num_active_experts: Number of active experts.
         estimated_total_m: Estimated total non-padded token count,
             used to size the BF16 scratch buffer.

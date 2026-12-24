@@ -15,6 +15,10 @@
 # RUN: %parse-mojo-isolated %s -mlir-print-debuginfo \
 # RUN:   | kgen-opt -lower-semantic-cf -verify-diagnostics
 
+# CHECK-LABEL: lit.fn @"former_guard_keyword
+def former_guard_keyword(__guard: Bool) -> Bool:
+    return __guard
+
 # Guard bindings are declared before the match so the successful binding remains
 # available to the continuation.
 # CHECK-LABEL: lit.fn @"guard_binding

@@ -23,15 +23,20 @@ Hardware bits are a thread's register bits, split into:
 - lane bits
 - warp bits
 
-`layout.atoms` calls the value, lane and warp bits "index bits".
-
 Logical bits are the tile's coordinate bits, mode 0's lowest. For example, a
 load of a 16x16 square can be represented by 4+4 logical bits. The memory
 tile's placement, a `BitLayout`, maps them to element offsets.
 
-The atom's operand maps, converted from the operand's address encoding to
-the engine's element offsets, fix where some hardware bits go, and the plan
-fills in the rest:
+The atom's operand maps are integer layouts over value, lane and warp
+modes. The plan takes their bit form, whose bits this module calls index
+bits: each mode of power-of-two extent and stride becomes index bits, value
+bits from `INDEX_VALUE` starting with the innermost (last) value mode, lane
+bits from `INDEX_LANE` and warp bits from `INDEX_WARP`, each reaching its
+stride's address bits. The bit form XORs where the layout adds, so it is
+the same map only when no two index bits reach the same address bit. A map
+with any other mode, or with modes that overlap, has no plan. Converted from the
+operand's address encoding to the engine's element offsets, the maps fix
+where some hardware bits go, and the plan fills in the rest:
 
 - Value bits, and the lane and warp bits the atom fixes, as `tcgen05.ld`
   does, select the logical bit at the offset the atom ties them to.
@@ -73,9 +78,14 @@ from layout.tileops import (
 from layout import ImmTileTensor, MutTileTensor, TileTensor
 from layout.atoms import (
     INDEX_LANE,
+    INDEX_MODES,
+    INDEX_VALUE,
     INDEX_WARP,
+    MODE_LANE,
+    MODE_WARP,
     TMEM_COLUMN,
     TMEM_LANE,
+    VALUE_MODES,
     AddressEncoding,
     AsyncEngine,
     HasCount,
@@ -168,6 +178,63 @@ def _offset_map[
     return m
 
 
+def _index_bits(map: OperandMap) -> Optional[BitLayout]:
+    """Returns the bit form of `map`'s index layout, or None when it is not
+    the same map: a mode's extent or stride is not a power of two, a mode
+    overflows its bits, or two index bits reach the same address bit, where
+    the layout's sum would carry. Value modes list the outermost first, so
+    the walk takes them from the last. A stride of 0 gives bits that reach
+    no address bit."""
+    var m = BitLayout()
+    var reached: UInt64 = 0
+    var d = INDEX_VALUE
+    comptime for k in range(INDEX_MODES):
+        comptime i = VALUE_MODES - 1 - k if k < VALUE_MODES else k
+        comptime if i == MODE_LANE:
+            d = INDEX_LANE
+        elif i == MODE_WARP:
+            d = INDEX_WARP
+        comptime end = (
+            INDEX_LANE if i
+            < MODE_LANE else INDEX_WARP if i
+            == MODE_LANE else 64
+        )
+        var e = map.extent(i)
+        var s = map.stride(i)
+        if e < 1 or e & (e - 1) != 0 or s < 0 or s & (s - 1) != 0:
+            return None
+        var n = _log2(e)
+        if d + n > end:
+            return None
+        for b in range(n):
+            var reach = UInt64(s) << UInt64(b)
+            if reach & reached != 0:
+                return None
+            reached |= reach
+            m = m.put(d + b, reach)
+        d += n
+    return m
+
+
+def _elements[
+    E: TensorEngine
+](encoding: AddressEncoding, eb: Int, stride: Int) -> Optional[Int]:
+    """Returns the element offset in engine `E` of a stride in `encoding`'s
+    address units, or None when it names no whole element."""
+    if stride == 0:
+        return 0
+    if encoding == AddressEncoding.BYTES:
+        if stride > 0 and stride % eb == 0:
+            return stride // eb
+        return None
+    if stride < 0 or stride & (stride - 1) != 0:
+        return None
+    var image = _image(_offset_map[E](encoding, eb), UInt64(stride))
+    if image == _NO_MATCH:
+        return None
+    return Int(image)
+
+
 def _image(m: BitLayout, x: UInt64) -> UInt64:
     """Returns `m(x)`, or all ones when `x` has bits outside `m`."""
     if x & ~m.dom != 0:
@@ -186,10 +253,15 @@ def _plan[
     LM: TensorLayout,
     LR: TensorLayout,
     EM: TensorEngine,
+    AE: TensorEngine,
     eb: Int,
     threads: Int,
 ]() -> _Plan:
-    comptime if is_bit_linear[LM]() and is_bit_linear[LR]():
+    # The atom checks the memory's engine only when it is issued, so refuse
+    # another engine here, where `can_tiled_*` can still answer no.
+    comptime if not same_engine[EM, AE]():
+        return _no_plan()
+    elif is_bit_linear[LM]() and is_bit_linear[LR]():
         return _linear_plan[MemMap, RegMap, LM, LR, EM, eb, threads]()
     else:
         return _no_plan()
@@ -206,6 +278,10 @@ def _linear_plan[
 ]() -> _Plan:
     if RegMap.encoding != AddressEncoding.REGISTERS:
         return _no_plan()
+    guard case .some(mem_fixed) = _index_bits(MemMap) else:
+        return _no_plan()
+    guard case .some(reg_fixed) = _index_bits(RegMap) else:
+        return _no_plan()
     var conv = _offset_map[EM](MemMap.encoding, eb)
     if conv.dom == 0:
         return _no_plan()
@@ -215,15 +291,15 @@ def _linear_plan[
     var thread_index = bits(INDEX_LANE, 64 - INDEX_LANE)
     # Register-only index bits, other than the lanes that pick the thread,
     # would need a register the memory side cannot name.
-    if (RegMap.fixed.dom & ~thread_index) & ~MemMap.fixed.dom != 0:
+    if (reg_fixed.dom & ~thread_index) & ~mem_fixed.dom != 0:
         return _no_plan()
     var plays = SIMD[DType.int64, 64](-1)
     var played: UInt64 = 0
-    var index = MemMap.fixed.dom
+    var index = mem_fixed.dom
     while index != 0:
         var d = Int(count_trailing_zeros(index))
         index &= index - 1
-        var want = _image(conv, MemMap.fixed.img[d])
+        var want = _image(conv, mem_fixed.img[d])
         if want == _NO_MATCH:
             return _no_plan()
         var found = -1
@@ -282,7 +358,7 @@ def _linear_plan[
             continue
         var b = Int(plays[d])
         var r = _rank_in(own, b)
-        if regs.img[r] != RegMap.fixed.img[d]:
+        if regs.img[r] != reg_fixed.img[d]:
             return _no_plan()
         values *= 2
         value_offsets |= mem.img[b]
@@ -334,13 +410,20 @@ def can_tiled_load[
         threads: The threads that issue together.
 
     Returns:
-        True when both layouts are F2-linear, every index bit `A` fixes is
-        played by a logical bit, `threads` covers the lanes and warps `A`
-        fixes, and the register tile holds exactly the elements left to each
-        thread.
+        True when `EM` is the engine family of `A`'s memory, both layouts
+        are F2-linear, every index bit `A` fixes is played by a logical bit,
+        `threads` covers the lanes and warps `A` fixes, and the register
+        tile holds exactly the elements left to each thread.
     """
     comptime plan = _plan[
-        A.mem_map, A.reg_map, LM, LR, EM, size_of[A.dtype](), threads
+        A.mem_map,
+        A.reg_map,
+        LM,
+        LR,
+        EM,
+        A.Engine,
+        size_of[A.dtype](),
+        threads,
     ]()
     return plan.ok
 
@@ -364,13 +447,20 @@ def can_tiled_store[
         threads: The threads that issue together.
 
     Returns:
-        True when both layouts are F2-linear, every index bit `A` fixes is
-        played by a logical bit, `threads` covers the lanes and warps `A`
-        fixes, and the register tile holds exactly the elements left to each
-        thread.
+        True when `EM` is the engine family of `A`'s memory, both layouts
+        are F2-linear, every index bit `A` fixes is played by a logical bit,
+        `threads` covers the lanes and warps `A` fixes, and the register
+        tile holds exactly the elements left to each thread.
     """
     comptime plan = _plan[
-        A.mem_map, A.reg_map, LM, LR, EM, size_of[A.dtype](), threads
+        A.mem_map,
+        A.reg_map,
+        LM,
+        LR,
+        EM,
+        A.Engine,
+        size_of[A.dtype](),
+        threads,
     ]()
     return plan.ok
 
@@ -428,9 +518,7 @@ def _offset_of(t: TileTensor, x: UInt64) -> UInt64:
     comptime L = t.LayoutType
     var c = DynamicCoord[.int64, L.rank]()
     comptime for i in range(L.rank):
-        Pointer(to=c[i]).write(
-            rebind[type_of(c[i])](Scalar[.int64](_coord[L, i](x)))
-        )
+        c[i] = rebind[type_of(c[i])](Scalar[.int64](_coord[L, i](x)))
     return UInt64(Int(t.layout[linear_idx_type=t.linear_idx_type](c)))
 
 
@@ -515,7 +603,14 @@ def tiled_load[
     comptime assert T == A.dtype, "tiled_load: operand dtype"
     _check_engine[A.AsyncEngine]()
     comptime plan = _plan[
-        A.mem_map, A.reg_map, LM, LR, EM, size_of[A.dtype](), threads
+        A.mem_map,
+        A.reg_map,
+        LM,
+        LR,
+        EM,
+        A.Engine,
+        size_of[A.dtype](),
+        threads,
     ]()
     comptime assert plan.ok, "tiled_load: the atom does not fit the tiles"
     comptime IssueM = _IssueLayout[plan.values, plan.value_stride]
@@ -579,7 +674,14 @@ def tiled_store[
     comptime assert T == A.dtype, "tiled_store: operand dtype"
     _check_engine[A.AsyncEngine]()
     comptime plan = _plan[
-        A.mem_map, A.reg_map, LM, LR, EM, size_of[A.dtype](), threads
+        A.mem_map,
+        A.reg_map,
+        LM,
+        LR,
+        EM,
+        A.Engine,
+        size_of[A.dtype](),
+        threads,
     ]()
     comptime assert plan.ok, "tiled_store: the atom does not fit the tiles"
     comptime IssueM = _IssueLayout[plan.values, plan.value_stride]
@@ -648,23 +750,34 @@ def _map_fits[
     """Returns whether a piece of `A` whose modes step `strides` elements in
     engine `E` sits where `map` names.
 
-    Each index bit the map fixes selects a coordinate bit of the piece, the
-    atom's mode 0 lowest, and must reach the offset the map names."""
-    var conv = _offset_map[E](map.encoding, size_of[A.dtype]())
-    var index = map.fixed.dom
-    while index != 0:
-        var d = Int(count_trailing_zeros(index))
-        index &= index - 1
-        var want = _image(conv, map.fixed.img[d])
-        var got = -1
-        var low = 0
-        comptime for j in range(A.shape.length):
-            comptime width = _log2(A.shape[j])
-            if d >= low and d < low + width:
-                got = strides[j] << (d - low)
-            low += width
-        if got < 0 or want == _NO_MATCH or UInt64(got) != want:
-            return False
+    The atom's mode `j` is the map's value mode `j`. A value mode is either
+    free, at extent 1, or fixed whole: the same extent as the atom's mode
+    and, converted to elements, the same stride. A map that fixes part of a
+    mode is refused, since nothing would place the rest of one issue. A
+    piece belongs to one thread, so the map must leave lanes and warps
+    free."""
+    comptime k = A.shape.length
+    comptime assert (
+        k <= VALUE_MODES
+    ), "copy: an atom has more modes than an operand map's value modes"
+    if map.extent(MODE_LANE) != 1 or map.extent(MODE_WARP) != 1:
+        return False
+    comptime eb = size_of[A.dtype]()
+    comptime for j in range(VALUE_MODES):
+        comptime if j < k:
+            var e = map.extent(j)
+            if e != 1:
+                if e != A.shape[j]:
+                    return False
+                guard case .some(want) = _elements[E](
+                    map.encoding, eb, map.stride(j)
+                ) else:
+                    return False
+                if want != strides[j]:
+                    return False
+        else:
+            if map.extent(j) != 1:
+                return False
     return True
 
 
@@ -790,8 +903,7 @@ def _pieces_fit[A: TransferAtom, LD: TensorLayout, ED: TensorEngine]() -> Bool:
         return False
     else:
         comptime for j in range(k):
-            comptime e = A.shape[j]
-            if e & (e - 1) != 0 or LD.static_shape[LD.rank - k + j] % e != 0:
+            if LD.static_shape[LD.rank - k + j] % A.shape[j] != 0:
                 return False
         var strides = _all_static_strides[LD]()
         return (

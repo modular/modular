@@ -37,11 +37,11 @@ from max.nn.kv_cache import (
     recurrent_leaf,
 )
 from max.nn.legacy.layer import Module
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines import PIPELINE_REGISTRY
 from max.pipelines.architectures.dflash2_qwen3_5 import DFlash2Qwen3_5
 from max.pipelines.architectures.dflash2_qwen3_5.model_config import (
-    DRAFT_SLIDING_WINDOW,
     Dflash2DraftHFConfig,
     DFlash2Qwen3_5Config,
     Llama3Config,
@@ -68,6 +68,7 @@ DRAFT_ARCH = "DFlash2DraftModel"
 
 CONV_KERNEL = 4
 SELECTOR_TOP_K = 3
+DRAFT_WINDOW = 2048
 KV_HEAD_DIM = 16
 FULL = "full_attention"
 LINEAR = "linear_attention"
@@ -182,7 +183,7 @@ def draft_kv_params(geometry: Geometry) -> MHAKVCacheParams:
         head_dim=g.draft_head_dim,
         num_layers=g.draft_layers,
         page_size=g.page_size,
-        window_size=DRAFT_SLIDING_WINDOW,
+        window_size=DRAFT_WINDOW,
     )
 
 
@@ -210,7 +211,7 @@ def draft_config(geometry: Geometry) -> DFlash2Qwen3_5Config:
         residual_multiplier=1.0,
         devices=[g.device],
         clip_qkv=None,
-        sliding_window=DRAFT_SLIDING_WINDOW,
+        sliding_window=DRAFT_WINDOW,
     )
     return DFlash2Qwen3_5Config(
         llama,
@@ -350,7 +351,7 @@ def fused_graph(
         target_config=target_cfg,
         draft=draft,
         draft_config=draft_cfg,
-        hidden_states=ReturnHiddenStates.SELECTED_LAYERS,
+        tap=TapSpec(tuple(g.tap_ids), rows=LogitRows.ALL, per_device=True),
         draft_weights=draft_weights,
     )
     return FusedGraph(

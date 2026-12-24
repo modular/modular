@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, fields
 from typing import NamedTuple, TypeVar
@@ -72,7 +72,7 @@ _TRACE_BATCH = os.getenv("MAX_SERVE_TRACE_BATCH", "0") == "1"
 @contextmanager
 def _trace_batch(
     role: str, inputs: TextGenerationInputs[TextContext]
-) -> Iterator[None]:
+) -> Generator[None]:
     """Brackets one model-execute call so a stall inside it is visible."""
     if not _TRACE_BATCH:
         yield
@@ -376,6 +376,10 @@ class BatchMetrics:
     dkv_prepare_load_degraded: int = 0
     dkv_load_with_plan_degraded: int = 0
     dkv_load_with_plan_expired: int = 0
+    # leases of lookups held past their deadline that the connector released,
+    # and the blocks they had pinned
+    dkv_expired_leases_released: int = 0
+    dkv_expired_lease_keys_released: int = 0
     # Lookups a hinted peer served while the co-located dKV was down, which
     # read against the fail-opens show how much of an outage peers covered.
     dkv_peer_rounds_while_degraded: int = 0
@@ -630,6 +634,8 @@ class BatchMetrics:
         dkv_prepare_load_degraded = 0
         dkv_load_with_plan_degraded = 0
         dkv_load_with_plan_expired = 0
+        dkv_expired_leases_released = 0
+        dkv_expired_lease_keys_released = 0
         dkv_peer_rounds_while_degraded = 0
         dkv_own_runs_short_of_hint = 0
         dkv_own_run_blocks_short_of_hint = 0
@@ -837,6 +843,12 @@ class BatchMetrics:
                 metrics_agg.dkv_load_with_plan_degraded
             )
             dkv_load_with_plan_expired = metrics_agg.dkv_load_with_plan_expired
+            dkv_expired_leases_released = (
+                metrics_agg.dkv_expired_leases_released
+            )
+            dkv_expired_lease_keys_released = (
+                metrics_agg.dkv_expired_lease_keys_released
+            )
             dkv_peer_rounds_while_degraded = (
                 metrics_agg.dkv_peer_rounds_while_degraded
             )
@@ -1055,6 +1067,8 @@ class BatchMetrics:
             dkv_prepare_load_degraded=dkv_prepare_load_degraded,
             dkv_load_with_plan_degraded=dkv_load_with_plan_degraded,
             dkv_load_with_plan_expired=dkv_load_with_plan_expired,
+            dkv_expired_leases_released=dkv_expired_leases_released,
+            dkv_expired_lease_keys_released=dkv_expired_lease_keys_released,
             dkv_peer_rounds_while_degraded=dkv_peer_rounds_while_degraded,
             dkv_own_runs_short_of_hint=dkv_own_runs_short_of_hint,
             dkv_own_run_blocks_short_of_hint=dkv_own_run_blocks_short_of_hint,
@@ -1598,6 +1612,12 @@ class BatchMetrics:
             extra["dkv_load_with_plan_expired"] = (
                 self.dkv_load_with_plan_expired
             )
+            extra["dkv_expired_leases_released"] = (
+                self.dkv_expired_leases_released
+            )
+            extra["dkv_expired_lease_keys_released"] = (
+                self.dkv_expired_lease_keys_released
+            )
             extra["dkv_peer_rounds_while_degraded"] = (
                 self.dkv_peer_rounds_while_degraded
             )
@@ -1928,6 +1948,12 @@ class BatchMetrics:
                 self.dkv_load_with_plan_degraded
             )
             METRICS.dkv_load_with_plan_expired(self.dkv_load_with_plan_expired)
+            METRICS.dkv_expired_leases_released(
+                self.dkv_expired_leases_released
+            )
+            METRICS.dkv_expired_lease_keys_released(
+                self.dkv_expired_lease_keys_released
+            )
             METRICS.dkv_peer_rounds_while_degraded(
                 self.dkv_peer_rounds_while_degraded
             )

@@ -2,14 +2,14 @@
 
 // CHECK-LABEL: mo.graph @buffer_type
 // CHECK-SAME: {{.*}}: !mo.buffer<[10, 20], f32>,
-// CHECK-SAME: {{.*}}: !mo.buffer<[?, ?], f32>,
+// CHECK-SAME: {{.*}}: !mo.buffer<[D2, D3], f32>,
 // CHECK-SAME: {{.*}}: !mo.buffer<[D0, D1], f32>,
-// CHECK-SAME: {{.*}}: !mo.buffer<[D0, ?, 10], f32>
-mo.graph @buffer_type<D0, D1>(
+// CHECK-SAME: {{.*}}: !mo.buffer<[D0, D4, 10], f32>
+mo.graph @buffer_type<D0, D1, D2, D3, D4>(
   %b0: !mo.buffer<[10, 20], f32>,
-  %b1: !mo.buffer<[?, ?], f32>,
+  %b1: !mo.buffer<[D2, D3], f32>,
   %b2: !mo.buffer<[D0, D1], f32>,
-  %b3: !mo.buffer<[D0, ?, 10], f32>
+  %b3: !mo.buffer<[D0, D4, 10], f32>
 ) {
   mo.output
 }

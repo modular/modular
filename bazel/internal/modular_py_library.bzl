@@ -60,7 +60,7 @@ def modular_py_library(
         visibility = visibility,
         imports = imports,
         tags = tags,
-        **kwargs
+        **kwargs,
     )
 
     if "no-pydeps" not in tags:

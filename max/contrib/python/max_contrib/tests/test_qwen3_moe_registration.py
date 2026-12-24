@@ -17,30 +17,31 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from max import functional as F
+from max import tree
 from max.driver import CPU
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn import Module
 from max.nn.kv_cache import MHAKVCacheParams
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.lib import GraphRole
 from max.pipelines.lib.module_registration import (
     ModuleV3DecoderPipelineModel,
+    _DecoderGraph,
     decoder_input_types,
 )
 from max.pipelines.lib.registration_runtime import ModuleRuntime
-from max.pipelines.lib.role_contracts import DecoderInputs
 from max.tensor.sharding import DeviceMesh
 from max_contrib.architectures.qwen3 import (
     Qwen3Config,
-    Qwen3Decoder,
     Qwen3MoeDecoder,
     qwen3_moe_arch,
 )
 from max_contrib.architectures.qwen3.weight_adapters import (
     qwen3_moe_weight_rules,
 )
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 def _config(**overrides: Any) -> Qwen3Config:
@@ -126,22 +127,17 @@ def _tiny_config(**overrides: Any) -> Qwen3Config:
     return _config(**fields)
 
 
-def _hidden_state_outputs(
-    hidden: ReturnHiddenStates,
-) -> tuple[Qwen3Config, Any]:
-    """Compiles a one-layer decoder and returns its output types."""
-    config = _tiny_config(return_hidden_states=hidden)
-    decoder = Qwen3Decoder(config)
-    batch = decoder_input_types(config.kv_params, DeviceRef.CPU())
-    # The role's input tree of types; the callable then takes its tensors.
-    types: Any = DecoderInputs(
-        tokens=batch["tokens"],
-        input_row_offsets=batch["input_row_offsets"],
-        return_n_logits=batch["return_n_logits"],
-        kv=batch["kv"],
-    )
-    run = decoder.compile(types)
-    return config, dict(zip(run.out_tree.keys, run.out_layouts, strict=True))
+def _traced_decode(tap: TapSpec) -> tuple[Qwen3Config, Any]:
+    """Traces a one-layer decoder and returns its grouped output tree. Lazy
+    mode builds the graph without compiling or running it."""
+    config = _tiny_config(taps=(tap,))
+    with F.lazy():
+        staged = _DecoderGraph(Qwen3MoeDecoder(config), taps=config.taps).trace(
+            decoder_input_types(
+                config.kv_params, DeviceRef.CPU(), logit_rows=True
+            )
+        )
+    return config, staged
 
 
 def test_the_moe_architecture_registers_its_decoder() -> None:
@@ -167,7 +163,7 @@ def test_the_moe_decoder_keeps_its_graph_name_and_input_order() -> None:
     assert Qwen3MoeDecoder.input_layout == (
         "tokens",
         "input_row_offsets",
-        "return_n_logits",
+        "logit_rows",
         "signals",
         "kv",
     )
@@ -211,25 +207,24 @@ def test_a_tensor_parallel_deployment_is_accepted() -> None:
     assert config.apply_runtime(_runtime(n_devices=4)) is config
 
 
-def test_every_token_hidden_states_are_served() -> None:
-    """ReturnHiddenStates.ALL returns every token's rows, not no hidden
-    states, as the final layer's output before the model's norm."""
-    config, outputs = _hidden_state_outputs(ReturnHiddenStates.ALL)
-    assert set(outputs) == {"next_token_logits", "hidden_states"}
-    assert int(outputs["hidden_states"].shape[-1]) == config.hidden_size
-
-
-def test_the_last_token_hidden_states_are_served() -> None:
-    config, outputs = _hidden_state_outputs(ReturnHiddenStates.LAST)
-    assert set(outputs) == {"next_token_logits", "hidden_states"}
-    assert int(outputs["hidden_states"].shape[-1]) == config.hidden_size
+@pytest.mark.parametrize("rows", [LogitRows.ALL, LogitRows.LAST])
+def test_a_tap_is_declared_over_its_rows_and_takes_its_own_output_group(
+    rows: LogitRows,
+) -> None:
+    tap = TapSpec(layers=(0,), rows=rows)
+    config, staged = _traced_decode(tap)
+    assert config.taps == (tap,)
+    outputs = tree.unflatten(staged.out_tree, list(staged.out_layouts))
+    assert list(outputs["hidden_states"]) == [tap.name]
+    (capture,) = outputs["hidden_states"][tap.name]
+    assert capture.shape[-1] == config.hidden_size
 
 
 def test_the_artifact_weight_rules_refuse_a_quantized_checkpoint() -> None:
     """The rules copy no data, so they cannot widen FP8 scales to float32."""
-    unquantized = PretrainedConfig()
+    unquantized = PreTrainedConfig()
     assert len(qwen3_moe_weight_rules(unquantized)) == 2
-    fp8 = PretrainedConfig(
+    fp8 = PreTrainedConfig(
         quantization_config={"quant_method": "fp8", "fmt": "e4m3"}
     )
     with pytest.raises(ValueError, match="unquantized checkpoints only"):

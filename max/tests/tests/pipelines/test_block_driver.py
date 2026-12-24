@@ -14,6 +14,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass
+from types import SimpleNamespace
+from typing import Any, TypeVar, cast
+
 import numpy as np
 import numpy.typing as npt
 import pytest
@@ -33,24 +38,30 @@ from max.driver import CPU, Buffer
 from max.dtype import DType
 from max.engine import InferenceSession, Model
 from max.graph import (
+    BufferType,
     DeviceRef,
+    DimLike,
     Graph,
     TensorType,
     TensorValue,
+    Value,
     ops,
 )
-from max.nn.kv_cache import PagedCacheValues
+from max.nn._graph_ops.sampling import AcceptanceSampler, SampledStep
+from max.nn.kv_cache import MHAKVCacheParams, PagedCacheValues
+from max.nn.legacy.graph_groups import Watermark
 from max.nn.legacy.identity import Identity
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     extra_output_count,
 )
-from max.pipelines.speculative import block_driver
+from max.pipelines.speculative import block_driver, spec_adapters
 from max.pipelines.speculative.block_driver import (
     Accepted,
     BlockBatch,
     BlockDriver,
     DraftSampler,
+    SampledDraftSampler,
     _block_kv_dispatch_metadata,
     block_dispatch_metadata,
     block_mla_dispatch_metadata,
@@ -59,12 +70,15 @@ from max.pipelines.speculative.config import (
     MAGIC_DRAFT_TOKEN_ID,
     SpeculativeConfig,
 )
+from max.pipelines.speculative.driver import DraftCache
 from max.pipelines.speculative.ragged_token_merger import RaggedTokenMerger
 from max.pipelines.speculative.spec_input_types import SpecDecodeInputTypeSpec
 from max.pipelines.speculative.spec_target import Verified
+from max.pipelines.speculative.unified_graph_ops import DraftRowParameters
 from max.pipelines.speculative.verify_budget import SCORE_LIMIT
 from spec_step_stubs import stub_kv_leaf
 
+_T = TypeVar("_T")
 NUM_DRAFTS = BLOCK - 1
 
 
@@ -137,6 +151,7 @@ class _AcceptOnlyProposer:
     mask_token_id = VOCAB - 1
     samples_from_anchor = False
     supports_zero_draft_rows = False
+    draft_cache = DraftCache.OWN
 
     def materialize(
         self,
@@ -157,6 +172,7 @@ class _AcceptOnlyProposer:
         embeds: list[TensorValue],
         offsets: list[TensorValue],
         block_kv: list[PagedCacheValues],
+        state: object = None,
     ) -> None:
         raise NotImplementedError
 
@@ -166,11 +182,12 @@ class _AcceptOnlyProposer:
         block_hs: None,
         accepted: Accepted,
         sampler: DraftSampler,
+        state: object = None,
     ) -> TensorValue:
         raise NotImplementedError
 
 
-def _unused_verify(batch: BlockBatch) -> Verified[None]:
+def _unused_verify(batch: object) -> Verified[None]:
     raise NotImplementedError
 
 
@@ -191,6 +208,37 @@ def accept(request: pytest.FixtureRequest) -> Model:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(block_driver, "_is_amd_gpu", lambda: request.param)
         return _compile_accept()
+
+
+def _accept_batch(
+    tokens: TensorValue, offsets: TensorValue, drafts: TensorValue
+) -> BlockBatch:
+    return BlockBatch(
+        tokens=tokens,
+        input_row_offsets=offsets,
+        draft_tokens=drafts,
+        kv_collections=[],
+        draft_kv_collections=[],
+        passthrough_kv={},
+        return_n_logits=ops.constant(
+            NUM_DRAFTS + 1, DType.int64, device=tokens.device
+        ),
+        devices=[tokens.device],
+        signal_buffers=[],
+        ep_inputs=None,
+        merged_tokens=tokens,
+        merged_offsets=offsets,
+        merged_offsets_per_dev=[offsets],
+        host_merged_offsets=None,
+        data_parallel_splits=None,
+        data_parallel_degree=1,
+        batch_context_lengths=[],
+        vision_embeddings=[],
+        vision_scatter_indices=[],
+        extra={},
+        num_accepted=None,
+        block_size=BLOCK,
+    )
 
 
 def _compile_accept() -> Model:
@@ -214,32 +262,7 @@ def _compile_accept() -> Model:
     ]
     with Graph("block_accept", input_types=input_types) as graph:
         tokens, offsets, drafts, logits = (v.tensor for v in graph.inputs)
-        batch = BlockBatch(
-            tokens=tokens,
-            input_row_offsets=offsets,
-            draft_tokens=drafts,
-            kv_collections=[],
-            draft_kv_collections=[],
-            passthrough_kv={},
-            return_n_logits=ops.constant(
-                NUM_DRAFTS + 1, DType.int64, device=cpu
-            ),
-            devices=[cpu],
-            signal_buffers=[],
-            ep_inputs=None,
-            merged_tokens=tokens,
-            merged_offsets=offsets,
-            merged_offsets_per_dev=[offsets],
-            host_merged_offsets=None,
-            data_parallel_splits=None,
-            data_parallel_degree=1,
-            batch_context_lengths=[],
-            vision_embeddings=[],
-            vision_scatter_indices=[],
-            extra={},
-            num_accepted=None,
-            block_size=BLOCK,
-        )
+        batch = _accept_batch(tokens, offsets, drafts)
         unused = ops.constant(0, DType.float32, device=cpu)
         accepted = driver._accept(
             batch,
@@ -401,6 +424,250 @@ def test_block_driver_rechecks_per_row_acceptance() -> None:
         )
 
 
+@pytest.mark.parametrize("method", [None, "eagle", "mtp"])
+def test_watermark_requires_a_block_draft(method: str | None) -> None:
+    with pytest.raises(ValueError, match="watermark needs a block draft"):
+        SpeculativeConfig.model_validate(
+            dict(
+                speculative_method=method,
+                draft_proposal="sampled",
+                watermark=True,
+            )
+        )
+
+
+def test_watermark_requires_stochastic_acceptance() -> None:
+    with pytest.raises(ValueError, match="watermark requires stochastic"):
+        SpeculativeConfig(
+            speculative_method="dspark",
+            draft_proposal="sampled",
+            use_greedy_acceptance=True,
+            watermark=True,
+        )
+
+
+class _Replica:
+    def __init__(self, slots: TensorValue) -> None:
+        self.slots = slots
+        self.draws: list[TensorValue] = []
+        self.step: SampledStep | None = None
+
+    def limits(
+        self, top_k: TensorValue, drafts: TensorValue
+    ) -> tuple[TensorValue, TensorValue]:
+        return top_k, ops.equal(drafts, ops.unsqueeze(self.slots, axis=1))
+
+    def emit(self, step: SampledStep) -> TensorValue:
+        self.step = step
+        return step.next_tokens + self.slots
+
+    def draw(
+        self,
+        position: int,
+        dist: TensorValue,
+        token: TensorValue,
+        earlier: Sequence[TensorValue],
+        seed: TensorValue,
+    ) -> tuple[TensorValue, TensorValue]:
+        assert dist.device == token.device == seed.device == self.slots.device
+        assert position == len(earlier) == len(self.draws)
+        assert all(a is b for a, b in zip(earlier, self.draws, strict=True))
+        marked = token + self.slots
+        self.draws.append(marked)
+        return marked, dist
+
+    def next_state(self) -> TensorValue:
+        return ops.unsqueeze(self.slots, axis=1)
+
+
+class _Watermark:
+    profile = "test"
+    custom_extensions = ()
+
+    def input_types(
+        self, devices: Sequence[DeviceRef], rows: Sequence[DimLike]
+    ) -> Watermark[TensorType | BufferType]:
+        return Watermark(
+            slots=tuple(
+                TensorType(DType.int64, [n], device)
+                for device, n in zip(devices, rows, strict=True)
+            )
+        )
+
+    def bind(self, inputs: Watermark[Value[Any]]) -> list[_Replica]:
+        return [_Replica(slots.tensor) for slots in inputs["slots"]]
+
+
+@pytest.mark.parametrize(
+    "synthetic_rate", [None, 0.5], ids=["greedy", "synthetic"]
+)
+def test_verdict_cannot_drop_a_watermark(synthetic_rate: float | None) -> None:
+    sampler = AcceptanceSampler(
+        use_stochastic=synthetic_rate is not None,
+        synthetic_acceptance_rate=synthetic_rate,
+        draft_proposal="sampled",
+        vocab_size=VOCAB,
+    )
+    with Graph("unsupported_watermark") as graph:
+        unused = ops.constant(0, DType.int64, DeviceRef.CPU())
+        with pytest.raises(ValueError, match="watermark requires stochastic"):
+            sampler(unused, unused, watermark=_Replica(unused))
+        graph.output()
+
+
+def test_watermarked_block_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Builds the adapter's sampled verdict with symbolic GPU inputs."""
+    profile = _Watermark()
+    adapter = spec_adapters.TargetAdapter(
+        verify=lambda *_: _unused_verify,
+        by_method={
+            "dspark": spec_adapters.TargetAdapter(
+                verify=lambda *_: _unused_verify, watermark=profile
+            )
+        },
+    )
+    monkeypatch.setattr(spec_adapters, "_target_adapter", lambda _: adapter)
+    arch = "LlamaForCausalLM"
+    assert spec_adapters.watermark(arch, "eagle") is None
+    watermark = spec_adapters.watermark(arch, "dspark")
+    assert watermark is profile
+    device = DeviceRef.GPU(0)
+    driver: BlockDriver[None, None] = BlockDriver(
+        _unused_verify,
+        _AcceptOnlyProposer(),
+        target_model=Identity(),
+        draft_model=Identity(),
+        input_spec=SpecDecodeInputTypeSpec(devices=[device], distributed=False),
+        speculative_config=SpeculativeConfig(
+            speculative_method="dspark",
+            num_speculative_tokens=NUM_DRAFTS,
+            draft_proposal="sampled",
+            watermark=True,
+        ),
+        vocab_size=VOCAB,
+        watermark=watermark,
+    )
+    kv = MHAKVCacheParams(
+        dtype=DType.bfloat16,
+        head_dim=64,
+        num_layers=2,
+        devices=[device],
+        n_kv_heads=8,
+    )
+    logits = TensorType(
+        DType.float32, ["total_output_len", "vocab_size"], device
+    )
+    with Graph(
+        "watermarked_block", input_types=(*driver.input_types(kv), logits)
+    ) as graph:
+        inputs = driver.decode_inputs(graph.inputs[:-1], kv)
+        assert inputs.watermark is not None
+        replicas = profile.bind(inputs.watermark)
+        assert len(replicas) == 1
+        assert driver.watermark_states == 1
+        accepted = driver._accept(
+            _accept_batch(
+                inputs.tokens, inputs.input_row_offsets, inputs.draft_tokens
+            ),
+            graph.inputs[-1].tensor,
+            seed=inputs.seed,
+            temperature=inputs.temperature,
+            top_k=inputs.top_k,
+            max_k=inputs.max_k,
+            top_p=inputs.top_p,
+            min_top_p=inputs.min_top_p,
+            in_thinking_phase=None,
+            token_bitmasks=None,
+            draft_probs_full=inputs.draft_probs_full,
+            watermarks=replicas,
+        )
+        step = replicas[0].step
+        assert step is not None
+        assert step.verified.type == TensorType(
+            DType.int32, ["batch_size"], device
+        )
+        assert (
+            step.proposal.type
+            == step.target.type
+            == TensorType(
+                DType.float32, ["batch_size", "num_steps", VOCAB], device
+            )
+        )
+        assert step.fallback.type == inputs.draft_tokens.type
+        assert step.bonus.type == TensorType(
+            DType.float32, ["batch_size", "vocab_size"], device
+        )
+        assert accepted.next_tokens.type == step.next_tokens.type
+        graph.output(accepted.num_accepted, accepted.next_tokens)
+
+
+def test_watermarked_drafts_split_by_replica() -> None:
+    devices = [DeviceRef.GPU(0), DeviceRef.GPU(1)]
+    with Graph("watermarked_drafts") as graph:
+        subsets = [
+            DraftRowParameters(
+                seed=ops.constant(0, DType.uint64, device).broadcast_to([1]),
+                temperature=ops.constant(
+                    1.0, DType.float32, device
+                ).broadcast_to([1]),
+                top_k=ops.constant(1, DType.int64, device).broadcast_to([1]),
+                top_p=ops.constant(1.0, DType.float32, device).broadcast_to(
+                    [1]
+                ),
+            )
+            for device in devices
+        ]
+        replicas = [_Replica(params.top_k) for params in subsets]
+        first = subsets[0]
+        sampler = SampledDraftSampler(
+            seed=first.seed,
+            temperature=first.temperature,
+            top_k=first.top_k,
+            top_p=first.top_p,
+            vocab_size=VOCAB,
+            rows=1,
+            watermarks=replicas,
+        )
+        logits = [
+            ops.constant(0.0, DType.float32, device).broadcast_to(
+                [1, NUM_DRAFTS, VOCAB]
+            )
+            for device in devices
+        ]
+        with pytest.raises(ValueError, match="split_placed"):
+            sampler.sample_all(logits[0])
+        local = sampler.split_placed(subsets, [1, 1])
+        outputs = []
+        for head, values, replica in zip(local, logits, replicas, strict=True):
+            outputs.append(head.sample_all(values))
+            assert len(replica.draws) == NUM_DRAFTS
+            assert head.distributions().type == values.type
+        graph.output(*outputs)
+
+
+def test_block_driver_rechecks_watermark_acceptance() -> None:
+    config = SpeculativeConfig(
+        speculative_method="dspark",
+        num_speculative_tokens=NUM_DRAFTS,
+        draft_proposal="sampled",
+        watermark=True,
+    ).model_copy(update={"synthetic_acceptance_rate": 1.0})
+    with pytest.raises(
+        ValueError, match=r"watermark.*synthetic_acceptance_rate"
+    ):
+        BlockDriver(
+            _unused_verify,
+            _AcceptOnlyProposer(),
+            target_model=Identity(),
+            draft_model=Identity(),
+            input_spec=SpecDecodeInputTypeSpec(
+                devices=[DeviceRef.CPU()], distributed=False
+            ),
+            speculative_config=config,
+            vocab_size=VOCAB,
+        )
+
+
 def test_block_driver_rechecks_the_block_draft_argmax_rule() -> None:
     """A copied config skips the construction validators, so the driver's
     recheck must refuse a block draft whose sampled arm cannot feed the
@@ -470,6 +737,26 @@ def test_per_row_verify_needs_a_proposer_that_declares_scores() -> None:
         )
 
 
+def _draw_drafts(
+    batch: object, sampler: object, fallback: _T
+) -> TensorValue | _T:
+    """Draws every draft position through a sampled sampler, else falls back.
+
+    The sampled arm reads the sampler's distributions after the head returns,
+    so a stub head must really draw from it.
+    """
+    if not isinstance(sampler, SampledDraftSampler):
+        return fallback
+    assert isinstance(batch, BlockBatch)
+    logits = ops.broadcast_to(
+        ops.constant(0.0, DType.float32, DeviceRef.CPU()),
+        [batch.num_draft_seqs, VOCAB],
+    )
+    return ops.stack(
+        [sampler.sample_next(logits, i) for i in range(NUM_DRAFTS)], axis=1
+    )
+
+
 class _HeadStubProposer:
     """A block draft whose head returns what the test hands it.
 
@@ -484,18 +771,35 @@ class _HeadStubProposer:
     samples_from_anchor = False
     supports_zero_draft_rows = False
 
-    def __init__(self, head_return: object, *, declared: bool = False) -> None:
+    def __init__(
+        self,
+        head_return: object,
+        *,
+        declared: bool = False,
+        state: object = None,
+        seen: list[object] | None = None,
+    ) -> None:
         self._head_return = head_return
+        self._state = state
+        self.seen = [] if seen is None else seen
         if declared:
             self.confidence_outputs = True
 
-    def materialize(self, *_args: object) -> None:
-        return None
+    def materialize(self, *_args: object) -> object:
+        return self._state
 
     def embed_block(self, *_args: object) -> list[TensorValue]:
         return []
 
-    def forward_block(self, *_args: object) -> TensorValue:
+    def forward_block(
+        self,
+        batch: object,
+        embeds: object,
+        offsets: object,
+        block_kv: object,
+        state: object = None,
+    ) -> TensorValue:
+        self.seen.append(state)
         # The head stub ignores its inputs, so any graph value serves as
         # the block's hidden states.
         return ops.constant(
@@ -504,12 +808,113 @@ class _HeadStubProposer:
             DeviceRef.CPU(),
         )
 
-    def head(self, *_args: object) -> object:
-        return self._head_return
+    def head(
+        self,
+        batch: object,
+        block_hs: object,
+        accepted: object,
+        sampler: object,
+        state: object = None,
+    ) -> object:
+        self.seen.append(state)
+        return _draw_drafts(batch, sampler, self._head_return)
+
+
+class _StatelessProposer:
+    """The old call shape: ``forward_block`` and ``head`` take no state.
+
+    A driver that passed the state anyway would raise a ``TypeError``.
+    """
+
+    block_size = BLOCK
+    mask_token_id = VOCAB - 1
+    samples_from_anchor = False
+    supports_zero_draft_rows = False
+
+    def __init__(self, drafts: TensorValue, calls: list[object]) -> None:
+        self._drafts = drafts
+        self.calls = calls
+
+    def materialize(self, *_args: object) -> None:
+        return None
+
+    def embed_block(self, *_args: object) -> list[TensorValue]:
+        return []
+
+    def forward_block(
+        self,
+        batch: object,
+        embeds: object,
+        offsets: object,
+        block_kv: object,
+    ) -> TensorValue:
+        self.calls.append("forward_block")
+        return ops.constant(
+            np.zeros((1, BLOCK), dtype=np.float32),
+            DType.float32,
+            DeviceRef.CPU(),
+        )
+
+    def head(
+        self,
+        batch: object,
+        block_hs: object,
+        accepted: object,
+        sampler: object,
+    ) -> TensorValue:
+        self.calls.append("head")
+        return _draw_drafts(batch, sampler, self._drafts)
+
+
+@dataclass(frozen=True)
+class _Cache:
+    """A stand-in per-device cache: its owner and its cache length."""
+
+    owner: str
+    cache_lengths: int
+
+
+class _TargetCacheProposer:
+    draft_cache = DraftCache.TARGET
+
+
+class _UnmarkedProposer:
+    """A proposer that declares no ``draft_cache``."""
+
+
+@pytest.mark.parametrize(
+    "proposer, owner",
+    [(_TargetCacheProposer(), "target"), (_UnmarkedProposer(), "draft")],
+)
+def test_block_caches_follow_the_proposers_cache_owner(
+    proposer: object, owner: str
+) -> None:
+    """A draft that reads the target's cache gets the target's collections;
+    a proposer that declares nothing keeps the draft's own. The context
+    cache sits at the pre-iteration length, the block cache past the commit."""
+    driver: BlockDriver[None, None] = BlockDriver.__new__(BlockDriver)
+    vars(driver).update(_proposer=proposer)
+    batch = SimpleNamespace(
+        kv_collections=[_Cache("target", 0)],
+        draft_kv_collections=[_Cache("draft", 0)],
+        signal_buffers=[],
+        n_devs=1,
+        data_parallel_degree=1,
+    )
+    caches = driver._block_caches(
+        cast("BlockBatch", batch),
+        cast("list[TensorValue]", [10]),
+        cast("TensorValue", 3),
+    )
+    assert caches.ctx == [_Cache(owner, 10)]
+    assert caches.block == [_Cache(owner, 13)]
 
 
 def _scored_driver(
-    proposer: _HeadStubProposer, lengths: TensorValue
+    proposer: _HeadStubProposer | _StatelessProposer,
+    lengths: TensorValue,
+    *,
+    sampled: bool = False,
 ) -> BlockDriver[None, None]:
     """A driver whose phases before the greedy arm run for real.
 
@@ -534,13 +939,15 @@ def _scored_driver(
         ),
         _bitmask_side_stream=False,
         _skips_draft_rows=False,
-        _sampled=False,
+        _watermark=None,
+        _sampled=sampled,
+        _replica_verify=False,
         _replica_probs=False,
         _ctx_at_draft_cache_length=False,
         block_size=BLOCK,
         merger=RaggedTokenMerger(cpu),
         num_speculative_tokens=NUM_DRAFTS,
-        _vocab_size=None,
+        _vocab_size=VOCAB if sampled else None,
         data_parallel_degree=1,
         devices=[cpu],
         _input_spec=SpecDecodeInputTypeSpec(devices=[cpu], distributed=False),
@@ -549,7 +956,13 @@ def _scored_driver(
 
 
 def _run_head(
-    head_return: object, *, declared: bool
+    head_return: object,
+    *,
+    declared: bool,
+    state: object = None,
+    seen: list[object] | None = None,
+    stateless: bool = False,
+    sampled: bool = False,
 ) -> tuple[TensorValue, ...]:
     """Runs the driver's greedy arm over a stubbed step and returns its
     outputs, with the head's values built inside the same graph."""
@@ -567,7 +980,15 @@ def _run_head(
         draft_tokens = ops.constant(0, DType.int64, cpu).broadcast_to(
             ["batch_size", 1]
         )
-        if isinstance(head_return, tuple):
+        proposer: _HeadStubProposer | _StatelessProposer
+        if stateless:
+            proposer = _StatelessProposer(
+                ops.constant(
+                    np.zeros((1, NUM_DRAFTS), dtype=np.int64), DType.int64, cpu
+                ),
+                [] if seen is None else seen,
+            )
+        elif isinstance(head_return, tuple):
             values = tuple(
                 ops.constant(
                     np.zeros((1, NUM_DRAFTS), dtype=np.float32),
@@ -576,15 +997,32 @@ def _run_head(
                 )
                 for _ in head_return
             )
-            proposer = _HeadStubProposer(values, declared=declared)
+            proposer = _HeadStubProposer(
+                values, declared=declared, state=state, seen=seen
+            )
         else:
             drafts = ops.constant(
                 np.zeros((1, NUM_DRAFTS), dtype=np.int64), DType.int64, cpu
             )
-            proposer = _HeadStubProposer(drafts, declared=declared)
+            proposer = _HeadStubProposer(
+                drafts, declared=declared, state=state, seen=seen
+            )
         one = ops.constant(1, DType.int64, cpu)
         one_float = ops.constant(1.0, DType.float32, cpu)
-        return _scored_driver(proposer, lengths)._run(
+        if sampled:
+            # The sampled arm reads one parameter per request.
+            rows = ["batch_size"]
+            seed = ops.constant(0, DType.uint64, cpu).broadcast_to(rows)
+            temperature = ops.constant(1.0, DType.float32, cpu).broadcast_to(
+                rows
+            )
+            top_k = ops.constant(1, DType.int64, cpu).broadcast_to(rows)
+            top_p = ops.constant(1.0, DType.float32, cpu).broadcast_to(rows)
+        else:
+            seed = ops.constant(0, DType.uint64, cpu)
+            temperature = ops.constant(0.0, DType.float32, cpu)
+            top_k, top_p = one, one_float
+        return _scored_driver(proposer, lengths, sampled=sampled)._run(
             tokens,
             offsets,
             draft_tokens,
@@ -592,12 +1030,19 @@ def _run_head(
             draft_kv_collections=[leaf],
             passthrough_kv={},
             return_n_logits=one,
-            seed=ops.constant(0, DType.uint64, cpu),
-            temperature=ops.constant(0.0, DType.float32, cpu),
-            top_k=one,
+            seed=seed,
+            temperature=temperature,
+            top_k=top_k,
             max_k=one,
-            top_p=one_float,
+            top_p=top_p,
             min_top_p=one_float,
+            draft_probs_full=(
+                ops.constant(0.0, DType.float32, cpu).broadcast_to(
+                    ["batch_size", NUM_DRAFTS, VOCAB]
+                )
+                if sampled
+                else None
+            ),
         )
 
 
@@ -609,7 +1054,7 @@ def test_the_greedy_arm_returns_three_outputs_when_no_proposer_declares_confiden
     outputs = _run_head("drafts", declared=False)
     assert len(outputs) == 3
     assert outputs[2].type == TensorType(
-        DType.int64, [1, NUM_DRAFTS], device=DeviceRef.CPU()
+        DType.int32, [1, NUM_DRAFTS], device=DeviceRef.CPU()
     )
 
 
@@ -619,12 +1064,70 @@ def test_the_greedy_arm_unpacks_the_declared_score_outputs() -> None:
     line up with the score contract."""
     scored = _run_head(("drafts", "scores"), declared=True)
     assert len(scored) == 4
+    # The driver returns the drafts as int32, whatever the stub head drafted.
     assert scored[2].type == TensorType(
-        DType.float32, [1, NUM_DRAFTS], device=DeviceRef.CPU()
+        DType.int32, [1, NUM_DRAFTS], device=DeviceRef.CPU()
     )
     assert scored[3].type == TensorType(
         DType.float32, [1, NUM_DRAFTS], device=DeviceRef.CPU()
     )
+
+
+def test_the_driver_threads_the_block_state_to_both_steps() -> None:
+    """A proposer whose ``materialize`` returns a state gets that same
+    object in ``forward_block`` and in ``head``; a proposer that returns
+    ``None`` gets no state argument, as the old call shape did."""
+    state = object()
+    seen: list[object] = []
+    _run_head("drafts", declared=False, state=state, seen=seen)
+    assert seen == [state, state]
+    old_seen: list[object] = []
+    _run_head("drafts", declared=False, seen=old_seen)
+    assert old_seen == [None, None]
+    # An old-shape proposer's methods take no state parameter, so the
+    # driver must not pass one: a passed state would raise a TypeError.
+    stateless_calls: list[object] = []
+    _run_head("drafts", declared=False, seen=stateless_calls, stateless=True)
+    assert stateless_calls == ["forward_block", "head"]
+
+
+def _cpu_draw(
+    logits: TensorValue,
+    *,
+    seed: TensorValue,
+    temperature: TensorValue,
+    top_k: TensorValue,
+    top_p: TensorValue,
+) -> tuple[TensorValue, TensorValue]:
+    """Stands in for the GPU-only fused draw, which cannot stage on CPU."""
+    dist = ops.softmax(logits.cast(DType.float32))
+    return ops.squeeze(ops.argmax(dist, axis=-1), -1), dist
+
+
+def test_the_sampled_arm_threads_the_block_state_to_the_head() -> None:
+    """The sampled arm builds its own sampler and still hands the head the
+    block state; an old-shape proposer gets none, so the call cannot raise a
+    ``TypeError``."""
+    state = object()
+    seen: list[object] = []
+    stateless_calls: list[object] = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(SampledDraftSampler, "_draw", staticmethod(_cpu_draw))
+        outputs = _run_head(
+            "drafts", declared=False, state=state, seen=seen, sampled=True
+        )
+        _run_head(
+            "drafts",
+            declared=False,
+            seen=stateless_calls,
+            stateless=True,
+            sampled=True,
+        )
+    assert seen == [state, state]
+    # Drafts, then the distributions the draws came from.
+    assert outputs[3].dtype == DType.float32
+    assert [int(d) for d in outputs[3].shape[1:]] == [NUM_DRAFTS, VOCAB]
+    assert stateless_calls == ["forward_block", "head"]
 
 
 def test_pad_skipped_rows_fills_float_scores_with_zero(

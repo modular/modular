@@ -50,7 +50,7 @@ from max.pipelines.lib.module_registration import (
 from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
 from mimo_v3_runner import kv_params
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 FUSED_GATE_UP = "grouped_matmul_swiglu_nvfp4"
 CHAINED_ACTIVATION = "ep.fused_silu"
@@ -72,7 +72,7 @@ def test_fused_swiglu_switch_picks_the_expert_chain(
     monkeypatch.setattr(kernels, "_is_sm10x_gpu", lambda: True)
 
     tiny_fixture.write(tmp_path, tiny_fixture.tensors())
-    hf = PretrainedConfig(**json.loads((tmp_path / "config.json").read_text()))
+    hf = PreTrainedConfig(**json.loads((tmp_path / "config.json").read_text()))
     refs = [DeviceRef.GPU(0)]
     config = MiMoV2Config.from_huggingface_config(
         hf,
@@ -88,6 +88,7 @@ def test_fused_swiglu_switch_picks_the_expert_chain(
         inputs = decoder_input_types(
             config.kv_params,
             refs[0],
+            logit_rows=True,
             input_layout=MiMoV2Decoder.input_layout,
         )
     with F.lazy(), default_device(mesh), default_dtype(config.dtype):

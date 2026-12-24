@@ -72,7 +72,7 @@ def test_isatty_with_invalid_fd() raises:
 
 def _make_pipe() raises -> Tuple[c_int, c_int]:
     var fds = [c_int(-1), c_int(-1)]
-    if pipe(fds.unsafe_ptr()) != 0:
+    if pipe(fds.ptr()) != 0:
         raise Error("pipe failed err: ", String(get_errno()))
     return (fds[0], fds[1])
 

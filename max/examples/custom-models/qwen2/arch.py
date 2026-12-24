@@ -14,7 +14,7 @@
 # DOC: develop/serve-custom-model-architectures.mdx
 
 from max.graph.weights import WeightsFormat
-from max.pipelines.architectures.llama3 import weight_adapters
+from max.pipelines.architectures.llama3_modulev3 import weight_adapters
 from max.pipelines.lib import SupportedArchitecture, TextTokenizer
 from max.pipelines.modeling.types import PipelineTask
 

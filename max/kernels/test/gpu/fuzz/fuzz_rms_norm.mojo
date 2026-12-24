@@ -101,7 +101,9 @@ def run_one_case(
 
     # FIXME: RMS normalization reads and writes this buffer in phases that
     # origin tracking cannot express, so hide the input closure's alias.
-    var data_buf_untracked = data_buf.unsafe_origin_cast[MutUntrackedOrigin]()
+    var data_buf_untracked = data_buf.unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
 
     @inline(.always)
     def input_fn[

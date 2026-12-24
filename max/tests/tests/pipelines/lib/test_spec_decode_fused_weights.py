@@ -23,7 +23,7 @@ from max.driver import CPU, Buffer
 from max.dtype import DType
 from max.graph.weights import WeightData
 from max.nn import Module, module_dataclass
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.lib.pipeline_variants import spec_decode_pipeline_model
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _Modules,
@@ -73,7 +73,7 @@ def test_fused_weights_compile_in_their_parameters_dtypes(
         target_config=MagicMock(),
         draft=_bfloat16_module(),
         draft_config=MagicMock(),
-        hidden_states=ReturnHiddenStates.LAST,
+        tap=TapSpec((-1,), rows=LogitRows.LAST),
         weights={
             "target.weight": _float32("target.weight"),
             "draft.weight": _float32("draft.weight"),

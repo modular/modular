@@ -36,11 +36,11 @@ comptime BLOCK_SIZE = 256
 
 
 def bfs_kernel(
-    dst_ptrs: ImmPointer[UInt32, ImmUntrackedOrigin],
-    src: ImmPointer[UInt32, ImmUntrackedOrigin],
+    dst_ptrs: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    src: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     num_vertices_dev: Int32,
-    level: MutPointer[UInt32, MutUntrackedOrigin],
-    new_vertex_visited: MutPointer[UInt32, MutUntrackedOrigin],
+    level: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    new_vertex_visited: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     curr_level: UInt32,
 ):
     """BFS kernel: vertex-centric pull-based traversal using CSC graph."""
@@ -49,14 +49,14 @@ def bfs_kernel(
     var vertex = block_idx.x * block_dim.x + thread_idx.x
 
     if vertex < num_vertices:
-        if level[vertex] == UNVISITED:
-            var edge_start = Int(dst_ptrs[vertex])
-            var edge_end = Int(dst_ptrs[vertex + 1])
+        if level.unsafe_offset(vertex)[] == UNVISITED:
+            var edge_start = Int(dst_ptrs.unsafe_offset(vertex)[])
+            var edge_end = Int(dst_ptrs.unsafe_offset(vertex + 1)[])
 
             for edge in range(edge_start, edge_end):
-                var neighbor = Int(src[edge])
-                if level[neighbor] == curr_level - 1:
-                    level[vertex] = curr_level
+                var neighbor = Int(src.unsafe_offset(edge)[])
+                if level.unsafe_offset(neighbor)[] == curr_level - 1:
+                    level.unsafe_offset(vertex)[] = curr_level
                     _ = Atomic.fetch_add(new_vertex_visited, UInt32(1))
                     break
 

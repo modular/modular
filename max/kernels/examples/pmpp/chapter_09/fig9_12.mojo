@@ -26,8 +26,8 @@ comptime COARSE_FACTOR = 4
 
 # ========================== KERNEL CODE ==========================
 def histogram_kernel(
-    image: ImmPointer[UInt8, ImmUntrackedOrigin],
-    bins: MutPointer[UInt32, MutUntrackedOrigin],
+    image: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    bins: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     width: UInt32,
     height: UInt32,
 ):
@@ -49,7 +49,7 @@ def histogram_kernel(
     # Initialize shared memory bins to zero
     var b = UInt32(thread_idx.x)
     while b < NUM_BINS:
-        bins_s[Int(b)] = UInt32(0)
+        bins_s.unsafe_offset(Int(b))[] = UInt32(0)
         b += UInt32(256)
 
     barrier()
@@ -59,7 +59,7 @@ def histogram_kernel(
     for c in range(COARSE_FACTOR):
         var i = segment + UInt32(thread_idx.x) * COARSE_FACTOR + UInt32(c)
         if i < width * height:
-            var bin = image[Int(i)]
+            var bin = image.unsafe_offset(Int(i))[]
             _ = Atomic.fetch_add(bins_s.unsafe_offset(Int(bin)), UInt32(1))
 
     barrier()
@@ -67,8 +67,10 @@ def histogram_kernel(
     # Aggregate shared bins to global bins
     b = UInt32(thread_idx.x)
     while b < NUM_BINS:
-        if bins_s[Int(b)] > 0:
-            _ = Atomic.fetch_add(bins.unsafe_offset(Int(b)), bins_s[Int(b)])
+        if bins_s.unsafe_offset(Int(b))[] > 0:
+            _ = Atomic.fetch_add(
+                bins.unsafe_offset(Int(b)), bins_s.unsafe_offset(Int(b))[]
+            )
         b += UInt32(256)
 
 
@@ -88,7 +90,7 @@ def cpu_histogram(
         height: Image height.
     """
     for i in range(Int(width * height)):
-        bins[Int(image[i])] += 1
+        bins.unsafe_offset(Int(image.unsafe_offset(i)[]))[] += 1
 
 
 def main() raises:

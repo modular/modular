@@ -22,6 +22,7 @@ modular_py_test(
         "//max/contrib/python/max_contrib/architectures/gemma3",
         "//max/contrib/python/max_contrib/architectures/qwen3",
         "//max/python/max:tensor",
+        "//max/python/max:tree",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",

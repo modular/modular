@@ -18,7 +18,6 @@ from __future__ import annotations
 import functools
 
 from max import functional as F
-from max.dtype import DType
 from max.nn import Module
 from max.nn.attention_mask import MHAMaskVariant
 from max.nn.common_layers.embedding import VocabParallelEmbedding
@@ -29,11 +28,18 @@ from max.nn.common_layers.rotary_embedding import (
     YarnScalingParams,
 )
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
-from max.pipelines.speculative.driver import gather_variable_rows
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
+from max.pipelines.lib.role_contracts import (
+    BroadcastsVerifyRange,
+    RowDecoderInputs,
+)
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh
 
@@ -46,8 +52,8 @@ from .model_config import GptOssConfig
 
 class GptOssTextModel(
     Module[
-        [Tensor, PagedCacheValues, PagedCacheValues, Tensor, Tensor],
-        ModuleV3Outputs,
+        [Tensor, PagedCacheValues, PagedCacheValues, LogitRowsArg, Tensor],
+        TailOutputs,
     ]
 ):
     """The GPT OSS language model.
@@ -154,16 +160,15 @@ class GptOssTextModel(
         self.n_heads = config.num_attention_heads
         self.layers = ModuleList(layers)
         self.kv_params = config.kv_params
-        self.return_logits = config.return_logits
 
     def forward(
         self,
         tokens: Tensor,
         sliding_kv: PagedCacheValues,
         global_kv: PagedCacheValues,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Runs the text model over the tokens."""
         # One collective per input instead of a transfer per device: the
         # transfers wait across device streams from the host, which device
@@ -187,36 +192,29 @@ class GptOssTextModel(
                 input_row_offsets=input_row_offsets,
             )
 
-        last_token_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        last_logits = self._compute_logits(last_token_h)
-
-        logits: Tensor | None = None
-        offsets: Tensor | None = None
-        if self.return_logits == ReturnLogits.VARIABLE:
-            variable_h, offsets = gather_variable_rows(
-                h, input_row_offsets, return_n_logits, self.mesh
-            )
-            logits = self._compute_logits(variable_h)
-        elif self.return_logits == ReturnLogits.ALL:
-            logits = self._compute_logits(h)
-            offsets = input_row_offsets.local_shards[0]
-
-        return ModuleV3Outputs(
-            next_token_logits=last_logits, logits=logits, logit_offsets=offsets
+        head = LogitsHead(
+            norm=self.norm,
+            project=self._compute_logits,
+        )
+        return unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(()),
+            head,
+            input_row_offsets=input_row_offsets,
         )
 
     def _compute_logits(self, h: Tensor) -> Tensor:
-        """Returns float32 logits for ``h`` on the first device.
+        """Returns the gathered logits of the normed rows ``h``.
 
         The LM head shards the vocabulary across the TP mesh, so the
-        allgather leaves every device with the full rows, and the graph
-        returns only the first device's copy.
+        allgather leaves every device with the full rows; the tail returns
+        only the first device's copy.
         """
-        logits = F.allgather(self.lm_head(self.norm(h)), tensor_axis=-1)
-        return F.cast(logits.local_shards[0], DType.float32)
+        return F.allgather(self.lm_head(h), tensor_axis=-1)
 
 
-class GptOss(Module[[DecoderInputs], DecoderOutputs]):
+class GptOss(Module[[RowDecoderInputs], TailOutputs], BroadcastsVerifyRange):
     """The GPT OSS decoder, registered for the ``DECODER`` role.
 
     Unflattens the hybrid KV inputs and delegates to
@@ -231,7 +229,7 @@ class GptOss(Module[[DecoderInputs], DecoderOutputs]):
         self.config = config
         self.kv_params = config.kv_params
 
-    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
         """Unflattens the hybrid KV leaves, then runs the text model."""
         kv_inputs = iter(kv_input_values(inputs.kv))
         assert isinstance(self.kv_params, MultiKVCacheParams)
@@ -247,6 +245,6 @@ class GptOss(Module[[DecoderInputs], DecoderOutputs]):
             inputs.tokens,
             sliding_kv,
             global_kv,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
         )

@@ -4,7 +4,7 @@ mo.graph @rebind_different_static_ranks<D0, D1, D2>(
   %arg1: !mo.tensor<[D0], f32>,
   %arg2: !mo.tensor<[D1, D2], f32>
 ) -> !mo.tensor<[D0], f32> {
-  // expected-error @below {{input and output static ranks must match}}
+  // expected-error @below {{input and output ranks must match}}
   %0 = mo.rebind(%arg1) : !mo.tensor<[D0], f32> -> !mo.tensor<[D1, D2], f32>
   mo.output %arg1: !mo.tensor<[D0], f32>
 }

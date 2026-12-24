@@ -65,7 +65,7 @@ from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
 from mimo_v3_runner import kv_params
 from tiny_fixture import EXPERTS, HIDDEN, MOE_DIM, TOP_K
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 def _tp_moe() -> MiMoV2MoE:
@@ -132,7 +132,7 @@ def test_tp4_staged_graph_holds_only_final_expert_stacks(
     monkeypatch.setattr(kernels, "_is_sm10x_gpu", lambda: True)
 
     tiny_fixture.write(tmp_path, tiny_fixture.tensors())
-    hf = PretrainedConfig(**json.loads((tmp_path / "config.json").read_text()))
+    hf = PreTrainedConfig(**json.loads((tmp_path / "config.json").read_text()))
     refs = [DeviceRef.GPU(i) for i in range(n_devices)]
     config = MiMoV2Config.from_huggingface_config(
         hf,
@@ -149,6 +149,7 @@ def test_tp4_staged_graph_holds_only_final_expert_stacks(
         inputs = decoder_input_types(
             config.kv_params,
             refs[0],
+            logit_rows=True,
             input_layout=MiMoV2Decoder.input_layout,
         )
     with F.lazy(), default_device(mesh), default_dtype(config.dtype):

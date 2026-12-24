@@ -305,7 +305,7 @@ def test_sigmoid_gemv_group_limited_router[
         TileTensor(bias_dev, row_major[n_experts]()).as_imm(),
         routed_scaling_factor,
         ctx,
-        packed_t.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        packed_t.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
     )
     ctx.enqueue_copy(indices_host, indices_dev)
     ctx.enqueue_copy(weights_host, weights_dev)
@@ -406,6 +406,13 @@ def main() raises:
         test_sigmoid_gemv_router[128, 288, 8, 4096, .bfloat16](ctx)
         test_sigmoid_gemv_router[130, 288, 8, 4096, .bfloat16](ctx)
         test_sigmoid_gemv_router[5, 288, 8, 4096, .bfloat16, ties=True](ctx)
+        # Inkling 2 Small's bf16 gate: 384 experts, 12 a lane, top-8, hidden
+        # 4608, a slice of 288 a warp. One row, a decode batch, and 64
+        # requests' rows at DSpark's block of 8, which `matmul` takes.
+        test_sigmoid_gemv_router[1, 384, 8, 4608, .bfloat16](ctx)
+        test_sigmoid_gemv_router[64, 384, 8, 4608, .bfloat16](ctx)
+        test_sigmoid_gemv_router[512, 384, 8, 4608, .bfloat16](ctx)
+        test_sigmoid_gemv_router[5, 384, 8, 4608, .bfloat16, ties=True](ctx)
         # Hy4-flash's bf16 gate: 512 experts, 16 a lane, top-16, hidden 3072.
         test_sigmoid_gemv_router[1, 512, 16, 3072, .bfloat16](ctx)
         test_sigmoid_gemv_router[32, 512, 16, 3072, .bfloat16](ctx)

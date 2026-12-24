@@ -218,7 +218,7 @@ comptime llama_405b_fp8_list: List[TuningConfigSM90] = [
         num_pipeline_stages=4,
         num_consumer=2,
         partitioned_multicast=True,
-        grid_shape=(H100.sm_count, 1),
+        grid_shape=(H100.gpu_info().sm_count, 1),
         schedule=MatmulSchedule.DS_SCHEDULER,
     ),
     TuningConfigSM90(
@@ -231,7 +231,7 @@ comptime llama_405b_fp8_list: List[TuningConfigSM90] = [
         num_pipeline_stages=4,
         num_consumer=2,
         partitioned_multicast=True,
-        grid_shape=(H100.sm_count, 1),
+        grid_shape=(H100.gpu_info().sm_count, 1),
         schedule=MatmulSchedule.DS_SCHEDULER,
     ),
     TuningConfigSM90(
@@ -245,7 +245,7 @@ comptime llama_405b_fp8_list: List[TuningConfigSM90] = [
         num_consumer=2,
         partitioned_multicast=True,
         schedule=MatmulSchedule.DS_SCHEDULER,
-        grid_shape=(H100.sm_count, 1),
+        grid_shape=(H100.gpu_info().sm_count, 1),
     ),
     TuningConfigSM90(
         M=1024,
@@ -257,7 +257,7 @@ comptime llama_405b_fp8_list: List[TuningConfigSM90] = [
         num_pipeline_stages=4,
         num_consumer=2,
         partitioned_multicast=True,
-        grid_shape=(H100.sm_count, 1),
+        grid_shape=(H100.gpu_info().sm_count, 1),
         schedule=MatmulSchedule.DS_SCHEDULER,
     ),
     TuningConfigSM90(
@@ -270,7 +270,7 @@ comptime llama_405b_fp8_list: List[TuningConfigSM90] = [
         num_pipeline_stages=4,
         num_consumer=2,
         partitioned_multicast=True,
-        grid_shape=(8, H100.sm_count // 8),
+        grid_shape=(8, H100.gpu_info().sm_count // 8),
         schedule=MatmulSchedule.TILE2D,
     ),
     ##############################
@@ -286,7 +286,7 @@ comptime llama_405b_fp8_list: List[TuningConfigSM90] = [
         num_consumer=1,
         partitioned_multicast=False,
         schedule=MatmulSchedule.DS_SCHEDULER,
-        grid_shape=(H100.sm_count, 1),
+        grid_shape=(H100.gpu_info().sm_count, 1),
     ),
     TuningConfigSM90(
         M=128,
@@ -299,7 +299,7 @@ comptime llama_405b_fp8_list: List[TuningConfigSM90] = [
         num_consumer=1,
         partitioned_multicast=False,
         schedule=MatmulSchedule.DS_SCHEDULER,
-        grid_shape=(H100.sm_count, 1),
+        grid_shape=(H100.gpu_info().sm_count, 1),
     ),
     TuningConfigSM90(
         M=256,
@@ -312,7 +312,7 @@ comptime llama_405b_fp8_list: List[TuningConfigSM90] = [
         num_consumer=1,
         partitioned_multicast=False,
         schedule=MatmulSchedule.DS_SCHEDULER,
-        grid_shape=(H100.sm_count, 1),
+        grid_shape=(H100.gpu_info().sm_count, 1),
     ),
     TuningConfigSM90(
         M=512,
@@ -325,7 +325,7 @@ comptime llama_405b_fp8_list: List[TuningConfigSM90] = [
         num_consumer=2,
         partitioned_multicast=False,
         schedule=MatmulSchedule.DS_SCHEDULER,
-        grid_shape=(H100.sm_count, 1),
+        grid_shape=(H100.gpu_info().sm_count, 1),
     ),
     TuningConfigSM90(
         M=1024,
@@ -338,7 +338,7 @@ comptime llama_405b_fp8_list: List[TuningConfigSM90] = [
         num_consumer=2,
         partitioned_multicast=False,
         schedule=MatmulSchedule.DS_SCHEDULER,
-        grid_shape=(H100.sm_count, 1),
+        grid_shape=(H100.gpu_info().sm_count, 1),
     ),
     TuningConfigSM90(
         M=2048,
@@ -443,7 +443,7 @@ comptime llama_405b_fp8_list: List[TuningConfigSM90] = [
         num_pipeline_stages=4,
         num_consumer=2,
         partitioned_multicast=True,
-        grid_shape=(8, H100.sm_count // 8),
+        grid_shape=(8, H100.gpu_info().sm_count // 8),
         schedule=MatmulSchedule.TILE2D,
     ),
     ##############################
@@ -484,7 +484,7 @@ comptime llama_405b_fp8_list: List[TuningConfigSM90] = [
         num_pipeline_stages=4,
         num_consumer=2,
         partitioned_multicast=True,
-        grid_shape=(8, H100.sm_count // 8),
+        grid_shape=(8, H100.gpu_info().sm_count // 8),
         schedule=MatmulSchedule.TILE2D,
     ),
 ]
@@ -532,7 +532,7 @@ comptime llama_8b_fp8_list: List[TuningConfigSM90] = [
         num_pipeline_stages=6,
         num_consumer=2,
         partitioned_multicast=True,
-        grid_shape=(8, H100.sm_count // 8),
+        grid_shape=(8, H100.gpu_info().sm_count // 8),
         schedule=MatmulSchedule.TILE2D,
     ),
 ]
@@ -610,7 +610,7 @@ def matmul_dispatch_sm90_fp8[
         comptime WGMMA_N = get_defined_int["TUNE_WGMMA_N", 128]()
         comptime CLUSTER_DIM_X = get_defined_int["TUNE_CLUSTER_DIM_X", 1]()
         comptime GRID_DIM_X = get_defined_int["TUNE_GRID_DIM_X", 1]()
-        comptime GRID_DIM_Y = H100.sm_count // GRID_DIM_X
+        comptime GRID_DIM_Y = H100.gpu_info().sm_count // GRID_DIM_X
         comptime BLOCK_TILE_DIM_M = 64 * NUM_CONSUMER
 
         comptime SCHEDULE_TYPE = MatmulSchedule(
@@ -716,7 +716,10 @@ def matmul_dispatch_sm90_fp8[
 
         comptime if BN != -1 and static_K % BK == 0:
             # If the number of blocks is less than the number of SMs, it's probably better to not use any persistent kernel
-            if ceildiv(m, 64) * ceildiv(static_N, BN) <= H100.sm_count:
+            if (
+                ceildiv(m, 64) * ceildiv(static_N, BN)
+                <= H100.gpu_info().sm_count
+            ):
                 comptime config = MatmulConfig[
                     a_type, b_type, c_type, transpose_b
                 ](
@@ -751,7 +754,7 @@ def matmul_dispatch_sm90_fp8[
                     has_compute_fn=has_compute_fn,
                     config=config,
                     schedule=MatmulSchedule.DS_SCHEDULER,
-                    grid_shape=(H100.sm_count, 1),
+                    grid_shape=(H100.gpu_info().sm_count, 1),
                 ](c, a, b, ctx, epilogue_fn=epilogue_fn, compute_fn=compute_fn)
                 return DISPATCH_HIT
             else:
@@ -774,7 +777,7 @@ def matmul_dispatch_sm90_fp8[
                     has_compute_fn=has_compute_fn,
                     config=config,
                     schedule=MatmulSchedule.DS_SCHEDULER,
-                    grid_shape=(H100.sm_count, 1),
+                    grid_shape=(H100.gpu_info().sm_count, 1),
                 ](c, a, b, ctx, epilogue_fn=epilogue_fn, compute_fn=compute_fn)
                 return DISPATCH_HIT
     return DISPATCH_MISS
@@ -871,7 +874,7 @@ def matmul_dispatch_sm90_bf16_fp32[
         comptime if IS_LARGE_GEMM_SHAPE:
             # GRID_DIM_X = 2^n for n in range[0-7]
             comptime GRID_DIM_X = get_defined_int["TUNE_GRID_DIM_X", 1]()
-            comptime GRID_DIM_Y = H100.sm_count // GRID_DIM_X
+            comptime GRID_DIM_Y = H100.gpu_info().sm_count // GRID_DIM_X
 
             comptime H100_TUNING_CONFIG = MatmulConfig[
                 a_type,
@@ -903,7 +906,7 @@ def matmul_dispatch_sm90_bf16_fp32[
                 comptime NUM_PIPELINE_STAGES = get_defined_int[
                     "TUNE_NUM_PIPELINE_STAGES", 4
                 ]()
-                comptime GRID_DIM_X = H100.sm_count
+                comptime GRID_DIM_X = H100.gpu_info().sm_count
                 comptime GRID_DIM_Y = 1
 
                 comptime assert (
@@ -1528,7 +1531,7 @@ def matmul_dispatch_sm90_bf16_fp32[
                 has_epilogue_fn=has_epilogue_fn,
                 has_compute_fn=has_compute_fn,
                 config=M8192_N8192_K2048_config,
-                grid_shape=(4, H100.sm_count // 4),
+                grid_shape=(4, H100.gpu_info().sm_count // 4),
                 schedule=MatmulSchedule.TILE2D,
             ](c, a, b, ctx, epilogue_fn=epilogue_fn, compute_fn=compute_fn)
             return DISPATCH_HIT
@@ -1588,7 +1591,7 @@ def matmul_dispatch_sm90_bf16_fp32[
                 has_epilogue_fn=has_epilogue_fn,
                 has_compute_fn=has_compute_fn,
                 config=M8192_N14336_K8192_config,
-                grid_shape=(8, H100.sm_count // 8),
+                grid_shape=(8, H100.gpu_info().sm_count // 8),
                 schedule=MatmulSchedule.TILE2D,
             ](c, a, b, ctx, epilogue_fn=epilogue_fn, compute_fn=compute_fn)
             return DISPATCH_HIT
@@ -1666,7 +1669,7 @@ def matmul_dispatch_sm90_bf16_fp32[
                 has_epilogue_fn=has_epilogue_fn,
                 has_compute_fn=has_compute_fn,
                 config=M8192_N8192_K7168_config,
-                grid_shape=(8, H100.sm_count // 8),
+                grid_shape=(8, H100.gpu_info().sm_count // 8),
                 schedule=MatmulSchedule.TILE2D,
             ](c, a, b, ctx, epilogue_fn=epilogue_fn, compute_fn=compute_fn)
             return DISPATCH_HIT

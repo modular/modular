@@ -381,6 +381,7 @@ def _text_gen_options(
         stop=_convert_stop(request.stop),
         stop_token_ids=request.stop_token_ids,
         dkv_cache_hint=request.dkv_cache_hint,
+        cache_salt=request.cache_salt,
         response_format=_response_format(
             request, structured_output_enabled, structured_output_unsupported
         ),

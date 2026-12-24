@@ -16,7 +16,7 @@
 
 from std.sys.info import _is_sm_9x, _is_sm_9x_or_newer
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host import default_accelerator
 from max.gpu.host.compile import _compile_code
 from std.testing import *
 
@@ -38,8 +38,8 @@ def main() raises:
     print(
         _compile_code[
             check_sm9x,
-            emission_kind="llvm",
-            target=get_gpu_target(),
+            emission_kind=.llvm,
+            target=default_accelerator(),
         ]()
     )
 
@@ -49,7 +49,7 @@ def main() raises:
     print(
         _compile_code[
             check_sm9x_or_newer,
-            emission_kind="llvm",
-            target=get_gpu_target(),
+            emission_kind=.llvm,
+            target=default_accelerator(),
         ]()
     )

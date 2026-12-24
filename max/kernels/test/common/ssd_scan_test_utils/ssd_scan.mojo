@@ -425,6 +425,10 @@ def run_ssd_gpu[
                 qsl_g,
                 his_g,
                 us_g,
+                Int32(0),
+                Int32(0),
+                Int64(0),
+                Int64(0),
                 host_args=(x_fn, dt_fn, b_fn, c_fn, slot_fn),
                 grid_dim=(
                     ceildiv(head_dim, CH_PER_BLOCK),

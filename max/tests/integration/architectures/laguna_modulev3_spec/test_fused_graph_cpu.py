@@ -38,7 +38,7 @@ from max import tree
 from max.driver import CPU
 from max.dtype import DType
 from max.nn import _graph_ops as kernels
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.laguna_modulev3.dflash_config import (
     DFlashLagunaDraftConfig,
 )
@@ -184,10 +184,14 @@ def test_the_adapters_refuse_a_target_they_cannot_read() -> None:
     draft_config = DFlashLagunaDraftConfig(
         module=cast(Any, SimpleNamespace(num_target_layers=5)),
         sampleable_vocab_size=SAMPLEABLE,
-        drafter_export=cast(Any, None),
     )
     with pytest.raises(ValueError, match="trained against 5 target layers"):
-        verify(target, None, ReturnHiddenStates.SELECTED_LAYERS, draft_config)
+        verify(
+            target,
+            None,
+            TapSpec((1,), rows=LogitRows.ALL, per_device=True),
+            draft_config,
+        )
     text = target.language_model
     text.lm_head = None
     with pytest.raises(ValueError, match="untied lm_head"):

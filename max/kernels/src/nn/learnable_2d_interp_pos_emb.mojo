@@ -35,11 +35,7 @@ from std.math import clamp, floor, max, min
 
 from max.gpu import block_dim, block_idx, thread_idx
 from max.gpu.host import DeviceContext
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from layout import TensorLayout, TensorEngine, TileTensor
 
 
@@ -304,7 +300,9 @@ def learnable_2d_interp_pos_emb[
         Int32(dim),
         Int32(H),
         Int32(W),
-        grid_dim=(L,),
-        block_dim=(BLOCK_SIZE,),
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=(L,),
+            block_dim=(BLOCK_SIZE,),
+            pdl_level=PDLLevel.ON,
+        ),
     )

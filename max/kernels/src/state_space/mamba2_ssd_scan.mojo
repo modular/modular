@@ -55,6 +55,7 @@ from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
     block_dim,
     block_idx,
+    grid_dim,
     thread_idx,
 )
 from max.gpu.host import DeviceContext
@@ -64,10 +65,12 @@ from max.gpu.sync import barrier
 from max.algorithm import sync_parallelize
 from std.math import ceildiv, exp2, fma
 from std.memory import unsafe_stack_allocation
+from std.sys import llvm_intrinsic
 from std.sys.info import align_of
 from std.utils.static_tuple import StaticTuple
 from layout import TensorLayout, TensorEngine, TileTensor
 from state_space.pdl_wait import wait_on_producers
+from state_space.mamba2_checkpoints import Checkpoints, checkpoint_bound
 from state_space.row_rule import commit_len, is_prefill_row
 from state_space.selective_scan import softplus
 
@@ -227,6 +230,77 @@ def ssd_scan_tile_channels(
     return 1
 
 
+@always_inline
+def _store_checkpoint[
+    state_dtype: DType, L: Int, P: Int, //, NY: Int
+](
+    ssm_pool: TileTensor[mut=True, state_dtype, ...],
+    checkpoints: Checkpoints,
+    b: Int,
+    mut slot: Int32,
+    mut end: Int32,
+    seq_start: Int,
+    bound: Int,
+    state: Array[SIMD[.float32, L], P],
+    h: Int,
+    p0: Int,
+    n_base: Int,
+    head_dim: Int,
+):
+    """Stores a thread's lanes of `state`, the state at `end`, to checkpoint
+    slot `slot`, rounded as the final state is, and moves `slot` and `end` to
+    the row's next checkpoint (`end` -1 for none).
+
+    The scan holds only the next checkpoint's token in registers: a row's
+    tokens ascend, and the row table is read only on a hit, so decode and
+    verify rows, which take none, keep the plain scan's register budget.
+    """
+    comptime pool_align = align_of[SIMD[state_dtype, L]]()
+    var row = checkpoints.row(b, Int(slot))
+    comptime for i in range(P):
+        if p0 + i * NY < head_dim:
+            ssm_pool.store[alignment=pool_align](
+                (row, h, p0 + i * NY, n_base),
+                state[i].cast[state_dtype](),
+            )
+    slot += 1
+    end = _checkpoint_end(checkpoints, b, Int(slot), seq_start, bound)
+
+
+@always_inline
+def _check_checkpoints(
+    checkpoint_slots: Int32,
+    checkpoint_layer: Int32,
+    checkpoint_tokens_addr: Int64,
+    checkpoint_rows_addr: Int64,
+    b: Int,
+    bound: Int,
+):
+    """Traps unless row `b`'s checkpoint tokens are well formed."""
+    Checkpoints(
+        Int(checkpoint_slots),
+        Int(checkpoint_layer),
+        grid_dim.z,
+        Int(checkpoint_tokens_addr),
+        Int(checkpoint_rows_addr),
+    ).check(b, bound)
+
+
+@always_inline
+def _checkpoint_end(
+    checkpoints: Checkpoints, b: Int, slot: Int, seq_start: Int, bound: Int
+) -> Int32:
+    """The token after which row `b`'s checkpoint `slot` is stored, or -1."""
+    if slot >= checkpoints.slots:
+        return -1
+    var t = checkpoints.token(b, slot)
+    # The check traps on any other token; this keeps such a token from
+    # addressing memory before the trap lands.
+    if t <= 0 or t >= bound:
+        return -1
+    return Int32(seq_start + t)
+
+
 #
 # The kernel is latency-bound, so resident CTAs matter. The floor depends on
 # the `L * CH_PER_THREAD` state elements a thread holds. At 16 (the split-8,
@@ -289,27 +363,32 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace_gpu_dstate_split[
     CH_PER_THREAD: Int = 1,
     ROW_RULE: Bool = False,
     SKIP_LONG_ROWS: Bool = False,
+    CHECKPOINT: Bool = False,
 ](
     ngroups: Int32,
     num_draft_tokens: Int32,
-    A: TileTensor[kernel_dtype, A_LT, ImmUntrackedOrigin, Engine=Engine],
-    D: TileTensor[kernel_dtype, D_LT, ImmUntrackedOrigin, Engine=Engine],
+    A: TileTensor[kernel_dtype, A_LT, ImmUnsafeUntrackedOrigin, Engine=Engine],
+    D: TileTensor[kernel_dtype, D_LT, ImmUnsafeUntrackedOrigin, Engine=Engine],
     dt_bias: TileTensor[
-        kernel_dtype, dt_bias_LT, ImmUntrackedOrigin, Engine=Engine
+        kernel_dtype, dt_bias_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
-    y: TileTensor[kernel_dtype, y_LT, MutUntrackedOrigin, Engine=Engine],
+    y: TileTensor[kernel_dtype, y_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
     ssm_pool: TileTensor[
-        state_dtype, ssm_pool_LT, MutUntrackedOrigin, Engine=Engine
+        state_dtype, ssm_pool_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     query_start_loc: TileTensor[
-        .int32, query_start_loc_LT, ImmUntrackedOrigin, Engine=Engine
+        .int32, query_start_loc_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     has_initial_state: TileTensor[
-        .bool, has_initial_state_LT, ImmUntrackedOrigin, Engine=Engine
+        .bool, has_initial_state_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     update_state: TileTensor[
-        .bool, update_state_LT, ImmUntrackedOrigin, Engine=Engine
+        .bool, update_state_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
+    checkpoint_slots: Int32,
+    checkpoint_layer: Int32,
+    checkpoint_tokens_addr: Int64,
+    checkpoint_rows_addr: Int64,
     x_fn: XFn,
     dt_fn: DtFn,
     b_fn: BFn,
@@ -375,6 +454,14 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace_gpu_dstate_split[
         SKIP_LONG_ROWS: Whether a prefill row writes zero outputs for its
             draft rows and touches no state, leaving the row to the
             chunked launch.
+        CHECKPOINT: Whether the launch writes in-forward checkpoints
+            (`state_space.mamba2_checkpoints`): each requested row's state
+            after its first `t` tokens is stored to its checkpoint row,
+            rounded as the final state is, and a malformed request traps. The
+            staged path scans a row in segments that end at its checkpoints,
+            each as if the row ended there, so its token loop is the plain
+            scan's. Not with `SKIP_LONG_ROWS`: that launch's rows are verify
+            rows, and the chunked launch checks and writes the prefill rows.
     Args:
         ngroups: Number of `B`/`C` groups; `nheads // ngroups` heads share
             each group.
@@ -394,6 +481,12 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace_gpu_dstate_split[
             every sequence's. A sequence with the flag clear leaves its slot
             untouched, so the scan reads the pool without advancing it;
             under `ROW_RULE` a prefill row writes its commit point anyway.
+        checkpoint_slots: The checkpoint slots per row, `C`; read only under
+            `CHECKPOINT`.
+        checkpoint_layer: The layer row of the checkpoint row table.
+        checkpoint_tokens_addr: The int32 `[batch, C]` checkpoint tokens.
+        checkpoint_rows_addr: The uint32 `[num_layers, batch, C]` pool rows
+            that take the checkpoints.
         x_fn: Reads `x` of shape `(total_len, nheads, head_dim)`.
         dt_fn: Reads `dt` of shape `(total_len, nheads)`.
         b_fn: Reads `B` of shape `(total_len, ngroups, dstate)`.
@@ -401,6 +494,9 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace_gpu_dstate_split[
         slot_fn: Reads the pool slot of each sequence, `(batch,)` in
             `uint32`.
     """
+    comptime assert not (
+        SKIP_LONG_ROWS and CHECKPOINT
+    ), "the chunked launch checks and writes a skipped row's checkpoints"
     comptime L = DSTATE // DSTATE_SPLIT
     comptime P = CH_PER_THREAD
     # Channel rows of the 128-thread block, and channels it covers.
@@ -443,7 +539,45 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace_gpu_dstate_split[
 
     var seq_start = Int(query_start_loc[b])
     var seq_end = Int(query_start_loc[b + 1])
+    # The row's next checkpoint: its slot, and the token after which it is
+    # stored (-1 for none).
+    var ck_slot = Int32(0)
+    var ck_end = Int32(-1)
+    var ck_bound = 0
+    # Whether this thread checks the row's request: one per row, the scan's
+    # last act so the check's loads stay off its critical path.
+    var ck_checks = False
+    # The checking thread's tokens of a two-slot row, loaded before the scan
+    # and checked after it.
+    var ck_pair = SIMD[DType.int32, 2](-1)
+
+    comptime if CHECKPOINT:
+        var checkpoints = Checkpoints(
+            Int(checkpoint_slots),
+            Int(checkpoint_layer),
+            grid_dim.z,
+            Int(checkpoint_tokens_addr),
+            Int(checkpoint_rows_addr),
+        )
+        var row_len = max(seq_end - seq_start, 0)
+        ck_bound = checkpoint_bound(row_len, Int(num_draft_tokens))
+        ck_checks = block_idx.x == 0 and h == 0 and tx == 0 and ty == 0
+        if ck_checks and checkpoints.slots == 2:
+            ck_pair = checkpoints.pair(b)
+        if ck_bound > 0:
+            ck_end = _checkpoint_end(checkpoints, b, 0, seq_start, ck_bound)
     if seq_end <= seq_start:
+        comptime if CHECKPOINT:
+            # An empty row takes no checkpoint.
+            if ck_checks:
+                _check_checkpoints(
+                    checkpoint_slots,
+                    checkpoint_layer,
+                    checkpoint_tokens_addr,
+                    checkpoint_rows_addr,
+                    b,
+                    ck_bound,
+                )
         return
 
     comptime if ROW_RULE or SKIP_LONG_ROWS:
@@ -524,109 +658,157 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace_gpu_dstate_split[
         var C_w = SIMD[kernel_dtype, 8](0)
         var x_w = SIMD[kernel_dtype, X_PER_THREAD](0)
         var dt_w = Scalar[kernel_dtype](0)
-        var num_chunks = ceildiv(seq_end - seq_start, T)
-        for c in range(num_chunks + 1):
-            var next = seq_start + c * T
-            if c < num_chunks:
-                B_w = 0
-                C_w = 0
-                x_w = 0
-                if next + t_w < seq_end:
-                    B_w = b_fn[8, 8](next + t_w, group_id, n_w)
-                    C_w = c_fn[8, 8](next + t_w, group_id, n_w)
-                comptime for k in range(X_PER_THREAD):
-                    var idx = tid + k * 128
-                    var p_x = block_idx.x * CH + idx % CH
-                    if (
-                        idx < T * CH
-                        and next + idx // CH < seq_end
-                        and p_x < head_dim
-                    ):
-                        x_w[k] = x_fn[1, 1](next + idx // CH, h, p_x)
-                if tid < T and next + tid < seq_end:
-                    dt_w = dt_fn[1, 1](next + tid, h)
-            if c > 0:
-                var cur = seq_start + (c - 1) * T
-                var n_tok = min(T, seq_end - cur)
-                var buf = ((c - 1) % 2) * T
-                # Rows past the end of the sequence are staged as no-ops
-                # (dA = 1, B = x = 0), so the chunk runs branch free.
-                # part[i * T + t] is channel i's partial y of token t.
-                var part = SIMD[.float32, T * P](0)
-                comptime for t in range(T):
-                    var B_vals = SIMD[.float32, L](0)
-                    var C_vals = SIMD[.float32, L](0)
-                    comptime for q in range(L // 4):
-                        var off = (buf + t) * DSTATE + q * B_QUADS + tx * 4
-                        B_vals = B_vals.insert[offset=q * 4](
-                            B_s.unsafe_load[width=4, alignment=16](off)
-                        )
-                        C_vals = C_vals.insert[offset=q * 4](
-                            C_s.unsafe_load[width=4, alignment=16](off)
-                        )
-                    var delta = delta_s[buf + t]
-                    var dA = dA_s[buf + t]
-                    comptime for i in range(P):
-                        var dt_x = delta * x_s[(buf + t) * CH + i * NY + ty]
-                        state[i] = fma(
-                            B_vals, SIMD[.float32, L](dt_x), state[i] * dA
-                        )
-                        part[i * T + t] = (state[i] * C_vals).reduce_add()
-                    comptime if ROW_RULE:
+        # A checkpoint ends a segment of the row, scanned as if the row ended
+        # there and stored like a final state, so the token loop stays the
+        # plain scan's: no checkpoint code inside it.
+        var seg_lo = seq_start
+        while True:
+            var seg_hi = seq_end
+            comptime if CHECKPOINT:
+                if ck_end > 0:
+                    seg_hi = Int(ck_end)
+            var num_chunks = ceildiv(seg_hi - seg_lo, T)
+            for c in range(num_chunks + 1):
+                var next = seg_lo + c * T
+                if c < num_chunks:
+                    B_w = 0
+                    C_w = 0
+                    x_w = 0
+                    if next + t_w < seg_hi:
+                        B_w = b_fn[8, 8](next + t_w, group_id, n_w)
+                        C_w = c_fn[8, 8](next + t_w, group_id, n_w)
+                    comptime for k in range(X_PER_THREAD):
+                        var idx = tid + k * 128
+                        var p_x = block_idx.x * CH + idx % CH
                         if (
-                            write_state
-                            and commit_end < seq_end
-                            and cur + t + 1 == commit_end
+                            idx < T * CH
+                            and next + idx // CH < seg_hi
+                            and p_x < head_dim
                         ):
-                            # The pool holds the commit-point state, not
-                            # the state after the drafts.
-                            comptime for i in range(P):
-                                if p0 + i * NY < head_dim:
-                                    ssm_pool.store[alignment=pool_align](
-                                        (slot, h, p0 + i * NY, n_base),
-                                        state[i].cast[state_dtype](),
-                                    )
-                var y_vals = _scatter_sum[T * P, DSTATE_SPLIT](part, tx)
-                comptime for j in range(W_STAGED):
-                    var k: Int
-                    comptime if T * P >= DSTATE_SPLIT:
-                        k = tx * W_STAGED + j
-                    else:
-                        k = tx % (T * P)
-                    var i = k // T
-                    var t = k % T
-                    var p = p0 + i * NY
-                    if t < n_tok and p < head_dim and tx * W_STAGED < T * P:
-                        y.store(
-                            (cur + t, h, p),
-                            (
-                                y_vals[j]
-                                + head.D * x_s[(buf + t) * CH + i * NY + ty]
-                            ).cast[kernel_dtype](),
+                            x_w[k] = x_fn[1, 1](next + idx // CH, h, p_x)
+                    if tid < T and next + tid < seg_hi:
+                        dt_w = dt_fn[1, 1](next + tid, h)
+                if c > 0:
+                    var cur = seg_lo + (c - 1) * T
+                    var n_tok = min(T, seg_hi - cur)
+                    var buf = ((c - 1) % 2) * T
+                    # Rows past the end of the sequence are staged as no-ops
+                    # (dA = 1, B = x = 0), so the chunk runs branch free.
+                    # part[i * T + t] is channel i's partial y of token t.
+                    var part = SIMD[.float32, T * P](0)
+                    comptime for t in range(T):
+                        var B_vals = SIMD[.float32, L](0)
+                        var C_vals = SIMD[.float32, L](0)
+                        comptime for q in range(L // 4):
+                            var off = (buf + t) * DSTATE + q * B_QUADS + tx * 4
+                            B_vals = B_vals.insert[offset=q * 4](
+                                B_s.unsafe_load[width=4, alignment=16](off)
+                            )
+                            C_vals = C_vals.insert[offset=q * 4](
+                                C_s.unsafe_load[width=4, alignment=16](off)
+                            )
+                        var delta = delta_s.unsafe_offset(buf + t)[]
+                        var dA = dA_s.unsafe_offset(buf + t)[]
+                        comptime for i in range(P):
+                            var dt_x = (
+                                delta
+                                * x_s.unsafe_offset(
+                                    (buf + t) * CH + i * NY + ty
+                                )[]
+                            )
+                            state[i] = fma(
+                                B_vals, SIMD[.float32, L](dt_x), state[i] * dA
+                            )
+                            part[i * T + t] = (state[i] * C_vals).reduce_add()
+                        comptime if ROW_RULE:
+                            if (
+                                write_state
+                                and commit_end < seq_end
+                                and cur + t + 1 == commit_end
+                            ):
+                                # The pool holds the commit-point state, not
+                                # the state after the drafts.
+                                comptime for i in range(P):
+                                    if p0 + i * NY < head_dim:
+                                        ssm_pool.store[alignment=pool_align](
+                                            (slot, h, p0 + i * NY, n_base),
+                                            state[i].cast[state_dtype](),
+                                        )
+                    var y_vals = _scatter_sum[T * P, DSTATE_SPLIT](part, tx)
+                    comptime for j in range(W_STAGED):
+                        var k: Int
+                        comptime if T * P >= DSTATE_SPLIT:
+                            k = tx * W_STAGED + j
+                        else:
+                            k = tx % (T * P)
+                        var i = k // T
+                        var t = k % T
+                        var p = p0 + i * NY
+                        if t < n_tok and p < head_dim and tx * W_STAGED < T * P:
+                            y.store(
+                                (cur + t, h, p),
+                                (
+                                    y_vals[j]
+                                    + head.D
+                                    * x_s.unsafe_offset(
+                                        (buf + t) * CH + i * NY + ty
+                                    )[]
+                                ).cast[kernel_dtype](),
+                            )
+                if c < num_chunks:
+                    var buf = (c % 2) * T
+                    comptime for i in range(2):
+                        var off = (buf + t_w) * DSTATE + quad_w + i * B_QUADS
+                        B_s.unsafe_store[alignment=16](
+                            off, B_w.slice[4, offset=i * 4]().cast[.float32]()
                         )
-            if c < num_chunks:
-                var buf = (c % 2) * T
-                comptime for i in range(2):
-                    var off = (buf + t_w) * DSTATE + quad_w + i * B_QUADS
-                    B_s.unsafe_store[alignment=16](
-                        off, B_w.slice[4, offset=i * 4]().cast[.float32]()
+                        C_s.unsafe_store[alignment=16](
+                            off, C_w.slice[4, offset=i * 4]().cast[.float32]()
+                        )
+                    comptime for k in range(X_PER_THREAD):
+                        var idx = tid + k * 128
+                        if idx < T * CH:
+                            x_s.unsafe_offset(buf * CH + idx)[] = x_w[k].cast[
+                                .float32
+                            ]()
+                    if tid < T:
+                        var delta = Float32(0)
+                        var dA = Float32(1)
+                        if next + tid < seg_hi:
+                            delta = head.delta[dt_softplus](
+                                dt_w.cast[.float32]()
+                            )
+                            dA = head.decay(delta)
+                        delta_s.unsafe_offset(buf + tid)[] = delta
+                        dA_s.unsafe_offset(buf + tid)[] = dA
+                barrier()
+            comptime if CHECKPOINT:
+                if seg_hi != seq_end:
+                    _store_checkpoint[NY](
+                        ssm_pool,
+                        # Rebuilt from the launch's parameters rather than
+                        # held in registers through the scan.
+                        Checkpoints(
+                            Int(checkpoint_slots),
+                            Int(checkpoint_layer),
+                            grid_dim.z,
+                            Int(checkpoint_tokens_addr),
+                            Int(checkpoint_rows_addr),
+                        ),
+                        b,
+                        ck_slot,
+                        ck_end,
+                        seq_start,
+                        ck_bound,
+                        state,
+                        h,
+                        p0,
+                        n_base,
+                        head_dim,
                     )
-                    C_s.unsafe_store[alignment=16](
-                        off, C_w.slice[4, offset=i * 4]().cast[.float32]()
-                    )
-                comptime for k in range(X_PER_THREAD):
-                    var idx = tid + k * 128
-                    if idx < T * CH:
-                        x_s[buf * CH + idx] = x_w[k].cast[.float32]()
-                if tid < T:
-                    var delta = Float32(0)
-                    var dA = Float32(1)
-                    if next + tid < seq_end:
-                        delta = head.delta[dt_softplus](dt_w.cast[.float32]())
-                        dA = head.decay(delta)
-                    delta_s[buf + tid] = delta
-                    dA_s[buf + tid] = dA
-            barrier()
+                    seg_lo = seg_hi
+                    continue
+            break
     else:
         for gt in range(seq_start, seq_end):
             var delta = head.delta[dt_softplus](
@@ -646,6 +828,30 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace_gpu_dstate_split[
                     B_vals, SIMD[.float32, L](delta * x_vals[i]), state[i] * dA
                 )
                 part[i] = (state[i] * C_vals).reduce_add()
+            comptime if CHECKPOINT:
+                if Int(ck_end) == gt + 1:
+                    _store_checkpoint[NY](
+                        ssm_pool,
+                        # Rebuilt from the launch's parameters rather than held
+                        # in registers through the scan.
+                        Checkpoints(
+                            Int(checkpoint_slots),
+                            Int(checkpoint_layer),
+                            grid_dim.z,
+                            Int(checkpoint_tokens_addr),
+                            Int(checkpoint_rows_addr),
+                        ),
+                        b,
+                        ck_slot,
+                        ck_end,
+                        seq_start,
+                        ck_bound,
+                        state,
+                        h,
+                        p0,
+                        n_base,
+                        head_dim,
+                    )
             var y_vals = _scatter_sum[P, DSTATE_SPLIT](part, tx)
             comptime for j in range(W_TOKEN):
                 var i: Int
@@ -692,6 +898,20 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace_gpu_dstate_split[
                         state[i].cast[state_dtype](),
                     )
 
+    comptime if CHECKPOINT:
+        if ck_checks:
+            if Int(checkpoint_slots) == 2:
+                if not Checkpoints.pair_ok(ck_pair, ck_bound):
+                    llvm_intrinsic["llvm.trap", NoneType]()
+            else:
+                _check_checkpoints(
+                    checkpoint_slots,
+                    checkpoint_layer,
+                    checkpoint_tokens_addr,
+                    checkpoint_rows_addr,
+                    b,
+                    ck_bound,
+                )
     launch_dependent_grids()
 
 
@@ -738,23 +958,23 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace_gpu_apple[
 ](
     ngroups: Int32,
     num_draft_tokens: Int32,
-    A: TileTensor[kernel_dtype, A_LT, ImmUntrackedOrigin, Engine=Engine],
-    D: TileTensor[kernel_dtype, D_LT, ImmUntrackedOrigin, Engine=Engine],
+    A: TileTensor[kernel_dtype, A_LT, ImmUnsafeUntrackedOrigin, Engine=Engine],
+    D: TileTensor[kernel_dtype, D_LT, ImmUnsafeUntrackedOrigin, Engine=Engine],
     dt_bias: TileTensor[
-        kernel_dtype, dt_bias_LT, ImmUntrackedOrigin, Engine=Engine
+        kernel_dtype, dt_bias_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
-    y: TileTensor[kernel_dtype, y_LT, MutUntrackedOrigin, Engine=Engine],
+    y: TileTensor[kernel_dtype, y_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
     ssm_pool: TileTensor[
-        state_dtype, ssm_pool_LT, MutUntrackedOrigin, Engine=Engine
+        state_dtype, ssm_pool_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     query_start_loc: TileTensor[
-        .int32, query_start_loc_LT, ImmUntrackedOrigin, Engine=Engine
+        .int32, query_start_loc_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     has_initial_state: TileTensor[
-        .bool, has_initial_state_LT, ImmUntrackedOrigin, Engine=Engine
+        .bool, has_initial_state_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     update_state: TileTensor[
-        .bool, update_state_LT, ImmUntrackedOrigin, Engine=Engine
+        .bool, update_state_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     x_fn: XFn,
     dt_fn: DtFn,

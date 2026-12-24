@@ -30,7 +30,6 @@ from max.pipelines.lib.config import config as config_module
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     SpecDecodeArchConfig,
     SpecDecodePipelineModel,
-    _SpecDecodeModuleV3PipelineModel,
     _SpecDecodeModuleV3VisionCachePipelineModel,
     spec_decode_architecture,
 )
@@ -40,6 +39,8 @@ TARGET = "LlamaForCausalLM"
 # An EAGLE checkpoint declares its target's own architecture; the target maps
 # it to the draft architecture.
 EAGLE_DRAFT = "LlamaForCausalLM"
+# A ModuleV3 target that pairs with the generic DFlash draft on ModuleV3.
+DFLASH_TARGET = "MiMoV2ForCausalLM"
 DFLASH_DRAFT = "DFlashDraftModel"
 
 
@@ -51,7 +52,6 @@ def test_a_pairing_takes_images_exactly_when_its_target_encodes_them() -> None:
     draft declares image input.
     """
     vision_pairings: list[tuple[str, Literal["mtp", "dspark"]]] = [
-        ("Qwen3_5ForConditionalGeneration", "mtp"),
         ("InklingForConditionalGeneration", "mtp"),
         ("DeepseekV41ForCausalLM", "dspark"),
         ("Glm5NextForConditionalGeneration", "mtp"),
@@ -73,9 +73,9 @@ def test_a_target_and_its_draft_resolve_to_the_fused_architecture() -> None:
 
 def test_the_fused_architecture_is_named_for_its_method() -> None:
     eagle = spec_decode_architecture(TARGET, "eagle", EAGLE_DRAFT)
-    dflash = spec_decode_architecture(TARGET, "dflash", DFLASH_DRAFT)
+    dflash = spec_decode_architecture(DFLASH_TARGET, "dflash", DFLASH_DRAFT)
     assert eagle is not None and dflash is not None
-    assert dflash.name == f"{TARGET}+dflash"
+    assert dflash.name == f"{DFLASH_TARGET}+dflash"
     assert eagle.name != dflash.name
 
 
@@ -83,7 +83,7 @@ def test_only_a_block_method_serves_mixed_prefill_and_decode_batches() -> None:
     """The block driver commits per row, so a prefill row riding a decode
     batch commits its whole chunk; the sequential driver cannot."""
     eagle = spec_decode_architecture(TARGET, "eagle", EAGLE_DRAFT)
-    dflash = spec_decode_architecture(TARGET, "dflash", DFLASH_DRAFT)
+    dflash = spec_decode_architecture(DFLASH_TARGET, "dflash", DFLASH_DRAFT)
     assert eagle is not None and dflash is not None
     assert not eagle.supports_spec_decode_mixed_batches
     assert dflash.supports_spec_decode_mixed_batches
@@ -146,7 +146,9 @@ def test_a_modulev3_block_target_pairs_with_its_modulev3_drafter() -> None:
     assert arch is not None
     # The plain name: the ModuleV3 registration is the only MiMo-V2 variant.
     assert arch.name == "MiMoV2ForCausalLM+dflash"
-    assert arch.pipeline_model is _SpecDecodeModuleV3PipelineModel
+    # MiMo-V2 takes images, so the pair reserves a vision cache.
+    assert arch.pipeline_model is _SpecDecodeModuleV3VisionCachePipelineModel
+    assert InputModality.IMAGE in arch.input_modalities
     assert arch.multi_gpu_supported
     assert arch.supports_spec_decode_mixed_batches
 

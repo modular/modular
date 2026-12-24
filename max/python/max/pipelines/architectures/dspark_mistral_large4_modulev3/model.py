@@ -41,10 +41,9 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithBoundedMaxSeqLen,
 )
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
-from max.pipelines.speculative import DrafterExport
 from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 from ..mistral_large4_modulev3.checkpoint import (
@@ -147,8 +146,6 @@ class DSparkMistralLarge4DraftConfig:
 
     module: DSparkDrafterConfig
     """The drafter module's own geometry."""
-    drafter_export: DrafterExport
-    """What the graph bakes in of the drafter, for an export's sidecar."""
 
     @property
     def hidden_size(self) -> int:
@@ -211,7 +208,7 @@ class DSparkMistralLarge4DraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -223,6 +220,11 @@ class DSparkMistralLarge4DraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
         under speculation, which the block adapter's record for the drafter
         claims per device; a leaf built without them is two slots short and the
         engine refuses the export's arity.
+
+        Its window is what
+        :func:`~max.pipelines.speculative.artifact_draft_window` returns for
+        the drafter's window, which the checkpoint's ``mtp.ragged_attention``
+        declares.
 
         Args:
             huggingface_config: The target's config, unread: the drafter's
@@ -245,6 +247,7 @@ class DSparkMistralLarge4DraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
             config=draft,
             speculative=speculative,
             data_parallel_degree=(pipeline_config.model.data_parallel_degree),
+            artifact_export=pipeline_config.artifact_export,
         )
         if leaf.speculative_method is None:
             raise ValueError(
@@ -306,15 +309,7 @@ class DSparkMistralLarge4DraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
         mesh = DeviceMesh(tuple(devices), (len(devices),), (axis,))
         with F.lazy(), default_dtype(DType.bfloat16), default_device(mesh):
             drafter = DSparkDrafter(draft_config)
-        return drafter, DSparkMistralLarge4DraftConfig(
-            module=draft_config,
-            drafter_export=DrafterExport(
-                directory=checkpoint_dir(pipeline_config),
-                target_layer_ids=list(draft_config.target_layers),
-                num_speculative_tokens=speculative.draft_width,
-                spec_block_size=draft_config.depth,
-            ),
-        )
+        return drafter, DSparkMistralLarge4DraftConfig(module=draft_config)
 
     @classmethod
     def weight_entries(

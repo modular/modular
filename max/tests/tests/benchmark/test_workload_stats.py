@@ -32,7 +32,6 @@ from max.benchmark.benchmark_shared.datasets.types import (
     ChatSession,
     OpenAIImage,
     RequestSamples,
-    SampledRequest,
     SessionMessage,
     TextContentBlock,
     encode_image,
@@ -52,6 +51,7 @@ from max.benchmark.benchmark_shared.workload_stats import (
     write_workload_stats,
 )
 from openai.types.chat.completion_create_params import ResponseFormat
+from tests.benchmark.benchmark_fakes import make_sampled_request
 from transformers.tokenization_utils_base import VERY_LARGE_INTEGER
 
 _TOOLS: list[dict[str, Any]] = [
@@ -63,25 +63,6 @@ _JSON_OBJECT: ResponseFormat = {"type": "json_object"}
 def _image() -> OpenAIImage:
     return encode_image(
         generate_random_image(16, 16, Seeds(0).images(0).stream())
-    )
-
-
-def _request(
-    prompt_len: int = 10,
-    *,
-    tools: list[dict[str, Any]] | None = None,
-    response_format: ResponseFormat | None = None,
-    encoded_images: list[OpenAIImage] | None = None,
-    prompt: str | list[ChatMessage] = "hello",
-) -> SampledRequest:
-    return SampledRequest(
-        prompt_formatted=prompt,
-        prompt_len=prompt_len,
-        output_len=5,
-        encoded_images=encoded_images or [],
-        ignore_eos=False,
-        response_format=response_format,
-        tools=tools,
     )
 
 
@@ -118,10 +99,12 @@ def _session(
 def test_single_turn_mix_counts_each_request_once() -> None:
     samples = RequestSamples(
         requests=[
-            _request(tools=_TOOLS),
-            _request(tools=_TOOLS[:1], response_format=_JSON_OBJECT),
-            _request(encoded_images=[_image()]),
-            _request(),
+            make_sampled_request(tools=_TOOLS),
+            make_sampled_request(
+                tools=_TOOLS[:1], response_format=_JSON_OBJECT
+            ),
+            make_sampled_request(encoded_images=[_image()]),
+            make_sampled_request(),
         ]
     )
     stats = compute_workload_stats(samples)
@@ -137,8 +120,8 @@ def test_single_turn_mix_counts_each_request_once() -> None:
 def test_text_response_format_does_not_constrain_the_output() -> None:
     samples = RequestSamples(
         requests=[
-            _request(response_format={"type": "text"}),
-            _request(response_format=_JSON_OBJECT),
+            make_sampled_request(response_format={"type": "text"}),
+            make_sampled_request(response_format=_JSON_OBJECT),
         ]
     )
     stats = compute_workload_stats(samples)
@@ -148,7 +131,7 @@ def test_text_response_format_does_not_constrain_the_output() -> None:
 def test_empty_tools_list_is_not_a_tool_request() -> None:
     """The runner only sends ``tools`` when the list is non-empty."""
     stats = compute_workload_stats(
-        RequestSamples(requests=[_request(tools=[])])
+        RequestSamples(requests=[make_sampled_request(tools=[])])
     )
     assert stats.tool_request_fraction == 0.0
     assert stats.tools_per_request is None
@@ -161,7 +144,9 @@ def test_single_turn_prompt_with_history_is_a_later_turn() -> None:
         ChatMessage(role="user", content=[TextContentBlock(text="q2")]),
     ]
     requests, _ = workload_requests(
-        RequestSamples(requests=[_request(prompt=history), _request()])
+        RequestSamples(
+            requests=[make_sampled_request(history), make_sampled_request()]
+        )
     )
     assert [r.first_turn for r in requests] == [False, True]
 
@@ -253,7 +238,10 @@ def test_prefix_over_the_limit_drops_every_measured_turn() -> None:
 
 def test_run_prefix_adds_to_each_single_turn_request() -> None:
     samples = RequestSamples(
-        requests=[_request(prompt_len=10), _request(prompt_len=20)]
+        requests=[
+            make_sampled_request(prompt_len=10),
+            make_sampled_request(prompt_len=20),
+        ]
     )
     requests, _ = workload_requests(samples, run_prefix_len=4)
     assert [r.input_len for r in requests] == [14, 24]
@@ -335,7 +323,9 @@ def test_chat_judge_sends_system_plus_user_without_history() -> None:
 def test_input_distribution_reports_long_context_shares() -> None:
     lengths = [100_000] * 6 + [150_000] * 2 + [200_000] + [300_000]
     stats = compute_workload_stats(
-        RequestSamples(requests=[_request(n) for n in lengths])
+        RequestSamples(
+            requests=[make_sampled_request(prompt_len=n) for n in lengths]
+        )
     )
     assert stats.input_len is not None
     assert stats.input_len.fraction_above == {
@@ -366,7 +356,9 @@ def test_output_distribution_splits_by_turn() -> None:
 
 def test_single_turn_workload_has_no_later_turn_outputs() -> None:
     stats = compute_workload_stats(
-        RequestSamples(requests=[_request(), _request()])
+        RequestSamples(
+            requests=[make_sampled_request(), make_sampled_request()]
+        )
     )
     assert stats.output_len_first_turn is not None
     assert stats.output_len_later_turn is None
@@ -497,5 +489,5 @@ def test_print_workload_stats_sections_share_columns(
 def test_print_workload_stats_without_stats_omits_requests_sent(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    print_workload_stats(RequestSamples(requests=[_request()]))
+    print_workload_stats(RequestSamples(requests=[make_sampled_request()]))
     assert "Requests Sent" not in capsys.readouterr().out

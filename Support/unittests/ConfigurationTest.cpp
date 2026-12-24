@@ -113,6 +113,26 @@ key3 = value3
   EXPECT_EQ(cfg.getValueOr("only.default.value", "default"), "default");
 }
 
+TEST(Configuration, GetPathRoots) {
+  ::unsetenv("MODULAR_DERIVED_PATH");
+  llvm::scope_exit cleanup([] { ::unsetenv("MODULAR_DERIVED_PATH"); });
+
+  Config cfg;
+  ASSERT_FALSE(cfg.parseFrom("[sec]\nexplicit = /explicit/path\n").isError());
+
+  // No root at all: the path is relative to an empty root.
+  EXPECT_EQ(cfg.getPath("sec.none", "bin/tool"), "/bin/tool");
+
+  // `MODULAR_DERIVED_PATH` is the last resort.
+  ::setenv("MODULAR_DERIVED_PATH", "/derived", 1);
+  EXPECT_EQ(cfg.getPath("sec.derived", "bin/tool"), "/derived/bin/tool");
+
+  // A configured `package_root` wins over it, and so does an explicit value.
+  cfg.setValue("sec.package_root", "/root");
+  EXPECT_EQ(cfg.getPath("sec.rooted", "bin/tool"), "/root/bin/tool");
+  EXPECT_EQ(cfg.getPath("sec.explicit", "bin/tool"), "/explicit/path");
+}
+
 TEST(Configuration, SetValue) {
   StringRef input = R"(
 akey = value

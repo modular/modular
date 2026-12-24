@@ -62,7 +62,7 @@ MO::TensorValue broadcastToStaticShape(OpBuilder &builder, Location loc,
 /// Broadcast tensor `x` and `y` to each other, such that they have the same
 /// shape after broadcasting. The method broadcasts statically, if the input
 /// shapes are static, or dynamically otherwise.
-/// All inputs must have a static rank and compatible shapes.
+/// All inputs must have compatible shapes.
 std::pair<MO::TensorValue, MO::TensorValue>
 reifyImplicitBroadcasting(OpBuilder &builder, Location loc, MO::TensorValue x,
                           MO::TensorValue y);
@@ -70,7 +70,7 @@ reifyImplicitBroadcasting(OpBuilder &builder, Location loc, MO::TensorValue x,
 /// Broadcast tensor `x`, `y` and `z` to each other, such that they have the
 /// same shape after broadcasting. The method broadcasts statically, if the
 /// input shapes are static, or dynamically otherwise.
-/// All inputs must have a static rank and compatible shapes.
+/// All inputs must have compatible shapes.
 std::tuple<MO::TensorValue, MO::TensorValue, MO::TensorValue>
 reifyImplicitBroadcasting(OpBuilder &builder, Location loc, MO::TensorValue x,
                           MO::TensorValue y, MO::TensorValue z);

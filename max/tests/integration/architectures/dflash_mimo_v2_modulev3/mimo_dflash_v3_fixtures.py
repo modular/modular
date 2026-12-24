@@ -26,7 +26,6 @@ from collections import OrderedDict
 from collections.abc import Iterator
 from dataclasses import replace
 from functools import partial
-from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
@@ -40,7 +39,7 @@ from max.graph.weights import WeightData, Weights
 from max.nn import _graph_ops as kernels
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import MHAKVCacheParams, MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 
 # The pairing resolves its target and drafter by name through the
 # registry, which this import populates.
@@ -78,7 +77,6 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _SpecDecodeModule,
 )
 from max.pipelines.speculative import (
-    DrafterExport,
     SpeculativeConfig,
     spec_adapters,
 )
@@ -458,10 +456,16 @@ def build_parts(
     draft = tiny_draft_config(
         devices, draft_kv, data_parallel_degree=data_parallel_degree
     )
-    # As the pairing builds the target: wide, at the drafter's taps.
+    # As the pairing builds the target: verify rows, at the drafter's taps.
     config.target_layer_ids = list(draft.target_layer_ids)
-    config.return_logits = ReturnLogits.VARIABLE
-    config.return_hidden_states = ReturnHiddenStates.SELECTED_LAYERS
+    config.logit_row_kind = LogitRows.VERIFY
+    config.taps = (
+        TapSpec(
+            tuple(draft.target_layer_ids),
+            rows=LogitRows.ALL,
+            per_device=True,
+        ),
+    )
     kv_tree = MultiKVCacheParams.from_params(
         {"target": target_kv, "draft": draft_kv}
     )
@@ -538,12 +542,6 @@ def build_module(
     draft_config = DFlashMiMoV2DraftConfig(
         module=draft,
         sampleable_vocab_size=SAMPLEABLE,
-        drafter_export=DrafterExport(
-            directory=Path(),
-            target_layer_ids=list(draft.target_layer_ids),
-            num_speculative_tokens=DRAFTS,
-            spec_block_size=BLOCK,
-        ),
     )
     declared = len(devices) == 1
     return _SpecDecodeModule(
@@ -561,7 +559,11 @@ def build_module(
             include_signal_buffers=True,
             target_config=config,
             draft_config=draft_config,
-            hidden_states=ReturnHiddenStates.SELECTED_LAYERS,
+            tap=TapSpec(
+                tuple(draft.target_layer_ids),
+                rows=LogitRows.ALL,
+                per_device=True,
+            ),
             trace_owns_signal_buffers=not declared,
             signal_buffer_index=(
                 None

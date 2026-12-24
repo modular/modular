@@ -14,17 +14,17 @@ publish = false
 [lib]
 crate-type = ["rlib"]
 
-# The GPU driver shim (`gpu.rs`) `dlopen`s the vendor runtime at load time via
-# libloading (`libcuda.so.1` / `libamdhip64.so` for the copies + events + p2p
-# fan-out), and profiler ranges (`trace.rs`) go through the max-profiler crate,
-# which resolves the MAX tool-annotation shim at runtime. So this builds with
-# no CUDA/ROCm toolkit present and runs on either vendor.
+# The GPU driver shim (`gpu.rs`) routes copies, events, streams, and p2p
+# fan-out through the MAX driver C API (`max-driver`), which `dlopen`s
+# `libmax.so` / `libmax_driver_capi.so` at runtime. Profiler ranges (`trace.rs`)
+# go through `max-profiler`. So this builds with no CUDA/ROCm toolkit present
+# and runs on any GPU backend MAX supports.
 [dependencies]
 itertools = { workspace = true }
 kv-core = { path = "../kv-core" }
 # `statx(STATX_DIOALIGN)`, to check the disk tier's direct-I/O alignment.
 libc = "0.2.186"
-libloading = "0.8"
+max-driver = { path = "../max-driver" }
 max-profiler = { path = "../max-profiler" }
 parking_lot = { workspace = true }
 # AES-256-GCM for the disk tier's opt-in encryption at rest.

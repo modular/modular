@@ -358,7 +358,7 @@ def quantize_dynamic_scaled_fp8[
     ctx: DeviceContext,
     num_rows: Int,
     amax_floor: Float32 = 0.0,
-    row_limit: Optional[Pointer[UInt32, ImmUntrackedOrigin]] = None,
+    row_limit: Optional[Pointer[UInt32, ImmUnsafeUntrackedOrigin]] = None,
 ) raises:
     """TileTensor primary implementation of dynamic scaled FP8 quantization.
 
@@ -574,7 +574,7 @@ struct _QuantizeFp8Kernel[
     # It cannot be a launch parameter: on the EP path the dispatch that fills
     # the activation buffer publishes this count from the GPU, so the host has
     # no safe value for it at enqueue time.
-    var row_limit: Optional[Pointer[UInt32, ImmUntrackedOrigin]]
+    var row_limit: Optional[Pointer[UInt32, ImmUnsafeUntrackedOrigin]]
     var num_rows: Int
 
     @staticmethod
@@ -2587,7 +2587,7 @@ def _amd_blockwise_tiled_ok[
     of C); pass -1 for a dynamic (non-comptime-known) dimension.
     """
     return comptime (
-        device_info == MI355X
+        device_info == MI355X.gpu_info()
         and transpose_b
         and a_type == .float8_e4m3fn
         and b_type == .float8_e4m3fn
@@ -2623,7 +2623,8 @@ def _one_wave_mma_n(static_n: Int, max_mma_n: Int) -> Int:
     """
     var mma_n = 64
     while (
-        mma_n < min(256, max_mma_n) and ceildiv(static_n, mma_n) > B200.sm_count
+        mma_n < min(256, max_mma_n)
+        and ceildiv(static_n, mma_n) > B200.gpu_info().sm_count
     ):
         mma_n += 64
     return min(mma_n, max_mma_n)
@@ -2642,7 +2643,9 @@ def _pair_fits_wave(static_n: Int) -> Bool:
     Returns:
         True to use the 2-CTA pair, False for one CTA per tile.
     """
-    return static_n <= 0 or ceildiv(static_n, 128) <= B200.sm_count // 2
+    return (
+        static_n <= 0 or ceildiv(static_n, 128) <= B200.gpu_info().sm_count // 2
+    )
 
 
 def _swap_ab_serves(
@@ -2666,7 +2669,8 @@ def _swap_ab_serves(
     """
     return m <= token_tile or (
         m <= 64
-        and ceildiv(static_n, swap_bm) * ceildiv(m, token_tile) <= B200.sm_count
+        and ceildiv(static_n, swap_bm) * ceildiv(m, token_tile)
+        <= B200.gpu_info().sm_count
     )
 
 
@@ -2763,7 +2767,7 @@ def blockwise_scaled_fp8_with_epilogue[
         # and both M <= 128 branches keep the 128-wide pair.
         comptime static_N = c.static_shape[1]
         comptime n_tiles = ceildiv(static_N, 128) if static_N > 0 else 0
-        comptime wide_N = n_tiles >= B200.sm_count // 4
+        comptime wide_N = n_tiles >= B200.gpu_info().sm_count // 4
         comptime cluster_shape = (2, 1, 1)
         comptime pair_fits_wave = _pair_fits_wave(static_N)
         # 64 < M <= 128 (runtime branch below).
@@ -2785,7 +2789,7 @@ def blockwise_scaled_fp8_with_epilogue[
             cta_group=1,
             # One wave of tiles needs no cluster launch control.
             num_clc_pipeline_stages=0 if ceildiv(static_N, tiny_mma_n)
-            <= B200.sm_count else 2,
+            <= B200.gpu_info().sm_count else 2,
             gemm_kind=GEMMKind.BLOCK_SCALED_1D2D_FP8,
         ) if static_N > 0 else small_m_config
         # 128 < M <= 512: the previous N-width rule.
@@ -2829,7 +2833,7 @@ def blockwise_scaled_fp8_with_epilogue[
         comptime swap_m_max = 16
         comptime use_swap_ab = N_G == 128 and static_N > 0
         # 128 weight rows per CTA when 64-row tiles would take a second wave.
-        comptime swap_bm = 128 if static_N > 64 * B200.sm_count else 64
+        comptime swap_bm = 128 if static_N > 64 * B200.gpu_info().sm_count else 64
         comptime swap_config = MatmulConfig[
             a_type, b_type, c_type, transpose_b
         ](
@@ -2838,7 +2842,7 @@ def blockwise_scaled_fp8_with_epilogue[
             cta_group=1,
             k_group_size=swap_k_group,
             num_clc_pipeline_stages=0 if ceildiv(static_N, swap_bm)
-            <= B200.sm_count else 2,
+            <= B200.gpu_info().sm_count else 2,
             gemm_kind=GEMMKind.BLOCK_SCALED_1D2D_FP8,
         ) if use_swap_ab else tiny_m_config
         # Rows the 16-token tile cannot serve in one wave (`_swap_ab_serves`)

@@ -213,8 +213,8 @@ def block_scaled_mxfp8_kernel[
     var mma_mbar = tma_mbar.unsafe_offset(1)
 
     if thread_idx.x == 0:
-        tma_mbar[0].init()
-        mma_mbar[0].init()
+        tma_mbar[].init()
+        mma_mbar[].init()
 
     var tma_phase: UInt32 = 0
     var mma_phase: UInt32 = 0
@@ -231,7 +231,7 @@ def block_scaled_mxfp8_kernel[
     # tensor memory allocation
     barrier()
 
-    var tmem_addr = tmem_addr_ptr[0]
+    var tmem_addr = tmem_addr_ptr[]
 
     comptime SFA_NUM_COLS = BM // 32
     comptime SFB_NUM_COLS = BN // 32
@@ -276,16 +276,16 @@ def block_scaled_mxfp8_kernel[
 
     for k_iter in range(num_iters):
         if elect_one_thread:
-            tma_mbar[0].expect_bytes(Int32(expected_bytes))
+            tma_mbar[].expect_bytes(Int32(expected_bytes))
 
             a_tma_op.async_copy(
                 a_smem_tile,
-                tma_mbar[0],
+                tma_mbar[],
                 (k_iter * BK, block_idx.y * BM),
             )
             b_tma_op.async_copy(
                 b_smem_tile,
-                tma_mbar[0],
+                tma_mbar[],
                 (
                     k_iter * BK,
                     block_idx.x * BN,
@@ -296,7 +296,7 @@ def block_scaled_mxfp8_kernel[
             )
             a_scales_tma_op.async_copy_4d(
                 a_scales_smem_tile,
-                tma_mbar[0],
+                tma_mbar[],
                 (
                     0,
                     0,
@@ -306,7 +306,7 @@ def block_scaled_mxfp8_kernel[
             )
             b_scales_tma_op.async_copy_4d(
                 b_scales_smem_tile,
-                tma_mbar[0],
+                tma_mbar[],
                 (
                     0,
                     0,
@@ -315,7 +315,7 @@ def block_scaled_mxfp8_kernel[
                 ),
             )
 
-        tma_mbar[0].wait(tma_phase)
+        tma_mbar[].wait(tma_phase)
         tma_phase ^= 1
 
         if elect_one_thread:
@@ -426,7 +426,7 @@ def block_scaled_mxfp8_kernel[
 
             mma_arrive(mma_mbar)
 
-        mma_mbar[0].wait(mma_phase)
+        mma_mbar[].wait(mma_phase)
         mma_phase ^= 1
 
     c_frag = tcgen05_ld[

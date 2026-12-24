@@ -79,7 +79,7 @@ comptime POISON_HUGE = 0x7F7F
 comptime POISON_LARGE = 0x5F80
 comptime POISON_ZERO = 0x0000
 
-comptime SMEM_FILL_BYTES = B200.shared_memory_per_multiprocessor - 1024
+comptime SMEM_FILL_BYTES = B200.gpu_info().shared_memory_per_multiprocessor - 1024
 
 
 def padded_lut_cols(cols: Int) -> Int:
@@ -92,7 +92,7 @@ def _fill_smem_kernel(pattern: UInt16):
         UInt16, address_space=.shared, alignment=16, name="poison_smem"
     ]()
     for i in range(thread_idx.x, SMEM_FILL_BYTES // 2, block_dim.x):
-        smem[i] = pattern
+        smem.unsafe_offset(i)[] = pattern
 
 
 def poison_all_sms(pattern: Int, ctx: DeviceContext) raises:

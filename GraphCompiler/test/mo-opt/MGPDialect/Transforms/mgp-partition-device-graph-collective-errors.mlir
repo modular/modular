@@ -5,13 +5,13 @@
 // kernel on the producing device never exists in the consumer's region.
 
 mgp.model @dynamic_stable_crosses_devices device_graph devices [#M.device_ref<"gpu", 0>, #M.device_ref<"gpu", 1>]
-  init (%weights: !mgp.opaque<"weights_registry">, %gpu0: !mgp.device_context<<"gpu", 0>>, %gpu1: !mgp.device_context<<"gpu", 1>>) {
+  init (%weights: !mgp.weights_registry, %gpu0: !mgp.device_context<<"gpu", 0>>, %gpu1: !mgp.device_context<<"gpu", 1>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 2
   mef.output %ch0, %ctx, %weights, %gpu0, %gpu1
-      : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">,
+      : !mef.chain, !mgp.context, !mgp.weights_registry,
         !mgp.device_context<<"gpu", 0>>, !mgp.device_context<<"gpu", 1>>
-} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">,
+} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry,
            %gpu0: !mgp.device_context<<"gpu", 0>>, %gpu1: !mgp.device_context<<"gpu", 1>>,
            %in0: !mgp.tensor<?x3xf32, <"gpu", 0>>)
     -> (!mef.chain, !mgp.tensor<2x3xf32, <"gpu", 1>>) {
@@ -72,13 +72,13 @@ mgp.model @dynamic_stable_crosses_devices device_graph devices [#M.device_ref<"g
 // A device kernel that reads another device's result directly, with no stable
 // slot in between, cannot be placed: the value never exists in its region.
 mgp.model @device_reads_remote_without_slot device_graph devices [#M.device_ref<"gpu", 0>, #M.device_ref<"gpu", 1>]
-  init (%weights: !mgp.opaque<"weights_registry">, %gpu0: !mgp.device_context<<"gpu", 0>>, %gpu1: !mgp.device_context<<"gpu", 1>>) {
+  init (%weights: !mgp.weights_registry, %gpu0: !mgp.device_context<<"gpu", 0>>, %gpu1: !mgp.device_context<<"gpu", 1>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 2
   mef.output %ch0, %ctx, %weights, %gpu0, %gpu1
-      : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">,
+      : !mef.chain, !mgp.context, !mgp.weights_registry,
         !mgp.device_context<<"gpu", 0>>, !mgp.device_context<<"gpu", 1>>
-} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">,
+} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry,
            %gpu0: !mgp.device_context<<"gpu", 0>>, %gpu1: !mgp.device_context<<"gpu", 1>>,
            %in0: !mgp.tensor<2x3xf32, <"gpu", 0>>)
     -> (!mef.chain, !mgp.tensor<2x3xf32, <"gpu", 1>>) {

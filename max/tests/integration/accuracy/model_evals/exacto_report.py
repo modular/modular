@@ -35,13 +35,18 @@ from __future__ import annotations
 import argparse
 import collections
 import dataclasses
+import hashlib
+import importlib.metadata
 import json
 import os
 import statistics
+from collections.abc import Sequence
 from typing import Any
 
 #: Datasets this module can normalize.
-DATASETS = ("gpqa_diamond", "taubench_airline", "vgi_bench")
+#: tau3_banking is tau2 output too: Sierra's banking_knowledge domain, which
+#: tau3_banking_report.py scores but writes no rows for.
+DATASETS = ("gpqa_diamond", "taubench_airline", "tau3_banking", "vgi_bench")
 
 #: Share of questions that may share one correct-answer letter before the score
 #: stops measuring knowledge. Four options, so chance is 0.25; anything past
@@ -291,8 +296,10 @@ def parse_openbench_log(
 #: chance — an API or harness failure, not the agent losing. ``max_steps`` is
 #: deliberately absent: an agent that loops until the step cap has genuinely
 #: failed the task, and OpenRouter scores that 0 rather than discarding it.
+#: ``infrastructure_error`` is tau3's simulation that tau2 gave up on; airline
+#: never ends that way.
 TAU2_ERROR_TERMINATIONS = frozenset(
-    {"too_many_errors", "agent_error", "user_error"}
+    {"too_many_errors", "agent_error", "user_error", "infrastructure_error"}
 )
 
 
@@ -438,6 +445,12 @@ def _agent_turns(turns: list[dict[str, Any]]) -> AgentTurns:
     )
 
 
+def _task_index(task_id: str) -> int | None:
+    """Returns the number in a tau2 task id, ``7`` or ``task_007``."""
+    digits = task_id.removeprefix("task_")
+    return int(digits) if digits.isdigit() else None
+
+
 def parse_tau2_log(
     log: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -494,9 +507,9 @@ def parse_tau2_log(
         task_id = str(sim.get("task_id"))
         rows.append(
             {
-                # Airline task ids number the domain's tasks from 0; a split
-                # runs them in its own order.
-                "prompt_index": int(task_id) if task_id.isdigit() else None,
+                # Airline task ids number the domain's tasks from 0, and
+                # banking's are task_<n>; a split runs them in its own order.
+                "prompt_index": _task_index(task_id),
                 "repeat_index": sim.get("trial"),
                 "task_id": sim.get("task_id"),
                 "trial": sim.get("trial"),
@@ -629,7 +642,9 @@ def format_score_line(dataset: str, summary: dict[str, Any]) -> str:
 # documents. Key names are kept identical so downstream consumers (the workflow
 # job summary, collect_scores) cannot tell the difference.
 
-#: Mirrors ``eval_common.MAX_ERROR_RATE``.
+#: The error budget when ``EVAL_MAX_ERROR_RATE`` is unset. This eval runs its
+#: own harness, with its own error rules, so it keeps a looser default than
+#: eval_common's 0.
 DEFAULT_MAX_ERROR_RATE = 0.10
 
 
@@ -798,8 +813,9 @@ def _enforce_error_budget(summary: dict[str, Any]) -> None:
     """Exits nonzero when too many samples errored to trust the score.
 
     Mirrors :func:`eval_common.enforce_error_budget`, including the
-    ``EVAL_MAX_ERROR_RATE`` override, so an endpoint that rejects most requests
-    cannot report a passing-looking 0.0.
+    ``EVAL_MAX_ERROR_RATE`` override (0 fails on one error, 1 turns the check
+    off), so an endpoint that rejects most requests cannot report a
+    passing-looking 0.0.
 
     Requests the server rejected are held to the same budget. They score 0 in
     the accuracy, as the harness scores them, so they never reach ``errors``;
@@ -812,8 +828,10 @@ def _enforce_error_budget(summary: dict[str, Any]) -> None:
     budget = float(
         os.environ.get("EVAL_MAX_ERROR_RATE") or DEFAULT_MAX_ERROR_RATE
     )
-    if budget <= 0:
-        return
+    if not 0 <= budget <= 1:
+        raise ValueError(
+            f"EVAL_MAX_ERROR_RATE must be between 0 and 1, not {budget}."
+        )
     errors = summary.get("errors")
     if isinstance(errors, int) and errors / total > budget:
         print(
@@ -882,6 +900,33 @@ def merge_endpoint_meta(
     """
     summary["endpoint"] = meta or {}
     return summary
+
+
+def harness_provenance(
+    lock_path: str | None, packages: Sequence[str]
+) -> dict[str, Any]:
+    """Returns the harness lock's hash and the installed package versions.
+
+    A harness's packages are part of what its score measures, so scores
+    compare only across runs with the same lock. The report runs in the
+    harness venv, so the versions are the ones the harness used. A package
+    that isn't installed is recorded as None.
+    """
+    provenance: dict[str, Any] = {}
+    if lock_path:
+        with open(lock_path, "rb") as f:
+            provenance["harness_lock_sha256"] = hashlib.sha256(
+                f.read()
+            ).hexdigest()
+    if packages:
+        versions: dict[str, str | None] = {}
+        for name in packages:
+            try:
+                versions[name] = importlib.metadata.version(name)
+            except importlib.metadata.PackageNotFoundError:
+                versions[name] = None
+        provenance["harness_packages"] = versions
+    return provenance
 
 
 def _enforce_stop_ratio(summary: dict[str, Any]) -> None:
@@ -971,6 +1016,15 @@ def main(argv: list[str] | None = None) -> None:
         help="JSON file describing what served the model, recorded verbatim.",
     )
     parser.add_argument(
+        "--harness-lock",
+        help="The lock the harness venv was built from; its hash is recorded.",
+    )
+    parser.add_argument(
+        "--harness-packages",
+        default="",
+        help="Comma-separated packages whose installed versions are recorded.",
+    )
+    parser.add_argument(
         "--reasoning-passback",
         choices=["on", "off"],
         help=(
@@ -998,6 +1052,12 @@ def main(argv: list[str] | None = None) -> None:
         summary["full_task_count"] = args.full_task_count
     if args.reasoning_passback:
         summary["reasoning_passback"] = args.reasoning_passback == "on"
+    summary.update(
+        harness_provenance(
+            args.harness_lock,
+            [p for p in args.harness_packages.split(",") if p],
+        )
+    )
     write_outputs(
         args.out_dir,
         args.dataset,

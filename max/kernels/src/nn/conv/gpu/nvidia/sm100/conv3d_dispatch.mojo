@@ -175,7 +175,7 @@ def dispatch_conv3d_sm100[
     ), "a store epilogue excludes the compute epilogue"
 
     comptime if (
-        not (ctx.default_device_info == B200)
+        not (ctx.default_device_info == B200.gpu_info())
         or input_type != output_type
         or filter_type != input_type
         or not filter.shape_known

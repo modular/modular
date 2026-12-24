@@ -28,7 +28,7 @@ from max.graph import (
     ops,
 )
 from max.nn.kv_cache import KVCacheParams, PagedCacheValues
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import ReturnHiddenStates, ReturnLogits
 from max.tree import Tree
 
 from ..embedding import Embedding
@@ -399,7 +399,7 @@ def logits_postprocess(
         The named outputs; see :func:`logits_outputs`.
     """
     last_h = ops.gather(h, input_row_offsets[1:] - 1, axis=0)
-    last_logits = ops.cast(lm_head(norm(last_h)), DType.float32)
+    last_logits = lm_head(norm(last_h))
     logits = None
     offsets = None
 
@@ -417,7 +417,7 @@ def logits_postprocess(
         )
         last_indices = ops.reshape(offsets, shape=(-1,))
         last_tokens = ops.gather(h, last_indices, axis=0)
-        logits = ops.cast(lm_head(norm(last_tokens)), DType.float32)
+        logits = lm_head(norm(last_tokens))
         offsets = ops.range(
             0,
             TensorValue(last_indices.shape[0]) + return_n_logits[0],
@@ -427,13 +427,14 @@ def logits_postprocess(
             dtype=DType.int64,
         )
     elif return_logits == ReturnLogits.ALL:
-        logits = ops.cast(lm_head(norm(h)), DType.float32)
+        logits = lm_head(norm(h))
         offsets = input_row_offsets
 
     if logits_scaling != 1.0:
-        last_logits = last_logits / logits_scaling
+        # Scaling runs in float32; unscaled logits keep the head's dtype.
+        last_logits = ops.cast(last_logits, DType.float32) / logits_scaling
         if logits is not None:
-            logits = logits / logits_scaling
+            logits = ops.cast(logits, DType.float32) / logits_scaling
 
     return logits_outputs(
         last_logits,

@@ -109,11 +109,9 @@ from nn.gemv_partial_norm import gemv_and_partial_norm
 from extensibility import (
     Fused,
     Input,
-    InputTensor,
     Loadable,
     LoadAccess,
     Output,
-    OutputTensor,
     Storable,
     StoreAccess,
     Tensor,
@@ -122,12 +120,8 @@ from extensibility import (
     UnsafeFusedView,
 )
 from extensibility import (
-    _FusedComputeOutputTensor,
     _LegacyComputable,
     _LegacyComputeOutput,
-)
-from extensibility import (
-    _FusedInputTensor as FusedInputTensor,
 )
 from std.logger import Logger
 
@@ -281,7 +275,9 @@ struct MatmulCPU:
 
         # The epilogue closure copies its capture into the kernel's loops, so
         # refine the output to the register-passable value it arrives as.
-        comptime assert conforms_to(type_of(c), TrivialRegisterPassable)
+        comptime assert conforms_to(
+            type_of(c), Deinitable & ImplicitlyCopyable & RegisterPassable
+        )
 
         @inline(.always)
         def epilogue_fn[
@@ -315,12 +311,14 @@ struct MatmulCPU:
         # buffer is memory planned instead of allocated on every call.
         var c_layout = row_major(c.shape().tuple())
         var c_ptr = MutPointer[
-            Scalar[dtype], MutUntrackedOrigin
+            Scalar[dtype], MutUnsafeUntrackedOrigin
         ].unsafe_dangling()
         var c_buf = Optional[DeviceBuffer[dtype]]()
         comptime if get_accum_type[dtype]() == dtype:
             var buf = ctx.enqueue_create_buffer[dtype](c_layout.product())
-            c_ptr = buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+            c_ptr = buf.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ]()
             c_buf = buf^
         matmul[
             transpose_a=False,
@@ -364,7 +362,13 @@ struct MatmulCPU:
         )
 
 
-@extensibility.register("mo.matmul", extensibility.ACCELERATOR)
+# Names the GPU APIs rather than using `ACCELERATOR`, which also matches
+# accelerators that register their own `mo.matmul` kernels. The predicate
+# has no negation, so the three GPU APIs are spelled out.
+@extensibility.register(
+    "mo.matmul",
+    extensibility.CUDA | extensibility.HIP | extensibility.METAL,
+)
 struct MatmulGPU:
     """Registers the `mo.matmul` graph op for GPU devices.
 
@@ -461,7 +465,7 @@ struct MatmulGPU:
             # dereferences. Replace the null tile with the output layout once
             # the store-epilogue matmul takes one.
             var c_ptr: Optional[
-                MutPointer[Scalar[dtype], MutUntrackedOrigin]
+                MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]
             ] = None
             matmul[
                 transpose_a=False,
@@ -566,7 +570,9 @@ struct BatchMatmulCPU:
 
         # The epilogue closure copies its capture into the kernel's loops, so
         # refine the output to the register-passable value it arrives as.
-        comptime assert conforms_to(type_of(c), TrivialRegisterPassable)
+        comptime assert conforms_to(
+            type_of(c), Deinitable & ImplicitlyCopyable & RegisterPassable
+        )
 
         @inline(.always)
         def epilogue_fn[
@@ -589,12 +595,14 @@ struct BatchMatmulCPU:
         # every call.
         var c_layout = row_major(c.shape().tuple())
         var c_ptr = MutPointer[
-            Scalar[dtype], MutUntrackedOrigin
+            Scalar[dtype], MutUnsafeUntrackedOrigin
         ].unsafe_dangling()
         var c_buf = Optional[DeviceBuffer[dtype]]()
         comptime if get_accum_type[dtype]() == dtype:
             var buf = ctx.enqueue_create_buffer[dtype](c_layout.product())
-            c_ptr = buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+            c_ptr = buf.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ]()
             c_buf = buf^
         batched_matmul[transpose_a=False, transpose_b=transpose_b](
             TileTensor(c_ptr, c_layout),
@@ -665,7 +673,7 @@ struct BatchMatmulGPU:
         # matmul never writes `c` under a store epilogue; the one path that
         # needs the product materialized stages it in its own scratch.
         var c_ptr = MutPointer[
-            Scalar[dtype], MutUntrackedOrigin
+            Scalar[dtype], MutUnsafeUntrackedOrigin
         ].unsafe_dangling()
         batched_matmul[transpose_a=False, transpose_b=transpose_b](
             TileTensor(c_ptr, row_major(c.shape().tuple())),
@@ -714,10 +722,7 @@ def batch_matmul_shape(
     )
 
 
-@extensibility.register(
-    "mo.composite.matmul_add",
-    extensibility.CUDA & extensibility.arch("sm_100a"),
-)
+@extensibility.register("mo.composite.matmul_add", extensibility.SM10X_NO_B300)
 struct FusedMatmulAdd:
     """Registers the `mo.composite.matmul_add` graph op with the graph compiler.
     """
@@ -934,7 +939,7 @@ struct Struct_grouped_matmul_ragged:
             # The grouped matmul accepts a dangling output when an epilogue
             # owns every store, as the LoRA grouped matmuls rely on.
             var c_ptr: Optional[
-                MutPointer[Scalar[dtype], MutUntrackedOrigin]
+                MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]
             ] = None
             grouped_matmul[has_epilogue_fn=True](
                 TileTensor(c_ptr._unsafe_nullable(), row_major(c.shape())),
@@ -1334,7 +1339,8 @@ struct Struct_grouped_matmul_swiglu_nvfp4:
             a_row_scales: Per-row input scales of shape (total_tokens,),
                 multiplied into each row with its expert scale before the
                 SwiGLU. Unread unless `has_a_row_scales`.
-            c_input_scales: Per-expert SiLU input scale (= 1/output_inv_scale).
+            c_input_scales: Per-expert SiLU input scale (= 1/output_inv_scale),
+                read at the expert id of each group, shape (num_experts,).
             estimated_total_m: The estimated total number of tokens.
             num_active_experts: The number of active experts.
             context: The device context pointer.
@@ -2115,7 +2121,7 @@ struct Struct_matmul_dynamic_block_scaled:
             # `c`'s shape, over a null pointer; `block_scaled_matmul` stages
             # its vendor fallback through scratch when `c` is null.
             var c_ptr: Optional[
-                MutPointer[Scalar[c_type], MutUntrackedOrigin]
+                MutPointer[Scalar[c_type], MutUnsafeUntrackedOrigin]
             ] = None
             block_scaled_matmul[
                 SF_VECTOR_SIZE=SF_VECTOR_SIZE,
@@ -3111,8 +3117,7 @@ struct MatmulSwiGLUBias:
 
 
 @extensibility.register(
-    "mo.composite.matmul_swiglu",
-    extensibility.CUDA & extensibility.arch("sm_100a"),
+    "mo.composite.matmul_swiglu", extensibility.SM10X_NO_B300
 )
 struct CompositeMatmulSwiGLU:
     @staticmethod
@@ -3126,8 +3131,7 @@ struct CompositeMatmulSwiGLU:
 
 
 @extensibility.register(
-    "mo.composite.matmul_swiglu_bias",
-    extensibility.CUDA & extensibility.arch("sm_100a"),
+    "mo.composite.matmul_swiglu_bias", extensibility.SM10X_NO_B300
 )
 struct CompositeMatmulSwiGLUBias:
     @staticmethod
@@ -3350,7 +3354,15 @@ struct Struct_router_gate_mixed_gemv:
         # window: a caller whose chain still reduces with the fp32 GEMV further
         # up gets the same bits either way, but a caller whose chain crosses to
         # the TF32 tile GEMM at 64 pins the window there to stay bit-identical.
-        comptime window = min(max_m, 64 if context.target.is_amd_gpu() else 128)
+        # A positive `precise_max_m` widens it for an fp32 weight: the fused
+        # GEMV is the same IEEE-fp32 split-K product the precise matmul route
+        # runs, bit for bit, and it reads the weight once per row block where
+        # that route also pays the activation widening launch.
+        comptime precise_window = precise_max_m if b_type == .float32 else 0
+        comptime window = max(
+            min(max_m, 64 if context.target.is_amd_gpu() else 128),
+            precise_window,
+        )
         if router_gate_use_mixed_gemv(M, window):
             # Tiny-M decode: fused mixed bf16-A GEMV against the fp32 or
             # bf16 weight, one launch.
@@ -3567,7 +3579,7 @@ struct Struct_mixed_gemv_epilogue:
         # GEMV's PDL peel and bounds guards are chosen from.
         var c_tt = TileTensor(
             MutPointer[
-                Scalar[DType.float32], MutUntrackedOrigin
+                Scalar[DType.float32], MutUnsafeUntrackedOrigin
             ].unsafe_dangling(),
             row_major(M, Idx[N]),
         )

@@ -16,15 +16,10 @@ from std.builtin.device_passable import DevicePassable
 from std.collections import OptionalReg
 from std.collections.string.string_span import _get_kgen_string
 from std.builtin.rebind import downcast
+from std.pathlib import Path
 from std.reflection import SourceLocation
 from std.utils.coord import Coord
 from std._gpu import lane_id
-from std._gpu.host.info import (
-    no_gpu,
-    TargetAccelerator,
-    TargetAcceleratorCollection,
-    TargetAcceleratorType,
-)
 from std._plugin.selector import Plugin
 from std.sys.info import CompilationTarget, _accelerator_arch
 
@@ -41,11 +36,14 @@ from max.gpu.host import (
 )
 
 from max.gpu.host._launch_args import DeviceFunctionWrapper, _IdentityWrapper
-from max.gpu.host.info import get_gpu_info
+from max.gpu.host.compile import _compile_code
+from ._dumper import _dump_llvm, _no_dump_code, _write_dump
+from max.gpu.host.info import default_accelerator
 from max.gpu.memory.memory import (
     _AsyncCopyGroupPluginHookFnType,
     _AsyncCopyWaitGroupPluginHookFnType,
 )
+from max.gpu.primitives.grid_controls import _GridDependencyPluginHookFnType
 from max.gpu.primitives.warp import _FULL_MASK
 from max.gpu.sync.sync import (
     _BarrierPluginHookFnType,
@@ -58,7 +56,7 @@ from max._driver.max_license.hal.kernel_args import (
 )
 from max._driver.max_license.hal.plugins import FunctionHandle
 from max._driver.max_license.hal.queue import Queue
-from max._driver.max_license.hal.status import STATUS_INVALID_ARG, HALError
+from max._driver.max_license.hal.status import HALError
 from max._driver.max_license.hal.execution_config.cpu_execution_config import (
     CPUExecutionConfiguration,
 )
@@ -132,6 +130,70 @@ trait MaxPluginHooks:
         raise Error("closure kernels are not supported on this target")
 
     # ===-------------------------------------------------------------------===#
+    # Kernel Dump Hooks
+    # ===-------------------------------------------------------------------===#
+
+    comptime dump_form_names: StaticString = "asm,llvm"
+    """The kernel dump forms this target has, as a comma-separated list.
+
+    It names the shared forms the target has, out of `asm`, `vendor_ir` and
+    `llvm`, and the plugin's own forms as `<plugin>.<name>`, where `<plugin>`
+    is the `name` of its `MaxPlugin`. Of the forms `DUMP_ACCEL_FORMS` selects,
+    a dump writes the ones this list names and skips the rest. A form with
+    this plugin's prefix that the list doesn't name fails the build, and so
+    does a listed form that `dump_form` has no code for.
+    """
+
+    @staticmethod
+    def dump_form[
+        func_type: TrivialRegisterPassable,
+        //,
+        func: func_type,
+        *,
+        form: StaticString,
+        target: CompilationTarget,
+        compile_options: StaticString,
+        link_options: StaticString,
+    ](stem: Optional[Path]) raises:
+        """Dumps one form of `func`, one that `dump_form_names` lists.
+
+        By default, `asm` writes what the compiler emits as assembly to
+        `<stem>.s`, unchanged, such as SPIR-V assembly on OpenCL targets, and
+        `llvm` writes the optimized LLVM IR to `<stem>.ll`.
+
+        Parameters:
+            func_type: The type of `func` (inferred).
+            func: The function to dump, as a launch compiles it.
+            form: The form to dump.
+            target: The target `func` is compiled for.
+            compile_options: The compile options `func` is compiled with.
+            link_options: The link options `func` is compiled with.
+
+        Args:
+            stem: The path to write the form to, with its file extension
+                appended; with none, the form prints.
+
+        Raises:
+            If the dump can't be written.
+        """
+        comptime if form == "asm":
+            var asm = _compile_code[
+                func,
+                target=target,
+                compile_options=compile_options,
+                link_options=link_options,
+            ]().asm
+            _write_dump(asm, stem, ".s")
+        else:
+            comptime assert form == "llvm", _no_dump_code(form)
+            _dump_llvm[
+                func,
+                target=target,
+                compile_options=compile_options,
+                link_options=link_options,
+            ](stem)
+
+    # ===-------------------------------------------------------------------===#
     # Kernel Launch Hooks
     # ===-------------------------------------------------------------------===#
 
@@ -192,9 +254,11 @@ trait MaxPluginHooks:
         `execution_config` describes.
 
         A plugin that launches typed kernels implements this for its own
-        launch ABI, and decides which grid and block dimensions are valid. The
-        default fails to compile, so a plugin that doesn't launch typed
-        kernels needs no implementation.
+        launch ABI. The default fails to compile, so a plugin that doesn't
+        launch typed kernels needs no implementation. `execution_config` comes
+        from `_normalize_config`, whose conversion has already rejected grid
+        and block dimensions outside `[1, Int32.max]`, so `enqueue` need not
+        check them again.
 
         The caller keeps the packed arguments alive until `enqueue` returns.
 
@@ -209,8 +273,7 @@ trait MaxPluginHooks:
             execution_config: How to launch it.
 
         Raises:
-            If a grid or block dimension is out of range, or the launch
-            fails.
+            If the launch fails.
         """
         comptime assert (
             False
@@ -227,7 +290,7 @@ trait MaxPluginHooks:
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim],
+        cluster_dim: Optional[Dim],
         shared_mem_bytes: OptionalReg[Int],
         var attributes: List[LaunchAttribute],
         var constant_memory: List[ConstantMemoryMapping],
@@ -251,13 +314,16 @@ trait MaxPluginHooks:
             constant_memory: Constant memory mappings.
             location: Source location of the launch.
 
-        Only invoked when `_handles_enqueue_function` is `True`; the default
-        is never called and is a no-op.
+        Only invoked when `_handles_enqueue_function` is `True`. The default
+        fails to compile, so a plugin that sets the flag overrides this.
 
         Raises:
             If the launch fails.
         """
-        pass
+        comptime assert False, (
+            "this plugin's `MaxPluginHooks` doesn't implement"
+            " `enqueue_function_fn`"
+        )
 
     comptime _handles_enqueue_function: Bool = False
     """Whether this plugin overrides launching a compiled `DeviceFunction`."""
@@ -374,6 +440,32 @@ trait MaxPluginHooks:
 
     Args:
         mask: The lanes taking part; a target without lane masks ignores it.
+    """
+
+    # ===-------------------------------------------------------------------===#
+    # Device: Programmatic Dependent Launch Hooks
+    # ===-------------------------------------------------------------------===#
+
+    comptime launch_dependent_grids_fn: OptionalReg[
+        _GridDependencyPluginHookFnType
+    ] = None
+    """Lowers `launch_dependent_grids()`, which lets the grids launched
+    behind this one with programmatic dependent launch (PDL) start.
+
+    A target without PDL leaves this and `wait_on_dependent_grids_fn`
+    `None`. Both calls then compile to nothing, and `pdl_launch_config()`
+    launches without the PDL attribute. A target sets both or neither: with
+    one of them `None`, the target is taken to have no PDL. A target that
+    sets them accepts a `GridBlockAttributeLaunchConfig` that carries the
+    PDL launch attribute.
+    """
+
+    comptime wait_on_dependent_grids_fn: OptionalReg[
+        _GridDependencyPluginHookFnType
+    ] = None
+    """Lowers `wait_on_dependent_grids()`, which blocks until the grids this
+    one was launched behind have completed and their memory is visible; see
+    `launch_dependent_grids_fn`.
     """
 
     # ===-------------------------------------------------------------------===#
@@ -734,53 +826,4 @@ def _accelerator_warp_size() -> Int:
     comptime if _accelerator_arch() == "":
         return 0
     else:
-        return get_gpu_info().warp_size
-
-
-struct DefaultTargets(TargetAcceleratorCollection):
-    """Holds the placeholder target that stands for "no accelerator".
-
-    `default_accelerator()` still has to resolve when no
-    `--target-accelerator` is given, so this collection maps the empty
-    architecture to `no_gpu`. It stays first in `TARGETS`.
-    """
-
-    comptime vendor_name: String = "<none>"
-
-    # TODO(MSTDL-3241): Refactor to avoid needing this dummy value.
-    comptime RAW_TARGETS = TypeList.Of[
-        Trait=TargetAcceleratorType,
-        TargetAccelerator[
-            no_gpu, CompilationTarget._unknown()
-        ]._with_cli_values[[""]],
-    ]().values
-
-    @staticmethod
-    def normalize_target_arch(target_arch0: StaticString) -> String:
-        return String(target_arch0)
-
-    @staticmethod
-    def supported_archs_message() -> String:
-        # The placeholder isn't a supported architecture, so the
-        # unsupported-arch error doesn't list it.
-        return ""
-
-
-def _check_dims_in_range(dim: Dim, name: StaticString) raises HALError:
-    # Drivers take launch dims as 32-bit values, so a larger one would be
-    # truncated.
-    _check_dim_in_range(dim.x(), name, "x")
-    _check_dim_in_range(dim.y(), name, "y")
-    _check_dim_in_range(dim.z(), name, "z")
-
-
-def _check_dim_in_range(
-    value: Int, name: StaticString, axis: StaticString
-) raises HALError:
-    if value <= 0 or value > Int(Int32.max):
-        raise HALError(
-            STATUS_INVALID_ARG,
-            message=String(
-                name, ".", axis, " must be in [1, Int32.max], but it is ", value
-            ),
-        )
+        return default_accelerator().gpu_info().warp_size

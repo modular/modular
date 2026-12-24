@@ -508,21 +508,29 @@ def _pack_block_Q4_K[
         var q_mins_row_0_ptr = q_mins_ptr.unsafe_offset(g * block_n)
         var q_mins_row_1_ptr = q_mins_row_0_ptr.unsafe_offset(block_n)
         for n in range(block_n):
-            var q_mins_row_0_val = q_mins_row_0_ptr[n]
-            var q_mins_row_1_val = q_mins_row_1_ptr[n]
+            var q_mins_row_0_val = q_mins_row_0_ptr.unsafe_offset(n)[]
+            var q_mins_row_1_val = q_mins_row_1_ptr.unsafe_offset(n)[]
 
             comptime if CompilationTarget.has_sse4():
                 var reorder_idx = g * block_n + n * 2
-                q_mins_reorder_buf[reorder_idx + 0] = q_mins_row_0_val
-                q_mins_reorder_buf[reorder_idx + 1] = q_mins_row_1_val
+                q_mins_reorder_buf.unsafe_offset(
+                    reorder_idx + 0
+                )[] = q_mins_row_0_val
+                q_mins_reorder_buf.unsafe_offset(
+                    reorder_idx + 1
+                )[] = q_mins_row_1_val
             elif CompilationTarget.has_neon():
                 comptime split_width = simd_width_of[DType.int32]()
                 var n_idx_hi, n_idx_lo = divmod(n, split_width)
                 var reorder_idx = (
                     g * block_n + n_idx_hi * split_width * 2 + n_idx_lo
                 )
-                q_mins_reorder_buf[reorder_idx + 0] = q_mins_row_0_val
-                q_mins_reorder_buf[reorder_idx + split_width] = q_mins_row_1_val
+                q_mins_reorder_buf.unsafe_offset(
+                    reorder_idx + 0
+                )[] = q_mins_row_0_val
+                q_mins_reorder_buf.unsafe_offset(
+                    reorder_idx + split_width
+                )[] = q_mins_row_1_val
             else:
                 comptime assert False, "unsupported architecture"
 
@@ -941,7 +949,7 @@ def _apply_a_scales[
 
     else:
         comptime for row in range(tile_m):
-            var a_scale = a_scales_ptr[row]
+            var a_scale = a_scales_ptr.unsafe_offset(row)[]
 
             comptime for col in range(tile_n):
                 c_float[row, col] *= a_scale

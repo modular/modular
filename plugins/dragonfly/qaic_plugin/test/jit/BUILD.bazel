@@ -1,0 +1,92 @@
+load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
+load(
+    "//plugins/dragonfly/bazel:mojo_dragonfly_test.bzl",
+    "mojo_dragonfly_compile_suite",
+    "mojo_dragonfly_compile_test",
+    "mojo_dragonfly_test",
+)
+
+package(default_visibility = ["//visibility:private"])
+
+# Tests that drive the device entirely through the QAIC JIT host API
+# (`qaic_max.host.qaic`) — command buffers, JIT buffers and
+# `qaic_execute_jit_function` — rather than `DeviceContext.enqueue_function`.
+# They are all single-device; the multi-device QCCL, TP and qshmem tests layer
+# other APIs on top of the JIT path and stay in the parent package.
+
+# Manual only tests
+_MANUAL_TESTS = [
+    # Exploratory characterization of sub-tile / unaligned crouton shapes.
+    # Print-heavy; run by hand rather than under `//...`. The presubmit
+    # `test_tile_crouton_packing_device` covers the same converter paths.
+    "test_qaic_crouton_padding.mojo",
+    # Concurrency characterization (topology, DMA/compute overlap, multi-NSP
+    # scaling). Perf-timing + print-heavy; run by hand, not under `//...`.
+    "test_qaic_npu_concurrency.mojo",
+    # Measures the VTCM zeroing cost that DEV_TCM + RESIDENT_KEEP persistence
+    # avoids. Timing + print-heavy; run by hand, not under `//...`.
+    "test_qaic_vtcm_persistence_perf.mojo",
+    # Failing after 1.23.0.26 SDK update, only on CI
+    "test_qaic_crouton_roundtrip.mojo",
+]
+
+# Every test here drives the JIT host API, which only legacy DC serves.
+_LEGACY_HOST_API_TESTS = glob(["*.mojo"])
+
+# All test sources, shared by the run-tests loop and the compile-only loop
+# below.
+_ALL_TESTS = glob(["*.mojo"])
+
+_DEPS = [
+    "//max:layout",
+    "//max:max_mojo",
+    "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    "//plugins/dragonfly/qaic_plugin/test:common",
+    "//plugins/dragonfly/qaic_plugin/test/qaic_test_utils",
+]
+
+[
+    mojo_dragonfly_test(
+        name = src + ".test",
+        srcs = [src],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+        legacy_only = src in _LEGACY_HOST_API_TESTS,
+        tags = (["manual"] if src in _MANUAL_TESTS else []),
+        deps = _DEPS,
+    )
+    for src in _ALL_TESTS
+]
+
+test_suite(
+    name = "suite",
+    visibility = ["//visibility:public"],
+)
+
+# Compile-only smoke coverage: builds every test, never runs it. The accelerator
+# follows the active config: aic100 (`--config=local-ai100`) or aic200
+# (`--config=local-ai200`).
+
+[
+    mojo_dragonfly_compile_test(
+        name = src + ".compile",
+        srcs = [src],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+        legacy_only = src in _LEGACY_HOST_API_TESTS,
+        deps = _DEPS,
+    )
+    for src in _ALL_TESTS
+]
+
+mojo_dragonfly_compile_suite(
+    name = "compile",
+    legacy_only_targets = [
+        src + ".compile"
+        for src in _LEGACY_HOST_API_TESTS
+    ],
+    targets = [
+        src + ".compile"
+        for src in _ALL_TESTS
+        if src not in _LEGACY_HOST_API_TESTS
+    ],
+    visibility = ["//visibility:public"],
+)

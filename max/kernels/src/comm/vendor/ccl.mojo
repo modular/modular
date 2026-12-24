@@ -39,7 +39,7 @@ from max.gpu.primitives.grid_controls import PDLLevel
 from std.memory import alloc
 from std.utils.coord import Coord
 
-comptime ncclComm_t = Optional[Pointer[NoneType, MutUntrackedOrigin]]
+comptime ncclComm_t = Optional[Pointer[NoneType, MutUnsafeUntrackedOrigin]]
 
 
 @fieldwise_init
@@ -276,7 +276,7 @@ def _ccl_broadcast(
 @inline(.always)
 def _ccl_stream_ptr(
     ctx: DeviceContext,
-) raises -> Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]:
+) raises -> Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]]:
     comptime if ctx.target.is_amd_gpu():
         return unsafe_cast[Type=NoneType](HIP(ctx.stream()))
     else:
@@ -336,9 +336,7 @@ def _get_global_comms(ngpus: Int) raises -> Communicators:
     for i in range(ngpus):
         devlist[i] = Int32(i)
 
-    _check_ccl_ok(
-        ncclCommInitAll(comms.unsafe_ptr(), ngpus, devlist.unsafe_ptr())
-    )
+    _check_ccl_ok(ncclCommInitAll(comms.ptr(), ngpus, devlist.ptr()))
 
     var c = Communicators(ngpus=ngpus, comms=comms.copy())
 

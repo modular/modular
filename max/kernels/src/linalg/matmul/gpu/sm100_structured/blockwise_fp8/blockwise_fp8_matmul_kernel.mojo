@@ -129,11 +129,11 @@ struct SwapOutput[c_type: DType](DevicePassable, TrivialRegisterPassable):
 
     comptime device_type: AnyType = Self
 
-    var ptr: MutPointer[Scalar[Self.c_type], MutUntrackedOrigin]
+    var ptr: MutPointer[Scalar[Self.c_type], MutUnsafeUntrackedOrigin]
 
     @inline(.always)
     def __init__(
-        out self, ptr: MutPointer[Scalar[Self.c_type], MutUntrackedOrigin]
+        out self, ptr: MutPointer[Scalar[Self.c_type], MutUnsafeUntrackedOrigin]
     ):
         self.ptr = ptr
 
@@ -687,7 +687,7 @@ struct BlackwellBlockwiseFP8MatmulKernel[
         if elect_one_sync():
             comptime if weights:
                 if elect_one_cta:
-                    barrier[0].expect_bytes(Int32(Self.input_expected_bytes))
+                    barrier[].expect_bytes(Int32(Self.input_expected_bytes))
 
             comptime for jj in range(Self.config.k_group_size):
                 var k_tile = iter_idx * Self.config.k_group_size + jj
@@ -708,7 +708,7 @@ struct BlackwellBlockwiseFP8MatmulKernel[
                     )
                     a_loader.load(
                         a_peer_tile,
-                        barrier[0],
+                        barrier[],
                         k_tile * Self.BK,
                         a_gmem_m_coord,
                     )
@@ -721,7 +721,7 @@ struct BlackwellBlockwiseFP8MatmulKernel[
                     )
                     b_loader.load(
                         b_peer_tile,
-                        barrier[0],
+                        barrier[],
                         k_tile * Self.BK,
                         b_gmem_n_coord,
                     )
@@ -730,7 +730,7 @@ struct BlackwellBlockwiseFP8MatmulKernel[
                 comptime if activations:
                     a_scales_loader.load(
                         a_scales_tile,
-                        barrier[0],
+                        barrier[],
                         work_tile_coord[1]
                         * Self.MMA_N if Self.swap_ab else work_tile_coord[0]
                         * Self.BM,
@@ -1091,7 +1091,7 @@ struct BlackwellBlockwiseFP8MatmulKernel[
             # their activations after it. The MMA and epilogue warps only
             # consume what this warp loads, so they need no wait.
             # Moka component (`-D AHEAD=1`):
-            # Kernels/test/gpu/Moka/kernels/matmul/blockwise_fp8_swap_csk_plan.mojo
+            # Kernels/moka/kernels/moka_matmul/blockwise_fp8_swap_csk_plan.mojo
             comptime weights_ahead = (
                 Self.swap_ab and Self.pdl_level > PDLLevel.OFF
             )

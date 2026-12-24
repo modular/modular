@@ -21,7 +21,7 @@
 # Build at O3 (default) where step_b is inlined into main.
 # RUN: %mojo-build --sanitize address %s -o %t
 # RUN: export ASAN_OPTIONS=abort_on_error=1
-# RUN: not not %t 2>&1 | FileCheck %s
+# RUN: not --crash %t 2>&1 | FileCheck %s
 
 from std.memory import alloc
 from std.sys import argv
@@ -36,9 +36,9 @@ from std.sys import argv
 
 def step_b(n: Int):
     var p = alloc[Int]({length = 1}).unsafe_leak()
-    p[unsafe_offset=n] = 42  # OOB write — ASAN reports this.
+    p.unsafe_offset(n)[] = 42  # OOB write — ASAN reports this.
     print(
-        p[unsafe_offset=0]
+        p.unsafe_offset(0)[]
     )  # Side effect to prevent dead-code elimination at O3.
 
 

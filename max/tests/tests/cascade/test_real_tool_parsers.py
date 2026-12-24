@@ -21,7 +21,7 @@ is proven to compose with production parsers.
 The second half covers Kimi's span rules -- reasoning and tool-call spans that
 terminate each other, and turns that interleave several of both. Those are the
 text-domain counterparts of ``KimiK2_5ReasoningParser``'s own tests
-(``max/tests/integration/architectures/kimik2_5/test_reasoning.py``), and they
+(``max/tests/tests/pipelines/lib/test_reasoning.py``), and they
 mark where splitting reasoning ahead of the tool parser loses information MAX
 Serve keeps.
 """
@@ -44,10 +44,10 @@ from max.experimental.cascade.pipelines.chat_parser import (
     ChatChunkParser,
     ChatParserConfig,
 )
-from max.pipelines.architectures.kimik2_5.tool_parser import (  # noqa: F401
+from max.pipelines.architectures.kimik2_5_modulev3.tool_parser import (  # noqa: F401
     KimiToolParser,
 )
-from max.pipelines.architectures.laguna.tool_parser import (  # noqa: F401
+from max.pipelines.architectures.laguna_modulev3.tool_parser import (  # noqa: F401
     LagunaToolParser,
 )
 from max.pipelines.architectures.minimax_m2.tool_parser import (  # noqa: F401

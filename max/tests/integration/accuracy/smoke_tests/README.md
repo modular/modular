@@ -18,8 +18,9 @@ path or a registered variant that maps to a recipe in `MODEL_RECIPES`
 ```
 
 Common flags: `--num-questions N`, `--max-concurrent K`, `--print-responses`,
-`--print-cot`, `--serve-extra-args "..."`, `--disable-timeouts`. Only models
-with a chat template (typically `-instruct`, `-it`, `-chat`) are supported.
+`--print-cot`, `--serve-extra-args "..."`, `--serve-env KEY=VALUE`,
+`--disable-timeouts`. Only models with a chat template (typically `-instruct`,
+`-it`, `-chat`) are supported.
 
 The first local run compiles the model graph, which can take several minutes for
 a large model (subsequent runs reuse the compile cache).
@@ -41,9 +42,14 @@ nightly.
 ## Task overrides
 
 By default the harness runs `gsm8k_cot_llama` (plus `chartqa` for vision
-models), which is what automated CI uses. To run an eval that isn't in that
-automated CI set — say a long-context sweep — pass `--override-tasks <task>`,
-which selects the tasks you name instead of the model-derived ones. Some tasks
+models), which is what automated CI uses. A decision model, whose checkpoint
+ships `decider_config.json`, generates no text, so it runs the `decisions`
+check instead: a few support tickets with clear answers, asked at
+`/v1/decisions` and scored by the most likely option.
+
+To run an eval that isn't in that automated CI set — say a long-context
+sweep — pass `--override-tasks <task>`, which selects the tasks you name
+instead of the model-derived ones. Some tasks
 are parameterized at runtime via `--lm-eval-metadata '<json>'`, which is
 forwarded verbatim to lm-eval's `--metadata`; for example, babilong's context
 length is set with `--lm-eval-metadata '{"max_seq_lengths": "16k"}'`.
@@ -69,7 +75,14 @@ These bite when running smoke tests outside CI. None are model bugs.
 ### `--serve-extra-args` for local serve tuning
 
 Pass extra flags through to MAX Serve when startup fails or dies during warmup.
-Combine multiple flags in one quoted string.
+Combine multiple flags in one quoted string. A local run also appends them to
+the vLLM or SGLang server command; the workflow's `serve_extra_args` input
+still reaches only the MAX and Mach jobs.
+
+Environment variables go in `--serve-env KEY=VALUE`, once per variable. A
+vLLM or SGLang server gets them inside its container, for example
+`--serve-env VLLM_ENGINE_READY_TIMEOUT_S=7200` for an engine whose startup
+outlasts vLLM's 600-second default.
 
 **KV-head count must divide the device count.** Otherwise startup fails
 immediately (for example, `4 KV heads not divisible by 8 devices`). Pin the

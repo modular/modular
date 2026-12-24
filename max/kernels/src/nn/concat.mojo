@@ -29,7 +29,7 @@ from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
-    pdl_launch_attributes,
+    pdl_launch_config,
 )
 from layout import (
     Coord,
@@ -106,8 +106,9 @@ comptime _no_epilogue = _as_epilogue_fn(_no_epilogue_body)
 def preferred_simd_width[dtype: DType]() -> Int:
     """SIMD scalar count for fused GPU concat vectorization.
 
-    Uses 32-byte global loads on ``sm_100a``; otherwise the target's native
-    ``simd_width_of`` for ``dtype`` on the active GPU compilation target.
+    Uses 32-byte global loads on `sm_100a` and `sm_107a`; otherwise the
+    target's native `simd_width_of` for `dtype` on the active GPU compilation
+    target.
 
     Parameters:
         dtype: Element type used to compute the SIMD scalar width.
@@ -115,9 +116,9 @@ def preferred_simd_width[dtype: DType]() -> Int:
     comptime target = default_accelerator()
     return (
         32
-        // size_of[dtype]() if target._is_arch["sm_100a"]() else simd_width_of[
-            dtype, target=target
-        ]()
+        // size_of[dtype]() if (
+            target._is_arch["sm_100a"]() or target._is_arch["sm_107a"]()
+        ) else simd_width_of[dtype, target=target]()
     )
 
 
@@ -1079,9 +1080,11 @@ def _concat_gpu_elementwise[
                 Int32(inner_size),
                 Int32(total_concat_dim),
                 Int32(total_vec_items),
-                grid_dim=(ceildiv(total_vec_items, _block_size),),
-                block_dim=(_block_size,),
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=(ceildiv(total_vec_items, _block_size),),
+                    block_dim=(_block_size,),
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
         # Check if _vec_width-wide loads are safe:
@@ -1241,10 +1244,12 @@ def _concat_gpu[
             return ctx.enqueue_function[kernel](
                 output,
                 inputs,
+                execution_config=pdl_launch_config(
+                    grid_dim=(ceildiv(inputs[0].num_elements(), block_size),),
+                    block_dim=(block_size),
+                    pdl_level=PDLLevel.ON,
+                ),
                 host_args=(epilogue_fn,),
-                grid_dim=(ceildiv(inputs[0].num_elements(), block_size),),
-                block_dim=(block_size),
-                attributes=pdl_launch_attributes(PDLLevel.ON),
             )
 
     _concat_gpu_elementwise[has_epilogue=has_epilogue](
@@ -1485,10 +1490,12 @@ def _fused_dual_concat_gpu[
         output_layout_0,
         input_shapes_1,
         output_layout_1,
+        execution_config=pdl_launch_config(
+            grid_dim=(ceildiv(max_elems, block_size)),
+            block_dim=block_size,
+            pdl_level=PDLLevel.ON,
+        ),
         host_args=(input_fn_0, output_0_fn, input_fn_1, output_1_fn),
-        grid_dim=(ceildiv(max_elems, block_size)),
-        block_dim=block_size,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
 
@@ -1782,15 +1789,17 @@ def _fused_concat_gpu[
             return ctx.enqueue_function[kernel](
                 input_shapes,
                 output_layout,
-                host_args=(input_fn, output_0_fn),
-                grid_dim=(
-                    ceildiv(
-                        _shape_product(input_shapes[0], 0, rank),
-                        block_size,
-                    )
+                execution_config=pdl_launch_config(
+                    grid_dim=(
+                        ceildiv(
+                            _shape_product(input_shapes[0], 0, rank),
+                            block_size,
+                        )
+                    ),
+                    block_dim=(block_size),
+                    pdl_level=PDLLevel.ON,
                 ),
-                block_dim=(block_size),
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                host_args=(input_fn, output_0_fn),
             )
 
     # Without parameter dispatch there are 2 extra stack allocations in the GPU kernel

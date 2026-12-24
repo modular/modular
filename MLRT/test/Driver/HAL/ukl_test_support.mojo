@@ -142,11 +142,11 @@ def driver_plugins() raises -> String:
 def device_ptr[
     dtype: DType, target: CompilationTarget, *, mut: Bool = False
 ](ctx: Context[target], buf: Buffer[target]) raises -> Pointer[
-    Scalar[dtype], UntrackedOrigin[mut=mut]
+    Scalar[dtype], UnsafeUntrackedOrigin[mut=mut]
 ]:
     """Returns `buf`'s device address as a kernel's pointer argument, an
     output when `mut` is true."""
-    return Pointer[Scalar[dtype], UntrackedOrigin[mut=mut]](
+    return Pointer[Scalar[dtype], UnsafeUntrackedOrigin[mut=mut]](
         unsafe_from_address=Int(ctx.memory_get_address(buf))
     )
 

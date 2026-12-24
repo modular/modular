@@ -22,12 +22,15 @@
 #include <IOKit/IOKitLib.h>
 #include <dlpack/dlpack.h>
 
+#include "Target/lib/Support/Validate.h"
 #include <cstring>
 #include <filesystem>
 #include <limits>
 #include <optional>
 #include <set>
 #include <string>
+
+using M::Target::checkArgs;
 
 using namespace llvm;
 
@@ -215,10 +218,8 @@ M_driver_status_t M_driver_device::getProperty(llvm::StringRef name,
 
 extern "C" M_driver_status_t M_driver_device_count(M_driver_driver_t driver,
                                                    int64_t *count) {
-  if (count == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
-  if (driver == nullptr)
-    return M_DRIVER_STATUS_BAD_DRIVER;
+  if (M_driver_status_t status = checkArgs(driver, count))
+    return status;
   if (driver->devices.size() == 0)
     return M_DRIVER_STATUS_NO_DEVICES;
   *count = driver->devices.size();
@@ -228,10 +229,8 @@ extern "C" M_driver_status_t M_driver_device_count(M_driver_driver_t driver,
 extern "C" M_driver_status_t M_driver_device_get(M_driver_driver_t driver,
                                                  int64_t id,
                                                  M_driver_device_t *device) {
-  if (device == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
-  if (driver == nullptr)
-    return M_DRIVER_STATUS_BAD_DRIVER;
+  if (M_driver_status_t status = checkArgs(driver, device))
+    return status;
   if (driver->devices.size() == 0)
     return M_DRIVER_STATUS_NO_DEVICES;
   if (id < 0 || size_t(id) >= driver->devices.size())
@@ -243,16 +242,16 @@ extern "C" M_driver_status_t M_driver_device_get(M_driver_driver_t driver,
 extern "C" M_driver_status_t M_driver_device_property(M_driver_device_t device,
                                                       const char *property_name,
                                                       void *value) {
+  if (M_driver_status_t status = checkArgs(device, property_name, value))
+    return status;
   return device->getProperty(property_name, value);
 }
 
 extern "C" M_driver_status_t M_driver_device_attribute(M_driver_device_t device,
                                                        int32_t attribute,
                                                        int32_t *value) {
-  if (!device)
-    return M_DRIVER_STATUS_BAD_DEVICE;
-  if (!value)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(device, value))
+    return status;
 
   NS::SharedPtr<NS::AutoreleasePool> autoreleasePool =
       NS::TransferPtr(NS::AutoreleasePool::alloc()->init());

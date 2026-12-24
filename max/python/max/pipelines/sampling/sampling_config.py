@@ -16,34 +16,13 @@ from __future__ import annotations
 
 import logging
 from enum import Enum
-from typing import Annotated, Any
 
 from max.config import ConfigModel
-from max.dtype import DType
 from max.pipelines.context import SamplingParamsGenerationConfigDefaults
-from pydantic import BeforeValidator, ConfigDict, Field, PrivateAttr
+from pydantic import ConfigDict, Field, PrivateAttr
 
 _logger = logging.getLogger("max.pipelines")
 
-
-def _coerce_dtype(value: Any) -> DType | Any:
-    """Coerce string values to DType enum members.
-
-    DType is a C++ enum with integer values, so Pydantic cannot natively
-    coerce YAML/CLI strings like ``"float32"`` into :class:`DType` members.
-    This validator handles case-insensitive name matching.
-    """
-    if isinstance(value, DType):
-        return value
-    if isinstance(value, str):
-        value_cf = value.casefold()
-        for member in DType:
-            if member.name.casefold() == value_cf:
-                return member
-    return value
-
-
-_CoercedDType = Annotated[DType, BeforeValidator(_coerce_dtype)]
 
 # Global default structured-output backend, used when neither the user nor the
 # resolved architecture specifies one. Single source of truth for the fallback
@@ -147,16 +126,6 @@ class SamplingConfig(ConfigModel):
 
     model_config = ConfigDict(frozen=True)
 
-    in_dtype: _CoercedDType = Field(
-        default=DType.float32,
-        description="The data type of the input tokens.",
-    )
-
-    out_dtype: _CoercedDType = Field(
-        default=DType.float32,
-        description="The data type of the output logits.",
-    )
-
     enable_structured_output: bool = Field(
         default=False,
         description=(
@@ -228,10 +197,10 @@ class SamplingConfig(ConfigModel):
     enable_variable_logits: bool = Field(
         default=False,
         description=(
-            "Enable the sampling graph to accept a ragged tensor of different "
-            "sequences as inputs, along with their associated ``logit_offsets``. "
-            "This is needed to produce additional logits for echo and "
-            "speculative decoding purposes."
+            "Whether the deployment returns every projected row, not just "
+            "each request's last row, for echo and label scoring. The sampler "
+            "still takes one logits row per request: the host selects each "
+            "request's last row from the returned rows."
         ),
     )
 

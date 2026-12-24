@@ -34,8 +34,7 @@ computes the actual state (`new_max`/`mi`/`li`/`scale_for_old`'s VALUE)
 strictly per-lane first; a lane coerced into the walk that didn't need a
 rescale applies its own `scale_for_old = 1.0`, an exact no-op multiply --
 the same "coerced-but-harmless" shape the audit found BENIGN elsewhere
-(`softmax_warp.mojo`'s BLASST skip vote, the correction-warp sibling
-ballots).
+(the correction-warp sibling ballots).
 
 At `num_heads=32` every real head fits in warp 0 (`idx_in_wg` 0..31 exactly),
 so this canary holds head 0's Q byte-identical across two runs and poisons

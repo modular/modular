@@ -1,0 +1,57 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("//bazel/rust:defs.bzl", "NO_SANITIZER_COMPATIBLE_WITH", "modular_rust_test", "rust_library")
+
+# Re-export non-bazel sources (Cargo.toml, testdata, ...) so the
+# find_unreferenced_files lint still sees them; this subpackage hides them
+# from the parent workspace's exports_files glob.
+exports_files(glob(["**/*"]))
+
+_SRCS = glob(["src/**/*.rs"])
+
+# Every consumer fetches over http, so the one production target enables it.
+rust_library(
+    name = "encoder-fetch",
+    srcs = _SRCS,
+    crate_features = ["http"],
+    edition = "2024",
+    visibility = [
+        "//max/mach:__subpackages__",
+        "//orchestrator:__subpackages__",
+    ],
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# `test-util` lets loopback through the SSRF guard, so it must never reach a
+# production binary; testonly keeps it to test targets.
+rust_library(
+    name = "encoder-fetch-test-util",
+    testonly = True,
+    srcs = _SRCS,
+    crate_features = [
+        "http",
+        "test-util",
+    ],
+    crate_name = "encoder_fetch",
+    edition = "2024",
+    visibility = [
+        "//max/mach:__subpackages__",
+        "//orchestrator:__subpackages__",
+    ],
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "encoder-fetch_test",
+    # The SSRF golden is `include_str!`ed by the in-crate tests.
+    compile_data = ["testdata/max_ssrf_verdicts.txt"],
+    crate = ":encoder-fetch",
+    # Not inherited from `crate`; without it the http tests are compiled out.
+    crate_features = ["http"],
+    target_compatible_with = NO_SANITIZER_COMPATIBLE_WITH,
+)

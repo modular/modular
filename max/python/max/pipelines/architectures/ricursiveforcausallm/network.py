@@ -21,11 +21,16 @@ from max.nn import Module, as_subgraph
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.common_layers.rotary_embedding import RotaryEmbedding
 from max.nn.embedding import Embedding
-from max.nn.legacy.transformer import ReturnLogits
 from max.nn.linear import Linear
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import Tensor
 
 from .layers.attention import RicursiveAttention
@@ -40,11 +45,11 @@ from .model_config import RicursiveConfig
 
 class RicursiveTextModel(
     Module[
-        [Tensor, PagedCacheValues, PagedCacheValues, Tensor, Tensor],
-        ModuleV3Outputs,
+        [Tensor, PagedCacheValues, PagedCacheValues, LogitRowsArg, Tensor],
+        TailOutputs,
     ]
 ):
-    """The decoder forward: embedding, hybrid blocks, per-mode logits."""
+    """The decoder forward: embedding, hybrid blocks, the host's rows."""
 
     def __init__(self, config: RicursiveConfig) -> None:
         super().__init__()
@@ -119,7 +124,7 @@ class RicursiveTextModel(
         self._layer_kv_key = list(config.layer_types)
         self._layer_idx_in_cache = [slot.layer_idx_in_cache for slot in slots]
         self.kv_params = config.kv_params
-        self.return_logits = config.return_logits
+        self.taps = tuple(config.taps)
 
     def _compute_logits(self, h: Tensor) -> Tensor:
         weight = (
@@ -127,18 +132,16 @@ class RicursiveTextModel(
             if self.tie_word_embeddings
             else self.lm_head.weight
         )
-        return vocab_split_logits(h, weight, self.vocab_size).cast(
-            DType.float32
-        )
+        return vocab_split_logits(h, weight, self.vocab_size)
 
     def forward(
         self,
         tokens: Tensor,
         sliding_kv: PagedCacheValues,
         full_kv: PagedCacheValues,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Embeds, runs the blocks by attention kind, and emits the logits."""
         kv_by_type = {
             "sliding_attention": sliding_kv,
@@ -156,6 +159,7 @@ class RicursiveTextModel(
             kind: rope.freqs_cis.to(h.device)
             for kind, rope in self._ropes.items()
         }
+        rec = TapRecorder(self.taps)
         for idx, layer in enumerate(self.layers):
             # One subgraph per attention kind: every block of a kind
             # reuses it, bound to its own weights and cache-layer index
@@ -188,46 +192,18 @@ class RicursiveTextModel(
                     value_residual=value_residual,
                     input_row_offsets=input_row_offsets,
                 )
+            h = rec(idx, h)
 
-        last_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        last_logits = self._compute_logits(self.norm(last_h))
-        logits = None
-        offsets = None
-        if self.return_logits == ReturnLogits.VARIABLE:
-            return_n_logits_range = F.range(
-                return_n_logits[0],
-                0,
-                -1,
-                out_dim="return_n_logits_range",
-                device=h.device,
-                dtype=DType.int64,
-            )
-            offsets = (
-                F.unsqueeze(input_row_offsets[1:], -1) - return_n_logits_range
-            )
-            last_indices = F.reshape(offsets, shape=(-1,))
-            last_tokens = F.gather(h, last_indices, axis=0)
-            logits = self._compute_logits(self.norm(last_tokens))
-            offsets = F.range(
-                0,
-                last_indices.shape[0] + return_n_logits[0],
-                return_n_logits[0],
-                out_dim="logit_offsets",
-                device=h.device,
-                dtype=DType.int64,
-            )
-        elif self.return_logits == ReturnLogits.ALL:
-            logits = self._compute_logits(self.norm(h))
-            offsets = input_row_offsets
-        return ModuleV3Outputs(
-            next_token_logits=last_logits,
-            logits=logits,
-            logit_offsets=offsets,
-            hidden_states=None,
+        return unified_tail(
+            h,
+            logit_rows,
+            rec,
+            LogitsHead(norm=self.norm, project=self._compute_logits),
+            input_row_offsets=input_row_offsets,
         )
 
 
-class Ricursive(Module[[DecoderInputs], DecoderOutputs]):
+class Ricursive(Module[[RowDecoderInputs], TailOutputs]):
     """The decoder module registered for the ``DECODER`` role."""
 
     def __init__(self, config: RicursiveConfig) -> None:
@@ -235,7 +211,7 @@ class Ricursive(Module[[DecoderInputs], DecoderOutputs]):
         self.language_model = RicursiveTextModel(config)
         self.kv_params = config.kv_params
 
-    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
         """Unflattens the hybrid KV inputs and runs the text model."""
         sliding_kv, full_kv = unflatten_hybrid_kv(
             self.kv_params, inputs.kv, inputs.tokens
@@ -244,6 +220,6 @@ class Ricursive(Module[[DecoderInputs], DecoderOutputs]):
             inputs.tokens,
             sliding_kv,
             full_kv,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
         )

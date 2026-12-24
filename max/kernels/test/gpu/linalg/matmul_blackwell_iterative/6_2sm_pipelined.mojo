@@ -167,10 +167,10 @@ def load_AB[
 
     var stage = producer_phase.index()
     var phase = producer_phase.phase()
-    mma_mbar[stage].wait(phase)
+    mma_mbar.unsafe_offset(stage)[].wait(phase)
 
     if elect_one_cta:
-        tma_mbar[stage].expect_bytes(Int32(expected_bytes))
+        tma_mbar.unsafe_offset(stage)[].expect_bytes(Int32(expected_bytes))
 
     var a_gmem_slice_coord = (
         peer_cta_coord[2] * a_tma_rows + work_tile_coord[0] * BM
@@ -199,14 +199,14 @@ def load_AB[
 
     a_tma_op.async_multicast_load[cta_group](
         a_smem_slice,
-        tma_mbar[stage],
+        tma_mbar.unsafe_offset(stage)[],
         (iter_idx * BK, a_gmem_slice_coord),
         a_multicast_mask,
     )
 
     b_tma_op.async_multicast_load[cta_group](
         b_smem_slice,
-        tma_mbar[stage],
+        tma_mbar.unsafe_offset(stage)[],
         (iter_idx * BK, b_gmem_slice_coord),
         b_multicast_mask,
     )
@@ -254,7 +254,7 @@ def consumer_main_loop[
     var stage = consumer_phase.index()
     var phase = consumer_phase.phase()
 
-    tma_mbar[stage].wait(phase)
+    tma_mbar.unsafe_offset(stage)[].wait(phase)
 
     var a_smem_tile = a_smem_iter[stage]
     var b_smem_tile = b_smem_iter[stage]
@@ -624,7 +624,9 @@ def kernel_6[
     ]
 
     var base_ptr_smem = rebind[
-        MutPointer[Scalar[a_type], address_space=.shared, MutUntrackedOrigin]
+        MutPointer[
+            Scalar[a_type], address_space=.shared, MutUnsafeUntrackedOrigin
+        ]
     ](
         external_memory[
             Scalar[a_type],
@@ -689,9 +691,9 @@ def kernel_6[
         c_tma_op.prefetch_descriptor()
 
         comptime for i in range(num_pipeline_stages):
-            tma_mbar[i].init()
+            tma_mbar.unsafe_offset(i)[].init()
             # we need to have 5 arrivals, 2 M, 4 N, top left M/N is shared
-            mma_mbar[i].init(
+            mma_mbar.unsafe_offset(i)[].init(
                 Int32(cluster_shape[0] // cta_group + cluster_shape[1] - 1)
             )
         compute_barrier[].init()
@@ -701,7 +703,7 @@ def kernel_6[
     var consumer_phase = PipelineState[num_pipeline_stages]()
     var producer_phase = PipelineState[num_pipeline_stages](0, 1, 0)
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     var mma_op = MmaOpSM100_SS[
         c_type,

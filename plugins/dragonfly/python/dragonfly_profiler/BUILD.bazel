@@ -1,0 +1,22 @@
+load("@@rules_python+//python:defs.bzl", "py_binary", "py_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# Pure-Python transcoder: device Chrome-trace dumps -> Kineto/HTA schema, merged
+# with the CPU Range spans the MAX profiler emits. Lives here (out-of-tree)
+# rather than in the public max.profiler package so the accelerator naming stays
+# in this repo. Runs after a traced process exits, never inside it.
+py_library(
+    name = "dragonfly_profiler",
+    srcs = glob(["**/*.py"]),
+    imports = [".."],  # exposes python/ so `import dragonfly_profiler` resolves
+    visibility = ["//visibility:public"],
+)
+
+# `./bazelw run //plugins/dragonfly/python/dragonfly_profiler:merge -- <trace>`
+py_binary(
+    name = "merge",
+    srcs = ["__main__.py"],
+    main = "__main__.py",
+    deps = [":dragonfly_profiler"],
+)

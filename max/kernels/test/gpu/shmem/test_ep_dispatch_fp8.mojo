@@ -75,7 +75,10 @@ def legalize_topk_ids[
         def is_duplicate() {imm} -> Int:
             for i in range(top_k):
                 for j in range(i + 1, top_k):
-                    if topk_ids_for_token[i] == topk_ids_for_token[j]:
+                    if (
+                        topk_ids_for_token.unsafe_offset(i)[]
+                        == topk_ids_for_token.unsafe_offset(j)[]
+                    ):
                         return i
             return -1
 
@@ -244,12 +247,12 @@ def test_dispatch[
         ctx: DeviceContext[],
     ) raises {var atomic_counter, imm}:
         # the recv_buf ptrs and recv_count ptrs need to be passed in a InlinedArray
-        var recv_buf_ptrs: Array[Pointer[UInt8, MutUntrackedOrigin], 1] = [
-            recv_buf
-        ]
-        var recv_count_ptrs: Array[Pointer[UInt64, MutUntrackedOrigin], 1] = [
-            recv_count
-        ]
+        var recv_buf_ptrs: Array[
+            Pointer[UInt8, MutUnsafeUntrackedOrigin], 1
+        ] = [recv_buf]
+        var recv_count_ptrs: Array[
+            Pointer[UInt64, MutUnsafeUntrackedOrigin], 1
+        ] = [recv_count]
 
         func._call_with_pack_checked(
             ctx,
@@ -432,12 +435,14 @@ def test_dispatch[
                         n_ranks
                     ) + Int32(remote_rank)
                     var token_end = (
-                        host_dispatch_wait_counter[2 * expert_rank_offset]
+                        host_dispatch_wait_counter.unsafe_offset(
+                            2 * expert_rank_offset
+                        )[]
                         - EP_DATA_READY_FLAG
                     )
-                    var num_tokens = host_dispatch_wait_counter[
+                    var num_tokens = host_dispatch_wait_counter.unsafe_offset(
                         2 * expert_rank_offset + 1
-                    ]
+                    )[]
                     var token_start = token_end - num_tokens
                     received_tokens += Int(num_tokens)
 
@@ -453,9 +458,9 @@ def test_dispatch[
                         )
 
                         assert_equal(
-                            remote_rank_top_k_ids[
+                            remote_rank_top_k_ids.unsafe_offset(
                                 remote_loc * Int32(top_k) + remote_topk_id
-                            ],
+                            )[],
                             Int32(curr_expert),
                         )
 
@@ -464,9 +469,11 @@ def test_dispatch[
                             + remote_rank * n_tokens_per_rank * hidden_size
                         )
                         for i in range(hidden_size):
-                            var remote_token_val = remote_rank_input_tokens[
-                                remote_loc * Int32(hidden_size) + Int32(i)
-                            ]
+                            var remote_token_val = (
+                                remote_rank_input_tokens.unsafe_offset(
+                                    remote_loc * Int32(hidden_size) + Int32(i)
+                                )[]
+                            )
                             var curr_fp8_val = host_output[
                                 token_idx * Int32(hidden_size) + Int32(i)
                             ]

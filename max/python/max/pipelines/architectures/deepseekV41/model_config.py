@@ -32,14 +32,14 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from types import SimpleNamespace
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import numpy as np
 from max.driver import Buffer, accelerator_api
 from max.dtype import DType
 from max.graph import BufferType, DeviceRef, TensorType
 from max.nn.kv_cache import KVCacheParamInterface, spec_decode_cache_slack
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import TapSpec
 from max.nn.quant_config import (
     InputScaleSpec,
     QuantConfig,
@@ -52,6 +52,7 @@ from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
+    LogitRowsConfig,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.lib.utils import upper_bounded_default
@@ -60,14 +61,21 @@ from max.pipelines.modeling.config_enums import (
     supported_encoding_dtype,
 )
 from max.pipelines.speculative.config import SpeculativeMethod
-from transformers import AutoConfig
+from max.pipelines.speculative.spec_adapters import served_spec_methods
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from . import interface
 from .vision_encoder import DeepseekV41VisionConfig
 
+if TYPE_CHECKING:
+    from .dfly import V41DFlyConfig
+
 # DSpark draft stages when the checkpoint config does not say.
 _DEFAULT_DSPARK_STAGES = 3
+
+# The registry name whose adapter answers this trunk's served methods.
+_ARCH_NAME = "DeepseekV41ForCausalLM"
 
 
 def _env_switch(name: str, *, default: bool = True) -> bool:
@@ -119,7 +127,13 @@ SHARED_FFN_SIDE_STREAM_ENV = "MAX_DSV41_SHARED_FFN_SIDE_STREAM"
 
 
 def shared_ffn_side_stream_enabled() -> bool:
-    """Whether the trunk's shared expert runs on a side device stream."""
+    """Whether the trunk's expert-parallel shared expert runs on a side stream.
+
+    Off by default: the shared FFN runs inline. With
+    ``MAX_DSV41_SHARED_FFN_SIDE_STREAM=1`` it forks before the gate and
+    overlaps the gate, dispatch, routed FFN and combine. The fork has not
+    been measured on the unfused expert-parallel path, so it stays opt-in.
+    """
     return _env_switch(SHARED_FFN_SIDE_STREAM_ENV, default=False)
 
 
@@ -297,24 +311,28 @@ def forward_rows(runtime: Any, max_length: int) -> int:
 
 
 def draft_rows(pipeline_config: PipelineConfig) -> int:
-    """Return DSpark's extra rows; require ``max_batch_size`` when enabled."""
+    """Return the draft rows a verify step adds; needs ``max_batch_size``."""
     speculative = pipeline_config.speculative
-    if speculative is None or speculative.speculative_method != "dspark":
+    if (
+        speculative is None
+        or speculative.speculative_method not in served_spec_methods(_ARCH_NAME)
+    ):
         return 0
     max_batch_size = pipeline_config.runtime.max_batch_size
     if max_batch_size is None:
         raise ValueError(
-            "DeepSeek-V4.1 DSpark needs max_batch_size, which bounds the "
-            "draft rows a verification step adds to the forward's rows"
+            f"DeepSeek-V4.1 {speculative.speculative_method} needs "
+            "max_batch_size, which bounds the draft rows a verification "
+            "step adds to the forward's rows"
         )
     return max_batch_size * (speculative.num_speculative_tokens or 0)
 
 
 def dispatch_rows(pipeline_config: PipelineConfig) -> int:
-    """Return input rows plus DSpark drafts.
+    """Return input rows plus the draft rows.
 
     Raises:
-        ValueError: If DSpark is enabled without ``max_batch_size``.
+        ValueError: If a block draft is enabled without ``max_batch_size``.
     """
     return pipeline_config.runtime.max_batch_input_tokens + draft_rows(
         pipeline_config
@@ -327,7 +345,7 @@ def position_capacity(config: DeepseekV41Config) -> int:
 
 
 def forward_row_bound(pipeline_config: PipelineConfig, max_length: int) -> int:
-    """Return the maximum forward rows, including DSpark drafts."""
+    """Return the maximum forward rows, including the draft rows."""
     return forward_rows(pipeline_config.runtime, max_length) + draft_rows(
         pipeline_config
     )
@@ -522,7 +540,7 @@ class EngramTableFormat(Enum):
 
 
 @dataclass(kw_only=True)
-class DeepseekV41Config(ArchConfigWithKVCache):
+class DeepseekV41Config(LogitRowsConfig, ArchConfigWithKVCache):
     """Configuration for DeepSeek-V4.1-Flash models (ModuleV3).
 
     Core dimensions mirror ``text_config`` in the published ``config.json``.
@@ -549,8 +567,8 @@ class DeepseekV41Config(ArchConfigWithKVCache):
     raw_checkpoint_weights: bool = False
     """Declare stored checkpoint tensors; weight-only transforms run in init."""
     routed_expert_format: RoutedExpertFormat = RoutedExpertFormat.NVFP4
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the decoder returns, one output each."""
     max_batch_rows: int = 0
     artifact_export: bool = False
     """``PipelineConfig.artifact_export``: the pipeline is built for a
@@ -645,6 +663,10 @@ class DeepseekV41Config(ArchConfigWithKVCache):
     dspark_n_routed_experts: int = 128
     dspark_num_experts_per_tok: int = 3
 
+    # The DFly2 drafter's fields, from the drafter checkpoint's
+    # ``dfly_config`` block; ``None`` on the trunk.
+    dfly: V41DFlyConfig | None = None
+
     # What a DSpark pairing's batching and graph take beside the weights,
     # which the trunk's ``build_module`` sets: the pinned Engram tables and
     # token map by input name, and the trunk's extras the fused graph takes
@@ -724,7 +746,7 @@ class DeepseekV41Config(ArchConfigWithKVCache):
 
     @classmethod
     def estimate_vision_cache_entry_bytes(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> int:
         """Returns the bytes of one largest image span's bf16 embeddings.
 
@@ -739,7 +761,7 @@ class DeepseekV41Config(ArchConfigWithKVCache):
 
     @classmethod
     def get_vision_cache_row_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> tuple[int, DType] | None:
         """Returns the row of one image span position: text width, bf16.
 
@@ -752,7 +774,7 @@ class DeepseekV41Config(ArchConfigWithKVCache):
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -767,7 +789,7 @@ class DeepseekV41Config(ArchConfigWithKVCache):
         this re-reads them into the interface's ``V41Config`` view.
         ``V41Config.from_hf`` takes a JSON mapping (the shape
         ``to_dict`` produces, with registered sub-configs serialized back
-        to nested dicts), so the live ``PretrainedConfig`` is normalized
+        to nested dicts), so the live ``PreTrainedConfig`` is normalized
         with ``to_dict`` first.
 
         A speculative configuration resolves to its method and draft width,
@@ -775,21 +797,23 @@ class DeepseekV41Config(ArchConfigWithKVCache):
         appends.
 
         Raises:
-            ValueError: If the speculative method is anything but DSpark,
-                the only pairing this trunk has, or DSpark is named without
-                its ``num_speculative_tokens`` resolved: the draft width
-                sizes the pool's per-request blocks and the state ring's
-                depth check, so it cannot stay unset.
+            ValueError: If the speculative method is anything but DSpark or
+                DFly2, the pairings this trunk serves, or a method is named
+                without its ``num_speculative_tokens`` resolved: the draft
+                width sizes the pool's per-request blocks and the state
+                ring's depth check, so it cannot stay unset.
         """
         del cache_dtype
         speculative_method: SpeculativeMethod | None = None
         num_draft_tokens = 0
         if pipeline_config.speculative:
             speculative_method = pipeline_config.speculative.speculative_method
-            if speculative_method not in (None, "dspark"):
+            served = served_spec_methods(_ARCH_NAME)
+            if speculative_method not in (None, *served):
                 raise ValueError(
-                    "DeepSeek-V4.1 (ModuleV3) speculates only with dspark, "
-                    f"not {speculative_method}."
+                    "DeepSeek-V4.1 (ModuleV3) speculates only with"
+                    f" {' or '.join(sorted(served))}, not"
+                    f" {speculative_method}."
                 )
             drafts = pipeline_config.speculative.num_speculative_tokens
             if speculative_method is not None and drafts is None:
@@ -813,7 +837,7 @@ class DeepseekV41Config(ArchConfigWithKVCache):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The longest sequence that fits the KV cache."""
@@ -824,7 +848,9 @@ class DeepseekV41Config(ArchConfigWithKVCache):
         )
 
     @classmethod
-    def resolve_text_fields(cls, text_config: AutoConfig) -> dict[str, Any]:
+    def resolve_text_fields(
+        cls, text_config: PreTrainedConfig
+    ) -> dict[str, Any]:
         """Flattens the ``text_config`` fields this config resolves, verbatim.
 
         Returns the kwargs :meth:`initialize` merges with the fields it

@@ -34,7 +34,7 @@ from max.nn.kv_cache import KVCacheInputs, KVCacheParamInterface
 from max.nn.legacy import Module
 from max.nn.legacy.graph_groups import Logits, RaggedBatch
 from max.nn.legacy.transformer import DecoderOutputs
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines import PipelineConfig
 from max.pipelines.context import TextContext
 from max.pipelines.lib import (
@@ -65,7 +65,7 @@ class _EchoTokens(Module):
     def __call__(
         self, tokens: Value[Any], *kv_inputs: Value[Any]
     ) -> DecoderOutputs:
-        return DecoderOutputs(logits=Logits(next_token_logits=tokens.tensor))
+        return DecoderOutputs(logits=Logits(logits=tokens.tensor))
 
 
 class _NamesInputs(BatchProcessor[TextContext, ModelInputs, ArchConfig]):
@@ -109,7 +109,8 @@ class DummyGraphSpecsPipelineModel(DummyLlamaPipelineModel):
             BatchProcessorRuntime(
                 pipeline_config=pipeline_config,
                 devices=self.devices,
-                return_logits=ReturnLogits.LAST_TOKEN,
+                logit_row_kind=LogitRows.LAST,
+                taps=self.taps,
                 max_batch_size=self.max_batch_size,
                 max_seq_len=self.max_seq_len,
                 max_batch_input_tokens=pipeline_config.runtime.max_batch_input_tokens,

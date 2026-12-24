@@ -9,11 +9,11 @@ genrule(
         "@//bazel/public-patches:hip_version.h.in",
     ],
     outs = ["generated/hip/hip_version.h"],
-    cmd = "MAJOR=$$(sed -n '2p' $(location projects/hip/VERSION)) && " +
-          "MINOR=$$(sed -n '4p' $(location projects/hip/VERSION)) && " +
-          "PATCH=$$(sed -n '6p' $(location projects/hip/VERSION)) && " +
+    cmd = "MAJOR=$$(sed -n '2p' $(execpath projects/hip/VERSION)) && " +
+          "MINOR=$$(sed -n '4p' $(execpath projects/hip/VERSION)) && " +
+          "PATCH=$$(sed -n '6p' $(execpath projects/hip/VERSION)) && " +
           "sed \"s/@MAJOR@/$$MAJOR/;s/@MINOR@/$$MINOR/;s/@PATCH@/$$PATCH/\" " +
-          "$(location @//bazel/public-patches:hip_version.h.in) > $@",
+          "$(execpath @//bazel/public-patches:hip_version.h.in) > $@",
 )
 
 cc_library(
