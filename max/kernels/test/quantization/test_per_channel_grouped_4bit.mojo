@@ -247,7 +247,7 @@ def test_q4_k_dequantize() raises:
     )
 
     for b in range(num_blocks):
-        var blk = blocks + b
+        var blk = blocks.unsafe_offset(b)
         var d = blk[].base_scale.cast[.float32]()
         var m = blk[].base_min.cast[.float32]()
         for g in range(8):
@@ -284,7 +284,7 @@ def test_q6_k_dequantize() raises:
     )
 
     for b in range(num_blocks):
-        var blk = blocks + b
+        var blk = blocks.unsafe_offset(b)
         var d = blk[].base_scale.cast[.float32]()
         for half in range(2):
             for l in range(32):

@@ -309,13 +309,13 @@ def overlap_kernel(
     var vtcm = qshim_get_base_vtcm_addr()
     var off = 0
     off = vtcm_align(off, HMX_INPUT_ALIGNMENT)
-    var dma_dst_vtcm = vtcm + off
+    var dma_dst_vtcm = vtcm.unsafe_offset(off)
     off += OVL_BLOCK_BYTES
     off = vtcm_align(off, HMX_INPUT_ALIGNMENT)
-    var pack_src_vtcm = vtcm + off
+    var pack_src_vtcm = vtcm.unsafe_offset(off)
     off += OVL_BLOCK_BYTES
     off = vtcm_align(off, HMX_ALIGNMENT)
-    var crouton_vtcm = vtcm + off
+    var crouton_vtcm = vtcm.unsafe_offset(off)
 
     # Thread 4: DMA loop.
     if is_hmx and (mode == OVL_MODE_DMA or mode == OVL_MODE_BOTH):
@@ -459,8 +459,8 @@ def scaling_kernel(
     var rows = m_total // ncores
     var data_bytes = rows * k * 2
     var byte_off = core * data_bytes
-    var my_inp = inp_ptr + byte_off
-    var my_out = out_ptr + byte_off
+    var my_inp = inp_ptr.unsafe_offset(byte_off)
+    var my_out = out_ptr.unsafe_offset(byte_off)
 
     var flat = hmx_flat_dims_yd(rows, k)
     var crouton = hmx_crouton_dims_from_flat(flat)
@@ -473,13 +473,13 @@ def scaling_kernel(
     var vtcm = qshim_get_base_vtcm_addr()
     var off = 0
     off = vtcm_align(off, HMX_INPUT_ALIGNMENT)
-    var inp_vtcm = vtcm + off
+    var inp_vtcm = vtcm.unsafe_offset(off)
     off += data_bytes
     off = vtcm_align(off, HMX_ALIGNMENT)
-    var crouton_vtcm = vtcm + off
+    var crouton_vtcm = vtcm.unsafe_offset(off)
     off += crouton_bytes
     off = vtcm_align(off, HMX_INPUT_ALIGNMENT)
-    var out_vtcm = vtcm + off
+    var out_vtcm = vtcm.unsafe_offset(off)
 
     if is_hmx:
         var st: UInt32 = 0
@@ -698,9 +698,9 @@ def dma_any_thread_kernel(
 
     var vtcm = qshim_get_base_vtcm_addr()
     var stride = vtcm_align(block_bytes, HMX_INPUT_ALIGNMENT)
-    var my_vtcm = vtcm + t * stride
-    var my_inp = inp_ptr + t * block_bytes
-    var my_out = out_ptr + t * block_bytes
+    var my_vtcm = vtcm.unsafe_offset(t * stride)
+    var my_inp = inp_ptr.unsafe_offset(t * block_bytes)
+    var my_out = out_ptr.unsafe_offset(t * block_bytes)
 
     var st1: UInt32 = 0
     var at1 = QShimUdmaDescCommonAttrs(order_and_reserved=0)
@@ -883,22 +883,22 @@ def hmx_dma_overlap_kernel(
     var vtcm = qshim_get_base_vtcm_addr()
     var off = 0
     off = vtcm_align(off, HMX_INPUT_ALIGNMENT)
-    var lhs_vtcm = vtcm + off
+    var lhs_vtcm = vtcm.unsafe_offset(off)
     off += lhs_bytes
     off = vtcm_align(off, HMX_INPUT_ALIGNMENT)
-    var rhs_vtcm = vtcm + off
+    var rhs_vtcm = vtcm.unsafe_offset(off)
     off += rhs_bytes
     off = vtcm_align(off, HMX_ALIGNMENT)
-    var lhs_crouton_vtcm = vtcm + off
+    var lhs_crouton_vtcm = vtcm.unsafe_offset(off)
     off += lhs_crouton_bytes
     off = vtcm_align(off, HMX_WEIGHT_ALIGNMENT)
-    var rhs_crouton_vtcm = vtcm + off
+    var rhs_crouton_vtcm = vtcm.unsafe_offset(off)
     off += rhs_weight_bytes
     off = vtcm_align(off, HMX_ALIGNMENT)
-    var out_crouton_vtcm = vtcm + off
+    var out_crouton_vtcm = vtcm.unsafe_offset(off)
     off += out_crouton_bytes
     off = vtcm_align(off, HMX_INPUT_ALIGNMENT)
-    var dma_dst_vtcm = vtcm + off
+    var dma_dst_vtcm = vtcm.unsafe_offset(off)
 
     # ---- Setup: DMA operands in (thread 4), pack to crouton (HVX) ----
     if is_hmx:

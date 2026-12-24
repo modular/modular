@@ -1805,7 +1805,7 @@ struct List[T: AnyType, /](
         Notes:
             This returns a pointer that points to the element position immediately
             after the last initialized element. This is equivalent to
-            `list.unsafe_ptr() + len(list)`.
+            `list.unsafe_ptr().unsafe_offset(len(list))`.
         """
         assert self.capacity() > 0 and self.capacity() > len(self), (
             "safety violation: Insufficient capacity to retrieve pointer to"

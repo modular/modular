@@ -794,21 +794,17 @@ struct Pointer[
         return __get_litref_as_mvalue(rebind[RefType](self._mlir_value))
 
     @doc_hidden
-    @inline(.nodebug)
-    @deprecated(use=unsafe_offset)
-    def __add__[I: Indexer, //](self, offset: I) -> Self:
-        """Returns a pointer at an offset from the current one.
-
-        Parameters:
-            I: A type that can be used as an index.
-
-        Args:
-            offset: The offset index.
-
-        Returns:
-            An offset pointer.
-        """
-        return self.unsafe_offset(offset)
+    @unavailable(
+        "`Pointer` does not support `ptr + i`. Offsetting a pointer is unsafe:"
+        " a pointer does not know how many values follow it, so nothing checks"
+        " that the result stays inside the memory it points into, and using an"
+        " out-of-bounds pointer is undefined behavior. Use"
+        " `ptr.unsafe_offset(i)` to offset the pointer by `i` elements, or"
+        " prefer a `Span` over the memory, which knows its length and checks"
+        " indices and slices against it."
+    )
+    def __add__(self, _offset: Some[Indexer], /) -> Self:
+        ...
 
     @doc_hidden
     @inline(.always)
