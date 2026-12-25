@@ -199,11 +199,12 @@ def test_get_pixel_gen_endpoint(
     assert get_pixel_gen_endpoint(backend, task) == expected
 
 
-def test_mach_image_default_does_not_advertise_unsupported_image_editing() -> (
-    None
-):
+@pytest.mark.parametrize("backend", ["mach", "trtllm"])
+def test_image_default_does_not_advertise_unsupported_image_editing(
+    backend: Backend,
+) -> None:
     with pytest.raises(ValueError, match="default pixel-generation endpoint"):
-        get_pixel_gen_endpoint("mach", "image-to-image")
+        get_pixel_gen_endpoint(backend, "image-to-image")
 
 
 @pytest.mark.parametrize(
@@ -216,11 +217,6 @@ def test_mach_image_default_does_not_advertise_unsupported_image_editing() -> (
 )
 def test_trtllm_pixel_gen_endpoint(task: BenchmarkTask, expected: str) -> None:
     assert get_pixel_gen_endpoint("trtllm", task) == expected
-
-
-def test_trtllm_image_default_does_not_advertise_image_editing() -> None:
-    with pytest.raises(ValueError, match="default pixel-generation endpoint"):
-        get_pixel_gen_endpoint("trtllm", "image-to-image")
 
 
 # ---------------------------------------------------------------------------
