@@ -1,6 +1,8 @@
 load("@llvm-project//llvm:dylib.bzl", "llvm_dylib_deps")
 load("//bazel:api.bzl", "lit_tests", "modular_cc_test")
 
+# gazelle:default_visibility //visibility:private
+
 package(default_visibility = ["//visibility:private"])
 
 # `plugin_enabled.mojo` proves the compiler plugin is picked up: it compiles a

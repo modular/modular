@@ -1,7 +1,6 @@
 load("@llvm-project//llvm:dylib.bzl", "llvm_dylib_deps")
-load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel:api.bzl", "modular_cc_binary", "modular_shared_library")
+load("//bazel:api.bzl", "modular_cc_binary", "modular_cc_library", "modular_shared_library")
 load("//plugins/opencl/bazel:spirv_fixture.bzl", "spirv_fixture")
 
 package(default_visibility = ["//plugins/opencl:__subpackages__"])
@@ -67,7 +66,7 @@ modular_shared_library(
 # The plugin's one-time SPIR-V initialization: InitGate.h decides once whether
 # pinning succeeded and remembers it; SPIRVInit.h is the plugin's entry to it.
 # Headers only, so the gate's unit test links no LLVM or SPIR-V code.
-cc_library(
+modular_cc_library(
     name = "init_gate",
     hdrs = [
         "lib/Target/OpenCL/InitGate.h",
@@ -80,7 +79,7 @@ cc_library(
 # registers its own targets and options, so it stays private: the plugin is the
 # only image in a mojo process that carries it, and spirv-llc runs as its own
 # process.
-cc_library(
+modular_cc_library(
     name = "spirv_backend",
     hdrs = ["lib/Target/OpenCL/SPIRVTargets.h"],
     strip_include_prefix = "lib/Target/OpenCL",
