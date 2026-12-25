@@ -225,6 +225,7 @@ struct StringSpan[origin: ImmOrigin](
         # )
         self._slice = Span[Byte, Self.origin](
             unsafe_ptr=unsafe_from_utf8.unsafe_ptr(),
+            # Builtin inlining cannot handle the borrow in generic len().
             length=unsafe_from_utf8.__len__(),
         )
 

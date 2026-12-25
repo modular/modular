@@ -144,8 +144,7 @@ struct _SpanIter[
         none Self.origin
     ):
         comptime if Self.forward:
-            # FIXME(accesses): Use len() once it preserves no-access contracts.
-            if self.index >= self.src._len:
+            if self.index >= len(self.src):
                 raise StopIteration()
 
             var curr = self.index
@@ -157,16 +156,17 @@ struct _SpanIter[
             self.index -= 1
             return self.src._data.unsafe_offset(self.index)[]
 
+    comptime len_nested_access: NestedOriginAccess = .read_none
+
     @inline(.always)
-    def __len__(self) -> Int __accesses(none Self.origin):
+    def __len__(self) -> Int __accesses(nested_origins=.read_none):
         """Returns the number of elements remaining in this iterator.
 
         Returns:
             The number of elements remaining in this iterator.
         """
         comptime if Self.forward:
-            # FIXME(accesses): Use len() once it preserves no-access contracts.
-            return self.src._len - self.index
+            return len(self.src) - self.index
         else:
             return self.index
 
@@ -178,8 +178,7 @@ struct _SpanIter[
             The lower and upper bound of this iterator. For `_SpanIter` both
             bounds are exact and equal to `len(self)`.
         """
-        # FIXME(accesses): Use len() once it preserves no-access contracts.
-        var n = self.src._len - self.index if Self.forward else self.index
+        var n = len(self)
         return (n, {n})
 
 
@@ -391,8 +390,7 @@ struct Span[
         Returns:
             A reference to the element at the given index.
         """
-        # FIXME(accesses): Use len() once it preserves no-access contracts.
-        check_bounds(idx, length=self._len)
+        check_bounds(idx, length=len(self))
         return self._data.unsafe_offset(idx)[]
 
     @inline(.always)
@@ -409,8 +407,7 @@ struct Span[
         Returns:
             A reference to the element at the given index.
         """
-        # FIXME(accesses): Use len() once it preserves no-access contracts.
-        check_bounds(index(idx), length=self._len)
+        check_bounds(index(idx), length=len(self))
         return self._data.unsafe_offset(idx)[]
 
     @inline(.always)
@@ -431,8 +428,7 @@ struct Span[
             "negative indexing is not supported, use e.g. `x[len(x) - 1]`"
             " instead"
         )
-        # FIXME(accesses): Use len() once it preserves no-access contracts.
-        check_bounds(idx, length=self._len)
+        check_bounds(idx, length=len(self))
         return self._data.unsafe_offset(idx)[]
 
     @inline(.always)
@@ -515,9 +511,12 @@ struct Span[
     # Trait implementations
     # ===------------------------------------------------------------------===#
 
+    comptime len_nested_access: NestedOriginAccess = .read_none
+    """The length query does not access the span's backing storage."""
+
     @always_inline("builtin")
     @stable(since="1.3")
-    def __len__(self) -> Int __accesses(none Self.origin):
+    def __len__(self) -> Int __accesses(nested_origins=.read_none):
         """Returns the length of the span. This is a known constant value.
 
         Returns:
@@ -760,8 +759,7 @@ struct Span[
             in undefined behavior.
             - This function does not support wraparound for negative indices.
         """
-        # FIXME(accesses): Use len() once it preserves no-access contracts.
-        check_bounds[cpu_default=False](index(idx), length=self._len)
+        check_bounds[cpu_default=False](index(idx), length=len(self))
         return self._data.unsafe_offset(idx)[]
 
     @always_inline("builtin")
@@ -852,8 +850,7 @@ struct Span[
         Returns:
            True if a span is non-empty, False otherwise.
         """
-        # FIXME(accesses): Use len() once it preserves no-access contracts.
-        return self._len > 0
+        return len(self) > 0
 
     @__unsafe_nested_origins_read_only
     @__allow_legacy_custom_self_type

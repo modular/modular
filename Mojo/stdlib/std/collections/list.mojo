@@ -828,8 +828,11 @@ struct List[T: AnyType, /](
     # Trait implementations
     # ===-------------------------------------------------------------------===#
 
+    comptime len_nested_access: NestedOriginAccess = .read_none
+    """The length query does not access origins embedded in the list."""
+
     @inline(.nodebug)
-    def __len__(self) -> Int:
+    def __len__(self) -> Int __accesses(nested_origins=.read_none):
         """Gets the number of elements in the list.
 
         Returns:
