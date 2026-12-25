@@ -1,5 +1,7 @@
 load("//bazel:api.bzl", "mojo_test")
 
+# gazelle:default_visibility //visibility:private
+
 package(default_visibility = ["//visibility:private"])
 
 # Every test deps the switched aliases, `//max:max_mojo` and `@mojo//:std`,
