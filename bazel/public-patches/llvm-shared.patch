@@ -127,7 +127,7 @@ index bf0664958be3..412e3369b7b6 100644
  load("//mlir:tblgen.bzl", "gentbl_cc_library", "gentbl_sharded_op_defs", "td_library")
  
  package(
-@@ -2343,6 +2344,20 @@ cc_library(
+@@ -2343,6 +2344,27 @@ cc_library(
      ],
  )
  
@@ -137,8 +137,15 @@ index bf0664958be3..412e3369b7b6 100644
 +# sources default visibility.
 +cc_shared_library(
 +    name = "clangBasic",
++    additional_linker_inputs = ["@@//bazel/internal:libLLVM.map"],
 +    dynamic_deps = llvm_dylib_deps(),
 +    tags = ["manual"],
++    user_link_flags = select({
++        "@platforms//os:linux": [
++            "-Wl,--version-script,$(location @@//bazel/internal:libLLVM.map)",
++        ],
++        "//conditions:default": [],
++    }),
 +    deps = [
 +        ":basic",
 +        ":support",
