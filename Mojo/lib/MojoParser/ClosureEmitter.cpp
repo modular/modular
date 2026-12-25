@@ -81,12 +81,13 @@ static FnOp getFnOpNamed(TraitDeclOp traitDecl, StringRef name) {
   return {};
 }
 
-// Instantiate the storage struct.
-static VarDeclOp emitInitializerCall(ASTDecl &declScope,
+// Instantiate the storage struct at the closure definition.
+static VarDeclOp emitInitializerCall(DefASTDecl &nestedFnDecl,
                                      ImplicitLocOpBuilder &builder,
                                      Location location, StructDeclOp structDecl,
                                      ArrayRef<TypedAttr> paramArgs,
                                      ArrayRef<CValue> args, StringRef name) {
+  ASTDecl &declScope = *nestedFnDecl.getParentDecl();
   LIT::StructType boundType = structDecl.bindAllReferences(
       &declScope.getShared().getEvaluationContext(), paramArgs);
   VarDeclOp var =
@@ -94,7 +95,7 @@ static VarDeclOp emitInitializerCall(ASTDecl &declScope,
                         declScope.mangleParamName(name), VarDeclKind::Var);
 
   IREmitter emitter(declScope, builder);
-  SyntheticNode node(declScope.getLoc());
+  SyntheticNode node(nestedFnDecl.getLoc());
   ExprDest dest(MLValue(var), EC_ReturnValue);
   CallOperands operands(CallSyntax::kTypeCall, &node, std::move(dest));
   for (CValue arg : args)
@@ -2232,9 +2233,9 @@ Value ClosureEmitter::emitClosureInstance(const PendingClosure &closure) {
   // Instantiate the storage struct directly through its synthesized `__init__`,
   // passing the captured values as the positional arguments.
   VarDeclOp storageVar = emitInitializerCall(
-      *closure.nestedFnDecl.getParentDecl(), builder, location,
-      closure.structDecl->getOp(), closure.structParamBindings,
-      /*args=*/closure.constructorArgs, closure.name.getValue());
+      closure.nestedFnDecl, builder, location, closure.structDecl->getOp(),
+      closure.structParamBindings, /*args=*/closure.constructorArgs,
+      closure.name.getValue());
   return MLValue(storageVar);
 }
 
