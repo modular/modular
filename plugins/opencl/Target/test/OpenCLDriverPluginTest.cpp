@@ -460,7 +460,7 @@ TEST_F(OpenCLDriverDeviceTest, ArchPropertyWritesATerminatedArchInBounds) {
   // The arch names in `max/mojo/max/_plugin/opencl/targets.mojo`.
   std::string archName(arch);
   EXPECT_TRUE(archName == "pocl-cpu" || archName == "bmg-g21" ||
-              archName == "intel-cpu")
+              archName == "cfl" || archName == "intel-cpu")
       << "unexpected arch " << archName;
 }
 

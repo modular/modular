@@ -93,6 +93,10 @@ static std::optional<std::string> classify(const OpenCLApi &api,
     if (ipVersion && CL_VERSION_MAJOR(*ipVersion) == 20 &&
         CL_VERSION_MINOR(*ipVersion) == 4)
       return "bmg-g21";
+    // Gen9 packs the raw value differently, so this isn't Intel's own 9.2.9.
+    if (ipVersion && CL_VERSION_MAJOR(*ipVersion) == 9 &&
+        CL_VERSION_MINOR(*ipVersion) == 8 && CL_VERSION_PATCH(*ipVersion) == 9)
+      return "cfl";
   }
 
   return std::nullopt;

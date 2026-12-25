@@ -8,14 +8,15 @@ lists only what differs, in that page's step order. Read the workflow step
 first, then the delta here. Paths are relative to `plugins/opencl/`
 unless they start at the monorepo root.
 
-Three devices drive every difference. The Intel Arc B580 (arch `bmg-g21`)
-runs on a Linux host through the Intel OpenCL runtime; the host CPU (arch
-`intel-cpu`) runs on Linux through the Intel oneAPI OpenCL CPU runtime; the
-PoCL CPU device (arch `pocl-cpu`) runs on macOS through a locally built PoCL.
-The Intel CPU was added after M4, following
-[Adding another device](#adding-another-device). `--config=opencl-<dev>` below
-means `--config=opencl-pocl` on macOS, and `--config=opencl-b580` or
-`--config=opencl-intel-cpu` on Linux.
+Four devices drive every difference. The Intel Arc B580 (arch `bmg-g21`) and the
+Intel UHD Graphics 630 (arch `cfl`) run on a Linux host through the Intel OpenCL
+runtime; the host CPU (arch `intel-cpu`) runs on Linux through the Intel oneAPI
+OpenCL CPU runtime; the PoCL CPU device (arch `pocl-cpu`) runs on macOS through
+a locally built PoCL. The Intel CPU and the UHD 630 were added after M4,
+following [Adding another device](#adding-another-device).
+`--config=opencl-<dev>` below means `--config=opencl-pocl` on macOS, and
+`--config=opencl-b580`, `--config=opencl-uhd630` or `--config=opencl-intel-cpu`
+on Linux.
 
 ## Step 1: copy and rename
 
@@ -34,27 +35,27 @@ lives in the driver's classifier rather than as a fixed device property.
 
 ## Step 2: Bazel wiring
 
-The template has one device constraint and one platform. This plugin has three
+The template has one device constraint and one platform. This plugin has four
 devices with different arches, so `BUILD.bazel` adds a second setting:
 
 - `opencl_accelerator` (setting `accelerator` in `BUILD.bazel`) selects the
   plugin. Toolchains, the `max` overlay and the Mojo tests key on it.
 - `opencl_device` (a `constraint_setting` in `BUILD.bazel`) has the values
-  `bmg_g21`, `pocl_cpu` and `intel_cpu`. It selects the copts toolchain, because
-  the arch differs per device, and the driver's device filter.
-- Three platforms, `b580-platform`, `pocl-platform` and `intel-cpu-platform`
-  (the `platform()` list comprehension in `BUILD.bazel`), each carry
-  `opencl_accelerator` and one device value, and set
+  `bmg_g21`, `cfl`, `pocl_cpu` and `intel_cpu`. It selects the copts toolchain,
+  because the arch differs per device, and the driver's device filter.
+- Four platforms, `b580-platform`, `uhd630-platform`, `pocl-platform` and
+  `intel-cpu-platform` (the `platform()` list comprehension in `BUILD.bazel`),
+  each carry `opencl_accelerator` and one device value, and set
   `--//:hal_device_context=true`. All parent `@platforms//host`, for the reason
-  in
-  [step 2 of the bring-up workflow](../../docs/bring-up.md#step-2-bazel-wiring).
-  Any Mac has a detected GPU, so `@mojo_host_platform` would fail the compile on
-  every Mac.
+  in [step 2 of the bring-up
+  workflow](../../docs/bring-up.md#step-2-bazel-wiring). Any Mac has a detected
+  GPU, so `@mojo_host_platform` would fail the compile on every Mac.
 
 `bazel/toolchain/BUILD.bazel` has one `mojo_toolchain`
 (`driver_plugins` maps the driver to `"opencl"`, gated on
-`opencl_accelerator`) and three `mojo_copts_toolchain`s,
+`opencl_accelerator`) and four `mojo_copts_toolchain`s,
 `--target-accelerator=opencl:bmg-g21`,
+`--target-accelerator=opencl:cfl`,
 `--target-accelerator=opencl:pocl-cpu` and
 `--target-accelerator=opencl:intel-cpu` (the `opencl_*_copts_toolchain_impl`
 targets). Each copts `toolchain()`
@@ -69,10 +70,10 @@ device platform the driver exposes every device. The
 details.
 
 `bazel/opencl.bazelrc`, which the root `.bazelrc` and `oss/modular/.bazelrc`
-import, has four configs:
+import, has five configs:
 
-- `opencl-b580`, `opencl-pocl` and `opencl-intel-cpu` each set `--platforms`
-  and `--extra_execution_platforms` to their platform, clear
+- `opencl-b580`, `opencl-uhd630`, `opencl-pocl` and `opencl-intel-cpu` each set
+  `--platforms` and `--extra_execution_platforms` to their platform, clear
   `--remote_executor=` as the template does, include `opencl-runtime` for tests.
 - `--extra_execution_platforms` is needed because Bazel's default test
   toolchain requires the execution platform to carry the target platform's
@@ -115,9 +116,9 @@ describes it.
 ## Step 4: target and hooks
 
 `max/mojo/max/_plugin/opencl/targets.mojo` has one collection,
-`OpenCLTargetCollection`, with three targets, `INTEL_ARC_B580`, `POCL_CPU` and
-`INTEL_CPU`. All use the triple `spirv64-unknown-unknown` (only `spirv*` triples
-have an LLVM backend) and the data layout clang uses for it.
+`OpenCLTargetCollection`, with four targets, `INTEL_ARC_B580`, `INTEL_UHD_630`,
+`POCL_CPU` and `INTEL_CPU`. All use the triple `spirv64-unknown-unknown` (only
+`spirv*` triples have an LLVM backend) and the data layout clang uses for it.
 
 Every `GPUInfo` number comes from an OpenCL device query, and each names its
 query in a comment. A field the runtime cannot report is 0, never a guess. The
@@ -125,15 +126,15 @@ readings are in the
 [OpenCL driver plugin doc](driver-plugin.md#device-readings). The following
 table lists the values.
 
-| Field | `bmg-g21` | `intel-cpu` | `pocl-cpu` |
-|---|---|---|---|
-| `warp_size` | 32, the largest sub-group size (sub-group sizes 16 and 32) | 16, one of the sub-group sizes 4, 8, 16, 32 and 64 | 1, a CPU has no lockstep lanes |
-| `threads_per_multiprocessor` | 1024 (`CL_DEVICE_MAX_WORK_GROUP_SIZE`) | 8192 | 4096 |
-| `shared_memory_per_multiprocessor` | 128 KiB (`CL_DEVICE_LOCAL_MEM_SIZE`) | 256 KiB | 64 KiB |
-| `max_registers_per_block` | 0, OpenCL cannot report it | 0 | 0 |
-| `max_thread_block_size` | 1024 | 8192 | 4096 |
-| `sm_count` | 160 (`CL_DEVICE_MAX_COMPUTE_UNITS`) | 32 | 14 |
-| `compute`, `version` | 20.4, `20.4.0` (`CL_DEVICE_IP_VERSION_INTEL`) | 3.1, `opencl_3.1` (`CL_DEVICE_VERSION`; no IP version) | 3.0, `opencl_3.0` |
+| Field | `bmg-g21` | `cfl` | `intel-cpu` | `pocl-cpu` |
+|---|---|---|---|---|
+| `warp_size` | 32, the largest sub-group size (sub-group sizes 16 and 32) | 32, the largest of 8, 16 and 32 | 16, one of the sub-group sizes 4, 8, 16, 32 and 64 | 1, a CPU has no lockstep lanes |
+| `threads_per_multiprocessor` | 1024 (`CL_DEVICE_MAX_WORK_GROUP_SIZE`) | 256 | 8192 | 4096 |
+| `shared_memory_per_multiprocessor` | 128 KiB (`CL_DEVICE_LOCAL_MEM_SIZE`) | 64 KiB | 256 KiB | 64 KiB |
+| `max_registers_per_block` | 0, OpenCL cannot report it | 0 | 0 | 0 |
+| `max_thread_block_size` | 1024 | 256 | 8192 | 4096 |
+| `sm_count` | 160 (`CL_DEVICE_MAX_COMPUTE_UNITS`) | 24 | 32 | 14 |
+| `compute`, `version` | 20.4, `20.4.0` (`CL_DEVICE_IP_VERSION_INTEL`) | 9.8, `9.8.9` | 3.1, `opencl_3.1` (`CL_DEVICE_VERSION`; no IP version) | 3.0, `opencl_3.0` |
 
 The CPU runtimes describe the host, so their numbers are those of the machine
 that printed them, and they feed only heuristics. The Intel CPU runtime
@@ -144,7 +145,8 @@ The arch names follow the rules in
 [step 4 of the bring-up workflow](../../docs/bring-up.md#step-4-target-and-hooks).
 `b580` and `arc-b580` are aliases of `bmg-g21`
 (`OpenCLTargetCollection.RAW_TARGETS` in `targets.mojo`); a family name such as
-`xe2` or `bmg` is not. `intel-cpu` has no alias.
+`xe2` or `bmg` is not. `uhd630` is an alias of `cfl`. `intel-cpu` has no
+alias.
 
 `OpenCLPluginHooks` in `std_plugin.mojo` sets
 `device_kind = TargetDeviceKind.gpu()` for every target, the CPU devices
@@ -158,7 +160,7 @@ separate `max_plugin.mojo` as in the template.
 `barrier_fn` lowers `barrier()` to the OpenCL C work-group barrier. `warp_size`
 (`OpenCLMaxPluginHooks.warp_size` in
 `max/mojo/max/_plugin/opencl/__init__.mojo`) comes from the target's own arch,
-as step 4 of the bring-up workflow requires: 32 for `bmg-g21`, 16 for
+as step 4 of the bring-up workflow requires: 32 for `bmg-g21` and `cfl`, 16 for
 `intel-cpu`, 1 for `pocl-cpu`.
 
 The done check runs `test_opencl_plugin` and `test_opencl_max_plugin`, the
@@ -199,7 +201,7 @@ results per device. The deltas from the template, in the order they were built:
 4. Memory model. Before writing memory code, check that each device lists
    `cl_intel_unified_shared_memory` and reports a non-zero
    `CL_DEVICE_DEVICE_MEM_CAPABILITIES_INTEL`, the test `resolveUsm()`
-   (`Target/lib/OpenCLDriver/Usm.cpp`) applies. All three devices pass. A
+   (`Target/lib/OpenCLDriver/Usm.cpp`) applies. All four devices pass. A
    device with only SVM, or neither, needs a different memory design, so stop
    there.
 5. Memory, copies and fills (M3). Device memory is Intel USM, never `cl_mem`:

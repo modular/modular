@@ -12,11 +12,12 @@
 # ===----------------------------------------------------------------------=== #
 """Registers the OpenCL devices this plugin drives as target accelerators.
 
-Three devices: the Intel Arc B580 (`bmg-g21`) through the Intel OpenCL GPU
-runtime, the host CPU (`intel-cpu`) through the Intel oneAPI OpenCL CPU
-runtime, and the PoCL CPU device (`pocl-cpu`). Every `GPUInfo` number comes from an
-OpenCL device query; the plugin's `docs/driver-plugin.md` records the
-readings, and each number names its query.
+Four devices: the Intel Arc B580 (`bmg-g21`) and the Intel UHD Graphics 630
+(`cfl`) through the Intel OpenCL GPU runtime, the host CPU (`intel-cpu`)
+through the Intel oneAPI OpenCL CPU runtime, and the PoCL CPU device
+(`pocl-cpu`). Every `GPUInfo` number comes from an OpenCL device query; the
+plugin's `docs/driver-plugin.md` records the readings, and each number names
+its query.
 
 ## Why a plugin needs this
 
@@ -86,6 +87,7 @@ struct OpenCLTargetCollection(TargetAcceleratorCollection):
     comptime RAW_TARGETS = TypeList.Of[
         Trait=TargetAcceleratorType,
         TargetAccelerator[INTEL_ARC_B580, ["bmg-g21", "b580", "arc-b580"]],
+        TargetAccelerator[INTEL_UHD_630,  ["cfl", "uhd630"]],
         TargetAccelerator[POCL_CPU,       ["pocl-cpu"]],
         TargetAccelerator[INTEL_CPU,      ["intel-cpu"]],
     ]().values
@@ -156,6 +158,61 @@ comptime INTEL_ARC_B580 = CompilationTarget[
     ]
 ]()
 """Target configuration for the Intel Arc B580."""
+
+
+# ===-----------------------------------------------------------------------===#
+# Intel UHD Graphics 630 (cfl)
+# ===-----------------------------------------------------------------------===#
+
+comptime CflFamily = AcceleratorArchitectureFamily(
+    # Largest of CL_DEVICE_SUB_GROUP_SIZES_INTEL (8 16 32).
+    warp_size=32,
+    # OpenCL reports no per-compute-unit thread limit, so this repeats
+    # CL_DEVICE_MAX_WORK_GROUP_SIZE.
+    threads_per_multiprocessor=256,
+    # CL_DEVICE_LOCAL_MEM_SIZE.
+    shared_memory_per_multiprocessor=64 * _kb,
+    # OpenCL cannot report the register-file size; zero rather than a guess,
+    # because it feeds occupancy math.
+    max_registers_per_block=0,
+    # CL_DEVICE_MAX_WORK_GROUP_SIZE.
+    max_thread_block_size=256,
+)
+"""Architecture family of the Intel UHD Graphics 630."""
+
+
+comptime INTEL_UHD_630 = CompilationTarget[
+    _mlir_value=__mlir_attr[
+        `#kgen.target<`,
+        `triple = "spirv64-unknown-unknown", `,
+        `arch = "cfl", `,
+        `stdlib_plugin = "opencl", `,
+        `features = "", `,
+        `data_layout = "e-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-n8:16:32:64-G1", `,
+        `index_bit_width = 64, `,
+        `simd_bit_width = 64, `,
+        `accelerator_arch = "opencl",`,
+        `opaque_plugin = `,
+        _opencl_plugins_with[
+            GPUInfo.from_family(
+                family=CflFamily,
+                name="Intel UHD Graphics 630",
+                # See constraints 1 and 2 in the module docstring.
+                api="opencl",
+                # See constraint 3 in the module docstring.
+                arch_name="cfl",
+                # CL_DEVICE_IP_VERSION_INTEL 0x02408009, decoded as
+                # major.minor.revision with the cl_version packing.
+                compute=9.8,
+                version="9.8.9",
+                # CL_DEVICE_MAX_COMPUTE_UNITS.
+                sm_count=24,
+            )
+        ],
+        `> : !kgen.target`,
+    ]
+]()
+"""Target configuration for the Intel UHD Graphics 630."""
 
 
 # ===-----------------------------------------------------------------------===#

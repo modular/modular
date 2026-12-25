@@ -5,10 +5,10 @@
 A Modular hardware plugin that makes OpenCL devices usable from Mojo and MAX
 through the MAX driver: its driver plugin implements the driver's vendor API,
 the `M_driver_*` C interface in `SDK/include/HAL/`. It started as a copy of the
-template in `plugins/example/` and drives three devices: the Intel Arc B580
-GPU through the Intel OpenCL runtime on Linux, the host CPU through the
-Intel oneAPI OpenCL CPU runtime on Linux, and the PoCL CPU device on macOS. The
-concepts live in the main plugin docs, starting at
+template in `plugins/example/` and drives four devices: the Intel Arc B580 and
+Intel UHD Graphics 630 GPUs through the Intel OpenCL runtime on Linux, the host
+CPU through the Intel oneAPI OpenCL CPU runtime on Linux, and the PoCL CPU
+device on macOS. The concepts live in the main plugin docs, starting at
 [`plugins/docs/overview.md`](../docs/overview.md), which also cover the bring-up
 workflow and the driver contract;
 [`max/mojo/max/_plugin/README.md`][plugin-readme] is the code-level reference
@@ -36,13 +36,14 @@ The following table lists every name a build or the runtime matches on.
 | API name | `opencl` |
 | Std and MAX plugin name | `opencl` |
 | Arch, Intel Arc B580 | `bmg-g21`, with the aliases `b580` and `arc-b580` |
+| Arch, Intel UHD Graphics 630 | `cfl`, with the alias `uhd630` |
 | Arch, Intel CPU | `intel-cpu`, no aliases |
 | Arch, PoCL CPU device | `pocl-cpu`, no aliases |
-| `<api>:<arch>` | `opencl:bmg-g21`, `opencl:intel-cpu`, `opencl:pocl-cpu` |
+| `<api>:<arch>` | `opencl:bmg-g21`, `opencl:cfl`, `opencl:intel-cpu`, `opencl:pocl-cpu` |
 | Plugin constraint | `//plugins/opencl:opencl_accelerator` |
-| Device constraint | setting `opencl_device`, values `bmg_g21`, `intel_cpu` and `pocl_cpu` |
-| Platforms | `//plugins/opencl:b580-platform`, `:intel-cpu-platform`, `:pocl-platform` |
-| Configs | `opencl-b580`, `opencl-intel-cpu`, `opencl-pocl`, and `opencl-runtime` for the C++ tests |
+| Device constraint | setting `opencl_device`, values `bmg_g21`, `cfl`, `intel_cpu` and `pocl_cpu` |
+| Platforms | `//plugins/opencl:b580-platform`, `:uhd630-platform`, `:intel-cpu-platform`, `:pocl-platform` |
+| Configs | `opencl-b580`, `opencl-uhd630`, `opencl-intel-cpu`, `opencl-pocl`, and `opencl-runtime` for the C++ tests |
 
 ## The pieces
 
@@ -51,8 +52,8 @@ The following table lists each piece, its files and its status.
 | Piece | Files | Status |
 |---|---|---|
 | Codegen backend | `Mojo/lib/` | Traits, lowering and backend; SPIR-V through LLVM, plus an address-space pass |
-| Target + stdlib hooks | `max/mojo/max/_plugin/opencl/targets.mojo`, `std_plugin.mojo` | Three targets with `GPUInfo` from device queries; `device_kind` is `gpu` |
-| MAX hooks | `max/mojo/max/_plugin/opencl/__init__.mojo` | `warp_size` per target (32 for `bmg-g21`, 16 for `intel-cpu`, 1 for `pocl-cpu`); `barrier_fn` |
+| Target + stdlib hooks | `max/mojo/max/_plugin/opencl/targets.mojo`, `std_plugin.mojo` | Four targets with `GPUInfo` from device queries; `device_kind` is `gpu` |
+| MAX hooks | `max/mojo/max/_plugin/opencl/__init__.mojo` | `warp_size` per target (32 for `bmg-g21` and `cfl`, 16 for `intel-cpu`, 1 for `pocl-cpu`); `barrier_fn` |
 | Layout hooks (optional, part of MAX hooks) | None | Not shipped |
 | Driver hooks | `max/mojo/max/_plugin/opencl/__init__.mojo` | `ExecutionConfigType` and `enqueue`; the rest use the `MaxPluginHooks` defaults |
 | Driver plugin | `Target/lib/OpenCLDriver/` | M1 to M4 implemented; exposes only the device the build targets |
@@ -134,6 +135,14 @@ in `OpenCLDriverPluginTest`, which it skips because the device cannot run them
 yet (see the
 [known issues section in the SPIR-V doc](docs/spirv.md#known-issues)).
 
+The Intel UHD Graphics 630 (`cfl`) was also added after M4. It passes the
+plugin's Mojo tests except `opencl_subgroup_vector_add`, which only accepts the
+B580, and it passes `OpenCLDriverPluginTest` and the negative control. The
+conformance suite has one failure, `queue_wait_for_events_null_events`: the
+driver returns `INVALID_ARG` for a null event list where the suite expects
+`BAD_EVENT`. These runs used a plugin built by hand against a nightly, not the
+Bazel commands below.
+
 To check the M4a modules on a host:
 
 1. Run the codegen test with the host's config. It writes each kernel's module
@@ -192,10 +201,10 @@ On Linux, leave the variable unset: the driver finds the system installable
 client driver (ICD) loader, `libOpenCL.so.1`, which finds both Intel runtimes.
 
 The checks, in milestone order. For the Mojo tests, use `--config=opencl-pocl`
-on macOS, `--config=opencl-b580` for the B580, and `--config=opencl-intel-cpu`
-for the host CPU through the Intel runtime. On a host with more than one
-runtime, run the C++ tests with the device's config too; see
-[Device selection](#device-selection).
+on macOS, `--config=opencl-b580` for the B580, `--config=opencl-uhd630` for the
+UHD 630, and `--config=opencl-intel-cpu` for the host CPU through the Intel
+runtime. On a host with more than one runtime, run the C++ tests with the
+device's config too; see [Device selection](#device-selection).
 
 ```bash
 # On macOS, put MODULAR_OPENCL_LIBRARY=<pocl-install>/lib/libOpenCL.dylib in
@@ -268,8 +277,9 @@ describes the filter.
 
 `Target:DeviceFilterTest` checks the filter on fake devices, with no runtime,
 and runs in CI. `max/test:opencl_device_selection.mojo.test` checks it on the
-device: run it under `--config=opencl-b580` and `--config=opencl-intel-cpu`,
-and each run must see one device whose arch is the build's.
+device: run it under `--config=opencl-b580`, `--config=opencl-uhd630` and
+`--config=opencl-intel-cpu`, and each run must see one device whose arch is the
+build's.
 
 ### Negative control
 
@@ -279,8 +289,8 @@ It checks that the loader fails closed: with a runtime path that cannot open,
 the device test must fail. Run it for each device:
 
 1. Run the device test with a library path that cannot open. Use
-   `--config=opencl-pocl` on macOS, and `--config=opencl-b580` and
-   `--config=opencl-intel-cpu` on Linux:
+   `--config=opencl-pocl` on macOS, and `--config=opencl-b580`,
+   `--config=opencl-uhd630` and `--config=opencl-intel-cpu` on Linux:
 
    ```bash
    ./bazelw test --config=opencl-<dev> //plugins/opencl/max/test:opencl_device_visible.mojo.test --test_env=MODULAR_OPENCL_LIBRARY=/nonexistent --nocache_test_results --test_output=all
@@ -396,9 +406,9 @@ nothing.
 ```text
 AGENTS.md, CLAUDE.md          agent entry point (CLAUDE.md symlinks to it)
 CHANGES.md                    every edit outside this directory, and why
-BUILD.bazel                   constraints, hal_enabled_setting, three platforms
+BUILD.bazel                   constraints, hal_enabled_setting, four platforms
 docs/                         bring-up, driver plugin, SPIR-V, template gaps
-bazel/toolchain/BUILD.bazel   mojo toolchain and three copts toolchains
+bazel/toolchain/BUILD.bazel   mojo toolchain and four copts toolchains
 Mojo/                         compiler plugin, address-space pass, lit tests
 Target/lib/OpenCLDriver/      driver plugin: loader, filter, USM, SPIR-V, M_driver_*
 Target/test/                  contract, parser, filter tests, SPIR-V fixtures
