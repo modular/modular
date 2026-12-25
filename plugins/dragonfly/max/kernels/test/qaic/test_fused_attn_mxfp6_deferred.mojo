@@ -724,7 +724,7 @@ def run_tp4_case[
     var fi_p_p = _tp4_f16_ptrs(fi_p_bufs)
     var fi_d_p = _tp4_f16_ptrs(fi_d_bufs)
     var kv_p_p = _tp4_f16_ptrs(kv_p_bufs)
-    var kv_d_p = _tp4_f16_ptrs(kv_d_bufs)
+    # var kv_d_p = _tp4_f16_ptrs(kv_d_bufs)
     var rin_p = _tp4_f16_ptrs(rin_bufs)
     var g1_p = _tp4_f16_ptrs(g1_bufs)
     var g2_p = _tp4_f16_ptrs(g2_bufs)
@@ -1585,7 +1585,7 @@ def run_tp4_batch_large_case[
     var ho_p_p = _tp4_f16_ptrs(ho_p_bufs)
     var ho_d_p = _tp4_f16_ptrs(ho_d_bufs)
     var kv_p_p = _tp4_f16_ptrs(kv_p_bufs)
-    var kv_d_p = _tp4_f16_ptrs(kv_d_bufs)
+    # var kv_d_p = _tp4_f16_ptrs(kv_d_bufs)
     var qkvw_p = _U8Ptrs(
         fill_with=lambda i {ref}: qkvw_bufs[i]
         .unsafe_ptr()

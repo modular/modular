@@ -613,6 +613,11 @@ def run_case[
             t" {nvfp4_prefill_scratch_rows[PAGE_SIZE](batch_size, max_context)}"
         )
 
+    # The FP8 oracle launches asynchronously with AnyOrigin views that do not
+    # keep their backing buffers alive through synchronization.
+    _ = fp8_reference
+    _ = ref_indices
+    _ = args
     _ = fp4_dev
     _ = sf_dev
     _ = cache_lengths_dev

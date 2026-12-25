@@ -118,8 +118,8 @@ def _run_shape[
     var c_plain = TileTensor(c_plain_dev, row_major(m, Idx[N]))
     var c_closure = TileTensor(c_closure_dev, row_major(m, Idx[N]))
     var c_ref = TileTensor(c_ref_dev, row_major(m, Idx[N]))
-    var x = TileTensor(x_dev, row_major(m, Idx[N]))
-    var y = TileTensor(y_dev, row_major(m, Idx[N]))
+    var x = TileTensor(x_dev, row_major(m, Idx[N])).as_imm()
+    var y = TileTensor(y_dev, row_major(m, Idx[N])).as_imm()
 
     # `swiglu` is the swigluoai MLP: gate is `x`, the matmul output is up.
     def swiglu[
