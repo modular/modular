@@ -4447,7 +4447,7 @@ LogicalResult StructASTDecl::resolveSignature(Lexer &lexer) {
   return success();
 }
 
-FnOp StructASTDecl::lookupLifecycleMember(SpecialFunctionKind kind) {
+FnOp TypeASTDecl::lookupLifecycleMember(SpecialFunctionKind kind) {
   bool isDtor = kind == SpecialFunctionKind::kDeinit;
   assert((isDtor || kind == SpecialFunctionKind::kCopyCtor ||
           kind == SpecialFunctionKind::kMoveCtor) &&

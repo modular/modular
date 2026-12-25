@@ -848,27 +848,42 @@ FnOp StructEmitter::synthesizeEmptyMoveOrCopyInit(
 /// accesses. Unknown targets keep the enclosing signature conservative.
 static NestedOriginAccess getFieldLifecycleAccess(ASTType type,
                                                   SpecialFunctionKind kind,
-                                                  SharedState &shared) {
+                                                  DefASTDecl &synthesizedDecl) {
   // Raw MLIR fields have no lifecycle methods, they're always trivial.
   if (sugarIsa<NonStructTypeType>(type.extractMetaType()))
     return NestedOriginAccess::ReadNone;
-  // Treat generic fields conservatively. TODO: get the effect from the witness.
-  if (!sugarIsa<LIT::StructType>(type))
-    return NestedOriginAccess::Unrestricted;
 
-  // Verify that we have a struct; and resolve its body so we can look up
-  // members.
-  auto *decl = dyn_cast_if_present<StructASTDecl>(type.getDecl(shared));
+  auto &shared = synthesizedDecl.getShared();
   auto &resolver = shared.getDeclResolver();
+  TypeASTDecl *decl = nullptr;
+  if (sugarIsa<ParamType>(type)) {
+    // The bound guarantees the witness's access mode without selecting a
+    // concrete witness. The synthesized member's where-clause may provide
+    // the conformance instead of the field's declared bound.
+    auto loc = synthesizedDecl.getLoc();
+    auto assumptions = synthesizedDecl.getScopeAssumptions();
+    StringRef traitName = SpecialFunctionInfo::getLifecycleTraitName(kind);
+    auto [conformance, trait] =
+        type.conformsToBuiltinTrait(traitName, loc, shared, assumptions);
+    if (trait && (conformance.isTrue() ||
+                  fieldConditionallyConformsToBuiltin(
+                      type, traitName, shared, synthesizedDecl, assumptions)))
+      decl = cast<TraitASTDecl>(trait);
+  } else if (sugarIsa<LIT::StructType>(type)) {
+    decl = dyn_cast_if_present<StructASTDecl>(type.getDecl(shared));
+  }
+
   if (!decl || failed(resolver.resolveBody(*decl, decl->getLoc())))
     return NestedOriginAccess::Unrestricted;
 
-  auto op = decl->getOp();
-  // Register-passable types are always moved by bitwise copy.
-  // RegisterPassableTrivial types have trivial copy and move constructors.
-  if (op.isRegisterPassableTrivial() ||
-      (kind == SpecialFunctionKind::kMoveCtor && op.isRegisterPassable()))
-    return NestedOriginAccess::ReadNone;
+  if (auto *structDecl = dyn_cast<StructASTDecl>(decl)) {
+    auto op = structDecl->getOp();
+    // Register-passable types move by bitwise copy. Trivial ones also have
+    // trivial copy constructors and destructors.
+    if (op.isRegisterPassableTrivial() ||
+        (kind == SpecialFunctionKind::kMoveCtor && op.isRegisterPassable()))
+      return NestedOriginAccess::ReadNone;
+  }
 
   if (FnOp member = decl->lookupLifecycleMember(kind))
     return member.getFuncTypeGenerator()
@@ -903,7 +918,7 @@ void StructEmitter::refineSynthesizedLifecycleAccess(DefASTDecl &decl) {
     // Infer a checked contract from the effects promised by each callee,
     // even when a callee's own promise is unchecked.
     auto fieldAccess = getEffectiveNestedOriginAccess(
-        getFieldLifecycleAccess(field->getOp().getType(), kind, shared));
+        getFieldLifecycleAccess(field->getOp().getType(), kind, decl));
     if (fieldAccess == NestedOriginAccess::Unrestricted)
       return;
     if (fieldAccess == NestedOriginAccess::ReadOnly)
@@ -1159,21 +1174,6 @@ AliasASTDecl *StructEmitter::synthesizeUnresolvedAlias(StringRef name) {
 }
 
 TypedAttr StructEmitter::populateSpecialFnIsTrivial(SpecialFunctionKind kind) {
-  StringRef traitName;
-  switch (kind) {
-  case SpecialFunctionKind::kDeinit:
-    traitName = "Deinitable";
-    break;
-  case SpecialFunctionKind::kCopyCtor:
-    traitName = "Copyable";
-    break;
-  case SpecialFunctionKind::kMoveCtor:
-    traitName = "Movable";
-    break;
-  default:
-    llvm_unreachable("unknown synthesized alias");
-  }
-
   IREmitter emitter(structDecl, EC_AliasValue);
   auto emitBoolAttr = [&](TypedAttr v) -> TypedAttr {
     SyntheticNode node(structDecl.getLoc());
@@ -1212,8 +1212,8 @@ TypedAttr StructEmitter::populateSpecialFnIsTrivial(SpecialFunctionKind kind) {
     return getCanonicalAttr(i1);
   };
 
-  TraitASTDecl *traitDecl =
-      shared.lookupBuiltinTrait(traitName, structDecl.getLoc());
+  TraitASTDecl *traitDecl = shared.lookupBuiltinTrait(
+      SpecialFunctionInfo::getLifecycleTraitName(kind), structDecl.getLoc());
   auto witnessName = StringAttr::get(
       getContext(), SpecialFunctionInfo::getIsTrivialFlagName(kind));
   auto traitSymbol = TraitSymbolAttr::get(traitDecl->getSymbolRef());

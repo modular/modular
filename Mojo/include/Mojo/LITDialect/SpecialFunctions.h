@@ -107,6 +107,10 @@ public:
   /// Otherwise returns `name` unchanged.
   static llvm::StringRef getCanonicalSpelling(llvm::StringRef name);
 
+  /// Returns the builtin trait that requires the copy constructor, move
+  /// constructor, or destructor. Only those three kinds are supported.
+  static llvm::StringRef getLifecycleTraitName(SpecialFunctionKind kind);
+
   /// Returns the name of the `comptime Bool` trait member that tells whether
   /// the `kind` special function is trivial, for example
   /// '__unsafe_is_trivially_deinitable' for `kDeinit`. Only `kDeinit`,
