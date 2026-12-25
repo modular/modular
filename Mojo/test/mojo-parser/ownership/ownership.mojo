@@ -1628,8 +1628,8 @@ struct RegisterWrapper[T: TrivialRegisterPassable](TrivialRegisterPassable):
     var payload: Self.T
 
     # CHECK: lit.fn @"__deinit__
-    # CHECK-NEXT: [[PAYLOAD:%.*]] = lit.ref.struct.ger %self[payload]
-    # CHECK-NEXT: lit.call[{{.*}}@Deinitable, "__deinit__{{.*}}([[PAYLOAD]])
+    # CHECK-NOT: lit.call
+    # CHECK: lit.ownership.mark_destroyed %self
     # CHECK-NOT: lit.call
     # CHECK: hlcf.return
 

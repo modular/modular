@@ -433,7 +433,8 @@ EffectiveCallAccesses::EffectiveCallAccesses(Operation &call,
     for (TypedAttr access : set.getAccesses()) {
       auto specializedAccess = specializeOrigin(access);
       accesses.push_back({access, specializedAccess, isArgumentOrigin,
-                          *argumentIndex, arguments[*argumentIndex]});
+                          *argumentIndex, arguments[*argumentIndex],
+                          /*isExplicit=*/true});
     }
   }
 }
@@ -780,7 +781,7 @@ void OperationEffects::analyzeCallOp(Operation &op) {
         continue;
       if (nestedOriginAccess == NestedOriginAccess::ReadOnly)
         origin = OriginMutCastAttr::get(origin, false);
-      origins.push_back({origin, arg});
+      origins.push_back({origin, arg, /*fromNestedMode=*/true});
     }
   };
 
@@ -840,7 +841,7 @@ void OperationEffects::analyzeCallOp(Operation &op) {
             if (nestedOriginAccess == NestedOriginAccess::ReadOnly ||
                 argConvention != ArgConvention::Mut)
               origin = OriginMutCastAttr::get(origin, false);
-            origins.push_back({origin, elt});
+            origins.push_back({origin, elt, /*fromNestedMode=*/true});
           }
         }
       }
@@ -848,7 +849,7 @@ void OperationEffects::analyzeCallOp(Operation &op) {
       // This hack makes sure we extend the lifetime of the VarDecl containing
       // the variadic list. VariadicList itself should capture the origin.
       if (extraOrigin)
-        origins.push_back({extraOrigin, arg});
+        origins.push_back({extraOrigin, arg, /*fromNestedMode=*/false});
 
       // Also add the list/pack itself so the VariadicList/VariadicPack
       // doesn't get destroyed too early.  We already handled all the
@@ -908,7 +909,8 @@ void OperationEffects::analyzeCallOp(Operation &op) {
           operands.push_back({access.value, directEffect});
         continue;
       }
-      origins.push_back({access.origin, access.value});
+      origins.push_back({access.origin, access.value,
+                         !access.isArgumentOrigin && !access.isExplicit});
     }
 
     // Generic types do not always expose the enclosing reference origin to
@@ -933,7 +935,7 @@ void OperationEffects::analyzeCallOp(Operation &op) {
       continue;
     if (nestedOriginAccess == NestedOriginAccess::ReadOnly)
       origin = OriginMutCastAttr::get(origin, false);
-    origins.push_back({origin, Value()});
+    origins.push_back({origin, Value(), /*fromNestedMode=*/true});
   }
 
   // If the result is defining an owned register value, then we treat this as
