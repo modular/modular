@@ -41,6 +41,7 @@ from qaic_max.vtcm import VTCMAllocator
 from std.collections import Array
 from std.math import ceildiv, max, min, rsqrt
 from std.memory import bitcast
+from std.os import abort
 from std.sys import simd_width_of, size_of
 
 from ...rope_split_store import mxint8_block
@@ -56,6 +57,16 @@ from ...glm53.layer_trace import (
 )
 from ...utils import DRAGONFLY_NUM_CORES, fmac_sf_hf, splat_word_hf
 from qaic_max.dma import DMAOps
+from ...kv_cache.deferred import (
+    KV_PAGE_MAP_MAX_GRANULES,
+    KV_PAGE_MAP_WINDOW_BYTES,
+    KVCacheArg,
+    KVPageMap,
+    NoPageMap,
+    PageMap,
+    check_page_map_in_flight,
+)
+from qaic_max.mapping import DeferredBuffer
 
 
 comptime QSA_VECTOR_WIDTH: Int = simd_width_of[
@@ -233,6 +244,33 @@ comptime QSA_SCALE_SLOT_BYTES: Int = 128
 """One lane's scale rows of a block in VTCM: a vector, which the dequant loads
 whole."""
 
+comptime QSA_CODES_MAP_SLOTS: Int = 4 * QSA_NUM_HVX_THREADS + 1
+"""The raw-key page-map slots: two ring waves touch at most two pages per
+lane (a block may straddle a page); one slot more keeps the LRU victim a
+page whose DMA has been waited."""
+
+comptime QSA_SCALES_MAP_SLOTS: Int = 2 * QSA_NUM_HVX_THREADS + 1
+"""The scales pool's page-map slots: one page per block (a block never
+straddles a page), two ring waves in flight, one past that bound."""
+
+# AI200 check: 8 HVX threads give 33 codes slots, 66 granules at two a window,
+# past KV_PAGE_MAP_MAX_GRANULES, so the deferred compressor fails to compile
+# there; AI100's 17 slots fit.
+comptime QSA_DEFERRED_KV_FITS: Bool = (
+    2 * QSA_CODES_MAP_SLOTS <= KV_PAGE_MAP_MAX_GRANULES
+)
+"""Whether the deferred compressor's codes map can hold its DMAs in flight on
+this target."""
+
+comptime QsaCodesArg[dtype: DType, deferred_kv: Bool, codes_dtype: DType] = (
+    DeferredBuffer[codes_dtype] if deferred_kv else Pointer[
+        Scalar[dtype], MutUnsafeAnyOrigin
+    ]
+)
+"""The raw index-key pool as the compressor's argument: its fp16-typed
+pointer, or in deferred mode the `DeferredBuffer` covering it, typed by the
+codes' own element size (int8 on the one-plane cache)."""
+
 
 @inline(.always)
 def _qsa_row_source[
@@ -275,6 +313,40 @@ def _qsa_row_source[
     ).unsafe_bitcast[UInt8]()
 
 
+@inline(.always)
+def _qsa_deferred_row_src[
+    MapT: PageMap
+](
+    page_map: Pointer[MapT, MutUnsafeAnyOrigin],
+    kv_lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
+    key_counts: Pointer[Int32, MutUnsafeAnyOrigin],
+    batch: Int,
+    token: Int,
+    layer_idx: Int,
+    page_size: Int,
+    lut_stride: Int,
+    row_bytes: Int,
+) -> Pointer[UInt8, MutUnsafeAnyOrigin]:
+    """The cache row of `token` from the deferred-mapped page holding it.
+
+    `_qsa_row_source`'s deferred-KV counterpart: the page map supplies the
+    page's VA and the in-page offset carries the layer and token rows. The
+    run the map extends stops at the sequence's live pages, so it never
+    reads lookup-table entries the step has not filled.
+    """
+    var logical_page, page_offset = divmod(token, page_size)
+    var lut_row = kv_lookup_table.unsafe_offset(batch * lut_stride)
+    var physical_page = Int(lut_row.unsafe_offset(logical_page)[])
+    var live_pages = ceildiv(Int(key_counts.unsafe_offset(batch)[]), page_size)
+    var page_va = page_map[].address(
+        physical_page, lut_row, logical_page, live_pages
+    )
+    var in_page = (layer_idx * page_size + page_offset) * row_bytes
+    return Pointer[UInt8, MutUnsafeAnyOrigin](
+        unsafe_from_address=page_va + in_page
+    )
+
+
 def _qsa_submit_wave[
     dtype: DType,
     freq_dtype: DType,
@@ -282,6 +354,10 @@ def _qsa_submit_wave[
     rotary_dim: Int,
     ratio: Int,
     INCREMENTAL: Bool,
+    deferred_kv: Bool = False,
+    codes_dtype: DType = DType.float16,
+    CodesMapT: PageMap = NoPageMap,
+    ScalesMapT: PageMap = NoPageMap,
 ](
     raw_ring: Pointer[UInt8, MutUnsafeAnyOrigin],
     freq_ring: Pointer[UInt8, MutUnsafeAnyOrigin],
@@ -295,7 +371,7 @@ def _qsa_submit_wave[
     max_blocks: Int,
     key_counts: Pointer[Int32, MutUnsafeAnyOrigin],
     cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
-    kv_blocks: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    kv_blocks: QsaCodesArg[dtype, deferred_kv, codes_dtype],
     kv_lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
     freqs_cis: Pointer[Scalar[freq_dtype], MutUnsafeAnyOrigin],
     page_size: Int,
@@ -305,9 +381,12 @@ def _qsa_submit_wave[
     thread_id: UInt32,
     rope_base: Pointer[Int32, MutUnsafeAnyOrigin],
     i8: Bool,
-    idx_scales: Pointer[Float16, MutUnsafeAnyOrigin],
+    idx_scales: KVCacheArg[DType.float16, deferred_kv],
     scale_ring: Pointer[UInt8, MutUnsafeAnyOrigin],
     mut scale_handles: Array[UInt32, QSA_RING_STAGES * QSA_NUM_HVX_THREADS],
+    # The DMA thread's page maps; zero-size `NoPageMap`s in pointer mode.
+    codes_map: Pointer[CodesMapT, MutUnsafeAnyOrigin],
+    scales_map: Pointer[ScalesMapT, MutUnsafeAnyOrigin],
 ):
     """Submits the raw keys and frequency rows of the `lanes` blocks to
     compress starting at the cursor `(batch, block)`, and advances the cursor
@@ -340,18 +419,32 @@ def _qsa_submit_wave[
             first_rows = ratio
         var second_rows = ratio - first_rows
 
-        var src0 = _qsa_row_source[dtype](
-            kv_blocks,
-            kv_lookup_table,
-            batch,
-            first_token,
-            page_size,
-            lut_stride,
-            num_layers,
-            layer_idx,
-            head_dim,
-            i8,
-        )
+        var src0: Pointer[UInt8, MutUnsafeAnyOrigin]
+        comptime if deferred_kv:
+            src0 = _qsa_deferred_row_src(
+                codes_map,
+                kv_lookup_table,
+                key_counts,
+                batch,
+                first_token,
+                layer_idx,
+                page_size,
+                lut_stride,
+                row_bytes,
+            )
+        else:
+            src0 = _qsa_row_source[dtype](
+                kv_blocks,
+                kv_lookup_table,
+                batch,
+                first_token,
+                page_size,
+                lut_stride,
+                num_layers,
+                layer_idx,
+                head_dim,
+                i8,
+            )
         var dst0 = raw_stage.unsafe_offset(lane * block_bytes)
 
         if second_rows == 0:
@@ -383,18 +476,32 @@ def _qsa_submit_wave[
             _ = first_handle
 
             var second_token = first_token + first_rows
-            var src1 = _qsa_row_source[dtype](
-                kv_blocks,
-                kv_lookup_table,
-                batch,
-                second_token,
-                page_size,
-                lut_stride,
-                num_layers,
-                layer_idx,
-                head_dim,
-                i8,
-            )
+            var src1: Pointer[UInt8, MutUnsafeAnyOrigin]
+            comptime if deferred_kv:
+                src1 = _qsa_deferred_row_src(
+                    codes_map,
+                    kv_lookup_table,
+                    key_counts,
+                    batch,
+                    second_token,
+                    layer_idx,
+                    page_size,
+                    lut_stride,
+                    row_bytes,
+                )
+            else:
+                src1 = _qsa_row_source[dtype](
+                    kv_blocks,
+                    kv_lookup_table,
+                    batch,
+                    second_token,
+                    page_size,
+                    lut_stride,
+                    num_layers,
+                    layer_idx,
+                    head_dim,
+                    i8,
+                )
             raw_handles[handle_idx] = DMAOps.submit_2d_region(
                 thread_id,
                 src1,
@@ -410,17 +517,31 @@ def _qsa_submit_wave[
         if i8:
             # A block never straddles a page (`page_size % ratio == 0`), so
             # its scale rows are one contiguous run.
-            var scale_src = _qsa_scale_row(
-                idx_scales,
-                kv_lookup_table,
-                batch,
-                first_token,
-                page_size,
-                lut_stride,
-                num_layers,
-                layer_idx,
-                nblk,
-            )
+            var scale_src: Pointer[Float16, MutUnsafeAnyOrigin]
+            comptime if deferred_kv:
+                scale_src = _qsa_deferred_row_src(
+                    scales_map,
+                    kv_lookup_table,
+                    key_counts,
+                    batch,
+                    first_token,
+                    layer_idx,
+                    page_size,
+                    lut_stride,
+                    nblk * 2,
+                ).unsafe_bitcast[Float16]()
+            else:
+                scale_src = _qsa_scale_row(
+                    idx_scales,
+                    kv_lookup_table,
+                    batch,
+                    first_token,
+                    page_size,
+                    lut_stride,
+                    num_layers,
+                    layer_idx,
+                    nblk,
+                )
             scale_handles[handle_idx] = DMAOps.submit_linear(
                 thread_id,
                 scale_src.unsafe_bitcast[UInt8](),
@@ -650,6 +771,8 @@ def _qsa_compress_keys_impl[
     num_cores: Int,
     POOLED: Bool,
     INCREMENTAL: Bool,
+    deferred_kv: Bool = False,
+    codes_dtype: DType = DType.float16,
 ](
     block_keys: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     out_rows: Pointer[UInt32, MutUnsafeAnyOrigin],
@@ -657,7 +780,7 @@ def _qsa_compress_keys_impl[
     freqs_cis: Pointer[Scalar[freq_dtype], MutUnsafeAnyOrigin],
     key_counts: Pointer[Int32, MutUnsafeAnyOrigin],
     cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
-    kv_blocks: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    kv_blocks: QsaCodesArg[dtype, deferred_kv, codes_dtype],
     kv_lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
     batch_size: Int,
     max_blocks: Int,
@@ -668,12 +791,20 @@ def _qsa_compress_keys_impl[
     layer_idx: Int,
     eps: Float32,
     rope_base: Pointer[Int32, MutUnsafeAnyOrigin],
-    idx_scales: Pointer[Float16, MutUnsafeAnyOrigin],
+    idx_scales: KVCacheArg[DType.float16, deferred_kv],
     i8: Bool,
 ):
     """Compresses each sequence's blocks `[first, valid)` into its output row
     (`out_rows[b]` with `POOLED`); `first` is `cache_lengths[b] // ratio` with
-    `INCREMENTAL`, else 0."""
+    `INCREMENTAL`, else 0.
+
+    In deferred-KV mode the raw-key pool arrives as a `DeferredBuffer` the
+    launch maps none of, and the DMA thread maps the pages its block DMAs
+    read through a `KVPageMap`, LRU-evicted with more slots than the two ring
+    waves of in-flight DMAs can hold; on the int8 cache the scales pool maps
+    the same way. `codes_dtype` names the codes' element size (int8 on the
+    one-plane cache) and must agree with `i8`.
+    """
     comptime assert dtype == .float16, "QSA compression requires fp16"
     comptime assert (
         head_dim % QSA_VECTOR_WIDTH == 0
@@ -683,6 +814,77 @@ def _qsa_compress_keys_impl[
     ), "rotary_dim must be even and within head_dim"
     comptime assert ratio > 0, "the compression ratio must be positive"
     comptime assert num_cores > 0, "compression needs at least one core"
+    comptime if deferred_kv:
+        comptime assert (
+            codes_dtype == .float16 or codes_dtype == .int8
+        ), "the deferred compressor takes an fp16 or int8 codes pool"
+        if i8 != (codes_dtype == .int8):
+            abort(
+                "qsa compress: deferred KV needs codes_dtype to match the i8"
+                " flag"
+            )
+
+    # Every thread builds the page maps (the init only zeroes them), but only
+    # the DMA thread forms cache addresses, so only its maps are read and
+    # released. Pointer mode holds zero-size `NoPageMap`s.
+    comptime nblk = head_dim // mxint8_block[head_dim]()
+    var codes_page_elems = (
+        num_layers * page_size * head_dim * (2 if codes_dtype == dtype else 1)
+    )
+    var scales_page_elems = num_layers * page_size * nblk
+    # Slots x max-run bytes stay within the per-core window. The int8 cache
+    # splits it between the codes and scales maps; the fp16 cache never maps
+    # a scales page, so its codes map takes the whole window.
+    comptime I8_CODES = codes_dtype == DType.int8
+    comptime codes_budget = (
+        KV_PAGE_MAP_WINDOW_BYTES // 2 if I8_CODES else KV_PAGE_MAP_WINDOW_BYTES
+    )
+    comptime codes_max_run_bytes = codes_budget // QSA_CODES_MAP_SLOTS
+    comptime scales_max_run_bytes = (
+        KV_PAGE_MAP_WINDOW_BYTES - codes_budget
+    ) // QSA_SCALES_MAP_SLOTS
+    comptime CodesMapT = (
+        KVPageMap[
+            codes_dtype, QSA_CODES_MAP_SLOTS, codes_max_run_bytes
+        ] if deferred_kv else NoPageMap
+    )
+    comptime ScalesMapT = (
+        KVPageMap[
+            DType.float16, QSA_SCALES_MAP_SLOTS, scales_max_run_bytes
+        ] if deferred_kv else NoPageMap
+    )
+    comptime if deferred_kv:
+        check_page_map_in_flight[QSA_CODES_MAP_SLOTS, codes_max_run_bytes]()
+        check_page_map_in_flight[QSA_SCALES_MAP_SLOTS, scales_max_run_bytes]()
+    var codes_map: CodesMapT
+    var scales_map: ScalesMapT
+    comptime if deferred_kv:
+        # A page bigger than one run would break the budget the run cap
+        # enforces; the pool's dims are runtime here, so the check is an
+        # early abort.
+        if (
+            codes_page_elems * size_of[Scalar[codes_dtype]]()
+            > codes_max_run_bytes
+        ):
+            abort("qsa compress: one codes page exceeds the map budget")
+        comptime if I8_CODES:
+            if (
+                scales_page_elems * size_of[Scalar[DType.float16]]()
+                > scales_max_run_bytes
+            ):
+                abort("qsa compress: one scales page exceeds the map budget")
+        codes_map = KVPageMap[
+            codes_dtype, QSA_CODES_MAP_SLOTS, codes_max_run_bytes
+        ](kv_blocks, codes_page_elems)
+        # Read only on the i8 path; the fp16 cache passes no scales pool.
+        scales_map = KVPageMap[
+            DType.float16, QSA_SCALES_MAP_SLOTS, scales_max_run_bytes
+        ](idx_scales, scales_page_elems)
+    else:
+        codes_map = NoPageMap()
+        scales_map = NoPageMap()
+    var codes_map_ptr = Pointer(to=codes_map).as_unsafe_any_origin()
+    var scales_map_ptr = Pointer(to=scales_map).as_unsafe_any_origin()
 
     var thread_id = UInt32(npu_thread_idx())
     var hvx = is_hvx(Int(thread_id))
@@ -818,6 +1020,8 @@ def _qsa_compress_keys_impl[
                 idx_scales,
                 scale_ring,
                 scale_handles,
+                codes_map_ptr,
+                scales_map_ptr,
             )
         primed += 1
         next_wave += 1
@@ -889,6 +1093,8 @@ def _qsa_compress_keys_impl[
                     idx_scales,
                     scale_ring,
                     scale_handles,
+                    codes_map_ptr,
+                    scales_map_ptr,
                 )
             next_wave += 1
 
@@ -966,6 +1172,14 @@ def _qsa_compress_keys_impl[
         _syncht()
     glm53_stamp(ST_QL_CK_DRAIN)
 
+    # Deferred-KV mode: the DMA thread has waited every wave's handles inside
+    # the loop above, so every block DMA reading the pools has completed and
+    # the mapped pages can go.
+    comptime if deferred_kv:
+        if dma:
+            codes_map.release()
+            scales_map.release()
+
 
 def qsa_compress_keys_npu[
     dtype: DType,
@@ -974,12 +1188,13 @@ def qsa_compress_keys_npu[
     rotary_dim: Int,
     ratio: Int,
     num_cores: Int,
+    deferred_kv: Bool = False,
 ](
     block_keys: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     gamma: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     freqs_cis: Pointer[Scalar[freq_dtype], MutUnsafeAnyOrigin],
     key_counts: Pointer[Int32, MutUnsafeAnyOrigin],
-    kv_blocks: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    kv_blocks: KVCacheArg[dtype, deferred_kv],
     kv_lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
     batch_size: Int,
     max_blocks: Int,
@@ -990,9 +1205,28 @@ def qsa_compress_keys_npu[
     eps: Float32,
 ):
     """Compresses every complete block of each sequence into
-    `block_keys [batch_size * max_blocks, head_dim]`."""
+    `block_keys [batch_size * max_blocks, head_dim]`. `deferred_kv` passes
+    the pool as a `DeferredBuffer` the launch maps none of."""
+    var scales_arg: KVCacheArg[DType.float16, deferred_kv]
+    comptime if deferred_kv:
+        scales_arg = DeferredBuffer[DType.float16](
+            unsafe_device_ptr=Pointer[
+                Scalar[DType.float16], MutUnsafeAnyOrigin
+            ].unsafe_dangling(),
+            count=0,
+        )
+    else:
+        scales_arg = Pointer[Float16, MutUnsafeAnyOrigin].unsafe_dangling()
     _qsa_compress_keys_impl[
-        dtype, freq_dtype, head_dim, rotary_dim, ratio, num_cores, False, False
+        dtype,
+        freq_dtype,
+        head_dim,
+        rotary_dim,
+        ratio,
+        num_cores,
+        False,
+        False,
+        deferred_kv,
     ](
         block_keys,
         kv_lookup_table,
@@ -1011,7 +1245,10 @@ def qsa_compress_keys_npu[
         layer_idx,
         eps,
         Pointer[Int32, MutUnsafeAnyOrigin].unsafe_dangling(),
-        Pointer[Float16, MutUnsafeAnyOrigin].unsafe_dangling(),
+        # The fp16 cache has no scales pool: a dangling pointer in pointer
+        # mode, a zero-count stand-in the fp16 path never reads in deferred
+        # mode.
+        scales_arg,
         False,
     )
 
@@ -1024,6 +1261,8 @@ def qsa_compress_keys_pool_npu[
     ratio: Int,
     num_cores: Int,
     INCREMENTAL: Bool,
+    deferred_kv: Bool = False,
+    codes_dtype: DType = DType.float16,
 ](
     pool: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     pool_rows: Pointer[UInt32, MutUnsafeAnyOrigin],
@@ -1031,7 +1270,7 @@ def qsa_compress_keys_pool_npu[
     freqs_cis: Pointer[Scalar[freq_dtype], MutUnsafeAnyOrigin],
     key_counts: Pointer[Int32, MutUnsafeAnyOrigin],
     cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
-    kv_blocks: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    kv_blocks: QsaCodesArg[dtype, deferred_kv, codes_dtype],
     kv_lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
     batch_size: Int,
     max_blocks: Int,
@@ -1041,17 +1280,18 @@ def qsa_compress_keys_pool_npu[
     num_layers: Int,
     layer_idx: Int,
     eps: Float32,
-    rope_base: Pointer[Int32, MutUnsafeAnyOrigin] = Pointer[
-        Int32, MutUnsafeAnyOrigin
-    ].unsafe_dangling(),
-    idx_scales: Pointer[Float16, MutUnsafeAnyOrigin] = Pointer[
-        Float16, MutUnsafeAnyOrigin
-    ].unsafe_dangling(),
-    i8: Bool = False,
+    # The rope base row, the scales pool and the i8 flag have no defaults:
+    # the i8 cache passes the real scales pool and the fp16 cache a
+    # stand-in, either way explicitly.
+    rope_base: Pointer[Int32, MutUnsafeAnyOrigin],
+    idx_scales: KVCacheArg[DType.float16, deferred_kv],
+    i8: Bool,
 ):
     """Compresses into the persistent pool, sequence `b` into row `pool_rows[b]`.
     With `INCREMENTAL` only blocks completed by this forward are compressed;
-    otherwise every complete block is rewritten."""
+    otherwise every complete block is rewritten. `deferred_kv` passes the
+    codes pool as a `DeferredBuffer` the launch maps none of, with
+    `codes_dtype` naming its element size (int8 on the one-plane cache)."""
     _qsa_compress_keys_impl[
         dtype,
         freq_dtype,
@@ -1061,6 +1301,8 @@ def qsa_compress_keys_pool_npu[
         num_cores,
         True,
         INCREMENTAL,
+        deferred_kv,
+        codes_dtype,
     ](
         pool,
         pool_rows,
@@ -1090,12 +1332,13 @@ def qsa_compress_keys_npu_dispatch[
     head_dim: Int,
     rotary_dim: Int,
     ratio: Int,
+    deferred_kv: Bool = False,
 ](
     block_keys: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     gamma: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     freqs_cis: Pointer[Scalar[freq_dtype], MutUnsafeAnyOrigin],
     key_counts: Pointer[Int32, MutUnsafeAnyOrigin],
-    kv_blocks: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    kv_blocks: KVCacheArg[dtype, deferred_kv],
     kv_lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
     batch_size: Int,
     max_blocks: Int,
@@ -1113,6 +1356,7 @@ def qsa_compress_keys_npu_dispatch[
         rotary_dim,
         ratio,
         DRAGONFLY_NUM_CORES,
+        deferred_kv,
     ]
     var compiled = ctx.compile_function[func]()
     ctx.enqueue_function(

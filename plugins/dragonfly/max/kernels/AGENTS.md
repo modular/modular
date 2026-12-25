@@ -40,7 +40,8 @@ launch side ("Deferred buffer arguments"); the API is in
 - Add the mode as a `deferred_kv: Bool = False` comptime parameter on the
   kernel, its host wrapper and its op registration, so pointer mode compiles
   to the same code. The graph selects it with `deferred_kv=True` on the op.
-  The deferred ops serve fp16 caches; an int8 cache stays in pointer mode.
+  The deferred ops serve fp16 caches; an int8 cache stays in pointer mode,
+  except in the pooled QSA compressor, which also maps the int8 index cache.
 - Build on `src/builtin_kernels/qaic/kv_cache/deferred.mojo` rather than on
   raw maps. `KVCacheArg[dtype, deferred_kv]` is the pool parameter's type in
   either mode, `deferred_kv_blocks` wraps the rank-6 pool on the host,
