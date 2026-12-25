@@ -870,31 +870,10 @@ static NestedOriginAccess getFieldLifecycleAccess(ASTType type,
       (kind == SpecialFunctionKind::kMoveCtor && op.isRegisterPassable()))
     return NestedOriginAccess::ReadNone;
 
-  // Resolving a signature can change the lookup table.
-  bool isDtor = kind == SpecialFunctionKind::kDeinit;
-  auto members = llvm::to_vector(
-      decl->lookupInCurrentScope(isDtor ? "__deinit__" : "__init__"));
-
-  for (ASTDecl *member : members) {
-    auto *def = dyn_cast<DefASTDecl>(member);
-    if (!def)
-      return NestedOriginAccess::Unrestricted;
-    // Don't resolve non-special initializers to reduce resolution cycles.
-    if (!isDtor && !def->mayBeSpecialInitializer())
-      continue;
-    // Resolve the signature to get the access contract.
-    if (failed(resolver.resolveSignature(*def, def->getLoc())))
-      return NestedOriginAccess::Unrestricted;
-    // Skip if it's not the method we're looking for.
-    if (def->getOp().getSpecialFunctionKind() != kind)
-      continue;
-    // Okay, we found it. Special members can't be overloaded, so we know there
-    // will be at most one of them.
-    return def->getOp()
-        .getFuncTypeGenerator()
+  if (FnOp member = decl->lookupLifecycleMember(kind))
+    return member.getFuncTypeGenerator()
         .getFnOriginMetadata()
         .getNestedOriginAccessMode();
-  }
   // An empty candidate set is not proof that the field has no lifecycle call.
   return NestedOriginAccess::Unrestricted;
 }
@@ -921,8 +900,10 @@ void StructEmitter::refineSynthesizedLifecycleAccess(DefASTDecl &decl) {
   // See if we can refine the NestedOriginAccess level.
   NestedOriginAccess access = NestedOriginAccess::ReadNone;
   for (StructFieldASTDecl *field : structDecl.getFieldDecls()) {
-    auto fieldAccess =
-        getFieldLifecycleAccess(field->getOp().getType(), kind, shared);
+    // Infer a checked contract from the effects promised by each callee,
+    // even when a callee's own promise is unchecked.
+    auto fieldAccess = getEffectiveNestedOriginAccess(
+        getFieldLifecycleAccess(field->getOp().getType(), kind, shared));
     if (fieldAccess == NestedOriginAccess::Unrestricted)
       return;
     if (fieldAccess == NestedOriginAccess::ReadOnly)

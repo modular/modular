@@ -4447,28 +4447,26 @@ LogicalResult StructASTDecl::resolveSignature(Lexer &lexer) {
   return success();
 }
 
-/// Find the copy or move initializer, resolving only plausible overloads.
-///
-/// Struct body resolution calls this when deciding whether to synthesize copy
-/// and move initializers. Leave unrelated member signatures unresolved so the
-/// struct body does not force work that only a later use needs.
-static FnOp lookupSpecialInit(StructASTDecl &structDecl,
-                              SpecialFunctionKind specialKind) {
-  auto &shared = structDecl.getShared();
-  for (ASTDecl *candidate : structDecl.lookupInCurrentScope("__init__")) {
-    auto *defDecl = dyn_cast<DefASTDecl>(candidate);
-    if (!defDecl || !defDecl->mayBeSpecialInitializer())
-      continue;
+FnOp StructASTDecl::lookupLifecycleMember(SpecialFunctionKind kind) {
+  bool isDtor = kind == SpecialFunctionKind::kDeinit;
+  assert((isDtor || kind == SpecialFunctionKind::kCopyCtor ||
+          kind == SpecialFunctionKind::kMoveCtor) &&
+         "expected a lifecycle member kind");
 
+  // Resolving a signature can change the lookup table.
+  auto candidates =
+      llvm::to_vector(lookupInCurrentScope(isDtor ? "__deinit__" : "__init__"));
+  auto &resolver = getShared().getDeclResolver();
+  for (ASTDecl *candidate : candidates) {
+    auto *defDecl = dyn_cast<DefASTDecl>(candidate);
     // Resolving an unrelated overload here can trigger a false cycle if its
     // signature depends on a member of the struct whose body is being resolved.
-    if (failed(shared.getDeclResolver().resolveSignature(*defDecl,
-                                                         defDecl->getLoc())))
+    if (!defDecl || (!isDtor && !defDecl->mayBeSpecialInitializer()))
+      continue;
+    if (failed(resolver.resolveSignature(*defDecl, defDecl->getLoc())))
       continue;
     FnOp func = defDecl->getOp();
-
-    // Found it.
-    if (func.getSpecialFunctionKind() == specialKind)
+    if (func.getSpecialFunctionKind() == kind)
       return func;
   }
   return {};
@@ -4761,9 +4759,9 @@ getTraitsRequiredOfUnionPayloads(StructASTDecl &unionDecl) {
   SharedState &shared = unionDecl.getShared();
   if (!shared.typeHasMember(unionDecl, "__deinit__", unionDecl.getLoc()))
     traits.push_back("Deinitable");
-  if (!lookupSpecialInit(unionDecl, SpecialFunctionKind::kMoveCtor))
+  if (!unionDecl.lookupLifecycleMember(SpecialFunctionKind::kMoveCtor))
     traits.push_back("Movable");
-  if (!lookupSpecialInit(unionDecl, SpecialFunctionKind::kCopyCtor))
+  if (!unionDecl.lookupLifecycleMember(SpecialFunctionKind::kCopyCtor))
     traits.append({"Copyable", "ImplicitlyCopyable"});
   return traits;
 }
@@ -4921,7 +4919,7 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
 
   if (std::optional<ConstraintAttr> movableConstraint =
           getOp().getConformanceCondition("Movable")) {
-    FnOp moveFn = lookupSpecialInit(*this, SpecialFunctionKind::kMoveCtor);
+    FnOp moveFn = lookupLifecycleMember(SpecialFunctionKind::kMoveCtor);
     if (!moveFn) {
       moveFn = StructEmitter(*this).synthesizeEmptyMoveOrCopyInit(
           /*isMove=*/true, *movableConstraint);
@@ -4935,7 +4933,7 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
   }
   if (std::optional<ConstraintAttr> copyableConstraint =
           getOp().getConformanceCondition("Copyable")) {
-    FnOp copyFn = lookupSpecialInit(*this, SpecialFunctionKind::kCopyCtor);
+    FnOp copyFn = lookupLifecycleMember(SpecialFunctionKind::kCopyCtor);
     if (!copyFn) {
       copyFn = StructEmitter(*this).synthesizeEmptyMoveOrCopyInit(
           /*isMove=*/false, *copyableConstraint);

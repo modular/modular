@@ -1045,6 +1045,11 @@ public:
   /// them. The struct's scope must already be populated.
   SmallVector<StructFieldASTDecl *> getFieldDecls() const;
 
+  /// Find the nominal copy constructor, move constructor, or destructor.
+  /// The member scope must already be populated; only candidate signatures
+  /// are resolved. Return null if no matching signature can be resolved.
+  FnOp lookupLifecycleMember(SpecialFunctionKind kind);
+
   /// Return this struct's parameter declarations in signature order.
   ArrayRef<ASTDecl *> getParamDecls() const { return paramDecls; }
 

@@ -236,3 +236,24 @@ struct CheckedField(Copyable):
 # CHECK: lit.call {{.*}}@CheckedField::@"__init__(copy:
 struct CheckedWrapper(Copyable):
     var field: CheckedField
+
+
+struct UncheckedField(Copyable):
+    var value: Int
+
+    @__unsafe_nested_origins_read_only
+    def __init__(out self, *, copy: Self):
+        self.value = copy.value + 1
+
+    @__unsafe_nested_origins_read_none
+    def __deinit__(deinit self):
+        pass
+
+
+# Synthesized members use checked modes even when the field promises them
+# through an unchecked decorator.
+# CHECK-LABEL: lit.struct.decl @UncheckedWrapper
+# CHECK: lit.fn @"__deinit__{{[^"]*}}"no_nested_origin_access
+# CHECK: lit.fn @"__init__(copy:trivial_syn::UncheckedWrapper{{.*}}no_nested_origin_exclusivity
+struct UncheckedWrapper(Copyable):
+    var field: UncheckedField
