@@ -1902,7 +1902,6 @@ struct SinkBroadcastsThroughReduction
                              DeviceAwareRewriter &rewriter) const override {
     TensorValue input = op.getInput();
     Location loc = op->getLoc();
-    MLIRContext *ctx = op->getContext();
 
     auto bcastOp = input.getDefiningOp<Static::BroadcastToOp>();
     if (!bcastOp)
@@ -1938,24 +1937,14 @@ struct SinkBroadcastsThroughReduction
                 .Case<ReduceAddOp, ReduceMulOp>([&](auto op) {
                   // For reduce.add, the input is multiplied by the size of the
                   // broadcast axis. (For reduce.mul, we use mo.pow instead).
-                  TypedAttr dimAttr = bcastShapeAttr[reductionAxis];
-                  auto dimIndex =
-                      rewriter.create<MOSH::ParamToValueOp>(loc, dimAttr);
-                  auto dimT = rewriter.create<IndexToTensorOp>(
-                      loc,
-                      TensorType::get(
-                          ArrayRef<int64_t>({}),
-                          IntegerType::get(ctx, 64, IntegerType::Unsigned),
-                          input.getType().getDeviceRef(),
-                          input.getType().getMetadata()),
-                      dimIndex);
-                  auto dimCast = rewriter.create<CastOp>(
-                      loc, dimT, bcastOpInput.getType().getDtype());
+                  TensorValue axisLength = createAxisLength(
+                      rewriter.rewriter, loc, bcastOp.getType(), reductionAxis,
+                      bcastOpInput.getType().getDtype());
                   auto dimBroadcast = rewriter.create<Static::BroadcastToOp>(
                       loc,
-                      dimCast.getType().cloneWith(
+                      axisLength.getType().cloneWith(
                           bcastOpInput.getType().getShape()),
-                      dimCast);
+                      axisLength);
                   TensorValue scaledInput =
                       isa<ReduceAddOp>(op)
                           ? rewriter
