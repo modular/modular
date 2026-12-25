@@ -160,6 +160,7 @@ struct QaicQsaAttentionRaggedPaged:
         group: Int,
         warps: Int,
         unroll: Int,
+        deferred_kv: Bool = False,
     ](
         output: Some[Output & Tensor],
         q: Some[Input & Tensor],
@@ -320,12 +321,35 @@ struct QaicQsaAttentionRaggedPaged:
                 " the KV cache layer dimension"
             )
 
+        # The launch maps every live allocation it is handed, so one of the
+        # two pool arguments is a never-read stand-in: the pointer in
+        # deferred mode, a zero-count `DeferredBuffer` in pointer mode.
+        var blocks_ptr = (
+            kv_blocks.to_tile_tensor[DType.float16]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+        )
+        var blocks_arg: Pointer[Float16, MutUnsafeAnyOrigin]
+        comptime if deferred_kv:
+            blocks_arg = Pointer[Float16, MutUnsafeAnyOrigin].unsafe_dangling()
+        else:
+            blocks_arg = blocks_ptr
+        var blocks_deferred: DeferredBuffer[DType.float16]
+        comptime if deferred_kv:
+            blocks_deferred = rebind[DeferredBuffer[DType.float16]](
+                deferred_kv_blocks(kv_blocks.to_tile_tensor[DType.float16]())
+            )
+        else:
+            blocks_deferred = DeferredBuffer[DType.float16](
+                unsafe_device_ptr=blocks_ptr, count=0
+            )
         msa_selected_attention_dispatch[
             num_q_heads,
             num_kv_heads,
             head_dim,
             group,
             selection_width,
+            deferred_kv=deferred_kv,
         ](
             output.to_tile_tensor[DType.float16]()
             .as_unsafe_any_origin()
@@ -342,9 +366,7 @@ struct QaicQsaAttentionRaggedPaged:
             counts.to_tile_tensor[DType.int32]()
             .as_unsafe_any_origin()
             .unsafe_ptr(),
-            kv_blocks.to_tile_tensor[DType.float16]()
-            .as_unsafe_any_origin()
-            .unsafe_ptr(),
+            blocks_arg,
             kv_lookup_table.to_tile_tensor[DType.uint32]()
             .as_unsafe_any_origin()
             .unsafe_ptr(),
@@ -357,6 +379,7 @@ struct QaicQsaAttentionRaggedPaged:
             Int(layer_idx),
             scale,
             ctx,
+            blocks_deferred,
         )
 
 

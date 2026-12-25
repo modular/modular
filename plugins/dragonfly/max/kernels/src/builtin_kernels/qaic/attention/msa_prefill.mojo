@@ -80,6 +80,7 @@ from qaic_max.vtcm import VTCMAllocator
 from max.gpu.host import DeviceContext
 from std.bit import count_trailing_zeros, log2_floor, next_power_of_two
 from std.math import ceildiv, iota as std_iota
+from std.os import abort
 from std.memory import bitcast
 from std.sys import size_of
 from std.sys.intrinsics import llvm_intrinsic
@@ -110,6 +111,15 @@ from ..utils import (
     require_packed_pages,
 )
 from qaic_max.dma import DMAOps
+from qaic_max.mapping import DeferredBuffer
+from ..kv_cache.deferred import (
+    KV_MAP_GRANULE_BYTES,
+    KV_PAGE_MAP_MAX_GRANULES,
+    KV_PAGE_MAP_WINDOW_BYTES,
+    KVPageMap,
+    NoPageMap,
+    PageMap,
+)
 from .online_softmax import _word0_sf
 from ._mha_per_tile import BM, _submit_kv_tile_sparse
 from ._mha_per_tile_split_barrier import (
@@ -1131,6 +1141,11 @@ def _msa_attention[
     # `gate_proj` is the q|gate projection `[total_q, 2 * H, head_dim]`; one kv
     # head only.
     gate_epilogue: Bool = False,
+    # Deferred-KV mode (selected tokens, fp16 only): the DMA thread maps the
+    # pages its tile DMAs read through a `KVPageMap`. One tile is in flight at
+    # a time, so more slots than a tile's `page_size` keys keep LRU safe.
+    deferred_kv: Bool = False,
+    kv_map_slots: Int = page_size + 1,
 ](
     q: ImmPointer[Float16, _],
     kv_blocks: ImmPointer[Scalar[kv_dtype], _],
@@ -1153,6 +1168,14 @@ def _msa_attention[
     scales_lookup_table: ImmPointer[UInt32, _],
     scales_lut_stride: Int,
     gate_proj: ImmPointer[Float16, _],
+    # The pool as a `DeferredBuffer`, read only in deferred mode; pointer
+    # mode passes a zero-count stand-in and its launch maps the whole pool.
+    kv_deferred: DeferredBuffer[kv_dtype] = DeferredBuffer[kv_dtype](
+        unsafe_device_ptr=Pointer[
+            Scalar[kv_dtype], MutUnsafeAnyOrigin
+        ].unsafe_dangling(),
+        count=0,
+    ),
 ):
     """MSA block-sparse prefill over a paged fp16 or MXINT8 cache.
 
@@ -1241,6 +1264,25 @@ def _msa_attention[
     comptime assert not gate_epilogue or (
         dense_pages and HKV == 1
     ), "gate_epilogue is the dense page walk's, one kv head"
+    comptime if deferred_kv:
+        comptime assert (
+            selected_tokens and kv_dtype == DType.float16 and not kv_fused
+        ), "the deferred-KV MSA body is the selected-token fp16 path only"
+        comptime assert (
+            kv_map_slots > page_size
+        ), "the deferred-KV page map needs more slots than one tile's keys"
+        # One tile's windows are in flight at once; they must fit the map's
+        # granule cap, or an eviction could unmap a window a DMA still reads.
+        comptime assert (
+            page_size
+            * max(
+                KV_PAGE_MAP_WINDOW_BYTES
+                // kv_map_slots
+                // KV_MAP_GRANULE_BYTES,
+                2,
+            )
+            <= KV_PAGE_MAP_MAX_GRANULES
+        ), "one tile's map windows pass KV_PAGE_MAP_MAX_GRANULES"
     comptime assert (
         not sub_block_mask or BLK == 128
     ), "the sub-block mask maps 4 keys to a bit of a 32-bit page word"
@@ -1498,6 +1540,40 @@ def _msa_attention[
             ].unsafe_dangling()
         ks_dstoff[] = UInt32(Int(ks_peer) - Int(vtcm.base))
 
+    # The pool's page map (deferred-KV mode). Every thread builds one, but
+    # only the DMA thread forms KV addresses, so only its map is read and
+    # released. Pointer mode holds a zero-size `NoPageMap`.
+    comptime kv_map_max_run_bytes = KV_PAGE_MAP_WINDOW_BYTES // kv_map_slots
+    comptime MapT = (
+        KVPageMap[
+            kv_dtype, kv_map_slots, kv_map_max_run_bytes
+        ] if deferred_kv else NoPageMap
+    )
+    var kv_page_map: MapT
+    comptime if deferred_kv:
+        # The tile bound above counts two granules a window, which holds for
+        # pages of at most one granule; the pool's dims are runtime here, so
+        # the check is an early abort.
+        if (
+            2
+            * num_layers
+            * cache_page_size
+            * HKV
+            * D
+            * size_of[Scalar[kv_dtype]]()
+            > KV_MAP_GRANULE_BYTES
+        ):
+            abort(
+                "msa selected attention: one cache page exceeds a map granule"
+            )
+        kv_page_map = KVPageMap[kv_dtype, kv_map_slots, kv_map_max_run_bytes](
+            kv_deferred,
+            2 * num_layers * cache_page_size * HKV * D,
+        )
+    else:
+        kv_page_map = NoPageMap()
+    var kv_page_map_ptr = Pointer(to=kv_page_map).as_unsafe_any_origin()
+
     # The softmax scales its probabilities and block maxima by `scale`
     # rounded to fp16, and rounding is a pair of scalar libcalls on this
     # target (`__truncsfhf2` / `__extendhfsf2`); round once per launch here
@@ -1531,6 +1607,11 @@ def _msa_attention[
         # Clamped to the page table's width so a cache longer than the table
         # cannot index the inversion tables or `lut` out of bounds.
         var num_blocks = min(ceildiv(seqlen_k, BLK), max_pages_per_seq)
+        # The sequence's live pages, the bound the deferred page map's run
+        # extension never reads past.
+        var live_pages = min(
+            ceildiv(cache_len + q_len, cache_page_size), max_pages_per_seq
+        )
         var first_qpos = tok0 + cache_len
         # The chunk's selection bitmap DMA (`sub_block_mask`), waited by the
         # DMA thread once the Q rows are in.
@@ -1692,7 +1773,7 @@ def _msa_attention[
                         blk0 = lo_hi[0]
                     comptime if selected_tokens:
                         kv_handles[0] = _msa_submit_selected_tile[
-                            D, HKV, kv_fused
+                            D, HKV, kv_fused, deferred_kv, MapT
                         ](
                             thread_id,
                             kv_blocks,
@@ -1711,6 +1792,8 @@ def _msa_attention[
                             ),
                             K_sc.unsafe_bitcast[Float16](),
                             V_sc.unsafe_bitcast[Float16](),
+                            kv_page_map_ptr,
+                            live_pages,
                         )
                     else:
                         kv_handles = _msa_submit_block[
@@ -1822,7 +1905,7 @@ def _msa_attention[
                 comptime if not pipelined:
                     comptime if selected_tokens:
                         kv_handles[0] = _msa_submit_selected_tile[
-                            D, HKV, kv_fused
+                            D, HKV, kv_fused, deferred_kv, MapT
                         ](
                             thread_id,
                             kv_blocks,
@@ -1841,6 +1924,8 @@ def _msa_attention[
                             ),
                             k_sc.unsafe_bitcast[Float16](),
                             v_sc.unsafe_bitcast[Float16](),
+                            kv_page_map_ptr,
+                            live_pages,
                         )
                     else:
                         kv_handles = _msa_submit_block[
@@ -1964,7 +2049,7 @@ def _msa_attention[
                     var nxt_slot = (li + 1 - li_lo) % KV_SLOTS
                     comptime if selected_tokens:
                         kv_handles[0] = _msa_submit_selected_tile[
-                            D, HKV, kv_fused
+                            D, HKV, kv_fused, deferred_kv, MapT
                         ](
                             thread_id,
                             kv_blocks,
@@ -1987,6 +2072,8 @@ def _msa_attention[
                             V_sc.unsafe_offset(
                                 nxt_slot * SC_SLOT
                             ).unsafe_bitcast[Float16](),
+                            kv_page_map_ptr,
+                            live_pages,
                         )
                     else:
                         kv_handles = _msa_submit_block[
@@ -2308,6 +2395,12 @@ def _msa_attention[
         pf.bar(thread_id)
     if is_dma and lut_pf_b >= 0:
         _ = qshim_udma_wait(lut_pf_h)
+    # Deferred-KV mode: the DMA thread has waited every tile's handles inside
+    # the loop above, so every K/V DMA reading the pool has completed and the
+    # mapped pages can go.
+    comptime if deferred_kv:
+        if is_dma:
+            kv_page_map.release()
     pf.store(prof, core_id, thread_id)
 
 
@@ -2405,7 +2498,13 @@ def _msa_sort_selection(
 
 @inline(.always)
 def _msa_submit_selected_tile[
-    kv_dtype: DType, //, D: Int, HKV: Int, FUSED: Bool = False
+    kv_dtype: DType,
+    //,
+    D: Int,
+    HKV: Int,
+    FUSED: Bool = False,
+    deferred_kv: Bool = False,
+    MapT: PageMap = NoPageMap,
 ](
     thread_id: UInt32,
     kv_blocks: ImmPointer[Scalar[kv_dtype], _],
@@ -2422,6 +2521,13 @@ def _msa_submit_selected_tile[
     scales_page_table: ImmPointer[UInt32, _],
     k_sc: MutPointer[Float16, _],
     v_sc: MutPointer[Float16, _],
+    # The DMA thread's deferred-mapping state and the sequence's live page
+    # count; a dangling pointer and 0 in pointer mode, whose launch maps the
+    # whole pool.
+    kv_map: Pointer[MapT, MutUnsafeAnyOrigin] = Pointer[
+        MapT, MutUnsafeAnyOrigin
+    ].unsafe_dangling(),
+    live_pages: Int = 0,
 ) -> UInt32:
     """Packs selected tokens into one tile, coalescing runs within a page.
 
@@ -2430,6 +2536,10 @@ def _msa_submit_selected_tile[
     With `FUSED` a cache row is `mxint8_row_bytes` (codes, then scales) and
     lands at the aligned pitch `mxint8_row_pitch` in the tile: a run is one
     K and one V descriptor, and the scale arguments are not read.
+
+    In deferred-KV mode the pool arrives as a `DeferredBuffer` and each
+    run's page is mapped through `kv_map` on demand; the in-page offset
+    carries the layer and kv-head rows the pointer mode bakes into `k_src`.
     """
     # The cache's row (`SRC`), the tile's (`ROW`), in bytes.
     comptime SRC = mxint8_row_bytes[D]() if FUSED else D * size_of[
@@ -2454,14 +2564,40 @@ def _msa_submit_selected_tile[
             if Int(tokens.unsafe_offset(row + run)[]) != token + run:
                 break
             run += 1
-        var k_src = kv_blocks.unsafe_offset(
-            Int(page_table.unsafe_offset(page)[]) * 2 * plane_stride
-            + layer_idx * layer_stride
-            + (offset * HKV + h) * (STRIDE // size_of[Scalar[kv_dtype]]())
-        )
+        # The run's K rows as bytes: the mapped page's VA plus the in-page
+        # offset (layer, kv head, token row) in deferred mode, the pool
+        # pointer in pointer mode. The DMA only reads through it.
+        var k_src: Pointer[UInt8, MutUnsafeAnyOrigin]
+        comptime if deferred_kv:
+            var page_va = kv_map[].address(
+                Int(page_table.unsafe_offset(page)[]),
+                page_table,
+                page,
+                live_pages,
+            )
+            k_src = Pointer[UInt8, MutUnsafeAnyOrigin](
+                unsafe_from_address=page_va
+                + (
+                    layer_idx * layer_stride
+                    + (offset * HKV + h)
+                    * (STRIDE // size_of[Scalar[kv_dtype]]())
+                )
+                * size_of[Scalar[kv_dtype]]()
+            )
+        else:
+            k_src = (
+                kv_blocks.unsafe_offset(
+                    Int(page_table.unsafe_offset(page)[]) * 2 * plane_stride
+                    + layer_idx * layer_stride
+                    + (offset * HKV + h)
+                    * (STRIDE // size_of[Scalar[kv_dtype]]())
+                )
+                .unsafe_bitcast[UInt8]()
+                .unsafe_mut_cast[True]()
+            )
         _ = DMAOps.submit_2d_region(
             thread_id,
-            k_src.unsafe_bitcast[UInt8](),
+            k_src,
             k_dst.unsafe_offset(row * ROW),
             UInt32(run),
             UInt32(SRC),
@@ -2473,7 +2609,7 @@ def _msa_submit_selected_tile[
         )
         handle = DMAOps.submit_2d_region(
             thread_id,
-            k_src.unsafe_offset(plane_stride).unsafe_bitcast[UInt8](),
+            k_src.unsafe_offset(plane_stride * size_of[Scalar[kv_dtype]]()),
             v_dst.unsafe_offset(row * ROW),
             UInt32(run),
             UInt32(SRC),
@@ -3661,7 +3797,8 @@ def _msa_merge_partial[
                 )
 
 
-def _msa_selected_entry[
+@always_inline
+def _msa_selected_body[
     num_cores: Int,
     group: Int,
     n_kv_heads: Int,
@@ -3683,6 +3820,9 @@ def _msa_selected_entry[
     key_tile: Int = MSA_SELECTED_KEY_TILE,
     # `int8` reads an MXINT8 cache of fused rows (codes, then scales).
     kv_dtype: DType = DType.float16,
+    # Deferred-KV mode: the pool as a `DeferredBuffer` the launch maps none
+    # of (fp16 only), mapped page by page by the DMA thread.
+    deferred_kv: Bool = False,
 ](
     q: ImmPointer[Float16, ImmUnsafeUntrackedOrigin],
     kv_blocks: ImmPointer[Scalar[kv_dtype], ImmUnsafeUntrackedOrigin],
@@ -3699,8 +3839,17 @@ def _msa_selected_entry[
     scale: Float32,
     selection_width: Int,
     page_size: Int,
+    # The pool as a `DeferredBuffer`, read only in deferred mode; pointer
+    # mode passes a zero-count stand-in.
+    kv_deferred: DeferredBuffer[kv_dtype] = DeferredBuffer[kv_dtype](
+        unsafe_device_ptr=Pointer[
+            Scalar[kv_dtype], MutUnsafeAnyOrigin
+        ].unsafe_dangling(),
+        count=0,
+    ),
 ):
-    """Instantiates the MSA compute loop for preselected token tiles."""
+    """The MSA compute loop for preselected token tiles, shared by the pointer
+    and deferred-KV kernel entries below."""
     _msa_attention[
         num_cores=num_cores,
         group=group,
@@ -3718,6 +3867,7 @@ def _msa_selected_entry[
         stamp_merge=stamp_merge,
         kv_dtype=kv_dtype,
         kv_fused=kv_dtype == DType.int8,
+        deferred_kv=deferred_kv,
     ](
         q,
         kv_blocks,
@@ -3740,6 +3890,139 @@ def _msa_selected_entry[
         ImmPointer[UInt32, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
         0,
         ImmPointer[Float16, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
+        kv_deferred,
+    )
+
+
+def _msa_selected_entry[
+    num_cores: Int,
+    group: Int,
+    n_kv_heads: Int,
+    head_dim: Int,
+    max_selection_width: Int,
+    key_split_max_items: Int = 0,
+    key_split_item_blocks: Int = MSA_SELECTED_KEY_SPLIT_ITEM_BLOCKS,
+    sort_selection: Bool = False,
+    stamp_blocks: Int = -1,
+    stamp_merge: Int = -1,
+    key_tile: Int = MSA_SELECTED_KEY_TILE,
+    kv_dtype: DType = DType.float16,
+](
+    q: ImmPointer[Float16, ImmUnsafeUntrackedOrigin],
+    kv_blocks: ImmPointer[Scalar[kv_dtype], ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float16, MutUnsafeUntrackedOrigin],
+    q_offsets: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    kv_lookup_table: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    token_indices: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
+    counts: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
+    total_q: Int,
+    max_pages_per_seq: Int,
+    num_layers: Int,
+    layer_idx: UInt32,
+    batch_size: Int,
+    scale: Float32,
+    selection_width: Int,
+    page_size: Int,
+):
+    """Instantiates the MSA compute loop for preselected token tiles, with the
+    pool as a launch-mapped pointer (`_msa_selected_body`)."""
+    _msa_selected_body[
+        num_cores,
+        group,
+        n_kv_heads,
+        head_dim,
+        max_selection_width,
+        key_split_max_items,
+        key_split_item_blocks,
+        sort_selection,
+        stamp_blocks,
+        stamp_merge,
+        key_tile,
+        kv_dtype,
+    ](
+        q,
+        kv_blocks,
+        output,
+        q_offsets,
+        kv_lookup_table,
+        token_indices,
+        counts,
+        total_q,
+        max_pages_per_seq,
+        num_layers,
+        layer_idx,
+        batch_size,
+        scale,
+        selection_width,
+        page_size,
+    )
+
+
+def _msa_selected_deferred_entry[
+    num_cores: Int,
+    group: Int,
+    n_kv_heads: Int,
+    head_dim: Int,
+    max_selection_width: Int,
+    key_split_max_items: Int = 0,
+    key_split_item_blocks: Int = MSA_SELECTED_KEY_SPLIT_ITEM_BLOCKS,
+    sort_selection: Bool = False,
+    stamp_blocks: Int = -1,
+    stamp_merge: Int = -1,
+    key_tile: Int = MSA_SELECTED_KEY_TILE,
+    kv_dtype: DType = DType.float16,
+](
+    q: ImmPointer[Float16, ImmUnsafeUntrackedOrigin],
+    kv_blocks: ImmPointer[Scalar[kv_dtype], ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float16, MutUnsafeUntrackedOrigin],
+    q_offsets: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    kv_lookup_table: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    token_indices: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
+    counts: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
+    total_q: Int,
+    max_pages_per_seq: Int,
+    num_layers: Int,
+    layer_idx: UInt32,
+    batch_size: Int,
+    scale: Float32,
+    selection_width: Int,
+    page_size: Int,
+    kv_deferred: DeferredBuffer[kv_dtype],
+):
+    """The deferred-KV entry: the pool arrives as `kv_deferred`, and
+    `kv_blocks` is a never-read stand-in. A separate entry, so pointer-mode
+    launches carry no `DeferredBuffer` for the runtime to resolve."""
+    _msa_selected_body[
+        num_cores,
+        group,
+        n_kv_heads,
+        head_dim,
+        max_selection_width,
+        key_split_max_items,
+        key_split_item_blocks,
+        sort_selection,
+        stamp_blocks,
+        stamp_merge,
+        key_tile,
+        kv_dtype,
+        deferred_kv=True,
+    ](
+        q,
+        kv_blocks,
+        output,
+        q_offsets,
+        kv_lookup_table,
+        token_indices,
+        counts,
+        total_q,
+        max_pages_per_seq,
+        num_layers,
+        layer_idx,
+        batch_size,
+        scale,
+        selection_width,
+        page_size,
+        kv_deferred,
     )
 
 
@@ -3887,6 +4170,9 @@ def msa_selected_attention_dispatch[
     key_split_max_items: Int = DRAGONFLY_NUM_CORES,
     key_split_item_blocks: Int = MSA_SELECTED_KEY_SPLIT_ITEM_BLOCKS,
     sort_selection: Bool = False,
+    # Deferred-KV mode: the pool as a `DeferredBuffer` the launch maps none
+    # of (fp16 only), so the pool is not bounded by what one launch can map.
+    deferred_kv: Bool = False,
 ](
     output: MutPointer[Float16, _],
     q: ImmPointer[Float16, _],
@@ -3904,6 +4190,14 @@ def msa_selected_attention_dispatch[
     layer_idx: Int,
     scale: Float32,
     ctx: DeviceContext,
+    # The pool as a `DeferredBuffer`, read only in deferred mode; pointer
+    # mode passes a zero-count stand-in.
+    kv_deferred: DeferredBuffer[DType.float16] = DeferredBuffer[DType.float16](
+        unsafe_device_ptr=Pointer[
+            Scalar[DType.float16], MutUnsafeAnyOrigin
+        ].unsafe_dangling(),
+        count=0,
+    ),
 ) raises:
     """Runs QSA's selected tokens through the MSA HMX QK/PV backend.
 
@@ -3958,6 +4252,7 @@ def msa_selected_attention_dispatch[
             key_split_max_items,
             key_split_item_blocks,
             sort_selection,
+            deferred_kv=deferred_kv,
         ](
             output,
             q,
@@ -3975,6 +4270,7 @@ def msa_selected_attention_dispatch[
             layer_idx,
             scale,
             ctx,
+            kv_deferred,
         )
     else:
         _msa_selected_launch[
@@ -3985,6 +4281,7 @@ def msa_selected_attention_dispatch[
             0,
             0,
             sort_selection,
+            deferred_kv=deferred_kv,
         ](
             output,
             q,
@@ -4002,6 +4299,7 @@ def msa_selected_attention_dispatch[
             layer_idx,
             scale,
             ctx,
+            kv_deferred,
         )
 
 
@@ -4015,6 +4313,9 @@ def _msa_selected_launch[
     sort_selection: Bool,
     # `int8` reads an MXINT8 cache of fused rows (`_msa_selected_entry`).
     kv_dtype: DType = DType.float16,
+    # Deferred-KV mode: the pool as a `DeferredBuffer` the launch maps none
+    # of (fp16 only).
+    deferred_kv: Bool = False,
 ](
     output: MutPointer[Float16, _],
     q: ImmPointer[Float16, _],
@@ -4032,41 +4333,86 @@ def _msa_selected_launch[
     layer_idx: Int,
     scale: Float32,
     ctx: DeviceContext,
+    # The pool as a `DeferredBuffer`, read only in deferred mode; pointer
+    # mode passes a zero-count stand-in.
+    kv_deferred: DeferredBuffer[kv_dtype] = DeferredBuffer[kv_dtype](
+        unsafe_device_ptr=Pointer[
+            Scalar[kv_dtype], MutUnsafeAnyOrigin
+        ].unsafe_dangling(),
+        count=0,
+    ),
 ) raises:
-    comptime kernel = _msa_selected_entry[
-        DRAGONFLY_NUM_CORES,
-        group,
-        num_kv_heads,
-        head_dim,
-        max_selection_width,
-        key_split_max_items,
-        key_split_item_blocks,
-        sort_selection,
-        kv_dtype=kv_dtype,
-    ]
-    var compiled = ctx.compile_function[kernel]()
-    ctx.enqueue_function(
-        NPUExecutionConfiguration(
-            num_cores=DRAGONFLY_NUM_CORES,
-            core_thread_mask=UInt32(FA_THREAD_MASK_SB),
-        ),
-        compiled,
-        q,
-        kv_blocks,
-        output,
-        input_row_offsets,
-        kv_lookup_table,
-        token_indices,
-        counts,
-        total_q,
-        lut_stride,
-        num_layers,
-        UInt32(layer_idx),
-        batch_size,
-        scale,
-        selection_width,
-        page_size,
-    )
+    comptime if deferred_kv:
+        comptime kernel = _msa_selected_deferred_entry[
+            DRAGONFLY_NUM_CORES,
+            group,
+            num_kv_heads,
+            head_dim,
+            max_selection_width,
+            key_split_max_items,
+            key_split_item_blocks,
+            sort_selection,
+            kv_dtype=kv_dtype,
+        ]
+        var compiled = ctx.compile_function[kernel]()
+        ctx.enqueue_function(
+            NPUExecutionConfiguration(
+                num_cores=DRAGONFLY_NUM_CORES,
+                core_thread_mask=UInt32(FA_THREAD_MASK_SB),
+            ),
+            compiled,
+            q,
+            kv_blocks,
+            output,
+            input_row_offsets,
+            kv_lookup_table,
+            token_indices,
+            counts,
+            total_q,
+            lut_stride,
+            num_layers,
+            UInt32(layer_idx),
+            batch_size,
+            scale,
+            selection_width,
+            page_size,
+            kv_deferred,
+        )
+    else:
+        comptime kernel = _msa_selected_entry[
+            DRAGONFLY_NUM_CORES,
+            group,
+            num_kv_heads,
+            head_dim,
+            max_selection_width,
+            key_split_max_items,
+            key_split_item_blocks,
+            sort_selection,
+            kv_dtype=kv_dtype,
+        ]
+        var compiled = ctx.compile_function[kernel]()
+        ctx.enqueue_function(
+            NPUExecutionConfiguration(
+                num_cores=DRAGONFLY_NUM_CORES,
+                core_thread_mask=UInt32(FA_THREAD_MASK_SB),
+            ),
+            compiled,
+            q,
+            kv_blocks,
+            output,
+            input_row_offsets,
+            kv_lookup_table,
+            token_indices,
+            counts,
+            total_q,
+            lut_stride,
+            num_layers,
+            UInt32(layer_idx),
+            batch_size,
+            scale,
+            selection_width,
+            page_size,
+        )
 
 
 def msa_selected_attention_mxint8_dispatch[

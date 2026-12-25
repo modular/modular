@@ -151,6 +151,7 @@ _MANUAL_TESTS = [
     # can map (that is what they test), so run them by hand on an idle
     # device, not under `//...`.
     "test_fa_deferred_kv_large.mojo",
+    "test_msa_selected_deferred_kv_large.mojo",
     "test_qsa_compress_deferred_kv_large.mojo",
     "test_rope_deferred_kv_large.mojo",
     # MXFP8 / MXFP4 GEMV leaves: block scale once per block, aligned loads (R18).

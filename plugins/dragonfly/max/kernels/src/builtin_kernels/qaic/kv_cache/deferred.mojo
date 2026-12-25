@@ -164,7 +164,7 @@ trait PageMap:
     def address(
         mut self,
         block_id: Int,
-        lut_row: Pointer[UInt32, MutUnsafeAnyOrigin],
+        lut_row: Pointer[UInt32, _],
         page_idx: Int,
         live_pages: Int,
     ) -> Int:
@@ -198,7 +198,7 @@ struct NoPageMap(PageMap):
     def address(
         mut self,
         block_id: Int,
-        lut_row: Pointer[UInt32, MutUnsafeAnyOrigin],
+        lut_row: Pointer[UInt32, _],
         page_idx: Int,
         live_pages: Int,
     ) -> Int:
@@ -396,7 +396,7 @@ struct KVPageMap[
     def address(
         mut self,
         block_id: Int,
-        lut_row: Pointer[UInt32, MutUnsafeAnyOrigin],
+        lut_row: Pointer[UInt32, _],
         page_idx: Int,
         live_pages: Int,
     ) -> Int:
