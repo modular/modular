@@ -195,6 +195,12 @@ This version is still a work in progress.
 
 ## Fixed
 
+- [#8027](https://github.com/modular/modular/issues/8027) - `ldexp()` now
+  returns the right value when 2^exp is not a normal number: for subnormal
+  results, for a subnormal `x` with a large `exp`, and for results that
+  overflow, which now give `inf`. It used to return 0, a wrong sign or a
+  wrong value.
+
 - [#7742](https://github.com/modular/modular/issues/7742) - `acos()` on
   `Float32`, `Float16` and `BFloat16` now returns NaN for inputs outside
   [-1, 1] and for NaN. Before, it returned 0 or pi.
