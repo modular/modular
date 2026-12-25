@@ -7,6 +7,8 @@ load(
     "mojo_dragonfly_test",
 )
 
+# gazelle:default_visibility //visibility:private
+
 package(default_visibility = ["//visibility:private"])
 
 _KERNEL_TEST_SRCS = glob(["*.mojo"])

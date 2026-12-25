@@ -5,6 +5,7 @@ load(
     "mojo_dragonfly_compile_test",
     "mojo_dragonfly_test",
 )
+# gazelle:default_visibility //visibility:private
 
 package(default_visibility = ["//visibility:private"])
 

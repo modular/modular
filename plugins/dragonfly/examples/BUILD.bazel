@@ -1,5 +1,7 @@
 load("//plugins/dragonfly/bazel:mojo_dragonfly_test.bzl", "mojo_dragonfly_test")
 
+# gazelle:default_visibility //visibility:private
+
 package(default_visibility = ["//visibility:private"])
 
 _MANUAL_TESTS = [

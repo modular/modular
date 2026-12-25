@@ -1,4 +1,6 @@
-package(default_visibility = ["//visibility:public"])
+# gazelle:default_visibility //visibility:private
+
+package(default_visibility = ["//visibility:private"])
 
 # The wheels that ship this notice are built in `internal/packaging`.
 exports_files(["NOTICE"])

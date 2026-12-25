@@ -7,6 +7,8 @@ load("//plugins/dragonfly/bazel:dragonfly_image.bzl", "DRAGONFLY_CONTAINER_IMAGE
 load("//plugins/dragonfly/bazel:mojo_dragonfly_test.bzl", "qaic_arch_flag")
 load("//plugins/dragonfly/bazel:qaic_device.bzl", "qaic_device_exec_properties")
 
+# gazelle:default_visibility //visibility:public
+
 package(default_visibility = ["//visibility:public"])
 
 # The MXFP6 checkpoint converter doubles as the quantizer/packer tests seed
