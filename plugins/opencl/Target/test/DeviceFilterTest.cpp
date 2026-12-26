@@ -43,6 +43,7 @@ SupportedDevice fakeDevice(std::string arch, std::string name) {
 std::vector<SupportedDevice> hostDevices() {
   std::vector<SupportedDevice> devices;
   devices.push_back(fakeDevice("bmg-g21", "Intel(R) Arc(TM) B580 Graphics"));
+  devices.push_back(fakeDevice("cfl", "Intel(R) UHD Graphics 630"));
   devices.push_back(fakeDevice("intel-cpu", "Intel(R) Core(TM) i9-14900KS"));
   devices.push_back(fakeDevice("pocl-cpu", "cpu-haswell"));
   return devices;
@@ -80,7 +81,7 @@ TEST(DeviceFilterTest, CpuBuildSelectsOnlyTheCpu) {
 // The property the build configs rely on: whichever Intel device a build
 // selects, the other one is not exposed.
 TEST(DeviceFilterTest, GpuAndCpuAreNeverSelectedTogether) {
-  for (std::string_view arch : {"bmg-g21", "intel-cpu", "pocl-cpu"}) {
+  for (std::string_view arch : {"bmg-g21", "cfl", "intel-cpu", "pocl-cpu"}) {
     std::vector<SupportedDevice> kept = filterByArch(hostDevices(), arch);
     EXPECT_FALSE(hasArch(kept, "bmg-g21") && hasArch(kept, "intel-cpu"))
         << "arch " << arch;
@@ -105,8 +106,8 @@ TEST(DeviceFilterTest, UnknownArchSelectsNothing) {
 
 TEST(DeviceFilterTest, NoArchKeepsEveryDevice) {
   std::vector<SupportedDevice> kept = filterByArch(hostDevices(), std::nullopt);
-  EXPECT_EQ(archs(kept),
-            (std::vector<std::string>{"bmg-g21", "intel-cpu", "pocl-cpu"}));
+  EXPECT_EQ(archs(kept), (std::vector<std::string>{"bmg-g21", "cfl",
+                                                   "intel-cpu", "pocl-cpu"}));
 }
 
 } // namespace

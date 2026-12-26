@@ -81,6 +81,22 @@ toolchain(
 )
 
 mojo_copts_toolchain(
+    name = "opencl_uhd630_copts_toolchain_impl",
+    copts = ["--target-accelerator=opencl:cfl"],
+    precompile_copts = [],
+)
+
+toolchain(
+    name = "opencl_uhd630_copts_toolchain",
+    target_compatible_with = [
+        "//plugins/opencl:opencl_accelerator",
+        "//plugins/opencl:cfl",
+    ],
+    toolchain = ":opencl_uhd630_copts_toolchain_impl",
+    toolchain_type = "@rules_mojo//:copts_toolchain_type",
+)
+
+mojo_copts_toolchain(
     name = "opencl_pocl_copts_toolchain_impl",
     copts = ["--target-accelerator=opencl:pocl-cpu"],
     precompile_copts = [],

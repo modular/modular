@@ -24,6 +24,7 @@ from max._plugin.opencl.std_plugin import (
 from max._plugin.opencl.targets import (
     INTEL_ARC_B580,
     INTEL_CPU,
+    INTEL_UHD_630,
     OpenCLTargetCollection,
     POCL_CPU,
     INTEL_ARC_B580,
@@ -50,6 +51,8 @@ def test_targets_name_opencl_plugin() raises:
 def test_targets_select_opencl_plugin_hooks() raises:
     comptime bmg = INTEL_ARC_B580
     comptime assert bmg.stdlib_plugin == OpenCLPluginHooks[bmg]
+    comptime cfl = INTEL_UHD_630
+    comptime assert cfl.stdlib_plugin == OpenCLPluginHooks[cfl]
     comptime pocl = POCL_CPU
     comptime assert pocl.stdlib_plugin == OpenCLPluginHooks[pocl]
     comptime intel_cpu = INTEL_CPU
@@ -60,6 +63,7 @@ def test_targets_are_gpus() raises:
     # `.gpu` routes the stdlib's GPU primitives (ids, barriers, shared memory)
     # through this plugin's hooks.
     comptime assert INTEL_ARC_B580.is_gpu()
+    comptime assert INTEL_UHD_630.is_gpu()
     comptime assert POCL_CPU.is_gpu()
     comptime assert INTEL_CPU.is_gpu()
 
@@ -113,6 +117,9 @@ def test_from_arch_resolves_names() raises:
     _assert_resolves["b580", "bmg-g21"]()
     _assert_resolves["arc-b580", "bmg-g21"]()
     _assert_resolves["opencl:bmg-g21", "bmg-g21"]()
+    _assert_resolves["cfl", "cfl"]()
+    _assert_resolves["uhd630", "cfl"]()
+    _assert_resolves["opencl:cfl", "cfl"]()
     _assert_resolves["pocl-cpu", "pocl-cpu"]()
     _assert_resolves["opencl:pocl-cpu", "pocl-cpu"]()
     _assert_resolves["intel-cpu", "intel-cpu"]()

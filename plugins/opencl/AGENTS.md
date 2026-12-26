@@ -3,17 +3,17 @@
 # OpenCL plugin: agent guide
 
 This directory is a Modular hardware plugin that drives OpenCL devices through
-the MAX driver: the Intel Arc B580 (arch `bmg-g21`) through the Intel OpenCL
-runtime on Linux, the host CPU (arch `intel-cpu`) through the Intel oneAPI
-OpenCL CPU runtime on Linux, and the PoCL CPU device (arch `pocl-cpu`) on macOS.
-The [plugin README](README.md) has the names, the status and the commands; the
-[OpenCL bring-up doc](docs/bring-up.md) lists what differs from the bring-up
-workflow in the [main plugin docs](../docs/README.md); the
-[OpenCL driver plugin doc](docs/driver-plugin.md) covers the driver `.so`; the
-[SPIR-V doc](docs/spirv.md) covers kernel compilation and launch; the
-[sub-groups doc](docs/subgroups.md) covers the SIMD-to-sub-group mapping; and
-the [template gaps doc](docs/template-gaps.md) lists the template gaps that the
-main plugin docs don't cover yet.
+the MAX driver: the Intel Arc B580 (arch `bmg-g21`) and the Intel UHD Graphics
+630 (arch `cfl`) through the Intel OpenCL runtime on Linux, the host CPU (arch
+`intel-cpu`) through the Intel oneAPI OpenCL CPU runtime on Linux, and the PoCL
+CPU device (arch `pocl-cpu`) on macOS. The [plugin README](README.md) has the
+names, the status and the commands; the [OpenCL bring-up doc](docs/bring-up.md)
+lists what differs from the bring-up workflow in the [main plugin
+docs](../docs/README.md); the [OpenCL driver plugin doc](docs/driver-plugin.md)
+covers the driver `.so`; the [SPIR-V doc](docs/spirv.md) covers kernel
+compilation and launch; the [sub-groups doc](docs/subgroups.md) covers the
+SIMD-to-sub-group mapping; and the [template gaps doc](docs/template-gaps.md)
+lists the template gaps that the main plugin docs don't cover yet.
 
 `CLAUDE.md` is a symlink to this file. Edit this file, not the symlink.
 
@@ -28,11 +28,11 @@ apply here. This plugin adds the following:
 - `MODULAR_OPENCL_LIBRARY` holds a file path, not a directory. A named path
   that fails to open is final: the driver warns, reports no devices, and does
   not fall back to the default names. On Linux, leave it unset.
-- Use `--config=opencl-pocl` on macOS, `--config=opencl-b580` for the B580 and
-  `--config=opencl-intel-cpu` for the Intel CPU for Mojo tests, and
-  `--config=opencl-runtime` for the C++ tests. On a host with more than one
-  runtime, run the C++ tests with the device's config instead:
-  `opencl-runtime` alone exposes every device.
+- Use `--config=opencl-pocl` on macOS, `--config=opencl-b580` for the B580,
+  `--config=opencl-uhd630` for the UHD 630 and `--config=opencl-intel-cpu` for
+  the Intel CPU for Mojo tests, and `--config=opencl-runtime` for the C++ tests.
+  On a host with more than one runtime, run the C++ tests with the device's
+  config instead: `opencl-runtime` alone exposes every device.
 - CI doesn't run the `opencl-<dev>` tests, the conformance suite or anything
   that needs a runtime. Run them locally on each device.
 - The negative control is
@@ -59,11 +59,12 @@ apply here. This plugin adds the following:
   each target's `stdlib_plugin` string (`INTEL_ARC_B580`, `POCL_CPU`
   and `INTEL_CPU` in `targets.mojo`) equals it by convention.
   The driver hooks have no name: `OpenCLMaxPluginHooks` holds them.
-- Arch names: `bmg-g21`, with the aliases `b580` and `arc-b580`; `pocl-cpu` and
-  `intel-cpu`, with none (`OpenCLTargetCollection.RAW_TARGETS` in
-  `targets.mojo`). They follow the rules in
-  [step 4 of the bring-up workflow](../docs/bring-up.md#step-4-target-and-hooks),
-  so never `xe2` or `bmg`. The driver's classifier (`classify` in
+- Arch names: `bmg-g21`, with the aliases `b580` and `arc-b580`; `cfl`, with the
+  alias `uhd630`; `pocl-cpu` and `intel-cpu`, with none
+  (`OpenCLTargetCollection.RAW_TARGETS` in `targets.mojo`). They follow the
+  rules in [step 4 of the bring-up
+  workflow](../docs/bring-up.md#step-4-target-and-hooks), so never `xe2` or
+  `bmg`. The driver's classifier (`classify` in
   `Target/lib/OpenCLDriver/Arch.cpp`) returns exactly these names. An Intel
   device of type CPU is `intel-cpu`, checked before the IP version, which the
   CPU runtime does not report.
@@ -74,10 +75,10 @@ apply here. This plugin adds the following:
 - Device memory is Intel USM. The `address` property is a USM pointer
   (`M_driver_memory_property` in `Target/lib/OpenCLDriver/M_driver_memory.cpp`),
   never a `cl_mem` cast: the HAL passes it to kernels as a raw pointer.
-- Three copts toolchains (the `opencl_device` setting and its values in
+- Four copts toolchains (the `opencl_device` setting and its values in
   `BUILD.bazel`, and the `opencl_*_copts_toolchain` targets in
-  `bazel/toolchain/BUILD.bazel`), each gated on the one `opencl_device`
-  setting, with the values `bmg_g21`, `pocl_cpu` and `intel_cpu`. A platform
+  `bazel/toolchain/BUILD.bazel`), each gated on the one `opencl_device` setting,
+  with the values `bmg_g21`, `cfl`, `pocl_cpu` and `intel_cpu`. A platform
   carries one value of a setting, so no platform matches two.
 - The driver exposes only the device its build targets. `Target/BUILD.bazel`
   sets `MODULAR_OPENCL_DEVICE_ARCH` on `OpenCLDriverPlugin` with a

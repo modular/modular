@@ -22,6 +22,7 @@ config_setting(
     )
     for device in [
         "bmg_g21",
+        "cfl",
         "intel_cpu",
         "pocl_cpu",
     ]
@@ -47,6 +48,10 @@ modular_shared_library(
         ":bmg_g21_device": [
             "MODULAR_OPENCL_DEVICE_FILTER=1",
             'MODULAR_OPENCL_DEVICE_ARCH=\\"bmg-g21\\"',
+        ],
+        ":cfl_device": [
+            "MODULAR_OPENCL_DEVICE_FILTER=1",
+            'MODULAR_OPENCL_DEVICE_ARCH=\\"cfl\\"',
         ],
         ":intel_cpu_device": [
             "MODULAR_OPENCL_DEVICE_FILTER=1",
