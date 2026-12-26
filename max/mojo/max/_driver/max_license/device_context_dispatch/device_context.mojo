@@ -2902,9 +2902,12 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             "enqueue_function with an execution config is only available on a"
             " HAL DeviceContext"
         )
+        var config = execution_config.normalize_to[
+            Self.MaxPlugin.ExecutionConfigType
+        ]()
         f._do_call_with_pack_checked(
             self._impl._stream[],
-            execution_config,
+            config,
             *args,
             location=location.or_else(call_location()),
         )
@@ -3146,9 +3149,12 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             type_of(gpu_kernel)._check_trailing_host[
                 HostArgs[idx], encoded_types.length + idx
             ]()
+        var config = execution_config.normalize_to[
+            Self.MaxPlugin.ExecutionConfigType
+        ]()
         gpu_kernel._do_call_with_pack_checked(
             self._impl._stream[],
-            execution_config,
+            config,
             *encoded_args,
             host_args=host_args,
             location=location.or_else(call_location()),
@@ -3490,18 +3496,22 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         )
         gpu_kernel._dump()
 
+        var config = execution_config.normalize_to[
+            Self.MaxPlugin.ExecutionConfigType
+        ]()
+
         # Encoding makes a captured `DevicePointer` a device address.
         comptime if conforms_to(FuncType, DevicePassable):
             gpu_kernel._do_call_with_pack_checked(
                 self._impl._stream[],
-                execution_config,
+                config,
                 func,
                 location=location.or_else(call_location()),
             )
         else:
             gpu_kernel._do_call_with_pack_checked(
                 self._impl._stream[],
-                execution_config,
+                config,
                 host_args=(func,),
                 location=location.or_else(call_location()),
             )

@@ -548,9 +548,12 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             target=Self.target,
         ](self._impl._ctx)
         gpu_f._dump()
+        var config = execution_config.normalize_to[
+            DeviceContext[Self.target].MaxPlugin.ExecutionConfigType
+        ]()
         gpu_f._do_call_with_pack_checked(
             self._impl._stream[],
-            execution_config,
+            config,
             *args,
             location=location.or_else(call_location()),
         )
@@ -588,9 +591,12 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             "enqueue_function with an execution config is only available on a"
             " HAL DeviceStream"
         )
+        var config = execution_config.normalize_to[
+            DeviceContext[Self.target].MaxPlugin.ExecutionConfigType
+        ]()
         f._do_call_with_pack_checked(
             self._impl._stream[],
-            execution_config,
+            config,
             *args,
             location=location.or_else(call_location()),
         )

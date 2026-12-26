@@ -37,7 +37,6 @@ from max._driver.max_license.hal.execution_config import (
 from max._plugin import MaxPluginForTarget
 from max.gpu.host import (
     ClusterExecutionConfig,
-    ExecutionConfig,
     LaunchAttributeID,
 )
 from max.gpu.host._dump import _dump_launch
@@ -501,9 +500,12 @@ struct DeviceFunction[
         comptime for idx in range(HostArgs.length):
             Self._check_trailing_host[HostArgs[idx], Ts.length + idx]()
 
+        var normalized = config.normalize_to[
+            Self._MaxPlugin.ExecutionConfigType
+        ]()
         self._do_call_with_pack_checked[*Ts](
             stream,
-            config,
+            normalized,
             *args,
             host_args=host_args,
             location=location,
@@ -584,14 +586,13 @@ struct DeviceFunction[
 
     @inline(.always)
     def _do_call_with_pack_checked[
-        ExecutionConfigType: ExecutionConfig,
         HostArgs: TypeList[Trait=RegisterPassable, ...],
         //,
         *Ts: DevicePassable,
     ](
         self,
         mut stream: Stream[Self.target],
-        execution_config: ExecutionConfigType,
+        execution_config: Self._MaxPlugin.ExecutionConfigType,
         *args: *Ts,
         host_args: Tuple[*HostArgs] = (),
         location: Optional[SourceLocation] = None,
@@ -601,18 +602,16 @@ struct DeviceFunction[
         # `ArgPacker` and `enqueue` of the context's own target take it.
         # External functions and plugin-only launch APIs skip it.
         comptime if conforms_to(
-            ExecutionConfigType, LaunchAttributeHolderExecutionConfig
+            Self._MaxPlugin.ExecutionConfigType,
+            LaunchAttributeHolderExecutionConfig,
         ):
             self._check_pdl_wait(execution_config.get_launch_attributes())
         try:
-            var config = execution_config.normalize_to[
-                Self._MaxPlugin.ExecutionConfigType
-            ]()
             stream._pack_and_launch_chained[
                 Self.Wrapper, Self.declared_arg_types
             ](
                 self._impl._inner[]._func_handle,
-                config,
+                execution_config,
                 *args,
                 host_args=host_args,
             )
