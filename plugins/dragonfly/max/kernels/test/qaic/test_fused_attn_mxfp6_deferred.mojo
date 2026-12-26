@@ -11,14 +11,16 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-# Correctness: the fused MXFP6 attention block in deferred-KV mode vs pointer
-# mode, through the op's own host wrapper (`attn_mxfp6_decode`).
+# Correctness: the fused MXFP6 attention block in its uncapped KV modes vs
+# pointer mode, through the op's own host wrapper (`attn_mxfp6_decode`).
 #
 # Every case runs the SAME inputs through the pointer mode (the launch-mapped
-# cache) and the deferred mode (the cache as a `DeferredBuffer` the launch maps
-# none of) and requires bit-identical outputs and identical KV bytes after the
-# store. A single-token step takes the one fused launch; a prefill chunk takes
-# the unfused chain; a batched decode step of 2 to `BATCH_CROUTON_ROWS` rows
+# cache), the deferred mode (the cache as a `DeferredBuffer` the launch maps
+# none of) and, on AI200, the DMA-KV mode (the cache as a `DMAPointer` the
+# launch maps as HSV39), each over its own copy of the cache, and requires
+# bit-identical outputs and identical KV bytes after the store. A
+# single-token step takes the one fused launch; a prefill chunk takes the
+# unfused chain; a batched decode step of 2 to `BATCH_CROUTON_ROWS` rows
 # takes the Crouton batch launch in BOTH modes -- but only at ranks, which the
 # batch launch's collective needs: on one device a batched step takes the
 # unfused chain in both modes, and the one-device batched case below says so.
@@ -26,6 +28,13 @@
 # layers, at a nonzero layer index. A scattered page table over more than
 # two blocks per sequence makes the deferred read map a run past the first
 # `KVPageMap` run.
+#
+# On AI200 the steps only the DMA-KV caps admit -- more than 32 rows, and
+# lookup tables past 32 * 1024 entries -- also run, through the unfused chain.
+# Pointer mode, which cannot take them whole, runs the same rows in slices of
+# at most 32 over a table of the live pages only, and every row must match it
+# bit for bit; the attention heads are also checked against an fp32 host
+# reference. Two of them are steps the fused gates must send to the chain.
 #
 # `DRAGONFLY_DEFERRED_TP4=attn` / `attn_norm` run the four-rank case
 # instead: the fused single-row decode launch with the collective inside,
@@ -42,7 +51,7 @@
 # a small contiguous pool and the two arms' outputs and stored KV must match
 # bit for bit.
 
-from std.math import ceildiv
+from std.math import ceildiv, exp as std_exp
 from std.os import getenv
 from std.sys import exit
 from std.testing import assert_equal
@@ -52,13 +61,21 @@ from max.gpu.host import DeviceBuffer, DeviceContext, DeviceContextArray
 # `DeviceContext.qaic()` is a `qaic_max` extension.
 from qaic_max._qaic_target_info import default_qaic_accelerator
 from qaic_max import NPUExecutionConfiguration
+from qaic_max.host.qaic import qaic_deferred
 from qaic_max.mapping import DeferredBuffer
+from qaic_max.target import is_aic200
 
+from builtin_kernels.qaic.attention._mha_per_tile import (
+    _FA_PAGED_DMA_MAX_BATCH,
+    _FA_PAGED_DMA_MAX_LUT_PAGES_PER_SEQ,
+)
 from builtin_kernels.qaic.fused_attn_mxfp6 import (
     _attn_mxfp6_batch_fused_deferred,
+    _fused_decode_table_fits,
     attn_mxfp6_decode,
     attn_mxfp6_decode_norm,
 )
+from builtin_kernels.qaic.kv_cache.deferred import KVCacheArg
 from builtin_kernels.qaic.mxfp6 import pack_mxfp6_elements
 from builtin_kernels.qaic.qccl_comms import _launch_per_device
 from builtin_kernels.qaic.qshmem_allreduce import (
@@ -118,6 +135,169 @@ def _small_f16(mut rng: UInt32) -> Float16:
     return Float16(Float64(Int(_next_rand(rng) & 0x3FF)) / 1024.0 - 0.5)
 
 
+comptime ARM_POINTER: Int = 0
+comptime ARM_DEFERRED: Int = 1
+comptime ARM_DMA: Int = 2
+
+
+@fieldwise_init
+struct _StepBufs(Movable):
+    """The device inputs every arm of a `run_case` step reads."""
+
+    var normed: DeviceBuffer[DType.float16]
+    var freqs: DeviceBuffer[DType.float16]
+    var qg: DeviceBuffer[DType.float16]
+    var kg: DeviceBuffer[DType.float16]
+    var qkv_w: DeviceBuffer[DType.uint8]
+    var o_w: DeviceBuffer[DType.uint8]
+    var roff: DeviceBuffer[DType.uint32]
+    var clen: DeviceBuffer[DType.uint32]
+    var lut: DeviceBuffer[DType.uint32]
+
+
+@fieldwise_init
+struct _ArmOut(Movable):
+    """One arm's block output, roped Q, attention heads and paged pool."""
+
+    var out: List[Float16]
+    var xq: List[Float16]
+    var ho: List[Float16]
+    var kv: List[Float16]
+
+
+@inline(.always)
+def _p[
+    dtype: DType
+](b: DeviceBuffer[dtype]) -> Pointer[Scalar[dtype], MutUnsafeAnyOrigin]:
+    """The buffer's device address as a kernel pointer argument."""
+    return b.unsafe_ptr().unsafe_mut_cast[True]().as_unsafe_any_origin()
+
+
+def _kv_arg[
+    deferred: Bool
+](kv: DeviceBuffer[DType.float16]) -> KVCacheArg[DType.float16, deferred]:
+    """The cache as `attn_mxfp6_decode` takes it: unmapped in deferred mode,
+    else its address, which the DMA-KV wrapper passes on as a `DMAPointer`.
+    """
+    comptime if deferred:
+        return rebind_var[KVCacheArg[DType.float16, deferred]](
+            qaic_deferred(kv)
+        )
+    else:
+        return rebind_var[KVCacheArg[DType.float16, deferred]](_p(kv))
+
+
+def _run_arm[
+    arm: Int,
+    e: Int,
+    n_heads: Int,
+    head_dim: Int,
+    n_kv_heads: Int,
+    k_eq_v: Bool,
+    local_window: Int,
+](
+    ctx: DeviceContext,
+    bufs: _StepBufs,
+    cache_host: List[Float16],
+    batch_size: Int,
+    q_len: Int,
+    num_layers: Int,
+    pages_per_seq: Int,
+    layer_idx: Int,
+) raises -> _ArmOut:
+    """Runs one step through `attn_mxfp6_decode` in mode `arm`, over a copy
+    of the cache of its own so each arm's paged store is compared."""
+    comptime q_dim = n_heads * head_dim
+    comptime kv_dim = n_kv_heads * head_dim
+    comptime combined = q_dim + kv_dim if k_eq_v else q_dim + 2 * kv_dim
+    var rows = batch_size * q_len
+    var kv_d = ctx.enqueue_create_buffer[.float16](len(cache_host))
+    var qkv_d = ctx.enqueue_create_buffer[.float16](rows * combined)
+    var xq_d = ctx.enqueue_create_buffer[.float16](rows * q_dim)
+    var ho_d = ctx.enqueue_create_buffer[.float16](rows * q_dim)
+    var out_d = ctx.enqueue_create_buffer[.float16](rows * e)
+    ctx.enqueue_copy(kv_d, cache_host)
+    ctx.synchronize()
+
+    var lut_p = _p(bufs.lut)
+    attn_mxfp6_decode[
+        num_cores=DRAGONFLY_NUM_CORES,
+        n_heads=n_heads,
+        head_dim=head_dim,
+        n_kv_heads=n_kv_heads,
+        page_size=PAGE_SIZE,
+        local_window=local_window,
+        interleaved=False,
+        k_eq_v=k_eq_v,
+        cache_is_int8=False,
+        deferred_kv=(arm == ARM_DEFERRED),
+        dma_kv=(arm == ARM_DMA),
+    ](
+        _p(out_d),
+        _p(qkv_d),
+        _p(xq_d),
+        _p(ho_d),
+        _p(bufs.normed),
+        _p(bufs.qkv_w),
+        _p(bufs.o_w),
+        _p(bufs.freqs),
+        _p(bufs.roff),
+        _p(bufs.clen),
+        _kv_arg[arm == ARM_DEFERRED](kv_d),
+        lut_p,
+        _p(bufs.qg),
+        _p(bufs.kg),
+        # fp16: kv_scales is never read; the small lookup table stands in.
+        lut_p.unsafe_bitcast[Float16]().as_unsafe_any_origin(),
+        rows,
+        e,
+        batch_size,
+        num_layers,
+        pages_per_seq,
+        layer_idx,
+        EPS,
+        Float16(1.0),
+        ctx,
+    )
+    ctx.synchronize()
+
+    var res = _ArmOut(
+        List(length=rows * e, fill=Float16(0)),
+        List(length=rows * q_dim, fill=Float16(0)),
+        List(length=rows * q_dim, fill=Float16(0)),
+        List(length=len(cache_host), fill=Float16(0)),
+    )
+    ctx.enqueue_copy(res.out, out_d)
+    ctx.enqueue_copy(res.xq, xq_d)
+    ctx.enqueue_copy(res.ho, ho_d)
+    ctx.enqueue_copy(res.kv, kv_d)
+    ctx.synchronize()
+    return res^
+
+
+def _arm_mismatches(want: _ArmOut, got: _ArmOut) -> Int:
+    return (
+        _bitdiff16(want.out.unsafe_ptr(), got.out.unsafe_ptr(), len(want.out))
+        + _bitdiff16(want.xq.unsafe_ptr(), got.xq.unsafe_ptr(), len(want.xq))
+        + _bitdiff16(want.ho.unsafe_ptr(), got.ho.unsafe_ptr(), len(want.ho))
+        + _bitdiff16(want.kv.unsafe_ptr(), got.kv.unsafe_ptr(), len(want.kv))
+    )
+
+
+def _report(label: String, mode: StaticString, mismatches: Int) -> Bool:
+    var ok = mismatches == 0
+    print(
+        "  ",
+        label,
+        " [",
+        mode,
+        "] bit_mismatches=",
+        mismatches,
+        " PASS" if ok else " FAIL",
+    )
+    return ok
+
+
 def run_case[
     e: Int,
     n_heads: Int,
@@ -136,13 +316,14 @@ def run_case[
     num_layers: Int,
     layer_idx: Int,
 ) raises -> Bool:
-    """One attention-block shape in pointer and deferred mode, bit-compared.
+    """One attention-block shape in pointer mode and each uncapped mode,
+    bit-compared.
 
     `batch_size` sequences of `q_len` new tokens each, after `cache_len`
-    cached ones, run through `attn_mxfp6_decode` twice over separate copies
-    of the cache: once with the cache as a launch-mapped pointer, once as a
-    `DeferredBuffer`. The block output, the roped Q, the attention heads and
-    the whole paged pool must match bit for bit.
+    cached ones, run through `attn_mxfp6_decode` with the cache as a
+    launch-mapped pointer, as a `DeferredBuffer` and, on AI200, as a
+    `DMAPointer`. Each uncapped mode's block output, roped Q, attention heads
+    and whole paged pool must match pointer mode's bit for bit.
     """
     comptime q_dim = n_heads * head_dim
     comptime kv_dim = n_kv_heads * head_dim
@@ -161,7 +342,6 @@ def run_case[
     var cache_elems = (
         num_blocks * 2 * num_layers * PAGE_SIZE * n_kv_heads * head_dim
     )
-    var scale = Float16(1.0)
 
     var rng = seed
     var normed_host = List(length=total_seq_len * e, fill=Float16(0))
@@ -200,31 +380,187 @@ def run_case[
                     b * pages_per_seq + (pages_per_seq - 1 - pg)
                 )
 
-    var normed_d = ctx.enqueue_create_buffer[.float16](total_seq_len * e)
+    var bufs = _StepBufs(
+        normed=ctx.enqueue_create_buffer[.float16](total_seq_len * e),
+        freqs=ctx.enqueue_create_buffer[.float16](max_pos * head_dim),
+        qg=ctx.enqueue_create_buffer[.float16](head_dim),
+        kg=ctx.enqueue_create_buffer[.float16](head_dim),
+        qkv_w=ctx.enqueue_create_buffer[.uint8](QKV_BYTES),
+        o_w=ctx.enqueue_create_buffer[.uint8](O_BYTES),
+        roff=ctx.enqueue_create_buffer[.uint32](batch_size + 1),
+        clen=ctx.enqueue_create_buffer[.uint32](batch_size),
+        lut=ctx.enqueue_create_buffer[.uint32](batch_size * pages_per_seq),
+    )
+    ctx.enqueue_copy(bufs.normed, normed_host)
+    ctx.enqueue_copy(bufs.freqs, freqs_host)
+    ctx.enqueue_copy(bufs.qg, qg_host)
+    ctx.enqueue_copy(bufs.kg, kg_host)
+    ctx.enqueue_copy(bufs.qkv_w, qkv_grid)
+    ctx.enqueue_copy(bufs.o_w, o_grid)
+    ctx.enqueue_copy(bufs.roff, roff_host)
+    ctx.enqueue_copy(bufs.clen, clen_host)
+    ctx.enqueue_copy(bufs.lut, lut_host)
+    ctx.synchronize()
+
+    var want = _run_arm[
+        ARM_POINTER, e, n_heads, head_dim, n_kv_heads, k_eq_v, local_window
+    ](
+        ctx,
+        bufs,
+        cache_host,
+        batch_size,
+        q_len,
+        num_layers,
+        pages_per_seq,
+        layer_idx,
+    )
+    var got = _run_arm[
+        ARM_DEFERRED, e, n_heads, head_dim, n_kv_heads, k_eq_v, local_window
+    ](
+        ctx,
+        bufs,
+        cache_host,
+        batch_size,
+        q_len,
+        num_layers,
+        pages_per_seq,
+        layer_idx,
+    )
+    var ok = _report(label, "deferred", _arm_mismatches(want, got))
+    comptime if is_aic200():
+        got = _run_arm[
+            ARM_DMA, e, n_heads, head_dim, n_kv_heads, k_eq_v, local_window
+        ](
+            ctx,
+            bufs,
+            cache_host,
+            batch_size,
+            q_len,
+            num_layers,
+            pages_per_seq,
+            layer_idx,
+        )
+        ok = _report(label, "dma", _arm_mismatches(want, got)) and ok
+    # These lists' last use is an async copy; keep them alive past the sync.
+    _ = normed_host^
+    _ = freqs_host^
+    _ = qg_host^
+    _ = kg_host^
+    _ = qkv_grid^
+    _ = o_grid^
+    _ = roff_host^
+    _ = clen_host^
+    _ = lut_host^
+    return ok
+
+
+def run_wide_case[
+    e: Int,
+    n_heads: Int,
+    head_dim: Int,
+    n_kv_heads: Int,
+](
+    ctx: DeviceContext,
+    label: String,
+    seed: UInt32,
+    batch_size: Int,
+    table_width: Int,
+    num_layers: Int,
+    layer_idx: Int,
+    n_ranks: UInt32,
+    slice_rows: Int,
+) raises -> Bool:
+    """One decode step of `batch_size` rows over a `table_width`-page table,
+    in DMA-KV mode, checked against pointer mode and a host reference.
+
+    Each row has one or two live pages; the rest of its table names a
+    poison block. The DMA arm runs the whole step at `n_ranks` (0 takes the
+    unfused chain outright, 1 goes through the fused gates). With
+    `slice_rows > 0`, the pointer arm runs the same rows `slice_rows` at a
+    time over a table of the live pages, taking the same chain, and the
+    output, the roped Q, the attention heads and the paged pool must match
+    bit for bit. The DMA arm's heads must also match an fp32 attention over
+    its own roped Q and stored cache.
+    """
+    comptime q_dim = n_heads * head_dim
+    comptime kv_dim = n_kv_heads * head_dim
+    comptime combined = q_dim + 2 * kv_dim
+    comptime QKV_BYTES = ceildiv(combined, TILE_ROWS) * ceildiv(
+        e, CHUNK_K
+    ) * CHUNK_BYTES
+    comptime O_BYTES = ceildiv(e, TILE_ROWS) * ceildiv(
+        q_dim, CHUNK_K
+    ) * CHUNK_BYTES
+    comptime row_elems = n_kv_heads * head_dim
+
+    var B = batch_size
+    var prior_host = List(length=B, fill=UInt32(0))
+    var max_pos = 0
+    var live = 1
+    for b in range(B):
+        prior_host[b] = UInt32(1 + (b * 37) % 200)
+        max_pos = max(max_pos, Int(prior_host[b]) + 1)
+        live = max(live, ceildiv(Int(prior_host[b]) + 1, PAGE_SIZE))
+    if live > table_width:
+        raise Error(label, ": a row outgrows its table")
+    # Row b's pages are blocks b * live + p; the block after them is poison.
+    var num_blocks = B * live + 1
+    var poison = B * live
+    var block_elems = 2 * num_layers * PAGE_SIZE * row_elems
+    var cache_elems = num_blocks * block_elems
+    var lut_narrow = List(length=B * live, fill=UInt32(0))
+    var lut_wide = List(length=B * table_width, fill=UInt32(poison))
+    for b in range(B):
+        for p in range(live):
+            lut_narrow[b * live + p] = UInt32(b * live + p)
+        for p in range(ceildiv(Int(prior_host[b]) + 1, PAGE_SIZE)):
+            lut_wide[b * table_width + p] = UInt32(b * live + p)
+
+    var rng = seed
+    var normed_host = List(length=B * e, fill=Float16(0))
+    var freqs_host = List(length=max_pos * head_dim, fill=Float16(0))
+    var qg_host = List(length=head_dim, fill=Float16(0))
+    var kg_host = List(length=head_dim, fill=Float16(0))
+    var cache_host = List(length=cache_elems, fill=Float16(0))
+    var qkv_grid = List(length=QKV_BYTES, fill=UInt8(0))
+    var o_grid = List(length=O_BYTES, fill=UInt8(0))
+    for k in range(B * e):
+        normed_host[k] = _small_f16(rng)
+    for k in range(max_pos * head_dim):
+        freqs_host[k] = _small_f16(rng)
+    for k in range(head_dim):
+        qg_host[k] = Float16(1.0) + _small_f16(rng) * Float16(0.1)
+        kg_host[k] = Float16(1.0) + _small_f16(rng) * Float16(0.1)
+    for k in range(cache_elems):
+        cache_host[k] = _small_f16(rng)
+    for k in range(block_elems):
+        cache_host[poison * block_elems + k] = Float16(64.0)
+    _fill_grid(qkv_grid.unsafe_ptr(), e, combined, rng)
+    _fill_grid(o_grid.unsafe_ptr(), q_dim, e, rng)
+    var roff_host = List(
+        length=B + 1, fill_with=lambda (i: Int) -> UInt32: UInt32(i)
+    )
+
+    var normed_d = ctx.enqueue_create_buffer[.float16](B * e)
     var freqs_d = ctx.enqueue_create_buffer[.float16](max_pos * head_dim)
     var qg_d = ctx.enqueue_create_buffer[.float16](head_dim)
     var kg_d = ctx.enqueue_create_buffer[.float16](head_dim)
     var qkv_w_d = ctx.enqueue_create_buffer[.uint8](QKV_BYTES)
     var o_w_d = ctx.enqueue_create_buffer[.uint8](O_BYTES)
-    var roff_d = ctx.enqueue_create_buffer[.uint32](batch_size + 1)
-    var clen_d = ctx.enqueue_create_buffer[.uint32](batch_size)
-    var lut_d = ctx.enqueue_create_buffer[.uint32](batch_size * pages_per_seq)
-    # Per-arrangement state: separate KV caches so the paged store is
-    # compared, not idempotently overwritten.
+    var roff_d = ctx.enqueue_create_buffer[.uint32](B + 1)
+    var clen_d = ctx.enqueue_create_buffer[.uint32](B)
+    var lut_narrow_d = ctx.enqueue_create_buffer[.uint32](B * live)
+    var lut_wide_d = ctx.enqueue_create_buffer[.uint32](B * table_width)
     var kv_ptr_d = ctx.enqueue_create_buffer[.float16](cache_elems)
-    var kv_def_d = ctx.enqueue_create_buffer[.float16](cache_elems)
-    var qkv_ptr_d = ctx.enqueue_create_buffer[.float16](
-        total_seq_len * combined
-    )
-    var qkv_def_d = ctx.enqueue_create_buffer[.float16](
-        total_seq_len * combined
-    )
-    var xq_ptr_d = ctx.enqueue_create_buffer[.float16](total_seq_len * q_dim)
-    var xq_def_d = ctx.enqueue_create_buffer[.float16](total_seq_len * q_dim)
-    var ho_ptr_d = ctx.enqueue_create_buffer[.float16](total_seq_len * q_dim)
-    var ho_def_d = ctx.enqueue_create_buffer[.float16](total_seq_len * q_dim)
-    var out_ptr_d = ctx.enqueue_create_buffer[.float16](total_seq_len * e)
-    var out_def_d = ctx.enqueue_create_buffer[.float16](total_seq_len * e)
+    var kv_dma_d = ctx.enqueue_create_buffer[.float16](cache_elems)
+    var qkv_ptr_d = ctx.enqueue_create_buffer[.float16](B * combined)
+    var qkv_dma_d = ctx.enqueue_create_buffer[.float16](B * combined)
+    var xq_ptr_d = ctx.enqueue_create_buffer[.float16](B * q_dim)
+    var xq_dma_d = ctx.enqueue_create_buffer[.float16](B * q_dim)
+    var ho_ptr_d = ctx.enqueue_create_buffer[.float16](B * q_dim)
+    var ho_dma_d = ctx.enqueue_create_buffer[.float16](B * q_dim)
+    var out_ptr_d = ctx.enqueue_create_buffer[.float16](B * e)
+    var out_dma_d = ctx.enqueue_create_buffer[.float16](B * e)
     ctx.enqueue_copy(normed_d, normed_host)
     ctx.enqueue_copy(freqs_d, freqs_host)
     ctx.enqueue_copy(qg_d, qg_host)
@@ -232,18 +568,21 @@ def run_case[
     ctx.enqueue_copy(qkv_w_d, qkv_grid)
     ctx.enqueue_copy(o_w_d, o_grid)
     ctx.enqueue_copy(roff_d, roff_host)
-    ctx.enqueue_copy(clen_d, clen_host)
-    ctx.enqueue_copy(lut_d, lut_host)
+    ctx.enqueue_copy(clen_d, prior_host)
+    ctx.enqueue_copy(lut_narrow_d, lut_narrow)
+    ctx.enqueue_copy(lut_wide_d, lut_wide)
     ctx.enqueue_copy(kv_ptr_d, cache_host)
-    ctx.enqueue_copy(kv_def_d, cache_host)
+    ctx.enqueue_copy(kv_dma_d, cache_host)
     ctx.synchronize()
 
+    var normed_p = normed_d.unsafe_ptr().as_unsafe_any_origin()
     var freqs_p = freqs_d.unsafe_ptr().as_unsafe_any_origin()
-    var roff_p = roff_d.unsafe_ptr().as_unsafe_any_origin()
     var clen_p = clen_d.unsafe_ptr().as_unsafe_any_origin()
-    var lut_p = lut_d.unsafe_ptr().as_unsafe_any_origin()
     var qg_p = qg_d.unsafe_ptr().as_unsafe_any_origin()
     var kg_p = kg_d.unsafe_ptr().as_unsafe_any_origin()
+    var qkv_w_p = qkv_w_d.unsafe_ptr().as_unsafe_any_origin()
+    var o_w_p = o_w_d.unsafe_ptr().as_unsafe_any_origin()
+    var scale = Float16(1.0)
 
     attn_mxfp6_decode[
         num_cores=DRAGONFLY_NUM_CORES,
@@ -251,136 +590,281 @@ def run_case[
         head_dim=head_dim,
         n_kv_heads=n_kv_heads,
         page_size=PAGE_SIZE,
-        local_window=local_window,
+        local_window=0,
         interleaved=False,
-        k_eq_v=k_eq_v,
+        k_eq_v=False,
         cache_is_int8=False,
+        dma_kv=True,
     ](
-        out_ptr_d.unsafe_ptr().as_unsafe_any_origin(),
-        qkv_ptr_d.unsafe_ptr().as_unsafe_any_origin(),
-        xq_ptr_d.unsafe_ptr().as_unsafe_any_origin(),
-        ho_ptr_d.unsafe_ptr().as_unsafe_any_origin(),
-        normed_d.unsafe_ptr().as_unsafe_any_origin(),
-        qkv_w_d.unsafe_ptr().as_unsafe_any_origin(),
-        o_w_d.unsafe_ptr().as_unsafe_any_origin(),
+        out_dma_d.unsafe_ptr().as_unsafe_any_origin(),
+        qkv_dma_d.unsafe_ptr().as_unsafe_any_origin(),
+        xq_dma_d.unsafe_ptr().as_unsafe_any_origin(),
+        ho_dma_d.unsafe_ptr().as_unsafe_any_origin(),
+        normed_p,
+        qkv_w_p,
+        o_w_p,
         freqs_p,
-        roff_p,
+        roff_d.unsafe_ptr().as_unsafe_any_origin(),
         clen_p,
-        kv_ptr_d.unsafe_ptr().as_unsafe_any_origin(),
-        lut_p,
+        kv_dma_d.unsafe_ptr().as_unsafe_any_origin(),
+        lut_wide_d.unsafe_ptr().as_unsafe_any_origin(),
         qg_p,
         kg_p,
-        # fp16: kv_scales is never read; the small lookup table stands in.
-        lut_p.unsafe_bitcast[Float16]().as_unsafe_any_origin(),
-        total_seq_len,
+        # fp16: kv_scales is never read; the lookup table stands in.
+        lut_wide_d.unsafe_ptr()
+        .unsafe_bitcast[Float16]()
+        .as_unsafe_any_origin(),
+        B,
         e,
-        batch_size,
+        B,
         num_layers,
-        pages_per_seq,
+        table_width,
         layer_idx,
         EPS,
         scale,
         ctx,
+        UInt32(0),
+        n_ranks,
     )
-    attn_mxfp6_decode[
-        num_cores=DRAGONFLY_NUM_CORES,
-        n_heads=n_heads,
-        head_dim=head_dim,
-        n_kv_heads=n_kv_heads,
-        page_size=PAGE_SIZE,
-        local_window=local_window,
-        interleaved=False,
-        k_eq_v=k_eq_v,
-        cache_is_int8=False,
-        deferred_kv=True,
-    ](
-        out_def_d.unsafe_ptr().as_unsafe_any_origin(),
-        qkv_def_d.unsafe_ptr().as_unsafe_any_origin(),
-        xq_def_d.unsafe_ptr().as_unsafe_any_origin(),
-        ho_def_d.unsafe_ptr().as_unsafe_any_origin(),
-        normed_d.unsafe_ptr().as_unsafe_any_origin(),
-        qkv_w_d.unsafe_ptr().as_unsafe_any_origin(),
-        o_w_d.unsafe_ptr().as_unsafe_any_origin(),
-        freqs_p,
-        roff_p,
-        clen_p,
-        # The cache goes to the kernels unmapped; they map each block they
-        # touch.
-        DeferredBuffer[DType.float16](
-            unsafe_device_ptr=kv_def_d.unsafe_ptr(),
-            count=cache_elems,
-        ),
-        lut_p,
-        qg_p,
-        kg_p,
-        lut_p.unsafe_bitcast[Float16]().as_unsafe_any_origin(),
-        total_seq_len,
-        e,
-        batch_size,
-        num_layers,
-        pages_per_seq,
-        layer_idx,
-        EPS,
-        scale,
-        ctx,
-    )
+    if slice_rows > 0:
+        for s0 in range(0, B, slice_rows):
+            var n = min(slice_rows, B - s0)
+            var roff_s = List(
+                length=n + 1, fill_with=lambda (i: Int) -> UInt32: UInt32(i)
+            )
+            var roff_s_d = ctx.enqueue_create_buffer[.uint32](n + 1)
+            ctx.enqueue_copy(roff_s_d, roff_s)
+            ctx.synchronize()
+            attn_mxfp6_decode[
+                num_cores=DRAGONFLY_NUM_CORES,
+                n_heads=n_heads,
+                head_dim=head_dim,
+                n_kv_heads=n_kv_heads,
+                page_size=PAGE_SIZE,
+                local_window=0,
+                interleaved=False,
+                k_eq_v=False,
+                cache_is_int8=False,
+            ](
+                out_ptr_d.unsafe_ptr()
+                .as_unsafe_any_origin()
+                .unsafe_offset(s0 * e),
+                qkv_ptr_d.unsafe_ptr()
+                .as_unsafe_any_origin()
+                .unsafe_offset(s0 * combined),
+                xq_ptr_d.unsafe_ptr()
+                .as_unsafe_any_origin()
+                .unsafe_offset(s0 * q_dim),
+                ho_ptr_d.unsafe_ptr()
+                .as_unsafe_any_origin()
+                .unsafe_offset(s0 * q_dim),
+                normed_p.unsafe_offset(s0 * e),
+                qkv_w_p,
+                o_w_p,
+                freqs_p,
+                roff_s_d.unsafe_ptr().as_unsafe_any_origin(),
+                clen_p.unsafe_offset(s0),
+                kv_ptr_d.unsafe_ptr().as_unsafe_any_origin(),
+                lut_narrow_d.unsafe_ptr()
+                .as_unsafe_any_origin()
+                .unsafe_offset(s0 * live),
+                qg_p,
+                kg_p,
+                lut_narrow_d.unsafe_ptr()
+                .unsafe_bitcast[Float16]()
+                .as_unsafe_any_origin(),
+                n,
+                e,
+                n,
+                num_layers,
+                live,
+                layer_idx,
+                EPS,
+                scale,
+                ctx,
+            )
+            ctx.synchronize()
     ctx.synchronize()
 
-    var out_ptr_host = List(length=total_seq_len * e, fill=Float16(0))
-    var out_def_host = List(length=total_seq_len * e, fill=Float16(0))
-    var xq_ptr_host = List(length=total_seq_len * q_dim, fill=Float16(0))
-    var xq_def_host = List(length=total_seq_len * q_dim, fill=Float16(0))
-    var ho_ptr_host = List(length=total_seq_len * q_dim, fill=Float16(0))
-    var ho_def_host = List(length=total_seq_len * q_dim, fill=Float16(0))
+    var out_ptr_host = List(length=B * e, fill=Float16(0))
+    var out_dma_host = List(length=B * e, fill=Float16(0))
+    var xq_ptr_host = List(length=B * q_dim, fill=Float16(0))
+    var xq_dma_host = List(length=B * q_dim, fill=Float16(0))
+    var ho_ptr_host = List(length=B * q_dim, fill=Float16(0))
+    var ho_dma_host = List(length=B * q_dim, fill=Float16(0))
     var kv_ptr_host = List(length=cache_elems, fill=Float16(0))
-    var kv_def_host = List(length=cache_elems, fill=Float16(0))
-    ctx.enqueue_copy(out_ptr_host, out_ptr_d)
-    ctx.enqueue_copy(out_def_host, out_def_d)
-    ctx.enqueue_copy(xq_ptr_host, xq_ptr_d)
-    ctx.enqueue_copy(xq_def_host, xq_def_d)
-    ctx.enqueue_copy(ho_ptr_host, ho_ptr_d)
-    ctx.enqueue_copy(ho_def_host, ho_def_d)
-    ctx.enqueue_copy(kv_ptr_host, kv_ptr_d)
-    ctx.enqueue_copy(kv_def_host, kv_def_d)
+    var kv_dma_host = List(length=cache_elems, fill=Float16(0))
+    ctx.enqueue_copy(out_dma_host, out_dma_d)
+    ctx.enqueue_copy(xq_dma_host, xq_dma_d)
+    ctx.enqueue_copy(ho_dma_host, ho_dma_d)
+    ctx.enqueue_copy(kv_dma_host, kv_dma_d)
+    if slice_rows > 0:
+        ctx.enqueue_copy(out_ptr_host, out_ptr_d)
+        ctx.enqueue_copy(xq_ptr_host, xq_ptr_d)
+        ctx.enqueue_copy(ho_ptr_host, ho_ptr_d)
+        ctx.enqueue_copy(kv_ptr_host, kv_ptr_d)
     ctx.synchronize()
 
     var mismatches = 0
-    for k in range(total_seq_len * e):
-        if out_ptr_host[k].to_bits() != out_def_host[k].to_bits():
-            mismatches += 1
-    for k in range(total_seq_len * q_dim):
-        if xq_ptr_host[k].to_bits() != xq_def_host[k].to_bits():
-            mismatches += 1
-        if ho_ptr_host[k].to_bits() != ho_def_host[k].to_bits():
-            mismatches += 1
-    for k in range(cache_elems):
-        if kv_ptr_host[k].to_bits() != kv_def_host[k].to_bits():
-            mismatches += 1
-    var ok = mismatches == 0
+    if slice_rows > 0:
+        for k in range(B * e):
+            if out_ptr_host[k].to_bits() != out_dma_host[k].to_bits():
+                mismatches += 1
+        for k in range(B * q_dim):
+            if xq_ptr_host[k].to_bits() != xq_dma_host[k].to_bits():
+                mismatches += 1
+            if ho_ptr_host[k].to_bits() != ho_dma_host[k].to_bits():
+                mismatches += 1
+        for k in range(cache_elems):
+            if kv_ptr_host[k].to_bits() != kv_dma_host[k].to_bits():
+                mismatches += 1
+
+    # Fp32 attention over the DMA arm's roped Q and stored cache: row b's
+    # query at position prior_b sees keys 0 .. prior_b of its own pages.
+    comptime group = n_heads // n_kv_heads
+    var k_base = layer_idx * PAGE_SIZE * row_elems
+    var v_base = (num_layers + layer_idx) * PAGE_SIZE * row_elems
+    var max_rel_err = Float32(0)
+    for b in range(B):
+        var seen = Int(prior_host[b]) + 1
+        var scores = List(length=seen, fill=Float32(0))
+        for h in range(n_heads):
+            var kv_off = (h // group) * head_dim
+            var max_s = Float32(-1.0e30)
+            for c in range(seen):
+                var page, row = divmod(c, PAGE_SIZE)
+                var at = (b * live + page) * block_elems + row * row_elems
+                var acc = Float32(0)
+                for d in range(head_dim):
+                    acc += (
+                        xq_dma_host[b * q_dim + h * head_dim + d].cast[
+                            .float32
+                        ]()
+                        * kv_dma_host[at + k_base + kv_off + d].cast[.float32]()
+                    )
+                scores[c] = acc * scale.cast[.float32]()
+                max_s = max(max_s, scores[c])
+            var ssum = Float32(0)
+            for c in range(seen):
+                scores[c] = std_exp(scores[c] - max_s)
+                ssum += scores[c]
+            for d in range(head_dim):
+                var want = Float32(0)
+                for c in range(seen):
+                    var page, row = divmod(c, PAGE_SIZE)
+                    var at = (b * live + page) * block_elems + row * row_elems
+                    want += (scores[c] / ssum) * kv_dma_host[
+                        at + v_base + kv_off + d
+                    ].cast[.float32]()
+                var got = ho_dma_host[b * q_dim + h * head_dim + d].cast[
+                    .float32
+                ]()
+                var err = Float32(1.0e30) if got != got else abs(
+                    got - want
+                ) / max(Float32(1), abs(want))
+                max_rel_err = max(max_rel_err, err)
+    # fp16 heads, relative to the larger of 1 and the value, since the V
+    # projection is not normalized. 4e-3 is about 8 fp16 ulps at 1: with Q and
+    # K RMS-normed and a scale of 1, as in Gemma 4, logits reach tens and the
+    # body's fp16 softmax weights round more than at `test_fa_ragged_paged`'s
+    # 1 / sqrt(head_dim) scale.
+    var ok = mismatches == 0 and max_rel_err <= Float32(4.0e-3)
     print(
         "  ",
         label,
-        " e=",
-        e,
         " B=",
-        batch_size,
-        " q=",
-        q_len,
-        " prior=",
-        cache_len,
+        B,
+        " table=",
+        table_width,
+        " ranks=",
+        n_ranks,
         " bit_mismatches=",
         mismatches,
+        " heads_rel_err=",
+        max_rel_err,
         " PASS" if ok else " FAIL",
     )
     # These lists' last use is an async copy; keep them alive past the sync.
     _ = out_ptr_host^
-    _ = out_def_host^
+    _ = out_dma_host^
     _ = xq_ptr_host^
-    _ = xq_def_host^
+    _ = xq_dma_host^
     _ = ho_ptr_host^
-    _ = ho_def_host^
+    _ = ho_dma_host^
     _ = kv_ptr_host^
-    _ = kv_def_host^
+    _ = kv_dma_host^
+    _ = roff_host^
+    _ = lut_narrow^
+    _ = lut_wide^
+    _ = prior_host^
+    return ok
+
+
+def run_wide_cases(ctx: DeviceContext) raises -> Bool:
+    """The DMA-KV steps past the shared caps, which only the unfused chain
+    takes whole, and the fused gates that must send them there."""
+    # The batched fused gate holds to the decode body's 32 x 1024 table,
+    # not the DMA-KV ops' wider one.
+    var ok = (
+        _fused_decode_table_fits(20, 1024)
+        and not _fused_decode_table_fits(20, 2056)
+        and _fused_decode_table_fits(1, 32 * 1024)
+        and not _fused_decode_table_fits(1, 32 * 1024 + 1)
+    )
+    print("   fused decode gate caps:", " PASS" if ok else " FAIL")
+
+    # The full DMA-KV caps: 128 decode rows over a 2056-page table, the
+    # unfused chain.
+    comptime W = _FA_PAGED_DMA_MAX_LUT_PAGES_PER_SEQ
+    ok = (
+        run_wide_case[e=256, n_heads=4, head_dim=128, n_kv_heads=2](
+            ctx,
+            String("128-row decode, unfused chain"),
+            UInt32(0x5EED0102),
+            _FA_PAGED_DMA_MAX_BATCH,
+            W,
+            2,
+            1,
+            UInt32(0),
+            32,
+        )
+        and ok
+    )
+    # 20 rows at ranks: the batched gate's row count, but a table its
+    # decode body cannot hold, so the gate must send the step to the
+    # chain (the fused launch would abort on the device).
+    ok = (
+        run_wide_case[e=256, n_heads=4, head_dim=128, n_kv_heads=2](
+            ctx,
+            String("20-row decode at ranks, gate to the chain"),
+            UInt32(0x5EED0103),
+            20,
+            W,
+            2,
+            1,
+            UInt32(1),
+            20,
+        )
+        and ok
+    )
+    # One row over a 40000-page table at ranks: the single-row fused
+    # launch's decode body cannot hold it either. Pointer mode takes one
+    # row through that launch, not the chain, so only the host reference
+    # checks it.
+    ok = (
+        run_wide_case[e=256, n_heads=4, head_dim=128, n_kv_heads=2](
+            ctx,
+            String("1-row decode at ranks, 40000-page table"),
+            UInt32(0x5EED0104),
+            1,
+            40000,
+            2,
+            1,
+            UInt32(1),
+            0,
+        )
+        and ok
+    )
     return ok
 
 
@@ -2039,6 +2523,9 @@ def main() raises:
             1,
         )
         all_ok = all_ok and ok
+
+        comptime if is_aic200():
+            all_ok = run_wide_cases(ctx) and all_ok
     if not all_ok:
         print("FAIL")
         exit(1)

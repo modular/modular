@@ -61,9 +61,10 @@ _EXPECTED_GREEDY_FP16 = [
     286, 262, 4141, 2066, 318, 262, 3139, 286, 262, 4141,
 ]  # fmt: skip
 
-# `_FA_PAGED_MAX_LUT_ENTRIES` in `attention/_mha_per_tile.mojo`: the most
-# entries the attention bodies' VTCM page-table copy holds, the batch x
-# table width product the paged table check bounds.
+# `_FA_PAGED_MAX_BATCH` x `_FA_PAGED_MAX_LUT_PAGES_PER_SEQ` in
+# `attention/_mha_per_tile.mojo`: the most entries the attention bodies' VTCM
+# page-table copy holds, the batch x table width product the paged table
+# check bounds.
 _MAX_LUT_ENTRIES = 32 * 1024
 
 

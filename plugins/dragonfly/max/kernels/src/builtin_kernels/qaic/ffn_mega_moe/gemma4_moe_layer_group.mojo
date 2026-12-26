@@ -50,9 +50,16 @@ from std.sys import size_of
 from std.utils import StaticTuple
 
 from .._device import DRAGONFLY
-from ..attention._mha_per_tile import check_fa_paged_table
-from ..attention._mha_per_tile import check_fa_paged_table
-from ..fused_attn_mxfp6 import _check_attn_operands, _tensor_desc
+from ..attention._mha_per_tile import (
+    check_fa_paged_table,
+    fa_paged_max_batch,
+    fa_paged_max_lut_pages_per_seq,
+)
+from ..fused_attn_mxfp6 import (
+    _check_attn_operands,
+    _fused_decode_table_fits,
+    _tensor_desc,
+)
 from ..gemma4_moe_route import _VEC_W
 from ..qshmem_allreduce import (
     _AR_DATA_BUF_BYTES,
@@ -155,6 +162,7 @@ def gemma4_moe_layer_group_kernel[
     multi_row: Bool = False,
     mega_ffn: Bool = False,
     deferred_kv: Bool = False,
+    dma_kv: Bool = False,
 ](
     attn_out: Pointer[Float16, MutUnsafeAnyOrigin],
     normed: DMAPointer[Float16, .jit_ptr],
@@ -183,12 +191,12 @@ def gemma4_moe_layer_group_kernel[
     gamma_in: DMAPointer[Float16, .jit_ptr],
     freqs_l: Pointer[Float16, MutUnsafeAnyOrigin],
     cache_lengths_l: Pointer[UInt32, MutUnsafeAnyOrigin],
-    kv_blocks_l: KVCacheArg[DType.float16, deferred_kv],
+    kv_blocks_l: KVCacheArg[DType.float16, deferred_kv, dma_kv],
     lookup_table_l: Pointer[UInt32, MutUnsafeAnyOrigin],
     kv_scales_l: Pointer[Float16, MutUnsafeAnyOrigin],
     freqs_g: Pointer[Float16, MutUnsafeAnyOrigin],
     cache_lengths_g: Pointer[UInt32, MutUnsafeAnyOrigin],
-    kv_blocks_g: KVCacheArg[DType.float16, deferred_kv],
+    kv_blocks_g: KVCacheArg[DType.float16, deferred_kv, dma_kv],
     lookup_table_g: Pointer[UInt32, MutUnsafeAnyOrigin],
     kv_scales_g: Pointer[Float16, MutUnsafeAnyOrigin],
     qkv_w0: DMAPointer[UInt8, .jit_ptr],
@@ -397,6 +405,7 @@ def gemma4_moe_layer_group_kernel[
             pre_norm=pre_norm and j == 0,
             last=j == _LAYER_GROUP - 1,
             deferred_kv=deferred_kv,
+            dma_kv=dma_kv,
             entry_round=deferred_kv,
             early_qkv=j > 0 and not multi_row,
             next_qkv_n=(
@@ -516,6 +525,7 @@ def _layer_group_launch[
     act_e: ffn_act_type = ffn_gelu_tanh,
     multi_row: Bool = False,
     mega_ffn: Bool = False,
+    dma_kv: Bool = False,
 ](
     ctx: DeviceContext,
     ptrs: StaticTuple[
@@ -559,6 +569,7 @@ def _layer_group_launch[
         act_e=act_e,
         multi_row=multi_row,
         mega_ffn=mega_ffn,
+        dma_kv=dma_kv,
     ]
     var l_slot = -1
     var g_slot = -1
@@ -1019,6 +1030,7 @@ def _layer_group_execute[
     act_s: ffn_act_type = ffn_gelu_tanh,
     act_e: ffn_act_type = ffn_gelu_tanh,
     deferred_kv: Bool = False,
+    dma_kv: Bool = False,
 ](
     op: StaticString,
     attn_out: TileTensor[mut=True, DType.float16, address_space=.generic, ...],
@@ -1453,8 +1465,12 @@ def _layer_group_execute[
         _ar_require_pow2["gemma4_moe_layer_group"](num_ranks)
 
     var batch_size = Int(input_row_offsets.dim[0]()) - 1
-    check_fa_paged_table(op, batch_size, Int(kv_lookup_table_l.dim[1]()))
-    check_fa_paged_table(op, batch_size, Int(kv_lookup_table_g.dim[1]()))
+    var max_pages_l = Int(kv_lookup_table_l.dim[1]())
+    var max_pages_g = Int(kv_lookup_table_g.dim[1]())
+    comptime max_batch = fa_paged_max_batch[dma_kv]
+    comptime max_lut_pages = fa_paged_max_lut_pages_per_seq[dma_kv]
+    check_fa_paged_table(op, batch_size, max_pages_l, max_batch, max_lut_pages)
+    check_fa_paged_table(op, batch_size, max_pages_g, max_batch, max_lut_pages)
     var qk_norm_eps = Float32(1) / Float32(eps_recip)
     var normed_p = (
         normed.as_unsafe_any_origin().unsafe_ptr().unsafe_mut_cast[True]()
@@ -2259,6 +2275,9 @@ def _layer_group_execute[
     )
     var fused = _layer_fusable(
         num_rows, num_experts, top_k, hidden, inter, moe_dim
+    ) and (
+        not dma_kv
+        or _fused_decode_table_fits(batch_size, max(max_pages_l, max_pages_g))
     )
     if fused:
         comptime if deferred_kv:
@@ -2322,6 +2341,7 @@ def _layer_group_execute[
                 pre_norm=pre_norm,
                 act_s=act_s,
                 act_e=act_e,
+                dma_kv=dma_kv,
             ](ctx, ptrs, ints, f32s, f16s, UInt32(rank_id), UInt32(num_ranks))
         return
     comptime if not deferred_kv:
@@ -2380,6 +2400,7 @@ def _layer_group_execute[
                 act_e=act_e,
                 multi_row=True,
                 mega_ffn=True,
+                dma_kv=dma_kv,
             ](ctx, ptrs, ints, f32s, f16s, UInt32(rank_id), UInt32(num_ranks))
             return
         if rows_ok:
@@ -2408,6 +2429,7 @@ def _layer_group_execute[
                 act_s=act_s,
                 act_e=act_e,
                 multi_row=True,
+                dma_kv=dma_kv,
             ](ctx, ptrs, ints, f32s, f16s, UInt32(rank_id), UInt32(num_ranks))
             return
     comptime for j in range(_LAYER_GROUP):
@@ -2430,6 +2452,7 @@ def _layer_group_execute[
             act_s=act_s,
             act_e=act_e,
             deferred_kv=deferred_kv,
+            dma_kv=dma_kv,
         ](
             ctx,
             ptrs[j],
@@ -2491,6 +2514,7 @@ struct Gemma4MoeLayerGroup:
         rank_id: Int = 0,
         num_ranks: Int = 0,
         deferred_kv: Bool = False,
+        dma_kv: Bool = False,
     ](
         attn_out: Some[Output & Tensor],
         qkv_out: Some[Output & Tensor],
@@ -2931,7 +2955,7 @@ struct Gemma4MoeLayerGroup:
         )
         var scales_l_stand_in: Pointer[Float16, MutUnsafeAnyOrigin]
         var scales_g_stand_in: Pointer[Float16, MutUnsafeAnyOrigin]
-        comptime if deferred_kv:
+        comptime if deferred_kv or dma_kv:
             scales_l_stand_in = lut_l_ptr.unsafe_bitcast[Float16]()
             scales_g_stand_in = lut_g_ptr.unsafe_bitcast[Float16]()
         else:
@@ -2974,6 +2998,7 @@ struct Gemma4MoeLayerGroup:
             rank_id=rank_id,
             num_ranks=num_ranks,
             deferred_kv=deferred_kv,
+            dma_kv=dma_kv,
         ](
             "gemma4_moe_layer_group",
             attn_out.to_tile_tensor[DType.float16](),

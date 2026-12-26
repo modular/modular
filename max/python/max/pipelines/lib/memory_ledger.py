@@ -127,16 +127,17 @@ def measuring_off() -> Generator[None]:
 def sizes_after_load(devices: Sequence[Device]) -> bool:
     """Whether the planner leaves the budget until the weights are resident.
 
-    True on GPUs. The pipeline then builds against the null cache and
-    :func:`size_kv_cache` sizes the real one from what is resident: from the
-    warmups' peaks when it :func:`measures`, else with the fixed transient
-    reserve. Before loading, the checkpoint's bytes split evenly undercount
-    what each GPU holds (replicated weights, buffers allocated at load).
+    True on GPUs and on devices that ``budgets_from_free_memory``. The
+    pipeline then builds against the null cache and :func:`size_kv_cache`
+    sizes the real one from what is resident: from the warmups' peaks when
+    it :func:`measures`, else from :func:`unmeasured_budget`. Before
+    loading, the checkpoint's bytes split evenly undercount what each device
+    holds (replicated weights, buffers and programs allocated at load).
     """
     return (
         not is_virtual_device_mode()
         and bool(devices)
-        and all(_is_gpu(d) for d in devices)
+        and all(_is_gpu(d) or d.budgets_from_free_memory for d in devices)
     )
 
 
@@ -145,11 +146,17 @@ def measures(devices: Sequence[Device]) -> bool:
 
     Read before any device memory is touched, so it cannot ask the memory
     manager; :func:`measurable` asks once the pipeline holds its weights.
-    Only GPUs measure. An accelerator that compiles its programs ahead
-    allocates their memory as it loads, so the planner sizes its cache from
-    what is free before loading, as :func:`unmeasured_budget` describes.
+    Only GPUs measure. A device that ``budgets_from_free_memory`` gives its
+    cache a share of what is free once loaded. Any other accelerator
+    compiles its programs ahead and allocates their memory as it loads, so
+    the planner sizes its cache from what is free before loading. Both are
+    as :func:`unmeasured_budget` describes.
     """
-    return not measuring_disabled() and sizes_after_load(devices)
+    return (
+        not measuring_disabled()
+        and sizes_after_load(devices)
+        and not any(d.budgets_from_free_memory for d in devices)
+    )
 
 
 def _host_reserve_bytes(device: Device) -> int:
@@ -270,9 +277,9 @@ def _unmeasured_share(device: Device, utilization: float) -> int:
 
     A GPU allocates its transients per step: it gets its share of
     ``total * utilization`` less what it holds and a fixed transient reserve.
-    An accelerator that compiles its programs ahead allocated their memory at
-    load, outside any budget, so it gets ``utilization`` of what is free
-    (before weights load, exactly what the per-model estimators gave it).
+    Any other accelerator gets ``utilization`` of what is free: before weights
+    load, exactly what the per-model estimators gave it; after, on a device
+    that ``budgets_from_free_memory``, what its weights and programs left.
     One that cannot report what is free (a plugin HAL's ``None``) gets
     ``utilization`` of its total, the most that could be free.
     """
@@ -1006,27 +1013,37 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
         logger.info("cache_memory: %s", to_human_readable_bytes(kv_bytes))
         return install(kv_bytes, batch_size, length, vision)
 
-    if measuring_disabled():
-        unmeasured = "measuring is off"
-    elif config.runtime.eager:
-        # Warmups at the largest shapes would run the decoder op by op, which
-        # can take hours on a big model.
-        unmeasured = "eager mode would run the warmups op by op"
-    elif not measurable(devices):
-        unmeasured = "the memory manager reports no statistics"
+    if all(d.budgets_from_free_memory for d in devices):
+        unmeasured = "the devices budget from free memory"
+        sized_with = f"{utilization} of what is free"
+        level = logging.INFO
     else:
-        unmeasured = None
+        sized_with = (
+            f"a fixed {to_human_readable_bytes(UNMEASURED_TRANSIENT_BYTES)} "
+            "transient reserve per GPU"
+        )
+        level = logging.WARNING
+        if measuring_disabled():
+            unmeasured = "measuring is off"
+        elif config.runtime.eager:
+            # Warmups at the largest shapes would run the decoder op by op,
+            # which can take hours on a big model.
+            unmeasured = "eager mode would run the warmups op by op"
+        elif not measurable(devices):
+            unmeasured = "the memory manager reports no statistics"
+        else:
+            unmeasured = None
     if unmeasured is not None:
-        # What the weights left, less the fixed transient reserve. The null
-        # slab is still allocated, but the real cache takes its place.
+        # What the weights left, less a GPU's fixed transient reserve. The
+        # null slab is still allocated, but the real cache takes its place.
         cache_bytes = unmeasured_budget(devices, utilization) + (
             null_slab_bytes * len(devices)
         )
-        logger.warning(
-            "memory ledger: %s, so the KV cache is sized with a fixed %s "
-            "transient reserve per GPU",
+        logger.log(
+            level,
+            "memory ledger: %s, so the KV cache is sized with %s",
             unmeasured,
-            to_human_readable_bytes(UNMEASURED_TRANSIENT_BYTES),
+            sized_with,
         )
         if cache_bytes <= 0:
             raise RuntimeError(

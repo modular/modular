@@ -45,6 +45,7 @@ from .sampling_logits_processor import (
     SamplerInputs,
     batch_max_k,
     greedy_argmax_suffices,
+    top_k_sampling_suffices,
 )
 from .seeds import request_row_seed
 
@@ -74,4 +75,5 @@ __all__ = [
     "rejection_sampler_with_residuals",
     "request_row_seed",
     "token_sampler",
+    "top_k_sampling_suffices",
 ]

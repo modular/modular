@@ -288,6 +288,17 @@ ErrorOr<bool> Device::isHostUnified() const {
   return unified;
 }
 
+ErrorOr<bool> Device::budgetsFromFreeMemory() const {
+  // Compile-only target: nothing is allocated to budget.
+  if (isVirtual())
+    return false;
+  bool budgets = false;
+  if (const char *err =
+          MojoHAL_DeviceContext_budgetsFromFreeMemory(&budgets, mojoCtx_))
+    return takeError(err);
+  return budgets;
+}
+
 ErrorOrSuccess Device::isCompatible() const {
   if (isVirtual())
     return {};

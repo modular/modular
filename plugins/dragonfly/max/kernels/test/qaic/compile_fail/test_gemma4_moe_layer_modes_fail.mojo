@@ -15,6 +15,8 @@
 # RUN: not %mojo -D MODE=2 %s 2>&1 | FileCheck %s --check-prefix=MEGA
 # RUN: not %mojo -D MODE=3 %s 2>&1 | FileCheck %s --check-prefix=ROUTE
 # RUN: not %mojo -D MODE=4 %s 2>&1 | FileCheck %s --check-prefix=DEFERRED
+# RUN: not %mojo -D MODE=5 %s 2>&1 | FileCheck %s --check-prefix=EXCLUSIVE
+# RUN: not %mojo -D MODE=6 %s 2>&1 | FileCheck %s --check-prefix=INT8
 #
 # The fused Gemma 4 MoE layer group rejects the mode combinations its
 # multi-row bodies can't run.
@@ -43,3 +45,9 @@ def main():
     # DEFERRED: the deferred-KV mode is one-row only
     comptime if mode == 4:
         check_layer_modes[True, False, False, 0, True]()
+    # EXCLUSIVE: the deferred-KV and DMA-KV modes are exclusive
+    comptime if mode == 5:
+        check_layer_modes[False, False, False, 0, True, True]()
+    # INT8: the deferred-KV and DMA-KV modes are fp16 only
+    comptime if mode == 6:
+        check_layer_modes[True, False, False, 0, False, True, True]()

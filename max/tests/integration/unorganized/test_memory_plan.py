@@ -48,6 +48,7 @@ def _device_with_stats(**stats: int | None) -> MagicMock:
     device = MagicMock(spec=Device)
     device.stats = stats
     device.is_host_unified = False
+    device.budgets_from_free_memory = False
     return device
 
 
@@ -281,14 +282,19 @@ def test_measures__only_accelerators_with_measuring_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv(memory_ledger.DISABLE_ENV, raising=False)
-    gpu = MagicMock(is_host=False, api="cuda")
-    host = MagicMock(is_host=True, api="cpu")
-    npu = MagicMock(is_host=False, api="npu")
+    gpu = MagicMock(is_host=False, api="cuda", budgets_from_free_memory=False)
+    host = MagicMock(is_host=True, api="cpu", budgets_from_free_memory=False)
+    npu = MagicMock(is_host=False, api="npu", budgets_from_free_memory=False)
+    budgeted = MagicMock(
+        is_host=False, api="npu", budgets_from_free_memory=True
+    )
     assert memory_ledger.measures([gpu, gpu])
     assert not memory_ledger.measures([host])
     assert not memory_ledger.measures([])
     # An accelerator that loads precompiled programs is sized before loading.
     assert not memory_ledger.measures([npu])
+    # One that budgets from free memory is sized after loading, unmeasured.
+    assert not memory_ledger.measures([budgeted])
     with memory_ledger.measuring_off():
         assert not memory_ledger.measures([gpu])
     assert memory_ledger.measures([gpu])
@@ -298,13 +304,17 @@ def test_sizes_after_load__gpus_even_with_measuring_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv(memory_ledger.DISABLE_ENV, raising=False)
-    gpu = MagicMock(is_host=False, api="cuda")
-    host = MagicMock(is_host=True, api="cpu")
-    npu = MagicMock(is_host=False, api="npu")
+    gpu = MagicMock(is_host=False, api="cuda", budgets_from_free_memory=False)
+    host = MagicMock(is_host=True, api="cpu", budgets_from_free_memory=False)
+    npu = MagicMock(is_host=False, api="npu", budgets_from_free_memory=False)
+    budgeted = MagicMock(
+        is_host=False, api="npu", budgets_from_free_memory=True
+    )
     assert memory_ledger.sizes_after_load([gpu, gpu])
     assert not memory_ledger.sizes_after_load([host])
     assert not memory_ledger.sizes_after_load([])
     assert not memory_ledger.sizes_after_load([npu])
+    assert memory_ledger.sizes_after_load([budgeted])
     # An exporter turns measuring off, but its GPUs still size the cache
     # from what the weights left rather than from the checkpoint's size.
     with memory_ledger.measuring_off():
@@ -584,6 +594,36 @@ def test_size_kv_cache__unmeasured_gives_the_null_slab_back(
     # 90 - 50 used - 6 reserve = 34 GiB, plus the 8 GiB null slab the used
     # bytes include.
     assert got.available_cache_memory == 42 * GIB
+
+
+def test_size_kv_cache__a_device_that_budgets_from_free_memory_takes_a_share(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(memory_ledger.DISABLE_ENV, raising=False)
+    pipeline = _sizing_pipeline(max_batch_size=None)
+    (device,) = pipeline._devices
+    device.api = "npu"
+    device.budgets_from_free_memory = True
+    pipeline.kv_manager.slab_bytes = 8 * GIB
+    plan = MemoryPlan(
+        planned_max_batch_size=64,
+        footprint=0,
+        planned_max_length=4096,
+        device_specs=(),
+    )
+    with (
+        patch.object(memory_ledger, "run_warmups") as warmups,
+        patch("max.pipelines.kv_cache.kv_cache_memory_size", return_value=GIB),
+        patch(
+            "max.pipelines.kv_cache.max_seq_len_fitting_in_cache",
+            return_value=None,
+        ),
+        patch("max.pipelines.kv_cache.load_kv_manager"),
+    ):
+        got = memory_ledger.size_kv_cache(pipeline, plan)
+    warmups.assert_not_called()
+    # 0.9 of the 50 GiB free after load, plus the 8 GiB null slab.
+    assert got.available_cache_memory == int(0.9 * 50 * GIB) + 8 * GIB
 
 
 def test_size_kv_cache__counts_what_the_warmups_kept_once(

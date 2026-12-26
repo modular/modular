@@ -318,12 +318,14 @@ class ModelOutputs:
     """
 
     next_tokens: Buffer | None = None
-    """Greedy next tokens the model sampled itself, int32 of shape ``[B]``.
+    """Next tokens the model sampled itself, int32 of shape ``[B]``.
 
-    Set only for a batch where ``greedy_argmax_suffices`` holds; the pipeline
-    then uses these tokens instead of running the sampler and does not read
-    :attr:`logits`, which a model may fill with any buffer of the right
-    dtype (a vocab shard, say) rather than the full logits.
+    Set only for a batch where ``greedy_argmax_suffices`` holds, or where
+    ``top_k_sampling_suffices`` holds and the model samples each row as the
+    sampler would; the pipeline then uses these tokens instead of running
+    the sampler and does not read :attr:`logits`, which a model may fill
+    with any buffer of the right dtype (a vocab shard, say) rather than the
+    full logits.
     """
 
     hidden_states: Sequence[Buffer] = ()

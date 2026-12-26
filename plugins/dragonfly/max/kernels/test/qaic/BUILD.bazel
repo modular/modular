@@ -131,6 +131,9 @@ _EIGHT_RANK_TESTS = [
 _DEFERRED_TP4_TESTS = [
     "test_fused_attn_mxfp6_deferred.mojo",
     "test_gemma4_moe_layer_deferred.mojo",
+    # Uncapped KV vs pointer for the dense layer ops: `DRAGONFLY_DENSE_KV_TP4`
+    # selects its 4-rank cases.
+    "test_gemma4_dense_layer_kv_modes.mojo",
 ]
 
 # The rank-generic qshmem tests, rebuilt at 8 ranks with
@@ -147,7 +150,7 @@ _MANUAL_TESTS = [
     # Prints timings; nothing to check.
     "bench_transpose.mojo",
     "test_hvx_hmx_barrier.mojo",
-    # 4-6 GiB of live device allocations: a KV pool larger than one launch
+    # 4-10 GiB of live device allocations: a KV pool larger than one launch
     # can map (that is what they test), so run them by hand on an idle
     # device, not under `//...`.
     "test_fa_deferred_kv_large.mojo",
@@ -727,10 +730,10 @@ test_suite(
     visibility = ["//plugins/dragonfly:__subpackages__"],
 )
 
-# The deferred-KV fused launches with the collective inside, across four
-# ranks: deferred vs pointer on the same ranks, `DRAGONFLY_DEFERRED_TP4`
-# picking the case. The default targets above run the same files' one-device
-# cases.
+# The uncapped-KV fused launches with the collective inside, across four
+# ranks: each uncapped mode vs pointer on the same ranks,
+# `DRAGONFLY_DEFERRED_TP4` picking the case. The default targets above run
+# the same files' one-device cases.
 [
     mojo_dragonfly_test(
         name = name,
@@ -804,6 +807,28 @@ test_suite(
             "test_gemma4_moe_layer_b2_deferred_tp4.mojo.test",
             "layer_b2",
         ),
+    ]
+]
+
+# The dense layer ops' uncapped KV modes across four ranks (by hand): each
+# uncapped mode vs pointer on the same ranks, `DRAGONFLY_DENSE_KV_TP4`
+# picking the case.
+[
+    mojo_dragonfly_test(
+        name = name,
+        srcs = ["test_gemma4_dense_layer_kv_modes.mojo"],
+        env = {"DRAGONFLY_DENSE_KV_TP4": case},
+        qaic_device_count = 4,
+        tags = [
+            "exclusive",
+            "manual",
+        ],
+        deps = _KERNEL_TEST_DEPS + [":qshmem_test_utils"],
+    )
+    for name, case in [
+        ("test_gemma4_dense_layer_kv_modes_tp4.mojo.test", "layer"),
+        ("test_gemma4_dense_layer_group_kv_modes_tp4.mojo.test", "group"),
+        ("test_gemma4_dense_layer_group_b2_kv_modes_tp4.mojo.test", "group_b2"),
     ]
 ]
 

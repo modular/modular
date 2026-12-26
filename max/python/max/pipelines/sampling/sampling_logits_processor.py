@@ -87,11 +87,47 @@ def greedy_argmax_suffices(
         reshapes the logits or needs them after sampling (log-probabilities
         and label scoring both read the full logits).
     """
+    return top_k_sampling_suffices(
+        context_batch,
+        sampling_config,
+        constrained_decoding=constrained_decoding,
+        max_top_k=1,
+    )
+
+
+def top_k_sampling_suffices(
+    context_batch: Sequence[TextContext],
+    sampling_config: SamplingConfig,
+    *,
+    constrained_decoding: bool,
+    max_top_k: int,
+) -> bool:
+    """Returns whether each row samples from at most ``max_top_k`` logits.
+
+    Each row's sampling is the sampler's temperature, top-k, top-p and min-p
+    over its raw logits, and nothing else. A model that samples on device
+    from each row's largest logits, as the sampler would, may return its
+    tokens as ``ModelOutputs.next_tokens`` for a batch where this holds; the
+    pipeline then skips the sampler graph for that step.
+    :func:`greedy_argmax_suffices` is the case of one logit.
+
+    Args:
+        context_batch: The contexts of the step.
+        sampling_config: The pipeline's sampling configuration.
+        constrained_decoding: Whether the pipeline can apply a structured
+            output bitmask (``PipelineConfig.needs_bitmask_constraints``).
+        max_top_k: The most logits per row the model samples from.
+
+    Returns:
+        ``True`` if every context's ``top_k`` is in ``[1, max_top_k]`` and
+        nothing in the batch reshapes the logits or needs them after sampling
+        (log-probabilities and label scoring both read the full logits).
+    """
     if constrained_decoding:
         return False
     for ctx in context_batch:
         params = ctx.sampling_params
-        if params.top_k != 1 or params.logits_processors:
+        if not 1 <= params.top_k <= max_top_k or params.logits_processors:
             return False
         if sampling_config.enable_penalties and params.needs_penalties:
             return False

@@ -11,20 +11,25 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-# Correctness: the Gemma 4 MoE whole-layer ops in deferred-KV mode vs pointer
-# mode, through the launches the ops' host wrappers make.
+# Correctness: the Gemma 4 MoE whole-layer ops in the uncapped KV modes vs
+# pointer mode, through the launches the ops' host wrappers make.
 #
 # Every case runs the SAME inputs through the pointer mode (the launch-mapped
-# cache) and the deferred mode (the cache as a `DeferredBuffer` the launch maps
-# none of), each into its own set of mutable buffers, and requires
-# bit-identical outputs and identical KV bytes after the store. The pointer
-# mode is the shipped path, so a deferred launch that wrote nothing cannot
-# pass. A single-token step takes the one fused launch (`_layer_launch` /
-# `_layer_launch_deferred`, and the group's over a group mixing sliding and
-# full layers); a prefill chunk and a batched decode step take the unfused
-# layer chain (`_layer_unfused`) -- whose attention step is the Crouton batch
-# launch in BOTH modes at ranks, one launch for 2 to `BATCH_CROUTON_ROWS`
-# rows -- on sliding and full layers, at a nonzero layer index.
+# cache) and then each uncapped mode: deferred-KV (the cache as a
+# `DeferredBuffer` the launch maps none of) and, on AI200, DMA-KV (the
+# kernels declare the cache a `DMAPointer`, which the launch maps as HSV39 and
+# the kernels read and write by DMA). Each mode runs into its own set of
+# mutable buffers, and each uncapped mode must give bit-identical outputs and
+# identical KV bytes after the store. The pointer mode is the shipped path, so
+# an uncapped launch that wrote nothing cannot pass. A single-token step takes
+# the one fused launch (`_layer_launch` / `_layer_launch_deferred`, and the
+# group's over a group mixing sliding and full layers); a prefill chunk and a
+# batched decode step take the unfused layer chain (`_layer_unfused`) -- whose
+# attention step is the Crouton batch launch in every mode at ranks, one
+# launch for 2 to `BATCH_CROUTON_ROWS` rows -- on sliding and full layers, at
+# a nonzero layer index. Pools past what one launch can map are covered, in
+# both uncapped modes, by the manual `test_rope_deferred_kv_large` and
+# `test_fa_deferred_kv_large`, which run the same stores and readers.
 
 from std.math import ceildiv
 from std.os import getenv
@@ -39,6 +44,7 @@ from qaic_max._qaic_target_info import default_qaic_accelerator
 from qaic_max import NPUExecutionConfiguration
 
 from qaic_max.mapping import DeferredBuffer
+from qaic_max.target import is_aic200
 
 from builtin_kernels.qaic.ffn_mega_moe.gemma4_moe_layer import (
     _layer_fusable,
@@ -64,6 +70,19 @@ from qshmem_test_utils import qshmem_test_has_devices
 comptime NUM_RANKS: Int = 4
 comptime ARM_POINTER: Int = 0
 comptime ARM_DEFERRED: Int = 1
+comptime ARM_DMA: Int = 2
+
+
+def _uncapped_arms() -> List[Int]:
+    """The uncapped modes this part runs: DMA-KV is AI200's."""
+    var arms: List[Int] = [ARM_DEFERRED]
+    comptime if is_aic200():
+        arms.append(ARM_DMA)
+    return arms^
+
+
+def _arm_name(arm: Int) -> String:
+    return "deferred" if arm == ARM_DEFERRED else "dma"
 
 
 @fieldwise_init
@@ -209,17 +228,18 @@ def run_layer_case[
     rank_id: Int = 0,
     num_ranks: Int = 0,
 ) raises -> _LayerOut:
-    """One whole-layer shape, one arm (`ARM_POINTER` or `ARM_DEFERRED`),
-    its outputs copied back to host.
+    """One whole-layer shape, one arm (`ARM_POINTER`, `ARM_DEFERRED` or
+    `ARM_DMA`), its outputs copied back to host.
 
     `batch_size` sequences of `q_len` new tokens each, after `cache_len`
     cached ones, run through the one fused launch when `fused` (a
     single-token step) or the unfused layer chain otherwise -- whose
-    attention step takes the Crouton batch launch in both modes when
+    attention step takes the Crouton batch launch in every mode when
     `num_ranks > 1` and the rows number 2 to `BATCH_CROUTON_ROWS`. With
     `num_ranks > 1` the arm runs as this rank's launch with the collective
-    inside; with `scatter_lut` the page table is reversed, so the deferred
-    read maps a run past the first `KVPageMap` run.
+    inside; with `scatter_lut` the page table is reversed, so no two
+    consecutive pages sit in consecutive blocks and the deferred read maps
+    a run past the first `KVPageMap` run.
     """
     comptime q_dim = n_heads * head_dim
     comptime kv_dim = n_kv_heads * head_dim
@@ -280,7 +300,8 @@ def run_layer_case[
     )
     if scatter_lut:
         # A reversed page table: no two consecutive pages of a sequence
-        # share a run, so the deferred read maps each block as its own run.
+        # sit in consecutive blocks, so the deferred read maps each block
+        # as its own run.
         for b in range(batch_size):
             for pg in range(pages_per_seq):
                 lut_h[b * pages_per_seq + pg] = UInt32(
@@ -454,6 +475,15 @@ def run_layer_case[
         .unsafe_bitcast[Scalar[DType.float16]](),
         count=cache_elems,
     )
+    var kv_dma = (
+        kv_d[1]
+        .unsafe_ptr()
+        .unsafe_bitcast[Scalar[DType.float16]]()
+        .as_unsafe_any_origin()
+    )
+    var kv_slot = kv_dma.unsafe_bitcast[NoneType]()
+    if arm == ARM_DEFERRED:
+        kv_slot = lut_p.unsafe_bitcast[NoneType]()
     var ints = StaticTuple[Int, 9](
         HIDDEN,
         batch_size,
@@ -480,10 +510,10 @@ def run_layer_case[
     var f16s = StaticTuple[Float16, 2](Float16(1.0), root)
 
     # The layer kernel's 50 pointer arguments, in signature order. The KV
-    # slot holds the arrangement's pool in pointer mode and the never-read
-    # lookup table in deferred mode (the `DeferredBuffer` travels
-    # separately); the fp16 `kv_scales` slot holds the lookup table, a
-    # live never-read stand-in.
+    # slot holds the arrangement's pool in pointer and DMA-KV modes and the
+    # never-read lookup table in deferred mode (the `DeferredBuffer`
+    # travels separately); the fp16 `kv_scales` slot holds the lookup
+    # table, a live never-read stand-in.
 
     var ptrs_ptr = StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], 50](
         attn_d[0]
@@ -657,7 +687,7 @@ def run_layer_case[
         .as_unsafe_any_origin()
         .unsafe_bitcast[NoneType](),  # 49 gamma_in,
     )
-    var ptrs_def = StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], 50](
+    var ptrs_uncapped = StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], 50](
         attn_d[1]
         .unsafe_ptr()
         .as_unsafe_any_origin()
@@ -680,7 +710,7 @@ def run_layer_case[
         clen_d.unsafe_ptr()
         .as_unsafe_any_origin()
         .unsafe_bitcast[NoneType](),  # 6 cache_lengths
-        lut_p.unsafe_bitcast[NoneType](),  # 7 kv_blocks
+        kv_slot,  # 7 kv_blocks
         lut_d.unsafe_ptr()
         .as_unsafe_any_origin()
         .unsafe_bitcast[NoneType](),  # 8 lookup_table
@@ -856,6 +886,32 @@ def run_layer_case[
                 UInt32(rank_id),
                 UInt32(num_ranks),
             )
+        elif arm == ARM_DMA:
+            _layer_launch[
+                n_heads=n_heads,
+                head_dim=head_dim,
+                n_kv_heads=n_kv_heads,
+                page_size=PAGE_SIZE,
+                local_window=local_window,
+                interleaved=False,
+                k_eq_v=k_eq_v,
+                cache_is_int8=False,
+                E=E,
+                TOP_K=TOP_K,
+                gelu_scale_s=1.0,
+                gelu_scale_e=1.0,
+                next_norm=True,
+                pre_norm=False,
+                dma_kv=True,
+            ](
+                ctx,
+                ptrs_uncapped,
+                ints,
+                f32s,
+                f16s,
+                UInt32(rank_id),
+                UInt32(num_ranks),
+            )
         else:
             _layer_launch_deferred[
                 n_heads=n_heads,
@@ -874,7 +930,7 @@ def run_layer_case[
                 pre_norm=False,
             ](
                 ctx,
-                ptrs_def,
+                ptrs_uncapped,
                 kv_def,
                 ints,
                 f32s,
@@ -901,6 +957,24 @@ def run_layer_case[
                 pre_norm=False,
                 deferred_kv=False,
             ](ctx, ptrs_ptr, ints, f32s, f16s, rank_id, num_ranks, kv_ptr)
+        elif arm == ARM_DMA:
+            _layer_unfused[
+                n_heads=n_heads,
+                head_dim=head_dim,
+                n_kv_heads=n_kv_heads,
+                page_size=PAGE_SIZE,
+                local_window=local_window,
+                interleaved=False,
+                k_eq_v=k_eq_v,
+                cache_is_int8=False,
+                E=E,
+                TOP_K=TOP_K,
+                loss_scale_recip_shared=1,
+                loss_scale_recip_moe=1,
+                next_norm=True,
+                pre_norm=False,
+                dma_kv=True,
+            ](ctx, ptrs_uncapped, ints, f32s, f16s, rank_id, num_ranks, kv_dma)
         else:
             _layer_unfused[
                 n_heads=n_heads,
@@ -918,7 +992,7 @@ def run_layer_case[
                 next_norm=True,
                 pre_norm=False,
                 deferred_kv=True,
-            ](ctx, ptrs_def, ints, f32s, f16s, rank_id, num_ranks, kv_def)
+            ](ctx, ptrs_uncapped, ints, f32s, f16s, rank_id, num_ranks, kv_def)
     ctx.synchronize()
 
     var out_nn = List(length=n, fill=Float16(0))
@@ -926,11 +1000,13 @@ def run_layer_case[
     var out_c = List(length=num_rows * 2 * HIDDEN, fill=Float16(0))
     var out_idx = List(length=total, fill=Int32(0))
     var out_kv = List(length=cache_elems * 2, fill=UInt8(0))
-    ctx.enqueue_copy(out_nn, nn_d[arm])
-    ctx.enqueue_copy(out_rn, rn_d[arm])
-    ctx.enqueue_copy(out_c, c_d[arm])
-    ctx.enqueue_copy(out_idx, ridx_d[arm])
-    ctx.enqueue_copy(out_kv, kv_d[arm])
+    # The uncapped arms share the second buffer set.
+    var slot = 0 if arm == ARM_POINTER else 1
+    ctx.enqueue_copy(out_nn, nn_d[slot])
+    ctx.enqueue_copy(out_rn, rn_d[slot])
+    ctx.enqueue_copy(out_c, c_d[slot])
+    ctx.enqueue_copy(out_idx, ridx_d[slot])
+    ctx.enqueue_copy(out_kv, kv_d[slot])
     ctx.synchronize()
 
     # These lists' last use is an async copy; keep them alive past the sync.
@@ -1043,7 +1119,8 @@ def run_group_case(
     sliding, so the one group launch reads both pools; `kinds` bit 0 set.
     With `num_ranks > 1` the arm runs as this rank's launch with the
     collective inside; with `scatter_lut` the page table is reversed, so
-    the deferred read maps a run past the first `KVPageMap` run.
+    no two consecutive pages sit in consecutive blocks and the deferred
+    read maps a run past the first `KVPageMap` run.
     """
     comptime n_heads = 4
     comptime head_dim = 128
@@ -1129,7 +1206,8 @@ def run_group_case(
     )
     if scatter_lut:
         # A reversed page table: no two consecutive pages of a sequence
-        # share a run, so the deferred read maps each block as its own run.
+        # sit in consecutive blocks, so the deferred read maps each block
+        # as its own run.
         for b in range(batch_size):
             for pg in range(pages_per_seq):
                 lut_h[b * pages_per_seq + pg] = UInt32(
@@ -1307,11 +1385,28 @@ def run_group_case(
         .unsafe_bitcast[Scalar[DType.float16]](),
         count=cache_elems_g,
     )
+    var kv_l_dma = (
+        kv_d[1]
+        .unsafe_ptr()
+        .unsafe_bitcast[Scalar[DType.float16]]()
+        .as_unsafe_any_origin()
+    )
+    var kv_g_dma = (
+        kv_g_d[1]
+        .unsafe_ptr()
+        .unsafe_bitcast[Scalar[DType.float16]]()
+        .as_unsafe_any_origin()
+    )
+    var kv_l_slot = kv_l_dma.unsafe_bitcast[NoneType]()
+    var kv_g_slot = kv_g_dma.unsafe_bitcast[NoneType]()
+    if arm == ARM_DEFERRED:
+        kv_l_slot = lut_p.unsafe_bitcast[NoneType]()
+        kv_g_slot = lut_p.unsafe_bitcast[NoneType]()
 
     # Each layer's 50 pointer arguments, in signature order: layer 0 takes
     # the global kind's operands, layers 1 and 2 the sliding kind's. The
-    # KV slot holds the arrangement's pool in pointer mode and the
-    # never-read lookup table in deferred mode (the `DeferredBuffer`s
+    # KV slot holds the arrangement's pool in pointer and DMA-KV modes and
+    # the never-read lookup table in deferred mode (the `DeferredBuffer`s
     # travel separately).
 
     var ptrs0_0 = StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], 50](
@@ -1853,7 +1948,7 @@ def run_group_case(
         clen_d.unsafe_ptr()
         .as_unsafe_any_origin()
         .unsafe_bitcast[NoneType](),  # 6 cache_lengths
-        lut_p.unsafe_bitcast[NoneType](),  # 7 kv_blocks
+        kv_g_slot,  # 7 kv_blocks
         lut_d.unsafe_ptr()
         .as_unsafe_any_origin()
         .unsafe_bitcast[NoneType](),  # 8 lookup_table
@@ -2025,7 +2120,7 @@ def run_group_case(
         clen_d.unsafe_ptr()
         .as_unsafe_any_origin()
         .unsafe_bitcast[NoneType](),  # 6 cache_lengths
-        lut_p.unsafe_bitcast[NoneType](),  # 7 kv_blocks
+        kv_l_slot,  # 7 kv_blocks
         lut_d.unsafe_ptr()
         .as_unsafe_any_origin()
         .unsafe_bitcast[NoneType](),  # 8 lookup_table
@@ -2197,7 +2292,7 @@ def run_group_case(
         clen_d.unsafe_ptr()
         .as_unsafe_any_origin()
         .unsafe_bitcast[NoneType](),  # 6 cache_lengths
-        lut_p.unsafe_bitcast[NoneType](),  # 7 kv_blocks
+        kv_l_slot,  # 7 kv_blocks
         lut_d.unsafe_ptr()
         .as_unsafe_any_origin()
         .unsafe_bitcast[NoneType](),  # 8 lookup_table
@@ -2350,7 +2445,7 @@ def run_group_case(
     var ptrs_ptr = StaticTuple[
         StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], 50], 3
     ](ptrs0_0, ptrs1_0, ptrs2_0)
-    var ptrs_def = StaticTuple[
+    var ptrs_uncapped = StaticTuple[
         StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], 50], 3
     ](ptrs0_1, ptrs1_1, ptrs2_1)
     # `_layer_launch`'s `ints` per layer: (e, batch_size, num_layers,
@@ -2437,6 +2532,39 @@ def run_group_case(
             UInt32(rank_id),
             UInt32(num_ranks),
         )
+    elif arm == ARM_DMA:
+        _layer_group_launch[
+            kinds=1,
+            local_n_heads=n_heads,
+            local_head_dim=head_dim,
+            local_n_kv_heads=n_kv_heads,
+            local_window=1024,
+            local_interleaved=False,
+            local_k_eq_v=False,
+            global_n_heads=n_heads,
+            global_head_dim=head_dim,
+            global_n_kv_heads=n_kv_heads,
+            global_window=0,
+            global_interleaved=False,
+            global_k_eq_v=True,
+            page_size=PAGE_SIZE,
+            cache_is_int8=False,
+            E=E,
+            TOP_K=TOP_K,
+            gelu_scale_s=1.0,
+            gelu_scale_e=1.0,
+            next_norm=True,
+            pre_norm=False,
+            dma_kv=True,
+        ](
+            ctx,
+            ptrs_uncapped,
+            ints,
+            f32s,
+            f16s,
+            UInt32(rank_id),
+            UInt32(num_ranks),
+        )
     else:
         _layer_group_launch_deferred[
             kinds=1,
@@ -2462,7 +2590,7 @@ def run_group_case(
             pre_norm=False,
         ](
             ctx,
-            ptrs_def,
+            ptrs_uncapped,
             kv_l_def,
             kv_g_def,
             ints,
@@ -2479,14 +2607,15 @@ def run_group_case(
     var out_idx = List(length=3 * total, fill=Int32(0))
     var out_kvl = List(length=cache_elems_l * 2, fill=UInt8(0))
     var out_kvg = List(length=cache_elems_g * 2, fill=UInt8(0))
-    ctx.enqueue_copy(out_nn, nn_d[arm])
-    ctx.enqueue_copy(out_rn, rn_d[arm])
-    ctx.enqueue_copy(out_c, c_d[arm])
-    ctx.enqueue_copy(out_kvl, kv_d[arm])
-    ctx.enqueue_copy(out_kvg, kv_g_d[arm])
+    var slot = 0 if arm == ARM_POINTER else 1
+    ctx.enqueue_copy(out_nn, nn_d[slot])
+    ctx.enqueue_copy(out_rn, rn_d[slot])
+    ctx.enqueue_copy(out_c, c_d[slot])
+    ctx.enqueue_copy(out_kvl, kv_d[slot])
+    ctx.enqueue_copy(out_kvg, kv_g_d[slot])
     for j in range(3):
         ctx.enqueue_copy(
-            out_idx.unsafe_ptr().unsafe_offset(j * total), ridx_d[arm][j]
+            out_idx.unsafe_ptr().unsafe_offset(j * total), ridx_d[slot][j]
         )
     ctx.synchronize()
 
@@ -2616,12 +2745,19 @@ def _tp4_zero_ar_slots(dev_ctxs: DeviceContextArray) raises:
     _launch_per_device[NUM_RANKS](zero, dev_ctxs, "zero_ar_slots")
 
 
-def _run_layer_tp4(dev_ctxs: DeviceContextArray) raises:
-    """The fused layer launch with the collective inside, at `NUM_RANKS`
-    ranks: the deferred arm first, then the pointer arm, each over zeroed
-    DATA slots and per-rank seeds; the arms must agree bit for bit per
-    rank."""
-    var got = Array[_LayerOut, NUM_RANKS](
+def _run_layer_tp4(
+    dev_ctxs: DeviceContextArray,
+    label: String,
+    seed: UInt32,
+    batch_size: Int,
+    fused: Bool,
+) raises:
+    """One layer case at `NUM_RANKS` ranks with the collective inside:
+    pointer mode first, then each uncapped mode, each over zeroed DATA slots
+    and per-rank seeds; every rank's outputs must agree bit for bit. Two
+    rows take the unfused chain, whose attention step is the Crouton batch
+    launch in every mode."""
+    var want = Array[_LayerOut, NUM_RANKS](
         fill_with=lambda (i: Int) {imm}: _LayerOut(
             List[Float16](),
             List[Float16](),
@@ -2633,36 +2769,10 @@ def _run_layer_tp4(dev_ctxs: DeviceContextArray) raises:
 
     @inline(.always)
     @__allow_legacy_any_origin_fields
-    def run_deferred[index: Int]() raises {mut got, imm dev_ctxs}:
-        got.unsafe_ptr().unsafe_offset(index).unsafe_write(
-            run_layer_case[
-                n_heads=4,
-                head_dim=128,
-                n_kv_heads=2,
-                k_eq_v=False,
-                local_window=1024,
-            ](
-                dev_ctxs[index],
-                UInt32(0x5EED0301) + UInt32(index),
-                1,
-                1,
-                128,
-                2,
-                1,
-                True,
-                ARM_DEFERRED,
-                index,
-                NUM_RANKS,
-            )
-        )
-
-    _tp4_zero_ar_slots(dev_ctxs)
-    _launch_per_device[NUM_RANKS](run_deferred, dev_ctxs, "layer_tp4_deferred")
-
-    @inline(.always)
-    @__allow_legacy_any_origin_fields
-    def run_pointer[index: Int]() raises {mut got, imm dev_ctxs}:
-        var res = run_layer_case[
+    def run_pointer[
+        index: Int
+    ]() raises {mut want, imm dev_ctxs, imm seed, imm batch_size, imm fused}:
+        want.unsafe_ptr().unsafe_offset(index)[] = run_layer_case[
             n_heads=4,
             head_dim=128,
             n_kv_heads=2,
@@ -2670,54 +2780,39 @@ def _run_layer_tp4(dev_ctxs: DeviceContextArray) raises:
             local_window=1024,
         ](
             dev_ctxs[index],
-            UInt32(0x5EED0301) + UInt32(index),
-            1,
+            seed + UInt32(index),
+            batch_size,
             1,
             128,
             2,
             1,
-            True,
+            fused,
             ARM_POINTER,
             index,
             NUM_RANKS,
         )
-        if not _layer_case_check[2, 128](
-            String("layer fused, tp4"),
-            1,
-            1,
-            128,
-            2,
-            Pointer(to=res),
-            got.unsafe_ptr().unsafe_offset(index),
-        ):
-            raise Error("layer fused tp4: rank ", index, " differs")
-        # The check reads `res` through the pointer; keep it alive past it.
-        _ = res^
 
     _tp4_zero_ar_slots(dev_ctxs)
     _launch_per_device[NUM_RANKS](run_pointer, dev_ctxs, "layer_tp4_pointer")
 
+    var arms = _uncapped_arms()
+    for k in range(len(arms)):
+        var arm = arms[k]
 
-def _run_layer_tp4_b2(dev_ctxs: DeviceContextArray) raises:
-    """The two-row batched decode at `NUM_RANKS` ranks: both arms run the
-    unfused layer chain whose attention step is the Crouton batch launch
-    (the deferred arm's over the `DeferredBuffer` cache), so every surface
-    must match bit for bit per rank."""
-    var got = Array[_LayerOut, NUM_RANKS](
-        fill_with=lambda (i: Int) {imm}: _LayerOut(
-            List[Float16](),
-            List[Float16](),
-            List[Float16](),
-            List[Int32](),
-            List[UInt8](),
-        )
-    )
-
-    @inline(.always)
-    @__allow_legacy_any_origin_fields
-    def run_deferred[index: Int]() raises {mut got, imm dev_ctxs}:
-        got.unsafe_ptr().unsafe_offset(index).unsafe_write(
-            run_layer_case[
+        @inline(.always)
+        @__allow_legacy_any_origin_fields
+        def run_arm[
+            index: Int
+        ]() raises {
+            mut want,
+            imm dev_ctxs,
+            imm seed,
+            imm batch_size,
+            imm fused,
+            imm arm,
+            imm label,
+        }:
+            var got = run_layer_case[
                 n_heads=4,
                 head_dim=128,
                 n_kv_heads=2,
@@ -2725,68 +2820,39 @@ def _run_layer_tp4_b2(dev_ctxs: DeviceContextArray) raises:
                 local_window=1024,
             ](
                 dev_ctxs[index],
-                UInt32(0x5EED0303) + UInt32(index),
-                2,
+                seed + UInt32(index),
+                batch_size,
                 1,
                 128,
                 2,
                 1,
-                False,
-                ARM_DEFERRED,
+                fused,
+                arm,
                 index,
                 NUM_RANKS,
             )
-        )
+            if not _layer_case_check[2, 128](
+                label + " [" + _arm_name(arm) + "] rank " + String(index),
+                batch_size,
+                1,
+                128,
+                2,
+                want.unsafe_ptr().unsafe_offset(index),
+                Pointer(to=got),
+            ):
+                raise Error(label, ": rank ", index, " differs")
+            # The check reads `got` through the pointer; keep it alive.
+            _ = got^
 
-    _tp4_zero_ar_slots(dev_ctxs)
-    _launch_per_device[NUM_RANKS](run_deferred, dev_ctxs, "layer_b2_deferred")
-
-    @inline(.always)
-    @__allow_legacy_any_origin_fields
-    def run_pointer[index: Int]() raises {mut got, imm dev_ctxs}:
-        var res = run_layer_case[
-            n_heads=4,
-            head_dim=128,
-            n_kv_heads=2,
-            k_eq_v=False,
-            local_window=1024,
-        ](
-            dev_ctxs[index],
-            UInt32(0x5EED0303) + UInt32(index),
-            2,
-            1,
-            128,
-            2,
-            1,
-            False,
-            ARM_POINTER,
-            index,
-            NUM_RANKS,
-        )
-        # Both arms run the same launches, so every surface compares bit
-        # for bit -- the block output and the stored KV included.
-        if not _layer_case_check[2, 128](
-            String("layer b2, tp4"),
-            2,
-            1,
-            128,
-            2,
-            Pointer(to=res),
-            got.unsafe_ptr().unsafe_offset(index),
-        ):
-            raise Error("layer b2 tp4: rank ", index, " differs")
-        # The check reads `res` through the pointer; keep it alive past it.
-        _ = res^
-
-    _tp4_zero_ar_slots(dev_ctxs)
-    _launch_per_device[NUM_RANKS](run_pointer, dev_ctxs, "layer_b2_pointer")
+        _tp4_zero_ar_slots(dev_ctxs)
+        _launch_per_device[NUM_RANKS](run_arm, dev_ctxs, "layer_tp4_uncapped")
 
 
 def _run_group_tp4(dev_ctxs: DeviceContextArray) raises:
     """The fused three-layer group launch with the collective inside, at
-    `NUM_RANKS` ranks: the deferred arm first, then the pointer arm, each
+    `NUM_RANKS` ranks: pointer mode first, then each uncapped mode, each
     over zeroed DATA slots and per-rank seeds."""
-    var got = Array[_GroupOut, NUM_RANKS](
+    var want = Array[_GroupOut, NUM_RANKS](
         fill_with=lambda (i: Int) {imm}: _GroupOut(
             List[Float16](),
             List[Float16](),
@@ -2799,28 +2865,8 @@ def _run_group_tp4(dev_ctxs: DeviceContextArray) raises:
 
     @inline(.always)
     @__allow_legacy_any_origin_fields
-    def run_deferred[index: Int]() raises {mut got, imm dev_ctxs}:
-        got.unsafe_ptr().unsafe_offset(index).unsafe_write(
-            run_group_case(
-                dev_ctxs[index],
-                UInt32(0x5EED0302) + UInt32(index),
-                1,
-                1,
-                128,
-                ARM_DEFERRED,
-                False,
-                index,
-                NUM_RANKS,
-            )
-        )
-
-    _tp4_zero_ar_slots(dev_ctxs)
-    _launch_per_device[NUM_RANKS](run_deferred, dev_ctxs, "group_tp4_deferred")
-
-    @inline(.always)
-    @__allow_legacy_any_origin_fields
-    def run_pointer[index: Int]() raises {mut got, imm dev_ctxs}:
-        var res = run_group_case(
+    def run_pointer[index: Int]() raises {mut want, imm dev_ctxs}:
+        want.unsafe_ptr().unsafe_offset(index)[] = run_group_case(
             dev_ctxs[index],
             UInt32(0x5EED0302) + UInt32(index),
             1,
@@ -2831,27 +2877,163 @@ def _run_group_tp4(dev_ctxs: DeviceContextArray) raises:
             index,
             NUM_RANKS,
         )
-        if not _group_case_check(
-            String("group mixed kinds, tp4"),
-            1,
-            1,
-            128,
-            Pointer(to=res),
-            got.unsafe_ptr().unsafe_offset(index),
-        ):
-            raise Error("group fused tp4: rank ", index, " differs")
-        # The check reads `res` through the pointer; keep it alive past it.
-        _ = res^
 
     _tp4_zero_ar_slots(dev_ctxs)
     _launch_per_device[NUM_RANKS](run_pointer, dev_ctxs, "group_tp4_pointer")
+
+    var arms = _uncapped_arms()
+    for k in range(len(arms)):
+        var arm = arms[k]
+
+        @inline(.always)
+        @__allow_legacy_any_origin_fields
+        def run_arm[index: Int]() raises {mut want, imm dev_ctxs, imm arm}:
+            var got = run_group_case(
+                dev_ctxs[index],
+                UInt32(0x5EED0302) + UInt32(index),
+                1,
+                1,
+                128,
+                arm,
+                False,
+                index,
+                NUM_RANKS,
+            )
+            if not _group_case_check(
+                String("group mixed kinds, tp4 [")
+                + _arm_name(arm)
+                + "] rank "
+                + String(index),
+                1,
+                1,
+                128,
+                want.unsafe_ptr().unsafe_offset(index),
+                Pointer(to=got),
+            ):
+                raise Error("group fused tp4: rank ", index, " differs")
+            # The check reads `got` through the pointer; keep it alive.
+            _ = got^
+
+        _tp4_zero_ar_slots(dev_ctxs)
+        _launch_per_device[NUM_RANKS](run_arm, dev_ctxs, "group_tp4_uncapped")
+
+
+def _check_layer[
+    k_eq_v: Bool,
+    local_window: Int,
+    scatter_lut: Bool = False,
+    subview_roff: Bool = False,
+](
+    ctx: DeviceContext,
+    label: String,
+    seed: UInt32,
+    batch_size: Int,
+    q_len: Int,
+    cache_len: Int,
+    num_layers: Int,
+    layer_idx: Int,
+    fused: Bool,
+) raises -> Bool:
+    """Runs one layer case in pointer mode, then in each uncapped mode over
+    the same seed, and bit-compares each against pointer mode."""
+    var want = run_layer_case[
+        n_heads=4,
+        head_dim=128,
+        n_kv_heads=2,
+        k_eq_v=k_eq_v,
+        local_window=local_window,
+        scatter_lut=scatter_lut,
+        subview_roff=subview_roff,
+    ](
+        ctx,
+        seed,
+        batch_size,
+        q_len,
+        cache_len,
+        num_layers,
+        layer_idx,
+        fused,
+        ARM_POINTER,
+    )
+    var ok = True
+    var arms = _uncapped_arms()
+    for k in range(len(arms)):
+        var got = run_layer_case[
+            n_heads=4,
+            head_dim=128,
+            n_kv_heads=2,
+            k_eq_v=k_eq_v,
+            local_window=local_window,
+            scatter_lut=scatter_lut,
+            subview_roff=subview_roff,
+        ](
+            ctx,
+            seed,
+            batch_size,
+            q_len,
+            cache_len,
+            num_layers,
+            layer_idx,
+            fused,
+            arms[k],
+        )
+        ok = (
+            _layer_case_check[2, 128](
+                label + " [" + _arm_name(arms[k]) + "]",
+                batch_size,
+                q_len,
+                cache_len,
+                num_layers,
+                Pointer(to=want),
+                Pointer(to=got),
+            )
+            and ok
+        )
+        _ = got^
+    _ = want^
+    return ok
+
+
+def _check_group(
+    ctx: DeviceContext,
+    label: String,
+    seed: UInt32,
+    cache_len: Int,
+    scatter_lut: Bool,
+) raises -> Bool:
+    """Runs one single-token group case in pointer mode, then in each
+    uncapped mode over the same seed, and bit-compares each against pointer
+    mode."""
+    var want = run_group_case(
+        ctx, seed, 1, 1, cache_len, ARM_POINTER, scatter_lut
+    )
+    var ok = True
+    var arms = _uncapped_arms()
+    for k in range(len(arms)):
+        var got = run_group_case(
+            ctx, seed, 1, 1, cache_len, arms[k], scatter_lut
+        )
+        ok = (
+            _group_case_check(
+                label + " [" + _arm_name(arms[k]) + "]",
+                1,
+                1,
+                cache_len,
+                Pointer(to=want),
+                Pointer(to=got),
+            )
+            and ok
+        )
+        _ = got^
+    _ = want^
+    return ok
 
 
 def main() raises:
     var tp4 = getenv("DRAGONFLY_DEFERRED_TP4").strip().lower()
     if tp4:
         # The four-rank cases: the fused launches with the collective
-        # inside, deferred vs pointer on the same ranks.
+        # inside, each uncapped mode vs pointer on the same ranks.
         if not qshmem_test_has_devices(
             "test_gemma4_moe_layer_deferred_tp4", NUM_RANKS
         ):
@@ -2869,16 +3051,20 @@ def main() raises:
             DeviceContext.qaic(3),
         )
         if tp4 == "layer":
-            _run_layer_tp4(dev_ctxs)
+            _run_layer_tp4(
+                dev_ctxs, "layer fused, tp4", UInt32(0x5EED0301), 1, True
+            )
         elif tp4 == "group":
             _run_group_tp4(dev_ctxs)
         elif tp4 == "layer_b2":
-            _run_layer_tp4_b2(dev_ctxs)
+            _run_layer_tp4(
+                dev_ctxs, "layer b2, tp4", UInt32(0x5EED0303), 2, False
+            )
         else:
             raise Error("unknown DRAGONFLY_DEFERRED_TP4 case: ", tp4)
         print("\nALL CASES PASS")
         return
-    print("== test_gemma4_moe_layer_deferred: deferred vs pointer ==")
+    print("== test_gemma4_moe_layer_deferred: uncapped vs pointer ==")
     var all_ok = True
     with DeviceContext.qaic() as ctx:
         # The fused launch needs a one-row step inside the launch's budgets.
@@ -2886,213 +3072,127 @@ def main() raises:
             print("FAIL: the tiny decode shape is not layer-fusable")
             exit(1)
 
-        # One case: the pointer arm, then the deferred arm over the same
-        # seed, bit-compared. Single-token decode is the one fused launch:
-        # a sliding layer at a nonzero layer index, then a full layer (V
-        # reuses K).
-        var want = run_layer_case[
-            n_heads=4,
-            head_dim=128,
-            n_kv_heads=2,
-            k_eq_v=False,
-            local_window=1024,
-        ](ctx, UInt32(0x5EED0101), 1, 1, 128, 2, 1, True, ARM_POINTER)
-        var got = run_layer_case[
-            n_heads=4,
-            head_dim=128,
-            n_kv_heads=2,
-            k_eq_v=False,
-            local_window=1024,
-        ](ctx, UInt32(0x5EED0101), 1, 1, 128, 2, 1, True, ARM_DEFERRED)
-        all_ok = all_ok and _layer_case_check[2, 128](
-            String("decode sliding, fused launch"),
-            1,
-            1,
-            128,
-            2,
-            Pointer(to=want),
-            Pointer(to=got),
+        # Single-token decode is the one fused launch: a sliding layer at a
+        # nonzero layer index, then a full layer (V reuses K).
+        all_ok = (
+            _check_layer[k_eq_v=False, local_window=1024](
+                ctx,
+                "decode sliding, fused launch",
+                UInt32(0x5EED0101),
+                1,
+                1,
+                128,
+                2,
+                1,
+                True,
+            )
+            and all_ok
         )
-        _ = want^
-        _ = got^
-
-        want = run_layer_case[
-            n_heads=4,
-            head_dim=128,
-            n_kv_heads=2,
-            k_eq_v=True,
-            local_window=0,
-        ](ctx, UInt32(0x5EED0102), 1, 1, 200, 1, 0, True, ARM_POINTER)
-        got = run_layer_case[
-            n_heads=4,
-            head_dim=128,
-            n_kv_heads=2,
-            k_eq_v=True,
-            local_window=0,
-        ](ctx, UInt32(0x5EED0102), 1, 1, 200, 1, 0, True, ARM_DEFERRED)
-        all_ok = all_ok and _layer_case_check[2, 128](
-            String("decode full, fused launch"),
-            1,
-            1,
-            200,
-            1,
-            Pointer(to=want),
-            Pointer(to=got),
+        all_ok = (
+            _check_layer[k_eq_v=True, local_window=0](
+                ctx,
+                "decode full, fused launch",
+                UInt32(0x5EED0102),
+                1,
+                1,
+                200,
+                1,
+                0,
+                True,
+            )
+            and all_ok
         )
-        _ = want^
-        _ = got^
 
         # A prefill chunk and a 2-row batched decode step: the unfused
         # chain.
-        want = run_layer_case[
-            n_heads=4,
-            head_dim=128,
-            n_kv_heads=2,
-            k_eq_v=False,
-            local_window=1024,
-        ](ctx, UInt32(0x5EED0103), 1, 96, 0, 2, 1, False, ARM_POINTER)
-        got = run_layer_case[
-            n_heads=4,
-            head_dim=128,
-            n_kv_heads=2,
-            k_eq_v=False,
-            local_window=1024,
-        ](ctx, UInt32(0x5EED0103), 1, 96, 0, 2, 1, False, ARM_DEFERRED)
-        all_ok = all_ok and _layer_case_check[2, 128](
-            String("prefill chunk, unfused chain"),
-            1,
-            96,
-            0,
-            2,
-            Pointer(to=want),
-            Pointer(to=got),
+        all_ok = (
+            _check_layer[k_eq_v=False, local_window=1024](
+                ctx,
+                "prefill chunk, unfused chain",
+                UInt32(0x5EED0103),
+                1,
+                96,
+                0,
+                2,
+                1,
+                False,
+            )
+            and all_ok
         )
-        _ = want^
-        _ = got^
-
-        want = run_layer_case[
-            n_heads=4,
-            head_dim=128,
-            n_kv_heads=2,
-            k_eq_v=True,
-            local_window=0,
-        ](ctx, UInt32(0x5EED0104), 2, 1, 64, 2, 1, False, ARM_POINTER)
-        got = run_layer_case[
-            n_heads=4,
-            head_dim=128,
-            n_kv_heads=2,
-            k_eq_v=True,
-            local_window=0,
-        ](ctx, UInt32(0x5EED0104), 2, 1, 64, 2, 1, False, ARM_DEFERRED)
-        all_ok = all_ok and _layer_case_check[2, 128](
-            String("batched decode, unfused chain"),
-            2,
-            1,
-            64,
-            2,
-            Pointer(to=want),
-            Pointer(to=got),
+        all_ok = (
+            _check_layer[k_eq_v=True, local_window=0](
+                ctx,
+                "batched decode, unfused chain",
+                UInt32(0x5EED0104),
+                2,
+                1,
+                64,
+                2,
+                1,
+                False,
+            )
+            and all_ok
         )
-        _ = want^
-        _ = got^
 
         # The group op: three layers as one launch, mixing kinds.
-        var gwant = run_group_case(
-            ctx, UInt32(0x5EED0105), 1, 1, 128, ARM_POINTER
+        all_ok = (
+            _check_group(
+                ctx,
+                "group mixed kinds, fused launch",
+                UInt32(0x5EED0105),
+                128,
+                False,
+            )
+            and all_ok
         )
-        var ggot = run_group_case(
-            ctx, UInt32(0x5EED0105), 1, 1, 128, ARM_DEFERRED
-        )
-        all_ok = all_ok and _group_case_check(
-            String("group mixed kinds, fused launch"),
-            1,
-            1,
-            128,
-            Pointer(to=gwant),
-            Pointer(to=ggot),
-        )
-        _ = gwant^
-        _ = ggot^
 
         # A scattered page table over four blocks per sequence, the fused
-        # launch: no two consecutive pages share a run, so the deferred
-        # read maps a run past the first `KVPageMap` run.
-        want = run_layer_case[
-            n_heads=4,
-            head_dim=128,
-            n_kv_heads=2,
-            k_eq_v=False,
-            local_window=1024,
-            scatter_lut=True,
-        ](ctx, UInt32(0x5EED0106), 1, 1, 400, 2, 1, True, ARM_POINTER)
-        got = run_layer_case[
-            n_heads=4,
-            head_dim=128,
-            n_kv_heads=2,
-            k_eq_v=False,
-            local_window=1024,
-            scatter_lut=True,
-        ](ctx, UInt32(0x5EED0106), 1, 1, 400, 2, 1, True, ARM_DEFERRED)
-        all_ok = all_ok and _layer_case_check[2, 128](
-            String("decode scattered pages, fused launch"),
-            1,
-            1,
-            400,
-            2,
-            Pointer(to=want),
-            Pointer(to=got),
+        # launch: no two consecutive pages sit in consecutive blocks, so
+        # the deferred read maps a run past the first `KVPageMap` run.
+        all_ok = (
+            _check_layer[k_eq_v=False, local_window=1024, scatter_lut=True](
+                ctx,
+                "decode scattered pages, fused launch",
+                UInt32(0x5EED0106),
+                1,
+                1,
+                400,
+                2,
+                1,
+                True,
+            )
+            and all_ok
         )
-        _ = want^
-        _ = got^
 
         # The group op over the same scattered page table.
-        gwant = run_group_case(
-            ctx, UInt32(0x5EED0107), 1, 1, 400, ARM_POINTER, True
+        all_ok = (
+            _check_group(
+                ctx,
+                "group mixed kinds, scattered pages",
+                UInt32(0x5EED0107),
+                400,
+                True,
+            )
+            and all_ok
         )
-        ggot = run_group_case(
-            ctx, UInt32(0x5EED0107), 1, 1, 400, ARM_DEFERRED, True
-        )
-        all_ok = all_ok and _group_case_check(
-            String("group mixed kinds, scattered pages"),
-            1,
-            1,
-            400,
-            Pointer(to=gwant),
-            Pointer(to=ggot),
-        )
-        _ = gwant^
-        _ = ggot^
 
         # The row offsets as a sub-view at a nonzero offset of a larger
         # buffer: the no-ranks stand-in's `_tensor_desc` must map the view,
         # not the whole allocation.
-        want = run_layer_case[
-            n_heads=4,
-            head_dim=128,
-            n_kv_heads=2,
-            k_eq_v=False,
-            local_window=1024,
-            subview_roff=True,
-        ](ctx, UInt32(0x5EED0105), 1, 1, 128, 2, 1, True, ARM_POINTER)
-        got = run_layer_case[
-            n_heads=4,
-            head_dim=128,
-            n_kv_heads=2,
-            k_eq_v=False,
-            local_window=1024,
-            subview_roff=True,
-        ](ctx, UInt32(0x5EED0105), 1, 1, 128, 2, 1, True, ARM_DEFERRED)
-        all_ok = all_ok and _layer_case_check[2, 128](
-            String("decode sliding, sub-view row offsets"),
-            1,
-            1,
-            128,
-            2,
-            Pointer(to=want),
-            Pointer(to=got),
+        all_ok = (
+            _check_layer[k_eq_v=False, local_window=1024, subview_roff=True](
+                ctx,
+                "decode sliding, sub-view row offsets",
+                UInt32(0x5EED0105),
+                1,
+                1,
+                128,
+                2,
+                1,
+                True,
+            )
+            and all_ok
         )
-        _ = want^
-        _ = got^
 
     if not all_ok:
         print("FAIL")

@@ -564,6 +564,19 @@ def MojoHAL_DeviceContext_isHostUnified(
 
 
 @export
+def MojoHAL_DeviceContext_budgetsFromFreeMemory(
+    out_budgets: _OutPtr[Bool],
+    ctx: _DeviceContextBoxPtr,
+) abi(.c) -> _CString[]:
+    try:
+        var hal_ctx = ctx[].unwrap_hal()
+        out_budgets[] = hal_ctx._device[].budgets_from_free_memory()
+        return None
+    except e:
+        return _err_cstr(String(e))
+
+
+@export
 def MojoHAL_DeviceContext_maxAllocationSize(
     out_has_limit: _OutPtr[Bool],
     out_size: _OutPtr[UInt64],

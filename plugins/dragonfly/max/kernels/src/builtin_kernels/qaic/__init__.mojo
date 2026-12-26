@@ -44,6 +44,7 @@ from .fused_token_sampling_with_dist import *
 from .argmax import *
 from .keyed_uniform import *
 from .greedy_tail import *
+from .candidate_sampling import *
 from .log_probabilities import *
 from .profiling import *
 from .topk import *

@@ -23,6 +23,8 @@ that mechanism the kernels share:
 - `KVBlockMapping`, a storing thread's single granule window;
 - `KVPageMap`, a load thread's LRU set of granule windows over the blocks
   it reads;
+- `DMAKVMap` and `dma_kv_store_row`, the DMA-KV mode's load-side map and
+  row store;
 - `deferred_kv_blocks`, which builds the pool's `DeferredBuffer` from its
   rank-6 tensor.
 
@@ -36,12 +38,16 @@ from std.sys import size_of
 
 from layout import TensorEngine, TensorLayout, TileTensor
 
+from qaic_max.dma import DMAOps, DMAPointer
 from qaic_max.mapping import (
     MAP_ALIGN,
     DeferredBuffer,
     MappedSpan,
     unsafe_unmap,
 )
+from qaic_max.qshim import AicJitPtr, to_aic_jit_ptr
+from qaic_max.sync import _syncht
+from qaic_max.target import npu_thread_idx
 
 # The mapping window is pinned in whole granules of the buffer, shared by the
 # live maps in one granule; a map that crosses a boundary costs two.
@@ -67,13 +73,18 @@ comptime KV_PAGE_MAP_MAX_GRANULES: Int = (
 )
 
 
-comptime KVCacheArg[dtype: DType, deferred_kv: Bool] = (
-    DeferredBuffer[dtype] if deferred_kv else Pointer[
-        Scalar[dtype], MutUnsafeAnyOrigin
-    ]
+comptime KVCacheArg[dtype: DType, deferred_kv: Bool, dma_kv: Bool = False] = (
+    DMAPointer[Scalar[dtype]] if dma_kv else (
+        DeferredBuffer[dtype] if deferred_kv else Pointer[
+            Scalar[dtype], MutUnsafeAnyOrigin
+        ]
+    )
 )
-"""The paged KV pool as a kernel argument: a plain pointer, or in deferred
-mode a `DeferredBuffer` the kernel maps block by block."""
+"""The paged KV pool as a kernel argument: in DMA-KV mode (`dma_kv`, AI200) a
+`DMAPointer` holding the pool's full 64-bit address, which the launch maps as
+HSV39 and the kernel reaches only through DMA, so device memory rather than
+the NSP's 32-bit window bounds the pool; in deferred mode (AI100) a
+`DeferredBuffer` the kernel maps block by block; otherwise a plain pointer."""
 
 
 @fieldwise_init
@@ -161,6 +172,10 @@ def granule_phase(va: Int, first_byte: UInt64) -> UInt32:
 trait PageMap:
     """A body's page map: the on-demand mapping of paged-KV blocks."""
 
+    comptime wide: Bool
+    """Whether the map names blocks by 64-bit DMA address (`dma_address`)
+    rather than by NSP address (`address`)."""
+
     def address(
         mut self,
         block_id: Int,
@@ -168,6 +183,15 @@ trait PageMap:
         page_idx: Int,
         live_pages: Int,
     ) -> Int:
+        ...
+
+    def dma_address(
+        mut self,
+        block_id: Int,
+        lut_row: Pointer[UInt32, _],
+        page_idx: Int,
+        live_pages: Int,
+    ) -> AicJitPtr:
         ...
 
     def reserve(
@@ -192,6 +216,8 @@ struct NoPageMap(PageMap):
     members exist only so the shared helpers type-check; the pointer-mode
     bodies never call them."""
 
+    comptime wide = False
+
     def __init__(out self):
         pass
 
@@ -203,6 +229,15 @@ struct NoPageMap(PageMap):
         live_pages: Int,
     ) -> Int:
         abort("NoPageMap.address: the launch maps the whole pool")
+
+    def dma_address(
+        mut self,
+        block_id: Int,
+        lut_row: Pointer[UInt32, _],
+        page_idx: Int,
+        live_pages: Int,
+    ) -> AicJitPtr:
+        abort("NoPageMap.dma_address: the launch maps the whole pool")
 
     def reserve(
         mut self,
@@ -342,6 +377,7 @@ struct KVPageMap[
             do not fit.
     """
 
+    comptime wide = False
     comptime _ELEM_BYTES = size_of[Scalar[Self.dtype]]()
     # Each window pins a granule or more, so the table needs no more entries.
     comptime _N = min(Self.slots, Self.max_granules)
@@ -545,6 +581,22 @@ struct KVPageMap[
         self._va[slot] = self._va[self._used]
         self._stamp[slot] = self._stamp[self._used]
 
+    def dma_address(
+        mut self,
+        block_id: Int,
+        lut_row: Pointer[UInt32, _],
+        page_idx: Int,
+        live_pages: Int,
+    ) -> AicJitPtr:
+        """Returns `address` widened to the qshim's 64-bit address ABI."""
+        return to_aic_jit_ptr(
+            Pointer[UInt8, MutUnsafeAnyOrigin](
+                unsafe_from_address=self.address(
+                    block_id, lut_row, page_idx, live_pages
+                )
+            )
+        )
+
     def release(mut self):
         """Unmaps every mapped window.
 
@@ -555,6 +607,124 @@ struct KVPageMap[
             unsafe_unmap(self._va[i])
         self._used = 0
         self._held = 0
+
+
+struct DMAKVMap[dtype: DType](PageMap):
+    """The DMA-KV page map: every block's 64-bit address, nothing mapped.
+
+    The pool arrives as a `DMAPointer` (see `KVCacheArg`), so a block's
+    address is the pool's base plus the block's byte offset, summed in 64
+    bits. The load thread DMAs from it directly: there is nothing to map,
+    evict or release.
+
+    Parameters:
+        dtype: The cache's element type.
+    """
+
+    comptime wide = True
+
+    var _base: AicJitPtr
+    var _block_bytes: UInt64
+
+    def __init__(
+        out self, buf: DMAPointer[Scalar[Self.dtype]], block_elems: Int
+    ):
+        """Prepares the map over `buf`'s blocks.
+
+        Args:
+            buf: The pool's full address.
+            block_elems: Elements per block (the rank-6 block stride).
+        """
+        self._base = buf.addr
+        self._block_bytes = UInt64(block_elems) * UInt64(
+            size_of[Scalar[Self.dtype]]()
+        )
+
+    def address(
+        mut self,
+        block_id: Int,
+        lut_row: Pointer[UInt32, _],
+        page_idx: Int,
+        live_pages: Int,
+    ) -> Int:
+        abort("DMAKVMap.address: the pool has no NSP address; use dma_address")
+
+    def dma_address(
+        mut self,
+        block_id: Int,
+        lut_row: Pointer[UInt32, _],
+        page_idx: Int,
+        live_pages: Int,
+    ) -> AicJitPtr:
+        """Returns the 64-bit address of block `block_id`'s first element.
+
+        Args:
+            block_id: The block the next K/V DMA reads.
+            lut_row: Unused.
+            page_idx: Unused.
+            live_pages: Unused.
+
+        Returns:
+            The block's address in the qshim's 64-bit address ABI.
+        """
+        return self._base + UInt64(block_id) * self._block_bytes
+
+    def reserve(
+        mut self,
+        block_id: Int,
+        lut_row: Pointer[UInt32, _],
+        page_idx: Int,
+        live_pages: Int,
+    ) -> Bool:
+        """Nothing to map: every block is always reachable."""
+        return True
+
+    def fence(mut self):
+        """Nothing to fence: the map holds no mapping."""
+        pass
+
+    def release(mut self):
+        """Nothing to release: the map holds no mapping."""
+        pass
+
+
+@inline(.always)
+def dma_kv_store_row[
+    dtype: DType
+](
+    src: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    pool: DMAPointer[Scalar[dtype]],
+    elem_offset: UInt64,
+    count: Int,
+):
+    """Stores `count` elements from `src` into a DMA-KV pool and waits.
+
+    The DMA-KV pool has no NSP address, so a storing thread writes a K or V
+    row by DMA: one linear transfer from `src` to the pool's 64-bit address
+    `elem_offset` elements past its base, on the calling thread's queue. It
+    waits, so `src` can be reused as soon as this returns. `src` must be in
+    VTCM: the DMA can read a cached row (a stack row) before the stores
+    reach memory.
+
+    Args:
+        src: The row, in VTCM.
+        pool: The pool's full address.
+        elem_offset: The row's element offset in the pool, 64-bit so that
+            blocks past the first 4 GiB are reachable.
+        count: The row's element count.
+    """
+    comptime elem_bytes = size_of[Scalar[dtype]]()
+    var thread = UInt32(npu_thread_idx())
+    _syncht()
+    var handle = DMAOps.submit_linear(
+        thread,
+        src.unsafe_bitcast[UInt8](),
+        UInt32(count * elem_bytes),
+        DMAPointer[UInt8](jit_ptr=pool.addr + elem_offset * UInt64(elem_bytes)),
+        True,
+        0,
+    )
+    _ = DMAOps.wait(handle)
 
 
 def deferred_kv_blocks[

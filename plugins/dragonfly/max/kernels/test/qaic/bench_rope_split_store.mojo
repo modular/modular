@@ -40,6 +40,7 @@ from std.time import perf_counter_ns
 from qaic_max import DeviceContext  # extend DeviceContext
 
 from builtin_kernels.qaic.rope_split_store import (
+    rope_norm_split_store_paged_ragged_npu,
     rope_split_store_paged_ragged_npu,
 )
 from std.math import ceildiv
@@ -52,7 +53,9 @@ comptime WARMUP = 3
 comptime OUTER = 20
 
 
-def run_rope_shape(
+def run_rope_shape[
+    norm_dma: Bool = False
+](
     ctx: DeviceContext,
     label: String,
     num_q_heads: Int,
@@ -64,7 +67,12 @@ def run_rope_shape(
     cache_len: Int,
 ) raises:
     """Allocates one shape, times `OUTER` RoPE calls, prints bandwidth
-    columns."""
+    columns.
+
+    With `norm_dma`, times the Q/K-norm store in DMA-KV mode instead, the
+    form Gemma 4 runs on AI200 for a decode step past the fused attention's
+    rows.
+    """
     var total_seq_len = batch_size * q_len
     var q_dim = num_q_heads * head_size
     var kv_dim = num_kv_heads * head_size
@@ -98,6 +106,8 @@ def run_rope_shape(
     var roff_d = ctx.enqueue_create_buffer[.uint32](batch_size + 1)
     var clen_d = ctx.enqueue_create_buffer[.uint32](batch_size)
     var lut_d = ctx.enqueue_create_buffer[.uint32](batch_size * pages_per_seq)
+    var gamma_d = ctx.enqueue_create_buffer[DTYPE](head_size)
+    gamma_d.enqueue_fill(Scalar[DTYPE](1))
     ctx.enqueue_copy(roff_d, roff_h)
     ctx.enqueue_copy(clen_d, clen_h)
     ctx.enqueue_copy(lut_d, lut_h)
@@ -110,10 +120,42 @@ def run_rope_shape(
     var clen_p = clen_d.unsafe_ptr().as_unsafe_any_origin()
     var blocks_p = blocks_d.unsafe_ptr().as_unsafe_any_origin()
     var lut_p = lut_d.unsafe_ptr().as_unsafe_any_origin()
+    var gamma_p = gamma_d.unsafe_ptr().as_unsafe_any_origin()
 
     @inline(.always)
     @__allow_legacy_any_origin_fields
     def call() raises {imm}:
+        comptime if norm_dma:
+            rope_norm_split_store_paged_ragged_npu[
+                interleaved=False, k_eq_v=False, dma_kv=True
+            ](
+                qkv_p,
+                freqs_p,
+                qout_p,
+                roff_p,
+                clen_p,
+                blocks_p,
+                lut_p,
+                gamma_p,
+                gamma_p,
+                # The int8 scale operands: never read on the fp16 path.
+                gamma_p,
+                lut_p,
+                gamma_p,
+                total_seq_len,
+                batch_size,
+                q_dim,
+                combined_dim,
+                head_size,
+                num_kv_heads,
+                num_layers,
+                page_size,
+                lut_stride,
+                layer_idx,
+                Float32(1e-6),
+                ctx,
+            )
+            return
         rope_split_store_paged_ragged_npu[interleaved=False](
             qkv_p,
             freqs_p,
@@ -185,6 +227,7 @@ def run_rope_shape(
     _ = qout_d^
     _ = freqs_d^
     _ = blocks_d^
+    _ = gamma_d^
     _ = roff_d^
     _ = clen_d^
     _ = lut_d^
@@ -225,3 +268,10 @@ def main() raises:
         run_rope_shape(ctx, "global ", 32, 4, 512, 128, 4, 1, 2048)
         run_rope_shape(ctx, "global ", 32, 4, 512, 128, 16, 1, 2048)
         run_rope_shape(ctx, "global ", 32, 4, 512, 128, 64, 1, 2048)
+
+        # Gemma 4 26B-A4B on AI200 at TP4: one rank's sliding heads.
+        print("-- Gemma 4 sliding, one TP4 rank, DMA-KV norm store, decode --")
+        for b in [16, 32, 64, 128]:
+            run_rope_shape[norm_dma=True](
+                ctx, "sliding", 4, 2, 256, 128, b, 1, 2048
+            )

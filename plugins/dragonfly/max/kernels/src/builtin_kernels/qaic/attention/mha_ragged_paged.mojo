@@ -84,13 +84,14 @@ from qaic_max.sync import create_syncpoint
 from ..softmax.only_softmax import OnlineState
 from ..sparse_gather import leading_valid_rows, two_cache_rows
 from ..utils import pointer_tile, read_cycle_counter, require_packed_pages
-from qaic_max.dma import DMAOps
+from qaic_max.dma import DMAOps, DMAPointer
 
 from .online_softmax import FA_O_ACC_DTYPE, FA_STATE_DTYPE, head_sink
 from ..kv_cache.deferred import (
     KV_PAGE_MAP_DEFAULT_MAX_RUN_BYTES,
     KV_PAGE_MAP_DEFAULT_SLOTS,
     KVCacheArg,
+    DMAKVMap,
     KVPageMap,
     check_page_map_in_flight,
     NoPageMap,
@@ -102,6 +103,8 @@ from ._mha_per_tile import (
     _FA_PAGED_MAX_BATCH,
     _FA_PAGED_MAX_LUT_PAGES_PER_SEQ,
     check_fa_paged_table,
+    fa_paged_max_batch,
+    fa_paged_max_lut_pages_per_seq,
     fa_paged_table_fits,
     FA_NUM_CORES,
     FA_THREAD_MASK,
@@ -548,9 +551,13 @@ def flash_attention_ragged_paged[
     deferred_kv: Bool = False,
     kv_map_slots: Int = KV_PAGE_MAP_DEFAULT_SLOTS,
     kv_map_max_run_bytes: Int = KV_PAGE_MAP_DEFAULT_MAX_RUN_BYTES,
+    # DMA-KV mode (see `KVCacheArg`): the load thread DMAs each K/V tile from
+    # its block's 64-bit address through a `DMAKVMap`. Exclusive with
+    # `deferred_kv`; the same cache-layout limits apply.
+    dma_kv: Bool = False,
 ](
     q: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
-    kv_blocks: KVCacheArg[dtype, deferred_kv],
+    kv_blocks: KVCacheArg[dtype, deferred_kv, dma_kv],
     output: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     q_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
     cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
@@ -602,10 +609,16 @@ def flash_attention_ragged_paged[
     rank-6 paged KV blocks `[num_blocks, 2, num_layers, page_size, Hkv, D]`,
     per-seq pages via `kv_lookup_table[B, max_pages_per_seq]`.
     """
-    comptime if deferred_kv:
+    # Deferred and DMA-KV mode share one property: no NSP pointer reaches the
+    # pool, so each K/V tile's source comes from the page map.
+    comptime no_pool_ptr = deferred_kv or dma_kv
+    comptime assert not (
+        deferred_kv and dma_kv
+    ), "flash_attention_ragged_paged: deferred_kv and dma_kv are exclusive"
+    comptime if no_pool_ptr:
         comptime assert (
             dtype == DType.float16
-        ), "flash_attention_ragged_paged: deferred KV needs an fp16 cache"
+        ), "flash_attention_ragged_paged: deferred/DMA KV needs an fp16 cache"
         comptime assert (
             not multicast_kv
             and not fa_decode_hmx_kv_split
@@ -616,11 +629,12 @@ def flash_attention_ragged_paged[
             and k_rope_dim == 0
             and not instrumented
         ), (
-            "flash_attention_ragged_paged: deferred KV supports the plain"
+            "flash_attention_ragged_paged: deferred/DMA KV supports the plain"
             " two-slot fp16 cache only (no multicast, HMX key split, int8,"
             " selected blocks or tokens, shared latent rows, rope columns or"
             " instrumentation)"
         )
+    comptime if deferred_kv:
         # The initial prefetch fills KV_PREFETCH_STAGES tiles and the tile
         # loop hoists each next DMA KV_PREFETCH_STAGES tiles ahead of the
         # tile it waits, so at most that many tiles' K/V DMAs are ever in
@@ -631,7 +645,7 @@ def flash_attention_ragged_paged[
             " more slots than the K/V ring keeps DMAs in flight"
         )
         check_page_map_in_flight[kv_map_slots, kv_map_max_run_bytes]()
-    comptime assert not (has_sink and deferred_kv), (
+    comptime assert not (has_sink and no_pool_ptr), (
         "flash_attention_ragged_paged: attention sinks are not wired into"
         " the deferred entry"
     )
@@ -1023,10 +1037,11 @@ def flash_attention_ragged_paged[
             hmx_dec_prof[] = read_cycle_counter()
 
     # The pool as a plain pointer: real in pointer mode, dangling and never
-    # read in deferred mode, for the paths (HMX key split, multicast, the
-    # sparse walks) that deferred mode excludes and that need a pointer.
+    # read in deferred and DMA-KV mode, for the paths (HMX key split,
+    # multicast, the sparse walks) those modes exclude and that need a
+    # pointer.
     var kv_pool: Pointer[Scalar[dtype], MutUnsafeAnyOrigin]
-    comptime if deferred_kv:
+    comptime if no_pool_ptr:
         kv_pool = Pointer[Scalar[dtype], MutUnsafeAnyOrigin].unsafe_dangling()
     else:
         kv_pool = kv_blocks
@@ -2838,28 +2853,30 @@ def flash_attention_ragged_paged[
     var dim1_stride_elems = num_layers * layer_stride_elems
     var block_stride_elems = kv_pair_dim * dim1_stride_elems
 
-    # The load thread's map of runs of consecutive blocks (deferred-KV mode).
-    # Every thread builds one -- the init only zeroes it -- but only the load
+    # The load thread's page map (deferred-KV or DMA-KV mode).
+    # Every thread builds one -- the init maps nothing -- but only the load
     # thread's is ever read, because it is the only thread that forms KV DDR
     # addresses; `release` below likewise runs on the load thread only, after
     # its last K/V DMA has completed. Pointer mode holds a zero-size
     # `NoPageMap`, so none of this exists there.
-    comptime MapT = (
+    comptime MapT = DMAKVMap[dtype] if dma_kv else (
         KVPageMap[
             dtype, kv_map_slots, kv_map_max_run_bytes
         ] if deferred_kv else NoPageMap
     )
     var kv_page_map: MapT
-    comptime if deferred_kv:
+    comptime if dma_kv:
+        kv_page_map = DMAKVMap[dtype](kv_blocks, block_stride_elems)
+    elif deferred_kv:
         kv_page_map = KVPageMap[dtype, kv_map_slots, kv_map_max_run_bytes](
             kv_blocks, block_stride_elems
         )
     else:
         kv_page_map = NoPageMap()
     var kv_page_map_ptr: Pointer[MapT, MutUnsafeAnyOrigin]
-    comptime if deferred_kv:
-        # `MapT` refines to the `KVPageMap` inside this branch; rebind names
-        # the pointer in the declared type.
+    comptime if no_pool_ptr:
+        # `MapT` refines to the map inside this branch; rebind names the
+        # pointer in the declared type.
         kv_page_map_ptr = rebind[Pointer[MapT, MutUnsafeAnyOrigin]](
             Pointer(to=kv_page_map).as_unsafe_any_origin()
         )
@@ -3209,10 +3226,10 @@ def flash_attention_ragged_paged[
         # the bases and deferred mode rides in the paged meta instead.
         var k_base_off_bytes = 0
         var v_base_off_bytes = 0
-        comptime if deferred_kv:
-            # The cache is mapped per block by the load thread's page map, so
-            # the bases stay dangling and the meta's offsets carry the
-            # in-block offset (layer + kv head).
+        comptime if no_pool_ptr:
+            # The load thread's page map forms each block's address, so the
+            # bases stay dangling and the meta's offsets carry the in-block
+            # offset (layer + kv head).
             k_layer_base = Pointer[
                 Scalar[dtype], MutUnsafeAnyOrigin
             ].unsafe_dangling()
@@ -3751,9 +3768,11 @@ def flash_attention_ragged_paged_deferred[
     # See `flash_attention_ragged_paged`.
     kv_map_slots: Int = KV_PAGE_MAP_DEFAULT_SLOTS,
     kv_map_max_run_bytes: Int = KV_PAGE_MAP_DEFAULT_MAX_RUN_BYTES,
+    # DMA-KV mode instead of deferred-KV mode.
+    dma_kv: Bool = False,
 ](
     q: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
-    kv_blocks: DeferredBuffer[dtype],
+    kv_blocks: KVCacheArg[dtype, not dma_kv, dma_kv],
     output: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     q_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
     cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
@@ -3767,11 +3786,12 @@ def flash_attention_ragged_paged_deferred[
         Scalar[dtype], MutUnsafeAnyOrigin
     ].unsafe_dangling(),
 ):
-    """Ragged + paged FlashAttention over a `DeferredBuffer` cache.
+    """Ragged + paged FlashAttention over a deferred or DMA-KV cache.
 
-    Thin entry over `flash_attention_ragged_paged[deferred_kv=True]`:
-    the load thread maps, on demand, the runs of consecutive blocks its K/V
-    DMAs read, so what one launch can map does not bound the pool.
+    Thin entry over `flash_attention_ragged_paged[deferred_kv=True]`, or with
+    `dma_kv` over its DMA-KV mode: the load thread maps, on demand, the runs
+    of consecutive blocks its K/V DMAs read, or DMAs from each block's 64-bit
+    address, so what one launch can map does not bound the pool.
     fp16 caches and the plain two-slot layout only; the body rejects the rest.
     """
     flash_attention_ragged_paged[
@@ -3791,7 +3811,8 @@ def flash_attention_ragged_paged_deferred[
         sliding_window_tile_bound=sliding_window_tile_bound,
         v_head_dim=v_head_dim,
         out_dim=out_dim,
-        deferred_kv=True,
+        deferred_kv=not dma_kv,
+        dma_kv=dma_kv,
         kv_map_slots=kv_map_slots,
         kv_map_max_run_bytes=kv_map_max_run_bytes,
     ](
@@ -4688,6 +4709,33 @@ def flash_attention_sparse_decode_dispatch[
             return
 
 
+comptime _UncappedKVLaunchArg[dtype: DType, dma_kv: Bool] = (
+    Pointer[Scalar[dtype], MutUnsafeAnyOrigin] if dma_kv else DeferredBuffer[
+        dtype
+    ]
+)
+"""The pool as a deferred-KV or DMA-KV entry's launch argument: in DMA-KV mode
+its pointer, which the launch maps as HSV39 for the entry's `DMAPointer`
+parameter; in deferred-KV mode its `DeferredBuffer`."""
+
+
+@inline(.always)
+def _uncapped_kv_arg[
+    dtype: DType,
+    layout: TensorLayout,
+    //,
+    dma_kv: Bool,
+](
+    kv_blocks: TileTensor[dtype, layout, origin=MutUnsafeAnyOrigin],
+) -> _UncappedKVLaunchArg[dtype, dma_kv]:
+    """Returns the pool as a deferred-KV or DMA-KV entry's launch argument
+    (`_UncappedKVLaunchArg`)."""
+    comptime if dma_kv:
+        return kv_blocks.as_unsafe_any_origin().unsafe_ptr()
+    else:
+        return deferred_kv_blocks(kv_blocks)
+
+
 def flash_attention_ragged_paged_dispatch[
     output_dtype: DType,
     q_dtype: DType,
@@ -4723,6 +4771,9 @@ def flash_attention_ragged_paged_dispatch[
     # pool. fp16 only; the int8, multicast and key-split variants take no
     # deferred cache.
     deferred_kv: Bool = False,
+    # DMA-KV mode: the kernels take the pool as a `DMAPointer` (see
+    # `KVCacheArg`). Exclusive with `deferred_kv`.
+    dma_kv: Bool = False,
 ](
     output: TileTensor[output_dtype, output_layout, origin=MutUnsafeAnyOrigin],
     q: TileTensor[q_dtype, q_layout, origin=MutUnsafeAnyOrigin],
@@ -4774,7 +4825,10 @@ def flash_attention_ragged_paged_dispatch[
         "qaic attention.mha.ragged.paged: attention sinks need fp16 KV, the HVX"
         " decode and the non-multicast prefill"
     )
-    comptime if deferred_kv:
+    comptime assert not (
+        deferred_kv and dma_kv
+    ), "qaic attention.mha.ragged.paged: deferred_kv and dma_kv are exclusive"
+    comptime if deferred_kv or dma_kv:
         comptime assert (
             not cache_is_int8
             and not use_hmx_decode
@@ -4782,7 +4836,7 @@ def flash_attention_ragged_paged_dispatch[
             and not scales_lut
             and not has_sink
         ), (
-            "qaic attention.mha.ragged.paged (deferred_kv): fp16 KV and"
+            "qaic attention.mha.ragged.paged (deferred/DMA KV): fp16 KV and"
             " the plain decode/prefill bodies only"
         )
     comptime H = q.static_shape[1]
@@ -4797,7 +4851,11 @@ def flash_attention_ragged_paged_dispatch[
     var max_pages_per_seq = Int(kv_lookup_table.dim[1]())
 
     check_fa_paged_table(
-        "qaic attention.mha.ragged.paged", B, max_pages_per_seq
+        "qaic attention.mha.ragged.paged",
+        B,
+        max_pages_per_seq,
+        fa_paged_max_batch[dma_kv],
+        fa_paged_max_lut_pages_per_seq[dma_kv],
     )
 
     # Decode fast-path: every batch has q_len=1, D is a multiple of the
@@ -5095,7 +5153,7 @@ def flash_attention_ragged_paged_dispatch[
                         Pointer[Int32, MutUnsafeAnyOrigin].unsafe_dangling(),
                     )
                     return
-                comptime if deferred_kv:
+                comptime if deferred_kv or dma_kv:
                     comptime decode_kernel_def = (
                         fa_decode_hvx_ragged_paged_deferred[
                             dtype=DType.float16,
@@ -5104,13 +5162,14 @@ def flash_attention_ragged_paged_dispatch[
                             head_dim=D,
                             n_kv_heads=Hkv,
                             page_size=page_size,
-                            max_batch=_FA_PAGED_MAX_BATCH,
+                            max_batch=fa_paged_max_batch[dma_kv],
                             max_lut_pages_per_seq=(
-                                _FA_PAGED_MAX_LUT_PAGES_PER_SEQ
+                                fa_paged_max_lut_pages_per_seq[dma_kv]
                             ),
                             local_window=local_window,
                             num_hvx_threads=FA_DECODE_NUM_HVX,
                             load_thread_id=FA_DECODE_LOAD_THREAD_ID,
+                            dma_kv=dma_kv,
                         ]
                     )
                     var compiled_decode_def = ctx.compile_function[
@@ -5123,7 +5182,7 @@ def flash_attention_ragged_paged_dispatch[
                         ),
                         compiled_decode_def,
                         q.as_unsafe_any_origin().unsafe_ptr(),
-                        deferred_kv_blocks(kv_blocks),
+                        _uncapped_kv_arg[dma_kv](kv_blocks),
                         output.as_unsafe_any_origin().unsafe_ptr(),
                         q_offsets.as_unsafe_any_origin().unsafe_ptr(),
                         cache_lengths.as_unsafe_any_origin().unsafe_ptr(),
@@ -5211,7 +5270,7 @@ def flash_attention_ragged_paged_dispatch[
         local_window=local_window, n_kv_heads=Hkv, multicast_kv=multicast_kv
     ]()
 
-    comptime if deferred_kv:
+    comptime if deferred_kv or dma_kv:
         comptime prefill_kernel_def = flash_attention_ragged_paged_deferred[
             dtype=DType.float16,
             num_cores=num_cores,
@@ -5219,10 +5278,11 @@ def flash_attention_ragged_paged_dispatch[
             head_dim=D,
             n_kv_heads=Hkv,
             page_size=page_size,
-            max_batch=_FA_PAGED_MAX_BATCH,
-            max_lut_pages_per_seq=_FA_PAGED_MAX_LUT_PAGES_PER_SEQ,
+            max_batch=fa_paged_max_batch[dma_kv],
+            max_lut_pages_per_seq=fa_paged_max_lut_pages_per_seq[dma_kv],
             local_window=local_window,
             causal=causal,
+            dma_kv=dma_kv,
         ]
         var compiled_prefill_def = ctx.compile_function[prefill_kernel_def]()
         ctx.enqueue_function(
@@ -5231,7 +5291,7 @@ def flash_attention_ragged_paged_dispatch[
             ),
             compiled_prefill_def,
             q.as_unsafe_any_origin().unsafe_ptr(),
-            deferred_kv_blocks(kv_blocks),
+            _uncapped_kv_arg[dma_kv](kv_blocks),
             output.as_unsafe_any_origin().unsafe_ptr(),
             q_offsets.as_unsafe_any_origin().unsafe_ptr(),
             cache_lengths.as_unsafe_any_origin().unsafe_ptr(),
@@ -5393,6 +5453,7 @@ struct QaicMhaRaggedPaged:
         mask_str: StaticString,
         local_window_size: Int = -1,
         deferred_kv: Bool = False,
+        dma_kv: Bool = False,
     ](
         output: Some[Output & Tensor],
         q: Some[Input & Tensor],
@@ -5492,6 +5553,7 @@ struct QaicMhaRaggedPaged:
             causal=_causal,
             multicast_kv=_MC_PREFILL_ENABLED,
             deferred_kv=deferred_kv,
+            dma_kv=dma_kv,
         ](
             pointer_tile(output.to_tile_tensor[out_dtype]()),
             pointer_tile(q.to_tile_tensor[q_dtype]()),
