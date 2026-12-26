@@ -62,6 +62,7 @@ from max.gpu.host._legacy.device_context import (
 from max.gpu.host._driver_handles import (
     _CompletionFlagPtr as _LegacyCompletionFlagPtr,
 )
+from max.gpu.host._launch_args import DenseArgs
 from max.gpu.host._legacy.constant_memory_mapping import ConstantMemoryMapping
 from max.gpu.host._legacy.device_attribute import DeviceAttribute
 from max.gpu.host._legacy.dim import Dim
@@ -71,12 +72,17 @@ from max.gpu.host.launch_config import (
     ExecutionConfig,
     GridBlockExecutionConfig,
 )
+from max._driver.max_license.hal.execution_config import (
+    GPUExecutionConfiguration,
+)
+from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from max._driver.max_license.device_context_dispatch.device_function import (
     DeviceExternalFunction,
     DeviceFunction,
     _make_launch_config,
 )
 from ._hal_launch import (
+    _check_grid_block_dims,
     _hal_enqueue_external,
 )
 from max._driver.max_license.device_context_dispatch.device_context import (
@@ -689,12 +695,30 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         comptime assert (
             not use_legacy_backend()
         ), "external functions can only be enqueued on a HAL DeviceStream"
-        _hal_enqueue_external["DeviceStream.enqueue_function"](
-            self._impl._stream[],
-            execution_config,
-            f,
-            *args,
-            location=location.or_else(call_location()),
+        # An external launch goes to the stream directly, never to the plugin's
+        # `enqueue`, so its dims are checked here.
+        var source_location = location.or_else(call_location())
+        _check_grid_block_dims["DeviceStream.enqueue_function"](
+            execution_config.get_grid_dim(),
+            execution_config.get_block_dim(),
+            source_location,
+        )
+        var dense_args = DenseArgs(*args)
+        var gpu_config = execution_config.normalize_to[
+            GPUExecutionConfiguration[
+                has_cluster_dim=True,
+                has_launch_attributes=True,
+                has_constant_memory=True,
+            ]
+        ]()
+        self._impl._stream[].execute_grid_block(
+            f._impl._inner[]._func_handle,
+            gpu_config,
+            args=UntypedKernelArgsSpan(
+                dense_args.addrs.unsafe_ptr(),
+                dense_args.sizes.unsafe_ptr(),
+                UInt32(Ts.length),
+            ),
         )
 
 

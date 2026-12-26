@@ -28,16 +28,17 @@ from max._driver.max_license.device_context_dispatch.device_context import (
     use_legacy_backend,
 )
 from max._driver.max_license.hal import Stream
+from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from max._driver.max_license.hal.plugins import (
     M_driver_dim,
     M_driver_queue_execute_config_gpu,
 )
 from max.gpu.host._driver_common import _check_dim_in_range
+from max.gpu.host._launch_args import DenseArgs
 from max.gpu.host._legacy.constant_memory_mapping import ConstantMemoryMapping
 from max.gpu.host._legacy.dim import Dim
 from max.gpu.host._legacy.launch_attribute import LaunchAttribute
 from max.gpu.host.info import default_accelerator
-from max.gpu.host.launch_config import GridBlockExecutionConfig
 
 
 @inline(.always)
@@ -99,33 +100,13 @@ def _hal_enqueue_external[
         attributes_list=attributes,
         cluster_dim=cluster_dim,
     )
-    f._external_call_with_pack(stream, *args, config=config, location=location)
-
-
-@inline(.always)
-def _hal_enqueue_external[
-    target: CompilationTarget,
-    ExecutionConfigType: GridBlockExecutionConfig,
-    //,
-    func_name: StringLiteral,
-    *Ts: AnyType,
-](
-    mut stream: Stream[target],
-    execution_config: ExecutionConfigType,
-    f: DeviceExternalFunction[target=target, ...],
-    *args: *Ts,
-    location: SourceLocation,
-) raises where not use_legacy_backend():
-    """Launches an external function with an execution config on `stream`,
-    as the grid/block overload does."""
-    _check_grid_block_dims[func_name](
-        execution_config.get_grid_dim(),
-        execution_config.get_block_dim(),
-        location,
-    )
-    f._external_call_with_pack_and_config(
-        stream,
-        execution_config,
-        *args,
-        location=location,
+    var dense_args = DenseArgs(*args)
+    stream.execute_raw_grid_block(
+        f._impl._inner[]._func_handle,
+        config=config,
+        args=UntypedKernelArgsSpan(
+            dense_args.addrs.unsafe_ptr(),
+            dense_args.sizes.unsafe_ptr(),
+            UInt32(Ts.length),
+        ),
     )

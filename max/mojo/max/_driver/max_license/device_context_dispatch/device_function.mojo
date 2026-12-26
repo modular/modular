@@ -50,7 +50,6 @@ from max._driver.max_license.hal import (
 )
 from max._driver.max_license.hal.extensions.traits import extension
 from max._driver.max_license.hal.extensions.occupancy import RawPluginOccupancy
-from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from max._driver.max_license.hal.plugins import (
     M_driver_dim,
     M_driver_queue_execute_config_gpu,
@@ -61,7 +60,6 @@ from max._driver.max_license.device_context_dispatch.device_context import (
 from .device_context import use_legacy_backend
 from .host_types import DeviceStream
 from max.gpu.host._launch_args import (
-    DenseArgs,
     DeviceFunctionWrapper,
     _IdentityWrapper,
 )
@@ -75,7 +73,6 @@ from max.gpu.host._legacy.func_attribute import FuncAttribute
 from max.gpu.host._legacy.launch_attribute import LaunchAttribute
 from max.gpu.host.func_attribute import Attribute
 from max.gpu.host.info import default_accelerator
-from max.gpu.host.launch_config import GridBlockExecutionConfig
 
 
 @inline(.always)
@@ -903,61 +900,3 @@ struct DeviceExternalFunction[
             use_legacy_backend()
         ), "get_attribute is only available on the legacy DeviceContext"
         return self._impl.get_attribute(attr)
-
-    # ===-------------------------------------------------------------------===#
-    # HAL launch
-    # ===-------------------------------------------------------------------===#
-
-    @inline(.always)
-    def _external_call_with_pack[
-        *Ts: AnyType,
-    ](
-        self,
-        mut stream: Stream[Self.target],
-        *args: *Ts,
-        config: M_driver_queue_execute_config_gpu[_],
-        location: Optional[SourceLocation] = None,
-    ) raises where not use_legacy_backend():
-        var dense_args = DenseArgs(*args)
-
-        stream.execute_raw_grid_block(
-            self._impl._inner[]._func_handle,
-            config=config,
-            args=UntypedKernelArgsSpan(
-                dense_args.addrs.unsafe_ptr(),
-                dense_args.sizes.unsafe_ptr(),
-                UInt32(Ts.length),
-            ),
-        )
-
-    @inline(.always)
-    def _external_call_with_pack_and_config[
-        ExecutionConfigType: GridBlockExecutionConfig,
-        //,
-        *Ts: AnyType,
-    ](
-        self,
-        mut stream: Stream[Self.target],
-        execution_config: ExecutionConfigType,
-        *args: *Ts,
-        location: Optional[SourceLocation] = None,
-    ) raises where not use_legacy_backend():
-        var dense_args = DenseArgs(*args)
-
-        var gpu_config = execution_config.normalize_to[
-            GPUExecutionConfiguration[
-                has_cluster_dim=True,
-                has_launch_attributes=True,
-                has_constant_memory=True,
-            ]
-        ]()
-
-        stream.execute_grid_block(
-            self._impl._inner[]._func_handle,
-            gpu_config,
-            args=UntypedKernelArgsSpan(
-                dense_args.addrs.unsafe_ptr(),
-                dense_args.sizes.unsafe_ptr(),
-                UInt32(Ts.length),
-            ),
-        )
