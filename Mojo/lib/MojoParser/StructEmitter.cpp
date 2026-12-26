@@ -873,17 +873,21 @@ static NestedOriginAccess getFieldLifecycleAccess(ASTType type,
     decl = dyn_cast_if_present<StructASTDecl>(type.getDecl(shared));
   }
 
-  if (!decl || failed(resolver.resolveBody(*decl, decl->getLoc())))
+  if (!decl || decl->isErroneous())
     return NestedOriginAccess::Unrestricted;
 
   if (auto *structDecl = dyn_cast<StructASTDecl>(decl)) {
     auto op = structDecl->getOp();
-    // Register-passable types move by bitwise copy. Trivial ones also have
-    // trivial copy constructors and destructors.
+    // The struct signature already establishes unconditional register
+    // passability. Bitwise moves and trivial copy/destruction don't need
+    // member lookup, so leave the field type's body unresolved.
     if (op.isRegisterPassableTrivial() ||
         (kind == SpecialFunctionKind::kMoveCtor && op.isRegisterPassable()))
       return NestedOriginAccess::ReadNone;
   }
+
+  if (failed(resolver.resolveBody(*decl, decl->getLoc())))
+    return NestedOriginAccess::Unrestricted;
 
   if (FnOp member = decl->lookupLifecycleMember(kind))
     return member.getFuncTypeGenerator()
