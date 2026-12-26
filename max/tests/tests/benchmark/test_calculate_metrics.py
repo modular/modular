@@ -30,6 +30,7 @@ import pytest
 from max.benchmark.benchmark_shared.goodput import GoodputTargets
 from max.benchmark.benchmark_shared.metrics import BenchmarkResult
 from max.benchmark.benchmark_shared.request import (
+    OpenAIStreamRecorder,
     PixelGenerationRequestFuncOutput,
     RequestFuncOutput,
     ServerTokenStats,
@@ -451,6 +452,37 @@ def test_itl_metrics_unchanged() -> None:
     assert math.isclose(metrics.text_data.itl_ms.p50, 200.0, rel_tol=1e-3)
 
 
+@pytest.mark.parametrize("reads", [("abcde",), ("abc", "de"), tuple("abcde")])
+def test_count_nonempty_chunks_across_reads(reads: tuple[str, ...]) -> None:
+    recorder = OpenAIStreamRecorder(prompt_len=1, chat=True, start=0.0)
+    recorder.on_read(
+        ['{"choices":[{"delta":{"role":"assistant"}}]}'], arrived=0.05
+    )
+    for index, group in enumerate(reads, start=1):
+        events = [
+            json.dumps({"choices": [{"delta": {"content": char}}]})
+            for char in group
+        ]
+        recorder.on_read(events, arrived=index / 10)
+    recorder.on_read(
+        [
+            '{"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":5}}',
+            "[DONE]",
+        ],
+        arrived=1.0,
+    )
+    output = recorder.finish()
+    assert output.success and output.generated_text == "abcde"
+    assert output.ttft == 0.1
+    assert len(output.itl) == 5 - len(reads[0])
+    assert output.itl_unresolved == len(reads[0]) - 1
+    result = _calculate(
+        [output], dur_s=1.0, tokenizer=_make_mock_tokenizer({"abcde": 5})
+    )
+    assert result.text_data is not None
+    assert result.text_data.nonempty_response_chunks == 5
+
+
 def test_failed_requests_excluded() -> None:
     """Failed requests don't contribute to TPOT."""
     success_output = RequestFuncOutput(
@@ -466,6 +498,7 @@ def test_failed_requests_excluded() -> None:
         success=False,
         error="test error",
         itl=[999.0],
+        itl_unresolved=3,
         tpot=[999.0],
     )
 
@@ -478,6 +511,8 @@ def test_failed_requests_excluded() -> None:
     )
 
     assert metrics.text_data is not None
+
+    assert metrics.text_data.nonempty_response_chunks == 3
 
     # Only successful request's TPOT should be used
     assert metrics.text_data.completed == 1
@@ -612,6 +647,7 @@ def test_skip_last_with_cancelled_requests() -> None:
             ttft=0.1,
             prompt_len=10,
             generated_text="first",
+            itl_unresolved=2,
             itl=[0.1],
             tpot=[0.1],
         ),
@@ -630,11 +666,12 @@ def test_skip_last_with_cancelled_requests() -> None:
             ttft=0.5,
             prompt_len=10,
             generated_text="third",
+            itl_unresolved=2,
             itl=[0.1],
             tpot=[0.1],
         ),
         # Cancelled requests pad the output array
-        RequestFuncOutput(cancelled=True),
+        RequestFuncOutput(success=True, cancelled=True, itl_unresolved=3),
         RequestFuncOutput(cancelled=True),
         RequestFuncOutput(cancelled=True),
     ]
@@ -651,6 +688,7 @@ def test_skip_last_with_cancelled_requests() -> None:
 
     assert metrics.text_data is not None
 
+    assert metrics.text_data.nonempty_response_chunks == 2
     # skip_last is applied to successful (3), not to the padded cancelled
     # entries, so only the middle successful request is measured.
     assert metrics.text_data.completed == 1
@@ -890,6 +928,7 @@ def test_skipped_tokens_excluded_from_totals() -> None:
     # Only the middle request counts toward totals.
     assert metrics.text_data.total_input == 10
     assert metrics.text_data.total_output == 3
+    assert metrics.text_data.nonempty_response_chunks == 2
     assert metrics.text_data.completed == 1
 
 
