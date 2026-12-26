@@ -134,7 +134,7 @@ def _manifest_entries() raises -> Set[String]:
 
     var groups = Set[String]()
     var entries = Set[String]()
-    for raw_line in text.splitlines():
+    for raw_line in text.split_lines():
         var line = raw_line.strip()
         if line.startswith("M_DRIVER_HAL_GROUP("):
             var args = _macro_args(line, "M_DRIVER_HAL_GROUP")
@@ -169,7 +169,7 @@ def _header_symbols() raises -> Set[String]:
         # return type may sit on a line of its own before the name.
         var exported = False
         var declarator = String()
-        for raw_line in text.splitlines():
+        for raw_line in text.split_lines():
             var line = raw_line.strip()
             if line == "M_DRIVER_API_EXPORT":
                 exported = True
@@ -248,7 +248,7 @@ def _header_version(name: StringSpan) raises -> UInt32:
         var text: String
         with open(String(path), "r") as f:
             text = f.read()
-        for raw_line in text.splitlines():
+        for raw_line in text.split_lines():
             var line = raw_line.strip()
             if line.startswith("static") and declaration in line:
                 var value = List(line.split(" = "))[1].removesuffix(";")

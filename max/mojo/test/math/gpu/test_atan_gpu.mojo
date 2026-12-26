@@ -314,7 +314,7 @@ def _test_atan2_reference[
     var ys = List[Scalar[dtype]]()
     var xs = List[Scalar[dtype]]()
     var expected = List[Scalar[dtype]]()
-    for line in table.splitlines():
+    for line in table.split_lines():
         var cols = List(line.split())
         if len(cols) != 3:
             continue

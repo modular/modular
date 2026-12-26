@@ -105,7 +105,7 @@ def _assert_register_footprint[
 
     var mfma = String("")
     var matches = 0
-    for line in asm.splitlines():
+    for line in asm.split_lines():
         if "v_mfma_scale_f32_" in line:
             mfma = String(String(line).strip())
             matches += 1

@@ -34,7 +34,7 @@
 #      `write()` accepts a template string, as shown in the example; the file
 #      holds the new line after the block ends.
 #      -> test_open_returns_file_handle, test_append_with_open
-#   7. `read()` returns one `String`; `splitlines()` drops each line ending;
+#   7. `read()` returns one `String`; `split_lines()` drops each line ending;
 #      the scores parse as integers.
 #      -> test_process_lines
 #   8. `Int()` parses score text and raises on `"unknown"`.
@@ -54,8 +54,8 @@
 #  13. Test yourself: the fixed form declares `text` before the block and
 #      assigns it inside.
 #      -> test_fix_out_of_scope_value
-#  14. Test yourself: `split("\n")` returns 3 elements, `splitlines()` 2.
-#      -> test_split_versus_splitlines
+#  14. Test yourself: `split("\n")` returns 3 elements, `split_lines()` 2.
+#      -> test_split_versus_split_lines
 #  15. Test yourself: `"w"` in a loop keeps only `blue`; `"a"` keeps all
 #      three colors.
 #      -> test_file_mode_bug
@@ -179,7 +179,7 @@ def test_process_lines() raises:
         var report = List[String]()
         with open(path, "r") as file:
             var text = file.read()
-            var lines = text.splitlines()
+            var lines = List(text.split_lines())
             assert_equal(len(lines), 2)
             for line in lines:
                 assert_false(line.endswith("\n"))
@@ -270,10 +270,10 @@ def test_fix_out_of_scope_value() raises:
         assert_equal(text, "Read the Mojo manual\n")
 
 
-# --- Compare `split()` with `splitlines()` ---
+# --- Compare `split()` with `split_lines()` ---
 
 
-def test_split_versus_splitlines() raises:
+def test_split_versus_split_lines() raises:
     with TemporaryDirectory() as directory:
         var path = Path(directory) / "scores.txt"
         path.write_text(SCORES)
@@ -281,7 +281,7 @@ def test_split_versus_splitlines() raises:
         var lines = List(text.split("\n"))
         assert_equal(len(lines), 3)
         assert_equal(lines[2], "")
-        assert_equal(len(text.splitlines()), 2)
+        assert_equal(len(List(text.split_lines())), 2)
 
 
 # --- Find the file-mode bug ---
@@ -355,7 +355,7 @@ def main() raises:
     test_temporary_directory_propagates_error()
     test_inspect_compound_path()
     test_fix_out_of_scope_value()
-    test_split_versus_splitlines()
+    test_split_versus_split_lines()
     test_file_mode_bug()
     test_unhandled_error()
     test_handled_error()

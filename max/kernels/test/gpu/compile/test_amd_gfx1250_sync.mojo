@@ -135,7 +135,7 @@ def _assert_register_budget(asm: String, label: String, marker: String) raises:
         ),
     )
     # The kernel is the one non-local function whose body holds `marker`.
-    var lines = asm.splitlines()
+    var lines = List(asm.split_lines())
     var body = String("")
     var start = -1
     for index in range(len(lines)):

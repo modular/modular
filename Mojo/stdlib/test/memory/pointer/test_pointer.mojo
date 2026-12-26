@@ -891,7 +891,7 @@ def _test_lower(pointer: Optional[Pointer[Int32, MutAnyOrigin]]) -> Bool:
 def test_optional_unsafe_pointer_llvm_lowering() raises:
     var info = String(compile_info[_test_lower, emission_kind=.llvm_opt]())
 
-    for line in info.splitlines():
+    for line in info.split_lines():
         if "define" in line and "::_test_lower" in line:
             assert_true("ptr" in line, info)
             assert_false("[1 x ptr]" in line)

@@ -45,7 +45,7 @@ def _assert_nvidia_shuffle(
         "call i32 @llvm.nvvm.shfl.sync.", mnemonic, ".i32(i32 -1, i32 "
     )
     var args_tail = String(", i32 1, i32 ", width_mask, ")")
-    for line in llvm.splitlines():
+    for line in llvm.split_lines():
         if call in line:
             assert_true(line.endswith(args_tail), String(line))
             return

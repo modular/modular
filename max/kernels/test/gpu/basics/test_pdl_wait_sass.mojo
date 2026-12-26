@@ -333,7 +333,7 @@ def _runfile(env_var: StaticString, basename: StaticString) raises -> Path:
     var found = run(
         String("find -L ", paths, " -name ", basename, " -type f 2>/dev/null")
     )
-    for line in found.splitlines():
+    for line in found.split_lines():
         var path = Path(String(line))
         if path.is_file():
             return path^
@@ -412,7 +412,7 @@ struct Kernel(Copyable, Movable):
 
 def _kernels(sass: String) -> List[Kernel]:
     var kernels = List[Kernel]()
-    for raw in sass.splitlines():
+    for raw in sass.split_lines():
         var line = String(raw)
         if ".section" in line and ".text." in line:
             var name = String(List(List(line.split(".text."))[1].split(","))[0])

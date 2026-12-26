@@ -149,7 +149,7 @@ def _emit[
 
 def _lines(text: String) -> List[String]:
     var out = List[String]()
-    for line in text.splitlines():
+    for line in text.split_lines():
         out.append(String(line))
     return out^
 

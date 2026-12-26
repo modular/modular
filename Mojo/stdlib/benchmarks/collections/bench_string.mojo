@@ -144,15 +144,15 @@ def bench_string_join[short: Bool](mut b: Bencher) raises:
 
 
 # ===-----------------------------------------------------------------------===#
-# Benchmark string splitlines
+# Benchmark string split_lines
 # ===-----------------------------------------------------------------------===#
-def bench_string_splitlines(mut b: Bencher, input: BenchInput) raises:
+def bench_string_split_lines(mut b: Bencher, input: BenchInput) raises:
     var items = StringSpan(make_string(input.length, input.filename + ".txt"))
 
     @inline(.always)
     def call_fn() {imm}:
         for _ in range(1_000_000 // input.length):
-            var res = black_box(items).splitlines()
+            var res = List(black_box(items).split_lines())
             keep(res)
 
     b.iter(call_fn)
@@ -475,7 +475,7 @@ def main() raises:
                 m, bench_string_split_none, "bench_string_split_none", input
             )
             _add_bench(
-                m, bench_string_splitlines, "bench_string_splitlines", input
+                m, bench_string_split_lines, "bench_string_split_lines", input
             )
             _add_bench(m, bench_string_lower, "bench_string_lower", input)
             _add_bench(m, bench_string_upper, "bench_string_upper", input)

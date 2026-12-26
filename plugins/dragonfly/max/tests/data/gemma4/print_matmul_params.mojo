@@ -79,7 +79,7 @@ def main() raises:
 
     if shapes_file:
         var content = open(shapes_file, "r").read()
-        for line in content.splitlines():
+        for line in content.split_lines():
             _process_line(line)
         return
 
