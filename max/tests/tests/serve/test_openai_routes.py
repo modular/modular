@@ -4482,6 +4482,46 @@ async def test_completion_echo_logprobs_with_enable_echo_succeeds(
     assert response.status_code == 200
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("endpoint", "prompt"),
+    [
+        ("/v1/completions", {"prompt": "hi"}),
+        (
+            "/v1/chat/completions",
+            {"messages": [{"role": "user", "content": "hi"}]},
+        ),
+    ],
+)
+async def test_sampling_seed_forwarded(
+    app: FastAPI, endpoint: str, prompt: dict[str, object]
+) -> None:
+    cases: list[tuple[dict[str, int | None], int, int]] = [
+        ({"seed": 0}, 0, 0),
+        ({"seed": 17}, 17, 0),
+        ({"seed": None}, 4242, 1),
+        ({}, 4242, 1),
+    ]
+    async with AsyncTestClient(app) as client:
+        all_tokens = AsyncMock(side_effect=app.state.pipeline.all_tokens)
+        app.state.pipeline.all_tokens = all_tokens
+        for options, expected, draws in cases:
+            all_tokens.reset_mock()
+            with patch(
+                "max.serve.router.openai_routes.randint", return_value=4242
+            ) as rng:
+                response = await client.post(
+                    endpoint, json={"model": "echo", **prompt, **options}
+                )
+
+            assert response.status_code == 200
+            all_tokens.assert_awaited_once()
+            request = all_tokens.call_args.args[0]
+            assert isinstance(request, TextGenerationRequest)
+            assert request.sampling_params.seed == expected
+            assert rng.call_count == draws
+
+
 @pytest.mark.parametrize("logprobs", [None, 0])
 @pytest.mark.asyncio
 async def test_completion_echo_without_logprobs_is_not_forwarded(
