@@ -570,7 +570,7 @@ you, утра, боль, хорошие, пришёл, открой, брось,
 
 def gen_word_pairs[words: String = words_en]() -> List[String]:
     var result = List[String]()
-    var list = words.split(",")
+    var list = List(words.split(","))
     for w in list:
         var w1 = String(w.strip())
         for w in list:

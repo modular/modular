@@ -17,9 +17,9 @@ from std.collections.string.string_span import (
 )
 from std.sys.info import size_of, simd_width_of
 
-from std.testing import assert_equal, assert_false, assert_true
+from std.testing import assert_equal, assert_false, assert_raises, assert_true
 from std.testing import TestSuite
-from test_utils import check_niches
+from test_utils import assert_iterator_equal, check_niches
 
 # ===----------------------------------------------------------------------=== #
 # Reusable testing data
@@ -636,64 +636,62 @@ def test_split() raises:
         String(unsafe_from_utf8=unicode_paragraph_sep),
     )
     var s = univ_sep_var + "hello" + univ_sep_var + "world" + univ_sep_var
-    assert_equal(StringSpan(s).split(), [StaticString("hello"), "world"])
-
-    # should split into empty strings between separators
-    assert_equal(S("1,,,3").split(","), [StaticString("1"), "", "", "3"])
-    assert_equal(S(",,,").split(","), [StaticString(""), "", "", ""])
-    assert_equal(S(" a b ").split(" "), [StaticString(""), "a", "b", ""])
-    assert_equal(S("abababaaba").split("aba"), [StaticString(""), "b", "", ""])
-    assert_true(len(S("").split()) == 0)
-    assert_true(len(S(" ").split()) == 0)
-    assert_true(len(S("").split(" ")) == 1)
-    assert_true(len(S(",").split(",")) == 2)
-    assert_true(len(S(" ").split(" ")) == 2)
-    assert_true(len(S("").split("")) == 2)
-    assert_true(len(S("  ").split(" ")) == 3)
-    assert_true(len(S("   ").split(" ")) == 4)
-
-    # should split into maxsplit + 1 items
-    assert_equal(S("1,2,3").split(",", 0), [StaticString("1,2,3")])
-    assert_equal(S("1,2,3").split(",", 1), [StaticString("1"), "2,3"])
-
-    # Split in middle
-    assert_equal(S("faang").split("n"), [StaticString("faa"), "g"])
-
-    # No match from the delimiter
-    assert_equal(S("hello world").split("x"), [StaticString("hello world")])
-
-    # Multiple character delimiter
-    assert_equal(S("hello").split("ll"), [StaticString("he"), "o"])
-
-    var res: List = [StaticString(""), "bb", "", "", "", "bbb", ""]
-    assert_equal(S("abbaaaabbba").split("a"), res)
-    assert_equal(S("abbaaaabbba").split("a", 8), res)
-    var s1 = S("abbaaaabbba").split("a", 5)
-    assert_equal(s1, [StaticString(""), "bb", "", "", "", "bbba"])
-    assert_equal(S("aaa").split("a", 0), [StaticString("aaa")])
-    assert_equal(S("a").split("a"), [StaticString(""), ""])
-    assert_equal(S("1,2,3").split("3", 0), [StaticString("1,2,3")])
-    assert_equal(S("1,2,3").split("3", 1), [StaticString("1,2,"), ""])
-    assert_equal(S("1,2,3,3").split("3", 2), [StaticString("1,2,"), ",", ""])
-    assert_equal(
-        S("1,2,3,3,3").split("3", 2), [StaticString("1,2,"), ",", ",3"]
+    assert_iterator_equal(
+        StringSpan(s).split(), [StaticString("hello"), "world"]
     )
 
-    assert_equal(S("Hello 🔥!").split(), [StaticString("Hello"), "🔥!"])
+    # should split into empty strings between separators
+    assert_iterator_equal(
+        S("1,,,3").split(","), [StaticString("1"), "", "", "3"]
+    )
+    assert_iterator_equal(S(",,,").split(","), [StaticString(""), "", "", ""])
+    assert_iterator_equal(
+        S(" a b ").split(" "), [StaticString(""), "a", "b", ""]
+    )
+    assert_iterator_equal(
+        S("abababaaba").split("aba"), [StaticString(""), "b", "", ""]
+    )
+    assert_equal(S("").split().count(), 0)
+    assert_equal(S(" ").split().count(), 0)
+    assert_equal(S("").split(" ").count(), 1)
+    assert_equal(S(",").split(",").count(), 2)
+    assert_equal(S(" ").split(" ").count(), 2)
+    assert_equal(S("").split("").count(), 2)
+    assert_equal(S("  ").split(" ").count(), 3)
+    assert_equal(S("   ").split(" ").count(), 4)
 
-    var s2 = S("Лорем ипсум долор сит амет").split(" ")
+    # Split in middle
+    assert_iterator_equal(S("faang").split("n"), [StaticString("faa"), "g"])
+
+    # No match from the delimiter
+    assert_iterator_equal(
+        S("hello world").split("x"), [StaticString("hello world")]
+    )
+
+    # Multiple character delimiter
+    assert_iterator_equal(S("hello").split("ll"), [StaticString("he"), "o"])
+
+    var res: List = [StaticString(""), "bb", "", "", "", "bbb", ""]
+    assert_iterator_equal(S("abbaaaabbba").split("a"), res)
+    assert_iterator_equal(S("a").split("a"), [StaticString(""), ""])
+
+    assert_iterator_equal(S("Hello 🔥!").split(), [StaticString("Hello"), "🔥!"])
+
+    var s2 = List(S("Лорем ипсум долор сит амет").split(" "))
     assert_equal(s2, [StaticString("Лорем"), "ипсум", "долор", "сит", "амет"])
-    var s3 = S("Лорем ипсум долор сит амет").split("м")
+    var s3 = List(S("Лорем ипсум долор сит амет").split("м"))
     assert_equal(s3, [StaticString("Лоре"), " ипсу", " долор сит а", "ет"])
 
-    assert_equal(S("123").split(""), [StaticString(""), "1", "2", "3", ""])
-    assert_equal(S("").join(S("123").split("")), "123")
-    assert_equal(S(",1,2,3,").split(","), S("123").split(""))
-    assert_equal(S(",").join(S("123").split("")), ",1,2,3,")
+    assert_iterator_equal(
+        S("123").split(""), [StaticString(""), "1", "2", "3", ""]
+    )
+    assert_equal(S("").join(List(S("123").split(""))), "123")
+    assert_iterator_equal(S(",1,2,3,").split(","), ["", "1", "2", "3", ""])
+    assert_equal(S(",").join(List(S("123").split(""))), ",1,2,3,")
 
 
 def _check_empty_sep_split(s: StaticString) raises:
-    var parts = s.split("")
+    var parts = List(s.split(""))
     assert_equal(len(parts), s.count_codepoints() + 2)
     # An empty slice compares equal to "" wherever it points, so only these
     # addresses tell a correct split from an out-of-bounds one.
@@ -713,54 +711,105 @@ def test_split_empty_separator_bounds() raises:
     _check_empty_sep_split("🔥ab🔥")
 
 
-def test_splitlines() raises:
+def test_split_iterator() raises:
+    var s = String("a,b,c")
+    var pieces = List[String]()
+    for piece in s.split(","):
+        pieces.append(String(piece))
+    assert_equal(pieces, ["a", "b", "c"])
+
+    # Copies advance independently, and an exhausted iterator stays exhausted.
+    var it = s.split(String(","))
+    assert_equal(next(it), "a")
+    var rest = it.copy()
+    assert_equal(next(it), "b")
+    assert_equal(next(it), "c")
+    with assert_raises():
+        _ = next(it)
+    with assert_raises():
+        _ = next(it)
+    assert_equal(it.bounds()[0], 0)
+    assert_equal(rest^.count(), 2)
+
+    var words = StringSpan("  x  y ").split()
+    assert_equal(next(words), "x")
+    assert_equal(next(words), "y")
+    with assert_raises():
+        _ = next(words)
+    with assert_raises():
+        _ = next(words)
+
+    comptime n = StaticString("1_22_3").split("_").count()
+    assert_equal(n, 3)
+
+
+def test_split_iterators_iterable_owned() raises:
+    def check(var pieces: Some[IterableOwned]) raises:
+        assert_iterator_equal(pieces^.__iter__(), ["a", "b"])
+
+    check(StringSpan("a,b").split(","))
+    check(StringSpan(" a b ").split())
+    check(StringSpan("a\nb\n").split_lines())
+
+
+def test_splitlines_returns_list() raises:
+    var s = StaticString("a\r\nb\n")
+    assert_equal(s.splitlines(), [StaticString("a"), "b"])
+    assert_equal(s.splitlines(keepends=True), [StaticString("a\r\n"), "b\n"])
+
+
+def test_split_lines() raises:
     comptime S = StaticString
 
     # Test with no line breaks
-    assert_equal(S("hello world").splitlines(), [StaticString("hello world")])
+    assert_iterator_equal(
+        S("hello world").split_lines(), [StaticString("hello world")]
+    )
 
     # Test with line breaks
-    assert_equal(
-        S("hello\nworld").splitlines(), [StaticString("hello"), "world"]
+    assert_iterator_equal(
+        S("hello\nworld").split_lines(), [StaticString("hello"), "world"]
     )
-    assert_equal(
-        S("hello\rworld").splitlines(), [StaticString("hello"), "world"]
+    assert_iterator_equal(
+        S("hello\rworld").split_lines(), [StaticString("hello"), "world"]
     )
-    assert_equal(
-        S("hello\r\nworld").splitlines(), [StaticString("hello"), "world"]
+    assert_iterator_equal(
+        S("hello\r\nworld").split_lines(),
+        [StaticString("hello"), "world"],
     )
-    assert_equal(
-        S("hello\rworld\nmojo").splitlines(),
+    assert_iterator_equal(
+        S("hello\rworld\nmojo").split_lines(),
         [StaticString("hello"), "world", "mojo"],
     )
-    assert_equal(
-        S("a\r\nb\rc\nd").splitlines(), [StaticString("a"), "b", "c", "d"]
+    assert_iterator_equal(
+        S("a\r\nb\rc\nd").split_lines(),
+        [StaticString("a"), "b", "c", "d"],
     )
 
     # Test with multiple different line breaks
     var s1 = S("hello\nworld\r\nmojo\rlanguage\r\n")
     var hello_mojo: List = [StaticString("hello"), "world", "mojo", "language"]
-    assert_equal(s1.splitlines(), hello_mojo)
-    assert_equal(
-        s1.splitlines(keepends=True),
+    assert_iterator_equal(s1.split_lines(), hello_mojo)
+    assert_iterator_equal(
+        s1.split_lines[keep_line_ending=True](),
         [StaticString("hello\n"), "world\r\n", "mojo\r", "language\r\n"],
     )
 
     # Test with an empty string
-    assert_equal(S("").splitlines(), [])
+    assert_iterator_equal(S("").split_lines(), [])
     # test \v \f \x1c \x1d
     var s2 = S("hello\vworld\fmojo\x1clanguage\x1d")
-    assert_equal(s2.splitlines(), hello_mojo)
-    assert_equal(
-        s2.splitlines(keepends=True),
+    assert_iterator_equal(s2.split_lines(), hello_mojo)
+    assert_iterator_equal(
+        s2.split_lines[keep_line_ending=True](),
         [StaticString("hello\v"), "world\f", "mojo\x1c", "language\x1d"],
     )
 
     # test \x1c \x1d \x1e
     var s3 = S("hello\x1cworld\x1dmojo\x1elanguage\x1e")
-    assert_equal(s3.splitlines(), hello_mojo)
-    assert_equal(
-        s3.splitlines(keepends=True),
+    assert_iterator_equal(s3.split_lines(), hello_mojo)
+    assert_iterator_equal(
+        s3.split_lines[keep_line_ending=True](),
         [StaticString("hello\x1c"), "world\x1d", "mojo\x1e", "language\x1e"],
     )
 
@@ -775,9 +824,9 @@ def test_splitlines() raises:
         var item = StaticString("").join(
             ["hello", u, "world", u, "mojo", u, "language", u]
         )
-        assert_equal(item.splitlines(), hello_mojo)
+        assert_iterator_equal(item.split_lines(), hello_mojo)
         assert_equal(
-            _to_string_list(item.splitlines(keepends=True)),
+            _to_string_list(List(item.split_lines[keep_line_ending=True]())),
             ["hello" + u, "world" + u, "mojo" + u, "language" + u],
         )
 

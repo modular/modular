@@ -183,7 +183,7 @@ def test_process_lines() raises:
             assert_equal(len(lines), 2)
             for line in lines:
                 assert_false(line.endswith("\n"))
-                var fields = line.split(" ")
+                var fields = List(line.split(" "))
                 report.append(String(t"{fields[0]} scored {Int(fields[1])}"))
         assert_equal(report[0], "Ada scored 95")
         assert_equal(report[1], "Grace scored 92")
@@ -278,7 +278,7 @@ def test_split_versus_splitlines() raises:
         var path = Path(directory) / "scores.txt"
         path.write_text(SCORES)
         var text = path.read_text()
-        var lines = text.split("\n")
+        var lines = List(text.split("\n"))
         assert_equal(len(lines), 3)
         assert_equal(lines[2], "")
         assert_equal(len(text.splitlines()), 2)

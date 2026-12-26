@@ -38,6 +38,9 @@ from std.collections.string.iterators import (
     CodepointsIter,
     GraphemeIndicesIter,
     GraphemeSliceIter,
+    SplitIter,
+    SplitLinesIter,
+    WhitespaceSplitIter,
 )
 from std.hash.hasher import Hasher
 from std.format._utils import _TotalWritableBytes, _FlushingWriteBuffer
@@ -45,10 +48,9 @@ from std.math import align_down
 from std.os import PathLike, abort
 from std.sys import simd_width_of
 from std.ffi import c_char, CStringSpan
-from std.sys.intrinsics import likely, unlikely
+from std.sys.intrinsics import likely
 
 from std.bit import count_trailing_zeros
-from std.bit.mask import splat
 from std.memory import unsafe_memcmp, pack_bits
 from std.utils._nicheable import _FieldNicheable
 from std.python import ConvertibleToPython, Python, PythonObject
@@ -2015,100 +2017,65 @@ struct StringSpan[origin: ImmOrigin](
             return self.byte_length() != 0
 
     @inline(.always)
-    def split(self, sep: StringSpan) -> List[Self.Immutable]:
+    def split(self, sep: StringSpan) -> SplitIter[Self.origin, sep.origin]:
         """Splits the string by a separator.
 
+        The pieces are found lazily as the iterator advances. To index the
+        pieces or count them with `len()`, collect them into a `List`.
+
         Args:
-            sep: The string to split on.
+            sep: The string to split on. An empty separator matches at every
+                codepoint boundary, including the start and end of the string.
 
         Returns:
-            A List of Strings containing the input split by the separator.
+            An iterator over the pieces, each a `StringSpan` that views this
+            string.
 
         Examples:
 
         ```mojo
-        # Splitting a space
-        _ = StringSpan("hello world").split(" ") # ["hello", "world"]
+        for word in "hello world".split(" "):
+            print(word)
+
         # Splitting adjacent separators
-        _ = StringSpan("hello,,world").split(",") # ["hello", "", "world"]
+        _ = List("hello,,world".split(",")) # ["hello", "", "world"]
         # Splitting with starting or ending separators
-        _ = StringSpan(",1,2,3,").split(",") # ['', '1', '2', '3', '']
+        _ = List(",1,2,3,".split(",")) # ['', '1', '2', '3', '']
         # Splitting with an empty separator
-        _ = StringSpan("123").split("") # ['', '1', '2', '3', '']
+        _ = List("123".split("")) # ['', '1', '2', '3', '']
         ```
         """
-        return _split[has_maxsplit=False](self.as_imm(), sep, -1)
+        return SplitIter(self, sep)
 
     @inline(.always)
-    def split(self, sep: StringSpan, maxsplit: Int) -> List[Self.Immutable]:
-        """Splits the string by a separator.
+    def split(self, sep: NoneType = None) -> WhitespaceSplitIter[Self.origin]:
+        """Splits the string by runs of whitespace.
 
-        Args:
-            sep: The string to split on.
-            maxsplit: The maximum amount of items to split from String.
-
-        Returns:
-            A List of Strings containing the input split by the separator.
-
-        Examples:
-        ```mojo
-        # Splitting with maxsplit
-        _ = StringSpan("1,2,3").split(",", maxsplit=1) # ['1', '2,3']
-        # Splitting with starting or ending separators
-        _ = StringSpan(",1,2,3,").split(",", maxsplit=1) # ['', '1,2,3,']
-        # Splitting with an empty separator
-        _ = StringSpan("123").split("", maxsplit=1) # ['', '123']
-        ```
-        """
-        return _split[has_maxsplit=True](self.as_imm(), sep, maxsplit)
-
-    @inline(.always)
-    def split(self, sep: NoneType = None) -> List[Self.Immutable]:
-        """Splits the string by every Whitespace separator.
+        The pieces are found lazily as the iterator advances. To index the
+        pieces or count them with `len()`, collect them into a `List`.
 
         Args:
             sep: None.
 
         Returns:
-            A List of Strings containing the input split by the separator.
+            An iterator over the pieces, each a non-empty `StringSpan` that
+            views this string.
 
         Examples:
 
         ```mojo
         # Splitting an empty string or filled with whitespaces
-        _ = StringSpan("      ").split() # []
-        _ = StringSpan("").split() # []
+        _ = List("      ".split()) # []
 
         # Splitting a string with leading, trailing, and middle whitespaces
-        _ = StringSpan("      hello    world     ").split() # ["hello", "world"]
+        _ = List("      hello    world     ".split()) # ["hello", "world"]
         # Splitting adjacent universal newlines:
-        _ = StringSpan(
-            "hello \\t\\n\\v\\f\\r\\x1c\\x1d\\x1e\\x85world"
-        ).split()  # ["hello", "world"]
+        _ = List(
+            "hello \\t\\n\\v\\f\\r\\x1c\\x1d\\x1e\\x85world".split()
+        )  # ["hello", "world"]
         ```
         """
-        return _split[has_maxsplit=False](self.as_imm(), sep, -1)
-
-    @inline(.always)
-    def split(
-        self, sep: NoneType = None, *, maxsplit: Int
-    ) -> List[Self.Immutable]:
-        """Splits the string by every Whitespace separator.
-
-        Args:
-            sep: None.
-            maxsplit: The maximum amount of items to split from String.
-
-        Returns:
-            A List of Strings containing the input split by the separator.
-
-        Examples:
-        ```mojo
-        # Splitting with maxsplit
-        _ = StringSpan("1     2  3").split(maxsplit=1) # ['1', '2  3']
-        ```
-        """
-        return _split[has_maxsplit=True](self.as_imm(), sep, maxsplit)
+        return WhitespaceSplitIter(self)
 
     def isnewline[single_character: Bool = False](self) -> Bool:
         """Determines whether every character in the given StringSpan is a
@@ -2144,7 +2111,39 @@ struct StringSpan[origin: ImmOrigin](
                 offset += b_len
             return length != 0
 
-    def splitlines(self, keepends: Bool = False) -> List[Self.Immutable]:
+    def split_lines[
+        keep_line_ending: Bool = False
+    ](self) -> SplitLinesIter[Self.origin, keep_line_ending]:
+        """Splits the string at line boundaries. This corresponds to Python's
+        [universal newlines:](
+        https://docs.python.org/3/library/stdtypes.html#str.splitlines)
+        `"\\r\\n"` and `"\\n\\v\\f\\r\\x1c\\x1d\\x1e\\x85\\u2028\\u2029"`.
+
+        The lines are found lazily as the iterator advances. To index the lines
+        or count them with `len()`, collect them into a `List`. A line break at
+        the end of the string doesn't start another line.
+
+        Parameters:
+            keep_line_ending: If True, line breaks are kept in the resulting strings.
+
+        Returns:
+            An iterator over the lines, each a `StringSpan` that views this
+            string.
+
+        Examples:
+
+        ```mojo
+        for line in StringSpan("one\\ntwo\\r\\n").split_lines():
+            print(line)
+
+        _ = List(StringSpan("one\\ntwo\\r\\n").split_lines()) # ["one", "two"]
+        ```
+        """
+        return SplitLinesIter[Self.origin, keep_line_ending](self)
+
+    def splitlines(
+        self, keepends: Bool = False
+    ) -> List[StringSpan[Self.origin]]:
         """Splits the string at line boundaries. This corresponds to Python's
         [universal newlines:](
         https://docs.python.org/3/library/stdtypes.html#str.splitlines)
@@ -2156,79 +2155,9 @@ struct StringSpan[origin: ImmOrigin](
         Returns:
             A List of Strings containing the input split by line boundaries.
         """
-
-        # highly performance sensitive code, benchmark before touching
-        comptime `\r` = UInt8(ord("\r"))
-        comptime `\n` = UInt8(ord("\n"))
-
-        var output = List[Self.Immutable](capacity=128)  # guessing
-        var ptr = self.as_imm().unsafe_ptr()
-        var length = self.byte_length()
-        var line_start = 0
-        var prev_b0 = Byte(0)
-
-        @inline(.always)
-        def _splitlines[keep: Bool]() {mut}:
-            while line_start < length:
-                var line_end = line_start
-                var is_new_line = False
-                var b0 = Byte(0)
-                var char_len = 0
-
-                while not is_new_line and line_end < length:
-                    b0 = ptr.unsafe_offset(line_end)[]
-                    char_len = _utf8_first_byte_sequence_length(b0)
-                    assert (
-                        line_end + char_len <= length
-                    ), "corrupted sequence causing unsafe memory access"
-                    # percentage-wise a newline is uncommon compared to a normal byte
-                    is_new_line = unlikely(
-                        _is_newline_char_utf8(ptr, line_end, b0, char_len)
-                    )
-                    line_end += char_len
-
-                var str_len = line_end - line_start
-
-                # NOTE: when keep=True the algorithm needs to check the next
-                # character to see whether it is \r\n due to having to store the
-                # full line + the line ending.
-                # When keep=False it is much faster because the previous
-                # character is stored in a variable instead of having to deref a
-                # pointer
-                comptime if keep:
-                    var is_r = unlikely(b0 == `\r`)
-                    var may_be_r_n = is_r and likely(line_end < length)
-                    var is_r_n = Int(
-                        unlikely(
-                            may_be_r_n and ptr.unsafe_offset(line_end)[] == `\n`
-                        )
-                    )
-                    line_end += is_r_n
-                    str_len += is_r_n
-                else:
-                    str_len -= splat(likely(is_new_line)) & char_len
-                    var is_r_n = unlikely(
-                        prev_b0 == `\r` and b0 == `\n` and str_len == 0
-                    )
-                    prev_b0 = b0
-                    if is_r_n:  # the line was already appended
-                        line_start = line_end
-                        continue
-                var s = Self.Immutable(
-                    unsafe_from_utf8=Span(
-                        unsafe_ptr=ptr.unsafe_offset(line_start),
-                        length=Int(str_len),
-                    )
-                )
-                output.append(s)
-                line_start = line_end
-
         if keepends:
-            _splitlines[keep=True]()
-        else:
-            _splitlines[keep=False]()
-
-        return output^
+            return List(self.split_lines[keep_line_ending=True]())
+        return List(self.split_lines())
 
     def count(self, substr: StringSpan) -> Int:
         """Returns the number of non-overlapping occurrences of substring
@@ -2889,124 +2818,3 @@ def _memrmem[
         ):
             return hp.unsafe_offset(i)
     return {}
-
-
-def _split[
-    has_maxsplit: Bool
-](
-    src_str: StringSpan,
-    sep: StringSpan,
-    maxsplit: Int,
-    out output: List[type_of(src_str).Immutable],
-):
-    comptime S = type_of(src_str).Immutable
-    var ptr = src_str.unsafe_ptr()
-    var sep_len = sep.byte_length()
-    if sep_len == 0:
-        # The byte length bounds the codepoint count without a counting pass.
-        var byte_len = src_str.byte_length()
-        output = {capacity = byte_len + 2}
-        output.append(S(unsafe_from_utf8=Span(unsafe_ptr=ptr, length=0)))
-        for s in src_str.codepoint_slices():
-            output.append(s)
-        output.append(
-            S(
-                unsafe_from_utf8=Span(
-                    unsafe_ptr=ptr.unsafe_offset(byte_len), length=0
-                )
-            )
-        )
-        return
-
-    comptime prealloc = 32  # guessing, Python's implementation uses 12
-    var amnt = prealloc
-
-    comptime if has_maxsplit:
-        amnt = maxsplit + 1 if maxsplit < prealloc else prealloc
-    output = {capacity = amnt}
-    var str_byte_len = src_str.byte_length()
-    var lhs = 0
-    var rhs: Int
-    var items = 0
-    # var str_span = src_str.as_bytes() # FIXME: solve #3526 with #3548
-    # var sep_span = sep.as_bytes() # FIXME: solve #3526 with #3548
-
-    while lhs <= str_byte_len:
-        # FIXME(#3526): use str_span and sep_span
-        # if not found go to the end
-        rhs = src_str.find(sep, lhs).or_else(str_byte_len)
-
-        comptime if has_maxsplit:
-            rhs += splat(items == maxsplit) & (str_byte_len - rhs)
-            items += 1
-
-        output.append(
-            S(
-                unsafe_from_utf8=Span(
-                    unsafe_ptr=ptr.unsafe_offset(lhs), length=rhs - lhs
-                )
-            )
-        )
-        lhs = rhs + sep_len
-
-
-def _split[
-    has_maxsplit: Bool
-](
-    src_str: StringSpan,
-    sep: NoneType,
-    maxsplit: Int,
-    out output: List[type_of(src_str).Immutable],
-):
-    comptime S = type_of(src_str).Immutable
-    comptime prealloc = 32  # guessing, Python's implementation uses 12
-    var amnt = prealloc
-
-    comptime if has_maxsplit:
-        amnt = maxsplit + 1 if maxsplit < prealloc else prealloc
-    output = {capacity = amnt}
-    var str_byte_len = src_str.byte_length()
-    var lhs = 0
-    var rhs: Int
-    var items = 0
-    var ptr = src_str.unsafe_ptr()
-
-    comptime PointerType = type_of(ptr)
-
-    @inline(.nodebug)
-    def _build_slice(p: PointerType, start: Int, end: Int) -> S:
-        return S(
-            unsafe_from_utf8=Span(
-                unsafe_ptr=p.unsafe_offset(start), length=end - start
-            )
-        )
-
-    while lhs <= str_byte_len:
-        # Python adds all "whitespace chars" as one separator
-        # if no separator was specified
-        for s in _build_slice(ptr, lhs, str_byte_len).codepoint_slices():
-            if not s.is_ascii_whitespace[single_character=True]():
-                break
-            lhs += s.byte_length()
-        # if it went until the end of the String, then it should be sliced
-        # until the start of the whitespace which was already appended
-        if lhs == str_byte_len:
-            break
-        rhs = lhs + _utf8_first_byte_sequence_length(ptr.unsafe_offset(lhs)[])
-        for s in _build_slice(ptr, rhs, str_byte_len).codepoint_slices():
-            if s.is_ascii_whitespace[single_character=True]():
-                break
-            rhs += s.byte_length()
-
-        comptime if has_maxsplit:
-            rhs += splat(items == maxsplit) & (str_byte_len - rhs)
-            items += 1
-
-        output.append(
-            S(
-                unsafe_from_utf8=Span(
-                    unsafe_ptr=ptr.unsafe_offset(lhs), length=rhs - lhs
-                )
-            )
-        )
-        lhs = rhs

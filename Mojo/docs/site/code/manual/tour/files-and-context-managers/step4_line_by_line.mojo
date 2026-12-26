@@ -21,7 +21,7 @@ def main() raises:
     with open(path, "r") as file:
         var text = file.read()
         for line in text.splitlines():
-            var fields = line.split(" ")
+            var fields = List(line.split(" "))
             print(t"{fields[0]} scored {Int(fields[1])}")
 
 

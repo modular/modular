@@ -15,6 +15,7 @@ operations."""
 
 from std.collections.string._utf8 import (
     _utf8_first_byte_sequence_length,
+    _is_newline_char_utf8,
     _is_utf8_continuation_byte,
 )
 from std.collections.string._grapheme_break import (
@@ -871,6 +872,275 @@ struct GraphemeIndicesIter[origin: ImmOrigin](
         var offset = self._byte_offset
         self._byte_offset += g.byte_length()
         return (offset, g)
+
+
+struct SplitIter[origin: ImmOrigin, separator_origin: ImmOrigin](
+    Copyable, Iterable, IterableOwned, Iterator
+):
+    """Iterator over the pieces of a string between occurrences of a separator,
+    constructed by `StringSpan.split()`.
+
+    Parameters:
+        origin: The origin of the string being split.
+        separator_origin: The origin of the separator.
+    """
+
+    comptime IteratorType[
+        iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
+    ]: Iterator = Self
+    """The iterator type for this split iterator.
+
+    Parameters:
+        iterable_mut: Whether the iterable is mutable.
+        iterable_origin: The origin of the iterable.
+    """
+
+    comptime IteratorOwnedType: Iterator = Self
+    """The iterator type when the iterator is consumed by value."""
+
+    comptime Element = StringSpan[Self.origin]
+    """The element type yielded by iteration."""
+
+    var _rest: StringSpan[Self.origin]
+    var _sep: StringSpan[Self.separator_origin]
+    # An empty separator matches before the first codepoint, but only once.
+    var _at_start: Bool
+    # An empty `_rest` can still be a final piece, so it can't mark the end.
+    var _done: Bool
+
+    @doc_hidden
+    def __init__(
+        out self,
+        str_slice: StringSpan[Self.origin],
+        sep: StringSpan[Self.separator_origin],
+    ):
+        self._rest = str_slice
+        self._sep = sep
+        self._at_start = True
+        self._done = False
+
+    @doc_hidden
+    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
+        return self.copy()
+
+    @doc_hidden
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        return self^
+
+    def __next__(mut self) raises StopIteration -> StringSpan[Self.origin]:
+        """Gets the next piece of the string.
+
+        Returns:
+            The text up to the next separator, or the rest of the string if no
+            separator is left.
+
+        Raises:
+            `StopIteration` if the iterator has been exhausted.
+        """
+        if self._done:
+            raise StopIteration()
+
+        if case .some(end) = self._find_separator():
+            self._at_start = False
+            var piece = _unsafe_byte_range(self._rest, 0, end)
+            self._rest = _unsafe_byte_range(
+                self._rest,
+                end + self._sep.byte_length(),
+                self._rest.byte_length(),
+            )
+            return piece
+
+        self._done = True
+        return self._rest
+
+    def bounds(self) -> Tuple[Int, Optional[Int]]:
+        """Returns bounds `[lower, upper]` for the remaining iterator length.
+
+        Returns:
+            A lower bound of one piece until the iterator is exhausted, and no
+            upper bound.
+        """
+        return (Int(not self._done), None)
+
+    @inline(.always)
+    def _find_separator(self) -> Optional[Int]:
+        if self._sep.byte_length() != 0:
+            return self._rest.find(self._sep)
+        if self._at_start:
+            return 0
+        if self._rest.byte_length() == 0:
+            return None
+        return _utf8_first_byte_sequence_length(self._rest.unsafe_ptr()[])
+
+
+struct WhitespaceSplitIter[origin: ImmOrigin](
+    Copyable, Iterable, IterableOwned, Iterator
+):
+    """Iterator over the pieces of a string between runs of whitespace,
+    constructed by `StringSpan.split()` when it has no separator.
+
+    Parameters:
+        origin: The origin of the string being split.
+    """
+
+    comptime IteratorType[
+        iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
+    ]: Iterator = Self
+    """The iterator type for this split iterator.
+
+    Parameters:
+        iterable_mut: Whether the iterable is mutable.
+        iterable_origin: The origin of the iterable.
+    """
+
+    comptime IteratorOwnedType: Iterator = Self
+    """The iterator type when the iterator is consumed by value."""
+
+    comptime Element = StringSpan[Self.origin]
+    """The element type yielded by iteration."""
+
+    var _rest: StringSpan[Self.origin]
+
+    @doc_hidden
+    def __init__(out self, str_slice: StringSpan[Self.origin]):
+        self._rest = str_slice
+
+    @doc_hidden
+    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
+        return self.copy()
+
+    @doc_hidden
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        return self^
+
+    def __next__(mut self) raises StopIteration -> StringSpan[Self.origin]:
+        """Gets the next piece of the string.
+
+        Returns:
+            The text up to the next whitespace or the end of the string.
+
+        Raises:
+            `StopIteration` if only whitespace remains.
+        """
+        var length = self._rest.byte_length()
+        var start = 0
+        for s in self._rest.codepoint_slices():
+            if not s.is_ascii_whitespace[single_character=True]():
+                break
+            start += s.byte_length()
+        if start == length:
+            self._rest = _unsafe_byte_range(self._rest, length, length)
+            raise StopIteration()
+
+        var end = start
+        for s in _unsafe_byte_range(
+            self._rest, start, length
+        ).codepoint_slices():
+            if s.is_ascii_whitespace[single_character=True]():
+                break
+            end += s.byte_length()
+
+        var piece = _unsafe_byte_range(self._rest, start, end)
+        self._rest = _unsafe_byte_range(self._rest, end, length)
+        return piece
+
+
+struct SplitLinesIter[origin: ImmOrigin, keep_line_ending: Bool = False](
+    Copyable, Iterable, IterableOwned, Iterator
+):
+    """Iterator over the lines of a string, constructed by
+    `StringSpan.split_lines()`.
+
+    Parameters:
+        origin: The origin of the string being split.
+        keep_line_ending: Whether each line includes its line break.
+    """
+
+    comptime IteratorType[
+        iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
+    ]: Iterator = Self
+    """The iterator type for this line iterator.
+
+    Parameters:
+        iterable_mut: Whether the iterable is mutable.
+        iterable_origin: The origin of the iterable.
+    """
+
+    comptime IteratorOwnedType: Iterator = Self
+    """The iterator type when the iterator is consumed by value."""
+
+    comptime Element = StringSpan[Self.origin]
+    """The element type yielded by iteration."""
+
+    var _rest: StringSpan[Self.origin]
+
+    @doc_hidden
+    def __init__(out self, str_slice: StringSpan[Self.origin]):
+        self._rest = str_slice
+
+    @doc_hidden
+    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
+        return self.copy()
+
+    @doc_hidden
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        return self^
+
+    def __next__(mut self) raises StopIteration -> StringSpan[Self.origin]:
+        """Gets the next line of the string.
+
+        Returns:
+            The text up to the next line break, or the rest of the string if no
+            line break is left.
+
+        Raises:
+            `StopIteration` if the iterator has been exhausted.
+        """
+        # highly performance sensitive code, benchmark before touching
+        var length = self._rest.byte_length()
+        if length == 0:
+            raise StopIteration()
+
+        var ptr = self._rest.unsafe_ptr()
+        var line_end: Int
+        var next_start = 0
+        while next_start < length:
+            line_end = next_start
+            var b0 = ptr.unsafe_offset(line_end)[]
+            var char_len = _utf8_first_byte_sequence_length(b0)
+            assert (
+                line_end + char_len <= length
+            ), "corrupted sequence causing unsafe memory access"
+            next_start += char_len
+            if _is_newline_char_utf8(ptr, line_end, b0, char_len):
+                if (
+                    b0 == Byte(ord("\r"))
+                    and next_start < length
+                    and ptr.unsafe_offset(next_start)[] == Byte(ord("\n"))
+                ):
+                    next_start += 1
+                break
+        else:
+            line_end = length
+
+        var line = _unsafe_byte_range(
+            self._rest, 0, next_start if Self.keep_line_ending else line_end
+        )
+        self._rest = _unsafe_byte_range(self._rest, next_start, length)
+        return line
+
+
+@inline(.always)
+def _unsafe_byte_range(
+    s: StringSpan, start: Int, end: Int
+) -> StringSpan[s.origin]:
+    # SAFETY: Callers pass codepoint boundaries inside `s`, so the result is in
+    #   bounds and valid UTF-8.
+    return StringSpan[s.origin](
+        unsafe_from_utf8=Span[Byte, s.origin](
+            unsafe_ptr=s.unsafe_ptr().unsafe_offset(start), length=end - start
+        )
+    )
 
 
 struct BytesIter[origin: ImmOrigin](

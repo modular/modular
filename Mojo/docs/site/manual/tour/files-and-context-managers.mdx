@@ -161,7 +161,7 @@ def main() raises:
     with open(path, "r") as file:
         var text = file.read()
         for line in text.splitlines():
-            var fields = line.split(" ")
+            var fields = List(line.split(" "))
             print(t"{fields[0]} scored {Int(fields[1])}")
 ```
 
@@ -177,7 +177,7 @@ Grace scored 92
 - [`splitlines()`](/docs/std/collections/string/string/String/#splitlines)
   splits a string into a collection of lines, dropping each line ending.
 - [`split(" ")`](/docs/std/collections/string/string/String/#split) splits a
-  line into a collection of fields.
+  line into fields. `List(...)` collects them so that you can index them.
 - `Int(fields[1])` parses a field value as an integer.
 
 :::
@@ -355,7 +355,7 @@ from std.pathlib import Path
 def main() raises:
     var path = Path("scores.txt")
     path.write_text("Ada 95\nGrace 92\n")
-    var lines = path.read_text().split("\n")
+    var lines = List(path.read_text().split("\n"))
     print(t"scores: {len(lines)}")
 ```
 
@@ -366,7 +366,7 @@ def main() raises:
 scores: 3
 ```
 
-The file ends with a newline, so `split("\n")` returns an empty third element.
+The file ends with a newline, so `split("\n")` yields an empty third element.
 `splitlines()` instead returns just the two lines.
 
 </details>

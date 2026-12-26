@@ -315,7 +315,7 @@ def _test_atan2_reference[
     var xs = List[Scalar[dtype]]()
     var expected = List[Scalar[dtype]]()
     for line in table.splitlines():
-        var cols = line.split()
+        var cols = List(line.split())
         if len(cols) != 3:
             continue
         ys.append(bitcast[dtype, 1](Scalar[utype](_parse_hex(cols[0]))))

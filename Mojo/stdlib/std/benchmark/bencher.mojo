@@ -664,7 +664,7 @@ struct Bench(Writable):
         if case .some(out_file) = self.config.out_file:
             var stem = String(out_file)
             var current_suffix = String("")
-            var split = stem.split(".")
+            var split = List(stem.split("."))
             if len(split) > 1:
                 current_suffix = String(split[len(split) - 1])
                 var new_stem = String(".".join(split[: len(split) - 1]))

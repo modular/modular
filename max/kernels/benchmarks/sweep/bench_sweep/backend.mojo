@@ -135,7 +135,7 @@ def _visible_index(ctx: DeviceContext, env: StaticString) raises -> String:
     var visible = getenv(String(env), "")
     if visible.byte_length() == 0:
         return String(ordinal)
-    var entries = visible.split(",")
+    var entries = List(visible.split(","))
     if ordinal >= len(entries):
         raise Error(env, "=", visible, " has no entry ", ordinal)
     return String(entries[ordinal].strip())

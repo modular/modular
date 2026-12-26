@@ -13,13 +13,13 @@
 
 # RUN: not %mojo %s 2>&1 | FileCheck %s
 
-# The `List[StringSpan]` returned by `String.split` carries interior origins, so
+# The `StringSpan`s yielded by `String.split` carry interior origins, so
 # its elements are invalidated when the source string is mutated.
 
 
 def main():
     var s = String("alpha,beta,gamma")
-    var parts = s.split(",")
+    var parts = List(s.split(","))
     s += "some more text to force a reallocation"
     # CHECK: use of invalidated interior reference 's["bytes"]'
     print(parts[0])

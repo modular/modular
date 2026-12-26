@@ -186,10 +186,10 @@ def _header_symbols() raises -> Set[String]:
                     t"{path}: put M_DRIVER_API_EXPORT on its own line: {line}"
                 )
             elif exported:
-                declarator += String(" ", line.split("(")[0])
+                declarator += String(" ", List(line.split("("))[0])
                 if "(" not in line:
                     continue
-                var words = declarator.split()
+                var words = List(declarator.split())
                 var name = words[len(words) - 1]
                 if not name.startswith("M_driver_"):
                     raise Error(t"{path}: cannot parse export {declarator}")
@@ -204,7 +204,7 @@ def test_headers_match_manifest() raises:
     var manifest = _manifest_entries()
     var listed = Set[String]()
     for entry in manifest:
-        var symbol = entry.split(": ")[1]
+        var symbol = List(entry.split(": "))[1]
         if symbol.startswith("M_driver_"):
             listed.add(String(symbol))
     var declared = _header_symbols()
@@ -251,7 +251,7 @@ def _header_version(name: StringSpan) raises -> UInt32:
         for raw_line in text.splitlines():
             var line = raw_line.strip()
             if line.startswith("static") and declaration in line:
-                var value = line.split(" = ")[1].removesuffix(";")
+                var value = List(line.split(" = "))[1].removesuffix(";")
                 return UInt32(atol(value.removesuffix("u")))
     raise Error(t"no HAL header defines {name}")
 

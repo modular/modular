@@ -14,7 +14,7 @@
 
 def main():
     var line = "hello, world"
-    var span: StringSpan = line.split(",")[0]
+    var span: StringSpan = List(line.split(","))[0]
     var word = String(span)
     line = "goodbye"  # The origin for `slice` is now invalidated
     print(word)

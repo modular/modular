@@ -69,8 +69,10 @@ def parse_required_groups(
         var entry = raw_entry.strip()
         if not entry:
             continue
-        var parts = entry.split(":", maxsplit=1)
-        if len(parts) != 2 or not parts[0].strip():
+        # A missing colon leaves an empty plugin name, which is also invalid.
+        var colon = entry.find(":").or_else(0)
+        var plugin_name = entry[byte=:colon].strip()
+        if not plugin_name:
             raise HALError(
                 STATUS_INVALID_ARG,
                 message=String(
@@ -78,7 +80,7 @@ def parse_required_groups(
                     t" 'plugin:group,group'"
                 ),
             )
-        var name = String(parts[0].strip()).lower()
+        var name = String(plugin_name).lower()
         if name not in known:
             raise HALError(
                 STATUS_INVALID_ARG,
@@ -90,7 +92,7 @@ def parse_required_groups(
             )
         if name != wanted:
             continue
-        for group in parts[1].split(","):
+        for group in entry[byte = colon + 1 :].split(","):
             if group.strip():
                 groups.append(String(group.strip()))
     return groups^

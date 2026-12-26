@@ -12,7 +12,6 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.collections.string._utf8 import _is_valid_utf8
-from std.collections.string.string_span import _split
 from std.os import abort
 from std.pathlib import _dir_of_current_file
 from std.random import seed
@@ -100,9 +99,7 @@ def bench_string_split(mut b: Bencher, input: BenchInput) raises:
 
     @inline(.always)
     def call_fn() {imm}:
-        var res = _split[has_maxsplit=False](
-            black_box(items), black_box(input.old), black_box(-1)
-        )
+        var res = List(black_box(items).split(black_box(input.old)))
         keep(res)
 
     b.iter(call_fn)
@@ -115,9 +112,7 @@ def bench_string_split_none(mut b: Bencher, input: BenchInput) raises:
 
     @inline(.always)
     def call_fn() {imm}:
-        var res = _split[has_maxsplit=False](
-            black_box(items), None, black_box(-1)
-        )
+        var res = List(black_box(items).split())
         keep(res)
 
     b.iter(call_fn)

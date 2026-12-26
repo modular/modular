@@ -59,7 +59,9 @@ def _manifest_entries() raises -> Set[String]:
         for macro in ["M_DRIVER_HAL_GROUP(", "M_DRIVER_HAL_SYMBOL("]:
             if not line.startswith(macro):
                 continue
-            var args = line.removeprefix(macro).removesuffix(")").split(",")
+            var args = List(
+                line.removeprefix(macro).removesuffix(")").split(",")
+            )
             var group = args[0].strip()
             var value = args[1].strip()
             if macro == "M_DRIVER_HAL_GROUP(":

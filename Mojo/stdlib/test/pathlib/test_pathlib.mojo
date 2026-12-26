@@ -224,21 +224,21 @@ def test_name() raises:
 
 def test_parts() raises:
     var path_to_file = Path("/path/to/file")
-    assert_equal(path_to_file.parts(), path_to_file.path.split("/"))
+    assert_equal(path_to_file.parts(), List(path_to_file.path.split("/")))
 
     var rel_path = Path("path/to/file")
-    assert_equal(rel_path.parts(), rel_path.path.split("/"))
+    assert_equal(rel_path.parts(), List(rel_path.path.split("/")))
 
     var path_no_slash = Path("path")
-    assert_equal(path_no_slash.parts(), path_no_slash.path.split("/"))
+    assert_equal(path_no_slash.parts(), List(path_no_slash.path.split("/")))
 
     var path_with_tail_slash = Path("path/")
     assert_equal(
-        path_with_tail_slash.parts(), path_with_tail_slash.path.split("/")
+        path_with_tail_slash.parts(), List(path_with_tail_slash.path.split("/"))
     )
 
     var root_path = Path("/")
-    assert_equal(root_path.parts(), root_path.path.split("/"))
+    assert_equal(root_path.parts(), List(root_path.path.split("/")))
 
 
 def test_path_comparable() raises:

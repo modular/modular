@@ -664,4 +664,4 @@ struct Path(
             assert_true(p == q)
         ```
         """
-        return self.path.split(dir_separator)
+        return List(self.path.split(dir_separator))

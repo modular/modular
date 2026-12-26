@@ -214,7 +214,7 @@ def test_arithmetic_with_subscript() raises:
 def test_string_method_with_args() raises:
     var text = String("hello-world-test")
     assert_equal(
-        String(t"Split count: {len(text.split('-'))}"), "Split count: 3"
+        String(t"Split count: {text.split('-').count()}"), "Split count: 3"
     )
 
 

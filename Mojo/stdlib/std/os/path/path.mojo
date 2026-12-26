@@ -116,10 +116,11 @@ def expanduser[PathLike: stdPathLike, //](path: PathLike) raises -> String:
     var userhome = _user_home_path(fspath)
     if not userhome:
         return fspath
-    var path_split = fspath.split(sep, 1)
     # If there is a properly formatted separator, return expanded fspath.
-    if len(path_split) == 2:
-        return join(userhome, String(path_split[1]))
+    if case .some(sep_start) = fspath.find(sep):
+        return join(
+            userhome, String(fspath[byte = sep_start + sep.byte_length() :])
+        )
     # Path was a single `~` character, return home path
     return userhome
 
@@ -727,7 +728,7 @@ def normpath[PathLike: stdPathLike, //](path: PathLike) -> String:
 
     var _, root, tail = splitroot(path_str)
 
-    var comps = tail.split(sep)
+    var comps = List(tail.split(sep))
     var new_comps = type_of(comps)()
     for comp in comps:
         if not comp or comp == dot:

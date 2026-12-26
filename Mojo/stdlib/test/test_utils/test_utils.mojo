@@ -14,6 +14,7 @@
 
 from std.memory import MaybeUninit
 from std.python import ConvertibleToPython, PythonObject
+from std.reflection import call_location
 from std.testing import assert_equal, assert_true
 from std.utils._nicheable import NicheIndex, UnsafeNicheable
 
@@ -59,6 +60,44 @@ def check_write_to(
     else:
         value.write_to(string)
     assert_true(contains in string)
+
+
+@inline(.always)
+def assert_iterator_equal[
+    I: Iterator
+](var actual: I, expected: List[StaticString]) raises:
+    """Asserts that a string iterator yields exactly the expected strings.
+
+    Parameters:
+        I: The type of the iterator.
+
+    Args:
+        actual: The iterator to consume.
+        expected: The strings it should yield, in order.
+
+    Raises:
+        Error: if an element differs or the iterator's length is wrong.
+    """
+    comptime assert conforms_to(I.Element, Writable)
+    comptime assert conforms_to(I.Element, Deinitable)
+    var loc = call_location()
+    for i in range(len(expected)):
+        var item: String
+        try:
+            var element = actual.__next__()
+            item = String(element)
+        except StopIteration:
+            raise Error(
+                t"At {loc}: iterator yielded {i} elements, expected"
+                t" {len(expected)}"
+            )
+        assert_equal(
+            item,
+            String(expected[i]),
+            String(t"at index {i}"),
+            location=loc,
+        )
+    assert_equal(actual^.count(), 0, "extra elements", location=loc)
 
 
 def check_convertible_to_python(
