@@ -78,6 +78,64 @@ from max.gpu.host.info import default_accelerator
 from max.gpu.host.launch_config import GridBlockExecutionConfig
 
 
+@inline(.always)
+def _make_launch_config[
+    ExecutionConfigType: Defaultable & Deinitable & Movable
+](
+    *,
+    grid_dim: Dim,
+    block_dim: Dim,
+    cluster_dim: Optional[Dim],
+    shared_mem_bytes: OptionalReg[Int],
+    var attributes: List[LaunchAttribute],
+    constant_memory: List[ConstantMemoryMapping],
+) raises -> ExecutionConfigType:
+    """Construct the plugin's config from loose launch arguments."""
+    # `constant_memory` mappings DO change semantics and are not yet
+    # plumbed through, so refuse them rather than silently dropping them.
+    if constant_memory:
+        raise Error(
+            "HAL DeviceContext.enqueue_function does not support"
+            " `constant_memory` mappings."
+        )
+    debug_assert(
+        shared_mem_bytes.or_else(0) >= 0,
+        "shared_mem_bytes must be non-negative",
+    )
+    # The config has a cluster field and an attribute list only if the
+    # plugin's own config type does. A launch for a plugin without them
+    # then compiles, and raises only if the caller set one.
+    var config = GPUExecutionConfiguration[
+        has_cluster_dim=conforms_to(
+            ExecutionConfigType, ClusterExecutionConfig
+        ),
+        has_launch_attributes=conforms_to(
+            ExecutionConfigType,
+            LaunchAttributeHolderExecutionConfig,
+        ),
+    ](grid_dim=grid_dim, block_dim=block_dim)
+    config.set_near_compute_scratchpad_usage(shared_mem_bytes.or_else(0))
+    comptime if config.has_cluster_dim:
+        if case .some(cluster_dim) = cluster_dim:
+            config.set_cluster_dim(cluster_dim)
+    else:
+        if cluster_dim:
+            raise HALError(
+                STATUS_UNSUPPORTED,
+                message="this target doesn't take cluster dims",
+            )
+    comptime if config.has_launch_attributes:
+        config.set_launch_attributes(attributes^)
+    else:
+        if attributes:
+            raise HALError(
+                STATUS_UNSUPPORTED,
+                message="this target doesn't take launch attributes",
+            )
+
+    return config.normalize_to[ExecutionConfigType]()
+
+
 @fieldwise_init
 struct _DeviceFunctionInner[target: CompilationTarget](Movable):
     """Wrapper around a HAL-loaded `FunctionHandle`.
@@ -339,16 +397,21 @@ struct DeviceFunction[
                 location=location,
             )
         else:
-            self._call_with_pack_checked_hal(
-                ctx._hal_stream()[],
-                *args,
-                host_args=host_args,
+            var config = _make_launch_config[
+                Self._MaxPlugin.ExecutionConfigType
+            ](
                 grid_dim=grid_dim,
                 block_dim=block_dim,
                 cluster_dim=cluster_dim,
                 shared_mem_bytes=shared_mem_bytes,
                 attributes=attributes^,
-                constant_memory=constant_memory^,
+                constant_memory=constant_memory,
+            )
+            self._call_with_pack_checked_hal(
+                ctx._hal_stream()[],
+                *args,
+                host_args=host_args,
+                execution_config=config,
                 location=location,
             )
 
@@ -406,16 +469,21 @@ struct DeviceFunction[
                 location=location,
             )
         else:
-            self._call_with_pack_checked_hal(
-                stream._hal_stream()[],
-                *args,
-                host_args=host_args,
+            var config = _make_launch_config[
+                Self._MaxPlugin.ExecutionConfigType
+            ](
                 grid_dim=grid_dim,
                 block_dim=block_dim,
                 cluster_dim=cluster_dim,
                 shared_mem_bytes=shared_mem_bytes,
                 attributes=attributes^,
-                constant_memory=constant_memory^,
+                constant_memory=constant_memory,
+            )
+            self._call_with_pack_checked_hal(
+                stream._hal_stream()[],
+                *args,
+                host_args=host_args,
+                execution_config=config,
                 location=location,
             )
 
@@ -430,12 +498,7 @@ struct DeviceFunction[
         mut stream: Stream[Self.target],
         *args: *Ts,
         host_args: Tuple[*HostArgs] = (),
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: Optional[Dim] = None,
-        shared_mem_bytes: OptionalReg[Int] = None,
-        var attributes: List[LaunchAttribute] = [],
-        var constant_memory: List[ConstantMemoryMapping] = [],
+        execution_config: Self._MaxPlugin.ExecutionConfigType,
         location: Optional[SourceLocation] = None,
     ) raises where not use_legacy_backend():
         """Encodes `args`, passes `host_args` by host layout, and launches.
@@ -444,68 +507,18 @@ struct DeviceFunction[
             stream: The stream to launch on.
             args: The device arguments.
             host_args: The host-only arguments.
-            grid_dim: The grid dimensions.
-            block_dim: The block dimensions.
-            cluster_dim: The cluster dimensions.
-            shared_mem_bytes: The dynamic shared memory in bytes.
-            attributes: The launch attributes.
-            constant_memory: The constant memory mappings.
+            execution_config: The launch configuration.
             location: The source location of the call.
 
         Raises:
             If the launch fails.
         """
-        # `constant_memory` mappings DO change semantics and are not yet
-        # plumbed through, so refuse them rather than silently dropping them.
-        if constant_memory:
-            raise Error(
-                "HAL DeviceContext.enqueue_function does not support"
-                " `constant_memory` mappings."
-            )
-        debug_assert(
-            shared_mem_bytes.or_else(0) >= 0,
-            "shared_mem_bytes must be non-negative",
-        )
-        # The config has a cluster field and an attribute list only if the
-        # plugin's own config type does. A launch for a plugin without them
-        # then compiles, and raises only if the caller set one.
-        var config = GPUExecutionConfiguration[
-            has_cluster_dim=conforms_to(
-                Self._MaxPlugin.ExecutionConfigType, ClusterExecutionConfig
-            ),
-            has_launch_attributes=conforms_to(
-                Self._MaxPlugin.ExecutionConfigType,
-                LaunchAttributeHolderExecutionConfig,
-            ),
-        ](grid_dim=grid_dim, block_dim=block_dim)
-        config.set_near_compute_scratchpad_usage(shared_mem_bytes.or_else(0))
-        comptime if config.has_cluster_dim:
-            if case .some(cluster_dim) = cluster_dim:
-                config.set_cluster_dim(cluster_dim)
-        else:
-            if cluster_dim:
-                raise HALError(
-                    STATUS_UNSUPPORTED,
-                    message="this target doesn't take cluster dims",
-                )
-        comptime if config.has_launch_attributes:
-            config.set_launch_attributes(attributes^)
-        else:
-            if attributes:
-                raise HALError(
-                    STATUS_UNSUPPORTED,
-                    message="this target doesn't take launch attributes",
-                )
-
         comptime for idx in range(HostArgs.length):
             Self._check_trailing_host[HostArgs[idx], Ts.length + idx]()
 
-        var normalized = config.normalize_to[
-            Self._MaxPlugin.ExecutionConfigType
-        ]()
         self._do_call_with_pack_checked[*Ts](
             stream,
-            normalized,
+            execution_config,
             *args,
             host_args=host_args,
             location=location,

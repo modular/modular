@@ -74,6 +74,7 @@ from max.gpu.host.launch_config import (
 from max._driver.max_license.device_context_dispatch.device_function import (
     DeviceExternalFunction,
     DeviceFunction,
+    _make_launch_config,
 )
 from ._hal_launch import (
     _hal_enqueue_external,
@@ -496,15 +497,18 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             )
             return
 
-        f._call_with_pack_checked_hal(
-            self._impl._stream[],
-            *args,
+        var config = _make_launch_config[f._MaxPlugin.ExecutionConfigType](
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
-            constant_memory=constant_memory^,
+            constant_memory=constant_memory,
+        )
+        f._call_with_pack_checked_hal(
+            self._impl._stream[],
+            *args,
+            execution_config=config,
             location=call_location(),
         )
 
