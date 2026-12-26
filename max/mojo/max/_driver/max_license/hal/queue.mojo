@@ -18,13 +18,13 @@ from .plugin import (
     FunctionHandle,
     ContextHandle,
 )
-from .plugins import M_driver_dim, M_driver_queue_execute_config_gpu
+from .plugins import M_driver_queue_execute_config_gpu
 from max._plugin import MaxPluginForTarget
 from .buffer import Buffer, BufferView
 from .context import Context
 from .memory import _enqueue_copy
 from .event import Event, EventFlags, EVENT_FLAG_NONE, Waitable, _EventInner
-from .status import STATUS_INVALID_ARG, STATUS_UNSUPPORTED, HALError
+from .status import HALError
 from std.collections import Array, OptionalReg
 from std.memory import (
     ArcPointer,
@@ -33,17 +33,15 @@ from std.memory import (
 )
 from std.reflection import SourceLocation, call_location, reflect
 from max.gpu.host import (
-    Dim,
     ExecutionConfig,
 )
 from max.gpu.host import LaunchAttribute
-from max.gpu.host.nvidia.launch_config import (
-    _CLUSTER_DIM_ATTRIBUTE_ERROR,
-    _holds_cluster_dim_attribute,
-)
 from max.gpu.host._dump import _dump_launch
 from max.gpu.host._launch_args import DeviceFunctionWrapper
 from .execution_config.gpu_execution_config import GPUExecutionConfiguration
+from max._driver.max_license.device_context_dispatch.device_function import (
+    _convert_to_driver_config,
+)
 from .kernel_args import _is_kernel_arg, UntypedKernelArgsSpan
 
 
@@ -341,54 +339,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         Totally ordered with respect to other operations within this queue
         if backed by a stream.
         """
-        var grid_dim = execution_config.get_grid_dim()
-        var block_dim = execution_config.get_block_dim()
-
         var attributes = List[LaunchAttribute]()
-        comptime if execution_config.has_launch_attributes:
-            attributes.extend(execution_config.get_launch_attributes())
-        var cluster_dim = Optional[Dim]()
-        comptime if execution_config.has_cluster_dim:
-            var config_cluster_dim = execution_config.get_cluster_dim()
-            if (
-                config_cluster_dim.x() != 1
-                or config_cluster_dim.y() != 1
-                or config_cluster_dim.z() != 1
-            ):
-                # The driver takes a cluster as a launch attribute, so the
-                # config's own attributes must not already hold one.
-                if _holds_cluster_dim_attribute(attributes):
-                    raise HALError(
-                        STATUS_INVALID_ARG,
-                        message=String(_CLUSTER_DIM_ATTRIBUTE_ERROR),
-                    )
-                cluster_dim = Optional(config_cluster_dim)
-        comptime if execution_config.has_constant_memory:
-            # The legacy backend copies these mappings before a launch, and the
-            # HAL does not yet. The check is at run time so that the same user
-            # code compiles on both backends, which we need to unify them.
-            if len(execution_config.constant_memory) != 0:
-                raise HALError(
-                    STATUS_UNSUPPORTED,
-                    message=String(
-                        "the HAL backend does not support constant memory"
-                        " mappings"
-                    ),
-                )
-
-        var shared_mem_bytes = UInt32(0)
-        comptime if execution_config.has_shared_memory:
-            shared_mem_bytes = UInt32(
-                execution_config.get_near_compute_scratchpad_usage()
-            )
-
-        var gpu_config = M_driver_queue_execute_config_gpu(
-            grid=M_driver_dim(unchecked=grid_dim),
-            block=M_driver_dim(unchecked=block_dim),
-            shared_mem_bytes=shared_mem_bytes,
-            attributes_list=attributes,
-            cluster_dim=cluster_dim,
-        )
+        var gpu_config = _convert_to_driver_config(execution_config, attributes)
         self._raw[].execute_function(self._handle, func, gpu_config, args)
 
     # Direction-specific transports. Callable directly for fine-grained

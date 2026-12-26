@@ -79,12 +79,10 @@ from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from max._driver.max_license.device_context_dispatch.device_function import (
     DeviceExternalFunction,
     DeviceFunction,
+    _make_driver_config,
     _make_launch_config,
 )
-from ._hal_launch import (
-    _check_grid_block_dims,
-    _hal_enqueue_external,
-)
+from ._hal_launch import _check_grid_block_dims
 from max._driver.max_license.device_context_dispatch.device_context import (
     DeviceContext,
     _HALDeviceContext,
@@ -650,17 +648,24 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         comptime assert (
             not use_legacy_backend()
         ), "external functions can only be enqueued on a HAL DeviceStream"
-        _hal_enqueue_external["DeviceStream.enqueue_function"](
-            self._impl._stream[],
-            f,
-            *args,
+        var config = _make_driver_config["DeviceStream.enqueue_function"](
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
-            attributes=attributes^,
-            constant_memory=constant_memory^,
+            attributes=attributes,
+            constant_memory=constant_memory,
             location=location.or_else(call_location()),
+        )
+        var dense_args = DenseArgs(*args)
+        self._impl._stream[].execute_raw_grid_block(
+            f._impl._inner[]._func_handle,
+            config=config,
+            args=UntypedKernelArgsSpan(
+                dense_args.addrs.unsafe_ptr(),
+                dense_args.sizes.unsafe_ptr(),
+                UInt32(Ts.length),
+            ),
         )
 
     @inline(.always)

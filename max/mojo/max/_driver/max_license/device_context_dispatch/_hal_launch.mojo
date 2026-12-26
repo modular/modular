@@ -10,35 +10,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""The HAL launch of external functions, shared by `DeviceContext` and
-`DeviceStream`.
+"""The dim check for HAL launches of external functions.
 
 An external launch goes to the stream directly, never to the plugin's
-`enqueue`, so its dims are checked here.
+`enqueue`, so the launch path itself must check its dims.
 """
 
-from std.collections.optional import OptionalReg
 from std.reflection import SourceLocation
-from std.sys import CompilationTarget
 
-from max._driver.max_license.device_context_dispatch.device_function import (
-    DeviceExternalFunction,
-)
-from max._driver.max_license.device_context_dispatch.device_context import (
-    use_legacy_backend,
-)
-from max._driver.max_license.hal import Stream
-from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
-from max._driver.max_license.hal.plugins import (
-    M_driver_dim,
-    M_driver_queue_execute_config_gpu,
-)
 from max.gpu.host._driver_common import _check_dim_in_range
-from max.gpu.host._launch_args import DenseArgs
-from max.gpu.host._legacy.constant_memory_mapping import ConstantMemoryMapping
 from max.gpu.host._legacy.dim import Dim
-from max.gpu.host._legacy.launch_attribute import LaunchAttribute
-from max.gpu.host.info import default_accelerator
 
 
 @inline(.always)
@@ -47,66 +28,3 @@ def _check_grid_block_dims[
 ](grid_dim: Dim, block_dim: Dim, location: SourceLocation) raises:
     _check_dim_in_range[func_name, "grid_dim"](grid_dim, location=location)
     _check_dim_in_range[func_name, "block_dim"](block_dim, location=location)
-
-
-@inline(.always)
-def _hal_enqueue_external[
-    target: CompilationTarget,
-    //,
-    func_name: StringLiteral,
-    *Ts: AnyType,
-](
-    mut stream: Stream[target],
-    f: DeviceExternalFunction[target=target, ...],
-    *args: *Ts,
-    grid_dim: Dim,
-    block_dim: Dim,
-    cluster_dim: Optional[Dim],
-    shared_mem_bytes: OptionalReg[Int],
-    var attributes: List[LaunchAttribute],
-    var constant_memory: List[ConstantMemoryMapping],
-    location: SourceLocation,
-) raises where not use_legacy_backend():
-    """Launches an external function with grid/block dims on `stream`.
-
-    An external launch goes to the stream directly, never to the MAX plugin's
-    `enqueue`, so its dims are always checked.
-    """
-    var grid = M_driver_dim.checked[func_name, "grid_dim"](
-        grid_dim, location=location
-    )
-    var block = M_driver_dim.checked[func_name, "block_dim"](
-        block_dim, location=location
-    )
-
-    # Launch `attributes` (e.g. PDL / programmatic stream serialization,
-    # cluster dimensions) are forwarded to the plugin via the attribute
-    # array assembled below. `constant_memory` mappings DO change
-    # semantics and are not yet plumbed through, so refuse them rather
-    # than silently dropping them.
-    if constant_memory:
-        raise Error(
-            "HAL DeviceContext.enqueue_function does not support"
-            " `constant_memory` mappings."
-        )
-
-    # Kernels that use `with PDL()` emit `griddepcontrol` instructions
-    # and require the launch to be configured with the matching attribute;
-    # dropping it faults the launch.
-    var config = M_driver_queue_execute_config_gpu(
-        grid=grid,
-        block=block,
-        shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-        attributes_list=attributes,
-        cluster_dim=cluster_dim,
-    )
-    var dense_args = DenseArgs(*args)
-    stream.execute_raw_grid_block(
-        f._impl._inner[]._func_handle,
-        config=config,
-        args=UntypedKernelArgsSpan(
-            dense_args.addrs.unsafe_ptr(),
-            dense_args.sizes.unsafe_ptr(),
-            UInt32(Ts.length),
-        ),
-    )
