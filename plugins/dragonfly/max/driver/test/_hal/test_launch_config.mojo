@@ -169,7 +169,7 @@ def _check_grid_block_refused(ctx: DeviceContext) raises:
         ctx.enqueue_function(
             func, buf, grid_dim=1, block_dim=1, shared_mem_bytes=64
         )
-    with assert_raises(contains="doesn't take launch attributes"):
+    with assert_raises(contains="doesn't take cluster dims"):
         ctx.enqueue_function(
             func, buf, grid_dim=1, block_dim=1, cluster_dim=Dim(2)
         )

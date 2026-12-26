@@ -15,7 +15,7 @@
 from std.sys.info import CompilationTarget
 from max._driver import Driver
 from max._driver.max_license.hal.queue import Queue
-from max._driver.max_license.hal.status import HALError, STATUS_UNSUPPORTED
+from max._driver.max_license.hal.status import HALError
 from max.gpu.host import Dim, GridBlockExecutionConfig, LaunchAttribute
 from max.gpu.host.nvidia import LaunchAttributeHolderExecutionConfig
 
@@ -34,18 +34,14 @@ struct AttributeConfig(
         comptime assert conforms_to(
             U, GridBlockExecutionConfig
         ), "the destination of `normalize_to` must take a grid and block"
+        comptime assert conforms_to(U, LaunchAttributeHolderExecutionConfig), (
+            "the destination launch configuration does not support launch"
+            " attributes"
+        )
         var canonical = U()
         canonical.set_grid_dim(Dim(1))
         canonical.set_block_dim(Dim(1))
-        comptime if conforms_to(U, LaunchAttributeHolderExecutionConfig):
-            canonical.set_launch_attributes(self.attributes.copy())
-        else:
-            if self.attributes:
-                raise HALError(
-                    STATUS_UNSUPPORTED,
-                    message="this target doesn't take launch attributes",
-                )
-
+        canonical.set_launch_attributes(self.attributes.copy())
         return canonical^
 
     def get_grid_dim(self) -> Dim:
@@ -72,7 +68,7 @@ def scale(x: Float32, result: MutPointer[Float32, MutUnsafeUntrackedOrigin]):
 def launch[target: CompilationTarget](queue: Queue[target]) raises:
     # The AMD launcher reads only grid/block fields, so it would drop the
     # attributes.
-    # CHECK: this target does not support launch attributes
+    # CHECK: the destination launch configuration does not support launch attributes
     queue.compile_and_execute[scale](
         Float32(1),
         MutPointer[Float32, MutUnsafeUntrackedOrigin](unsafe_from_address=8),

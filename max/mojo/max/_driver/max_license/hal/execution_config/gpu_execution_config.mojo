@@ -233,9 +233,10 @@ struct GPUExecutionConfiguration[
         cluster dimension, launch attributes and constant memory mappings this
         type holds.
 
-        `U` must have a grid and block. It can lack the other fields if this
-        configuration leaves them at their defaults: no shared memory, a 1x1x1
-        cluster, no attributes or mappings.
+        `U` must have a grid and block, and a field for each of the cluster
+        dimension, launch attributes and constant memory mappings that this
+        type declares. It can lack shared memory if this configuration asks for
+        none.
 
         Parameters:
             U: The type of the destination configuration.
@@ -244,8 +245,7 @@ struct GPUExecutionConfiguration[
             The destination configuration, filled in.
 
         Raises:
-            If a field has a non-default value that `U` can't hold, or `U`
-            refuses a value.
+            If `U` refuses a value, such as a shared memory size it cannot hold.
         """
         comptime assert conforms_to(
             U, GridBlockExecutionConfig
@@ -275,25 +275,19 @@ struct GPUExecutionConfiguration[
                     )
 
         comptime if Self.has_cluster_dim:
-            comptime if conforms_to(U, ClusterExecutionConfig):
-                canonical.set_cluster_dim(self.get_cluster_dim())
-            else:
-                # A 1x1x1 cluster asks for nothing, so any destination takes it.
-                # A larger cluster needs a field to live in. A destination
-                # without one would launch without the cluster, so this
-                # raises instead.
-                var cluster_dim = self.get_cluster_dim()
-                if (
-                    cluster_dim.x() != 1
-                    or cluster_dim.y() != 1
-                    or cluster_dim.z() != 1
-                ):
-                    raise HALError(
-                        STATUS_UNSUPPORTED,
-                        message="this target doesn't take cluster dims",
-                    )
+            comptime assert conforms_to(U, ClusterExecutionConfig), (
+                "the destination launch configuration does not support cluster"
+                " dimensions"
+            )
+            canonical.set_cluster_dim(self.get_cluster_dim())
 
         comptime if Self.has_launch_attributes:
+            comptime assert conforms_to(
+                U, LaunchAttributeHolderExecutionConfig
+            ), (
+                "the destination launch configuration does not support launch"
+                " attributes"
+            )
             # When one config converts to another, the cluster dimension goes
             # through `ClusterExecutionConfig`, with `get_cluster_dim()` and
             # `set_cluster_dim()`. It never goes as a launch attribute. A
@@ -305,28 +299,18 @@ struct GPUExecutionConfiguration[
                     STATUS_INVALID_ARG,
                     message=String(_CLUSTER_DIM_ATTRIBUTE_ERROR),
                 )
-            comptime if conforms_to(U, LaunchAttributeHolderExecutionConfig):
-                canonical.set_launch_attributes(
-                    List(self.get_launch_attributes())
-                )
-            else:
-                if len(self.get_launch_attributes()) != 0:
-                    raise HALError(
-                        STATUS_UNSUPPORTED,
-                        message="this target doesn't take launch attributes",
-                    )
+            canonical.set_launch_attributes(List(self.get_launch_attributes()))
 
         comptime if Self.has_constant_memory:
-            comptime if conforms_to(U, ConstantMemoryMappingExecutionConfig):
-                canonical.set_constant_memory_mappings(
-                    List(self.get_constant_memory_mappings())
-                )
-            else:
-                if len(self.get_constant_memory_mappings()) != 0:
-                    raise HALError(
-                        STATUS_UNSUPPORTED,
-                        message="this target doesn't take constant memory",
-                    )
+            comptime assert conforms_to(
+                U, ConstantMemoryMappingExecutionConfig
+            ), (
+                "the destination launch configuration does not support constant"
+                " memory"
+            )
+            canonical.set_constant_memory_mappings(
+                List(self.get_constant_memory_mappings())
+            )
 
         return canonical^
 

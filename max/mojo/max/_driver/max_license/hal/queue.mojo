@@ -24,10 +24,7 @@ from .buffer import Buffer, BufferView
 from .context import Context
 from .memory import _enqueue_copy
 from .event import Event, EventFlags, EVENT_FLAG_NONE, Waitable, _EventInner
-from max._driver.max_license.device_context_dispatch.device_function import (
-    _check_exec_config_launch_support,
-)
-from .status import STATUS_INVALID_ARG, HALError
+from .status import STATUS_INVALID_ARG, STATUS_UNSUPPORTED, HALError
 from std.collections import Array, OptionalReg
 from std.memory import (
     ArcPointer,
@@ -192,12 +189,6 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                     " `Int64`"
                 ),
             )
-
-        _check_exec_config_launch_support[
-            Caller=ExecutionConfigType,
-            Supported=Self.MaxPlugin.ExecutionConfigType,
-            api_name="HAL `Queue.execute`",
-        ]()
 
         try:
             var config = execution_config.normalize_to[
@@ -373,10 +364,17 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                     )
                 cluster_dim = Optional(config_cluster_dim)
         comptime if execution_config.has_constant_memory:
-            debug_assert(
-                len(execution_config.constant_memory) == 0,
-                "constant memory mappings don't reach the launch",
-            )
+            # The legacy backend copies these mappings before a launch, and the
+            # HAL does not yet. The check is at run time so that the same user
+            # code compiles on both backends, which we need to unify them.
+            if len(execution_config.constant_memory) != 0:
+                raise HALError(
+                    STATUS_UNSUPPORTED,
+                    message=String(
+                        "the HAL backend does not support constant memory"
+                        " mappings"
+                    ),
+                )
 
         var shared_mem_bytes = UInt32(0)
         comptime if execution_config.has_shared_memory:

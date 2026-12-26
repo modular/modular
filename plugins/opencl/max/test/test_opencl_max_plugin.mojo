@@ -25,13 +25,7 @@ from max._plugin.opencl.targets import (
     INTEL_CPU,
     POCL_CPU,
 )
-from max.gpu.host import (
-    Dim,
-    GridBlockLaunchConfig,
-    LaunchAttribute,
-    SharedMemoryMode,
-)
-from max.gpu.host.nvidia import GridBlockAttributeLaunchConfig
+from max.gpu.host import Dim, GridBlockLaunchConfig
 
 
 def test_targets_select_opencl_max_plugin() raises:
@@ -78,18 +72,6 @@ def test_normalize_to_rejects_unsupported_launches() raises:
 
     var grid_block = GridBlockLaunchConfig(grid_dim=Dim(4), block_dim=Dim(8))
     _ = grid_block.normalize_to[Hooks.ExecutionConfigType]()
-
-    var with_attributes = GridBlockAttributeLaunchConfig(
-        grid_dim=Dim(4),
-        block_dim=Dim(8),
-        attributes=[
-            LaunchAttribute.from_shared_memory_mode(
-                SharedMemoryMode.allow_oversized
-            )
-        ],
-    )
-    with assert_raises(check=_is_unsupported):
-        _ = with_attributes.normalize_to[Hooks.ExecutionConfigType]()
 
     var shared_mem = GridBlockLaunchConfig(
         grid_dim=Dim(4), block_dim=Dim(8), shared_mem_bytes=64

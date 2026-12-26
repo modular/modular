@@ -32,7 +32,6 @@ from std.sys import get_defined_bool, size_of
 from std.sys.info import CompilationTarget
 
 from max._driver.max_license.hal.execution_config import (
-    ConstantMemoryMappingExecutionConfig,
     GPUExecutionConfiguration,
 )
 from max._plugin import MaxPluginForTarget
@@ -78,27 +77,6 @@ from max.gpu.host._legacy.launch_attribute import LaunchAttribute
 from max.gpu.host.func_attribute import Attribute
 from max.gpu.host.info import default_accelerator
 from max.gpu.host.launch_config import GridBlockExecutionConfig
-
-
-def _check_exec_config_launch_support[
-    *,
-    Caller: ExecutionConfig,
-    Supported: ExecutionConfig,
-    api_name: StringLiteral = "HAL DeviceContext.enqueue_function",
-]():
-    comptime if conforms_to(Caller, ClusterExecutionConfig):
-        comptime assert conforms_to(
-            Supported, ClusterExecutionConfig
-        ), "cluster launch is not supported on this device"
-
-    comptime if conforms_to(Caller, LaunchAttributeHolderExecutionConfig):
-        comptime assert conforms_to(
-            Supported, LaunchAttributeHolderExecutionConfig
-        ), "this target does not support launch attributes"
-
-    comptime assert not conforms_to(
-        Caller, ConstantMemoryMappingExecutionConfig
-    ), String(api_name, " does not support `constant_memory` mappings.")
 
 
 @fieldwise_init
@@ -622,10 +600,6 @@ struct DeviceFunction[
         # DeviceStream, ends up here and goes to the stream's queue, where the
         # `ArgPacker` and `enqueue` of the context's own target take it.
         # External functions and plugin-only launch APIs skip it.
-        _check_exec_config_launch_support[
-            Caller=ExecutionConfigType,
-            Supported=DeviceContext[Self.target].ContextExecutionConfigType,
-        ]()
         comptime if conforms_to(
             ExecutionConfigType, LaunchAttributeHolderExecutionConfig
         ):
@@ -956,11 +930,6 @@ struct DeviceExternalFunction[
         *args: *Ts,
         location: Optional[SourceLocation] = None,
     ) raises where not use_legacy_backend():
-        _check_exec_config_launch_support[
-            Caller=ExecutionConfigType,
-            Supported=DeviceContext[Self.target].ContextExecutionConfigType,
-        ]()
-
         var dense_args = DenseArgs(*args)
 
         var gpu_config = execution_config.normalize_to[

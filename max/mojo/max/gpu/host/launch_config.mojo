@@ -53,12 +53,10 @@ trait ExecutionConfig:
     def normalize_to[
         U: Defaultable & Deinitable & Movable
     ](self) raises HALError -> U:
-        """Makes a `U` and copies this configuration's fields onto it with its
-        setters.
+        """Makes a `U` and copies this configuration's fields onto it.
 
-        If `U` has no setter for a field, the call doesn't compile when this
-        configuration always sets that field. It raises when the field holds a
-        non-default value.
+        If `U` has no setter for a field that this configuration declares, the
+        call does not compile. The call raises when `U` refuses a value.
 
         Parameters:
             U: The type of the destination configuration.
@@ -67,7 +65,7 @@ trait ExecutionConfig:
             The destination configuration, filled in.
 
         Raises:
-            If `U` has no setter for a non-default field, or refuses a value.
+            If `U` refuses a value.
 
         Examples:
 
@@ -75,7 +73,7 @@ trait ExecutionConfig:
         var source = ClusterLaunchConfig(
             grid_dim=Dim(4), block_dim=Dim(128), cluster_dim=Dim(2, 1, 1)
         )
-        # Raises: `GridBlockLaunchConfig` has no cluster dimension.
+        # Does not compile: `GridBlockLaunchConfig` has no cluster dimension.
         var destination = source.normalize_to[GridBlockLaunchConfig]()
         ```
         """
