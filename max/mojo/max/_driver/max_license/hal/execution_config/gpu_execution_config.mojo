@@ -442,24 +442,6 @@ struct GPUExecutionConfiguration[
         """
         self.attributes = attributes^
 
-    def prepend_launch_attributes[
-        o: ImmOrigin
-    ](
-        mut self, attributes: Span[LaunchAttribute, o]
-    ) where Self.has_launch_attributes:
-        """Puts `attributes` before the launch attributes already set.
-
-        Parameters:
-            o: The origin of `attributes`.
-
-        Args:
-            attributes: The attributes to put first.
-        """
-        var all_attributes = List[LaunchAttribute]()
-        all_attributes.extend(attributes)
-        all_attributes.extend(Span(self.attributes))
-        self.attributes = all_attributes^
-
     def get_constant_memory_mappings[
         o: ImmOrigin
     ](ref[o] self) -> Span[

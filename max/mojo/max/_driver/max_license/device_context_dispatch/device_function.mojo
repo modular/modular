@@ -478,13 +478,8 @@ struct DeviceFunction[
         Raises:
             If the launch fails.
         """
-        # Launch `attributes` (e.g. PDL / programmatic stream
-        # serialization, cluster dimensions) are forwarded to the plugin
-        # via the attribute array assembled below. `constant_memory`
-        # mappings DO change semantics and are not yet plumbed through, so
-        # refuse them rather than silently dropping them.
-        if case .some(cluster_dim) = cluster_dim:
-            attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
+        # `constant_memory` mappings DO change semantics and are not yet
+        # plumbed through, so refuse them rather than silently dropping them.
         if constant_memory:
             raise Error(
                 "HAL DeviceContext.enqueue_function does not support"
@@ -494,10 +489,36 @@ struct DeviceFunction[
             shared_mem_bytes.or_else(0) >= 0,
             "shared_mem_bytes must be non-negative",
         )
-        var config = GPUExecutionConfiguration(
-            grid_dim=grid_dim, block_dim=block_dim
-        )
+        # The config has a cluster field and an attribute list only if the
+        # plugin's own config type does. A launch for a plugin without them
+        # then compiles, and raises only if the caller set one.
+        var config = GPUExecutionConfiguration[
+            has_cluster_dim=conforms_to(
+                Self._MaxPlugin.ExecutionConfigType, ClusterExecutionConfig
+            ),
+            has_launch_attributes=conforms_to(
+                Self._MaxPlugin.ExecutionConfigType,
+                LaunchAttributeHolderExecutionConfig,
+            ),
+        ](grid_dim=grid_dim, block_dim=block_dim)
         config.set_near_compute_scratchpad_usage(shared_mem_bytes.or_else(0))
+        comptime if config.has_cluster_dim:
+            if case .some(cluster_dim) = cluster_dim:
+                config.set_cluster_dim(cluster_dim)
+        else:
+            if cluster_dim:
+                raise HALError(
+                    STATUS_UNSUPPORTED,
+                    message="this target doesn't take cluster dims",
+                )
+        comptime if config.has_launch_attributes:
+            config.set_launch_attributes(attributes^)
+        else:
+            if attributes:
+                raise HALError(
+                    STATUS_UNSUPPORTED,
+                    message="this target doesn't take launch attributes",
+                )
 
         comptime for idx in range(HostArgs.length):
             Self._check_trailing_host[HostArgs[idx], Ts.length + idx]()
@@ -507,7 +528,6 @@ struct DeviceFunction[
             config,
             *args,
             host_args=host_args,
-            attributes=attributes^,
             location=location,
         )
 
@@ -596,7 +616,6 @@ struct DeviceFunction[
         execution_config: ExecutionConfigType,
         *args: *Ts,
         host_args: Tuple[*HostArgs] = (),
-        var attributes: List[LaunchAttribute] = [],
         location: Optional[SourceLocation] = None,
     ) raises where not use_legacy_backend():
         # Every launch of a compiled function, from a DeviceContext or a
@@ -607,7 +626,6 @@ struct DeviceFunction[
             Caller=ExecutionConfigType,
             Supported=DeviceContext[Self.target].ContextExecutionConfigType,
         ]()
-        self._check_pdl_wait(Span(attributes))
         comptime if conforms_to(
             ExecutionConfigType, LaunchAttributeHolderExecutionConfig
         ):
@@ -616,17 +634,6 @@ struct DeviceFunction[
             var config = execution_config.normalize_to[
                 Self._MaxPlugin.ExecutionConfigType
             ]()
-            comptime if conforms_to(
-                Self._MaxPlugin.ExecutionConfigType,
-                LaunchAttributeHolderExecutionConfig,
-            ):
-                config.prepend_launch_attributes(Span(attributes))
-            else:
-                if attributes:
-                    raise HALError(
-                        STATUS_UNSUPPORTED,
-                        message="this target doesn't take launch attributes",
-                    )
             stream._pack_and_launch_chained[
                 Self.Wrapper, Self.declared_arg_types
             ](
