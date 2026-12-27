@@ -365,7 +365,7 @@ impl Driver {
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: cases(),
-        failure_persistence: Some(Box::new(FileFailurePersistence::Direct("tests/prop_workload.proptest-regressions"))),
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/prop_workload.proptest-regressions")))),
         ..ProptestConfig::default()
     })]
 
@@ -388,7 +388,7 @@ proptest! {
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: cases(),
-        failure_persistence: Some(Box::new(FileFailurePersistence::Direct("tests/prop_workload.proptest-regressions"))),
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/prop_workload.proptest-regressions")))),
         ..ProptestConfig::default()
     })]
 
@@ -449,7 +449,7 @@ fn batch_of(ids: &[ReqId], seed: u64) -> Vec<(ReqId, u32)> {
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: cases(),
-        failure_persistence: Some(Box::new(FileFailurePersistence::Direct("tests/prop_workload.proptest-regressions"))),
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/prop_workload.proptest-regressions")))),
         ..ProptestConfig::default()
     })]
 

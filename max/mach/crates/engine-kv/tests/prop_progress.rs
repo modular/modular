@@ -381,7 +381,7 @@ fn job() -> impl Strategy<Value = JobSpec> {
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: cases(),
-        failure_persistence: Some(Box::new(FileFailurePersistence::Direct("tests/prop_progress.proptest-regressions"))),
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/prop_progress.proptest-regressions")))),
         ..ProptestConfig::default()
     })]
 
