@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license-file = "../../../../Licenses/MAX_LICENSE"
 publish = false
-description = "Benchmark harness binary (ports tools/offline-benchmark/BenchmarkEngine.cpp). Part of DISTINF-30."
+description = "Offline benchmark binary that drives the engine in-process, without the gRPC server."
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
@@ -32,7 +32,6 @@ engine-driver = { path = "../engine-driver" }
 engine-kv = { path = "../engine-kv" }
 engine-cli = { path = "../engine-cli" }
 engine-rt = { path = "../engine-rt" }
-engine-sched = { path = "../engine-sched" }
 formatspec = { workspace = true }
 clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }

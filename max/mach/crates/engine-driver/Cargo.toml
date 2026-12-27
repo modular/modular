@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license-file = "../../../../Licenses/MAX_LICENSE"
 publish = false
-description = "Top-level Engine driver. Ports Engine.h / Engine.cpp from the C++ prototype."
+description = "The Engine: its loop, lifecycle and shutdown, and the pipeline artifact path."
 autotests = false
 
 [[test]]

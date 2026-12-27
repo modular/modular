@@ -565,7 +565,6 @@ pub struct ReadyBatch {
     /// entirely and leaves the pending real pair for the next real step.
     pub inert: bool,
     pub sequences: SmallVec<[SequenceInfo; 32]>,
-    pub priority: usize,
     /// Pre-computed by the scheduler before dispatch. The executor reads
     /// these directly — it never touches `KVCacheManager` at runtime.
     pub tokens: SmallVec<[i64; 128]>,
@@ -632,7 +631,6 @@ impl Default for ReadyBatch {
             sampled: false,
             inert: false,
             sequences: SmallVec::new(),
-            priority: 0,
             tokens: SmallVec::new(),
             row_offsets: SmallVec::new(),
             data_parallel_splits: SmallVec::new(),
