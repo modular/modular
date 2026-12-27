@@ -1,0 +1,50 @@
+load("@rules_mojo//mojo:toolchain.bzl", "mojo_copts_toolchain")
+load("//bazel:api.bzl", "mojo_toolchain")
+
+package(default_visibility = ["//visibility:public"])
+
+mojo_toolchain(
+    name = "vulkan_toolchain_impl",
+    compiler_plugin = "//plugins/vulkan/Mojo:mojo-compiler-plugin",
+    driver_plugins = {
+        "//plugins/vulkan/Target:VulkanDriverPlugin": "vulkan",
+        "//Target:CPUPlugin.so": "CPU",
+    },
+    lld = "@llvm-project//lld",
+    mojo = "//Mojo/tools/mojo",
+)
+
+toolchain(
+    name = "vulkan_toolchain",
+    target_compatible_with = ["//plugins/vulkan:vulkan_accelerator"],
+    toolchain = ":vulkan_toolchain_impl",
+    toolchain_type = "@rules_mojo//:toolchain_type",
+)
+
+[
+    mojo_copts_toolchain(
+        name = device + "_copts_toolchain_impl",
+        copts = ["--target-accelerator=vulkan:" + device],
+        precompile_copts = [],
+    )
+    for device in [
+        "rdna",
+        "lavapipe",
+    ]
+]
+
+[
+    toolchain(
+        name = device + "_copts_toolchain",
+        target_compatible_with = [
+            "//plugins/vulkan:vulkan_accelerator",
+            "//plugins/vulkan:" + device,
+        ],
+        toolchain = ":" + device + "_copts_toolchain_impl",
+        toolchain_type = "@rules_mojo//:copts_toolchain_type",
+    )
+    for device in [
+        "rdna",
+        "lavapipe",
+    ]
+]

@@ -287,6 +287,7 @@ register_toolchains(
     "//plugins/dragonfly/bazel/toolchain:all",
     "//plugins/example/bazel/toolchain:all",
     "//plugins/opencl/bazel/toolchain:all",
+    "//plugins/vulkan/bazel/toolchain:all",
 )
 
 # Headers only, for //plugins/opencl's driver, which opens the OpenCL
@@ -305,6 +306,26 @@ cc_library(
     sha256 = "98f0a3ea26b4aec051e533cb1750db2998ab8e82eda97269ed6efe66ec94a240",
     strip_prefix = "OpenCL-Headers-2025.07.22",
     url = "https://github.com/KhronosGroup/OpenCL-Headers/archive/refs/tags/v2025.07.22.tar.gz",
+)
+
+# Headers only, for //plugins/vulkan's driver and executor, which open the
+# Vulkan loader at run time. `includes` makes them arrive as `-isystem`.
+http_archive(
+    name = "vulkan_headers",
+    build_file_content = """
+load("@rules_cc//cc:defs.bzl", "cc_library")
+cc_library(
+    name = "vulkan_headers",
+    hdrs = glob([
+        "include/vulkan/*.h",
+        "include/vk_video/*.h",
+    ]),
+    includes = ["include"],
+    visibility = ["//visibility:public"],
+)""",
+    sha256 = "d7b84712f8469657baa37a436d1a23efbf0a6354fc8835b6758ef036e15dcc14",
+    strip_prefix = "Vulkan-Headers-1.4.349",
+    url = "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.349.tar.gz",
 )
 
 # Weights for the //plugins/dragonfly GPT-2 tests.

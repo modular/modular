@@ -47,6 +47,13 @@ llvm_source.configure(
         # Temporary: upstream removed it in
         # https://github.com/llvm/llvm-project/pull/244971
         "//bazel/public-patches:llvm-llc-driver.patch",
+        # SPIR-V structurizer: when a block with three or more merge
+        # instructions is split, check the previous merge instruction (not
+        # always the first) for a selection merge, which needs a conditional
+        # branch after it. Otherwise an OpSelectionMerge can precede an
+        # OpBranch, which spirv-val rejects. Used by the Vulkan hardware
+        # plugin's compiler backend.
+        "//bazel/public-patches:llvm-spirv-structurizer-split-headers.patch",
         # Builds LLDB's Python script interpreter behind
         # --@llvm-project//lldb:enable_python, off by default upstream.
         # TODO(MOTO-1714): Upstream.

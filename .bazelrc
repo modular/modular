@@ -15,6 +15,7 @@ build --remote_instance_name=modular-public
 import %workspace%/plugins/dragonfly/bazel/dragonfly.bazelrc
 import %workspace%/plugins/example/bazel/example.bazelrc
 import %workspace%/plugins/opencl/bazel/opencl.bazelrc
+import %workspace%/plugins/vulkan/bazel/vulkan.bazelrc
 
 build:ci --mojoprecompilecopt=-Werror
 # Match internal CI, which tests optimized builds.

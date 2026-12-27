@@ -1,0 +1,21 @@
+# Vulkan hardware plugin, one config per target arch. Targeting a device's
+# platform selects the plugin and its copts toolchain, and the platform turns
+# on the HAL DeviceContext itself.
+# `--extra_execution_platforms` is there because the default test toolchain
+# requires the executing platform to carry the target platform's constraints.
+# `--remote_executor=` keeps the build local: the tests need the host's Vulkan
+# loader and a device (RADV or Mesa Lavapipe).
+build:vulkan-rdna --platforms=//plugins/vulkan:rdna-platform
+build:vulkan-rdna --extra_execution_platforms=//plugins/vulkan:rdna-platform
+build:vulkan-rdna --remote_executor=
+test:vulkan-rdna --config=vulkan-runtime
+build:vulkan-lavapipe --platforms=//plugins/vulkan:lavapipe-platform
+build:vulkan-lavapipe --extra_execution_platforms=//plugins/vulkan:lavapipe-platform
+build:vulkan-lavapipe --remote_executor=
+test:vulkan-lavapipe --config=vulkan-runtime
+
+# Forwards the Vulkan loader path and ICD selection to tests. Pin a per-machine
+# path in local.bazelrc on this config. `MODULAR_VULKAN_LIBRARY` is the loader
+# path (default libvulkan.so.1); `VK_ICD_FILENAMES` selects RADV or Lavapipe.
+test:vulkan-runtime --test_env=MODULAR_VULKAN_LIBRARY
+test:vulkan-runtime --test_env=VK_ICD_FILENAMES

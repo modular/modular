@@ -1,0 +1,133 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("//bazel:api.bzl", "modular_cc_test", "modular_shared_library")
+
+package(default_visibility = ["//plugins/vulkan:__subpackages__"])
+
+# The driver's compile-time device filter, like plugins/opencl's: each device
+# setting carries both constraint values, so it specializes
+# `any_vulkan_device` and `select` picks it without ambiguity.
+config_setting(
+    name = "any_vulkan_device",
+    constraint_values = ["//plugins/vulkan:vulkan_accelerator"],
+)
+
+[
+    config_setting(
+        name = device + "_device",
+        constraint_values = [
+            "//plugins/vulkan:vulkan_accelerator",
+            "//plugins/vulkan:" + device,
+        ],
+    )
+    for device in [
+        "rdna",
+        "lavapipe",
+    ]
+]
+
+# The driver runtime plugin, `dlopen`'d through `MODULAR_DRIVER_PLUGINS`.
+# Links no Vulkan library: the executor opens the loader at run time.
+modular_shared_library(
+    name = "VulkanDriverPlugin",
+    srcs = glob([
+        "lib/VulkanDriver/*.cpp",
+        "lib/VulkanDriver/*.c",
+        "lib/VulkanDriver/*.h",
+    ]),
+    includes = [],
+    local_defines = select({
+        ":rdna_device": [
+            "MODULAR_VULKAN_DEVICE_FILTER=1",
+            'MODULAR_VULKAN_DEVICE_ARCH=\\"rdna\\"',
+        ],
+        ":lavapipe_device": [
+            "MODULAR_VULKAN_DEVICE_FILTER=1",
+            'MODULAR_VULKAN_DEVICE_ARCH=\\"lavapipe\\"',
+        ],
+        ":any_vulkan_device": ["MODULAR_VULKAN_DEVICE_FILTER=2"],
+        "//conditions:default": ["MODULAR_VULKAN_DEVICE_FILTER=0"],
+    }),
+    deps = [
+        # Declares the `M_driver_*` C API this plugin implements.
+        "//SDK:HAL",
+        # `standardStatusMessages`, used by `M_driver_status_message`.
+        "//Target:Support",
+        # Headers only. The executor opens the Vulkan loader at run time.
+        "@vulkan_headers",
+    ],
+)
+
+filegroup(
+    name = "vadd_spv",
+    srcs = ["test/fixtures/vadd.spv"],
+)
+
+modular_cc_test(
+    name = "VulkanDriverPluginTest",
+    size = "small",
+    srcs = [
+        "test/Fixture.h",
+        "test/VulkanDriverPluginTest.cpp",
+    ],
+    data = [
+        ":VulkanDriverPlugin",
+        ":vadd_spv",
+    ],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "vulkan@$(rootpath :VulkanDriverPlugin)",
+        "VULKAN_SPIRV_VADD": "$(rootpath :vadd_spv)",
+    },
+    # Needs the host's Vulkan loader and a device (RADV or Mesa Lavapipe);
+    # run locally with `--config=vulkan-rdna` or `--config=vulkan-lavapipe`.
+    tags = [
+        "local",
+        "manual",
+        "no-remote",
+        "no-sandbox",
+    ],
+    deps = [
+        "//SDK:HAL",
+        "//Target:HALSymbolGroup",
+    ],
+)
+
+# The shared HAL conformance suite. Single device, so inter-device copies and
+# unexported optional groups skip.
+modular_cc_test(
+    name = "VulkanDriverConformanceTest",
+    size = "small",
+    data = [
+        ":VulkanDriverPlugin",
+        ":vadd_spv",
+    ],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "vulkan@$(rootpath :VulkanDriverPlugin)",
+        "MODULAR_DRIVER_TEST_KERNEL": "$(rootpath :vadd_spv)",
+        "MODULAR_DRIVER_TEST_KERNEL_FILE_TYPE": "object",
+        "MODULAR_DRIVER_TEST_KERNEL_FUNCTION": "vadd",
+    },
+    tags = [
+        "local",
+        "manual",
+        "no-remote",
+        "no-sandbox",
+    ],
+    deps = ["//Target:DriverPluginTests"],
+)
+
+build_test(
+    name = "device_tests_build",
+    targets = [
+        ":VulkanDriverPluginTest",
+        ":VulkanDriverConformanceTest",
+    ],
+)
+
+test_suite(
+    name = "device_tests",
+    tags = ["manual"],
+    tests = [
+        ":VulkanDriverPluginTest",
+        ":VulkanDriverConformanceTest",
+    ],
+)

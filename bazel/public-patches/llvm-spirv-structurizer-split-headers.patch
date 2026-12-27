@@ -1,0 +1,17 @@
+diff --git a/llvm/lib/Target/SPIRV/SPIRVStructurizer.cpp b/llvm/lib/Target/SPIRV/SPIRVStructurizer.cpp
+--- a/llvm/lib/Target/SPIRV/SPIRVStructurizer.cpp
++++ b/llvm/lib/Target/SPIRV/SPIRVStructurizer.cpp
+@@ -609,7 +609,11 @@
+         BasicBlock *NewBlock =
+             Header->splitBasicBlock(MergeInstructions[i], "new.header");
+ 
+-        if (getDesignatedContinueBlock(MergeInstructions[0]) == nullptr) {
++        // The block keeping the previous merge instruction must end in a
++        // conditional branch if that instruction is an OpSelectionMerge.
++        // Checking MergeInstructions[0] instead of the instruction just moved
++        // leaves an OpSelectionMerge before an OpBranch, which spirv-val
++        // rejects (Mojo -> Vulkan SPIR-V prototype).
++        if (getDesignatedContinueBlock(MergeInstructions[i - 1]) == nullptr) {
+           BasicBlock *Unreachable = CreateUnreachable(F);
+ 
+           Instruction *Term = Header->getTerminator();
