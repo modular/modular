@@ -72,6 +72,7 @@ from ..mxfp4 import MXFP4_NUM_BYTES_PER_CHUNK
 from ..mxfp8 import MXFP8_NUM_BYTES_PER_CHUNK
 from ..matmul.matmul_smem_alloc import GENERIC_VTCM_SLACK, GENERIC_VTCM_TOTAL
 from ..gemma4_moe_route import (
+    _burst_copy,
     _counting_sort_distinct,
     _route_softmax_row,
     _route_topk_sum,
@@ -3623,33 +3624,23 @@ def _copy_halves_kernel[
     hidden: Int,
 ):
     """Prefill's gather of the two stand-alone outputs into `C`'s halves:
-    rows dealt across cores, one DMA per half per row from thread 0, each
-    waited (see `_route_phase_gather` for why one trailing wait is not
-    enough)."""
+    rows dealt across the HVX threads of every core, each copying its rows'
+    halves as one burst (`_burst_copy`)."""
     var thread_id = Int(npu_thread_idx())
-    if thread_id != 0:
+    if thread_id >= _NUM_COMPUTE_THREADS:
         return
-    var nsp_id = Int(npu_core_idx())
-    var effective_num_cores = min(Int(num_cores), Int(npu_num_cores()))
-    for m in range(nsp_id, num_tokens, effective_num_cores):
-        var h_lo = DMAOps.submit_linear(
-            UInt32(0),
-            lo.unsafe_offset(m * hidden).unsafe_bitcast[UInt8](),
-            UInt32(hidden * 2),
-            C.unsafe_offset(m * 2 * hidden).unsafe_bitcast[UInt8](),
-            True,
-            0,
+    var lanes = min(num_cores, Int(npu_num_cores())) * _NUM_COMPUTE_THREADS
+    var lane = Int(npu_core_idx()) * _NUM_COMPUTE_THREADS + thread_id
+    for m in range(lane, num_tokens, lanes):
+        var row = C.unsafe_offset(m * 2 * hidden)
+        _burst_copy(thread_id, row, lo.unsafe_offset(m * hidden), hidden, False)
+        _burst_copy(
+            thread_id,
+            row.unsafe_offset(hidden),
+            hi.unsafe_offset(m * hidden),
+            hidden,
+            m + lanes >= num_tokens,
         )
-        var h_hi = DMAOps.submit_linear(
-            UInt32(0),
-            hi.unsafe_offset(m * hidden).unsafe_bitcast[UInt8](),
-            UInt32(hidden * 2),
-            C.unsafe_offset(m * 2 * hidden + hidden).unsafe_bitcast[UInt8](),
-            True,
-            0,
-        )
-        _ = DMAOps.wait(h_lo)
-        _ = DMAOps.wait(h_hi)
 
 
 def ffn_layer_gemv_dispatch[
