@@ -171,7 +171,9 @@ impl UnifiedKv {
     }
 }
 
-/// The admission barrier of a blocked head (3.13 rule 2).
+/// The admission barrier of a blocked head (3.13 rule 2). It stays up while a
+/// lone head that preempted itself waits to be admitted again, so that head
+/// is admitted alone.
 #[derive(Clone, Copy)]
 struct Barrier {
     head: RequestId,
@@ -428,6 +430,14 @@ impl UnifiedKv {
 
     pub(super) fn is_seated(&self, id: RequestId) -> bool {
         self.seats.contains_key(&id)
+    }
+
+    /// Whether `id` heads a barrier: it is still seated, or it preempted
+    /// itself and waits to be admitted alone.
+    fn heads_a_barrier(&self, id: RequestId) -> bool {
+        self.barriers
+            .iter()
+            .any(|b| b.is_some_and(|b| b.head == id))
     }
 
     /// The forwards up to and including `forward` retired: no forward still
@@ -756,10 +766,13 @@ impl Scheduler {
             let Some(b) = u.barriers[replica] else {
                 continue;
             };
+            // A head that left (finished, failed or cancelled) counts as
+            // grown. One that preempted itself is unseated and keeps the
+            // barrier until it grows past the point where it failed.
             let grown = requests
                 .get_seated_or_queued(b.head)
                 .is_none_or(|r| computed_tokens(r) >= b.until_tokens);
-            if !u.is_seated(b.head) || grown {
+            if grown {
                 u.barriers[replica] = None;
                 u.stuck
                     .remove(&u32::try_from(replica).expect("replica index"));
@@ -863,6 +876,15 @@ impl Scheduler {
         self.unified.views = self.u().kv.refresh_prefix_views(asks);
     }
 
+    /// Whether `replica`'s barrier head is unseated and a recompute waiter
+    /// closed the replica to it. The waiter then goes first, in planning and
+    /// past the barrier, or each would wait for the other.
+    fn barrier_yields_to_waiter(&self, replica: usize) -> bool {
+        self.u().barriers[replica].is_some_and(|b| {
+            !self.u().is_seated(b.head) && self.replica_closed_to(replica, Some(b.head))
+        })
+    }
+
     /// Order the policy's view of the prefill queue: seated requests first,
     /// oldest arrival first, then everything else in queue order.
     ///
@@ -872,15 +894,27 @@ impl Scheduler {
     /// head-of-line stall after a refusal, or a blocked head's barrier) would
     /// otherwise take the whole prefill budget and starve the seated rows: a
     /// livelock with free pages in the pool and no batch built. Seated first, a
-    /// seated row always gets its chunk: the head grows first.
+    /// seated row always gets its chunk: the head grows first. A head that
+    /// preempted itself behind its barrier is the only request its replica
+    /// admits, so it goes first too, unless it yields to the recompute waiter
+    /// that closed its replica: then that waiter goes first.
     pub(super) fn unified_seated_first(&self, queue: &mut [engine_core::RequestView]) {
         let u = self.u();
-        if !queue.iter().any(|v| u.is_seated(v.id)) {
+        let first = |id: RequestId| {
+            let r = self.unified_replica_of(id) as usize;
+            u.is_seated(id)
+                || if self.barrier_yields_to_waiter(r) {
+                    self.is_replica_waiter(r, id)
+                } else {
+                    u.heads_a_barrier(id)
+                }
+        };
+        if !queue.iter().any(|v| first(v.id)) {
             return;
         }
-        // Stable: the unseated keep their queue order (strict head-of-line).
+        // Stable: the others keep their queue order (strict head-of-line).
         queue.sort_by_key(|v| {
-            u.is_seated(v.id)
+            first(v.id)
                 .then(|| u.arrival_key(v.id))
                 .map_or((true, None), |key| (false, Some(key)))
         });
@@ -1032,9 +1066,15 @@ impl Scheduler {
                 recycle.push(entry.id);
                 continue;
             }
-            if stalled[r].is_some() || self.u().barriers[r].is_some() {
-                // A blocked head's barrier holds admissions until it grows.
-                let reason = if self.u().barriers[r].is_some() {
+            // A blocked head's barrier holds admissions until it grows. A
+            // head that preempted itself is admitted through its own barrier.
+            // So does the recompute waiter the head yields to.
+            let barred = self.u().barriers[r].is_some_and(|b| {
+                b.head != entry.id
+                    && !(self.is_replica_waiter(r, entry.id) && self.barrier_yields_to_waiter(r))
+            });
+            if stalled[r].is_some() || barred {
+                let reason = if barred {
                     AdmissionHeldReason::ExtendOomBlockers
                 } else {
                     AdmissionHeldReason::FreshWaiter
@@ -2103,7 +2143,11 @@ impl Scheduler {
             "KV grow: the sole request is stuck after the drain; preempting itself"
         );
         record_extend_oom(KvPreemptReason::ExtendOomSelf, facts.kind);
+        // The barrier outlives the preemption: the head is admitted again
+        // alone, so the requests behind it cannot take the pages it needs.
+        let barrier = self.u().barriers[replica as usize].filter(|b| b.head == id);
         self.unified_preempt_request(id, Some(batch), PreemptKind::SelfPreempt);
+        self.um().barriers[replica as usize] = barrier;
         Oom::Handled
     }
 

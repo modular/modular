@@ -138,9 +138,15 @@ original arrival order.
    free pages (`SAVING`, `LOADING`, export leases, lease tails of retiring
    batches), then self-preempts at most `MAX_EXTEND_OOM_SELF_PREEMPTS` times,
    then fails with `StreamError::KvAdmissionExhausted` (`RESOURCE_EXHAUSTED`).
-   While the head waits, `construct_batch` returns `None` with work pending and
-   the engine loop parks on the wait deadline (`Scheduler::kv_wait_deadline`),
-   not on a retry timer.
+   A self-preempted head keeps its barrier and is re-admitted alone, until it
+   grows past the point where it failed. Without this, the requests behind it
+   are admitted in the same round, and their prefix hits can take the huge
+   pages the head needs. One request may pass the barrier first: the
+   recompute waiter that closed the replica to the head (incremental output
+   reserve only), since otherwise each waits for the other. While the head
+   waits, `construct_batch` returns `None` with work pending and the engine
+   loop parks on the wait deadline (`Scheduler::kv_wait_deadline`), not on a
+   retry timer.
 
 On a preemption the same request id re-enters the queue as a recompute; the
 old pages stay pinned until the in-flight forward retires.

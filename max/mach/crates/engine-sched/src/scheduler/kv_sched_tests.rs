@@ -42,7 +42,10 @@ use engine_core::{
     AsyncTokenStream, KvDemand, KvDemandQuery, PageKey, SampledToken, SchedulingDecision,
     SchedulingState, StreamError,
     config::{SpecCapabilities, Speculation},
-    disagg::{DisaggCapabilities, Disaggregation, ImportOutcome, KvImport, KvTransferError},
+    disagg::{
+        CLOSE_REPLICA_AFTER, DisaggCapabilities, Disaggregation, ImportOutcome,
+        ImportOutputReserve, KvImport, KvTransferError,
+    },
     ready_batch::{ExecutionResult, ReadyBatch},
     request::{PrefixCachePolicy, Request, RequestId},
     test_util::FakeBridge,
@@ -695,6 +698,147 @@ fn a_lone_stuck_head_waits_then_self_preempts_after_the_deadline() {
         e.drop_lease(lease);
     });
     rig.drain(200);
+    rig.assert_all_correct();
+}
+
+/// A lone head that preempted itself is admitted again alone: its barrier
+/// stays up, so a younger request queued while it was stuck waits until the
+/// head grows past the point it failed at. Admitted together, the younger
+/// request's prefix hits would take the pages the head needs, and the head
+/// would fail after its last self-preemption.
+#[test]
+fn a_self_preempted_head_is_admitted_again_alone() {
+    let mut rig = RigOpts::new(4, 64, 6).build();
+    rig.sched.unified.stuck_wait = Duration::ZERO;
+    // A pin: four of the six pages are held outside the scheduler.
+    let hog = prompt(99, 0, 99, 4);
+    let adm = Admit {
+        id: ReqId(9999),
+        tokens: &hog,
+        media: &[],
+        through: hog.len() as u32,
+        presence: None,
+        peer: None,
+    };
+    rig.kv.with_engine(0, |e| {
+        e.try_admit(&adm, AdmitCtx::default())
+            .expect("the hog fits");
+    });
+    rig.submit(1, &prompt(1, 0, 1, 2), 8);
+    rig.step().expect("prefill");
+    rig.submit(2, &prompt(1, 0, 2, 1), 4);
+    for _ in 0..40 {
+        rig.step();
+        if rig.sched.requests.total_preemptions() > 0 {
+            break;
+        }
+    }
+    assert_eq!(
+        rig.sched.requests.total_preemptions(),
+        1,
+        "the head preempted itself"
+    );
+    assert!(rig.seated().is_empty());
+    assert!(
+        rig.sched.unified.barriers[0].is_some_and(|b| b.head == RequestId(1)),
+        "the barrier outlives the self-preemption"
+    );
+    // The hog leaves: both requests would fit now, but the head goes first.
+    rig.kv.with_engine(0, |e| {
+        let lease = e
+            .release(ReqId(9999), Release::Finish)
+            .expect("hog is seated");
+        e.drop_lease(lease);
+    });
+    rig.step().expect("the head's resume prefill");
+    assert_eq!(rig.seated(), [1], "the head is admitted again, and alone");
+    rig.drain(200);
+    rig.assert_all_correct();
+    assert!(
+        rig.sched.unified.barriers[0].is_none(),
+        "the barrier lifted"
+    );
+}
+
+/// Under the incremental output reserve, a victim the head preempted earlier
+/// is the replica's oldest recompute waiter. Once it closes the replica, it is
+/// admitted past the barrier the head kept when it preempted itself, and both
+/// finish.
+#[test]
+fn a_closing_waiter_is_admitted_past_a_self_preempted_heads_barrier() {
+    closing_waiter_passes_the_barrier(2048);
+}
+
+/// [`a_closing_waiter_is_admitted_past_a_self_preempted_heads_barrier`] with a
+/// prefill budget the head's resume chunk fills: the barrier head must not be
+/// planned ahead of the waiter its replica is closed for.
+#[test]
+fn a_closing_waiter_is_planned_before_a_budget_filling_barrier_head() {
+    closing_waiter_passes_the_barrier(PAGE);
+}
+
+fn closing_waiter_passes_the_barrier(budget: usize) {
+    let mut opts = RigOpts::new(4, 64, 6);
+    opts.config.disagg.output_reserve = ImportOutputReserve::Incremental;
+    opts.budget = budget;
+    let mut rig = opts.build();
+    rig.sched.unified.stuck_wait = Duration::ZERO;
+    let incremental = |r: &mut Request| r.incremental_output = true;
+    rig.submit_edited(1, &prompt(1, 0, 1, 1), 47, incremental);
+    rig.submit_edited(2, &prompt(2, 0, 2, 1), 16, incremental);
+    for _ in 0..20 {
+        if rig.seated() == [1, 2] {
+            break;
+        }
+        rig.step().expect("both prefill");
+    }
+    assert_eq!(rig.seated(), [1, 2], "both requests prefilled");
+    // A pin takes the four free pages, so the head's growth must preempt.
+    let hog = prompt(99, 0, 99, 4);
+    let adm = Admit {
+        id: ReqId(9999),
+        tokens: &hog,
+        media: &[],
+        through: hog.len() as u32,
+        presence: None,
+        peer: None,
+    };
+    rig.kv.with_engine(0, |e| {
+        e.try_admit(&adm, AdmitCtx::default())
+            .expect("the hog fits");
+    });
+    for _ in 0..80 {
+        rig.step();
+        if rig.sched.requests.total_preemptions() >= 2 {
+            break;
+        }
+    }
+    assert_eq!(
+        rig.sched.requests.total_preemptions(),
+        2,
+        "the head preempted the victim, then itself"
+    );
+    assert!(rig.seated().is_empty());
+    assert!(
+        rig.sched.unified.barriers[0].is_some_and(|b| b.head == RequestId(1)),
+        "the head kept its barrier"
+    );
+    // The victim waited longest and closes the replica to the head.
+    rig.sched
+        .backdate_recompute_wait_for_test(RequestId(2), CLOSE_REPLICA_AFTER);
+    rig.kv.with_engine(0, |e| {
+        let lease = e
+            .release(ReqId(9999), Release::Finish)
+            .expect("hog is seated");
+        e.drop_lease(lease);
+    });
+    rig.step();
+    assert_eq!(
+        rig.seated(),
+        [2],
+        "the waiter that closed the replica goes first"
+    );
+    rig.drain(400);
     rig.assert_all_correct();
 }
 
