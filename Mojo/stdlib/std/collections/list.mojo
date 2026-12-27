@@ -54,7 +54,7 @@ struct _ListIter[
     T: Copyable,
     origin: Origin[mut=mut],
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, Iterator):
+](ImplicitlyCopyable, Iterable, IterableOwned, Iterator):
     """Iterator for List.
 
     Parameters:
@@ -69,6 +69,7 @@ struct _ListIter[
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
+    comptime IteratorOwnedType: Iterator = Self
 
     var _index: Int
     var _data: Pointer[Self.T, Self.origin]
@@ -89,6 +90,12 @@ struct _ListIter[
         ref self,
     ) -> Self.IteratorType[origin_of(self)] __accesses(none Self.origin):
         # `self.copy()` counts as an access through `Self.origin`.
+        return Self(self._index, self._data, self._length)
+
+    @inline(.always)
+    def __iter__(
+        var self,
+    ) -> Self.IteratorOwnedType __accesses(none Self.origin):
         return Self(self._index, self._data, self._length)
 
     def __next__(

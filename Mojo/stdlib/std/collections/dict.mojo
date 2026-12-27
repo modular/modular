@@ -152,7 +152,7 @@ struct _DictEntryIter[
     S: HasherBuilder,
     origin: Origin[mut=mut],
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, Iterator):
+](ImplicitlyCopyable, Iterable, IterableOwned, Iterator):
     """Iterator over immutable DictEntry references.
 
     Parameters:
@@ -167,6 +167,7 @@ struct _DictEntryIter[
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
+    comptime IteratorOwnedType: Iterator = Self
     comptime Element = DictEntry[Self.K, Self.V]
 
     var index: Int
@@ -185,6 +186,9 @@ struct _DictEntryIter[
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         return self.copy()
+
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        return self^
 
     @inline(.always)
     def __next__(
@@ -227,7 +231,7 @@ struct _TakeDictEntryIter[
     V: Movable & Deinitable,
     S: HasherBuilder,
     origin: MutOrigin,
-](Copyable, Iterable, Iterator):
+](Copyable, Iterable, IterableOwned, Iterator):
     """Iterator over mutable DictEntry references that moves entries out of the dictionary.
 
     Parameters:
@@ -240,6 +244,7 @@ struct _TakeDictEntryIter[
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
+    comptime IteratorOwnedType: Iterator = Self
     comptime Element = DictEntry[Self.K, Self.V]
 
     var index: Int
@@ -252,6 +257,10 @@ struct _TakeDictEntryIter[
     @inline(.always)
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         return self.copy()
+
+    @inline(.always)
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        return self^
 
     @inline(.always)
     def __next__(
@@ -368,7 +377,7 @@ struct _DictKeyIter[
     S: HasherBuilder,
     origin: Origin[mut=mut],
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, Iterator):
+](ImplicitlyCopyable, Iterable, IterableOwned, Iterator):
     """Iterator over immutable Dict key references.
 
     Parameters:
@@ -383,6 +392,7 @@ struct _DictKeyIter[
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
+    comptime IteratorOwnedType: Iterator = Self
     comptime DictEntryIter = _DictEntryIter[
         Self.K, Self.V, Self.S, Self.origin, Self.forward
     ]
@@ -393,6 +403,10 @@ struct _DictKeyIter[
     @inline(.always)
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         return self.copy()
+
+    @inline(.always)
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        return self^
 
     @inline(.always)
     def __next__(
@@ -414,7 +428,7 @@ struct _DictValueIter[
     S: HasherBuilder,
     origin: Origin[mut=mut],
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, Iterator):
+](ImplicitlyCopyable, Iterable, IterableOwned, Iterator):
     """Iterator over Dict value references. These are mutable if the dict
     is mutable.
 
@@ -430,11 +444,15 @@ struct _DictValueIter[
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
+    comptime IteratorOwnedType: Iterator = Self
     var iter: _DictEntryIter[Self.K, Self.V, Self.S, Self.origin, Self.forward]
     comptime Element = Self.V
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         return self.copy()
+
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        return self^
 
     def __reversed__(
         self,

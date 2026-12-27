@@ -32,7 +32,7 @@ from std.collections.span import _SpanIter
 struct CodepointSliceIter[
     origin: ImmOrigin,
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, Iterator, Sized):
+](ImplicitlyCopyable, Iterable, IterableOwned, Iterator, Sized):
     """Iterator for `StringSpan` over substring slices containing a single
     Unicode codepoint.
 
@@ -55,6 +55,8 @@ struct CodepointSliceIter[
         iterable_mut: Whether the iterable is mutable.
         iterable_origin: The origin of the iterable.
     """
+    comptime IteratorOwnedType: Iterator = Self
+    """The iterator type when the iterator is consumed by value."""
 
     comptime Element = StringSpan[Self.origin]
     """The element type yielded by iteration."""
@@ -79,6 +81,14 @@ struct CodepointSliceIter[
             An iterator over the characters in the string slice.
         """
         return self.copy()
+
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        """Consumes this iterator and returns it.
+
+        Returns:
+            This iterator.
+        """
+        return self^
 
     @inline(.always)
     def __next__(mut self) raises StopIteration -> StringSpan[Self.origin]:
@@ -276,7 +286,7 @@ struct CodepointSliceIter[
 
 
 struct CodepointsIter[origin: ImmOrigin](
-    ImplicitlyCopyable, Iterable, Iterator, Sized
+    ImplicitlyCopyable, Iterable, IterableOwned, Iterator, Sized
 ):
     """Iterator over the `Codepoint`s in a string slice, constructed by
     `StringSpan.codepoints()`.
@@ -294,6 +304,8 @@ struct CodepointsIter[origin: ImmOrigin](
         iterable_mut: Whether the iterable is mutable.
         iterable_origin: The origin of the iterable.
     """
+    comptime IteratorOwnedType: Iterator = Self
+    """The iterator type when the iterator is consumed by value."""
 
     comptime Element = Codepoint
     """The element type yielded by iteration."""
@@ -320,6 +332,10 @@ struct CodepointsIter[origin: ImmOrigin](
     @doc_hidden
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         return self.copy()
+
+    @doc_hidden
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        return self^
 
     def __next__(mut self) raises StopIteration -> Codepoint:
         """Gets the next codepoint in the underlying string slice.
@@ -424,7 +440,7 @@ struct CodepointsIter[origin: ImmOrigin](
 struct GraphemeSliceIter[
     origin: ImmOrigin,
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, Iterator, Sized):
+](ImplicitlyCopyable, Iterable, IterableOwned, Iterator, Sized):
     """Iterator over grapheme clusters in a string, yielding each cluster as a
     `StringSpan`.
 
@@ -490,6 +506,8 @@ struct GraphemeSliceIter[
         iterable_mut: Whether the iterable is mutable.
         iterable_origin: The origin of the iterable.
     """
+    comptime IteratorOwnedType: Iterator = Self
+    """The iterator type when the iterator is consumed by value."""
 
     comptime Element = StringSpan[Self.origin]
     """The element type yielded by iteration."""
@@ -539,6 +557,14 @@ struct GraphemeSliceIter[
             A copy of this iterator.
         """
         return self.copy()
+
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        """Consumes this iterator and returns it.
+
+        Returns:
+            This iterator.
+        """
+        return self^
 
     @inline(.always)
     def __next__(mut self) raises StopIteration -> StringSpan[Self.origin]:
@@ -790,7 +816,7 @@ struct GraphemeSliceIter[
 
 
 struct GraphemeIndicesIter[origin: ImmOrigin](
-    ImplicitlyCopyable, Iterable, Iterator
+    ImplicitlyCopyable, Iterable, IterableOwned, Iterator
 ):
     """Iterator over grapheme clusters paired with their starting byte offset.
 
@@ -830,6 +856,8 @@ struct GraphemeIndicesIter[origin: ImmOrigin](
         iterable_mut: Whether the iterable is mutable.
         iterable_origin: The origin of the iterable.
     """
+    comptime IteratorOwnedType: Iterator = Self
+    """The iterator type when the iterator is consumed by value."""
 
     comptime Element = Tuple[Int, StringSpan[Self.origin]]
     """The element type yielded by iteration."""
@@ -853,6 +881,14 @@ struct GraphemeIndicesIter[origin: ImmOrigin](
             An iterator yielding `(byte_offset, grapheme)` pairs.
         """
         return self.copy()
+
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        """Consumes this iterator and returns it.
+
+        Returns:
+            This iterator.
+        """
+        return self^
 
     @inline(.always)
     def __next__(
@@ -1144,7 +1180,7 @@ def _unsafe_byte_range(
 
 
 struct BytesIter[origin: ImmOrigin](
-    ImplicitlyCopyable, Iterable, Iterator, Sized
+    ImplicitlyCopyable, Iterable, IterableOwned, Iterator, Sized
 ):
     """Iterator over the raw UTF-8 bytes of a string slice, constructed by
     `StringSpan.bytes()`.
@@ -1167,6 +1203,8 @@ struct BytesIter[origin: ImmOrigin](
         iterable_mut: Whether the iterable is mutable.
         iterable_origin: The origin of the iterable.
     """
+    comptime IteratorOwnedType: Iterator = Self
+    """The iterator type when the iterator is consumed by value."""
 
     comptime Element = Byte
     """The element type yielded by iteration."""
@@ -1190,6 +1228,15 @@ struct BytesIter[origin: ImmOrigin](
             This iterator.
         """
         return self
+
+    @inline(.always)
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        """Consumes this iterator and returns it.
+
+        Returns:
+            This iterator.
+        """
+        return self^
 
     @inline(.always)
     def __next__(mut self) raises StopIteration -> Byte:

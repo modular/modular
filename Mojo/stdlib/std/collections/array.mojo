@@ -81,7 +81,7 @@ struct _ArrayIter[
     length: Int,
     origin: Origin[mut=mut],
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, Iterator):
+](ImplicitlyCopyable, Iterable, IterableOwned, Iterator):
     """Iterator for `Array`.
 
     Parameters:
@@ -97,6 +97,7 @@ struct _ArrayIter[
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
+    comptime IteratorOwnedType: Iterator = Self
 
     var index: Int
     var src: Pointer[Array[Self.T, Self.length], Self.origin]
@@ -104,6 +105,10 @@ struct _ArrayIter[
     @inline(.always)
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         return self.copy()
+
+    @inline(.always)
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        return self^
 
     def __next__(
         mut self,

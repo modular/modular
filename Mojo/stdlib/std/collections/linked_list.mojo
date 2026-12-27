@@ -122,7 +122,7 @@ struct _LinkedListIter[
     ElementType: Copyable,
     origin: Origin[mut=mut],
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, Iterator):
+](ImplicitlyCopyable, Iterable, IterableOwned, Iterator):
     var src: Pointer[LinkedList[Self.ElementType], Self.origin]
     var curr: Optional[
         Pointer[Node[Self.ElementType], MutUnsafeUntrackedOrigin]
@@ -131,6 +131,7 @@ struct _LinkedListIter[
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
+    comptime IteratorOwnedType: Iterator = Self
 
     comptime Element = Self.ElementType  # FIXME(MOCO-2068): shouldn't be needed.
 
@@ -144,6 +145,9 @@ struct _LinkedListIter[
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         return self.copy()
+
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        return self^
 
     def __next__(
         mut self,
