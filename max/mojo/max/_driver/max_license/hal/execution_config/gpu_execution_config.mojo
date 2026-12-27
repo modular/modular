@@ -247,6 +247,27 @@ struct GPUExecutionConfiguration[
         Raises:
             If `U` refuses a value, such as a shared memory size it cannot hold.
         """
+        return self._normalize_to[U, strict=True]()
+
+    def _normalize_to[
+        U: Defaultable & Deinitable & Movable, *, strict: Bool
+    ](self) raises HALError -> U:
+        """Does the work of `normalize_to()`, optionally accepting a `U` that
+        lacks a field this configuration does not use.
+
+        Parameters:
+            U: The type of the destination configuration.
+            strict: If true, `U` must have a field for the cluster dimension
+                and for the launch attributes when this type declares one. If
+                false, `U` can lack either one, and this raises when the value
+                is set.
+
+        Returns:
+            The destination configuration, filled in.
+
+        Raises:
+            If `U` cannot hold a value of this configuration.
+        """
         comptime assert conforms_to(
             U, GridBlockExecutionConfig
         ), "the destination of `normalize_to` must take a grid and block"
@@ -275,31 +296,51 @@ struct GPUExecutionConfiguration[
                     )
 
         comptime if Self.has_cluster_dim:
-            comptime assert conforms_to(U, ClusterExecutionConfig), (
-                "the destination launch configuration does not support cluster"
-                " dimensions"
-            )
-            canonical.set_cluster_dim(self.get_cluster_dim())
+            comptime if conforms_to(U, ClusterExecutionConfig):
+                canonical.set_cluster_dim(self.get_cluster_dim())
+            else:
+                comptime assert not strict, (
+                    "the destination launch configuration does not support"
+                    " cluster dimensions"
+                )
+                # A 1x1x1 cluster is the same as no cluster.
+                var cluster_dim = self.get_cluster_dim()
+                if (
+                    cluster_dim.x() != 1
+                    or cluster_dim.y() != 1
+                    or cluster_dim.z() != 1
+                ):
+                    raise HALError(
+                        STATUS_UNSUPPORTED,
+                        message="this target doesn't take cluster dims",
+                    )
 
         comptime if Self.has_launch_attributes:
-            comptime assert conforms_to(
-                U, LaunchAttributeHolderExecutionConfig
-            ), (
-                "the destination launch configuration does not support launch"
-                " attributes"
-            )
-            # When one config converts to another, the cluster dimension goes
-            # through `ClusterExecutionConfig`, with `get_cluster_dim()` and
-            # `set_cluster_dim()`. It never goes as a launch attribute. A
-            # cluster attribute in this list would skip that conversion, and
-            # `Queue.execute_grid_block()` would add a second one for the
-            # cluster field.
-            if _holds_cluster_dim_attribute(self.get_launch_attributes()):
-                raise HALError(
-                    STATUS_INVALID_ARG,
-                    message=String(_CLUSTER_DIM_ATTRIBUTE_ERROR),
+            comptime if conforms_to(U, LaunchAttributeHolderExecutionConfig):
+                # When one config converts to another, the cluster dimension
+                # goes through `ClusterExecutionConfig`, with
+                # `get_cluster_dim()` and `set_cluster_dim()`. It never goes as
+                # a launch attribute. A cluster attribute in this list would
+                # skip that conversion, and `Queue.execute_grid_block()` would
+                # add a second one for the cluster field.
+                if _holds_cluster_dim_attribute(self.get_launch_attributes()):
+                    raise HALError(
+                        STATUS_INVALID_ARG,
+                        message=String(_CLUSTER_DIM_ATTRIBUTE_ERROR),
+                    )
+                canonical.set_launch_attributes(
+                    List(self.get_launch_attributes())
                 )
-            canonical.set_launch_attributes(List(self.get_launch_attributes()))
+            else:
+                comptime assert not strict, (
+                    "the destination launch configuration does not support"
+                    " launch attributes"
+                )
+                if self.get_launch_attributes():
+                    raise HALError(
+                        STATUS_UNSUPPORTED,
+                        message="this target doesn't take launch attributes",
+                    )
 
         comptime if Self.has_constant_memory:
             comptime assert conforms_to(

@@ -35,10 +35,7 @@ from max._driver.max_license.hal.execution_config import (
     GPUExecutionConfiguration,
 )
 from max._plugin import MaxPluginForTarget
-from max.gpu.host import (
-    ClusterExecutionConfig,
-    LaunchAttributeID,
-)
+from max.gpu.host import LaunchAttributeID
 from max.gpu.host._dump import _dump_launch
 from max.gpu.host.compile import _compile_code
 from max.gpu.host.nvidia import LaunchAttributeHolderExecutionConfig
@@ -107,41 +104,18 @@ def _make_launch_config[
         shared_mem_bytes.or_else(0) >= 0,
         "shared_mem_bytes must be non-negative",
     )
-    # The config has a cluster field and an attribute list only if the
-    # plugin's own config type does. A launch for a plugin without them
-    # then compiles, and raises only if the caller set one.
     var config = GPUExecutionConfiguration[
-        has_cluster_dim=conforms_to(
-            ExecutionConfigType, ClusterExecutionConfig
-        ),
-        has_launch_attributes=conforms_to(
-            ExecutionConfigType,
-            LaunchAttributeHolderExecutionConfig,
-        ),
+        has_cluster_dim=True, has_launch_attributes=True
     ](
         grid_dim=grid_dim,
         block_dim=block_dim,
         shared_mem_bytes=shared_mem_bytes.or_else(0),
+        attributes=attributes^,
     )
-    comptime if config.has_cluster_dim:
-        if case .some(cluster_dim) = cluster_dim:
-            config.set_cluster_dim(cluster_dim)
-    else:
-        if cluster_dim:
-            raise HALError(
-                STATUS_UNSUPPORTED,
-                message="this target doesn't take cluster dims",
-            )
-    comptime if config.has_launch_attributes:
-        config.set_launch_attributes(attributes^)
-    else:
-        if attributes:
-            raise HALError(
-                STATUS_UNSUPPORTED,
-                message="this target doesn't take launch attributes",
-            )
+    if case .some(cluster_dim) = cluster_dim:
+        config.set_cluster_dim(cluster_dim)
 
-    return config.normalize_to[ExecutionConfigType]()
+    return config._normalize_to[ExecutionConfigType, strict=False]()
 
 
 def _make_driver_config[
