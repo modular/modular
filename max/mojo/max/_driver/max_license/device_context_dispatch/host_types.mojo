@@ -62,6 +62,7 @@ from max.gpu.host._legacy.device_context import (
 from max.gpu.host._driver_handles import (
     _CompletionFlagPtr as _LegacyCompletionFlagPtr,
 )
+from max.gpu.host._driver_common import _check_dim_in_range
 from max.gpu.host._launch_args import DenseArgs
 from max.gpu.host._legacy.constant_memory_mapping import ConstantMemoryMapping
 from max.gpu.host._legacy.device_attribute import DeviceAttribute
@@ -82,7 +83,6 @@ from max._driver.max_license.device_context_dispatch.device_function import (
     _make_driver_config,
     _make_launch_config,
 )
-from ._hal_launch import _check_grid_block_dims
 from max._driver.max_license.device_context_dispatch.device_context import (
     DeviceContext,
     _HALDeviceContext,
@@ -703,10 +703,11 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         # An external launch goes to the stream directly, never to the plugin's
         # `enqueue`, so its dims are checked here.
         var source_location = location.or_else(call_location())
-        _check_grid_block_dims["DeviceStream.enqueue_function"](
-            execution_config.get_grid_dim(),
-            execution_config.get_block_dim(),
-            source_location,
+        _check_dim_in_range["DeviceStream.enqueue_function", "grid_dim"](
+            execution_config.get_grid_dim(), location=source_location
+        )
+        _check_dim_in_range["DeviceStream.enqueue_function", "block_dim"](
+            execution_config.get_block_dim(), location=source_location
         )
         var dense_args = DenseArgs(*args)
         var gpu_config = execution_config.normalize_to[

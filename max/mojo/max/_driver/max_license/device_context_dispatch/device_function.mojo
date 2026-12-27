@@ -95,7 +95,7 @@ def _make_launch_config[
     var attributes: List[LaunchAttribute],
     constant_memory: List[ConstantMemoryMapping],
 ) raises -> ExecutionConfigType:
-    """Construct the plugin's config from loose launch arguments."""
+    """Constructs the plugin's config from loose launch arguments."""
     # `constant_memory` mappings DO change semantics and are not yet
     # plumbed through, so refuse them rather than silently dropping them.
     if constant_memory:
@@ -118,8 +118,11 @@ def _make_launch_config[
             ExecutionConfigType,
             LaunchAttributeHolderExecutionConfig,
         ),
-    ](grid_dim=grid_dim, block_dim=block_dim)
-    config.set_near_compute_scratchpad_usage(shared_mem_bytes.or_else(0))
+    ](
+        grid_dim=grid_dim,
+        block_dim=block_dim,
+        shared_mem_bytes=shared_mem_bytes.or_else(0),
+    )
     comptime if config.has_cluster_dim:
         if case .some(cluster_dim) = cluster_dim:
             config.set_cluster_dim(cluster_dim)
@@ -153,7 +156,7 @@ def _make_driver_config[
     constant_memory: List[ConstantMemoryMapping],
     location: SourceLocation,
 ) raises -> M_driver_queue_execute_config_gpu[ImmOrigin(origin_of(attributes))]:
-    """Construct the driver's launch config from loose launch arguments.
+    """Constructs the driver's launch config from loose launch arguments.
 
     The result borrows `attributes`, so the list must outlive it.
     """
@@ -164,11 +167,8 @@ def _make_driver_config[
         block_dim, location=location
     )
 
-    # Launch `attributes` (e.g. PDL / programmatic stream serialization,
-    # cluster dimensions) are forwarded to the plugin via the attribute
-    # array assembled below. `constant_memory` mappings DO change
-    # semantics and are not yet plumbed through, so refuse them rather
-    # than silently dropping them.
+    # `constant_memory` mappings DO change semantics and are not yet
+    # plumbed through, so refuse them rather than silently dropping them.
     if constant_memory:
         raise Error(
             "HAL DeviceContext.enqueue_function does not support"
@@ -198,7 +198,7 @@ def _convert_to_driver_config(
 ) raises HALError -> M_driver_queue_execute_config_gpu[
     ImmOrigin(origin_of(attributes))
 ]:
-    """Construct the driver's launch config from a GPU execution config.
+    """Constructs the driver's launch config from a GPU execution config.
 
     The result borrows `attributes`, so the list must outlive it.
     """
