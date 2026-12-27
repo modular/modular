@@ -14,7 +14,7 @@
 its kernels as SPIR-V assembly and optimized LLVM IR. No device is needed."""
 
 from std.os import getenv
-from std.pathlib import Path
+from std.path import Path
 from std.sys.info import _accelerator_arch
 from std.testing import TestSuite, assert_equal, assert_true
 

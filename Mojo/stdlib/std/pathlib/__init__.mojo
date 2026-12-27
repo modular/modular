@@ -10,22 +10,26 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Filesystem path manipulation and navigation.
+"""Deprecated: The former name of the [`std.path`](/docs/std/path/) package.
 
-The `pathlib` package provides object-oriented filesystem path handling with
-platform-independent path operations. It offers the `Path` type for
-representing and manipulating filesystem paths, along with utilities for path
-joining, expansion, and directory operations. This package makes working with
-file paths safer and more intuitive than manual string manipulation.
-
-Use this package for any filesystem path operations including constructing
-paths, navigating directories, checking file existence, or performing
-path-related queries in a platform-independent way.
+Import `Path`, `cwd`, and `dir_separator` from `std.path` instead.
 """
 
-from .path import (
-    Path,
-    _dir_of_current_file,
-    cwd,
-    dir_separator,
+from std.path import Path as _Path, cwd as _cwd, dir_separator as _dir_separator
+
+
+@deprecated("`std.pathlib` is renamed, import `Path` from `std.path` instead")
+comptime Path = _Path
+"""Deprecated: Use `Path` from `std.path` instead."""
+
+
+@deprecated("`std.pathlib` is renamed, import `cwd` from `std.path` instead")
+comptime cwd = _cwd
+"""Deprecated: Use `cwd` from `std.path` instead."""
+
+
+@deprecated(
+    "`std.pathlib` is renamed, import `dir_separator` from `std.path` instead"
 )
+comptime dir_separator = _dir_separator
+"""Deprecated: Use `dir_separator` from `std.path` instead."""

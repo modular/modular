@@ -21,7 +21,7 @@ from max.gpu.host import (
     _start_metal_trace_capture,
 )
 from std.os import getenv
-from std.pathlib import Path
+from std.path import Path
 from std.tempfile import gettempdir
 from std.testing import assert_true
 

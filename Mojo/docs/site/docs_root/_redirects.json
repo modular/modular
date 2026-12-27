@@ -160,6 +160,11 @@
     "status": 302
   },
   {
+    "source": "/docs/std/pathlib/path/(.*)",
+    "dest": "/docs/std/path/path/{0}",
+    "status": 302
+  },
+  {
     "source": "/docs/std/hashlib/(.*)",
     "dest": "/docs/std/hash/{0}",
     "status": 302

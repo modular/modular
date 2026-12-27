@@ -78,7 +78,7 @@
 #   - `TemporaryDirectory` propagating a cleanup failure (no portable way to
 #     make cleanup fail)
 from std.os import listdir, remove, rmdir
-from std.pathlib import Path
+from std.path import Path
 from std.reflection import reflect
 from std.tempfile import TemporaryDirectory
 from std.testing import assert_equal, assert_false, assert_raises, assert_true

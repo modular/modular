@@ -14,7 +14,7 @@ from std.collections.string.string_span import get_static_string
 from max.gpu.host import DeviceContext
 from max.gpu.host import hipStream_t, HIP
 from std.os import abort, getenv
-from std.pathlib import Path
+from std.path import Path
 from std.sys import size_of
 from std.sys.info import CompilationTarget, is_nvidia_gpu, is_amd_gpu
 from std.ffi import (

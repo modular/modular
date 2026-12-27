@@ -13,7 +13,7 @@
 
 from std.math import inf, nan
 from std.memory import bitcast
-from std.pathlib import Path
+from std.path import Path
 from std.tempfile import NamedTemporaryFile
 from std.testing import assert_equal, assert_raises
 

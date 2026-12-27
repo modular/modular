@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.os import listdir, mkdir, remove, rmdir
-from std.pathlib import Path
+from std.path import Path
 from std.tempfile import mkdtemp
 
 from std.testing import TestSuite, assert_equal, assert_true

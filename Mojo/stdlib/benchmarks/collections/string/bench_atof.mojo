@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.pathlib import _dir_of_current_file
+from std.path import _dir_of_current_file
 
 from std.benchmark import (
     Bench,

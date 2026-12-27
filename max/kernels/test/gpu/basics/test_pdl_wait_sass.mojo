@@ -50,7 +50,7 @@ launched.
 
 from std.ffi import OwnedDLHandle
 from std.os import getenv
-from std.pathlib import Path
+from std.path import Path
 from std.subprocess import run
 from std.tempfile import TemporaryDirectory
 from std.testing import TestSuite, assert_equal, assert_false, assert_true

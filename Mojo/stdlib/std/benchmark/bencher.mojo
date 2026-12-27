@@ -24,7 +24,7 @@ from std.benchmark import black_box
 from std.collections import Dict, Optional
 import std.format._utils as fmt
 from std.os import abort, getenv
-from std.pathlib import Path
+from std.path import Path
 from std.sys import get_defined_bool
 from std.sys.arg import argv
 
@@ -539,7 +539,7 @@ struct Bench(Writable):
     )
     from std.utils import IndexList
     from max.gpu.host import DeviceContext
-    from std.pathlib import Path
+    from std.path import Path
 
     def example_kernel():
         print("example_kernel")

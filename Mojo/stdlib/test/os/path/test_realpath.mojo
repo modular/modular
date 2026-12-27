@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.os.path import realpath
-from std.pathlib import cwd
+from std.path import cwd
 
 from std.testing import TestSuite, assert_equal, assert_raises, assert_true
 

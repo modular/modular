@@ -14,7 +14,7 @@
 from std.collections.string.string_span import _to_string_list
 from std.hash import DefaultComptimeHasher, DefaultHasher
 from std.os import abort
-from std.pathlib import _dir_of_current_file
+from std.path import _dir_of_current_file
 from std.sys import stderr
 
 from std.benchmark import (

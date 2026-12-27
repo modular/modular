@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Helpers that the `dump_form` hooks of the MAX plugins share."""
 
-from std.pathlib import Path
+from std.path import Path
 from std.sys.info import CompilationTarget
 
 from max.gpu.host.compile import _compile_code

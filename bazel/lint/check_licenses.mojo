@@ -14,7 +14,7 @@
 import std.sys
 from std.collections import Set
 from std.ffi import external_call
-from std.pathlib import Path
+from std.path import Path
 from std.python import Python
 from std import os
 

@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.pathlib import Path
+from std.path import Path
 from std.tempfile import TemporaryDirectory
 
 

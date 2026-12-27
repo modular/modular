@@ -22,7 +22,7 @@ To use these features import the `Path` type from this module.
 Example:
 
 ```mojo
-from std.pathlib import Path
+from std.path import Path
 var p = Path("a") / "b" / "c.txt"
 print(p)  # a/b/c.txt
 ```
@@ -55,7 +55,7 @@ def cwd() raises -> Path:
     Example:
 
     ```mojo
-    from std.pathlib import cwd
+    from std.path import cwd
 
     var string_path = cwd()
     print(string_path)
@@ -270,7 +270,7 @@ struct Path(
         Example:
 
         ```mojo
-        from std.pathlib import Path
+        from std.path import Path
         var p = Path()       # Path to cwd
         print(p.stat())      # os.stat_result(...)
         ```
@@ -300,7 +300,7 @@ struct Path(
         Example:
 
         ```mojo
-        from std.pathlib import Path
+        from std.path import Path
 
         var p = Path("./path/to/nowhere/does-not-exist")
         print("Exists" if p.exists() else "Does not exist") # Does not exist
@@ -322,7 +322,7 @@ struct Path(
         Example:
 
         ```mojo
-        from std.pathlib import Path
+        from std.path import Path
         from std.testing import assert_true
 
         var p = Path("~")
@@ -345,7 +345,7 @@ struct Path(
         Example:
 
         ```mojo
-        from std.pathlib import Path
+        from std.path import Path
         from std.testing import assert_true
 
         var p = Path("~")
@@ -371,7 +371,7 @@ struct Path(
         Example:
 
         ```mojo
-        from std.pathlib import Path
+        from std.path import Path
 
         with open(Path.devnull(), "w") as f:
             f.write("discarded")
@@ -394,7 +394,7 @@ struct Path(
         Example:
 
         ```mojo
-        from std.pathlib import Path
+        from std.path import Path
         from std.testing import assert_true
 
         var p = Path.home()
@@ -413,7 +413,7 @@ struct Path(
         Example:
 
         ```mojo
-        from std.pathlib import Path
+        from std.path import Path
         from std.testing import assert_false
 
         var p = Path.home()
@@ -435,7 +435,7 @@ struct Path(
         Example:
 
         ```mojo
-        from std.pathlib import Path
+        from std.path import Path
 
         var p = Path("testfile.txt")
         p.write_text("Hello Mojo")
@@ -462,7 +462,7 @@ struct Path(
         Example:
 
         ```mojo
-        from std.pathlib import Path
+        from std.path import Path
         from std.testing import assert_true
 
         var p = Path("testfile.txt")
@@ -493,7 +493,7 @@ struct Path(
         Example:
 
         ```mojo
-        from std.pathlib import Path
+        from std.path import Path
 
         var p = Path("testfile")
         p.write_text("Hello")
@@ -517,7 +517,7 @@ struct Path(
         Example:
 
         ```mojo
-        from std.pathlib import Path
+        from std.path import Path
 
         var p = Path("testfile")
         var s = "Hello"
@@ -541,7 +541,7 @@ struct Path(
         Example:
 
         ```mojo
-        from std.pathlib import Path
+        from std.path import Path
         from std.testing import assert_true
 
         var p = Path("testfile.txt")
@@ -581,7 +581,7 @@ struct Path(
         Example:
 
         ```mojo
-        from std.pathlib import Path
+        from std.path import Path
         from std.tempfile import gettempdir
         from std.testing import assert_true
 
@@ -620,7 +620,7 @@ struct Path(
         Example:
 
         ```mojo
-        from std.pathlib import Path, cwd
+        from std.path import Path, cwd
 
         for item in cwd().listdir():
             print(item) # each item name in working directory
@@ -639,7 +639,7 @@ struct Path(
         Example:
 
         ```mojo
-        from std.pathlib import Path
+        from std.path import Path
 
         Path("a/path/foo.txt").name()  # returns "foo.txt"
         ```
@@ -657,7 +657,7 @@ struct Path(
         Example:
 
         ```mojo
-        from std.pathlib import Path
+        from std.path import Path
         from std.testing import assert_true
 
         for p, q in zip(Path("a/path/foo.txt").parts(), ["a", "path", "foo.txt"]):

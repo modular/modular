@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 from std.os import chdir, mkdir, rmdir
 from std.io import RawFileDescriptor, FileHandle
-from std.pathlib import cwd
+from std.path import cwd
 from std.testing import TestSuite, assert_equal, assert_not_equal
 
 

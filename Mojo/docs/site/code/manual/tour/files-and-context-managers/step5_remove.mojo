@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.os import remove, rmdir
-from std.pathlib import Path
+from std.path import Path
 
 
 def main() raises:

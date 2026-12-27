@@ -28,7 +28,7 @@ from std.tempfile import gettempdir
 
 import std.os
 from std.format._utils import _FlushingWriteBuffer
-from std.pathlib import Path
+from std.path import Path
 from std.random import random_ui64
 from std.utils._nicheable import _FieldNicheable
 
@@ -506,7 +506,7 @@ struct NamedTemporaryFile(Movable, _FieldNicheable):
 
         ```mojo
         from std.tempfile import NamedTemporaryFile
-        from std.pathlib import Path
+        from std.path import Path
 
         var p: Path
         with NamedTemporaryFile(mode="rw") as f:
@@ -538,7 +538,7 @@ struct NamedTemporaryFile(Movable, _FieldNicheable):
 
         ```mojo
         from std.tempfile import NamedTemporaryFile
-        from std.pathlib import Path
+        from std.path import Path
 
         var p: Path
         var bytes = [Byte(0x48), 0x65, 0x6C, 0x6C, 0x6F] # "Hello"
@@ -583,7 +583,7 @@ struct NamedTemporaryFile(Movable, _FieldNicheable):
 
         ```mojo
         from std.tempfile import NamedTemporaryFile
-        from std.pathlib import Path
+        from std.path import Path
 
         var p: Path
         var bytes = [Byte(0x48), 0x65, 0x6C, 0x6C, 0x6F] # "Hello"
@@ -612,7 +612,7 @@ struct NamedTemporaryFile(Movable, _FieldNicheable):
         Example:
         ```mojo
         from std.tempfile import NamedTemporaryFile
-        from std.pathlib import Path
+        from std.path import Path
 
         var p: Path
         with NamedTemporaryFile(mode="rw") as f:

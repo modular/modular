@@ -40,7 +40,7 @@ A launch under `ALL` that can't dump prints why on stderr and goes on.
 
 from std.collections import Set
 from std.ffi import _Global
-from std.pathlib import Path
+from std.path import Path
 from std.reflection import get_function_name, get_linkage_name
 from std.sys import get_defined_string, stderr
 from std.sys.info import CompilationTarget

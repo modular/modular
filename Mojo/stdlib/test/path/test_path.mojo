@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 import std.os
-from std.pathlib import dir_separator, Path, cwd
+from std.path import dir_separator, Path, cwd
 from std.tempfile import NamedTemporaryFile
 
 from std.reflection import source_location

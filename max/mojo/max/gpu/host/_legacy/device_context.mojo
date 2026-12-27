@@ -36,7 +36,7 @@ from max._driver.max_license.hal.plugins import (
 from std.collections.optional import OptionalReg
 from std.math import align_up
 from std.os import abort
-from std.pathlib import Path
+from std.path import Path
 from std.ffi import (
     c_int,
     c_uint,

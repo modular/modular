@@ -13,7 +13,7 @@
 
 import std.os
 from std.os.path import exists, split
-from std.pathlib import Path
+from std.path import Path
 from std.sys import size_of
 from std.tempfile import (
     NamedTemporaryFile,

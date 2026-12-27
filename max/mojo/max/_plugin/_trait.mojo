@@ -16,7 +16,7 @@ from std.builtin.device_passable import DevicePassable
 from std.collections import OptionalReg
 from std.collections.string.string_span import _get_kgen_string
 from std.builtin.rebind import downcast
-from std.pathlib import Path
+from std.path import Path
 from std.reflection import SourceLocation
 from std.utils.coord import Coord
 from std._gpu import lane_id

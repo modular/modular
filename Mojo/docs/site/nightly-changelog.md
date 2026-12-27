@@ -174,6 +174,11 @@ This version is still a work in progress.
   explicitly unsafe, since the compiler cannot properly track lifetimes of
   values or enforce exclusivity checking through this origin.
 
+- `std.pathlib` is renamed to [`std.path`](/docs/std/path/). Importing `Path`,
+  `cwd`, or `dir_separator` from `std.pathlib` still works, but using them warns
+  that they are deprecated. The `std.pathlib.path` module is removed, so import
+  from `std.path` instead.
+
 - `Never` now conforms to `Comparable`, `Equatable`, `Hashable`, and
   `Writable`, so it can fill a type parameter that requires one of them. For
   example, a function that doesn't raise can now be passed to generic code
