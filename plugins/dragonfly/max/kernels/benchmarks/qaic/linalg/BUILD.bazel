@@ -95,6 +95,7 @@ mojo_dragonfly_binary(
 filegroup(
     name = "kbench_configs",
     srcs = ["bench_matmul.yaml"],
+    tags = ["maybe-unused"],
 )
 
 # Fixed costs of DMA submits and waits, thread syncs, the all-core barrier and

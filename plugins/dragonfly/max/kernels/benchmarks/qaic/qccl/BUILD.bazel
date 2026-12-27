@@ -23,4 +23,5 @@ filegroup(
         "plot_qccl_perf.py",
         "run_qccl_perf.py",
     ],
+    tags = ["maybe-unused"],
 )

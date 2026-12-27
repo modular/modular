@@ -19,4 +19,5 @@ mojo_dragonfly_binary(
 filegroup(
     name = "kbench_configs",
     srcs = ["bench_crouton_convert.yaml"],
+    tags = ["maybe-unused"],
 )

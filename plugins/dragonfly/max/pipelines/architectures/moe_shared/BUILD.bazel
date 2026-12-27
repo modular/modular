@@ -11,6 +11,7 @@ py_library(
     tags = [
         # FIXME (SDLC-4326)
         "no-mypy",
+        "maybe-unused",
     ],
     deps = [
         "//max/python/max/dtype",
