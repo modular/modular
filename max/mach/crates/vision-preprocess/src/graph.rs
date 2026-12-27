@@ -20,7 +20,8 @@ use std::time::Duration;
 use image::RgbaImage;
 use multimodal::{
     Layout, Mp4Metadata, Profile, VideoLayoutMode, VisionConfig, glm5_next,
-    minimax_m3::video::ClipError, mp4_timing::parse_track_timing,
+    minimax_m3::video::ClipError,
+    mp4_timing::{TrackTiming, parse_track_timing},
 };
 
 use crate::{
@@ -280,50 +281,10 @@ pub fn plan_temporal_patch_clip(
             "a per-temporal-patch video config sizes by GLM-5.3-Flash's smart resize".into(),
         ));
     };
-    let byte_cap = profile.max_video_bytes();
-    if byte_cap != 0 && bytes.len() as u64 > byte_cap {
-        return Err(PreprocessError::TooLarge(format!(
-            "video payload is {} bytes, over the {byte_cap}-byte cap",
-            bytes.len(),
-        )));
-    }
-    let meta = multimodal::parse_mp4_metadata(bytes)
-        .map_err(|e| PreprocessError::Clip(ClipError::Container(e)))?;
-    if !(meta.is_h264() || cfg!(feature = "hevc") && meta.is_hevc()) {
-        let codec = core::str::from_utf8(&meta.codec).unwrap_or("????");
-        return Err(PreprocessError::UnsupportedVideoCodec(if meta.is_hevc() {
-            format!(
-                "video codec {codec:?} is H.265, which this engine was built without \
-                 (vision-preprocess's `hevc` feature)"
-            )
-        } else if cfg!(feature = "hevc") {
-            format!("video codec {codec:?} is neither H.264 nor H.265")
-        } else {
-            format!("video codec {codec:?} is not H.264")
-        }));
-    }
-    let pixels = u64::from(meta.width) * u64::from(meta.height);
-    if pixels > MAX_IMAGE_PIXELS {
-        return Err(PreprocessError::TooLarge(format!(
-            "{}x{} frames declare {pixels} pixels, over the {MAX_IMAGE_PIXELS}-pixel limit",
-            meta.width, meta.height,
-        )));
-    }
-    let timing =
-        parse_track_timing(bytes).map_err(|e| PreprocessError::Clip(ClipError::Container(e)))?;
+    let (meta, timing) = admit_clip(profile, bytes)?;
     let probe = glm5_next::video::probe(&meta, &timing).map_err(PreprocessError::Clip)?;
     let layout = glm5_next::video::clip_layout(&video, &probe).map_err(PreprocessError::Clip)?;
-    // Only an HEVC track with open GOPs has RASL pictures to account for,
-    // and reading them rereads the container.
-    let rasl = if meta.is_hevc()
-        && timing
-            .presentation()
-            .is_ok_and(|presented| presented.has_open_gops())
-    {
-        Some(crate::hevc_nal::rasl_flags(bytes)?)
-    } else {
-        None
-    };
+    let rasl = rasl_flags(&meta, &timing, bytes)?;
     let frames = timing
         .frame_selection_in_chunks(
             &layout.frame_indices,
@@ -346,6 +307,50 @@ pub fn plan_temporal_patch_clip(
     ))
 }
 
+/// Checks a clip that lays out from its timing tables (GLM-5.3-Flash,
+/// MiniMax-M3) against `profile`'s byte cap, H.264 or (with `hevc`) H.265,
+/// and [`MAX_IMAGE_PIXELS`], then reads its timing tables.
+pub(crate) fn admit_clip<'a>(
+    profile: &Profile,
+    bytes: &'a [u8],
+) -> Result<(Mp4Metadata, TrackTiming<'a>), PreprocessError> {
+    check_video_bytes(profile, bytes)?;
+    let meta = multimodal::parse_mp4_metadata(bytes)
+        .map_err(|e| PreprocessError::Clip(ClipError::Container(e)))?;
+    if !(meta.is_h264() || cfg!(feature = "hevc") && meta.is_hevc()) {
+        let codec = core::str::from_utf8(&meta.codec).unwrap_or("????");
+        return Err(PreprocessError::UnsupportedVideoCodec(if meta.is_hevc() {
+            format!(
+                "video codec {codec:?} is H.265, which this engine was built without \
+                 (vision-preprocess's `hevc` feature)"
+            )
+        } else if cfg!(feature = "hevc") {
+            format!("video codec {codec:?} is neither H.264 nor H.265")
+        } else {
+            format!("video codec {codec:?} is not H.264")
+        }));
+    }
+    check_frame_pixels(&meta)?;
+    let timing =
+        parse_track_timing(bytes).map_err(|e| PreprocessError::Clip(ClipError::Container(e)))?;
+    Ok((meta, timing))
+}
+
+/// The RASL flags a clip's frame selection skips. Only an HEVC track with
+/// open GOPs has them, and reading them rereads the container.
+pub(crate) fn rasl_flags(
+    meta: &Mp4Metadata,
+    timing: &TrackTiming<'_>,
+    bytes: &[u8],
+) -> Result<Option<Vec<bool>>, PreprocessError> {
+    let open_gops = || timing.presentation().is_ok_and(|p| p.has_open_gops());
+    if meta.is_hevc() && open_gops() {
+        crate::hevc_nal::rasl_flags(bytes).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 /// Checks a clip against `profile`'s video config of `mode` and the H.264
 /// track the gemma4 and Qwen3.5 paths decode, before any decode.
 fn h264_clip(
@@ -362,13 +367,7 @@ fn h264_clip(
                 profile.name()
             ))
         })?;
-    let byte_cap = profile.max_video_bytes();
-    if byte_cap != 0 && bytes.len() as u64 > byte_cap {
-        return Err(PreprocessError::TooLarge(format!(
-            "video payload is {} bytes, over the {byte_cap}-byte cap",
-            bytes.len(),
-        )));
-    }
+    check_video_bytes(profile, bytes)?;
     let meta = multimodal::parse_mp4_metadata(bytes)
         .map_err(|e| PreprocessError::Decode(e.to_string()))?;
     if !meta.is_h264() {
@@ -377,6 +376,24 @@ fn h264_clip(
             core::str::from_utf8(&meta.codec).unwrap_or("????"),
         )));
     }
+    check_frame_pixels(&meta)?;
+    Ok((video, meta))
+}
+
+/// Refuses a payload over `profile`'s video byte cap, before any parse.
+fn check_video_bytes(profile: &Profile, bytes: &[u8]) -> Result<(), PreprocessError> {
+    let byte_cap = profile.max_video_bytes();
+    if byte_cap != 0 && bytes.len() as u64 > byte_cap {
+        return Err(PreprocessError::TooLarge(format!(
+            "video payload is {} bytes, over the {byte_cap}-byte cap",
+            bytes.len(),
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses a track whose declared frame size is over [`MAX_IMAGE_PIXELS`].
+fn check_frame_pixels(meta: &Mp4Metadata) -> Result<(), PreprocessError> {
     let pixels = u64::from(meta.width) * u64::from(meta.height);
     if pixels > MAX_IMAGE_PIXELS {
         return Err(PreprocessError::TooLarge(format!(
@@ -384,7 +401,7 @@ fn h264_clip(
             meta.width, meta.height,
         )));
     }
-    Ok((video, meta))
+    Ok(())
 }
 
 fn patch_size(video: &VisionConfig, layout: &Layout) -> [i64; 2] {
@@ -859,5 +876,90 @@ mod tests {
             plan_frame_clip(gemma4, &too_big, 4),
             Err(PreprocessError::TooLarge(message)) if message.contains("byte cap")
         ));
+    }
+
+    type Plan = fn(&[u8]) -> Result<(), PreprocessError>;
+
+    /// Every clip planner, each on its own profile.
+    const PLANNERS: [(&str, Plan); 4] = [
+        ("gemma4", |b| {
+            plan_frame_clip(multimodal::profile("gemma4").unwrap(), b, 4).map(drop)
+        }),
+        ("qwen3_5", |b| {
+            plan_whole_clip(multimodal::profile("qwen3_5").unwrap(), b).map(drop)
+        }),
+        ("glm5_next", |b| {
+            plan_temporal_patch_clip(multimodal::profile("glm5_next").unwrap(), b).map(drop)
+        }),
+        ("minimax-m3", |b| {
+            plan_m3_clip(
+                multimodal::profile("minimax-m3").unwrap(),
+                b,
+                &LayoutHint::NONE,
+            )
+            .map(drop)
+        }),
+    ];
+
+    /// Every planner refuses a payload over its byte cap, a frame size over
+    /// the pixel cap and a codec it does not decode, from the header.
+    #[test]
+    fn every_clip_planner_refuses_the_shared_header_checks() {
+        let entry = CLIP.windows(4).rposition(|tag| tag == b"avc1").unwrap();
+        let mut bomb = CLIP.to_vec();
+        bomb[entry + 28..entry + 32].copy_from_slice(&[0xFF; 4]);
+        let mut mp4v = CLIP.to_vec();
+        mp4v[entry..entry + 4].copy_from_slice(b"mp4v");
+        for (name, plan) in PLANNERS {
+            // GLM-5.3-Flash's profile sets no byte cap.
+            let cap = multimodal::profile(name).unwrap().max_video_bytes();
+            if cap != 0 {
+                let too_big = vec![0u8; usize::try_from(cap).unwrap() + 1];
+                assert!(
+                    matches!(plan(&too_big), Err(PreprocessError::TooLarge(m)) if m.contains("byte cap")),
+                    "{name}"
+                );
+            }
+            assert!(
+                matches!(plan(&bomb), Err(PreprocessError::TooLarge(m)) if m.contains("65535x65535")),
+                "{name}"
+            );
+            assert!(
+                matches!(plan(&mp4v), Err(PreprocessError::UnsupportedVideoCodec(m)) if m.contains("\"mp4v\"")),
+                "{name}"
+            );
+        }
+    }
+
+    /// The H.264-only planners refuse H.265 whatever the build; the others
+    /// admit it only in a build with the `hevc` feature.
+    #[test]
+    fn hevc_is_admitted_only_where_the_planner_and_build_decode_it() {
+        let hevc = include_bytes!("../testdata/tiny_16f_g4_8fps_64x64_hvc1_bt709full.mp4");
+        for (name, plan) in PLANNERS {
+            let refusal = match plan(hevc) {
+                Err(PreprocessError::UnsupportedVideoCodec(message)) => Some(message),
+                _ => None,
+            };
+            match name {
+                "gemma4" | "qwen3_5" => {
+                    assert!(refusal.unwrap().ends_with("is not H.264"), "{name}");
+                }
+                _ if cfg!(feature = "hevc") => assert_eq!(refusal, None, "{name}"),
+                _ => assert!(refusal.unwrap().contains("`hevc` feature"), "{name}"),
+            }
+        }
+    }
+
+    /// On libx265's open GOPs a seek to a keyframe drops the RASL pictures
+    /// presented before it, so some sampled frames take a later frame.
+    #[cfg(feature = "hevc")]
+    #[test]
+    fn the_temporal_patch_planner_skips_rasl_pictures() {
+        let clip = include_bytes!("../testdata/tiny_vfr_og_60f_k12_64x64_hvc1.mp4");
+        let (plan, layout) =
+            plan_temporal_patch_clip(multimodal::profile("glm5_next").unwrap(), clip).unwrap();
+        let sampled: Vec<usize> = layout.frame_indices.iter().map(|&i| i as usize).collect();
+        assert_ne!(plan.frames, sampled);
     }
 }

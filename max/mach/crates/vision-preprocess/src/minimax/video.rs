@@ -31,11 +31,13 @@ use multimodal::{
         LayoutHint,
         video::{ClipError, ClipLayout, ClipProbe, clip_layout},
     },
-    mp4_timing::parse_track_timing,
 };
 
 use super::{MERGE_SIZE, PATCH_SIZE, SEGMENT_MAX_GRID_T, TEMPORAL_PATCH_SIZE};
-use crate::{MAX_IMAGE_PIXELS, PreprocessError};
+use crate::{
+    PreprocessError,
+    graph::{admit_clip, rasl_flags},
+};
 
 /// A clip's layout and the container probe it was computed from.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,51 +94,11 @@ pub fn plan_m3_clip(
         PreprocessError::Config(format!("the {} profile serves no video", profile.name()))
     })?;
     check_video_config(&video)?;
-    let byte_cap = profile.max_video_bytes();
-    if byte_cap != 0 && bytes.len() as u64 > byte_cap {
-        return Err(PreprocessError::TooLarge(format!(
-            "video payload is {} bytes, over the {byte_cap}-byte cap",
-            bytes.len(),
-        )));
-    }
-    let meta = multimodal::parse_mp4_metadata(bytes)
-        .map_err(|e| PreprocessError::Clip(ClipError::Container(e)))?;
-    if !(meta.is_h264() || cfg!(feature = "hevc") && meta.is_hevc()) {
-        let codec = core::str::from_utf8(&meta.codec).unwrap_or("????");
-        return Err(PreprocessError::UnsupportedVideoCodec(if meta.is_hevc() {
-            format!(
-                "video codec {codec:?} is H.265, which this engine was built without \
-                 (vision-preprocess's `hevc` feature)"
-            )
-        } else if cfg!(feature = "hevc") {
-            format!("video codec {codec:?} is neither H.264 nor H.265")
-        } else {
-            format!("video codec {codec:?} is not H.264")
-        }));
-    }
-    let pixels = u64::from(meta.width) * u64::from(meta.height);
-    if pixels > MAX_IMAGE_PIXELS {
-        return Err(PreprocessError::TooLarge(format!(
-            "{}x{} frames declare {pixels} pixels, over the {MAX_IMAGE_PIXELS}-pixel limit",
-            meta.width, meta.height,
-        )));
-    }
-    let timing =
-        parse_track_timing(bytes).map_err(|e| PreprocessError::Clip(ClipError::Container(e)))?;
+    let (meta, timing) = admit_clip(profile, bytes)?;
     let probe = ClipProbe::from_tables(&meta, &timing)
         .map_err(|e| PreprocessError::Clip(ClipError::IrregularTiming(e)))?;
     let layout = clip_layout(&video, &probe, hint).map_err(PreprocessError::Clip)?;
-    // Only an HEVC track with open GOPs has RASL pictures to account
-    // for, and reading them rereads the container.
-    let rasl = if meta.is_hevc()
-        && timing
-            .presentation()
-            .is_ok_and(|presented| presented.has_open_gops())
-    {
-        Some(crate::hevc_nal::rasl_flags(bytes)?)
-    } else {
-        None
-    };
+    let rasl = rasl_flags(&meta, &timing, bytes)?;
     let source_frames = timing
         .frame_selection(&layout.frame_indices, rasl.as_deref())
         .map_err(|e| PreprocessError::Clip(ClipError::IrregularTiming(e)))?;
