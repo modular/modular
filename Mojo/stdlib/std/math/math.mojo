@@ -1590,6 +1590,7 @@ def acos[
 
     Constraints:
         The input must be a floating-point type.
+        `float64` is not supported on Apple GPUs.
 
     Parameters:
         dtype: The `dtype` of the input and output SIMD vector.
@@ -1602,9 +1603,13 @@ def acos[
         outside [-1, 1].
     """
 
+    _assert_float64_supported[dtype, "acos"]()
+
     comptime if size_of[dtype]() < size_of[DType.float32]():
         return acos(x.cast[.float32]()).cast[dtype]()
     elif dtype == .float64:
+        comptime if is_gpu():
+            return _acos_f64(x._refine[.float64]())._refine[dtype]()
         return _llvm_unary_fn["llvm.acos"](x)
 
     # For F32 types, use the Remez approximation found in Sleef with range
@@ -1668,6 +1673,7 @@ def asin[
 
     Constraints:
         The input must be a floating-point type.
+        `float64` is not supported on Apple GPUs.
 
     Parameters:
         dtype: The `dtype` of the input and output SIMD vector.
@@ -1679,9 +1685,13 @@ def asin[
         The `asin` of the input.
     """
 
+    _assert_float64_supported[dtype, "asin"]()
+
     comptime if size_of[dtype]() < size_of[DType.float32]():
         return asin(x.cast[.float32]()).cast[dtype]()
     elif dtype == .float64:
+        comptime if is_gpu():
+            return _asin_f64(x._refine[.float64]())._refine[dtype]()
         return _llvm_unary_fn["llvm.asin"](x)
 
     # For F32 types, use the Remez approximation found in Sleef with range
@@ -7495,6 +7505,78 @@ def _log1p_dw[
 # Above these, acosh(x) and asinh(x) round to log(x) + ln2.
 comptime _acosh_asinh_huge_f64 = 268435456.0  # 2^28
 comptime _acosh_asinh_huge_f32 = 4096.0  # 2^12
+
+
+@inline(.always)
+def _asin_acos_rational_f64[
+    width: SIMDLength, //
+](z: SIMD[.float64, width]) -> type_of(z):
+    # fdlibm e_asin.c / e_acos.c rational approximation z * P(z) / Q(z) on [0, 0.25].
+    var p = polynomial_evaluate[
+        [
+            Float64(1.66666666666666657415e-01),
+            -3.25565818622400915405e-01,
+            2.01212532134862925881e-01,
+            -4.00555345006794114027e-02,
+            7.91534994289814532176e-04,
+            3.47933107596021167570e-05,
+        ]
+    ](z)
+    var q = polynomial_evaluate[
+        [
+            Float64(1.0),
+            -2.40339491173441421878e00,
+            2.02094576023350569471e00,
+            -6.88283971605453293030e-01,
+            7.70381505559019352791e-02,
+        ]
+    ](z)
+    return z * p / q
+
+
+@inline(.always)
+def _asin_f64[width: SIMDLength, //](x: SIMD[.float64, width]) -> type_of(x):
+    comptime T = type_of(x)
+    comptime pio4_hi = Float64(7.85398163397448278999e-01)
+    comptime pio2_lo = Float64(6.12323399573676603587e-17)
+
+    var ax = abs(x)
+    var small = ax.lt(0.5)
+    var z = small.select(x * x, 0.5 * (1.0 - ax))
+    var s = _sqrt_ieee(z)
+    var r = _asin_acos_rational_f64(z)
+
+    var small_res = ax + ax * r
+    var df = bitcast[.float64](bitcast[.uint64](s) & ~UInt64(0xFFFFFFFF))
+    var c = s.eq(0.0).select(T(0.0), (z - df * df) / (s + df))
+    var tail = 2.0 * (c + s * r) - pio2_lo
+    var large_res = pio4_hi - (tail - (pio4_hi - 2.0 * df))
+
+    var res = copysign(small.select(small_res, large_res), x)
+    return ax.le(1.0).select(res, nan[.float64]())
+
+
+@inline(.always)
+def _acos_f64[width: SIMDLength, //](x: SIMD[.float64, width]) -> type_of(x):
+    comptime T = type_of(x)
+    comptime pio2_hi = Float64(1.57079632679489655800e00)
+    comptime pio2_lo = Float64(6.12323399573676603587e-17)
+    comptime pi_hi = Float64(3.14159265358979311600e00)
+
+    var ax = abs(x)
+    var small = ax.lt(0.5)
+    var z = small.select(x * x, 0.5 * (1.0 - ax))
+    var s = _sqrt_ieee(z)
+    var r = _asin_acos_rational_f64(z)
+
+    var small_res = pio2_hi - (x - (pio2_lo - x * r))
+    var df = bitcast[.float64](bitcast[.uint64](s) & ~UInt64(0xFFFFFFFF))
+    var c = s.eq(0.0).select(T(0.0), (z - df * df) / (s + df))
+    var pos_res = 2.0 * (df + (s * r + c))
+    var neg_res = pi_hi - 2.0 * (s + (s * r - pio2_lo))
+
+    var res = small.select(small_res, x.lt(0.0).select(neg_res, pos_res))
+    return ax.le(1.0).select(res, nan[.float64]())
 
 
 @inline(.always)

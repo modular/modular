@@ -301,3 +301,9 @@ This version is still a work in progress.
 
 - `reduce_max` and `reduce_min` now correctly work for `SIMD[DType.bool, N]`
   vectors on non-x86 targets.
+
+- [#7879](https://github.com/modular/modular/issues/7879) - `asin()` and
+  `acos()` on `Float64` now compile and run on NVIDIA and AMD GPUs instead of
+  crashing the NVPTX backend or emitting an empty AMDGPU kernel. Contributed by
+  [@calinrus-dev](https://github.com/calinrus-dev) in
+  [#8144](https://github.com/modular/modular/pull/8144).
