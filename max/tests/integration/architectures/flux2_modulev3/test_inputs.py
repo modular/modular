@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""CPU tests for the FLUX.2-Klein ModuleV3 executor input struct."""
+"""CPU tests for the FLUX.2-Klein executor input struct."""
 
 from __future__ import annotations
 

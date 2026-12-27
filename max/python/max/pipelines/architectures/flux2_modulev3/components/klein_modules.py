@@ -10,24 +10,25 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Standalone component ``Module``s for the FLUX.2-Klein executor.
+"""Standalone component ``Module``s for the FLUX.2 executors' host loops.
 
-One ``Module`` per ModuleV2 graph (per the phase-1 port design §2a), so
-each compiles to its own graph and the host-side executor drives the step
-loop exactly like V2's ``Flux2KleinExecutor``:
+One ``Module`` per stage graph, so each compiles on its own and the host
+drives the step loop. :class:`Flux2KleinExecutor` runs all of them;
+:class:`Flux2Executor` runs the stages other than the Klein text encoder
+and the CFG blend:
 
 - :class:`KleinTextEncodeModule` — Qwen3 ``tokens + attention_bias`` ->
-  fused prompt embeddings (V2 ``text_encode``).
-- :class:`ImageEncodeModule` — VAE encode + mode + patchify + BN + pack
-  (V2 ``image_encode``).
+  fused prompt embeddings.
+- :class:`ImageEncodeModule` — VAE encode + mode + patchify + BN + pack.
 - :class:`DenoiseComputeModule` — concat + transformer forward + slice,
-  no Euler step (V2 ``denoise_compute``).
-- :class:`DenoisePredictModule` — float32 Euler update (V2
-  ``denoise_predict``).
+  no Euler step.
+- :class:`DenoiseComputeFirstBlockCacheModule` — the same, with a
+  First-Block Cache in front of the transformer's tail.
+- :class:`DenoisePredictModule` — float32 Euler update.
 - :class:`CfgCombineModule` — ``neg + guidance_scale * (pos - neg)`` in
-  float32 (V2 ``cfg_combine``).
+  float32.
 - :class:`VaeDecodeModule` — BN-denorm + unpatchify + VAE decode ->
-  uint8 (V2 ``vae_decode``).
+  uint8.
 """
 
 from __future__ import annotations
@@ -79,8 +80,8 @@ class ImageEncodeModule(Module[..., Tensor]):
 class DenoiseComputeModule(Module[..., Tensor]):
     """Concat + transformer forward + slice — no Euler step.
 
-    Mirrors V2's ``DenoiseComputeStep``: returns the raw ``noise_pred``
-    so the host loop can cache/predict it.  The Euler step is
+    Returns the raw ``noise_pred`` so the host loop can cache/predict
+    it.  The Euler step is
     :class:`DenoisePredictModule`.
     """
 
@@ -127,7 +128,7 @@ class DenoiseComputeModule(Module[..., Tensor]):
         return noise_pred[:, :num_tokens, :]
 
     def input_types(self) -> tuple[TensorType, ...]:
-        """The graph's input types, matching V2 ``denoise_compute``."""
+        """The graph's input types."""
         in_channels = self.transformer.in_channels
         joint_attention_dim = self.transformer.joint_attention_dim
         return (
@@ -174,10 +175,73 @@ class DenoiseComputeModule(Module[..., Tensor]):
         )
 
 
+class DenoiseComputeFirstBlockCacheModule(DenoiseComputeModule):
+    """Concat + transformer behind a First-Block Cache — no Euler step.
+
+    Takes the previous step's first-block residual and output, and the
+    residual threshold, on top of :class:`DenoiseComputeModule`'s inputs.
+    Returns this step's ``(first_block_residual, noise_pred)``; when the
+    first block's residual barely moved, ``noise_pred`` is the previous
+    output and the transformer's remaining blocks do not run.
+    """
+
+    # The cache's inputs follow the step's, and the step also returns the
+    # first block's residual.
+    def forward(  # type: ignore[override]
+        self,
+        latents: Tensor,
+        image_latents: Tensor,
+        encoder_hidden_states: Tensor,
+        timestep: Tensor,
+        guidance: Tensor,
+        latent_image_ids: Tensor,
+        image_latent_ids: Tensor,
+        txt_ids: Tensor,
+        prev_residual: Tensor,
+        prev_output: Tensor,
+        residual_threshold: Tensor,
+    ) -> tuple[Tensor, Tensor]:
+        """Run one denoising step through the First-Block Cache."""
+        # Convert outside the cache's conditional, so the compiler moves the
+        # conversion to init.
+        transformer = convert_bfl_nvfp4(self.transformer)
+        return transformer.forward_first_block_cache(
+            F.concat([latents, image_latents], axis=1),
+            encoder_hidden_states,
+            timestep,
+            F.concat([latent_image_ids, image_latent_ids], axis=1),
+            txt_ids,
+            guidance,
+            prev_residual,
+            prev_output,
+            residual_threshold,
+        )
+
+    def input_types(self) -> tuple[TensorType, ...]:
+        """:class:`DenoiseComputeModule`'s inputs, then the cache's."""
+        return (
+            *super().input_types(),
+            # prev_residual: (B, image_seq_len, inner_dim)
+            TensorType(
+                self._dtype,
+                shape=["batch", "image_seq_len", self.transformer.inner_dim],
+                device=self._device,
+            ),
+            # prev_output: (B, image_seq_len, C)
+            TensorType(
+                self._dtype,
+                shape=["batch", "image_seq_len", self.transformer.in_channels],
+                device=self._device,
+            ),
+            # residual_threshold: scalar float32, tunable without a recompile
+            TensorType(DType.float32, shape=[], device=self._device),
+        )
+
+
 class DenoisePredictModule(Module[..., Tensor]):
     """Euler scheduler step: ``latents + dt * noise_pred`` in float32.
 
-    Mirrors V2's ``EulerStepModule``.  Contains no trainable weights.
+    Contains no trainable weights.
     """
 
     def __init__(self, dtype: DType, device: DeviceRef) -> None:
@@ -196,7 +260,7 @@ class DenoisePredictModule(Module[..., Tensor]):
         return updated.cast(latents_dtype)
 
     def input_types(self) -> tuple[TensorType, ...]:
-        """The graph's input types, matching V2 ``denoise_predict``."""
+        """The graph's input types."""
         return (
             # latents: (B, seq, C) model dtype
             TensorType(
@@ -218,7 +282,6 @@ class DenoisePredictModule(Module[..., Tensor]):
 class CfgCombineModule(Module[..., Tensor]):
     """Classifier-free guidance blend in float32.
 
-    Matches V2 ``cfg_combine`` exactly:
     ``neg + guidance_scale * (pos - neg)`` computed in float32, cast
     back to the input dtype.  Contains no trainable weights.
     """
@@ -241,7 +304,7 @@ class CfgCombineModule(Module[..., Tensor]):
         return combined.cast(input_dtype)
 
     def input_types(self) -> tuple[TensorType, ...]:
-        """The graph's input types, matching V2 ``cfg_combine``."""
+        """The graph's input types."""
         return (
             TensorType(
                 self._dtype,
@@ -271,16 +334,10 @@ class VaeDecodeModule(Module[..., Tensor]):
         w_carrier: Tensor,
     ) -> Tensor:
         """Decode packed latents into a uint8 image tensor."""
-        # Reconcile the incoming latents dtype with the VAE compute
-        # dtype (no-op when they match; widens bf16 -> f32 for an NVFP4
-        # transformer feeding a float32 VAE), matching V2's
-        # ``PostprocessAndDecode``.
-        if latents_bsc.dtype != self.vae._dtype:
-            latents_bsc = latents_bsc.cast(self.vae._dtype)
         return self.vae.decode(latents_bsc, h_carrier, w_carrier)
 
     def input_types(self) -> tuple[TensorType, ...]:
-        """The graph's input types, matching V2 ``vae_decode``."""
+        """The graph's input types."""
         return (
             TensorType(
                 self._latents_in_dtype,

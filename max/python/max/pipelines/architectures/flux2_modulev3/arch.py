@@ -17,10 +17,11 @@ from __future__ import annotations
 
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import PixelContext
+from max.pipelines.diffusion.config import GENERIC_TAYLORSEER_DEFAULTS
 from max.pipelines.lib import SupportedArchitecture
 from max.pipelines.modeling.types import InputModality, PipelineTask
 
-from .flux2_executor import FLUXModule
+from .flux2_executor import Flux2Executor
 from .flux2_klein_executor import Flux2KleinExecutor
 from .model_config import Flux2ArchConfig
 from .tokenizer import Flux2Tokenizer
@@ -35,11 +36,12 @@ flux2_modulev3_arch = SupportedArchitecture(
         "black-forest-labs/FLUX.2-dev",
         "black-forest-labs/FLUX.2-dev-NVFP4",
     ],
-    pipeline_model=FLUXModule,
+    pipeline_model=Flux2Executor,
     context_type=PixelContext,
     default_weights_format=WeightsFormat.safetensors,
     tokenizer=Flux2Tokenizer,
     config=Flux2ArchConfig,
+    denoising_cache_defaults=GENERIC_TAYLORSEER_DEFAULTS,
 )
 
 flux2_klein_modulev3_arch = SupportedArchitecture(
@@ -61,4 +63,5 @@ flux2_klein_modulev3_arch = SupportedArchitecture(
     default_weights_format=WeightsFormat.safetensors,
     tokenizer=Flux2Tokenizer,
     config=Flux2ArchConfig,
+    denoising_cache_defaults=GENERIC_TAYLORSEER_DEFAULTS,
 )

@@ -229,6 +229,8 @@ Quantized tensors
 
    ~max.nn.common_layers.quant_tensor.FP8BlockActivation
    ~max.nn.common_layers.quant_tensor.FP8BlockTensor
+   ~max.nn.common_layers.quant_tensor.Int8Quantizer
+   ~max.nn.common_layers.quant_tensor.Int8Tensor
    ~max.nn.common_layers.quant_tensor.MXFP4Tensor
    ~max.nn.common_layers.quant_tensor.MXFP8Activation
    ~max.nn.common_layers.quant_tensor.MXFP8Tensor
@@ -236,6 +238,13 @@ Quantized tensors
    ~max.nn.common_layers.quant_tensor.NVFP4Tensor
    ~max.nn.common_layers.quant_tensor.QTensor
    ~max.nn.common_layers.quant_tensor.QuantAwareTensor
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/function.rst
+
+   ~max.nn.common_layers.quant_tensor.values_shape
 
 KV cache inputs
 ---------------

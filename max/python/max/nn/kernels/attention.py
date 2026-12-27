@@ -35,6 +35,9 @@ from max.nn._graph_ops import fused_qk_ragged_rope as _fused_qk_ragged_rope
 from max.nn._graph_ops import (
     fused_rope_qkv_store_ragged as _fused_rope_qkv_store_ragged,
 )
+from max.nn._graph_ops import (
+    masked_flash_attention_gpu as _masked_flash_attention_gpu,
+)
 from max.nn._graph_ops import rms_norm_key_cache as _rms_norm_key_cache
 from max.nn._graph_ops import rope_ragged as _rope_ragged
 from max.nn._graph_ops import (
@@ -66,6 +69,7 @@ fused_chunked_qkv_rope_store_ragged = F.functional(
 )
 fused_k_rope_v_store_ragged = F.functional(_fused_k_rope_v_store_ragged)
 fused_rope_qkv_store_ragged = F.functional(_fused_rope_qkv_store_ragged)
+masked_flash_attention_gpu = F.functional(_masked_flash_attention_gpu)
 
 
 flash_attention = F.functional(_flash_attention)
@@ -81,6 +85,7 @@ __all__ = [
     "fused_k_rope_v_store_ragged",
     "fused_qk_ragged_rope",
     "fused_rope_qkv_store_ragged",
+    "masked_flash_attention_gpu",
     "rms_norm_key_cache",
     "rope_ragged",
     "rope_ragged_with_position_ids",

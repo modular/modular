@@ -34,6 +34,8 @@ from max.dtype import DType
 from max.graph import BufferType, TensorType, TensorValue, ops
 from max.nn._graph_ops import (
     BLOCKWISE_FP8_LANE_BYTES,
+    _apple_int8_w8a8_matmul,
+    _apple_weight_only_block_scaled_matmul,
     amd_mega_ffn_workspace_words,
     preshuffle_block_scaled_b,
     stack_blockwise_fp8_b,
@@ -283,6 +285,53 @@ def _mxfp4_quantize_rule(
     scaling, so there is no ``tensor_sf`` operand to append a row for.
     """
     return _follow_input_rows(input, lambda placement: placement)
+
+
+def _int8_matmul_rule(
+    a: TensorLayout,
+    b: TensorLayout,
+    b_scale: TensorLayout,
+    *extras: Any,
+    **kwargs: Any,
+) -> list[AxisAssignment]:
+    """Sharding rule for the int8 W8A8 matmul ``a @ b.T``.
+
+    ``a`` is ``[M, K]``, ``b`` (Linear-convention weight) is ``[N, K]`` and
+    its per-row scale ``b_scale`` is ``[N, 1]``, so the output is ``[M, N]``.
+    The op quantizes each row of ``a`` over its whole ``K``, so the
+    contraction does not split: the weight splits by its rows, or the
+    activation by its rows.
+    """
+    return [
+        AxisAssignment((R, R, R), (R,)),
+        # Column-parallel: weight rows (N) and their scales -> output columns.
+        AxisAssignment((R, Sharded(0), Sharded(0)), (Sharded(1),)),
+        # Row-sharded activations (sequence / data parallel) -> output rows.
+        AxisAssignment((Sharded(0), R, R), (Sharded(0),)),
+    ]
+
+
+def _weight_only_matmul_rule(
+    a: TensorLayout,
+    b: TensorLayout,
+    b_scales: TensorLayout,
+    out_type: DType = DType.bfloat16,
+) -> list[AxisAssignment]:
+    """Sharding rule for the weight-only block-scaled matmul ``a @ b.T``.
+
+    ``a`` is the float ``[M, K]`` activation, ``b`` the packed ``[N, K // 2]``
+    weight and ``b_scales`` its ``[N, K // 16]`` block scales. The activation
+    is not quantized, so the contraction splits like a plain matmul's.
+    """
+    return [
+        AxisAssignment((R, R, R), (R,)),
+        # Column-parallel: weight rows (N) sharded -> output columns (N).
+        AxisAssignment((R, Sharded(0), Sharded(0)), (Sharded(1),)),
+        # Row-parallel: contraction (K) sharded on every operand -> partial.
+        AxisAssignment((Sharded(1), Sharded(1), Sharded(1)), (P,)),
+        # Row-sharded activations (sequence / data parallel) -> output rows.
+        AxisAssignment((Sharded(0), R, R), (Sharded(0),)),
+    ]
 
 
 def _nvfp4_interleave_rule(
@@ -547,6 +596,12 @@ block_scales_interleave = F.functional(
 )
 dynamic_block_scaled_matmul = F.functional(
     _dynamic_block_scaled_matmul, rule=_nvfp4_matmul_rule
+)
+apple_int8_w8a8_matmul = F.functional(
+    _apple_int8_w8a8_matmul, rule=_int8_matmul_rule
+)
+apple_weight_only_block_scaled_matmul = F.functional(
+    _apple_weight_only_block_scaled_matmul, rule=_weight_only_matmul_rule
 )
 dynamic_block_scaled_matmul_amd = F.functional(
     _dynamic_block_scaled_matmul_amd, rule=_mx_matmul_amd_rule

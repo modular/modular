@@ -27,26 +27,25 @@ from max.tensor import Tensor
 
 from ..model_config import Flux2Config
 from ..transformer import Flux2Transformer2DModel
-from ..weight_adapters import _split_stacked_qkv, rename_bfl_state_dict
+from ..weight_adapters import adapt_transformer_state_dict
 
 
 class Denoiser(Module[..., Tensor]):
     """Fused FLUX.2 denoiser: concat + transformer + Euler step.
 
-    Mirrors the legacy
-    :class:`max.pipelines.architectures.flux2.components.denoiser.DenoiseStep`
-    body inside a single :class:`~max.nn.Module`: concatenates
+    One :class:`~max.nn.Module` that concatenates
     optional image latents onto noise latents along the sequence axis,
     runs the FLUX.2 transformer, slices the predicted noise to the noise
-    sequence length, and applies a single float32 Euler update.  The
-    enclosing :class:`FLUXModule` drives the per-step ``timestep`` / ``dt``
-    gather and ``ops.while_loop`` carry.
+    sequence length, and applies a single float32 Euler update.
+    :class:`Flux2Executor` runs only its ``transformer``, in
+    :class:`DenoiseComputeModule`, and loops on the host;
+    :meth:`FLUXModule.forward` calls the whole step inside its one-graph
+    loop.
 
-    With more than one device in ``device_specs``, the transformer is
-    tensor parallel over them, and the first holds the inputs, the
-    output and the Euler step. The NVFP4 quantization-aware Linear path
-    is wired through ``Flux2BlockQuant.resolve`` in the transformer and
-    runs on one device only.
+    With more than one device, the transformer's blocks are tensor
+    parallel over them; everything else runs on the first device. The
+    NVFP4 quantization-aware Linear path is wired through
+    ``Flux2BlockQuant.resolve`` in the transformer.
     """
 
     def __init__(
@@ -106,8 +105,8 @@ class Denoiser(Module[..., Tensor]):
         """
         # Concat image latents onto noise latents along the sequence
         # axis, and their position IDs onto ``latent_image_ids`` the
-        # same way, matching the Klein path's ``DenoiseComputeModule``
-        # and the legacy ``DenoiseStep``.  For text-to-image both
+        # same way, matching the Klein path's ``DenoiseComputeModule``.
+        # For text-to-image both
         # ``image_latents`` and ``image_latent_ids`` have zero sequence
         # length, so each concat is a no-op.
         latents_concat = F.concat([latents, image_latents], axis=1)
@@ -130,8 +129,8 @@ class Denoiser(Module[..., Tensor]):
         num_tokens = latents.shape[1]
         noise_pred_sliced = noise_pred[:, :num_tokens, :]
 
-        # Euler update in float32 for numerical stability, matching the
-        # legacy ``DenoiseStep`` Euler path.  The rebind pins the sliced
+        # Euler update in float32 for numerical stability, matching
+        # ``DenoisePredictModule``.  The rebind pins the sliced
         # prediction back onto the latents' shape so the symbolic dims
         # the add consumes stay the ones ``latents`` declared.
         latents_dtype = latents.dtype
@@ -144,33 +143,21 @@ class Denoiser(Module[..., Tensor]):
     def adapt_loader(loader: WeightLoader) -> WeightLoader:
         """Resolve this Module's queries to HF FLUX.2 transformer keys.
 
-        Reuses the legacy :func:`adapt_weights` logic (BFL NVFP4 renames
-        + stacked-QKV split), expressed as an eager loader
-        transform: the source transformer checkpoint is materialised as
-        a group and translated up front, because both transforms reshape
-        the namespace (weight + ``weight_scale`` pairing, fused-QKV
-        split) and so don't line up key-for-key.  The NVFP4 branch is
-        gated on the presence of ``*.weight_scale`` keys in the source,
-        and the stacked-QKV branch on ``.attn.qkv_proj.`` /
-        ``.attn.add_qkv_proj.`` infixes.  Both detections are pure key
-        inspection -- no ``quant_config`` argument is needed at this
-        layer.
-
-        Output keys are re-prefixed under ``transformer.`` to match the
-        Module hierarchy (``Denoiser.transformer`` ->
+        The source transformer checkpoint is materialised as a group and
+        translated up front by :func:`adapt_transformer_state_dict`,
+        because its transforms reshape the namespace (NVFP4 naming and
+        the stacked-QKV split) and so don't line up key-for-key.  Output
+        keys are re-prefixed under ``transformer.`` to match the Module
+        hierarchy (``Denoiser.transformer`` ->
         :class:`Flux2Transformer2DModel`).
         """
 
         def transform(
             state_dict: dict[str, WeightData],
         ) -> dict[str, WeightData]:
-            if any(k.endswith(".weight_scale") for k in state_dict):
-                state_dict = rename_bfl_state_dict(state_dict)
-            if any(
-                ".attn.qkv_proj." in k or ".attn.add_qkv_proj." in k
-                for k in state_dict
-            ):
-                state_dict = _split_stacked_qkv(state_dict)
-            return {f"transformer.{k}": v for k, v in state_dict.items()}
+            return {
+                f"transformer.{k}": v
+                for k, v in adapt_transformer_state_dict(state_dict).items()
+            }
 
         return precompute(loader, list(loader.keys()), transform)

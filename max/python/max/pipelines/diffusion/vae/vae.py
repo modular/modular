@@ -234,8 +234,8 @@ class Vae(Module[..., Tensor]):
         """Decode packed latents into an ``(B, H, W, 3)`` uint8 image on CPU.
 
         Args:
-            latents_bsc: Packed latents ``(B, packed_h * packed_w, C*4)``
-                in the model dtype.
+            latents_bsc: Packed latents ``(B, packed_h * packed_w, C*4)``,
+                cast to the VAE dtype when the denoiser's differs.
             h_carrier: Shape carrier of length ``packed_h``; content
                 unused.
             w_carrier: Shape carrier of length ``packed_w``; content
@@ -245,6 +245,7 @@ class Vae(Module[..., Tensor]):
             Decoded uint8 image on CPU, shape ``(B, packed_h * vae_scale
             * patch_h, packed_w * vae_scale * patch_w, 3)``.
         """
+        latents_bsc = latents_bsc.cast(self._dtype)
         batch = latents_bsc.shape[0]
         c = latents_bsc.shape[2]
         h = h_carrier.shape[0]

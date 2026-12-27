@@ -15,17 +15,16 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from max import functional as F
 from max.nn import Linear, Module
-from max.nn._graph_ops import (
-    masked_flash_attention_gpu as _masked_flash_attention_gpu,
-)
+from max.nn.kernels import masked_flash_attention_gpu
 from max.nn.norm import RMSNorm
 from max.tensor import Tensor
 
-from .rotary_embedding import RotaryEmbedding
-
-masked_flash_attention_gpu = F.functional(_masked_flash_attention_gpu)
+if TYPE_CHECKING:
+    from max.nn.common_layers.rotary_embedding import RotaryEmbedding
 
 
 class EncoderAttention(Module[..., Tensor]):
@@ -113,7 +112,7 @@ class EncoderAttention(Module[..., Tensor]):
         q = self.q_norm(q)
         k = self.k_norm(k)
 
-        # module_v3.common_layers RotaryEmbedding.forward expects 4D (B, S, H, D); add batch dim
+        # max.nn's RotaryEmbedding.forward expects 4D (B, S, H, D); add batch dim
         q = F.squeeze(rope(F.unsqueeze(q, 0)), 0)
         k = F.squeeze(rope(F.unsqueeze(k, 0)), 0)
 

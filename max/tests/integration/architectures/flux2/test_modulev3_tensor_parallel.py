@@ -34,12 +34,22 @@ from max.driver import (
 )
 from max.dtype import DType
 from max.graph import BufferType, DeviceRef, Graph, TensorType
+from max.nn import Module
 from max.nn.quant_config import QuantConfig
-from max.pipelines.architectures.flux2_modulev3.model_config import Flux2Config
+from max.pipelines.architectures.flux2_modulev3.components import (
+    DenoiseComputeFirstBlockCacheModule,
+)
+from max.pipelines.architectures.flux2_modulev3.model_config import (
+    Flux2Config,
+    _make_int8_w8a8_config,
+)
 from max.pipelines.architectures.flux2_modulev3.transformer import (
     Flux2Transformer2DModel,
 )
-from max.tensor import default_dtype
+from max.pipelines.architectures.flux2_modulev3.weight_adapters import (
+    convert_bfl_nvfp4,
+)
+from max.tensor import Tensor, default_dtype
 from max.tensor.sharding import Replicated, Sharded
 
 _HEADS = 4
@@ -143,17 +153,18 @@ def _virtual_gpus() -> Iterator[None]:
 def _transformer(
     num_devices: int,
     heads: int = _HEADS,
+    head_dim: int = _HEAD_DIM,
     quant_config: QuantConfig | None = None,
 ) -> Flux2Transformer2DModel:
     config = Flux2Config(
         in_channels=_IN_CHANNELS,
         num_layers=1,
         num_single_layers=1,
-        attention_head_dim=_HEAD_DIM,
+        attention_head_dim=head_dim,
         num_attention_heads=heads,
         joint_attention_dim=_TEXT_DIM,
         timestep_guidance_channels=8,
-        axes_dims_rope=(2, 2, 2, 2),
+        axes_dims_rope=(head_dim // 4,) * 4,
         devices=[DeviceRef.GPU(rank) for rank in range(num_devices)],
         quant_config=quant_config,
     )
@@ -179,7 +190,9 @@ def _trace(num_devices: int) -> tuple[Graph, str]:
     return staged.graph, str(staged)
 
 
-def _shard_and_stack_outputs(mlir: str) -> Counter[tuple[str, str]]:
+def _shard_and_stack_outputs(
+    mlir: str, dtype: str = "bf16"
+) -> Counter[tuple[str, str]]:
     """Counts the ``(shape, device)`` of every ``shard_and_stack`` output."""
     outputs: Counter[tuple[str, str]] = Counter()
     for line in mlir.splitlines():
@@ -187,7 +200,9 @@ def _shard_and_stack_outputs(mlir: str) -> Counter[tuple[str, str]]:
             continue
         results = line.rsplit("->", 1)[1]
         outputs.update(
-            re.findall(r"!mo\.tensor<\[([0-9, ]+)\], bf16, (gpu:\d)>", results)
+            re.findall(
+                rf"!mo\.tensor<\[([0-9, ]+)\], {dtype}, (gpu:\d)>", results
+            )
         )
     return outputs
 
@@ -291,9 +306,149 @@ def test_device_count_must_divide_the_head_count() -> None:
         _transformer(num_devices=2, heads=3)
 
 
-def test_nvfp4_needs_one_device() -> None:
+def test_int8_needs_one_device() -> None:
+    with pytest.raises(ValueError, match="only NVFP4"):
+        _transformer(num_devices=2, quant_config=_make_int8_w8a8_config(1, 1))
+
+
+# BFL stores NVFP4 block scales in 128-row tiles of 4 blocks, so the NVFP4
+# cases need wider heads.
+_NVFP4_HEAD_DIM = 64
+_NVFP4_INNER = _HEADS * _NVFP4_HEAD_DIM
+_NVFP4_MLP = 3 * _NVFP4_INNER
+_NVFP4_PROJECTIONS = {
+    f"{_DUAL}.attn.to_q": [_NVFP4_INNER, _NVFP4_INNER],
+    f"{_DUAL}.attn.to_k": [_NVFP4_INNER, _NVFP4_INNER],
+    f"{_DUAL}.attn.to_v": [_NVFP4_INNER, _NVFP4_INNER],
+    f"{_DUAL}.attn.to_out.0": [_NVFP4_INNER, _NVFP4_INNER],
+    f"{_DUAL}.ff.linear_in": [2 * _NVFP4_MLP, _NVFP4_INNER],
+    f"{_DUAL}.ff.linear_out": [_NVFP4_INNER, _NVFP4_MLP],
+    f"{_DUAL}.ff_context.linear_in": [2 * _NVFP4_MLP, _NVFP4_INNER],
+    f"{_DUAL}.ff_context.linear_out": [_NVFP4_INNER, _NVFP4_MLP],
+    f"{_SINGLE}.attn.to_qkv_mlp_proj": [
+        3 * _NVFP4_INNER + 2 * _NVFP4_MLP,
+        _NVFP4_INNER,
+    ],
+    f"{_SINGLE}.attn.to_out": [_NVFP4_INNER, _NVFP4_INNER + _NVFP4_MLP],
+}
+"""The NVFP4 projections of FLUX.2-dev's layout, as ``[out, in]`` features.
+The text attention stays bfloat16."""
+
+
+def _nvfp4_transformer(num_devices: int) -> Flux2Transformer2DModel:
     nvfp4 = Flux2Config.initialize_from_config(
         {"num_layers": 1, "num_single_layers": 1}, "float4_e2m1fnx2", [CPU()]
     )
-    with pytest.raises(ValueError, match="NVFP4"):
-        _transformer(num_devices=2, quant_config=nvfp4.quant_config)
+    return _transformer(
+        num_devices,
+        head_dim=_NVFP4_HEAD_DIM,
+        quant_config=nvfp4.quant_config,
+    )
+
+
+class _ConvertedTransformer(Module[..., Tensor]):
+    """Converts the BFL NVFP4 weights in the graph, then runs the transformer."""
+
+    def __init__(self, transformer: Flux2Transformer2DModel) -> None:
+        self.transformer = transformer
+
+    def forward(self, *inputs: Tensor) -> Tensor:
+        return convert_bfl_nvfp4(self.transformer)(*inputs)
+
+
+def _nvfp4_trace(num_devices: int) -> str:
+    """Returns the MLIR of the NVFP4 transformer, BFL conversion included."""
+    module = _ConvertedTransformer(_nvfp4_transformer(num_devices))
+    return str(module.trace(*_input_types()))
+
+
+@pytest.mark.parametrize("num_devices", [1, 2])
+def test_nvfp4_parameters_keep_the_checkpoint_names(num_devices: int) -> None:
+    names = {name for name, _ in _nvfp4_transformer(num_devices).parameters}
+    assert names == {name for name, _ in _nvfp4_transformer(1).parameters}
+    for name in _NVFP4_PROJECTIONS:
+        for leaf in ("weight", "weight_scale", "weight_scale_2", "input_scale"):
+            assert f"{name}.{leaf}" in names, (name, leaf)
+
+
+def test_two_devices_keep_the_nvfp4_weights_whole_on_the_host() -> None:
+    weights = dict(_nvfp4_transformer(num_devices=2).parameters)
+    for name, (out_dim, in_dim) in _NVFP4_PROJECTIONS.items():
+        packed = weights[f"{name}.weight"]
+        scales = weights[f"{name}.weight_scale"]
+        assert packed.device == CPU(), name
+        assert scales.device == CPU(), name
+        assert [int(d) for d in packed.shape] == [out_dim, in_dim // 2], name
+        assert [int(d) for d in scales.shape] == [out_dim, in_dim // 16], name
+    # The bfloat16 text attention is split at load, as without NVFP4.
+    for name in (f"{_DUAL}.attn.add_q_proj", f"{_DUAL}.attn.to_add_out"):
+        assert weights[f"{name}.weight"].is_distributed, name
+
+
+def test_nvfp4_weights_are_converted_whole_on_the_host() -> None:
+    mlir = _nvfp4_trace(num_devices=2)
+    # One scale deinterleave per NVFP4 projection, of its whole scales on
+    # the host, whose tensors name no device. The graph splits the converted
+    # weights over the devices only after.
+    deinterleaved = re.findall(
+        r"mo\.transpose\(.*-> !mo\.tensor<\[\d+, 4, 32, \d+, 4\], f8e4m3fn(.*)>",
+        mlir,
+    )
+    assert deinterleaved == [""] * len(_NVFP4_PROJECTIONS)
+
+
+def test_each_device_gets_its_slice_of_every_nvfp4_part() -> None:
+    mlir = _nvfp4_trace(num_devices=2)
+    inner, mlp = _NVFP4_INNER, _NVFP4_MLP
+    # ``[rows, packed columns]``: two FP4 values to a byte.
+    packed = {
+        # Q, K and V of both blocks.
+        f"1, {inner // 2}, {inner // 2}": 6,
+        # The gate and up of both feed-forwards and of the single-stream MLP.
+        f"1, {mlp // 2}, {inner // 2}": 6,
+        # The attention output columns of both blocks.
+        f"1, {inner}, {inner // 4}": 2,
+        # The MLP output columns of both feed-forwards and of the single
+        # stream.
+        f"1, {inner}, {mlp // 4}": 3,
+    }
+    # ``[rows, blocks]``: one scale to 16 FP4 values.
+    scales = {
+        f"1, {inner // 2}, {inner // 16}": 6,
+        f"1, {mlp // 2}, {inner // 16}": 6,
+        f"1, {inner}, {inner // 32}": 2,
+        f"1, {inner}, {mlp // 32}": 3,
+    }
+    for dtype, per_device in (("ui8", packed), ("f8e4m3fn", scales)):
+        assert _shard_and_stack_outputs(mlir, dtype) == Counter(
+            {
+                (shape, device): count
+                for shape, count in per_device.items()
+                for device in ("gpu:0", "gpu:1")
+            }
+        ), dtype
+    assert not _shard_and_stack_outputs(mlir)
+
+
+def test_nvfp4_blocks_reduce_once_per_projection_group() -> None:
+    mlir = _nvfp4_trace(num_devices=2)
+    assert mlir.count("mo.distributed.allreduce.sum") == 4 + 1
+    assert "allgather" not in mlir
+
+
+def test_first_block_cache_runs_on_two_devices() -> None:
+    with F.lazy(), default_dtype(DType.bfloat16):
+        module = DenoiseComputeFirstBlockCacheModule(
+            _transformer(num_devices=2), DType.bfloat16, DeviceRef.GPU(0)
+        )
+    staged = module.trace(*module.input_types())
+    mlir = str(staged)
+    # The first (dual-stream) block runs before the conditional; the
+    # single-stream block, behind it.
+    assert mlir.count("mo.if") == 1
+    before, conditional = mlir.split("mo.if", 1)
+    assert before.count("mo.distributed.allreduce.sum") == 4
+    assert conditional.count("mo.distributed.allreduce.sum") == 1
+    for output in staged.graph.output_types:
+        assert isinstance(output, TensorType)
+        assert output.device == DeviceRef.GPU(0)

@@ -12,19 +12,22 @@
 # ===----------------------------------------------------------------------=== #
 """FLUX.2 diffusion architecture.
 
-Dev (``Flux2Pipeline_ModuleV3``) is a single fused ``Module`` tree
-(:class:`FLUXModule`). Klein (``Flux2KleinPipeline_ModuleV3``) is a
-host-driven component-graph executor (:class:`Flux2KleinExecutor`)
-with one standalone ``Module`` per component graph.
+Dev (``Flux2Pipeline_ModuleV3``) runs through :class:`Flux2Executor`,
+which compiles the stages of one ``Module`` tree (:class:`FLUXModule`) as
+separate graphs and runs the denoising loop on the host. Klein
+(``Flux2KleinPipeline_ModuleV3``) is a host-driven component-graph
+executor (:class:`Flux2KleinExecutor`) with one standalone ``Module`` per
+component graph.
 """
 
 from .arch import flux2_klein_modulev3_arch, flux2_modulev3_arch
-from .flux2_executor import FLUXModule
+from .flux2_executor import Flux2Executor, FLUXModule
 from .flux2_inputs import Flux2ModelInputs
 from .flux2_klein_executor import Flux2KleinExecutor
 
 __all__ = [
     "FLUXModule",
+    "Flux2Executor",
     "Flux2KleinExecutor",
     "Flux2ModelInputs",
     "flux2_klein_modulev3_arch",

@@ -10,22 +10,28 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Flux2 pipeline config, quantization config and model config.
-
-This config has no int8 W8A8 path: the executors implement neither the
-RTN weight requant nor the load-time consistency guard. Thus this config
-never builds an int8 QuantConfig, and a bf16 checkpoint stays bf16.
-"""
+"""Flux2 pipeline config, quantization config and model config."""
 
 from __future__ import annotations
 
+import dataclasses
+import logging
+import os
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from max.driver import Device
 from max.dtype import DType
 from max.graph import DeviceRef
-from max.nn.quant_config import QuantConfig
+from max.nn.quant_config import (
+    InputScaleSpec,
+    QuantConfig,
+    QuantFormat,
+    ScaleGranularity,
+    ScaleOrigin,
+    WeightScaleSpec,
+    WeightSource,
+)
 from max.pipelines.lib import MAXModelConfigBase, SupportedEncoding
 from max.pipelines.lib.config import MAXModelConfig, PipelineConfig
 from max.pipelines.lib.interfaces import ArchConfig
@@ -33,6 +39,8 @@ from max.pipelines.modeling.config_enums import supported_encoding_dtype
 from pydantic import Field
 from transformers import PreTrainedConfig
 from typing_extensions import Self
+
+logger = logging.getLogger("max.pipelines")
 
 # Text sequence length for FLUX.2 pipelines.
 # Note: Text embeddings sent to the denoiser must be padded to this length even
@@ -119,6 +127,29 @@ class Flux2BlockQuant:
         """
         if base is None:
             return cls()
+        stored = cls._stored(block_idx, base, nvfp4_layers_bfl)
+        if not base.is_int8_w8a8:
+            return stored
+        # int8 W8A8 quantizes every block Linear of both streams. From an
+        # NVFP4 checkpoint, a Linear it stores in NVFP4 decodes that weight
+        # first (``base``'s source); the others, and every Linear of a bf16
+        # checkpoint, quantize their bf16 weight.
+        from_bf16 = dataclasses.replace(base, source_format=None)
+        return cls(
+            **{
+                field.name: getattr(stored, field.name) or from_bf16
+                for field in dataclasses.fields(cls)
+            }
+        )
+
+    @classmethod
+    def _stored(
+        cls,
+        block_idx: int,
+        base: QuantConfig,
+        nvfp4_layers_bfl: frozenset[str],
+    ) -> Flux2BlockQuant:
+        """``base`` for each Linear the checkpoint stores in NVFP4."""
         if not nvfp4_layers_bfl:
             # Legacy / dev-NVFP4 default: img-side quantized, txt-side BF16.
             return cls(
@@ -163,6 +194,134 @@ def _make_nvfp4_config(num_layers: int, num_single_layers: int) -> QuantConfig:
     )
 
 
+def _make_int8_w8a8_config(
+    num_layers: int,
+    num_single_layers: int,
+    source_format: str | None = None,
+) -> QuantConfig:
+    """Build a QuantConfig for symmetric int8 W8A8 quantization (Apple M5).
+
+    Per-output-channel (rowwise) int8 weight scales, RTN-quantized from the
+    checkpoint when the weights load; per-token (dynamic colwise) int8
+    activation scales computed at runtime inside the fused matmul op. Both
+    are symmetric absmax/127 with no zero point. ``source_format`` is
+    ``"nvfp4"`` for an NVFP4 checkpoint, whose weights decode to bf16 first.
+    """
+    input_spec = InputScaleSpec(
+        granularity=ScaleGranularity.COLWISE,
+        origin=ScaleOrigin.DYNAMIC,
+        dtype=DType.float32,
+    )
+    weight_spec = WeightScaleSpec(
+        granularity=ScaleGranularity.ROWWISE,
+        dtype=DType.float32,
+    )
+    all_layers = set(range(num_layers + num_single_layers))
+    return QuantConfig(
+        input_scale=input_spec,
+        weight_scale=weight_spec,
+        mlp_quantized_layers=all_layers,
+        attn_quantized_layers=all_layers,
+        embedding_output_dtype=DType.bfloat16,
+        format=QuantFormat.INT8_W8A8,
+        source=WeightSource.QUANTIZE,
+        source_format=source_format,
+    )
+
+
+def _is_apple_m5_or_newer(device: Device) -> bool:
+    """Returns whether ``device`` is an Apple M5-or-newer (Metal) GPU.
+
+    A Metal device's architecture major version is its Apple silicon
+    generation. Returns ``False`` for a non-Metal device and for a Metal chip
+    the driver cannot identify.
+    """
+    if device.api != "metal":
+        return False
+    try:
+        return device.architecture_version.major >= 5
+    except ValueError:
+        return False
+
+
+_warned_deprecated_env_var = False
+
+
+def _int8_w8a8_env() -> str | None:
+    """Reads the int8 W8A8 env override, honoring the deprecated alias.
+
+    ``APPLE_FLUX2_INT8_W8A8`` is the primary name; when it is unset and the
+    deprecated ``FLUX2_KLEIN_INT8_W8A8`` is set, that value is honored with
+    a one-time warning (the path is Apple-Metal-only and no longer
+    klein-only, hence the rename).
+    """
+    global _warned_deprecated_env_var
+    raw = os.environ.get("APPLE_FLUX2_INT8_W8A8")
+    if raw is not None:
+        return raw
+    raw = os.environ.get("FLUX2_KLEIN_INT8_W8A8")
+    if raw is not None and not _warned_deprecated_env_var:
+        _warned_deprecated_env_var = True
+        logger.warning(
+            "FLUX2_KLEIN_INT8_W8A8 is deprecated; use APPLE_FLUX2_INT8_W8A8"
+            " instead."
+        )
+    return raw
+
+
+def _int8_w8a8_forced(devices: list[Device]) -> bool | None:
+    """Tri-state ``APPLE_FLUX2_INT8_W8A8`` override.
+
+    Returns True when the env var forces the int8 W8A8 path on, False when
+    it forces it off, and None when unset (the caller picks the device
+    default). The int8 W8A8 matmul op is Apple-M5-only, so a force-on
+    request with any non-M5 device logs a warning and resolves to False
+    instead of raising later at graph build.
+    """
+    raw = _int8_w8a8_env()
+    if raw is None:
+        return None
+    if raw.lower() not in ("1", "true", "yes"):
+        return False
+    if devices and all(_is_apple_m5_or_newer(d) for d in devices):
+        return True
+    logger.warning(
+        "APPLE_FLUX2_INT8_W8A8=%s requests the int8 W8A8 path, which is only"
+        " implemented for Apple M5 GPUs; ignoring it on devices %s.",
+        raw,
+        [d.label for d in devices],
+    )
+    return False
+
+
+def _int8_w8a8_enabled(
+    config_dict: dict[str, Any], devices: list[Device]
+) -> bool:
+    """Whether the int8 W8A8 path is enabled for a bf16 checkpoint.
+
+    Defaults ON for klein (guidance-distilled, ``guidance_embeds: false``)
+    checkpoints when every device is an Apple M5 GPU: measured 1.45x faster
+    end-to-end than bf16 at faithful quality (PSNR 34.2 dB / SSIM 0.9966,
+    1024x1024 4-step renders on FLUX.2-klein-4B). FLUX.2-dev (no
+    ``guidance_embeds`` key, defaults True) and non-M5 devices stay on bf16,
+    where int8 quality is unvalidated.
+
+    The ``APPLE_FLUX2_INT8_W8A8`` env var is a two-way override: set to
+    ``1``/``true``/``yes`` it forces the path on (on Apple M5 devices --
+    elsewhere it logs a warning and falls back to bf16, since the int8 op is
+    M5-only), set to anything else it forces bf16, and unset picks the device
+    default above. The checkpoint stays bf16 either way (weights are
+    RTN-quantized at load).
+    """
+    forced = _int8_w8a8_forced(devices)
+    if forced is not None:
+        return forced
+    if config_dict.get("guidance_embeds", True):
+        # Not a klein/distilled checkpoint (e.g. FLUX.2-dev): stay bf16.
+        return False
+    return bool(devices) and all(_is_apple_m5_or_newer(d) for d in devices)
+
+
 class Flux2Config(MAXModelConfigBase):
     """Flux 2 configuration."""
 
@@ -189,9 +348,10 @@ class Flux2Config(MAXModelConfigBase):
     stay single-device (text encoder, VAE, etc.).
     """
     quant_config: QuantConfig | None = None
-    """Quantization config: NVFP4 when the encoding is float4_e2m1fnx2,
-    ``None`` otherwise (bf16 checkpoints build bf16 Linears; the int8
-    W8A8 requant path is V2-only)."""
+    """Quantization config: NVFP4 when the encoding is float4_e2m1fnx2 (or
+    int8 W8A8 from it when ``APPLE_FLUX2_INT8_W8A8`` forces the requant on
+    Apple M5), int8 W8A8 for a bf16 checkpoint when the int8 path is
+    enabled, and ``None`` otherwise."""
 
     nvfp4_layers_bfl: frozenset[str] = Field(default_factory=frozenset)
     """BFL-named layers that the checkpoint tagged ``nvfp4`` in its
@@ -216,11 +376,26 @@ class Flux2Config(MAXModelConfigBase):
         }
         # For NVFP4, the computation dtype stays bfloat16 (FP4 is only for
         # weights); build the QuantConfig so Linear layers know to use the
-        # quantized matmul path. bf16 checkpoints stay bf16 here: the int8
-        # W8A8 requant path is V2-only (see the module docstring).
+        # quantized matmul path.
         quant_config: QuantConfig | None = None
         if encoding == "float4_e2m1fnx2":
             quant_config = _make_nvfp4_config(
+                init_dict.get("num_layers", 8),
+                init_dict.get("num_single_layers", 48),
+            )
+            if _int8_w8a8_forced(devices):
+                # Opt-in NVFP4 -> int8 W8A8 requant (Apple M5): decode the
+                # FP4 weights and round them to int8 as they load, trading
+                # the W4A16 path for the faster int8 kernel.
+                quant_config = _make_int8_w8a8_config(
+                    init_dict.get("num_layers", 8),
+                    init_dict.get("num_single_layers", 48),
+                    source_format="nvfp4",
+                )
+        elif encoding == "bfloat16" and _int8_w8a8_enabled(init_dict, devices):
+            # int8 W8A8 rides on the bf16 checkpoint (weights RTN-quantized
+            # as they load); computation dtype stays bfloat16.
+            quant_config = _make_int8_w8a8_config(
                 init_dict.get("num_layers", 8),
                 init_dict.get("num_single_layers", 48),
             )
