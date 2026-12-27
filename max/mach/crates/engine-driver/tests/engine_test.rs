@@ -33,9 +33,10 @@ use std::{
 };
 
 use engine_core::{
-    CompiledModelHandle, Dtype, LaunchedBatch, ModelHandle, OverlapError, SampledToken,
-    SamplerCapabilities, Submission, SubmitKind, TensorHandle, TensorMapHandle, TextSubmit,
+    LaunchedBatch, OverlapError, SampledToken, SamplerCapabilities, Submission, SubmitKind,
+    TextSubmit,
     ready_batch::{ExecutionResult, ReadyBatch, SpecStepPlan},
+    test_util::FakeBridge,
     traits::{Executor as ExecutorTrait, RuntimeBridge},
 };
 use engine_driver::Engine;
@@ -220,110 +221,6 @@ impl ExecutorTrait for PanickingExecutor {
     }
 }
 
-// ---- FakeRuntimeBridge ------------------------------------------------------
-
-/// All-null `RuntimeBridge` so the engine's init path doesn't try to
-/// hit real MAX. Methods that the test execute path never reaches
-/// stay as `unimplemented!()`. It reports no device memory unless given
-/// some, which leaves the configured KV budget in place.
-#[derive(Default)]
-struct FakeRuntimeBridge {
-    free_bytes: usize,
-    total_bytes: usize,
-}
-
-unsafe impl Sync for FakeRuntimeBridge {}
-
-impl RuntimeBridge for FakeRuntimeBridge {
-    fn alloc_gpu_tensor(&mut self, _: &str, _: &[i64], _: Dtype) -> TensorHandle {
-        TensorHandle::null()
-    }
-    fn upload_to_gpu(&mut self, _: &str, _: &[u8], _: &[i64], _: Dtype) -> TensorHandle {
-        TensorHandle::null()
-    }
-    fn create_view(&self, _: &TensorHandle, _: &[i64], _: Dtype) -> TensorHandle {
-        unimplemented!()
-    }
-    fn create_view_at(&self, _: &TensorHandle, _: usize, _: &[i64], _: Dtype) -> TensorHandle {
-        unimplemented!("create_view_at: not exercised by this fake")
-    }
-
-    fn zero_tensor_range(&mut self, _: &TensorHandle, _: usize, _: usize) {
-        unimplemented!("zero_tensor_range: no state pool in these tests")
-    }
-    fn copy_tensor_range(
-        &mut self,
-        _: &TensorHandle,
-        _: usize,
-        _: &TensorHandle,
-        _: usize,
-        _: usize,
-    ) {
-        unimplemented!("copy_tensor_range: no state pool in these tests")
-    }
-    fn copy_to_tensor(&mut self, _: &TensorHandle, _: &[u8]) {
-        unimplemented!()
-    }
-    fn create_input_map(&mut self, _: usize) -> TensorMapHandle {
-        TensorMapHandle::null()
-    }
-    fn wire_slot(&mut self, _: &mut TensorMapHandle, _: usize, _: &TensorHandle) {}
-    unsafe fn wire_scalar_slot(
-        &mut self,
-        _: &mut TensorMapHandle,
-        _: usize,
-        _: *mut u8,
-        _: &[i64],
-        _: Dtype,
-    ) {
-    }
-    fn execute_model_with(
-        &mut self,
-        _: u64,
-        _: &ModelHandle,
-        _: &mut TensorMapHandle,
-    ) -> TensorMapHandle {
-        unimplemented!()
-    }
-    fn get_tensor_from_map(&mut self, _: &mut TensorMapHandle, _: &str) -> TensorHandle {
-        unimplemented!()
-    }
-    fn copy_tensor_to_host(&mut self, _: &TensorHandle) -> TensorHandle {
-        unimplemented!()
-    }
-    fn tensor_dtype(&self, _: &TensorHandle) -> Dtype {
-        unimplemented!()
-    }
-    fn tensor_num_elements(&self, _: &TensorHandle) -> usize {
-        unimplemented!()
-    }
-    unsafe fn tensor_data(&self, _: &TensorHandle) -> *const u8 {
-        unimplemented!()
-    }
-    fn load_mef(&mut self, _: &str) -> CompiledModelHandle {
-        CompiledModelHandle::null()
-    }
-    fn init_mef(&mut self, _: &CompiledModelHandle) -> ModelHandle {
-        ModelHandle::null()
-    }
-    unsafe fn init_mef_with_weights(
-        &mut self,
-        _: &CompiledModelHandle,
-        _: &[&str],
-        _: &[*const u8],
-    ) -> ModelHandle {
-        ModelHandle::null()
-    }
-    fn free_gpu_memory_bytes_on(&self, _index: usize) -> usize {
-        self.free_bytes
-    }
-    fn total_gpu_memory_bytes_on(&self, _index: usize) -> usize {
-        self.total_bytes
-    }
-}
-
-// ---- FakeKVCache ------------------------------------------------------------
-
 // ---- Fixtures ---------------------------------------------------------------
 
 fn test_engine(
@@ -334,7 +231,7 @@ fn test_engine(
         4,
         32,
         policy,
-        Box::new(FakeRuntimeBridge::default()),
+        Box::new(FakeBridge::new()),
         executor,
     ))
 }
@@ -382,13 +279,7 @@ fn a_downgrade_wakes_an_idle_loop() {
 #[test]
 fn max_queue_size_sheds_at_the_cap_and_admits_again_once_the_queue_drains() {
     let (fake, _) = FakeExecutor::new();
-    let mut parts = parts::plain_parts(
-        4,
-        32,
-        None,
-        Box::new(FakeRuntimeBridge::default()),
-        Box::new(fake),
-    );
+    let mut parts = parts::plain_parts(4, 32, None, Box::new(FakeBridge::new()), Box::new(fake));
     parts.settings.max_queue_size = 2;
     let mut engine = engine_with(parts);
 
@@ -581,7 +472,7 @@ fn the_boot_cost_table_reaches_the_scheduler_and_narrows_the_choice() {
         &engine_core::pipeline_artifact::test_support::kv_layout(128, &[(1, None)]),
         &[],
         Some(policy),
-        Box::new(FakeRuntimeBridge::default()),
+        Box::new(FakeBridge::new()),
         Box::new(exec),
     ))
     .expect("no tier to bring up");
@@ -653,13 +544,8 @@ impl ExecutorTrait for ScoringExecutor {
 #[test]
 fn a_label_scoring_request_publishes_through_the_executor_to_its_stream() {
     let (executor, scored_rows) = ScoringExecutor::new();
-    let mut parts = parts::plain_parts(
-        4,
-        32,
-        None,
-        Box::new(FakeRuntimeBridge::default()),
-        Box::new(executor),
-    );
+    let mut parts =
+        parts::plain_parts(4, 32, None, Box::new(FakeBridge::new()), Box::new(executor));
     // The default an artifact records for a checkpoint that names no
     // temperature. A scoring request samples nothing, so it is still served.
     parts.settings.sampler.temperature = 1.0;
@@ -727,7 +613,7 @@ fn label_scoring_is_refused_unless_the_executor_scores_without_speculation() {
         &engine_core::pipeline_artifact::test_support::kv_layout(128, &[(1, None), (1, None)]),
         &parts::LLAMA3_EOS,
         None,
-        Box::new(FakeRuntimeBridge::default()),
+        Box::new(FakeBridge::new()),
         Box::new(ScoringExecutor::new().0),
     );
     parts.speculation = engine_core::config::Speculation {
@@ -1240,13 +1126,7 @@ fn run_submits_and_completes_a_request() {
 #[test]
 fn an_engine_from_parts_runs_a_request_to_completion() {
     let (fake, calls) = FakeExecutor::new();
-    let mut parts = parts::plain_parts(
-        4,
-        32,
-        None,
-        Box::new(FakeRuntimeBridge::default()),
-        Box::new(fake),
-    );
+    let mut parts = parts::plain_parts(4, 32, None, Box::new(FakeBridge::new()), Box::new(fake));
     parts.eos_token_ids = SmallVec::new();
     let mut engine = Engine::from_parts(parts).expect("no tier to bring up");
     engine.run();
@@ -1266,13 +1146,7 @@ fn an_engine_from_parts_runs_a_request_to_completion() {
 fn an_ep_idle_engine_steps_instead_of_parking() {
     let (fake, _) = FakeExecutor::new();
     let idle_calls = Arc::clone(&fake.idle_calls);
-    let mut parts = parts::plain_parts(
-        4,
-        32,
-        None,
-        Box::new(FakeRuntimeBridge::default()),
-        Box::new(fake),
-    );
+    let mut parts = parts::plain_parts(4, 32, None, Box::new(FakeBridge::new()), Box::new(fake));
     parts.settings.ep_idle_step = true;
     let mut engine = Engine::from_parts(parts).expect("no tier to bring up");
     engine.run();
@@ -1318,7 +1192,7 @@ fn parts_with_dkv(prefix_caching: bool) -> engine_driver::EngineParts {
             &parts::no_kv(),
             &[],
             None,
-            Box::new(FakeRuntimeBridge::default()),
+            Box::new(FakeBridge::new()),
             Box::new(fake),
         )
     }
@@ -1377,7 +1251,7 @@ fn run_stops_on_a_later_eos_token() {
         &engine_core::pipeline_artifact::test_support::windowed_full_hybrid(),
         &eos_token_ids,
         None,
-        Box::new(FakeRuntimeBridge::default()),
+        Box::new(FakeBridge::new()),
         Box::new(fake),
     ));
     engine.run();
@@ -1511,7 +1385,7 @@ fn run_does_not_construct_ahead_of_a_synchronous_forward() {
         1,
         32,
         None,
-        Box::new(FakeRuntimeBridge::default()),
+        Box::new(FakeBridge::new()),
         Box::new(gated),
     ));
     engine.run();
@@ -1570,7 +1444,7 @@ fn run_completes_a_multi_request_workload() {
         4,
         32,
         None,
-        Box::new(FakeRuntimeBridge::default()),
+        Box::new(FakeBridge::new()),
         Box::new(fake),
     ));
     engine.run();
@@ -1643,7 +1517,7 @@ fn vision_parts(executor: Box<dyn engine_core::Executor>) -> engine_driver::Engi
         &parts::no_kv(),
         &parts::LLAMA3_EOS,
         None,
-        Box::new(FakeRuntimeBridge::default()),
+        Box::new(FakeBridge::new()),
         executor,
     )
 }

@@ -32,13 +32,13 @@ use std::{
 };
 
 use engine_core::{
-    CompiledModelHandle, Dtype, EngineHandle, GrammarSpec, LaunchedBatch, ModelHandle,
-    OverlapError, RequestId, RetireResult, SampledToken, SamplerCapabilities, SchedulingDecision,
-    SchedulingState, StreamError, Submission, SubmitKind, TensorHandle, TensorMapHandle,
+    EngineHandle, GrammarSpec, LaunchedBatch, OverlapError, RequestId, RetireResult, SampledToken,
+    SamplerCapabilities, SchedulingDecision, SchedulingState, StreamError, Submission, SubmitKind,
     TextSubmit,
     config::{SpecCapabilities, Speculation},
     disagg::{DisaggCapabilities, Disaggregation, ImportOutcome, KvImport, KvTransferError},
     ready_batch::{ExecutionResult, ReadyBatch, SpecStepPlan},
+    test_util::FakeBridge,
     traits::{Executor as ExecutorTrait, RuntimeBridge},
 };
 use engine_driver::Engine;
@@ -49,12 +49,6 @@ use smallvec::SmallVec;
 #[allow(dead_code, clippy::duplicate_mod)]
 #[path = "parts/mod.rs"]
 mod parts;
-
-//
-// TODO(DISTINF-139): `FakeRuntimeBridge` / `FakeKVCache` are near-copies of the
-// ones in `engine_test.rs`, and eight `impl KVCache for Fake*` exist across the
-// workspace. Consolidating them into `engine_core::test_util` is its own change;
-// duplicating here keeps this one about coverage.
 
 /// One observed call into the executor, in the order the loop made it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -322,94 +316,6 @@ impl ExecutorTrait for FakeOverlapExecutor {
     }
 }
 
-struct FakeRuntimeBridge;
-
-unsafe impl Sync for FakeRuntimeBridge {}
-
-impl RuntimeBridge for FakeRuntimeBridge {
-    fn alloc_gpu_tensor(&mut self, _: &str, _: &[i64], _: Dtype) -> TensorHandle {
-        TensorHandle::null()
-    }
-    fn upload_to_gpu(&mut self, _: &str, _: &[u8], _: &[i64], _: Dtype) -> TensorHandle {
-        TensorHandle::null()
-    }
-    fn create_view(&self, _: &TensorHandle, _: &[i64], _: Dtype) -> TensorHandle {
-        unimplemented!()
-    }
-    fn create_view_at(&self, _: &TensorHandle, _: usize, _: &[i64], _: Dtype) -> TensorHandle {
-        unimplemented!("create_view_at: not exercised by this fake")
-    }
-    fn zero_tensor_range(&mut self, _: &TensorHandle, _: usize, _: usize) {
-        unimplemented!("zero_tensor_range: no state pool in these tests")
-    }
-    fn copy_tensor_range(
-        &mut self,
-        _: &TensorHandle,
-        _: usize,
-        _: &TensorHandle,
-        _: usize,
-        _: usize,
-    ) {
-        unimplemented!("copy_tensor_range: no state pool in these tests")
-    }
-    fn copy_to_tensor(&mut self, _: &TensorHandle, _: &[u8]) {
-        unimplemented!()
-    }
-    fn create_input_map(&mut self, _: usize) -> TensorMapHandle {
-        TensorMapHandle::null()
-    }
-    fn wire_slot(&mut self, _: &mut TensorMapHandle, _: usize, _: &TensorHandle) {}
-    unsafe fn wire_scalar_slot(
-        &mut self,
-        _: &mut TensorMapHandle,
-        _: usize,
-        _: *mut u8,
-        _: &[i64],
-        _: Dtype,
-    ) {
-    }
-    fn execute_model_with(
-        &mut self,
-        _: u64,
-        _: &ModelHandle,
-        _: &mut TensorMapHandle,
-    ) -> TensorMapHandle {
-        unimplemented!()
-    }
-    fn get_tensor_from_map(&mut self, _: &mut TensorMapHandle, _: &str) -> TensorHandle {
-        unimplemented!()
-    }
-    fn copy_tensor_to_host(&mut self, _: &TensorHandle) -> TensorHandle {
-        unimplemented!()
-    }
-    fn tensor_dtype(&self, _: &TensorHandle) -> Dtype {
-        unimplemented!()
-    }
-    fn tensor_num_elements(&self, _: &TensorHandle) -> usize {
-        unimplemented!()
-    }
-    unsafe fn tensor_data(&self, _: &TensorHandle) -> *const u8 {
-        unimplemented!()
-    }
-    fn load_mef(&mut self, _: &str) -> CompiledModelHandle {
-        CompiledModelHandle::null()
-    }
-    fn init_mef(&mut self, _: &CompiledModelHandle) -> ModelHandle {
-        ModelHandle::null()
-    }
-    unsafe fn init_mef_with_weights(
-        &mut self,
-        _: &CompiledModelHandle,
-        _: &[&str],
-        _: &[*const u8],
-    ) -> ModelHandle {
-        ModelHandle::null()
-    }
-    fn free_gpu_memory_bytes_on(&self, _index: usize) -> usize {
-        0
-    }
-}
-
 /// Builds an engine's parts around the executor a test hands it.
 type Build = Box<dyn FnOnce(Box<dyn ExecutorTrait>) -> engine_driver::EngineParts>;
 
@@ -421,7 +327,7 @@ fn overlap_parts(max_batch_size: usize, policy: Option<DefaultSchedulingPolicy>)
             max_batch_size,
             128,
             policy,
-            Box::new(FakeRuntimeBridge),
+            Box::new(FakeBridge::new()),
             executor,
         );
         parts.settings.overlap = true;
@@ -1295,7 +1201,7 @@ fn reset_parts() -> Build {
             &reset_layout(),
             &parts::LLAMA3_EOS,
             None,
-            Box::new(FakeRuntimeBridge),
+            Box::new(FakeBridge::new()),
             executor,
         )
     })
@@ -1549,7 +1455,7 @@ fn mixed_parts(
         &engine_core::pipeline_artifact::test_support::windowed_full_hybrid(),
         &[2, 24],
         Some(policy),
-        Box::new(FakeRuntimeBridge),
+        Box::new(FakeBridge::new()),
         executor,
     )
 }
@@ -1568,7 +1474,7 @@ fn grammar_parts(
         max_batch_size,
         128,
         None,
-        Box::new(FakeRuntimeBridge),
+        Box::new(FakeBridge::new()),
         executor,
     );
     parts.settings.overlap = true;
