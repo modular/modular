@@ -42,6 +42,15 @@ kgen.generator @generic_project<Ts: param_list<type>, I>(%arg: !lit.ref<!kgen.un
   hlcf.return
 }
 
+// CHECK-LABEL: @empty_constant
+kgen.generator @empty_constant() {
+  // CHECK: kgen.param.constant: untagged_union<> = <#kgen.untagged_union<[]>>
+  %empty = kgen.param.constant: !kgen.untagged_union<> = <#kgen.untagged_union<[]> : !kgen.untagged_union<>>
+  // CHECK: kgen.param.constant: untagged_union<struct<(struct<()>)>, struct<(struct<()>)>> = <#kgen.untagged_union<[]>>
+  %zero_sized = kgen.param.constant: !kgen.untagged_union<struct<(struct<()>)>, struct<(struct<()>)>> = <#kgen.untagged_union<[]> : !kgen.untagged_union<struct<(struct<()>)>, struct<(struct<()>)>>>
+  hlcf.return
+}
+
 // CHECK-LABEL: @byte_constant
 kgen.generator @byte_constant() {
   // CHECK: kgen.param.constant: untagged_union<i8> = <#kgen.untagged_union<[5 : i8]>>
