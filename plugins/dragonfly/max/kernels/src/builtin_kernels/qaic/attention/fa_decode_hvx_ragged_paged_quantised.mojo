@@ -48,6 +48,8 @@ from ._mha_per_tile import (
     fa_paged_table_fits,
     PagedTileMeta,
     SPARSE_MAX_QUERY_ROWS,
+    _FA_PAGED_MAX_BATCH,
+    _FA_PAGED_MAX_LUT_PAGES_PER_SEQ,
     _kv_dma_src,
     _kv_tile_start,
     _sparse_ids_in_sequence,
@@ -67,8 +69,6 @@ from .fa_decode_hvx_ragged_paged import (
     TS_SLOTS_PER_CORE,
     _DEC_MC_SYNCPOINTS,
     _DEC_SLICE_MIN_TILES_MULT,
-    _FA_PAGED_DEC_MAX_BATCH,
-    _FA_PAGED_DEC_MAX_LUT_PAGES_PER_SEQ,
     _dec_accum_chunk,
     _dec_correction,
     _dec_epilogue,
@@ -790,8 +790,8 @@ def fa_decode_hvx_ragged_paged_fp8[
     head_dim: Int,
     n_kv_heads: Int,
     page_size: Int,
-    max_batch: Int = _FA_PAGED_DEC_MAX_BATCH,
-    max_lut_pages_per_seq: Int = _FA_PAGED_DEC_MAX_LUT_PAGES_PER_SEQ,
+    max_batch: Int = _FA_PAGED_MAX_BATCH,
+    max_lut_pages_per_seq: Int = _FA_PAGED_MAX_LUT_PAGES_PER_SEQ,
     local_window: Int = 0,
     num_hvx_threads: Int = FA_DECODE_NUM_HVX,
     load_thread_id: Int = FA_DECODE_LOAD_THREAD_ID,
@@ -1652,7 +1652,13 @@ def fa_decode_hvx_ragged_paged_fp8[
             comptime if crouton_io:
                 if is_hvx and tidx < NHVX:
                     _dec_crouton_q[D=D, NHVX=NHVX](
-                        q, Q_v_base, q_seq_start, group_first, group_count, tidx
+                        q,
+                        Q_v_base,
+                        q_seq_start,
+                        group_first,
+                        group_count,
+                        n_heads * D,
+                        tidx,
                     )
             if is_dma:
                 _dec_prologue_dma[
@@ -2101,6 +2107,7 @@ def fa_decode_hvx_ragged_paged_fp8[
                                 tidx,
                                 out_scale_h,
                                 crouton_row=q_seq_start,
+                                crouton_cols=n_heads * D,
                             )
                 else:
                     # ---- N-way reduce over the cores, once per batch. ----
@@ -2289,6 +2296,7 @@ def fa_decode_hvx_ragged_paged_fp8[
                                 tidx,
                                 out_scale_h,
                                 crouton_row=q_seq_start,
+                                crouton_cols=n_heads * D,
                             )
             else:
                 for gi in range(group_count):
@@ -2313,6 +2321,7 @@ def fa_decode_hvx_ragged_paged_fp8[
                             tidx,
                             out_scale_h,
                             crouton_row=q_seq_start,
+                            crouton_cols=n_heads * D,
                         )
             sync_threads[Int(THREAD_MASK)](thread_id)
 
