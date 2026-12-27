@@ -52,7 +52,6 @@ class Symbols:
 
 
 class _python_symbols(Symbols):
-    access_spec: int
     accesses_clause: int
     and_expr: int
     and_test: int

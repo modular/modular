@@ -78,7 +78,7 @@ struct _ZeroStartingRange[dtype: DType = .int](
     @inline(.always)
     def __getitem__[I: Indexer](self, idx: I) -> Scalar[Self.dtype]:
         var i = index(idx)
-        assert i < len(self), "index out of range"
+        assert i < self.__len__(), "index out of range"
         return Scalar[Self.dtype](i)
 
     @inline(.always)
@@ -146,7 +146,7 @@ struct _SequentialRange[dtype: DType = .int](
     @inline(.always)
     def __getitem__[I: Indexer](self, idx: I) -> Scalar[Self.dtype]:
         var i = index(idx)
-        assert i < len(self), "index out of range"
+        assert i < self.__len__(), "index out of range"
         return self.start + Scalar[Self.dtype](i)
 
     @inline(.always)
@@ -413,7 +413,7 @@ struct _StridedRange[dtype: DType = .int, forward: Bool = True](
     @inline(.always)
     def __getitem__[I: Indexer](self, idx: I) -> Scalar[Self.dtype]:
         var i = index(idx)
-        assert i < len(self), "index out of range"
+        assert i < self.__len__(), "index out of range"
         comptime if Self.forward:
             return self.start + Scalar[Self.dtype](i) * self.step
         else:

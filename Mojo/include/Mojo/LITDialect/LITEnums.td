@@ -39,16 +39,14 @@ def LIT_ImplicitConversionKind : I32EnumAttr<
 // NestedOriginAccess
 //===----------------------------------------------------------------------===//
 
-// The checked modes are ordered from broadest to narrowest. Normalize an
-// unchecked mode before comparing access permissions.
+// The values are ordered from the broadest access to the narrowest promise.
+// Function subtyping and overlapping annotations rely on this ordering.
 def LIT_NestedOriginAccess : I32EnumAttr<
   "NestedOriginAccess", "access permitted through origins nested in values",
 [
   I32EnumAttrCase<"Unrestricted", 0, "unrestricted">,
   I32EnumAttrCase<"ReadOnly", 1, "read_only">,
-  I32EnumAttrCase<"ReadNone", 2, "read_none">,
-  I32EnumAttrCase<"UncheckedReadOnly", 3, "unchecked_read_only">,
-  I32EnumAttrCase<"UncheckedReadNone", 4, "unchecked_read_none">
+  I32EnumAttrCase<"ReadNone", 2, "read_none">
 ]> {
   let cppNamespace = "::M::KGEN::LIT";
   let genSpecializedAttr = 0;

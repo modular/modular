@@ -433,7 +433,7 @@ addClosureSelfArgToFunctionSignature(Type closureType, ArgConvention convention,
       ctx, oldFnMetadata.getNumImplicitOriginDecls(),
       oldFnMetadata.getCaptureOrigins(),
       oldFnMetadata.getDefinesInteriorOrigins(),
-      oldFnMetadata.getNestedOriginAccessExpr(), oldFnMetadata.getAccessSets());
+      oldFnMetadata.getNestedOriginAccess(), oldFnMetadata.getAccessSets());
   return FuncTypeGeneratorType::get(
       sig.getInputParamTypes(),
       FunctionType::get(ctx, signatureInputs, sig.getResults()), argConventions,
@@ -913,7 +913,7 @@ static FnTypeGeneratorType prependImplicitOriginDecl(FnTypeGeneratorType sig) {
   FnOriginMetadataAttr newMeta = FnOriginMetadataAttr::get(
       sig.getContext(), oldMeta.getNumImplicitOriginDecls() + 1,
       oldMeta.getCaptureOrigins(), oldMeta.getDefinesInteriorOrigins(),
-      oldMeta.getNestedOriginAccessExpr(), oldMeta.getAccessSets());
+      oldMeta.getNestedOriginAccess(), oldMeta.getAccessSets());
   return FnTypeGeneratorType::get(sig.getInputParamTypes(), sig.getValues(),
                                   sig.getArgConventions(), sig.getFnEffects(),
                                   newMeta, sig.getParamListAttrs(),
@@ -1758,32 +1758,6 @@ void ClosureEmitter::createClosureStorage(PendingClosure &closure,
   closure.selfArg = {closureStructType, ArgConvention::ImmMem};
 }
 
-/// Summarize the transfers the initializer actually emits. A plain transfer of
-/// a capture's storage doesn't touch its pointees; a lifecycle call can.
-static NestedOriginAccess getCaptureInitializerAccess(Block &body) {
-  auto access = NestedOriginAccess::ReadNone;
-  for (Operation &op : body) {
-    if (isa<LIT::CallOp, LIT::CallIndirectOp>(op)) {
-      auto metadata = getCalleeType(&op).getFnOriginMetadata();
-      // The mode does not summarize explicitly named or captured origins.
-      if (!metadata.getAccessSets().empty() ||
-          !isEmptyOriginSet(metadata.getCaptureOrigins()))
-        return NestedOriginAccess::Unrestricted;
-      access = std::min(access, metadata.getNestedOriginAccess());
-      continue;
-    }
-
-    // These operations only manipulate the capture slots, their values, or
-    // the initializer's own result. Don't infer a restriction for other IR.
-    if (!isa<RefStructGEROp, RefImmutOp, RebindOp, RefLoadOp, LoadConsumeOp,
-             RefStoreOp, MemcpyOp, VarDeclOp, ParamConstantOp,
-             OwnershipMarkConsumedOp, OwnershipMarkDestroyedOp, LIT::ReturnOp,
-             EndFnOp>(op))
-      return NestedOriginAccess::Unrestricted;
-  }
-  return access;
-}
-
 ClosureEmitter::Closure ClosureEmitter::finishClosureStorage(
     const PendingClosure &closure, DefASTDecl &promotedCallDecl, SMLoc smLoc) {
   Location location = shared.translateLocation(smLoc);
@@ -1900,13 +1874,15 @@ ClosureEmitter::Closure ClosureEmitter::finishClosureStorage(
   argNames.push_back(StringAttr::get(ctx, "self"));
   argPassingKinds.push_back(PassingKind::Implicit);
 
+  // The initializer does not mutate memory through its captures. Mark it
+  // read-only so that a closure can capture the same origin multiple times.
   builder.setInsertionPointToEnd(&structOp.getFields().front());
   auto [initFnOp, initDecl] = synthesizeFunction(
       structDecl, initName, {}, PogListAttr::get(ctx), initArgumentTypes,
       argConventions, PogListAttr::get(ctx, argNames, argPassingKinds),
       NoneType::get(ctx), SpecialFunctionKind::kInit, smLoc, builder,
       /*fnEffects=*/{}, /*suffix=*/"", /*synthetic=*/true,
-      InlineLevel::Automatic);
+      InlineLevel::Automatic, NestedOriginAccess::ReadOnly);
 
   // Generate the constructor body.
   if (initFnOp) {
@@ -1963,14 +1939,6 @@ ClosureEmitter::Closure ClosureEmitter::finishClosureStorage(
     }
 
     emitter.emitNormalReturn(initFnOp.getLoc(), /*returnVal=*/Value());
-
-    // Install the inferred contract before the initializer is bound at the
-    // capture site, so its call signature carries the same effects.
-    auto signature = initFnOp.getFuncTypeGenerator();
-    auto metadata = signature.getFnOriginMetadata().getWithNestedOriginAccess(
-        getCaptureInitializerAccess(*body));
-    initFnOp.setFuncTypeGenerator(signature.getWithBody(
-        signature.getBody().getWithMetadata(metadata, /*argListAttrs=*/{})));
   }
 
   auto callParentIt = llvm::find_if(closureParents, [](const ClosureParent &p) {
