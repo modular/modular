@@ -396,14 +396,13 @@ struct Process:
         comptime assert (
             CompilationTarget.is_linux() or CompilationTarget.is_macos()
         ), "Unknown platform process execution not implemented"
-        var parts = List(path.split(sep))
-
         # The child's arguments are NUL-terminated copies owned here. The argv
         # array carries the list's origin, which keeps them alive until
         # `posix_spawnp` returns.
         var args = List[String](capacity=len(argv) + 1)
         # Arg 0 is the file name.
-        args.append(String(parts[len(parts) - 1], "\0"))
+        var name_start = path.rfind(sep).or_else(-1) + 1
+        args.append(String(path[byte=name_start:], "\0"))
         for arg in argv:
             args.append(String(arg, "\0"))
 

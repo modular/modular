@@ -728,8 +728,8 @@ def normpath[PathLike: stdPathLike, //](path: PathLike) -> String:
 
     var _, root, tail = splitroot(path_str)
 
-    var comps = List(tail.split(sep))
-    var new_comps = type_of(comps)()
+    var comps = tail.split(sep)
+    var new_comps = List[type_of(comps).Element]()
     for comp in comps:
         if not comp or comp == dot:
             continue
