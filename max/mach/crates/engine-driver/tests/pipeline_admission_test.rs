@@ -16,10 +16,7 @@
 // The shared fixture also supports generation, export and startup tests.
 #![allow(dead_code, unused_imports)]
 
-use engine_core::{
-    Submission, SubmitKind, TextSubmit,
-    engine_handle::{ExportRelease, KvExportHandle},
-};
+use engine_core::{Submission, engine_handle::KvExportHandle};
 include!("pipeline/support.rs");
 
 async fn until(mut ready: impl FnMut() -> bool, what: &str) {
@@ -370,10 +367,8 @@ async fn loop_refusals_name_their_reason(value: &impl Fn(&str, Option<&str>) -> 
 /// overhead left (about 2.7K work, a quarter second or more at this warm-up's
 /// saturated drain): past the 50 ms the 550 ms budget leaves after its margin,
 /// so the next request is refused before any stream; at light load the same
-/// backlog was admitted. A request whose prompt is done and whose export is
-/// still minting leaves no work ahead, so the next export passes submission;
-/// once seen in the loop, sharing the window with it puts that export past the
-/// budget, and its stream ends with the refusal.
+/// backlog was admitted. A decoding request has no prompt work left, but
+/// sharing its window puts the next request over budget after lookup.
 #[allow(
     clippy::too_many_lines,
     reason = "one scenario, light load to both refusals"
@@ -381,11 +376,7 @@ async fn loop_refusals_name_their_reason(value: &impl Fn(&str, Option<&str>) -> 
 async fn a_load_delay_budget_refuses_at_submission_and_after_the_lookup(
     value: &impl Fn(&str, Option<&str>) -> f64,
 ) {
-    use engine_core::{
-        EngineError, PrefillRefusal, PrefillRefusalReason,
-        disagg::{Disaggregation, KvExport},
-    };
-    use engine_kv::KvTransferConnector as _;
+    use engine_core::{EngineError, PrefillRefusal, PrefillRefusalReason};
 
     let budget = Duration::from_millis(550);
     let harness = Harness::start_with_geometry(
@@ -399,7 +390,6 @@ async fn a_load_delay_budget_refuses_at_submission_and_after_the_lookup(
             huge_pages: 64,
             admission_queue: 4,
             prefix_caching: true,
-            export: true,
             max_load_delay: Some(budget),
             ..BatchGeometry::default()
         },
@@ -416,25 +406,6 @@ async fn a_load_delay_budget_refuses_at_submission_and_after_the_lookup(
         )
     };
     let (queued, refused_after_lookup) = (predictions("queued"), predictions("refused"));
-    let export = |prompt: &[i64]| {
-        let mut kv = KvExport::new(None);
-        kv.reservation = vec![3; 24];
-        let kv = Arc::new(kv);
-        let stream = harness
-            .engine
-            .submit(Submission {
-                tokens: prompt,
-                tracker: None,
-                kind: SubmitKind::Text(TextSubmit {
-                    max_new_tokens: 1,
-                    ignore_eos: true,
-                    disaggregation: Some(Disaggregation::Export(kv.clone())),
-                    ..TextSubmit::default()
-                }),
-            })
-            .unwrap();
-        (stream, kv)
-    };
 
     // Light load: one request at a time never fills the two-ticket window, so
     // its busy-second rate prices nothing, and the same backlog that is
@@ -530,16 +501,21 @@ async fn a_load_delay_budget_refuses_at_submission_and_after_the_lookup(
     harness.tail_hold.store(3, Ordering::Release);
     assert_eq!(tokens(&blocker).await, vec![32]);
 
-    // After the lookup: nothing ahead, but the export still minting shares
-    // the window.
-    harness.export_hold.store(1, Ordering::Release);
-    let (minting, minting_export) = export(&[50, 51]);
+    harness.tail_hold_step.store(1, Ordering::Release);
+    harness.tail_hold.store(1, Ordering::Release);
+    let decoding = harness
+        .engine
+        .submit(Submission::text(&[50, 51], 2, true))
+        .unwrap();
     until(
-        || harness.export_hold.load(Ordering::Acquire) == 2,
-        "the first export minting",
+        || harness.tail_hold.load(Ordering::Acquire) == 2,
+        "the first request decoding",
     )
     .await;
-    let (late_refused, _) = export(&[60, 61]);
+    let late_refused = harness
+        .engine
+        .submit(Submission::text(&[60, 61], 1, true))
+        .unwrap();
     assert!(tokens(&late_refused).await.is_empty());
     assert!(
         matches!(
@@ -553,29 +529,18 @@ async fn a_load_delay_budget_refuses_at_submission_and_after_the_lookup(
         "{:?}",
         late_refused.error()
     );
-    harness.export_hold.store(3, Ordering::Release);
-    assert!(tokens(&minting).await.is_empty());
-    let handle = minting_export.result().unwrap().clone().unwrap();
-    assert!(
-        harness
-            .engine
-            .release_kv_export(ExportRelease::Unsent(&handle))
-    );
-    until(
-        || harness.exports.iter().all(|e| !e.connector.pending()),
-        "every stage to release the export",
-    )
-    .await;
+    harness.tail_hold.store(3, Ordering::Release);
+    assert_eq!(tokens(&decoding).await, vec![52, 53]);
 
     assert!((refusals("over_budget") - early - 1.0).abs() < f64::EPSILON);
     assert!((refusals("over_budget_after_lookup") - late - 1.0).abs() < f64::EPSILON);
     assert!(
         value("max_pipeline_predicted_load_delay_milliseconds_count", None) - predicted >= 3.0,
-        "the blocker, the minting export and the refused one were predicted"
+        "the blocker, the decoding request and the refused one were predicted"
     );
     assert!(
         predictions("queued") - queued >= 2.0,
-        "the blocker and the minting export joined the waiting list"
+        "the blocker and the decoding request joined the waiting list"
     );
     assert!(
         (predictions("refused") - refused_after_lookup - 1.0).abs() < f64::EPSILON,

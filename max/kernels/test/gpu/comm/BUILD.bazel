@@ -1,6 +1,5 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("//bazel:api.bzl", "mojo_test")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -12,7 +11,6 @@ mojo_test(
         "test_allreduce.mojo",
         "test_multimem_allreduce.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -41,7 +39,6 @@ mojo_test(
         "test_multimem_reducescatter.mojo",
         "test_reducescatter.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "3",
     },
@@ -142,7 +139,6 @@ mojo_test(
     name = "test_allreduce_residual_rmsnorm.mojo.test",
     size = "large",
     srcs = ["test_allreduce_residual_rmsnorm.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,  # MSTDL-2301: register pressure
     exec_properties = {
         "test.resources:gpu-memory": "3",
@@ -167,7 +163,6 @@ mojo_test(
     name = "test_bundled_allreduce_build_graph.mojo.test",
     size = "large",
     srcs = ["test_bundled_allreduce_build_graph.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "3",
     },
@@ -191,7 +186,6 @@ mojo_test(
     name = "test_allreduce_residual_rmsnorm_build_graph.mojo.test",
     size = "large",
     srcs = ["test_allreduce_residual_rmsnorm_build_graph.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,  # MSTDL-2301: register pressure
     exec_properties = {
         "test.resources:gpu-memory": "3",
@@ -216,7 +210,6 @@ mojo_test(
         name = src + ".test",
         size = "medium",  # MI355s only need small
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         enable_assertions = src not in DISABLE_ASSERTIONS_TESTS,
         exec_properties = {
             "test.resources:gpu-memory": _GPU_MEMORY.get(src, "3"),
@@ -265,7 +258,6 @@ mojo_test(
     name = "test_lamport_allreduce_4gpu.mojo.test",
     size = "medium",
     srcs = ["test_lamport_allreduce.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "3",
     },
@@ -309,7 +301,6 @@ _BLOCKING_CALL_ROUNDS_HANGING = ["pageable_copy"]
         name = "test_blocking_driver_calls_" + round + ".mojo.test",
         size = "large",
         srcs = ["test_blocking_driver_calls.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         env = {"BLOCKING_CALL": round},
         exec_properties = {
             "test.resources:gpu-memory": "4",

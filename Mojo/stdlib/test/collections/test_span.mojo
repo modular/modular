@@ -31,10 +31,20 @@ from std.hash import Hasher
 from std.collections.string._utf8 import _is_utf8_continuation_byte
 
 
+def _span_length_without_pointee_access[
+    origin: MutOrigin
+](
+    span: MutSpan[Int, origin],
+) -> Int __accesses(
+    none origin, nested_origins=.read_none
+):
+    return len(span)
+
+
 def test_span_list_int() raises:
     var l: List = [1, 2, 3, 4, 5, 6, 7]
     var s = Span(l)
-    assert_equal(len(s), len(l))
+    assert_equal(_span_length_without_pointee_access(s), len(l))
     for i in range(len(s)):
         assert_equal(l[i], s[i])
     # subslice

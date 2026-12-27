@@ -408,6 +408,10 @@ impl PipelineKvHandle {
                 .collect::<Result<_, std::num::TryFromIntError>>()
                 .map_err(|_| KvTransferError::LayoutMismatch)?,
         };
+        // Include the xxh3 trailer without serializing the envelope twice.
+        if handle.encoded_len() + size_of::<u64>() > MAX_HANDLE_BYTES {
+            return Err(KvTransferError::NoCapacity);
+        }
         let mut media_digest = None;
         for (index, bytes) in handle.stages.iter().enumerate() {
             let stage = KvHandle::decode_checked(bytes)?;
@@ -424,9 +428,6 @@ impl PipelineKvHandle {
             {
                 return Err(KvTransferError::TokenMismatch);
             }
-        }
-        if handle.encode_to_bytes().len() > MAX_HANDLE_BYTES {
-            return Err(KvTransferError::NoCapacity);
         }
         Ok(handle)
     }

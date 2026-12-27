@@ -17,9 +17,9 @@ from max.pipelines.context import TextContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture
 from max.pipelines.modeling.types import PipelineTask
 
-from ..llama3.weight_adapters import convert_gguf_state_dict
 from ..llama3_modulev3.llama3 import Llama3Decoder
 from ..llama3_modulev3.model_config import Llama3DecoderConfig
+from ..llama3_modulev3.weight_adapters import convert_gguf_state_dict
 from .tokenizer import Phi3Tokenizer
 from .weight_adapters import convert_safetensor_state_dict
 

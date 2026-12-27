@@ -73,7 +73,9 @@ from max.pipelines.architectures.muse_glimmer.image_processor import (
 from max.pipelines.architectures.muse_glimmer.modules import (
     muse_glimmer_vision_metadata,
 )
-from max.pipelines.architectures.qwen3_5.model import qwen3_5_vision_metadata
+from max.pipelines.architectures.qwen3_5_modulev3.vision.preprocess import (
+    qwen3_5_vision_metadata,
+)
 
 _SNAPSHOT = Path(__file__).parent / "testdata" / "vision_metadata.json"
 

@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "mojo_binary", "mojo_library", "requirement")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS")
 load(":custom_op_example.bzl", "custom_op_example_py_binary")
 
 package(default_visibility = ["//visibility:private"])
@@ -137,7 +136,6 @@ mojo_binary(
 mojo_library(
     name = "kernels",
     srcs = [":kernel_sources"],
-    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
     validate_missing_docs = False,
     deps = [
         "//max:extensibility",

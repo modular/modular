@@ -31,7 +31,6 @@ _TESTBED_DEPS = [
     "//max/python/max/pipelines/architectures/autoencoders",
     "//max/python/max/pipelines/architectures/gemma_common",
     "//max/python/max/pipelines/architectures/gemma4",
-    "//max/python/max/pipelines/architectures/qwen2_5vl",
     "//max/python/max/pipelines/architectures/qwen3_common",
     "//max/python/max/pipelines/context",
     "//max/python/max/pipelines/kv_cache",
@@ -173,7 +172,6 @@ _HARNESS_TESTS = {
     # TODO(KERN-2749): Re-enable on AMD once graph compiler supports
     # sliding window attention and QK norm on MI355.
     "harness_gemma4_attention": _NVIDIA_ONLY,
-    "harness_qwen2_5vl_attention": _GPU_CONSTRAINTS,
     "harness_qwen3_attention": _GPU_CONSTRAINTS,
     # TODO(KERN-2749): Re-enable on AMD once graph compiler supports
     # sliding window attention and QK norm on MI355.

@@ -333,7 +333,7 @@ def _runfile(env_var: StaticString, basename: StaticString) raises -> Path:
     var found = run(
         String("find -L ", paths, " -name ", basename, " -type f 2>/dev/null")
     )
-    for line in found.splitlines():
+    for line in found.split_lines():
         var path = Path(String(line))
         if path.is_file():
             return path^
@@ -342,7 +342,7 @@ def _runfile(env_var: StaticString, basename: StaticString) raises -> Path:
 
 def _sass(ptx: String) raises -> String:
     """Compiles PTX as the runtime does and disassembles it."""
-    var arch = String(ptx.split(".target")[1].split()[0])
+    var arch = String(List(List(ptx.split(".target"))[1].split())[0])
     var lib = OwnedDLHandle(_runfile("NVPTX_LIBRARY", "libNVPTX.so"))
     var handle = 0
     assert_equal(
@@ -412,10 +412,10 @@ struct Kernel(Copyable, Movable):
 
 def _kernels(sass: String) -> List[Kernel]:
     var kernels = List[Kernel]()
-    for raw in sass.splitlines():
+    for raw in sass.split_lines():
         var line = String(raw)
         if ".section" in line and ".text." in line:
-            var name = String(line.split(".text.")[1].split(",")[0])
+            var name = String(List(List(line.split(".text."))[1].split(","))[0])
             kernels.append(Kernel(name, [], [], [], [], {}))
             continue
         if len(kernels) == 0:
@@ -424,18 +424,22 @@ def _kernels(sass: String) -> List[Kernel]:
         if not line.startswith(" ") and line.endswith(":"):
             kernel.labels[String(line.removesuffix(":"))] = len(kernel.ops)
         elif "/*" in line and "*/" in line:
-            var halves = line.split("*/", 1)
-            var tokens = halves[1].split()
+            var comment_end = line.find("*/").value()
+            var comment = line[byte=:comment_end]
+            var instruction = line[byte = comment_end + 2 :]
+            var tokens = List(instruction.split())
             if len(tokens) == 0:
                 continue
             var predicated = tokens[0].startswith("@")
             var op = String(tokens[1] if predicated else tokens[0])
             var target = String()
-            if "`(" in halves[1]:
-                target = String(halves[1].split("`(")[1].split(")")[0])
+            if "`(" in instruction:
+                target = String(
+                    List(List(instruction.split("`("))[1].split(")"))[0]
+                )
             kernel.ops.append(String(op.removesuffix(";").strip()))
             kernel.predicates.append(String(tokens[0]) if predicated else "")
-            kernel.offsets.append(String(halves[0].split("/*")[1]))
+            kernel.offsets.append(String(List(comment.split("/*"))[1]))
             kernel.call_targets.append(target)
     return kernels^
 
@@ -466,7 +470,7 @@ def _callee_reads(kernel: Kernel, label: String) -> String:
 
 def _root(op: String) -> String:
     """Returns the mnemonic without its modifiers: `LD.E` gives `LD`."""
-    return String(op.split(".")[0])
+    return String(List(op.split("."))[0])
 
 
 def _is_global_read(op: String) -> Bool:
@@ -629,9 +633,9 @@ def gate(ptx: String, strict: Bool = False) raises -> String:
 
 def inline_wait(ptx: String) raises -> String:
     """Replaces every call to the wait function with the wait itself."""
-    for piece in ptx.split(".func ")[1:]:
-        if "griddepcontrol.wait;" in piece.split("}")[0]:
-            var call = String("call.uni ", piece.split("(")[0], ", ();")
+    for piece in List(ptx.split(".func "))[1:]:
+        if "griddepcontrol.wait;" in List(piece.split("}"))[0]:
+            var call = String("call.uni ", List(piece.split("("))[0], ", ();")
             assert_true(call in ptx, "the wait function is never called")
             return ptx.replace(call, "griddepcontrol.wait;")
     raise Error("no function in the PTX issues griddepcontrol.wait")

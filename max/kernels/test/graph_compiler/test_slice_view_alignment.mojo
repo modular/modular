@@ -226,5 +226,16 @@ def test_dynamic_stride_over_a_strided_suffix_bails() raises:
     assert_equal(got, 1)
 
 
+def test_negative_start_bails() raises:
+    """`x[:, -8:]`: a start counted from the end of its dimension."""
+    comptime starts = Coord(Idx[0], Idx[-8])
+    var got = _mogg_slice_view_alignment[
+        2, DType.float32, SHAPE_4_64, STRIDE_64_1, starts, UNIT_STEP_2
+    ](BUFFER_ALIGN)
+
+    # The offset depends on the dimension's runtime extent.
+    assert_equal(got, 1)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

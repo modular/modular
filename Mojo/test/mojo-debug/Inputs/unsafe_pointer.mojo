@@ -25,17 +25,17 @@ def keep_alive[*Ts: AnyType](*args: *Ts):
 
 def main():
     var p_int = alloc[Int]({length = 1}).unsafe_leak()
-    p_int[0] = 42
+    p_int[] = 42
     keep_alive(p_int)  # breakpoint
 
     var p_neg = alloc[Int]({length = 1}).unsafe_leak()
-    p_neg[0] = -5
+    p_neg[] = -5
     keep_alive(p_neg)  # breakpoint
 
     var p_bool = alloc[Bool]({length = 1}).unsafe_leak()
-    p_bool[0] = True
+    p_bool[] = True
     keep_alive(p_bool)  # breakpoint
 
     var p_float = alloc[Float64]({length = 1}).unsafe_leak()
-    p_float[0] = Float64(3.125)
+    p_float[] = Float64(3.125)
     keep_alive(p_float)  # breakpoint

@@ -53,6 +53,24 @@ def do_move(var x: CondRPMove[String]) -> CondRPMove[String]:
     return x^
 
 
+@fieldwise_init
+struct TrivialMoveResource(Deinitable, Movable):
+    var value: Int
+
+    def __deinit__(deinit self):
+        print("destroy resource", self.value)
+
+
+@fieldwise_init
+struct MemoryMove(Deinitable, Movable):
+    var resource: TrivialMoveResource
+
+
+@no_inline
+def do_move(var x: MemoryMove) -> MemoryMove:
+    return x^
+
+
 def main():
     # RP case: Int is RegisterPassable, move is a register copy.
     # CHECK-EXEC-LABEL: === rp move ===
@@ -69,3 +87,11 @@ def main():
     print("=== mem move ===")
     var mem = do_move(CondRPMove[String](String("hello")))
     print(mem.value)
+
+    # Relocating the wrapper must leave only the destination owning the resource.
+    # CHECK-EXEC-LABEL: === trivial mem move ===
+    # CHECK-EXEC-NEXT:  destroy resource 18
+    # CHECK-EXEC-NOT:   destroy resource
+    print("=== trivial mem move ===")
+    var moved = do_move(MemoryMove(TrivialMoveResource(17)))
+    moved.resource.value += 1

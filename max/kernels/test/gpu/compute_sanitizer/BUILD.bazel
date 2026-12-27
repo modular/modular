@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "mojo_test")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -23,7 +22,6 @@ exports_files([
 mojo_test(
     name = "positive_control_memcheck_oob.mojo.test",
     srcs = ["positive_control_memcheck_oob.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = [
         "gpu",
         "manual",
@@ -51,7 +49,6 @@ mojo_test(
 mojo_test(
     name = "negative_control_synccheck_named_barrier.mojo.test",
     srcs = ["negative_control_synccheck_named_barrier.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = [
         "gpu",
         "manual",
@@ -73,7 +70,6 @@ mojo_test(
 mojo_test(
     name = "positive_control_synccheck_barrier.mojo.test",
     srcs = ["positive_control_synccheck_barrier.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = [
         "gpu",
         "manual",
@@ -93,7 +89,6 @@ mojo_test(
 mojo_test(
     name = "positive_control_poison_uninit.mojo.test",
     srcs = ["positive_control_poison_uninit.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = [
         "gpu",
         "manual",

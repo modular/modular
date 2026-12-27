@@ -479,17 +479,18 @@ def _argsort_gpu[
         def fill_indices_iota_no_padding[
             width: Int, alignment: Int = 1
         ](offset: Coord) {var}:
+            comptime index_dtype = indices_flat.dtype
             var i = offset[0].value()
 
-            indices_flat.store[alignment=align_of[indices.dtype]()](
+            indices_flat.store[alignment=align_of[index_dtype]()](
                 (i,),
-                iota[indices.dtype, width](Scalar[indices.dtype](i)),
+                iota[index_dtype, width](Scalar[index_dtype](i)),
             )
             input_copy.store[alignment=simd_width_of[input_copy.dtype]()](
                 (i,),
-                input_flat.load[width=width, alignment=align_of[input.dtype]()](
-                    (i,)
-                ),
+                input_flat.load[
+                    width=width, alignment=align_of[input_flat.dtype]()
+                ]((i,)),
             )
 
         elementwise[
@@ -523,24 +524,25 @@ def _argsort_gpu[
 
     # Initialize indices with sequential values and copy input data to device
     def fill_indices_iota[width: Int, alignment: Int = 1](offset: Coord) {var}:
+        comptime index_dtype = padded_indices.dtype
         var i = Int(offset[0])
         if i < n:
-            padded_indices.store[alignment=align_of[padded_indices.dtype]()](
+            padded_indices.store[alignment=align_of[index_dtype]()](
                 (i,),
-                iota[padded_indices.dtype, width](Scalar[indices.dtype](i)),
+                iota[index_dtype, width](Scalar[index_dtype](i)),
             )
             padded_input.store[alignment=simd_width_of[padded_input.dtype]()](
                 (i,),
-                input_flat.load[width=width, alignment=align_of[input.dtype]()](
-                    (i,)
-                ),
+                input_flat.load[
+                    width=width, alignment=align_of[input_flat.dtype]()
+                ]((i,)),
             )
             return
 
         # otherwise we pad with a sentinel value and the max/min value for the type.
         comptime UNKNOWN_VALUE = -1
-        padded_indices.store[alignment=align_of[padded_indices.dtype]()](
-            (i,), SIMD[padded_indices.dtype, width](UNKNOWN_VALUE)
+        padded_indices.store[alignment=align_of[index_dtype]()](
+            (i,), SIMD[index_dtype, width](UNKNOWN_VALUE)
         )
         padded_input.store[alignment=align_of[padded_input.dtype]()](
             (i,),

@@ -14,7 +14,7 @@
 //!
 //! The goldens below were computed by `generate_qwen3_5_goldens.py` (beside
 //! this file), which drives MAX's authoritative implementation
-//! (`max/python/max/pipelines/architectures/qwen2_5vl/nn/qwen_vl_utils.py`)
+//! (`max/python/max/pipelines/architectures/qwen3vl_moe/data_processing.py`)
 //! at the `qwen3_5` tower parameters. The router splices `token_count`
 //! placeholders per image and the engine recomputes the same figure, so any
 //! drift here is a per-request failure, not a perf loss — regenerate the

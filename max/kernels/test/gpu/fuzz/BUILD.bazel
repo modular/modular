@@ -1,6 +1,5 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("//bazel:api.bzl", "modular_py_binary", "modular_py_test", "mojo_test")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -78,7 +77,6 @@ mojo_test(
         "_fuzz.mojo",
         "test_fuzz_fills.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     main = "test_fuzz_fills.mojo",
     tags = ["manual"],
     deps = [
@@ -93,7 +91,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_argsort.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {"test.resources:gpu-memory": "4"},
     main = "fuzz_argsort.mojo",
     tags = [
@@ -120,7 +117,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_matmul.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -151,7 +147,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_mamba2_ssd_scan.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },
@@ -183,7 +178,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_causal_conv1d_varlen.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },
@@ -210,7 +204,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_gemv_split_k.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -248,7 +241,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_mha_causal.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -274,7 +266,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_mha_nullmask.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -304,7 +295,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_mla_decode.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },
@@ -342,7 +332,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_mla_prefill.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },
@@ -376,7 +365,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_fused_rope_rmsnorm.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },
@@ -414,7 +402,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_fused_qk_rms_norm.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },
@@ -452,7 +439,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_fused_qk_rope.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },
@@ -492,7 +478,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_fused_qkv_matmul_mxfp8.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },
@@ -533,7 +518,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_fused_qkv_index_matmul_mxfp8.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },
@@ -560,7 +544,6 @@ mojo_test(
     name = "repro_decode_hang.mojo.test",
     size = "small",
     srcs = ["repro_decode_hang.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "2",
     },
@@ -585,7 +568,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_moe_indices.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -611,7 +593,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_softmax.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -639,7 +620,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_gated_group_rmsnorm.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -665,7 +645,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_rms_norm.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -692,7 +671,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_block_scaled_fp4.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -724,7 +702,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_block_scaled_mxfp8.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -757,7 +734,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_grouped_matmul_mxfp8.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },
@@ -792,7 +768,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_grouped_matmul_sm100_w4a8.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },
@@ -827,7 +802,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_moe_router.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -861,7 +835,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_mxfp8_quantize.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -899,7 +872,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_fused_swiglu_mxfp8.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -934,7 +906,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_fused_swiglu_dispatch.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },
@@ -974,7 +945,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_topk_sampling.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -1002,7 +972,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_topk_topp_masked_probs.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -1031,7 +1000,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_topk_topp_sampling_dist.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -1060,7 +1028,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_ep_combine.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -1094,7 +1061,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_sparse_indexer.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -1122,7 +1088,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_oob_canary.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "2",
     },
@@ -1149,7 +1114,6 @@ mojo_test(
         "_fuzz.mojo",
         "fuzz_numeric_canary.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "2",
     },

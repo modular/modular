@@ -17,10 +17,10 @@
 # runtime-mapped cache) and `fa_decode_hvx_ragged_paged_deferred` (the cache as
 # a `DeferredBuffer` the launch maps none of) and requires bit-identical
 # outputs. Covers the across-heads slice and the one-core-per-head fallback,
-# sliding windows, batch > 1, scattered and shared-prefix page tables, runs
-# longer than the page map's byte cap, and more runs than the map has slots
-# (evictions). The window-exceeding pool lives in
-# `test_fa_deferred_kv_large.mojo` (manual).
+# sliding windows, batch > 1, scattered and shared-prefix page tables, small
+# run caps, and a pool of several 16 MiB granules whose pages hop granules, so
+# the page map evicts windows while the K/V ring is full. The window-exceeding
+# pool lives in `test_fa_deferred_kv_large.mojo` (manual).
 
 from max.gpu.host import DeviceContext
 from std.math import ceildiv, sqrt as std_sqrt
@@ -43,6 +43,7 @@ from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES
 comptime LUT_CONTIGUOUS: Int = 0
 comptime LUT_SCATTERED: Int = 1
 comptime LUT_SHARED_PREFIX: Int = 2
+comptime LUT_GRANULE_HOP: Int = 3
 
 
 struct Rng:
@@ -218,10 +219,12 @@ def run_deferred_vs_ptr[
     #   CONTIGUOUS    row b's page i -> block b * max_pages_per_seq + i, so a
     #                 row is one long run of consecutive block ids.
     #   SCATTERED     row b's page i -> block b * 2 * max_pages_per_seq + 2*i,
-    #                 so no two adjacent entries name consecutive blocks: one
-    #                 run per page, more runs than the map's slots.
+    #                 so no two adjacent entries name consecutive blocks; on a
+    #                 pool of a granule or two they still share windows.
     #   SHARED_PREFIX every row names the SAME first pages, then its own tail,
-    #                 so a run mapped for one row must serve the next.
+    #                 so a window mapped for one row must serve the next.
+    #   GRANULE_HOP   page j (row-major over rows) -> block 11*j % num_blocks:
+    #                 with 1.5 MiB blocks each page lands a granule further.
     var lut_host = List(length=batch_size * max_pages_per_seq, fill=UInt32(0))
     for b in range(batch_size):
         for i in range(max_pages_per_seq):
@@ -230,6 +233,8 @@ def run_deferred_vs_ptr[
                 block = b * max_pages_per_seq + i
             elif lut_kind == LUT_SCATTERED:
                 block = b * 2 * max_pages_per_seq + 2 * i
+            elif lut_kind == LUT_GRANULE_HOP:
+                block = (11 * (b * max_pages_per_seq + i)) % num_blocks
             else:
                 if i < max_pages_per_seq // 2:
                     block = i
@@ -453,10 +458,9 @@ def main() raises:
             String("batch 4"),
         )
 
-        # Scattered table: no two adjacent entries name consecutive blocks,
-        # so the run extension maps one block per page. The slice is engaged
-        # at 16 tiles, so each core walks one tile; the per-head cases below
-        # drive the evictions.
+        # Scattered table: no two adjacent entries name consecutive blocks.
+        # The 8 MiB pool fits one or two granule windows, so the run
+        # extension never grows past a page and nothing is evicted.
         var kv_scatter = Array[Int, 1](fill=2048)
         all_ok = all_ok and run_deferred_vs_ptr[
             num_cores=num_cores,
@@ -476,9 +480,9 @@ def main() raises:
             String("scattered lut"),
         )
 
-        # The page map at its assert minimum of slots, on the scattered
-        # table: one run per page, so the map recycles its slots as the
-        # walk evicts each run's DMA.
+        # The page map at its assert minimum of slots on the scattered table.
+        # The pool is one or two granules, so the windows fit those slots;
+        # "granule hop" below drives the evictions.
         var kv_min_slots = Array[Int, 1](fill=2048)
         all_ok = all_ok and run_deferred_vs_ptr[
             num_cores=num_cores,
@@ -499,9 +503,8 @@ def main() raises:
             String("min slots"),
         )
 
-        # Contiguous table whose runs exceed the map's byte cap: the cap is
-        # three blocks. The slice is engaged at 16 tiles, so each core walks
-        # one tile; the per-head case below drives the evictions.
+        # A run cap of three blocks, below one granule: each window is still
+        # the whole granule, so the 4 MiB pool is one window.
         var kv_runcap = Array[Int, 1](fill=2048)
         comptime block_bytes = 2 * 2 * 128 * 1 * 256 * 2
         all_ok = all_ok and run_deferred_vs_ptr[
@@ -523,8 +526,7 @@ def main() raises:
         )
 
         # Scattered table with one core per head (Hkv=2 never slices), so
-        # every active core walks all 16 one-page runs -- more than the map's
-        # 8 slots, forcing LRU evictions on one core.
+        # every active core walks all 16 pages through the same windows.
         var kv_scatter_head = Array[Int, 1](fill=2048)
         all_ok = all_ok and run_deferred_vs_ptr[
             num_cores=num_cores,
@@ -544,9 +546,9 @@ def main() raises:
             String("scattered per-head"),
         )
 
-        # Run cap below one block with 15 live tiles -- below the slice
-        # threshold, so one core per head walks every page: 15 one-block
-        # runs against the map's 8 slots.
+        # Run cap below one block with 15 live tiles, below the slice
+        # threshold: one core per head walks every page, and the cap still
+        # rounds up to the one granule the pool fits in.
         var kv_runcap_head = Array[Int, 1](fill=1920)
         comptime head_block_bytes = 2 * 2 * 128 * 1 * 256 * 2
         all_ok = all_ok and run_deferred_vs_ptr[
@@ -567,7 +569,7 @@ def main() raises:
             String("run cap per-head"),
         )
 
-        # Two rows sharing their first pages: a run mapped for one row must
+        # Two rows sharing their first pages: a window mapped for one row must
         # serve the other.
         var kv_shared: Array[Int, 2] = [2048, 1024]
         all_ok = all_ok and run_deferred_vs_ptr[
@@ -586,6 +588,31 @@ def main() raises:
             32,
             UInt32(0x5EED0007),
             String("shared prefix"),
+        )
+
+        # 1.5 MiB blocks over a 96 MiB pool, each page a granule past the last:
+        # one core per head walks 32 pages with 4 slots and 8 granules, so a
+        # miss evicts a window the K/V ring read from a few tiles earlier.
+        var kv_hop = Array[Int, 1](fill=4096)
+        comptime hop_block_bytes = 2 * 6 * 128 * 2 * 256 * 2
+        all_ok = all_ok and run_deferred_vs_ptr[
+            num_cores=num_cores,
+            n_heads=8,
+            n_kv_heads=2,
+            head_dim=256,
+            page_size=128,
+            batch_size=1,
+            num_layers=6,
+            layer_idx=5,
+            kv_map_slots=4,
+            kv_map_max_run_bytes=hop_block_bytes,
+            lut_kind=LUT_GRANULE_HOP,
+        ](
+            ctx,
+            kv_hop,
+            64,
+            UInt32(0x5EED000A),
+            String("granule hop"),
         )
 
     if not all_ok:

@@ -90,15 +90,6 @@ pub struct WireSaveItem {
     pub writeback: bool,
 }
 
-/// One leaf's pages of an exported prompt, from `start_position` (a window
-/// leaf's first slot a reader at the prompt's end reads) through its end.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WireTable {
-    pub leaf: u32,
-    pub start_position: u32,
-    pub pages: Vec<u32>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TierCall {
     /// Which asked pages this stage's tier holds.
@@ -137,26 +128,7 @@ pub enum TierCall {
         request: u64,
         leaves: Vec<(u16, Vec<WireKey>)>,
     },
-    /// Mint this stage's fragment of a disaggregation export (PP-only
-    /// `--disagg-export`): a handle over the request's pages, which the
-    /// coordinator keeps assigned until the stage reports them released.
-    Export {
-        request: u64,
-        tokens: Vec<i64>,
-        tables: Vec<WireTable>,
-        reservation: Vec<u8>,
-        lease_ms: u64,
-        /// The request's images bound to its KV (`media_digest`), which the
-        /// decoder checks against its own; empty for a text request.
-        #[serde(default)]
-        media_digest: Vec<u8>,
-    },
-    /// Release published handles (`releases`) or never-published ones
-    /// (`unpublished`), then report the requests whose exports settled.
-    PollExports {
-        releases: Vec<Vec<u8>>,
-        unpublished: Vec<Vec<u8>>,
-    },
+    PollExports,
 }
 
 /// A load or save reached a terminal state on one stage (or, from
@@ -217,10 +189,10 @@ pub enum TierReply {
         #[serde(default)]
         holds: WireHolds,
     },
-    /// This stage's export fragment.
-    Exported { handle: Vec<u8> },
-    /// Requests whose export no reader can still read on this stage.
-    Released { requests: Vec<u64> },
+    ExportNotices {
+        instance: Vec<u8>,
+        messages: Vec<Vec<u8>>,
+    },
 }
 
 /// [`TierCall`]'s variants with their bodies skipped, to route a call without
@@ -232,18 +204,17 @@ enum CallKind {
     Save(IgnoredAny),
     Poll,
     Touch(IgnoredAny),
-    Export(IgnoredAny),
-    PollExports(IgnoredAny),
+    PollExports,
 }
 
 /// Whether an encoded call moves no bytes to or from device memory (a
-/// lookup, a poll, a touch, an export release poll), so a stage may serve it
+/// lookup, poll, touch or export metadata call), so a stage may serve it
 /// beside its plans rather than between them. An undecodable call is not.
 #[must_use]
 pub fn off_device(payload: &[u8]) -> bool {
     matches!(
         serde_json::from_slice::<CallKind>(payload),
-        Ok(CallKind::Lookup(_) | CallKind::Poll | CallKind::Touch(_) | CallKind::PollExports(_))
+        Ok(CallKind::Lookup(_) | CallKind::Poll | CallKind::Touch(_) | CallKind::PollExports)
     )
 }
 
@@ -424,44 +395,6 @@ impl TierClient {
         }
         out
     }
-
-    /// Sends `calls[s]` to stage `s`, all at once; one result per stage.
-    pub async fn call_each(
-        &self,
-        calls: Vec<TierCall>,
-        timeout: Duration,
-    ) -> Vec<Result<TierReply, String>> {
-        let mut set = tokio::task::JoinSet::new();
-        for (stage, (call, mut client)) in calls
-            .into_iter()
-            .zip(self.clients.iter().cloned())
-            .enumerate()
-        {
-            let identity = self.identity.clone();
-            set.spawn(async move {
-                let result = async {
-                    let request = PipelineWorkerTierRequest {
-                        identity: Some(identity),
-                        payload: encode(&call)?,
-                    };
-                    let response = tokio::time::timeout(timeout, client.tier(request))
-                        .await
-                        .map_err(|_| format!("PP tier call timed out after {timeout:?}"))?
-                        .map_err(|e| e.to_string())?;
-                    decode::<TierReply>(&response.into_inner().payload)
-                }
-                .await;
-                (stage, result)
-            });
-        }
-        let mut out = vec![Err("PP tier call did not run".to_string()); self.clients.len()];
-        while let Some(joined) = set.join_next().await {
-            if let Ok((stage, result)) = joined {
-                out[stage] = result;
-            }
-        }
-        out
-    }
 }
 
 #[cfg(test)]
@@ -491,10 +424,7 @@ mod tests {
             request: 1,
             leaves: vec![(0, vec![key_to_wire(1)])],
         }));
-        assert!(routes(&TierCall::PollExports {
-            releases: vec![vec![1]],
-            unpublished: Vec::new(),
-        }));
+        assert!(routes(&TierCall::PollExports));
         assert!(!routes(&TierCall::Load {
             id: 1,
             request: 1,
@@ -504,14 +434,6 @@ mod tests {
         assert!(!routes(&TierCall::Save {
             items: Vec::new(),
             requests: Vec::new(),
-        }));
-        assert!(!routes(&TierCall::Export {
-            request: 1,
-            tokens: Vec::new(),
-            tables: Vec::new(),
-            reservation: Vec::new(),
-            lease_ms: 0,
-            media_digest: Vec::new(),
         }));
         assert!(!off_device(b"not json"));
     }

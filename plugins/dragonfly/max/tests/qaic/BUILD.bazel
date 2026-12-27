@@ -5,15 +5,15 @@ load(
     "mojo_library",
     "requirement",
 )
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS")
 load("//plugins/dragonfly/bazel:dragonfly_py_test.bzl", "dragonfly_py_test")
+
+# gazelle:default_visibility //visibility:private
 
 package(default_visibility = ["//visibility:private"])
 
 mojo_library(
     name = "ops",
     srcs = glob(["ops/*.mojo"]),
-    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
     validate_missing_docs = False,
     visibility = ["//plugins/dragonfly:__subpackages__"],
     deps = [
@@ -63,6 +63,17 @@ modular_py_test(
     srcs = ["test_collective_init_spec.py"],
     deps = [
         "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//plugins/dragonfly/max/collectives",
+    ],
+)
+
+# The grouped setup's layout checks and graph. It touches no device.
+modular_py_test(
+    name = "test_collectives_setup_groups",
+    size = "small",
+    srcs = ["test_collectives_setup_groups.py"],
+    deps = [
         "//max/python/max/graph",
         "//plugins/dragonfly/max/collectives",
     ],
@@ -598,7 +609,6 @@ dragonfly_py_test(
 mojo_library(
     name = "declarative_fusion_ops",
     srcs = glob(["declarative_fusion_ops/*.mojo"]),
-    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
     validate_missing_docs = False,
     deps = [
         "//max:extensibility",
@@ -636,7 +646,6 @@ dragonfly_py_test(
 mojo_library(
     name = "declarative_workspace_ops",
     srcs = glob(["declarative_workspace_ops/*.mojo"]),
-    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
     validate_missing_docs = False,
     deps = [
         "//max:extensibility",

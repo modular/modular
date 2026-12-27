@@ -80,10 +80,23 @@ message PipelineWorkerInitializeResponse {
   string error = 6;
   // Huge pages verified by the worker.
   uint32 huge_pages = 7;
+  // Present only when this stage exports KV to a separate decoder.
+  PipelineExportDescriptor export_descriptor = 10;
   // Were the manifest digest and the per-class page counts of the
   // class-based pools.
   reserved 2, 4;
   reserved "manifest_sha256", "class_pages";
+}
+
+// Registered for the lifetime of the stage. The coordinator supplies all
+// request-specific fields after the prompt commits.
+message PipelineExportDescriptor {
+  // Serialized KV handle template with the transport registration and layout.
+  bytes handle = 1;
+  // Pool leaf IDs in export order. Empty for identity order.
+  repeated uint32 pool_leaves = 3;
+  reserved 2, 4;
+  reserved "page_size", "row_leaves";
 }
 
 // A row's little page ids of one KV leaf.

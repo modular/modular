@@ -4,7 +4,7 @@ Author: Chris Lattner
 Status: Proposal.
 Date: November 15, 2026.
 
-This proposal introduces an optional `accesses` clause on Mojo functions to
+This proposal introduces an `accesses` clause on Mojo function types that
 refine the accesses a function may perform through its arguments and origins. It
 builds on the existing origin model described in
 [Origin design](origin-design.md).
@@ -95,8 +95,8 @@ compiler to prove the origins distinct.
 The metadata of `self` and `other` remains readable. The `none` clauses apply to
 the specified element-storage origins, not to the span objects themselves.
 
-Today, this method relies on `@__unsafe_nested_origins_read_only` to avoid the
-conservative treatment of its nested origins. The checked `none` specifiers
+Previously, this method relied on `@__unsafe_nested_origins_read_only` to avoid
+the conservative treatment of its nested origins. The checked `none` specifiers
 replace that workaround and let us remove the unsafe attribute.
 
 ### Avoiding unnecessary interior-origin invalidation
@@ -123,31 +123,6 @@ appear to invalidate references into their storage. The origin model still
 determines which interior origins depend on which storage; the access contract
 determines which of those origins a call might invalidate.
 
-### Treating parametric `ref` as read-only
-
-A `ref` argument with parametric mutability can bind to either a mutable or an
-immutable origin. Historically, Mojo modeled a call as potentially mutating the
-referent whenever the supplied origin was mutable. This was conservative but
-unnecessarily restrictive: the function body could not mutate through a
-parametric `ref`, even when a `comptime if` proved that a particular
-specialization received a mutable origin.
-
-Mojo now reflects that existing body restriction in the call contract by
-defining a parametric `ref` argument as read-only. The caller can therefore
-preserve live references derived from the borrowed value itself. This guarantee
-does not apply recursively: mutable origins embedded in the value remain
-mutable, and the callee may mutate the storage they describe. A `ref` whose
-origin is statically known to be mutable remains a mutable reference and uses
-the corresponding mutable argument convention.
-
-This change establishes `imm` as the default access for a parametric `ref`
-before the general `accesses` syntax is available. Access clauses initially
-only narrow an argument's default access. They cannot upgrade a parametric
-`ref` from `imm` to `mut`, even when a specialization supplies a mutable
-origin. This keeps the initial feature aligned with the access permitted in
-function bodies. A future proposal can add widening if a concrete use case
-justifies the additional semantics.
-
 ### Expressing an argument that is not accessed
 
 A function sometimes carries an argument or reference solely to propagate its
@@ -163,6 +138,23 @@ The function neither reads nor modifies the referent. Returning the reference is
 allowed: the `accesses` contract concerns accesses *through* the reference,
 while `ref[x]` describes the returned reference's origin and lifetime. This
 distinction is central to the proposal.
+
+### Limiting access through nested origins of generic types
+
+A type parameter bounded by `AnyType` can stand for a value whose type carries
+any number of nested origins. Generic code cannot name those origins or even
+tell whether there are any. It can still read or move the value itself without
+accessing the memory those origins describe. Treating every operation on the
+value as a possible mutation of that memory can create unnecessary exclusivity
+conflicts and invalidate live references.
+
+For example, `len(span)` only needs to read the span's stored length. It
+should not conflict with a mutable borrow of an element just because the span
+carries the element-storage origin. Another `Sized` implementation might
+compute its length by scanning borrowed storage, so a generic `len()` cannot
+promise that it never reads through nested origins. It needs to preserve the
+access behavior of the selected implementation without knowing the concrete
+type or its origins.
 
 ### Eventual support for global variables
 
@@ -195,8 +187,10 @@ The three access conventions are:
 | `imm x`   | Reads, but no mutation                                 |
 | `mut x`   | Reads and mutation, subject to the origin's mutability |
 
-In particular, **`mut` implies `imm`**. These are permissions, not operations
-that the implementation is required to perform.
+In particular, **`mut` implies `imm`**, because assigning to a value needs to
+destroy the old value, and the destructor needs to read the original data. This
+specification is a permission, the implementation is not required to perform
+those accesses.
 
 The clause follows the optional result type, or the argument list and other
 function effects when the result is omitted. It can appear inline, but the
@@ -243,13 +237,12 @@ def update_from_y(mut p: Point)
     p.x += p.y
 ```
 
-A `ref` with parametric mutability now defaults to `imm` for its referent. The
-proposed access clauses allow that default to be narrowed to `none`, but not
-upgraded to `mut`. More generally, an explicit access set must be a subset of
-the default access set it replaces. The relevant defaults are:
+An explicit access set must be a subset of the default access set it replaces.
+For example, the clause can narrow a `ref` with parametric mutability from
+`imm` to `none`, but it cannot grant `mut` access. The relevant defaults are:
 
-- A read-only borrow permits immutable access.
-- A `mut` argument permits mutable (and immutable) access.
+- A `imm` read-only borrow permits immutable access.
+- A `mut` or `var` or `deinit` argument permits mutable (and immutable) access.
 - A `ref` with fixed mutability permits the access implied by that mutability.
 - A `ref` with parametric mutability permits immutable access.
 
@@ -430,6 +423,107 @@ preserve the origin and satisfy normal lifetime rules. Comparing pointee values,
 loading through the reference, or passing it to a callee with `imm` or `mut`
 access is an access and therefore violates `none`.
 
+### Checked nested-origin contracts
+
+Generic functions abstract over types that conform to one or more traits, for
+example, here is a simple implementation of `Sized` and `len`:
+
+```mojo
+trait Sized:
+    def __len__(self) -> Int:
+        ...
+
+def len[T: Sized](value: T) -> Int:
+    return value.__len__()
+```
+
+This works correctly, but can lead to overly constrained assumptions for types
+with nested origins. For example, `Span.__len__` does not need to access the
+nested element origin to understand how long the `Span` is. `Span.__len__` can
+mark itself with `accesses(none origin)`, but there is no way to propagate that
+information to the callers of `len` because `len` has no idea its `T` type has
+nested origins. This becomes a significant issue because `len(someMutSpan)` is
+seen as potentially mutating the nested origin, and `someMutSpan.__len__()` is
+needed to work around the issue.
+
+To address this, the `accesses` specification allow a function (and trait
+requirements) to indicate that they do not access, or only read any nested
+origins - this is spelled `accesses(nested_origins=...)`. Its operand is a
+compile-time expression of type `NestedOriginAccess`, and may be parametric:
+
+- `.unrestricted` preserves the default access allowed by each nested origin's
+  mutability. Omitting the mode has the same effect.
+- `.read_only` permits reading through nested origins but prohibits mutation.
+- `.read_none` prohibits both reading and mutation through nested origins.
+
+The mode concerns memory reachable through origins carried by arguments or
+captures. It does not change how a function can access the argument storage
+itself. For example, a `.read_none` function can read a pointer argument,
+compare its address, or forward a reference without reading the referent.
+Reading `p[]` is an access through the pointer's origin; overwriting `p[]` is
+a mutation. Explicit origin refinements can appear in the same clause and
+replace selected defaults in the call's access set. They do not exempt the
+body from its checked promise.
+
+Callers use the mode for exclusivity checking, and the callee must uphold it.
+`CheckLifetimes` verifies direct accesses and the effects of calls during the
+uninitialized-value scan. It also checks implicit destructor calls when it
+inserts them. For example, a `.read_none` function that takes ownership of an
+opaque `T: Deinitable` cannot silently drop the value if its destructor may
+access nested origins carried by `T`. The diagnostic identifies implicit
+destruction, even though the source contains no destructor call.
+
+#### Parametric example: `Sized` and `len()`
+
+Different `Sized` conformances may need different access. A span can read its
+stored length without touching its elements, while a type that computes its
+length from borrowed storage may need `.read_only`. We can model this using an
+associated comptime, allowing types to express their behavior:
+
+```mojo
+trait Sized:
+    # By default, types can freely access their nested origins.
+    comptime len_nested_access: NestedOriginAccess = .unrestricted
+
+    def __len__(self) -> Int accesses(nested_origins=Self.len_nested_access):
+        ...
+
+# The len function propagates the nested origin access behavior of the Sized
+# trait conformance.
+def len[
+    T: Sized
+](value: T) -> Int accesses(nested_origins=T.len_nested_access):
+    return value.__len__()
+```
+
+The generic wrapper and the selected requirement express the same promise
+after substituting `T` for `Self`. The body checker recognizes the matching
+symbolic modes and checks the call without knowing the concrete type. It still
+checks direct storage accesses and explicit origin refinements. Otherwise it
+checks the parametric body conservatively: the mode might resolve to
+`.read_none`, so the body cannot independently exercise a nested origin.
+
+At a concrete call, the conformance determines the mode. For example, `Span`
+sets `len_nested_access` to `.read_none`, so the compiler accepts this
+function even when the span's backing origin is mutable:
+
+```mojo
+def allow_span_len(value: MutSpan[Int]) -> Int
+  accesses(none value.origin):
+    return len(value)
+```
+
+A `.read_none` wrapper taking an unconstrained `T: Sized` cannot make the same
+call: `Sized` alone supplies no `.read_none` guarantee. A call on a concrete
+conformance that needs `.read_only` is likewise rejected in that wrapper.
+Conversely, a conformance that declares `.read_none` but dereferences a nested
+origin in `__len__()` fails body checking.
+
+For the nested-origin part of function convertibility, a stronger concrete
+promise can satisfy a weaker one. An unresolved expected mode requires either
+the same symbolic expression or a `.read_none` implementation, which satisfies
+every possible specialization.
+
 ### Function types and function convertibility
 
 Access contracts are part of a function's externally visible semantics and must
@@ -517,29 +611,6 @@ The following implementation sequence is non-normative:
 `CheckLifetimes` diagnostics should identify the disallowed access and the
 declaration restricting it.
 
-## Compatibility and staging
-
-Ordinary function refinements are opt-in. Mojo has already adopted the `imm`
-default for `ref` arguments with parametric mutability as an incremental step
-toward this design. This does not remove a capability from function bodies:
-mutation through a parametric `ref` was already rejected, including when a
-compile-time condition proved that the instantiated origin was mutable. The
-change makes call-site analysis match that existing restriction, avoiding
-unnecessary invalidation.
-
-The change is memory safe because the callee and caller enforce the same
-contract. Body checking rejects mutation through a parametric `ref`, including
-mutation guarded by a compile-time mutability test. At a call, the immutable
-access does not invalidate references derived from the borrowed value itself.
-Mutable origins embedded in the value retain their declared access, so calls
-can still invalidate references into the storage they describe. A reference
-with statically known mutable origin uses the mutable argument convention
-instead, so direct mutation also continues to invalidate dependent references.
-
-We can validate this is working well by replacing all uses of
-`@__unsafe_nested_origins_read_only`. This swaps out our temporary stop-gap with
-a more general solution that is also memory safe.
-
 ## Future directions
 
 ### Global variables and other state
@@ -560,36 +631,11 @@ implementation.
 
 ### Forwarding access sets through generic wrappers
 
-Generic forwarding functions need a dependent access contract. For example,
-the access set of `len(value)` should be the access set of the `__len__()`
-implementation selected for `T`, after substituting `value` for that method's
-`self` argument:
-
-```mojo
-trait Sized:
-    def __len__(self) -> Int:
-        ...
-
-def len[T: Sized](value: T) -> Int:
-    return value.__len__()
-```
-
-No single fixed contract on `len()` is correct for every conformance. A
-container might compute its length entirely from inline metadata and use
-`accesses(none self.origin)`. Another type might compute its length by scanning
-storage and require `accesses(imm self.origin)`. Giving `len()` the conservative
-default loses the precision of the selected method, while declaring the
-narrower contract is unsound for conformances that access storage.
-
-This is not ordinary access inference. The result remains symbolic while
-`len()` is type checked and becomes concrete only after selecting a conformance
-for `T`. The compiler must preserve that dependency in generic function types,
-substitute the selected method's origins at an instantiation or call site, and
-then apply the normal access-set inclusion checks. This means that generic code
-will have to be conservative, but users can use a concrete code of
-`len(someSpan)` without thinking the origin within the span is accessed.
-
-Several designs are worth investigating:
+The [parametric `len()` example](#parametric-example-sized-and-len) forwards a
+single nested-origin mode. Forwarding a complete access set is still future
+work. For example, a wrapper might need to preserve refinements for several
+specific origins while substituting its own argument for the callee's `self`.
+Two possible designs are:
 
 - **Explicit access projection**: Allow a forwarding function to project the
   contract of a resolved call. An illustrative spelling is
@@ -598,16 +644,10 @@ Several designs are worth investigating:
   `self`, and expose that result as the contract of `len()`. This is the most
   direct and predictable model for public wrappers and separate compilation.
 - **Access-set parameters or associated effects**: Let a trait requirement
-  carry a symbolic access-set member that each conformance supplies. Both
-  `__len__()` and `len()` could refer to that member. This makes the dependency
-  explicit in the trait witness and may generalize well to higher-order APIs,
-  but it introduces a new kind of compile-time value and more surface syntax.
-
-Explicit projection is the best initial direction because it keeps exported
-contracts reviewable and does not require general effect inference. The
-underlying IR should nevertheless represent projected access sets symbolically
-so that later inference can produce the same representation instead of creating
-a second mechanism.
+  carry a symbolic access-set member that each conformance supplies. Like the
+  associated mode in `Sized`, this would make the dependency explicit in the
+  trait witness, but it would require a compile-time representation for
+  complete access sets.
 
 ### Trait requirements, generic storage, and downcasts
 
@@ -657,8 +697,8 @@ an implementation can provide a narrower access set, but not a wider one.
 Synthesized move constructors satisfy the requirement compositionally when the
 move operations selected for their fields satisfy it.
 
-Until access contracts can quantify over nested origins, `List.append()` can
-only make the same unchecked promise:
+Until `Movable` and the storage operations used by `List.append()` provide
+checked contracts, `append()` still relies on an unchecked promise:
 
 ```mojo
 @__unsafe_nested_origins_read_only
@@ -682,7 +722,7 @@ they do not inherit the `Movable` guarantee merely because they operate on the
 same type.
 
 Generic types are also not intrinsically opaque. Suppose a generic method has a
-future quantified read-only nested-origin contract, tests for an additional
+`.read_only` nested-origin contract, tests for an additional
 conformance, and downcasts `T` to that trait:
 
 ```mojo
@@ -720,27 +760,22 @@ incompatible path reachable. Separate compilation favors definition-time
 checking because callers should not discover that a public generic function
 violates its own signature only for a particular conforming type.
 
-The general `accesses` syntax also needs a way to quantify over origins nested
-in an otherwise opaque generic value. A generic type can contain any number of
-origin-carrying fields, so `append()` cannot name those origins individually.
-The eventual spelling should distinguish access to the immediate value storage
-from access through every origin reachable inside that value. Conceptually,
-`append()` needs mutable access to the list and value slots but only immutable
-access through nested origins. The exact quantified-origin syntax is left for a
-follow-up proposal. The unsafe decorator remains a compatibility bridge, but
-cannot enforce the contract in the function body.
+The [function-wide nested-origin mode](#checked-nested-origin-contracts)
+expresses this distinction without naming each origin. For example, an
+`append()` with a checked read-only contract could still mutate the list and
+value slots. It would have to prove that the operations it calls do not
+mutate through restricted nested origins.
 
 This direction can be implemented incrementally:
 
-1. Add a quantified nested-origin contract to the `Movable` move requirement
+1. Add a checked nested-origin contract to the `Movable` move requirement
    and verify it on explicit and synthesized conformances.
 2. Propagate trait-requirement contracts through witness calls, conditional
    conformance checks, and downcasts. Diagnose a call whose target requirement
    exceeds the enclosing contract.
-3. Convert generic collection mutators from the unsafe decorator to quantified
+3. Convert generic collection mutators from the unsafe decorator to checked
    access contracts once all operations they invoke have checked requirements.
-4. Add an `accesses` form that quantifies over nested origins.
-5. Add symbolic definition-time checking for generic branches whose access
+4. Add symbolic definition-time checking for generic branches whose access
    sets depend on conformance selection, building on access projection for
    generic wrappers.
 

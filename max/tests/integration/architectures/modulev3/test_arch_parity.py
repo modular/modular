@@ -10,57 +10,25 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Request-handling registration parity between graph and ModuleV3 arches.
+"""Request-handling registration contracts of ModuleV3 arches.
 
-The ModuleV3 arch must default the same serving-layer request-handling
-features as its graph counterpart: tool-call parsing, reasoning parsing, and
-the structured-output (constrained decoding) backend. The parsers themselves
-live at the serving layer and are shared; only the ``SupportedArchitecture``
-defaults differ per registration. For an arch whose graph counterpart no
-longer exists (deepseekV3_2), the registration's serving contract is pinned
-directly instead of compared.
+A ModuleV3 arch defaults the serving-layer request-handling features: tool-call
+parsing, reasoning parsing, and the structured-output (constrained decoding)
+backend. The parsers themselves live at the serving layer and are shared; only
+the ``SupportedArchitecture`` defaults differ per registration. The Gemma 4
+comparison with its graph-API registration lives with the graph-API tests in
+max_private.
 """
 
 from __future__ import annotations
 
-import pytest
 from max.pipelines.architectures.deepseekV3_2_modulev3.arch import (
     deepseekV3_2_modulev3_arch,
 )
-from max.pipelines.architectures.gemma4.arch import (
-    gemma4_arch,
-    gemma4_unified_arch,
-)
 from max.pipelines.architectures.gemma4_modulev3.arch import (
     gemma4_modulev3_arch,
-    gemma4_unified_modulev3_arch,
 )
 from max.pipelines.lib import reasoning, tool_parsing
-from max.pipelines.lib.registry import SupportedArchitecture
-
-
-@pytest.mark.parametrize(
-    ("graph_arch", "modulev3_arch"),
-    [
-        pytest.param(gemma4_arch, gemma4_modulev3_arch, id="gemma4"),
-        pytest.param(
-            gemma4_unified_arch,
-            gemma4_unified_modulev3_arch,
-            id="gemma4_unified",
-        ),
-    ],
-)
-def test_request_handling_parity(
-    graph_arch: SupportedArchitecture,
-    modulev3_arch: SupportedArchitecture,
-) -> None:
-    """ModuleV3 registrations mirror the graph arch's request-handling defaults."""
-    assert modulev3_arch.tool_parser == graph_arch.tool_parser
-    assert modulev3_arch.reasoning_parser == graph_arch.reasoning_parser
-    assert (
-        modulev3_arch.default_structured_output_backend
-        == graph_arch.default_structured_output_backend
-    )
 
 
 def test_gemma4_modulev3_default_parsers_are_registered() -> None:

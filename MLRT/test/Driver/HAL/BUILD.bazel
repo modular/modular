@@ -425,6 +425,40 @@ mojo_test(
     ],
 )
 
+mojo_test(
+    name = "test_execute_constant_memory.mojo.test",
+    srcs = ["test_execute_constant_memory.mojo"],
+    data = select({
+        "//:nvidia_gpu": ["//Target:CUDAPlugin.so"],
+        "//:apple_gpu": ["//Target:MetalPlugin.so"],
+        "//:amd_gpu": ["//Target:HIPPlugin.so"],
+        "//conditions:default": [],
+    }),
+    env = select({
+        "//:nvidia_gpu": {
+            "MODULAR_DRIVER_PLUGINS": "CUDA@$(rootpath //Target:CUDAPlugin.so)",
+        },
+        "//:apple_gpu": {
+            "MODULAR_DRIVER_PLUGINS": "Metal@$(rootpath //Target:MetalPlugin.so)",
+        },
+        "//:amd_gpu": {
+            "MODULAR_DRIVER_PLUGINS": "HIP@$(rootpath //Target:HIPPlugin.so)",
+        },
+        "//conditions:default": {},
+    }),
+    tags = ["gpu"],
+    target_compatible_with = select({
+        "//:nvidia_gpu": [],
+        "//:apple_gpu": [],
+        "//:amd_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
 # Kernel suites on the typed `Queue.execute`, which packs the kernel's
 # arguments itself: element-wise kernels and matmul over every dtype, and the
 # kernels a GPT-2 forward pass is built from. Plugins run the same sources
@@ -493,7 +527,6 @@ lit_tests(
         "test_execute_int_arg_fail.mojo",
         "test_execute_launch_attributes_fail.mojo",
         "test_execute_non_passable_arg_fail.mojo",
-        "test_execute_vendor_config_fail.mojo",
         "test_extension_unchecked_fail.mojo",
     ],
     mojo_deps = [

@@ -306,8 +306,7 @@ M_driver_status_t M_driver_queue::destroy(M_driver_context_t ctx,
   if (queue->collStream != nullptr)
     qaic.qaicJitStreamFree(queue->collStream);
   ctx->releaseQueue(queue);
-  // `releaseBuffer` pools it, or frees it with DRAGONFLY_RETAIN_BUFFERS=0.
-  // With no live queue that happens at once.
+  // `releaseBuffer` pools it. With no live queue that happens at once.
   if (queue->fenceScratch != nullptr)
     ctx->releaseBuffer(queue->fenceScratch, kFenceScratchBytes);
   delete queue;

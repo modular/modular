@@ -20,7 +20,6 @@
 #include <atomic>
 #include <bit>
 #include <cstdlib>
-#include <cstring>
 #include <iterator>
 
 #include <new>
@@ -61,14 +60,6 @@ std::optional<QLogLevel> qaicLogLevelFromEnv() {
     if (llvm::StringRef(env).equals_insensitive(QLogLevelToString(level)))
       return level;
   return std::nullopt;
-}
-
-bool retainBuffers() {
-  static const bool retain = [] {
-    const char *env = std::getenv("DRAGONFLY_RETAIN_BUFFERS");
-    return env == nullptr || std::strcmp(env, "0") != 0;
-  }();
-  return retain;
 }
 
 } // namespace
@@ -215,7 +206,7 @@ void M_driver_context::releaseBuffer(QAicBuf *buf, uint64_t size) {
   uint64_t submissions = q ? q->submissionCount() : 0;
   std::lock_guard<std::mutex> lock(bufferMutex);
   if (submissions == 0)
-    poolOrFreeLocked(buf, size);
+    poolLocked(buf, size);
   else
     releasedBuffers.push_back({buf, size, submissions});
 }
@@ -241,10 +232,11 @@ QAicBuf *M_driver_context::takePooledBuffer(uint64_t size) {
       reclaimBuffers(q->completedCount());
   }
   std::lock_guard<std::mutex> lock(bufferMutex);
-  if (auto it = bufferPool.find(size);
-      it != bufferPool.end() && !it->second.empty()) {
+  if (auto it = bufferPool.find(size); it != bufferPool.end()) {
     QAicBuf *buf = it->second.back();
     it->second.pop_back();
+    if (it->second.empty())
+      bufferPool.erase(it);
     bufferPoolBytes -= size;
     return buf;
   }
@@ -267,19 +259,26 @@ void M_driver_context::reclaimBuffers(uint64_t completed) {
       releasedBuffers.begin(), releasedBuffers.end(),
       [&](const ReleasedBuffer &r) { return r.submissions > completed; });
   for (auto it = releasedBuffers.begin(); it != finished; ++it)
-    poolOrFreeLocked(it->buf, it->size);
+    poolLocked(it->buf, it->size);
   releasedBuffers.erase(releasedBuffers.begin(), finished);
 }
 
-void M_driver_context::poolOrFreeLocked(QAicBuf *buf, uint64_t size) {
-  if (retainBuffers() || bufferPoolBytes + size <= kBufferPoolMaxBytes) {
-    bufferPool[size].push_back(buf);
-    bufferPoolBytes += size;
-    return;
+void M_driver_context::poolLocked(QAicBuf *buf, uint64_t size) {
+  bufferPool[size].push_back(buf);
+  bufferPoolBytes += size;
+  M_driver_queue *q = liveQueue();
+  while (bufferPoolBytes > kBufferPoolMaxBytes) {
+    auto largest = std::prev(bufferPool.end());
+    std::vector<QAicBuf *> &bufs = largest->second;
+    QAicBuf *evicted = bufs.front();
+    bufs.erase(bufs.begin());
+    bufferPoolBytes -= largest->first;
+    if (bufs.empty())
+      bufferPool.erase(largest);
+    if (q)
+      q->retireRecordingsUsing(evicted);
+    device.driver.qaic().qaicJitBufferFree(evicted);
   }
-  if (M_driver_queue *q = liveQueue())
-    q->retireRecordingsUsing(buf);
-  device.driver.qaic().qaicJitBufferFree(buf);
 }
 
 DriverResult<QAicDeviceExecutable *>

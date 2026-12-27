@@ -109,7 +109,7 @@ class Ergo(Module[[RowDecoderInputs], TailOutputs]):
         self._layer_types = list(config.layer_types)
 
     def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
-        """Runs the model and returns float32 logits."""
+        """Runs the model and returns bfloat16 logits."""
         # Each device owns a whole cache, so the cache inputs are replicated
         # over the mesh.
         kv_mapping = DeviceMapping.replicated(self.mesh)
@@ -174,7 +174,7 @@ class Ergo(Module[[RowDecoderInputs], TailOutputs]):
         return self.norm(rows).cast(DType.bfloat16)
 
     def _logits(self, normed: Tensor) -> Tensor:
-        # TODO(alycm): Return float32 logits, as the reference does, once a
-        # tuned SM100 row covers this bfloat16-input, float32-output shape.
-        # Until then a float32 output runs vendor BLAS, not the Mojo matmul.
+        # bfloat16, because on SM100 a float32 output would send this matmul to
+        # vendor BLAS: no tuned Mojo kernel covers its shape. Transformers
+        # returns float32.
         return F.allgather(self.output(normed), tensor_axis=-1)

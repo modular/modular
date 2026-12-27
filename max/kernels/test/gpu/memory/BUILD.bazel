@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "mojo_filecheck_test", "mojo_test")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -45,7 +44,6 @@ _EXTRA_CONSTRAINTS = {
 mojo_filecheck_test(
     name = "test_shared_mem_barrier.mojo.test",
     srcs = ["test_shared_mem_barrier.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
     override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target",
     tags = ["gpu"],
@@ -62,7 +60,6 @@ mojo_filecheck_test(
     mojo_filecheck_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target" if src in _NVIDIA_CODEGEN_TESTS else None,
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"],
@@ -79,7 +76,6 @@ mojo_filecheck_test(
     mojo_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         exec_properties = {
             "test.resources:gpu-memory": "1",
         },
@@ -102,7 +98,6 @@ mojo_filecheck_test(
 mojo_test(
     name = "test_buffer_io.mojo.test",
     srcs = ["test_buffer_io.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
     target_compatible_with = ["//:amd_gpu"],
     deps = [
@@ -115,7 +110,6 @@ mojo_test(
 mojo_test(
     name = "test_ldmatrix_fp8.mojo.test",
     srcs = ["test_ldmatrix_fp8.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
     target_compatible_with = ["//:h100_gpu"],
     deps = [
@@ -138,7 +132,6 @@ _B200_EXTRA_DEPS = {
     mojo_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         exec_properties = {
             "test.resources:gpu-memory": _B200_GPU_MEMORY.get(src, "1"),
         },
@@ -159,7 +152,6 @@ _B200_EXTRA_DEPS = {
 mojo_test(
     name = "test_tma_gather4.mojo.test",
     srcs = ["test_tma_gather4.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {"test.resources:gpu-memory": "1"},
     tags = ["gpu"],
     target_compatible_with = ["//:b200_gpu"],
@@ -175,7 +167,6 @@ mojo_test(
 mojo_test(
     name = "test_tma_block_reduce.mojo.test",
     srcs = ["test_tma_block_reduce.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
     target_compatible_with = select({
         "//:h100_gpu": [],
@@ -192,7 +183,6 @@ mojo_test(
 mojo_filecheck_test(
     name = "test_tma.mojo.test",
     srcs = ["test_tma.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
     target_compatible_with = ["//:h100_gpu"],
     deps = [
@@ -210,7 +200,6 @@ _GLOB_GPU_MEMORY = {
     mojo_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         exec_properties = {
             "test.resources:gpu-memory": _GLOB_GPU_MEMORY.get(src, "1"),
         },

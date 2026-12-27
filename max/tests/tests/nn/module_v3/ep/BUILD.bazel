@@ -43,6 +43,9 @@ modular_py_test(
     name = "test_no_legacy_ep_imports",
     srcs = ["test_no_legacy_ep_imports.py"],
     data = ALL_ARCHITECTURES + [
+        # The shared graph-API family packages, which stay on the legacy
+        # exchange, as llama3_common does.
+        "//max/python/max/pipelines/architectures/llama3_common",
         # The community architectures: a ModuleV2 model that uses the legacy
         # exchange may live there, as Qwen3 does.
         "//max/contrib/python/max_contrib/architectures",

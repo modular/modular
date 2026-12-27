@@ -458,6 +458,21 @@ static void recordViewSpec(EmitMojoState &state, Value view,
                    inputSpec.get(kParameterAlignment));
 }
 
+// Records the spec of a slice view of the tensor whose spec is `inputSpec`.
+// The view keeps the dtype, and its static starts and steps bound its
+// alignment.
+static void recordSliceViewSpec(EmitMojoState &state, Value view,
+                                const MojoValue &inputSpec,
+                                const MojoValue &staticStarts,
+                                const MojoValue &staticSteps) {
+  MojoValue dtype = inputSpec.get(kParameterDType);
+  recordTensorSpec(
+      state, view, dtype,
+      kFnMoggSliceViewAlignment[{dtype, inputSpec.get(kParameterStaticLayout),
+                                 staticStarts, staticSteps}](
+          {inputSpec.get(kParameterAlignment)}));
+}
+
 LogicalResult TensorCreateOp::emitMojo(EmitMojoState &state) {
   ErrorOr<DType> dtypeOr = M::MO::fromMLIRType(getElementType());
   ASSERT_STREAM(!dtypeOr.isError(),
@@ -524,13 +539,40 @@ LogicalResult TensorCreateSliceOp::emitMojo(EmitMojoState &state) {
            state.getMojoValueFor(getStops()),
            state.getMojoValueFor(getSteps())}));
   state.setMojoValueFor(getResult(), result);
-  const MojoValue &inputSpec = state.getTensorSpecFor(getInput());
-  MojoValue dtype = inputSpec.get(kParameterDType);
-  recordTensorSpec(
-      state, getResult(), dtype,
-      kFnMoggSliceViewAlignment[{dtype, inputSpec.get(kParameterStaticLayout),
-                                 staticStarts, staticSteps}](
-          {inputSpec.get(kParameterAlignment)}));
+  recordSliceViewSpec(state, getResult(), state.getTensorSpecFor(getInput()),
+                      staticStarts, staticSteps);
+  return success();
+}
+
+LogicalResult TensorCreateStaticSliceOp::emitMojo(EmitMojoState &state) {
+  // Mojo infers dtype/rank from the input.
+  auto primDecl = state.registry.lookupPrimitive(
+      TensorCreateStaticSliceOp::getOperationName());
+  ASSERT_STREAM(primDecl, "Primitive not found for "
+                              << TensorCreateStaticSliceOp::getOperationName());
+  MojoValue primitive(primitiveMojoName(primDecl));
+  SmallVector<int64_t> starts(getStaticStart());
+  SmallVector<int64_t> steps(getStaticStep());
+  // A rank-0 view is emitted as rank 1, which it reads from 0 with step 1.
+  if (starts.empty()) {
+    starts.push_back(0);
+    steps.push_back(1);
+  }
+  MojoValue outputStaticShape = state.file->comptime(
+      EmitMojoState::getAsCoordMojoValue(getStaticOutShape().getIntDims()));
+  MojoValue staticStarts =
+      state.file->comptime(EmitMojoState::getAsCoordMojoValue(starts));
+  MojoValue staticSteps =
+      state.file->comptime(EmitMojoState::getAsCoordMojoValue(steps));
+  MojoValue result = state.file->var(
+      primitive[{kParameterOutputStaticShape.equal(outputStaticShape),
+                 kParameterStaticStarts.equal(staticStarts),
+                 kParameterStaticSteps.equal(staticSteps)}](
+          {state.getMojoValueFor(getInput()),
+           state.getMojoValueFor(getRuntimeOutShape())}));
+  state.setMojoValueFor(getResult(), result);
+  recordSliceViewSpec(state, getResult(), state.getTensorSpecFor(getInput()),
+                      staticStarts, staticSteps);
   return success();
 }
 
@@ -2156,6 +2198,8 @@ static MOSH::ShapeAttr captureShape(Value tensor) {
     return op.getShapeAttr();
   if (auto op = dyn_cast_or_null<TensorCreateSliceOp>(def))
     return op.getOutShape();
+  if (auto op = dyn_cast_or_null<TensorCreateStaticSliceOp>(def))
+    return op.getStaticOutShape();
   if (auto op = dyn_cast_or_null<TensorCreateBroadcastOp>(def))
     return op.getStaticOutShape();
   if (auto op = dyn_cast_or_null<TensorCreateTransposeOp>(def))

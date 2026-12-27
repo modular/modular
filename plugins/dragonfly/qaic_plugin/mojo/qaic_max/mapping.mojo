@@ -116,7 +116,15 @@ struct DeferredBuffer[dtype: DType](
         Returns:
             The element count.
         """
-        return Int((UInt64(self._count_hi) << 32) | UInt64(self._count_lo))
+        return Int(self.count64())
+
+    def count64(self) -> UInt64:
+        """Returns the number of mappable elements as a full 64-bit count.
+
+        Returns:
+            The element count.
+        """
+        return (UInt64(self._count_hi) << 32) | UInt64(self._count_lo)
 
     def _handle_ptr(self) -> Pointer[UInt8, MutAnyOrigin]:
         return Pointer[UInt8, MutAnyOrigin](
@@ -199,7 +207,7 @@ struct _MapResult[dtype: DType](TrivialRegisterPassable):
         return self.va
 
 
-comptime _MAP_ALIGN: UInt64 = UInt64(1 << 16)
+comptime MAP_ALIGN: UInt64 = UInt64(1 << 16)
 """Granule a mapping starts on, within the descriptor's range (`qshim_mmap`
 offsets count from the descriptor's start)."""
 
@@ -238,17 +246,17 @@ def _map_or_null[
 ](buf: DeferredBuffer[dtype], offset: UInt64, count: Int) -> _MapResult[dtype]:
     comptime shift = _lowest_set_bit(size_of[Scalar[dtype]]())
     var n = UInt32(count)
-    var elems = (UInt64(buf._count_hi) << 32) | UInt64(buf._count_lo)
+    var elems = buf.count64()
     if not map_bounds_hold(elems, offset, n, shift):
         return _MapResult[dtype](
             Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin].unsafe_dangling(),
             UInt32.max,
         )
-    # The mapping starts on a granule of `_MAP_ALIGN` bytes; the bytes at
+    # The mapping starts on a granule of `MAP_ALIGN` bytes; the bytes at
     # `offset` sit the skew in, so the size grows by it and the pointer
     # advances past it.
     var byte_off = offset << UInt64(shift)
-    var base = byte_off // _MAP_ALIGN * _MAP_ALIGN
+    var base = byte_off // MAP_ALIGN * MAP_ALIGN
     var skew = byte_off - base
     var bytes = (UInt64(n) << UInt64(shift)) + skew
     if bytes > UInt64(UInt32.max):

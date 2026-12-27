@@ -28,15 +28,15 @@ from max.pipelines.modeling.config_enums import SupportedEncoding
 from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
-from ..llama3.model_config import Llama3Config
+from ..llama3_common.model_config import Llama3CommonConfig
 
 
 @dataclass(kw_only=True)
-class MiniMaxM2Config(Llama3Config):
+class MiniMaxM2Config(Llama3CommonConfig):
     """Configuration for MiniMax-M2 MoE models.
 
-    Extends Llama3Config with MoE-specific parameters including sigmoid
-    routing with expert score correction bias.
+    Extends the shared Llama3-family config with MoE-specific parameters
+    including sigmoid routing with expert score correction bias.
     """
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "float8_e4m3fn"
@@ -149,7 +149,7 @@ class MiniMaxM2Config(Llama3Config):
         Returns:
             An initialized MiniMaxM2Config instance.
         """
-        # Get base config from Llama3Config
+        # Get base config from Llama3CommonConfig
         base_config = super().initialize_from_config(
             pipeline_config,
             huggingface_config,

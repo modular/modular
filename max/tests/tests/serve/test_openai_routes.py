@@ -42,7 +42,9 @@ from max.pipelines.architectures.kimik2_5_modulev3.tokenizer import (
 from max.pipelines.architectures.kimik2_5_modulev3.tool_parser import (
     KimiToolParser,
 )
-from max.pipelines.architectures.qwen3_5.tool_parser import Qwen3_5ToolParser
+from max.pipelines.architectures.qwen3_5_modulev3.tool_parser import (
+    Qwen3_5ToolParser,
+)
 from max.pipelines.context import (
     BaseContext,
     GenerationStatus,

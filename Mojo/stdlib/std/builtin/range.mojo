@@ -35,6 +35,7 @@ from std.utils._select import _select_register_value as select
 struct _ZeroStartingRange[dtype: DType = .int](
     ImplicitlyCopyable,
     Iterable,
+    IterableOwned,
     Iterator,
     ReversibleRange,
     Sized,
@@ -43,6 +44,7 @@ struct _ZeroStartingRange[dtype: DType = .int](
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
+    comptime IteratorOwnedType: Iterator = Self
     comptime Element = Scalar[Self.dtype]
     comptime ReversedType = _StridedRange[Self.dtype, forward=False]
     var curr: Scalar[Self.dtype]
@@ -55,6 +57,10 @@ struct _ZeroStartingRange[dtype: DType = .int](
 
     @inline(.always)
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
+        return self
+
+    @inline(.always)
+    def __iter__(var self) -> Self.IteratorOwnedType:
         return self
 
     @inline(.always)
@@ -72,7 +78,7 @@ struct _ZeroStartingRange[dtype: DType = .int](
     @inline(.always)
     def __getitem__[I: Indexer](self, idx: I) -> Scalar[Self.dtype]:
         var i = index(idx)
-        assert i < self.__len__(), "index out of range"
+        assert i < len(self), "index out of range"
         return Scalar[Self.dtype](i)
 
     @inline(.always)
@@ -97,6 +103,7 @@ struct _ZeroStartingRange[dtype: DType = .int](
 struct _SequentialRange[dtype: DType = .int](
     ImplicitlyCopyable,
     Iterable,
+    IterableOwned,
     Iterator,
     ReversibleRange,
     Sized,
@@ -105,6 +112,7 @@ struct _SequentialRange[dtype: DType = .int](
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
+    comptime IteratorOwnedType: Iterator = Self
     comptime Element = Scalar[Self.dtype]
     comptime ReversedType = _StridedRange[Self.dtype, forward=False]
     var start: Scalar[Self.dtype]
@@ -117,6 +125,10 @@ struct _SequentialRange[dtype: DType = .int](
 
     @inline(.always)
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
+        return self
+
+    @inline(.always)
+    def __iter__(var self) -> Self.IteratorOwnedType:
         return self
 
     @inline(.always)
@@ -134,7 +146,7 @@ struct _SequentialRange[dtype: DType = .int](
     @inline(.always)
     def __getitem__[I: Indexer](self, idx: I) -> Scalar[Self.dtype]:
         var i = index(idx)
-        assert i < self.__len__(), "index out of range"
+        assert i < len(self), "index out of range"
         return self.start + Scalar[Self.dtype](i)
 
     @inline(.always)
@@ -186,6 +198,7 @@ def _fp_range_count[
 struct _StridedRange[dtype: DType = .int, forward: Bool = True](
     ImplicitlyCopyable,
     Iterable,
+    IterableOwned,
     Iterator,
     ReversibleRange,
     Sized,
@@ -194,6 +207,7 @@ struct _StridedRange[dtype: DType = .int, forward: Bool = True](
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
+    comptime IteratorOwnedType: Iterator = Self
     comptime Element = Scalar[Self.dtype]
     comptime ReversedType = _StridedRange[Self.dtype, forward=not Self.forward]
     var start: Scalar[Self.dtype]
@@ -240,6 +254,10 @@ struct _StridedRange[dtype: DType = .int, forward: Bool = True](
 
     @inline(.always)
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
+        return self
+
+    @inline(.always)
+    def __iter__(var self) -> Self.IteratorOwnedType:
         return self
 
     @inline(.always)
@@ -395,7 +413,7 @@ struct _StridedRange[dtype: DType = .int, forward: Bool = True](
     @inline(.always)
     def __getitem__[I: Indexer](self, idx: I) -> Scalar[Self.dtype]:
         var i = index(idx)
-        assert i < self.__len__(), "index out of range"
+        assert i < len(self), "index out of range"
         comptime if Self.forward:
             return self.start + Scalar[Self.dtype](i) * self.step
         else:

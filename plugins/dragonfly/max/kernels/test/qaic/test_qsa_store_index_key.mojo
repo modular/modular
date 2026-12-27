@@ -24,6 +24,8 @@ layer of a multi-layer pool through a shuffled page table. Checks:
   exactly as they were; the kernel only appends.
 - Rows past this step's writes, anywhere in the allocated pages, are left
   exactly as they were too (no over-write past the written span).
+- The deferred-KV launch (the pool as a `DeferredBuffer` the launch maps
+  none of) writes the same bits as the pointer launch.
 
 Head widths cover whole HVX vectors and a scalar tail.
 """
@@ -32,6 +34,7 @@ from std.math import ceildiv, sin
 from std.sys import exit
 
 from qaic_max import DeviceContext  # extend DeviceContext
+from qaic_max.mapping import DeferredBuffer
 
 from builtin_kernels.qaic.attention.qsa import qsa_store_index_key_npu
 
@@ -123,6 +126,41 @@ def run_case[
         ctx.synchronize()
         ctx.enqueue_copy(pool, pool_d)
         ctx.synchronize()
+
+        # The deferred-KV launch: the same step over a pool the launch maps
+        # none of, into a freshly poisoned copy, must give the same bits.
+        var pool_def = List(length=pool_elems, fill=POISON.cast[DTYPE]())
+        ctx.enqueue_copy(pool_d, pool_def)
+        ctx.synchronize()
+        qsa_store_index_key_npu[head_dim=head_dim, deferred_kv=True](
+            DeferredBuffer[DTYPE](
+                unsafe_device_ptr=pool_d.unsafe_ptr().as_unsafe_any_origin(),
+                count=pool_elems,
+            ),
+            lut_d.unsafe_ptr().as_unsafe_any_origin(),
+            xk_d.unsafe_ptr().as_unsafe_any_origin(),
+            roff_d.unsafe_ptr().as_unsafe_any_origin(),
+            clen_d.unsafe_ptr().as_unsafe_any_origin(),
+            batch,
+            total_tokens,
+            PAGE_SIZE,
+            max_pages,
+            num_layers,
+            layer_idx,
+            ctx,
+        )
+        ctx.synchronize()
+        ctx.enqueue_copy(pool_def, pool_d)
+        ctx.synchronize()
+        var deferred_mismatches = 0
+        for i in range(pool_elems):
+            if pool_def[i].to_bits() != pool[i].to_bits():
+                deferred_mismatches += 1
+        print(name, " deferred-vs-pointer mismatches=", deferred_mismatches)
+        # This list's last use is an async copy; keep it alive past the sync.
+        _ = pool_def^
+        if deferred_mismatches != 0:
+            return False
 
     var mismatches = 0
     # Every row of every page, plane, and layer is rebuilt from first

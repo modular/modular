@@ -838,7 +838,6 @@ pub(crate) fn pad_replicas(
     let mut padded = ReadyBatch {
         batch_id: batch.batch_id,
         sampled: batch.sampled,
-        priority: batch.priority,
         spec_plan: batch.spec_plan,
         grammar_mask_gate: batch.grammar_mask_gate.clone(),
         ..ReadyBatch::default()

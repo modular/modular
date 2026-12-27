@@ -195,6 +195,22 @@ void M::Graph::Python::bindDriverModule(nb::module_ m) {
             device = driver.Accelerator() if driver.accelerator_count() else driver.CPU()
             device.is_host_unified
       )nbdoc")
+      .def_prop_ro("budgets_from_free_memory",
+                   &Python::Device::budgetsFromFreeMemory, R"nbdoc(
+        Whether to budget long-lived memory from what is free after load.
+
+        The device's driver declares it: long-lived memory, such as a KV
+        cache, takes a share of what is free once a model has loaded, instead
+        of a budget measured over warmup runs. It is ``False`` when the
+        driver does not declare it.
+
+        .. code-block:: python
+
+            from max import driver
+
+            device = driver.Accelerator() if driver.accelerator_count() else driver.CPU()
+            device.budgets_from_free_memory
+      )nbdoc")
       .def_prop_ro(
           "stats",
           [](Python::Device &self) {

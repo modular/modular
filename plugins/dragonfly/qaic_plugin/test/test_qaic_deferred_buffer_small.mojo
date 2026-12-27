@@ -20,7 +20,6 @@ To run (requires dragonfly hardware):
     mojo test_qaic_deferred_buffer_small.mojo
 """
 
-from std.memory.alloc import unsafe_alloc
 from std.testing import TestSuite, assert_equal
 
 from max.gpu.host import DeviceContext, Dim
@@ -62,9 +61,9 @@ def map_at_odd_offset_kernel(
 def test_map_at_odd_offset() raises:
     var ctx = DeviceContext.qaic(0)
     var buf = ctx.enqueue_create_buffer[DType.uint32](_ELEMS)
-    var host = unsafe_alloc[UInt32](_ELEMS)
-    for i in range(_ELEMS):
-        host.unsafe_offset(i)[] = UInt32(i) ^ UInt32(0x3C3C0000)
+    var host = List[UInt32](
+        length=_ELEMS, fill_with=lambda i: UInt32(i) ^ UInt32(0x3C3C0000)
+    )
     ctx.enqueue_copy(buf, host)
     ctx.synchronize()
 
@@ -79,24 +78,22 @@ def test_map_at_odd_offset() raises:
     )
     ctx.synchronize()
 
-    var out = unsafe_alloc[UInt32](_ELEMS)
+    var out = List(length=_ELEMS, fill=UInt32(0))
     ctx.enqueue_copy(out, dst)
     ctx.synchronize()
     var mismatches = 0
     for i in range(_ELEMS - _MAP_SKEW_ELEMS):
-        if out.unsafe_offset(i)[] != host.unsafe_offset(_MAP_SKEW_ELEMS + i)[]:
+        if out[i] != host[_MAP_SKEW_ELEMS + i]:
             mismatches += 1
-    out.unsafe_free()
-    host.unsafe_free()
     assert_equal(mismatches, 0)
 
 
 def test_map_read() raises:
     var ctx = DeviceContext.qaic(0)
     var buf = ctx.enqueue_create_buffer[DType.uint32](_ELEMS)
-    var host = unsafe_alloc[UInt32](_ELEMS)
-    for i in range(_ELEMS):
-        host.unsafe_offset(i)[] = UInt32(i) ^ UInt32(0x5A5A0000)
+    var host = List[UInt32](
+        length=_ELEMS, fill_with=lambda i: UInt32(i) ^ UInt32(0x5A5A0000)
+    )
     ctx.enqueue_copy(buf, host)
     ctx.synchronize()
 
@@ -111,15 +108,13 @@ def test_map_read() raises:
     )
     ctx.synchronize()
 
-    var out = unsafe_alloc[UInt32](_ELEMS)
+    var out = List(length=_ELEMS, fill=UInt32(0))
     ctx.enqueue_copy(out, dst)
     ctx.synchronize()
     var mismatches = 0
     for i in range(_ELEMS):
-        if out.unsafe_offset(i)[] != host.unsafe_offset(i)[]:
+        if out[i] != host[i]:
             mismatches += 1
-    out.unsafe_free()
-    host.unsafe_free()
     assert_equal(mismatches, 0)
 
 
@@ -142,14 +137,13 @@ def test_map_write() raises:
     )
     ctx.synchronize()
 
-    var host = unsafe_alloc[UInt32](_ELEMS)
+    var host = List(length=_ELEMS, fill=UInt32(0))
     ctx.enqueue_copy(host, buf)
     ctx.synchronize()
     var mismatches = 0
     for i in range(_ELEMS):
-        if host.unsafe_offset(i)[] != UInt32(i) ^ UInt32(0x3C3C0000):
+        if host[i] != UInt32(i) ^ UInt32(0x3C3C0000):
             mismatches += 1
-    host.unsafe_free()
     assert_equal(mismatches, 0)
 
 
@@ -172,11 +166,11 @@ def sub_buffer_map_kernel(
 def test_map_sub_buffer() raises:
     var ctx = DeviceContext.qaic(0)
     var buf = ctx.enqueue_create_buffer[DType.uint32](_ELEMS)
-    var host = unsafe_alloc[UInt32](_ELEMS)
-    for i in range(_ELEMS):
-        host.unsafe_offset(i)[] = UInt32(i)
+    var host = List[UInt32](length=_ELEMS, fill_with=lambda i: UInt32(i))
     ctx.enqueue_copy(buf, host)
     ctx.synchronize()
+    # Keep `host` alive until its async copy completes.
+    _ = host^
 
     var view = buf.create_sub_buffer[DType.uint32](_VIEW_START, _VIEW_ELEMS)
     var dst = ctx.enqueue_create_buffer[DType.uint32](_VIEW_ELEMS)
@@ -190,15 +184,13 @@ def test_map_sub_buffer() raises:
     )
     ctx.synchronize()
 
-    var out = unsafe_alloc[UInt32](_VIEW_ELEMS)
+    var out = List(length=_VIEW_ELEMS, fill=UInt32(0))
     ctx.enqueue_copy(out, dst)
     ctx.synchronize()
     var mismatches = 0
     for i in range(_VIEW_ELEMS):
-        if out.unsafe_offset(i)[] != UInt32(_VIEW_START + i):
+        if out[i] != UInt32(_VIEW_START + i):
             mismatches += 1
-    out.unsafe_free()
-    host.unsafe_free()
     assert_equal(mismatches, 0)
 
 
@@ -226,11 +218,13 @@ def map_same_region_repeatedly_kernel(
 def test_map_same_region_repeatedly() raises:
     var ctx = DeviceContext.qaic(0)
     var buf = ctx.enqueue_create_buffer[DType.uint32](_ELEMS)
-    var host = unsafe_alloc[UInt32](_ELEMS)
-    for i in range(_ELEMS):
-        host.unsafe_offset(i)[] = UInt32(i) ^ UInt32(0x7A7A0000)
+    var host = List[UInt32](
+        length=_ELEMS, fill_with=lambda i: UInt32(i) ^ UInt32(0x7A7A0000)
+    )
     ctx.enqueue_copy(buf, host)
     ctx.synchronize()
+    # Keep `host` alive until its async copy completes.
+    _ = host^
 
     var dst = ctx.enqueue_create_buffer[DType.uint32](1)
     var kernel = ctx.compile_function[map_same_region_repeatedly_kernel]()
@@ -242,7 +236,6 @@ def test_map_same_region_repeatedly() raises:
         block_dim=Dim(0x01),
     )
     ctx.synchronize()
-    host.unsafe_free()
 
 
 def test_core_map_small() raises:
@@ -257,14 +250,13 @@ def test_core_map_small() raises:
     )
     ctx.synchronize()
 
-    var host = unsafe_alloc[UInt32](_ELEMS)
+    var host = List(length=_ELEMS, fill=UInt32(0))
     ctx.enqueue_copy(host, buf)
     ctx.synchronize()
     var mismatches = 0
     for i in range(_ELEMS):
-        if host.unsafe_offset(i)[] != UInt32(i) ^ UInt32(0x6B6B0000):
+        if host[i] != UInt32(i) ^ UInt32(0x6B6B0000):
             mismatches += 1
-    host.unsafe_free()
     assert_equal(mismatches, 0)
 
 
@@ -290,11 +282,13 @@ def unsafe_map_two_regions_kernel(
 def test_unsafe_map_unmap() raises:
     var ctx = DeviceContext.qaic(0)
     var buf = ctx.enqueue_create_buffer[DType.uint32](_ELEMS)
-    var host = unsafe_alloc[UInt32](_ELEMS)
-    for i in range(_ELEMS):
-        host.unsafe_offset(i)[] = UInt32(i) ^ UInt32(0x7A7A0000)
+    var host = List[UInt32](
+        length=_ELEMS, fill_with=lambda i: UInt32(i) ^ UInt32(0x7A7A0000)
+    )
     ctx.enqueue_copy(buf, host)
     ctx.synchronize()
+    # Keep `host` alive until its async copy completes.
+    _ = host^
 
     var dst = ctx.enqueue_create_buffer[DType.uint32](_QUARTER_ELEMS)
     var kernel = ctx.compile_function[unsafe_map_two_regions_kernel]()
@@ -307,17 +301,15 @@ def test_unsafe_map_unmap() raises:
     )
     ctx.synchronize()
 
-    var out = unsafe_alloc[UInt32](_QUARTER_ELEMS)
+    var out = List(length=_QUARTER_ELEMS, fill=UInt32(0))
     ctx.enqueue_copy(out, dst)
     ctx.synchronize()
     var mismatches = 0
     for i in range(_QUARTER_ELEMS):
         # (lo ^ hi) ^ lo, with the second mapping re-reading lo.
         var hi = UInt32(_ELEMS - _QUARTER_ELEMS + i) ^ UInt32(0x7A7A0000)
-        if out.unsafe_offset(i)[] != hi:
+        if out[i] != hi:
             mismatches += 1
-    out.unsafe_free()
-    host.unsafe_free()
     assert_equal(mismatches, 0)
 
 

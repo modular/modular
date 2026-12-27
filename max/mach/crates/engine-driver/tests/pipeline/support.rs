@@ -13,7 +13,7 @@
 use std::{
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -45,7 +45,7 @@ struct FakeStage {
     head_count: Arc<AtomicUsize>,
     drains: Arc<AtomicUsize>,
     wait_for_second_head: bool,
-    fail: bool,
+    fail: Arc<AtomicBool>,
     tail_hold: Arc<AtomicUsize>,
     tail_hold_step: Arc<AtomicUsize>,
     peer_drain: Option<Arc<(Mutex<usize>, Condvar)>>,
@@ -55,6 +55,16 @@ struct FakeStage {
     /// The most drafts it accepts per row; `None` accepts every one.
     accept: Option<usize>,
 }
+const EXIT_PROBE: &str = "MACH_PP_EXPORT_EXIT_PROBE";
+
+impl Drop for FakeStage {
+    fn drop(&mut self) {
+        if std::env::var_os(EXIT_PROBE).is_some() {
+            eprintln!("stage dropped before process exit");
+        }
+    }
+}
+
 impl StageExecution for FakeStage {
     fn execute(&mut self, plan: &PipelinePlan) -> Result<Option<PipelineSamples>, String> {
         self.plans.lock().unwrap().push(plan.clone());
@@ -80,7 +90,12 @@ impl StageExecution for FakeStage {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
-        if self.fail {
+        if self.fail.load(Ordering::Acquire) {
+            assert_ne!(
+                std::env::var(EXIT_PROBE).as_deref(),
+                Ok("worker"),
+                "injected worker panic"
+            );
             return Err("injected tail failure".into());
         }
         // Tail work cannot finish until a different request passes the head.
@@ -163,16 +178,26 @@ impl StageExecution for FakeStage {
     }
 }
 struct ControlledStage {
+    fails_before_publication: bool,
     inner: TieredStage<FakeStage>,
+    _arena: Option<Arc<Vec<u8>>>,
     /// The stage's executed plans, to check a save never precedes the step
     /// that wrote its page.
     plans: Plans,
     /// Saves of a page before the stage ran the step that wrote it.
     early_saves: Arc<AtomicUsize>,
-    export_hold: Arc<AtomicUsize>,
-    fail_export: Arc<std::sync::atomic::AtomicBool>,
-    export_calls_done: Arc<AtomicUsize>,
+    descriptors: Arc<AtomicUsize>,
 }
+impl Drop for ControlledStage {
+    fn drop(&mut self) {
+        // Startup and first-forward refusal tests have no readers. Retire
+        // their fake export explicitly so the test process can inspect errors.
+        if self.fails_before_publication {
+            self.inner.drain().unwrap();
+        }
+    }
+}
+
 impl StageExecution for ControlledStage {
     fn execute(&mut self, plan: &PipelinePlan) -> Result<Option<PipelineSamples>, String> {
         self.inner.execute(plan)
@@ -193,27 +218,16 @@ impl StageExecution for ControlledStage {
             let early = items.iter().filter(|it| !written(it.page_index)).count();
             self.early_saves.fetch_add(early, Ordering::AcqRel);
         }
-        let exporting = matches!(decoded, engine_pp::tier::TierCall::Export { .. });
-        if exporting {
-            if self.export_hold.load(Ordering::Acquire) == 1 {
-                self.export_hold.store(2, Ordering::Release);
-                let deadline = Instant::now() + TIMEOUT;
-                while self.export_hold.load(Ordering::Acquire) != 3 {
-                    if Instant::now() >= deadline {
-                        return Err("export hold timed out".into());
-                    }
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-            }
-            if self.fail_export.load(Ordering::Acquire) {
-                return Err("injected export failure".into());
-            }
+        self.inner.tier(call, queued)
+    }
+    fn export_descriptor(
+        &self,
+    ) -> Result<Option<engine_proto::v1::PipelineExportDescriptor>, String> {
+        let descriptor = self.inner.export_descriptor()?;
+        if descriptor.is_some() {
+            self.descriptors.fetch_add(1, Ordering::AcqRel);
         }
-        let result = self.inner.tier(call, queued);
-        if exporting {
-            self.export_calls_done.fetch_add(1, Ordering::Release);
-        }
-        result
+        Ok(descriptor)
     }
     fn tier_service(&mut self) -> Option<Box<dyn engine_pp::worker::TierService>> {
         self.inner.tier_service()
@@ -257,6 +271,7 @@ struct BatchGeometry {
     peer_writeback: bool,
     /// Each stage exports over a loopback connector (`--disagg-export`).
     export: bool,
+    missing_descriptor: Option<usize>,
     /// The window leaf is a drafter's (a `DSpark` draft's): a prefix hit needs
     /// only the part of it that the prompt end reads.
     replayed_window: bool,
@@ -305,6 +320,7 @@ impl Default for BatchGeometry {
             dkv: false,
             peer_writeback: true,
             export: false,
+            missing_descriptor: None,
             replayed_window: false,
             private_window: false,
             reasoning: false,
@@ -323,8 +339,9 @@ impl Default for BatchGeometry {
 /// One stage's export side over a host arena on a loopback fabric: the
 /// connector (to watch its holds) and the arena it registers.
 struct FakeExport {
+    transport: Arc<engine_disagg::LoopbackTransport>,
     connector: Arc<engine_disagg::DisaggConnector>,
-    _arena: Vec<u8>,
+    arena: Arc<Vec<u8>>,
 }
 
 /// Two leaves of 64-byte pages, `pages` logical pages each.
@@ -353,7 +370,7 @@ fn fake_export(
         bytes_per_page_per_device: PAGE_BYTES,
         scales: None,
     };
-    // SAFETY: the harness keeps the arena alive for as long as the connector.
+    // SAFETY: the harness and the stage keep the arena alive for as long as the connector.
     let transport = Arc::new(unsafe { engine_disagg::LoopbackTransport::new(fabric.clone(), 1) });
     let connector = engine_disagg::DisaggConnector::new(
         engine_disagg::ConnectorSetup {
@@ -380,12 +397,13 @@ fn fake_export(
                 arenas: Vec::new(),
             },
         },
-        transport,
+        transport.clone(),
     )
     .with_pipeline_stage(contract.digest.clone(), stage);
     FakeExport {
+        transport,
         connector: Arc::new(connector),
-        _arena: arena,
+        arena: Arc::new(arena),
     }
 }
 
@@ -482,6 +500,7 @@ fn agreed_plan(geometry: &BatchGeometry) -> engine_kv::pool::Plan {
 #[allow(dead_code)] // Shared fixture fields serve different integration binaries.
 struct Harness {
     engine: Arc<PipelineEngine>,
+    fail: Arc<AtomicBool>,
     /// Each stage's export side, when the geometry asked for one.
     exports: Vec<FakeExport>,
     /// Each stage's dKV tier, when the geometry asked for one.
@@ -491,9 +510,9 @@ struct Harness {
     early_saves: Vec<Arc<AtomicUsize>>,
     tail_hold: Arc<AtomicUsize>,
     tail_hold_step: Arc<AtomicUsize>,
-    export_hold: Arc<AtomicUsize>,
-    fail_export: Arc<std::sync::atomic::AtomicBool>,
-    export_calls_done: Arc<AtomicUsize>,
+    on_mint: MintHook,
+    fail_export: Arc<std::sync::atomic::AtomicU64>,
+    descriptors: Arc<AtomicUsize>,
     endpoints: Vec<String>,
     drain_fail: Arc<AtomicUsize>,
     plans: Vec<Plans>,
@@ -575,11 +594,12 @@ impl Harness {
         let head_count = Arc::new(AtomicUsize::new(0));
         let tail_hold = Arc::new(AtomicUsize::new(0));
         let tail_hold_step = Arc::new(AtomicUsize::new(0));
-        let export_hold = Arc::new(AtomicUsize::new(0));
-        let fail_export = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let export_calls_done = Arc::new(AtomicUsize::new(0));
+        let on_mint: MintHook = Arc::default();
+        let fail_export = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
+        let descriptors = Arc::new(AtomicUsize::new(0));
         let drain_fail = Arc::new(AtomicUsize::new(0));
         let mut endpoints = vec![];
+        let fail = Arc::new(AtomicBool::new(failure));
         let drains = Arc::new(AtomicUsize::new(0));
         let mut workers = vec![];
         let mut shutdown = vec![];
@@ -639,7 +659,7 @@ impl Harness {
                             head_count: head_count.clone(),
                             drains: drains.clone(),
                             wait_for_second_head: overlap && stage + 1 == geometry.stages as usize,
-                            fail: failure && stage + 1 == geometry.stages as usize,
+                            fail: fail.clone(),
                             drafts: geometry.draft_width,
                             accept: geometry.accepted_drafts,
                         },
@@ -651,23 +671,26 @@ impl Harness {
                             share: None,
                         }),
                     );
-                    let inner = match exports.get(stage) {
+                    let inner = match exports
+                        .get(stage)
+                        .filter(|_| geometry.missing_descriptor != Some(stage))
+                    {
                         Some(export) => stage_runner.with_export(
                             engine_driver::pipeline::export::StageExport::new(
                                 export.connector.clone(),
-                                16,
-                                2,
+                                Vec::new(),
                             ),
                         ),
                         None => stage_runner,
                     };
                     ControlledStage {
+                        fails_before_publication: geometry.export
+                            && (failure || geometry.missing_descriptor.is_some()),
                         inner,
+                        _arena: exports.get(stage).map(|export| export.arena.clone()),
                         plans: log.clone(),
                         early_saves: early_saves[stage].clone(),
-                        export_hold: export_hold.clone(),
-                        fail_export: fail_export.clone(),
-                        export_calls_done: export_calls_done.clone(),
+                        descriptors: descriptors.clone(),
                     }
                 },
             )
@@ -748,7 +771,19 @@ impl Harness {
                 reasoning: geometry.reasoning,
                 sampler: geometry.sampler.clone(),
                 export: geometry.export.then(|| {
+                    let hook = on_mint.clone();
+                    let fail = fail_export.clone();
                     engine_driver::pipeline::export::PipelineExportConfig {
+                        handle_limit: Arc::new(move |key| {
+                            if let Some(callback) = hook.lock().unwrap().take() {
+                                callback();
+                            }
+                            if fail.load(Ordering::Acquire) == key {
+                                0
+                            } else {
+                                engine_disagg::handle::MAX_HANDLE_BYTES
+                            }
+                        }),
                         capabilities: engine_core::disagg::DisaggCapabilities {
                             kv_export: true,
                             schema_version: engine_disagg::pipeline::PIPELINE_SCHEMA_VERSION,
@@ -764,14 +799,15 @@ impl Harness {
         )?;
         Ok(Self {
             engine,
+            fail,
             exports,
             tiers,
             early_saves,
             tail_hold,
             tail_hold_step,
-            export_hold,
+            on_mint,
             fail_export,
-            export_calls_done,
+            descriptors,
             endpoints,
             drain_fail,
             plans,
@@ -828,3 +864,5 @@ fn rows_of(harness: &Harness, stage: usize, request: u64) -> Vec<engine_proto::v
     assert!(!rows.is_empty(), "request ran");
     rows
 }
+
+type MintHook = Arc<std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>>;

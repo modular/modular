@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "mojo_library")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -10,7 +9,6 @@ package(default_visibility = ["//visibility:public"])
 mojo_library(
     name = "qaic",
     srcs = glob(["qaic/**/*.mojo"]),
-    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
     import_path = "..",
     validate_missing_docs = False,
     deps = [

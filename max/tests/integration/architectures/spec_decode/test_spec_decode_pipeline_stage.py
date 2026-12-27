@@ -103,18 +103,6 @@ def test_no_stage_but_a_later_last_one_speculates(
     assert error and "only the last of two or more" in error, error
 
 
-def test_a_pairing_that_does_not_opt_in_is_refused_on_a_stage() -> None:
-    last = pipeline_stages([16, 16])[1]
-    config = _config(LLAMA, "eagle", LLAMA, last)
-    error = SpecDecodePipelineModel.stage_speculation_error(config)
-    assert error and "does not speculate with eagle" in error, error
-    assert _stage_error(config) == error
-
-
-def test_the_whole_model_builds_unstaged() -> None:
-    assert _stage_error(_config(LLAMA, "eagle", LLAMA, None)) is None
-
-
 def test_a_later_stage_takes_its_boundary_over_the_merged_window() -> None:
     hidden = TensorType(
         DType.bfloat16, ["total_seq_len", 64], device=DeviceRef.GPU()

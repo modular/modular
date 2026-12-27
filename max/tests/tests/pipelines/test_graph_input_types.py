@@ -119,9 +119,6 @@ from max.pipelines.architectures.nemotron_h_modulev3.model_config import (
     SSM_LEAF_ID,
 )
 from max.pipelines.architectures.nemotron_h_modulev3.nemotron_h import NemotronH
-from max.pipelines.architectures.qwen2_5vl.nn.visual_transformer import (
-    VisionTransformer as Qwen2_5VLVisionTransformer,
-)
 from max.pipelines.architectures.qwen3_5.batch_processor import (
     Qwen3_5BatchProcessor,
 )
@@ -839,7 +836,6 @@ _VISION_CASES: dict[str, Callable[[], _InputTree]] = {
     "gemma4": _gemma4_vision,
     "muse_glimmer": _muse_glimmer_vision,
     "qwen3_5": lambda: _qwen_vl_vision(Qwen3_5VisionTransformer, 1536),
-    "qwen2_5vl": lambda: _qwen_vl_vision(Qwen2_5VLVisionTransformer, 1176),
     "lfm2_vl": _lfm2_vl_vision,
 }
 

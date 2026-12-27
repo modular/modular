@@ -128,6 +128,8 @@ const char *MojoHAL_DeviceContext_getArchName(char **out_name,
                                               MojoHALContextBox *ctx);
 const char *MojoHAL_DeviceContext_isHostUnified(bool *out_unified,
                                                 MojoHALContextBox *ctx);
+const char *MojoHAL_DeviceContext_budgetsFromFreeMemory(bool *out_budgets,
+                                                        MojoHALContextBox *ctx);
 const char *MojoHAL_DeviceContext_maxAllocationSize(bool *out_has_limit,
                                                     uint64_t *out_size,
                                                     MojoHALContextBox *ctx);

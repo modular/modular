@@ -1336,7 +1336,6 @@ pub fn load_stage(
             &cache,
             &handoff.contract,
             layout,
-            artifact.kv_cache.page_size,
             bootstrap,
             share,
         )?),

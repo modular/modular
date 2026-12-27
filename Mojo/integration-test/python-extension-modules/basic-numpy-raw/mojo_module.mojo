@@ -27,7 +27,9 @@ def PyInit_mojo_module() abi(.c) -> PythonObject:
         var b = PythonModuleBuilder("mojo_module")
         b.def_function[mojo_incr_np_array](
             "mojo_incr_np_array",
-            docstring="Increment the contents of a numpy array by one",
+            docstring=StaticString(
+                "Increment the contents of a numpy array by one"
+            ),
         )
         return b.finalize()
     except e:

@@ -83,7 +83,7 @@ from qaic_max.sync import (
 from ..softmax.only_softmax import OnlineState
 from ..sparse_gather import GatherSource, gather_rows
 from ..utils import read_cycle_counter
-from qaic_max.dma import DMAOps
+from qaic_max.dma import DMAOps, DMAPointer
 
 from ..kv_cache.deferred import NoPageMap, PageMap
 from ._mha_per_tile import (
@@ -97,6 +97,7 @@ from ._mha_per_tile import (
     PagedTileMeta,
     SP_STAGES,
     _kv_dma_src,
+    _kv_dma_src_wide,
     _kv_tile_start,
     _submit_kv_tile_sparse,
 )
@@ -1437,7 +1438,7 @@ def _submit_k_tile[
     thread_id: UInt32,
     kv_ddr: ImmPointer[Scalar[dtype], _],
     dst: MutPointer[UInt8, _],
-    src: Pointer[UInt8, MutUnsafeAnyOrigin],
+    src: DMAPointer[UInt8],
     tile_start: Int,
     tile_rows: Int,
     kv_row_stride_elems: Int,
@@ -1445,8 +1446,8 @@ def _submit_k_tile[
 ) -> UInt32:
     """Submits one fp16 K tile's leading `k_cols` columns into `dst`.
 
-    `src` is the tile's first byte, as `_kv_dma_src` computes it; the sparse
-    walk ignores it and gathers from `kv_ddr` through the page table.
+    `src` is the tile's first byte, as `_kv_dma_src_wide` computes it; the
+    sparse walk ignores it and gathers from `kv_ddr` through the page table.
 
     Dense: one 2-D DMA of the contiguous key range at `src`. Sparse:
     key slot `tile_start + r` lands in row `r`, read from logical row
@@ -1719,14 +1720,14 @@ def _load[
         if hoist_next_start + hoist_next_rows > kv_len:
             hoist_next_rows = kv_len - hoist_next_start
         if hoist_next_rows > 0:
-            var h_src = _kv_dma_src[paged, elem_bytes=_KV_ELEM_BYTES](
+            var h_src = _kv_dma_src_wide[paged, elem_bytes=_KV_ELEM_BYTES](
                 k_head_ddr.unsafe_bitcast[UInt8](),
                 paged_meta.k_base_off_bytes,
                 hoist_next_start,
                 kv_row_stride_elems,
                 paged_meta,
             )
-            var hv_src = _kv_dma_src[paged, elem_bytes=_KV_ELEM_BYTES](
+            var hv_src = _kv_dma_src_wide[paged, elem_bytes=_KV_ELEM_BYTES](
                 v_head_ddr.unsafe_bitcast[UInt8](),
                 paged_meta.v_base_off_bytes,
                 hoist_next_start,
@@ -3719,14 +3720,14 @@ def _fa_per_tile_body[
                 pi_rows = kv_len - pi_start
             if pi_rows <= 0:
                 continue
-            var k_src = _kv_dma_src[paged, elem_bytes=_KV_ELEM_BYTES](
+            var k_src = _kv_dma_src_wide[paged, elem_bytes=_KV_ELEM_BYTES](
                 k_head_ddr.unsafe_bitcast[UInt8](),
                 paged_meta.k_base_off_bytes,
                 pi_start,
                 kv_row_stride_elems,
                 paged_meta,
             )
-            var v_src = _kv_dma_src[paged, elem_bytes=_KV_ELEM_BYTES](
+            var v_src = _kv_dma_src_wide[paged, elem_bytes=_KV_ELEM_BYTES](
                 v_head_ddr.unsafe_bitcast[UInt8](),
                 paged_meta.v_base_off_bytes,
                 pi_start,

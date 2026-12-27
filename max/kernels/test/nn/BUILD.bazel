@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "mojo_filecheck_test", "mojo_test")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -68,7 +67,6 @@ _EXTRA_DEPS = {
     mojo_filecheck_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         target_compatible_with = _CONSTRAINTS.get(src, []),
         deps = [
             "//max:internal_utils",
@@ -84,7 +82,6 @@ _EXTRA_DEPS = {
     mojo_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         target_compatible_with = _CONSTRAINTS.get(src, []),
         deps = [
             "//max:internal_utils",

@@ -40,7 +40,6 @@ rust_binary(
         "//max/mach/crates/engine-driver",
         "//max/mach/crates/engine-kv",
         "//max/mach/crates/engine-rt",
-        "//max/mach/crates/engine-sched",
         "//max/mach/crates/engine-telemetry",
     ] + all_crate_deps(
         cargo_only = True,
@@ -74,7 +73,6 @@ rust_test_per_process(
         "//max/mach/crates/engine-driver",
         "//max/mach/crates/engine-kv",
         "//max/mach/crates/engine-rt",
-        "//max/mach/crates/engine-sched",
         "//max/mach/crates/engine-telemetry",
     ] + all_crate_deps(
         cargo_only = True,

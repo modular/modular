@@ -44,9 +44,8 @@ from max._driver.max_license.device_context_dispatch.backend_selection import (
 from max._driver.max_license.device_context_dispatch.device_function import (
     DeviceExternalFunction,
     DeviceFunction,
-)
-from ._hal_launch import (
-    _hal_enqueue_external,
+    _make_driver_config,
+    _make_launch_config,
 )
 from max._driver.max_license.hal import (
     Buffer,
@@ -59,6 +58,7 @@ from max._driver.max_license.hal import (
     Stream,
 )
 from max._driver.max_license.hal.device import _DeviceCore
+from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from max._driver.max_license.hal.plugins import (
     M_driver_dim,
     M_driver_queue_execute_config_gpu,
@@ -107,6 +107,7 @@ from max.gpu.host.nvidia import (
     GridBlockAttributeLaunchConfig,
     LaunchAttributeHolderExecutionConfig,
 )
+from max.gpu.host._launch_args import DenseArgs
 from max.gpu.host._legacy.constant_memory_mapping import ConstantMemoryMapping
 from max.gpu.host._legacy.device_attribute import DeviceAttribute
 from max.gpu.host._legacy.dim import Dim
@@ -2737,17 +2738,24 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             )
             return
 
-        _hal_enqueue_external["DeviceContext.enqueue_function"](
-            self._impl._stream[],
-            f,
-            *args,
+        var config = _make_driver_config["DeviceContext.enqueue_function"](
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
-            attributes=attributes^,
-            constant_memory=constant_memory^,
+            attributes=attributes,
+            constant_memory=constant_memory,
             location=location.or_else(call_location()),
+        )
+        var dense_args = DenseArgs(*args)
+        self._impl._stream[].execute_raw_grid_block(
+            f._impl._inner[]._func_handle,
+            config=config,
+            args=UntypedKernelArgsSpan(
+                dense_args.addrs.unsafe_ptr(),
+                dense_args.sizes.unsafe_ptr(),
+                UInt32(Ts.length),
+            ),
         )
 
     @inline(.always)
@@ -2839,15 +2847,18 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 )
             return
 
-        f._call_with_pack_checked_hal(
-            self._impl._stream[],
-            *args,
+        var config = _make_launch_config[Self.MaxPlugin.ExecutionConfigType](
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
-            constant_memory=constant_memory^,
+            constant_memory=constant_memory,
+        )
+        f._call_with_pack_checked_hal(
+            self._impl._stream[],
+            *args,
+            execution_config=config,
             location=location.or_else(call_location()),
         )
 
@@ -2902,9 +2913,12 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             "enqueue_function with an execution config is only available on a"
             " HAL DeviceContext"
         )
+        var config = execution_config.normalize_to[
+            Self.MaxPlugin.ExecutionConfigType
+        ]()
         f._do_call_with_pack_checked(
             self._impl._stream[],
-            execution_config,
+            config,
             *args,
             location=location.or_else(call_location()),
         )
@@ -3146,9 +3160,12 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             type_of(gpu_kernel)._check_trailing_host[
                 HostArgs[idx], encoded_types.length + idx
             ]()
+        var config = execution_config.normalize_to[
+            Self.MaxPlugin.ExecutionConfigType
+        ]()
         gpu_kernel._do_call_with_pack_checked(
             self._impl._stream[],
-            execution_config,
+            config,
             *encoded_args,
             host_args=host_args,
             location=location.or_else(call_location()),
@@ -3309,14 +3326,19 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 "the HAL backend launches only copyable, register-passable"
                 " closures"
             )
-            self._enqueue_closure_hal(
-                func,
+            var config = _make_launch_config[
+                Self.MaxPlugin.ExecutionConfigType
+            ](
                 grid_dim=grid_dim,
                 block_dim=block_dim,
                 cluster_dim=cluster_dim,
                 shared_mem_bytes=shared_mem_bytes,
                 attributes=attributes^,
-                constant_memory=constant_memory^,
+                constant_memory=constant_memory,
+            )
+            self._enqueue_closure_hal(
+                func,
+                execution_config=config,
                 func_attribute=func_attribute,
                 location=location,
             )
@@ -3393,14 +3415,19 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 location=location.or_else(call_location()),
             )
         else:
-            self._enqueue_closure_hal(
-                func,
+            var config = _make_launch_config[
+                Self.MaxPlugin.ExecutionConfigType
+            ](
                 grid_dim=grid_dim,
                 block_dim=block_dim,
                 cluster_dim=cluster_dim,
                 shared_mem_bytes=shared_mem_bytes,
                 attributes=attributes^,
-                constant_memory=constant_memory^,
+                constant_memory=constant_memory,
+            )
+            self._enqueue_closure_hal(
+                func,
+                execution_config=config,
                 func_attribute=func_attribute,
                 location=location,
             )
@@ -3412,12 +3439,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         self,
         func: FuncType,
         *,
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: Optional[Dim],
-        shared_mem_bytes: OptionalReg[Int],
-        var attributes: List[LaunchAttribute],
-        var constant_memory: List[ConstantMemoryMapping],
+        execution_config: Self.MaxPlugin.ExecutionConfigType,
         func_attribute: OptionalReg[FuncAttribute],
         location: Optional[SourceLocation],
     ) raises where not use_legacy_backend():
@@ -3430,24 +3452,14 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             gpu_kernel._call_with_pack_checked_hal(
                 self._impl._stream[],
                 func,
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
-                constant_memory=constant_memory^,
+                execution_config=execution_config,
                 location=location.or_else(call_location()),
             )
         else:
             gpu_kernel._call_with_pack_checked_hal(
                 self._impl._stream[],
                 host_args=(func,),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
-                constant_memory=constant_memory^,
+                execution_config=execution_config,
                 location=location.or_else(call_location()),
             )
 
@@ -3490,18 +3502,22 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         )
         gpu_kernel._dump()
 
+        var config = execution_config.normalize_to[
+            Self.MaxPlugin.ExecutionConfigType
+        ]()
+
         # Encoding makes a captured `DevicePointer` a device address.
         comptime if conforms_to(FuncType, DevicePassable):
             gpu_kernel._do_call_with_pack_checked(
                 self._impl._stream[],
-                execution_config,
+                config,
                 func,
                 location=location.or_else(call_location()),
             )
         else:
             gpu_kernel._do_call_with_pack_checked(
                 self._impl._stream[],
-                execution_config,
+                config,
                 host_args=(func,),
                 location=location.or_else(call_location()),
             )

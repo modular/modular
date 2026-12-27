@@ -21,7 +21,6 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import NonCallableMock
 
-import pytest
 from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
@@ -29,15 +28,12 @@ from max.graph import DeviceRef
 from max.nn.common_layers.quant_tensor import NVFP4Tensor
 from max.nn.kv_cache import MHAKVCacheParams, MultiKVCacheParams
 from max.nn.quant_config import QuantConfig
-from max.pipelines.architectures.gemma4.model_config import (
-    Gemma4ForConditionalGenerationConfig,
-    Gemma4TextConfig,
-)
 from max.pipelines.architectures.gemma4_modulev3.layers.attention import (
     Gemma4Attention,
 )
 from max.pipelines.architectures.gemma4_modulev3.model_config import (
     Gemma4Config,
+    Gemma4TextConfig,
 )
 from max.pipelines.lib import KVCacheConfig
 from max.tensor import Tensor, default_device, default_dtype
@@ -96,18 +92,6 @@ def test_a_degree_above_the_global_heads_replicates_them() -> None:
     assert full.n_kv_heads == GLOBAL_KV_HEADS
     assert full.n_kv_heads_per_device == 1
     assert leaves["sliding_attention"].n_kv_heads_per_device == 2
-
-
-def test_the_graph_api_config_still_rejects_a_degree_above_the_heads() -> None:
-    with pytest.raises(ValueError, match="divisible"):
-        Gemma4ForConditionalGenerationConfig.construct_kv_params(
-            SimpleNamespace(text_config=_text_config()),
-            _pipeline_config(),
-            [DeviceRef.GPU(i) for i in range(4)],
-            KVCacheConfig(),
-            DType.bfloat16,
-        )
-    assert _modulev3(4)["full_attention"].allow_kv_head_replication
 
 
 def test_a_dividing_degree_keeps_the_split_params() -> None:

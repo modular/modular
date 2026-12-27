@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "mojo_library")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 load(
     "//plugins/dragonfly/bazel:mojo_dragonfly_test.bzl",
     "mojo_dragonfly_compile_suite",
@@ -20,7 +19,6 @@ _EX_SRCS = glob(
 mojo_library(
     name = "helpers",
     srcs = ["helpers/__init__.mojo"],
-    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
     validate_missing_docs = False,
     deps = [
         "//max:linalg",
@@ -31,7 +29,6 @@ mojo_library(
 mojo_library(
     name = "matmul",
     srcs = glob(["matmul/**"]),
-    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
     validate_missing_docs = False,
     deps = [
         "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
@@ -54,7 +51,6 @@ _LEGACY_HOST_API_EXAMPLES = [
     mojo_dragonfly_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         legacy_only = src in _LEGACY_HOST_API_EXAMPLES,
         tags = ["manual"],
         deps = [
@@ -74,7 +70,6 @@ test_suite(name = "suite")
     mojo_dragonfly_compile_test(
         name = src + ".compile",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         legacy_only = src in _LEGACY_HOST_API_EXAMPLES,
         deps = [
             ":helpers",

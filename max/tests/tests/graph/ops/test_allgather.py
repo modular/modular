@@ -20,7 +20,11 @@ from hypothesis import strategies as st
 from max.dtype import DType
 from max.graph import DeviceRef, Graph, Shape, TensorType, ops
 from max.graph.graph import KernelLibrary
+from max.graph.ops._pure_collectives import PURE_COLLECTIVES_ENV_VAR
 from max.nn.legacy import Signals
+
+# Validation runs before the switch picks a form, so every test runs in both.
+pytestmark = pytest.mark.usefixtures("pure_collectives")
 
 shared_types = st.shared(tensor_types())
 
@@ -199,7 +203,7 @@ def test_allgather_bad_dim() -> None:
             )
 
 
-def test_allgather_basic() -> None:
+def test_allgather_basic(pure_collectives: bool) -> None:
     """Test basic allgather use case."""
     devices = [
         DeviceRef.GPU(id=0),
@@ -234,10 +238,17 @@ def test_allgather_basic() -> None:
             assert output.shape == Shape((24, 5))
             assert output.dtype == DType.float32
 
+    ir = str(graph)
+    if pure_collectives:
+        assert "mo.distributed.pure.allgather" in ir
+        assert "mo.distributed.allgather(" not in ir
+    else:
+        assert "mo.distributed.allgather(" in ir
+
 
 @pytest.mark.parametrize("has_kernel", [False, True])
 def test_allgather_stages_the_form_the_target_has_a_kernel_for(
-    has_kernel: bool,
+    has_kernel: bool, pure_collectives: bool
 ) -> None:
     """The concatenated op is staged only where a kernel for it resolves."""
     devices = [DeviceRef.GPU(id=i) for i in range(4)]
@@ -270,7 +281,12 @@ def test_allgather_stages_the_form_the_target_has_a_kernel_for(
         assert "[axis = 1, group_size = 2]" in ir
     else:
         assert "mo.distributed.allgather.concat(" not in ir
-        assert ir.count("mo.distributed.allgather(") == 1
+        allgather = (
+            "mo.distributed.pure.allgather("
+            if pure_collectives
+            else "mo.distributed.allgather("
+        )
+        assert ir.count(allgather) == 1
         assert ir.count("rmo.concat") == len(devices)
     for output, device in zip(outputs, devices, strict=True):
         assert output.device == device
@@ -567,3 +583,52 @@ def test_allgather_uneven_symbolic_split_is_stable() -> None:
 
         assert len(set(shapes)) == 1, f"gathered dim drifted: {shapes}"
         graph.output(*hs)
+
+
+def test_allgather_takes_no_signal_buffers_only_when_pure(
+    pure_collectives: bool,
+) -> None:
+    """The pure op doesn't use signal buffers, so a model may pass none."""
+    devices = [DeviceRef.GPU(id=0), DeviceRef.GPU(id=1)]
+
+    with (
+        patch.object(KernelLibrary, "resolves", return_value=False),
+        Graph(
+            "allgather",
+            input_types=[
+                TensorType(dtype=DType.float32, shape=[6, 5], device=device)
+                for device in devices
+            ],
+        ) as graph,
+    ):
+        inputs = [v.tensor for v in graph.inputs]
+        if not pure_collectives:
+            with pytest.raises(ValueError, match="signal buffers \\(0\\)"):
+                ops.allgather(inputs=inputs, signal_buffers=[])
+            return
+        graph.output(*ops.allgather(inputs=inputs, signal_buffers=[]))
+
+    assert "mo.distributed.pure.allgather(" in str(graph._mlir_op)
+
+
+def test_allgather_concat_needs_signal_buffers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """allgather.concat has no pure form, so it still needs the buffers."""
+    monkeypatch.setenv(PURE_COLLECTIVES_ENV_VAR, "1")
+    devices = [DeviceRef.GPU(id=0), DeviceRef.GPU(id=1)]
+
+    with (
+        patch.object(KernelLibrary, "resolves", return_value=True),
+        Graph(
+            "allgather",
+            input_types=[
+                TensorType(dtype=DType.float32, shape=[6, 5], device=device)
+                for device in devices
+            ],
+        ) as graph,
+        pytest.raises(ValueError, match=r"allgather\.concat has no pure form"),
+    ):
+        ops.allgather(
+            inputs=[v.tensor for v in graph.inputs], signal_buffers=[]
+        )

@@ -229,6 +229,21 @@ bool Python::Device::isHostUnified() const {
   return unifiedOr.get();
 }
 
+bool Python::Device::budgetsFromFreeMemory() const {
+#if MODULAR_HAL_DEVICE_CONTEXT
+  nb::gil_scoped_release release;
+  ErrorOr<bool> budgetsOr = ctx->device().budgetsFromFreeMemory();
+  if (budgetsOr.isError())
+    throw std::runtime_error(
+        "failed to query whether the device budgets from free memory: "s +
+        budgetsOr.getError());
+  return budgetsOr.get();
+#else
+  // The property comes from a HAL plugin, and the legacy context has none.
+  return false;
+#endif
+}
+
 std::string Python::Device::getApi() const {
   nb::gil_scoped_release release;
   return ctx->device().api().str();

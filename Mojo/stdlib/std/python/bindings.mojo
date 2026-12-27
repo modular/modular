@@ -289,7 +289,9 @@ struct PythonModuleBuilder:
             return arg
 
         var builder = PythonModuleBuilder("my_module")
-        builder.def_function[my_func]("my_func", "Documentation for my_func")
+        builder.def_function[my_func](
+            "my_func", StaticString("Documentation for my_func")
+        )
 
         var module = builder.finalize()
         ```
@@ -362,7 +364,7 @@ struct PythonModuleBuilder:
         mut self,
         func: PyCFunction,
         func_name: StaticString,
-        docstring: StaticString = "",
+        docstring: Optional[StaticString] = None,
     ):
         """Declares a binding for a function with PyCFunction signature in the
         module.
@@ -380,7 +382,7 @@ struct PythonModuleBuilder:
         mut self,
         func: PyCFunctionWithKeywords,
         func_name: StaticString,
-        docstring: StaticString = "",
+        docstring: Optional[StaticString] = None,
     ):
         """Declares a binding for a function with PyCFunctionWithKeywords signature in the
         module.
@@ -398,7 +400,7 @@ struct PythonModuleBuilder:
         mut self,
         func: PyCFunctionFast,
         func_name: StaticString,
-        docstring: StaticString = "",
+        docstring: Optional[StaticString] = None,
     ):
         """Declares a binding for a function with `PyCFunctionFast` signature
         (`METH_FASTCALL`) in the module.
@@ -414,7 +416,11 @@ struct PythonModuleBuilder:
 
     def def_py_function[
         func: PyFunctionRaising
-    ](mut self, func_name: StaticString, docstring: StaticString = ""):
+    ](
+        mut self,
+        func_name: StaticString,
+        docstring: Optional[StaticString] = None,
+    ):
         """Declares a binding for a function with PyFunctionRaising signature in
         the module.
 
@@ -431,7 +437,11 @@ struct PythonModuleBuilder:
 
     def def_py_function[
         func: PyFunctionWithKeywordsRaising
-    ](mut self, func_name: StaticString, docstring: StaticString = ""):
+    ](
+        mut self,
+        func_name: StaticString,
+        docstring: Optional[StaticString] = None,
+    ):
         """Declares a binding for a function with PyFunctionWithKeywordsRaising signature in
         the module.
 
@@ -448,7 +458,11 @@ struct PythonModuleBuilder:
 
     def _generic_def_py_function[
         func: GenericPyFunction
-    ](mut self, func_name: StaticString, docstring: StaticString = ""):
+    ](
+        mut self,
+        func_name: StaticString,
+        docstring: Optional[StaticString] = None,
+    ):
         self.def_py_c_function(
             _py_c_function_wrapper[func], func_name, docstring
         )
@@ -460,7 +474,11 @@ struct PythonModuleBuilder:
         func: def(
             *args: *PyArgs, var **kwargs: PythonObject
         ) raises thin -> RetType,
-    ](mut self, func_name: StaticString, docstring: StaticString = "") where (
+    ](
+        mut self,
+        func_name: StaticString,
+        docstring: Optional[StaticString] = None,
+    ) where (
         RetType == PythonObject or RetType == type_of(None)
     ) else "function return type must be PythonObject or None":
         """Declares a binding for a module-level function.
@@ -508,7 +526,11 @@ struct PythonModuleBuilder:
         RetType: Deinitable & Movable,
         //,
         func: def(*args: *PyArgs) raises thin -> RetType,
-    ](mut self, func_name: StaticString, docstring: StaticString = "") where (
+    ](
+        mut self,
+        func_name: StaticString,
+        docstring: Optional[StaticString] = None,
+    ) where (
         RetType == PythonObject or RetType == type_of(None)
     ) else "function return type must be PythonObject or None":
         self.def_py_c_function(
@@ -794,7 +816,7 @@ struct PythonTypeBuilder(Copyable):
         mut self,
         method: PyCFunction,
         method_name: StaticString,
-        docstring: StaticString = StaticString(),
+        docstring: Optional[StaticString] = None,
     ) -> ref[self] Self:
         """Declares a binding for a method with PyObjectPtr signature for the
         type.
@@ -825,7 +847,7 @@ struct PythonTypeBuilder(Copyable):
         mut self,
         method: PyCFunctionWithKeywords,
         method_name: StaticString,
-        docstring: StaticString = StaticString(),
+        docstring: Optional[StaticString] = None,
     ) -> ref[self] Self:
         """Declares a binding for a method with PyCFunctionWithKeywords signature for the
         type.
@@ -857,7 +879,7 @@ struct PythonTypeBuilder(Copyable):
         mut self,
         method: PyCFunctionFast,
         method_name: StaticString,
-        docstring: StaticString = StaticString(),
+        docstring: Optional[StaticString] = None,
     ) -> ref[self] Self:
         """Declares a binding for a method with `PyCFunctionFast` signature
         (`METH_FASTCALL`) for the type.
@@ -886,7 +908,7 @@ struct PythonTypeBuilder(Copyable):
     ](
         mut self: Self,
         method_name: StaticString,
-        docstring: StaticString = StaticString(),
+        docstring: Optional[StaticString] = None,
     ) -> ref[self] Self:
         """Declares a binding for a method with PyFunctionRaising signature.
 
@@ -915,7 +937,7 @@ struct PythonTypeBuilder(Copyable):
     ](
         mut self: Self,
         method_name: StaticString,
-        docstring: StaticString = StaticString(),
+        docstring: Optional[StaticString] = None,
     ) -> ref[self] Self:
         """Declares a binding for a method with PyFunctionWithKeywordsRaising signature.
 
@@ -946,7 +968,7 @@ struct PythonTypeBuilder(Copyable):
     ](
         mut self: Self,
         method_name: StaticString,
-        docstring: StaticString = "",
+        docstring: Optional[StaticString] = None,
     ) -> ref[self] Self:
         return self.def_py_c_method[static_method](
             _py_c_function_wrapper[method], method_name, docstring
@@ -965,7 +987,7 @@ struct PythonTypeBuilder(Copyable):
     ](
         mut self: Self,
         method_name: StaticString,
-        docstring: StaticString = "",
+        docstring: Optional[StaticString] = None,
     ) -> ref[self] Self where (
         RetType == PythonObject or RetType == type_of(None)
     ) else "function return type must be PythonObject or None":
@@ -1021,7 +1043,7 @@ struct PythonTypeBuilder(Copyable):
     ](
         mut self: Self,
         method_name: StaticString,
-        docstring: StaticString = "",
+        docstring: Optional[StaticString] = None,
     ) -> ref[self] Self where (
         RetType == PythonObject or RetType == type_of(None)
     ) else "function return type must be PythonObject or None":
@@ -1044,7 +1066,7 @@ struct PythonTypeBuilder(Copyable):
     ](
         mut self: Self,
         method_name: StaticString,
-        docstring: StaticString = "",
+        docstring: Optional[StaticString] = None,
     ) -> ref[self] Self where (
         RetType == PythonObject or RetType == type_of(None)
     ) else "function return type must be PythonObject or None":
@@ -1065,7 +1087,7 @@ struct PythonTypeBuilder(Copyable):
     ](
         mut self: Self,
         method_name: StaticString,
-        docstring: StaticString = "",
+        docstring: Optional[StaticString] = None,
     ) -> ref[self] Self where (
         RetType == PythonObject or RetType == type_of(None)
     ) else "function return type must be PythonObject or None":
@@ -1085,7 +1107,7 @@ struct PythonTypeBuilder(Copyable):
     ](
         mut self: Self,
         method_name: StaticString,
-        docstring: StaticString = StaticString(),
+        docstring: Optional[StaticString] = None,
     ) -> ref[self] Self where (
         RetType == PythonObject or RetType == type_of(None)
     ) else "function return type must be PythonObject or None":
@@ -1135,7 +1157,7 @@ struct PythonTypeBuilder(Copyable):
     ](
         mut self: Self,
         method_name: StaticString,
-        docstring: StaticString = StaticString(),
+        docstring: Optional[StaticString] = None,
     ) -> ref[self] Self where (
         RetType == PythonObject or RetType == type_of(None)
     ) else "function return type must be PythonObject or None":

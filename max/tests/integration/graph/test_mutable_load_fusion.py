@@ -218,7 +218,8 @@ def test_slice_producer_fuses(session: InferenceSession) -> None:
     buf_np = np.random.randn(10, 10).astype(np.float32)
     model = session.load(graph)
     assert _fused(
-        model.kernel_summaries, r"mo\.mutable\.load.*mo\.slice.*mo\.negative"
+        model.kernel_summaries,
+        r"mo\.mutable\.load.*mo\.static\.slice.*mo\.negative",
     ), model.kernel_summaries
 
     (out,) = model.execute(Buffer.from_numpy(buf_np))

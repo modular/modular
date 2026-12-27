@@ -978,6 +978,25 @@ static LogicalResult lowerShapedView(StrideOpT op, MAPToMOGGState &state) {
   return success();
 }
 
+// map.index.static.slice.stride -> mogg.tensor.create.static_slice. A
+// negative start stays as written, for the primitive to resolve against its
+// dim.
+LogicalResult StaticSliceStrideOp::lowerToMOGG(MAPToMOGGState &state) {
+  SliceSpecAttr spec = getSpec();
+  MAP::ViewSignatureAttr signature = spec.getSignature();
+  Type elementType =
+      MO::castFromTensorLike(getInput().getType()).getElementType();
+  Value shape = buildShape(getLoc(), signature.getOut(), state);
+  auto createSlice = MOGG::TensorCreateStaticSliceOp::create(
+      state.builder, getLoc(), MOGG::TensorType::get(getContext()),
+      signature.getOut(), spec.getStarts(), spec.getSteps(),
+      TypeAttr::get(elementType),
+      state.builder.getBoolAttr(viewsMutableStorage(getInput())),
+      state.mapping.lookup(getInput()), shape);
+  state.mapping.map(getResult(), createSlice.getResult());
+  return success();
+}
+
 // map.index.broadcast.stride -> mogg.tensor.create.broadcast.
 LogicalResult BroadcastStrideOp::lowerToMOGG(MAPToMOGGState &state) {
   return lowerShapedView<MOGG::TensorCreateBroadcastOp>(*this, state);

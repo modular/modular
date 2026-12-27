@@ -146,9 +146,17 @@ def LIT_FnOriginMetadataAttr : LITAttr<"FnOriginMetadata",
   ];
 
   let extraClassDeclaration = [{
-    /// Return the concrete mode, or Unrestricted if it is not yet known.
+    /// Return the concrete mode, including unchecked promises, or Unrestricted
+    /// if the mode is not yet known.
+    NestedOriginAccess getNestedOriginAccessMode() const;
+
+    /// Return the access permission seen by callers, regardless of whether the
+    /// body must prove it. An unknown mode is treated as Unrestricted.
     /// Do not use this accessor when rebuilding metadata.
     NestedOriginAccess getNestedOriginAccess() const;
+
+    /// Replace the nested-origin mode without changing any other metadata.
+    FnOriginMetadataAttr getWithNestedOriginAccess(NestedOriginAccess mode) const;
 
     /// Reconstruct the metadata with the union of the current capture origins
     /// with the new capture origins.

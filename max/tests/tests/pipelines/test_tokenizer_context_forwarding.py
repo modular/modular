@@ -123,9 +123,9 @@ def _context_sites(
 ) -> list[tuple[str, set[str]]]:
     """Returns ``(context class, kwarg names)`` per text context built here.
 
-    Deliberately not scoped to ``new_context``: qwen2_5vl builds its context in
-    a ``_create_context`` helper, and keying on the caller's name would leave
-    that (and any future indirection) silently uncovered.
+    Deliberately not scoped to ``new_context``: some architectures build their
+    context in a differently named helper, and keying on the caller's name
+    would leave that (and any future indirection) silently uncovered.
     """
     tree = _parse(path)
     if tree is None:
@@ -184,7 +184,6 @@ def test_discovery_finds_the_known_tokenizers() -> None:
         "gemma4_modulev3",
         "idefics3_modulev3",
         "kimik2_5_modulev3",
-        "qwen2_5vl",
         "qwen3vl_moe",
     } <= found, f"missing from discovery: {found}"
 

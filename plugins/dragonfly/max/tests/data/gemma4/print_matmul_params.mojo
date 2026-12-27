@@ -60,7 +60,7 @@ def _process_line(line: StringSpan) raises:
     var stripped = line.strip()
     if not stripped:
         return
-    var parts = stripped.split(",")
+    var parts = List(stripped.split(","))
     if len(parts) != 3:
         raise Error("expected 'K,N,M', got: " + String(stripped))
     _emit_params(atol(parts[0]), atol(parts[1]), atol(parts[2]))
@@ -79,7 +79,7 @@ def main() raises:
 
     if shapes_file:
         var content = open(shapes_file, "r").read()
-        for line in content.splitlines():
+        for line in content.split_lines():
             _process_line(line)
         return
 

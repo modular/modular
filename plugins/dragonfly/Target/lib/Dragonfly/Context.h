@@ -180,9 +180,9 @@ struct M_driver_context {
 
   // Takes back a device buffer whose handles are gone. It stays allocated
   // until the queue finishes every submission made before this call, then
-  // joins a pool `takePooledBuffer` serves from. The pool is uncapped, so
-  // buffers go back to the SDK only with the context, unless
-  // DRAGONFLY_RETAIN_BUFFERS is 0. Buffers are pooled by `sizeClass`.
+  // joins a pool `takePooledBuffer` serves from. Buffers are pooled by
+  // `sizeClass`, and the pool holds at most `kBufferPoolMaxBytes`: past that,
+  // its largest buffers go back to the SDK.
   void releaseBuffer(QAicBuf *buf, uint64_t size);
   // Frees a device buffer whose handles are gone, once the queue is idle,
   // along with the recorded launches that map it.
@@ -194,14 +194,13 @@ struct M_driver_context {
   // so it's safe to reuse at once.
   QAicBuf *takePooledBuffer(uint64_t size);
   // The size a device buffer for `size` bytes is allocated and pooled at.
-  // Pooled buffers never go back to the SDK, so a freed buffer has to serve
-  // later requests of nearby sizes: prefill takes new activation sizes for
-  // every prompt length, and an exact-size pool kept each one until the SoC's
-  // DDR was full. `qaicJitDeviceBufferAlloc` returns before the SDK allocates
-  // the DDR, so the next launch that maps the new buffer then blocked in the
-  // SDK for good instead of the allocation failing. Above 64 KiB there are
-  // eight classes per power of two, at most 16 MiB apart, so a buffer is at
-  // most 1/8 larger than requested.
+  // A freed buffer has to serve later requests of nearby sizes: prefill takes
+  // new activation sizes for every prompt length, and an exact-size pool kept
+  // each one until the SoC's DDR was full. `qaicJitDeviceBufferAlloc` returns
+  // before the SDK allocates the DDR, so the next launch that maps the new
+  // buffer then blocked in the SDK for good instead of the allocation
+  // failing. Above 64 KiB there are eight classes per power of two, at most
+  // 16 MiB apart, so a buffer is at most 1/8 larger than requested.
   static uint64_t sizeClass(uint64_t size);
   // Moves released buffers whose submissions are among the queue's first
   // `completed` into the pool.
@@ -226,9 +225,9 @@ private:
   std::mutex jitMutex;
   // Keyed by exported name and ELF hash. Guarded by `jitMutex`.
   std::unordered_map<std::string, QAicDeviceExecutable *> executables;
-  // Pools `buf`, or with DRAGONFLY_RETAIN_BUFFERS=0 frees it past the pool's
-  // cap. Caller holds `bufferMutex`.
-  void poolOrFreeLocked(QAicBuf *buf, uint64_t size);
+  // Pools `buf`, then frees the largest pooled buffers until the pool fits
+  // `kBufferPoolMaxBytes`. Caller holds `bufferMutex`.
+  void poolLocked(QAicBuf *buf, uint64_t size);
 
   struct ReleasedBuffer {
     QAicBuf *buf;
@@ -238,8 +237,10 @@ private:
   };
   // A graph frees and reallocates its tensors in the same order every run.
   // Serving each size last-in first-out gives each allocation the same buffer
-  // every run, so recorded launches stay valid. The cap applies only with
-  // DRAGONFLY_RETAIN_BUFFERS=0.
+  // every run, so recorded launches stay valid. A launch that maps a buffer
+  // the SDK has no DDR for blocks for good, so the pool is capped. Past the
+  // cap the largest buffers go (prefill activations), not the small ones
+  // decode steps record launches with.
   static constexpr uint64_t kBufferPoolMaxBytes = 512ULL << 20;
   // The host runs ahead of the device, so waiting for each large buffer to be
   // reclaimed takes fresh DDR for every layer that frees and reallocates one,
@@ -248,7 +249,8 @@ private:
   std::mutex bufferMutex;
   // Guarded by `bufferMutex`.
   std::vector<ReleasedBuffer> releasedBuffers;
-  std::unordered_map<uint64_t, std::vector<QAicBuf *>> bufferPool;
+  // Each size class's pooled buffers, in the order they joined the pool.
+  std::map<uint64_t, std::vector<QAicBuf *>> bufferPool;
   uint64_t bufferPoolBytes = 0;
 
   std::mutex queueMutex;

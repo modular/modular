@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 from max.driver import Buffer
 from max.nn.kv_cache import KVCacheInputs
-from max.pipelines.architectures.llama3.batch_processor import (
+from max.pipelines.architectures.llama3_common.batch_processor import (
     Llama3EpBatchProcessor,
 )
 from max.pipelines.context import TextContext

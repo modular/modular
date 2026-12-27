@@ -610,12 +610,11 @@ _ARCHS = (
 
 
 @pytest.mark.parametrize("arch", _ARCHS)
-def test_route_verifies_per_row_on_module_v3_only(arch: str) -> None:
-    """The ModuleV3 route verifies per row; the graph-API route does not.
+def test_module_v3_route_verifies_per_row(arch: str) -> None:
+    """The ModuleV3 route verifies per row.
 
     With ``prefer_module_v3`` the route resolves to the ModuleV3 adapter,
-    which declares per-row MTP and admits a tensor-parallel layout. Without
-    it the route resolves to the graph-API adapter, which declares none.
+    which declares per-row MTP and admits a tensor-parallel layout.
     """
     register_all_models()
     assert route_verifies_per_row(
@@ -634,7 +633,6 @@ def test_route_verifies_per_row_on_module_v3_only(arch: str) -> None:
         is None
     )
     assert spec_adapters.has_adapter(arch)
-    assert not route_verifies_per_row(arch, "mtp", prefer_module_v3=False)
 
 
 def test_module_v3_proposer_reads_verify_lengths() -> None:

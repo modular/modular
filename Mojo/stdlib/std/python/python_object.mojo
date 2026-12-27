@@ -43,7 +43,7 @@ from .bindings import PyMojoObject, _get_type_name, lookup_py_type_object
 from .python import Python
 
 
-struct _PyIter(ImplicitlyCopyable, Iterable, Iterator):
+struct _PyIter(ImplicitlyCopyable, Iterable, IterableOwned, Iterator):
     """A Python iterator."""
 
     # ===-------------------------------------------------------------------===#
@@ -53,6 +53,7 @@ struct _PyIter(ImplicitlyCopyable, Iterable, Iterator):
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
+    comptime IteratorOwnedType: Iterator = Self
     comptime Element = PythonObject
 
     var iterator: PythonObject
@@ -95,6 +96,9 @@ struct _PyIter(ImplicitlyCopyable, Iterable, Iterator):
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         return self
+
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        return self^
 
 
 struct PythonObject(

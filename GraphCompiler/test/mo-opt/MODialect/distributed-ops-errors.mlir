@@ -718,3 +718,12 @@ mo.graph @signal_buffers_same_device() {
   %0:2 = mo.signal_buffers.create : !mo.buffer<[294387728], ui8, gpu:0>, !mo.buffer<[294387728], ui8, gpu:0>
   mo.output
 }
+
+// -----
+
+mo.graph @pure_allgather_wrong_output_count(%arg0: !mo.tensor<[2, 3], f32, gpu:0>, %arg1: !mo.tensor<[2, 3], f32, gpu:1>) -> (!mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>) {
+  // expected-error@+1 {{number of outputs must be num_inputs * group_size for all-gather; expected 4 outputs, found 2 (num_inputs=2, group_size=2)}}
+  %0:2 = mo.distributed.pure.allgather(%arg0, %arg1) [group_size = 2] : (!mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>) -> (!mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>)
+  mo.output %0#0, %0#1 : !mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>
+}
+

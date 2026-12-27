@@ -166,12 +166,12 @@ def topology_kernel(out_ptr: Pointer[UInt32, MutUnsafeAnyOrigin]):
     var gid = core * TOPO_MAX_THREADS + thread
     var base = gid * TOPO_FIELDS
     if base + TOPO_FIELDS <= TOPO_CAP:
-        out_ptr[base + 0] = UInt32(core)
-        out_ptr[base + 1] = UInt32(thread)
-        out_ptr[base + 2] = UInt32(npu_num_cores())
-        out_ptr[base + 3] = UInt32(npu_num_threads())
-        out_ptr[base + 4] = UInt32(qshim_get_num_hvx_units())
-        out_ptr[base + 5] = UInt32(npu_global_idx())
+        out_ptr.unsafe_offset(base + 0)[] = UInt32(core)
+        out_ptr.unsafe_offset(base + 1)[] = UInt32(thread)
+        out_ptr.unsafe_offset(base + 2)[] = UInt32(npu_num_cores())
+        out_ptr.unsafe_offset(base + 3)[] = UInt32(npu_num_threads())
+        out_ptr.unsafe_offset(base + 4)[] = UInt32(qshim_get_num_hvx_units())
+        out_ptr.unsafe_offset(base + 5)[] = UInt32(npu_global_idx())
 
 
 def test_npu_topology() raises:
@@ -294,9 +294,9 @@ def overlap_kernel(
     var thread_id = UInt32(npu_thread_idx())
     var is_hmx = npu_is_hmx_thread()
 
-    var mode = Int(mode_ptr[0])
-    var d_iters = Int(d_ptr[0])
-    var c_iters = Int(c_ptr[0])
+    var mode = Int(mode_ptr[])
+    var d_iters = Int(d_ptr[])
+    var c_iters = Int(c_ptr[])
 
     var flat = hmx_flat_dims_yd(OVL_M, OVL_K)
     var crouton = hmx_crouton_dims_from_flat(flat)
@@ -309,13 +309,13 @@ def overlap_kernel(
     var vtcm = qshim_get_base_vtcm_addr()
     var off = 0
     off = vtcm_align(off, HMX_INPUT_ALIGNMENT)
-    var dma_dst_vtcm = vtcm + off
+    var dma_dst_vtcm = vtcm.unsafe_offset(off)
     off += OVL_BLOCK_BYTES
     off = vtcm_align(off, HMX_INPUT_ALIGNMENT)
-    var pack_src_vtcm = vtcm + off
+    var pack_src_vtcm = vtcm.unsafe_offset(off)
     off += OVL_BLOCK_BYTES
     off = vtcm_align(off, HMX_ALIGNMENT)
-    var crouton_vtcm = vtcm + off
+    var crouton_vtcm = vtcm.unsafe_offset(off)
 
     # Thread 4: DMA loop.
     if is_hmx and (mode == OVL_MODE_DMA or mode == OVL_MODE_BOTH):
@@ -454,13 +454,13 @@ def scaling_kernel(
     var thread_id = UInt32(npu_thread_idx())
     var is_hmx = npu_is_hmx_thread()
 
-    var m_total = Int(m_total_ptr[0])
-    var k = Int(k_ptr[0])
+    var m_total = Int(m_total_ptr[])
+    var k = Int(k_ptr[])
     var rows = m_total // ncores
     var data_bytes = rows * k * 2
     var byte_off = core * data_bytes
-    var my_inp = inp_ptr + byte_off
-    var my_out = out_ptr + byte_off
+    var my_inp = inp_ptr.unsafe_offset(byte_off)
+    var my_out = out_ptr.unsafe_offset(byte_off)
 
     var flat = hmx_flat_dims_yd(rows, k)
     var crouton = hmx_crouton_dims_from_flat(flat)
@@ -473,13 +473,13 @@ def scaling_kernel(
     var vtcm = qshim_get_base_vtcm_addr()
     var off = 0
     off = vtcm_align(off, HMX_INPUT_ALIGNMENT)
-    var inp_vtcm = vtcm + off
+    var inp_vtcm = vtcm.unsafe_offset(off)
     off += data_bytes
     off = vtcm_align(off, HMX_ALIGNMENT)
-    var crouton_vtcm = vtcm + off
+    var crouton_vtcm = vtcm.unsafe_offset(off)
     off += crouton_bytes
     off = vtcm_align(off, HMX_INPUT_ALIGNMENT)
-    var out_vtcm = vtcm + off
+    var out_vtcm = vtcm.unsafe_offset(off)
 
     if is_hmx:
         var st: UInt32 = 0
@@ -698,9 +698,9 @@ def dma_any_thread_kernel(
 
     var vtcm = qshim_get_base_vtcm_addr()
     var stride = vtcm_align(block_bytes, HMX_INPUT_ALIGNMENT)
-    var my_vtcm = vtcm + t * stride
-    var my_inp = inp_ptr + t * block_bytes
-    var my_out = out_ptr + t * block_bytes
+    var my_vtcm = vtcm.unsafe_offset(t * stride)
+    var my_inp = inp_ptr.unsafe_offset(t * block_bytes)
+    var my_out = out_ptr.unsafe_offset(t * block_bytes)
 
     var st1: UInt32 = 0
     var at1 = QShimUdmaDescCommonAttrs(order_and_reserved=0)
@@ -857,9 +857,9 @@ def hmx_dma_overlap_kernel(
     """
     var thread_id = UInt32(npu_thread_idx())
     var is_hmx = npu_is_hmx_thread()
-    var mode = Int(mode_ptr[0])
-    var h_iters = Int(h_ptr[0])
-    var d_iters = Int(d_ptr[0])
+    var mode = Int(mode_ptr[])
+    var h_iters = Int(h_ptr[])
+    var d_iters = Int(d_ptr[])
 
     var m = OVL2_DIM
     var k = OVL2_DIM
@@ -883,22 +883,22 @@ def hmx_dma_overlap_kernel(
     var vtcm = qshim_get_base_vtcm_addr()
     var off = 0
     off = vtcm_align(off, HMX_INPUT_ALIGNMENT)
-    var lhs_vtcm = vtcm + off
+    var lhs_vtcm = vtcm.unsafe_offset(off)
     off += lhs_bytes
     off = vtcm_align(off, HMX_INPUT_ALIGNMENT)
-    var rhs_vtcm = vtcm + off
+    var rhs_vtcm = vtcm.unsafe_offset(off)
     off += rhs_bytes
     off = vtcm_align(off, HMX_ALIGNMENT)
-    var lhs_crouton_vtcm = vtcm + off
+    var lhs_crouton_vtcm = vtcm.unsafe_offset(off)
     off += lhs_crouton_bytes
     off = vtcm_align(off, HMX_WEIGHT_ALIGNMENT)
-    var rhs_crouton_vtcm = vtcm + off
+    var rhs_crouton_vtcm = vtcm.unsafe_offset(off)
     off += rhs_weight_bytes
     off = vtcm_align(off, HMX_ALIGNMENT)
-    var out_crouton_vtcm = vtcm + off
+    var out_crouton_vtcm = vtcm.unsafe_offset(off)
     off += out_crouton_bytes
     off = vtcm_align(off, HMX_INPUT_ALIGNMENT)
-    var dma_dst_vtcm = vtcm + off
+    var dma_dst_vtcm = vtcm.unsafe_offset(off)
 
     # ---- Setup: DMA operands in (thread 4), pack to crouton (HVX) ----
     if is_hmx:

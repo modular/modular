@@ -42,6 +42,11 @@ M = 512
 N = 1024
 
 
+# Each execution test runs with the model's signal buffers and with the ones the
+# graph compiler allocates.
+BOTH_FORMS = pytest.mark.usefixtures("pure_collectives")
+
+
 def allreduce_graph(signals: Signals, m: int = 512) -> Graph:
     devices = signals.devices
     num_devices = len(devices)
@@ -76,6 +81,7 @@ def allreduce_graph(signals: Signals, m: int = 512) -> Graph:
         return graph
 
 
+@BOTH_FORMS
 @pytest.mark.parametrize(
     "m",
     [
@@ -161,8 +167,12 @@ class AllreduceAdd(Module):
 
 
 @pytest.mark.parametrize("num_gpus", [1, 2, 4])
-def test_allreduce_epilogue_fusion(num_gpus: int) -> None:
+def test_allreduce_epilogue_fusion(
+    num_gpus: int, pure_collectives: bool
+) -> None:
     """Tests that an elementwise add correctly follows an allreduce operation."""
+    if pure_collectives and num_gpus == 1:
+        pytest.skip("the pure allreduce folds away on one device")
     if (available_gpus := accelerator_count()) < num_gpus:
         pytest.skip(
             f"skipping {num_gpus=} test since only {available_gpus} available"
@@ -300,6 +310,7 @@ class DoubleAllreduceWithOp(Module):
         return second_results
 
 
+@BOTH_FORMS
 @pytest.mark.parametrize("num_gpus", [2, 4, 8])
 def test_allreduce_chained_with_intermediate_op(num_gpus: int) -> None:
     """Tests allreduce -> other_kernel -> allreduce."""
@@ -384,6 +395,7 @@ class AllreduceFollowedBySubgraph(Module):
         return subgraph_results
 
 
+@BOTH_FORMS
 @pytest.mark.parametrize("num_gpus", [2, 4, 8])
 def test_allreduce_followed_by_subgraph(num_gpus: int) -> None:
     """Tests allreduce -> subgraph (multiply, add, relu)."""
@@ -467,6 +479,7 @@ class SubgraphFollowedByAllreduce(Module):
         return allreduce_results
 
 
+@BOTH_FORMS
 @pytest.mark.parametrize("num_gpus", [2, 4, 8])
 def test_subgraph_followed_by_allreduce(num_gpus: int) -> None:
     """Tests subgraph (scale, add, max) -> allreduce."""
@@ -665,6 +678,7 @@ def _grouped_allreduce_graph(
         return graph
 
 
+@BOTH_FORMS
 @pytest.mark.parametrize(
     "group_ms",
     [
@@ -712,6 +726,7 @@ def test_grouped_allreduce_execution(group_ms: list[int]) -> None:
         assert np.allclose(expected, out_tensor.to(host).to_numpy())
 
 
+@BOTH_FORMS
 def test_grouped_allreduce_interleaved_with_world() -> None:
     """Grouped and full-world allreduces alternate on the same signal buffers.
 
@@ -786,6 +801,8 @@ def test_grouped_allreduce_validation() -> None:
         assert [tuple(o.shape) for o in outs[:2]] == [(4, N), (4, N)]
 
 
+# Only the old form: the pure op stores the default group size, so CSE would
+# merge the two pure ops and the test would compare a result with itself.
 def test_group_size_world_is_bitwise_identical_to_ungrouped() -> None:
     """group_size == world must be byte-equivalent to omitting group_size.
 

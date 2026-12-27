@@ -80,7 +80,7 @@ comptime RANK_VALUE_SUM: Int = N_RANKS * (N_RANKS + 1) // 2  # 10
 
 def _fill(ptr: MutPointer[Float16, _], count: Int, value: Float16):
     for i in range(count):
-        ptr[i] = value
+        ptr.unsafe_offset(i)[] = value
 
 
 def _all_reduce_known(args: TPRankArgs, count: Int) raises -> Int:

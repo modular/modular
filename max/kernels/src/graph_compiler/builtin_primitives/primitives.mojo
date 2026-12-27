@@ -73,7 +73,7 @@ from std.memory import AddressSpace, unsafe_memcpy
 
 from nn.concat import concat
 from nn.reshape import reshape
-from nn.slice import slice_as_view
+from nn.slice import _normalize_and_clamp_dim, slice_as_view
 from layout.layout import Layout
 from extensibility import register_internal
 from extensibility import (
@@ -2846,7 +2846,11 @@ def _mogg_slice_view_alignment[
             i
         ].static_value < 0:
             return 1
-        comptime if not start_types[i].is_static_value:
+        # A negative start counts from the end of its dimension, so its offset
+        # isn't known here.
+        comptime if not start_types[i].is_static_value or start_types[
+            i
+        ].static_value < 0:
             return 1
         comptime if start_types[i].static_value != 0:
             comptime if stride_types[i].is_static_value:
@@ -2986,6 +2990,73 @@ def mogg_tensor_create_slice[
         rebind[IndexList[rank]](
             coord_to_index_list(view.layout.stride_coord())
         ),
+    )
+
+
+@register_internal("mogg.tensor.create.static_slice")
+def mogg_tensor_create_static_slice[
+    dtype: DType,
+    InputLayout: TensorLayout,
+    //,
+    output_static_shape: Coord,
+    static_starts: Coord,
+    static_steps: Coord,
+](
+    input: TileTensor[mut=True, dtype, InputLayout, _],
+    output_shape: Coord,
+) -> TileTensor[
+    dtype,
+    Layout[
+        shape_types=output_static_shape.Ts,
+        stride_types=_MoggSliceStrideTypes[
+            InputLayout.rank,
+            InputLayout._stride_types,
+            static_steps.Ts,
+        ],
+    ],
+    MutUnsafeUntrackedOrigin,
+]:
+    """Backing primitive for `mogg.tensor.create.static_slice`: a zero-copy
+    strided view of `input` whose starts and steps are all known at compile
+    time. It takes no `starts`, `stops` or `steps` operand, so it can run
+    where the host's tensors aren't readable.
+
+    Parameters:
+        dtype: The element type of `input`.
+        InputLayout: The layout of `input`.
+        output_static_shape: The view's shape, where known at compile time.
+        static_starts: The view's starting indices. Every entry is static,
+            and a negative one counts from the end of its dimension.
+        static_steps: The view's strides. Every entry is static.
+
+    Args:
+        input: The tensor to slice.
+        output_shape: The view's shape at runtime.
+    """
+    comptime rank = InputLayout.rank
+    comptime assert (
+        type_of(output_shape).rank == rank
+    ), "output_shape must have input's rank"
+    var offset = 0
+    var new_strides = IndexList[rank]()
+    comptime for i in range(rank):
+        comptime step = static_steps.Ts[i].static_value
+        var stride = Int(input.layout.stride[i]())
+        var start = _normalize_and_clamp_dim(
+            static_starts.Ts[i].static_value,
+            step,
+            Int(input.layout.shape[i]()),
+        )
+        offset += start * stride
+        new_strides[i] = stride * step
+    return _mogg_view[
+        dtype,
+        output_static_shape.Ts,
+        _MoggSliceStrideTypes[rank, InputLayout._stride_types, static_steps.Ts],
+    ](
+        input.unsafe_ptr().unsafe_offset(offset),
+        rebind[IndexList[rank]](coord_to_index_list(output_shape)),
+        new_strides,
     )
 
 

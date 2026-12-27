@@ -479,7 +479,7 @@ def _assert_register_budget(asm: String, label: String, marker: String) raises:
         ),
     )
     # The kernel is the one non-local function whose body holds `marker`.
-    var lines = asm.splitlines()
+    var lines = List(asm.split_lines())
     var body = String("")
     var start = -1
     for index in range(len(lines)):
@@ -783,7 +783,7 @@ def _modifier_tail(asm: String, opcode: StaticString) -> Optional[String]:
     Every modifier this test looks at starts with `matrix_`, and the operand
     list never does, so the first one marks where the tail starts.
     """
-    for line in asm.splitlines():
+    for line in asm.split_lines():
         if opcode in line:
             var text = String(line).strip()
             if case .some(at) = text.find(" matrix_"):

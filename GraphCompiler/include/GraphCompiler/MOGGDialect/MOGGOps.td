@@ -2363,6 +2363,42 @@ def MOGG_TensorCreateSliceOp : MOGG_Op<"tensor.create.slice", [
   }];
 }
 
+def MOGG_TensorCreateStaticSliceOp : MOGG_Op<"tensor.create.static_slice", [
+  Pure,
+  DeclareOpInterfaceMethods<EmitsMojoInterface>,
+  DeclareOpInterfaceMethods<MOGG_LaunchOperandInterface>,
+  DeclareOpInterfaceMethods<MOGG_TensorCreateInterface>,
+]> {
+  let summary = "Build a codegen tensor that is a slice view of another, with static starts and steps.";
+  let description = [{
+    A zero-copy view indexed by the consuming loop's index, as
+    `mogg.tensor.create.slice` builds, with every start and step static in
+    `$staticStart` and `$staticStep`. A negative start counts from the end of
+    its dimension. `$staticOutShape` is the output shape with `dyn` where a dim
+    is known only at runtime, and `$runtimeOutShape` the same shape built at
+    runtime with `mogg.shape.create`, so identical shapes CSE.
+  }];
+  let arguments = (ins
+    MOSH_ShapeAttr:$staticOutShape,
+    DenseI64ArrayAttr:$staticStart,
+    DenseI64ArrayAttr:$staticStep,
+    TypeAttr:$elementType,
+    BoolAttr:$mut,
+    MOGG_TensorLike:$input,
+    MOGG_Shape:$runtimeOutShape
+  );
+  let results = (outs MOGG_Tensor:$result);
+  let hasVerifier = 1;
+  let assemblyFormat = [{
+    `(` $input `,` $runtimeOutShape `)`
+    `<` `elementType` `=` $elementType `,` `mut` `=` $mut `,`
+        `staticOutShape` `=` qualified($staticOutShape) `,`
+        `staticStart` `=` qualified($staticStart) `,`
+        `staticStep` `=` qualified($staticStep) `>`
+    attr-dict `:` qualified(type($input))
+  }];
+}
+
 def MOGG_TensorCreateBroadcastOp : MOGG_Op<"tensor.create.broadcast", [
   Pure,
   DeclareOpInterfaceMethods<EmitsMojoInterface>,

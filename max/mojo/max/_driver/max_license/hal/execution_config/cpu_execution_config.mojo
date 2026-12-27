@@ -13,6 +13,7 @@
 
 from std.collections import BitSet
 from max.gpu.host import ExecutionConfig
+from ..status import HALError
 from . import (
     CoresExecutionConfig,
     ParticularCoresExecutionConfig,
@@ -37,6 +38,7 @@ comptime _MAX_THREADS_PER_CORE: Int = get_defined_int[
 struct CPUExecutionConfiguration(
     Copyable,
     CoresExecutionConfig,
+    Defaultable,
     ExecutionConfig,
     Movable,
     ParticularCoresExecutionConfig,
@@ -66,6 +68,14 @@ struct CPUExecutionConfiguration(
     """The total number of hardware threads across all cores."""
 
     var thread_mask: BitSet[Self.MAX_THREAD_COUNT]
+
+    # TODO(HWABS-611): Remove this constructor. `normalize_to()` builds the
+    # plugin's config type with it. Find a way to build that config without a
+    # default constructor.
+    @doc_hidden
+    def __init__(out self):
+        """Creates a configuration that enables no threads."""
+        self = Self(num_threads=0)
 
     def __init__[
         bit_mask_size: Int, //
@@ -162,6 +172,29 @@ struct CPUExecutionConfiguration(
                 for thread in range(Self.MAX_THREADS_PER_CORE):
                     thread_mask.set(base + thread)
         self = Self(thread_mask^)
+
+    def normalize_to[
+        U: Defaultable & Deinitable & Movable
+    ](self) raises HALError -> U:
+        """Makes a `U` with this thread mask, which `U` must have.
+
+        Threads beyond `U`'s thread count are dropped.
+
+        Parameters:
+            U: The type of the destination configuration.
+
+        Returns:
+            The destination configuration, filled in.
+
+        Raises:
+            If `U` refuses the mask.
+        """
+        comptime assert conforms_to(
+            U, ThreadMaskExecutionConfig
+        ), "the destination of `normalize_to` must take a thread mask"
+        var canonical = U()
+        canonical.set_thread_mask(self.thread_mask.copy())
+        return canonical^
 
     def get_num_threads(self) -> Int:
         """Gets the number of threads to use for the kernel launch.

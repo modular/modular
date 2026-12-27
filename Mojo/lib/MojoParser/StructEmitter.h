@@ -114,6 +114,10 @@ public:
   /// arguments.
   LogicalResult populateFieldwiseInit(DefASTDecl &decl);
 
+  /// Summarize the field lifecycle methods' nested-origin access in the
+  /// synthesized signature.
+  void refineSynthesizedLifecycleAccess(DefASTDecl &decl);
+
   /// Create a FnOp within the scope of the given Struct. The body is not
   /// populated. `suffix` is appended to the mangled function name.
   std::pair<FnOp, DefASTDecl *> synthesizeMethodInStruct(

@@ -30,7 +30,6 @@ family.
    pipelines.architectures.dspark_gemma4
    pipelines.architectures.dspark_muse_spark
    pipelines.architectures.dspark_qwen3
-   pipelines.architectures.eagle_llama3
    pipelines.architectures.flint
    pipelines.architectures.flux2
    pipelines.architectures.gemma4
@@ -53,7 +52,6 @@ family.
    pipelines.architectures.mtp_inkling
    pipelines.architectures.muse_glimmer
    pipelines.architectures.olmo3
-   pipelines.architectures.qwen2_5vl
    pipelines.architectures.qwen3_5
    pipelines.architectures.qwen3_embedding
    pipelines.architectures.qwen3vl_moe
@@ -77,7 +75,6 @@ Text generation
    ~max.pipelines.architectures.dspark_gemma4
    ~max.pipelines.architectures.dspark_muse_spark
    ~max.pipelines.architectures.dspark_qwen3
-   ~max.pipelines.architectures.eagle_llama3
    ~max.pipelines.architectures.flint
    ~max.pipelines.architectures.gemma4
    ~max.pipelines.architectures.gemma4_assistant
@@ -97,7 +94,6 @@ Text generation
    ~max.pipelines.architectures.mtp_inkling
    ~max.pipelines.architectures.muse_glimmer
    ~max.pipelines.architectures.olmo3
-   ~max.pipelines.architectures.qwen2_5vl
    ~max.pipelines.architectures.qwen3_5
    ~max.pipelines.architectures.qwen3vl_moe
    ~max.pipelines.architectures.ricursiveforcausallm

@@ -48,10 +48,6 @@ from testbed.harnesses.gemma4_attention import (
     Gemma4AttentionHarness,
     Gemma4AttentionStaticParams,
 )
-from testbed.harnesses.qwen2_5vl_attention import (
-    Qwen25VLAttentionHarness,
-    Qwen25VLAttentionStaticParams,
-)
 from testbed.harnesses.qwen3_attention import (
     Qwen3AttentionHarness,
     Qwen3AttentionStaticParams,
@@ -177,21 +173,6 @@ GEMMA4_ATTENTION = LayerSpec(
     ),
 )
 
-# Qwen2.5-VL-3B config.
-QWEN2_5VL_ATTENTION = LayerSpec(
-    "qwen2_5vl_attention",
-    Qwen25VLAttentionHarness,
-    Qwen25VLAttentionStaticParams(
-        hidden_size=2048,
-        n_heads=16,
-        n_kv_heads=2,
-        head_dim=128,
-        max_seq_len=1024,
-        rope_theta=1000000.0,
-        mrope_section=[16, 24, 24],
-    ),
-)
-
 # Qwen3-8B-like config.
 QWEN3_ATTENTION = LayerSpec(
     "qwen3_attention",
@@ -227,7 +208,6 @@ SPECS: Mapping[str, LayerSpec[Any, Any, Any]] = {
         ATTENTION_WITH_ROPE_FP4,
         GEMMA3_ATTENTION,
         GEMMA4_ATTENTION,
-        QWEN2_5VL_ATTENTION,
         QWEN3_ATTENTION,
         RMS_NORM,
         WAN_VAE_ATTENTION,

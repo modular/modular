@@ -184,6 +184,11 @@ public:
   /// Answered by the plugin's `host_unified` property; virtual devices
   /// report false.
   ErrorOr<bool> isHostUnified() const;
+  /// Answered by the plugin's `budgets_from_free_memory` property: whether
+  /// the runtime should budget long-lived memory, such as a KV cache, from
+  /// what is free once a model has loaded. False when the plugin omits it,
+  /// and on virtual devices.
+  ErrorOr<bool> budgetsFromFreeMemory() const;
 
   /// Creates a new context (with its own stream) on this device. A device
   /// whose plugin reports `max_contexts_per_device` of 1 shares this Device's

@@ -86,6 +86,7 @@ def test_the_text_model_returns_the_tail_result_in_the_projection_dtype(
             GptOssTextModel,
             mesh=mesh,
             dtype=DType.float32,
+            residual_scale=1.0,
             rope=SimpleNamespace(freqs_cis=table),
             embed_tokens=lambda ids: ids,
             norm=no_norm,

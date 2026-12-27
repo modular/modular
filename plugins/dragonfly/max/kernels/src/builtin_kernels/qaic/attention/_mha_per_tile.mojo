@@ -30,8 +30,10 @@ from ..tile.hmx_crouton import (
 )
 from qaic_max.qshim import (
     LOG_MASK_FATAL,
+    AicJitPtr,
     qshim_log,
     qshim_udma_wait,
+    to_aic_jit_ptr,
 )
 from qaic_max.target import (
     HVX_VECTOR_SIZE,
@@ -61,7 +63,7 @@ from .online_softmax import (
 from ..softmax.only_softmax import OnlineState
 from qaic_max.sync import sync_threads
 from ..utils import read_cycle_counter, DRAGONFLY_NUM_CORES
-from qaic_max.dma import DMAOps
+from qaic_max.dma import DMAOps, DMAPointer
 from ..kv_cache.deferred import (
     NoPageMap,
     PageMap,
@@ -421,6 +423,57 @@ def _kv_dma_src[
         )
 
 
+@inline(.always)
+def _kv_dma_src_wide[
+    paged: Bool,
+    elem_bytes: Int,
+    MapT: PageMap = NoPageMap,
+](
+    kv_base: Pointer[UInt8, MutUnsafeAnyOrigin],
+    base_off_bytes: Int,
+    pi_start: Int,
+    kv_row_stride_elems: Int,
+    paged_meta: PagedTileMeta[MapT],
+) -> DMAPointer[UInt8]:
+    """`_kv_dma_src` as a DMA address, which also reaches a wide page map.
+
+    A wide map (`MapT.wide`, the DMA-KV pool) names a block by its 64-bit
+    address, which no NSP pointer holds: the row's address is the block's
+    plus `base_off_bytes` and the in-page row's bytes, all summed in 64 bits.
+    Every other mode forms the NSP address `_kv_dma_src` does and widens it,
+    so a body that submits through this helper runs unchanged in pointer and
+    mapped-deferred mode.
+    """
+    comptime if paged and MapT.wide:
+        var page_idx, row_in_page = divmod(pi_start, paged_meta.page_size)
+        var lut_row = paged_meta.lookup_table_vtcm.unsafe_offset(
+            paged_meta.current_b * paged_meta.max_pages_per_seq
+        )
+        var block_id = Int(lut_row.unsafe_offset(page_idx)[])
+        var block = paged_meta.kv_map[].dma_address(
+            block_id, lut_row, page_idx, paged_meta.live_pages
+        )
+        return DMAPointer[UInt8](
+            jit_ptr=block
+            + AicJitPtr(
+                base_off_bytes
+                + row_in_page * paged_meta.row_stride_elems * elem_bytes
+            )
+        )
+    else:
+        return DMAPointer[UInt8](
+            jit_ptr=to_aic_jit_ptr(
+                _kv_dma_src[paged, elem_bytes, MapT](
+                    kv_base,
+                    base_off_bytes,
+                    pi_start,
+                    kv_row_stride_elems,
+                    paged_meta,
+                )
+            )
+        )
+
+
 # Sparse (block-selected) decode, as the MiniMax M3 indexer feeds it. A query
 # row's list holds `selected_block_count` logical block ids (`SPARSE_BLOCK_TOKENS`
 # keys each) in score order, padded with -1 (the UInt32 0xFFFFFFFF); the lists
@@ -461,8 +514,20 @@ def _launch_fatal[message: StaticString]():
 # the product, 32 x 1024 x 4 bytes = 128 KiB.
 comptime _FA_PAGED_MAX_BATCH: Int = 32
 comptime _FA_PAGED_MAX_LUT_PAGES_PER_SEQ: Int = 1024
-comptime _FA_PAGED_MAX_LUT_ENTRIES: Int = (
-    _FA_PAGED_MAX_BATCH * _FA_PAGED_MAX_LUT_PAGES_PER_SEQ
+
+# The caps of the paged bodies that the DMA-KV (AI200) ops launch on their
+# own, outside a fused launch: 128 rows, and 2056 pages per row, which hold a
+# 262144-token request at page size 128 plus up to 1024 positions of
+# speculative-decode slack (a 3-token draft needs 10). The table copy is then
+# 128 x 2056 x 4 bytes, about 1 MiB of the 16 MiB VTCM. The fused bodies keep
+# their own caps (`_FA_PAGED_DEC_*`), and the other modes the shared caps.
+comptime _FA_PAGED_DMA_MAX_BATCH: Int = 128
+comptime _FA_PAGED_DMA_MAX_LUT_PAGES_PER_SEQ: Int = 2056
+comptime fa_paged_max_batch[dma_kv: Bool]: Int = (
+    _FA_PAGED_DMA_MAX_BATCH if dma_kv else _FA_PAGED_MAX_BATCH
+)
+comptime fa_paged_max_lut_pages_per_seq[dma_kv: Bool]: Int = (
+    _FA_PAGED_DMA_MAX_LUT_PAGES_PER_SEQ if dma_kv else _FA_PAGED_MAX_LUT_PAGES_PER_SEQ
 )
 
 
@@ -487,20 +552,23 @@ def fa_paged_table_fits(
 
 @inline(.always)
 def check_fa_paged_table(
-    op: StaticString, batch_size: Int, max_pages_per_seq: Int
+    op: StaticString,
+    batch_size: Int,
+    max_pages_per_seq: Int,
+    max_batch: Int = _FA_PAGED_MAX_BATCH,
+    max_lut_pages_per_seq: Int = _FA_PAGED_MAX_LUT_PAGES_PER_SEQ,
 ) raises:
     """Raises unless the paged bodies can run `op`'s launch.
 
     Covers both caps `fa_paged_table_fits` checks: the batch alone, and the
     batch x table width product against the VTCM table copy's total. Every
-    host dispatcher of a paged attention op calls this, so an oversized
-    launch fails before it reaches a device body.
+    host dispatcher of a paged attention op calls this, with the caps of the
+    bodies it compiles, so an oversized launch fails before it reaches a
+    device body.
     """
-    if batch_size > _FA_PAGED_MAX_BATCH:
-        raise Error(
-            op, ": batch ", batch_size, " exceeds ", _FA_PAGED_MAX_BATCH
-        )
-    if batch_size * max_pages_per_seq > _FA_PAGED_MAX_LUT_ENTRIES:
+    if batch_size > max_batch:
+        raise Error(op, ": batch ", batch_size, " exceeds ", max_batch)
+    if batch_size * max_pages_per_seq > max_batch * max_lut_pages_per_seq:
         raise Error(
             op,
             ": batch ",
@@ -508,7 +576,7 @@ def check_fa_paged_table(
             " x ",
             max_pages_per_seq,
             " pages per sequence exceeds ",
-            _FA_PAGED_MAX_LUT_ENTRIES,
+            max_batch * max_lut_pages_per_seq,
         )
 
 
@@ -619,9 +687,9 @@ def _submit_kv_tile_sparse[
     kv_shared: Bool,
 ](
     thread_id: UInt32,
-    k_src: ImmPointer[UInt8, _],
+    k_src: DMAPointer[UInt8, _],
     k_dst: MutPointer[UInt8, _],
-    v_src: ImmPointer[UInt8, _],
+    v_src: DMAPointer[UInt8, _],
     v_dst: MutPointer[UInt8, _],
     rows: Int,
 ) -> UInt32:

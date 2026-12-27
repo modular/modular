@@ -52,3 +52,25 @@ mo.graph @sliceStrideOverTensor(%input: !mo.tensor<[10, 64], f32>) -> !mo.tensor
   } {device = #M.device_ref<"cpu", 0>}
   mo.output %res : !mo.tensor<[3, 32], f32>
 }
+
+// The static view of a buffer carries `mut = true` the same way. Its spec
+// needs no stops.
+
+// CHECK-LABEL: mo.graph @staticSliceStrideOverBuffer
+// CHECK:       mogg.tensor.create.static_slice
+// CHECK-SAME:    mut = true
+// CHECK-SAME:    : !mogg.buffer{{$}}
+mo.graph @staticSliceStrideOverBuffer(%buf: !mo.buffer<[10, 64], f32>) -> !mo.tensor<[3, 32], f32> {
+  %res = map.iter.opaque
+    inputs (%buf: !mo.buffer<[10, 64], f32>)
+    outputs (%out: !mo.tensor<[3, 32], f32>) {
+    %view = map.index.static.slice.stride<#map.index.slice.spec<[10, 64] -> [3, 32], starts = [1, 32], stops = [?, ?], steps = [1, 1]>> (%buf) : !mo.buffer<[10, 64], f32> -> !mo.tensor<[3, 32], f32>
+    map.iter.elementwise.body<[3, 32]>
+      index (%idx: !map.index<2>)
+      capturing {%view0 = %view : !mo.tensor<[3, 32], f32>, %out0 = %out : !mo.tensor<[3, 32], f32>} {
+      %val = map.load %view0[%idx] : !mo.tensor<[3, 32], f32>
+      map.store %out0[%idx] = %val : !mo.tensor<[3, 32], f32>
+    }
+  } {device = #M.device_ref<"cpu", 0>}
+  mo.output %res : !mo.tensor<[3, 32], f32>
+}

@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "mojo_filecheck_test", "mojo_test")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -726,7 +725,6 @@ _FILECHECK_TESTS = [
         name = src + ".test",
         size = "large",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         expect_crash = src == "test_gather_nd_oob.mojo",
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"] + _EXTRA_CONSTRAINTS.get(src, []),
@@ -746,7 +744,7 @@ _FILECHECK_TESTS = [
         name = src + ".test",
         size = "large",
         srcs = [src] + _EXTRA_SRCS.get(src, []),
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + (
+        copts = (
             [
                 "-D",
                 "MLA_SPARSE_CG2=0",
@@ -883,7 +881,6 @@ mojo_test(
     name = "attention/test_mha_sm100_materialized_mask.mojo.test",
     size = "large",
     srcs = ["attention/test_mha_sm100_materialized_mask.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "3",
     },
@@ -903,7 +900,6 @@ mojo_test(
     name = "attention/test_mha_sm100_nonws_partial_v_pages.mojo.test",
     size = "large",
     srcs = ["attention/test_mha_sm100_nonws_partial_v_pages.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "2",
     },
@@ -934,7 +930,6 @@ mojo_test(
     name = "attention/test_mha_sm100_ws_layout_e_v_alignment.mojo.test",
     size = "large",
     srcs = ["attention/test_mha_sm100_ws_layout_e_v_alignment.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = True,
     exec_properties = {
         "test.resources:gpu-memory": "2",
@@ -961,7 +956,7 @@ mojo_test(
         # medium: a 300 s timeout, so a regression fails instead of hanging.
         size = "medium",
         srcs = ["attention/test_mha_sm100_d512_pair_cta_k_tail.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + copts,
+        copts = copts,
         enable_assertions = True,
         exec_properties = {
             "test.resources:gpu-memory": "2",
@@ -998,7 +993,6 @@ mojo_test(
     name = "attention/test_mha_sm100_ws_bm32_fuse_gqa_tail_rows.mojo.test",
     size = "large",
     srcs = ["attention/test_mha_sm100_ws_bm32_fuse_gqa_tail_rows.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = True,
     exec_properties = {
         "test.resources:gpu-memory": "2",
@@ -1023,7 +1017,7 @@ mojo_test(
     name = "attention/test_mha_sm100_crossp_last_block_delay.mojo.test",
     size = "large",
     srcs = ["attention/test_mha_sm100_crossp_last_block.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+    copts = [
         "-D",
         "FA4_TEST_DELAY_LAST_PV1_NS=20000",
     ],
@@ -1052,7 +1046,6 @@ mojo_test(
     name = "attention/test_mha_sm100_ws_bm32_splitk.mojo.test",
     size = "large",
     srcs = ["attention/test_mha_sm100_ws_bm32.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = True,
     exec_properties = {
         "test.resources:gpu-memory": "3",
@@ -1078,7 +1071,7 @@ mojo_test(
         name = "test_mla_decode_sparse_qkv_nvfp4{}.mojo.test".format(suffix),
         size = "large",
         srcs = ["test_mla_decode_sparse_qkv_nvfp4.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "MLA_SPARSE_CG2=0",
             "-D",
@@ -1137,7 +1130,7 @@ mojo_test(
         name = "test_mla_decode_sparse_qkv_nvfp4_{}.mojo.test".format(suffix),
         size = "large",
         srcs = ["test_mla_decode_sparse_qkv_nvfp4.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             arg
             for define in defines
             for arg in [
@@ -1300,7 +1293,7 @@ mojo_test(
         name = "test_mla_decode_sparse_qkv_fp8{}.mojo.test".format(suffix),
         size = "large",
         srcs = ["test_mla_decode_sparse_qkv_fp8.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             arg
             for define in defines
             for arg in [
@@ -1445,7 +1438,7 @@ mojo_test(
         name = "test_mla_decode_sparse_kv_bf16{}.mojo.test".format(suffix),
         size = "large",
         srcs = ["test_mla_decode_sparse_kv_bf16.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             arg
             for define in defines
             for arg in [
@@ -1507,7 +1500,7 @@ mojo_test(
     name = "test_mla_decode_sparse_skip_masked_tiles_cg2.mojo.test",
     size = "large",
     srcs = ["test_mla_decode_sparse_skip_masked_tiles.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+    copts = [
         "-D",
         "MLA_SPARSE_CG2_ROUTE=0",
     ],
@@ -1538,7 +1531,7 @@ mojo_test(
         name = "test_mla_decode_sparse_skip_masked_tiles{}.mojo.test".format(suffix),
         size = "large",
         srcs = ["test_mla_decode_sparse_skip_masked_tiles.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             arg
             for define in defines
             for arg in [
@@ -1581,7 +1574,7 @@ mojo_test(
     name = "test_mla_decode_sparse_skip_masked_tiles_break_corr.mojo.test",
     size = "large",
     srcs = ["test_mla_decode_sparse_skip_masked_tiles.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+    copts = [
         "-D",
         "MLA_CORR_BREAK=1",
     ],
@@ -1612,7 +1605,7 @@ mojo_test(
         ),
         size = "large",
         srcs = ["test_mla_decode_sparse_skip_masked_tiles.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             arg
             for define in ["MLA_SPARSE_CG2_ROUTE=0"] + defines
             for arg in [
@@ -1660,7 +1653,7 @@ mojo_test(
         name = "test_mla_decode_sparse_{}{}.mojo.test".format(base, suffix),
         size = "large",
         srcs = ["test_mla_decode_sparse_{}.mojo".format(base)],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             arg
             for define in pins + ["MLA_SPARSE_SENTINEL_TRAP=1"]
             for arg in [
@@ -1729,7 +1722,7 @@ mojo_test(
         name = "attention/test_mha_sm100_qkv_fp8_d{}_decode.mojo.test".format(d),
         size = "large",
         srcs = ["attention/test_mha_sm100_qkv_fp8_decode.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "MHA_FP8_HEAD_DIM={}".format(d),
         ],
@@ -1787,7 +1780,7 @@ mojo_test(
         srcs = ["attention/test_mha_sm100_1q_splitk_lse.mojo"],
         # Shape-driven P: the dispatch auto-selects the partition count; we steer
         # it via the cache length (cache = 512 * P => floor_pow2(cache//512) == P).
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "FA4_1Q_SPLITK_CACHE={}".format(512 * cfg[3]),
             "-D",
@@ -1882,7 +1875,7 @@ mojo_test(
         # Shape-driven P (cache = 512 * P => floor_pow2(cache//512) == P). At P=8
         # the windowed mask still leaves trailing partitions empty (active tiles
         # < P), so the M6 empty-partition + windowed-d128 combine path is covered.
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "FA4_1Q_SPLITK_CACHE={}".format(512 * cfg[1]),
             "-D",
@@ -1944,7 +1937,7 @@ mojo_test(
         ),
         size = "large",
         srcs = ["attention/test_mha_sm100_1q_splitk_lse.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "FA4_1Q_SPLITK_CACHE=8192",
             "-D",
@@ -2009,7 +2002,7 @@ mojo_test(
     name = "attention/test_mha_sm100_1q_splitk_combine_chunked_sink_d64_p8.mojo.test",
     size = "large",
     srcs = ["attention/test_mha_sm100_1q_splitk_lse.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+    copts = [
         "-D",
         "FA4_1Q_SPLITK_CACHE=4096",
         "-D",
@@ -2046,7 +2039,7 @@ mojo_test(
         name = "attention/test_mha_sm100_1q_splitk_combine_null_d{}_p1.mojo.test".format(depth),
         size = "large",
         srcs = ["attention/test_mha_sm100_1q_splitk_lse.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "FA4_1Q_SPLITK_CACHE=512",
             "-D",
@@ -2079,7 +2072,6 @@ mojo_test(
 mojo_test(
     name = "attention/test_naive_fa_decode_apple.mojo.test",
     srcs = ["attention/test_naive_fa_decode_apple.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
     target_compatible_with = ["//:apple_gpu"],
     deps = [
@@ -2097,7 +2089,6 @@ mojo_test(
 mojo_test(
     name = "attention/test_naive_fa_decode_apple_sink.mojo.test",
     srcs = ["attention/test_naive_fa_decode_apple_sink.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
     target_compatible_with = ["//:apple_gpu"],
     deps = [
@@ -2118,7 +2109,6 @@ mojo_test(
 mojo_test(
     name = "test_apple_fa_prefill_paged.mojo.test",
     srcs = ["test_apple_fa_prefill_paged.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
     target_compatible_with = ["//:apple_gpu"],
     deps = [
@@ -2142,7 +2132,7 @@ mojo_test(
         name = "test_amd_4wave_conv_dtypes_" + dtype + ".mojo.test",
         size = "large",
         srcs = ["test_amd_4wave_conv_dtypes.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "DTYPE=" + dtype,
         ],
@@ -2240,7 +2230,7 @@ _MHA_CAUSAL_MASK_CONFIGS = [
         name = "test_mha_causal_mask_depth_{}.mojo.test".format(depth),
         size = "large",
         srcs = ["test_mha_causal_mask.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "depth={}".format(depth),
         ],
@@ -2274,7 +2264,7 @@ _MHA_CAUSAL_MASK_AMD_DTYPES = {
         name = "test_mha_causal_mask_amd_{}.mojo.test".format(dtype),
         size = "large",
         srcs = ["test_mha_causal_mask_amd.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + copts,
+        copts = copts,
         exec_properties = {
             "test.resources:gpu-memory": "2",
         },
@@ -2326,7 +2316,7 @@ _MLA_DECODE_PAGED_CONFIGS = [
             "_mla_paged_variable_shell.mojo",
             "_mla_test_vendors.mojo",
         ],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "page_size={}".format(page_size),
         ],
@@ -2361,7 +2351,7 @@ mojo_test(
         "_mla_test_vendors.mojo",
         "test_mla_decode_paged_variable_sm100.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+    copts = [
         "-D",
         "page_size=128",
     ],
@@ -2395,7 +2385,7 @@ mojo_test(
         "_mla_test_vendors.mojo",
         "test_mla_decode_paged_variable_amd.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+    copts = [
         "-D",
         "page_size=128",
     ],
@@ -2424,7 +2414,6 @@ mojo_test(
     name = "test_mla_decode_fold.mojo.test",
     size = "large",
     srcs = ["test_mla_decode_fold.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -2450,7 +2439,6 @@ mojo_test(
     name = "test_mla_decode_partition_policy_amd.mojo.test",
     size = "small",
     srcs = ["test_mla_decode_partition_policy_amd.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = True,
     deps = [
         "//max:internal_utils",
@@ -2551,7 +2539,7 @@ _MLA_PREFILL_PAGED_VARIANTS = [
             src,
             "_paged_prefill_test_utils.mojo",
         ],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "page_size={}".format(page_size),
         ],
@@ -2591,7 +2579,7 @@ _MLA_PREFILL_PAGED_AMD_PAGE_SIZES = [
             "_paged_prefill_test_utils.mojo",
             "test_mla_prefill_amd_cached_prefix.mojo",
         ],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "page_size={}".format(page_size),
         ],
@@ -2623,7 +2611,6 @@ mojo_test(
         "_paged_prefill_test_utils.mojo",
         "test_mla_prefill_amd_plan_gather.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -2650,7 +2637,6 @@ mojo_filecheck_test(
         "_paged_prefill_test_utils.mojo",
         "test_mla_prefill_plan_chunk_overflow.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -2682,7 +2668,6 @@ mojo_test(
         "_paged_prefill_test_utils.mojo",
         "test_mla_prefill_amd_gather_sentinel_guard.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -2704,7 +2689,6 @@ mojo_test(
     name = "test_mha_fa2_fp32_direct_output.mojo.test",
     size = "large",
     srcs = ["test_mha_fa2_fp32_direct_output.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
     target_compatible_with = [
         "//:has_gpu",
@@ -2729,7 +2713,7 @@ mojo_test(
             "_index_select_grade.mojo",
             "test_mla_index_mxfp4.mojo",
         ],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + defines,
+        copts = defines,
         exec_properties = {
             "test.resources:gpu-memory": "3",
         },
@@ -2781,7 +2765,7 @@ mojo_test(
     name = "test_mla_decode_sparse_rows_bf16_amd_h16.mojo.test",
     size = "large",
     srcs = ["test_mla_decode_sparse_rows_bf16_amd.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+    copts = [
         "-D",
         "NUM_HEADS=16",
     ],
@@ -2811,7 +2795,7 @@ mojo_test(
         name = "test_mla_decode_lse_amd_h" + heads + ".mojo.test",
         size = "large",
         srcs = ["test_mla_decode_lse_amd.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "NUM_HEADS=" + heads,
         ],
@@ -2840,7 +2824,7 @@ mojo_test(
     name = "test_mla_decode_split_policy_tile128.mojo.test",
     size = "small",
     srcs = ["test_mla_decode_split_policy.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+    copts = [
         "-D",
         "MLA_SPARSE_BN_QK=128",
         "-D",
@@ -2856,7 +2840,7 @@ mojo_test(
     name = "test_mla_prefill_sparse_fp16_contract.mojo.test",
     size = "large",
     srcs = ["test_mla_prefill_sparse.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+    copts = [
         "-D",
         "MLA_SPARSE_PREFILL_FP16_CONTRACT=1",
     ],
@@ -2880,7 +2864,7 @@ mojo_test(
         name = src[:-len(".mojo")] + "_decode_core.mojo.test",
         size = "large",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "MLA_SPARSE_PREFILL_DECODE=1",
             "-D",
@@ -2913,7 +2897,7 @@ mojo_test(
     name = "test_mla_prefill_sparse_fp16_decode_core.mojo.test",
     size = "large",
     srcs = ["test_mla_prefill_sparse.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+    copts = [
         "-D",
         "MLA_SPARSE_PREFILL_FP16_CONTRACT=1",
         "-D",
@@ -2947,7 +2931,7 @@ mojo_test(
     name = "test_mla_prefill_sparse_nvfp4_convert_once_nullmask_fast.mojo.test",
     size = "large",
     srcs = ["test_mla_prefill_sparse_nvfp4_convert_once.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+    copts = [
         "-D",
         "MLA_NVFP4_HELPER_CANARY_ONLY=1",
         "-D",
@@ -2972,7 +2956,7 @@ mojo_test(
     name = "test_mla_prefill_sparse_nvfp4_capture_canary.mojo.test",
     size = "large",
     srcs = ["test_mla_prefill_sparse_nvfp4_convert_once.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+    copts = [
         "-D",
         "MLA_NVFP4_HELPER_CANARY_ONLY=1",
     ],
@@ -2998,7 +2982,7 @@ mojo_test(
         name = name + ".mojo.test",
         size = "large",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             arg
             for define in defines
             for arg in [
@@ -3070,7 +3054,6 @@ mojo_test(
             "_mla_test_shell.mojo",
             "_mla_test_vendors.mojo",
         ],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         # KERN-2339: the NVIDIA MLA kernels have a benign OOB in LayoutTensor
         # masking on boundary tiles (num_keys not aligned to BN).
         enable_assertions = vendor == "amd",
@@ -3114,7 +3097,6 @@ mojo_test(
             "test_mla_prefill_qkv_fp8_{}.mojo".format(vendor),
             "_mla_prefill_qkv_fp8_shell.mojo",
         ],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         exec_properties = {"test.resources:gpu-memory": "4"},
         main = "test_mla_prefill_qkv_fp8_{}.mojo".format(vendor),
         tags = ["gpu"],
@@ -3145,7 +3127,6 @@ mojo_test(
     name = "test_mla_index_kpool_past_int32_rows.mojo.test",
     size = "large",
     srcs = ["test_mla_index_kpool_past_int32_rows.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {"test.resources:gpu-memory": "76"},
     main = "test_mla_index_kpool_past_int32_rows.mojo",
     tags = [

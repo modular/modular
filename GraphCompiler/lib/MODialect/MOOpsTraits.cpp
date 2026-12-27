@@ -595,6 +595,20 @@ Operation *PureAllReduceSumOp::buildWithSignalBuffers(OpBuilder &builder,
                                 buffers, inChain, getGroupSizeAttr());
 }
 
+//===----------------------------------------------------------------------===//
+// PureAllGatherOp
+//===----------------------------------------------------------------------===//
+
+unsigned PureAllGatherOp::getNumSignalBuffers() { return getInputs().size(); }
+
+Operation *PureAllGatherOp::buildWithSignalBuffers(OpBuilder &builder,
+                                                   ValueRange buffers,
+                                                   ChainValue inChain) {
+  return AllGatherOp::create(builder, getLoc(), getOutputs().getTypes(),
+                             ChainType::get(getContext()), getInputs(), buffers,
+                             inChain, getGroupSizeAttr());
+}
+
 void BundledAllReduceSumOp::getEffects(
     SmallVectorImpl<mlir::MemoryEffects::EffectInstance> &effects) {
   for (auto &sig : getSignalBuffersMutable())

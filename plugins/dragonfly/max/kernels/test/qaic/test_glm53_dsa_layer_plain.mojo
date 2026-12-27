@@ -773,7 +773,7 @@ def main() raises:
     var helpers = Python.import_module("glm53_golden")
     var golden = Python.import_module("glm53_dsa_layer_plain_golden")
     golden.empty = helpers.empty
-    var names = getenv("DSA_PLAIN_CASES", _CASES).split(",")
+    var names = List(getenv("DSA_PLAIN_CASES", _CASES).split(","))
     var all_ok = True
     with DeviceContext.qaic() as ctx:
         # The cases in order, each config's weights drawn and copied when the

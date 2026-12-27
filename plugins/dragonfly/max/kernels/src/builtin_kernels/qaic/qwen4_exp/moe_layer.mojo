@@ -3371,6 +3371,9 @@ struct Qwen4ExpMoeLayer:
             top_k > 0 and moe_dim > 0
         ), "moe.qwen4_exp_moe_layer: top_k and moe_dim must be positive"
         var rows = Int(x.shape()[0].value())
+        # Zero rows (idle data-parallel replica): nothing to write.
+        if rows == 0:
+            return
         var hidden = Int(x.shape()[1].value())
         var E = Int(gate_weight.shape()[0].value())
         var shared_dim = Int(shared_gate_proj.shape()[0].value())
@@ -3528,6 +3531,9 @@ struct Qwen4ExpMoeLayerSharedMxfp6:
             " shared_dim must be positive"
         )
         var rows = Int(x.shape()[0].value())
+        # Zero rows (idle data-parallel replica): nothing to write.
+        if rows == 0:
+            return
         var hidden = Int(x.shape()[1].value())
         var E = Int(gate_weight.shape()[0].value())
         if (
@@ -3690,6 +3696,9 @@ struct Qwen4ExpMoeLayerSharedMxfp6Router:
             " shared_dim must be positive"
         )
         var rows = Int(x.shape()[0].value())
+        # Zero rows (idle data-parallel replica): nothing to write.
+        if rows == 0:
+            return
         var hidden = Int(x.shape()[1].value())
         var E = Int(experts_gate_up.shape()[0].value())
         if (

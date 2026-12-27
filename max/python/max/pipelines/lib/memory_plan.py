@@ -471,8 +471,12 @@ def plan_memory(
     assert isinstance(arch_config, ArchConfigWithKVCache)
     params = arch_config.get_kv_params()
     utilization = model_config.kv_cache.device_memory_utilization
+    # GPUs size the cache after load, so only accelerators that plan ahead
+    # reach here; their data-parallel models replicate the whole checkpoint.
     cache_bytes = memory_ledger.unmeasured_budget(
-        devices, utilization, model_config.weights_size()
+        devices,
+        utilization,
+        model_config.weights_size() * model_config.data_parallel_degree,
     )
     if cache_bytes <= 0:
         if memory_ledger.measuring_disabled():

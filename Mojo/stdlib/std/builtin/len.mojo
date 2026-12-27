@@ -15,6 +15,7 @@
 These are Mojo built-ins, so you don't need to import them.
 """
 
+
 # ===----------------------------------------------------------------------=== #
 #  Sized
 # ===----------------------------------------------------------------------=== #
@@ -64,7 +65,10 @@ trait Sized:
 
     """
 
-    def __len__(self) -> Int:
+    comptime len_nested_access: NestedOriginAccess = .unrestricted
+    """The access to embedded origins permitted in `__len__()`."""
+
+    def __len__(self) -> Int __accesses(nested_origins=Self.len_nested_access):
         """Returns the length of the conforming type.
 
         Returns:
@@ -118,7 +122,12 @@ trait SizedRaising:
     ```
     """
 
-    def __len__(self) raises -> Int:
+    comptime len_nested_access: NestedOriginAccess = .unrestricted
+    """The access to embedded origins permitted in `__len__()`."""
+
+    def __len__(
+        self,
+    ) raises -> Int __accesses(nested_origins=Self.len_nested_access):
         """Returns the length of the conforming type, or raises if it can't.
 
         Returns:
@@ -149,7 +158,9 @@ def len(value: StringSpan) -> Int:
 
 
 @inline(.always)
-def len[T: Sized](value: T) -> Int:
+def len[
+    T: Sized
+](value: T) -> Int __accesses(nested_origins=T.len_nested_access):
     """Returns the number of elements in a value.
 
     The length comes from the value's `__len__()` method, so any type that
@@ -182,7 +193,9 @@ def len[T: Sized](value: T) -> Int:
 
 
 @inline(.always)
-def len[T: SizedRaising](value: T) raises -> Int:
+def len[
+    T: SizedRaising
+](value: T) raises -> Int __accesses(nested_origins=T.len_nested_access):
     """Returns the number of elements in a value whose length can fail.
 
     This overload is for types that conform to `SizedRaising`, where the

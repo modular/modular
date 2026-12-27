@@ -72,6 +72,12 @@ pub trait StageExecution: Send + 'static {
     fn tier(&mut self, _call: &[u8], _queued: Duration) -> Result<Vec<u8>, String> {
         Err("this pipeline stage has no dKV tier".into())
     }
+    /// Captures the arena registration once, before the worker accepts Initialize.
+    fn export_descriptor(
+        &self,
+    ) -> Result<Option<engine_proto::v1::PipelineExportDescriptor>, String> {
+        Ok(None)
+    }
     /// Serves the stage's tier calls that move no device bytes on a thread
     /// of their own, so they need not wait for this thread to reach a gap
     /// between plans. Asked once, as the execution thread starts; the
@@ -189,6 +195,7 @@ impl ExecutionEvents<'_> {
 
 /// Serves only `PipelineWorker`; it has no public generation implementation.
 pub struct WorkerService {
+    export_descriptor: Option<engine_proto::v1::PipelineExportDescriptor>,
     config: Arc<WorkerConfig>,
     commands: mpsc::Sender<Command>,
     control: mpsc::Sender<Control>,
@@ -207,6 +214,7 @@ type PreparedWorker = (
 );
 
 struct CommandQueues {
+    exporting: bool,
     plans: mpsc::Receiver<Command>,
     control: mpsc::Receiver<Control>,
     tier_thread: TierQueue,
@@ -214,7 +222,7 @@ struct CommandQueues {
 
 impl WorkerService {
     pub fn new(config: WorkerConfig, executor: impl StageExecution) -> Result<Self, String> {
-        let (service, queue, events_tx) = Self::prepare(config)?;
+        let (service, queue, events_tx) = Self::prepare(config, executor.export_descriptor()?)?;
         let thread_config = service.config.clone();
         let thread_failed = service.failed.clone();
         let stop = service.stop.subscribe();
@@ -243,7 +251,7 @@ impl WorkerService {
             .name("pp-stage".into())
             .spawn(move || {
                 let prepared = factory().and_then(|(config, executor)| {
-                    Self::prepare(config)
+                    Self::prepare(config, executor.export_descriptor()?)
                         .map(|(service, queue, events)| (service, queue, events, executor))
                 });
                 match prepared {
@@ -263,7 +271,11 @@ impl WorkerService {
         Ok(ready)
     }
 
-    fn prepare(config: WorkerConfig) -> Result<PreparedWorker, String> {
+    /// Binds the optional export descriptor to the worker before Initialize can expose it.
+    fn prepare(
+        config: WorkerConfig,
+        export_descriptor: Option<engine_proto::v1::PipelineExportDescriptor>,
+    ) -> Result<PreparedWorker, String> {
         if config.stage_id >= config.num_stages
             || !(1..=crate::coordinator::MAX_WINDOW).contains(&config.window)
             || config.artifact_digest.len() != 32
@@ -280,6 +292,7 @@ impl WorkerService {
         let (control, control_rx) = mpsc::channel(CONTROL_QUEUE);
         let tier_thread = TierQueue::default();
         let queue = CommandQueues {
+            exporting: export_descriptor.is_some(),
             plans,
             control: control_rx,
             tier_thread: tier_thread.clone(),
@@ -287,6 +300,7 @@ impl WorkerService {
         let (events_tx, events) = mpsc::channel(config.window * 5);
         let (stop, _) = watch::channel(false);
         let service = Self {
+            export_descriptor,
             config: Arc::new(config),
             commands,
             control,
@@ -344,6 +358,7 @@ impl PipelineWorker for WorkerService {
         }
         self.initialized.store(true, Ordering::Release);
         Ok(Response::new(PipelineInitializeResponse {
+            export_descriptor: self.export_descriptor.clone(),
             protocol_version: PROTOCOL_VERSION,
             artifact_digest: c.artifact_digest.clone(),
             stage_id: c.stage_id,
@@ -604,8 +619,13 @@ fn run_worker(
             }
         }
     }
+    if queue.exporting {
+        // The exporting stage must fail-stop before releasing its arena.
+        // Never synthesize a Drain on behalf of a disconnected coordinator.
+        thread_failed.store(true, Ordering::Release);
+        return;
+    }
     stop_tier_thread(tier_thread);
-    // A lost plan/event stream still requires transport teardown on its owner thread.
     if executor.drain().is_err() {
         thread_failed.store(true, Ordering::Release);
     }

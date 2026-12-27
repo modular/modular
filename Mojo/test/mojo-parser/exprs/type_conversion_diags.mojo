@@ -249,6 +249,23 @@ def test_field_erase_2(ref p: List[SimplePair]) -> ref[origin_of(p).subtree] Int
   return p[0].left
 
 
+@fieldwise_init
+struct StringPair(Copyable):
+    var left: String
+    var right: String
+
+
+def borrow_pair_and_field(pair: StringPair, field: String):
+    pass
+
+
+# Related to MOCO-5521: both the whole pair and the selected field are borrowed
+# immutably, even when the caller owns a mutable pair.
+def test_borrow_conditional_field(cond: Bool):
+    var pair = StringPair("a", "b")
+    borrow_pair_and_field(pair, pair.left if cond else pair.right)
+
+
 trait HasOriginMember:
     comptime o: __mlir_type.`!lit.origin<true>`
 

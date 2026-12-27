@@ -244,9 +244,7 @@ def _get_arg(handle: String) -> Optional[String]:
         var prefix = "--" + handle + "="
         for i in range(len(args)):
             if args[i].startswith(prefix):
-                var name_val = String(args[i]).split("=", 1)
-                if len(name_val) >= 2:
-                    return String(name_val[1])
+                return String(args[i].removeprefix(prefix))
         return None
 
 
@@ -295,7 +293,7 @@ struct Mode(TrivialRegisterPassable, Writable):
     comptime SEP = "+"
 
     def __init__(out self, handle: String = "run+benchmark+verify") raises:
-        var handle_lower = handle.lower().split(Self.SEP)
+        var handle_lower = List(handle.lower().split(Self.SEP))
         self = Self.NONE
         for h in handle_lower:
             match h:

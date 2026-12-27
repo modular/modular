@@ -54,7 +54,7 @@ struct _ListIter[
     T: Copyable,
     origin: Origin[mut=mut],
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, Iterator):
+](ImplicitlyCopyable, Iterable, IterableOwned, Iterator):
     """Iterator for List.
 
     Parameters:
@@ -69,6 +69,7 @@ struct _ListIter[
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
+    comptime IteratorOwnedType: Iterator = Self
 
     var _index: Int
     var _data: Pointer[Self.T, Self.origin]
@@ -89,6 +90,12 @@ struct _ListIter[
         ref self,
     ) -> Self.IteratorType[origin_of(self)] __accesses(none Self.origin):
         # `self.copy()` counts as an access through `Self.origin`.
+        return Self(self._index, self._data, self._length)
+
+    @inline(.always)
+    def __iter__(
+        var self,
+    ) -> Self.IteratorOwnedType __accesses(none Self.origin):
         return Self(self._index, self._data, self._length)
 
     def __next__(
@@ -828,8 +835,11 @@ struct List[T: AnyType, /](
     # Trait implementations
     # ===-------------------------------------------------------------------===#
 
+    comptime len_nested_access: NestedOriginAccess = .read_none
+    """The length query does not access origins embedded in the list."""
+
     @inline(.nodebug)
-    def __len__(self) -> Int:
+    def __len__(self) -> Int __accesses(nested_origins=.read_none):
         """Gets the number of elements in the list.
 
         Returns:
@@ -1805,7 +1815,7 @@ struct List[T: AnyType, /](
         Notes:
             This returns a pointer that points to the element position immediately
             after the last initialized element. This is equivalent to
-            `list.unsafe_ptr() + len(list)`.
+            `list.unsafe_ptr().unsafe_offset(len(list))`.
         """
         assert self.capacity() > 0 and self.capacity() > len(self), (
             "safety violation: Insufficient capacity to retrieve pointer to"

@@ -120,7 +120,7 @@ def test_find_and_slice() raises:
 
 def test_split_strip_join() raises:
     var line = "  one, two, three\n"
-    var words = line.strip().split(",")
+    var words = List(line.strip().split(","))
     assert_equal(len(words), 3)
     var rows = List[String]()
     for word in words:
@@ -134,7 +134,7 @@ def test_split_strip_join() raises:
 
 def test_pieces_are_string_spans() raises:
     var line = "  one, two, three\n"
-    var words = line.strip().split(",")
+    var words = List(line.strip().split(","))
     assert_equal(len(words), 3)
     comptime View = StringSpan[ImmAnyOrigin]
     assert_true(same_type[type_of(words), List[View]]())
@@ -149,7 +149,7 @@ def test_pieces_are_string_spans() raises:
 
 def test_copy_slice_to_string() raises:
     var line = "hello, world"
-    var slice: StringSpan = line.split(",")[0]
+    var slice: StringSpan = List(line.split(","))[0]
     var word = String(slice)
     line = "goodbye"
     assert_true(same_type[type_of(word), String]())
@@ -166,7 +166,7 @@ def half(field: StringSpan) raises -> Float64:
 
 def test_convert_fields() raises:
     var line = "  3.5, 8\n"
-    var fields = line.strip().split(",")
+    var fields = List(line.strip().split(","))
     var x = Float64(fields[0])
     var y = half(fields[1])
     assert_equal(x, 3.5)
@@ -180,7 +180,7 @@ def test_conversion_ignores_whitespace() raises:
 
 def test_conversion_raises() raises:
     var line = "  3.5x, 8\n"
-    var fields = line.strip().split(",")
+    var fields = List(line.strip().split(","))
     with assert_raises(contains="3.5x"):
         _ = Float64(fields[0])
     with assert_raises(contains="8 items"):
@@ -204,7 +204,7 @@ def test_slice_a_field() raises:
 
 def test_fix_the_unhandled_error() raises:
     var line = "3.5,8"
-    var fields = line.split(",")
+    var fields = List(line.split(","))
     assert_equal(half(fields[1]), 4.0)
 
 
@@ -229,7 +229,7 @@ def describe_order(second: StringSpan) -> String:
 
 def test_fix_the_field_comparison() raises:
     var line = "red, green, blue"
-    var colors = line.split(",")
+    var colors = List(line.split(","))
     assert_equal(colors[1], " green")
     assert_equal(describe_order(colors[1]), "green is out of order")
     assert_true(colors[1].strip() == "green")

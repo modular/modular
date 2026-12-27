@@ -1,4 +1,3 @@
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 load(
     "//plugins/dragonfly/bazel:mojo_dragonfly_test.bzl",
     "mojo_dragonfly_compile_suite",
@@ -28,7 +27,6 @@ _DEPS = [
     mojo_dragonfly_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         legacy_only = True,
         qaic_device_count = 2,
         tags = ["manual"],
@@ -55,7 +53,6 @@ _COMPILE_EXCLUDE = [
     mojo_dragonfly_compile_test(
         name = src + ".compile",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         legacy_only = True,
         deps = _DEPS,
     )
