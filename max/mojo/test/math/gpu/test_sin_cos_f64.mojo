@@ -11,10 +11,11 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 #
-# This file only tests that `sin` and `cos` on float64 are unsupported.
+# This file tests that `sin` and `cos` on float64 compile cleanly for NVIDIA
+# GPU using the native stdlib implementation instead of `llvm.sin`/`llvm.cos`.
 #
 # ===----------------------------------------------------------------------=== #
-# RUN: not %bare-mojo %s 2>&1 | FileCheck %s
+# RUN: %bare-mojo %s 2>&1 | FileCheck %s
 
 from std.compile import compile_info
 from std.math.math import sin, cos
@@ -46,7 +47,6 @@ def main() raises:
     )
 
 
-# Offload diagnostics are emitted in bundling order, which is sorted by
-# mangled kernel name, hence cos before sin despite source order.
-# CHECK: constraint failed: DType.float64 is not supported for cos on NVIDIA GPU
-# CHECK: constraint failed: DType.float64 is not supported for sin on NVIDIA GPU
+# CHECK: define
+# CHECK-NOT: call {{.*}}@llvm.sin
+# CHECK-NOT: call {{.*}}@llvm.cos

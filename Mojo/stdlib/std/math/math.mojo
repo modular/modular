@@ -4220,6 +4220,27 @@ def _rem_pio2[
 
 
 @inline(.always)
+def _sin_impl[dtype: DType, //](x: SIMD[dtype, _]) -> type_of(x):
+    var red = _rem_pio2(x)
+    var sc = _sincos_kernel(red[1], red[2])
+    var q = red[0]
+    var res = (q & 1).ne(0).select(sc[1], sc[0])
+    res = (q & 2).ne(0).select(-res, res)
+    res = x.eq(0).select(x, res)
+    return isfinite(x).select(res, x - x)
+
+
+@inline(.always)
+def _cos_impl[dtype: DType, //](x: SIMD[dtype, _]) -> type_of(x):
+    var red = _rem_pio2(x)
+    var sc = _sincos_kernel(red[1], red[2])
+    var q = red[0]
+    var res = (q & 1).ne(0).select(sc[0], sc[1])
+    res = ((q + 1) & 2).ne(0).select(-res, res)
+    return isfinite(x).select(res, x - x)
+
+
+@inline(.always)
 def _tan_impl[dtype: DType, //](x: SIMD[dtype, _]) -> type_of(x):
     comptime T = type_of(x)
     var red = _rem_pio2(x)

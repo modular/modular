@@ -15,6 +15,8 @@
 from std.collections import OptionalReg
 from std.collections.string.string_span import get_static_string
 from std.math.math import (
+    _cos_impl,
+    _sin_impl,
     _tanh_ratio,
     _UnaryMathOp,
     _UnaryMathPluginHookFnType,
@@ -51,7 +53,11 @@ def _amdgcn_unary_math_fn[op: _UnaryMathOp, dtype: DType]() -> _MathFn:
             return comptime (
                 _lowering[_amdgcn_tanh_f32, dtype == DType.float32]
             )
-        case .exp | .log | .sqrt | .sin | .cos | .round:
+        case .sin:
+            return comptime (_lowering[_sin_impl, dtype == DType.float64])
+        case .cos:
+            return comptime (_lowering[_cos_impl, dtype == DType.float64])
+        case .exp | .log | .sqrt | .round:
             return None
 
 

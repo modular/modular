@@ -301,3 +301,9 @@ This version is still a work in progress.
 
 - `reduce_max` and `reduce_min` now correctly work for `SIMD[DType.bool, N]`
   vectors on non-x86 targets.
+
+- `sin()` and `cos()` on `Float64` now compile and run on NVIDIA and AMD GPUs
+  using native Mojo helpers built on `_rem_pio2` and `_sincos_kernel`, instead
+  of failing at compile time on NVIDIA or lowering to `llvm.sin`/`llvm.cos` on
+  AMD. Contributed by [@calinrus-dev](https://github.com/calinrus-dev) in
+  [#8143](https://github.com/modular/modular/pull/8143).
