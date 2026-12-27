@@ -91,6 +91,7 @@ from ..matmul.matmul_multi import (
     matmul_hmx_multi_stage,
 )
 from ..qshmem_allreduce import _ar_require_pow2
+from ..kv_cache.deferred import KV_MAP_GRANULE_BUDGET
 from ..state_space.conv1d import (
     _gated_delta_conv1d_kernel,
     conv_pool_channels,
@@ -119,6 +120,13 @@ from ..state_space.decode_core2 import (
     _stage_store_cols2,
     _stage_store_state_cols2,
     decode_core2_resident_bytes,
+)
+from ..state_space.deferred_state import (
+    NoRegionMap,
+    RegionMap,
+    StateMap,
+    deferred_pool,
+    deferred_units,
 )
 from ..state_space.gdn_chunk import (
     gdn_chunk_body,
@@ -260,8 +268,12 @@ comptime _P_OUT: Int = 32
 """Parts of `_gdn_decode_group`: site A's read, the mixer through site A's
 write, and site B's read, the MoE and site B's write. A wide launch splits the
 mixer into `_P_PROJ`, `_P_T4` (per row group) and `_P_OUT`."""
-comptime _NINT_DECODE: Int = _NINT + 2
-"""The decode kernel's ints: the prefill kernels' plus the two pool bases."""
+comptime _NINT_DECODE: Int = _NINT + 4
+"""The decode kernel's ints: the prefill kernels' plus the two pool bases and
+the two pools' counts in 64-element units (read only with a deferred state)."""
+comptime _STATE_MAP_ROWS: Int = 2 * QWEN4_EXP_MOE_MAX_ROWS
+"""Rows a decode launch's state maps hold at once: a group's stores and the
+next group's prefetched loads."""
 
 
 @inline(.never)
@@ -552,6 +564,8 @@ def _gdn_decode_group[
     lwf: Int = 0,
     hc_once: Bool = False,
     wide: Bool = False,
+    deferred: Bool = False,
+    MapT: StateMap = NoRegionMap,
 ](
     out_hs: F16Ptr,
     hs: F16Ptr,
@@ -610,6 +624,8 @@ def _gdn_decode_group[
     part: Int,
     row0: Int,
     next_rows: Int,
+    mut conv_map: MapT,
+    mut rec_map: MapT,
 ):
     """One row group of the decode kernel; `part` masks `_P_A`, `_P_MIX` and
     `_P_TAIL`. With `hc_once` they are three calls: the sites over all rows,
@@ -617,6 +633,9 @@ def _gdn_decode_group[
     comptime MR = qwen4_exp_moe_max_rows[TOP_K]
     comptime dense_mx = (lwf & WF_DENSE_MX8) != 0
     comptime shared_mx8 = (lwf & WF_SHARED_MX8) != 0
+    comptime assert (
+        not deferred or dense_mx
+    ), "a deferred state needs the MXFP8 dense decode core"
     comptime hcb_resident = _HCB_RESIDENT and not dense_mx
     comptime a_resident = HCA_NEXT_RESIDENT and not dense_mx
     var rows = tokens
@@ -715,7 +734,7 @@ def _gdn_decode_group[
                 if t4_pp and row0 > 0:
                     t4_pre = False
         if (do_a and not hoisted_a) or (do_mix and not first) or t4_pre:
-            _prefetch_cols2[_HEAD_DIM, _HEAD_DIM](
+            _prefetch_cols2[_HEAD_DIM, _HEAD_DIM, deferred](
                 _col_plan2[_HEAD_DIM, _HEAD_DIM, num_cores](
                     batch,
                     nv,
@@ -732,6 +751,8 @@ def _gdn_decode_group[
                 row_offsets,
                 dt_bias,
                 a_log,
+                conv_map,
+                rec_map,
             )
 
     if do_a:
@@ -887,8 +908,15 @@ def _gdn_decode_group[
                     res_base,
                     conv_pool_channels(conv_dim),
                 )
-                _stage_load_cols2[_HEAD_DIM, _HEAD_DIM](
-                    cplan2, res_base, qkv_t4, a_t4, b_t4, row_offsets
+                _stage_load_cols2[_HEAD_DIM, _HEAD_DIM, deferred](
+                    cplan2,
+                    res_base,
+                    qkv_t4,
+                    a_t4,
+                    b_t4,
+                    row_offsets,
+                    conv_map,
+                    rec_map,
                 )
                 glm53_stamp(ST_GL_LOAD)
                 # The next group's state, windows and taps start into the
@@ -899,7 +927,7 @@ def _gdn_decode_group[
                     var nbase = t4_base.unsafe_offset(t4_half) if (
                         (row0 // MR) & 1
                     ) == 0 else t4_base.unsafe_offset(-t4_half)
-                    _prefetch_cols2[_HEAD_DIM, _HEAD_DIM](
+                    _prefetch_cols2[_HEAD_DIM, _HEAD_DIM, deferred](
                         _col_plan2[_HEAD_DIM, _HEAD_DIM, num_cores](
                             next_rows,
                             nv,
@@ -916,6 +944,8 @@ def _gdn_decode_group[
                         row_offsets,
                         dt_bias,
                         a_log,
+                        conv_map,
+                        rec_map,
                     )
                 # No barrier: the stamp stays, an empty stage, so trace tables
                 # keep their ids.
@@ -932,8 +962,15 @@ def _gdn_decode_group[
                 glm53_stamp(ST_GL_STORE)
                 global_barrier[num_cores]()
                 glm53_stamp(ST_GL_BAR_T4)
-                _stage_store_state_cols2[_HEAD_DIM, _HEAD_DIM](
-                    cplan2, conv_rel, conv_rows, rec_rel, rec_rows, not defer
+                _stage_store_state_cols2[_HEAD_DIM, _HEAD_DIM, deferred](
+                    cplan2,
+                    conv_rel,
+                    conv_rows,
+                    rec_rel,
+                    rec_rows,
+                    conv_map,
+                    rec_map,
+                    not defer,
                 )
             else:
                 var cplan = _col_plan[_HEAD_DIM, _HEAD_DIM, num_cores](
@@ -1248,6 +1285,7 @@ def qwen4_exp_gdn_layer_kernel[
     w_e: Int = FFN_W_MXFP6,
     lwf: Int = 0,
     wide: Bool = False,
+    state_deferred: Bool = False,
 ](
     out_hs: F16Ptr,
     hs: F16Ptr,
@@ -1298,6 +1336,8 @@ def qwen4_exp_gdn_layer_kernel[
     hca_flags: Int,
     conv_base: Int,
     rec_base: Int,
+    conv_elems: Int,
+    rec_elems: Int,
     data: U8Ptr,
     tcm: U8Ptr,
     signals: U32Ptr,
@@ -1312,6 +1352,28 @@ def qwen4_exp_gdn_layer_kernel[
     comptime hc_once = hc_once_for[lwf]
     comptime dense_mx = (lwf & WF_DENSE_MX8) != 0
     var groups = ceildiv(tokens, MR)
+    # The conv and recurrent maps are this launch's mappers; a state region
+    # pins at most two granules.
+    comptime assert (
+        not state_deferred or 2 * 2 * _STATE_MAP_ROWS <= KV_MAP_GRANULE_BUDGET
+    ), "GDN: the state maps exceed the core's granule budget"
+    comptime MapT = (
+        RegionMap[
+            DType.float32, _STATE_MAP_ROWS
+        ] if state_deferred else NoRegionMap
+    )
+    var conv_map: MapT
+    var rec_map: MapT
+    comptime if state_deferred:
+        conv_map = RegionMap[DType.float32, _STATE_MAP_ROWS](
+            deferred_pool[DType.float32](conv_pool, conv_elems)
+        )
+        rec_map = RegionMap[DType.float32, _STATE_MAP_ROWS](
+            deferred_pool[DType.float32](rec_pool, rec_elems)
+        )
+    else:
+        conv_map = NoRegionMap()
+        rec_map = NoRegionMap()
     comptime hoist_ok = wide and hc_once and dense_mx
     # Hoisted: site A, the projections over all rows, one T4 step per row
     # group, `out_proj` + allreduce + site A's write over all rows, the tail.
@@ -1428,6 +1490,8 @@ def qwen4_exp_gdn_layer_kernel[
             lwf,
             hc_once,
             wide,
+            state_deferred,
+            MapT,
         ](
             out_hs.unsafe_offset(r0 * hc * hidden),
             hs.unsafe_offset(r0 * hc * hidden),
@@ -1486,7 +1550,12 @@ def qwen4_exp_gdn_layer_kernel[
             part,
             r0 if (part == _P_MIX or (hoist_ok and part == _P_T4)) else 0,
             next_rows,
+            conv_map,
+            rec_map,
         )
+    comptime if state_deferred:
+        conv_map.release()
+        rec_map.release()
 
 
 @inline(.never)
@@ -1500,6 +1569,7 @@ def qwen4_exp_gdn_layer_kernel_packed[
     w_e: Int = FFN_W_MXFP6,
     lwf: Int = 0,
     wide: Bool = False,
+    state_deferred: Bool = False,
 ](
     out_hs: F16Ptr,
     hs: F16Ptr,
@@ -1550,6 +1620,8 @@ def qwen4_exp_gdn_layer_kernel_packed[
     hca_flags: Int,
     conv_base: Int,
     rec_base: Int,
+    conv_elems: Int,
+    rec_elems: Int,
     fix: U32Ptr,
     data: U8Ptr,
     tcm: U8Ptr,
@@ -1605,6 +1677,7 @@ def qwen4_exp_gdn_layer_kernel_packed[
         w_e,
         lwf,
         wide,
+        state_deferred,
     ](
         layer_ptr[Float16](raw, fix, 0),
         layer_ptr[Float16](raw, fix, 1),
@@ -1655,6 +1728,8 @@ def qwen4_exp_gdn_layer_kernel_packed[
         hca_flags,
         conv_base,
         rec_base,
+        conv_elems,
+        rec_elems,
         data,
         tcm,
         signals,
@@ -1672,6 +1747,7 @@ def qwen4_exp_gdn_layer_prefill_a_kernel[
     hc_eps: Float32,
     norm_eps: Float32,
     lwf: Int = 0,
+    state_deferred: Bool = False,
 ](
     out_hs: F16Ptr,
     hs: F16Ptr,
@@ -1722,6 +1798,8 @@ def qwen4_exp_gdn_layer_prefill_a_kernel[
     hca_flags: Int,
     conv_base: Int,
     rec_base: Int,
+    conv_elems: Int,
+    rec_elems: Int,
     data: U8Ptr,
     tcm: U8Ptr,
     signals: U32Ptr,
@@ -1850,7 +1928,7 @@ def qwen4_exp_gdn_layer_prefill_a_kernel[
         global_barrier[num_cores]()
         gemm_fp16_stage[num_cores](b, x_a, w_b, b_scratch, rows, hidden, nv)
         global_barrier[num_cores]()
-    _gated_delta_conv1d_kernel[True, num_cores](
+    _gated_delta_conv1d_kernel[True, num_cores, deferred=state_deferred](
         conv_out,
         qkv,
         conv_w,
@@ -1860,6 +1938,7 @@ def qwen4_exp_gdn_layer_prefill_a_kernel[
         batch,
         conv_dim,
         conv_pool_channels(conv_dim),
+        conv_elems,
     )
     global_barrier[num_cores]()
     _gdn_prefill_gates_stage[num_cores](
@@ -1879,7 +1958,7 @@ def qwen4_exp_gdn_layer_prefill_a_kernel[
         sc.sh_rows,
     )
     global_barrier[num_cores]()
-    gdn_chunk_body[num_cores](
+    gdn_chunk_body[num_cores, deferred=state_deferred](
         y,
         conv_out,
         decay,
@@ -1896,6 +1975,7 @@ def qwen4_exp_gdn_layer_prefill_a_kernel[
         sh_qn,
         sh_dots,
         sc.sh_rows,
+        state_elems=rec_elems,
     )
     global_barrier[num_cores]()
     gdn_gated_norm_body[num_cores](
@@ -1924,6 +2004,7 @@ def qwen4_exp_gdn_layer_prefill_a_kernel_packed[
     hc_eps: Float32,
     norm_eps: Float32,
     lwf: Int = 0,
+    state_deferred: Bool = False,
 ](
     out_hs: F16Ptr,
     hs: F16Ptr,
@@ -1974,6 +2055,8 @@ def qwen4_exp_gdn_layer_prefill_a_kernel_packed[
     hca_flags: Int,
     conv_base: Int,
     rec_base: Int,
+    conv_elems: Int,
+    rec_elems: Int,
     fix: U32Ptr,
     data: U8Ptr,
     tcm: U8Ptr,
@@ -2022,6 +2105,7 @@ def qwen4_exp_gdn_layer_prefill_a_kernel_packed[
         hc_eps,
         norm_eps,
         lwf,
+        state_deferred,
     ](
         layer_ptr[Float16](raw, fix, 0),
         layer_ptr[Float16](raw, fix, 1),
@@ -2072,6 +2156,8 @@ def qwen4_exp_gdn_layer_prefill_a_kernel_packed[
         hca_flags,
         conv_base,
         rec_base,
+        conv_elems,
+        rec_elems,
         data,
         tcm,
         signals,
@@ -2817,13 +2903,22 @@ def _gdn_enqueue[
     windowed: Bool,
     deltas: StaticTuple[UInt64, _NPTR],
     lengths: StaticTuple[UInt64, _NPTR],
+    deferred: StaticTuple[Bool, _NPTR] = StaticTuple[Bool, _NPTR](fill=False),
 ) raises:
-    """One launch: through `enqueue_layer_extents` with the windows, else
-    `enqueue_layer`; `packed_kernel` per `QWEN4_EXP_PACK_LAYERS`."""
+    """One launch: through `enqueue_layer_extents` with the windows and the
+    deferred slots, else `enqueue_layer`; `packed_kernel` per
+    `QWEN4_EXP_PACK_LAYERS`."""
     comptime if QWEN4_EXP_PACK_LAYERS:
         if windowed:
             enqueue_layer_extents[packed_kernel, packed=True](
-                ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks), deltas, lengths
+                ctx,
+                ptrs,
+                ints,
+                UInt32(rank),
+                UInt32(n_ranks),
+                deltas,
+                lengths,
+                deferred,
             )
         else:
             enqueue_layer[packed_kernel, packed=True](
@@ -2832,7 +2927,14 @@ def _gdn_enqueue[
     else:
         if windowed:
             enqueue_layer_extents[kernel](
-                ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks), deltas, lengths
+                ctx,
+                ptrs,
+                ints,
+                UInt32(rank),
+                UInt32(n_ranks),
+                deltas,
+                lengths,
+                deferred,
             )
         else:
             enqueue_layer[kernel](
@@ -2849,14 +2951,18 @@ def _gdn_decode_launch[
     w_e: Int,
     lwf: Int,
     wide: Bool,
+    state_deferred: Bool,
 ](
     ctx: DeviceContext,
     mut all_ptrs: StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], _NPTR],
     deltas: StaticTuple[UInt64, _NPTR],
     lengths: StaticTuple[UInt64, _NPTR],
+    deferred: StaticTuple[Bool, _NPTR],
     windowed: Bool,
     conv_bias: Int,
     rec_bias: Int,
+    conv_elems: Int,
+    rec_elems: Int,
     hidden: Int,
     hc: Int,
     lowrank: Int,
@@ -2917,6 +3023,8 @@ def _gdn_decode_launch[
         hca_flags,
         conv_bias,
         rec_bias,
+        conv_elems,
+        rec_elems,
     )
     comptime kernel = qwen4_exp_gdn_layer_kernel[
         _LAYER_CORES,
@@ -2928,6 +3036,7 @@ def _gdn_decode_launch[
         w_e,
         lwf,
         wide,
+        state_deferred,
     ]
     comptime kernel_p = qwen4_exp_gdn_layer_kernel_packed[
         _LAYER_CORES,
@@ -2939,9 +3048,18 @@ def _gdn_decode_launch[
         w_e,
         lwf,
         wide,
+        state_deferred,
     ]
     _gdn_enqueue[kernel, kernel_p](
-        ctx, all_ptrs, ints, rank, n_ranks, windowed, deltas, lengths
+        ctx,
+        all_ptrs,
+        ints,
+        rank,
+        n_ranks,
+        windowed,
+        deltas,
+        lengths,
+        deferred,
     )
     _ = arena^
 
@@ -2957,6 +3075,7 @@ def _gdn_layer_launch[
     lwf: Int = 0,
     sp_last: Bool = False,
     sp_hc: Bool = False,
+    state_deferred: Bool = False,
 ](
     ctx: DeviceContext,
     ptrs: StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], _NPTR],
@@ -2974,6 +3093,8 @@ def _gdn_layer_launch[
     batch: Int,
     hca_flags: Int,
     pool_window: GdnPoolWindow,
+    conv_elems: Int = 0,
+    rec_elems: Int = 0,
 ) raises:
     """Allocates the arena, fills its slot and launches: the decode kernel, or
     the prefill kernels with the 2-stage allreduce between them."""
@@ -3007,7 +3128,14 @@ def _gdn_layer_launch[
         if not shrinks:
             deltas = StaticTuple[UInt64, _NPTR](fill=0)
             lengths = StaticTuple[UInt64, _NPTR](fill=0)
-    var windowed = lengths[_CONV_POOL_PTR] != 0
+    # A deferred state maps no window: the kernels map the rows they touch.
+    var deferred = StaticTuple[Bool, _NPTR](fill=False)
+    comptime if state_deferred:
+        deltas = StaticTuple[UInt64, _NPTR](fill=0)
+        lengths = StaticTuple[UInt64, _NPTR](fill=0)
+        deferred[_CONV_POOL_PTR] = True
+        deferred[_REC_POOL_PTR] = True
+    var windowed = state_deferred or lengths[_CONV_POOL_PTR] != 0
     var conv_bias = Int(deltas[_CONV_POOL_PTR])
     var rec_bias = Int(deltas[_REC_POOL_PTR])
     if tokens == batch and tokens <= QWEN4_EXP_MOE_MAX_ROWS:
@@ -3028,14 +3156,18 @@ def _gdn_layer_launch[
                 w_e,
                 lwf,
                 hc_once_for[lwf],
+                state_deferred,
             ](
                 ctx,
                 all_ptrs,
                 deltas,
                 lengths,
+                deferred,
                 windowed,
                 conv_bias,
                 rec_bias,
+                conv_elems,
+                rec_elems,
                 hidden,
                 hc,
                 lowrank,
@@ -3052,15 +3184,26 @@ def _gdn_layer_launch[
             )
         else:
             _gdn_decode_launch[
-                TOP_K, hc_eps, norm_eps, ar_stage, moe_impl, w_e, lwf, False
+                TOP_K,
+                hc_eps,
+                norm_eps,
+                ar_stage,
+                moe_impl,
+                w_e,
+                lwf,
+                False,
+                state_deferred,
             ](
                 ctx,
                 all_ptrs,
                 deltas,
                 lengths,
+                deferred,
                 windowed,
                 conv_bias,
                 rec_bias,
+                conv_elems,
+                rec_elems,
                 hidden,
                 hc,
                 lowrank,
@@ -3154,6 +3297,8 @@ def _gdn_layer_launch[
         ints[_NINT - 1],
         conv_bias,
         rec_bias,
+        conv_elems,
+        rec_elems,
     )
     var ints_b = StaticTuple[Int, _NINT + 4](
         hidden,
@@ -3175,7 +3320,7 @@ def _gdn_layer_launch[
         mega_plan[3],
     )
     comptime kernel_a = qwen4_exp_gdn_layer_prefill_a_kernel[
-        _LAYER_CORES, TOP_K, hc_eps, norm_eps, lwf
+        _LAYER_CORES, TOP_K, hc_eps, norm_eps, lwf, state_deferred
     ]
     # ar_stage 12/13/14 (debug timing): the MoE body stops after stage 2/3/4.
     comptime kernel_b = qwen4_exp_gdn_layer_prefill_b_kernel[
@@ -3192,7 +3337,7 @@ def _gdn_layer_launch[
         _LAYER_CORES, TOP_K, hc_eps, norm_eps, ar_stage == 2
     ]
     comptime kernel_a_p = qwen4_exp_gdn_layer_prefill_a_kernel_packed[
-        _LAYER_CORES, TOP_K, hc_eps, norm_eps, lwf
+        _LAYER_CORES, TOP_K, hc_eps, norm_eps, lwf, state_deferred
     ]
     comptime kernel_b_p = qwen4_exp_gdn_layer_prefill_b_kernel_packed[
         _LAYER_CORES,
@@ -3228,11 +3373,27 @@ def _gdn_layer_launch[
         var p_x = base.unsafe_offset(sc.x).unsafe_bitcast[NoneType]()
         var p_slice = base.unsafe_offset(sc.moe_out).unsafe_bitcast[NoneType]()
         _gdn_enqueue[kernel_a, kernel_a_p](
-            ctx, all_ptrs, a_pre, rank, n_ranks, windowed, deltas, lengths
+            ctx,
+            all_ptrs,
+            a_pre,
+            rank,
+            n_ranks,
+            windowed,
+            deltas,
+            lengths,
+            deferred,
         )
         qwen4_exp_sp_allgather(ctx, rank, n_ranks, p_x, p_slice, tokens, hidden)
         _gdn_enqueue[kernel_a, kernel_a_p](
-            ctx, all_ptrs, a_mix, rank, n_ranks, windowed, deltas, lengths
+            ctx,
+            all_ptrs,
+            a_mix,
+            rank,
+            n_ranks,
+            windowed,
+            deltas,
+            lengths,
+            deferred,
         )
         qwen4_exp_sp_reduce_scatter(
             ctx,
@@ -3244,11 +3405,27 @@ def _gdn_layer_launch[
             hidden,
         )
         _gdn_enqueue[kernel_b, kernel_b_p](
-            ctx, all_ptrs, b_pre, rank, n_ranks, windowed, deltas, lengths
+            ctx,
+            all_ptrs,
+            b_pre,
+            rank,
+            n_ranks,
+            windowed,
+            deltas,
+            lengths,
+            deferred,
         )
         qwen4_exp_sp_allgather(ctx, rank, n_ranks, p_x, p_slice, tokens, hidden)
         _gdn_enqueue[kernel_b, kernel_b_p](
-            ctx, all_ptrs, b_moe, rank, n_ranks, windowed, deltas, lengths
+            ctx,
+            all_ptrs,
+            b_moe,
+            rank,
+            n_ranks,
+            windowed,
+            deltas,
+            lengths,
+            deferred,
         )
         qwen4_exp_sp_reduce_scatter(
             ctx,
@@ -3260,7 +3437,15 @@ def _gdn_layer_launch[
             hidden,
         )
         _gdn_enqueue[kernel_c, kernel_c_p](
-            ctx, all_ptrs, c_sp, rank, n_ranks, windowed, deltas, lengths
+            ctx,
+            all_ptrs,
+            c_sp,
+            rank,
+            n_ranks,
+            windowed,
+            deltas,
+            lengths,
+            deferred,
         )
         if sp_last:
             # The head reads only row T-1, which the last rank owns: each rank
@@ -3285,7 +3470,15 @@ def _gdn_layer_launch[
         _ = arena^
         return
     _gdn_enqueue[kernel_a, kernel_a_p](
-        ctx, all_ptrs, ints_a, rank, n_ranks, windowed, deltas, lengths
+        ctx,
+        all_ptrs,
+        ints_a,
+        rank,
+        n_ranks,
+        windowed,
+        deltas,
+        lengths,
+        deferred,
     )
     qwen4_exp_allreduce_2stage[_AR_DTYPE](
         ctx,
@@ -3299,7 +3492,15 @@ def _gdn_layer_launch[
         ar_balance,
     )
     _gdn_enqueue[kernel_b, kernel_b_p](
-        ctx, all_ptrs, ints_b, rank, n_ranks, windowed, deltas, lengths
+        ctx,
+        all_ptrs,
+        ints_b,
+        rank,
+        n_ranks,
+        windowed,
+        deltas,
+        lengths,
+        deferred,
     )
     comptime if ar_stage != 2:
         qwen4_exp_allreduce_2stage[_AR_DTYPE](
@@ -3314,7 +3515,15 @@ def _gdn_layer_launch[
             ar_balance,
         )
     _gdn_enqueue[kernel_c, kernel_c_p](
-        ctx, all_ptrs, ints, rank, n_ranks, windowed, deltas, lengths
+        ctx,
+        all_ptrs,
+        ints,
+        rank,
+        n_ranks,
+        windowed,
+        deltas,
+        lengths,
+        deferred,
     )
     _ = arena^
 
@@ -3387,6 +3596,7 @@ struct Qwen4ExpGdnLayer:
         map_slice: Int = 0,
         sp_last: Int = 0,
         sp_hc: Int = 0,
+        kv_deferred: Int = 0,
     ](
         out_hs: Some[Output & Tensor],
         hs: Some[Input & Tensor],
@@ -3563,6 +3773,12 @@ struct Qwen4ExpGdnLayer:
             "qwen4_exp.gdn_layer: w_fmt bit 2 needs shared_dim_param"
         )
         comptime dense_mx = (w_fmt & WF_DENSE_MX8) != 0
+        comptime assert (
+            kv_deferred == 0 or dense_mx
+        ), "qwen4_exp.gdn_layer: kv_deferred needs the MXFP8 dense weights"
+        comptime assert (
+            kv_deferred == 0 or map_slice == 0
+        ), "qwen4_exp.gdn_layer: kv_deferred and map_slice are exclusive"
         comptime shared_mx8 = (w_fmt & WF_SHARED_MX8) != 0
         comptime expert_bytes = 1 if (w_fmt & WF_EXPERT_MX4) != 0 else 2
         comptime w_e = FFN_W_MXFP4 if (
@@ -3836,6 +4052,7 @@ struct Qwen4ExpGdnLayer:
             lwf=w_fmt & (WF_DENSE_MX8 | WF_SHARED_MX8),
             sp_last=sp_last != 0,
             sp_hc=sp_hc != 0,
+            state_deferred=kv_deferred != 0,
         ](
             ctx,
             StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], _NPTR](
@@ -3888,4 +4105,12 @@ struct Qwen4ExpGdnLayer:
             batch,
             hca_flags,
             pool_window,
+            deferred_units(
+                Int(conv_pool.shape()[0].value())
+                * Int(conv_pool.shape()[1].value())
+                * Int(conv_pool.shape()[2].value())
+            ),
+            deferred_units(
+                Int(recurrent_pool.shape()[0].value()) * nv * kd * vd
+            ),
         )

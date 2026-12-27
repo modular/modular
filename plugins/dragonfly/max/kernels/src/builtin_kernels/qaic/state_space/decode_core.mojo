@@ -49,6 +49,7 @@ from ..glm53.layer_trace import (
     glm53_stamp_open,
 )
 from .conv1d import _conv1d_seq_edges
+from .deferred_state import NoRegionMap, StateMap, state_at
 from .hvx import COMPUTE_THREADS, DMA_THREAD, F32_LANES, splat_f32
 from .recurrence import _SCALARS, _recurrence_prep, _recurrence_tile
 
@@ -612,7 +613,7 @@ def _stage_conv[
 
 @always_inline
 def _submit_owned_qk_windows[
-    KD: Int
+    MapT: StateMap, //, KD: Int, deferred: Bool = False
 ](
     qkwin: Pointer[Float32, MutUnsafeUntrackedOrigin],
     p0: Int,
@@ -628,6 +629,7 @@ def _submit_owned_qk_windows[
     conv_pool: Pointer[Float32, MutUnsafeAnyOrigin],
     conv_rows: Pointer[UInt32, MutUnsafeAnyOrigin],
     tid: UInt32,
+    mut conv_map: MapT,
 ):
     """Submits the stores of the key heads' new windows in `qkwin` (pairs
     `[p0, p1)`) for the pairs this core owns (work range `[own_lo, own_hi)`)."""
@@ -650,7 +652,13 @@ def _submit_owned_qk_windows[
                 ),
                 KD * _WINDOW * _F32_BYTES,
                 _bytes(
-                    conv_pool.unsafe_offset((slot * conv_stride + c) * _WINDOW)
+                    state_at[deferred](
+                        conv_pool,
+                        conv_map,
+                        slot,
+                        conv_stride * _WINDOW,
+                        c * _WINDOW,
+                    )
                 ),
             )
 
@@ -666,6 +674,7 @@ def _submit_owned_qk_windows[
 ):
     """The owned key-head window stores of a unit plan: a pair belongs to the
     core holding the key head's first value head."""
+    var no_map = NoRegionMap()
     _submit_owned_qk_windows[KD](
         plan.qkwin,
         plan.p0,
@@ -681,6 +690,7 @@ def _submit_owned_qk_windows[
         conv_pool,
         conv_rows,
         tid,
+        no_map,
     )
 
 
@@ -1407,6 +1417,7 @@ def _stage_store_windows_cols[
     var tid = UInt32(npu_thread_idx())
     if tid != DMA_THREAD or plan.items() == 0:
         return
+    var no_map = NoRegionMap()
     _submit_owned_qk_windows[KD](
         plan.qkwin,
         plan.p0,
@@ -1422,6 +1433,7 @@ def _stage_store_windows_cols[
         conv_pool,
         conv_rows,
         tid,
+        no_map,
     )
     _ = hexagon_dm_wait()
 

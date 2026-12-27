@@ -38,8 +38,8 @@ from qaic_max.target import (
 from ..attention.msa_prefill import (
     QSA_DENSE_PAGE,
     _MSA_SORT_MAX_POS,
-    _msa_selected_entry,
-    qsa_msa_dense_entry,
+    _msa_selected_body,
+    _qsa_msa_dense_body,
 )
 from ..attention._mha_per_tile_split_barrier import FA_THREAD_MASK_SB
 from ..attention.qsa.block_score import (
@@ -47,8 +47,17 @@ from ..attention.qsa.block_score import (
     qsa_block_score_decode_hvx,
     qsa_block_score_pool_npu_hmx,
 )
-from ..attention.qsa.compress_keys import qsa_compress_keys_pool_npu
+from ..attention.qsa.compress_keys import (
+    qsa_compress_keys_pool_npu,
+    qsa_compress_map_granules,
+)
+from ..kv_cache.deferred import KV_MAP_GRANULE_BUDGET
 from .._device import DRAGONFLY
+from ..state_space.deferred_state import (
+    deferred_pool,
+    deferred_pool_bytes,
+    deferred_units,
+)
 from ..glm53.layer_common import (
     F16Ptr,
     I32Ptr,
@@ -151,6 +160,7 @@ from .hc_site import (
 from .launch_slice import (
     QWEN4_EXP_PACK_LAYERS,
     enqueue_layer_extents,
+    flush_map_window,
     page_window,
     prefix_window_len,
     row_prefix_rows,
@@ -207,6 +217,8 @@ from .qsa_prefill import (
     qsa_score_select_prefill_stream_body,
 )
 from .qsa_attn_decode import (
+    QSA_KV_MAP_BUDGET,
+    QSA_KV_MAP_GRANULES,
     qsa_attn_decode_merge_gate_stage,
     qsa_attn_decode_partial_stage,
     qsa_attn_partial_row_floats,
@@ -234,6 +246,7 @@ from .qsa_stages import (
     qsa_rope_store_stage,
     qsa_store_index_key_i8_stage,
     qsa_store_index_key_stage,
+    QSA_STORE_MAP_GRANULES,
 )
 from ..glm53.indexer import I8Ptr
 
@@ -242,9 +255,10 @@ comptime _NPTR: Int = 44
 """Pointer arguments of the layer kernels, in signature order. The 43rd is
 `rope_base` and the 44th the int8 index cache's scales (`idx_scales`; a
 scratch element with an fp16 cache)."""
-comptime _NINT: Int = 25
-"""Ints of every kernel: the last four are the windowed views' pointer biases
-(`kv_bias`, `idx_bias`, `scales_bias`, `pool_bias`), after `pool_stride`."""
+comptime _NINT: Int = 29
+"""Ints of every kernel. After `pool_stride` come the windowed views' biases,
+then the deferred pools' counts `kv_elems`, `idx_bytes`, `scales_elems`,
+`pool_elems` in 64-element (`idx_bytes`: 64-byte) units, read when deferred."""
 comptime _FLAG_I: Int = 19
 """The `hca_flags` / prefill knob word among the ints."""
 comptime _FREQS_PTR: Int = 12
@@ -662,6 +676,10 @@ struct QsaArgs:
     var signals: Int
     var idx_i8: Int
     """1 when `idx_blocks` holds int8 codes and `idx_scales` their scales."""
+    var kv_elems: Int
+    var idx_bytes: Int
+    var scales_elems: Int
+    var pool_elems: Int
 
     def __init__(
         out self,
@@ -738,6 +756,10 @@ struct QsaArgs:
         idx_bias: Int = 0,
         scales_bias: Int = 0,
         pool_bias: Int = 0,
+        kv_elems: Int = 0,
+        idx_bytes: Int = 0,
+        scales_elems: Int = 0,
+        pool_elems: Int = 0,
     ):
         self.out_hs = Int(out_hs)
         self.hs = Int(hs)
@@ -808,11 +830,19 @@ struct QsaArgs:
         self.tcm = Int(tcm)
         self.signals = Int(signals)
         self.idx_i8 = idx_i8
+        self.kv_elems = kv_elems
+        self.idx_bytes = idx_bytes
+        self.scales_elems = scales_elems
+        self.pool_elems = pool_elems
 
 
 @inline(.never)
 def _attention_stage[
-    num_cores: Int, n_q: Int, head_dim: Int, KV_I8: Bool = False
+    num_cores: Int,
+    n_q: Int,
+    head_dim: Int,
+    KV_I8: Bool = False,
+    kv_deferred: Bool = False,
 ](
     q: F16Ptr,
     kv_blocks: F16Ptr,
@@ -835,13 +865,17 @@ def _attention_stage[
     gate_fused: Bool = False,
     gate_proj: F16Ptr = F16Ptr.unsafe_dangling(),
     pf3l: Bool = False,
+    kv_elems: Int = 0,
 ):
     """`attention.qsa.ragged.paged`'s body: a prefill launch's item partition.
     With `KV_I8` the cache is int8 codes with their fp16 scales in the row.
+    With `kv_deferred`, `kv_blocks` is the pool's handle (`kv_elems` 64-element
+    units).
     """
     comptime assert (
         not KV_I8 or head_dim % 128 == 0
     ), "int8 KV needs head_dim % 128"
+    comptime assert not (kv_deferred and KV_I8), "deferred KV is fp16 only"
     if not participates[Int(FA_THREAD_MASK_SB)](UInt32(npu_thread_idx())):
         return
     debug_assert(
@@ -858,6 +892,12 @@ def _attention_stage[
     comptime kv_dtype = DType.int8 if KV_I8 else DType.float16
     var kv_p = ImmPointer[Scalar[kv_dtype], ImmUnsafeUntrackedOrigin](
         unsafe_from_address=Int(kv_blocks)
+    )
+    var kv_buf = deferred_pool[kv_dtype](
+        Pointer[Scalar[kv_dtype], MutUnsafeAnyOrigin](
+            unsafe_from_address=Int(kv_blocks)
+        ),
+        kv_elems if kv_deferred else 0,
     )
     var out_p = MutPointer[Float16, MutUnsafeUntrackedOrigin](
         unsafe_from_address=Int(output)
@@ -882,7 +922,7 @@ def _attention_stage[
             unsafe_from_address=Int(sel_bits)
         )
         if pf3l:
-            qsa_msa_dense_entry[
+            _qsa_msa_dense_body[
                 num_cores,
                 n_q,
                 1,
@@ -891,6 +931,8 @@ def _attention_stage[
                 True,
                 True,
                 kv_dtype=kv_dtype,
+                deferred_kv=kv_deferred,
+                kv_map_budget_bytes=QSA_KV_MAP_BUDGET,
             ](
                 q_p,
                 kv_p,
@@ -908,10 +950,11 @@ def _attention_stage[
                 ImmPointer[Float16, ImmUnsafeUntrackedOrigin](
                     unsafe_from_address=Int(gate_proj)
                 ),
+                kv_deferred=kv_buf,
             )
             return
         if gate_fused:
-            qsa_msa_dense_entry[
+            _qsa_msa_dense_body[
                 num_cores,
                 n_q,
                 1,
@@ -920,6 +963,8 @@ def _attention_stage[
                 True,
                 True,
                 kv_dtype=kv_dtype,
+                deferred_kv=kv_deferred,
+                kv_map_budget_bytes=QSA_KV_MAP_BUDGET,
             ](
                 q_p,
                 kv_p,
@@ -937,9 +982,10 @@ def _attention_stage[
                 ImmPointer[Float16, ImmUnsafeUntrackedOrigin](
                     unsafe_from_address=Int(gate_proj)
                 ),
+                kv_deferred=kv_buf,
             )
         else:
-            qsa_msa_dense_entry[
+            _qsa_msa_dense_body[
                 num_cores,
                 n_q,
                 1,
@@ -947,6 +993,8 @@ def _attention_stage[
                 QSA_V3_PAGES,
                 True,
                 kv_dtype=kv_dtype,
+                deferred_kv=kv_deferred,
+                kv_map_budget_bytes=QSA_KV_MAP_BUDGET,
             ](
                 q_p,
                 kv_p,
@@ -961,10 +1009,11 @@ def _attention_stage[
                 UInt32(layer_idx),
                 batch,
                 scale,
+                kv_deferred=kv_buf,
             )
         return
     if pf2:
-        _msa_selected_entry[
+        _msa_selected_body[
             num_cores,
             n_q,
             1,
@@ -975,6 +1024,8 @@ def _attention_stage[
             sort_selection=True,
             key_tile=QSA_PF2_KEY_TILE,
             kv_dtype=kv_dtype,
+            deferred_kv=kv_deferred,
+            kv_map_budget_bytes=QSA_KV_MAP_BUDGET,
         ](
             q_p,
             kv_p,
@@ -991,9 +1042,10 @@ def _attention_stage[
             scale,
             _WIDTH,
             page_size,
+            kv_buf,
         )
         return
-    _msa_selected_entry[
+    _msa_selected_body[
         num_cores,
         n_q,
         1,
@@ -1003,6 +1055,8 @@ def _attention_stage[
         0,
         sort_selection=QSA_PREFILL_SORT_SELECTION,
         kv_dtype=kv_dtype,
+        deferred_kv=kv_deferred,
+        kv_map_budget_bytes=QSA_KV_MAP_BUDGET,
     ](
         q_p,
         kv_p,
@@ -1019,6 +1073,7 @@ def _attention_stage[
         scale,
         _WIDTH,
         page_size,
+        kv_buf,
     )
 
 
@@ -1178,6 +1233,7 @@ def _qsa_mixer[
     dense_mx: Bool = False,
     KV_I8: Bool = False,
     wide: Bool = False,
+    kv_deferred: Bool = False,
 ](
     a: QsaArgs,
     r: QsaRegions,
@@ -1199,6 +1255,18 @@ def _qsa_mixer[
     comptime Q = n_q * head_dim
     comptime QG = 2 * Q
     comptime IDX_ROW = (idx_heads + 1) * idx_dim
+    # Global barriers separate the stages, and each releases its maps before
+    # it ends, so one core holds at most the largest stage's granules.
+    comptime assert not kv_deferred or (
+        max(
+            QSA_KV_MAP_GRANULES,
+            max(
+                qsa_compress_map_granules[POOL_DEFERRED=True](),
+                QSA_STORE_MAP_GRANULES,
+            ),
+        )
+        <= KV_MAP_GRANULE_BUDGET
+    ), "QSA layer: a stage exceeds the core's granule budget"
     var rows = a.tokens
     var ncols = a.max_blocks + _SPARE_BLOCKS
     var arena = _u8(a.arena)
@@ -1389,6 +1457,7 @@ def _qsa_mixer[
                 idx_dim,
                 idx_rotary,
                 norm_eps,
+                kv_deferred,
             ](
                 qg,
                 kp,
@@ -1415,6 +1484,8 @@ def _qsa_mixer[
                 _i32(a.rope_base),
                 _f16(a.idx_scales),
                 a.idx_i8 != 0,
+                a.idx_bytes,
+                a.scales_elems,
             )
         glm53_stamp(ST_QL_INDEX_ROPE_STORE)
     else:
@@ -1452,7 +1523,7 @@ def _qsa_mixer[
             core_barrier()
             glm53_stamp(ST_QL_INDEX_ROPE)
             qsa_index_rope_store_stage[
-                num_cores, idx_heads, idx_dim, idx_rotary
+                num_cores, idx_heads, idx_dim, idx_rotary, kv_deferred
             ](
                 idx_q,
                 idx_roped,
@@ -1467,6 +1538,8 @@ def _qsa_mixer[
                 a.layer_idx,
                 _f16(a.idx_scales),
                 a.idx_i8 != 0,
+                a.idx_bytes,
+                a.scales_elems,
             )
         else:
             qsa_index_rope_stage[num_cores, idx_heads, idx_dim, idx_rotary](
@@ -1483,7 +1556,7 @@ def _qsa_mixer[
             # Indexer: the raw-key store, then compression and score.
             core_barrier()
             if a.idx_i8 != 0:
-                qsa_store_index_key_i8_stage[num_cores, idx_dim](
+                qsa_store_index_key_i8_stage[num_cores, idx_dim, kv_deferred](
                     idx_qk,
                     idx_heads * idx_dim,
                     IDX_ROW,
@@ -1498,9 +1571,11 @@ def _qsa_mixer[
                     a.idx_lut_stride,
                     a.idx_layers,
                     a.layer_idx,
+                    a.idx_bytes,
+                    a.scales_elems,
                 )
             else:
-                qsa_store_index_key_stage[num_cores, idx_dim](
+                qsa_store_index_key_stage[num_cores, idx_dim, kv_deferred](
                     idx_qk,
                     idx_heads * idx_dim,
                     IDX_ROW,
@@ -1514,6 +1589,7 @@ def _qsa_mixer[
                     a.idx_lut_stride,
                     a.idx_layers,
                     a.layer_idx,
+                    a.idx_bytes,
                 )
         glm53_stamp(ST_QL_INDEX_ROPE_STORE)
     global_barrier[num_cores]()
@@ -1522,35 +1598,111 @@ def _qsa_mixer[
         _pf_stamp(pf_stamp, _PF_W_IDXK)
     # Only the blocks this forward completes are compressed (from
     # `cache_lengths // ratio`); the pool row holds the earlier ones.
-    qsa_compress_keys_pool_npu[
-        DType.float16,
-        DType.float16,
-        idx_dim,
-        idx_rotary,
-        ratio,
-        num_cores,
-        True,
-    ](
-        _f16(a.pooled_keys),
-        _u32(a.pool_rows),
-        _f16(a.idx_k_norm),
-        _f16(a.idx_rotary),
-        _i32(a.key_counts),
-        _u32(a.idx_cache_lengths),
-        _f16(a.idx_blocks),
-        _u32(a.idx_lut),
-        a.batch,
-        a.max_blocks,
-        a.pool_stride,
-        a.idx_page_size,
-        a.idx_lut_stride,
-        a.idx_layers,
-        a.layer_idx,
-        idx_eps,
-        _i32(a.rope_base),
-        _f16(a.idx_scales),
-        a.idx_i8 != 0,
-    )
+    comptime if kv_deferred:
+        if a.idx_i8 != 0:
+            qsa_compress_keys_pool_npu[
+                DType.float16,
+                DType.float16,
+                idx_dim,
+                idx_rotary,
+                ratio,
+                num_cores,
+                True,
+                True,
+                DType.int8,
+                POOL_DEFERRED=True,
+            ](
+                _f16(a.pooled_keys),
+                _u32(a.pool_rows),
+                _f16(a.idx_k_norm),
+                _f16(a.idx_rotary),
+                _i32(a.key_counts),
+                _u32(a.idx_cache_lengths),
+                deferred_pool[DType.int8](_i8(a.idx_blocks), a.idx_bytes),
+                _u32(a.idx_lut),
+                a.batch,
+                a.max_blocks,
+                a.pool_stride,
+                a.idx_page_size,
+                a.idx_lut_stride,
+                a.idx_layers,
+                a.layer_idx,
+                idx_eps,
+                _i32(a.rope_base),
+                deferred_pool[DType.float16](
+                    _f16(a.idx_scales), a.scales_elems
+                ),
+                True,
+                a.pool_elems,
+            )
+        else:
+            qsa_compress_keys_pool_npu[
+                DType.float16,
+                DType.float16,
+                idx_dim,
+                idx_rotary,
+                ratio,
+                num_cores,
+                True,
+                True,
+                DType.float16,
+                POOL_DEFERRED=True,
+            ](
+                _f16(a.pooled_keys),
+                _u32(a.pool_rows),
+                _f16(a.idx_k_norm),
+                _f16(a.idx_rotary),
+                _i32(a.key_counts),
+                _u32(a.idx_cache_lengths),
+                deferred_pool_bytes[DType.float16](
+                    _f16(a.idx_blocks), a.idx_bytes
+                ),
+                _u32(a.idx_lut),
+                a.batch,
+                a.max_blocks,
+                a.pool_stride,
+                a.idx_page_size,
+                a.idx_lut_stride,
+                a.idx_layers,
+                a.layer_idx,
+                idx_eps,
+                _i32(a.rope_base),
+                deferred_pool[DType.float16](
+                    _f16(a.idx_scales), a.scales_elems
+                ),
+                False,
+                a.pool_elems,
+            )
+    else:
+        qsa_compress_keys_pool_npu[
+            DType.float16,
+            DType.float16,
+            idx_dim,
+            idx_rotary,
+            ratio,
+            num_cores,
+            True,
+        ](
+            _f16(a.pooled_keys),
+            _u32(a.pool_rows),
+            _f16(a.idx_k_norm),
+            _f16(a.idx_rotary),
+            _i32(a.key_counts),
+            _u32(a.idx_cache_lengths),
+            _f16(a.idx_blocks),
+            _u32(a.idx_lut),
+            a.batch,
+            a.max_blocks,
+            a.pool_stride,
+            a.idx_page_size,
+            a.idx_lut_stride,
+            a.idx_layers,
+            a.layer_idx,
+            idx_eps,
+            _i32(a.rope_base),
+            _f16(a.idx_scales),
+            a.idx_i8 != 0,
+        )
     glm53_stamp(ST_QL_COMPRESS_KEYS)
     global_barrier[num_cores]()
     glm53_stamp(ST_QL_BAR_COMPRESS)
@@ -1560,12 +1712,17 @@ def _qsa_mixer[
     comptime if PREFILL:
         run_v3 = pf3
     if run_v3:
-        # The bitmap overlays the `selection` region (rows x 64 or 256 words
+        # The bitmap overlays the `selection` region (rows x 64 or 1024 words
         # fit the 2051-word rows); no score matrix and no ranked selection.
         comptime if PREFILL:
             if pf3l:
                 qsa_score_select_prefill_stream_body[
-                    idx_heads, idx_dim, ratio, num_cores, QSA_V3_LONG_PAGES
+                    idx_heads,
+                    idx_dim,
+                    ratio,
+                    num_cores,
+                    QSA_V3_LONG_PAGES,
+                    DEFERRED=kv_deferred,
                 ](
                     region[UInt32](arena, r.selection),
                     idx_roped,
@@ -1578,10 +1735,16 @@ def _qsa_mixer[
                     a.max_blocks,
                     a.pool_stride,
                     Float32(1) / score_scale,
+                    a.pool_elems,
                 )
             else:
                 qsa_score_select_prefill_body[
-                    idx_heads, idx_dim, ratio, num_cores, QSA_V3_PAGES
+                    idx_heads,
+                    idx_dim,
+                    ratio,
+                    num_cores,
+                    QSA_V3_PAGES,
+                    DEFERRED=kv_deferred,
                 ](
                     region[UInt32](arena, r.selection),
                     idx_roped,
@@ -1594,6 +1757,7 @@ def _qsa_mixer[
                     a.max_blocks,
                     a.pool_stride,
                     Float32(1) / score_scale,
+                    a.pool_elems,
                 )
         glm53_stamp(ST_QL_BLOCK_SCORE)
         global_barrier[num_cores]()
@@ -1603,27 +1767,8 @@ def _qsa_mixer[
     else:
         # Decode has one query tile per sequence: its key tiles go over the cores.
         comptime if not PREFILL:
-            qsa_block_score_decode_hvx[idx_heads, idx_dim, ratio, num_cores](
-                scores,
-                idx_roped,
-                _f16(a.pooled_keys),
-                _u32(a.pool_rows),
-                _i32(a.positions),
-                _u32(a.row_offsets),
-                ncols,
-                a.batch,
-                a.max_blocks,
-                a.pool_stride,
-                Float32(1) / score_scale,
-            )
-        else:
-            qsa_block_score_pool_npu_hmx[
-                idx_heads,
-                idx_dim,
-                ratio,
-                QSA_SCORE_HMX_KEY_TILE,
-                num_cores,
-                SPLIT_KEYS=False,
+            qsa_block_score_decode_hvx[
+                idx_heads, idx_dim, ratio, num_cores, kv_deferred
             ](
                 scores,
                 idx_roped,
@@ -1636,6 +1781,30 @@ def _qsa_mixer[
                 a.max_blocks,
                 a.pool_stride,
                 Float32(1) / score_scale,
+                a.pool_elems,
+            )
+        else:
+            qsa_block_score_pool_npu_hmx[
+                idx_heads,
+                idx_dim,
+                ratio,
+                QSA_SCORE_HMX_KEY_TILE,
+                num_cores,
+                SPLIT_KEYS=False,
+                DEFERRED=kv_deferred,
+            ](
+                scores,
+                idx_roped,
+                _f16(a.pooled_keys),
+                _u32(a.pool_rows),
+                _i32(a.positions),
+                _u32(a.row_offsets),
+                ncols,
+                a.batch,
+                a.max_blocks,
+                a.pool_stride,
+                Float32(1) / score_scale,
+                a.pool_elems,
             )
         glm53_stamp(ST_QL_BLOCK_SCORE)
         global_barrier[num_cores]()
@@ -1668,32 +1837,56 @@ def _qsa_mixer[
         return
     # Rotate q and k, store k and v, then the selected attention.
     comptime if PREFILL:
-        rope_split_store_paged_ragged_rows_device[
-            num_cores=num_cores,
-            interleaved=False,
-            mx_block=mxint8_block[head_dim]() if KV_I8 else 0,
-        ](
-            qkv_k,
-            _f16(a.freqs),
-            q_roped,
-            _u32(a.row_offsets),
-            _u32(a.cache_lengths),
-            _f16(a.kv_blocks),
-            _u32(a.kv_lut),
-            rows,
-            a.batch,
-            Q,
-            (n_q + 2) * head_dim,
-            head_dim,
-            1,
-            a.num_layers,
-            a.page_size,
-            a.lut_stride,
-            a.layer_idx,
-            _i32(a.rope_base),
-        )
+        comptime if kv_deferred:
+            rope_split_store_paged_ragged_rows_device[
+                num_cores=num_cores, interleaved=False, deferred_kv=True
+            ](
+                qkv_k,
+                _f16(a.freqs),
+                q_roped,
+                _u32(a.row_offsets),
+                _u32(a.cache_lengths),
+                deferred_pool[DType.float16](_f16(a.kv_blocks), a.kv_elems),
+                _u32(a.kv_lut),
+                rows,
+                a.batch,
+                Q,
+                (n_q + 2) * head_dim,
+                head_dim,
+                1,
+                a.num_layers,
+                a.page_size,
+                a.lut_stride,
+                a.layer_idx,
+                _i32(a.rope_base),
+            )
+        else:
+            rope_split_store_paged_ragged_rows_device[
+                num_cores=num_cores,
+                interleaved=False,
+                mx_block=mxint8_block[head_dim]() if KV_I8 else 0,
+            ](
+                qkv_k,
+                _f16(a.freqs),
+                q_roped,
+                _u32(a.row_offsets),
+                _u32(a.cache_lengths),
+                _f16(a.kv_blocks),
+                _u32(a.kv_lut),
+                rows,
+                a.batch,
+                Q,
+                (n_q + 2) * head_dim,
+                head_dim,
+                1,
+                a.num_layers,
+                a.page_size,
+                a.lut_stride,
+                a.layer_idx,
+                _i32(a.rope_base),
+            )
     else:
-        qsa_rope_store_stage[num_cores, n_q, head_dim, KV_I8](
+        qsa_rope_store_stage[num_cores, n_q, head_dim, KV_I8, kv_deferred](
             qkv_k,
             _f16(a.freqs),
             q_roped,
@@ -1708,6 +1901,7 @@ def _qsa_mixer[
             a.lut_stride,
             a.layer_idx,
             _i32(a.rope_base),
+            a.kv_elems,
         )
     glm53_stamp(ST_QL_ROPE_STORE)
     global_barrier[num_cores]()
@@ -1725,7 +1919,9 @@ def _qsa_mixer[
     var hvx_attn = False
     comptime if not PREFILL:
         hvx_attn = True
-        qsa_attn_decode_partial_stage[num_cores, n_q, head_dim, _WIDTH, KV_I8](
+        qsa_attn_decode_partial_stage[
+            num_cores, n_q, head_dim, _WIDTH, KV_I8, kv_deferred
+        ](
             q_roped,
             _f16(a.kv_blocks),
             region[Float32](arena, r.partials),
@@ -1739,13 +1935,14 @@ def _qsa_mixer[
             Int(a.layer_idx),
             scale,
             a.page_size,
+            a.kv_elems,
         )
         global_barrier[num_cores]()
         qsa_attn_decode_merge_gate_stage[num_cores, n_q, head_dim](
             region[Float32](arena, r.partials), qg, gated, rows
         )
     else:
-        _attention_stage[num_cores, n_q, head_dim, KV_I8](
+        _attention_stage[num_cores, n_q, head_dim, KV_I8, kv_deferred](
             q_roped,
             _f16(a.kv_blocks),
             attn_dst,
@@ -1767,6 +1964,7 @@ def _qsa_mixer[
             run_gate_fused,
             qg,
             pf3l,
+            a.kv_elems,
         )
     glm53_stamp(ST_QL_ATTENTION)
     comptime if PREFILL:
@@ -1901,6 +2099,7 @@ def _decode_body[
     hc_once: Bool = False,
     KV_I8: Bool = False,
     wide: Bool = False,
+    kv_deferred: Bool = False,
 ](a: QsaArgs, first: Bool, last: Bool, part: Int, row0: Int):
     """The decode body for one row group (`tokens == batch`); `lwf` is the
     `w_fmt` slice (see the GDN kernel). `part` masks `_P_A`, `_P_MIX` and
@@ -2004,6 +2203,7 @@ def _decode_body[
             dense_mx,
             KV_I8,
             wide and dense_mx,
+            kv_deferred,
         ](
             a,
             sc.r,
@@ -2203,6 +2403,7 @@ def _prefill_a_body[
     ar_stage: Int,
     lwf: Int = 0,
     KV_I8: Bool = False,
+    kv_deferred: Bool = False,
 ](a: QsaArgs):
     """The prefill read half: site A read through `o_proj`; `attn_out` is this
     rank's partial. `lwf` bit 0 (`WF_DENSE_MX8`): the site read and the five
@@ -2296,6 +2497,7 @@ def _prefill_a_body[
         _dbg_stage[ar_stage],
         dense_mx,
         KV_I8,
+        kv_deferred=kv_deferred,
     ](
         a,
         sc.r,
@@ -2582,13 +2784,17 @@ def _qsa_layer_body[
     lwf: Int = 0,
     KV_I8: Bool = False,
     wide: Bool = False,
+    kv_deferred: Bool = False,
 ](var a: QsaArgs):
     """Picks the phase's body at compile time, so each kernel instance holds
-    only its own stages (and its own `_msa_selected_entry` specialisation).
+    only its own stages (and its own `_msa_selected_body` specialisation).
     `moe_impl` only applies to the decode body (prefill is untouched)."""
     comptime assert not wide or (
         (lwf & WF_DENSE_MX8) != 0 and PHASE == PHASE_DECODE
     ), "wide needs WF_DENSE_MX8 in lwf and the decode phase"
+    comptime assert (
+        not kv_deferred or PHASE == PHASE_DECODE or PHASE == PHASE_PREFILL_A
+    ), "deferred KV is read by the decode and prefill-A bodies only"
     comptime if PHASE == PHASE_DECODE:
         # Row groups reuse the arena: `a` advances past each group and, from
         # the second, `row_offsets` is the arena's identity table. With
@@ -2699,6 +2905,7 @@ def _qsa_layer_body[
                 hc_once,
                 KV_I8,
                 wide,
+                kv_deferred,
             ](a, first, last, part, g * MR if part == _P_MIX else 0)
             comptime if hc_once:
                 if part == _P_MIX and g + 1 < groups:
@@ -2734,6 +2941,7 @@ def _qsa_layer_body[
             ar_stage,
             lwf,
             KV_I8,
+            kv_deferred,
         ](a)
     elif PHASE == PHASE_PREFILL_B:
         _prefill_b_body[
@@ -2779,6 +2987,7 @@ def qwen4_exp_qsa_layer_kernel[
     IDX_I8: Bool = False,
     KV_I8: Bool = False,
     wide: Bool = False,
+    KV_DEFERRED: Bool = False,
 ](
     out_hs: F16Ptr,
     hs: F16Ptr,
@@ -2849,13 +3058,17 @@ def qwen4_exp_qsa_layer_kernel[
     idx_bias: Int,
     scales_bias: Int,
     pool_bias: Int,
+    kv_elems: Int,
+    idx_bytes: Int,
+    scales_elems: Int,
+    pool_elems: Int,
     data: U8Ptr,
     tcm: U8Ptr,
     signals: U32Ptr,
 ):
-    """The entry of every phase (`PHASE`); see the module docstring.
-    `IDX_I8` marks an int8 index cache (`idx_blocks` codes, `idx_scales`),
-    `KV_I8` an int8 main cache (`kv_blocks` rows of codes then fp16 scales)."""
+    """The entry of every phase (`PHASE`), see the module docstring. `IDX_I8`
+    and `KV_I8` mark int8 index and main caches; `KV_DEFERRED` passes the KV
+    pool as a handle of `kv_elems` 64-element units."""
     comptime assert not wide or (
         (lwf & WF_DENSE_MX8) != 0 and PHASE == PHASE_DECODE
     ), "wide needs WF_DENSE_MX8 in lwf and the decode phase"
@@ -2881,6 +3094,7 @@ def qwen4_exp_qsa_layer_kernel[
         lwf,
         KV_I8,
         wide,
+        KV_DEFERRED,
     ](
         QsaArgs(
             out_hs,
@@ -2956,6 +3170,10 @@ def qwen4_exp_qsa_layer_kernel[
             idx_bias,
             scales_bias,
             pool_bias,
+            kv_elems,
+            idx_bytes,
+            scales_elems,
+            pool_elems,
         )
     )
 
@@ -2984,6 +3202,7 @@ def qwen4_exp_qsa_layer_kernel_packed[
     IDX_I8: Bool = False,
     KV_I8: Bool = False,
     wide: Bool = False,
+    KV_DEFERRED: Bool = False,
 ](
     out_hs: F16Ptr,
     hs: F16Ptr,
@@ -3054,6 +3273,10 @@ def qwen4_exp_qsa_layer_kernel_packed[
     idx_bias: Int,
     scales_bias: Int,
     pool_bias: Int,
+    kv_elems: Int,
+    idx_bytes: Int,
+    scales_elems: Int,
+    pool_elems: Int,
     fix: U32Ptr,
     data: U8Ptr,
     tcm: U8Ptr,
@@ -3132,6 +3355,7 @@ def qwen4_exp_qsa_layer_kernel_packed[
         IDX_I8,
         KV_I8,
         wide,
+        KV_DEFERRED,
     ](
         layer_ptr[Float16](raw, fix, 0),
         layer_ptr[Float16](raw, fix, 1),
@@ -3202,6 +3426,10 @@ def qwen4_exp_qsa_layer_kernel_packed[
         idx_bias,
         scales_bias,
         pool_bias,
+        kv_elems,
+        idx_bytes,
+        scales_elems,
+        pool_elems,
         data,
         tcm,
         signals,
@@ -3298,6 +3526,10 @@ def qwen4_exp_qsa_layer_prefill_b_kernel[
     idx_bias: Int,
     scales_bias: Int,
     pool_bias: Int,
+    kv_elems: Int,
+    idx_bytes: Int,
+    scales_elems: Int,
+    pool_elems: Int,
     moe_plan0: Int,
     moe_plan1: Int,
     moe_plan2: Int,
@@ -3396,6 +3628,10 @@ def qwen4_exp_qsa_layer_prefill_b_kernel[
             idx_bias,
             scales_bias,
             pool_bias,
+            kv_elems,
+            idx_bytes,
+            scales_elems,
+            pool_elems,
         ),
         moe_plan0,
         moe_plan1,
@@ -3494,6 +3730,10 @@ def qwen4_exp_qsa_layer_prefill_b_kernel_packed[
     idx_bias: Int,
     scales_bias: Int,
     pool_bias: Int,
+    kv_elems: Int,
+    idx_bytes: Int,
+    scales_elems: Int,
+    pool_elems: Int,
     moe_plan0: Int,
     moe_plan1: Int,
     moe_plan2: Int,
@@ -3639,6 +3879,10 @@ def qwen4_exp_qsa_layer_prefill_b_kernel_packed[
         idx_bias,
         scales_bias,
         pool_bias,
+        kv_elems,
+        idx_bytes,
+        scales_elems,
+        pool_elems,
         moe_plan0,
         moe_plan1,
         moe_plan2,
@@ -3701,13 +3945,22 @@ def _qsa_enqueue[
     windowed: Bool,
     deltas: StaticTuple[UInt64, _NPTR],
     lengths: StaticTuple[UInt64, _NPTR],
+    deferred: StaticTuple[Bool, _NPTR] = StaticTuple[Bool, _NPTR](fill=False),
 ) raises:
-    """One launch: through `enqueue_layer_extents` with the windows, else
-    `enqueue_layer`; `packed_kernel` per `QWEN4_EXP_PACK_LAYERS`."""
+    """One launch: through `enqueue_layer_extents` with the windows (and the
+    deferred slots), else `enqueue_layer`; `packed_kernel` per
+    `QWEN4_EXP_PACK_LAYERS`."""
     comptime if QWEN4_EXP_PACK_LAYERS:
         if windowed:
             enqueue_layer_extents[packed_kernel, packed=True](
-                ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks), deltas, lengths
+                ctx,
+                ptrs,
+                ints,
+                UInt32(rank),
+                UInt32(n_ranks),
+                deltas,
+                lengths,
+                deferred,
             )
         else:
             enqueue_layer[packed_kernel, packed=True](
@@ -3716,7 +3969,14 @@ def _qsa_enqueue[
     else:
         if windowed:
             enqueue_layer_extents[kernel](
-                ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks), deltas, lengths
+                ctx,
+                ptrs,
+                ints,
+                UInt32(rank),
+                UInt32(n_ranks),
+                deltas,
+                lengths,
+                deferred,
             )
         else:
             enqueue_layer[kernel](
@@ -3880,11 +4140,13 @@ def _qsa_decode_launch[
     idx_i8: Bool,
     kv_i8: Bool,
     wide: Bool,
+    kv_deferred: Bool,
 ](
     ctx: DeviceContext,
     mut all_ptrs: StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], _NPTR],
     deltas: StaticTuple[UInt64, _NPTR],
     lengths: StaticTuple[UInt64, _NPTR],
+    deferred: StaticTuple[Bool, _NPTR],
     windowed: Bool,
     hidden: Int,
     hc: Int,
@@ -3910,6 +4172,10 @@ def _qsa_decode_launch[
     idx_bias: Int,
     scales_bias: Int,
     pool_bias: Int,
+    kv_elems: Int,
+    idx_bytes: Int,
+    scales_elems: Int,
+    pool_elems: Int,
 ) raises:
     """The decode launch of `_qsa_layer_launch`: the arena (the row-wide
     layout with `wide`), the ints and the kernel."""
@@ -3952,6 +4218,10 @@ def _qsa_decode_launch[
         idx_bias,
         scales_bias,
         pool_bias,
+        kv_elems,
+        idx_bytes,
+        scales_elems,
+        pool_elems,
     )
     comptime kernel = qwen4_exp_qsa_layer_kernel[
         PHASE_DECODE,
@@ -3976,6 +4246,7 @@ def _qsa_decode_launch[
         idx_i8,
         kv_i8,
         wide,
+        kv_deferred,
     ]
     comptime kernel_p = qwen4_exp_qsa_layer_kernel_packed[
         PHASE_DECODE,
@@ -4000,11 +4271,27 @@ def _qsa_decode_launch[
         idx_i8,
         kv_i8,
         wide,
+        kv_deferred,
     ]
     _qsa_enqueue[kernel, kernel_p](
-        ctx, all_ptrs, ints, rank, n_ranks, windowed, deltas, lengths
+        ctx,
+        all_ptrs,
+        ints,
+        rank,
+        n_ranks,
+        windowed,
+        deltas,
+        lengths,
+        deferred,
     )
     _ = arena^
+
+
+# TODO(HWONB-1659): the stride assumes about 76 executables per step; count
+# executables per step instead before adding launches per layer.
+comptime _MAP_FLUSH_QSA_LAYERS = 4
+"""QSA layers per map-window flush, 3 flushes over a step's 12. A step loads
+about 76 executables of 2 granules; a third of them leaves the kernels 96."""
 
 
 def _qsa_layer_launch[
@@ -4030,6 +4317,7 @@ def _qsa_layer_launch[
     idx_i8: Bool = False,
     map_kv: Int = 0,
     kv_i8: Bool = False,
+    kv_deferred: Bool = False,
 ](
     ctx: DeviceContext,
     ptrs: StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], _NPTR],
@@ -4055,6 +4343,10 @@ def _qsa_layer_launch[
     pool_stride: Int,
     windows: KvWindows,
     launch_keys: Int = 0,
+    kv_elems: Int = 0,
+    idx_bytes: Int = 0,
+    scales_elems: Int = 0,
+    pool_elems: Int = 0,
 ) raises:
     """Allocates the arena, fills its slot and launches: the decode kernel, or
     the prefill kernels with the 2-stage allreduce between them."""
@@ -4103,8 +4395,30 @@ def _qsa_layer_launch[
         if not shrinks:
             deltas = StaticTuple[UInt64, _NPTR](fill=0)
             lengths = StaticTuple[UInt64, _NPTR](fill=0)
+    # A deferred KV maps no window: the kernel maps the blocks it touches.
+    var deferred = StaticTuple[Bool, _NPTR](fill=False)
+    comptime if kv_deferred:
+        # The index cache, its scales and the pooled keys share the slab.
+        deltas[_KV_PTR] = 0
+        lengths[_KV_PTR] = 0
+        deferred[_KV_PTR] = True
+        deltas[_IDX_PTR] = 0
+        lengths[_IDX_PTR] = 0
+        deferred[_IDX_PTR] = True
+        deltas[_SCALES_PTR] = 0
+        lengths[_SCALES_PTR] = 0
+        deferred[_SCALES_PTR] = True
+        deltas[_POOLED_PTR] = 0
+        lengths[_POOLED_PTR] = 0
+        deferred[_POOLED_PTR] = True
+        # Cached executables fill the window until a launch's arguments evict
+        # them, and in-kernel maps never do. AI200 check: AI200 runs the same
+        # flush; the window was measured on AI100 only.
+        if layer_idx % _MAP_FLUSH_QSA_LAYERS == 0:
+            flush_map_window(ctx, ptrs, deferred)
     var windowed = (
-        lengths[_KV_PTR] != 0
+        kv_deferred
+        or lengths[_KV_PTR] != 0
         or lengths[_IDX_PTR] != 0
         or lengths[_SCALES_PTR] != 0
         or lengths[_POOLED_PTR] != 0
@@ -4145,11 +4459,13 @@ def _qsa_layer_launch[
                 idx_i8,
                 kv_i8,
                 hc_once_for[lwf],
+                kv_deferred,
             ](
                 ctx,
                 all_ptrs,
                 deltas,
                 lengths,
+                deferred,
                 windowed,
                 hidden,
                 hc,
@@ -4175,6 +4491,10 @@ def _qsa_layer_launch[
                 idx_bias,
                 scales_bias,
                 pool_bias,
+                kv_elems,
+                idx_bytes,
+                scales_elems,
+                pool_elems,
             )
         else:
             _qsa_decode_launch[
@@ -4198,11 +4518,13 @@ def _qsa_layer_launch[
                 idx_i8,
                 kv_i8,
                 False,
+                kv_deferred,
             ](
                 ctx,
                 all_ptrs,
                 deltas,
                 lengths,
+                deferred,
                 windowed,
                 hidden,
                 hc,
@@ -4228,6 +4550,10 @@ def _qsa_layer_launch[
                 idx_bias,
                 scales_bias,
                 pool_bias,
+                kv_elems,
+                idx_bytes,
+                scales_elems,
+                pool_elems,
             )
         return
     # Power-of-two row classes, as the GDN layer op does: one arena per class
@@ -4332,6 +4658,10 @@ def _qsa_layer_launch[
         idx_bias,
         scales_bias,
         pool_bias,
+        kv_elems,
+        idx_bytes,
+        scales_elems,
+        pool_elems,
     )
     var ints_b = StaticTuple[Int, _NINT + 4](
         hidden,
@@ -4359,6 +4689,10 @@ def _qsa_layer_launch[
         idx_bias,
         scales_bias,
         pool_bias,
+        kv_elems,
+        idx_bytes,
+        scales_elems,
+        pool_elems,
         mega_plan[0],
         mega_plan[1],
         mega_plan[2],
@@ -4386,6 +4720,8 @@ def _qsa_layer_launch[
         lwf,
         idx_i8,
         kv_i8,
+        False,
+        kv_deferred,
     ]
     comptime kernel_b = qwen4_exp_qsa_layer_prefill_b_kernel[
         _LAYER_CORES,
@@ -4447,6 +4783,8 @@ def _qsa_layer_launch[
         lwf,
         idx_i8,
         kv_i8,
+        False,
+        kv_deferred,
     ]
     comptime kernel_b_p = qwen4_exp_qsa_layer_prefill_b_kernel_packed[
         _LAYER_CORES,
@@ -4508,11 +4846,27 @@ def _qsa_layer_launch[
         var p_x = base.unsafe_offset(sa_x).unsafe_bitcast[NoneType]()
         var p_slice = base.unsafe_offset(sc.moe_out).unsafe_bitcast[NoneType]()
         _qsa_enqueue[kernel_a, kernel_a_p](
-            ctx, all_ptrs, a_pre, rank, n_ranks, windowed, deltas, lengths
+            ctx,
+            all_ptrs,
+            a_pre,
+            rank,
+            n_ranks,
+            windowed,
+            deltas,
+            lengths,
+            deferred,
         )
         qwen4_exp_sp_allgather(ctx, rank, n_ranks, p_x, p_slice, tokens, hidden)
         _qsa_enqueue[kernel_a, kernel_a_p](
-            ctx, all_ptrs, a_mix, rank, n_ranks, windowed, deltas, lengths
+            ctx,
+            all_ptrs,
+            a_mix,
+            rank,
+            n_ranks,
+            windowed,
+            deltas,
+            lengths,
+            deferred,
         )
         qwen4_exp_sp_reduce_scatter(
             ctx,
@@ -4524,11 +4878,27 @@ def _qsa_layer_launch[
             hidden,
         )
         _qsa_enqueue[kernel_b, kernel_b_p](
-            ctx, all_ptrs, b_pre, rank, n_ranks, windowed, deltas, lengths
+            ctx,
+            all_ptrs,
+            b_pre,
+            rank,
+            n_ranks,
+            windowed,
+            deltas,
+            lengths,
+            deferred,
         )
         qwen4_exp_sp_allgather(ctx, rank, n_ranks, p_x, p_slice, tokens, hidden)
         _qsa_enqueue[kernel_b, kernel_b_p](
-            ctx, all_ptrs, b_moe, rank, n_ranks, windowed, deltas, lengths
+            ctx,
+            all_ptrs,
+            b_moe,
+            rank,
+            n_ranks,
+            windowed,
+            deltas,
+            lengths,
+            deferred,
         )
         qwen4_exp_sp_reduce_scatter(
             ctx,
@@ -4540,7 +4910,15 @@ def _qsa_layer_launch[
             hidden,
         )
         _qsa_enqueue[kernel_c, kernel_c_p](
-            ctx, all_ptrs, c_sp, rank, n_ranks, windowed, deltas, lengths
+            ctx,
+            all_ptrs,
+            c_sp,
+            rank,
+            n_ranks,
+            windowed,
+            deltas,
+            lengths,
+            deferred,
         )
         if sp_last:
             # The head reads only row T-1, which the last rank owns: each rank
@@ -4565,7 +4943,15 @@ def _qsa_layer_launch[
         _ = arena^
         return
     _qsa_enqueue[kernel_a, kernel_a_p](
-        ctx, all_ptrs, ints, rank, n_ranks, windowed, deltas, lengths
+        ctx,
+        all_ptrs,
+        ints,
+        rank,
+        n_ranks,
+        windowed,
+        deltas,
+        lengths,
+        deferred,
     )
     comptime if _dbg_stage[ar_stage] != 0:
         _ = arena^
@@ -4582,7 +4968,15 @@ def _qsa_layer_launch[
         ar_balance,
     )
     _qsa_enqueue[kernel_b, kernel_b_p](
-        ctx, all_ptrs, ints_b, rank, n_ranks, windowed, deltas, lengths
+        ctx,
+        all_ptrs,
+        ints_b,
+        rank,
+        n_ranks,
+        windowed,
+        deltas,
+        lengths,
+        deferred,
     )
     comptime if ar_stage == 5:
         _ = arena^
@@ -4600,7 +4994,15 @@ def _qsa_layer_launch[
             ar_balance,
         )
     _qsa_enqueue[kernel_c, kernel_c_p](
-        ctx, all_ptrs, ints, rank, n_ranks, windowed, deltas, lengths
+        ctx,
+        all_ptrs,
+        ints,
+        rank,
+        n_ranks,
+        windowed,
+        deltas,
+        lengths,
+        deferred,
     )
     _ = arena^
 
@@ -4685,6 +5087,7 @@ struct Qwen4ExpQsaLayer:
         sp_hc: Int = 0,
         map_kv: Int = 0,
         rope_window: Int = 0,
+        kv_deferred: Int = 0,
     ](
         out_hs: Some[Output & Tensor],
         hs: Some[Input & Tensor],
@@ -5257,6 +5660,16 @@ struct Qwen4ExpQsaLayer:
                         Int(idx_rotary_table.shape()[1].value()) * 2,
                     ),
                 )
+        var scales_elems = 0
+        comptime if idx_i8:
+            scales_elems = (
+                Int(idx_scales.shape()[0].value())
+                * Int(idx_scales.shape()[1].value())
+                * Int(idx_scales.shape()[2].value())
+                * Int(idx_scales.shape()[3].value())
+                * Int(idx_scales.shape()[4].value())
+                * Int(idx_scales.shape()[5].value())
+            )
         _qsa_layer_launch[
             n_q,
             head_dim,
@@ -5280,6 +5693,7 @@ struct Qwen4ExpQsaLayer:
             idx_i8=idx_i8,
             kv_i8=kv_i8,
             map_kv=map_kv,
+            kv_deferred=kv_deferred != 0,
         ](
             ctx,
             StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], _NPTR](
@@ -5350,4 +5764,27 @@ struct Qwen4ExpQsaLayer:
             Int(pooled_keys.shape()[1].value()),
             windows,
             launch_keys,
+            deferred_units(
+                Int(kv_blocks.shape()[0].value())
+                * Int(kv_blocks.shape()[1].value())
+                * Int(kv_blocks.shape()[2].value())
+                * Int(kv_blocks.shape()[3].value())
+                * Int(kv_blocks.shape()[4].value())
+                * Int(kv_blocks.shape()[5].value())
+            ),
+            deferred_units(
+                Int(idx_blocks.shape()[0].value())
+                * Int(idx_blocks.shape()[1].value())
+                * Int(idx_blocks.shape()[2].value())
+                * Int(idx_blocks.shape()[3].value())
+                * Int(idx_blocks.shape()[4].value())
+                * Int(idx_blocks.shape()[5].value())
+                * (1 if idx_i8 else 2)
+            ),
+            deferred_units(scales_elems),
+            deferred_units(
+                Int(pooled_keys.shape()[0].value())
+                * Int(pooled_keys.shape()[1].value())
+                * Int(pooled_keys.shape()[2].value())
+            ),
         )

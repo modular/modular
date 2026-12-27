@@ -38,6 +38,7 @@ from .decode_core import (
     _submit_owned_qk_windows,
     _window_floats,
 )
+from .deferred_state import NoRegionMap, StateMap, state_at
 from .hvx import COMPUTE_THREADS, DMA_THREAD
 from .recurrence import (
     _SCALARS,
@@ -182,7 +183,7 @@ def _col_plan2[
 
 @inline(.never)
 def _prefetch_cols2[
-    KD: Int, VD: Int
+    MapT: StateMap, //, KD: Int, VD: Int, deferred: Bool = False
 ](
     plan: _ColPlan,
     base: Pointer[UInt8, MutUnsafeUntrackedOrigin],
@@ -194,10 +195,12 @@ def _prefetch_cols2[
     row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
     dt_bias: Pointer[Float16, MutUnsafeAnyOrigin],
     a_log: Pointer[Float16, MutUnsafeAnyOrigin],
+    mut conv_map: MapT,
+    mut rec_map: MapT,
 ):
     """Launch start, DMA thread only: submits the loads of everything the
     projections do not produce into the resident region, leaving them in
-    flight; `_stage_load_cols2` waits."""
+    flight; `_stage_load_cols2` waits (and, deferred, releases the maps)."""
     comptime H = VD // _PIECE
     comptime P = _PIECE
     comptime K = DECODE_CORE_KERNEL_SIZE
@@ -223,7 +226,13 @@ def _prefetch_cols2[
             _submit_bytes(
                 tid,
                 _bytes(
-                    conv_pool.unsafe_offset((slot * conv_stride + c) * _WINDOW)
+                    state_at[deferred](
+                        conv_pool,
+                        conv_map,
+                        slot,
+                        conv_stride * _WINDOW,
+                        c * _WINDOW,
+                    )
                 ),
                 KD * _WINDOW * _F32_BYTES,
                 _bytes(
@@ -247,7 +256,15 @@ def _prefetch_cols2[
         )
         _submit_bytes(
             tid,
-            _bytes(conv_pool.unsafe_offset((slot * conv_stride + c) * _WINDOW)),
+            _bytes(
+                state_at[deferred](
+                    conv_pool,
+                    conv_map,
+                    slot,
+                    conv_stride * _WINDOW,
+                    c * _WINDOW,
+                )
+            ),
             P * _WINDOW * _F32_BYTES,
             _bytes(_any(r.vwin).unsafe_offset(i * _window_floats(P))),
         )
@@ -255,8 +272,12 @@ def _prefetch_cols2[
         _submit_rows(
             tid,
             _bytes(
-                recurrent_pool.unsafe_offset(
-                    (rslot * plan.nv + h) * KD * VD + (w % H) * P
+                state_at[deferred](
+                    recurrent_pool,
+                    rec_map,
+                    rslot,
+                    plan.nv * KD * VD,
+                    h * KD * VD + (w % H) * P,
                 )
             ),
             _bytes(_any(r.state).unsafe_offset(i * KD * P)),
@@ -281,7 +302,7 @@ def _prefetch_cols2[
 
 @inline(.never)
 def _stage_load_cols2[
-    KD: Int, VD: Int
+    MapT: StateMap, //, KD: Int, VD: Int, deferred: Bool = False
 ](
     plan: _ColPlan,
     base: Pointer[UInt8, MutUnsafeUntrackedOrigin],
@@ -289,11 +310,12 @@ def _stage_load_cols2[
     a: Pointer[Float16, MutUnsafeAnyOrigin],
     b: Pointer[Float16, MutUnsafeAnyOrigin],
     row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
+    mut conv_map: MapT,
+    mut rec_map: MapT,
 ):
-    """Stage 0: the DMA thread stages the projections' outputs, the pairs' query
-    and key rows, each item's 64 value channels and each unit's `a` and `b`
-    rows, then waits for them, for `_prefetch_cols2`'s loads and for the
-    previous group's deferred stores."""
+    """Stage 0: the DMA thread stages the projections' outputs, query and key
+    rows, value channels and `a`/`b` rows, waits them, the prefetch loads and
+    the previous group's deferred stores, then releases its state maps."""
     comptime H = VD // _PIECE
     comptime P = _PIECE
     comptime qk = 2 * KD
@@ -348,6 +370,9 @@ def _stage_load_cols2[
     # the previous group's deferred stores.
     if tid == DMA_THREAD:
         _ = hexagon_dm_wait()
+        comptime if deferred:
+            conv_map.release()
+            rec_map.release()
     sync_threads(tid)
 
 
@@ -527,13 +552,15 @@ def _stage_store_cols2[
 
 @inline(.never)
 def _stage_store_state_cols2[
-    KD: Int, VD: Int
+    MapT: StateMap, //, KD: Int, VD: Int, deferred: Bool = False
 ](
     plan: _ColPlan,
     conv_pool: Pointer[Float32, MutUnsafeAnyOrigin],
     conv_rows: Pointer[UInt32, MutUnsafeAnyOrigin],
     recurrent_pool: Pointer[Float32, MutUnsafeAnyOrigin],
     recurrent_rows: Pointer[UInt32, MutUnsafeAnyOrigin],
+    mut conv_map: MapT,
+    mut rec_map: MapT,
     wait: Bool = True,
 ):
     """After the layer's `BAR_T4`, DMA thread only (the other threads return at
@@ -555,8 +582,12 @@ def _stage_store_state_cols2[
             tid,
             _bytes(_any(plan.state).unsafe_offset(i * KD * P)),
             _bytes(
-                recurrent_pool.unsafe_offset(
-                    (rslot * plan.nv + h) * KD * VD + (w % H) * P
+                state_at[deferred](
+                    recurrent_pool,
+                    rec_map,
+                    rslot,
+                    plan.nv * KD * VD,
+                    h * KD * VD + (w % H) * P,
                 )
             ),
             KD,
@@ -570,10 +601,16 @@ def _stage_store_state_cols2[
             _bytes(_any(plan.vwin).unsafe_offset(i * _window_floats(P))),
             P * _WINDOW * _F32_BYTES,
             _bytes(
-                conv_pool.unsafe_offset((slot * plan.conv_stride + c) * _WINDOW)
+                state_at[deferred](
+                    conv_pool,
+                    conv_map,
+                    slot,
+                    plan.conv_stride * _WINDOW,
+                    c * _WINDOW,
+                )
             ),
         )
-    _submit_owned_qk_windows[KD](
+    _submit_owned_qk_windows[KD, deferred=deferred](
         plan.qkwin,
         plan.p0,
         plan.p1,
@@ -588,6 +625,10 @@ def _stage_store_state_cols2[
         conv_pool,
         conv_rows,
         tid,
+        conv_map,
     )
     if wait:
         _ = hexagon_dm_wait()
+        comptime if deferred:
+            conv_map.release()
+            rec_map.release()

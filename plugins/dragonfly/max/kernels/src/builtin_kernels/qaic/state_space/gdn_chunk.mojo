@@ -76,7 +76,9 @@ from ..glm53.mhc import _widen_f16
 from ..softmax.exp import exp_approx_fp32, rcp_approx_fp32
 from ..utils import DRAGONFLY_NUM_CORES, read_cycle_counter
 from qaic_max.dma import DMAOps, DMAPointer
+from qaic_max.mapping import DeferredBuffer
 from ..attention.msa_indexer_ops import hmx_mm
+from .deferred_state import NoRegionMap, RegionMap, deferred_pool, state_at
 from .recurrence import RECURRENCE_EPS
 
 comptime _F16_BYTES: Int = 2
@@ -510,7 +512,7 @@ def _cast_out_rows(
 
 @inline(.never)
 def gdn_chunk_body[
-    num_cores: Int, stamp: Bool = False
+    num_cores: Int, stamp: Bool = False, deferred: Bool = False
 ](
     recurrence_output: Pointer[Float16, MutUnsafeAnyOrigin],
     qkv_conv_output: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -529,10 +531,12 @@ def gdn_chunk_body[
     dots_sh: Pointer[Float32, MutUnsafeAnyOrigin],
     rows_cap: Int,
     stage_out: StageOut = StageOut(unsafe_from_address=_UNUSED_ADDR),
+    state_elems: Int = 0,
 ):
     """One NSP's work items over every sequence; operands as
     `gated_delta_recurrence_fwd_npu` with `KD = VD = 128`, fp16 activations
-    and an fp32 pool."""
+    and an fp32 pool. Deferred, `recurrent_state` is a handle of
+    `state_elems` elements and the HMX thread maps each head's state region."""
     comptime assert (
         HVX_WORKERS >= WALK_THREADS
     ), "the walk gives each of its HVX threads one 32-row key block"
@@ -593,6 +597,17 @@ def gdn_chunk_body[
     var out_pending = False
     var h_state_out = UInt32(0)
     var state_out_pending = False
+    # The previous item's store can still be in flight while the next state
+    # is mapped, so two regions are live at most.
+    comptime MapT = RegionMap[DType.float32, 2] if deferred else NoRegionMap
+    var rec_map: MapT
+    comptime if deferred:
+        rec_map = RegionMap[DType.float32, 2](
+            deferred_pool[DType.float32](recurrent_state, state_elems)
+        )
+    else:
+        rec_map = NoRegionMap()
+    var prev_key = -1
 
     debug_assert(
         num_cores == Int(npu_num_cores()),
@@ -610,9 +625,12 @@ def gdn_chunk_body[
                 continue
             var slot = Int(slot_idx.unsafe_load(b))
             # Key row `r` of this head's state is HEAD_DIM wide.
-            var state_ddr = recurrent_state.unsafe_offset(
-                (slot * nv + head) * HEAD_DIM * HEAD_DIM + col0
-            )
+            var key = slot * nv + head
+            var state_ddr = recurrent_state
+            if is_hmx or not deferred:
+                state_ddr = state_at[deferred](
+                    recurrent_state, rec_map, key, HEAD_DIM * HEAD_DIM, col0
+                )
             var blk_h = UInt32(0)
             # Every DMA here is issued from HMX_THREAD, on AI100 and AI200, so
             # the order bit (state load after the previous store) is one queue.
@@ -653,6 +671,9 @@ def gdn_chunk_body[
                 if state_out_pending:
                     _ = DMAOps.wait(h_state_out)
                     state_out_pending = False
+                    comptime if deferred:
+                        if prev_key != key:
+                            rec_map.drop(prev_key)
             sync_threads[THREAD_MASK](tid)
             if is_walker:
                 _state_layout(buf, Int(tid), True)
@@ -798,6 +819,7 @@ def gdn_chunk_body[
                     0,
                 )
                 state_out_pending = True
+                prev_key = key
             sync_threads[THREAD_MASK](tid)
             _mark[stamp](acc, _ST_STATE_OUT)
     if is_hmx:
@@ -805,6 +827,8 @@ def gdn_chunk_body[
             _ = DMAOps.wait(h_out)
         if state_out_pending:
             _ = DMAOps.wait(h_state_out)
+        comptime if deferred:
+            rec_map.release()
     _stage_end[stamp](acc, stage_out)
 
 

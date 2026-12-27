@@ -24,7 +24,7 @@ from builtin_kernels.qaic.attention.msa_prefill import (
 
 
 def main():
-    # CHECK: the deferred-KV MSA body is the selected-token fp16 path only
+    # CHECK: the deferred-KV MSA body is the selected-token and dense fp16 paths
     # Compilation fails before this runs, so nothing is read or mapped.
     comptime KV = DType.int8
     var q = ImmPointer[Float16, ImmUnsafeUntrackedOrigin].unsafe_dangling()

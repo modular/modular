@@ -63,7 +63,9 @@ from std.sys import simd_width_of, size_of
 from std.utils.numerics import min_or_neg_inf
 
 from ...utils import DRAGONFLY_NUM_CORES, HVX_BESIDE_HMX, fmac_sf_hf
+from ...kv_cache.row_map import RowRunMap
 from qaic_max.dma import DMAOps
+from ...state_space.deferred_state import deferred_pool
 
 
 comptime QSA_SCORE_VECTOR_WIDTH: Int = simd_width_of[
@@ -633,6 +635,7 @@ def _qsa_block_score_hmx_impl[
     num_cores: Int,
     POOLED: Bool,
     SPLIT_KEYS: Bool,
+    DEFERRED: Bool = False,
 ](
     scores: Pointer[Float32, MutUnsafeAnyOrigin],
     q: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -645,6 +648,7 @@ def _qsa_block_score_hmx_impl[
     max_blocks: Int,
     row_stride: Int,
     inv_scale: Float32,
+    pool_elems: Int = 0,
 ):
     """Scores sequence `seq`'s block keys (row `seq` of `block_keys`, or `key_rows[seq]` of the pool with
     `POOLED`). With `SPLIT_KEYS` and fewer query tiles than cores, key tiles are dealt over core groups.
@@ -739,7 +743,7 @@ def _qsa_block_score_hmx_impl[
         # skips the staging and the tile loop (and their syncs) as a whole.
         if group < key_tiles:
             _qsa_score_key_tiles[
-                num_heads, head_dim, ratio, key_tile, key_raw_bytes
+                num_heads, head_dim, ratio, key_tile, key_raw_bytes, DEFERRED
             ](
                 scores,
                 q,
@@ -763,6 +767,7 @@ def _qsa_block_score_hmx_impl[
                 out_cols,
                 max_blocks,
                 inv_scale,
+                pool_elems,
             )
 
         if hvx and group == tail_group:
@@ -793,6 +798,7 @@ def _qsa_score_key_tiles[
     ratio: Int,
     key_tile: Int,
     key_raw_bytes: Int,
+    DEFERRED: Bool = False,
 ](
     scores: Pointer[Float32, MutUnsafeAnyOrigin],
     q: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -816,6 +822,7 @@ def _qsa_score_key_tiles[
     out_cols: Int,
     max_blocks: Int,
     inv_scale: Float32,
+    pool_elems: Int = 0,
 ):
     """One work item of `_qsa_block_score_hmx_impl`: stages the query tile, then
     scores key tiles `group, group + groups, ..`; with several groups each tile
@@ -825,6 +832,26 @@ def _qsa_score_key_tiles[
     var dma = thread_id == QSA_SCORE_DMA_THREAD
     var q_dma_handle = UInt32(0)
     var key_dma_handles = Array[UInt32, QSA_SCORE_RING_STAGES](fill=UInt32(0))
+    # A deferred pool maps the work item's keys once, on the DMA thread.
+    var pool_map = RowRunMap[DType.float16](
+        deferred_pool[DType.float16](block_keys, pool_elems)
+    )
+    var pool_base = block_keys
+    var pool_row0 = key_row * row_stride
+    var pool_first = 0
+    comptime if DEFERRED:
+        if dma:
+            var begin = group * key_tile
+            var span = (visible_max - begin) * head_dim
+            pool_base = Pointer[Float16, MutUnsafeAnyOrigin](
+                unsafe_from_address=pool_map.address(
+                    UInt64(key_row * row_stride + begin) * UInt64(head_dim),
+                    span,
+                    span,
+                )
+            )
+            pool_row0 = 0
+            pool_first = begin
     if dma:
         var q_row_bytes = num_heads * head_dim * size_of[Float16]()
         q_dma_handle = DMAOps.submit_2d_region(
@@ -845,8 +872,8 @@ def _qsa_score_key_tiles[
         var first_count = min(key_tile, visible_max - first_begin)
         key_dma_handles[0] = DMAOps.submit_2d_region(
             thread_id,
-            block_keys.unsafe_offset(
-                (key_row * row_stride + first_begin) * head_dim
+            pool_base.unsafe_offset(
+                (pool_row0 + first_begin - pool_first) * head_dim
             ).unsafe_bitcast[UInt8](),
             key_ring,
             UInt32(first_count),
@@ -892,8 +919,8 @@ def _qsa_score_key_tiles[
             var next_dst = key_ring.unsafe_offset(next_stage * key_raw_bytes)
             key_dma_handles[next_stage] = DMAOps.submit_2d_region(
                 thread_id,
-                block_keys.unsafe_offset(
-                    (key_row * row_stride + next_begin) * head_dim
+                pool_base.unsafe_offset(
+                    (pool_row0 + next_begin - pool_first) * head_dim
                 ).unsafe_bitcast[UInt8](),
                 next_dst,
                 UInt32(next_count),
@@ -979,6 +1006,10 @@ def _qsa_score_key_tiles[
             _qsa_sync_lanes_dma(thread_id)
         tile = next_tile
         step += 1
+    # The loop waited every key DMA.
+    comptime if DEFERRED:
+        if dma:
+            pool_map.release()
 
 
 def qsa_block_score_npu_hmx[
@@ -1022,6 +1053,7 @@ def qsa_block_score_pool_npu_hmx[
     key_tile: Int,
     num_cores: Int,
     SPLIT_KEYS: Bool = False,
+    DEFERRED: Bool = False,
 ](
     scores: Pointer[Float32, MutUnsafeAnyOrigin],
     q: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -1034,12 +1066,20 @@ def qsa_block_score_pool_npu_hmx[
     max_blocks: Int,
     pool_stride: Int,
     inv_scale: Float32,
+    pool_elems: Int = 0,
 ):
     """`qsa_block_score_npu_hmx` over the persistent pooled-key pool: sequence
     `seq` reads row `pool_rows[seq]`. `SPLIT_KEYS` deals each query tile's key
     tiles over idle cores (decode)."""
     _qsa_block_score_hmx_impl[
-        num_heads, head_dim, ratio, key_tile, num_cores, True, SPLIT_KEYS
+        num_heads,
+        head_dim,
+        ratio,
+        key_tile,
+        num_cores,
+        True,
+        SPLIT_KEYS,
+        DEFERRED,
     ](
         scores,
         q,
@@ -1052,6 +1092,7 @@ def qsa_block_score_pool_npu_hmx[
         max_blocks,
         pool_stride,
         inv_scale,
+        pool_elems,
     )
 
 
@@ -1157,7 +1198,7 @@ def _qsa_next_score_unit[
 
 @always_inline
 def _qsa_submit_score_unit[
-    num_heads: Int, head_dim: Int
+    num_heads: Int, head_dim: Int, DEFERRED: Bool = False
 ](
     thread_id: UInt32,
     unit: _ScoreUnit,
@@ -1169,14 +1210,28 @@ def _qsa_submit_score_unit[
     k_dst: Int,
     mut h_q: UInt32,
     mut h_k: UInt32,
+    pool_map: Pointer[RowRunMap[DType.float16], MutUnsafeAnyOrigin] = Pointer[
+        RowRunMap[DType.float16], MutUnsafeAnyOrigin
+    ].unsafe_dangling(),
 ):
     """DMA thread: submits the unit's query row to `q_dst` and its tile of
-    pooled keys to `k_dst`; the handles go to `h_q`, `h_k`."""
+    pooled keys to `k_dst`; the handles go to `h_q`, `h_k`. With `DEFERRED`
+    the sequence's visible keys are mapped through `pool_map`, which no DMA
+    may be reading when the sequence changes."""
     comptime q_row_bytes = num_heads * head_dim * size_of[Float16]()
     comptime key_row_bytes = head_dim * size_of[Float16]()
     var keys_src = pool.unsafe_offset(
         (Int(pool_rows.unsafe_offset(unit.seq)[]) * pool_stride) * head_dim
     )
+    comptime if DEFERRED:
+        var visible = unit.visible * head_dim
+        var va = pool_map[].address(
+            UInt64(Int(pool_rows.unsafe_offset(unit.seq)[]) * pool_stride)
+            * UInt64(head_dim),
+            visible,
+            visible,
+        )
+        keys_src = Pointer[Float16, MutUnsafeAnyOrigin](unsafe_from_address=va)
     h_q = DMAOps.submit_2d_region(
         thread_id,
         q.unsafe_offset(unit.row * num_heads * head_dim).unsafe_bitcast[
@@ -1211,6 +1266,7 @@ def qsa_block_score_decode_hvx[
     head_dim: Int,
     ratio: Int,
     num_cores: Int,
+    DEFERRED: Bool = False,
 ](
     scores: Pointer[Float32, MutUnsafeAnyOrigin],
     q: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -1223,6 +1279,7 @@ def qsa_block_score_decode_hvx[
     max_blocks: Int,
     pool_stride: Int,
     inv_scale: Float32,
+    pool_elems: Int = 0,
 ):
     """Decode block scores on HVX over the pooled keys, replacing the HMX scorer
     (3 to 4 of 32 rows used) at decode: the same scores up to the fp16
@@ -1254,6 +1311,11 @@ def qsa_block_score_decode_hvx[
     var ring_ptr = key_ring.unsafe_bitcast[Float16]()
     var q_base = Int(q_ptr)
     var ring_base = Int(ring_ptr)
+    # With a deferred pool (a handle in `pool`) the DMA thread maps the row.
+    var pool_map = RowRunMap[DType.float16](
+        deferred_pool[DType.float16](pool, pool_elems)
+    )
+    var pool_map_ptr = Pointer(to=pool_map).as_unsafe_any_origin()
 
     var rows = Int(input_row_offsets.unsafe_offset(batch_size)[])
     var core = Int(npu_core_idx())
@@ -1273,7 +1335,7 @@ def qsa_block_score_decode_hvx[
         max_blocks,
     )
     if dma and have:
-        _qsa_submit_score_unit[num_heads, head_dim](
+        _qsa_submit_score_unit[num_heads, head_dim, DEFERRED](
             thread_id,
             unit,
             q,
@@ -1284,6 +1346,7 @@ def qsa_block_score_decode_hvx[
             ring_base,
             h_q,
             h_k,
+            pool_map_ptr,
         )
         _ = DMAOps.wait(h_q)
         _ = DMAOps.wait(h_k)
@@ -1304,7 +1367,7 @@ def qsa_block_score_decode_hvx[
             max_blocks,
         )
         if dma and have_next:
-            _qsa_submit_score_unit[num_heads, head_dim](
+            _qsa_submit_score_unit[num_heads, head_dim, DEFERRED](
                 thread_id,
                 nxt,
                 q,
@@ -1315,6 +1378,7 @@ def qsa_block_score_decode_hvx[
                 ring_base + next_stage * tile_bytes,
                 h_q,
                 h_k,
+                pool_map_ptr,
             )
         if hvx:
             _qsa_decode_score_tile[num_heads, head_dim](
@@ -1334,6 +1398,10 @@ def qsa_block_score_decode_hvx[
         have = have_next
         i += 1
 
+    # Every key DMA was waited in the loop.
+    comptime if DEFERRED:
+        if dma:
+            pool_map.release()
     # The scores are HVX stores to DDR, read by the select after the
     # caller's `global_barrier`, which fences only its last arriver: each HVX
     # thread drains its own stores.

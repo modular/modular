@@ -13,6 +13,7 @@
 """Selected-token attention for the Qwen3.8 QSA layer at decode, on HVX."""
 
 from std.math import align_up, ceildiv, iota
+from std.os import abort
 
 from qaic_max.sync import _syncht, sync_hvx_and_dma_threads
 from qaic_max.target import (
@@ -43,9 +44,17 @@ from ..glm53.layer_trace import (
     ST_QL_ATTN_MERGE,
     glm53_stamp,
 )
+from ..kv_cache.deferred import (
+    KV_MAP_GRANULE_BUDGET,
+    KV_MAP_GRANULE_BYTES,
+    KVPageMap,
+    NoPageMap,
+    PageMap,
+)
 from ..softmax.exp import exp_approx, exp_approx_fp32, rcp_approx_fp32
 from ..softmax.reduce import reduce_max
 from qaic_max.dma import DMAOps
+from ..state_space.deferred_state import deferred_pool
 from .vtcm_map import RESIDENT_BASE
 from ..utils import DRAGONFLY_NUM_CORES
 
@@ -69,6 +78,11 @@ comptime _GATHER_KEYS = 64 if DRAGONFLY_NUM_CORES < 16 else (1 << 20)
 """Keys one K/V gather submits before it waits: at most 2 * 64 descriptors in
 flight (a K and a V run per key) on AI200's 515-key slice; AI100 submits its
 whole slice at once."""
+comptime QSA_KV_MAP_GRANULES: Int = 64
+"""The QSA attention page map's share of `KV_MAP_GRANULE_BUDGET`. A selection
+scatters its pages, so each page can pin a granule of its own."""
+comptime QSA_KV_MAP_BUDGET: Int = QSA_KV_MAP_GRANULES * KV_MAP_GRANULE_BYTES
+"""`QSA_KV_MAP_GRANULES` as the bytes `kv_map_budget_bytes` takes."""
 
 comptime _MERGE_UNITS = 8
 """Row slices one pass of the merge stage loads, merges and stores together."""
@@ -236,8 +250,9 @@ def _attn_combine[
 
 @always_inline
 def _gather_row[
-    D: Int, KV_I8: Bool = False
+    D: Int, KV_I8: Bool = False, MapT: PageMap = NoPageMap
 ](
+    mut page_map: MapT,
     thread_id: UInt32,
     t: Int,
     n: Int,
@@ -259,10 +274,9 @@ def _gather_row[
     num_layers: Int,
     layer_idx: Int,
 ):
-    """DMA thread only: row `t`'s selected ids, page table and q into the VTCM
-    at `o_ids`, `o_lut`, `o_q`, then its `n` K and V rows into `o_k`, `o_v`,
-    waiting for every copy it issues. With `KV_I8` the rows are fused MXINT8
-    rows, `mxint8_row_pitch` apart."""
+    """DMA thread only: row `t`'s selected ids, page table, q and `n` K and V
+    rows into VTCM, waiting every copy it issues. `KV_I8` rows are fused; a
+    deferred `MapT` maps the K/V blocks through `page_map`."""
     var tid = Int(thread_id)
     var pages = min(cl // page_size + 1, _LUT_WORDS)
     var h_ids = _dma(tid, o_ids, Int(selection) + (t * width + lo) * 4, n * 4)
@@ -285,7 +299,9 @@ def _gather_row[
         var v_dst = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
             unsafe_from_address=o_v + c * ROW
         )
-        var h_kv = _msa_submit_selected_tile[D, 1, KV_I8](
+        var h_kv = _msa_submit_selected_tile[
+            D, 1, KV_I8, MapT != NoPageMap, MapT
+        ](
             thread_id,
             ImmPointer[Scalar[kv_dtype], ImmUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(kv_blocks)
@@ -305,6 +321,8 @@ def _gather_row[
             ImmPointer[UInt32, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
             MutPointer[Float16, MutUnsafeUntrackedOrigin].unsafe_dangling(),
             MutPointer[Float16, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+            Pointer(to=page_map).as_unsafe_any_origin(),
+            pages,
         )
         _ = DMAOps.wait(h_kv)
 
@@ -316,6 +334,7 @@ def qsa_attn_decode_partial_stage[
     head_dim: Int,
     width: Int,
     KV_I8: Bool = False,
+    deferred_kv: Bool = False,
 ](
     q: _F16P,
     kv_blocks: _F16P,
@@ -330,10 +349,12 @@ def qsa_attn_decode_partial_stage[
     layer_idx: Int,
     scale: Float32,
     page_size: Int,
+    kv_elems: Int = 0,
 ):
-    """Each core's partial of every decode row's selected attention (row `t` is
-    sequence `t`): gathers its slice of the selection's K and V into VTCM. With
-    `KV_I8` the rows are fused int8 and each HVX thread widens its parts."""
+    """Each core's partial of every decode row's selected attention, over its
+    slice of the selection's K and V in VTCM. With `deferred_kv`, `kv_blocks` is
+    the pool's handle (`kv_elems` 64-element units) and the DMA thread maps the
+    blocks it reads."""
     comptime D = head_dim
     comptime assert D % 64 == 0 and n_q <= 4 and num_cores <= _MAX_CORES
     comptime assert not KV_I8 or D % 128 == 0, "int8 KV needs head_dim % 128"
@@ -391,6 +412,30 @@ def qsa_attn_decode_partial_stage[
     var pl = _F32P(unsafe_from_address=_vt(O_PL))
     var pv = _F32P(unsafe_from_address=_vt(O_PV))
     var row_floats = qsa_attn_partial_row_floats(n_q, D)
+    # Only the DMA thread forms KV addresses; the other threads' map is idle.
+    # A gather whose pages exceed the granule share is waited in pieces.
+    comptime assert (
+        QSA_KV_MAP_GRANULES <= KV_MAP_GRANULE_BUDGET
+    ), "QSA decode: the page map exceeds the core's granule budget"
+    comptime assert not (deferred_kv and KV_I8), "deferred KV is fp16 only"
+    comptime map_slots = min(_GATHER_KEYS, KEYS_MAX) + 1
+    comptime map_run_bytes = QSA_KV_MAP_BUDGET // map_slots
+    comptime MapT = KVPageMap[
+        DType.float16, map_slots, map_run_bytes, QSA_KV_MAP_GRANULES
+    ] if deferred_kv else NoPageMap
+    var page_map: MapT
+    comptime if deferred_kv:
+        var page_elems = 2 * num_layers * page_size * D
+        if page_elems * 2 // KV_MAP_GRANULE_BYTES + 2 > QSA_KV_MAP_GRANULES:
+            abort("QSA decode: one cache page exceeds the map budget")
+        page_map = KVPageMap[
+            DType.float16, map_slots, map_run_bytes, QSA_KV_MAP_GRANULES
+        ](
+            deferred_pool[DType.float16](kv_blocks, kv_elems),
+            page_elems,
+        )
+    else:
+        page_map = NoPageMap()
 
     for base in range(0, rows, _META_ROWS):
         var m = min(_META_ROWS, rows - base)
@@ -409,7 +454,8 @@ def qsa_attn_decode_partial_stage[
             var lo = 0
             var n = _core_range[num_cores](Int(meta[]), core, lo)
             if n > 0:
-                _gather_row[D, KV_I8](
+                _gather_row[D, KV_I8, MapT](
+                    page_map,
                     thread_id,
                     base,
                     n,
@@ -441,7 +487,8 @@ def qsa_attn_decode_partial_stage[
                     Int(meta.unsafe_offset(r + 1)[]), core, lo
                 )
                 if n > 0:
-                    _gather_row[D, KV_I8](
+                    _gather_row[D, KV_I8, MapT](
+                        page_map,
                         thread_id,
                         base + r + 1,
                         n,
@@ -515,6 +562,10 @@ def qsa_attn_decode_partial_stage[
                 core,
                 tid,
             )
+    # Every `_gather_row` waited its copies, so the mapped runs can go.
+    comptime if deferred_kv:
+        if dma:
+            page_map.release()
     # The partials are HVX stores to DDR, read by DMA behind the layer's
     # global barrier, which fences only its last arriver: each thread drains
     # its own stores.

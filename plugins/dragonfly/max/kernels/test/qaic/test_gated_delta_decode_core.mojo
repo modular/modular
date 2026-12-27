@@ -70,6 +70,7 @@ from builtin_kernels.qaic.state_space.decode_core2 import (
     _stage_store_cols2,
     _stage_store_state_cols2,
 )
+from builtin_kernels.qaic.state_space.deferred_state import NoRegionMap
 from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES, global_barrier
 from qaic_max.dma import DMAOps
 
@@ -137,6 +138,8 @@ def _cols_kernel[
     comptime if core2:
         var base = resident_slot[UInt8, HCB_DOWN_SLOT]()
         var plan = _col_plan2[KD, VD, cores](batch, nv, nk, base)
+        var conv_map = NoRegionMap()
+        var rec_map = NoRegionMap()
         _prefetch_cols2[KD, VD](
             plan,
             base,
@@ -148,15 +151,19 @@ def _cols_kernel[
             row_offsets,
             dt_bias,
             a_log,
+            conv_map,
+            rec_map,
         )
-        _stage_load_cols2[KD, VD](plan, base, qkv, a, b, row_offsets)
+        _stage_load_cols2[KD, VD](
+            plan, base, qkv, a, b, row_offsets, conv_map, rec_map
+        )
         _stage_conv_cols2[KD, VD](plan, base)
         _stage_prep_cols2[KD, VD](plan)
         _stage_recurrence_cols2[KD, VD](plan, base)
         _stage_store_cols2[KD, VD](plan, rec_out, row_offsets)
         global_barrier[cores]()
         _stage_store_state_cols2[KD, VD](
-            plan, conv_pool, conv_rows, rec_pool, rec_rows
+            plan, conv_pool, conv_rows, rec_pool, rec_rows, conv_map, rec_map
         )
     else:
         var plan = _col_plan[KD, VD, cores](

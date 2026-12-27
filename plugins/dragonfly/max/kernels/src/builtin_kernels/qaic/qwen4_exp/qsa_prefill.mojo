@@ -71,7 +71,10 @@ from ..attention.qsa.block_score import (
     _qsa_visible_blocks,
 )
 from ..utils import DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
+from ..kv_cache.row_map import RowRunMap
 from qaic_max.dma import DMAOps
+from qaic_max.mapping import DeferredBuffer
+from ..state_space.deferred_state import deferred_pool
 
 comptime _WORKERS: Int = HVX_BESIDE_HMX
 """HVX threads that run beside the active HMX thread."""
@@ -119,8 +122,8 @@ comptime QSA_V3_PAGES: Int = 64
 """Bitmap words per row: 128-key pages a launch can see, `8192 / 128`: the
 context of the resident V3 prefill. Past it the host picks the streaming body
 (`QSA_V3_LONG_PAGES`); resident key tiles grow with this."""
-comptime QSA_V3_LONG_PAGES: Int = 256
-"""Bitmap words per row of the streaming V3 prefill, `32768 / 128`; at most
+comptime QSA_V3_LONG_PAGES: Int = 1024
+"""Bitmap words per row of the streaming V3 prefill, `131072 / 128`; at most
 2048 (262144 tokens), the 2051-word selection row the bitmap overlays."""
 comptime QSA_V3_GROUP_MAX: Int = 16
 """Most query tiles one core of the streaming body scores per key sweep."""
@@ -248,6 +251,7 @@ def qsa_score_select_prefill_body[
     block_topk: Int = 512,
     key_tile: Int = QSA_V3_KEY_TILE,
     max_rows: Int = QSA_V3_MAX_ROWS,
+    DEFERRED: Bool = False,
 ](
     sel_bits: Pointer[UInt32, MutUnsafeAnyOrigin],
     q: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -260,6 +264,7 @@ def qsa_score_select_prefill_body[
     max_blocks: Int,
     pool_stride: Int,
     inv_scale: Float32,
+    pool_elems: Int = 0,
 ):
     """`sel_bits [total_rows, selection_pages]` for the prefill rows: the block
     scores of `q` (the indexer's roped queries `[rows, num_heads, head_dim]`)
@@ -311,6 +316,10 @@ def qsa_score_select_prefill_body[
     var dma = thread_id == QSA_SCORE_DMA_THREAD
     if not (hvx or hmx or dma):
         return
+    # A deferred pool (a handle in `pool`) is mapped by the DMA thread.
+    var pool_map = RowRunMap[DType.float16](
+        deferred_pool[DType.float16](pool, pool_elems)
+    )
     var cores = min(num_cores, Int(npu_num_cores()))
     var core = Int(npu_core_idx())
     if core >= cores:
@@ -479,13 +488,30 @@ def qsa_score_select_prefill_body[
             )
             var key_row = Int(meta.unsafe_offset(_META_POOL + seq)[])
             if dma:
+                var pool_src = pool
+                var pool_row0 = key_row * pool_stride
+                var pool_first = 0
+                comptime if DEFERRED:
+                    var b0 = key_res * key_tile
+                    var span = (min(horizon * key_tile, max_blocks) - b0) * (
+                        head_dim
+                    )
+                    pool_src = Pointer[Float16, MutUnsafeAnyOrigin](
+                        unsafe_from_address=pool_map.address(
+                            UInt64(pool_row0 + b0) * UInt64(head_dim),
+                            span,
+                            span,
+                        )
+                    )
+                    pool_row0 = 0
+                    pool_first = b0
                 for kt in range(key_res, horizon):
                     var begin = kt * key_tile
                     var cnt = min(key_tile, max_blocks - begin)
                     var hk = DMAOps.submit_linear_copy(
                         thread_id,
-                        pool.unsafe_offset(
-                            (key_row * pool_stride + begin) * head_dim
+                        pool_src.unsafe_offset(
+                            (pool_row0 + begin - pool_first) * head_dim
                         ).unsafe_bitcast[UInt8](),
                         cnt * head_dim * 2,
                         key_raw.unsafe_offset(kt * key_raw_tile),
@@ -493,6 +519,8 @@ def qsa_score_select_prefill_body[
                     )
                     # Every handle is waited: an unwaited one is never released.
                     _ = DMAOps.wait(hk)
+                comptime if DEFERRED:
+                    pool_map.release()
             if hvx or dma:
                 _sync_workers_dma(thread_id)
             if hvx:
@@ -671,6 +699,7 @@ def qsa_score_select_prefill_stream_body[
     block_topk: Int = 512,
     key_tile: Int = QSA_V3_KEY_TILE,
     max_rows: Int = QSA_V3_MAX_ROWS,
+    DEFERRED: Bool = False,
 ](
     sel_bits: Pointer[UInt32, MutUnsafeAnyOrigin],
     q: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -683,6 +712,7 @@ def qsa_score_select_prefill_stream_body[
     max_blocks: Int,
     pool_stride: Int,
     inv_scale: Float32,
+    pool_elems: Int = 0,
 ):
     """`qsa_score_select_prefill_body` for any context up to `32 *
     selection_pages` blocks: each core scores a group of query tiles per sweep
@@ -742,6 +772,10 @@ def qsa_score_select_prefill_stream_body[
     var dma = thread_id == QSA_SCORE_DMA_THREAD
     if not (hvx or hmx or dma):
         return
+    # A deferred pool (a handle in `pool`) is mapped by the DMA thread.
+    var pool_map = RowRunMap[DType.float16](
+        deferred_pool[DType.float16](pool, pool_elems)
+    )
     var cores = min(num_cores, Int(npu_num_cores()))
     var core = Int(npu_core_idx())
     if core >= cores:
@@ -880,12 +914,23 @@ def qsa_score_select_prefill_stream_body[
             _ = DMAOps.wait(h_q)
         # The first key tile loads under the Q conversion.
         var h_k = UInt32(0)
+        var pool_src = pool
+        var pool_row0 = key_row * pool_stride
+        comptime if DEFERRED:
+            if dma:
+                var span = min(nk * key_tile, max_blocks) * head_dim
+                pool_src = Pointer[Float16, MutUnsafeAnyOrigin](
+                    unsafe_from_address=pool_map.address(
+                        UInt64(pool_row0) * UInt64(head_dim), span, span
+                    )
+                )
+                pool_row0 = 0
         if dma:
             h_k = DMAOps.submit_linear_copy(
                 thread_id,
-                pool.unsafe_offset(
-                    key_row * pool_stride * head_dim
-                ).unsafe_bitcast[UInt8](),
+                pool_src.unsafe_offset(pool_row0 * head_dim).unsafe_bitcast[
+                    UInt8
+                ](),
                 min(key_tile, max_blocks) * head_dim * 2,
                 key_raw,
                 1,
@@ -925,8 +970,8 @@ def qsa_score_select_prefill_stream_body[
                 var begin = (kt + 1) * key_tile
                 h_k = DMAOps.submit_linear_copy(
                     thread_id,
-                    pool.unsafe_offset(
-                        (key_row * pool_stride + begin) * head_dim
+                    pool_src.unsafe_offset(
+                        (pool_row0 + begin) * head_dim
                     ).unsafe_bitcast[UInt8](),
                     min(key_tile, max_blocks - begin) * head_dim * 2,
                     key_raw.unsafe_offset(((kt + 1) & 1) * key_raw_tile),
@@ -976,6 +1021,10 @@ def qsa_score_select_prefill_stream_body[
                 pend_g = g
                 pend_buf = buf
                 buf = 1 - buf
+        # Every key tile's DMA was waited at the top of its step.
+        comptime if DEFERRED:
+            if dma:
+                pool_map.release()
         if hvx and pend_kt >= 0:
             _v3_reduce[num_heads, SR, NWK](
                 thread_id,
@@ -1064,6 +1113,33 @@ def _row_dma(tid: Int, dst: Int, src: Int, size: Int, last: Bool) -> UInt32:
 
 
 @always_inline
+def _idx_row_off(
+    i8: Bool,
+    lut: U32Ptr,
+    batch: Int,
+    pos: Int,
+    page_size: Int,
+    lut_stride: Int,
+    num_layers: Int,
+    layer_idx: Int,
+    dim: Int,
+    unit: Int,
+) -> UInt64:
+    """An index-cache row's offset in 64 bits, in bytes of its codes or, with
+    `unit` the scales per row, in scale elements: a slab passes 2 GiB."""
+    var logical_page = pos // page_size
+    var page = Int(lut.unsafe_offset(batch * lut_stride + logical_page)[])
+    var row = page * num_layers + layer_idx
+    if not i8 and unit == 0:
+        row = page * 2 * num_layers + layer_idx
+    var at = UInt64(row) * UInt64(page_size) + UInt64(
+        pos - logical_page * page_size
+    )
+    if unit != 0:
+        return at * UInt64(unit)
+    return at * UInt64(dim * (1 if i8 else 2))
+
+
 def _idx_row_addr(
     i8: Bool,
     blocks: F16Ptr,
@@ -1118,6 +1194,7 @@ def qsa_prefill_row_stage[
     idx_dim: Int,
     idx_rot: Int,
     eps: Float32,
+    deferred: Bool = False,
 ](
     qg: F16Ptr,
     kp: F16Ptr,
@@ -1144,6 +1221,8 @@ def qsa_prefill_row_stage[
     rope_base: I32Ptr = I32Ptr.unsafe_dangling(),
     scales: F16Ptr = F16Ptr.unsafe_dangling(),
     i8: Bool = False,
+    idx_bytes: Int = 0,
+    scales_elems: Int = 0,
 ):
     """The head epilogue of a prefill the prefill read half as one tile-major
     stage: from the projections to `qkv_k [rows, q x n_q | k | v]` (the q and
@@ -1154,7 +1233,15 @@ def qsa_prefill_row_stage[
     if core >= cores or tid >= HVX_BESIDE_HMX or tid == Int(hmx_thread_id()):
         return
     _row_stage_body[
-        n_q, HD, ROT_HALF, NOPE_HALF, idx_heads, idx_dim, idx_rot, eps
+        n_q,
+        HD,
+        ROT_HALF,
+        NOPE_HALF,
+        idx_heads,
+        idx_dim,
+        idx_rot,
+        eps,
+        deferred,
     ](
         tid,
         core * HVX_BESIDE_HMX + tid,
@@ -1184,6 +1271,8 @@ def qsa_prefill_row_stage[
         rope_base,
         scales,
         i8,
+        idx_bytes,
+        scales_elems,
     )
 
 
@@ -1197,6 +1286,7 @@ def _row_stage_body[
     idx_dim: Int,
     idx_rot: Int,
     eps: Float32,
+    deferred: Bool,
 ](
     tid: Int,
     worker: Int,
@@ -1226,6 +1316,8 @@ def _row_stage_body[
     rope_base: I32Ptr,
     scales: F16Ptr,
     i8: Bool,
+    idx_bytes: Int,
+    scales_elems: Int,
 ):
     """One Worker's tiles of `qsa_prefill_row_stage`."""
     comptime R = _ROW_TILE
@@ -1268,6 +1360,14 @@ def _row_stage_body[
     var o_r = F16Ptr(unsafe_from_address=base + B_OR)
     var o_k = F16Ptr(unsafe_from_address=base + B_OK)
 
+    # A deferred index cache maps each run of rows it stores, on this thread;
+    # the run's copies are waited before the next run replaces the mapping.
+    var code_map = RowRunMap[DType.int8](
+        deferred_pool[DType.int8](blocks.unsafe_bitcast[Int8](), idx_bytes)
+    )
+    var scale_map = RowRunMap[DType.float16](
+        deferred_pool[DType.float16](scales, scales_elems)
+    )
     var n_tiles_all = ceildiv(rows, R)
     var nt = 0
     if worker < n_tiles_all:
@@ -1352,8 +1452,9 @@ def _row_stage_body[
                 row_len,
             )
         _ = DMAOps.wait(h_in)
-        if n > 0:
-            _ = DMAOps.wait(h_out)
+        comptime if not deferred:
+            if n > 0:
+                _ = DMAOps.wait(h_out)
         var q_in = F16Ptr(unsafe_from_address=cur)
         var k_in = F16Ptr(unsafe_from_address=cur + IN_Q)
         var v_in = F16Ptr(unsafe_from_address=cur + IN_Q + IN_K)
@@ -1464,16 +1565,27 @@ def _row_stage_body[
                 if dst1 != dst0 + run * key_bytes:
                     break
                 run += 1
+            # `dst0` is the handle plus the row's byte offset when deferred.
             if i8:
                 # The scales of a run are as contiguous as its codes.
-                _ = _row_dma(
-                    tid, dst0, Int(o_k) + rr * idx_dim, run * idx_dim, False
+                var code_dst = dst0
+                var scale_dst = Int(
+                    _qsa_scale_row(
+                        scales,
+                        lut_buf,
+                        b0,
+                        pos0,
+                        page_size,
+                        lut_stride,
+                        num_layers,
+                        layer_idx,
+                        NBLK,
+                    )
                 )
-                h_out = _row_dma(
-                    tid,
-                    Int(
-                        _qsa_scale_row(
-                            scales,
+                comptime if deferred:
+                    code_dst = code_map.address(
+                        _idx_row_off(
+                            True,
                             lut_buf,
                             b0,
                             pos0,
@@ -1481,24 +1593,77 @@ def _row_stage_body[
                             lut_stride,
                             num_layers,
                             layer_idx,
+                            idx_dim,
+                            0,
+                        ),
+                        run * idx_dim,
+                        run * idx_dim,
+                    )
+                    scale_dst = scale_map.address(
+                        _idx_row_off(
+                            True,
+                            lut_buf,
+                            b0,
+                            pos0,
+                            page_size,
+                            lut_stride,
+                            num_layers,
+                            layer_idx,
+                            idx_dim,
                             NBLK,
-                        )
-                    ),
-                    Int(o_k) + R * idx_dim + rr * NBLK * 2,
-                    run * NBLK * 2,
-                    rr + run >= rc,
+                        ),
+                        run * NBLK,
+                        run * NBLK,
+                    )
+                _ = _row_dma(
+                    tid,
+                    code_dst,
+                    Int(o_k) + rr * idx_dim,
+                    run * idx_dim,
+                    False,
                 )
-            else:
                 h_out = _row_dma(
                     tid,
-                    dst0,
+                    scale_dst,
+                    Int(o_k) + R * idx_dim + rr * NBLK * 2,
+                    run * NBLK * 2,
+                    deferred or rr + run >= rc,
+                )
+            else:
+                var code_dst = dst0
+                comptime if deferred:
+                    code_dst = code_map.address(
+                        _idx_row_off(
+                            False,
+                            lut_buf,
+                            b0,
+                            pos0,
+                            page_size,
+                            lut_stride,
+                            num_layers,
+                            layer_idx,
+                            idx_dim,
+                            0,
+                        ),
+                        run * idx_dim * 2,
+                        run * idx_dim * 2,
+                    )
+                h_out = _row_dma(
+                    tid,
+                    code_dst,
                     Int(o_k) + rr * idx_dim * 2,
                     run * idx_dim * 2,
-                    rr + run >= rc,
+                    deferred or rr + run >= rc,
                 )
+            comptime if deferred:
+                _ = DMAOps.wait(h_out)
             rr += run
         h_in = h_next
-    _ = DMAOps.wait(h_out)
+    comptime if deferred:
+        code_map.release()
+        scale_map.release()
+    else:
+        _ = DMAOps.wait(h_out)
 
 
 @always_inline
