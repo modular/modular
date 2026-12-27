@@ -93,19 +93,14 @@ def _make_launch_config[
     constant_memory: List[ConstantMemoryMapping],
 ) raises -> ExecutionConfigType:
     """Constructs the plugin's config from loose launch arguments."""
-    # `constant_memory` mappings DO change semantics and are not yet
-    # plumbed through, so refuse them rather than silently dropping them.
-    if constant_memory:
-        raise Error(
-            "HAL DeviceContext.enqueue_function does not support"
-            " `constant_memory` mappings."
-        )
     debug_assert(
         shared_mem_bytes.or_else(0) >= 0,
         "shared_mem_bytes must be non-negative",
     )
     var config = GPUExecutionConfiguration[
-        has_cluster_dim=True, has_launch_attributes=True
+        has_cluster_dim=True,
+        has_launch_attributes=True,
+        has_constant_memory=True,
     ](
         grid_dim=grid_dim,
         block_dim=block_dim,
@@ -114,6 +109,7 @@ def _make_launch_config[
     )
     if case .some(cluster_dim) = cluster_dim:
         config.set_cluster_dim(cluster_dim)
+    config.set_constant_memory_mappings(constant_memory.copy())
 
     return config._normalize_to[ExecutionConfigType, strict=False]()
 

@@ -257,10 +257,10 @@ struct GPUExecutionConfiguration[
 
         Parameters:
             U: The type of the destination configuration.
-            strict: If true, `U` must have a field for the cluster dimension
-                and for the launch attributes when this type declares one. If
-                false, `U` can lack either one, and this raises when the value
-                is set.
+            strict: If true, `U` must have a field for the cluster dimension,
+                the launch attributes and the constant memory mappings when
+                this type declares one. If false, `U` can lack any of them, and
+                this raises when the value is set.
 
         Returns:
             The destination configuration, filled in.
@@ -343,15 +343,23 @@ struct GPUExecutionConfiguration[
                     )
 
         comptime if Self.has_constant_memory:
-            comptime assert conforms_to(
-                U, ConstantMemoryMappingExecutionConfig
-            ), (
-                "the destination launch configuration does not support constant"
-                " memory"
-            )
-            canonical.set_constant_memory_mappings(
-                List(self.get_constant_memory_mappings())
-            )
+            comptime if conforms_to(U, ConstantMemoryMappingExecutionConfig):
+                canonical.set_constant_memory_mappings(
+                    List(self.get_constant_memory_mappings())
+                )
+            else:
+                comptime assert not strict, (
+                    "the destination launch configuration does not support"
+                    " constant memory"
+                )
+                if self.get_constant_memory_mappings():
+                    raise HALError(
+                        STATUS_UNSUPPORTED,
+                        message=(
+                            "the destination launch configuration does not"
+                            " support constant memory"
+                        ),
+                    )
 
         return canonical^
 
