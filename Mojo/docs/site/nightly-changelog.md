@@ -108,9 +108,10 @@ This version is still a work in progress.
   ```
 
 - `String` and `StringSpan` have a new `split_lines()` method, which returns an
-  iterator over the lines instead of allocating a `List` as `splitlines()`
-  does. To keep the line endings, use
-  `text.split_lines[keep_line_ending=True]()`.
+  iterator over the lines instead of allocating a `List`. `splitlines()` is
+  deprecated. Replace it with `split_lines()` in a loop, or with
+  `List(text.split_lines())` where you need a list. Replace `keepends=True`
+  with `text.split_lines[keep_line_ending=True]()`.
 
 - `reflect[T].field_default[idx]` returns the declared field default as a
   compile-time `Optional`. The `Defaultable` initializer now uses declared

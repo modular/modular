@@ -912,12 +912,6 @@ def test_split() raises:
     assert_equal(S(",").join(List(S("123").split(""))), ",1,2,3,")
 
 
-def test_splitlines_returns_list() raises:
-    var s = String("a\r\nb\n")
-    assert_equal(s.splitlines(), [StaticString("a"), "b"])
-    assert_equal(s.splitlines(keepends=True), [StaticString("a\r\n"), "b\n"])
-
-
 def test_split_lines() raises:
     comptime S = String
     comptime L = List[StaticString]
