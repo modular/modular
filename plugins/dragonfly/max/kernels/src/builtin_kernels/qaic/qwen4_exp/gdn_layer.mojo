@@ -37,7 +37,6 @@ from ..glm53.layer_common import (
     Scratch,
     U8Ptr,
     U32Ptr,
-    allreduce_end,
     core_barrier,
     enqueue_layer,
     layer_ptr,
@@ -167,6 +166,7 @@ from .hc_site import (
     hc_read_prefill_body,
     hc_write_body,
     qwen4_exp_allreduce_begin,
+    qwen4_exp_allreduce_end,
 )
 from .layer_arena import prefill_row_class, dragonfly_layer_decode_arena
 from .sp_hc import (
@@ -217,12 +217,14 @@ from .moe_prefill import (
 from .decode_dispatch import (
     ARM_HMX,
     HVX_GROUP_ROWS,
+    STAGE_HC,
     STAGE_OUT_PROJ,
     STAGE_QKVZ,
     any_hmx_arm,
     dense_arm,
     decode_hmx_mx8,
     decode_hmx_qkvz,
+    hc_read_decode_hmx,
 )
 from .vtcm_map import (
     HCB_DOWN_SLOT,
@@ -271,9 +273,9 @@ mixer into `_P_PROJ`, `_P_T4` (per row group) and `_P_OUT`."""
 comptime _NINT_DECODE: Int = _NINT + 4
 """The decode kernel's ints: the prefill kernels' plus the two pool bases and
 the two pools' counts in 64-element units (read only with a deferred state)."""
-comptime _STATE_MAP_ROWS: Int = 2 * QWEN4_EXP_MOE_MAX_ROWS
-"""Rows a decode launch's state maps hold at once: a group's stores and the
-next group's prefetched loads."""
+comptime _STATE_MAP_ROWS: Int = 24
+"""Rows a decode launch's state maps hold at once: a group's stores, its loads
+and the next group's prefetch, at most three row groups (the load releases)."""
 
 
 @inline(.never)
@@ -362,7 +364,9 @@ struct GdnDecodeScratch:
             wide,
         ).total
         var s = Scratch()
-        s.bytes = HcSiteScratch(self.hc_a, rows_cap, hidden, hc, lowrank).total
+        # Wide: the HMX HC read stores 32 padded rows.
+        var hrows = max(rows_cap, 32) if wide else rows_cap
+        s.bytes = HcSiteScratch(self.hc_a, hrows, hidden, hc, lowrank).total
         # Wide: the mixer's regions hold every row, plus the HMX stores' 32
         # padded rows.
         var mix = max(all_rows, rows_cap) if wide else rows_cap
@@ -382,14 +386,16 @@ struct GdnDecodeScratch:
         self.moe_out = s.take(site_rows * hidden, 2)
         self.router_idx = s.take(site_rows * top_k, 4)
         self.hc_b = s.bytes
-        s.bytes = HcSiteScratch(self.hc_b, rows_cap, hidden, hc, lowrank).total
+        s.bytes = HcSiteScratch(self.hc_b, hrows, hidden, hc, lowrank).total
         # A row group past the first reads its sequence rows from here.
         self.row_ids = s.take(rows_cap + 1, 4)
         var extra = site_rows if all_rows > rows_cap else 0
+        # Wide: the HMX read's inject store writes whole 8-token blocks.
+        var ipad = 8 if wide else 0
         self.xa_all = s.take(extra * hidden, 2)
-        self.inject_a_all = s.take(extra * hc, 2)
+        self.inject_a_all = s.take((extra + ipad) * hc, 2)
         self.xb_all = s.take(extra * hidden, 2)
-        self.inject_b_all = s.take(extra * hc, 2)
+        self.inject_b_all = s.take((extra + ipad) * hc, 2)
         self.total = s.bytes
 
 
@@ -662,8 +668,9 @@ def _gdn_decode_group[
         QWEN4_EXP_MOE_MAX_ROWS if hc_once else 0,
         wide,
     )
-    var sa = HcSiteScratch(sc.hc_a, MR, hidden, hc, lowrank)
-    var sb = HcSiteScratch(sc.hc_b, MR, hidden, hc, lowrank)
+    comptime HR = max(MR, 32) if wide else MR
+    var sa = HcSiteScratch(sc.hc_a, HR, hidden, hc, lowrank)
+    var sb = HcSiteScratch(sc.hc_b, HR, hidden, hc, lowrank)
     var x_a = region[Float16](
         arena, sc.xa_all if hc_once else sa.x
     ).unsafe_offset(row0 * hidden)
@@ -755,41 +762,67 @@ def _gdn_decode_group[
                 rec_map,
             )
 
+    # Both HC reads take the HMX arm past its crossover (all rows at once); the
+    # wide flavor has no HC prefetch or resident `W_down` to wait on.
+    var hc_hmx = False
+    comptime if wide and hc_once and dense_mx:
+        comptime assert not (
+            hcb_resident or a_resident
+        ), "the HMX HC read leaves a resident W_down unwaited"
+        hc_hmx = dense_arm(STAGE_HC, rows) == ARM_HMX
     if do_a:
-        # 1. Site A read; ends with a global barrier.
-        # With `HCA_RESIDENT_VALID` the previous launch left this layer's `W_down`
-        # rows in `NEXT_HCA_DOWN_SLOT` (next-layer prefetch); nothing is pending in this launch.
-        hc_read_decode_body[
-            num_cores,
-            HC_DECODE_MAX_ROWS,
-            hc_eps,
-            stamp_base=ST_GL_HC_A_NORM,
-            down_resident=a_resident,
-            down_slot=NEXT_HCA_DOWN_SLOT,
-            mxfp8=dense_mx,
-        ](
-            x_a,
-            inject_a,
-            hs,
-            hca_norm,
-            hca_down.unsafe_bitcast[UInt8](),
-            hca_up.unsafe_bitcast[UInt8](),
-            hca_inject,
-            arena,
-            sa,
-            rows,
-            hidden,
-            hc,
-            lowrank,
-            0,
-            False,
-            (hca_flags & HCA_RESIDENT_VALID) != 0,
-        )
+        # 1. Site A read; ends with a global barrier. With `HCA_RESIDENT_VALID`
+        # the previous launch left this layer's `W_down` rows in
+        # `NEXT_HCA_DOWN_SLOT` (next-layer prefetch); nothing is pending here.
+        if hc_hmx:
+            hc_read_decode_hmx[num_cores, hc_eps, ST_GL_HC_A_NORM](
+                x_a,
+                inject_a,
+                hs,
+                hca_norm,
+                hca_down.unsafe_bitcast[UInt8](),
+                hca_up.unsafe_bitcast[UInt8](),
+                hca_inject,
+                arena,
+                sa,
+                rows,
+                hidden,
+                hc,
+                lowrank,
+            )
+        else:
+            hc_read_decode_body[
+                num_cores,
+                HC_DECODE_MAX_ROWS,
+                hc_eps,
+                stamp_base=ST_GL_HC_A_NORM,
+                down_resident=a_resident,
+                down_slot=NEXT_HCA_DOWN_SLOT,
+                mxfp8=dense_mx,
+            ](
+                x_a,
+                inject_a,
+                hs,
+                hca_norm,
+                hca_down.unsafe_bitcast[UInt8](),
+                hca_up.unsafe_bitcast[UInt8](),
+                hca_inject,
+                arena,
+                sa,
+                rows,
+                hidden,
+                hc,
+                lowrank,
+                0,
+                False,
+                (hca_flags & HCA_RESIDENT_VALID) != 0,
+            )
         glm53_stamp(ST_GL_HC_A_READ)
         prefetch_code_rest()
     var hcb_handle: UInt32 = 0
     var hcb_pending = False
-    # The wide flavor prefetches nothing across the layer's stages.
+    # The wide flavor prefetches only the MoE's shared expert (above
+    # `RESIDENT_TOP`, outside every slot its stages use).
     comptime hcs_pf_on = dense_mx and ar_stage != 0 and not wide
     var pf = last or not hc_once
     if do_proj or do_t4 or do_out:
@@ -1077,9 +1110,9 @@ def _gdn_decode_group[
                 attn_out, xs, w_out, rows, value_dim, hidden
             )
         glm53_stamp(ST_GL_GEMV_OUT)
-        # Between the allreduce's two barriers only core 0's HVX threads work, so
-        # the DMA thread of every core starts its rows of site B's `W_down` (409,600
-        # B at 16 cores) into its own `HCB_DOWN_SLOT`.
+        # Under the allreduce's exchange and sum, the DMA thread of every core
+        # starts its rows of site B's `W_down` (409,600 B at 16 cores) into its
+        # own `HCB_DOWN_SLOT`; the slice sum's scratch stays below it.
         var router_handle: UInt32 = 0
         var shared_handles = SharedHandles(fill=0)
         var hcs_pf = HcsPrefetch.none()
@@ -1109,14 +1142,14 @@ def _gdn_decode_group[
                 )
                 hcb_pending = True
             # The MoE's router slice (164 KB at 16 cores) streams into
-            # `ROUTER_SLOT` on the DMA thread while core 0 runs the collective;
+            # `ROUTER_SLOT` on the DMA thread under the collective;
             # the (deferred) wait follows the allreduce's closing barrier.
             comptime if moe_impl == 1 and not wide:
                 if pf:
                     router_handle = moe_router_prefetch_begin[num_cores](
                         gate_w, E, hidden
                     )
-            comptime if moe_impl == 1 and shared_mx8 and not wide:
+            comptime if moe_impl == 1 and shared_mx8:
                 # The shared expert's tiles (0.85 MB a SoC at MXFP8) the same way.
                 if pf:
                     shared_handles = moe_shared_prefetch_begin[
@@ -1137,13 +1170,15 @@ def _gdn_decode_group[
                         rows,
                         hidden,
                     )
-            allreduce_end[num_cores, ST_GL_AR](n_ranks)
+            qwen4_exp_allreduce_end[num_cores, ST_GL_AR](
+                attn_out, rows * hidden * 2, n_ranks, data
+            )
             comptime if hcs_pf_on:
                 hcs_prefetch_wait(hcs_pf)
             comptime if moe_impl == 1 and not wide:
                 if pf:
                     moe_router_prefetch_wait[num_cores](router_handle, E)
-            comptime if moe_impl == 1 and shared_mx8 and not wide:
+            comptime if moe_impl == 1 and shared_mx8:
                 if pf:
                     moe_shared_prefetch_wait[FFN_W_MXFP8, num_cores](
                         shared_handles, hidden, shared_dim
@@ -1168,32 +1203,49 @@ def _gdn_decode_group[
         glm53_stamp(ST_GL_BAR_HC_A_WRITE)
     if (part & _P_TAIL) == 0:
         return
-    hc_read_decode_body[
-        num_cores,
-        HC_DECODE_MAX_ROWS,
-        hc_eps,
-        stamp_base=ST_GL_HC_B_NORM,
-        down_resident=hcb_resident,
-        wait_stamp=ST_GL_PREFETCH_WAIT,
-        mxfp8=dense_mx,
-        stream_prefetched=hcs_pf_on,
-    ](
-        x_b,
-        inject_b,
-        mid_hs,
-        hcb_norm,
-        hcb_down.unsafe_bitcast[UInt8](),
-        hcb_up.unsafe_bitcast[UInt8](),
-        hcb_inject,
-        arena,
-        sb,
-        rows,
-        hidden,
-        hc,
-        lowrank,
-        hcb_handle,
-        hcb_pending,
-    )
+    if hc_hmx:
+        hc_read_decode_hmx[num_cores, hc_eps, ST_GL_HC_B_NORM](
+            x_b,
+            inject_b,
+            mid_hs,
+            hcb_norm,
+            hcb_down.unsafe_bitcast[UInt8](),
+            hcb_up.unsafe_bitcast[UInt8](),
+            hcb_inject,
+            arena,
+            sb,
+            rows,
+            hidden,
+            hc,
+            lowrank,
+        )
+    else:
+        hc_read_decode_body[
+            num_cores,
+            HC_DECODE_MAX_ROWS,
+            hc_eps,
+            stamp_base=ST_GL_HC_B_NORM,
+            down_resident=hcb_resident,
+            wait_stamp=ST_GL_PREFETCH_WAIT,
+            mxfp8=dense_mx,
+            stream_prefetched=hcs_pf_on,
+        ](
+            x_b,
+            inject_b,
+            mid_hs,
+            hcb_norm,
+            hcb_down.unsafe_bitcast[UInt8](),
+            hcb_up.unsafe_bitcast[UInt8](),
+            hcb_inject,
+            arena,
+            sb,
+            rows,
+            hidden,
+            hc,
+            lowrank,
+            hcb_handle,
+            hcb_pending,
+        )
     glm53_stamp(ST_GL_HC_B_READ)
     var moe_ranks = n_ranks if ar_stage != 0 else 1
     var next_handle: UInt32 = 0
@@ -1214,10 +1266,7 @@ def _gdn_decode_group[
         w_e=w_e,
         shared_mx8=shared_mx8,
         router_prefetched=moe_impl == 1 and ar_stage != 0 and not wide,
-        shared_resident=moe_impl == 1
-        and shared_mx8
-        and ar_stage != 0
-        and not wide,
+        shared_resident=moe_impl == 1 and shared_mx8 and ar_stage != 0,
         router_wide=wide,
     ](
         moe_out,
@@ -1242,15 +1291,17 @@ def _gdn_decode_group[
         tcm,
         signals,
     )
-    # next-layer prefetch: between the MoE allreduce's two barriers only core
-    # 0's HVX threads work, so every core's DMA thread starts its rows of the
-    # next layer's site-A `W_down` into `NEXT_HCA_DOWN_SLOT`.
+    # Next-layer prefetch: under the MoE allreduce's exchange and sum, every
+    # core's DMA thread starts its rows of the next layer's site-A `W_down`
+    # into `NEXT_HCA_DOWN_SLOT`.
     comptime if HCA_NEXT_RESIDENT:
         if prefetch_next:
             next_handle = hc_down_prefetch_begin[num_cores, NEXT_HCA_DOWN_SLOT](
                 next_hca_down, lowrank, hc * hidden
             )
-        allreduce_end[num_cores, ST_QE_AR](moe_ranks)
+        qwen4_exp_allreduce_end[num_cores, ST_QE_AR](
+            moe_out, rows * hidden * 2, moe_ranks, data
+        )
     # The MoE's allreduce ends with a global barrier, which orders every core's
     # `moe_out` before site B's write reads it. With `ar_stage == 0` the MoE
     # runs on one rank and has no allreduce, so the layer keeps its own.
@@ -1351,6 +1402,9 @@ def qwen4_exp_gdn_layer_kernel[
     comptime MR = qwen4_exp_moe_max_rows[TOP_K]
     comptime hc_once = hc_once_for[lwf]
     comptime dense_mx = (lwf & WF_DENSE_MX8) != 0
+    comptime assert (
+        3 * MR <= _STATE_MAP_ROWS
+    ), "GDN: three row groups outgrow the state maps' slots"
     var groups = ceildiv(tokens, MR)
     # The conv and recurrent maps are this launch's mappers; a state region
     # pins at most two granules.

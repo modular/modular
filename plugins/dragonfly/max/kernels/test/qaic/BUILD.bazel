@@ -108,6 +108,7 @@ _QSHMEM4_TESTS = [
     "test_grouped_collectives_4pe.mojo",
     "test_qshmem_allgather_concat_4pe.mojo",
     "test_qshmem_allgather_hier_4pe.mojo",
+    "test_qshmem_allreduce_rs_4pe.mojo",
     "test_qshmem_collectives_4pe.mojo",
     "test_qshmem_ep_4pe.mojo",
     "test_qshmem_ep_race_rate.mojo",
@@ -139,6 +140,7 @@ _DEFERRED_TP4_TESTS = [
 # The rank-generic qshmem tests, rebuilt at 8 ranks with
 # `-D QSHMEM_TEST_PES=8`. Same tags as the 4-rank targets.
 _QSHMEM8_TESTS = [
+    "test_qshmem_allreduce_rs_4pe.mojo",
     "test_qshmem_collectives_4pe.mojo",
 ]
 

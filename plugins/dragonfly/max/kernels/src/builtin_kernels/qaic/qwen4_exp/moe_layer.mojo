@@ -37,17 +37,18 @@ core between two phases where a later one reads what an earlier one wrote:
    path's GEMV arm, unchanged.
 5. Shared down: `silu(gate) * up` per row, its down GEMV, scaled by the
    sigmoid gate and added to the routed sum.
-6. The allreduce, in place on the output (`qshmem_allreduce_put_body` on
-   core 0's HVX threads, `layer_common.allreduce_phase`).
+6. The allreduce, in place on the output (core 0's HVX threads exchange with
+   the peers, every core finishes a slice: `hc_site.qwen4_exp_allreduce_phase`).
 
 The launch takes two or more ranks (a power of two). Its collective shares
 each rank's sequence counter with the stand-alone qshmem allreduce, so on
 every rank the two must run in the same order; in the decoder the mixer's
 allreduce always comes first.
 
-A pass's rows times `top_k` stay within the GEMV arm's slot cap
-(`FFN_GEMV_ARM_MAX_ROWS`); more rows run as passes over one DDR arena sized
-for one pass, up to `QWEN4_EXP_MOE_MAX_ROWS`.
+`moe_impl=1` with the fp16 router takes up to `QWEN4_EXP_MOE_MAX_ROWS` rows in
+one pass, so each weight streams once per launch. `moe_impl=0` keeps a pass's
+rows times `top_k` within the GEMV arm's slot cap (`FFN_GEMV_ARM_MAX_ROWS`)
+and runs more rows as passes over the same DDR arena.
 
 The router and the shared expert also run as MXFP6 (or MXFP8) GEMVs, as
 phase 1 selects by `router_mxfp6`, `shared_mxfp6` and `shared_mx8`.
@@ -63,6 +64,7 @@ from extensibility import (
 
 from std.math import align_up, ceildiv, exp, iota
 from std.sys import size_of
+from std.sys.defines import get_defined_bool
 from std.utils import StaticTuple
 
 from max.gpu.host import DeviceContext
@@ -117,12 +119,17 @@ from ..grouped_matmul_ragged.grouped_gemv_mxfp4 import (
     grouped_gemv_mxfp4_vtcm_bytes,
 )
 from ..grouped_matmul_ragged.grouped_gemv_mxfp6 import (
+    _MAX_TILES_PER_WORKER,
     grouped_gemv_mxfp6_kernel,
     grouped_gemv_mxfp6_vtcm_bytes,
 )
 from ..mxfp6 import MXFP6_NUM_BYTES_PER_CHUNK
 from ..qshmem_allreduce import QSHMEM_ALLREDUCE_MAX_ELEMS, _ar_require_pow2
-from qaic_max.qshim import qshim_get_base_vtcm_addr, qshim_get_vtcm_size
+from qaic_max.qshim import (
+    hexagon_dm_wait,
+    qshim_get_base_vtcm_addr,
+    qshim_get_vtcm_size,
+)
 from .launch_slice import QWEN4_EXP_PACK_LAYERS
 from .decode_dispatch import (
     ARM_HMX,
@@ -131,6 +138,7 @@ from .decode_dispatch import (
     dense_arm,
 )
 from .vtcm_map import (
+    TABLES_MAX_SLOTS,
     TABLES_SLOT,
     TABLES_SLOT_BYTES,
     resident_slot,
@@ -200,14 +208,12 @@ comptime _QE_SUM_LANES: Int = HVX_VECTOR_SIZE // 4
 comptime qwen4_exp_moe_max_rows[top_k: Int]: Int = (
     FFN_GEMV_ARM_MAX_ROWS // top_k
 )
-"""The most rows one MoE pass takes: the GEMV arm's routed-slot cap over
-`top_k`. `moe_half_body` runs larger steps as several passes, up to
-`QWEN4_EXP_MOE_MAX_ROWS`; decode gates on that constant, and this is only
-the per-pass (per-row-group) size."""
-comptime QWEN4_EXP_MOE_MAX_ROWS: Int = 12
-"""The most rows `moe_half_body` takes in one launch, in passes of
-`qwen4_exp_moe_max_rows`. Past two row groups each group reads the layer's
-weights again, and the prefill path is faster: larger steps run there."""
+"""The GEMV arm's routed-slot cap over `top_k`: the layer kernels' mixer row
+group, and `moe_impl=0`'s pass. Decode gates on `QWEN4_EXP_MOE_MAX_ROWS`."""
+comptime QWEN4_EXP_MOE_MAX_ROWS: Int = 24
+"""The most rows one decode launch takes; `moe_impl=1` with the fp16 router
+runs them as one MoE pass. Phase 1 stages every token and routed row in each
+core's VTCM (`check_moe_half`): about 56 KB a row at top-k 10, hidden 2560."""
 
 
 @always_inline
@@ -236,9 +242,9 @@ def qwen4_exp_write_row_ids(dst: U32Ptr, rows: Int):
 
 
 struct MoeLayerScratch:
-    """Byte offsets of the DDR arena's regions, for `rows` rows. The host
-    sizes the arena with `total` and the kernel finds each region at the
-    same offsets."""
+    """Byte offsets of the DDR arena's regions, for at least
+    `QWEN4_EXP_MOE_MAX_ROWS` rows whatever `rows` a caller passes, so the
+    host's and every kernel's layout agree with a one-pass launch."""
 
     var total: Int
     var scores: Int
@@ -260,7 +266,7 @@ struct MoeLayerScratch:
 
     def __init__(
         out self,
-        rows: Int,
+        rows_in: Int,
         top_k: Int,
         hidden: Int,
         E: Int,
@@ -270,6 +276,7 @@ struct MoeLayerScratch:
         moe_impl1: Bool = False,
         wide: Bool = False,
     ):
+        var rows = max(rows_in, QWEN4_EXP_MOE_MAX_ROWS)
         var total = rows * top_k
         var s = Scratch()
         # MXFP6 shared GEMVs write whole padded tile rows.
@@ -278,9 +285,7 @@ struct MoeLayerScratch:
         ) if shared_mxfp6 else shared_dim
         # `wide` holds every row's scores for the one HMX router GEMM, plus
         # its 32 padded store rows.
-        self.scores = s.take(
-            (max(rows, QWEN4_EXP_MOE_MAX_ROWS) + 32 if wide else rows) * E, 2
-        )
+        self.scores = s.take((rows + 32 if wide else rows) * E, 2)
         self.sh_gate = s.take(rows * shared_stride, 2)
         self.sh_up = s.take(rows * shared_stride, 2)
         self.sh_scale = s.take(rows, 2)
@@ -353,26 +358,39 @@ def _shared_prefetch_vtcm_base() -> U8Ptr:
     )
 
 
-comptime QE_P1_WIN_SCALE: Int = 5 if DRAGONFLY_NUM_CORES >= 16 else 1
+# AI200 check: one transfer per unit was tuned on AI100 only (24 rows); AI200
+# keeps the previous 2, whose DMA wants large transfers too.
+comptime QE_P2_SPAN_WINDOWS: Int = 1 if DRAGONFLY_NUM_CORES >= 16 else 2
+"""`moe_impl=1`'s phase 2 transfers per unit (`_layer_phase2_experts`'s
+`span_windows`): a submit costs the issuing thread more than the overlap of
+decode with the rest of the span saves."""
+# AI200 check: the early span transfer was measured on AI100 only.
+comptime QE_EARLY_SPANS: Bool = get_defined_bool[
+    "QWEN4_EXP_EARLY_SPANS", True
+]()
+"""`-D QWEN4_EXP_EARLY_SPANS=False`: phase 2 without `early_spans` (bisect)."""
+# AI200 check: a ring above 1x faulted the AI200 decode launch; re-measure
+# there before raising it.
+comptime QE_P1_WIN_SCALE: Int = 2 if DRAGONFLY_NUM_CORES >= 16 else 1
 """`moe_impl=1`'s phase 1 weight window, in multiples of the default window's
-bytes (`_layer_phase1`'s `win_scale`). 5 on AI100 (one transfer per 2560-wide
-MXFP4/MXFP8 tile), 1 on AI200, whose 5x ring faults the decode launch."""
+bytes (`_layer_phase1`'s `win_scale`). 2 on AI100: a 2560-wide MXFP8 tile is
+still one transfer, and the ring leaves VTCM for a 24-row pass. 1 on AI200."""
 comptime _QE_TABLES_MAX_EXPERTS: Int = 2048
 """The most experts `TABLES_SLOT` holds tables for (512 for this model);
 `check_moe_half` raises above it."""
 comptime _QE_TABLES_W_OFF: Int = 0
 comptime _QE_TABLES_RESTORE_OFF: Int = align_up(
-    FFN_GEMV_ARM_MAX_ROWS * 2, HVX_VECTOR_SIZE
+    TABLES_MAX_SLOTS * 2, HVX_VECTOR_SIZE
 )
 comptime _QE_TABLES_ESI_OFF: Int = _QE_TABLES_RESTORE_OFF + align_up(
-    FFN_GEMV_ARM_MAX_ROWS * 4, HVX_VECTOR_SIZE
+    TABLES_MAX_SLOTS * 4, HVX_VECTOR_SIZE
 )
 comptime _QE_TABLES_SLOT_BYTES: Int = _QE_TABLES_ESI_OFF + 2 * align_up(
     (_QE_TABLES_MAX_EXPERTS + 1) * 4, HVX_VECTOR_SIZE
 )
 """`TABLES_SLOT`'s size: the router weights and the restore map at the slot
 cap, then `expert_start_indices` and `expert_ids` at the expert cap, each
-`(E + 1)` words as `_route_phase` allocates them. About 17 KiB."""
+`(E + 1)` words as `_route_phase` allocates them. About 20 KiB."""
 
 
 @always_inline
@@ -959,6 +977,7 @@ def _route_phase[
     tables_resident: Bool = False,
     t1_no_gather: Bool = False,
     vector_sort: Bool = False,
+    no_gather: Bool = False,
 ](
     router_idx: I32Ptr,
     router_weight: F16Ptr,
@@ -976,8 +995,13 @@ def _route_phase[
     """Phase 2: every core routes all `rows` rows and sorts the slots by
     expert in its own VTCM; core 0 writes the routing tables out, and the
     workers of every core gather the expert-order rows `expert_in[p] =
-    x[token_expert_order[p] // TOP_K]`, one waited transfer per row
-    (`glm53/moe_decode._route_phase`). HVX threads only."""
+    x[token_expert_order[p] // TOP_K]`, each worker's rows in one burst
+    (`glm53/moe_decode._route_phase`). With `no_gather` (needs
+    `tables_resident`) no step gathers: phase 1 builds the routed rows in
+    VTCM. HVX threads only."""
+    comptime assert (
+        not no_gather or tables_resident
+    ), "no_gather leaves the routing in the resident tables only"
     var tid = Int(npu_thread_idx())
     if tid >= NUM_COMPUTE_THREADS:
         # Measurement build only: the DMA thread skips the phase but reaches
@@ -1136,19 +1160,23 @@ def _route_phase[
     comptime if t1_no_gather:
         if rows == 1:
             gathered = 0
+    comptime if no_gather:
+        gathered = 0
+    # A worker's rows go out as one burst, then one wait for the engine.
     var workers = effective_num_cores * NUM_COMPUTE_THREADS
-    for p in range(nsp_id + effective_num_cores * tid, gathered, workers):
+    var first_p = nsp_id + effective_num_cores * tid
+    for p in range(first_p, gathered, workers):
         var t = Int(teo.unsafe_offset(p)[]) // TOP_K
-        _ = DMAOps.wait(
-            DMAOps.submit_linear(
-                UInt32(tid),
-                x.unsafe_offset(t * hidden).unsafe_bitcast[UInt8](),
-                UInt32(hidden * 2),
-                expert_in.unsafe_offset(p * hidden).unsafe_bitcast[UInt8](),
-                True,
-                0,
-            )
+        _ = DMAOps.submit_linear(
+            UInt32(tid),
+            x.unsafe_offset(t * hidden).unsafe_bitcast[UInt8](),
+            UInt32(hidden * 2),
+            expert_in.unsafe_offset(p * hidden).unsafe_bitcast[UInt8](),
+            False,
+            0,
         )
+    if first_p < gathered:
+        _ = hexagon_dm_wait()
     glm53_stamp(ST_QE_TABLES)
 
 
@@ -2097,8 +2125,8 @@ def moe_half_body[
     signals: U32Ptr,
 ):
     """Phases 1-6 of the module docstring on `x_all [rows_all, hidden]`, the
-    allreduced block output in `output_all`. Rows beyond one pass run as passes
-    with a global barrier between them. Every phase is its own function."""
+    allreduced block output in `output_all`. `moe_impl=1` takes every row in
+    one pass; otherwise passes of the arm's cap, global barriers between."""
     comptime assert (
         shared_mxfp6 or not router_mxfp6
     ), "an MXFP6 router is only wired with the MXFP6 shared expert"
@@ -2132,8 +2160,15 @@ def moe_half_body[
     ) else 1
     comptime act = get_ffn_activation["silu", Float32(0.0), Float32(0.0)]
     comptime max_rows = qwen4_exp_moe_max_rows[TOP_K]
+    # The MXFP6 router GEMV takes at most `max_rows` rows a call.
+    comptime pass_rows = QWEN4_EXP_MOE_MAX_ROWS if (
+        moe_impl == 1 and not router_mxfp6
+    ) else max_rows
+    comptime assert (
+        pass_rows * TOP_K <= TABLES_MAX_SLOTS
+    ), "a MoE pass's routed slots outgrow the resident routing tables"
     var s = MoeLayerScratch(
-        max_rows,
+        pass_rows,
         TOP_K,
         hidden,
         E,
@@ -2170,11 +2205,11 @@ def moe_half_body[
             decode_hmx_router[num_cores](
                 scores, x_all, router_w, rows_all, hidden, E
             )
-    # Passes of at most `max_rows` rows reuse the scratch and VTCM; a barrier
+    # Passes of at most `pass_rows` rows reuse the scratch and VTCM; a barrier
     # keeps one pass's arena reads ahead of the next pass's writes.
-    for pass_idx in range(ceildiv(rows_all, max_rows)):
-        var row0 = pass_idx * max_rows
-        var rows = min(max_rows, rows_all - row0)
+    for pass_idx in range(ceildiv(rows_all, pass_rows)):
+        var row0 = pass_idx * pass_rows
+        var rows = min(pass_rows, rows_all - row0)
         var x = x_all.unsafe_offset(row0 * hidden)
         var output = output_all.unsafe_offset(row0 * hidden)
         var router_idx = router_idx_all.unsafe_offset(row0 * TOP_K)
@@ -2189,9 +2224,13 @@ def moe_half_body[
             var n_expert = 2 * align_up(moe_dim, _TILE_ROWS)
             var tab_esi = expert_start
             var tab_eid = expert_ids
+            var tab_restore = restore
+            # Phase 1 copies the routed rows from `x` in VTCM; nothing gathers.
+            comptime from_x = qe_tables_resident and qe_x_routed
             comptime if qe_tables_resident:
                 tab_esi = _qe_tables_esi()
                 tab_eid = _qe_tables_eid(E)
+                tab_restore = _qe_tables_restore()
                 var below = Int(_qe_tables_slot()) - Int(
                     qshim_get_base_vtcm_addr()
                 )
@@ -2200,7 +2239,15 @@ def moe_half_body[
                     below = min(below, RESIDENT_BASE)
                 debug_assert(
                     E <= _QE_TABLES_MAX_EXPERTS
-                    and _phase1_vtcm_bytes(hidden, E, rows + total) <= below
+                    and _phase1_vtcm_bytes(
+                        hidden,
+                        E,
+                        rows + total,
+                        w_s != FFN_W_MXFP6 or w_e != FFN_W_MXFP6,
+                        win_scale=p1_scale,
+                        list_rows=True,
+                    )
+                    <= below
                     and _phase2_experts_vtcm_bytes[w_s, w_e](
                         min(num_cores, Int(npu_num_cores()))
                         * NUM_COMPUTE_THREADS,
@@ -2238,7 +2285,12 @@ def moe_half_body[
             global_barrier[num_cores]()
             glm53_stamp(ST_QE_BAR_GEMV)
             _route_phase[
-                num_cores, TOP_K, qe_tables_resident, qe_x_routed, True
+                num_cores,
+                TOP_K,
+                qe_tables_resident,
+                qe_x_routed,
+                True,
+                no_gather=from_x,
             ](
                 router_idx,
                 router_weight,
@@ -2253,13 +2305,10 @@ def moe_half_body[
                 hidden,
                 E,
             )
-            # `rows` is the same on every core, so every core takes the same
-            # branch and the global barriers' trip count stays identical.
-            comptime if qe_tables_resident and qe_x_routed:
-                if rows == 1:
-                    core_barrier()
-                else:
-                    global_barrier[num_cores]()
+            # Without a gather each core reads only its own tables and `x`, so
+            # a core barrier suffices; the global barrier's count is uniform.
+            comptime if from_x:
+                core_barrier()
             else:
                 global_barrier[num_cores]()
             glm53_stamp(ST_QE_BAR_ROUTE)
@@ -2271,6 +2320,18 @@ def moe_half_body[
             var w_sgu = w_sh_gate_up
             comptime if shared_mx8:
                 w_sgu = w_sh_gate
+            # The resident shared expert's region: gate|up slots, then the
+            # threads' down runs (`moe_shared_prefetch_begin`).
+            var sh_off = 0
+            var sh_stride = 0
+            var sh_down_off = 0
+            comptime if shared_resident:
+                var g = _shared_resident_geometry[w_s, num_cores](
+                    hidden, shared_dim
+                )
+                sh_off = _shared_resident_off()
+                sh_stride = g[1]
+                sh_down_off = sh_off + g[5] * g[1]
             _layer_phase1[
                 num_cores,
                 w_s,
@@ -2278,6 +2339,10 @@ def moe_half_body[
                 False,
                 vtcm_tables=qe_tables_resident,
                 x_routed_at_t1=qe_x_routed,
+                win_scale=p1_scale,
+                list_rows=True,
+                routed_from_x=from_x,
+                shared_vtcm=shared_resident,
             ](
                 qe_gu_s,
                 gate_up,
@@ -2295,6 +2360,10 @@ def moe_half_body[
                 n_expert,
                 rows,
                 total,
+                x_restore=tab_restore,
+                top_k=TOP_K,
+                shared_vtcm_off=sh_off,
+                shared_vtcm_stride=sh_stride,
             )
             glm53_stamp(ST_QE_GUP)
             global_barrier[num_cores]()
@@ -2308,6 +2377,9 @@ def moe_half_body[
                 w_s,
                 w_e,
                 vtcm_tables=qe_tables_resident,
+                span_windows=QE_P2_SPAN_WINDOWS,
+                shared_vtcm=shared_resident,
+                early_spans=qe_tables_resident and QE_EARLY_SPANS,
             ](
                 sh_down,
                 qe_partials,
@@ -2323,6 +2395,7 @@ def moe_half_body[
                 moe_dim,
                 rows,
                 total,
+                shared_vtcm_off=sh_down_off,
             )
             glm53_stamp(ST_QE_DOWN)
             global_barrier[num_cores]()
@@ -3018,6 +3091,17 @@ def check_moe_half[
         raise Error(name, ": the routed experts do not fit the GEMV arm")
     if hidden % _VEC_W != 0 or hidden % _COL_GROUP != 0:
         raise Error(name, ": hidden must be a multiple of ", _VEC_W)
+    # A one-pass phase 1 deals every shared and active-expert tile at once.
+    var p1_units = ceildiv(
+        2 * align_up(shared_dim, _TILE_ROWS), _TILE_ROWS
+    ) + min(E, rows * TOP_K) * ceildiv(
+        2 * align_up(moe_dim, _TILE_ROWS), _TILE_ROWS
+    )
+    if (
+        ceildiv(p1_units, _LAYER_CORES * NUM_COMPUTE_THREADS) + 1
+        > _MAX_TILES_PER_WORKER
+    ):
+        raise Error(name, ": phase 1 deals a worker more tiles than it holds")
     if hidden * 2 > 65535 or E * 2 > 65535:
         raise Error(name, ": a row exceeds one DMA descriptor")
     if E > _QE_TABLES_MAX_EXPERTS:

@@ -117,13 +117,16 @@ comptime NEXT_HCA_DOWN_SLOT_BYTES: Int = max(_HC_DOWN_SLICE, HCS_SITE_BYTES)
 
 comptime _TABLES_MAX_EXPERTS: Int = 2048
 """Experts the MoE's resident routing tables hold room for (512 here)."""
+comptime TABLES_MAX_SLOTS: Int = 512
+"""Routed slots (rows times top-k) the tables hold: a full decode pass
+(`QWEN4_EXP_MOE_MAX_ROWS` rows at top-k 10) takes 240."""
 comptime TABLES_SLOT_BYTES: Int = _slot_bytes(
-    align_up(FFN_GEMV_ARM_MAX_ROWS * 2, 128)
-    + align_up(FFN_GEMV_ARM_MAX_ROWS * 4, 128)
+    align_up(TABLES_MAX_SLOTS * 2, 128)
+    + align_up(TABLES_MAX_SLOTS * 4, 128)
     + 2 * align_up((_TABLES_MAX_EXPERTS + 1) * 4, 128)
 )
-"""The MoE half's routing tables at the arm's row cap (router weights and
-restore map) and `_TABLES_MAX_EXPERTS` (start indices and ids): 18,432 B.
+"""The MoE half's routing tables at `TABLES_MAX_SLOTS` (router weights and
+restore map) and `_TABLES_MAX_EXPERTS` (start indices and ids): 20,480 B.
 Same layout as `moe_layer.mojo`'s `_qe_tables_slot`."""
 
 comptime RESIDENT_BYTES: Int = (

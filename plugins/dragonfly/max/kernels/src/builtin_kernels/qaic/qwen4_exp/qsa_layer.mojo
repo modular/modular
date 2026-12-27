@@ -64,7 +64,6 @@ from ..glm53.layer_common import (
     U8Ptr,
     U32Ptr,
     Scratch,
-    allreduce_end,
     core_barrier,
     enqueue_layer,
     layer_ptr,
@@ -155,6 +154,7 @@ from .hc_site import (
     hc_read_decode_body,
     hc_read_prefill_body,
     hc_write_body,
+    qwen4_exp_allreduce_end,
     qwen4_exp_allreduce_phase,
 )
 from .launch_slice import (
@@ -227,12 +227,14 @@ from .qsa_select import qsa_select_body
 from .decode_dispatch import (
     ARM_HMX,
     HVX_GROUP_ROWS,
+    STAGE_HC,
     STAGE_OUT_PROJ,
     STAGE_QSA_PROJ,
     any_hmx_arm,
     dense_arm,
     decode_hmx_mx8,
     decode_hmx_qsa_proj,
+    hc_read_decode_hmx,
 )
 from .vtcm_map import NEXT_HCA_DOWN_SLOT
 from .qsa_stages import (
@@ -355,7 +357,7 @@ and site B's read, the MoE and site B's write."""
 comptime _P_PROJ: Int = 8
 comptime _P_OUT: Int = 16
 """The wide kernel splits the mixer: `_P_PROJ` the projections over all rows,
-`_P_MIX` one row group from the head norms to the gate, `_P_OUT` `o_proj`,
+`_P_MIX` the head norms through the gate over all rows, `_P_OUT` `o_proj`,
 the allreduce and site A's write over all rows."""
 
 
@@ -400,27 +402,33 @@ struct QsaRegions:
         var s = Scratch()
         s.bytes = start
         # With `wide_rows` the projections' outputs, the gated rows and
-        # `attn_out` hold every row plus the HMX stores' 32 padded rows.
+        # `attn_out` hold every row plus the HMX stores' 32 padded rows, and
+        # the mixer core's regions (`m`) every row: it runs once over them.
         var w = rows
+        var m = rows
+        var p_rows = partial_rows
         if wide_rows > 0:
-            w = max(wide_rows, rows) + 32
+            m = max(wide_rows, rows)
+            w = m + 32
+            p_rows = max(partial_rows, m)
         self.qg = s.take(w * 2 * n_q * head_dim, 2)
         self.kp = s.take(w * head_dim, 2)
         self.vp = s.take(w * head_dim, 2)
-        self.qkv_k = s.take(rows * (n_q + 2) * head_dim, 2)
+        self.qkv_k = s.take(m * (n_q + 2) * head_dim, 2)
         self.idx_qk = s.take(w * (idx_heads + 1) * idx_dim, 2)
-        self.idx_q = s.take(rows * idx_heads * idx_dim, 2)
-        self.idx_roped = s.take(rows * idx_heads * idx_dim, 2)
-        self.scores = s.take(rows * ncols, 4)
-        self.selection = s.take(rows * _WIDTH, 4)
-        self.counts = s.take(rows, 4)
-        self.q_roped = s.take(rows * n_q * head_dim, 2)
+        self.idx_q = s.take(m * idx_heads * idx_dim, 2)
+        self.idx_roped = s.take(m * idx_heads * idx_dim, 2)
+        self.scores = s.take(m * ncols, 4)
+        self.selection = s.take(m * _WIDTH, 4)
+        self.counts = s.take(m, 4)
+        self.q_roped = s.take(m * n_q * head_dim, 2)
+        # Decode's HVX attention gates into `gated` and never writes `attn`.
         self.attn = s.take(rows * n_q * head_dim, 2)
         self.gated = s.take(w * n_q * head_dim, 2)
         self.attn_out = s.take(w * hidden, 2)
         # Decode's HVX attention exchange; prefill passes no rows.
         self.partials = s.take(
-            partial_rows * qsa_attn_partial_row_floats(n_q, head_dim), 4
+            p_rows * qsa_attn_partial_row_floats(n_q, head_dim), 4
         )
         self.end = s.bytes
 
@@ -474,8 +482,10 @@ struct QsaDecodeScratch:
             moe_impl1,
             wide,
         ).total
+        # Wide: the HMX HC read stores 32 padded rows.
+        var hrows = max(rows_cap, 32) if wide else rows_cap
         var after_hc = HcSiteScratch(
-            self.hc_a, rows_cap, hidden, hc, lowrank
+            self.hc_a, hrows, hidden, hc, lowrank
         ).total
         self.r = QsaRegions(
             after_hc,
@@ -498,15 +508,17 @@ struct QsaDecodeScratch:
         self.moe_out = s.take(all * hidden, 2)
         self.router_idx = s.take(all * top_k, 4)
         self.hc_b = s.bytes
-        s.bytes = HcSiteScratch(self.hc_b, rows_cap, hidden, hc, lowrank).total
+        s.bytes = HcSiteScratch(self.hc_b, hrows, hidden, hc, lowrank).total
         # A row group past the first reads its sequence rows from here, with
         # the closing entry at `[batch]`.
         self.row_ids = s.take(rows_cap + 1, 4)
         var extra = all if all_rows > rows_cap else 0
+        # Wide: the HMX read's inject store writes whole 8-token blocks.
+        var ipad = 8 if wide else 0
         self.xa_all = s.take(extra * hidden, 2)
-        self.inject_a_all = s.take(extra * hc, 2)
+        self.inject_a_all = s.take((extra + ipad) * hc, 2)
         self.xb_all = s.take(extra * hidden, 2)
-        self.inject_b_all = s.take(extra * hc, 2)
+        self.inject_b_all = s.take((extra + ipad) * hc, 2)
         self.total = s.bytes
 
 
@@ -1248,10 +1260,9 @@ def _qsa_mixer[
     mix_part: Int = 0,
     row0: Int = 0,
 ):
-    """Projections through `o_proj` into `r.attn_out` (this rank's partial),
-    after the site A read. `wide` runs one `mix_part` per call: `_P_PROJ` (the
-    projections over all rows), `_P_MIX` (one group from `row0`) or `_P_OUT`
-    (`o_proj`, all rows)."""
+    """Projections through `o_proj` into `r.attn_out` (this rank's partial)
+    after site A's read. `wide` runs one `mix_part` per call: `_P_PROJ`,
+    `_P_MIX` (rows from `row0`) or `_P_OUT`."""
     comptime Q = n_q * head_dim
     comptime QG = 2 * Q
     comptime IDX_ROW = (idx_heads + 1) * idx_dim
@@ -1428,8 +1439,8 @@ def _qsa_mixer[
     comptime if wide:
         if (mix_part & _P_MIX) == 0:
             if (mix_part & _P_OUT) != 0:
-                # `gated` is whole in DDR (the previous group's closing
-                # barrier); the HMX arm reads it there.
+                # `gated` is whole in DDR (`_P_MIX`'s closing barrier); the
+                # HMX arm reads it there.
                 if dense_arm(STAGE_OUT_PROJ, rows) == ARM_HMX:
                     decode_hmx_mx8[num_cores](
                         attn_out, gated, _u8(a.o_proj), rows, Q, a.hidden
@@ -2110,7 +2121,8 @@ def _decode_body[
     comptime dense_mx = (lwf & WF_DENSE_MX8) != 0
     comptime shared_mx8 = (lwf & WF_SHARED_MX8) != 0
     comptime a_resident = HCA_NEXT_RESIDENT and not dense_mx
-    # The wide flavor prefetches nothing across the layer's stages.
+    # The wide flavor prefetches only the MoE's shared expert (above
+    # `RESIDENT_TOP`, outside every slot its stages use).
     comptime hcs_pf_on = dense_mx and ar_stage != 0 and not wide
     var hcs_pf = HcsPrefetch.none()
     var rows = a.tokens
@@ -2118,8 +2130,9 @@ def _decode_body[
         TOP_K, n_q, head_dim, idx_heads, idx_dim, moe_impl, lwf, wide
     ](a.hidden, a.hc, a.lowrank, a.E, a.moe_dim, a.shared_dim, a.max_blocks)
     var arena = _u8(a.arena)
-    var sa = HcSiteScratch(sc.hc_a, MR, a.hidden, a.hc, a.lowrank)
-    var sb = HcSiteScratch(sc.hc_b, MR, a.hidden, a.hc, a.lowrank)
+    comptime HR = max(MR, 32) if wide else MR
+    var sa = HcSiteScratch(sc.hc_a, HR, a.hidden, a.hc, a.lowrank)
+    var sb = HcSiteScratch(sc.hc_b, HR, a.hidden, a.hc, a.lowrank)
     var x_a = region[Float16](
         arena, sc.xa_all if hc_once else sa.x
     ).unsafe_offset(row0 * a.hidden)
@@ -2144,6 +2157,14 @@ def _decode_body[
     comptime if wide:
         do_out = (part & _P_OUT) != 0
         do_mixer = do_mix or do_out or (part & _P_PROJ) != 0
+    # Both HC reads take the HMX arm past its crossover (all rows at once); the
+    # wide flavor has no HC prefetch or resident `W_down` to wait on.
+    var hc_hmx = False
+    comptime if wide and hc_once and dense_mx:
+        comptime assert (
+            not a_resident and not hcs_pf_on
+        ), "the HMX HC read leaves a prefetched W_down unwaited"
+        hc_hmx = dense_arm(STAGE_HC, rows) == ARM_HMX
     var pf = last or not hc_once
     if do_a:
         prefetch_code_first()
@@ -2154,32 +2175,49 @@ def _decode_body[
         # 1. Site A read; ends with a global barrier. With `HCA_RESIDENT_VALID` the
         # previous layer's kernel left this layer's `W_down` rows in
         # `NEXT_HCA_DOWN_SLOT` (next-layer prefetch, as in `gdn_layer.mojo`).
-        hc_read_decode_body[
-            num_cores,
-            HC_DECODE_MAX_ROWS,
-            hc_eps,
-            stamp_base=ST_QL_HC_A_NORM,
-            down_resident=a_resident,
-            down_slot=NEXT_HCA_DOWN_SLOT,
-            mxfp8=dense_mx,
-        ](
-            x_a,
-            inject_a,
-            hs,
-            _f16(a.hc_norm),
-            _f16(a.hc_down).unsafe_bitcast[UInt8](),
-            _f16(a.hc_up).unsafe_bitcast[UInt8](),
-            _f16(a.hc_inject),
-            arena,
-            sa,
-            rows,
-            a.hidden,
-            a.hc,
-            a.lowrank,
-            0,
-            False,
-            (a.hca_flags & HCA_RESIDENT_VALID) != 0,
-        )
+        if hc_hmx:
+            hc_read_decode_hmx[num_cores, hc_eps, ST_QL_HC_A_NORM](
+                x_a,
+                inject_a,
+                hs,
+                _f16(a.hc_norm),
+                _f16(a.hc_down).unsafe_bitcast[UInt8](),
+                _f16(a.hc_up).unsafe_bitcast[UInt8](),
+                _f16(a.hc_inject),
+                arena,
+                sa,
+                rows,
+                a.hidden,
+                a.hc,
+                a.lowrank,
+            )
+        else:
+            hc_read_decode_body[
+                num_cores,
+                HC_DECODE_MAX_ROWS,
+                hc_eps,
+                stamp_base=ST_QL_HC_A_NORM,
+                down_resident=a_resident,
+                down_slot=NEXT_HCA_DOWN_SLOT,
+                mxfp8=dense_mx,
+            ](
+                x_a,
+                inject_a,
+                hs,
+                _f16(a.hc_norm),
+                _f16(a.hc_down).unsafe_bitcast[UInt8](),
+                _f16(a.hc_up).unsafe_bitcast[UInt8](),
+                _f16(a.hc_inject),
+                arena,
+                sa,
+                rows,
+                a.hidden,
+                a.hc,
+                a.lowrank,
+                0,
+                False,
+                (a.hca_flags & HCA_RESIDENT_VALID) != 0,
+            )
         glm53_stamp(ST_QL_HC_A_READ)
         prefetch_code_rest()
     if do_mixer:
@@ -2230,7 +2268,7 @@ def _decode_body[
                     router_handle = moe_router_prefetch_begin[num_cores](
                         _f16(a.router_w), a.E, a.hidden
                     )
-            comptime if moe_impl == 1 and shared_mx8 and not wide:
+            comptime if moe_impl == 1 and shared_mx8:
                 if pf:
                     shared_handles = moe_shared_prefetch_begin[
                         FFN_W_MXFP8, num_cores
@@ -2261,7 +2299,7 @@ def _decode_body[
             comptime if moe_impl == 1 and not wide:
                 if pf:
                     moe_router_prefetch_wait[num_cores](router_handle, a.E)
-            comptime if moe_impl == 1 and shared_mx8 and not wide:
+            comptime if moe_impl == 1 and shared_mx8:
                 if pf:
                     moe_shared_prefetch_wait[FFN_W_MXFP8, num_cores](
                         shared_handles, a.hidden, a.shared_dim
@@ -2287,28 +2325,45 @@ def _decode_body[
         glm53_stamp(ST_QL_BAR_HC_A_WRITE)
     if (part & _P_TAIL) == 0:
         return
-    hc_read_decode_body[
-        num_cores,
-        HC_DECODE_MAX_ROWS,
-        hc_eps,
-        stamp_base=ST_QL_HC_B_NORM,
-        mxfp8=dense_mx,
-        stream_prefetched=hcs_pf_on,
-    ](
-        x_b,
-        inject_b,
-        mid_hs,
-        _f16(a.mb_norm),
-        _f16(a.mb_down).unsafe_bitcast[UInt8](),
-        _f16(a.mb_up).unsafe_bitcast[UInt8](),
-        _f16(a.mb_inject),
-        arena,
-        sb,
-        rows,
-        a.hidden,
-        a.hc,
-        a.lowrank,
-    )
+    if hc_hmx:
+        hc_read_decode_hmx[num_cores, hc_eps, ST_QL_HC_B_NORM](
+            x_b,
+            inject_b,
+            mid_hs,
+            _f16(a.mb_norm),
+            _f16(a.mb_down).unsafe_bitcast[UInt8](),
+            _f16(a.mb_up).unsafe_bitcast[UInt8](),
+            _f16(a.mb_inject),
+            arena,
+            sb,
+            rows,
+            a.hidden,
+            a.hc,
+            a.lowrank,
+        )
+    else:
+        hc_read_decode_body[
+            num_cores,
+            HC_DECODE_MAX_ROWS,
+            hc_eps,
+            stamp_base=ST_QL_HC_B_NORM,
+            mxfp8=dense_mx,
+            stream_prefetched=hcs_pf_on,
+        ](
+            x_b,
+            inject_b,
+            mid_hs,
+            _f16(a.mb_norm),
+            _f16(a.mb_down).unsafe_bitcast[UInt8](),
+            _f16(a.mb_up).unsafe_bitcast[UInt8](),
+            _f16(a.mb_inject),
+            arena,
+            sb,
+            rows,
+            a.hidden,
+            a.hc,
+            a.lowrank,
+        )
     glm53_stamp(ST_QL_HC_B_READ)
     var moe_ranks = a.n_ranks if ar_stage != 0 else 1
     var next_handle: UInt32 = 0
@@ -2322,10 +2377,7 @@ def _decode_body[
         w_e=w_e,
         shared_mx8=shared_mx8,
         router_prefetched=moe_impl == 1 and ar_stage != 0 and not wide,
-        shared_resident=moe_impl == 1
-        and shared_mx8
-        and ar_stage != 0
-        and not wide,
+        shared_resident=moe_impl == 1 and shared_mx8 and ar_stage != 0,
         router_wide=wide,
     ](
         moe_out,
@@ -2357,7 +2409,9 @@ def _decode_body[
             next_handle = hc_down_prefetch_begin[num_cores, NEXT_HCA_DOWN_SLOT](
                 _f16(a.next_hca_down), a.lowrank, a.hc * a.hidden
             )
-        allreduce_end[num_cores, ST_QE_AR](moe_ranks)
+        qwen4_exp_allreduce_end[num_cores, ST_QE_AR](
+            moe_out, rows * a.hidden * 2, moe_ranks, _u8(a.data)
+        )
     # The MoE's allreduce ends with a global barrier, which orders every
     # core's `moe_out` before site B's write reads it; with `ar_stage == 0`
     # the MoE has no allreduce and the layer keeps its own.
@@ -2802,6 +2856,7 @@ def _qsa_layer_body[
         comptime MR = qwen4_exp_moe_max_rows[TOP_K]
         comptime shared_mx8 = (lwf & WF_SHARED_MX8) != 0
         comptime hc_once = hc_once_for[lwf]
+        comptime assert not wide or hc_once, "wide reads the HC sites once"
         var tokens = a.tokens
         var flags = a.hca_flags
         var hs_base = a.hs
@@ -2813,9 +2868,10 @@ def _qsa_layer_body[
         comptime if hc_once:
             steps = groups + 1 if dbg_stop else groups + 2
         comptime if wide:
-            # Site A, the projections over all rows, a mixer core per group,
-            # `o_proj` + allreduce + site A's write over all rows, the tail.
-            steps = groups + 4
+            # Site A, then the projections, the mixer core and `o_proj` +
+            # allreduce + site A's write, each over all rows, then the tail.
+            groups = 1
+            steps = 5
         var row_ids = (
             a.arena
             + _decode_scratch[
@@ -2848,12 +2904,10 @@ def _qsa_layer_body[
                     part = _P_A
                 elif step == 1:
                     part = _P_PROJ
-                elif step == groups + 2:
+                elif step == 3:
                     part = _P_OUT
-                elif step == groups + 3:
+                elif step == 4:
                     part = _P_TAIL
-                else:
-                    g = step - 2
             var n = min(MR, tokens - g * MR)
             var first = g == 0
             var last = g + 1 == groups
@@ -2872,7 +2926,7 @@ def _qsa_layer_body[
                     first = False
                     last = True
             comptime if wide:
-                if part == _P_PROJ or part == _P_OUT:
+                if part == _P_PROJ or part == _P_MIX or part == _P_OUT:
                     a.tokens = tokens
                     a.batch = tokens
                     a.hs = hs_base

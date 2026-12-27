@@ -17,7 +17,7 @@ from std.math import align_up, ceildiv, exp, sqrt, tanh
 from std.sys.defines import get_defined_bool, get_defined_int
 from std.utils import StaticTuple
 
-from qaic_max.qshim import hexagon_dm_wait
+from qaic_max.qshim import hexagon_dm_wait, qshim_get_base_vtcm_addr
 from qaic_max.sync import _syncht, sync_hvx_threads
 from qaic_max.target import (
     HVX_VECTOR_SIZE,
@@ -65,6 +65,7 @@ from ..glm53.layer_common import (
     U32Ptr,
     SCRATCH_ALIGN,
     Scratch,
+    allreduce_end,
     core_barrier,
     gemm_fp16_stage,
     gemm_mxfp8_stage,
@@ -78,6 +79,9 @@ from ..matmul.matmul_universal import DragonflyMatmulUniversal
 from ..qshmem_allreduce import (
     _AR_NUM_COMPUTE_THREADS,
     qshmem_allreduce_put_body,
+    qshmem_allreduce_reduce_slice,
+    qshmem_allreduce_rs_body,
+    qshmem_allreduce_rs_gather,
 )
 from ..softmax.reduce import reduce_add
 from ..utils import (
@@ -401,47 +405,55 @@ def _ar_emulated_spin[us: Int]():
         pass
 
 
-@inline(.always)
-def qwen4_exp_allreduce_phase[
-    num_cores: Int, stamp_base: Int = -1, emu_b: Bool = False
-](
-    partial: F16Ptr,
-    nbytes: Int,
-    n_ranks: Int,
-    data: U8Ptr,
-    tcm: U8Ptr,
-    signals: U32Ptr,
-):
-    """`glm53.layer_common.allreduce_phase` with the result published by its
-    producers: sums `partial` over the ranks, in place, on core 0's HVX
-    threads, between two `global_barrier`s."""
-    if n_ranks > 1:
-        global_barrier[num_cores]()
-        comptime if stamp_base >= 0:
-            glm53_stamp(stamp_base)
-        if (
-            Int(npu_core_idx()) == 0
-            and Int(npu_thread_idx()) < _AR_NUM_COMPUTE_THREADS
-        ):
-            comptime if AR_EMU:
-                _ar_emulated_spin[AR_EMU_B_US if emu_b else AR_EMU_A_US]()
+# AI200 check: 14 rows is the AI100 break-even (67 us per extra phase at about
+# 5.6 GB/s per SoC); re-derive it from the AI200 link before relying on it.
+comptime AR_RS_MIN_ROWS: Int = 14
+"""Rows from which the exchange is `qshmem_allreduce_rs_body` (reduce-scatter
+plus allgather, 2/n of the put's wire bytes in two phases); below, it puts."""
+comptime AR_RS_MIN_BYTES: Int = AR_RS_MIN_ROWS * _HIDDEN * 2
+
+
+@inline(.never)
+def _allreduce_exchange[
+    emu_b: Bool
+](partial: F16Ptr, nbytes: Int, data: U8Ptr, tcm: U8Ptr, signals: U32Ptr):
+    """Core 0's HVX threads stage, put and wait for the peers' READY."""
+    if (
+        Int(npu_core_idx()) == 0
+        and Int(npu_thread_idx()) < _AR_NUM_COMPUTE_THREADS
+    ):
+        comptime if AR_EMU:
+            _ar_emulated_spin[AR_EMU_B_US if emu_b else AR_EMU_A_US]()
+        else:
+            if nbytes >= AR_RS_MIN_BYTES:
+                qshmem_allreduce_rs_body[.float16](
+                    partial, partial, data, tcm, signals, UInt32(nbytes)
+                )
             else:
-                for off in range(0, nbytes, ALLREDUCE_CHUNK_BYTES):
-                    var piece = partial.unsafe_offset(off // 2)
-                    qshmem_allreduce_put_body[.float16](
-                        piece,
-                        piece,
-                        data,
-                        tcm,
-                        signals,
-                        UInt32(min(ALLREDUCE_CHUNK_BYTES, nbytes - off)),
-                    )
-            _syncht()
-        comptime if stamp_base >= 0:
-            glm53_stamp(stamp_base + 1)
-        global_barrier[num_cores]()
-        comptime if stamp_base >= 0:
-            glm53_stamp(stamp_base + 2)
+                qshmem_allreduce_put_body[.float16, local_reduce=False](
+                    partial, partial, data, tcm, signals, UInt32(nbytes)
+                )
+
+
+@inline(.always)
+def _allreduce_sum_piece(piece: F16Ptr, nbytes: Int, data: U8Ptr):
+    """Every core's HVX threads finish `piece` after the exchange; the put
+    path's slice sum uses each core's low VTCM (no stage is live there)."""
+    if nbytes >= AR_RS_MIN_BYTES:
+        qshmem_allreduce_rs_gather[.float16](piece, data, UInt32(nbytes))
+    else:
+        qshmem_allreduce_reduce_slice[.float16](
+            piece,
+            data,
+            qshim_get_base_vtcm_addr().unsafe_origin_cast[MutUnsafeAnyOrigin](),
+            UInt32(nbytes),
+        )
+
+
+@inline(.always)
+def _allreduce_last_piece(nbytes: Int) -> Int:
+    """Byte offset of the last `ALLREDUCE_CHUNK_BYTES` piece of `nbytes`."""
+    return (nbytes - 1) // ALLREDUCE_CHUNK_BYTES * ALLREDUCE_CHUNK_BYTES
 
 
 @inline(.always)
@@ -455,33 +467,65 @@ def qwen4_exp_allreduce_begin[
     tcm: U8Ptr,
     signals: U32Ptr,
 ):
-    """`qwen4_exp_allreduce_phase` up to its second barrier: the published twin
-    of `glm53.layer_common.allreduce_begin` (each reducing thread drains its
-    DDR stores before it leaves)."""
+    """The first barrier, then core 0's exchange of the last piece (earlier
+    pieces are exchanged and summed here). End it with
+    `qwen4_exp_allreduce_end`; only DMA threads may work in between."""
     if n_ranks > 1:
         global_barrier[num_cores]()
         comptime if stamp_base >= 0:
             glm53_stamp(stamp_base)
-        if (
-            Int(npu_core_idx()) == 0
-            and Int(npu_thread_idx()) < _AR_NUM_COMPUTE_THREADS
-        ):
-            comptime if AR_EMU:
-                _ar_emulated_spin[AR_EMU_B_US if emu_b else AR_EMU_A_US]()
-            else:
-                for off in range(0, nbytes, ALLREDUCE_CHUNK_BYTES):
-                    var piece = partial.unsafe_offset(off // 2)
-                    qshmem_allreduce_put_body[.float16](
-                        piece,
-                        piece,
-                        data,
-                        tcm,
-                        signals,
-                        UInt32(min(ALLREDUCE_CHUNK_BYTES, nbytes - off)),
-                    )
-            _syncht()
+        var last = _allreduce_last_piece(nbytes)
+        comptime if not AR_EMU:
+            for off in range(0, last, ALLREDUCE_CHUNK_BYTES):
+                var piece = partial.unsafe_offset(off // 2)
+                _allreduce_exchange[emu_b](
+                    piece, ALLREDUCE_CHUNK_BYTES, data, tcm, signals
+                )
+                global_barrier[num_cores]()
+                _allreduce_sum_piece(piece, ALLREDUCE_CHUNK_BYTES, data)
+                global_barrier[num_cores]()
+        _allreduce_exchange[emu_b](
+            partial.unsafe_offset(last // 2), nbytes - last, data, tcm, signals
+        )
         comptime if stamp_base >= 0:
             glm53_stamp(stamp_base + 1)
+
+
+@inline(.always)
+def qwen4_exp_allreduce_end[
+    num_cores: Int, stamp_base: Int = -1
+](partial: F16Ptr, nbytes: Int, n_ranks: Int, data: U8Ptr):
+    """A global barrier (the exchange is over), the last piece's sum sliced
+    over every core's HVX threads, and the barrier that publishes it."""
+    if n_ranks > 1:
+        comptime if not AR_EMU:
+            global_barrier[num_cores]()
+            var last = _allreduce_last_piece(nbytes)
+            _allreduce_sum_piece(
+                partial.unsafe_offset(last // 2), nbytes - last, data
+            )
+        allreduce_end[num_cores, stamp_base](n_ranks)
+
+
+@inline(.always)
+def qwen4_exp_allreduce_phase[
+    num_cores: Int, stamp_base: Int = -1, emu_b: Bool = False
+](
+    partial: F16Ptr,
+    nbytes: Int,
+    n_ranks: Int,
+    data: U8Ptr,
+    tcm: U8Ptr,
+    signals: U32Ptr,
+):
+    """Sums `partial` over the ranks in place: `qwen4_exp_allreduce_begin`
+    then `qwen4_exp_allreduce_end`. Same stamps as `allreduce_phase`."""
+    qwen4_exp_allreduce_begin[num_cores, stamp_base, emu_b](
+        partial, nbytes, n_ranks, data, tcm, signals
+    )
+    qwen4_exp_allreduce_end[num_cores, stamp_base](
+        partial, nbytes, n_ranks, data
+    )
 
 
 @always_inline

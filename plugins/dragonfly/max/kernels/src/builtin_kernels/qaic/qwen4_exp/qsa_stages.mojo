@@ -68,10 +68,12 @@ comptime QSA_STORE_MAP_GRANULES: Int = (
 )
 """Granules the deferred store stages hold on one core: a codes and a scales
 block map on each of its threads."""
-comptime _STORE_BATCH_MAX = 64
-"""Sequences the prefetch holds `row_offsets` and `cache_lengths` of."""
-comptime _PRE_ROWS = 32
-"""Decode rows the prefetch holds a table row and a page word for."""
+comptime _STORE_BATCH_MAX = 63
+"""Sequences the prefetch holds `row_offsets` (`batch + 1` words in 256 bytes)
+and `cache_lengths` of."""
+comptime _PRE_ROWS = 64
+"""Decode rows the prefetch holds a table row and a page word for: every row of
+a row-wide launch."""
 comptime _PRE_BASE = (
     _INDEX_Q_BASE + HVX_BESIDE_HMX * 8192 + 2047
 ) // 2048 * 2048
@@ -723,7 +725,8 @@ def qsa_index_prefetch_stage[
     _ = DMAOps.wait(h_o)
     _ = DMAOps.wait(h_l)
     _ = DMAOps.wait(h_p)
-    var handles = Array[UInt32, 2 * _PRE_ROWS](fill=UInt32(0))
+    # One burst: only the last copy takes a handle, and its wait covers all.
+    var h_last = UInt32(0)
     for t in range(rows):
         var at = _vt(_PRE_BASE + _PRE_ROWS_AT + t * 512)
         var b = _qsa_batch_of(offs, batch, t)
@@ -732,14 +735,26 @@ def qsa_index_prefetch_stage[
         var table_row = Int(posw.unsafe_load(t))
         if Int(rope_base) >= 4096:
             table_row += Int(rope_base.unsafe_load(b))
-        handles[2 * t] = _dma(
-            tid, at, Int(table) + table_row * rot * 2, rot * 2
+        _ = DMAOps.submit_linear_burst(
+            UInt32(tid),
+            Pointer[UInt8, MutUnsafeAnyOrigin](
+                unsafe_from_address=Int(table) + table_row * rot * 2
+            ),
+            rot * 2,
+            Pointer[UInt8, MutUnsafeAnyOrigin](unsafe_from_address=at),
+            False,
         )
-        handles[2 * t + 1] = _dma(
-            tid, at + 256, Int(lut) + (b * lut_stride + page) * 4, 4
+        h_last = DMAOps.submit_linear_burst(
+            UInt32(tid),
+            Pointer[UInt8, MutUnsafeAnyOrigin](
+                unsafe_from_address=Int(lut) + (b * lut_stride + page) * 4
+            ),
+            4,
+            Pointer[UInt8, MutUnsafeAnyOrigin](unsafe_from_address=at + 256),
+            t == rows - 1,
         )
-    for i in range(2 * rows):
-        _ = DMAOps.wait(handles[i])
+    if rows > 0:
+        _ = DMAOps.wait(h_last)
 
 
 @inline(.never)
@@ -772,6 +787,10 @@ def qsa_index_rope_store_stage[
     if core >= cores or tid >= HVX_BESIDE_HMX or tid == Int(hmx_thread_id()):
         return
     comptime SLOT = 2 * HD * 2
+    comptime assert (
+        _PRE_BASE + _PRE_END + HVX_BESIDE_HMX * SLOT
+        <= DRAGONFLY_VTCM_BYTES - (256 << 10)
+    ), "the index prefetch area and the rope-store slots fit"
     var slot = _vt(_PRE_BASE + _PRE_END + tid * SLOT)
     var xin = F16Ptr(unsafe_from_address=slot)
     var xout = F16Ptr(unsafe_from_address=slot + HD * 2)
