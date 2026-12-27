@@ -30,6 +30,7 @@
 
 pub mod artifact;
 mod engine_loop;
+mod host_tier;
 pub use engine_loop::{EngineLoop, Turn};
 pub mod memory_probe;
 pub mod pipeline;
@@ -1442,36 +1443,9 @@ impl Engine {
         tier: &engine_core::HostTierConfig,
         ordinals: &[usize],
     ) -> Result<(), String> {
-        use std::path::Path;
-
         use engine_host_tier::HostDevice;
 
-        let host_bytes = tier.host_bytes;
         let layout = cache.fabric_layout();
-        // The disk level is on unless its cap is 0; an unset cap is twice the
-        // device page pool.
-        let disk_bytes = match tier.disk_max_bytes {
-            Some(0) => None,
-            Some(bytes) => Some(bytes),
-            None => Some(2 * engine_host_tier::device_pool_bytes(&layout)),
-        };
-        let direct_io = tier.disk_direct_io;
-        if direct_io && disk_bytes.is_none() {
-            return Err("disk direct I/O is set with no disk level to apply it to".to_owned());
-        }
-        let offload_dir = disk_bytes
-            .map(|_| engine_host_tier::OffloadDir::acquire(tier.disk_dir.as_deref().map(Path::new)))
-            .transpose()?;
-        let disk = offload_dir
-            .as_ref()
-            .zip(disk_bytes)
-            .map(|(dir, bytes)| (dir.path(), bytes));
-        let alloc = tier.staging_alloc;
-        engine_host_tier::check_capacity(
-            host_bytes,
-            disk,
-            alloc == engine_core::HostStagingAlloc::Driver,
-        )?;
         let n_devices = ordinals.len();
         let devices_per_replica = n_devices / cache.replicas().max(1);
         // Under decode context parallelism the tier keeps one copy of each
@@ -1485,105 +1459,39 @@ impl Engine {
                 .max()
                 .unwrap_or(1),
         };
-        // Same inputs as dKV's bring-up: each device's arena base and MAX
-        // compute stream, which the connector's copies order themselves after.
-        let devices: Vec<HostDevice> = {
-            let rt = self.rt.lock().expect("rt mutex poisoned");
-            (0..n_devices)
+        // Boot runs before the engine loop, and nothing in the bring-up locks
+        // `rt` again, so holding it across the whole call cannot deadlock.
+        let parts = {
+            let mut rt = self.rt.lock().expect("rt mutex poisoned");
+            // Same inputs as dKV's bring-up: each device's arena base and MAX
+            // compute stream, which the connector's copies order themselves
+            // after.
+            let devices: Vec<HostDevice> = (0..n_devices)
                 .map(|d| HostDevice {
                     ordinal: ordinals[d] as u64,
                     // SAFETY: a read-only address query, stored as an integer.
                     arena_base: unsafe { rt.tensor_data(cache.arena_tensor(d)) } as usize,
                     compute_stream: rt.compute_stream_handle(d),
                 })
-                .collect()
+                .collect();
+            host_tier::bring_up(
+                &mut **rt,
+                &layout,
+                tier,
+                &devices,
+                replica,
+                tier.disk_dir.as_deref().map(std::path::Path::new),
+            )?
         };
-        let geometry =
-            engine_host_tier::staging_geometry(&layout, &devices, replica, host_bytes, direct_io)?;
-        // Not the runtime's pinned pool: its 256-byte-aligned suballocations
-        // cannot take O_DIRECT.
-        let mlock = tier.staging_mlock;
-        if mlock && compact_unevictable_allowed() == Some(true) {
-            warn!(
-                "--host-staging-mlock locks the staging pages, but with \
-                 vm.compact_unevictable_allowed=1 (the kernel default) compaction \
-                 still migrates them; set it to 0 on the node for the lock to \
-                 protect the region"
-            );
-        }
-        let staged = geometry.bytes();
-        info!(
-            staged_bytes = staged,
-            ?alloc,
-            mlock,
-            "allocating the host KV cache staging region"
-        );
-        let started = Instant::now();
-        let chunk_bytes = match alloc {
-            engine_core::HostStagingAlloc::Registered => 0,
-            engine_core::HostStagingAlloc::Driver => engine_host_tier::DRIVER_STAGING_CHUNK_BYTES,
-        };
-        let (region, placed) = self
-            .rt
-            .lock()
-            .expect("rt mutex poisoned")
-            .alloc_host_region(
-                staged,
-                geometry.huge_block_bytes,
-                chunk_bytes,
-                0,
-                alloc,
-                mlock,
-            )
-            .map_err(|e| format!("the runtime cannot allocate pinned host memory: {e}"))?;
-        let chunks = engine_host_tier::staging_chunks(geometry, &placed.bases, placed.chunk_bytes);
-        let elapsed = started.elapsed().as_secs_f64();
-        info!(
-            staged_bytes = staged,
-            chunks = placed.bases.len(),
-            chunk_bytes = placed.chunk_bytes,
-            elapsed_s = format!("{elapsed:.1}"),
-            gib_per_s = format!("{:.2}", gib(staged) / elapsed.max(1e-9)),
-            "allocated the host KV cache staging region"
-        );
-        // Connector-only mode reads every hit from the last level, as MAX Serve
-        // does, which is the disk when there is one. Without one the host is
-        // the last level and keeps serving.
-        let only_tier_hits = engine_kv::pool::EngineConfig::from_env().only_tier_hits;
-        if only_tier_hits && disk.is_none() {
-            info!("connector-only prefix hits with no disk level: the host tier serves them");
-        }
-        let store = engine_host_tier::HostTierStore::bring_up(
-            &layout,
-            &devices,
-            replica,
-            &chunks,
-            disk,
-            engine_host_tier::TierOptions {
-                direct_io,
-                encrypt: tier.disk_encryption,
-                only_last_level: only_tier_hits && disk.is_some(),
-                onload_lanes: tier
-                    .onload_lanes
-                    .unwrap_or(engine_host_tier::DEFAULT_ONLOAD_LANES),
-                disk_workers: tier
-                    .disk_workers
-                    .unwrap_or(engine_host_tier::DEFAULT_DISK_WORKERS),
-            },
-        )
-        .map_err(|e| {
-            if direct_io && alloc == engine_core::HostStagingAlloc::Driver {
-                format!(
-                    "{e} (driver-allocated staging is GTT memory on AMD, which refuses \
-                     O_DIRECT; use --host-staging-alloc=registered to keep direct I/O)"
-                )
-            } else {
-                e
-            }
-        })?;
-        store.report_transfer_bytes(Duration::from_secs(5), |(h2d, d2h, read, write)| {
-            engine_telemetry::metrics::record_host_tier_transfer_bytes(h2d, d2h, read, write);
-        });
+        let disk_dir = parts.disk().map(|(dir, _)| dir.display().to_string());
+        let disk_bytes = parts.disk().map(|(_, bytes)| bytes);
+        let host_tier::HostTierParts {
+            store,
+            region,
+            offload_dir,
+            staged,
+            ..
+        } = parts;
         let served = engine_host_tier::served_mask(&layout);
         let leaves = served.iter().filter(|s| **s).count();
         let leaf_tier = Arc::new(engine_kv::LeafTier::new(store, served));
@@ -1597,9 +1505,9 @@ impl Engine {
             replicas = cache.replicas(),
             leaves,
             host_bytes = staged,
-            disk_dir = ?disk.map(|(dir, _)| dir.display().to_string()),
-            disk_bytes = ?disk.map(|(_, bytes)| bytes),
-            direct_io,
+            ?disk_dir,
+            ?disk_bytes,
+            direct_io = tier.disk_direct_io,
             onload_lanes = tier.onload_lanes,
             disk_workers = tier.disk_workers,
             "host/disk tier attached: one connector over the cache's leaves"

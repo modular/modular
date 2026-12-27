@@ -1696,8 +1696,8 @@ mod tests {
                 dp_prefill_balance_threshold: cli.dp_prefill_balance_threshold,
                 enable_dp_cross_replica_prefix_copy: dp_cross_replica_prefix_copy(&cli),
                 no_enable_in_flight_batching: cli.no_enable_in_flight_batching,
-                host_offload_max_gb: cli.host_offload_max_gb,
-                disk_offload_max_gb: cli.disk_offload_max_gb,
+                host_offload_max_gb: cli.host_tier.host_offload_max_gb,
+                disk_offload_max_gb: cli.host_tier.disk_offload_max_gb,
                 // The simulator models the synchronous loop unless asked.
                 overlap: false,
             },
