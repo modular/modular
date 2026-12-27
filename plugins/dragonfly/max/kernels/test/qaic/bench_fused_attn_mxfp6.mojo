@@ -214,7 +214,7 @@ def _bench[
     var sc_f = List(length=scale_elems, fill=Float16(0))
     var sc_u = List(length=scale_elems, fill=Float16(0))
     var scale_host = List(length=scale_elems, fill=Float16(0))
-    var mismatches = 0
+    var mismatches: Int
 
     with DeviceContext.qaic() as ctx:
         var x_d = ctx.enqueue_create_buffer[.float16](e)

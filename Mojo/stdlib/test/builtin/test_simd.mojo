@@ -553,7 +553,7 @@ def test_truthy() raises:
         assert_false(Scalar[dtype](0))
         assert_true(Scalar[dtype](1))
 
-    comptime for i in range(dtypes.__len__()):
+    comptime for i in range(len(dtypes)):
         comptime dtype = dtypes[i]
         test_dtype[dtype]()
 
@@ -562,34 +562,34 @@ def test_truthy() raises:
 
 def test_len() raises:
     var i1 = Int32(0)
-    assert_equal(i1.__len__(), 1)
+    assert_equal(len(i1), 1)
 
     comptime I32 = SIMD[.int32, 4]
     var i2 = I32(-1)
-    assert_equal(4, i2.__len__())
+    assert_equal(4, len(i2))
     var i3 = I32(-1, 0, 1, 3)
-    assert_equal(4, i3.__len__())
+    assert_equal(4, len(i3))
 
     var i4 = Int8(1)
-    assert_equal(1, i4.__len__())
+    assert_equal(1, len(i4))
 
     comptime UI64 = SIMD[.uint64, 16]
     var i5 = UI64(10)
-    assert_equal(16, i5.__len__())
+    assert_equal(16, len(i5))
     var i6 = UI64(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
-    assert_equal(16, i6.__len__())
+    assert_equal(16, len(i6))
 
     comptime BF16 = SIMD[.bfloat16, 2]
     var f1 = BF16(0.0)
-    assert_equal(2, f1.__len__())
+    assert_equal(2, len(f1))
     var f2 = BF16(0.1, 0.2)
-    assert_equal(2, f2.__len__())
+    assert_equal(2, len(f2))
 
     comptime F = SIMD[.float64, 8]
     var f3 = F(1.0)
-    assert_equal(8, f3.__len__())
+    assert_equal(8, len(f3))
     var f4 = F(0, -1.0, 1.0, -1.111, 1.111, -2.2222, 2.2222, 3.1415)
-    assert_equal(8, f4.__len__())
+    assert_equal(8, len(f4))
 
 
 def test_add() raises:
@@ -2359,7 +2359,7 @@ def test_comparison() raises:
             assert_true(mixed_ge[2])
             assert_true(mixed_ge[3])
 
-    comptime for i in range(dtypes.__len__()):
+    comptime for i in range(len(dtypes)):
         comptime dtype = dtypes[i]
         test_dtype[dtype]()
 

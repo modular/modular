@@ -109,7 +109,7 @@ def run_group_norm_gpu[
     var beta_d = ctx.enqueue_create_buffer[dtype](C)
 
     var param_shape = Index(C)
-    var data_buf = TileTensor(data_d, row_major(Coord(shape)))
+    var data_buf = TileTensor(data_d, row_major(Coord(shape))).as_imm()
     var out_buf = TileTensor(out_d, row_major(Coord(shape)))
     var gamma = TileTensor(gamma_d, row_major(Coord(param_shape)))
     var beta = TileTensor(beta_d, row_major(Coord(param_shape)))
@@ -119,7 +119,9 @@ def run_group_norm_gpu[
     ctx.enqueue_copy(gamma_d, gamma_h)
     ctx.enqueue_copy(beta_d, beta_h)
 
-    var storage = TileTensor(data_d, row_major(Coord(Index(rows * cols + pad))))
+    var storage = TileTensor(
+        data_d, row_major(Coord(Index(rows * cols + pad)))
+    ).as_imm()
     var row_len = shape[rank - 1]
 
     @inline(.always)
