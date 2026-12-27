@@ -25,22 +25,12 @@ from max import tree
 from max._artifact.value_types import treedef_to_json
 from max.driver import Buffer
 from max.dtype import DType
-from max.graph import DeviceRef, TensorType
+from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn import Module
-from max.nn.legacy.graph_groups import GraphGroup, vision_outputs
+from max.nn.legacy.graph_groups import vision_outputs
 from max.nn.outputs import LogitRows, TapSpec
 from max.nn.quant_config import QuantConfig
-from max.pipelines.architectures.gemma4 import Gemma3_MultiModalModel
-from max.pipelines.architectures.gemma4.model_config import (
-    Gemma4ForConditionalGenerationConfig as GraphGemma4Config,
-)
-from max.pipelines.architectures.gemma4.vision_model.preprocess_graph import (
-    Gemma4ImagePreprocess as GraphGemma4ImagePreprocess,
-)
-from max.pipelines.architectures.gemma4.vision_model.vision_model import (
-    Gemma4VisionModel,
-)
 from max.pipelines.architectures.gemma4_modulev3 import (
     gemma4_modulev3_arch,
     gemma4_unified_modulev3_arch,
@@ -341,35 +331,24 @@ def _vision_model_config(
     return config
 
 
-def test_export_records_the_graph_api_vision_preprocessing(
+def test_export_records_the_vision_preprocessing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`max export` reads the vision metadata and the image preprocessing
     graph off the pipeline model, for the config its VISION module is built
-    with. They match the graph-API Gemma 4's, so a serving engine can't tell
-    the two exports apart."""
+    with."""
     pipeline_config = _pipeline_config(tmp_path)
     config = _vision_model_config(monkeypatch, NonCallableMock())
     pipeline_model = _registered(gemma4_modulev3_arch)
-    graph_api_config: Any = GraphGemma4Config.__new__(GraphGemma4Config)
-    graph_api_config.vision_config = object()
-    graph_api_config.unquantized_dtype = DType.float16
 
     spec = pipeline_model.vision_preprocess_spec_for(pipeline_config, config)
-    expected = Gemma3_MultiModalModel.vision_preprocess_spec_for(
-        pipeline_config, graph_api_config
-    )
-    assert spec is not None and expected is not None
-    assert spec.name == expected.name == "gemma4_vision_preprocess"
-    assert spec.input_types == expected.input_types
+    assert spec is not None
+    assert spec.name == "gemma4_vision_preprocess"
     assert spec.weights == {}
     assert isinstance(spec.module, Gemma4ImagePreprocess)
-    assert isinstance(expected.module, GraphGemma4ImagePreprocess)
-    assert spec.module.dtype == expected.module.dtype == DType.float16
-    metadata = pipeline_model.vision_metadata_for(pipeline_config, config)
-    assert metadata is not None
-    assert metadata == Gemma3_MultiModalModel.vision_metadata_for(
-        pipeline_config, graph_api_config
+    assert spec.module.dtype == DType.float16
+    assert (
+        pipeline_model.vision_metadata_for(pipeline_config, config) is not None
     )
 
 
@@ -445,31 +424,6 @@ def _vision_config(device: DeviceRef) -> Any:
         devices=[device],
         unquantized_dtype=DType.bfloat16,
     )
-
-
-def _fields(
-    groups: OrderedDict[str, object],
-) -> list[tuple[str, str | None, str, tuple[TensorType, ...]]]:
-    """Lists each group's fields as a serving engine reads them: by group
-    kind and field name, with one type per device."""
-    fields = []
-    for name, group in groups.items():
-        assert isinstance(group, GraphGroup)
-        for field, types in group.items():
-            per_device = types if isinstance(types, tuple) else (types,)
-            fields.append((name, group.kind, field, per_device))
-    return fields
-
-
-def test_the_vision_inputs_are_named_as_the_graph_api_names_them() -> None:
-    """The serving engine plans the encoder from its input tree's groups and
-    fills each field from the preprocessing graph's output of that name,
-    which both exports share."""
-    vision: Any = object.__new__(Gemma4Vision)
-    vision.config = _vision_config(DeviceRef.GPU())
-    graph_api: Any = object.__new__(Gemma4VisionModel)
-    graph_api.config = vision.config
-    assert _fields(vision.input_types()) == _fields(graph_api.input_tree())
 
 
 class _Echo(Module[..., Tensor]):

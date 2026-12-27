@@ -12,8 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 """Regenerates the golden table in qwen3_5_max_parity.rs from MAX's own
 smart_resize, so the goldens are pinned to the authoritative implementation
-(max/python/max/pipelines/architectures/qwen2_5vl/nn/qwen_vl_utils.py) rather
-than to the Rust port under test.
+(max/python/max/pipelines/architectures/qwen3vl_moe/data_processing.py)
+rather than to the Rust port under test.
 
 Run from anywhere inside the repo:
 
@@ -30,9 +30,9 @@ REPO_ROOT = next(
     for p in pathlib.Path(__file__).resolve().parents
     if (p / "MODULE.bazel").is_file()
 )
-QWEN_VL_UTILS = (
+QWEN3VL_DATA_PROCESSING = (
     REPO_ROOT
-    / "max/python/max/pipelines/architectures/qwen2_5vl/nn/qwen_vl_utils.py"
+    / "max/python/max/pipelines/architectures/qwen3vl_moe/data_processing.py"
 )
 
 # qwen3_5 tower parameters: qwen3vl_image_preprocessing's defaults, which match
@@ -66,7 +66,7 @@ CASES = [
 
 def main() -> None:
     spec = importlib.util.spec_from_file_location(
-        "qwen_vl_utils", QWEN_VL_UTILS
+        "qwen3vl_data_processing", QWEN3VL_DATA_PROCESSING
     )
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)

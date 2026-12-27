@@ -1,3 +1,5 @@
+# gazelle:default_visibility //visibility:public
+
 package(default_visibility = ["//visibility:public"])
 
 # The device this plugin drives. Toolchains, the `max` overlay and tests key on

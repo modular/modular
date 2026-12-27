@@ -70,16 +70,16 @@ def kernel6x4(
             4 * simd_size * pr + simd_size * 3
         )
         prefetch[PrefetchOptions().for_read().high_locality().to_data_cache()](
-            b_ptr + 4 * simd_size * pr + simd_size * 16
+            b_ptr.unsafe_offset(4 * simd_size * pr + simd_size * 16)
         )
         prefetch[PrefetchOptions().for_read().high_locality().to_data_cache()](
-            b_ptr + 4 * simd_size * pr + simd_size * 17
+            b_ptr.unsafe_offset(4 * simd_size * pr + simd_size * 17)
         )
         prefetch[PrefetchOptions().for_read().high_locality().to_data_cache()](
-            b_ptr + 4 * simd_size * pr + simd_size * 18
+            b_ptr.unsafe_offset(4 * simd_size * pr + simd_size * 18)
         )
         prefetch[PrefetchOptions().for_read().high_locality().to_data_cache()](
-            b_ptr + 4 * simd_size * pr + simd_size * 19
+            b_ptr.unsafe_offset(4 * simd_size * pr + simd_size * 19)
         )
 
         var av = a_ptr.unsafe_offset(0 * k + pr)[].cast[.float32]()

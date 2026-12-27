@@ -24,7 +24,6 @@ from typing import Any
 
 import numpy as np
 import numpy.typing as npt
-from max.pipelines.architectures.qwen2_5vl.nn.qwen_vl_utils import to_rgb
 from max.pipelines.context import (
     ImageMetadata,
     TokenBuffer,
@@ -45,6 +44,7 @@ from max.pipelines.lib.tokenizer import (
     open_image,
     resolve_token_id_bound,
     run_with_default_executor,
+    to_rgb,
 )
 from max.pipelines.modeling.types import (
     TextGenerationRequest,

@@ -26,6 +26,7 @@ group-keyed set, after checking the group's devices on the host.
 """
 
 from std.os import getenv
+from std.sys.info import CompilationTarget
 from std.atomic import Atomic
 from std.ffi import _get_global_or_null, c_int, external_call
 from max.gpu.host import DeviceContext, DeviceContextArray
@@ -154,6 +155,23 @@ def _graph_collective_fits(n_ranks: Int) -> Bool:
     levels of qshmem communicators. Only qshmem has the two-level route, so a
     rank count past `_QCCL_MAX_RANKS` also needs qshmem at run time."""
     return n_ranks <= _QCCL_MAX_RANKS or _hier_group_size(n_ranks, mode=0) >= 2
+
+
+def _group_slice[
+    T: Copyable, n: Int, //, group: Int, g: Int
+](a: Array[T, n]) -> Array[T, group]:
+    """Returns the entries of contiguous group `g` of `group` ranks."""
+    comptime assert (g + 1) * group <= n, "group g is past the ranks"
+    return Array[T, group](fill_with=lambda i: a[g * group + i].copy())
+
+
+def _group_ctxs[
+    n: Int, target: CompilationTarget, //, group: Int, g: Int
+](dev_ctxs: DeviceContextArray[n, target]) -> DeviceContextArray[group, target]:
+    """Returns the device contexts of contiguous group `g` of `group` ranks."""
+    return DeviceContextArray[group, target](
+        _group_slice[group, g](dev_ctxs.device_contexts)
+    )
 
 
 def _hier_forced() -> Int:

@@ -22,7 +22,6 @@ To run (requires dragonfly hardware):
     mojo test_qaic_deferred_buffer.mojo
 """
 
-from std.memory.alloc import unsafe_alloc
 from std.testing import TestSuite, assert_equal
 
 from max.gpu.host import DeviceContext, Dim
@@ -82,15 +81,14 @@ def test_windowed_fill() raises:
     )
     ctx.synchronize()
 
-    var host = unsafe_alloc[UInt32](_TOTAL_ELEMS)
+    var host = List(length=_TOTAL_ELEMS, fill=UInt32(0))
     ctx.enqueue_copy(host, buf)
     ctx.synchronize()
     var mismatches = 0
     for c in range(_NUM_CORES):
         for i in range(_SLICE_ELEMS):
-            if host.unsafe_offset(c * _SLICE_ELEMS + i)[] != _pattern(c, i):
+            if host[c * _SLICE_ELEMS + i] != _pattern(c, i):
                 mismatches += 1
-    host.unsafe_free()
     assert_equal(mismatches, 0)
 
 
@@ -114,11 +112,11 @@ def windowed_reduce_kernel(
 def test_windowed_reduce() raises:
     var ctx = DeviceContext.qaic(0)
     var buf = ctx.enqueue_create_buffer[DType.uint32](_TOTAL_ELEMS)
-    var host = unsafe_alloc[UInt32](_TOTAL_ELEMS)
-    for i in range(_TOTAL_ELEMS):
-        host.unsafe_offset(i)[] = UInt32(i)
+    var host = List[UInt32](length=_TOTAL_ELEMS, fill_with=lambda i: UInt32(i))
     ctx.enqueue_copy(buf, host)
     ctx.synchronize()
+    # Keep `host` alive until its async copy completes.
+    _ = host^
 
     var out = ctx.enqueue_create_buffer[DType.uint32](
         _NUM_CORES * _WINDOWS_PER_SLICE
@@ -133,7 +131,7 @@ def test_windowed_reduce() raises:
     )
     ctx.synchronize()
 
-    var sums = unsafe_alloc[UInt32](_NUM_CORES * _WINDOWS_PER_SLICE)
+    var sums = List(length=_NUM_CORES * _WINDOWS_PER_SLICE, fill=UInt32(0))
     ctx.enqueue_copy(sums, out)
     ctx.synchronize()
     for c in range(_NUM_CORES):
@@ -144,11 +142,7 @@ def test_windowed_reduce() raises:
             )
             var count = UInt64(_WINDOW_ELEMS)
             var expected = UInt32(first * count + count * (count - 1) // 2)
-            assert_equal(
-                sums.unsafe_offset(c * _WINDOWS_PER_SLICE + w)[], expected
-            )
-    sums.unsafe_free()
-    host.unsafe_free()
+            assert_equal(sums[c * _WINDOWS_PER_SLICE + w], expected)
 
 
 # 20 distinct 256 MiB windows per core in one dispatch: more than one NSP's
@@ -181,7 +175,7 @@ def test_va_reclaim_single_dispatch() raises:
     )
     ctx.synchronize()
 
-    var host = unsafe_alloc[UInt32](_NUM_CORES)
+    var host = List(length=_NUM_CORES, fill=UInt32(0))
     for w in range(_RECLAIM_WINDOWS):
         ctx.enqueue_copy(
             host,
@@ -191,8 +185,7 @@ def test_va_reclaim_single_dispatch() raises:
         )
         ctx.synchronize()
         for c in range(_NUM_CORES):
-            assert_equal(host.unsafe_offset(c)[], UInt32(w + 1))
-    host.unsafe_free()
+            assert_equal(host[c], UInt32(w + 1))
 
 
 # One 256 MiB mapping per core, shared by its four vector threads, each filling a
@@ -222,15 +215,14 @@ def test_core_map_shared() raises:
     )
     ctx.synchronize()
 
-    var host = unsafe_alloc[UInt32](_TOTAL_ELEMS)
+    var host = List(length=_TOTAL_ELEMS, fill=UInt32(0))
     ctx.enqueue_copy(host, buf)
     ctx.synchronize()
     var mismatches = 0
     for c in range(_NUM_CORES):
         for i in range(_SLICE_ELEMS):
-            if host.unsafe_offset(c * _SLICE_ELEMS + i)[] != _pattern(c, i):
+            if host[c * _SLICE_ELEMS + i] != _pattern(c, i):
                 mismatches += 1
-    host.unsafe_free()
     assert_equal(mismatches, 0)
 
 
@@ -276,9 +268,9 @@ def map_past_4gib_kernel(
 def test_map_past_4gib() raises:
     var ctx = DeviceContext.qaic(0)
     var buf = ctx.enqueue_create_buffer[DType.uint8](_U8_TOTAL_ELEMS)
-    var host = unsafe_alloc[UInt8](_U8_PAST_ELEMS)
-    for i in range(_U8_PAST_ELEMS):
-        host.unsafe_offset(i)[] = UInt8(i ^ 0xA5)
+    var host = List[UInt8](
+        length=_U8_PAST_ELEMS, fill_with=lambda i: UInt8(i ^ 0xA5)
+    )
     ctx.enqueue_copy(
         buf.create_sub_buffer[DType.uint8](_U8_OFF, _U8_PAST_ELEMS), host
     )
@@ -295,24 +287,22 @@ def test_map_past_4gib() raises:
     )
     ctx.synchronize()
 
-    var got = unsafe_alloc[UInt8](_U8_PAST_ELEMS)
+    var got = List(length=_U8_PAST_ELEMS, fill=UInt8(0))
     ctx.enqueue_copy(got, out)
     ctx.synchronize()
     var mismatches = 0
     for i in range(_U8_PAST_ELEMS):
-        if got.unsafe_offset(i)[] != host.unsafe_offset(i)[]:
+        if got[i] != host[i]:
             mismatches += 1
-    got.unsafe_free()
-    host.unsafe_free()
     assert_equal(mismatches, 0)
 
 
 def test_unsafe_map_past_4gib() raises:
     var ctx = DeviceContext.qaic(0)
     var buf = ctx.enqueue_create_buffer[DType.uint8](_U8_TOTAL_ELEMS)
-    var host = unsafe_alloc[UInt8](_U8_PAST_ELEMS)
-    for i in range(_U8_PAST_ELEMS):
-        host.unsafe_offset(i)[] = UInt8(i ^ 0x5A)
+    var host = List[UInt8](
+        length=_U8_PAST_ELEMS, fill_with=lambda i: UInt8(i ^ 0x5A)
+    )
     ctx.enqueue_copy(
         buf.create_sub_buffer[DType.uint8](_U8_OFF, _U8_PAST_ELEMS), host
     )
@@ -329,15 +319,13 @@ def test_unsafe_map_past_4gib() raises:
     )
     ctx.synchronize()
 
-    var got = unsafe_alloc[UInt8](_U8_PAST_ELEMS)
+    var got = List(length=_U8_PAST_ELEMS, fill=UInt8(0))
     ctx.enqueue_copy(got, out)
     ctx.synchronize()
     var mismatches = 0
     for i in range(_U8_PAST_ELEMS):
-        if got.unsafe_offset(i)[] != host.unsafe_offset(i)[]:
+        if got[i] != host[i]:
             mismatches += 1
-    got.unsafe_free()
-    host.unsafe_free()
     assert_equal(mismatches, 0)
 
 

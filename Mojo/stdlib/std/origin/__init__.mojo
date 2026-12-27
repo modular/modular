@@ -28,6 +28,31 @@ For the full picture, see the
 [lifetimes guide](https://mojolang.org/docs/manual/values/lifetimes/).
 """
 
+
+enum NestedOriginAccess(TrivialRegisterPassable):
+    """Describes how a function may access origins embedded in its arguments."""
+
+    # Case indices match the access modes in function origin metadata.
+    case unrestricted
+    """Allows reads and writes through embedded origins, subject to mutability."""
+
+    case read_only
+    """Allows reads but not writes through embedded origins."""
+
+    case read_none
+    """Disallows reads and writes through embedded origins."""
+
+    @always_inline("builtin")
+    def _mlir_access_mode(self) -> __mlir_type.i32:
+        # Project the tag directly so this also works for symbolic modes.
+        return __mlir_op.`pop.cast_to_builtin`[_type=__mlir_type.i32](
+            __mlir_op.`pop.cast`[
+                _type=Int32._mlir_type,
+                fastmathFlags=__mlir_attr.`#pop.fmf<fast>`,
+            ](self.__enum_storage._mlir_value)
+        )
+
+
 comptime ImmOrigin = Origin[mut=False]
 """Immutable origin reference type."""
 

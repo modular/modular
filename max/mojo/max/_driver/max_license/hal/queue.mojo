@@ -18,15 +18,12 @@ from .plugin import (
     FunctionHandle,
     ContextHandle,
 )
-from .plugins import M_driver_dim, M_driver_queue_execute_config_gpu
+from .plugins import M_driver_queue_execute_config_gpu
 from max._plugin import MaxPluginForTarget
 from .buffer import Buffer, BufferView
 from .context import Context
 from .memory import _enqueue_copy
 from .event import Event, EventFlags, EVENT_FLAG_NONE, Waitable, _EventInner
-from max._driver.max_license.device_context_dispatch.device_function import (
-    _check_exec_config_launch_support,
-)
 from .status import HALError
 from std.collections import Array, OptionalReg
 from std.memory import (
@@ -42,6 +39,9 @@ from max.gpu.host import LaunchAttribute
 from max.gpu.host._dump import _dump_launch
 from max.gpu.host._launch_args import DeviceFunctionWrapper
 from .execution_config.gpu_execution_config import GPUExecutionConfiguration
+from max._driver.max_license.device_context_dispatch.device_function import (
+    _convert_to_driver_config,
+)
 from .kernel_args import _is_kernel_arg, UntypedKernelArgsSpan
 
 
@@ -188,16 +188,10 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                 ),
             )
 
-        _check_exec_config_launch_support[
-            Caller=ExecutionConfigType,
-            Supported=Self.MaxPlugin.ExecutionConfigType,
-            api_name="HAL `Queue.execute`",
-        ]()
-
         try:
-            var config = Self.MaxPlugin._normalize_config(
-                execution_config, Span(List[LaunchAttribute]())
-            )
+            var config = execution_config.normalize_to[
+                Self.MaxPlugin.ExecutionConfigType
+            ]()
             self._pack_and_launch[
                 Self.MaxPlugin.FunctionWrapper, declared_arg_types
             ](function, config, *args)
@@ -335,6 +329,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             has_cluster_dim=_,
             has_launch_attributes=_,
             has_constant_memory=_,
+            has_shared_memory=_,
         ],
         args: UntypedKernelArgsSpan,
     ) raises HALError:
@@ -344,39 +339,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         Totally ordered with respect to other operations within this queue
         if backed by a stream.
         """
-        var grid_dim = execution_config.get_grid_dim()
-        var block_dim = execution_config.get_block_dim()
-
-        var attribute_span = Optional[
-            ImmSpan[LaunchAttribute, origin_of(execution_config)]
-        ]()
-        comptime if execution_config.has_launch_attributes:
-            if execution_config.attributes:
-                attribute_span = Optional(
-                    execution_config.get_launch_attributes()
-                )
-        comptime if execution_config.has_cluster_dim:
-            var cluster_dim = execution_config.get_cluster_dim()
-            debug_assert(
-                cluster_dim.x() == 1
-                and cluster_dim.y() == 1
-                and cluster_dim.z() == 1,
-                "a cluster dimension must be a launch attribute",
-            )
-        comptime if execution_config.has_constant_memory:
-            debug_assert(
-                len(execution_config.constant_memory) == 0,
-                "constant memory mappings don't reach the launch",
-            )
-
-        var gpu_config = M_driver_queue_execute_config_gpu(
-            grid=M_driver_dim(unchecked=grid_dim),
-            block=M_driver_dim(unchecked=block_dim),
-            shared_mem_bytes=UInt32(
-                execution_config.get_near_compute_scratchpad_usage()
-            ),
-            attributes=attribute_span,
-        )
+        var attributes = List[LaunchAttribute]()
+        var gpu_config = _convert_to_driver_config(execution_config, attributes)
         self._raw[].execute_function(self._handle, func, gpu_config, args)
 
     # Direction-specific transports. Callable directly for fine-grained

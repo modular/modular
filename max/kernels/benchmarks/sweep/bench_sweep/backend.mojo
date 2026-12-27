@@ -135,7 +135,7 @@ def _visible_index(ctx: DeviceContext, env: StaticString) raises -> String:
     var visible = getenv(String(env), "")
     if visible.byte_length() == 0:
         return String(ordinal)
-    var entries = visible.split(",")
+    var entries = List(visible.split(","))
     if ordinal >= len(entries):
         raise Error(env, "=", visible, " has no entry ", ordinal)
     return String(entries[ordinal].strip())
@@ -183,7 +183,7 @@ def throttle_state[
         var output = run(cmd)
         var seen = False
         var active = String()
-        for line in output.splitlines():
+        for line in output.split_lines():
             if marker not in line or (api == "cuda" and "HW " not in line):
                 continue
             seen = True
@@ -208,7 +208,7 @@ def throttle_state[
                 active += String(line.strip()).replace(" ", "")
         if not seen:
             var first = String()
-            for line in output.splitlines():
+            for line in output.split_lines():
                 if line.strip().byte_length() > 0:
                     first = String(line.strip())
                     break

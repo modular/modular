@@ -1,4 +1,3 @@
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 load("//plugins/dragonfly/bazel:mojo_dragonfly_binary.bzl", "mojo_dragonfly_binary")
 
 package(default_visibility = ["//visibility:public"])
@@ -9,7 +8,6 @@ package(default_visibility = ["//visibility:public"])
 mojo_dragonfly_binary(
     name = "bench_matmul",
     srcs = ["bench_matmul.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     deps = [
         "//max:internal_utils",
         "//max:layout",
@@ -23,7 +21,6 @@ mojo_dragonfly_binary(
 mojo_dragonfly_binary(
     name = "bench_matmul_packed",
     srcs = ["bench_matmul_packed.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     deps = [
         "//max:internal_utils",
         "//max:max_mojo",
@@ -36,7 +33,6 @@ mojo_dragonfly_binary(
 mojo_dragonfly_binary(
     name = "bench_matmul_mxfp6",
     srcs = ["bench_matmul_mxfp6.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     deps = [
         "//max:layout",
         "//max:linalg",
@@ -50,7 +46,6 @@ mojo_dragonfly_binary(
 mojo_dragonfly_binary(
     name = "bench_mxfp6_unpack",
     srcs = ["bench_mxfp6_unpack.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     deps = [
         "//max:layout",
         "//max:linalg",
@@ -63,7 +58,6 @@ mojo_dragonfly_binary(
 mojo_dragonfly_binary(
     name = "bench_gemv_mxfp6",
     srcs = ["bench_gemv_mxfp6.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     deps = [
         "//max:layout",
         "//max:linalg",
@@ -77,7 +71,6 @@ mojo_dragonfly_binary(
 mojo_dragonfly_binary(
     name = "bench_gemv_mxfp6_batched",
     srcs = ["bench_gemv_mxfp6_batched.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     deps = [
         "//max:layout",
         "//max:linalg",
@@ -91,7 +84,6 @@ mojo_dragonfly_binary(
 mojo_dragonfly_binary(
     name = "bench_gemv_mxfp8_batched",
     srcs = ["bench_gemv_mxfp8_batched.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     deps = [
         "//max:layout",
         "//max:linalg",
@@ -110,7 +102,6 @@ filegroup(
 mojo_dragonfly_binary(
     name = "bench_device_primitives",
     srcs = ["bench_device_primitives.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     deps = [
         "//max:max_mojo",
         "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
@@ -122,7 +113,6 @@ mojo_dragonfly_binary(
 mojo_dragonfly_binary(
     name = "bench_device_mmap",
     srcs = ["bench_device_mmap.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     # Drives JIT buffers or QCCL through the legacy host API.
     legacy_only = True,
     deps = [
@@ -136,7 +126,6 @@ mojo_dragonfly_binary(
 mojo_dragonfly_binary(
     name = "bench_launch_mapping",
     srcs = ["bench_launch_mapping.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     # Drives JIT buffers or QCCL through the legacy host API.
     legacy_only = True,
     deps = [
@@ -150,7 +139,6 @@ mojo_dragonfly_binary(
 mojo_dragonfly_binary(
     name = "bench_dma_stream",
     srcs = ["bench_dma_stream.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     deps = [
         "//max:max_mojo",
         "//plugins/dragonfly/max/kernels/benchmarks/qaic/utimer",
@@ -163,7 +151,6 @@ mojo_dragonfly_binary(
 mojo_dragonfly_binary(
     name = "bench_gelu_gate_up_prod",
     srcs = ["bench_gelu_gate_up_prod.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     deps = [
         "//max:max_mojo",
         "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",

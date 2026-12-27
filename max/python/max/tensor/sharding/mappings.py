@@ -15,7 +15,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sized
+from collections.abc import Iterable, Mapping, Sized
 from dataclasses import dataclass
 
 from max.driver import Device
@@ -146,7 +146,9 @@ class NamedMapping(DeviceMapping):
     axis that shards it (or ``None`` for replicated). Mesh-axis names
     not present on the target mesh resolve to :class:`Replicated`.
     ``unreduced`` names mesh axes carrying a pending reduction; each
-    becomes a :class:`Partial` placement.
+    becomes a :class:`Partial` placement. ``blocks`` gives the
+    :attr:`Sharded.block` of a sharded tensor dim, for every mesh axis that
+    splits it.
 
     The resolved placements are stored on the instance, so it behaves as a
     regular :class:`DeviceMapping`. It also keeps the original spec, which
@@ -157,11 +159,15 @@ class NamedMapping(DeviceMapping):
             :func:`~max.tensor.default_device`.
         spec: One entry per tensor dimension.
         unreduced: Mesh axes carrying pending reductions.
+        blocks: The block size of each tensor dim that ``spec`` shards and
+            whose split must keep blocks whole. Other dims split with a
+            block of 1.
 
     Raises:
         ValueError: If ``mesh`` is :obj:`None` and no
             :func:`~max.tensor.default_device` is active, leaving
-            the spec with nothing to resolve against.
+            the spec with nothing to resolve against, or if ``blocks``
+            names a tensor dim that ``spec`` does not shard.
         ConversionError: If one mesh axis is named for more than one tensor
             dimension, or if an axis appears in both ``spec`` and
             ``unreduced``.
@@ -170,6 +176,7 @@ class NamedMapping(DeviceMapping):
     # Kept so :meth:`_resolve` can rebind the spec against another mesh.
     _original_spec: tuple[SpecEntry, ...]
     _original_unreduced: tuple[str, ...]
+    _original_blocks: dict[int, int]
 
     def __init__(
         self,
@@ -177,6 +184,7 @@ class NamedMapping(DeviceMapping):
         spec: tuple[SpecEntry, ...] = (),
         *,
         unreduced: Iterable[str] = (),
+        blocks: Mapping[int, int] | None = None,
     ) -> None:
         if mesh is None:
             if (mesh := get_default_mesh()) is None:
@@ -185,11 +193,23 @@ class NamedMapping(DeviceMapping):
                     "pass one, or construct inside a default_device()."
                 )
         unreduced_t = tuple(unreduced)
-        placements = _spec_to_placements(mesh, spec, unreduced_t)
+        blocks_d = dict(blocks or {})
+        # Checked against the spec and not the mesh: a mesh axis that this
+        # mesh lacks can split the dim after ``_resolve``.
+        unsharded = [
+            dim for dim in blocks_d if not (0 <= dim < len(spec) and spec[dim])
+        ]
+        if unsharded:
+            raise ValueError(
+                f"blocks names tensor dims {unsharded}, which spec {spec} "
+                "does not shard."
+            )
+        placements = _spec_to_placements(mesh, spec, unreduced_t, blocks_d)
         object.__setattr__(self, "mesh", mesh)
         object.__setattr__(self, "placements", placements)
         object.__setattr__(self, "_original_spec", tuple(spec))
         object.__setattr__(self, "_original_unreduced", unreduced_t)
+        object.__setattr__(self, "_original_blocks", blocks_d)
 
     def _resolve(self, mesh: DeviceMesh) -> NamedMapping:
         """Rebinds this mapping's original spec against ``mesh``.
@@ -203,7 +223,10 @@ class NamedMapping(DeviceMapping):
             mesh: The mesh to resolve the spec against.
         """
         return NamedMapping(
-            mesh, self._original_spec, unreduced=self._original_unreduced
+            mesh,
+            self._original_spec,
+            unreduced=self._original_unreduced,
+            blocks=self._original_blocks,
         )
 
     def __repr__(self) -> str:
@@ -236,6 +259,13 @@ class NamedMapping(DeviceMapping):
             parts.append(
                 f"unreduced={{{', '.join(repr(n) for n in unreduced)}}}"
             )
+        blocks = {
+            p.axis: p.block
+            for p in self.placements
+            if isinstance(p, Sharded) and p.block > 1
+        }
+        if blocks:
+            parts.append(f"blocks={blocks}")
         return f"NamedMapping({', '.join(parts)})"
 
 
@@ -243,6 +273,7 @@ def _spec_to_placements(
     mesh: DeviceMesh,
     spec: tuple[SpecEntry, ...],
     unreduced: Iterable[str],
+    blocks: Mapping[int, int],
 ) -> tuple[Placement, ...]:
     """Resolves a JAX-style spec into mesh-axis-indexed placements."""
     mesh_axes = set(mesh.axis_names)
@@ -261,7 +292,7 @@ def _spec_to_placements(
                     f"Mesh axis {name!r} is already assigned to another "
                     f"tensor dimension; each mesh axis can shard at most one."
                 )
-            placements[ax] = Sharded(tensor_dim)
+            placements[ax] = Sharded(tensor_dim, blocks.get(tensor_dim, 1))
 
     for name in unreduced:
         if name not in mesh_axes:

@@ -28,6 +28,10 @@ from max.nn.legacy import Signals
 M = 512
 N = 1024
 
+# Each execution test that stages through ops.allgather runs with the model's
+# signal buffers and with the ones the graph compiler allocates.
+BOTH_FORMS = pytest.mark.usefixtures("pure_collectives")
+
 
 def allgather_graph(signals: Signals, axis: int) -> Graph:
     devices = signals.devices
@@ -56,8 +60,12 @@ def allgather_graph(signals: Signals, axis: int) -> Graph:
 
 
 @pytest.mark.parametrize("num_gpus, axis", [(1, 0), (2, 0), (4, 0)])
-def test_allgather_execution_even(num_gpus: int, axis: int) -> None:
+def test_allgather_execution_even(
+    num_gpus: int, axis: int, pure_collectives: bool
+) -> None:
     """Tests multi-device allgather execution with equal shapes."""
+    if pure_collectives and num_gpus == 1:
+        pytest.skip("allgather on one device stages no collective")
 
     if num_gpus > accelerator_count():
         pytest.skip(
@@ -95,6 +103,7 @@ def test_allgather_execution_even(num_gpus: int, axis: int) -> None:
         assert np.array_equal(output.to(host).to_numpy(), expected_output)
 
 
+@BOTH_FORMS
 @pytest.mark.parametrize(
     "shapes, axis",
     [
@@ -171,6 +180,7 @@ def test_allgather_execution_uneven(
         assert np.equal(output.to(host).to_numpy(), expected_output).all()
 
 
+@BOTH_FORMS
 def test_grouped_allgather_execution() -> None:
     """Tests grouped allgather with independent contiguous groups."""
     num_gpus = 4

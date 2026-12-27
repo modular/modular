@@ -55,9 +55,14 @@ from std.sys import size_of
 from std.utils import StaticTuple
 
 from .._device import DRAGONFLY
-from ..attention._mha_per_tile import check_fa_paged_table
+from ..attention._mha_per_tile import (
+    check_fa_paged_table,
+    fa_paged_max_batch,
+    fa_paged_max_lut_pages_per_seq,
+)
 from ..fused_attn_mxfp6 import (
     _check_attn_operands,
+    _fused_decode_table_fits,
     _tensor_desc,
     attn_mxfp6_decode,
     fused_attn_mxfp6_batch_body,
@@ -173,6 +178,8 @@ def check_layer_modes[
     early_qkv: Bool,
     next_qkv_n: Int,
     deferred_kv: Bool = False,
+    dma_kv: Bool = False,
+    cache_is_int8: Bool = False,
 ]():
     """Fails compilation for a fused layer mode combination it can't run.
 
@@ -183,6 +190,9 @@ def check_layer_modes[
         next_qkv_n: The width of the next layer's early qkv round, or 0.
         deferred_kv: Whether the cache is a `DeferredBuffer` the kernel maps
             block by block.
+        dma_kv: Whether the cache is a `DMAPointer` the kernel reads and
+            writes by DMA.
+        cache_is_int8: Whether the cache holds MXINT8 blocks.
     """
     comptime assert not multi_row or (
         not early_qkv and next_qkv_n == 0
@@ -191,6 +201,12 @@ def check_layer_modes[
     comptime assert not deferred_kv or (
         not multi_row and not mega_ffn
     ), "the deferred-KV mode is one-row only"
+    comptime assert not (
+        deferred_kv and dma_kv
+    ), "the deferred-KV and DMA-KV modes are exclusive"
+    comptime assert not (
+        (deferred_kv or dma_kv) and cache_is_int8
+    ), "the deferred-KV and DMA-KV modes are fp16 only"
 
 
 @inline(.always)
@@ -221,6 +237,7 @@ def _layer_body[
     multi_row: Bool = False,
     mega_ffn: Bool = False,
     deferred_kv: Bool = False,
+    dma_kv: Bool = False,
     # The body's first collective's entry round: the deferred-KV attention
     # maps KV blocks on demand, so its collective can follow a
     # device-to-device copy in flight and needs the ENTER round.
@@ -233,7 +250,7 @@ def _layer_body[
     freqs: Pointer[Float16, MutUnsafeAnyOrigin],
     row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
     cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
-    kv_blocks: KVCacheArg[DType.float16, deferred_kv],
+    kv_blocks: KVCacheArg[DType.float16, deferred_kv, dma_kv],
     lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
     q_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
     k_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -337,7 +354,15 @@ def _layer_body[
     `deferred_kv` passes the cache as a `DeferredBuffer` the kernel maps
     block by block (fp16 only).
     """
-    check_layer_modes[multi_row, mega_ffn, early_qkv, next_qkv_n, deferred_kv]()
+    check_layer_modes[
+        multi_row,
+        mega_ffn,
+        early_qkv,
+        next_qkv_n,
+        deferred_kv,
+        dma_kv,
+        cache_is_int8,
+    ]()
     # With `mega_ffn` the experts' combine partials lead the workspace and
     # `c` holds the shared half then the routed half, each `[rows, hidden]`.
     var ffn_ws = attn_ws
@@ -382,6 +407,7 @@ def _layer_body[
             k_eq_v=k_eq_v,
             cache_is_int8=cache_is_int8,
             with_allreduce=False,
+            dma_kv=dma_kv,
         ](
             attn_out,
             normed_next,
@@ -392,8 +418,8 @@ def _layer_body[
             freqs,
             row_offsets,
             cache_lengths,
-            # `check_layer_modes` keeps multi-row on the pointer cache.
-            rebind[Pointer[Float16, MutUnsafeAnyOrigin]](kv_blocks),
+            # `check_layer_modes` keeps multi-row off the deferred cache.
+            rebind[KVCacheArg[DType.float16, False, dma_kv]](kv_blocks),
             lookup_table,
             q_gamma,
             k_gamma,
@@ -447,6 +473,7 @@ def _layer_body[
             cache_is_int8=cache_is_int8,
             early_qkv=early_qkv,
             deferred_kv=deferred_kv,
+            dma_kv=dma_kv,
         ](
             attn_out,
             normed,
@@ -683,6 +710,7 @@ def gemma4_moe_layer_kernel[
     act_s: ffn_act_type = ffn_gelu_tanh,
     act_e: ffn_act_type = ffn_gelu_tanh,
     deferred_kv: Bool = False,
+    dma_kv: Bool = False,
 ](
     attn_out: Pointer[Float16, MutUnsafeAnyOrigin],
     normed: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -691,7 +719,7 @@ def gemma4_moe_layer_kernel[
     freqs: Pointer[Float16, MutUnsafeAnyOrigin],
     row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
     cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
-    kv_blocks: KVCacheArg[DType.float16, deferred_kv],
+    kv_blocks: KVCacheArg[DType.float16, deferred_kv, dma_kv],
     lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
     q_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
     k_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -781,6 +809,7 @@ def gemma4_moe_layer_kernel[
         act_s=act_s,
         act_e=act_e,
         deferred_kv=deferred_kv,
+        dma_kv=dma_kv,
         entry_round=deferred_kv,
     ](
         attn_out,
@@ -1054,6 +1083,7 @@ def _layer_launch[
     pre_norm: Bool,
     act_s: ffn_act_type = ffn_gelu_tanh,
     act_e: ffn_act_type = ffn_gelu_tanh,
+    dma_kv: Bool = False,
 ](
     ctx: DeviceContext,
     ptrs: StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], _NPTR],
@@ -1088,6 +1118,7 @@ def _layer_launch[
         pre_norm=pre_norm,
         act_s=act_s,
         act_e=act_e,
+        dma_kv=dma_kv,
     ]
     var ints_h = List[Int](length=10, fill=0)
     for i in range(9):
@@ -1464,6 +1495,7 @@ def _layer_unfused[
     act_s: ffn_act_type = ffn_gelu_tanh,
     act_e: ffn_act_type = ffn_gelu_tanh,
     deferred_kv: Bool = False,
+    dma_kv: Bool = False,
 ](
     ctx: DeviceContext,
     ptrs: StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], _NPTR],
@@ -1526,6 +1558,7 @@ def _layer_unfused[
         k_eq_v=k_eq_v,
         cache_is_int8=cache_is_int8,
         deferred_kv=deferred_kv,
+        dma_kv=dma_kv,
     ](
         f16(0),
         f16(12),
@@ -1677,6 +1710,7 @@ def _layer_execute[
     act_s: ffn_act_type = ffn_gelu_tanh,
     act_e: ffn_act_type = ffn_gelu_tanh,
     deferred_kv: Bool = False,
+    dma_kv: Bool = False,
 ](
     op: StaticString,
     attn_out: TileTensor[mut=True, DType.float16, address_space=.generic, ...],
@@ -1890,7 +1924,13 @@ def _layer_execute[
 
     var batch_size = Int(input_row_offsets.dim[0]()) - 1
     var max_pages_per_seq = Int(kv_lookup_table.dim[1]())
-    check_fa_paged_table(op, batch_size, max_pages_per_seq)
+    check_fa_paged_table(
+        op,
+        batch_size,
+        max_pages_per_seq,
+        fa_paged_max_batch[dma_kv],
+        fa_paged_max_lut_pages_per_seq[dma_kv],
+    )
     var qk_norm_eps = Float32(1) / Float32(eps_recip)
     var scale_h = scale.cast[.float16]()
 
@@ -2127,6 +2167,8 @@ def _layer_execute[
     var f16s = StaticTuple[Float16, 2](scale_h, Float16(root))
     var fused = _layer_fusable(
         num_rows, num_experts, top_k, hidden, inter, moe_dim
+    ) and (
+        not dma_kv or _fused_decode_table_fits(batch_size, max_pages_per_seq)
     )
     if fused:
         comptime if deferred_kv:
@@ -2175,6 +2217,7 @@ def _layer_execute[
                 pre_norm=pre_norm,
                 act_s=act_s,
                 act_e=act_e,
+                dma_kv=dma_kv,
             ](ctx, ptrs, ints, f32s, f16s, UInt32(rank_id), UInt32(num_ranks))
     else:
         _layer_unfused[
@@ -2195,6 +2238,7 @@ def _layer_execute[
             act_s=act_s,
             act_e=act_e,
             deferred_kv=deferred_kv,
+            dma_kv=dma_kv,
         ](ctx, ptrs, ints, f32s, f16s, rank_id, num_ranks, kv_blocks_p)
 
 
@@ -2240,6 +2284,7 @@ struct Gemma4MoeLayer:
         rank_id: Int = 0,
         num_ranks: Int = 0,
         deferred_kv: Bool = False,
+        dma_kv: Bool = False,
     ](
         attn_out: Some[Output & Tensor],
         qkv_out: Some[Output & Tensor],
@@ -2472,7 +2517,8 @@ struct Gemma4MoeLayer:
             kv_blocks_arg = blocks_ptr
         # No scale operand on the fp16 path; a live buffer stands in as the
         # never-read operand: the cache in pointer mode, the lookup table in
-        # deferred mode, where the cache itself must stay unmapped.
+        # deferred and DMA-KV modes, where the cache must not be a pointer
+        # argument (that would map it whole, HSV32).
         var lut_ptr = (
             kv_lookup_table.to_tile_tensor[DType.uint32]()
             .as_unsafe_any_origin()
@@ -2480,7 +2526,7 @@ struct Gemma4MoeLayer:
             .unsafe_mut_cast[True]()
         )
         var scales_stand_in: Pointer[Float16, MutUnsafeAnyOrigin]
-        comptime if deferred_kv:
+        comptime if deferred_kv or dma_kv:
             scales_stand_in = lut_ptr.unsafe_bitcast[Float16]()
         else:
             scales_stand_in = blocks_ptr
@@ -2514,6 +2560,7 @@ struct Gemma4MoeLayer:
             rank_id=rank_id,
             num_ranks=num_ranks,
             deferred_kv=deferred_kv,
+            dma_kv=dma_kv,
         ](
             "gemma4_moe_layer",
             attn_out.to_tile_tensor[DType.float16](),

@@ -240,6 +240,9 @@ struct EmbedBlobRows:
         comptime assert (
             heads >= 0
         ), "heads is the row ids ahead of the token ids"
+        # Zero rows (idle data-parallel replica): nothing to write.
+        if Int(output.shape()[0].value()) == 0:
+            return
         if Int(output.shape()[1].value()) != Int(table.shape()[1].value()):
             raise Error(
                 "qwen4_exp.embed_blob_rows: output and table widths differ"
@@ -296,6 +299,9 @@ struct EmbedBlobStack:
         comptime assert (
             heads >= 0
         ), "heads is the row ids ahead of the token ids"
+        # Zero rows (idle data-parallel replica): nothing to write.
+        if Int(output.shape()[0].value()) == 0:
+            return
         comptime assert copies >= 1, "at least one copy of each row"
         if Int(output.shape()[1].value()) != copies * Int(
             table.shape()[1].value()
@@ -529,6 +535,9 @@ struct EmbedBlobStackExt:
         comptime assert (
             heads >= 0
         ), "heads is the row ids ahead of the token ids"
+        # Zero rows (idle data-parallel replica): nothing to write.
+        if Int(output.shape()[0].value()) == 0:
+            return
         comptime assert copies >= 1, "at least one copy of each row"
         if Int(output.shape()[1].value()) != copies * Int(
             table.shape()[1].value()

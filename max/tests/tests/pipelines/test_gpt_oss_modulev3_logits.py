@@ -43,6 +43,7 @@ from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
 
 _VOCAB_SIZE = 256
+_NUM_LAYERS = 2
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -57,13 +58,16 @@ def virtual_gpus() -> Iterator[None]:
         set_virtual_device_count(0)
 
 
-def _decoder_graph(num_devices: int) -> Graph:
+def _decoder(
+    num_devices: int,
+    dtype: DType = DType.bfloat16,
+) -> tuple[GptOss, MultiKVCacheParams, list[DeviceRef]]:
     devices = [Accelerator(i) for i in range(num_devices)]
     refs = [DeviceRef.from_device(d) for d in devices]
 
     def kv() -> MHAKVCacheParams:
         return MHAKVCacheParams(
-            dtype=DType.bfloat16,
+            dtype=dtype,
             n_kv_heads=2,
             head_dim=64,
             num_layers=1,
@@ -78,7 +82,7 @@ def _decoder_graph(num_devices: int) -> Graph:
         vocab_size=_VOCAB_SIZE,
         hidden_size=128,
         intermediate_size=128,
-        num_hidden_layers=2,
+        num_hidden_layers=_NUM_LAYERS,
         num_attention_heads=4,
         num_key_value_heads=2,
         head_dim=64,
@@ -104,7 +108,7 @@ def _decoder_graph(num_devices: int) -> Graph:
         final_logit_softcapping=None,
         attn_logit_softcapping=None,
         swiglu_limit=7.0,
-        dtype=DType.bfloat16,
+        dtype=dtype,
         devices=refs,
         interleaved_rope_weights=False,
         kv_params=kv_params,
@@ -118,8 +122,16 @@ def _decoder_graph(num_devices: int) -> Graph:
             max_batch_total_tokens=None,
         )
     )
-    with F.lazy(), default_dtype(DType.bfloat16), default_device(mesh):
+    with F.lazy(), default_dtype(dtype), default_device(mesh):
         decoder = GptOss(config)
+    return decoder, kv_params, refs
+
+
+def _decoder_graph(
+    num_devices: int,
+    dtype: DType = DType.bfloat16,
+) -> Graph:
+    decoder, kv_params, refs = _decoder(num_devices, dtype)
     return (
         _DecoderGraph(decoder)
         .trace(
@@ -193,3 +205,33 @@ def test_experts_run_as_expert_ffn_ops_without_the_down_bias(
         assert "has_down_bias = false" in parameters
         assert f"[4, {2 * moe_dim}, 128], bf16" in operands
         assert f"[4, 128, {moe_dim}], bf16" in operands
+
+
+@pytest.mark.parametrize("dtype", [DType.bfloat16, DType.float16])
+def test_every_norm_cancels_the_residual_scale(dtype: DType) -> None:
+    decoder, _, _ = _decoder(1, dtype)
+    model = decoder.language_model
+    scale = decoder.config.residual_scale
+    if dtype == DType.bfloat16:
+        assert scale == 1.0
+    else:
+        assert scale < 1.0
+    assert model.residual_scale == scale
+
+    eps = decoder.config.rms_norm_eps * scale**2
+    assert model.norm.eps == eps
+    for block in model.layers:
+        assert block.residual_scale == scale
+        assert block.input_layernorm.eps == eps
+        assert block.post_attention_layernorm.eps == eps
+
+
+def test_float16_scales_the_embedding_and_each_sublayer_output() -> None:
+    def multiplies(dtype: DType) -> int:
+        graph = _decoder_graph(1, dtype)
+        return str(graph).count("mo.mul")
+
+    # One at the embedding, and one before each of a block's residual adds.
+    assert multiplies(DType.float16) - multiplies(DType.bfloat16) == (
+        1 + 2 * _NUM_LAYERS
+    )

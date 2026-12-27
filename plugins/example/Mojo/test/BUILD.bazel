@@ -1,5 +1,7 @@
 load("//bazel:api.bzl", "lit_tests")
 
+# gazelle:default_visibility //visibility:private
+
 package(default_visibility = ["//visibility:private"])
 
 # Proves the compiler plugin is actually picked up: the test compiles a trivial

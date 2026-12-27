@@ -510,7 +510,7 @@ def test_sort_strings() raises:
     var text = (
         _dir_of_current_file() / "test_file_dummy_input.txt"
     ).read_text()
-    var strings = _to_string_list(text.split(" "))
+    var strings = _to_string_list(List(text.split(" ")))
     sort(strings)
     assert_sorted_string(strings)
 

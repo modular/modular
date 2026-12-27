@@ -250,7 +250,11 @@ a device yourself.
   way follow `max/kernels/AGENTS.md`. A model opts its cache in with
   `maps_pages_on_demand` on its KV cache params, which exempts the pool from
   the device's largest-allocation cap, and runs the deferred-KV form of every
-  op that touches the pool.
+  op that touches the pool. On AI200 those ops take the pool as a
+  `DMAPointer` instead (`dma_kv`, see `KVCacheArg` in
+  `builtin_kernels/qaic/kv_cache/deferred.mojo`): the launch maps it as HSV39
+  and the kernel reaches every block by DMA, so neither the mapping budget
+  nor the NSP's 32-bit window bounds the pool.
 - **`mo.*` op registration via overlays.** `@extensibility.register` in
   `max/kernels/src/qaic/*/registrations.mojo` maps `mo.matmul`,
   `mo.batch_matmul`, `mo.composite.reduce.layer_norm`,

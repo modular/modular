@@ -114,9 +114,9 @@ def _mmap_kernel[
             )
             var t1 = read_cycle_counter()
             guard case .some(p) = mapped else:
-                st[63] = UInt64(status)
+                st.unsafe_offset(63)[] = UInt64(status)
                 return 1
-            sink += p.unsafe_bitcast[UInt64]()[size // 8 - 1]
+            sink += p.unsafe_bitcast[UInt64]().unsafe_offset(size // 8 - 1)[]
             var t2 = read_cycle_counter()
             qshim_unmap(p)
             var t3 = read_cycle_counter()
@@ -124,10 +124,10 @@ def _mmap_kernel[
             map_max = max(map_max, t1 - t0)
             touch_sum += t2 - t1
             unmap_sum += t3 - t2
-        st[s * 4 + 0] = map_sum // UInt64(REPS)
-        st[s * 4 + 1] = map_max
-        st[s * 4 + 2] = touch_sum // UInt64(REPS)
-        st[s * 4 + 3] = unmap_sum // UInt64(REPS)
+        st.unsafe_offset(s * 4 + 0)[] = map_sum // UInt64(REPS)
+        st.unsafe_offset(s * 4 + 1)[] = map_max
+        st.unsafe_offset(s * 4 + 2)[] = touch_sum // UInt64(REPS)
+        st.unsafe_offset(s * 4 + 3)[] = unmap_sum // UInt64(REPS)
 
     var ptrs = StaticTuple[Pointer[UInt8, MutAnyOrigin], 8]()
     var a = read_cycle_counter()
@@ -139,20 +139,20 @@ def _mmap_kernel[
             0,
             Pointer(to=status).as_unsafe_any_origin(),
         ) else:
-            st[63] = UInt64(status)
+            st.unsafe_offset(63)[] = UInt64(status)
             return 1
         ptrs[e] = p
     var b = read_cycle_counter()
     for e in range(8):
-        sink += ptrs[e].unsafe_bitcast[UInt64]()[0]
+        sink += ptrs[e].unsafe_bitcast[UInt64]()[]
     var c = read_cycle_counter()
     for e in range(8):
         qshim_unmap(ptrs[e])
     var d = read_cycle_counter()
-    st[20] = b - a
-    st[21] = c - b
-    st[22] = d - c
-    st[62] = sink
+    st.unsafe_offset(20)[] = b - a
+    st.unsafe_offset(21)[] = c - b
+    st.unsafe_offset(22)[] = d - c
+    st.unsafe_offset(62)[] = sink
     return 0
 
 

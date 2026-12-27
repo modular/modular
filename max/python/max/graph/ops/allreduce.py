@@ -22,6 +22,7 @@ from max._core.dialects.builtin import IntegerAttr, IntegerType
 from ..graph import Graph
 from ..type import _ChainType
 from ..value import BufferValueLike, TensorValue, TensorValueLike
+from ._pure_collectives import check_signal_buffers, use_pure_collectives
 from .utils import _buffer_values, _tensor_values
 
 
@@ -41,7 +42,11 @@ def sum(
 
     Args:
         inputs: The input tensors to reduce.
-        signal_buffers: Device buffer values used for synchronization.
+        signal_buffers: Device buffer values used for synchronization. When
+            the ``MODULAR_MAX_ENABLE_PURE_DISTRIBUTED_OPS`` environment
+            variable is ``1``, they're unused and may be empty: the graph
+            compiler allocates its own and orders this collective after the
+            graph's earlier collectives.
         group_size: Optional number of contiguous devices per independent
             allreduce group. Defaults to all devices.
 
@@ -50,11 +55,7 @@ def sum(
     """
     inputs = _tensor_values(inputs)
     signal_buffers = _buffer_values(signal_buffers)
-    if len(inputs) != len(signal_buffers):
-        raise ValueError(
-            f"expected number of inputs ({len(inputs)}) and number of "
-            f"signal buffers ({len(signal_buffers)}) to match"
-        )
+    check_signal_buffers(len(inputs), len(signal_buffers))
 
     devices = [input.device for input in inputs]
     num_devices = len(devices)
@@ -97,12 +98,21 @@ def sum(
         return inputs
 
     graph = Graph.current
+    group_size_attr = IntegerAttr(IntegerType(64), group_size)
+
+    if use_pure_collectives():
+        results = graph._add_op_generated(
+            mo.DistributedPureAllreduceSumOp,
+            [inp.type for inp in inputs],
+            inputs,
+            group_size_attr,
+        )
+        return [res.tensor for res in results]
 
     # Merge all device chains into one input chain.
     in_chain = graph.device_chains.merge_for(devices)
 
     # Stage a single allreduce op across all devices.
-    group_size_attr = IntegerAttr(IntegerType(64), group_size)
     *results, out_chain = graph._add_op_generated(
         mo.DistributedAllreduceSumOp,
         [inp.type for inp in inputs],

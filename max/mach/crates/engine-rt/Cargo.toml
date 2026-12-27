@@ -47,8 +47,6 @@ zerocopy.workspace = true
 
 [dev-dependencies]
 av-mux = { path = "../av-mux" }
-engine-sched = { path = "../engine-sched" }
-sha2 = "0.10"
 formatspec-engine = { workspace = true, features = ["test-util"] }
 # Enables `engine_core::test_util` (FakeBridge + sentinel handles)
 # for engine-rt's own integration tests. Production builds never
@@ -57,7 +55,6 @@ engine-core = { path = "../engine-core", features = ["test-util"] }
 # `UnifiedKvCache::for_test` / `TestSpec` for the leaf-wiring tests.
 engine-kv = { path = "../engine-kv", features = ["test-util"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
-serde.workspace = true
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [lints.rust]

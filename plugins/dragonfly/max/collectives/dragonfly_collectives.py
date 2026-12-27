@@ -57,6 +57,7 @@ __all__ = [
     "collective_init_spec",
     "collective_region_types",
     "collectives_setup_graph",
+    "group_ranks",
     "setup_collectives",
 ]
 
@@ -81,10 +82,28 @@ class EpRegions:
     """Rows per rank the EP areas hold; 0 means ``max_tokens_per_rank``."""
 
 
+def group_ranks(num_devices: int, group_size: int = 0) -> list[int]:
+    """Returns each device's rank in its group, as the setup op reports it:
+    device ``i`` is rank ``i % group_size``, or ``i`` with one group.
+
+    Raises:
+        ValueError: If a nonzero ``group_size`` is below 2 or does not divide
+            ``num_devices``.
+    """
+    if group_size and (group_size < 2 or num_devices % group_size):
+        raise ValueError(
+            f"group_size {group_size} must be 0, or at least 2 and divide"
+            f" the {num_devices} devices"
+        )
+    group = group_size or num_devices
+    return [i % group for i in range(num_devices)]
+
+
 def collectives_setup_graph(
     devices: Sequence[DeviceRef],
     ep: EpRegions | None = None,
     custom_extensions: Sequence[Path] = (),
+    group_size: int = 0,
 ) -> Graph:
     """Builds the one-off graph that runs
     ``distributed.dragonfly.collectives.setup`` on ``devices``, in rank order.
@@ -93,13 +112,17 @@ def collectives_setup_graph(
     read: an op with no inputs would be folded into the model's init and
     cached. Each device's rank is a graph output, on the host, so the op is
     not dropped as dead code. ``custom_extensions`` names the kernel packages
-    when the session does not load them already.
+    when the session does not load them already. A ``group_size`` below the
+    device count sets up each contiguous run of that many devices as its own
+    group, and each device's rank is its rank in its group.
 
     Raises:
-        ValueError: If ``devices`` is empty.
+        ValueError: If ``devices`` is empty, or ``group_size`` does not split
+            them (:func:`group_ranks`).
     """
     if not devices:
         raise ValueError("collectives_setup_graph: devices is empty")
+    group_ranks(len(devices), group_size)
     parameters: dict[str, int] = {}
     if ep is not None:
         parameters = {
@@ -109,6 +132,8 @@ def collectives_setup_graph(
             "max_tokens_per_rank": ep.max_tokens_per_rank,
             "ep_rows": ep.ep_rows,
         }
+    if group_size:
+        parameters["group_size"] = group_size
     with Graph(
         "dragonfly_collectives_setup",
         input_types=_placement_types(devices),
@@ -279,6 +304,7 @@ def setup_collectives(
     devices: Sequence[Device],
     ep: EpRegions | None = None,
     custom_extensions: Sequence[Path] = (),
+    group_size: int = 0,
 ) -> None:
     """Sets up the collectives over ``devices``, in rank order, before any
     model graph runs a collective on them.
@@ -293,22 +319,30 @@ def setup_collectives(
     level: that group raises from then on, and a collective it is running can
     hang.
 
+    A ``group_size`` below the device count sets up each contiguous run of
+    that many devices as its own group, each with the EP and SP regions, as
+    data-parallel replicas of a tensor-parallel model use them.
+
     Does nothing for fewer than two devices, even with ``ep``, because the EP
     and SP collectives run only across two or more ranks. Also does nothing on
     virtual devices (a compile-only run has nothing to allocate on), or
     without ``ep`` when the all-reduce is forced onto QCCL.
 
     Raises:
+        ValueError: If a nonzero ``group_size`` is below 2 or does not divide
+            the device count, also on virtual devices.
         RuntimeError: If a device reports a rank other than its position.
             The setup graph also raises if ``ep`` is given and the runtime has
             no qshmem, or if ``devices`` are not contiguous.
     """
+    expected = group_ranks(len(devices), group_size)
     if len(devices) < 2 or is_virtual_device_mode():
         return
     graph = collectives_setup_graph(
         [DeviceRef.from_device(device) for device in devices],
         ep,
         custom_extensions,
+        group_size,
     )
     placement = [
         Buffer.from_numpy(np.full(1, -1, dtype=np.int32)).to(device)
@@ -319,7 +353,7 @@ def setup_collectives(
     for result in results:
         assert isinstance(result, Buffer)
         ranks.append(int(result.to_numpy()[0]))
-    if ranks != list(range(len(devices))):
+    if ranks != expected:
         raise RuntimeError(
             f"distributed.dragonfly.collectives.setup: devices report ranks"
             f" {ranks}"

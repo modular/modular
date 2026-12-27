@@ -157,6 +157,12 @@ modular_py_library(
     testonly = True,
     srcs = ["graph_utils.py"],
     imports = [".."],
+    visibility = [
+        "//:__pkg__",
+        "//max/tests:__subpackages__",
+        "//max_private/legacy_architectures:__subpackages__",
+        "//oss/modular/max/tests:__subpackages__",
+    ],
     deps = [
         "//max/python/max/driver",
         "//max/python/max/graph",
@@ -175,7 +181,10 @@ modular_py_library(
     testonly = True,
     srcs = ["mixed_step_split_ops.py"],
     imports = [".."],
-    visibility = ["//max/tests:__subpackages__"],
+    visibility = [
+        "//max/tests:__subpackages__",
+        "//max_private/legacy_architectures:__subpackages__",
+    ],
     deps = ["//max/python/max/mlir"],
 )
 
@@ -187,6 +196,7 @@ modular_py_library(
     # Also the MiniMax-M3 parity test, which lives with its model.
     visibility = [
         "//max/tests:__subpackages__",
+        "//max_private/legacy_architectures:__subpackages__",
         "//max_private/minimax_m3:__pkg__",
     ],
     deps = [
@@ -203,17 +213,18 @@ modular_py_library(
     testonly = True,
     srcs = ["mef_precompile.py"],
     imports = [".."],
-    # Package default plus four consumers that live outside //max/tests but
+    # Package default plus the consumers that live outside //max/tests but
     # use the same CPU/GPU compile split: //max/python/layer_benchmarks'
     # harness tests, the GPT-2 device-conformance suites, which sit under
     # //max/internal because they reach into the closed-source driver plugins,
-    # and the Qwen4-Exp arch package, whose QSA indexer tests precompile
-    # their graphs.
+    # the graph-API architecture tests, and the Qwen4-Exp arch package, whose
+    # QSA indexer tests precompile their graphs.
     visibility = [
         "//:__pkg__",
         "//max/internal/driver/test:__pkg__",
         "//max/python/layer_benchmarks:__pkg__",
         "//max/tests:__subpackages__",
+        "//max_private/legacy_architectures:__subpackages__",
         "//max_private/qwen4_exp:__pkg__",
         "//oss/modular/max/tests:__subpackages__",
     ],
@@ -232,10 +243,12 @@ modular_py_library(
     srcs = ["context_utils.py"],
     imports = [".."],
     # Extends the package default with the Qwen4-Exp arch package, whose QSA
-    # tests build their contexts through this helper, and with plugin tests.
+    # tests build their contexts through this helper, the graph-API arch
+    # tests, and plugin tests.
     visibility = [
         "//:__pkg__",
         "//max/tests:__subpackages__",
+        "//max_private/legacy_architectures:__subpackages__",
         "//max_private/qwen4_exp:__pkg__",
         "//oss/modular/max/tests:__subpackages__",
         "//plugins:__subpackages__",

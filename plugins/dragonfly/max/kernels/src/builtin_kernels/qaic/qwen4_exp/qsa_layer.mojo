@@ -4928,6 +4928,9 @@ struct Qwen4ExpQsaLayer:
             FFN_W_MXFP4 if (w_fmt & WF_EXPERT_MX4) != 0 else FFN_W_MXFP6
         )
         var tokens = Int(hs.shape()[0].value())
+        # Zero rows (idle data-parallel replica): nothing to write.
+        if tokens == 0:
+            return
         var hc = Int(hc_inject.shape()[0].value())
         var hidden = Int(hs.shape()[1].value()) // hc
         var batch = Int(cache_lengths.shape()[0].value())

@@ -35,7 +35,7 @@ from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef, Graph, TensorType, ops
 
-_CONCAT_SLICE = r"mo\.concat.*mo\.slice"
+_CONCAT_SLICE = r"mo\.concat.*mo\.static\.slice"
 
 _BF16_DEVICES = [
     pytest.param(
@@ -218,8 +218,8 @@ def test_concat_slice_projection_window(
     cache_t = torch.randn(2, 8, 2, 32, dtype=torch.bfloat16)
     proj_t = torch.randn(2, 3, 192, dtype=torch.bfloat16)
     fused = (
-        r"Horizontal\(View\(mo\.static\.reshape, mo\.slice, mo\.concat\), "
-        r"mo\.slice\)"
+        r"Horizontal\(View\(mo\.static\.reshape, mo\.static\.slice, mo\.concat\), "
+        r"mo\.static\.slice\)"
     )
     full_out, window = _run_bf16(session, graph, cache_t, proj_t, fused=fused)
     new_rows = proj_t.reshape(2, 3, 6, 32)[:, :, 4:]

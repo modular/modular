@@ -4648,7 +4648,7 @@ class OverlapTextGenerationPipeline(
                 # below, so ordering and results are identical.
                 #
                 # A model that returns ``next_tokens`` sampled the batch itself
-                # (see ``greedy_argmax_suffices``), so it gets no sampler.
+                # (see ``ModelOutputs.next_tokens``), so it gets no sampler.
                 model_outputs = self._run_forward(inputs)
                 if model_outputs.next_tokens is None:
                     sampling_processor, bitmask = (

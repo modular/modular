@@ -53,8 +53,8 @@ logger = logging.getLogger(__name__)
 # Reference point the token-length estimate is anchored on: a 512x512 image
 # costs ~256 tokens for InternVL-style vision encoders. Real accounting is
 # architecture-specific (see e.g. gemma4's patch-budget resize vs.
-# qwen2_5vl's smart_resize); this is a coarse cross-architecture estimate for
-# workload-shaping purposes only, not a claim about any particular model.
+# qwen3vl_moe's smart_resize); this is a coarse cross-architecture estimate
+# for workload-shaping purposes only, not a claim about any particular model.
 _REFERENCE_LONG_SIDE = 512
 _REFERENCE_TOKENS = 256
 

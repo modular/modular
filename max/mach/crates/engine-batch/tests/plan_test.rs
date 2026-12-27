@@ -711,7 +711,6 @@ fn vision_inputs_plan_by_their_packing_kind_whatever_their_names() {
             "inkling",
             "lfm2_vl",
             "muse_glimmer",
-            "qwen2_5vl",
             "qwen3_5"
         ]
     );

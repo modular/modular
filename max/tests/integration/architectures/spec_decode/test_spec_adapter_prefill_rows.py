@@ -54,7 +54,6 @@ PREFILL_ROW_PAIRS = {
     ("LagunaForCausalLM_ModuleV3", "dflash"),
     ("HYV4VLForConditionalGeneration_ModuleV3", "dfly"),
     ("HYV4FlashForConditionalGeneration_ModuleV3", "dfly"),
-    ("LlamaForCausalLM", "eagle"),
     ("InklingForConditionalGeneration", "mtp"),
     ("Inkling2ForConditionalGeneration_ModuleV3", "dspark"),
     ("KimiK3ForConditionalGeneration_ModuleV3", "dspark"),

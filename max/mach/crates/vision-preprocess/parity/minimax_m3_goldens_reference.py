@@ -64,8 +64,7 @@ from max.dtype import DType
 
 # max.pipelines before minimax_m3: importing minimax_m3 first trips a circular
 # import through register_all_models.
-from max.pipelines.architectures.qwen2_5vl.nn.qwen_vl_utils import to_rgb
-from max.pipelines.lib.tokenizer import open_image
+from max.pipelines.lib.tokenizer import open_image, to_rgb
 from max_preprocessing import resize
 from minimax_m3 import image_preprocessing as preprocessing
 from minimax_m3 import vision_rope as rope

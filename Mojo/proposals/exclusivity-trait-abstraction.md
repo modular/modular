@@ -6,114 +6,31 @@ Status: Draft.
 
 Date: November 28, 2026.
 
-**TL;DR:** This proposal extends Mojo's exclusivity model to account for origins
-abstracted through traits and generic types. It extends the `accesses` clause to
-describe accesses to nested origins, establishes useful guarantees on
-foundational traits such as `Movable`, and eliminates the existing nested-origin
-decorators.
+**TL;DR:** This proposal preserves exclusivity obligations when traits and
+generic types hide the origins a value carries. It applies checked nested-origin
+contracts to those hidden origins and to foundational traits such as `Movable`.
 
 ## Introduction
 
-Mojo's exclusivity checking allows function implementations to reason locally
-about their accesses to memory. For example, a function accepting two mutable
-arguments can assume that they provide access to disjoint storage. Establishing
-this guarantee is the responsibility of the caller.
-
-The companion document, *Exclusivity checking in Mojo*, describes the existing
-exclusivity model and identifies several problems with its treatment of nested
-origins:
-
-- Exclusivity checking is overly conservative when a function manipulates a
-  value containing nested origins without accessing memory through those
-  origins.
-
-- Exclusivity checking cannot precisely reason about origins exposed through
-  trait witnesses.
-
-- Exclusivity checking is insufficiently conservative when nested origins are
-  erased through type abstraction, allowing generic code to violate the
-  guarantees that concrete function implementations rely upon.
+Exclusivity checking lets a function reason locally about its memory accesses.
+Two immutable accesses may overlap, but a mutable access cannot overlap another
+access to the same storage during the call. For example, a function that takes
+two `mut` arguments can assume they refer to disjoint storage. The caller
+establishes that guarantee from the function's signature, without inspecting its
+body.
 
 This proposal builds on
-[Refining function access sets in Mojo](origin-access-refinement.md), which
-introduces the `accesses` clause as a way to refine a function's default access
-contract. That proposal anticipates the need to quantify over nested origins,
-particularly for generic container implementations. This document develops that
-part of the design and connects it to the more general problem of exclusivity
-checking in generic code.
-
-Our goal is to establish a sound, compositional model that allows generic
-functions to manipulate origin-bearing values without unnecessarily restricting
-their use.
-
-This proposal concerns exclusivity checking only. Lifetime checking,
-interior-origin invalidation, and destructor insertion are outside its scope.
+[Refining function access sets in Mojo](origin-access-refinement.md). It takes
+access contracts as given and asks what happens when an abstract type hides the
+origins those contracts govern. A trait can expose some origins through
+associated comptimes while leaving others unnamed. In either case, callers must
+still establish the exclusivity guarantees that concrete implementations rely
+on.
 
 ## Motivation
 
-### Manipulating values without accessing their nested origins
-
-Consider the existing definition of pointer equality (simplified):
-
-```mojo
-struct Pointer[
-    mut: Bool,
-    //,
-    T: AnyType,
-    origin: Origin[mut=mut],
-]:
-
-    def __eq__(self, rhs: Self) -> Bool
-      __accesses(none Self.origin):
-        ...
-```
-
-Comparing two pointers only requires inspecting the pointers themselves. It does
-not require accessing the memory to which they point.
-
-Without the access clause, comparing two pointers carrying the same mutable
-origin would produce an exclusivity conflict. Both arguments would be considered
-to provide mutable access to the same origin, even though neither pointer is
-dereferenced.
-
-The `accesses` proposal provides a way to describe this more precisely:
-
-```mojo
-    def __eq__(self, rhs: Self) -> Bool
-      accesses(none self.origin):
-        ...
-```
-
-This is sufficient when the nested origins are individually identifiable.
-However, more general abstractions may contain an arbitrary number of origins
-that cannot be named individually.
-
-Consider `List.append`, which currently uses an unsafe decorator:
-
-```mojo
-struct List[T: Movable]:
-
-    # FIXME: This annotation is needed to support List[Span[x, o]]
-    # types with mutable origins.
-    @__unsafe_nested_origins_read_only
-    def append(mut self, var value: Self.T):
-        ...
-```
-
-Appending a span to a list of spans should not require access to the memory
-referenced by those spans. The implementation only needs to manipulate the
-list's owned storage and move values of type `T`.
-
-Unlike the pointer equality example, however, `List.append` does not know which
-origins are carried by `T`, or even whether it carries any origins.
-
-We need a way to express an access restriction over all nested origins,
-including those that are not individually identifiable.
-
-### Type abstraction and exclusivity
-
-The inability to reason about origins carried by abstract types is not merely a
-usability problem. It also introduces a soundness hole.
+Ignoring origins carried by abstract types lets a generic call violate the
+exclusivity guarantees that a concrete implementation relies on.
 
 Consider the following trait:
 
@@ -182,19 +99,16 @@ responsibility for establishing those guarantees.
 
 ### Design direction
 
-These two problems motivate complementary changes to the exclusivity model.
-
-First, we must preserve exclusivity obligations for nested origins even when
-their identities are erased by type abstraction.
-
-Second, we must allow functions and trait requirements to restrict their
-accesses to those origins. Otherwise, conservatively accounting for potentially
-erased nested origins would make ordinary generic programming unnecessarily
-restrictive.
-
 The fundamental principle of this proposal is that **type abstraction may hide
 the identities of origins, but it must not erase the exclusivity obligations
 associated with accessing them.**
+
+Applying [checked nested-origin contracts][nested-contracts] to abstract types
+keeps that rule practical. For example, `List.append()` needs to move values
+of type `T` without accessing the storage those values might reference, even
+when the list cannot name the origins carried by `T`.
+
+[nested-contracts]: origin-access-refinement.md#checked-nested-origin-contracts
 
 ## Detailed design
 
@@ -409,213 +323,19 @@ This is intentionally conservative. The implementation of `read_two` does not
 actually access any nested origins, but its signature does not establish this
 property.
 
-We do not want callers to depend on analysis of function bodies to discover
-their access contracts. Instead, we extend `accesses` to allow functions to
-explicitly declare the restrictions they satisfy.
+#### Applying nested-origin contracts to opaque collections
 
-### Extending `accesses` to nested origins
+The [nested-origin mode][nested-contracts] applies to opaque collections as
+well as individually identifiable origins. If `read_two()` declares
+`accesses(nested_origins=.read_none)`, the call `read_two(a, a)` contributes no
+nested accesses and is valid without knowing `T`. With `.read_only`, both
+arguments may read through the same collection, but those reads can still
+conflict with an overlapping write.
 
-The existing `accesses` proposal allows access specifiers to name individually
-identifiable origins.
-
-We extend it with a `nested` selector, allowing a function to refine its
-accesses to all nested origins:
-
-```mojo
-def read_two[T: AnyType](a: T, b: T)
-  accesses(none nested):
-    pass
-```
-
-The `nested` selector includes both individually identifiable nested origins and
-potentially erased nested origins associated with the function's inputs.
-
-It does not select the storage of the input values themselves.
-
-Consequently, this function is now valid:
-
-```mojo
-def duplicate[T: AnyType](a: T)
-  accesses(none nested):
-    read_two(a, a)  # OK.
-```
-
-Neither function accesses memory through the nested origins of `T`. Both can be
-checked without knowing the concrete type substituted for `T`.
-
-#### Access modes
-
-There are three useful levels of nested-origin access:
-
-| Contract                | Permitted accesses                                         |
-|-------------------------|------------------------------------------------------------|
-| `accesses(none nested)` | No accesses through nested origins                         |
-| `accesses(imm nested)`  | Immutable accesses through nested origins                  |
-| Default                 | Accesses according to the mutability of each nested origin |
-
-These are refinements of the existing default access contract, not additional
-permissions.
-
-For consistency, `accesses(mut nested)` can explicitly express the default
-nested-origin behavior. It does not authorize mutation through immutable origins
-or otherwise widen the default contract.
-
-The distinction between `none` and `imm` is important.
-
-An immutable access can overlap with another immutable access, but cannot
-overlap with a mutable access to the same storage. A `none` access introduces no
-such restriction.
-
-For example, a pointer equality operation does not need to access nested origins
-at all, whereas comparing the contents of two spans may require immutable
-accesses through their nested origins.
-
-#### Interaction with other access specifiers
-
-The `nested` selector is independent of refinements to the direct accesses
-associated with arguments.
-
-For example:
-
-```mojo
-def example[T: AnyType](mut value: T, mut x: Int)
-  accesses(none nested, imm value):
-    ...
-```
-
-This function may read the storage of `value` and mutate `x`, but may not access
-memory through the nested origins carried by `T`.
-
-As in the existing `accesses` proposal, refinements replace the selected default
-accesses and leave other defaults unchanged.
-
-The existing restriction against overlapping access specifications continues to
-apply. In particular, it is an error to combine `nested` with a separate
-refinement of an origin selected by `nested`:
-
-```mojo
-accesses(none nested, imm self.origin)  # Error.
-```
-
-We do not introduce an ordering or override mechanism between access specifiers.
-
-Note that overlapping specifications are different from potentially aliasing
-accesses. Refining the direct access to an argument and refining its
-nested-origin accesses are independent operations, even when the corresponding
-origins may alias after substitution at a call site.
-
-#### Reference propagation
-
-As in the existing `accesses` proposal, an access restriction does not prohibit
-propagating a reference.
-
-A function declaring `accesses(none nested)` may manipulate pointer metadata,
-construct another value carrying the same origin, or return a reference
-associated with that origin, provided these operations do not access memory
-through the restricted origin.
-
-For example, if the `MutableDereferenceable` requirement can obtain a reference
-without accessing its referent, it may declare:
-
-```mojo
-trait MutableDereferenceable:
-    comptime pointee_origin: MutOrigin
-
-    def __getitem__(self) -> ref[Self.pointee_origin] Int
-      accesses(none nested):
-        ...
-```
-
-Generic code can then propagate that reference without exercising its
-nested-origin access capability:
-
-```mojo
-def get_reference[T: MutableDereferenceable](a: T)
-    -> ref[T.pointee_origin] Int
-  accesses(none nested):
-    return a[]
-```
-
-However, reading or mutating through the resulting reference is an access and
-must respect the enclosing function's contract:
-
-```mojo
-def increment[T: MutableDereferenceable](a: T)
-  accesses(none nested):
-    a[] += 1  # Error.
-```
-
-Obtaining a reference and accessing its referent are distinct operations.
-
-The `accesses` clause restricts the latter without necessarily restricting the
-former.
-
-### Checking implementations
-
-The existing `accesses` proposal establishes separate responsibilities for
-callers and callees:
-
-- A caller establishes exclusivity using the callee's declared access contract.
-
-- The implementation of a function is checked against its own declared access
-  contract.
-
-The extension to nested origins follows the same model.
-
-For example, a generic function declaring `accesses(none nested)` cannot invoke
-a trait requirement that permits accesses through the restricted nested origins.
-
-This remains true even if the eventual concrete implementation of that
-requirement would not exercise those origins. Generic checking uses the contract
-of the trait requirement.
-
-Similarly, a function declaring `accesses(imm nested)` may invoke requirements
-permitting immutable accesses, but not requirements permitting mutable accesses
-through those origins.
-
-These restrictions apply transitively through calls to ordinary functions,
-generic functions, trait requirements, and indirect calls.
-
-Copying a value into another variable, moving it into a container, or extracting
-a reference from it must not erase the information necessary to enforce the
-enclosing access contract.
-
-#### Access restrictions and aliasing
-
-Access restrictions apply to the origins through which a function exercises its
-access capabilities, rather than prohibiting accesses to any memory that might
-happen to alias those origins.
-
-Consider:
-
-```mojo
-def assign[o: MutOrigin](
-    p: Pointer[Int, o],
-    mut x: Int,
-)
-  accesses(none nested):
-    x = 42
-```
-
-This function is valid even if `p` points to `x`.
-
-The function does not exercise the access capability carried by `p`, so its
-caller does not need to establish disjointness between the pointee and `x`.
-
-However, changing the implementation to:
-
-```mojo
-    p[] = 42
-```
-
-would violate the declared contract.
-
-The existence of another mutable access that might overlap with the pointee does
-not authorize exercising the restricted access through `p`.
-
-This distinction follows the existing access-refinement model, in which argument
-origins and origins embedded in argument types are independent roots, even if
-they alias after substitution.
+Copying or moving a value, or projecting a reference from it, does not drop
+the restriction. For example, a trait method can return a reference rooted
+in a restricted collection without accessing its referent. Dereferencing the
+result still exercises the original capability.
 
 ### Preserving incoming exclusivity guarantees
 
@@ -847,57 +567,16 @@ incoming assumptions.
 
 ### Trait requirements and conformance checking
 
-Access contracts are part of function signatures and therefore part of trait
-requirements.
+Conformance uses the existing access-contract convertibility rules. After
+substitution, the requirement's access set, including its opaque collections,
+must cover the implementation's accesses. An implementation can promise less
+access, but it cannot impose stronger exclusivity preconditions.
 
-The existing function convertibility rules in the `accesses` proposal apply
-equally to restrictions on nested origins.
-
-For example:
-
-```mojo
-trait Equatable:
-    def __eq__(self, rhs: Self) -> Bool
-      accesses(imm nested):
-        ...
-```
-
-An implementation of this requirement may read through nested origins but may
-not mutate through them.
-
-A concrete implementation may provide a narrower contract:
-
-```mojo
-    def __eq__(self, rhs: Self) -> Bool
-      accesses(none nested):
-        ...
-```
-
-This satisfies the requirement because the implementation does not exercise any
-access capability that the requirement prohibits.
-
-Conversely, an implementation that mutates through a nested origin does not
-satisfy the requirement.
-
-| Requirement | `none` implementation | `imm` implementation | Default implementation |
-|-------------|-----------------------|----------------------|------------------------|
-| `none`      | Valid                 | Invalid              | Not generally valid    |
-| `imm`       | Valid                 | Valid                | Not generally valid    |
-| Default     | Valid                 | Valid                | Valid                  |
-
-The actual check is based on access-set inclusion after substituting the
-relevant types and origins. For example, an unrestricted implementation whose
-nested-origin accesses are all immutable may satisfy an immutable requirement.
-
-An implementation must not impose stronger exclusivity preconditions than its
-trait requirement. The abstract access contract, including its opaque
-collections, must conservatively cover the concrete access obligations.
-
-Generic calls use the contract of the trait requirement. Concrete calls may use
-the more precise contract of the selected implementation.
-
-The same principle applies to function values and function type conversions. No
-additional conversion mechanism is necessary.
+Generic calls use the trait requirement's contract, including any associated
+mode it exposes. A generic `.read_none` body cannot call a requirement that
+permits access through its restricted collection just because some conformances
+do not use that access. A concrete call can use the more precise contract of
+the selected implementation.
 
 ## Applying the design
 
@@ -910,8 +589,9 @@ We propose strengthening its contract to prohibit all nested-origin accesses:
 
 ```mojo
 trait Movable:
-    def __init__(out self, *, deinit move: Self)
-      accesses(none nested):
+    def __init__(
+        out self, *, deinit move: Self
+    ) accesses(nested_origins=.read_none):
         ...
 ```
 
@@ -924,14 +604,18 @@ For example, the following move initializer satisfies the requirement:
 struct IntRef[o: MutOrigin](Movable):
     var ptr: Pointer[Int, Self.o]
 
-    def __init__(out self, *, deinit move: Self):
+    def __init__(
+        out self, *, deinit move: Self
+    ) accesses(nested_origins=.read_none):
         self.ptr = move.ptr^
 ```
 
 However, a move initializer that also modifies the pointee does not:
 
 ```mojo
-    def __init__(out self, *, deinit move: Self):
+    def __init__(
+        out self, *, deinit move: Self
+    ) accesses(nested_origins=.read_none):
         move.ptr[] += 1  # Error.
         self.ptr = move.ptr^
 ```
@@ -946,7 +630,7 @@ Synthesized move initializers satisfy the requirement compositionally when the
 operations used to move their fields satisfy it.
 
 The original `accesses` proposal discusses establishing an immutable
-nested-origin contract on `Movable`. We propose the stronger `none` contract
+nested-origin contract on `Movable`. We propose the stronger `.read_none` mode
 because moving a value should not require reading through its borrowed origins
 either.
 
@@ -960,8 +644,7 @@ accesses through nested origins:
 
 ```mojo
 trait Equatable:
-    def __eq__(self, rhs: Self) -> Bool
-      accesses(imm nested):
+    def __eq__(self, rhs: Self) -> Bool accesses(nested_origins=.read_only):
         ...
 ```
 
@@ -975,33 +658,14 @@ The immutable contract supports this behavior while allowing generic equality to
 work with types carrying overlapping mutable origins:
 
 ```mojo
-def equal[T: Equatable](a: T, b: T) -> Bool
-  accesses(imm nested):
+def equal[T: Equatable](
+    a: T, b: T
+) -> Bool accesses(nested_origins=.read_only):
     return a == b
 ```
 
 A concrete implementation that compares pointer identities rather than pointee
-values may provide the stronger `none` guarantee.
-
-### Pointer equality
-
-Returning to the motivating example, `Pointer.__eq__` can now be expressed as:
-
-```mojo
-    def __eq__(self, rhs: Self) -> Bool
-      accesses(none nested):
-        ...
-```
-
-This is stronger than the legacy
-`@__unsafe_nested_origins_read_only` decorator.
-
-Comparing pointers does not require even immutable access to their pointees.
-Consequently, pointer comparison need not conflict with other accesses to the
-referenced storage.
-
-The compiler verifies this contract using the ordinary access-checking
-machinery.
+values may provide the stronger `.read_none` guarantee.
 
 ### List.append
 
@@ -1010,8 +674,9 @@ With the proposed contract on `Movable`, `List.append` can similarly declare:
 ```mojo
 struct List[T: Movable]:
 
-    def append(mut self, var value: Self.T)
-      accesses(none nested):
+    def append(
+        mut self, var value: Self.T
+    ) accesses(nested_origins=.read_none):
         ...
 ```
 
@@ -1056,88 +721,28 @@ a general restriction on unrelated effects such as allocation or I/O.
 
 We can now revisit the original `IndirectAccess` example.
 
-The trait does not require any changes:
+The trait and its concrete implementation can keep their default contracts.
+In `forward()`, the incoming contract establishes compatibility between the
+nested accesses of `self` and `other`. The implementation reuses that
+guarantee when it passes the pointee of `self` to `other.access()`.
 
-```mojo
-trait IndirectAccess:
-    def access(self, mut x: Int):
-        ...
-
-    def forward[U: IndirectAccess](self, other: U):
-        ...
-```
-
-Both requirements retain the default nested-origin access contract.
-
-The concrete implementation of `access` remains valid:
-
-```mojo
-def access(self, mut x: Int):
-    swap(self.ptr[], x)
-```
-
-Its caller must establish compatibility between the mutable nested origin of
-`self` and the mutable argument `x`.
-
-The concrete implementation of `forward` also remains valid:
-
-```mojo
-def forward[U: IndirectAccess](self, other: U):
-    other.access(self.ptr[])
-```
-
-The incoming contract of `forward` establishes compatibility between the
-nested-origin accesses associated with `self` and `other`. The implementation
-can reuse that guarantee when passing the pointee of `self` as a mutable
-argument to `other.access`.
-
-However, the problematic generic function is rejected:
-
-```mojo
-def duplicate[T: IndirectAccess](a: T):
-    a.forward(a)  # Error.
-```
-
-The call requires two potentially conflicting accesses to the nested origins
-carried by `a`, and its caller has established only one incoming access to that
-collection.
-
-The compiler cannot establish the required compatibility.
-
-Adding an access restriction does not circumvent the check:
-
-```mojo
-def duplicate[T: IndirectAccess](a: T)
-  accesses(none nested):
-    a.forward(a)  # Error.
-```
-
-This implementation attempts to invoke a requirement whose default nested-origin
-access contract exceeds the enclosing function's declared contract.
-
-Nor can we change the trait requirement to declare `accesses(none nested)` while
-retaining the original `IntRef` implementation. Doing so would violate the
-trait's access contract.
-
-The important property is that every boundary preserves the same exclusivity
-invariant. Neither generic abstraction nor a restrictive access declaration
-provides a way to bypass it.
+The compiler rejects `a.forward(a)` in `duplicate()`: it needs compatibility
+between two potentially conflicting accesses to a collection for which
+`duplicate()` received only one incoming access. Declaring `duplicate()`
+`.read_none` does not help because `forward()` still permits nested accesses.
+Changing the trait requirement to `.read_none` would in turn reject the
+original implementation, which accesses the pointee.
 
 ## Compiler implementation
 
-This proposal builds on the existing origin analysis and the access-contract
-representation described in the `accesses` proposal.
-
-The implementation requires several extensions:
+The compiler can reuse `FnOriginMetadataAttr` and its checked nested-origin
+mode. It needs to extend the analysis behind that contract:
 
 - Extend origin overlap analysis to conservatively handle witness-rooted
   origins.
 
 - Extend nested-origin discovery to preserve potentially erased nested-origin
   collections through abstract and composite types.
-
-- Extend `FnOriginMetadataAttr` and the associated access-set machinery to
-  represent quantified nested-origin refinements.
 
 - Preserve and reuse the compatibility guarantees established by incoming access
   contracts.
@@ -1209,7 +814,7 @@ note: the requirement 'IndirectAccess.forward' does not restrict
 Diagnostics for violations of access contracts should identify the operation and
 the restricting declaration.
 
-We should avoid mechanically suggesting that users add `accesses(none nested)`
+We should avoid mechanically suggesting that users add `.read_none`
 to functions with exclusivity diagnostics. The annotation represents a semantic
 guarantee that the implementation must actually satisfy.
 
@@ -1246,7 +851,8 @@ Moving values, comparing pointers, and appending values to containers would
 encounter conflicts even when their implementations never exercise the nested
 origins involved.
 
-Extending `accesses` makes the conservative model practical.
+Applying the existing nested-origin modes to opaque collections makes the
+conservative model practical.
 
 ### Inferring contracts or checking after elaboration
 
@@ -1287,9 +893,10 @@ The existing decorator:
 
 should ultimately be eliminated.
 
-Depending on the actual requirements of a function, they may be replaced with
-`accesses(none nested)`, `accesses(imm nested)`, or a more precise
-origin-specific refinement.
+Depending on the actual requirements of a function, it may be replaced with
+`accesses(nested_origins=.read_none)` or
+`accesses(nested_origins=.read_only)`, or a more precise origin-specific
+refinement.
 
 In particular, replacing the unsafe decorator requires verifying the
 implementation against the replacement contract. It is not sufficient to
@@ -1302,19 +909,12 @@ compositional foundation for exclusivity checking.
 
 We may eventually want more selective ways to quantify over nested origins. For
 example, it may be useful to restrict the nested origins of one argument or type
-parameter rather than those of an entire function:
-
-```mojo
-accesses(none nested(value))
-accesses(imm nested(self))
-accesses(none nested(T))
-```
-
-These spellings are illustrative and are not part of this proposal.
+parameter rather than those of an entire function. There is no proposed
+syntax for these selective refinements here.
 
 More precise disambiguation of witness-rooted origins, explicit disjointness
-constraints, and dependent access contracts are also natural extensions of this
-model.
+constraints, and dependency on complete access sets are also natural extensions
+of this model. The implemented parametric mode covers nested origins only.
 
 We defer these extensions, along with additional interactions involving trait
 downcasts, until the core design is established.
@@ -1328,9 +928,9 @@ identities of origins carried by values.
 This proposal extends exclusivity checking to conservatively account for
 witness-rooted origins and potentially erased nested origins.
 
-It extends `accesses` to describe restrictions on collections of nested origins,
-allowing generic functions and trait requirements to distinguish manipulating
-values from exercising the access capabilities those values carry.
+It applies checked nested-origin contracts to opaque collections, so generic
+functions and trait requirements can distinguish manipulating values from
+exercising the access capabilities those values carry.
 
 Finally, it allows generic implementations to reuse exclusivity guarantees
 established by their callers without manufacturing additional guarantees when

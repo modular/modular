@@ -1004,6 +1004,7 @@ struct DeprecatedStruct:
 # CHECK:      "name": "f_default",
 # CHECK:    "kind": "trait",
 # CHECK:    "name": "Trait",
+# CHECK:    "signature": "trait Trait",
 # CHECK:    "summary": "This is a trait doc."
 
 
@@ -1024,6 +1025,7 @@ trait Trait:
 
 # CHECK: "deprecated": "deprecated trait"
 # CHECK: "name": "DeprecatedTrait"
+# CHECK: "signature": "trait DeprecatedTrait"
 @deprecated("deprecated trait")
 trait DeprecatedTrait:
     pass

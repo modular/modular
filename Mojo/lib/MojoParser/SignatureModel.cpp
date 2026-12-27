@@ -1108,6 +1108,13 @@ std::string getStructSignature(
   return signature;
 }
 
+std::string getTraitSignature(TraitASTDecl &decl) {
+  std::string signature;
+  llvm::raw_string_ostream os(signature);
+  printTraitSignature(decl, os);
+  return signature;
+}
+
 std::string getDeclarationSnippet(ASTDecl &decl) {
   std::string snippet;
   llvm::raw_string_ostream os(snippet);

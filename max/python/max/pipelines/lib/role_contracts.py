@@ -131,10 +131,11 @@ class DecoderInputs(Generic[TensorT, _SignalT]):
     """The allreduce signal buffers, one per device, of a graph-API decoder.
 
     A multi-device graph-API decoder takes them, and so does one that sets
-    ``always_signal_buffers``. A ModuleV3 decoder never sees them: its
-    compiled graph adds its own, where its ``input_layout`` names them.
-    Runtime inputs hold driver buffers; graph-API inputs hold buffer values
-    by default.
+    ``always_signal_buffers``, unless it sets ``supports_pure_collectives``
+    and ``MODULAR_MAX_ENABLE_PURE_DISTRIBUTED_OPS`` is ``1``. A ModuleV3
+    decoder never sees them: its compiled graph adds its own, where its
+    ``input_layout`` names them. Runtime inputs hold driver buffers;
+    graph-API inputs hold buffer values by default.
     """
 
     kv: Any

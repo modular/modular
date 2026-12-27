@@ -249,3 +249,47 @@ def test_graph_blob(
         )
     assert launches[False] > 1, launches
     assert launches[True] == 1, launches
+
+
+def test_graph_blob_sliced_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The slices of the argmax tokens launch in the argmax's graph blob.
+
+    The accept path of a speculative decoder compares all but the last token
+    with the draft tokens, and returns the last one as the bonus token.
+    """
+    rng = np.random.default_rng(809)
+    batch, steps = 3, 4
+    x = rng.standard_normal((batch, steps + 1, 4096)).astype(np.float16)
+    tokens = np.argmax(x, -1)
+    draft = tokens[:, :-1].copy()
+    draft[1, 2] += 1
+    _, accelerator = _session()
+    dev = DeviceRef.from_device(accelerator)
+    with Graph(
+        "qaic_argmax_blob_sliced_tokens",
+        input_types=[
+            TensorType(DType.float16, ["batch", "total", 4096], dev),
+            TensorType(DType.int64, ["batch", "steps"], dev),
+        ],
+    ) as graph:
+        x_in, draft_in = (v.tensor for v in graph.inputs)
+        all_tokens = ops.squeeze(ops.argmax(x_in, axis=-1), axis=-1)
+        target = ops.rebind(all_tokens[:, :-1], ["batch", "steps"])
+        graph.output(ops.not_equal(draft_in, target), all_tokens[:, -1:])
+    inputs = [Buffer.from_numpy(a).to(accelerator) for a in (x, draft)]
+    launches: dict[bool, int] = {}
+    for blobs in (False, True):
+        monkeypatch.setenv(
+            "MODULAR_MAX_DEBUG_GRAPH_BLOB_MAX_CALLS", "8" if blobs else "0"
+        )
+        model = InferenceSession(devices=[accelerator]).load(graph)
+        rejected, bonus = model.execute(*inputs)
+        np.testing.assert_array_equal(
+            rejected.to_numpy(), draft != tokens[:, :-1]
+        )
+        np.testing.assert_array_equal(bonus.to_numpy(), tokens[:, -1:])
+        launches[blobs] = launches_for_one_execute(
+            model.execute, inputs, [accelerator]
+        )
+    assert launches[False] > 1, launches
+    assert launches[True] == 1, launches

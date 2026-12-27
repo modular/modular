@@ -14,6 +14,7 @@
 
 from .hash import assert_dif_hashes, assert_fill_factor, dif_bits
 from .test_utils import (
+    assert_iterator_equal,
     check_convertible_to_python,
     check_niches,
     check_python_object,

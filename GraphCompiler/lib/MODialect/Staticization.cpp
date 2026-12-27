@@ -515,6 +515,27 @@ ErrorOr<TypedAttr> Static::ReshapeOp::tryStaticize(ArrayRef<TypedAttr> inputs,
                                    adaptor.getInput(), b);
 }
 
+ErrorOr<TypedAttr> Static::SliceOp::tryStaticize(ArrayRef<TypedAttr> inputs,
+                                                 ParamExprBuilder &b) {
+  StaticizeAdaptor<Static::SliceOp> adaptor(inputs);
+
+  auto inputElems = dyn_cast<ShapeAttr>(adaptor.getInput());
+  if (!inputElems || getStarts().size() != 1)
+    return TypedAttr{};
+
+  // Only support step = 1 for now.
+  if (getSteps().front() != 1)
+    return TypedAttr{};
+
+  int64_t inputSize = inputElems.getSize();
+  int64_t start = clampAxis(getStarts().front(), inputSize);
+  int64_t extent = getType().getIntDim(0);
+  if (ShapedType::isDynamic(extent) || start + extent > inputSize)
+    return TypedAttr{};
+
+  return b.getShapeAttr(inputElems.getValues().slice(start, extent));
+}
+
 ErrorOr<TypedAttr> SubOp::tryStaticize(ArrayRef<TypedAttr> inputs,
                                        ParamExprBuilder &b) {
   return tryStaticizeElemWiseOp<SubOp>(getType(), inputs, b, [&](auto adaptor) {

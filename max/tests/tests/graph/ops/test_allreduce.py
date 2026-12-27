@@ -25,6 +25,7 @@ from max.nn.legacy import Signals
 shared_types = st.shared(tensor_types())
 
 
+@pytest.mark.usefixtures("pure_collectives")
 def test_allreduce_rep_device() -> None:
     """Test unique device error for allreduce."""
     devices = [
@@ -72,6 +73,7 @@ def test_allreduce_rep_device() -> None:
             )
 
 
+@pytest.mark.usefixtures("pure_collectives")
 def test_allreduce_wrong_shape() -> None:
     """Test wrong shape error for allreduce."""
     devices = [
@@ -150,7 +152,7 @@ def test_allreduce_wrong_dtype(dtype_pair: tuple[DType, DType]) -> None:
             )
 
 
-def test_allreduce_basic() -> None:
+def test_allreduce_basic(pure_collectives: bool) -> None:
     """Test basic allreduce use case."""
     devices = [
         DeviceRef.GPU(id=0),
@@ -182,6 +184,13 @@ def test_allreduce_basic() -> None:
         )
         for output, device in zip(allreduce_outputs, devices, strict=True):
             assert device == output.device
+
+    ir = str(graph)
+    if pure_collectives:
+        assert "mo.distributed.pure.allreduce.sum" in ir
+        assert "mo.distributed.allreduce.sum" not in ir
+    else:
+        assert "mo.distributed.allreduce.sum" in ir
 
 
 def test_allreduce_layer_stages_bundled_ir() -> None:
@@ -223,6 +232,7 @@ def test_allreduce_layer_stages_bundled_ir() -> None:
     )
 
 
+@pytest.mark.usefixtures("pure_collectives")
 def test_allreduce_group_size_one_is_noop() -> None:
     """Tests that one-device allreduce groups return the original tensors."""
     devices = [DeviceRef.GPU(id=0), DeviceRef.GPU(id=1)]
@@ -243,3 +253,26 @@ def test_allreduce_group_size_one_is_noop() -> None:
         )
         assert outputs[0]._mlir_value == graph.inputs[0]._mlir_value
         assert outputs[1]._mlir_value == graph.inputs[1]._mlir_value
+
+
+def test_allreduce_takes_no_signal_buffers_only_when_pure(
+    pure_collectives: bool,
+) -> None:
+    """The pure op doesn't use signal buffers, so a model may pass none."""
+    devices = [DeviceRef.GPU(id=0), DeviceRef.GPU(id=1)]
+
+    with Graph(
+        "allreduce",
+        input_types=[
+            TensorType(dtype=DType.float32, shape=[6, 5], device=device)
+            for device in devices
+        ],
+    ) as graph:
+        inputs = [v.tensor for v in graph.inputs]
+        if not pure_collectives:
+            with pytest.raises(ValueError, match="signal buffers \\(0\\)"):
+                ops.allreduce.sum(inputs=inputs, signal_buffers=[])
+            return
+        graph.output(*ops.allreduce.sum(inputs=inputs, signal_buffers=[]))
+
+    assert "mo.distributed.pure.allreduce.sum" in str(graph)

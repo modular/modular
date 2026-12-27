@@ -2067,7 +2067,6 @@ def mamba_split_conv1d_scan_combined_cpu[
     """
 
     var width_minus_1 = width - 1
-    var group_size = dim // nheads  # Should equal headdim
     var z_start = 0
     var xBC_start = dim
     var dt_start = 2 * dim + 2 * ngroups * DSTATE

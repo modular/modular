@@ -573,7 +573,11 @@ struct TypeList[
 
 @fieldwise_init
 struct _ParameterListIter[T: Copyable, //, *values: T](
-    ImplicitlyCopyable, Iterable, Iterator, TrivialRegisterPassable
+    ImplicitlyCopyable,
+    Iterable,
+    IterableOwned,
+    Iterator,
+    TrivialRegisterPassable,
 ):
     """Const Iterator for ParameterList.
 
@@ -586,6 +590,7 @@ struct _ParameterListIter[T: Copyable, //, *values: T](
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
+    comptime IteratorOwnedType: Iterator = Self
 
     var index: Int
 
@@ -601,6 +606,9 @@ struct _ParameterListIter[T: Copyable, //, *values: T](
         return Self.values[index]
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
+        return self
+
+    def __iter__(var self) -> Self.IteratorOwnedType:
         return self
 
     @inline(.always)

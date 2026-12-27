@@ -93,21 +93,20 @@ class GptOssTextModel(
             dim=config.hidden_size,
         )
 
-        self.norm = GptOssRMSNorm(
+        # rms_norm(c * x, c**2 * eps) == rms_norm(x, eps), so every norm
+        # cancels the residual scale exactly.
+        self.residual_scale = config.residual_scale
+        create_norm = functools.partial(
+            GptOssRMSNorm,
             config.hidden_size,
-            config.rms_norm_eps,
+            eps=config.rms_norm_eps * self.residual_scale**2,
         )
+        self.norm = create_norm()
 
         self.lm_head = ColumnParallelLinear(
             in_dim=config.hidden_size,
             out_dim=config.vocab_size,
             bias=False,
-        )
-
-        create_norm = functools.partial(
-            GptOssRMSNorm,
-            config.hidden_size,
-            eps=config.rms_norm_eps,
         )
 
         assert isinstance(config.kv_params, MultiKVCacheParams)
@@ -146,6 +145,7 @@ class GptOssTextModel(
                     mlp=GptOssMoE(config),
                     input_layernorm=create_norm(),
                     post_attention_layernorm=create_norm(),
+                    residual_scale=self.residual_scale,
                 )
             )
 
@@ -180,6 +180,8 @@ class GptOssTextModel(
         self.rope.freqs_cis = self.rope.freqs_cis.cast(self.dtype).to(self.mesh)
 
         h = self.embed_tokens(tokens)
+        if self.residual_scale != 1.0:
+            h = h * self.residual_scale
         kv_by_type = {
             "sliding_attention": sliding_kv,
             "full_attention": global_kv,

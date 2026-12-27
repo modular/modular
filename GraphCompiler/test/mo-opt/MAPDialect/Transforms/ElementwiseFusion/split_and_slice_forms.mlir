@@ -8,8 +8,8 @@
 // CHECK-LABEL: mo.graph @split_form
 // CHECK:       map.iter.opaque
 // CHECK-NEXT:  inputs (%arg0: !mo.tensor<[rows, 8], bf16>)
-// CHECK-DAG:   map.index.slice.stride<{{.*}}starts = [0, 0]{{.*}}> (%arg0,
-// CHECK-DAG:   map.index.slice.stride<{{.*}}starts = [0, 4]{{.*}}> (%arg0,
+// CHECK-DAG:   map.index.static.slice.stride<{{.*}}starts = [0, 0]{{.*}}> (%arg0)
+// CHECK-DAG:   map.index.static.slice.stride<{{.*}}starts = [0, 4]{{.*}}> (%arg0)
 // CHECK:       map.iter.elementwise.body<[rows, 4]>
 // CHECK-NOT:   map.iter.opaque
 // CHECK:       mo.output
@@ -32,8 +32,8 @@ mo.graph @split_form<rows>(%x: !mo.tensor<[rows, 8], bf16>) -> (!mo.tensor<[rows
 // CHECK-LABEL: mo.graph @slice_form
 // CHECK:       map.iter.opaque
 // CHECK-NEXT:  inputs (%arg0: !mo.tensor<[rows, 8], bf16>)
-// CHECK-DAG:   map.index.slice.stride<{{.*}}starts = [0, 0]{{.*}}> (%arg0,
-// CHECK-DAG:   map.index.slice.stride<{{.*}}starts = [0, 4]{{.*}}> (%arg0,
+// CHECK-DAG:   map.index.static.slice.stride<{{.*}}starts = [0, 0]{{.*}}> (%arg0)
+// CHECK-DAG:   map.index.static.slice.stride<{{.*}}starts = [0, 4]{{.*}}> (%arg0)
 // CHECK:       map.iter.elementwise.body<[rows, 4]>
 // CHECK-NOT:   map.iter.opaque
 // CHECK:       mo.output

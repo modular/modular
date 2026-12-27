@@ -23,11 +23,16 @@ from extensibility import Input, MutableInput, Output, Tensor, TileTensorable
 from max.gpu.host import DeviceContext
 
 from ..._device import DRAGONFLY
+from ...kv_cache.deferred import (
+    KVCacheArg,
+    deferred_kv_blocks,
+)
 from .block_score import QSA_SCORE_VECTOR_WIDTH, qsa_block_score_npu_dispatch
 from .compress_keys import QSA_VECTOR_WIDTH, qsa_compress_keys_npu_dispatch
 from .store_index_key import qsa_store_index_key_npu
 from ..msa_prefill import msa_selected_attention_dispatch
 from ...utils import require_packed_pages
+from qaic_max.mapping import DeferredBuffer
 
 
 @extensibility.register("qsa_block_score", DRAGONFLY)
@@ -155,6 +160,7 @@ struct QaicQsaAttentionRaggedPaged:
         group: Int,
         warps: Int,
         unroll: Int,
+        deferred_kv: Bool = False,
     ](
         output: Some[Output & Tensor],
         q: Some[Input & Tensor],
@@ -315,12 +321,35 @@ struct QaicQsaAttentionRaggedPaged:
                 " the KV cache layer dimension"
             )
 
+        # The launch maps every live allocation it is handed, so one of the
+        # two pool arguments is a never-read stand-in: the pointer in
+        # deferred mode, a zero-count `DeferredBuffer` in pointer mode.
+        var blocks_ptr = (
+            kv_blocks.to_tile_tensor[DType.float16]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+        )
+        var blocks_arg: Pointer[Float16, MutUnsafeAnyOrigin]
+        comptime if deferred_kv:
+            blocks_arg = Pointer[Float16, MutUnsafeAnyOrigin].unsafe_dangling()
+        else:
+            blocks_arg = blocks_ptr
+        var blocks_deferred: DeferredBuffer[DType.float16]
+        comptime if deferred_kv:
+            blocks_deferred = rebind[DeferredBuffer[DType.float16]](
+                deferred_kv_blocks(kv_blocks.to_tile_tensor[DType.float16]())
+            )
+        else:
+            blocks_deferred = DeferredBuffer[DType.float16](
+                unsafe_device_ptr=blocks_ptr, count=0
+            )
         msa_selected_attention_dispatch[
             num_q_heads,
             num_kv_heads,
             head_dim,
             group,
             selection_width,
+            deferred_kv=deferred_kv,
         ](
             output.to_tile_tensor[DType.float16]()
             .as_unsafe_any_origin()
@@ -337,9 +366,7 @@ struct QaicQsaAttentionRaggedPaged:
             counts.to_tile_tensor[DType.int32]()
             .as_unsafe_any_origin()
             .unsafe_ptr(),
-            kv_blocks.to_tile_tensor[DType.float16]()
-            .as_unsafe_any_origin()
-            .unsafe_ptr(),
+            blocks_arg,
             kv_lookup_table.to_tile_tensor[DType.uint32]()
             .as_unsafe_any_origin()
             .unsafe_ptr(),
@@ -352,6 +379,7 @@ struct QaicQsaAttentionRaggedPaged:
             Int(layer_idx),
             scale,
             ctx,
+            blocks_deferred,
         )
 
 
@@ -365,6 +393,7 @@ struct QaicQsaCompressKeysPaged:
         rotary_dim: Int,
         ratio: Int,
         eps: Float32,
+        deferred_kv: Bool = False,
     ](
         block_keys: Some[Output & Tensor],
         gamma: Some[Input & Tensor],
@@ -494,12 +523,26 @@ struct QaicQsaCompressKeysPaged:
         _ = cache_lengths
         _ = max_prompt_length
         _ = max_cache_length
+        # The cache argument: the pool's pointer, or in deferred mode the
+        # `DeferredBuffer` covering it, unmapped by the launch.
+        var blocks_arg: KVCacheArg[dtype, deferred_kv]
+        comptime if deferred_kv:
+            blocks_arg = rebind[DeferredBuffer[dtype]](
+                deferred_kv_blocks(kv_blocks.to_tile_tensor[dtype]())
+            )
+        else:
+            blocks_arg = (
+                kv_blocks.to_tile_tensor[dtype]()
+                .as_unsafe_any_origin()
+                .unsafe_ptr()
+            )
         qsa_compress_keys_npu_dispatch[
             dtype,
             freq_dtype,
             head_dim,
             rotary_dim,
             ratio,
+            deferred_kv,
         ](
             block_keys.to_tile_tensor[dtype]()
             .as_unsafe_any_origin()
@@ -516,9 +559,7 @@ struct QaicQsaCompressKeysPaged:
             .as_unsafe_any_origin()
             .unsafe_ptr()
             .unsafe_mut_cast[True](),
-            kv_blocks.to_tile_tensor[dtype]()
-            .as_unsafe_any_origin()
-            .unsafe_ptr(),
+            blocks_arg,
             kv_lookup_table.to_tile_tensor[DType.uint32]()
             .as_unsafe_any_origin()
             .unsafe_ptr()
@@ -550,6 +591,7 @@ struct QaicQsaStoreIndexKeyPaged:
     @staticmethod
     def execute[
         head_dim: Int,
+        deferred_kv: Bool = False,
     ](
         x_k: Some[Input & Tensor],
         kv_blocks: Some[MutableInput & Tensor],
@@ -650,10 +692,21 @@ struct QaicQsaStoreIndexKeyPaged:
         _ = max_prompt_length
         _ = max_cache_length
 
-        qsa_store_index_key_npu[head_dim=head_dim](
-            kv_blocks.to_tile_tensor[dtype]()
-            .as_unsafe_any_origin()
-            .unsafe_ptr(),
+        # The cache argument: the pool's pointer, or in deferred mode the
+        # `DeferredBuffer` covering it, unmapped by the launch.
+        var blocks_arg: KVCacheArg[dtype, deferred_kv]
+        comptime if deferred_kv:
+            blocks_arg = rebind[DeferredBuffer[dtype]](
+                deferred_kv_blocks(kv_blocks.to_tile_tensor[dtype]())
+            )
+        else:
+            blocks_arg = (
+                kv_blocks.to_tile_tensor[dtype]()
+                .as_unsafe_any_origin()
+                .unsafe_ptr()
+            )
+        qsa_store_index_key_npu[head_dim=head_dim, deferred_kv=deferred_kv](
+            blocks_arg,
             kv_lookup_table.to_tile_tensor[DType.uint32]()
             .as_unsafe_any_origin()
             .unsafe_ptr()

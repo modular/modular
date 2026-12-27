@@ -1,6 +1,5 @@
 load("//bazel:api.bzl", "mojo_filecheck_test", "mojo_test")
 load("//bazel:config.bzl", "DEFAULT_GPU_MEMORY")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -8,7 +7,6 @@ mojo_test(
     name = "test_w4a8_grouped_shapes.mojo.test",
     size = "small",
     srcs = ["test_w4a8_grouped_shapes.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     deps = [
         "//max:linalg",
         "@mojo//:std",
@@ -19,7 +17,6 @@ mojo_test(
     name = "test_matmul_sm100_bf16_dit_band_dispatch.mojo.test",
     size = "small",
     srcs = ["test_matmul_sm100_bf16_dit_band_dispatch.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     deps = [
         "//max:internal_utils",
         "//max:linalg",
@@ -592,7 +589,6 @@ _GPU_MEMORY = {
         name = src + ".test",
         size = "large",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         exec_properties = {
             "test.resources:gpu-memory": _GPU_MEMORY.get(src, DEFAULT_GPU_MEMORY),
         },
@@ -613,7 +609,6 @@ _GPU_MEMORY = {
         name = src + ".test",
         size = "large",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         exec_properties = {
             "test.resources:gpu-memory": _GPU_MEMORY.get(src, DEFAULT_GPU_MEMORY),
         },
@@ -650,7 +645,6 @@ _GPU_MEMORY = {
         name = src + ".test",
         size = "large",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         exec_properties = {
             "test.resources:gpu-memory": _GPU_MEMORY.get(src, DEFAULT_GPU_MEMORY),
         },
@@ -699,7 +693,6 @@ _W4A8_BLOCK_SCALED_B200_TESTS = [
             src,
             _W4A8_BLOCK_SCALED_HARNESS,
         ],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         exec_properties = {
             "test.resources:gpu-memory": "4",
         },
@@ -724,7 +717,6 @@ _W4A8_BLOCK_SCALED_B200_TESTS = [
         name = src + ".test",
         size = "large",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         exec_properties = {
             "test.resources:gpu-memory": _GPU_MEMORY.get(src, DEFAULT_GPU_MEMORY),
         },
@@ -750,7 +742,6 @@ _W4A8_BLOCK_SCALED_B200_TESTS = [
         name = src + ".test",
         size = "large",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         exec_properties = {
             "test.resources:gpu-memory": _GPU_MEMORY.get(src, DEFAULT_GPU_MEMORY),
         },
@@ -777,7 +768,7 @@ _W4A8_BLOCK_SCALED_B200_TESTS = [
         name = "test_grouped_matmul_mxfp8_decode_dispatch_inkling2_k{}.mojo.test".format(k),
         size = "large",
         srcs = ["test_grouped_matmul_mxfp8_decode_dispatch.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "E=48",
             "-D",
@@ -813,7 +804,6 @@ mojo_test(
     name = "test_grouped_matmul_swiglu_nvfp4_interleave.mojo.test",
     size = "large",
     srcs = ["test_grouped_matmul_swiglu_nvfp4_interleave.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "4",
     },
@@ -837,7 +827,6 @@ mojo_test(
     name = "test_grouped_matmul_swiglu_nvfp4_dispatch.mojo.test",
     size = "large",
     srcs = ["test_grouped_matmul_swiglu_nvfp4_dispatch.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "3",
     },
@@ -863,7 +852,6 @@ mojo_test(
     name = "test_grouped_matmul_swiglu_mxfp8_dispatch.mojo.test",
     size = "large",
     srcs = ["test_grouped_matmul_swiglu_mxfp8_dispatch.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "3",
     },
@@ -886,7 +874,6 @@ mojo_test(
     name = "test_fused_silu_mxfp8_interleave.mojo.test",
     size = "large",
     srcs = ["test_fused_silu_mxfp8_interleave.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "2",
     },
@@ -908,7 +895,6 @@ mojo_test(
     name = "test_matmul_pdl_race.mojo.test",
     size = "large",
     srcs = ["test_matmul_pdl_race.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     env = {
         "MODULAR_DISABLE_VENDOR_FALLBACK": "1",
     },
@@ -927,7 +913,7 @@ mojo_test(
     name = "test_portable_matmul_gpu.mojo.test",
     size = "large",
     srcs = ["test_portable_matmul_gpu.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+    copts = [
         "-D",
         "MODULAR_ENABLE_PORTABLE_MATMUL=true",
     ],
@@ -950,7 +936,6 @@ mojo_test(
         name = src + ".test",
         size = "large",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         exec_properties = {
             "test.resources:gpu-memory": _GPU_MEMORY.get(src, DEFAULT_GPU_MEMORY),
         },

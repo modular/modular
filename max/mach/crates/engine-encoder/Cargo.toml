@@ -27,7 +27,6 @@ engine-core = { path = "../engine-core" }
 # engines read. Its NIXL transport only with the `rdma` feature.
 engine-disagg = { path = "../engine-disagg" }
 engine-rt = { path = "../engine-rt" }
-engine-server = { path = "../engine-server" }
 engine-telemetry = { path = "../engine-telemetry" }
 embedding-pull = { path = "../embedding-pull" }
 # The SSRF-guarded client that downloads URL images.

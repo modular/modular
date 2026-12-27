@@ -1,3 +1,5 @@
+# gazelle:default_visibility //plugins/opencl:__subpackages__
+
 package(default_visibility = ["//plugins/opencl:__subpackages__"])
 
 # Which plugin a build targets. Toolchains, the `max` overlay and tests key on

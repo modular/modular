@@ -42,6 +42,7 @@ from max.graph import (
     TensorType,
     dtype_promotion,
 )
+from max.graph.ops._pure_collectives import PURE_COLLECTIVES_ENV_VAR
 
 # When running in CI, graph tests can take around 300ms for a single run.
 # These seem to be due to CI running under very high cpu usage.
@@ -446,3 +447,12 @@ def testdata_directory() -> Path:
     path = os.getenv("TESTDATA_DIRECTORY")
     assert path is not None
     return Path(path)
+
+
+@pytest.fixture(params=[False, True], ids=["legacy", "pure"])
+def pure_collectives(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> bool:
+    """Runs a test with the pure collectives switch off, then on."""
+    monkeypatch.setenv(PURE_COLLECTIVES_ENV_VAR, "1" if request.param else "0")
+    return request.param

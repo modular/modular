@@ -115,7 +115,7 @@ def parse_cells(s: String) raises -> List[Cell]:
         var t = cell.strip()
         if t.byte_length() == 0:
             continue
-        var parts = t.split(":")
+        var parts = List(t.split(":"))
         var lens = parse_ints(String(parts[0]), "+")
         var ctxs = parse_ints(String(parts[1]), "+")
         if len(ctxs) == 1:

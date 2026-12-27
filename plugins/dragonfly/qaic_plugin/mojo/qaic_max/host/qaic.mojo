@@ -24,7 +24,6 @@ from max.gpu.host import (
     DeviceContext,
     DeviceBuffer,
     DeviceFunction,
-    LaunchAttribute,
 )
 from max.gpu.host._legacy.dim import Dim
 from max.gpu.host import (
@@ -37,9 +36,6 @@ from qaic_max._qaic_dynload import _get_qaic_function
 from qaic_max.mapping import DeferredBuffer
 from max._driver.max_license.device_context_dispatch.device_context import (
     use_legacy_backend,
-)
-from max._driver.max_license.device_context_dispatch.device_function import (
-    _check_exec_config_launch_support,
 )
 from qaic_max.hal.execution_config import (
     ExecutionConfigForTarget,
@@ -1998,14 +1994,9 @@ def _enqueue_function_non_device_passable[
     var launch_config = ExecutionConfigForTarget[target](
         num_cores=grid_dim.x(), core_thread_mask=UInt32(block_dim.x())
     )
-    _check_exec_config_launch_support[
-        Caller=type_of(launch_config),
-        Supported=DeviceContext[target].MaxPlugin.ExecutionConfigType,
-        api_name="DeviceContext.enqueue_function",
+    var config = launch_config.normalize_to[
+        DeviceContext[target].MaxPlugin.ExecutionConfigType
     ]()
-    var config = DeviceContext[target].MaxPlugin._normalize_config(
-        launch_config, Span(List[LaunchAttribute]())
-    )
     ctx._hal_stream()[]._pack_and_launch_chained[
         hal_f.Wrapper, hal_f.declared_arg_types
     ](hal_f._inner[]._func_handle, config, *args)

@@ -231,7 +231,7 @@ def _kernel_name(name: StringSpan, linkage_name: StringSpan) -> String:
     if name != "__call__":
         return String(name)
     var end = linkage_name.find("(").or_else(linkage_name.byte_length())
-    var parts = linkage_name[byte=0:end].split("::")
+    var parts = List(linkage_name[byte=0:end].split("::"))
     return String(parts[len(parts) - 2] if len(parts) > 1 else parts[0])
 
 

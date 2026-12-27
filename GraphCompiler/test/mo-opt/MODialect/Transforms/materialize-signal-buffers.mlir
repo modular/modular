@@ -42,6 +42,22 @@ mo.graph @grouped(%in0: !mo.tensor<[5, 8], f32, gpu:0>, %in1: !mo.tensor<[5, 8],
 
 // -----
 
+// Different collectives share the buffers and the chain, and the allgather
+// keeps group_size.
+// CHECK-LABEL: mo.graph @allreduce_then_allgather
+// CHECK-NEXT:    %[[SIG:.*]]:2 = mo.signal_buffers.create
+// CHECK-NEXT:    %[[CH0:.*]] = mo.chain.create()
+// CHECK-NEXT:    %[[A:.*]]:2, %[[CH1:.*]] = mo.distributed.allreduce.sum(%arg0, %arg1, %[[SIG]]#0, %[[SIG]]#1, %[[CH0]])
+// CHECK-NEXT:    %{{.*}}:4, %{{.*}} = mo.distributed.allgather(%[[A]]#0, %[[A]]#1, %[[SIG]]#0, %[[SIG]]#1, %[[CH1]]) [group_size = 2]
+// CHECK-NOT:     mo.distributed.pure
+mo.graph @allreduce_then_allgather(%in0: !mo.tensor<[4, 3], f32, gpu:0>, %in1: !mo.tensor<[4, 3], f32, gpu:1>) -> (!mo.tensor<[4, 3], f32, gpu:0>, !mo.tensor<[4, 3], f32, gpu:0>, !mo.tensor<[4, 3], f32, gpu:1>, !mo.tensor<[4, 3], f32, gpu:1>) {
+  %a:2 = mo.distributed.pure.allreduce.sum(%in0, %in1) : (!mo.tensor<[4, 3], f32, gpu:0>, !mo.tensor<[4, 3], f32, gpu:1>) -> (!mo.tensor<[4, 3], f32, gpu:0>, !mo.tensor<[4, 3], f32, gpu:1>)
+  %b:4 = mo.distributed.pure.allgather(%a#0, %a#1) [group_size = 2] : (!mo.tensor<[4, 3], f32, gpu:0>, !mo.tensor<[4, 3], f32, gpu:1>) -> (!mo.tensor<[4, 3], f32, gpu:0>, !mo.tensor<[4, 3], f32, gpu:0>, !mo.tensor<[4, 3], f32, gpu:1>, !mo.tensor<[4, 3], f32, gpu:1>)
+  mo.output %b#0, %b#1, %b#2, %b#3 : !mo.tensor<[4, 3], f32, gpu:0>, !mo.tensor<[4, 3], f32, gpu:0>, !mo.tensor<[4, 3], f32, gpu:1>, !mo.tensor<[4, 3], f32, gpu:1>
+}
+
+// -----
+
 // Graphs without collectives that take only tensors are left alone.
 // CHECK-LABEL: mo.graph @no_collectives
 // CHECK-NOT:     mo.signal_buffers.create

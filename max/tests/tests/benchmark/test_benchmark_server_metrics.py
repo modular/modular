@@ -272,10 +272,8 @@ def test_compute_metrics_delta() -> None:
 
 def test_compute_metrics_delta_with_labeled_histograms() -> None:
     """Test delta computation preserves histogram labels."""
-    baseline = ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    baseline = _histogram_metrics(
+        {
             'batch_time{type="prefill"}': HistogramData(
                 buckets=[("100", 5.0), ("+Inf", 10.0)],
                 sum=500.0,
@@ -287,13 +285,10 @@ def test_compute_metrics_delta_with_labeled_histograms() -> None:
                 count=50.0,
             ),
         },
-        raw_text="",
     )
 
-    final = ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    final = _histogram_metrics(
+        {
             'batch_time{type="prefill"}': HistogramData(
                 buckets=[("100", 25.0), ("+Inf", 30.0)],
                 sum=1500.0,
@@ -305,7 +300,6 @@ def test_compute_metrics_delta_with_labeled_histograms() -> None:
                 count=150.0,
             ),
         },
-        raw_text="",
     )
 
     delta = compute_metrics_delta(baseline, final)
@@ -385,14 +379,11 @@ def test_get_histogram_helper() -> None:
     prefill_hist = HistogramData(buckets=[], sum=900.0, count=15.0)
     decode_hist = HistogramData(buckets=[], sum=2000.0, count=100.0)
 
-    metrics = ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    metrics = _histogram_metrics(
+        {
             'max_batch_execution_time_milliseconds{batch_type="CE"}': prefill_hist,
             'max_batch_execution_time_milliseconds{batch_type="TG"}': decode_hist,
         },
-        raw_text="",
     )
 
     # Test accessing with labels
@@ -419,14 +410,11 @@ def test_get_histogram_ignores_labels_the_exporter_adds() -> None:
     """Mach's exporter tags every series with ``otel_scope_name``."""
     decode_hist = HistogramData(buckets=[], sum=1762.0, count=257.0)
     prefill_hist = HistogramData(buckets=[], sum=41.0, count=11.0)
-    metrics = ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    metrics = _histogram_metrics(
+        {
             'max_batch_size{batch_type="decode",otel_scope_name="mach-engine"}': decode_hist,
             'max_batch_size{batch_type="prefill",otel_scope_name="mach-engine"}': prefill_hist,
         },
-        raw_text="",
     )
 
     assert metrics.get_histogram(
@@ -446,10 +434,8 @@ def test_get_histogram_refuses_to_pick_between_matching_series(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Two replicas' series must not be reported as one figure."""
-    metrics = ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    metrics = _histogram_metrics(
+        {
             'max_batch_size{batch_type="decode",replica="0"}': _hist(
                 100.0, 10.0
             ),
@@ -457,7 +443,6 @@ def test_get_histogram_refuses_to_pick_between_matching_series(
                 900.0, 10.0
             ),
         },
-        raw_text="",
     )
 
     with caplog.at_level("WARNING"):
@@ -474,10 +459,8 @@ def test_get_histogram_refuses_to_pick_between_matching_series(
 
 
 def test_mean_decode_batch_size_is_none_for_ambiguous_series() -> None:
-    pm = ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    pm = _histogram_metrics(
+        {
             'max_batch_size{batch_type="decode",replica="0"}': _hist(
                 100.0, 10.0
             ),
@@ -485,7 +468,6 @@ def test_mean_decode_batch_size_is_none_for_ambiguous_series() -> None:
                 900.0, 10.0
             ),
         },
-        raw_text="",
         backend="mach",
     )
 
@@ -601,14 +583,11 @@ def test_batch_histograms_found_on_non_first_endpoint() -> None:
     engine_decode = HistogramData(
         buckets=[("100", 80.0)], sum=2000.0, count=100.0
     )
-    engine = ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    engine = _histogram_metrics(
+        {
             'max_batch_execution_time_milliseconds{batch_type="CE"}': engine_prefill,
             'max_batch_execution_time_milliseconds{batch_type="TG"}': engine_decode,
         },
-        raw_text="",
     )
     metrics = _make_metrics({"orchestrator": orchestrator, "engine-0": engine})
 
@@ -910,16 +889,27 @@ def _hist(sum_: float, count: float) -> HistogramData:
     return HistogramData(buckets=[], sum=sum_, count=count)
 
 
+def _histogram_metrics(
+    histograms: dict[str, HistogramData], backend: Backend | None = None
+) -> ParsedMetrics:
+    """Builds a ParsedMetrics that holds only histograms."""
+    return ParsedMetrics(
+        counters={},
+        gauges={},
+        histograms=histograms,
+        raw_text="",
+        backend=backend,
+    )
+
+
 def _endpoint_with_batch_histograms() -> ParsedMetrics:
     """Endpoint exposing all five CE/TG batch histograms the validator reads.
 
     Distinct sum/count per (metric, batch_type) so attribution of CE->prefill
     and TG->decode is unambiguous.
     """
-    return ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    return _histogram_metrics(
+        {
             'max_batch_context_tokens{batch_type="CE"}': _hist(300.0, 3.0),
             'max_batch_context_tokens{batch_type="TG"}': _hist(20.0, 2.0),
             'max_batch_creation_time_milliseconds{batch_type="CE"}': _hist(
@@ -943,7 +933,6 @@ def _endpoint_with_batch_histograms() -> ParsedMetrics:
                 900.0, 3.0
             ),
         },
-        raw_text="",
     )
 
 
@@ -1272,14 +1261,11 @@ def test_modular_backend_stamp_leaves_max_serve_output_unchanged() -> None:
 
 
 def test_mean_decode_batch_size_is_the_decode_phase_histogram_mean() -> None:
-    pm = ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    pm = _histogram_metrics(
+        {
             'max_batch_size{batch_type="CE"}': _hist(40.0, 10.0),
             'max_batch_size{batch_type="TG"}': _hist(300.0, 100.0),
         },
-        raw_text="",
         backend="modular",
     )
 
@@ -1288,10 +1274,8 @@ def test_mean_decode_batch_size_is_the_decode_phase_histogram_mean() -> None:
 
 def test_mean_decode_batch_size_on_mach_with_exporter_labels() -> None:
     """Mach tags every series with ``otel_scope_name``."""
-    pm = ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    pm = _histogram_metrics(
+        {
             'max_batch_size{batch_type="decode",otel_scope_name="mach-engine"}': _hist(
                 4031.0, 559.0
             ),
@@ -1302,7 +1286,6 @@ def test_mean_decode_batch_size_on_mach_with_exporter_labels() -> None:
                 3019.0, 558.0
             ),
         },
-        raw_text="",
         backend="mach",
     )
     result = _make_metrics({"engine-0": pm})
@@ -1358,11 +1341,8 @@ class _FakeClock:
 
 def _counts(count: float) -> dict[str, ParsedMetrics]:
     return {
-        "engine": ParsedMetrics(
-            counters={},
-            gauges={},
-            histograms={"max_batch_size": _hist(count * 7, count)},
-            raw_text="",
+        "engine": _histogram_metrics(
+            {"max_batch_size": _hist(count * 7, count)},
         )
     }
 
@@ -1692,14 +1672,11 @@ def test_batch_histograms_under_retired_prefixes_fill_nothing(
     """A scrape spelled with a retired engine prefix reads as absent: no
     batch field is populated from it."""
     endpoint = _endpoint_with_batch_histograms()
-    renamed = ParsedMetrics(
-        counters={},
-        gauges={},
-        histograms={
+    renamed = _histogram_metrics(
+        {
             key.replace("max_", prefix, 1): hist
             for key, hist in endpoint.histograms.items()
         },
-        raw_text="",
     )
     assert endpoint.get_histogram(
         "max_batch_input_tokens", {"batch_type": "CE"}
@@ -1729,9 +1706,7 @@ def test_histogram_family_returns_one_spelling_not_both() -> None:
     """A family exposed under both the unit-suffixed and the unsuffixed
     spelling is read once: ``histogram_family`` stops at the first spelling
     that matches instead of pooling both."""
-    parsed = ParsedMetrics(
-        {},
-        {},
+    parsed = _histogram_metrics(
         {
             'max_spec_decode_acceptance_rate_per_position_percent{position="0"}': _hist(
                 80, 1
@@ -1739,8 +1714,7 @@ def test_histogram_family_returns_one_spelling_not_both() -> None:
             'max_spec_decode_acceptance_rate_per_position{position="0"}': _hist(
                 20, 1
             ),
-        },
-        "",
+        }
     )
     family = parsed.histogram_family(
         "max_spec_decode_acceptance_rate_per_position"
@@ -1773,16 +1747,13 @@ def test_unified_required_metrics_reject_wrong_backend_labels(
     batch_type: str | None,
 ) -> None:
     labels = {} if batch_type is None else {"batch_type": batch_type}
-    parsed = ParsedMetrics(
-        {},
-        {},
+    parsed = _histogram_metrics(
         {
             _format_metric_key("max_batch_size", labels): _hist(1, 1),
             _format_metric_key(
                 "max_batch_execution_time_milliseconds", labels
             ): _hist(10, 1),
         },
-        "",
         backend="mach",
     )
     with pytest.raises(MissingEngineMetricsError, match="wrong-endpoint"):

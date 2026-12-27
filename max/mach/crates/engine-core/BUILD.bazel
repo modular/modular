@@ -78,7 +78,6 @@ rust_library(
     rustc_env = {"CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name()},
     version = "0.1.0",
     deps = [
-        "//max/mach/crates/block-hash",
         "//max/mach/crates/engine-batch",
         "//max/mach/crates/engine-spec-step",
         "//max/mach/crates/engine-telemetry",
@@ -128,7 +127,6 @@ rust_test_per_process(
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":engine-core",
-        "//max/mach/crates/block-hash",
         "//max/mach/crates/engine-batch",
         "//max/mach/crates/engine-telemetry",
         "//max/mach/crates/max-sys",

@@ -835,7 +835,6 @@ struct InMemStruct(Movable where False): pass
 # expected-error @+1 {{all members of 'RegisterPassable' struct must themselves be 'RegisterPassable'}}
 struct InRegStruct(RegisterPassable):
   var x: Int # ok
-  # expected-error @+1 {{cannot synthesize move constructor because field 'y' has non-movable and non-implicitly-copyable type 'InMemStruct'}}
   var y: InMemStruct # expected-note {{'y' declared with type 'InMemStruct'}}
 
 struct OtherInMemStruct(Movable where False):
@@ -977,7 +976,6 @@ struct NotRegisterPassable(Movable where False):
 
 @fieldwise_init
 struct Outer34551(ImplicitlyCopyable, RegisterPassable): # expected-error {{all members of 'RegisterPassable' struct must themselves be 'RegisterPassable'}}
-    # expected-error @below {{cannot synthesize move constructor because field '_inner' has non-movable and non-implicitly-copyable type 'NotRegisterPassable'}}
     # expected-error @below {{cannot synthesize copy constructor because field '_inner' has non-copyable type 'NotRegisterPassable'}}
     # expected-note @below {{'_inner' declared with type 'NotRegisterPassable'}}
     var _inner: NotRegisterPassable
@@ -1203,7 +1201,6 @@ struct Inner(Movable where False):
 
 @fieldwise_init
 struct Outer(RegisterPassable): # expected-error {{all members of 'RegisterPassable' struct must themselves be 'RegisterPassable'}}
-    # expected-error @+1{{cannot synthesize move constructor because field 'inner' has non-movable and non-implicitly-copyable type 'Inner'}}
     var inner: Inner # expected-note {{'inner' declared with type 'Inner'}}
 
 

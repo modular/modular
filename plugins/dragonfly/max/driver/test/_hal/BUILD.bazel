@@ -1,6 +1,8 @@
 load("//bazel:api.bzl", "mojo_test")
 load("//plugins/dragonfly/bazel:dragonfly_image.bzl", "DRAGONFLY_CONTAINER_IMAGE")
 
+# gazelle:default_visibility //visibility:private
+
 package(default_visibility = ["//visibility:private"])
 
 mojo_test(

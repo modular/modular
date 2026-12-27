@@ -12,26 +12,12 @@
 //===----------------------------------------------------------------------===//
 
 #include "Support/Threading/SignalAltStack.h"
-#include "llvm/Support/Compiler.h"
-
-#if defined(_WIN32) || defined(_WIN64)
-#define MODULAR_HAVE_SIGALTSTACK 0
-#else
-#define MODULAR_HAVE_SIGALTSTACK 1
-#include <cstddef>
-#include <cstdlib>
-#include <signal.h>
-#endif
-
-/// Sanitizer runtimes install SA_ONSTACK handlers of their own and own the
-/// crash-reporting path. Installing a stack underneath them would decide where
-/// their handlers run, so leave their signal-stack policy alone.
-#define MODULAR_INSTALL_SIGNAL_ALT_STACK                                       \
-  (MODULAR_HAVE_SIGALTSTACK && !LLVM_ADDRESS_SANITIZER_BUILD &&                \
-   !LLVM_HWADDRESS_SANITIZER_BUILD && !LLVM_MEMORY_SANITIZER_BUILD &&          \
-   !LLVM_THREAD_SANITIZER_BUILD)
 
 using namespace M;
+
+#if MODULAR_HAVE_SIGALTSTACK
+#include <signal.h>
+#endif
 
 #if MODULAR_INSTALL_SIGNAL_ALT_STACK
 /// Matches llvm::CreateSigAltStack: room for the crash handler to symbolize a

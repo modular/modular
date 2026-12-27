@@ -349,6 +349,15 @@ Value SliceIndexOp::createStridedView(OpBuilder &builder, Value tensor,
                                outerValues.lookupOrDefault(getSteps()));
 }
 
+Value StaticSliceIndexOp::createStridedView(OpBuilder &builder, Value tensor,
+                                            const IRMapping &) {
+  auto inputTy = M::MO::castFromTensorLike(tensor.getType());
+  auto resultTy = M::MO::TensorType::get(getSpec().getSignature().getOut(),
+                                         inputTy.getElementType());
+  return StaticSliceStrideOp::create(builder, getLoc(), resultTy, getSpec(),
+                                     tensor);
+}
+
 SmallVector<MOSH::ShapeAttr> SliceSelectOp::getDynamicShapes() {
   MAP::ViewSignatureAttr sig = getSpec().getSignature();
   if (sig.getIn().isStatic() && sig.getOut().isStatic())

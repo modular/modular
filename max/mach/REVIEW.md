@@ -44,8 +44,6 @@ A change to the architecture or design needs a human reviewer.
   `libcuda`, or a new `cudarc`, `cu*` or `hip*` call from a Mach crate. Driver
   work goes through the driver C interface; see the `device-context-boundary`
   and `vendor-api-boundary` skills.
-- A change to a `Cargo.toml` dependency without the matching `Cargo.lock`
-  change.
 - Behavior placed in the wrong crate: scheduling or admission policy in
   `engine-server`, `engine-rt` or `engine-cli`, or model execution in
   `engine-sched`. Name the owning crate from the ownership table.
@@ -57,9 +55,6 @@ A change to the architecture or design needs a human reviewer.
   implemented in `engine-executor`, driven by the pipeline artifact's records.
 - A change to `--max-batch-size`, `--max-length`, KV page size, or another
   setting compiled into the MEF, that the MAX export side doesn't match.
-- A change to a behavior in the list under "Documentation" in
-  `max/mach/AGENTS.md` with no update under `max/mach/docs/` and no "docs:
-  N/A, ..." statement in the PR.
 - A boot, export, config or flag path that replaces a requested capability,
   stage, layout, pinned allocation or env-set value with a default or fallback
   and no error or logged reason. For example a placeholder stage that
@@ -75,13 +70,7 @@ A change to the architecture or design needs a human reviewer.
   check.
 - A new model-specific registry entry, per-model Rust file or `PipelineModel`
   for a model that `max export` can serve as an artifact.
-- A new `docs/models/*.md` page not registered in `_COVERED_PAGES` or
-  `_EXCLUDED_PAGES` in
-  `utils/benchmarking/config_generator/test/test_mach_coverage.py`, or a crate
-  feature that no lane in `.github/workflows/machEngine.yaml` builds.
-- A metric description in `engine-telemetry` that disagrees with
-  `max/mach/docs/metrics-reference.md`, or an operator-facing doc claim that
-  is broader than the code guarantees.
+- A crate feature that no lane in `.github/workflows/machEngine.yaml` builds.
 - A new flag, config key or policy knob for behavior that should reasonably
   always be on. Enable the functionality globally instead of adding a knob for
   a nuanced use case.
@@ -91,10 +80,8 @@ A change to the architecture or design needs a human reviewer.
 - Code that grows with the number of models or features, worst of all models
   times features. Treat a fix for one model and feature with suspicion; prefer
   code that serves the whole model zoo, with no more lines than it needs.
-- Patches or hacks around the current design. Propose a redesign in a ticket,
-  compared with vLLM, SGLang, TRT-LLM and TokenSpeed.
-- A feature that vLLM, SGLang, TRT-LLM or TokenSpeed already has, with no note
-  in the PR on how its design differs and why.
+- A patch or hack around the current design. Suggest a redesign ticket.
+- A new feature whose PR doesn't say how it compares with other engines.
 - Error recovery or fallback handling where the error should just propagate
   with `?`, such as around pinned memory allocation, graph capture or graph
   execution.
@@ -115,6 +102,17 @@ A change to the architecture or design needs a human reviewer.
 - A comment, doc comment or `docs/` line that the diff makes false and
   leaves in place, including a comment on a function the change moves or
   renames. Fix it in the same change.
+- A change to a behavior in the list under "Documentation" in
+  `max/mach/AGENTS.md` with no update under `max/mach/docs/` and no "docs:
+  N/A, ..." statement in the PR.
+- A metric description in `engine-telemetry` that disagrees with
+  `max/mach/docs/metrics-reference.md`, or an operator-facing doc claim that
+  is broader than the code guarantees.
+- A new `docs/models/*.md` page not registered in `_COVERED_PAGES` or
+  `_EXCLUDED_PAGES` in
+  `utils/benchmarking/config_generator/test/test_mach_coverage.py`.
+- A change to a `Cargo.toml` dependency without the matching `Cargo.lock`
+  change.
 
 ## Never a finding
 

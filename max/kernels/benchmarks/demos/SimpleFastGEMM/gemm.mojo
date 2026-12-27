@@ -93,7 +93,7 @@ def kernel(
         comptime for i in range(NR2):
             prefetch[
                 PrefetchOptions().for_read().high_locality().to_data_cache()
-            ](b_ptr + NR * pr + simd_size * (i + 16))
+            ](b_ptr.unsafe_offset(NR * pr + simd_size * (i + 16)))
 
         comptime for idx0 in range(MR):
             for idx1 in range(NR2):
@@ -139,7 +139,14 @@ def prepack_B(
 ):
     for pc in range(0, k, kc):
         for jc in range(0, n, nc):
-            pack_B(b_ptr + pc * n + jc, b2_ptr + n * pc + jc * kc, k, n, kc, nc)
+            pack_B(
+                b_ptr.unsafe_offset(pc * n + jc),
+                b2_ptr.unsafe_offset(n * pc + jc * kc),
+                k,
+                n,
+                kc,
+                nc,
+            )
 
 
 def gemm(
@@ -159,9 +166,9 @@ def gemm(
                 for ir in range(0, mc, MR):
                     for jr in range(0, nc, NR):
                         kernel(
-                            a_ptr + (ic + ir) * k + pc,
-                            b_ptr + n * pc + jc * kc + jr * kc,
-                            c_ptr + (ic + ir) * n + jc + jr,
+                            a_ptr.unsafe_offset((ic + ir) * k + pc),
+                            b_ptr.unsafe_offset(n * pc + jc * kc + jr * kc),
+                            c_ptr.unsafe_offset((ic + ir) * n + jc + jr),
                             n,
                             k,
                             kc,

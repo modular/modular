@@ -105,6 +105,17 @@ TEST_F(HALVirtualDeviceTest, IsHostUnifiedIsFalseOnVirtualDevices) {
   EXPECT_FALSE(unified);
 }
 
+#if MODULAR_HAL_DEVICE_CONTEXT
+// HAL-only: the property comes from a HAL plugin, which a virtual device never
+// opens.
+TEST_F(HALVirtualDeviceTest, BudgetsFromFreeMemoryIsFalseOnVirtualDevices) {
+  DeviceRef device = virtualDevice();
+  ASSERT_NE(device.getPointer(), nullptr);
+  ASSIGN_NO_ERR(bool, budgets, device->budgetsFromFreeMemory());
+  EXPECT_FALSE(budgets);
+}
+#endif
+
 TEST_F(HALVirtualDeviceTest, NumberOfDevicesReportsVirtualCount) {
   EXPECT_EQ(Device::numberOfDevices(Device::gpuAPI), kVirtualCount);
 }

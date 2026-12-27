@@ -197,47 +197,20 @@ trait MaxPluginHooks:
     # Kernel Launch Hooks
     # ===-------------------------------------------------------------------===#
 
-    comptime ExecutionConfigType: ExecutionConfig & Deinitable
+    comptime ExecutionConfigType: ExecutionConfig & Deinitable & Movable & Defaultable
     """The type of execution configuration a launch on this target takes.
 
     Every plugin names one: a default would give an accelerator the CPU's
     thread-mask config, and generic launch code would then fail to compile
     far from the missing member.
+
+    A launch calls `normalize_to()` on the caller's config with this type, which
+    makes the config with the default constructor and fills it in.
     """
 
     comptime ArgPacker: HalArgPacker = DenseArgPacker
     """Packs a launch's arguments into the slots the plugin's runtime reads,
     before `enqueue` launches them."""
-
-    @staticmethod
-    def _normalize_config[
-        ExecutionConfigType: ExecutionConfig,
-        o: ImmOrigin,
-        //,
-    ](
-        config: ExecutionConfigType,
-        attributes: Span[LaunchAttribute, o],
-    ) raises HALError -> Self.ExecutionConfigType:
-        """Converts the config of a launch to this target's config type.
-
-        Parameters:
-            ExecutionConfigType: The type of the config the caller passed.
-            o: The origin of `attributes`.
-
-        Args:
-            config: The config the caller passed.
-            attributes: Launch attributes to apply.
-
-        Returns:
-            The same launch, as this target's config type.
-
-        Raises:
-            If the target can't launch `config` or `attributes`.
-        """
-        comptime assert False, (
-            "this plugin's `MaxPluginHooks` doesn't implement"
-            " `_normalize_config`"
-        )
 
     @staticmethod
     def enqueue[
@@ -256,9 +229,9 @@ trait MaxPluginHooks:
         A plugin that launches typed kernels implements this for its own
         launch ABI. The default fails to compile, so a plugin that doesn't
         launch typed kernels needs no implementation. `execution_config` comes
-        from `_normalize_config`, whose conversion has already rejected grid
-        and block dimensions outside `[1, Int32.max]`, so `enqueue` need not
-        check them again.
+        from `normalize_to()`, whose setters have already rejected grid and
+        block dimensions outside `[1, Int32.max]`, so `enqueue` need not check
+        them again.
 
         The caller keeps the packed arguments alive until `enqueue` returns.
 

@@ -51,6 +51,16 @@ from max.pipelines.modeling.config_enums import (
 from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
+_FP16_RESIDUAL_SCALE = 2.0**-3
+"""Residual stream scale in float16.
+
+The largest residual value seen in gpt-oss-20b is about 7.3e4, above the
+float16 maximum of 65504. This scale brings it to about 9.1e3, a margin of
+7x. A smaller scale moves more small values into the subnormal range. The
+scale is a power of two, so the multiply is exact for every result above
+that range.
+"""
+
 
 @dataclass(kw_only=True)
 class GptOssConfig(
@@ -170,6 +180,18 @@ class GptOssConfig(
     runtime: ModuleRuntime | None = None
     """The deployment the decoder is constructed for, set by
     :meth:`apply_runtime`."""
+
+    @property
+    def residual_scale(self) -> float:
+        """The factor the residual stream carries on its true value.
+
+        GPT-OSS was trained in bfloat16 and has no post-norms, so a few
+        residual channels in deep layers exceed the float16 maximum. The
+        stream is scaled down in float16 to keep them finite. Every reader of
+        the stream is an RMSNorm whose epsilon is multiplied by the square of
+        this factor, which cancels the scale exactly.
+        """
+        return _FP16_RESIDUAL_SCALE if self.dtype == DType.float16 else 1.0
 
     def apply_runtime(self, runtime: ModuleRuntime) -> Self:
         """Binds the deployment mesh used to construct the decoder."""

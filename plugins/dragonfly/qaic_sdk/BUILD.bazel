@@ -1,6 +1,5 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//bazel:api.bzl", "mojo_library")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -12,7 +11,6 @@ package(default_visibility = ["//visibility:public"])
 mojo_library(
     name = "qaic_sdk",
     srcs = glob(["qaic_sdk/**/*.mojo"]),
-    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
     # Incompatibility propagates to every dependent, like `qaic_max`.
     target_compatible_with = ["//plugins/dragonfly:has_dragonfly"],
     validate_missing_docs = False,

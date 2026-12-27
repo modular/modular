@@ -96,6 +96,17 @@ TEST_F(DriverPluginTest, CustomStatusMessage) {
   ASSERT_STREQ(errorMessage, "No capacity for another kernel executable");
 }
 
+// The memory planner gives the KV cache a share of what is free after load,
+// with no warmups, only on a device that declares this.
+TEST_F(DriverPluginDeviceTest, BudgetsFromFreeMemory) {
+  for (M_driver_device_t device : devices) {
+    int64_t budgets = 0;
+    ASSERT_SUCCESS(device_property(
+        device, M_DRIVER_DEVICE_PROPERTY_BUDGETS_FROM_FREE_MEMORY, &budgets));
+    EXPECT_EQ(budgets, 1);
+  }
+}
+
 // KV-cache sizing caps a buffer at this value, and a buffer only maps if it
 // fits a NSP's 32-bit window alongside the rest of the command buffer.
 TEST_F(DriverPluginContextTest, MaxAllocationSizeFitsMappableWindow) {
@@ -131,6 +142,51 @@ TEST_F(DriverPluginContextTest, ContextMemoryInfoTracksAllocations) {
   ASSERT_SUCCESS(context_memory_info(contexts[0], &freeAfter, &total));
   EXPECT_GE(freeBefore - freeAfter, kSize);
   ASSERT_SUCCESS(memory_free_sync(contexts[0], mem));
+}
+
+// A launch that maps a buffer the SDK has no DDR for blocks instead of
+// failing, so the pool returns its largest buffers once it holds more than
+// its cap, here 512 MiB.
+TEST_F(DriverPluginContextTest, BufferPoolReturnsDdrPastItsCap) {
+  constexpr uint64_t kPoolCap = uint64_t{512} << 20;
+  uint64_t freeBefore = 0;
+  uint64_t total = 0;
+  ASSERT_SUCCESS(context_memory_info(contexts[0], &freeBefore, &total));
+  // Each size is its own size class: they are 32 MiB apart, past the
+  // classes' 16 MiB step, and odd, so none reuses a buffer an earlier test
+  // pooled. Together they are several times the cap.
+  for (uint64_t i = 0; i < 12; i++) {
+    uint64_t size = (uint64_t{200} << 20) + i * (uint64_t{32} << 20) + 12345;
+    M_driver_memory_t mem = nullptr;
+    ASSERT_SUCCESS(memory_alloc_sync(contexts[0], size, &mem));
+    ASSERT_SUCCESS(memory_free_sync(contexts[0], mem));
+  }
+  uint64_t freeAfter = 0;
+  ASSERT_SUCCESS(context_memory_info(contexts[0], &freeAfter, &total));
+  EXPECT_GE(freeAfter + kPoolCap, freeBefore);
+}
+
+// Taking a size class's last buffer leaves the pool without that class, so
+// the eviction that follows finds a buffer in each class it looks at.
+TEST_F(DriverPluginContextTest, BufferPoolEvictsAfterReuse) {
+  // A new context starts with an empty pool, so no earlier test's buffers
+  // are evicted before the reused class is.
+  ASSERT_SUCCESS(context_destroy(contexts[0]));
+  contexts[0] = nullptr;
+  ASSERT_SUCCESS(context_create(devices[0], &contexts[0]));
+  constexpr uint64_t kReusedSize = (uint64_t{344} << 20) + 777;
+  M_driver_memory_t reused = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], kReusedSize, &reused));
+  ASSERT_SUCCESS(memory_free_sync(contexts[0], reused));
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], kReusedSize, &reused));
+  // About 1.5 GiB of smaller buffers, past the cap.
+  for (uint64_t i = 0; i < 12; i++) {
+    uint64_t size = (uint64_t{40} << 20) + i * (uint64_t{16} << 20) + 4321;
+    M_driver_memory_t mem = nullptr;
+    ASSERT_SUCCESS(memory_alloc_sync(contexts[0], size, &mem));
+    ASSERT_SUCCESS(memory_free_sync(contexts[0], mem));
+  }
+  ASSERT_SUCCESS(memory_free_sync(contexts[0], reused));
 }
 
 // The v68 parts share a hardware version and differ only in NSP count, which
@@ -492,10 +548,11 @@ TEST_F(DriverPluginMemoryTest, PinnedRoundTrip) {
   EXPECT_SUCCESS(memory_free_pinned(contexts[0], pinned));
 }
 
-// Freed device buffers stay with the context, past what the pool keeps for
-// reuse, and come back by exact size with their contents.
+// Freed device buffers stay with the context while they fit the pool's cap,
+// and come back by exact size with their contents.
 TEST_F(DriverPluginMemoryTest, FreedBuffersAreRetained) {
-  constexpr uint64_t kBase = 64ull << 20;
+  // About 45 MiB in all, well under the pool's 512 MiB cap.
+  constexpr uint64_t kBase = 4ull << 20;
   constexpr uint64_t kStride = 4096;
   constexpr int kCount = 10;
   constexpr uint64_t kMarkerBytes = 4096;
@@ -519,10 +576,9 @@ TEST_F(DriverPluginMemoryTest, FreedBuffersAreRetained) {
     EXPECT_SUCCESS(memory_free_sync(contexts[0], mem));
 }
 
-// A freed buffer serves a later allocation of a nearby size. Freed buffers
-// never go back to the SDK, so an exact-size pool kept one buffer per size a
-// workload ever freed, until a serving run's varying prefill sizes filled the
-// SoC's DDR and a launch blocked in the SDK for good.
+// A freed buffer serves a later allocation of a nearby size, so a serving
+// run's varying prefill sizes share size classes rather than each keeping a
+// buffer of its own.
 TEST_F(DriverPluginMemoryTest, FreedBufferServesANearbySize) {
   constexpr uint64_t kSize = (64ull << 20) + 4096;
   constexpr uint64_t kNearbySize = (64ull << 20) + (1ull << 20);

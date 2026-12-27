@@ -30,4 +30,4 @@ from std.math import rsqrt
 @export
 def probe(p: MutPointer[Float32, MutAnyOrigin]) abi(.mojo):
     var i = thread_idx.x
-    p[i] = rsqrt(p[i])
+    p.unsafe_offset(i)[] = rsqrt(p.unsafe_offset(i)[])

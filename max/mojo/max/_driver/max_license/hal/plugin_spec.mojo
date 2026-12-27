@@ -81,9 +81,12 @@ def parse_driver_plugins(spec: StringSpan) -> List[DriverPluginEntry]:
     """
     var entries = List[DriverPluginEntry]()
     for entry in spec.split(";"):
-        var parts = entry.split("@", maxsplit=1)
-        var name = String(parts[0].strip()) if len(parts) == 2 else String()
-        var path = String(parts[len(parts) - 1].strip())
+        var name = String()
+        var path_start = 0
+        if case .some(at) = entry.find("@"):
+            name = String(entry[byte=:at].strip())
+            path_start = at + 1
+        var path = String(entry[byte=path_start:].strip())
         if path:
             entries.append(DriverPluginEntry(name=name^, path=path^))
     return entries^

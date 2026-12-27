@@ -30,4 +30,8 @@ pub mod worker;
 ///    generation.
 /// 9: Initialize names the artifact digest and no NCCL unique ID, and a plan
 ///    names no boundary schema version.
-pub const PROTOCOL_VERSION: u32 = 9;
+/// 10: base64 export fragments.
+/// 11: static export descriptors and transport notices replace per-request exports.
+/// 12: Initialize carries the stage's optional KV export descriptor.
+/// 13: Derive export geometry from the handle template and pipeline contract.
+pub const PROTOCOL_VERSION: u32 = 13;

@@ -46,7 +46,18 @@ fn submit_export(
     prompt: &[i64],
     tracker: Option<Arc<RequestTracker>>,
 ) -> (Arc<AsyncTokenStream>, Arc<KvExport>) {
-    let export = Arc::new(KvExport::new(None));
+    submit_reserved_export(harness, prompt, tracker, Vec::new())
+}
+
+fn submit_reserved_export(
+    harness: &Harness,
+    prompt: &[i64],
+    tracker: Option<Arc<RequestTracker>>,
+    reservation: Vec<u8>,
+) -> (Arc<AsyncTokenStream>, Arc<KvExport>) {
+    let mut export = KvExport::new(None);
+    export.reservation = reservation;
+    let export = Arc::new(export);
     let stream = harness
         .engine
         .submit(Submission {
@@ -73,17 +84,106 @@ fn release(harness: &Harness, export: &KvExport) {
 }
 
 async fn finish_exports(harness: Harness) {
-    until(|| {
-        harness
-            .exports
-            .iter()
-            .all(|export| !export.connector.pending())
-    })
-    .await;
+    assert!(harness.exports.iter().all(|e| !e.connector.pending()));
     harness.shutdown().await;
 }
 
-async fn pp8_readiness_precedes_export_and_includes_wait(snapshot: &impl Fn() -> Snapshot) {
+#[tokio::test]
+async fn reservation_release_while_waiting() {
+    early_reservation_release(false).await;
+}
+
+#[tokio::test]
+async fn reservation_release_during_dkv_lookup() {
+    early_reservation_release(true).await;
+}
+
+async fn early_reservation_release(dkv: bool) {
+    let harness = Harness::start_with_geometry(
+        1,
+        false,
+        false,
+        false,
+        64,
+        vec![9],
+        BatchGeometry {
+            seats: 1,
+            admission_queue: 4,
+            export: true,
+            dkv,
+            prefix_caching: dkv,
+            max_tokens: 16,
+            ..BatchGeometry::default()
+        },
+    )
+    .await;
+    let blocker = if dkv {
+        harness.tiers[1]
+            .store()
+            .lookup_delay_ms
+            .store(500, Ordering::Release);
+        None
+    } else {
+        harness.tail_hold.store(1, Ordering::Release);
+        let blocker = submit_reserved_export(&harness, &[3, 4], None, vec![8; 24]);
+        until(|| harness.tail_hold.load(Ordering::Acquire) == 2).await;
+        Some(blocker)
+    };
+    let prompt: Vec<i64> = (10..50).collect();
+    let (stream, export) = submit_reserved_export(&harness, &prompt, None, vec![7; 24]);
+    let queued = || harness.engine.capacity_snapshot().unwrap().queued;
+    until(|| queued() == 1).await;
+    if dkv {
+        until(|| !harness.tiers[0].store().lookups.lock().unwrap().is_empty()).await;
+        assert!(harness.tiers[1].store().lookups.lock().unwrap().is_empty());
+    } else {
+        // Once the next submission leaves the FIFO, the blocked seat
+        // guarantees that our request is in the waiting queue.
+        let (next, _) = submit_export(&harness, &[5, 6], None);
+        harness.engine.cancel(next.id());
+        assert!(tokens(&next).await.is_empty());
+        until(|| queued() == 1).await;
+    }
+    assert!(
+        harness
+            .engine
+            .release_kv_export(ExportRelease::UnsentReservation(&export.reservation))
+    );
+    assert!(tokens(&stream).await.is_empty());
+    assert!(matches!(stream.error(), Some(StreamError::Cancelled)));
+    assert!(matches!(
+        export.result(),
+        Some(Err(engine_core::disagg::KvTransferError::Cancelled))
+    ));
+    until(|| queued() == 0).await;
+    if let Some((other, published)) = blocker {
+        harness.tail_hold.store(3, Ordering::Release);
+        assert!(tokens(&other).await.is_empty());
+        assert!(published.result().unwrap().is_ok());
+        assert!(
+            harness
+                .engine
+                .release_kv_export(ExportRelease::UnsentReservation(&published.reservation))
+        );
+    } else {
+        until(|| !harness.tiers[1].store().lookups.lock().unwrap().is_empty()).await;
+    }
+    for plans in &harness.plans {
+        assert!(
+            plans
+                .lock()
+                .unwrap()
+                .iter()
+                .flat_map(|plan| &plan.rows)
+                .all(|row| row.request_id != stream.id().0)
+        );
+    }
+    finish_exports(harness).await;
+}
+
+async fn pp8_readiness_precedes_export_and_includes_wait(
+    snapshot: impl Fn() -> Snapshot + Send + Clone + 'static,
+) {
     let harness = Harness::start_with_geometry(
         1,
         false,
@@ -101,9 +201,13 @@ async fn pp8_readiness_precedes_export_and_includes_wait(snapshot: &impl Fn() ->
         },
     )
     .await;
+    assert_eq!(
+        harness.descriptors.load(Ordering::Acquire),
+        8,
+        "all registrations arrive before the first request"
+    );
     harness.tail_hold_step.store(2, Ordering::Release);
     harness.tail_hold.store(1, Ordering::Release);
-    harness.export_hold.store(1, Ordering::Release);
     let tracker = Arc::new(RequestTracker::new_at(
         Instant::now().checked_sub(Duration::from_secs(5)).unwrap(),
     ));
@@ -120,29 +224,30 @@ async fn pp8_readiness_precedes_export_and_includes_wait(snapshot: &impl Fn() ->
 
     let queued_tracker = Arc::new(RequestTracker::new());
     let (queued, queued_export) = submit_export(&harness, &[3, 4], Some(queued_tracker.clone()));
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let observe = snapshot.clone();
+    let pending = stream.clone();
+    let unpublished = export.clone();
+    let waiting = queued_tracker.clone();
+    let active = tracker.clone();
+    *harness.on_mint.lock().unwrap() = Some(Box::new(move || {
+        assert!(!pending.is_done());
+        assert!(unpublished.result().is_none());
+        assert!(active.total_time_ms().is_none());
+        assert!(waiting.prefill_wait_time_ms().is_none());
+        tx.send(observe()).unwrap();
+    }));
     harness.tail_hold.store(3, Ordering::Release);
-    until(|| harness.export_hold.load(Ordering::Acquire) == 2).await;
-    let ready = snapshot();
+    let ready = rx.await.unwrap();
     assert_eq!(ready.ttft_count, before.ttft_count + 1);
     assert_eq!(ready.execution_count, before.execution_count + 1);
     assert!(ready.ttft_sum - before.ttft_sum >= 5000.0);
     assert!(ready.ttft_sum - before.ttft_sum > ready.execution_sum - before.execution_sum);
-    assert!(!stream.is_done());
-    assert!(
-        export.result().is_none(),
-        "readiness precedes handle creation"
-    );
-    assert!(tracker.total_time_ms().is_none());
-    assert!(
-        queued_tracker.prefill_wait_time_ms().is_none(),
-        "the queued request has not dispatched"
-    );
     assert!(tracker.ttft_ms().is_none());
     assert!(tracker.prefill_time_ms().is_none());
     assert!(tracker.tpot_ms().is_none());
     assert_eq!(tracker.osl_tokens(), 0);
 
-    harness.export_hold.store(3, Ordering::Release);
     assert!(tokens(&stream).await.is_empty());
     assert!(stream.error().is_none());
     assert_eq!(snapshot(), ready, "export completion does not record again");
@@ -167,6 +272,11 @@ async fn pp8_readiness_precedes_export_and_includes_wait(snapshot: &impl Fn() ->
     assert!(queued_wait > 0.0);
     assert!(measured_wait > 0.0);
     assert!(measured_wait <= queued_tracker.total_time_ms().unwrap());
+    assert_eq!(
+        harness.descriptors.load(Ordering::Acquire),
+        8,
+        "one descriptor per stage across both requests"
+    );
     release(&harness, &queued_export);
     finish_exports(harness).await;
     assert_eq!(snapshot(), after, "retirement does not record again");
@@ -211,16 +321,18 @@ async fn cancellation_preserves_only_ready_observations(snapshot: &impl Fn() -> 
         },
     )
     .await;
-    harness.export_hold.store(1, Ordering::Release);
-    let (stream, _) = submit_export(&harness, &[3, 4], None);
-    until(|| harness.export_hold.load(Ordering::Acquire) == 2).await;
-    let ready = snapshot();
-    assert_eq!(ready.ttft_count, before.ttft_count + 1);
-    harness.engine.cancel(stream.id());
+    let (stream, cancelled) = submit_export(&harness, &[3, 4], None);
+    let engine = harness.engine.clone();
+    let id = stream.id();
+    *harness.on_mint.lock().unwrap() = Some(Box::new(move || engine.cancel(id)));
     assert!(tokens(&stream).await.is_empty());
     assert!(matches!(stream.error(), Some(StreamError::Cancelled)));
-    harness.export_hold.store(3, Ordering::Release);
-    until(|| harness.export_calls_done.load(Ordering::Acquire) == harness.plans.len()).await;
+    assert!(matches!(
+        cancelled.result(),
+        Some(Err(engine_core::disagg::KvTransferError::Cancelled))
+    ));
+    let ready = snapshot();
+    assert_eq!(ready.ttft_count, before.ttft_count + 1);
     finish_exports(harness).await;
     assert_eq!(snapshot(), ready);
 }
@@ -240,12 +352,31 @@ async fn failures_record_only_completed_prefill(snapshot: &impl Fn() -> Snapshot
             },
         )
         .await;
-        harness.fail_export.store(!before_ready, Ordering::Release);
         let before = snapshot();
-        let (stream, _) = submit_export(&harness, &[3, 4], None);
+        let (stream, export) = submit_export(&harness, &[3, 4], None);
+        if !before_ready {
+            harness.fail_export.store(stream.id().0, Ordering::Release);
+        }
         assert!(tokens(&stream).await.is_empty());
         assert!(stream.error().is_some());
-        harness.engine.wait_for_shutdown(TIMEOUT).await.unwrap_err();
+        if before_ready {
+            harness.engine.wait_for_shutdown(TIMEOUT).await.unwrap_err();
+        } else {
+            assert!(matches!(
+                export.result(),
+                Some(Err(engine_core::disagg::KvTransferError::NoCapacity))
+            ));
+            assert!(harness.engine.is_serving());
+            harness.engine.stop();
+            harness.engine.wait_for_shutdown(TIMEOUT).await.unwrap();
+        }
+        assert!(matches!(export.result(), Some(Err(_))));
+        assert!(
+            harness
+                .exports
+                .iter()
+                .all(|stage| !stage.connector.pending())
+        );
         harness.close_servers().await;
         let after = snapshot();
         let observations = u64::from(!before_ready);
@@ -275,15 +406,7 @@ async fn cache_restore_and_recompute_record_once(snapshot: &impl Fn() -> Snapsho
     let prompt: Vec<i64> = (10..50).collect();
     for iteration in 0..4 {
         if iteration >= 2 {
-            until(|| {
-                harness
-                    .exports
-                    .iter()
-                    .all(|export| !export.connector.pending())
-            })
-            .await;
             tokio::time::timeout(TIMEOUT, async {
-                // Stage release precedes the coordinator retiring its lease.
                 while harness.engine.reset_prefix_cache().unwrap().await.unwrap() == 0 {
                     tokio::task::yield_now().await;
                 }
@@ -427,9 +550,10 @@ async fn pipeline_export_readiness_lifecycle_without_diagnostics() {
     let telemetry = engine_telemetry::test_scope::TestTelemetry::install();
     let registry = telemetry.registry().clone();
     engine_telemetry::metrics::set_model("pipeline-prefill-lifecycle");
-    let snapshot = || {
+    let metrics_registry = registry.clone();
+    let snapshot = move || {
         let mut result = Snapshot::default();
-        for family in registry.gather() {
+        for family in metrics_registry.gather() {
             for metric in family.get_metric() {
                 let histogram = metric.get_histogram();
                 match family.name() {
@@ -447,7 +571,7 @@ async fn pipeline_export_readiness_lifecycle_without_diagnostics() {
         }
         result
     };
-    pp8_readiness_precedes_export_and_includes_wait(&snapshot).await;
+    pp8_readiness_precedes_export_and_includes_wait(snapshot.clone()).await;
     cancellation_preserves_only_ready_observations(&snapshot).await;
     failures_record_only_completed_prefill(&snapshot).await;
     cache_restore_and_recompute_record_once(&snapshot).await;
@@ -523,4 +647,164 @@ async fn pipeline_export_readiness_lifecycle_without_diagnostics() {
         finish_exports(harness).await;
         assert_eq!(snapshot(), before);
     }
+}
+
+#[tokio::test]
+async fn export_failure_mid_read_exits_before_releasing_kv() {
+    use engine_disagg::{Desc, KvTransport, PeerSpec, ReadPart, TransferState};
+
+    let Ok(fault) = std::env::var(EXIT_PROBE) else {
+        for fault in ["disconnect", "worker", "coordinator"] {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "pipeline_prefill_metrics_test::export_failure_mid_read_exits_before_releasing_kv",
+                    "--nocapture",
+                ])
+                .env(EXIT_PROBE, fault)
+                .output()
+                .unwrap();
+            let log = String::from_utf8_lossy(&child.stderr);
+            assert!(log.contains("read pending"), "{fault}: {log}");
+            assert_eq!(child.status.code(), Some(1), "{fault}: {log}");
+            assert!(!log.contains("stage dropped"), "{fault}: {log}");
+            if fault != "disconnect" {
+                assert!(log.contains(&format!("injected {fault} panic")), "{log}");
+            }
+        }
+        return;
+    };
+    // A stuck worker or a swallowed panic must fail the test, not hang it.
+    std::thread::spawn(|| {
+        std::thread::sleep(TIMEOUT * 3);
+        engine_core::exit_now(42);
+    });
+    let harness = Harness::start_with_geometry(
+        1,
+        false,
+        false,
+        false,
+        64,
+        vec![9],
+        BatchGeometry {
+            export: true,
+            ..BatchGeometry::default()
+        },
+    )
+    .await;
+    let (first, export) = submit_export(&harness, &[3, 4], None);
+    assert!(tokens(&first).await.is_empty());
+    let handle = export.result().unwrap().as_ref().unwrap();
+    let joined = engine_disagg::pipeline::PipelineKvHandle::decode_checked(handle).unwrap();
+    let fragment = engine_disagg::KvHandle::decode_checked(&joined.stages[0]).unwrap();
+    let reader = harness.exports[1].transport.clone();
+    let peer = reader
+        .attach(&PeerSpec {
+            instance: &fragment.source_instance,
+            devices: &fragment.devices,
+        })
+        .unwrap();
+    let group = &fragment.groups[0];
+    let remote = group.base_addrs[0] + u64::from(group.page_ids[0]) * group.page_bytes;
+    let mut byte = Box::new(0xff_u8);
+    let part = ReadPart {
+        local_device: 0,
+        remote_device: 0,
+        descs: vec![Desc {
+            local: std::ptr::from_mut(&mut *byte) as usize,
+            remote: usize::try_from(remote).unwrap(),
+            len: 1,
+        }],
+    };
+    reader.hold_reads(true);
+    let read = reader
+        .post_read(peer, vec![part], vec![], Instant::now() + TIMEOUT)
+        .unwrap();
+    assert_eq!(reader.state(read), TransferState::Pending);
+
+    eprintln!("read pending");
+    if fault == "coordinator" {
+        *harness.on_mint.lock().unwrap() = Some(Box::new(|| panic!("injected coordinator panic")));
+    } else {
+        harness.fail.store(true, Ordering::Release);
+    }
+    let _next = submit_export(&harness, &[5, 6], None);
+    // The coordinator drops the streams on failure. No Drain may run
+    // while the loopback transfer still references the first handle.
+    std::future::pending::<()>().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn pipeline_exports_in_one_commit_release_independently() {
+    shared_commit(false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn pipeline_export_capacity_failure_is_local_to_one_row() {
+    shared_commit(true).await;
+}
+
+async fn shared_commit(fail_first: bool) {
+    let harness = Harness::start_with_geometry(
+        1,
+        false,
+        false,
+        false,
+        64,
+        vec![9],
+        BatchGeometry {
+            seats: 3,
+            admission_queue: 1,
+            max_rows: 2,
+            microbatch_rows: 2,
+            max_tokens: 16,
+            export: true,
+            ..BatchGeometry::default()
+        },
+    )
+    .await;
+    // Fill the only ticket so both prompts are ready for the next plan.
+    harness.tail_hold.store(1, Ordering::Release);
+    let (blocker, initial) = submit_export(&harness, &[1, 2], None);
+    until(|| harness.tail_hold.load(Ordering::Acquire) == 2).await;
+    let (a, first) = submit_export(&harness, &[3, 4], None);
+    let (b, second) = submit_export(&harness, &[5, 6], None);
+    until(|| {
+        harness
+            .engine
+            .capacity_snapshot()
+            .is_some_and(|c| c.active == 3)
+    })
+    .await;
+    harness.tail_hold.store(3, Ordering::Release);
+    if fail_first {
+        harness.fail_export.store(a.id().0, Ordering::Release);
+    }
+    for stream in [&blocker, &b] {
+        assert!(tokens(stream).await.is_empty());
+        assert!(stream.error().is_none());
+    }
+    assert_eq!(harness.plans[0].lock().unwrap()[1].rows.len(), 2);
+    assert!(tokens(&a).await.is_empty());
+    if fail_first {
+        assert!(matches!(
+            a.error(),
+            Some(StreamError::KvFootprintUnservable(_))
+        ));
+        assert!(matches!(
+            first.result(),
+            Some(Err(engine_core::disagg::KvTransferError::NoCapacity))
+        ));
+    } else {
+        assert!(a.error().is_none());
+        release(&harness, &first);
+    }
+    // A must give back its seat while the initial export and B remain held.
+    let (next, next_export) = submit_export(&harness, &[7, 8], None);
+    assert!(tokens(&next).await.is_empty());
+    assert!(next.error().is_none());
+    release(&harness, &second);
+    release(&harness, &initial);
+    release(&harness, &next_export);
+    finish_exports(harness).await;
 }

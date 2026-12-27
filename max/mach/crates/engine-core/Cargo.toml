@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license-file = "../../../../Licenses/MAX_LICENSE"
 publish = false
-description = "Shared types and trait surfaces. Lands content in T3-T8 (T8 added the scheduling value types in scheduling_types)."
+description = "Core traits and value types shared by the engine crates, and their test fakes."
 autotests = false
 
 [[test]]
@@ -20,7 +20,6 @@ engine-telemetry = { path = "../engine-telemetry" }
 libc.workspace = true
 max-profiler = { path = "../../../../rust_kv/max-profiler" }
 max-sys = { path = "../max-sys" }
-block-hash = { path = "../block-hash" }
 # The KV page-hash contract: media hash spans ride the scheduler-facing
 # claim surface, so the trait crate needs the span type.
 page-hash = { path = "../page-hash" }

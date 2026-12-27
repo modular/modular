@@ -3569,6 +3569,9 @@ struct Qwen4ExpGdnLayer:
             w_fmt & WF_EXPERT_MX4
         ) != 0 else FFN_W_MXFP6
         var tokens = Int(hs.shape()[0].value())
+        # Zero rows (idle data-parallel replica): nothing to write.
+        if tokens == 0:
+            return
         var hc = Int(hca_inject.shape()[0].value())
         var hidden = Int(hs.shape()[1].value()) // hc
         var lowrank = lowrank_param if dense_mx else Int(

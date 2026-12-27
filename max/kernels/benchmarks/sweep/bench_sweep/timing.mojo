@@ -28,10 +28,12 @@ def seconds_since_process_start() -> Float64:
         var stat = open("/proc/self/stat", "r").read()
         # Field 2 (comm) may contain spaces; everything after the last ')' is
         # fields 3.. separated by single spaces. starttime is field 22.
-        var tail = stat.split(")")
-        var fields = tail[len(tail) - 1].split(" ")
+        var tail = List(stat.split(")"))
+        var fields = List(tail[len(tail) - 1].split(" "))
         var start_ticks = Float64(Int(fields[20]))
-        var uptime = Float64(open("/proc/uptime", "r").read().split(" ")[0])
+        var uptime = Float64(
+            List(open("/proc/uptime", "r").read().split(" "))[0]
+        )
         return uptime - start_ticks / 100.0
     except:
         return 0.0

@@ -80,6 +80,15 @@ M_driver_status_t M_driver_device::property(const char *propertyName,
     return M_DRIVER_STATUS_SUCCESS;
   }
 
+  // Loading leaves a model's weights and programs in DDR, so what is free
+  // afterwards is what a KV cache can share. The runtime allocates each buffer
+  // from this plugin, with no memory manager for warmups to measure.
+  if (std::strcmp(propertyName,
+                  M_DRIVER_DEVICE_PROPERTY_BUDGETS_FROM_FREE_MEMORY) == 0) {
+    *static_cast<int64_t *>(value) = 1;
+    return M_DRIVER_STATUS_SUCCESS;
+  }
+
   // The SDK runs only one stream per device, so each queue would need its own
   // and a second one would never execute.
   if (std::strcmp(propertyName,

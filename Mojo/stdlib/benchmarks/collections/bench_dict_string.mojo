@@ -48,7 +48,7 @@ def make_small_keys(filename: String = "UN_charter_EN.txt") -> List[String]:
         var directory = _dir_of_current_file() / "data"
         var f = open(directory / filename, "r")
         var content = f.read()
-        return _to_string_list(content.split())
+        return _to_string_list(List(content.split()))
     except e:
         print(e, file=stderr)
     abort()
@@ -68,7 +68,7 @@ def make_long_keys(filename: String = "UN_charter_EN.txt") -> List[String]:
         var directory = _dir_of_current_file() / "data"
         var f = open(directory / filename, "r")
         var content = f.read()
-        return _to_string_list(content.split("\n"))
+        return _to_string_list(List(content.split("\n")))
     except e:
         print(e, file=stderr)
     abort()

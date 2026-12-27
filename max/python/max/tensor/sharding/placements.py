@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from enum import Enum
 
 from max.graph.dim import AlgebraicDim, Dim, DimLike, StaticDim, SymbolicDim
@@ -94,6 +94,36 @@ def even_shard_sizes(global_size: int, num_shards: int) -> list[int]:
         return [-1] * num_shards
     base, remainder = divmod(global_size, num_shards)
     return [base + 1 if i < remainder else base for i in range(num_shards)]
+
+
+def shard_sizes(global_size: int, num_shards: int, block: int = 1) -> list[int]:
+    """Returns the sizes of ``num_shards`` pieces of ``global_size``.
+
+    Every boundary between pieces falls on a multiple of ``block``. The
+    blocks are split as :func:`even_shard_sizes` splits elements, and a
+    partial last block goes to the last piece that holds blocks. For
+    example, ``shard_sizes(2880, 4, 32)`` is ``[736, 736, 704, 704]``, and
+    ``shard_sizes(2880, 4, 128)`` is ``[768, 768, 768, 576]``. A ``block``
+    of 1 gives :func:`even_shard_sizes`.
+
+    Args:
+        global_size: The size to split. A ``-1`` reshape wildcard stays
+            ``-1`` in every piece.
+        num_shards: The number of pieces.
+        block: The number of elements that no boundary may split.
+
+    Returns:
+        The size of each piece, in order.
+    """
+    if block == 1 or global_size == -1:
+        return even_shard_sizes(global_size, num_shards)
+    blocks = even_shard_sizes(-(-global_size // block), num_shards)
+    sizes, start = [], 0
+    for count in blocks:
+        end = min(start + count * block, global_size)
+        sizes.append(end - start)
+        start = end
+    return sizes
 
 
 class Placement(ABC):
@@ -198,14 +228,40 @@ class Unknown(Placement):
 class Sharded(Placement):
     """Every device on this mesh axis holds a slice along ``axis``.
 
+    ``block`` sets where a split cuts the axis, as :func:`shard_sizes`
+    describes. It applies only where a tensor is split into shards: when it
+    is created with this placement, or moved here from a placement that does
+    not split ``axis``. A tensor already split along ``axis`` keeps its
+    shards, and :func:`~max.functional.transfer_to` raises when they do not
+    end on the blocks. The shards of a tensor carry their own sizes, so
+    ``block`` takes no part in equality, and a sharding rule that names
+    ``Sharded(axis)`` accepts a tensor split with any ``block``. An op does
+    not bring its operands onto a common block, so split the tensors that an
+    op combines along ``axis`` with the same ``block``. The placements of an
+    op's result name no ``block``: the result keeps the shards that the op
+    computed, and a move that splits it again makes a balanced split unless
+    the target names the ``block``.
+
     Args:
         axis: The tensor axis along which data is split.
+        block: The number of elements that no shard boundary may split, for
+            example the block size of a block-quantized weight. Defaults
+            to 1, which gives a balanced split.
     """
 
     axis: int
+    block: int = field(default=1, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.block < 1:
+            raise ValueError(
+                f"Sharded block must be positive, got {self.block}."
+            )
 
     def __repr__(self) -> str:
-        return f"Sharded(axis={self.axis})"
+        if self.block == 1:
+            return f"Sharded(axis={self.axis})"
+        return f"Sharded(axis={self.axis}, block={self.block})"
 
     def localized_axis(self) -> int | None:
         """Returns the tensor axis this Sharded localizes."""
@@ -244,16 +300,19 @@ class Sharded(Placement):
     ) -> Dim:
         """Splits ``parent`` along ``mesh_axis`` into per-shard cells.
 
-        ``parent`` is split once into ``mesh.axis_size(mesh_axis)`` balanced
-        pieces, and the result holds one cell per device of the mesh, in
-        row-major device order. A mesh axis that does not span the whole mesh
-        gives the same piece to every device that shares its coordinate along
-        the splitting axes, and ``make_per_shard_dim`` collapses equal cells to
-        a plain dim. For example, 10 rows split over both axes of a 2x2 mesh
-        give devices 0 to 3 sizes 3, 3, 2, and 2.
+        ``parent`` is split once into ``mesh.axis_size(mesh_axis)`` pieces,
+        balanced when ``block`` is 1, and the result holds one cell per
+        device of the mesh, in row-major device order. A mesh axis that does
+        not span the whole mesh gives the same piece to every device that
+        shares its coordinate along the splitting axes, and
+        ``make_per_shard_dim`` collapses equal cells to a plain dim. For
+        example, with ``block`` 1, 10 rows split over both axes of a 2x2
+        mesh give devices 0 to 3 sizes 3, 3, 2, and 2.
 
-        ``StaticDim`` parents use uneven divmod; ``SymbolicDim`` parents
-        mint fresh per-shard cells; ``AlgebraicDim`` parents raise.
+        ``StaticDim`` parents split as :func:`shard_sizes` does with
+        ``block``; ``SymbolicDim`` parents mint fresh per-shard cells;
+        ``AlgebraicDim`` parents raise, as do ``SymbolicDim`` parents when
+        ``block`` is above 1.
         Wrapper parents pass through verbatim. When
         ``allow_symbolic_mint`` is ``False``, a bare ``SymbolicDim``
         raises instead of minting.
@@ -269,7 +328,8 @@ class Sharded(Placement):
 
         Raises:
             ShardingError: If ``parent`` is an ``AlgebraicDim``, or a bare
-                ``SymbolicDim`` while ``allow_symbolic_mint`` is ``False``.
+                ``SymbolicDim`` while ``allow_symbolic_mint`` is ``False``
+                or ``block`` is above 1.
         """
         if is_per_shard_dim(parent):
             assert isinstance(parent, Dim)
@@ -279,12 +339,20 @@ class Sharded(Placement):
             {mesh_axis} if isinstance(mesh_axis, int) else set(mesh_axis)
         )
         if isinstance(parent_dim, StaticDim):
-            sizes = even_shard_sizes(int(parent_dim), mesh.axis_size(axes))
+            sizes = shard_sizes(
+                int(parent_dim), mesh.axis_size(axes), self.block
+            )
             cells: tuple[Dim, ...] = tuple(
                 StaticDim(sizes[mesh.device_coord(device_idx, axes)])
                 for device_idx in range(mesh.num_devices)
             )
         elif isinstance(parent_dim, SymbolicDim):
+            if self.block > 1:
+                raise ShardingError(
+                    f"Sharded.local_dim cannot split symbolic {parent_dim!r} "
+                    f"on {self.block}-element blocks: a block-aligned split "
+                    "needs a static extent."
+                )
             if not allow_symbolic_mint:
                 raise ShardingError(
                     f"Sharded.local_dim cannot mint per-shard cells from "
@@ -344,6 +412,42 @@ class Partial(Placement):
         return super().transition_to(other)
 
 
+def split_block(
+    mesh: DeviceMesh, placements: Sequence[Placement], axes: Sequence[int]
+) -> int:
+    """Returns the one block of the placements that split over ``axes``.
+
+    A mesh axis of one device splits nothing, so its placement does not
+    count. The block is 1 when no axis in ``axes`` has more devices.
+
+    Args:
+        mesh: The device mesh.
+        placements: One placement per mesh axis.
+        axes: The mesh axes whose placements are :class:`Sharded` along one
+            tensor axis.
+
+    Returns:
+        The :attr:`Sharded.block` that the split of that tensor axis uses.
+
+    Raises:
+        ValueError: If the placements name different blocks.
+    """
+    splitting = [axis for axis in axes if mesh.mesh_shape[axis] > 1]
+    splits: list[Sharded] = []
+    for axis in splitting:
+        placement = placements[axis]
+        assert isinstance(placement, Sharded)
+        splits.append(placement)
+    blocks = [split.block for split in splits]
+    if len(set(blocks)) > 1:
+        raise ValueError(
+            f"Mesh axes {splitting} split tensor axis {splits[0].axis} on"
+            f" different blocks, {blocks}. Give each Sharded placement of"
+            " that tensor axis the same block."
+        )
+    return blocks[0] if blocks else 1
+
+
 def local_shard_shape_from_global(
     global_shape: Sequence[DimLike],
     mesh: DeviceMesh,
@@ -355,7 +459,9 @@ def local_shard_shape_from_global(
     axis that splits it, then takes each device's size. An axis whose static
     extent is smaller than the mesh axes splitting it yields shapes with a 0
     extent; creating a tensor with such a mapping raises
-    :class:`ShardingError`, so check the extent first.
+    :class:`ShardingError`, so check the extent first. A mesh axis of one
+    device splits nothing, so the :attr:`Sharded.block` of its placement has
+    no effect.
 
     Args:
         global_shape: The global shape to split, one entry per tensor axis.
@@ -366,8 +472,9 @@ def local_shard_shape_from_global(
         One local shape per device, in mesh row-major order.
 
     Raises:
-        ValueError: If ``placements`` length differs from ``mesh.ndim`` or
-            any placement localizes an axis out of range for ``global_shape``.
+        ValueError: If ``placements`` length differs from ``mesh.ndim``, any
+            placement localizes an axis out of range for ``global_shape``, or
+            the placements that split one tensor axis name different blocks.
     """
     global_list: list[Dim] = [Dim(d) for d in global_shape]
     rank = len(global_list)
@@ -393,11 +500,15 @@ def local_shard_shape_from_global(
     wrapped: list[Dim] = []
     for tensor_axis, dim in enumerate(global_list):
         mesh_axes = [a for a in range(mesh.ndim) if norm_axes[a] == tensor_axis]
-        wrapped.append(
-            placements[mesh_axes[0]].local_dim(dim, mesh, mesh_axes)
-            if mesh_axes
-            else dim
-        )
+        if not mesh_axes:
+            wrapped.append(dim)
+            continue
+        placement = placements[mesh_axes[0]]
+        if isinstance(placement, Sharded):
+            placement = replace(
+                placement, block=split_block(mesh, placements, mesh_axes)
+            )
+        wrapped.append(placement.local_dim(dim, mesh, mesh_axes))
     return [local_shape_at(wrapped, r) for r in range(mesh.num_devices)]
 
 

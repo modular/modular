@@ -1659,7 +1659,7 @@ struct SinkSplitThroughStaticReshapeLikeOpsPattern
 /// - Slice operates on exactly one dimension (one dim differs between
 ///   input and output).
 /// - The slice dimension is statically known in both input and output.
-/// - start/stop/step are constants.
+/// - The slice is a `mo.static.slice`.
 /// - The reshape must not mix dynamic and static dimensions.
 /// - The slice axis must not be mixed with left dimensions after the reshape.
 /// - [Unchecked] Row major-like memory layout.
@@ -1709,12 +1709,12 @@ struct SinkSplitThroughStaticReshapeLikeOpsPattern
 ///        ▼                               ▼
 template <typename ReshapeOpType>
 struct SwimStaticReshapeLikeOpsThroughSliceOp
-    : public DeviceAwareRewritePattern<OpRewritePattern, SliceOp> {
+    : public DeviceAwareRewritePattern<OpRewritePattern, Static::SliceOp> {
   SwimStaticReshapeLikeOpsThroughSliceOp(MLIRContext *ctx)
       : DeviceAwareRewritePattern(ctx, 2) {}
 
   LogicalResult
-  deviceAwareMatchAndRewrite(SliceOp op,
+  deviceAwareMatchAndRewrite(Static::SliceOp op,
                              DeviceAwareRewriter &rewriter) const override {
     auto result = op.getResult();
     auto users = result.getUsers();
@@ -1763,20 +1763,8 @@ struct SwimStaticReshapeLikeOpsThroughSliceOp
           op, "Slice that reduces an axis to size 1 is not supported");
     }
 
-    auto startValues = tryGetConstantIntVector(op.getStart());
-    auto stepValues = tryGetConstantIntVector(op.getStep());
-    if (!startValues || !stepValues) {
-      return rewriter.notifyMatchFailure(op, "start/step must be constants");
-    }
-    int64_t stopAtAxis;
-    if (auto stopValues = tryGetConstantIntVector(op.getStop())) {
-      stopAtAxis = (*stopValues)[sliceAxis];
-    } else if ((*stepValues)[sliceAxis] == 1) {
-      stopAtAxis = (*startValues)[sliceAxis] + sliceType.getIntDim(sliceAxis);
-    } else {
-      return rewriter.notifyMatchFailure(
-          op, "stop must be constant unless the slice axis has unit step");
-    }
+    int64_t startAtAxis = op.getStarts()[sliceAxis];
+    int64_t stepAtAxis = op.getSteps()[sliceAxis];
 
     const StaticReshapeDimensionsMappingAnalysis
         staticReshapeDimensionsMappingAnalysis(sliceType.getDims(),
@@ -1816,11 +1804,11 @@ struct SwimStaticReshapeLikeOpsThroughSliceOp
 
     // Slice boundaries must fall on whole rows of the inner dims.
     if (contractionFactor > 1) {
-      if ((*stepValues)[sliceAxis] != 1) {
+      if (stepAtAxis != 1) {
         return rewriter.notifyMatchFailure(op,
                                            "Expansion case requires step == 1");
       }
-      if ((*startValues)[sliceAxis] % contractionFactor != 0) {
+      if (startAtAxis % contractionFactor != 0) {
         return rewriter.notifyMatchFailure(
             op, "start is not aligned to contraction factor");
       }
@@ -1828,7 +1816,7 @@ struct SwimStaticReshapeLikeOpsThroughSliceOp
         return rewriter.notifyMatchFailure(
             op, "Input dimension is not divisible by contraction factor");
       }
-      int64_t stop = stopAtAxis;
+      int64_t stop = startAtAxis + sliceType.getIntDim(sliceAxis);
       int64_t inputDimSize = inputType.getIntDim(sliceAxis);
       if (stop % contractionFactor != 0 && stop < inputDimSize) {
         return rewriter.notifyMatchFailure(
@@ -1850,18 +1838,12 @@ struct SwimStaticReshapeLikeOpsThroughSliceOp
     // Dividing by the contraction factor addresses the outer expanded dim.
     int64_t newRank = reshapeType.getRank();
     SmallVector<int64_t> newStart(newRank, 0);
-    SmallVector<int64_t> newStop(newRank, std::numeric_limits<int64_t>::max());
     SmallVector<int64_t> newStep(newRank, 1);
-    newStart[newSliceAxis] = (*startValues)[sliceAxis] / contractionFactor;
-    newStop[newSliceAxis] = stopAtAxis / contractionFactor;
-    newStep[newSliceAxis] = (*stepValues)[sliceAxis];
+    newStart[newSliceAxis] = startAtAxis / contractionFactor;
+    newStep[newSliceAxis] = stepAtAxis;
 
-    Value newStartVal = rewriter.createHostConstant(loc, newStart);
-    Value newStopVal = rewriter.createHostConstant(loc, newStop);
-    Value newStepVal = rewriter.createHostConstant(loc, newStep);
-
-    auto newSlice = rewriter.create<SliceOp>(
-        loc, reshapeType, newReshape, newStartVal, newStopVal, newStepVal);
+    auto newSlice = rewriter.create<Static::SliceOp>(
+        loc, reshapeType, newReshape, newStart, newStep);
 
     rewriter.replaceAllUsesWith(reshapeOp.getResult(), newSlice.getResult());
     rewriter.eraseOp(reshapeOp);

@@ -391,6 +391,9 @@ struct Qwen4ExpHcRead:
                 ctx.target.device_kind_label(),
             )
         var rows = Int(hs.shape()[0].value())
+        # Zero rows (idle data-parallel replica): nothing to write.
+        if rows == 0:
+            return
         var hc = Int(w_inject.shape()[0].value())
         var lowrank = Int(w_down.shape()[0].value())
         var width = Int(hs.shape()[1].value())
@@ -483,6 +486,9 @@ struct Qwen4ExpHcReadMxfp6:
                 ctx.target.device_kind_label(),
             )
         var rows = Int(hs.shape()[0].value())
+        # Zero rows (idle data-parallel replica): nothing to write.
+        if rows == 0:
+            return
         var hc = Int(w_inject.shape()[0].value())
         var width = Int(hs.shape()[1].value())
         if hc < 1 or width % hc != 0:
@@ -591,6 +597,9 @@ struct Qwen4ExpHcWrite:
                 ctx.target.device_kind_label(),
             )
         var rows = Int(hs.shape()[0].value())
+        # Zero rows (idle data-parallel replica): nothing to write.
+        if rows == 0:
+            return
         var hc = Int(inject.shape()[1].value())
         var hidden = Int(y.shape()[1].value())
         if rows < 1 or hc < 1 or hidden % _VEC_W != 0:

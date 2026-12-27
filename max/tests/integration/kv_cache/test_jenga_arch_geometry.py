@@ -93,7 +93,7 @@ CASES = [
     (Gemma3Config.construct_kv_params, "gemma3", True, 5_767_168, 4727, {}),
     (
         Gemma4ForConditionalGenerationConfig.construct_kv_params,
-        "gemma4",
+        "gemma4_modulev3",
         False,
         104_857_600,
         260,

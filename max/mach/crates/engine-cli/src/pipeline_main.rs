@@ -190,8 +190,7 @@ pub(crate) struct Args {
     startup_timeout_secs: u64,
     #[arg(long, default_value_t = 60)]
     work_timeout_secs: u64,
-    /// How long the stages may take to mint or release one export. A stage
-    /// past it was held in a plan that long, and fails the replica.
+    /// Timeout for polling reader notices.
     #[arg(long, default_value_t = 60)]
     pp_export_timeout_secs: u64,
     /// How long a dKV load, save or poll call waits for a stage's answer. A
@@ -200,7 +199,8 @@ pub(crate) struct Args {
     pp_tier_call_timeout_secs: u64,
     /// How many times a replica that fails while serving reloads its stages
     /// under the same endpoint before the process exits. Each restart fails
-    /// the requests in flight. Zero exits on the first failure. One node only.
+    /// the requests in flight. Zero exits on the first failure.
+    /// Requires a single node without KV export.
     #[arg(long, default_value_t = 0)]
     pp_max_restarts: u32,
     /// Caps the shutdown waits, in seconds, to fit a supervisor's termination
@@ -520,6 +520,9 @@ fn validate_args(args: &Args) -> Result<(), String> {
     if args.pp_max_restarts > 0 && args.pp_nodes > 1 {
         return Err("--pp-max-restarts serves one node: a follower rejoins by restarting".into());
     }
+    if args.pp_max_restarts > 0 && args.disagg_export {
+        return Err("--pp-max-restarts conflicts with --disagg-export because a failed stage retains KV memory until process exit".into());
+    }
     if args.encoder_pull_mode == EncoderPullMode::Required
         && (args.encoder_pull_timeout_ms == 0 || args.encoder_pull_concurrency == 0)
     {
@@ -732,7 +735,7 @@ pub(super) fn main(args: Vec<String>) -> ExitCode {
             }
             // A timed-out native call can outlive tokio tasks; the process is its final fence.
             engine_telemetry::flush_logs(std::time::Duration::from_secs(2));
-            std::process::exit(1);
+            engine_core::exit_now(1);
         }
     }
 }
@@ -1401,6 +1404,10 @@ async fn serve_replica(args: &Args) -> Result<(), ReplicaExit> {
             )
             .await;
             let _ = record_shutdown.set(Instant::now());
+            if worker_failed && args.disagg_export {
+                tracing::error!("pipeline export replica failed");
+                engine_core::exit_now(1);
+            }
             shutdown_failed.store(worker_failed, std::sync::atomic::Ordering::Release);
             alive.stop();
             let _ = drain_tx.send(());
@@ -2083,6 +2090,13 @@ mod tests {
         if let Err(error) = follower {
             assert!(error.contains("`dkv` feature"), "{error}");
         }
+    }
+
+    #[test]
+    fn only_non_exporting_replicas_can_restart_in_place() {
+        assert_eq!(validate_args(&parse(&["--pp-max-restarts=1"])), Ok(()));
+        let error = validate_args(&parse(&["--pp-max-restarts=1", "--disagg-export"])).unwrap_err();
+        assert!(error.contains("--pp-max-restarts"), "{error}");
     }
 
     #[test]

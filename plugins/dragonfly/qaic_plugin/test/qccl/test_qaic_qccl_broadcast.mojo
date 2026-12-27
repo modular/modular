@@ -41,7 +41,7 @@ def init_host(
         return
     var f = src_host.unsafe_bitcast[Float32]()
     for i in range(NUM_ELEMENTS):
-        f[i] = Float32(i + 1) * 3.0
+        f.unsafe_offset(i)[] = Float32(i + 1) * 3.0
 
 
 def op_fn(args: RankOpArgs) raises:
@@ -72,7 +72,7 @@ def verify(
     var errors = 0
     for i in range(NUM_ELEMENTS):
         var expected = Float32(i + 1) * 3.0
-        if abs(f[i] - expected) > 0.01:
+        if abs(f.unsafe_offset(i)[] - expected) > 0.01:
             if errors < 5:
                 print(
                     "[rank",
@@ -80,7 +80,7 @@ def verify(
                     "] MISMATCH [",
                     i,
                     "] got",
-                    f[i],
+                    f.unsafe_offset(i)[],
                     "expected",
                     expected,
                 )

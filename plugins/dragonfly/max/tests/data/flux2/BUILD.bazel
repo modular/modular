@@ -1,5 +1,7 @@
 load("//bazel:api.bzl", "modular_py_library", "requirement")
 
+# gazelle:default_visibility //plugins/dragonfly:__subpackages__
+
 package(default_visibility = ["//plugins/dragonfly:__subpackages__"])
 
 # The bf16 -> fp16 checkpoint converter, importable so a CPU test can run it

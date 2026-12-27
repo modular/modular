@@ -2969,31 +2969,53 @@ def _output_with_cache(
     )
 
 
-def test_run_cache_hit_rate_is_cached_over_prompt_tokens() -> None:
-    outputs = [
-        _output_with_cache(prompt_tokens=100, cached_tokens=0),
-        _output_with_cache(prompt_tokens=100, cached_tokens=50),
-    ]
-
-    assert run_cache_hit_rate(outputs) == 0.25
-
-
-def test_run_cache_hit_rate_keeps_requests_the_trim_would_drop() -> None:
-    """``global_cached_token_rate`` skips the first and last N requests."""
-    outputs = [
-        _output_with_cache(prompt_tokens=100, cached_tokens=0) for _ in range(4)
-    ] + [_output_with_cache(prompt_tokens=100, cached_tokens=100)] * 4
-
-    assert run_cache_hit_rate(outputs) == 0.5
-
-
-def test_run_cache_hit_rate_ignores_failed_requests() -> None:
-    outputs = [
-        _output_with_cache(prompt_tokens=100, cached_tokens=100),
-        _output_with_cache(prompt_tokens=100, cached_tokens=0, success=False),
-    ]
-
-    assert run_cache_hit_rate(outputs) == 1.0
+@pytest.mark.parametrize(
+    ("outputs", "expected"),
+    [
+        pytest.param(
+            [
+                _output_with_cache(prompt_tokens=100, cached_tokens=0),
+                _output_with_cache(prompt_tokens=100, cached_tokens=50),
+            ],
+            0.25,
+            id="is_cached_over_prompt_tokens",
+        ),
+        # ``global_cached_token_rate`` skips the first and last N requests.
+        pytest.param(
+            [
+                _output_with_cache(prompt_tokens=100, cached_tokens=0)
+                for _ in range(4)
+            ]
+            + [_output_with_cache(prompt_tokens=100, cached_tokens=100)] * 4,
+            0.5,
+            id="keeps_requests_the_trim_would_drop",
+        ),
+        pytest.param(
+            [
+                _output_with_cache(prompt_tokens=100, cached_tokens=100),
+                _output_with_cache(
+                    prompt_tokens=100, cached_tokens=0, success=False
+                ),
+            ],
+            1.0,
+            id="ignores_failed_requests",
+        ),
+        pytest.param(
+            [
+                _output_with_cache(
+                    prompt_tokens=100, cached_tokens=0, reported=False
+                ),
+                _output_with_cache(prompt_tokens=100, cached_tokens=40),
+            ],
+            0.4,
+            id="skips_requests_that_did_not_report",
+        ),
+    ],
+)
+def test_run_cache_hit_rate(
+    outputs: Sequence[RequestFuncOutput], expected: float
+) -> None:
+    assert run_cache_hit_rate(outputs) == expected
 
 
 def test_run_cache_hit_rate_is_none_when_nothing_was_reported() -> None:
@@ -3003,15 +3025,6 @@ def test_run_cache_hit_rate_is_none_when_nothing_was_reported() -> None:
 
     assert run_cache_hit_rate(outputs) is None
     assert run_cache_hit_rate([]) is None
-
-
-def test_run_cache_hit_rate_skips_requests_that_did_not_report() -> None:
-    outputs = [
-        _output_with_cache(prompt_tokens=100, cached_tokens=0, reported=False),
-        _output_with_cache(prompt_tokens=100, cached_tokens=40),
-    ]
-
-    assert run_cache_hit_rate(outputs) == 0.4
 
 
 def test_run_token_rates_are_uncached_and_output_tokens_per_minute() -> None:

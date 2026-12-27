@@ -187,7 +187,9 @@ def vectorize[
             else:
                 # Tail loop: Generate mask from EVL to prevent OOB
                 var mask = iota[.int32, width]().lt(Int32(evl))
-                masked_store[width](val, allocation.unsafe_ptr() + i, mask)
+                masked_store[width](
+                    val, allocation.unsafe_ptr().unsafe_offset(i), mask
+                )
 
         vectorize[simd_width](size, closure)
 

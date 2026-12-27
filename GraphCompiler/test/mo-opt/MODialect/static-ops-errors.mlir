@@ -37,3 +37,39 @@ mo.graph @static_reshape_wrong_dtype(%arg0: !mo.tensor<[5, 10], si64>) -> !mo.te
   %0 = mo.static.reshape(%arg0) : !mo.tensor<[5, 10], si64> -> !mo.tensor<[50], si32>
   mo.output %0 : !mo.tensor<[50], si32>
 }
+
+//===----------------------------------------------------------------------===//
+// Static_SliceOp
+//===----------------------------------------------------------------------===//
+
+// -----
+mo.graph @static_slice_rank_mismatch(%arg0: !mo.tensor<[5, 10], si64>) -> !mo.tensor<[5], si64> {
+  // expected-error @below {{'mo.static.slice' op input and result ranks do not match}}
+  %0 = mo.static.slice[starts = [0, 0], steps = [1, 1]](%arg0)
+    : !mo.tensor<[5, 10], si64> -> !mo.tensor<[5], si64>
+  mo.output %0 : !mo.tensor<[5], si64>
+}
+
+// -----
+mo.graph @static_slice_too_few_starts(%arg0: !mo.tensor<[5, 10], si64>) -> !mo.tensor<[5, 4], si64> {
+  // expected-error @below {{'mo.static.slice' op starts and steps must each have 2 entries, one per dimension}}
+  %0 = mo.static.slice[starts = [0], steps = [1, 1]](%arg0)
+    : !mo.tensor<[5, 10], si64> -> !mo.tensor<[5, 4], si64>
+  mo.output %0 : !mo.tensor<[5, 4], si64>
+}
+
+// -----
+mo.graph @static_slice_zero_step(%arg0: !mo.tensor<[5, 10], si64>) -> !mo.tensor<[5, 4], si64> {
+  // expected-error @below {{'mo.static.slice' op steps must be nonzero}}
+  %0 = mo.static.slice[starts = [0, 0], steps = [1, 0]](%arg0)
+    : !mo.tensor<[5, 10], si64> -> !mo.tensor<[5, 4], si64>
+  mo.output %0 : !mo.tensor<[5, 4], si64>
+}
+
+// -----
+mo.graph @static_slice_wrong_dtype(%arg0: !mo.tensor<[5, 10], si64>) -> !mo.tensor<[5, 4], si32> {
+  // expected-error @below {{'mo.static.slice' op requires the element type of results match first operand.}}
+  %0 = mo.static.slice[starts = [0, 0], steps = [1, 1]](%arg0)
+    : !mo.tensor<[5, 10], si64> -> !mo.tensor<[5, 4], si32>
+  mo.output %0 : !mo.tensor<[5, 4], si32>
+}

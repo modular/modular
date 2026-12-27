@@ -396,7 +396,7 @@ struct Process:
         comptime assert (
             CompilationTarget.is_linux() or CompilationTarget.is_macos()
         ), "Unknown platform process execution not implemented"
-        var parts = path.split(sep)
+        var parts = List(path.split(sep))
 
         # The child's arguments are NUL-terminated copies owned here. The argv
         # array carries the list's origin, which keeps them alive until

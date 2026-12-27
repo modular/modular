@@ -64,6 +64,9 @@ void printAliasSignature(LIT::AliasASTDecl &decl, llvm::raw_string_ostream &os,
 void printTraitSignature(LIT::TraitASTDecl &decl, llvm::raw_string_ostream &os,
                          const SignatureOffsets &offsets = {});
 
+/// Return the Mojo-syntax signature for the given trait, like `trait Foo`.
+std::string getTraitSignature(LIT::TraitASTDecl &decl);
+
 std::string getFunctionSignature(
     LIT::DefASTDecl &decl,
     llvm::SmallVectorImpl<std::pair<unsigned, unsigned>> *parameterOffsets =

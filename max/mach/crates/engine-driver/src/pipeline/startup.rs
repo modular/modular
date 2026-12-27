@@ -314,30 +314,28 @@ pub fn worker_config(
 
 /// The stage's KV export (`--disagg-export`) under the pipeline's `contract`,
 /// which advertises `layout`, the stage's class layout with each leaf's
-/// window, over its `page_size`-token pages.
+/// window.
 ///
 /// # Errors
 /// A binary built without the `dkv` feature, or an export that cannot come
 /// up.
-#[allow(clippy::too_many_arguments)] // each is one fact of the stage's export
 pub fn stage_export(
     rt: &RuntimeBridge,
     cache: &engine_kv::UnifiedKvCache,
     contract: &engine_disagg::pipeline::PipelineContract,
     layout: (engine_kv::KVLayout, Vec<Option<usize>>),
-    page_size: usize,
     bootstrap: &Bootstrap,
     share: Option<engine_disagg::DkvShare>,
 ) -> Result<super::export::StageExport, String> {
     #[cfg(feature = "dkv")]
     {
         let stage = u32::try_from(bootstrap.stage_id).map_err(|e| e.to_string())?;
-        super::export::bring_up_stage_export(rt, cache, contract, layout, page_size, stage, share)
+        super::export::bring_up_stage_export(rt, cache, contract, layout, stage, share)
             .map_err(|e| format!("stage {} export: {e}", bootstrap.stage_id))
     }
     #[cfg(not(feature = "dkv"))]
     {
-        let _ = (rt, cache, contract, layout, page_size, bootstrap, share);
+        let _ = (rt, cache, contract, layout, bootstrap, share);
         Err("--disagg-export needs a binary built with the `dkv` feature".into())
     }
 }

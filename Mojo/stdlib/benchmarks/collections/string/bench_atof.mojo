@@ -71,7 +71,7 @@ def main() raises:
     comptime for filename in files:
         var file_path = _dir_of_current_file() / "data" / (filename + ".txt")
         var file_contents = file_path.read_text()
-        var items_to_parse = file_contents.splitlines()
+        var items_to_parse = List(file_contents.split_lines())
         var nb_of_bytes = 0
         for item2 in items_to_parse:
             nb_of_bytes += item2.byte_length()

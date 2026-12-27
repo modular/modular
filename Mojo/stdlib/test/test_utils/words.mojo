@@ -583,7 +583,7 @@ def gen_word_pairs[words: String = words_en]() -> List[String]:
         List of all word pair combinations as "word1 word2" strings.
     """
     var result = List[String]()
-    var list = words.split(", ")
+    var list = List(words.split(", "))
     for w in list:
         var w1 = String(w.strip())
         for w in list:

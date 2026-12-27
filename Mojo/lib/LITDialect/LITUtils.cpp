@@ -687,6 +687,17 @@ void LIT::printOriginAccessSets(AsmPrinter &p,
   p << ']';
 }
 
+/// Ignore how the callee establishes its promise when reasoning about the
+/// effects of a call. For example, unchecked read-only still forbids mutation.
+NestedOriginAccess
+LIT::getEffectiveNestedOriginAccess(NestedOriginAccess mode) {
+  if (mode == NestedOriginAccess::UncheckedReadOnly)
+    return NestedOriginAccess::ReadOnly;
+  if (mode == NestedOriginAccess::UncheckedReadNone)
+    return NestedOriginAccess::ReadNone;
+  return mode;
+}
+
 TypedAttr LIT::getNestedOriginAccessConstant(MLIRContext *ctx,
                                              NestedOriginAccess access) {
   if (access == NestedOriginAccess::Unrestricted)
@@ -718,12 +729,16 @@ void LIT::printNestedOriginAccess(AsmPrinter &p, FnOriginMetadataAttr metadata,
     return;
   if (leadingSpace)
     p << ' ';
+  // The shorthand keywords denote checked modes. Print unchecked modes
+  // through the general expression syntax so they round-trip unchanged.
   if (isa<IntegerAttr>(expression)) {
-    auto access = metadata.getNestedOriginAccess();
-    if (access != NestedOriginAccess::Unrestricted) {
-      p << (access == NestedOriginAccess::ReadOnly
-                ? "no_nested_origin_exclusivity"
-                : "no_nested_origin_access");
+    auto access = metadata.getNestedOriginAccessMode();
+    if (access == NestedOriginAccess::ReadOnly) {
+      p << "no_nested_origin_exclusivity";
+      return;
+    }
+    if (access == NestedOriginAccess::ReadNone) {
+      p << "no_nested_origin_access";
       return;
     }
   }

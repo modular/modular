@@ -328,6 +328,11 @@ std::optional<Layout> SliceStrideOp::getOutputLayout(std::optional<Layout> in) {
   return sliceLayout(getSpec(), in);
 }
 
+std::optional<Layout>
+StaticSliceStrideOp::getOutputLayout(std::optional<Layout> in) {
+  return sliceLayout(getSpec(), in);
+}
+
 // A broadcast replicates a dim by giving it stride 0. Two replicated dims
 // merge, and so do two kept dims that were contiguous in the input, but a
 // replicated dim and a kept one never do. A symbolic input dim could be 1 at
@@ -424,6 +429,11 @@ ReshapeIndexOp::getOutputLayout(std::optional<Layout> in) {
 }
 
 std::optional<Layout> SliceIndexOp::getOutputLayout(std::optional<Layout> in) {
+  return sliceLayout(getSpec(), in);
+}
+
+std::optional<Layout>
+StaticSliceIndexOp::getOutputLayout(std::optional<Layout> in) {
   return sliceLayout(getSpec(), in);
 }
 

@@ -54,12 +54,14 @@ def _manifest_entries() raises -> Set[String]:
     with open(path, "r") as f:
         text = f.read()
     var entries = Set[String]()
-    for raw_line in text.splitlines():
+    for raw_line in text.split_lines():
         var line = raw_line.strip()
         for macro in ["M_DRIVER_HAL_GROUP(", "M_DRIVER_HAL_SYMBOL("]:
             if not line.startswith(macro):
                 continue
-            var args = line.removeprefix(macro).removesuffix(")").split(",")
+            var args = List(
+                line.removeprefix(macro).removesuffix(")").split(",")
+            )
             var group = args[0].strip()
             var value = args[1].strip()
             if macro == "M_DRIVER_HAL_GROUP(":

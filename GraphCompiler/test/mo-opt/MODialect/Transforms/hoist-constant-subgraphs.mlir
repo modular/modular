@@ -380,3 +380,37 @@ mo.graph @caller_param_bound_by_boundary<rows>(%s0: !mo.tensor<[1], si64>, %s1: 
 }
 
 } // module
+
+// -----
+
+// A static slice of an invariant argument stays in the subgraph, and so does
+// the op that reads it.
+// CHECK-LABEL: module
+module {
+
+// CHECK-LABEL: mo.graph @static_slice_of_invariant
+// CHECK-SAME: (%[[ARG0:.+]]: !mo.tensor<[4], f32>, %[[INVARIANT:.+]]: !mo.tensor<[8], f32>)
+mo.graph @static_slice_of_invariant(%arg0: !mo.tensor<[4], f32>, %x_invariant: !mo.tensor<[8], f32>) -> (!mo.tensor<[4], f32>) isSubgraph {
+  // CHECK: %[[SLICE:.+]] = mo.static.slice[starts = [4], steps = [1]](%[[INVARIANT]])
+  %0 = mo.static.slice[starts = [4], steps = [1]](%x_invariant) : !mo.tensor<[8], f32> -> !mo.tensor<[4], f32>
+  // CHECK: %[[RELU:.+]] = mo.relu(%[[SLICE]])
+  %1 = mo.relu(%0) : !mo.tensor<[4], f32>
+  // CHECK: mo.add(%[[ARG0]], %[[RELU]])
+  %2 = mo.add(%arg0, %1) : !mo.tensor<[4], f32>
+  mo.output %2 : !mo.tensor<[4], f32>
+}
+
+// CHECK-LABEL: mo.graph @caller_static_slice_of_invariant
+// CHECK-SAME: (%[[A0:.+]]: !mo.tensor<[4], f32>, %[[A1:.+]]: !mo.tensor<[4], f32>, %[[X:.+]]: !mo.tensor<[8], f32>)
+mo.graph @caller_static_slice_of_invariant(%arg0: !mo.tensor<[4], f32>, %arg1: !mo.tensor<[4], f32>, %x: !mo.tensor<[8], f32>) -> (!mo.tensor<[4], f32>) {
+  // CHECK-NOT: mo.static.slice
+  // CHECK: mo.call @static_slice_of_invariant(%[[A0]], %[[X]])
+  %res1 = mo.call @static_slice_of_invariant(%arg0, %x) : (!mo.tensor<[4], f32>, !mo.tensor<[8], f32>) -> !mo.tensor<[4], f32>
+  // CHECK-NOT: mo.static.slice
+  // CHECK: mo.call @static_slice_of_invariant(%[[A1]], %[[X]])
+  %res2 = mo.call @static_slice_of_invariant(%arg1, %x) : (!mo.tensor<[4], f32>, !mo.tensor<[8], f32>) -> !mo.tensor<[4], f32>
+  %2 = mo.add(%res1, %res2) : !mo.tensor<[4], f32>
+  mo.output %2 : !mo.tensor<[4], f32>
+}
+
+} // module

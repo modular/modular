@@ -109,9 +109,6 @@ modular_py_test(
         "//max/python/max/dtype",
         "//max/python/max/graph",
         "//max/python/max/pipelines",
-        "//max/python/max/pipelines/architectures/eagle_llama3",
-        "//max/python/max/pipelines/architectures/llama3",
-        "//max/python/max/pipelines/architectures/llama3_modulev3",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/kv_cache",
         "//max/python/max/pipelines/lib",
@@ -183,9 +180,8 @@ modular_py_test(
     size = "large",
     srcs = ["test_auto_model.py"],
     ignore_extra_deps = [
-        # Resolve SmolLM, its EAGLE draft, and MPNet with its ModuleV3
-        # variant by name at runtime.
-        "//max/python/max/pipelines/architectures/eagle_llama3",
+        # Resolve SmolLM and MPNet with its ModuleV3 variant by name at
+        # runtime.
         "//max/python/max/pipelines/architectures/llama3",
         "//max/python/max/pipelines/architectures/mpnet_modulev3",
         # Renders the chat template.
@@ -198,7 +194,6 @@ modular_py_test(
     deps = [
         "//max/python/max/driver",
         "//max/python/max/pipelines",
-        "//max/python/max/pipelines/architectures/eagle_llama3",
         "//max/python/max/pipelines/architectures/llama3",
         "//max/python/max/pipelines/architectures/llama3_modulev3",
         "//max/python/max/pipelines/architectures/mpnet_modulev3",

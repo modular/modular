@@ -21,11 +21,11 @@
 // one column group each, and f_b/g_b still project the down halves on their
 // own. Order-independent: the concat, and so its slice, moves with the
 // consumer.
-// CHECK-DAG: %[[QKV:.*]] = mo.slice({{.*}}) : (!mo.tensor<[4, 66], bf16, gpu:0>, {{.*}}) -> !mo.tensor<[4, 48], bf16, gpu:0>
-// CHECK-DAG: mo.slice({{.*}}) : (!mo.tensor<[4, 66], bf16, gpu:0>, {{.*}}) -> !mo.tensor<[4, 8], bf16, gpu:0>
+// CHECK-DAG: %[[QKV:.*]] = mo.static.slice[{{.*}}]({{.*}}) : !mo.tensor<[4, 66], bf16, gpu:0> -> !mo.tensor<[4, 48], bf16, gpu:0>
+// CHECK-DAG: mo.static.slice[{{.*}}]({{.*}}) : !mo.tensor<[4, 66], bf16, gpu:0> -> !mo.tensor<[4, 8], bf16, gpu:0>
 // CHECK-DAG: mo.static.reshape({{.*}}) : !mo.tensor<[4, 66], bf16, gpu:0> -> !mo.tensor<[1, 4, 66], bf16, gpu:0>
-// CHECK-DAG: mo.slice({{.*}}) : (!mo.tensor<[1, 4, 66], bf16, gpu:0>, {{.*}}) -> !mo.tensor<[1, 4, 2], bf16, gpu:0>
-// CHECK-DAG: mo.slice({{.*}}) : (!mo.tensor<[4, 66], bf16, gpu:0>, {{.*}}) -> !mo.tensor<[4, 8], bf16, gpu:0>
+// CHECK-DAG: mo.static.slice[{{.*}}]({{.*}}) : !mo.tensor<[1, 4, 66], bf16, gpu:0> -> !mo.tensor<[1, 4, 2], bf16, gpu:0>
+// CHECK-DAG: mo.static.slice[{{.*}}]({{.*}}) : !mo.tensor<[4, 66], bf16, gpu:0> -> !mo.tensor<[4, 8], bf16, gpu:0>
 // CHECK-DAG: mo.matmul({{.*}}, {{.*}}) [transpose_b = true] : (!mo.tensor<[4, 8], bf16, gpu:0>, !mo.tensor<[16, 8], bf16, gpu:0, {layout = #mo.layout<NK>}>) -> !mo.tensor<[4, 16], bf16, gpu:0>
 // CHECK-DAG: mo.matmul({{.*}}, {{.*}}) [transpose_b = true] : (!mo.tensor<[4, 8], bf16, gpu:0>, !mo.tensor<[16, 8], bf16, gpu:0, {layout = #mo.layout<NK>}>) -> !mo.tensor<[4, 16], bf16, gpu:0>
 // CHECK: mo.cast(%[[QKV]]) : (!mo.tensor<[4, 48], bf16, gpu:0>) -> !mo.tensor<[4, 48], f32, gpu:0>

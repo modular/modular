@@ -62,6 +62,7 @@ from max.gpu.host._legacy.device_context import (
 from max.gpu.host._driver_handles import (
     _CompletionFlagPtr as _LegacyCompletionFlagPtr,
 )
+from max.gpu.host._launch_args import DenseArgs
 from max.gpu.host._legacy.constant_memory_mapping import ConstantMemoryMapping
 from max.gpu.host._legacy.device_attribute import DeviceAttribute
 from max.gpu.host._legacy.dim import Dim
@@ -71,13 +72,17 @@ from max.gpu.host.launch_config import (
     ExecutionConfig,
     GridBlockExecutionConfig,
 )
+from max._driver.max_license.hal.execution_config import (
+    GPUExecutionConfiguration,
+)
+from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from max._driver.max_license.device_context_dispatch.device_function import (
     DeviceExternalFunction,
     DeviceFunction,
+    _make_driver_config,
+    _make_launch_config,
 )
-from ._hal_launch import (
-    _hal_enqueue_external,
-)
+from ._hal_launch import _check_grid_block_dims
 from max._driver.max_license.device_context_dispatch.device_context import (
     DeviceContext,
     _HALDeviceContext,
@@ -496,15 +501,18 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             )
             return
 
-        f._call_with_pack_checked_hal(
-            self._impl._stream[],
-            *args,
+        var config = _make_launch_config[f._MaxPlugin.ExecutionConfigType](
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
-            constant_memory=constant_memory^,
+            constant_memory=constant_memory,
+        )
+        f._call_with_pack_checked_hal(
+            self._impl._stream[],
+            *args,
+            execution_config=config,
             location=call_location(),
         )
 
@@ -548,9 +556,12 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             target=Self.target,
         ](self._impl._ctx)
         gpu_f._dump()
+        var config = execution_config.normalize_to[
+            DeviceContext[Self.target].MaxPlugin.ExecutionConfigType
+        ]()
         gpu_f._do_call_with_pack_checked(
             self._impl._stream[],
-            execution_config,
+            config,
             *args,
             location=location.or_else(call_location()),
         )
@@ -588,9 +599,12 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             "enqueue_function with an execution config is only available on a"
             " HAL DeviceStream"
         )
+        var config = execution_config.normalize_to[
+            DeviceContext[Self.target].MaxPlugin.ExecutionConfigType
+        ]()
         f._do_call_with_pack_checked(
             self._impl._stream[],
-            execution_config,
+            config,
             *args,
             location=location.or_else(call_location()),
         )
@@ -634,17 +648,24 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         comptime assert (
             not use_legacy_backend()
         ), "external functions can only be enqueued on a HAL DeviceStream"
-        _hal_enqueue_external["DeviceStream.enqueue_function"](
-            self._impl._stream[],
-            f,
-            *args,
+        var config = _make_driver_config["DeviceStream.enqueue_function"](
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
-            attributes=attributes^,
-            constant_memory=constant_memory^,
+            attributes=attributes,
+            constant_memory=constant_memory,
             location=location.or_else(call_location()),
+        )
+        var dense_args = DenseArgs(*args)
+        self._impl._stream[].execute_raw_grid_block(
+            f._impl._inner[]._func_handle,
+            config=config,
+            args=UntypedKernelArgsSpan(
+                dense_args.addrs.unsafe_ptr(),
+                dense_args.sizes.unsafe_ptr(),
+                UInt32(Ts.length),
+            ),
         )
 
     @inline(.always)
@@ -679,12 +700,30 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         comptime assert (
             not use_legacy_backend()
         ), "external functions can only be enqueued on a HAL DeviceStream"
-        _hal_enqueue_external["DeviceStream.enqueue_function"](
-            self._impl._stream[],
-            execution_config,
-            f,
-            *args,
-            location=location.or_else(call_location()),
+        # An external launch goes to the stream directly, never to the plugin's
+        # `enqueue`, so its dims are checked here.
+        var source_location = location.or_else(call_location())
+        _check_grid_block_dims["DeviceStream.enqueue_function"](
+            execution_config.get_grid_dim(),
+            execution_config.get_block_dim(),
+            source_location,
+        )
+        var dense_args = DenseArgs(*args)
+        var gpu_config = execution_config.normalize_to[
+            GPUExecutionConfiguration[
+                has_cluster_dim=True,
+                has_launch_attributes=True,
+                has_constant_memory=True,
+            ]
+        ]()
+        self._impl._stream[].execute_grid_block(
+            f._impl._inner[]._func_handle,
+            gpu_config,
+            args=UntypedKernelArgsSpan(
+                dense_args.addrs.unsafe_ptr(),
+                dense_args.sizes.unsafe_ptr(),
+                UInt32(Ts.length),
+            ),
         )
 
 

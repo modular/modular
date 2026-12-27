@@ -20,7 +20,9 @@ from std.collections.string.string_span import (
     CodepointSliceIter,
     CodepointsIter,
     GraphemeSliceIter,
+    SplitIter,
     StaticString,
+    WhitespaceSplitIter,
     _get_kgen_string,
 )
 from std.os import PathLike
@@ -828,100 +830,67 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         return result.join(elems)
 
     @inline(.always)
-    def split(self, sep: StringSpan) -> List[StaticString]:
+    def split(self, sep: StringSpan) -> SplitIter[ImmStaticOrigin, sep.origin]:
         """Splits the string by a separator.
 
+        The pieces are found lazily as the iterator advances. To index the
+        pieces or count them with `len()`, collect them into a `List`.
+
         Args:
-            sep: The string to split on.
+            sep: The string to split on. An empty separator matches at every
+                codepoint boundary, including the start and end of the string.
 
         Returns:
-            A List of Strings containing the input split by the separator.
+            An iterator over the pieces, each a `StringSpan` that views this
+            string.
 
         Examples:
 
         ```mojo
-        # Splitting a space
-        _ = StringSpan("hello world").split(" ") # ["hello", "world"]
+        for word in "hello world".split(" "):
+            print(word)
+
         # Splitting adjacent separators
-        _ = StringSpan("hello,,world").split(",") # ["hello", "", "world"]
+        _ = List("hello,,world".split(",")) # ["hello", "", "world"]
         # Splitting with starting or ending separators
-        _ = StringSpan(",1,2,3,").split(",") # ['', '1', '2', '3', '']
+        _ = List(",1,2,3,".split(",")) # ['', '1', '2', '3', '']
         # Splitting with an empty separator
-        _ = StringSpan("123").split("") # ['', '1', '2', '3', '']
-        ```
-        """
-        return StringSpan(self).split(sep)
-
-    @inline(.always)
-    def split(self, sep: StringSpan, maxsplit: Int) -> List[StaticString]:
-        """Splits the string by a separator.
-
-        Args:
-            sep: The string to split on.
-            maxsplit: The maximum amount of items to split from String.
-
-        Returns:
-            A List of Strings containing the input split by the separator.
-
-        Examples:
-        ```mojo
-        # Splitting with maxsplit
-        _ = StringSpan("1,2,3").split(",", maxsplit=1) # ['1', '2,3']
-        # Splitting with starting or ending separators
-        _ = StringSpan(",1,2,3,").split(",", maxsplit=1) # ['', '1,2,3,']
-        # Splitting with an empty separator
-        _ = StringSpan("123").split("", maxsplit=1) # ['', '123']
-        ```
-        """
-        return StringSpan(self).split(sep, maxsplit=maxsplit)
-
-    @inline(.always)
-    def split(self, sep: NoneType = None) -> List[StaticString]:
-        """Splits the string by every Whitespace separator.
-
-        Args:
-            sep: None.
-
-        Returns:
-            A List of Strings containing the input split by the separator.
-
-        Examples:
-
-        ```mojo
-        # Splitting an empty string or filled with whitespaces
-        _ = StringSpan("      ").split() # []
-        _ = StringSpan("").split() # []
-
-        # Splitting a string with leading, trailing, and middle whitespaces
-        _ = StringSpan("      hello    world     ").split() # ["hello", "world"]
-        # Splitting adjacent universal newlines:
-        _ = StringSpan(
-            "hello \\t\\n\\v\\f\\r\\x1c\\x1d\\x1e\\x85world"
-        ).split()  # ["hello", "world"]
+        _ = List("123".split("")) # ['', '1', '2', '3', '']
         ```
         """
         return StringSpan(self).split(sep)
 
     @inline(.always)
     def split(
-        self, sep: NoneType = None, *, maxsplit: Int
-    ) -> List[StaticString]:
-        """Splits the string by every Whitespace separator.
+        self, sep: NoneType = None
+    ) -> WhitespaceSplitIter[ImmStaticOrigin]:
+        """Splits the string by runs of whitespace.
+
+        The pieces are found lazily as the iterator advances. To index the
+        pieces or count them with `len()`, collect them into a `List`.
 
         Args:
             sep: None.
-            maxsplit: The maximum amount of items to split from String.
 
         Returns:
-            A List of Strings containing the input split by the separator.
+            An iterator over the pieces, each a non-empty `StringSpan` that
+            views this string.
 
         Examples:
+
         ```mojo
-        # Splitting with maxsplit
-        _ = StringSpan("1     2  3").split(maxsplit=1) # ['1', '2  3']
+        # Splitting an empty string or filled with whitespaces
+        _ = List("      ".split()) # []
+
+        # Splitting a string with leading, trailing, and middle whitespaces
+        _ = List("      hello    world     ".split()) # ["hello", "world"]
+        # Splitting adjacent universal newlines:
+        _ = List(
+            "hello \\t\\n\\v\\f\\r\\x1c\\x1d\\x1e\\x85world".split()
+        )  # ["hello", "world"]
         ```
         """
-        return StringSpan(self).split(sep, maxsplit=maxsplit)
+        return StringSpan(self).split(sep)
 
     @always_inline("builtin")
     def _is_identical(self, rhs: StringLiteral) -> Bool:

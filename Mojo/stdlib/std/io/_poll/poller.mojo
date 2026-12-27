@@ -480,8 +480,11 @@ trait PollEvents(Deinitable, Movable, Sized):
         return _EventIter(ImmPointer[Self](to=self))
 
 
-struct _EventIter[Source: PollEvents, origin: ImmOrigin](Iterator):
+struct _EventIter[Source: PollEvents, origin: ImmOrigin](
+    IterableOwned, Iterator
+):
     comptime Element = Event
+    comptime IteratorOwnedType: Iterator = Self
 
     var _events: ImmPointer[Self.Source, Self.origin]
     var _index: Int
@@ -489,6 +492,9 @@ struct _EventIter[Source: PollEvents, origin: ImmOrigin](Iterator):
     def __init__(out self, events: ImmPointer[Self.Source, Self.origin]):
         self._events = events
         self._index = 0
+
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        return self^
 
     def __next__(mut self) raises StopIteration -> Event:
         if self._index >= len(self._events[]):

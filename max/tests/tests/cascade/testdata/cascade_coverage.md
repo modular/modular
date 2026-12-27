@@ -71,8 +71,6 @@ it. `--legacy` serves every model on the legacy server.
 | Lfm3OmniForConditionalGeneration               | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | Lfm3VlForConditionalGeneration                 | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | LlamaForCausalLM                               | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
-| LlamaForCausalLMEagle                          | text_generation       | python | standard server handling | LlamaForCausalLMEagle registers no decoder graph by role, which max export needs                  |
-| LlamaForCausalLMEagle3                         | text_generation       | python | standard server handling | LlamaForCausalLMEagle3 registers no decoder graph by role, which max export needs                 |
 | LlamaForCausalLM_ModuleV3                      | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | LlavaForConditionalGeneration_ModuleV3         | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | MPNetForMaskedLM_ModuleV3                      | embeddings_generation | python | standard server handling | the Mach worker serves text generation, not embeddings_generation                                 |
@@ -95,7 +93,6 @@ it. `--legacy` serves every model on the legacy server.
 | OlmoForCausalLM_ModuleV3                       | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | Phi3ForCausalLM_ModuleV3                       | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | Qwen2ForCausalLM_ModuleV3                      | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
-| Qwen2_5_VLForConditionalGeneration             | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | Qwen3DSparkModel                               | text_generation       | python | standard server handling | Qwen3DSparkModel registers no decoder graph by role, which max export needs                       |
 | Qwen3ForCausalLM                               | embeddings_generation | python | standard server handling | the Mach worker serves text generation, not embeddings_generation                                 |
 | Qwen3VLForConditionalGeneration                | text_generation       | python | standard server handling | the Mach engine feeds Qwen3-VL's M-RoPE positions from the device                                 |

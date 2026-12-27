@@ -93,11 +93,6 @@ class ErgoReasoningParser(ReasoningParser):
                 reasoning = False
                 routes.append(Route.DROP)
             elif token_id == self._call_begin:
-                # TODO(alycm): end reasoning here only when the request has a
-                # tool region, as the grammar does. ReasoningParser gets no
-                # request fields; the serving loop knows (a tool grammar sets
-                # ``context.grammar``, a schema alone does not) and must pass
-                # it to the parser.
                 reasoning = False
                 self._in_call = True
                 routes.append(Route.CONTENT)

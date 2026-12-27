@@ -22,7 +22,6 @@ from std.sys.info import CompilationTarget
 
 from max._driver.max_license.hal.execution_config.gpu_execution_config import (
     GPUExecutionConfiguration,
-    _to_gpu_execution_config,
 )
 from max._driver.max_license.hal.kernel_args import (
     HalKernelArgs,
@@ -30,12 +29,7 @@ from max._driver.max_license.hal.kernel_args import (
 )
 from max._driver.max_license.hal.plugins import FunctionHandle
 from max._driver.max_license.hal.queue import Queue
-from max._driver.max_license.hal.status import STATUS_UNSUPPORTED, HALError
-from max.gpu.host import (
-    ExecutionConfig,
-    GridBlockExecutionConfig,
-    LaunchAttribute,
-)
+from max._driver.max_license.hal.status import HALError
 from max.gpu.sync.sync import _BarrierPluginHookFnType
 
 from .._trait import MaxPlugin, MaxPluginHooks
@@ -72,37 +66,11 @@ struct OpenCLMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
     )
     comptime barrier_fn: OptionalReg[_BarrierPluginHookFnType] = _barrier
 
-    # OpenCL has no clusters, launch attributes or constant memory mappings, so
-    # the config holds only a grid, a block and the scratchpad usage.
-    comptime ExecutionConfigType = GPUExecutionConfiguration[]
-
-    @inline(.always)
-    @staticmethod
-    def _normalize_config[
-        ExecutionConfigType: ExecutionConfig,
-        o: ImmOrigin,
-        //,
-    ](
-        config: ExecutionConfigType,
-        attributes: Span[LaunchAttribute, o],
-    ) raises HALError -> Self.ExecutionConfigType:
-        """Converts a grid/block config to this target's config type.
-
-        Raises for launch attributes and for dynamic shared memory, which the
-        driver can't launch.
-        """
-        comptime assert conforms_to(
-            ExecutionConfigType, GridBlockExecutionConfig
-        ), "this target only launches grid/block configs"
-        var result = _to_gpu_execution_config(
-            config, attributes=Optional(attributes)
-        )
-        if result.get_near_compute_scratchpad_usage() > 0:
-            raise HALError(
-                STATUS_UNSUPPORTED,
-                message="this target doesn't support dynamic shared memory",
-            )
-        return result^
+    # OpenCL has no clusters, launch attributes, constant memory mappings or
+    # dynamic shared memory, so the config holds only a grid and a block.
+    comptime ExecutionConfigType = GPUExecutionConfiguration[
+        has_shared_memory=False
+    ]
 
     @staticmethod
     def enqueue[

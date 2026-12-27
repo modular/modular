@@ -107,6 +107,8 @@ from .qccl_comms import (
     _QCCL_MAX_RANKS,
     _HIER_MAX_GROUP,
     _graph_collective_fits,
+    _group_ctxs,
+    _group_slice,
     _hier_forced,
     _hier_group_size,
     _launch_per_rank,
@@ -146,6 +148,7 @@ struct DistributedAllReduceSum:
         Sigs: TypeList[Trait=MutableInput & Tensor, ...],
         //,
         _trace_name: StaticString,
+        group_size: Int = 0,
     ](
         outputs: TensorTuple[*Outs],
         inputs: TensorTuple[*Ins],
@@ -153,6 +156,14 @@ struct DistributedAllReduceSum:
         dev_ctxs_input: DeviceContextArray[_, _],
     ) raises:
         """All-reduce (sum) each rank's input into its output via QCCL.
+
+        Parameters:
+            Outs: The types of `outputs` (inferred).
+            Ins: The types of `inputs` (inferred).
+            Sigs: The types of `signal_buffers` (inferred).
+            _trace_name: The trace name, unused.
+            group_size: Devices per independent group of contiguous ranks; 0
+                or the device count reduces over every device.
 
         Args:
             outputs: Per-device output tensors (reduced result, in place).
@@ -175,6 +186,10 @@ struct DistributedAllReduceSum:
             ), "unexpected signal_buffers dtype"
             comptime assert Sigs[i].rank == 1, "unexpected signal_buffers rank"
         comptime num_devices = len(Ins)
+        comptime assert 0 <= group_size <= num_devices, (
+            "mo.distributed.allreduce.sum on QAIC: group_size must be 0 or at"
+            " most the device count"
+        )
         comptime assert _graph_collective_fits(num_devices), (
             "mo.distributed.allreduce.sum on QAIC: at most 8 ranks on aic100"
             " and 16 on aic200, or a rank count that splits into two levels"
@@ -239,6 +254,23 @@ struct DistributedAllReduceSum:
             fill_with_unrolled=lambda [i](): Int(inputs[i].shape().product())
         )
 
+        comptime if 0 < group_size < num_devices:
+            comptime assert group_size >= 2 and num_devices % group_size == 0, (
+                "mo.distributed.allreduce.sum on QAIC: group_size must be at"
+                " least 2 and divide the device count"
+            )
+            # Each group's work goes on its own devices' queues, so the groups
+            # run concurrently, as the two-level route's inner level does.
+            # An idle data-parallel replica's group has nothing to reduce.
+            comptime for g in range(num_devices // group_size):
+                if counts[g * group_size] != 0:
+                    allreduce_sum[dtype](
+                        _group_slice[group_size, g](in_ptrs),
+                        _group_slice[group_size, g](out_ptrs),
+                        _group_slice[group_size, g](counts),
+                        _group_ctxs[group_size, g](dev_ctxs_input),
+                    )
+            return
         allreduce_sum[dtype](in_ptrs, out_ptrs, counts, dev_ctxs_input)
 
 

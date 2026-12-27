@@ -125,26 +125,26 @@ def test_larger_than_int_max_bounds() raises:
 
 def test_range_len() raises:
     # Usual cases
-    assert_equal(range(10).__len__(), 10, "len(range(10))")
-    assert_equal(range(0, 10).__len__(), 10, "len(range(0, 10))")
-    assert_equal(range(5, 10).__len__(), 5, "len(range(5, 10))")
-    assert_equal(range(10, 0, -1).__len__(), 10, "len(range(10, 0, -1))")
-    assert_equal(range(0, 10, 2).__len__(), 5, "len(range(0, 10, 2))")
-    assert_equal(range(38, -13, -23).__len__(), 3, "len(range(38, -13, -23))")
+    assert_equal(len(range(10)), 10, "len(range(10))")
+    assert_equal(len(range(0, 10)), 10, "len(range(0, 10))")
+    assert_equal(len(range(5, 10)), 5, "len(range(5, 10))")
+    assert_equal(len(range(10, 0, -1)), 10, "len(range(10, 0, -1))")
+    assert_equal(len(range(0, 10, 2)), 5, "len(range(0, 10, 2))")
+    assert_equal(len(range(38, -13, -23)), 3, "len(range(38, -13, -23))")
 
     # Edge cases
-    assert_equal(range(0).__len__(), 0, "len(range(0))")
-    assert_equal(range(-10).__len__(), 0, "len(range(-10))")
-    assert_equal(range(0, 0).__len__(), 0, "len(range(0, 0))")
-    assert_equal(range(10, 0).__len__(), 0, "len(range(10, 0))")
-    assert_equal(range(0, 0, 1).__len__(), 0, "len(range(0, 0, 1))")
+    assert_equal(len(range(0)), 0, "len(range(0))")
+    assert_equal(len(range(-10)), 0, "len(range(-10))")
+    assert_equal(len(range(0, 0)), 0, "len(range(0, 0))")
+    assert_equal(len(range(10, 0)), 0, "len(range(10, 0))")
+    assert_equal(len(range(0, 0, 1)), 0, "len(range(0, 0, 1))")
 
-    assert_equal(range(5, 10, -1).__len__(), 0, "len(range(5, 10, -1))")
-    assert_equal(range(10, 5, 1).__len__(), 0, "len(range(10, 5, 1))")
-    assert_equal(range(5, 10, -10).__len__(), 0, "len(range(5, 10, -10))")
-    assert_equal(range(10, 5, 10).__len__(), 0, "len(range(10, 5, 10))")
-    assert_equal(range(5, 10, 20).__len__(), 1, "len(range(5, 10, 20))")
-    assert_equal(range(10, 5, -20).__len__(), 1, "len(range(10, 5, -20))")
+    assert_equal(len(range(5, 10, -1)), 0, "len(range(5, 10, -1))")
+    assert_equal(len(range(10, 5, 1)), 0, "len(range(10, 5, 1))")
+    assert_equal(len(range(5, 10, -10)), 0, "len(range(5, 10, -10))")
+    assert_equal(len(range(10, 5, 10)), 0, "len(range(10, 5, 10))")
+    assert_equal(len(range(5, 10, 20)), 1, "len(range(5, 10, 20))")
+    assert_equal(len(range(10, 5, -20)), 1, "len(range(10, 5, -20))")
 
 
 def test_range_len_uint_maxuint() raises:
@@ -154,7 +154,7 @@ def test_range_len_uint_maxuint() raises:
     # `test_larger_than_int_max_bounds`. An empty range still reports 0 without
     # overflowing.
     assert_equal(
-        range(UInt.max, UInt(0), UInt(1)).__len__(),
+        len(range(UInt.max, UInt(0), UInt(1))),
         0,
         "len(range(UInt.max, 0, 1))",
     )
@@ -162,25 +162,25 @@ def test_range_len_uint_maxuint() raises:
 
 def test_range_len_uint_empty() raises:
     assert_equal(
-        range(UInt(0), UInt(0), UInt(1)).__len__(), 0, "len(range(0, 0, 1))"
+        len(range(UInt(0), UInt(0), UInt(1))), 0, "len(range(0, 0, 1))"
     )
     assert_equal(
-        range(UInt(10), UInt(10), UInt(1)).__len__(), 0, "len(range(10, 10, 1))"
+        len(range(UInt(10), UInt(10), UInt(1))), 0, "len(range(10, 10, 1))"
     )
 
 
 def test_range_len_uint() raises:
-    assert_equal(range(UInt(10)).__len__(), 10, "len(range(10))")
+    assert_equal(len(range(UInt(10))), 10, "len(range(10))")
 
     # start < end
-    assert_equal(range(UInt(0), UInt(10)).__len__(), 10, "len(range(0, 10))")
-    assert_equal(range(UInt(5), UInt(10)).__len__(), 5, "len(range(5, 10))")
+    assert_equal(len(range(UInt(0), UInt(10))), 10, "len(range(0, 10))")
+    assert_equal(len(range(UInt(5), UInt(10))), 5, "len(range(5, 10))")
     assert_equal(
-        range(UInt(0), UInt(10), UInt(2)).__len__(), 5, "len(range(0, 10, 2))"
+        len(range(UInt(0), UInt(10), UInt(2))), 5, "len(range(0, 10, 2))"
     )
     # start > end
     assert_equal(
-        range(UInt(10), UInt(0), UInt(1)).__len__(), 0, "len(range(10, 0, 1))"
+        len(range(UInt(10), UInt(0), UInt(1))), 0, "len(range(10, 0, 1))"
     )
 
 
@@ -188,19 +188,19 @@ def _test_range_len_scalar[dtype: DType]() raises:
     comptime scalar = Scalar[dtype]
 
     # empty
-    assert_equal(range(scalar(0), scalar(0), scalar(1)).__len__(), 0)
-    assert_equal(range(scalar(10), scalar(10), scalar(1)).__len__(), 0)
+    assert_equal(len(range(scalar(0), scalar(0), scalar(1))), 0)
+    assert_equal(len(range(scalar(10), scalar(10), scalar(1))), 0)
 
     # start = 0
-    assert_equal(range(scalar(10)).__len__(), 10)
+    assert_equal(len(range(scalar(10))), 10)
 
     # start < end
-    assert_equal(range(scalar(0), scalar(10)).__len__(), 10)
-    assert_equal(range(scalar(5), scalar(10)).__len__(), 5)
-    assert_equal(range(scalar(0), scalar(10), scalar(2)).__len__(), 5)
+    assert_equal(len(range(scalar(0), scalar(10))), 10)
+    assert_equal(len(range(scalar(5), scalar(10))), 5)
+    assert_equal(len(range(scalar(0), scalar(10), scalar(2))), 5)
 
     # start > end
-    assert_equal(range(scalar(10), scalar(0), scalar(1)).__len__(), 0)
+    assert_equal(len(range(scalar(10), scalar(0), scalar(1))), 0)
 
 
 def test_range_len_scalar() raises:
@@ -232,7 +232,7 @@ def test_range_getitem_uint() raises:
     # start > end
     var bad_strided_uint_range = range(UInt(10), UInt(5), UInt(1))
     var bad_strided_uint_range_iter = bad_strided_uint_range.__iter__()
-    assert_equal(UInt(0), UInt(bad_strided_uint_range_iter.__len__()))
+    assert_equal(UInt(0), UInt(len(bad_strided_uint_range_iter)))
 
 
 def test_range_reversed() raises:
@@ -283,8 +283,8 @@ def test_range_reversed() raises:
         var forward = range(start, end, step)
         var ibackward = forward.__reversed__()
         assert_equal(
-            forward.__len__(),
-            ibackward.__len__(),
+            len(forward),
+            len(ibackward),
             "len(forward), len(backward)",
         )
         var forward_sum = 0
@@ -313,7 +313,7 @@ def _assert_scalar_reversed_matches[
     for x in reversed(range(start, end, step)):
         backward.append(x)
     assert_equal(len(backward), len(forward))
-    assert_equal(len(backward), range(start, end, step).__len__())
+    assert_equal(len(backward), len(range(start, end, step)))
     for i in range(len(forward)):
         assert_equal(backward[i], forward[len(forward) - 1 - i])
 
@@ -322,7 +322,7 @@ def _assert_forward_terminates[
     dtype: DType, //
 ](start: Scalar[dtype], end: Scalar[dtype], step: Scalar[dtype]) raises:
     """Asserts forward iteration yields exactly the `len()` grid elements."""
-    var expected = range(start, end, step).__len__()
+    var expected = len(range(start, end, step))
     var seen = List[Scalar[dtype]]()
     for x in range(start, end, step):
         # Bail out rather than hang, and let the count assert below report it.
@@ -687,8 +687,8 @@ def _test_range_int_zero_step[dtype: DType]() raises:
     assert_equal(backward, 0)
 
     # `len()` and `bounds()` used to divide by the zero step.
-    assert_equal(range(scalar(3), scalar(0), scalar(0)).__len__(), 0)
-    assert_equal(range(scalar(0), scalar(3), scalar(0)).__len__(), 0)
+    assert_equal(len(range(scalar(3), scalar(0), scalar(0))), 0)
+    assert_equal(len(range(scalar(0), scalar(3), scalar(0))), 0)
     var lower, upper = range(scalar(3), scalar(0), scalar(0)).bounds()
     assert_equal(lower, 0)
     assert_equal(upper, Optional(0))
@@ -760,7 +760,7 @@ def test_range_bounds() raises:
     assert_equal(last_seen, end - 1)
 
     # verify index lookup
-    var ln = r.__len__()
+    var ln = len(r)
     assert_equal(r[ln - 1], last_seen)
 
 

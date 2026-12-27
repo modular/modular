@@ -1113,7 +1113,7 @@ struct _DequeIter[
     T: Copyable & Deinitable,
     origin: Origin[mut=mut],
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, Iterator):
+](ImplicitlyCopyable, Iterable, IterableOwned, Iterator):
     """Iterator for Deque.
 
     Parameters:
@@ -1126,6 +1126,7 @@ struct _DequeIter[
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
+    comptime IteratorOwnedType: Iterator = Self
     comptime Element = Self.T
 
     var index: Int
@@ -1133,6 +1134,9 @@ struct _DequeIter[
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         return self.copy()
+
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        return self^
 
     def __next__(
         mut self,

@@ -575,6 +575,19 @@ StringRef SpecialFunctionInfo::getCanonicalSpelling(StringRef name) {
   return name == "__del__" ? "__deinit__" : name;
 }
 
+StringRef SpecialFunctionInfo::getLifecycleTraitName(SpecialFunctionKind kind) {
+  switch (kind) {
+  case SpecialFunctionKind::kDeinit:
+    return "Deinitable";
+  case SpecialFunctionKind::kMoveCtor:
+    return "Movable";
+  case SpecialFunctionKind::kCopyCtor:
+    return "Copyable";
+  default:
+    llvm_unreachable("special function has no lifecycle trait");
+  }
+}
+
 StringRef SpecialFunctionInfo::getIsTrivialFlagName(SpecialFunctionKind kind) {
   switch (kind) {
   case SpecialFunctionKind::kDeinit:

@@ -37,7 +37,6 @@
 #include "llvm/Support/MathExtras.h"
 
 #include <cstdlib>
-#include <limits>
 #include <numeric>
 #include <optional>
 #if defined(__APPLE__)
@@ -302,29 +301,15 @@ struct DecomposeSmallReduceAddPattern
     Type sliceType = op.getResult().getType();
 
     SmallVector<int64_t> step(rank, 1);
-    Value stepVal = rewriter.createHostConstant(loc, step);
 
     Value acc;
     for (int64_t k = 0; k < extent; ++k) {
       SmallVector<int64_t> start(rank, 0);
-      SmallVector<int64_t> stop;
-      stop.reserve(rank);
-      // A dynamic dim uses INT64_MAX, which slice's numpy semantics clamp to
-      // the runtime size.
-      for (int64_t i = 0; i < rank; ++i) {
-        int64_t dim = inputType.getIntDim(i);
-        stop.push_back(mlir::ShapedType::isDynamic(dim)
-                           ? std::numeric_limits<int64_t>::max()
-                           : dim);
-      }
       start[axis] = k;
-      stop[axis] = k + 1;
-      Value startVal = rewriter.createHostConstant(loc, start);
-      Value stopVal = rewriter.createHostConstant(loc, stop);
-      Value slice = rewriter
-                        .create<MO::SliceOp>(loc, sliceType, input, startVal,
-                                             stopVal, stepVal)
-                        .getResult();
+      Value slice =
+          rewriter
+              .create<MO::Static::SliceOp>(loc, sliceType, input, start, step)
+              .getResult();
       acc = k == 0 ? slice
                    : rewriter.create<MO::AddOp>(loc, sliceType, acc, slice)
                          .getResult();
@@ -2236,7 +2221,7 @@ static bool insertsSingletonAtAxis1(MO::TensorType inTy, MO::TensorType outTy) {
 }
 
 /// True if `slice`'s result differs from its input only along the last axis.
-static bool sliceOnlyNarrowsLastAxis(MO::SliceOp slice) {
+static bool sliceOnlyNarrowsLastAxis(MO::Static::SliceOp slice) {
   auto inTy = cast<MO::TensorType>(slice.getInput().getType());
   auto outTy = cast<MO::TensorType>(slice.getResult().getType());
   if (inTy.getRank() != outTy.getRank())
@@ -2246,25 +2231,6 @@ static bool sliceOnlyNarrowsLastAxis(MO::SliceOp slice) {
       return false;
   }
   return true;
-}
-
-/// Reads the constant scalar at `index` in the rank-1 integer tensor `v`, if
-/// `v` is produced by an MO::ConstantOp; otherwise returns nullopt.
-static std::optional<int64_t> getConstantIndexElement(Value v, int64_t index) {
-  auto constOp = v.getDefiningOp<MO::ConstantOp>();
-  if (!constOp)
-    return std::nullopt;
-  ElementsAttr elements = constOp.getValue();
-  if (index < 0 || index >= elements.getNumElements())
-    return std::nullopt;
-  // M::ArrayElementsAttr only supports element-wise iteration as `Attribute`
-  // (see MAttrs.td's `NonContiguousIterableTypesT = tuple<Attribute>`), not
-  // as `APInt`/`int64_t` directly.
-  auto values = elements.getValues<Attribute>();
-  auto intAttr = dyn_cast<IntegerAttr>(values[static_cast<size_t>(index)]);
-  if (!intAttr)
-    return std::nullopt;
-  return intAttr.getValue().getSExtValue();
 }
 
 struct ReduceLayerNormRopeRaggedPattern
@@ -2303,7 +2269,7 @@ struct ReduceLayerNormRopeRaggedPattern
     // (last-axis prefix) -> mo.composite.rope.ragged. The unsqueeze is a
     // `mo.static.reshape` inserting a singleton dim at axis 1.
     MO::Static::ReshapeOp unsqueezeOp = nullptr;
-    MO::SliceOp ropedSliceOp = nullptr;
+    MO::Static::SliceOp ropedSliceOp = nullptr;
     MO::Composite::RopeRaggedOp ropeOp = nullptr;
     for (Operation *user : ropeRoot.getUsers()) {
       auto reshape = dyn_cast<MO::Static::ReshapeOp>(user);
@@ -2314,8 +2280,8 @@ struct ReduceLayerNormRopeRaggedPattern
       if (!insertsSingletonAtAxis1(inTy, outTy) ||
           !reshape.getResult().hasOneUse())
         continue;
-      auto slice =
-          dyn_cast<MO::SliceOp>(*reshape.getResult().getUsers().begin());
+      auto slice = dyn_cast<MO::Static::SliceOp>(
+          *reshape.getResult().getUsers().begin());
       if (!slice || !sliceOnlyNarrowsLastAxis(slice) ||
           !slice.getResult().hasOneUse())
         continue;
@@ -2348,11 +2314,11 @@ struct ReduceLayerNormRopeRaggedPattern
 
     // ---- 2. Find the passthrough branch: a direct last-axis slice on ----
     // ropeRoot itself (not through the unsqueeze).
-    MO::SliceOp passthroughSliceOp = nullptr;
+    MO::Static::SliceOp passthroughSliceOp = nullptr;
     for (Operation *user : ropeRoot.getUsers()) {
       if (user == unsqueezeOp.getOperation())
         continue;
-      auto slice = dyn_cast<MO::SliceOp>(user);
+      auto slice = dyn_cast<MO::Static::SliceOp>(user);
       if (!slice || !sliceOnlyNarrowsLastAxis(slice))
         continue;
       passthroughSliceOp = slice;
@@ -2365,8 +2331,8 @@ struct ReduceLayerNormRopeRaggedPattern
     }
 
     // ---- 3. Verify roped/passthrough are complementary, contiguous, ------
-    // roped-first partitions of ropeRoot's last axis. mo.slice has no axis
-    // attr, so check each slice's constant last-axis start.
+    // roped-first partitions of ropeRoot's last axis. mo.static.slice has no
+    // axis attr, so check each slice's last-axis start.
     auto ropedTy = cast<MO::TensorType>(ropedSliceOp.getResult().getType());
     auto passthroughTy =
         cast<MO::TensorType>(passthroughSliceOp.getResult().getType());
@@ -2379,15 +2345,12 @@ struct ReduceLayerNormRopeRaggedPattern
       return rewriter.notifyMatchFailure(
           layerNormOp, "roped/passthrough widths are not complementary");
     }
-    auto ropedStart =
-        getConstantIndexElement(ropedSliceOp.getStart(), ropedTy.getRank() - 1);
-    if (!ropedStart || *ropedStart != 0) {
+    if (ropedSliceOp.getStarts()[ropedTy.getRank() - 1] != 0) {
       return rewriter.notifyMatchFailure(layerNormOp,
                                          "roped slice does not start at 0");
     }
-    auto passthroughStart = getConstantIndexElement(
-        passthroughSliceOp.getStart(), passthroughTy.getRank() - 1);
-    if (!passthroughStart || *passthroughStart != ropedWidth) {
+    if (passthroughSliceOp.getStarts()[passthroughTy.getRank() - 1] !=
+        ropedWidth) {
       return rewriter.notifyMatchFailure(
           layerNormOp,
           "passthrough slice does not start where the roped slice ends");
@@ -3817,7 +3780,7 @@ void populateFusionPatterns(mlir::RewritePatternSet &patterns,
   patterns.add<FuseAllReduceSumPattern>(ctx, targetDeviceRef, registry);
   patterns.add<FuseBundledAllReduceSumPattern>(ctx, registry);
   // The RoPE and SwiGLU fusions match splits built from sibling slices.
-  patterns.add<SliceToSplitPattern</*AllowDynamicStop=*/true>>(ctx);
+  patterns.add<SliceToSplitPattern>(ctx);
 
   patterns.add<MatmulConstBPattern>(ctx, cache, targetDeviceRef);
   patterns.add<ConvConstFilterPattern>(ctx, targetDeviceRef);

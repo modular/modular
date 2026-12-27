@@ -73,9 +73,5 @@ llama_arch = SupportedArchitecture(
     },
     task=PipelineTask.TEXT_GENERATION,
     config=Llama3DecoderConfig,
-    # An EAGLE checkpoint names the Llama architecture of its one decoder layer.
-    draft_architectures={
-        "eagle": {"LlamaForCausalLM": "LlamaForCausalLMEagle"}
-    },
     supports_spec_decode_mixed_batches=True,
 )

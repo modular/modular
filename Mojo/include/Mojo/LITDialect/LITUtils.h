@@ -218,6 +218,9 @@ parseOptionalOriginAccessSets(AsmParser &p,
 void printOriginAccessSets(AsmPrinter &p,
                            ArrayRef<OriginAccessSetAttr> accessSets);
 
+/// Return the permission shared by the checked and unchecked forms.
+NestedOriginAccess getEffectiveNestedOriginAccess(NestedOriginAccess mode);
+
 TypedAttr getNestedOriginAccessConstant(MLIRContext *ctx,
                                         NestedOriginAccess access);
 ParseResult parseOptionalNestedOriginAccess(AsmParser &p, TypedAttr &access);

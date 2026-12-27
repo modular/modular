@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "mojo_test")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -106,7 +105,6 @@ _GPU_MEMORY = {
         name = src + ".test",
         size = "large",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         enable_assertions = True,
         exec_properties = {
             "test.resources:gpu-memory": _GPU_MEMORY.get(src, "2"),

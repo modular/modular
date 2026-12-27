@@ -251,6 +251,21 @@ struct Device[target: CompilationTarget](
             != 0
         )
 
+    def budgets_from_free_memory(self) raises HALError -> Bool:
+        """Whether the runtime should budget this device's long-lived memory,
+        such as a KV cache, from what is free once a model has loaded, instead
+        of measuring warmup runs. False when the plugin omits the property."""
+        var maybe_flag = (
+            self._core[]
+            ._raw[]
+            .get_optional_device_property["budgets_from_free_memory", Int64](
+                self._core[]._handle
+            )
+        )
+        guard case .some(flag) = maybe_flag else:
+            return False
+        return flag != 0
+
     def max_queues_per_context(self) raises HALError -> Optional[Int]:
         """Returns the most queues one context on this device can hold at once,
         or `None` when the plugin sets no limit."""

@@ -28,7 +28,7 @@ def PyInit_mojo_module() abi(.c) -> PythonObject:
         var b = PythonModuleBuilder("mojo_module")
         b.def_function[mojo_block_hasher](
             "mojo_block_hasher",
-            docstring=(
+            docstring=StaticString(
                 "Computes block hashes for a numpy array containing tokens"
             ),
         )

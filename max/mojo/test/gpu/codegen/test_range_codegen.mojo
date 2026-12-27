@@ -97,7 +97,7 @@ def grid_stride_reversed(data: Pointer[Float32, MutAnyOrigin], count: Int):
 
 def _innermost_loop_body(asm: String) raises -> String:
     """Returns the instructions between a backward branch and its label."""
-    var lines = asm.split("\n")
+    var lines = List(asm.split("\n"))
     for i in range(len(lines)):
         var line = lines[i].strip()
         guard case .some(branch) = line.find("bra") else:

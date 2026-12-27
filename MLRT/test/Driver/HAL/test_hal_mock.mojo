@@ -140,6 +140,13 @@ def test_device_host_unified() raises:
     assert_false(device[].is_host_unified())
 
 
+def test_device_budgets_from_free_memory_unset() raises:
+    # The mock leaves the property out, so the runtime picks its own budget.
+    var driver = Driver.create(_get_plugin_spec())
+    var device = driver[].get_accelerator(Int64(0))
+    assert_false(device[].budgets_from_free_memory())
+
+
 def test_device_max_queues_per_context_unset() raises:
     # The mock leaves the property out, so it sets no queue limit.
     var driver = Driver.create(_get_plugin_spec())
@@ -1030,6 +1037,7 @@ def main() raises:
 
     test_driver_create()
     test_device_host_unified()
+    test_device_budgets_from_free_memory_unset()
     test_device_max_queues_per_context_unset()
     test_device_suballocation_properties()
     test_device_suballocation_property_errors()

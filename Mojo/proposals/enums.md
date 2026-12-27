@@ -680,7 +680,9 @@ union LinkedListItem[T: Copyable](Copyable):
     case link_node(T, HeapBox[LinkedListItem])
 ```
 
-### Future consideration: caseless enums and `Never`
+### ✅ Implemented future consideration: caseless enums and `Never`
+
+Note: Implemented in December 2026
 
 An enum with no cases has no possible value:
 

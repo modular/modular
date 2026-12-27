@@ -79,7 +79,8 @@ bool eachLoadReadsElementAtMostOnce(IterElementwiseOp dst,
       if (dataflowGraphContains<WalkDirection::Producers>(
               load.getIndex().getDefiningOp(), [](Operation *o) {
                 return isa<IndexTransformOpInterface>(o) &&
-                       !isa<SliceIndexOp, TransposeIndexOp, ReshapeIndexOp>(o);
+                       !isa<SliceIndexOpInterface, TransposeIndexOp,
+                            ReshapeIndexOp>(o);
               }))
         return false;
     }

@@ -313,6 +313,10 @@ LaunchPlacement TensorCreateSliceOp::getLaunchPlacement() {
   return LaunchPlacement::HostOnly;
 }
 
+LaunchPlacement TensorCreateStaticSliceOp::getLaunchPlacement() {
+  return LaunchPlacement::Kernel;
+}
+
 LaunchPlacement TensorGetPtrOp::getLaunchPlacement() {
   return LaunchPlacement::Kernel;
 }

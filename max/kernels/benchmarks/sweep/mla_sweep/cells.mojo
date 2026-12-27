@@ -26,7 +26,7 @@ def cells_from_arg(name: String, default: String) raises -> List[Config]:
         var trimmed = cell.strip()
         if trimmed.byte_length() == 0:
             continue
-        var parts = trimmed.split(":")
+        var parts = List(trimmed.split(":"))
         if len(parts) != 3:
             raise Error("cell ", trimmed, " is not batch:seq:cache")
         out.append(

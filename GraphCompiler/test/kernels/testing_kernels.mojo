@@ -14,6 +14,7 @@ from std.builtin.device_passable import DevicePassable
 from std.collections import Optional
 from std.collections.string import StaticString
 from std.math import ceildiv
+from max._driver.max_license.hal.status import HALError
 from max.gpu import global_idx
 from std.sys import align_of
 from std.sys.info import simd_width_of
@@ -2465,6 +2466,17 @@ struct MapLowerNoContext:
 struct DeclarativeLaunchConfig(Copyable, GridBlockExecutionConfig):
     var grid_dim: Dim
     var block_dim: Dim
+
+    def normalize_to[
+        U: Defaultable & Deinitable & Movable
+    ](self) raises HALError -> U:
+        comptime assert conforms_to(
+            U, GridBlockExecutionConfig
+        ), "the destination of `normalize_to` must take a grid and block"
+        var canonical = U()
+        canonical.set_grid_dim(self.get_grid_dim())
+        canonical.set_block_dim(self.get_block_dim())
+        return canonical^
 
     def get_grid_dim(self) -> Dim:
         return self.grid_dim

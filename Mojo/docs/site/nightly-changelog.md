@@ -94,6 +94,29 @@ This version is still a work in progress.
   `case _` arm. A `Level` can no longer be built from an integer, and its
   `_value` field is gone.
 
+- `split()` on `String`, `StringSpan`, and `StringLiteral` now returns an
+  iterator that yields each piece as a `StringSpan`, instead of allocating a
+  `List`. Loops such as `for field in line.split(",")` work as before. To
+  index, count, or join the pieces, collect them first:
+
+  ```mojo
+  var fields = List(line.split(","))
+  print(len(fields), fields[0])
+  ```
+
+  The `maxsplit` argument is removed. To split only at the first separator,
+  use `find()` and slice the string:
+
+  ```mojo
+  if case .some(i) = line.find("="):
+      print(line[byte=:i], line[byte=i + 1:])
+  ```
+
+- `String` and `StringSpan` have a new `split_lines()` method, which returns an
+  iterator over the lines instead of allocating a `List` as `splitlines()`
+  does. To keep the line endings, use
+  `text.split_lines[keep_line_ending=True]()`.
+
 - `reflect[T].field_default[idx]` returns the declared field default as a
   compile-time `Optional`. The `Defaultable` initializer now uses declared
   defaults before falling back to each field type's default constructor.
@@ -187,6 +210,9 @@ This version is still a work in progress.
   library.
 
 ## Removed
+
+- Indexing a `Pointer` like `ptr[i]`, deprecated since Mojo 1.0, is no
+  longer supported. Use `ptr.unsafe_offset(i)[]` instead.
 
 - The experimental `__guard` spelling is no longer supported. Use `guard`
   instead.

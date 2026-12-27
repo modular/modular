@@ -430,12 +430,6 @@ def test_dataset_path_replaces_a_single_file_source(tmp_path: Path) -> None:
     fetch_file.assert_not_called()
 
 
-def test_packaged_source_defaults_to_its_bundled_file() -> None:
-    dataset = resolve_dataset("sonnet")
-    assert dataset.data_path is not None
-    assert dataset.data_path.endswith("sonnet_4x.txt")
-
-
 @pytest.mark.parametrize(
     "dataset_name",
     [
@@ -1125,7 +1119,7 @@ def test_local_datasets_with_default_files() -> None:
     dataset = resolve_dataset("sonnet")
     assert dataset.name == "sonnet"
     assert dataset.data_path is not None
-    assert "sonnet_4x.txt" in dataset.data_path
+    assert dataset.data_path.endswith("sonnet_4x.txt")
 
 
 def _write_test_image(image_path: Path) -> None:

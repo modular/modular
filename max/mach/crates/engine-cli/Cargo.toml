@@ -33,12 +33,10 @@ engine-core = { path = "../engine-core" }
 engine-driver = { path = "../engine-driver" }
 engine-pp = { path = "../engine-pp" }
 engine-proto = { path = "../engine-proto" }
-engine-kv = { path = "../engine-kv" }
 engine-rt = { path = "../engine-rt" }
 engine-sched = { path = "../engine-sched" }
 engine-server = { path = "../engine-server" }
 engine-telemetry = { path = "../engine-telemetry" }
-formatspec = { workspace = true }
 clap = { version = "4", features = ["derive", "env"] }
 libc = "0.2"
 tokio = { version = "1", features = ["full"] }

@@ -58,9 +58,6 @@ from max.nn.common_layers.mlp import MLP
 from max.nn.kv_cache import MHAKVCacheParams, MultiKVCacheParams
 from max.nn.outputs import LogitRows
 from max.nn.rope_scaling import ProportionalScalingParams
-from max.pipelines.architectures.gemma4.batch_vision_inputs import (
-    create_empty_indices,
-)
 from max.pipelines.architectures.gemma4_modulev3.batch_vision_inputs import (
     create_empty_embeddings,
 )
@@ -788,7 +785,9 @@ def _model_inputs(
     image_embeddings = Tensor.from_dlpack(
         create_empty_embeddings([device], _EXEC_HIDDEN, DType.bfloat16)[0]
     )
-    image_token_indices = Tensor.from_dlpack(create_empty_indices([device])[0])
+    image_token_indices = Tensor.from_dlpack(
+        Buffer.zeros(shape=[0], dtype=DType.int32).to(device)
+    )
     return (
         tokens_t,
         row_offsets_t,

@@ -77,7 +77,7 @@ def _policied_kernel(g_origin: Int64, lds_base: Int32, extent: Int32):
 def _assert_no_line_containing(
     asm: String, needle: String, context: String
 ) raises:
-    for line in asm.splitlines():
+    for line in asm.split_lines():
         assert_false(
             needle in line,
             String(t"{context}: unexpected '{needle}': {line}"),
@@ -113,7 +113,7 @@ def _assert_register_budget(asm: String, label: String, marker: String) raises:
         ),
     )
     # The kernel is the one non-local function whose body holds `marker`.
-    var lines = asm.splitlines()
+    var lines = List(asm.split_lines())
     var body = String("")
     var start = -1
     for index in range(len(lines)):
@@ -163,7 +163,7 @@ def test_tdm_instructions_in_asm() raises:
         _tdm_kernel, target=MI455X, emission_kind=.asm
     ]().asm
     var row = ""
-    for line in asm.splitlines():
+    for line in asm.split_lines():
         if "tensor_load_to_lds" in line:
             row = line
     assert_true(row != "", "expected tensor_load_to_lds in the ASM")
