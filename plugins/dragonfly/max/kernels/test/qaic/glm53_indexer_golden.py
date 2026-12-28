@@ -652,3 +652,188 @@ class LayerCase:
 
 def layer_case() -> LayerCase:
     return LayerCase()
+
+
+# ===----------------------------------------------------------------------=== #
+# The stock ops: FP8 E4M3 queries.
+# ===----------------------------------------------------------------------=== #
+
+E4M3_MAX = np.float32(448.0)
+# The scale row is padded to 16 bytes, one byte a scale.
+SCALE_PAD = 16
+
+# The values of codes 0x00 to 0x7E.
+# Exponent field 0 holds the subnormals, steps of 2^-9, and 0x7F is NaN.
+_E4M3_CODES = np.arange(127)
+_E4M3_VALUES = np.where(
+    _E4M3_CODES < 8,
+    _E4M3_CODES * 2.0**-9,
+    (8 + _E4M3_CODES % 8) * 2.0 ** (_E4M3_CODES // 8 - 10.0),
+)
+
+
+def e4m3_encode(x: np.ndarray) -> np.ndarray:
+    """E4M3 codes of finite values: saturated at 448, rounded to nearest,
+    ties to the even code, subnormals kept,
+    and the sign bit copied, so -0 is 0x80."""
+    x = np.asarray(x, dtype=np.float64)
+    a = np.minimum(np.abs(x), _E4M3_VALUES[-1])
+    above = np.searchsorted(_E4M3_VALUES, a)
+    below = np.maximum(above - 1, 0)
+    # A midpoint of two E4M3 values is exact in float64.
+    middle = (_E4M3_VALUES[below] + _E4M3_VALUES[above]) / 2
+    up = (a > middle) | ((a == middle) & (above % 2 == 0))
+    code = np.where(up, above, below).astype(np.uint8)
+    return code | (np.signbit(x).astype(np.uint8) << 7)
+
+
+def padded_scales(rows: int) -> int:
+    """The scale row length of `rows` query rows."""
+    return -(-rows // SCALE_PAD) * SCALE_PAD
+
+
+def quantize_fp8_rows(x16: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """`mo.composite.quantize_dynamic_scaled_fp8` with `float8_e8m0fnu` scales.
+
+    Returns the codes and one E8M0 byte per row, `log2(scale) + 127`.
+    The scale is `max(absmax / 448, 1e-10)` rounded up to a power of two,
+    and `scale_ub` has no effect on it.
+    A row of zeros multiplies by 0 instead of the reciprocal.
+    A NaN is left out of the absmax and takes the code of 448,
+    and a row with an infinity takes the NaN scale and that code throughout.
+    """
+    x = np.asarray(x16, dtype=np.float32)
+    nan = np.isnan(x)
+    inf = np.isinf(x).any(-1)
+    x = np.where(nan | inf[..., None], np.float32(0), x)
+    absmax = np.abs(x).max(-1, initial=0)
+    ratio = np.maximum(absmax / E4M3_MAX, np.float32(1e-10))
+    # `frexp` puts the mantissa in [0.5, 1), and 0.5 is an exact power of two.
+    mantissa, exponent = np.frexp(ratio)
+    log2_scale = np.where(mantissa == 0.5, exponent - 1, exponent)
+    recip = np.where(absmax > 0, np.ldexp(np.float32(1), -log2_scale), 0)
+    codes = e4m3_encode(x * recip.astype(np.float32)[..., None])
+    codes[nan | inf[..., None]] = 0x7E
+    return codes, np.where(inf, 0xFF, log2_scale + 127).astype(np.uint8)
+
+
+class QuantizeCase:
+    """`rows` query rows for the FP8 quantize, and the expected outputs.
+
+    `sweep` holds every finite fp16 value next to an anchor that sets the
+    scale, so every rounding boundary of the encoder is met at 2^0,
+    at the largest scale, and at two small ones.
+    """
+
+    def __init__(self, name: str):
+        rng = np.random.default_rng(601)
+        if name == "sweep":
+            self.x = _encoder_sweep()
+        elif name == "edges":
+            self.x = _quantize_edges(rng)
+        else:
+            rows = int(name.removeprefix("rows"))
+            spread = np.exp2(rng.uniform(-12, 9, (rows, 1)))
+            self.x = _f16(rng.standard_normal((rows, DIM)) * spread)
+        self.name = name
+        self.rows = self.x.shape[0]
+        self.slots = padded_scales(self.rows)
+        self.codes, self.scales = quantize_fp8_rows(self.x)
+        # Guard rows after the outputs, which the op must leave alone.
+        self.codes_out = np.full((self.rows + 2, DIM), 0xA5, dtype=np.uint8)
+        self.scales_out = np.full(self.slots + SCALE_PAD, 0xA5, dtype=np.uint8)
+
+    def check(self, codes: np.ndarray, scales: np.ndarray) -> bool:
+        """Exact: the scale is a power of two, so the scaled values are exact
+        and the encoder's rounding is the only one."""
+        codes = codes.reshape(-1, DIM)
+        bad_codes = np.argwhere(codes[: self.rows] != self.codes)
+        bad_scales = np.argwhere(scales[: self.rows] != self.scales)
+        # The stock kernel leaves the scale padding unwritten and its reader
+        # drops it, so its bytes are free and those past it are guarded.
+        guard = bool(
+            (codes[self.rows :] == 0xA5).all()
+            and (scales[self.slots :] == 0xA5).all()
+        )
+        ok = not len(bad_codes) and not len(bad_scales) and guard
+        detail = ""
+        if len(bad_codes):
+            r, c = bad_codes[0]
+            detail += (
+                f", first code [{r}, {c}] of {self.x[r, c]!r}: "
+                f"{codes[r, c]:#04x}, expected {self.codes[r, c]:#04x}"
+            )
+        if len(bad_scales):
+            r = bad_scales[0][0]
+            detail += (
+                f", first scale [{r}] of absmax {np.abs(self.x[r]).max()!r}: "
+                f"{scales[r]:#04x}, expected {self.scales[r]:#04x}"
+            )
+        print(
+            f"quantize {self.name}: {self.rows} rows, wrong codes "
+            f"{len(bad_codes)}, wrong scales {len(bad_scales)}, guard "
+            f"{guard}{detail} -> {'PASS' if ok else 'FAIL'}",
+            flush=True,
+        )
+        return ok
+
+
+def quantize_case(name: str) -> QuantizeCase:
+    return QuantizeCase(name)
+
+
+def _encoder_sweep() -> np.ndarray:
+    finite = np.arange(0x7C00, dtype=np.uint16).view(np.float16)
+    blocks = []
+    # Scales 2^0 and 2^8, then two where most values are subnormal codes.
+    for anchor in (448.0, 65504.0, 448.0 * 2**-9, 448.0 * 2**-16):
+        x = finite[finite <= np.float16(anchor)]
+        x = np.concatenate([x, -x])
+        x = np.pad(x, (0, -x.size % (DIM - 1)))
+        block = x.reshape(-1, DIM - 1)
+        blocks.append(
+            np.concatenate(
+                [np.full((len(block), 1), anchor, np.float16), block], axis=1
+            )
+        )
+    return np.concatenate(blocks)
+
+
+def _quantize_edges(rng: np.random.Generator) -> np.ndarray:
+    rows = []
+    # The absmax at each column, in both signs.
+    x = rng.uniform(-1, 1, (DIM, DIM))
+    x[np.arange(DIM), np.arange(DIM)] = 3.0 * (-1.0) ** np.arange(DIM)
+    rows.append(_f16(x))
+    # The absmax on each power of two times 448, and one ulp to both sides:
+    # an exact power keeps its scale, and anything above it takes the next.
+    exact = np.ldexp(np.float16(448), np.arange(-26, 8)).astype(np.float16)
+    exact = exact[np.isfinite(exact) & (exact > 0)]
+    peaks = np.concatenate(
+        [
+            exact,
+            np.nextafter(exact, np.float16(np.inf)),
+            np.nextafter(exact, np.float16(0)),
+            np.array([2.0**-24, 1200, 1201, 65504], np.float16),
+        ]
+    )
+    x = rng.uniform(-1, 1, (len(peaks), DIM)) * peaks[:, None].astype(
+        np.float64
+    )
+    x[:, 5] = -peaks
+    rows.append(_f16(x))
+    # Zero rows between others, one of them of negative zeros.
+    rows.append(np.zeros((1, DIM), np.float16))
+    rows.append(np.full((1, DIM), 65504, np.float16))
+    rows.append(np.full((1, DIM), -0.0, np.float16))
+    # Both signs of NaN next to finite values, a row of NaNs,
+    # and an infinity of each sign, one of them next to a NaN.
+    x = _f16(rng.uniform(-3, 3, (5, DIM)))
+    x[0, [0, 63, 64, 127]] = np.nan
+    x[0, 5] = -np.nan
+    x[1] = np.nan
+    x[2, 7] = np.inf
+    x[3, 100] = -np.inf
+    x[4, [1, 2]] = np.nan, np.inf
+    rows.append(x)
+    return np.concatenate(rows)

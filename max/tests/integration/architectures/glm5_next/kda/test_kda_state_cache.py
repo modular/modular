@@ -149,9 +149,12 @@ def test_the_tail_ring_is_its_own_family() -> None:
 # ===--------------------------------------------------------------------=== #
 
 
-def _text_config(num_hidden_layers: int = 8) -> SimpleNamespace:
+def _text_config(
+    num_hidden_layers: int = 8, dtype: str = "bfloat16"
+) -> SimpleNamespace:
     """A GLM-5.3-Flash text config, cut down to what the caches read."""
     return SimpleNamespace(
+        dtype=dtype,
         num_hidden_layers=num_hidden_layers,
         num_attention_heads=32,
         kv_lora_rank=512,
@@ -174,17 +177,20 @@ def _text_config(num_hidden_layers: int = 8) -> SimpleNamespace:
 
 
 def _cache_params(
-    num_hidden_layers: int = 8, num_devices: int = 1
+    num_hidden_layers: int = 8,
+    num_devices: int = 1,
+    cache_dtype: DType = DType.bfloat16,
+    dtype: str = "bfloat16",
 ) -> MultiKVCacheParams:
     pipeline_config = Mock()
     pipeline_config.model.data_parallel_degree = 1
     pipeline_config.speculative = None
     params = Glm5NextConfig.construct_kv_params(
-        huggingface_config=_text_config(num_hidden_layers),
+        huggingface_config=_text_config(num_hidden_layers, dtype),
         pipeline_config=pipeline_config,
         devices=[DeviceRef.CPU(i) for i in range(num_devices)],
         kv_cache_config=KVCacheConfig(state_pool_dtype="float32"),
-        cache_dtype=DType.bfloat16,
+        cache_dtype=cache_dtype,
     )
     assert isinstance(params, MultiKVCacheParams)
     return params
@@ -260,6 +266,31 @@ def test_the_state_joins_the_attention_caches() -> None:
     # boundary is always a pool boundary, so the ring holds no live token
     # wherever the group publishes.
     assert params.page_size % KPOOL == 0
+
+
+@pytest.mark.parametrize(
+    "cache_dtype",
+    [DType.float16, DType.bfloat16, DType.float8_e4m3fn],
+)
+@pytest.mark.parametrize(
+    ("dtype", "ring_dtype"),
+    [("float16", DType.float16), ("bfloat16", DType.bfloat16)],
+)
+def test_the_tail_ring_follows_the_compute_dtype(
+    dtype: str, ring_dtype: DType, cache_dtype: DType
+) -> None:
+    """The ring has the dtype the build computes the indexer keys in,
+    since the tail kernels take one dtype for both.
+    ``--kv-cache-format`` sets the latent cache's dtype apart from it.
+    """
+    state = recurrent_leaf(_cache_params(cache_dtype=cache_dtype, dtype=dtype))
+    assert isinstance(state, RecurrentStateParams)
+    dtypes = {region.leaf_id: region.dtype for region in state.regions}
+    assert dtypes == {
+        CONV_LEAF_ID: POOL_DTYPE,
+        RECURRENT_LEAF_ID: POOL_DTYPE,
+        TAIL_RING_LEAF_ID: ring_dtype,
+    }
 
 
 def test_the_ring_rides_the_indexers_layer_set() -> None:

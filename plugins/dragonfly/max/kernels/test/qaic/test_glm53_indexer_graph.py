@@ -14,17 +14,37 @@
 indexer ops (`Indexer._select_pooled`), through `ops.custom` /
 `ops.inplace_custom` on one SoC: one graph per case, run step by step on the
 same index cache and tail ring, every step's `[T, 2051]` selection checked by
-`glm53_indexer_golden.py`."""
+`glm53_indexer_golden.py`.
+
+The stock indexer ops, built through their graph-op wrappers
+with the parameters the stock layer passes,
+against the FP8 references of the golden.
+Configurations the QAIC kernels leave out must fail to compile.
+"""
 
 from __future__ import annotations
+
+import functools
+import os
+import subprocess
+import sys
+from collections.abc import Callable
+from typing import Any
 
 import glm53_indexer_golden as golden
 import numpy as np
 import pytest
 from max.driver import CPU, Accelerator, Buffer
 from max.dtype import DType
-from max.engine import InferenceSession
-from max.graph import BufferType, DeviceRef, Graph, TensorType, ops
+from max.engine import InferenceSession, Model
+from max.graph import BufferType, DeviceRef, Graph, TensorType, TensorValue, ops
+from max.nn._graph_ops import quantize_dynamic_scaled_float8
+from max.nn.quant_config import (
+    InputScaleSpec,
+    ScaleGranularity,
+    ScaleOrigin,
+    WeightScaleSpec,
+)
 
 _POOL_PARAMS = {"head_dim": golden.DIM, "kpool": golden.KPOOL}
 
@@ -193,3 +213,149 @@ def test_indexer_graph(case: str) -> None:
         persistent[0].to(CPU()).to_numpy(), persistent[1].to(CPU()).to_numpy()
     )
     assert c.ok
+
+
+# ===----------------------------------------------------------------------=== #
+# The stock ops.
+# ===----------------------------------------------------------------------=== #
+
+# The specs of `indexer_act_quant_config`.
+# Their K granularity, 128, is what the stock layer passes as the ops'
+# `quantization_granularity`, though a cache row is 32 wide.
+_INPUT_SCALE = InputScaleSpec(
+    granularity=ScaleGranularity.BLOCK,
+    origin=ScaleOrigin.DYNAMIC,
+    dtype=DType.float32,
+    block_size=(1, golden.DIM),
+)
+_WEIGHT_SCALE = WeightScaleSpec(
+    granularity=ScaleGranularity.BLOCK,
+    dtype=DType.float32,
+    block_size=(golden.DIM, golden.DIM),
+)
+
+
+@functools.cache
+def _session() -> tuple[InferenceSession, Accelerator]:
+    accel = Accelerator(0)
+    return InferenceSession(devices=[accel]), accel
+
+
+def _quantize(
+    q: TensorValue,
+    scales_type: DType = DType.float8_e8m0fnu,
+    out_type: DType = DType.float8_e4m3fn,
+    group_size: int = golden.DIM,
+    amax_floor: float = 0.0,
+) -> list[TensorValue]:
+    """The call of the stock `act_quant`.
+
+    Returns `[T * heads, 128]` codes and `[1, padded rows]` scales.
+    """
+    return list(
+        quantize_dynamic_scaled_float8(
+            q.reshape((-1, q.shape[-1])),
+            _INPUT_SCALE,
+            _WEIGHT_SCALE,
+            scales_type=scales_type,
+            group_size_or_per_token=group_size,
+            out_type=out_type,
+            amax_floor=amax_floor,
+        )
+    )
+
+
+def _quantize_graph(
+    name: str,
+    dtype: DType = DType.float16,
+    width: int = golden.DIM,
+    **options: Any,
+) -> Graph:
+    dev = DeviceRef.from_device(_session()[1])
+    q = TensorType(dtype, ["T", golden.HEADS, width], dev)
+    with Graph(name, input_types=[q]) as graph:
+        graph.output(*_quantize(graph.inputs[0].tensor, **options))
+    return graph
+
+
+@functools.cache
+def _quantize_model() -> Model:
+    return _session()[0].load(_quantize_graph("stock_quantize"))
+
+
+@pytest.mark.parametrize("case", ["sweep", "edges", "rows0", "rows32"])
+def test_stock_quantize(case: str) -> None:
+    """The query quantize, exact against the reference."""
+    c = golden.quantize_case(case)
+    # Whole tokens of 32 heads, padded with rows of zeros.
+    x = np.pad(c.x, ((0, -c.rows % golden.HEADS), (0, 0)))
+    q = x.reshape(len(x) // golden.HEADS, golden.HEADS, golden.DIM)
+    codes, scales = (
+        out.view(DType.uint8).to(CPU()).to_numpy()
+        for out in _quantize_model().execute(
+            Buffer.from_numpy(q).to(_session()[1])
+        )
+    )
+    want_codes, want_scales = golden.quantize_fp8_rows(x)
+    assert scales.shape == (1, golden.padded_scales(len(x)))
+    np.testing.assert_array_equal(codes, want_codes)
+    np.testing.assert_array_equal(scales[0, : len(x)], want_scales)
+
+
+_UNSUPPORTED: dict[str, tuple[Callable[[], Graph], str]] = {
+    "quantize_bf16": (
+        lambda: _quantize_graph("quantize_bf16", dtype=DType.bfloat16),
+        "only fp16 input is compiled",
+    ),
+    "quantize_fnuz_codes": (
+        lambda: _quantize_graph(
+            "quantize_fnuz_codes", out_type=DType.float8_e4m3fnuz
+        ),
+        "only float8_e4m3fn codes are",
+    ),
+    "quantize_f32_scales": (
+        lambda: _quantize_graph(
+            "quantize_f32_scales", scales_type=DType.float32
+        ),
+        "only float8_e8m0fnu scales are compiled",
+    ),
+    "quantize_width_256": (
+        lambda: _quantize_graph("quantize_width_256", width=2 * golden.DIM),
+        "rows must have a static width of 128",
+    ),
+    "quantize_group_64": (
+        lambda: _quantize_graph("quantize_group_64", group_size=64),
+        "only one scale per row",
+    ),
+    "quantize_amax_floor": (
+        lambda: _quantize_graph("quantize_amax_floor", amax_floor=1e-4),
+        "amax_floor is not supported",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(_UNSUPPORTED))
+def test_unsupported_fails_to_compile(name: str) -> None:
+    """A configuration the QAIC kernels leave out fails to compile,
+    on the assert of its op.
+
+    The compile runs in a child process,
+    since the compiler diagnostics reach its output, not the parent exception.
+    """
+    result = subprocess.run(
+        [sys.executable, __file__, name],
+        env={
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join(filter(None, sys.path)),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output[-4000:]
+    assert _UNSUPPORTED[name][1] in output, output[-4000:]
+
+
+if __name__ == "__main__":
+    _session()[0].load(_UNSUPPORTED[sys.argv[1]][0]())

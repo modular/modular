@@ -301,10 +301,11 @@ _GLM53_GOLDEN_CONSUMERS = [
     "test_moe_softmax_prefill_rows.mojo",
 ]
 
-# Tests that import a numpy golden other than the GLM-5.3-Flash ones.
+# Tests that import a numpy golden other than `glm53_golden.py`.
 _GOLDEN_DATA = {
     "test_csa_compress_store.mojo": ["csa_compress_golden.py"],
     "test_csa_indexer.mojo": ["csa_indexer_golden.py"],
+    "test_quantize_fp8.mojo": ["glm53_indexer_golden.py"],
     "test_rope_tail.mojo": ["rope_tail_golden.py"],
     "test_sparse_two_cache.mojo": ["sparse_two_cache_golden.py"],
     "test_ssmax_scale.mojo": ["ssmax_golden.py"],
@@ -1014,6 +1015,8 @@ dragonfly_py_test(
         "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/_graph_ops",
         requirement("numpy"),
     ],
 )
