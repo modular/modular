@@ -24,7 +24,7 @@ from .buffer import Buffer, BufferView
 from .context import Context
 from .memory import _enqueue_copy
 from .event import Event, EventFlags, EVENT_FLAG_NONE, Waitable, _EventInner
-from .status import HALError
+from .status import HALError, STATUS_UNSUPPORTED
 from std.collections import Array, OptionalReg
 from std.memory import (
     ArcPointer,
@@ -335,7 +335,19 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         Totally ordered with respect to other operations within this queue
         if backed by a stream.
         """
-        var launch = execution_config.into_driver_gpu_launch_config()
+        var launch, constant_memory = (
+            execution_config.into_driver_gpu_launch_config()
+        )
+        # The legacy backend copies these mappings before a launch, and the
+        # HAL does not yet. The check is at run time so that the same user
+        # code compiles on both backends, which we need to unify them.
+        if constant_memory:
+            raise HALError(
+                STATUS_UNSUPPORTED,
+                message=String(
+                    "the HAL backend does not support constant memory mappings"
+                ),
+            )
         self._raw[].execute_function(
             self._handle, func, launch.driver_config_gpu(), args
         )

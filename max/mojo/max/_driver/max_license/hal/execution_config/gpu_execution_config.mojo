@@ -396,28 +396,22 @@ struct GPUExecutionConfiguration[
 
     def into_driver_gpu_launch_config(
         self,
-    ) raises HALError -> _DriverGPULaunchConfig:
+    ) raises HALError -> Tuple[
+        _DriverGPULaunchConfig, List[ConstantMemoryMapping]
+    ]:
         """Converts this config into a launch in the driver's terms.
 
+        The driver config has no field for constant memory mappings, so they
+        come back next to the launch.
+
         Returns:
-            The launch, which owns its launch attributes.
+            The launch, which owns its launch attributes, and the constant
+            memory mappings.
 
         Raises:
-            If this config holds constant memory mappings, or sets a cluster
-            dimension both directly and as a launch attribute.
+            If this config sets a cluster dimension both directly and as a
+            launch attribute.
         """
-        comptime if Self.has_constant_memory:
-            # The legacy backend copies these mappings before a launch, and the
-            # HAL does not yet. The check is at run time so that the same user
-            # code compiles on both backends, which we need to unify them.
-            if len(self.constant_memory) != 0:
-                raise HALError(
-                    STATUS_UNSUPPORTED,
-                    message=String(
-                        "the HAL backend does not support constant memory"
-                        " mappings"
-                    ),
-                )
         var grid_dim = self.get_grid_dim()
         var block_dim = self.get_block_dim()
 
@@ -446,12 +440,17 @@ struct GPUExecutionConfiguration[
         comptime if Self.has_shared_memory:
             shared_mem_bytes = UInt32(self.get_near_compute_scratchpad_usage())
 
-        return _DriverGPULaunchConfig(
+        var constant_memory = List[ConstantMemoryMapping]()
+        comptime if Self.has_constant_memory:
+            constant_memory = List(self.get_constant_memory_mappings())
+
+        var launch = _DriverGPULaunchConfig(
             grid=M_driver_dim(unchecked=grid_dim),
             block=M_driver_dim(unchecked=block_dim),
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
         )
+        return (launch^, constant_memory^)
 
     def get_grid_dim(self) -> Dim:
         """Gets the grid dimensions for the kernel launch.
