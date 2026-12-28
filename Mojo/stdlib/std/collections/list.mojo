@@ -54,7 +54,7 @@ struct _ListIter[
     T: Copyable,
     origin: Origin[mut=mut],
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, IterableOwned, Iterator):
+](Copyable, Iterable, IterableOwned, Iterator):
     """Iterator for List.
 
     Parameters:

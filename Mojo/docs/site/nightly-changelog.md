@@ -189,6 +189,23 @@ This version is still a work in progress.
   can now mutate two different elements at once, as in `swap(a[0], a[2])`.
   Before, the compiler rejected such calls as aliasing.
 
+- [#7877](https://github.com/modular/modular/issues/7877) - The iterators over
+  `List`, `Array`, `Span`, `Deque`, `LinkedList`, `Dict`, `Set`, strings, and
+  Python objects, and those that `count()` and `empty()` return, are no longer
+  `ImplicitlyCopyable`. Before, calling a consuming method such as `nth()` on an
+  iterator variable advanced a hidden copy and left the variable where it was.
+  Now it's a compile error. Transfer the iterator with `^`, or copy it with
+  `.copy()` to keep the old behavior:
+
+  ```mojo
+  var it = iter(values)
+  var third = it.copy().nth(2)  # `it` still starts at the first element
+  var total = it^.count()
+  ```
+
+  Looping over an iterator variable with `for x in it` still loops over a copy,
+  and ranges are still `ImplicitlyCopyable`.
+
 ## GPU programming
 
 ## Tooling changes

@@ -92,7 +92,7 @@ struct _SpanIter[
     T: Copyable,
     origin: Origin[mut=mut],
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, IterableOwned, Iterator, Sized):
+](Copyable, Iterable, IterableOwned, Iterator, Sized):
     """Iterator for Span.
 
     Parameters:

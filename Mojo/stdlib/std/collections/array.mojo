@@ -81,7 +81,7 @@ struct _ArrayIter[
     length: Int,
     origin: Origin[mut=mut],
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, IterableOwned, Iterator):
+](Copyable, Iterable, IterableOwned, Iterator):
     """Iterator for `Array`.
 
     Parameters:

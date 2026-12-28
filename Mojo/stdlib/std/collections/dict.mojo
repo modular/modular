@@ -152,7 +152,7 @@ struct _DictEntryIter[
     S: HasherBuilder,
     origin: Origin[mut=mut],
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, IterableOwned, Iterator):
+](Copyable, Iterable, IterableOwned, Iterator):
     """Iterator over immutable DictEntry references.
 
     Parameters:
@@ -377,7 +377,7 @@ struct _DictKeyIter[
     S: HasherBuilder,
     origin: Origin[mut=mut],
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, IterableOwned, Iterator):
+](Copyable, Iterable, IterableOwned, Iterator):
     """Iterator over immutable Dict key references.
 
     Parameters:
@@ -428,7 +428,7 @@ struct _DictValueIter[
     S: HasherBuilder,
     origin: Origin[mut=mut],
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, IterableOwned, Iterator):
+](Copyable, Iterable, IterableOwned, Iterator):
     """Iterator over Dict value references. These are mutable if the dict
     is mutable.
 
@@ -2423,7 +2423,7 @@ struct StringDict[V: Movable](
         Returns:
             An iterator of immutable references to the dictionary keys.
         """
-        return rebind[Self.IteratorType[origin_of(self)]](self._dict.keys())
+        return rebind_var[Self.IteratorType[origin_of(self)]](self._dict.keys())
 
     def keys(
         ref self,

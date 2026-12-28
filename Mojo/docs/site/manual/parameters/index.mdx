@@ -414,7 +414,7 @@ struct _ListIter[
     //,
     T: Copyable,
     origin: Origin[mut],
-](ImplicitlyCopyable, Iterable, Iterator):
+](Copyable, Iterable, Iterator):
 
     comptime Element = Self.T  # Required by the Iterator trait
 

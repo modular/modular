@@ -42,7 +42,7 @@ def _fill[
 
 
 # TODO: could this be deleted? maybe replaced with faster collapsed loop.
-struct _NestedLoopIter[n_loops: Int](ImplicitlyCopyable, Iterable, Iterator):
+struct _NestedLoopIter[n_loops: Int](Copyable, Iterable, Iterator):
     """
     Helper iterable for padding functions meant to represent an n-level loop nest of
     the form:
@@ -94,7 +94,7 @@ struct _NestedLoopIter[n_loops: Int](ImplicitlyCopyable, Iterable, Iterator):
         self.early_stop = copy.early_stop
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        return self
+        return self.copy()
 
     def __next__(mut self) raises StopIteration -> Self.Element:
         if self.__len__() <= 0:

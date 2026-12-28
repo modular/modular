@@ -421,7 +421,7 @@ def next[
 
 @fieldwise_init
 struct _Empty[T: Movable](
-    ImplicitlyCopyable,
+    Copyable,
     Iterable,
     IterableOwned,
     Iterator,
