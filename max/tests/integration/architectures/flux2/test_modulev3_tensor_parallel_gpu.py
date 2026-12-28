@@ -168,12 +168,6 @@ def _run(compiled: Callable[..., Tensor]) -> npt.NDArray[np.float32]:
     return _float32(output.driver_tensor)
 
 
-# TODO(GEX-4629): Remove both marks once the fix lands. Epilogue fusion pulls a
-# host view of a fused weight's slices into a broadcast, which then holds one
-# device context more than it has devices and fails to compile, so there is no
-# graph to record either.
-@pytest.mark.compile_on_gpu("GEX-4629: the split graph fails to compile")
-@pytest.mark.xfail(strict=True, raises=RuntimeError, reason="GEX-4629")
 def test_two_devices_match_one() -> None:
     whole_graph = _compile(num_devices=1)
     split_graph = _compile(num_devices=2)
