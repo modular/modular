@@ -25,6 +25,13 @@
 # 2048, and a second
 # T = 64 draw.
 #
+# With `single_rounding`, the stock `hyper_connection.mhc.post` evaluation,
+# the result is graded against `glm53_golden.mhc_post_named`:
+# `post * y + comb^T @ streams` in float64 rounded once to fp16.
+# The fp32 sum moves a result by at most one fp16 ulp (a rounding it flips),
+# plus the fp32 rounding of its terms where they cancel.
+# Cases: T = 1, 64, 1031.
+#
 # Run:
 #   ./bazelw test --config=local-ai100 \
 #     //plugins/dragonfly/max/kernels/test/qaic:test_glm53_mhc_write_back.mojo.test
@@ -57,10 +64,14 @@ def _to_host[
     ctx.synchronize()
 
 
-def _run_case(
-    ctx: DeviceContext, golden: PythonObject, name: String
-) raises -> Bool:
-    var inputs = golden.mhc_write_back_named(name)
+def _run_case[
+    single_rounding: Bool = False
+](ctx: DeviceContext, golden: PythonObject, name: String) raises -> Bool:
+    var inputs: PythonObject
+    comptime if single_rounding:
+        inputs = golden.mhc_post_named(name)
+    else:
+        inputs = golden.mhc_write_back_named(name)
     var streams = inputs["streams"]
     var tokens = Int(py=streams.shape[0])
     var hidden = Int(py=streams.shape[2])
@@ -72,7 +83,7 @@ def _run_case(
     var out_d = ctx.enqueue_create_buffer[.float16](Int(py=streams.size))
     ctx.synchronize()
 
-    mhc_write_back(
+    mhc_write_back[single_rounding=single_rounding](
         streams_d.unsafe_ptr().as_unsafe_any_origin(),
         y_d.unsafe_ptr().as_unsafe_any_origin(),
         post_d.unsafe_ptr().as_unsafe_any_origin(),
@@ -87,11 +98,16 @@ def _run_case(
     var out = golden.empty(streams.shape, "float16")
     _to_host(ctx, out_d, out)
     var report = golden.report(
-        String("mhc_write_back ", name, " streams_out"),
+        String(
+            "mhc_write_back ",
+            "single_rounding " if single_rounding else "",
+            name,
+            " streams_out",
+        ),
         out,
         inputs["out_ref"],
         1.0,
-        _RTOL,
+        0.0 if single_rounding else _RTOL,
         inputs["out_atol"],
     )
     print(report[1])
@@ -115,6 +131,10 @@ def main() raises:
         ]
         for name in names:
             if not _run_case(ctx, golden, name):
+                all_ok = False
+        var post_names: List[String] = ["T1", "T64", "T1031"]
+        for name in post_names:
+            if not _run_case[True](ctx, golden, name):
                 all_ok = False
     print("mhc_write_back:", "PASS" if all_ok else "FAIL")
     if not all_ok:

@@ -23,6 +23,8 @@ pinned.
 The stock `gated_delta_conv1d_fwd` with `silu` and `kda_decode` are built
 through their graph-op wrappers, with the parameters the stock KDA layer
 passes, against the same goldens.
+So are the stock `hyper_connection.gates` and `hyper_connection.mhc.post`,
+with the parameters the stock mHC sites pass.
 Configurations the QAIC kernels leave out must fail to compile.
 """
 
@@ -51,6 +53,7 @@ from max.graph import (
     Value,
     ops,
 )
+from max.nn._graph_ops import hyper_connection_gates, mhc_post
 from max.nn._graph_ops.state_space import gated_delta_conv1d_fwd, kda_decode
 from max.nn._graph_ops.state_space.kimi_delta import (
     KdaBetaMode,
@@ -420,6 +423,12 @@ _UNSUPPORTED: dict[str, Callable[[], Graph]] = {
         golden.kda_recurrence_named("T1"), "safe", input_mode="conv_raw"
     ),
     "conv1d_silu_bf16": _conv1d_silu_bf16_graph,
+    "gates_hc_mult_8": lambda: _stock_gates_graph(
+        1, 8, golden.HC_EPS, golden.SINKHORN_ITERS
+    ),
+    "post_hc_mult_8": lambda: _stock_post_graph(1, 8, 1024, DType.float16),
+    "post_bf16": lambda: _stock_post_graph(1, 4, 1024, DType.bfloat16),
+    "post_hidden_0": lambda: _stock_post_graph(1, 4, 0, DType.float16),
 }
 
 
@@ -441,6 +450,10 @@ _UNSUPPORTED: dict[str, Callable[[], Graph]] = {
             "only input_mode 'activated' is compiled",
         ),
         ("conv1d_silu_bf16", "SILU takes fp32 activations only"),
+        ("gates_hc_mult_8", "only hc_mult 4 is compiled"),
+        ("post_hc_mult_8", "only hc_mult 4 is compiled"),
+        ("post_bf16", "only fp16 streams are compiled"),
+        ("post_hidden_0", "hidden_size must be a positive multiple of 64"),
     ],
 )
 def test_unsupported_fails_to_compile(name: str, message: str) -> None:
@@ -732,6 +745,199 @@ def test_mhc_write_back(case: str) -> None:
         2.0**-9,
         c["out_atol"],
     )
+
+
+def _stock_gates_graph(
+    tokens: int, hc_mult: int, hc_eps: float, sinkhorn_iters: int
+) -> Graph:
+    """`hyper_connection.gates` through its stock wrapper."""
+    dev = DeviceRef.from_device(_session()[1])
+    width = 2 * hc_mult + hc_mult**2
+
+    def body(
+        hc_proj: TensorValue, base: TensorValue, scale: TensorValue
+    ) -> list[Value[Any]]:
+        return list(
+            hyper_connection_gates(
+                hc_proj,
+                base,
+                scale,
+                hc_mult=hc_mult,
+                hc_eps=hc_eps,
+                hc_sinkhorn_iters=sinkhorn_iters,
+            )
+        )
+
+    return _graph(
+        f"stock_hyper_connection_gates_h{hc_mult}",
+        [
+            TensorType(DType.float32, [tokens, width], dev),
+            TensorType(DType.float32, [width], dev),
+            TensorType(DType.float32, [3], dev),
+        ],
+        body,
+    )
+
+
+@pytest.mark.parametrize("case", ["T1", "T64", "T64_eps_iters1"])
+def test_stock_hyper_connection_gates(case: str) -> None:
+    """`hyper_connection.gates` as the stock mHC layer calls it."""
+    c = golden.mhc_gates_named(case)
+    graph = _stock_gates_graph(
+        c["mix"].shape[0], golden.HC_MULT, c["hc_eps"], c["sinkhorn_iters"]
+    )
+    outs, _ = _run(graph, [c["mix"], c["base"], c["scale"]])
+    # The tolerance of `test_glm53_mhc_gates.mojo`, for the same kernel.
+    refs = [c["pre_ref"], c["post_ref"], c["comb_ref"]]
+    for name, out, ref in zip(["pre", "post", "comb"], outs, refs, strict=True):
+        assert out.shape == ref.shape, name
+        _check_rms(
+            f"graph stock gates {case} {name}",
+            out,
+            ref,
+            1e-4,
+            2e-4,
+        )
+
+
+def test_stock_hyper_connection_gates_no_rows() -> None:
+    """`hyper_connection.gates` of a step with no tokens."""
+    width = 2 * golden.HC_MULT + golden.HC_MULT**2
+    graph = _stock_gates_graph(0, golden.HC_MULT, 1e-6, 20)
+    outs, _ = _run(
+        graph,
+        [
+            np.zeros((0, width), np.float32),
+            np.zeros((width,), np.float32),
+            np.zeros((3,), np.float32),
+        ],
+    )
+    assert [out.shape for out in outs] == [(0, 4), (0, 4), (0, 16)]
+
+
+def _stock_post_graph(
+    tokens: int,
+    hc_mult: int,
+    hidden: int,
+    dtype: DType,
+    y_tokens: int | None = None,
+) -> Graph:
+    """`hyper_connection.mhc.post` through its stock wrapper."""
+    dev = DeviceRef.from_device(_session()[1])
+
+    def body(
+        streams: TensorValue,
+        y: TensorValue,
+        post: TensorValue,
+        comb: TensorValue,
+    ) -> list[Value[Any]]:
+        return [mhc_post(streams, y, post, comb)]
+
+    return _graph(
+        f"stock_mhc_post_h{hc_mult}_{dtype}",
+        [
+            TensorType(dtype, [tokens, hc_mult, hidden], dev),
+            TensorType(
+                dtype, [tokens if y_tokens is None else y_tokens, hidden], dev
+            ),
+            TensorType(DType.float32, [tokens, hc_mult], dev),
+            TensorType(DType.float32, [tokens, hc_mult, hc_mult], dev),
+        ],
+        body,
+    )
+
+
+@pytest.mark.parametrize("case", ["T1", "T64"])
+def test_stock_mhc_post(case: str) -> None:
+    """`hyper_connection.mhc.post` as the stock mHC layer calls it."""
+    c = golden.mhc_post_named(case)
+    tokens, hc, hidden = c["streams"].shape
+    graph = _stock_post_graph(tokens, hc, hidden, DType.float16)
+    outs, _ = _run(graph, [c["streams"], c["y"], c["post"], c["comb"]])
+    assert outs[0].shape == c["out_ref"].shape
+    _check(
+        f"graph stock mhc_post {case} out",
+        outs[0],
+        c["out_ref"],
+        1.0,
+        0.0,
+        c["out_atol"],
+    )
+
+
+@pytest.mark.parametrize("tokens", [1, 64])
+def test_stock_mhc_post_broadcast_streams(tokens: int) -> None:
+    """Layer 0 of the stock decoder broadcasts its embeddings to the streams."""
+    c = golden.mhc_post_named(f"T{tokens}")
+    hidden = c["y"].shape[1]
+    x = c["streams"][:, 0]
+    dev = DeviceRef.from_device(_session()[1])
+
+    def body(
+        x: TensorValue,
+        y: TensorValue,
+        post: TensorValue,
+        comb: TensorValue,
+    ) -> list[Value[Any]]:
+        streams = ops.broadcast_to(
+            ops.unsqueeze(x, 1), [x.shape[0], 4, x.shape[1]]
+        )
+        return [mhc_post(streams, y, post, comb)]
+
+    graph = _graph(
+        "stock_mhc_post_broadcast",
+        [
+            TensorType(DType.float16, [tokens, hidden], dev),
+            TensorType(DType.float16, [tokens, hidden], dev),
+            TensorType(DType.float32, [tokens, 4], dev),
+            TensorType(DType.float32, [tokens, 4, 4], dev),
+        ],
+        body,
+    )
+    streams = np.broadcast_to(x[:, None], c["streams"].shape)
+    ref, terms = golden.mhc_post(streams, c["y"], c["post"], c["comb"])
+    outs, _ = _run(graph, [x, c["y"], c["post"], c["comb"]])
+    assert outs[0].shape == ref.shape
+    _check(
+        f"graph stock mhc_post broadcast T{tokens} out",
+        outs[0],
+        ref,
+        1.0,
+        0.0,
+        golden.mhc_post_atol(ref, terms),
+    )
+
+
+def test_stock_mhc_post_no_rows() -> None:
+    """`hyper_connection.mhc.post` of a step with no tokens."""
+    graph = _stock_post_graph(0, 4, 1024, DType.float16)
+    outs, _ = _run(
+        graph,
+        [
+            np.zeros((0, 4, 1024), np.float16),
+            np.zeros((0, 1024), np.float16),
+            np.zeros((0, 4), np.float32),
+            np.zeros((0, 4, 4), np.float32),
+        ],
+    )
+    assert outs[0].shape == (0, 4, 1024)
+
+
+def test_stock_mhc_post_no_rows_checks_shapes() -> None:
+    """A step with no tokens still has its shapes checked."""
+    graph = _stock_post_graph(0, 4, 1024, DType.float16, y_tokens=1)
+    with pytest.raises(
+        Exception, match=r"mhc\.post: .*y must be \[T, hidden\]"
+    ):
+        _run(
+            graph,
+            [
+                np.zeros((0, 4, 1024), np.float16),
+                np.zeros((1, 1024), np.float16),
+                np.zeros((0, 4), np.float32),
+                np.zeros((0, 4, 4), np.float32),
+            ],
+        )
 
 
 @pytest.mark.parametrize("case", ["T64", "ragged"])

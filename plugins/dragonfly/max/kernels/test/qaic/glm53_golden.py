@@ -31,6 +31,8 @@ to `report`.
 
 from __future__ import annotations
 
+from typing import TypedDict
+
 import numpy as np
 
 CONV_KERNEL = 4
@@ -374,6 +376,36 @@ def kda_decode_core_named(name: str) -> dict[str, np.ndarray]:
 # ===----------------------------------------------------------------------=== #
 
 
+def mhc_gates(
+    mix: np.ndarray,
+    base: np.ndarray,
+    scale: np.ndarray,
+    hc_eps: float = HC_EPS,
+    sinkhorn_iters: int = SINKHORN_ITERS,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """`pre`, `post`, and `comb [tokens, 4, 4]` of a `mix [tokens, 24]`,
+    in float64: the sigmoid and softmax gates and the Sinkhorn projection."""
+    hc = HC_MULT
+    tokens = mix.shape[0]
+    mix = mix.astype(np.float64)
+    pre_w, post_w, comb_w = mix[:, :hc], mix[:, hc : 2 * hc], mix[:, 2 * hc :]
+    b = base.astype(np.float64)
+    pre_b, post_b, comb_b = b[:hc], b[hc : 2 * hc], b[2 * hc :]
+    pre_s, post_s, comb_s = scale.astype(np.float64)
+
+    pre = _sigmoid(pre_w * pre_s + pre_b) + hc_eps
+    post = 2 * _sigmoid(post_w * post_s + post_b)
+    logits = comb_w.reshape(tokens, hc, hc) * comb_s + comb_b.reshape(hc, hc)
+    logits = logits - logits.max(axis=-1, keepdims=True)
+    comb = np.exp(logits)
+    comb = comb / comb.sum(axis=-1, keepdims=True) + hc_eps
+    comb = comb / (comb.sum(axis=-2, keepdims=True) + hc_eps)
+    for _ in range(sinkhorn_iters - 1):
+        comb = comb / (comb.sum(axis=-1, keepdims=True) + hc_eps)
+        comb = comb / (comb.sum(axis=-2, keepdims=True) + hc_eps)
+    return pre, post, comb
+
+
 def mhc_mapping(
     streams: np.ndarray, fn: np.ndarray, base: np.ndarray, scale: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -382,26 +414,11 @@ def mhc_mapping(
     Returns `(post, comb, collapsed)`; `collapsed` is left unrounded so the
     test sees the kernel's single fp16 rounding against the exact value.
     """
-    hc = HC_MULT
     tokens = streams.shape[0]
     flat = streams.reshape(tokens, -1).astype(np.float64)
     flat = flat / np.sqrt((flat * flat).mean(-1, keepdims=True) + RMS_NORM_EPS)
     mix = flat @ fn.astype(np.float64).T
-    pre_w, post_w, comb_w = mix[:, :hc], mix[:, hc : 2 * hc], mix[:, 2 * hc :]
-    b = base.astype(np.float64)
-    pre_b, post_b, comb_b = b[:hc], b[hc : 2 * hc], b[2 * hc :]
-    pre_s, post_s, comb_s = scale.astype(np.float64)
-
-    pre = _sigmoid(pre_w * pre_s + pre_b) + HC_EPS
-    post = 2 * _sigmoid(post_w * post_s + post_b)
-    logits = comb_w.reshape(tokens, hc, hc) * comb_s + comb_b.reshape(hc, hc)
-    logits = logits - logits.max(axis=-1, keepdims=True)
-    comb = np.exp(logits)
-    comb = comb / comb.sum(axis=-1, keepdims=True) + HC_EPS
-    comb = comb / (comb.sum(axis=-2, keepdims=True) + HC_EPS)
-    for _ in range(SINKHORN_ITERS - 1):
-        comb = comb / (comb.sum(axis=-1, keepdims=True) + HC_EPS)
-        comb = comb / (comb.sum(axis=-2, keepdims=True) + HC_EPS)
+    pre, post, comb = mhc_gates(mix, base, scale)
 
     collapsed = (pre[..., None] * streams.astype(np.float64)).sum(axis=-2)
     return post, comb, collapsed
@@ -491,6 +508,106 @@ def mhc_write_back_case(tokens: int, seed: int) -> dict[str, np.ndarray]:
         # Half an fp16 subnormal step, plus one ulp of the rounded mixed term
         # (a flipped rounding there survives the final add unchanged).
         "out_atol": 6e-8 + 2.0**-10 * np.abs(mixed.astype(np.float64)),
+    }
+
+
+class MhcGatesCase(TypedDict):
+    """Inputs, scalars, and goldens of one `hyper_connection.gates` case."""
+
+    mix: np.ndarray
+    base: np.ndarray
+    scale: np.ndarray
+    hc_eps: float
+    sinkhorn_iters: int
+    pre_ref: np.ndarray
+    post_ref: np.ndarray
+    comb_ref: np.ndarray
+
+
+def mhc_gates_case(
+    tokens: int,
+    seed: int,
+    random_gates: bool,
+    hc_eps: float,
+    sinkhorn_iters: int,
+) -> MhcGatesCase:
+    """Inputs and goldens for the stock `hyper_connection.gates`.
+
+    `mix` is fp32 with the spread of an RMS-normalized projection onto `fn`
+    (about 4 per element), so the gates reach their saturated ranges.
+    """
+    rng = np.random.default_rng(seed)
+    hc = HC_MULT
+    width = (2 + hc) * hc
+    mix = (4.0 * rng.standard_normal((tokens, width))).astype(np.float32)
+    if random_gates:
+        base = (2.0 * rng.standard_normal(width)).astype(np.float32)
+        scale = np.ones(3, dtype=np.float32)
+    else:
+        base = CHECKPOINT_HC_BASE.copy()
+        scale = CHECKPOINT_HC_SCALE.copy()
+    pre, post, comb = mhc_gates(mix, base, scale, hc_eps, sinkhorn_iters)
+    return {
+        "mix": mix,
+        "base": base,
+        "scale": scale,
+        "hc_eps": hc_eps,
+        "sinkhorn_iters": sinkhorn_iters,
+        "pre_ref": pre,
+        "post_ref": post,
+        "comb_ref": comb.reshape(tokens, hc * hc),
+    }
+
+
+def mhc_post(
+    streams: np.ndarray, y: np.ndarray, post: np.ndarray, comb: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """The stock `hyper_connection.mhc.post`:
+    `post * y + comb^T @ streams` in float64,
+    rounded once to the dtype of the streams.
+
+    Returns the result and, per element,
+    the magnitude of the terms the fp32 sum of the kernel adds.
+    """
+    placed = post.astype(np.float64)[..., None] * y.astype(np.float64)[:, None]
+    comb64 = np.swapaxes(comb.astype(np.float64), -1, -2)
+    streams64 = streams.astype(np.float64)
+    mixed = np.matmul(comb64, streams64)
+    terms = np.abs(placed) + np.matmul(np.abs(comb64), np.abs(streams64))
+    return (placed + mixed).astype(streams.dtype), terms
+
+
+def mhc_post_atol(out: np.ndarray, terms: np.ndarray) -> np.ndarray:
+    """The per-element tolerance of `hyper_connection.mhc.post`,
+    from the two results of `mhc_post`."""
+    # One fp16 step at the golden, for a rounding the fp32 sum flips,
+    # plus the fp32 rounding of its five terms (2^-24 each, with room).
+    return np.spacing(np.abs(out)).astype(np.float64) + 2.0**-21 * terms
+
+
+class MhcPostCase(TypedDict):
+    """Inputs and goldens of one `hyper_connection.mhc.post` case."""
+
+    streams: np.ndarray
+    y: np.ndarray
+    post: np.ndarray
+    comb: np.ndarray
+    out_ref: np.ndarray
+    out_atol: np.ndarray
+
+
+def mhc_post_case(tokens: int, seed: int) -> MhcPostCase:
+    """Inputs and goldens for the stock `hyper_connection.mhc.post`,
+    on the inputs of the write-back."""
+    c = mhc_write_back_case(tokens, seed)
+    out, terms = mhc_post(c["streams"], c["y"], c["post"], c["comb"])
+    return {
+        "streams": c["streams"],
+        "y": c["y"],
+        "post": c["post"],
+        "comb": c["comb"],
+        "out_ref": out,
+        "out_atol": mhc_post_atol(out, terms),
     }
 
 
@@ -1323,6 +1440,38 @@ def mhc_mapping_named(name: str) -> dict[str, np.ndarray]:
 def mhc_write_back_named(name: str) -> dict[str, np.ndarray]:
     tokens, seed, _ = MHC_CASES[name]
     return mhc_write_back_case(tokens, seed + 1000)
+
+
+# The stock `hyper_connection.gates` (tokens, seed, random gates, `hc_eps`,
+# Sinkhorn iterations).
+# `T4100` gives the first NSPs 257 tokens, so a second tile of one token.
+# `T64_eps` moves `hc_eps` off the model's value,
+# which arrives as a runtime scalar,
+# and `T64_iters1` stops after the first row and column normalization.
+# Its checkpoint gates give a `comb` close to the identity,
+# where one pass and twenty agree within the tolerance.
+# `T64_eps_iters1` has random gates, where they differ,
+# so the graph test sees whether `hc_sinkhorn_iters` reaches the kernel.
+MHC_GATES_CASES = {
+    "T1": (1, 211, False, HC_EPS, SINKHORN_ITERS),
+    "T17": (17, 212, False, HC_EPS, SINKHORN_ITERS),
+    "T64": (64, 213, False, HC_EPS, SINKHORN_ITERS),
+    "T1031": (1031, 214, False, HC_EPS, SINKHORN_ITERS),
+    "T4100": (4100, 218, False, HC_EPS, SINKHORN_ITERS),
+    "T64_random_gates": (64, 215, True, HC_EPS, SINKHORN_ITERS),
+    "T64_eps": (64, 216, False, 1e-3, SINKHORN_ITERS),
+    "T64_iters1": (64, 217, False, HC_EPS, 1),
+    "T64_eps_iters1": (64, 219, True, 1e-3, 1),
+}
+
+
+def mhc_gates_named(name: str) -> MhcGatesCase:
+    return mhc_gates_case(*MHC_GATES_CASES[name])
+
+
+def mhc_post_named(name: str) -> MhcPostCase:
+    tokens, seed, _ = MHC_CASES[name]
+    return mhc_post_case(tokens, seed + 1000)
 
 
 # `attention.glm53.kda.chunk`: (sequence lengths, pool rows, pool rows total, seed,

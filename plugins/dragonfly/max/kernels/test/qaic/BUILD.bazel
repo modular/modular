@@ -272,6 +272,7 @@ _GLM53_GOLDEN_CONSUMERS = [
     "test_glm53_kda_recurrence.mojo",
     "test_glm53_indexer.mojo",
     "test_glm53_sparse_layer.mojo",
+    "test_glm53_mhc_gates.mojo",
     "test_glm53_mhc_mapping.mojo",
     "test_glm53_mhc_write_back.mojo",
     "test_glm53_mla.mojo",

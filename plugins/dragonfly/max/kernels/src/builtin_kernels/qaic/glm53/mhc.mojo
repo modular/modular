@@ -56,6 +56,16 @@ The streams may also be fp32, for a residual that outgrows fp16
 round each product to fp32 (on aic200 the products and sums stay in qf32 and
 each dot rounds to fp32 once), `collapsed` is fp32, and the write-back takes an
 fp16 `y` and only the single-rounding sum, left in fp32.
+
+The stock `glm5_next` model emits `hyper_connection.gates`
+and `hyper_connection.mhc.post` around each layer,
+and both register here too.
+`gates` is the mapping's `pre`, `post`, and `comb`
+from a `mix` the caller projected, with `hc_eps` a runtime scalar.
+`mhc.post` is the write-back with `single_rounding`.
+Both take 4 streams, and `mhc.post` fp16 streams
+whose width is a positive multiple of 64.
+`gates` moves each tile of `mix` in, maps it, and moves the result out.
 """
 
 import extensibility
@@ -377,13 +387,12 @@ def _map_gates[
 
 
 @inline(.always)
-def _map_pre[
-    hc_eps: Float32
-](
+def _map_pre(
     gates: Pointer[Float32, MutUnsafeAnyOrigin],
     base: Pointer[Float32, MutUnsafeAnyOrigin],
     scale: Pointer[Float32, MutUnsafeAnyOrigin],
     pre: Pointer[Float32, MutUnsafeAnyOrigin],
+    hc_eps: Float32,
 ):
     """`pre` from one token's `mix`."""
     var pre_scale = scale.unsafe_load(0)
@@ -401,14 +410,14 @@ def _map_pre[
 
 @inline(.always)
 def _map_post_comb[
-    sinkhorn_iters: Int,
-    hc_eps: Float32,
+    sinkhorn_iters: Int
 ](
     gates: Pointer[Float32, MutUnsafeAnyOrigin],
     base: Pointer[Float32, MutUnsafeAnyOrigin],
     scale: Pointer[Float32, MutUnsafeAnyOrigin],
     post: Pointer[Float32, MutUnsafeAnyOrigin],
     comb: Pointer[Float32, MutUnsafeAnyOrigin],
+    hc_eps: Float32,
 ):
     """`post` and `comb` from one token's `mix`."""
     var post_scale = scale.unsafe_load(1)
@@ -495,8 +504,8 @@ def _map_epilogue[
     """Turns one token's `slices` rows of partial sums into `pre`, `post` and
     `comb`. The token's `mix` overwrites its first partials row."""
     _map_gates[rms_norm_eps](partials, slices, flat_len)
-    _map_pre[hc_eps](partials, base, scale, pre)
-    _map_post_comb[sinkhorn_iters, hc_eps](partials, base, scale, post, comb)
+    _map_pre(partials, base, scale, pre, hc_eps)
+    _map_post_comb[sinkhorn_iters](partials, base, scale, post, comb, hc_eps)
 
 
 @__llvm_metadata(`llvm.hexagon_hvx`)
@@ -1407,7 +1416,7 @@ def mhc_mapping_decode_body[
         _ = DMAOps.wait(scale_h)
         comptime if defer_post_comb:
             _map_gates[rms_norm_eps](partials_v, SLICES, flat_len)
-            _map_pre[hc_eps](partials_v, base_v, scale_v, pre_v)
+            _map_pre(partials_v, base_v, scale_v, pre_v, hc_eps)
         else:
             _map_epilogue[sinkhorn_iters, hc_eps, rms_norm_eps](
                 partials_v,
@@ -2538,12 +2547,13 @@ def _map_post_comb_words[
     sinkhorn_iters: Int, hc_eps: Float32
 ](words: Pointer[Float32, MutUnsafeAnyOrigin]):
     """`_map_post_comb` from lines 0 to 2 of `words` into lines 3 and 4."""
-    _map_post_comb[sinkhorn_iters, hc_eps](
+    _map_post_comb[sinkhorn_iters](
         words,
         words.unsafe_offset(_LINE_WORDS),
         words.unsafe_offset(2 * _LINE_WORDS),
         words.unsafe_offset(3 * _LINE_WORDS),
         words.unsafe_offset(4 * _LINE_WORDS),
+        hc_eps,
     )
 
 
@@ -2794,6 +2804,206 @@ def mhc_write_back_f32[
         output,
         tokens,
         hidden,
+    )
+
+
+# ===----------------------------------------------------------------------=== #
+# Gates.
+# ===----------------------------------------------------------------------=== #
+
+comptime _GATES_TILE_TOKENS: Int = 256
+"""Tokens of `mix` an NSP holds in VTCM at once."""
+
+
+@inline(.never)
+def mhc_gates_body[
+    num_cores: Int, sinkhorn_iters: Int
+](
+    mix: Pointer[Float32, MutUnsafeAnyOrigin],
+    base: Pointer[Float32, MutUnsafeAnyOrigin],
+    scale: Pointer[Float32, MutUnsafeAnyOrigin],
+    pre: Pointer[Float32, MutUnsafeAnyOrigin],
+    post: Pointer[Float32, MutUnsafeAnyOrigin],
+    comb: Pointer[Float32, MutUnsafeAnyOrigin],
+    tokens: Int,
+    hc_eps: Float32,
+):
+    """Computes `pre`, `post`, and `comb` for one NSP's run of tokens
+    from the `mix` of each token,
+    with the `_map_pre` and `_map_post_comb` of the mapping.
+    Tokens within a tile are dealt to the compute threads in contiguous runs.
+    """
+    var core = npu_core_idx()
+    var tid = UInt32(npu_thread_idx())
+    var is_compute = Int(tid) < NUM_COMPUTE_THREADS
+
+    var token_range = split_range(core, tokens, num_cores)
+    if token_range[1] <= token_range[0]:
+        return
+
+    var vtcm = VTCMAllocator()
+    var base_v = vtcm.alloc[Float32](MIX_WIDTH)
+    var scale_v = vtcm.alloc[Float32](3)
+    comptime per_token = (
+        MIX_WIDTH + 2 * HC_MULT + HC_MULT * HC_MULT
+    ) * _F32_BYTES
+    # Leaves room to align the four buffers below.
+    # A token takes 192 bytes and VTCM has at least 8 MiB, so `tile` is never 0.
+    var budget = vtcm.remaining() - 4 * HVX_VECTOR_SIZE
+    var tile = min(_GATES_TILE_TOKENS, budget // per_token)
+    var mix_v = vtcm.alloc[Float32](tile * MIX_WIDTH)
+    var pre_v = vtcm.alloc[Float32](tile * HC_MULT)
+    var post_v = vtcm.alloc[Float32](tile * HC_MULT)
+    var comb_v = vtcm.alloc[Float32](tile * HC_MULT * HC_MULT)
+
+    if tid == DMA_THREAD:
+        var base_handle = DMAOps.submit_linear_copy(
+            tid,
+            base.unsafe_bitcast[UInt8](),
+            MIX_WIDTH * _F32_BYTES,
+            base_v.unsafe_bitcast[UInt8](),
+            0,
+        )
+        var scale_handle = DMAOps.submit_linear_copy(
+            tid,
+            scale.unsafe_bitcast[UInt8](),
+            3 * _F32_BYTES,
+            scale_v.unsafe_bitcast[UInt8](),
+            0,
+        )
+        _ = DMAOps.wait(base_handle)
+        _ = DMAOps.wait(scale_handle)
+
+    var t0 = token_range[0]
+    while t0 < token_range[1]:
+        var n = min(tile, token_range[1] - t0)
+        # SAFETY: Rows `[t0, t0 + n)` lie in the range of this core
+        # in the packed `mix`, and `n <= tile` rows fit in `mix_v`.
+        if tid == DMA_THREAD:
+            _ = DMAOps.wait(
+                DMAOps.submit_linear_copy(
+                    tid,
+                    mix.unsafe_offset(t0 * MIX_WIDTH).unsafe_bitcast[UInt8](),
+                    n * MIX_WIDTH * _F32_BYTES,
+                    mix_v.unsafe_bitcast[UInt8](),
+                    0,
+                )
+            )
+        sync_threads(tid)
+
+        if is_compute:
+            var my_tokens = split_range(Int(tid), n, NUM_COMPUTE_THREADS)
+            # SAFETY: The thread ranges split `[0, n)`, with `n <= tile`,
+            # so every row offset stays inside the scratch buffers.
+            for t in range(my_tokens[0], my_tokens[1]):
+                var gates = mix_v.unsafe_offset(t * MIX_WIDTH)
+                _map_pre(
+                    gates,
+                    base_v,
+                    scale_v,
+                    pre_v.unsafe_offset(t * HC_MULT),
+                    hc_eps,
+                )
+                _map_post_comb[sinkhorn_iters](
+                    gates,
+                    base_v,
+                    scale_v,
+                    post_v.unsafe_offset(t * HC_MULT),
+                    comb_v.unsafe_offset(t * HC_MULT * HC_MULT),
+                    hc_eps,
+                )
+        sync_threads(tid)
+
+        # SAFETY: Rows `[t0, t0 + n)` lie in the range of this core
+        # in the packed outputs.
+        # The barrier above makes the scratch rows ready.
+        # No thread writes them again before the next tile's input barrier,
+        # which the DMA thread reaches only after these copies finish.
+        if tid == DMA_THREAD:
+            var pre_handle = DMAOps.submit_linear_copy(
+                tid,
+                pre_v.unsafe_bitcast[UInt8](),
+                n * HC_MULT * _F32_BYTES,
+                pre.unsafe_offset(t0 * HC_MULT).unsafe_bitcast[UInt8](),
+                0,
+            )
+            var post_handle = DMAOps.submit_linear_copy(
+                tid,
+                post_v.unsafe_bitcast[UInt8](),
+                n * HC_MULT * _F32_BYTES,
+                post.unsafe_offset(t0 * HC_MULT).unsafe_bitcast[UInt8](),
+                0,
+            )
+            var comb_handle = DMAOps.submit_linear_copy(
+                tid,
+                comb_v.unsafe_bitcast[UInt8](),
+                n * HC_MULT * HC_MULT * _F32_BYTES,
+                comb.unsafe_offset(t0 * HC_MULT * HC_MULT).unsafe_bitcast[
+                    UInt8
+                ](),
+                0,
+            )
+            _ = DMAOps.wait(pre_handle)
+            _ = DMAOps.wait(post_handle)
+            _ = DMAOps.wait(comb_handle)
+        t0 += n
+
+
+def mhc_gates_kernel[
+    num_cores: Int, sinkhorn_iters: Int
+](
+    mix: Pointer[Float32, MutUnsafeAnyOrigin],
+    base: Pointer[Float32, MutUnsafeAnyOrigin],
+    scale: Pointer[Float32, MutUnsafeAnyOrigin],
+    pre: Pointer[Float32, MutUnsafeAnyOrigin],
+    post: Pointer[Float32, MutUnsafeAnyOrigin],
+    comb: Pointer[Float32, MutUnsafeAnyOrigin],
+    tokens: Int,
+    hc_eps: Float32,
+):
+    """Launches `mhc_gates_body`."""
+    mhc_gates_body[num_cores, sinkhorn_iters](
+        mix, base, scale, pre, post, comb, tokens, hc_eps
+    )
+
+
+def mhc_gates[
+    num_cores: Int = DRAGONFLY_NUM_CORES, sinkhorn_iters: Int = 20
+](
+    mix: Pointer[Float32, MutUnsafeAnyOrigin],
+    base: Pointer[Float32, MutUnsafeAnyOrigin],
+    scale: Pointer[Float32, MutUnsafeAnyOrigin],
+    pre: Pointer[Float32, MutUnsafeAnyOrigin],
+    post: Pointer[Float32, MutUnsafeAnyOrigin],
+    comb: Pointer[Float32, MutUnsafeAnyOrigin],
+    tokens: Int,
+    hc_eps: Float32,
+    ctx: DeviceContext,
+) raises:
+    """Launches `mhc_gates_kernel` over `num_cores` NSPs.
+
+    Each pointer covers a packed fp32 device buffer:
+    `mix [tokens, MIX_WIDTH]`, `base [MIX_WIDTH]` and `scale [3]` in,
+    `pre [tokens, 4]`, `post [tokens, 4]` and `comb [tokens, 16]` out.
+    """
+    comptime assert sinkhorn_iters >= 1, "sinkhorn_iters must be >= 1"
+    # A launch needs one backed buffer,
+    # so a step with no tokens returns before it, as the GPU op does.
+    if tokens == 0:
+        return
+    comptime func = mhc_gates_kernel[num_cores, sinkhorn_iters]
+    var compiled = ctx.compile_function[func]()
+    ctx.enqueue_function(
+        NPUExecutionConfiguration(num_cores=num_cores),
+        compiled,
+        mix,
+        base,
+        scale,
+        pre,
+        post,
+        comb,
+        tokens,
+        hc_eps,
     )
 
 
@@ -3188,11 +3398,14 @@ struct Glm53MhcWriteBack:
     without it each term is rounded as `glm5_next` evaluates it.
 
     fp32 streams take an fp16 `y` and need `single_rounding`.
+    With `skip_empty`, a step with no tokens returns before the launch.
     """
 
     @staticmethod
     def execute[
-        single_rounding: Bool = False
+        single_rounding: Bool = False,
+        op_name: StaticString = "hyper_connection.glm53.mhc.write_back",
+        skip_empty: Bool = False,
     ](
         output: Some[Output & Tensor],
         streams: Some[Input & Tensor],
@@ -3226,31 +3439,24 @@ struct Glm53MhcWriteBack:
         comptime assert type_of(comb).rank == 3
         comptime if not ctx.target.is_accelerator():
             raise Error(
-                "hyper_connection.glm53.mhc.write_back: unsupported target ",
+                op_name,
+                ": unsupported target ",
                 ctx.target.device_kind_label(),
             )
         var tokens = Int(streams.shape()[0].value())
         var hidden = Int(streams.shape()[2].value())
         if Int(streams.shape()[1].value()) != HC_MULT:
-            raise Error(
-                "hyper_connection.glm53.mhc.write_back: streams must be [T, 4,"
-                " hidden]"
-            )
+            raise Error(op_name, ": streams must be [T, 4, hidden]")
         comptime for i in range(3):
             if Int(output.shape()[i].value()) != Int(
                 streams.shape()[i].value()
             ):
-                raise Error(
-                    "hyper_connection.glm53.mhc.write_back: output must match"
-                    " streams"
-                )
+                raise Error(op_name, ": output must match streams")
         if (
             Int(y.shape()[0].value()) != tokens
             or Int(y.shape()[1].value()) != hidden
         ):
-            raise Error(
-                "hyper_connection.glm53.mhc.write_back: y must be [T, hidden]"
-            )
+            raise Error(op_name, ": y must be [T, hidden]")
         if (
             Int(post.shape()[0].value()) != tokens
             or Int(post.shape()[1].value()) != HC_MULT
@@ -3258,10 +3464,12 @@ struct Glm53MhcWriteBack:
             or Int(comb.shape()[1].value()) != HC_MULT
             or Int(comb.shape()[2].value()) != HC_MULT
         ):
-            raise Error(
-                "hyper_connection.glm53.mhc.write_back: post must be [T, 4],"
-                " comb [T, 4, 4]"
-            )
+            raise Error(op_name, ": post must be [T, 4], comb [T, 4, 4]")
+        # A launch needs one backed buffer,
+        # so a step with no tokens returns before it, as the GPU op does.
+        comptime if skip_empty:
+            if tokens == 0:
+                return
         comptime if dtype == .float32:
             mhc_write_back_f32(
                 _tensor_ptr[.float32, 3](streams),
@@ -3314,3 +3522,130 @@ struct Glm53MhcWriteBack:
                 hidden,
                 ctx,
             )
+
+
+@extensibility.register("hyper_connection.gates", DRAGONFLY)
+struct MhcGates:
+    """The stock `hyper_connection.gates` op:
+    `pre`, `post`, and `comb` of one mHC site from its projection.
+
+    Outputs `pre [tokens, 4]`, `post [tokens, 4]`,
+    and `comb [tokens, 16]` (row-major),
+    inputs `hc_proj [tokens, 24]` (the RMS-scaled `mix`),
+    `base [24]`, and `scale [3]`, all fp32, and the runtime scalar `hc_eps`.
+    The operands are those of the GPU op.
+    """
+
+    @staticmethod
+    def execute[
+        hc_mult: Int,
+        hc_sinkhorn_iters: Int,
+    ](
+        pre: Some[Output & Tensor],
+        post: Some[Output & Tensor],
+        comb: Some[Output & Tensor],
+        hc_proj: Some[Input & Tensor],
+        pre_post_comb_b: Some[Input & Tensor],
+        pre_post_comb_scale: Some[Input & Tensor],
+        hc_eps: Float32,
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert (
+            hc_mult == HC_MULT
+        ), "hyper_connection.gates on QAIC: only hc_mult 4 is compiled"
+        comptime assert (
+            hc_sinkhorn_iters >= 1
+        ), "hyper_connection.gates on QAIC: hc_sinkhorn_iters must be >= 1"
+        comptime assert conforms_to(type_of(pre), TileTensorable)
+        comptime assert conforms_to(type_of(post), TileTensorable)
+        comptime assert conforms_to(type_of(comb), TileTensorable)
+        comptime assert conforms_to(type_of(hc_proj), TileTensorable)
+        comptime assert conforms_to(type_of(pre_post_comb_b), TileTensorable)
+        comptime assert conforms_to(
+            type_of(pre_post_comb_scale), TileTensorable
+        )
+        comptime assert type_of(pre).dtype == .float32
+        comptime assert type_of(post).dtype == .float32
+        comptime assert type_of(comb).dtype == .float32
+        comptime assert type_of(hc_proj).dtype == .float32
+        comptime assert type_of(pre_post_comb_b).dtype == .float32
+        comptime assert type_of(pre_post_comb_scale).dtype == .float32
+        comptime if not ctx.target.is_accelerator():
+            raise Error(
+                "hyper_connection.gates: unsupported target ",
+                ctx.target.device_kind_label(),
+            )
+        var tokens = Int(hc_proj.shape()[0].value())
+        if (
+            Int(hc_proj.shape()[1].value()) != MIX_WIDTH
+            or Int(pre_post_comb_b.shape()[0].value()) != MIX_WIDTH
+            or Int(pre_post_comb_scale.shape()[0].value()) != 3
+        ):
+            raise Error(
+                "hyper_connection.gates: hc_proj must be [T, 24], bias [24],"
+                " scale [3]"
+            )
+        if (
+            Int(pre.shape()[0].value()) != tokens
+            or Int(pre.shape()[1].value()) != HC_MULT
+            or Int(post.shape()[0].value()) != tokens
+            or Int(post.shape()[1].value()) != HC_MULT
+            or Int(comb.shape()[0].value()) != tokens
+            or Int(comb.shape()[1].value()) != HC_MULT * HC_MULT
+        ):
+            raise Error(
+                "hyper_connection.gates: outputs must be pre [T, 4], post [T,"
+                " 4], comb [T, 16]"
+            )
+        mhc_gates[sinkhorn_iters=hc_sinkhorn_iters](
+            _tensor_ptr[.float32, 2](hc_proj),
+            _tensor_ptr[.float32, 1](pre_post_comb_b),
+            _tensor_ptr[.float32, 1](pre_post_comb_scale),
+            _tensor_ptr[.float32, 2](pre),
+            _tensor_ptr[.float32, 2](post),
+            _tensor_ptr[.float32, 2](comb),
+            tokens,
+            hc_eps,
+            ctx,
+        )
+
+
+@extensibility.register("hyper_connection.mhc.post", DRAGONFLY)
+struct MhcPost:
+    """The stock `hyper_connection.mhc.post` op,
+    on the write-back with `single_rounding`.
+
+    The operands are those of the GPU op:
+    `streams [tokens, 4, hidden]` and `y [tokens, hidden]` fp16,
+    `post [tokens, 4]` and `comb [tokens, 4, 4]` fp32,
+    and the output like `streams`,
+    the fp32 `post * y + comb^T @ streams` rounded once.
+    """
+
+    @staticmethod
+    def execute[
+        hc_mult: Int,
+        hidden_size: Int,
+    ](
+        output: Some[Output & Tensor],
+        streams: Some[Input & Tensor],
+        y: Some[Input & Tensor],
+        post: Some[Input & Tensor],
+        comb: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert (
+            hc_mult == HC_MULT
+        ), "hyper_connection.mhc.post on QAIC: only hc_mult 4 is compiled"
+        comptime assert hidden_size > 0 and hidden_size % _LANES == 0, (
+            "hyper_connection.mhc.post on QAIC: hidden_size must be a"
+            " positive multiple of 64"
+        )
+        comptime assert (
+            type_of(output).dtype == .float16
+        ), "hyper_connection.mhc.post on QAIC: only fp16 streams are compiled"
+        Glm53MhcWriteBack.execute[
+            single_rounding=True,
+            op_name="hyper_connection.mhc.post",
+            skip_empty=True,
+        ](output, streams, y, post, comb, ctx)
