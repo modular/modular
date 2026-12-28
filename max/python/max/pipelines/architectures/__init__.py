@@ -348,7 +348,6 @@ def register_all_models() -> None:
             "Lfm3OmniForConditionalGeneration", ".lfm3_omni", "lfm3_omni_arch"
         ),
         _LazyArch("Lfm3VlForConditionalGeneration", ".lfm3_vl", "lfm3_vl_arch"),
-        _LazyArch("LlamaForCausalLM", ".llama3", "llama_arch"),
         _LazyArch(
             "LlamaForCausalLM_ModuleV3",
             ".llama3_modulev3",

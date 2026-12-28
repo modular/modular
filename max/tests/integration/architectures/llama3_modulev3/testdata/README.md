@@ -32,17 +32,17 @@ The llama3 test targets are:
 
 ```bash
 # GPU kernel tests (fp4 attention/linear, rms norm)
-./bazelw test //max/tests/integration/architectures/llama3:tests_gpu
+./bazelw test //max/tests/integration/architectures/llama3_modulev3:tests_gpu
 
-# Data-parallel graph test (runs on CPU)
-./bazelw test //max/tests/integration/architectures/llama3:test_data_parallel_graph
+# Data-parallel tail-trace test (runs on CPU)
+./bazelw test //max/tests/integration/architectures/llama3_modulev3:test_dp_tail_trace
 ```
 
 `tests_gpu` requires a GPU. On a machine without one, use the remote execution
 configs instead, for example:
 
 ```bash
-./bazelw test --config=remote-b200 //max/tests/integration/architectures/llama3:tests_gpu
+./bazelw test --config=remote-b200 //max/tests/integration/architectures/llama3_modulev3:tests_gpu
 ```
 
 ## Tokenizer data

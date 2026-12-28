@@ -723,7 +723,7 @@ modular_py_test(
         "//max/tests/integration/architectures/gemma4_modulev3/testdata",
         "//max/tests/integration/architectures/glm5_1/testdata",
         "//max/tests/integration/architectures/gpt-oss:config",
-        "//max/tests/integration/architectures/llama3/testdata",
+        "//max/tests/integration/architectures/llama3_modulev3/testdata",
         "//max/tests/integration/architectures/qwen3/testdata",
     ],
     deps = [
@@ -737,7 +737,7 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/gemma_common",
         "//max/python/max/pipelines/architectures/glm5_1_modulev3",
         "//max/python/max/pipelines/architectures/gpt_oss_modulev3",
-        "//max/python/max/pipelines/architectures/llama3",
+        "//max/python/max/pipelines/architectures/llama3_modulev3",
         "//max/python/max/pipelines/architectures/qwen3_common",
         "//max/python/max/pipelines/kv_cache",
         "//max/python/max/pipelines/lib",

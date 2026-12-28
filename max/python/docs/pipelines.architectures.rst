@@ -44,7 +44,6 @@ family.
    pipelines.architectures.lfm3_audio
    pipelines.architectures.lfm3_omni
    pipelines.architectures.lfm3_vl
-   pipelines.architectures.llama3
    pipelines.architectures.mamba
    pipelines.architectures.minimax_m2
    pipelines.architectures.minimax_music3
@@ -87,7 +86,6 @@ Text generation
    ~max.pipelines.architectures.lfm3_audio
    ~max.pipelines.architectures.lfm3_omni
    ~max.pipelines.architectures.lfm3_vl
-   ~max.pipelines.architectures.llama3
    ~max.pipelines.architectures.mamba
    ~max.pipelines.architectures.minimax_m2
    ~max.pipelines.architectures.mtp_glm5_next

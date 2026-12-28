@@ -527,7 +527,7 @@ def test_watermarked_block_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
         },
     )
     monkeypatch.setattr(spec_adapters, "_target_adapter", lambda _: adapter)
-    arch = "LlamaForCausalLM"
+    arch = "LlamaForCausalLM_ModuleV3"
     assert spec_adapters.watermark(arch, "eagle") is None
     watermark = spec_adapters.watermark(arch, "dspark")
     assert watermark is profile

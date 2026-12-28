@@ -136,7 +136,9 @@ from max.pipelines import lib as pipelines_lib
 from max.pipelines.architectures.gemma4_modulev3.arch import (
     gemma4_modulev3_arch,
 )
-from max.pipelines.architectures.llama3.arch import llama_arch
+from max.pipelines.architectures.llama3_modulev3.arch import (
+    llama_modulev3_arch,
+)
 from max.pipelines.context import SamplingParamsGenerationConfigDefaults
 from max.pipelines.lib import (
     GraphRole,
@@ -1164,19 +1166,6 @@ def test_checkpoint_tokenizer_files_are_referenced_at_the_cached_commit(
             ("gemma4", "nonthinking"),
         ),
         (
-            llama_arch,
-            "meta-llama/Llama-3.1-8B-Instruct",
-            ("llama3", "standard"),
-        ),
-        (llama_arch, "meta-llama/Llama-3.2-1B-Instruct", ("llama3", "lite")),
-        (llama_arch, "deepseek-ai/DeepSeek-R1-Distill-Llama-8B", None),
-        (
-            llama_arch,
-            "myorg/Llama-3.1-8B-Instruct-v3.2",
-            ("llama3", "standard"),
-        ),
-        (llama_arch, "mlabonne/Meta-Llama-3-120B-Instruct", None),
-        (
             gemma4_modulev3_arch,
             "/hub/models--google--gemma-4-31B-it/snapshots/0e2b4e4b",
             ("gemma4", "thinking"),
@@ -1434,18 +1423,26 @@ def test_prefix_caching_follows_the_checkpoint_architecture() -> None:
     adds for recurrent targets, is read from the checkpoint's architecture
     instead and so stays on."""
     assert serves_prefix_caching(None)
-    assert serves_prefix_caching(replace(llama_arch, required_arguments={}))
     assert serves_prefix_caching(
-        replace(llama_arch, required_arguments={"enable_prefix_caching": True})
+        replace(llama_modulev3_arch, required_arguments={})
+    )
+    assert serves_prefix_caching(
+        replace(
+            llama_modulev3_arch,
+            required_arguments={"enable_prefix_caching": True},
+        )
     )
     assert not serves_prefix_caching(
-        replace(llama_arch, required_arguments={"enable_prefix_caching": False})
+        replace(
+            llama_modulev3_arch,
+            required_arguments={"enable_prefix_caching": False},
+        )
     )
     # An architecture whose window caches only the artifact's engine
     # rebuilds on a hit serves prefix caching there alone.
     assert serves_prefix_caching(
         replace(
-            llama_arch,
+            llama_modulev3_arch,
             required_arguments={"enable_prefix_caching": False},
             prefix_caching_in_artifacts=True,
         )
@@ -1575,7 +1572,7 @@ def test_any_paged_stage_rounds_the_prefill_chunk(
     monkeypatch: pytest.MonkeyPatch, paged_stage: int | None
 ) -> None:
     """The engine config learns the flag from every build's architecture."""
-    paged = replace(llama_arch, prefill_chunks_start_on_pages=True)
+    paged = replace(llama_modulev3_arch, prefill_chunks_start_on_pages=True)
     config = SimpleNamespace(
         model=SimpleNamespace(
             huggingface_model_repo=None, prefill_context_parallel=False
@@ -1583,7 +1580,7 @@ def test_any_paged_stage_rounds_the_prefill_chunk(
     )
     builds: Any = [
         SimpleNamespace(
-            arch=paged if stage == paged_stage else llama_arch,
+            arch=paged if stage == paged_stage else llama_modulev3_arch,
             checkpoint_arch=None,
             config=config,
             memory_plan=_PLAN,

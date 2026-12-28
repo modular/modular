@@ -43,7 +43,9 @@ from max.pipelines.architectures.glm5_1_modulev3.model_config import (
 from max.pipelines.architectures.gpt_oss_modulev3.model_config import (
     GptOssConfig,
 )
-from max.pipelines.architectures.llama3.model_config import Llama3Config
+from max.pipelines.architectures.llama3_modulev3.model_config import (
+    Llama3Config,
+)
 from max.pipelines.architectures.qwen3_common.model_config import Qwen3Config
 from max.pipelines.kv_cache import JengaKVCacheManager
 from max.pipelines.kv_cache.paged_kv_cache.jenga_block_pool import (
@@ -101,7 +103,14 @@ CASES = [
     ),
     (Glm5_1Config.construct_kv_params, "glm5_1", False, 589_824, 46225, {}),
     (GptOssConfig.construct_kv_params, "gpt-oss", False, 3_145_728, 8667, {}),
-    (Llama3Config.construct_kv_params, "llama3", False, 8192, 3_328_245, {}),
+    (
+        Llama3Config.construct_kv_params,
+        "llama3_modulev3",
+        False,
+        8192,
+        3_328_245,
+        {},
+    ),
     (Qwen3Config.construct_kv_params, "qwen3", False, 14_680_064, 1857, {}),
 ]
 

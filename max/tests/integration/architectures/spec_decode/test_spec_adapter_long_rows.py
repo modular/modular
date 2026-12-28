@@ -55,7 +55,7 @@ def test_a_recurrent_target_commits_long_rows(
 @pytest.mark.parametrize(
     ("target_arch", "method"),
     [
-        ("LlamaForCausalLM", "eagle"),
+        ("LlamaForCausalLM_ModuleV3", "eagle"),
         ("HYV4ForCausalLM", "mtp"),
         ("HYV4FlashForConditionalGeneration_ModuleV3", "dfly"),
     ],

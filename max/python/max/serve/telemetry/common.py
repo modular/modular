@@ -447,7 +447,8 @@ def configure_logging(
 
     def LogFilter(record: logging.LogRecord) -> bool:
         # Check if the logger name starts with any of the allowed component prefixes
-        # This handles hierarchical logger names like "max.pipelines.architectures.llama3"
+        # This handles hierarchical logger names like
+        # "max.pipelines.architectures.llama3_modulev3"
         return any(
             record.name == component or record.name.startswith(component + ".")
             for component in components_to_log

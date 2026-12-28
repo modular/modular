@@ -102,13 +102,9 @@ from max.pipelines.architectures.lfm2_vl.model_config import (
 from max.pipelines.architectures.lfm2_vl.network import Lfm2VlDecoder
 from max.pipelines.architectures.lfm2_vl.vision.tower import Lfm2VlVision
 from max.pipelines.architectures.lfm3.model_config import Lfm3Config
-from max.pipelines.architectures.llama3.batch_processor import (
+from max.pipelines.architectures.llama3_common import (
     Llama3BatchProcessor,
 )
-from max.pipelines.architectures.llama3.distributed_llama import (
-    DistributedLlama3,
-)
-from max.pipelines.architectures.llama3.llama3 import Llama3
 from max.pipelines.architectures.mimo_v2_modulev3.mimo_v2 import MiMoV2Decoder
 from max.pipelines.architectures.muse_glimmer.model_config import (
     MuseGlimmerVisionConfig,
@@ -263,16 +259,17 @@ def _ep_config(*, eplb: bool = False, count: bool = False) -> EPConfig:
     )
 
 
-def _llama3(
-    devices: list[DeviceRef], *, hidden: bool = False
-) -> tuple[_InputTree, _InputTypes]:
-    config = _fake(devices=devices, dtype=DType.bfloat16, hidden_size=_HIDDEN)
-    model = _model(Llama3, config=config)
-    kv_params = _kv_params(devices)
-    return (
-        Llama3.input_tree(model, kv_params, needs_hidden_state_input=hidden),
-        Llama3.input_types(model, kv_params, needs_hidden_state_input=hidden),
+def _llama3_modulev3() -> tuple[_InputTree, _InputTypes]:
+    """Llama 3's ModuleV3 decoder, registered by role.
+
+    Its graph takes the ModuleV3 batch order (tokens, return_n_logits, row
+    offsets) before the KV leaves.
+    """
+    devices = _gpus(1)
+    types = modulev3_ragged_kv_symbolic_input_tree(
+        kv_params=_kv_params(devices), device_refs=devices
     )
+    return types, tuple(tree.leaves(types))
 
 
 def _registered_decoder() -> tuple[_InputTree, _InputTypes]:
@@ -499,16 +496,6 @@ def _glm5_next(devices: list[DeviceRef]) -> tuple[_InputTree, _InputTypes]:
         ep=EPBatchManager(_ep_config()).input_tree(),
     )
     return types, tuple(tree.leaves(types))
-
-
-def _distributed_llama3() -> tuple[_InputTree, _InputTypes]:
-    devices = _gpus(2)
-    model = _model(DistributedLlama3, config=_fake(devices=devices))
-    kv_params = _kv_params(devices)
-    return (
-        DistributedLlama3.input_tree(model, kv_params),
-        DistributedLlama3.input_types(model, kv_params),
-    )
 
 
 def _qwen3_5(
@@ -742,9 +729,7 @@ _CASES: dict[str, Callable[[], tuple[_InputTree, _InputTypes]]] = {
     "deepseekV4_modulev3": _deepseek_v4_modulev3,
     "deepseekV41_artifact_dp4": lambda: _deepseek_v41_artifact(4),
     "deepseekV41_artifact_dp8": lambda: _deepseek_v41_artifact(8),
-    "llama3_single_device": lambda: _llama3(_gpus(1)),
-    "llama3_eagle_draft": lambda: _llama3(_gpus(1), hidden=True),
-    "llama3_multi_device": _distributed_llama3,
+    "llama3_modulev3": _llama3_modulev3,
     "qwen3_5_vision": lambda: _qwen3_5(vision=True, mrope=False),
     "qwen3_5_vision_mrope": lambda: _qwen3_5(vision=True, mrope=True),
     "qwen3_5_hybrid": lambda: _qwen3_5(vision=False, mrope=False, hybrid=True),
@@ -1045,7 +1030,7 @@ def test_every_input_is_in_a_kinded_group(name: str) -> None:
 
 
 def test_a_decoder_input_outside_a_kinded_group_fails_the_load() -> None:
-    input_tree, _ = _CASES["llama3_single_device"]()
+    input_tree, _ = _CASES["llama3_modulev3"]()
     input_tree["position_ids"] = TensorType(
         DType.int64, shape=[3, "total_seq_len"], device=DeviceRef.CPU()
     )
@@ -1055,7 +1040,7 @@ def test_a_decoder_input_outside_a_kinded_group_fails_the_load() -> None:
 
 
 def test_a_positional_decoder_needs_no_kinds() -> None:
-    _, input_types = _CASES["llama3_single_device"]()
+    _, input_types = _CASES["llama3_modulev3"]()
     _check_inputs(GraphRole.DECODER, _input_signature(input_types)[1])
 
 
@@ -1176,7 +1161,7 @@ def test_batch_processor_input_tree_is_none_until_bound() -> None:
     processor = _bare(Llama3BatchProcessor)
     assert processor.input_tree is None
 
-    input_tree, _ = _CASES["llama3_single_device"]()
+    input_tree, _ = _CASES["llama3_modulev3"]()
     processor.bind_input_tree(input_tree)
     assert processor.input_tree is input_tree
 
@@ -1186,7 +1171,7 @@ def test_pipeline_model_binds_graph_input_tree() -> None:
         pass
 
     concrete.__abstractmethods__ = frozenset()
-    input_tree, _ = _CASES["llama3_single_device"]()
+    input_tree, _ = _CASES["llama3_modulev3"]()
 
     processor = _bare(Llama3BatchProcessor)
     model = _bare(concrete, _batch_processor=processor)

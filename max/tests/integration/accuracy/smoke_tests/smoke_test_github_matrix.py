@@ -108,7 +108,6 @@ MODELS: Mapping[str, set[str]] = {
     "meta-models/Muse-Spark-Open-816B-A42B-NVFP4__dspark": NIGHTLY | VARIANT | MACH | _8xB200,
     "MiniMaxAI/MiniMax-M3-MXFP8": NIGHTLY | _8xMI355,  # TODO(MODELS-1611)
     "mistralai/Mistral-Large-4-1T-A52B-NVFP4": NIGHTLY | MACH | _8xB200,
-    "modularai/Llama-3.1-405B-Instruct-autofp8": _4xMI355 | _8xB200,
     "moonshotai/Kimi-K3": NIGHTLY | _8xMI355,
     "moonshotai/Kimi-K3__dspark": NIGHTLY | VARIANT | MACH | _8xMI355,
     "nvidia/DeepSeek-V4.1-Flash-1017-NVFP4": MACH | _4xB200,
@@ -121,7 +120,6 @@ MODELS: Mapping[str, set[str]] = {
     "nvidia/Gemma-4-31B-IT-NVFP4__mtp": NIGHTLY | VARIANT | MACH | _2xB200,
     "nvidia/Gemma-4-31B-IT-NVFP4__tuned": NIGHTLY | VARIANT | MACH | _1xB200,
     "nvidia/GLM-5.2-NVFP4__mtp_tpep": NIGHTLY | VARIANT | _8xB200,
-    "nvidia/Llama-3.1-405B-Instruct-NVFP4": _8xB200,
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16__modulev3": NIGHTLY | VARIANT | _1xMI355 | _2xMI355,
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4__modulev3": NIGHTLY | VARIANT | _1xB200 | _2xB200,
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4__modulev3_dspark": NIGHTLY | VARIANT | _1xB200 | _2xB200,
@@ -139,7 +137,6 @@ MODELS: Mapping[str, set[str]] = {
     "RadixArk/Qwen3.8-27B-NVFP4__modulev3_dflash2": VARIANT | _1xB200,
     "RadixArk/Qwen3.8-27B-NVFP4__modulev3_mtp": NIGHTLY | VARIANT | _1xB200,
     "RecursiveSI/flint": NIGHTLY | _1xB200 | _1xMI355,
-    "RedHatAI/Meta-Llama-3.1-405B-Instruct-FP8-dynamic": _4xMI355 | _8xB200,
     "reflection/Beam-1.0-501B-A23B-NVFP4": NIGHTLY | _4xB200,
     "reflection/Beam-1.0-501B-A23B-NVFP4__dflash2": NIGHTLY | VARIANT | MACH | _4xB200,
     "ricursiveAI/Ripple-65B-Preview-NVFP4": NIGHTLY | _1xB200,

@@ -182,7 +182,7 @@ modular_py_test(
     ignore_extra_deps = [
         # Resolve SmolLM and MPNet with its ModuleV3 variant by name at
         # runtime.
-        "//max/python/max/pipelines/architectures/llama3",
+        "//max/python/max/pipelines/architectures/llama3_modulev3",
         "//max/python/max/pipelines/architectures/mpnet_modulev3",
         # Renders the chat template.
         requirement("jinja2"),
@@ -194,7 +194,6 @@ modular_py_test(
     deps = [
         "//max/python/max/driver",
         "//max/python/max/pipelines",
-        "//max/python/max/pipelines/architectures/llama3",
         "//max/python/max/pipelines/architectures/llama3_modulev3",
         "//max/python/max/pipelines/architectures/mpnet_modulev3",
         "//max/python/max/pipelines/lib",
@@ -280,7 +279,6 @@ modular_py_test(
     srcs = ["test_auto_pipeline.py"],
     ignore_extra_deps = [
         # Resolves SmolLM and its ModuleV3 version by name at runtime.
-        "//max/python/max/pipelines/architectures/llama3",
         "//max/python/max/pipelines/architectures/llama3_modulev3",
         # Renders the chat template.
         requirement("jinja2"),
@@ -291,7 +289,6 @@ modular_py_test(
     ],
     deps = [
         "//max/python/max/pipelines",
-        "//max/python/max/pipelines/architectures/llama3",
         "//max/python/max/pipelines/architectures/llama3_modulev3",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
@@ -366,7 +363,6 @@ modular_py_test(
     }),
     ignore_extra_deps = [
         # Resolves SmolLM2 by name at runtime.
-        "//max/python/max/pipelines/architectures/llama3",
         "//max/python/max/pipelines/architectures/llama3_modulev3",
     ],
     precompile_mefs = True,
@@ -380,7 +376,6 @@ modular_py_test(
     deps = [
         "//max/python/max/driver",
         "//max/python/max/pipelines",
-        "//max/python/max/pipelines/architectures/llama3",
         "//max/python/max/pipelines/architectures/llama3_modulev3",
         "//max/python/max/pipelines/lib",
         requirement("numpy"),

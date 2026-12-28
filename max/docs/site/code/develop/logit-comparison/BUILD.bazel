@@ -6,17 +6,14 @@ package(default_visibility = ["//visibility:private"])
 modular_py_binary(
     name = "logit_comparison",
     srcs = ["logit_comparison.py"],
-    # The registry imports every architecture registered as
-    # LlamaForCausalLM when it resolves the model by name: the graph API
-    # architecture and the ModuleV3 one.
+    # The registry imports the LlamaForCausalLM architecture when it
+    # resolves the model by name: the ModuleV3 one.
     ignore_extra_deps = [
-        "//max/python/max/pipelines/architectures/llama3",
         "//max/python/max/pipelines/architectures/llama3_modulev3",
     ],
     imports = ["."],
     deps = [
         "//max/python/max/pipelines",
-        "//max/python/max/pipelines/architectures/llama3",
         "//max/python/max/pipelines/architectures/llama3_modulev3",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",

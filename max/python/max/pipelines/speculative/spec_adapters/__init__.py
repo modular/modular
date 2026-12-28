@@ -152,7 +152,6 @@ _TARGET_ADAPTERS: Mapping[str, str] = {
         ".kimi_k3_modulev3.dspark.k31_spec_adapters"
     ),
     "LagunaForCausalLM_ModuleV3": ".laguna_modulev3.spec_adapters",
-    "LlamaForCausalLM": ".llama3.spec_adapters",
     "LlamaForCausalLM_ModuleV3": ".llama3_modulev3.spec_adapters",
     "MiMoV2ForCausalLM": ".mimo_v2_modulev3.spec_adapters",
     "MistralLarge4ForConditionalGeneration_ModuleV3": (

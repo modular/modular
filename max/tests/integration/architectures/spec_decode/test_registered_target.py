@@ -683,15 +683,15 @@ def test_a_registration_takes_the_place_of_a_builtin_adapter(
     """A package that extends a built-in target serves it with its own
     adapter, and leaves the others' untouched."""
     monkeypatch.setattr(spec_adapters, "_REGISTERED_ADAPTERS", {})
-    builtin = spec_adapters._adapter_module("LlamaForCausalLM")
-    assert builtin is not None
+    builtin = spec_adapters._adapter_module("LlamaForCausalLM_ModuleV3")
+    assert builtin == ".llama3_modulev3.spec_adapters"
     spec_adapters.register_target_adapter(
-        "LlamaForCausalLM", "custom_llama.spec_adapters"
+        "LlamaForCausalLM_ModuleV3", "custom_llama.spec_adapters"
     )
     assert (
-        spec_adapters._adapter_module("LlamaForCausalLM")
+        spec_adapters._adapter_module("LlamaForCausalLM_ModuleV3")
         == "custom_llama.spec_adapters"
     )
-    assert spec_adapters._adapter_module("LlamaForCausalLM_ModuleV3") == (
-        ".llama3_modulev3.spec_adapters"
+    assert spec_adapters._adapter_module("HYV4ForCausalLM") == (
+        ".hy_v4.spec_adapters"
     )

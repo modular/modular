@@ -30,9 +30,7 @@ from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParams, MHAKVCacheParams, PagedCacheValues
 from max.nn.legacy import AttentionWithRope, Linear, RotaryEmbedding
 from max.nn.quant_config import QuantConfig
-from max.pipelines.architectures.llama3.model_config import (
-    create_rope_embedding,
-)
+from max.pipelines.architectures.llama3_common import create_rope_embedding
 from max.pipelines.context import TextContext
 from max.pipelines.kv_cache import PagedKVCacheManager
 from max.pipelines.weights.quant import parse_quant_config

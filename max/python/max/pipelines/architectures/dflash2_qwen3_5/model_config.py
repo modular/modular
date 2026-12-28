@@ -11,8 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 # Llama3Config and create_rope_embedding are copied from
-# max/python/max/pipelines/architectures/llama3/model_config.py
-# at main 4df8111afba.
+# max/python/max/pipelines/architectures/llama3_common/model_config.py.
 """Config for the DFlash2 draft of a Qwen3.5 target.
 
 The draft HF config is the v1 ``dflash_config`` shape plus four keys v1 never

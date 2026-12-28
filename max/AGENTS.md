@@ -40,14 +40,14 @@ SDK, APIs, and tools. The SDK provides:
 
 # Run specific test suites
 ./bazelw test //max/tests/integration/graph
-./bazelw test //max/tests/integration/architectures/llama3:tests_gpu
+./bazelw test //max/tests/integration/architectures/llama3_modulev3:tests_gpu
 
 # Run tests with specific arguments
 ./bazelw test --test_arg=-k --test_arg=test_attention \
-  //max/tests/integration/architectures/llama3:tests_gpu
+  //max/tests/integration/architectures/llama3_modulev3:tests_gpu
 
 # Run GPU tests remotely
-bt-b200 //max/tests/integration/architectures/llama3:tests_gpu
+bt-b200 //max/tests/integration/architectures/llama3_modulev3:tests_gpu
 ```
 
 ## Key SDK Components
@@ -171,7 +171,7 @@ PR.
 
 ```bash
 # Test full pipeline execution
-./bazelw test //max/tests/integration/architectures/llama3:tests_gpu
+./bazelw test //max/tests/integration/architectures/llama3_modulev3:tests_gpu
 
 # Test serving infrastructure
 ./bazelw test //max/tests/integration/serve:tests_cpu_hf

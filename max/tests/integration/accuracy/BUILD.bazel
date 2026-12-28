@@ -79,7 +79,7 @@ modular_py_binary(
     srcs = ["verify.py"],
     env = {
         "PIPELINES_TESTDATA": (
-            "max/tests/integration/architectures/llama3/testdata"
+            "max/tests/integration/architectures/llama3_modulev3/testdata"
         ),
     },
     imports = ["."],
@@ -98,13 +98,13 @@ modular_py_binary(
     testonly = True,
     srcs = ["verify_pipelines.py"],
     data = [
-        "//max/tests/integration/architectures/llama3/testdata",
+        "//max/tests/integration/architectures/llama3_modulev3/testdata",
         "@nvshmem_prebuilt//:host",
     ],
     env = {
         # PIPELINES_TESTDATA is required by the Llama3 scripts.
         "PIPELINES_TESTDATA": (
-            "max/tests/integration/architectures/llama3/testdata"
+            "max/tests/integration/architectures/llama3_modulev3/testdata"
         ),
         # required by models that use Expert Parallelism.
         "MODULAR_SHMEM_LIB_DIR": "../+http_archive+nvshmem_prebuilt",
@@ -159,13 +159,13 @@ modular_py_test(
     size = "enormous",
     srcs = ["test_verify_pipelines.py"],
     data = [
-        "//max/tests/integration/architectures/llama3/testdata",
+        "//max/tests/integration/architectures/llama3_modulev3/testdata",
         "@nvshmem_prebuilt//:host",
     ],
     env = {
         # PIPELINES_TESTDATA is required by the Llama3 scripts.
         "PIPELINES_TESTDATA": (
-            "max/tests/integration/architectures/llama3/testdata"
+            "max/tests/integration/architectures/llama3_modulev3/testdata"
         ),
         # required by models that use Expert Parallelism.
         "MODULAR_SHMEM_LIB_DIR": "../+http_archive+nvshmem_prebuilt",

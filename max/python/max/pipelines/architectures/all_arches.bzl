@@ -51,7 +51,6 @@ ALL_ARCHITECTURES = [
     "//max/python/max/pipelines/architectures/lfm3_audio",
     "//max/python/max/pipelines/architectures/lfm3_omni",
     "//max/python/max/pipelines/architectures/lfm3_vl",
-    "//max/python/max/pipelines/architectures/llama3",
     "//max/python/max/pipelines/architectures/llama3_modulev3",
     "//max/python/max/pipelines/architectures/mamba",
     "//max/python/max/pipelines/architectures/mimo_v2_modulev3",
