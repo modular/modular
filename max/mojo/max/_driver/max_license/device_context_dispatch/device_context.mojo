@@ -2803,8 +2803,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
-            attributes=attributes.copy(),
-            constant_memory=constant_memory.copy(),
+            attributes=attributes^,
+            constant_memory=constant_memory^,
         )
         comptime guard not use_legacy_backend() else:
             comptime if Self.MaxPlugin._handles_enqueue_function:
@@ -2812,12 +2812,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                     self,
                     f,
                     *args,
-                    grid_dim=grid_dim,
-                    block_dim=block_dim,
-                    cluster_dim=cluster_dim,
-                    shared_mem_bytes=shared_mem_bytes,
-                    attributes=attributes^,
-                    constant_memory=constant_memory^,
+                    config=config,
                     location=location.or_else(call_location()),
                 )
             else:
@@ -2980,16 +2975,19 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 comptime assert (
                     HostArgs.length == 0
                 ), "host_args is not supported on this target"
-                Self.MaxPlugin.enqueue_function_fn(
-                    self,
-                    gpu_kernel,
-                    *encoded_args,
+                var config = GPUExecutionConfiguration(
                     grid_dim=grid_dim,
                     block_dim=block_dim,
                     cluster_dim=cluster_dim,
                     shared_mem_bytes=shared_mem_bytes,
                     attributes=attributes^,
                     constant_memory=constant_memory^,
+                )
+                Self.MaxPlugin.enqueue_function_fn(
+                    self,
+                    gpu_kernel,
+                    *encoded_args,
+                    config=config,
                     location=location.or_else(call_location()),
                 )
             else:
