@@ -271,6 +271,7 @@ _GLM53_GOLDEN_CONSUMERS = [
     "test_glm53_kda_prefill_stages.mojo",
     "test_glm53_kda_recurrence.mojo",
     "test_glm53_indexer.mojo",
+    "test_glm53_stock_indexer.mojo",
     "test_glm53_sparse_layer.mojo",
     "test_glm53_mhc_gates.mojo",
     "test_glm53_mhc_mapping.mojo",
@@ -995,19 +996,54 @@ modular_py_library(
     ],
 )
 
+# One case of the stock ops in a graph, for presubmit.
+# Its steps close pools and open new ones.
 dragonfly_py_test(
-    name = "test_glm53_indexer_graph",
-    timeout = "long",
+    name = "test_glm53_stock_indexer_graph_smoke",
     srcs = ["test_glm53_indexer_graph.py"],
+    args = [
+        "-k",
+        "'test_stock_chain and ragged'",
+    ],
     mojo_deps = [
         "//max:extensibility",
         "//max:layout",
         "//max:linalg",
         "//max:max_mojo",
     ],
+    precompile_mefs = True,
+    tags = ["no-mypy"],
+    deps = [
+        ":glm53_indexer_golden",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/nn/kv_cache",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_glm53_indexer_graph",
+    timeout = "long",
+    srcs = ["test_glm53_indexer_graph.py"],
+    args = [
+        "-k",
+        "'not test_unsupported'",
+    ],
+    mojo_deps = [
+        "//max:extensibility",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+    ],
+    precompile_mefs = True,
     tags = [
-        "manual",
         "no-mypy",
+        "postsubmit",
     ],
     deps = [
         ":glm53_indexer_golden",
@@ -1017,6 +1053,41 @@ dragonfly_py_test(
         "//max/python/max/graph",
         "//max/python/max/nn:core",
         "//max/python/max/nn/_graph_ops",
+        "//max/python/max/nn/kv_cache",
+        requirement("numpy"),
+    ],
+)
+
+# The configurations of the stock ops that must fail to compile.
+dragonfly_py_test(
+    name = "test_glm53_stock_indexer_rejects",
+    timeout = "long",
+    srcs = ["test_glm53_indexer_graph.py"],
+    args = [
+        "-k",
+        "test_unsupported",
+    ],
+    mojo_deps = [
+        "//max:extensibility",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+    ],
+    needs_device = False,
+    shard_count = 4,
+    tags = [
+        "no-mypy",
+        "postsubmit",
+    ],
+    deps = [
+        ":glm53_indexer_golden",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/nn/kv_cache",
         requirement("numpy"),
     ],
 )

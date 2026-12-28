@@ -63,6 +63,9 @@ tokens of each row with no expansion and writes each as its physical row of
 the MLA latent cache, `block_id * GLM53_MLA_PAGE + offset` through that
 cache's page table, -1 past the visible keys (`MlaCacheRows`), as B200's
 indexer writes them for sparse MLA (`mla_fp8_index_top_k_physical`).
+
+The stock ops that run on these launches are registered here too,
+under their own names. The stock append is in `dsa_prefill.mojo`.
 """
 
 from std.atomic import Atomic
@@ -641,12 +644,12 @@ def _kpool_ring_close_kernel(
 
 
 def _kpool_seed_tail_kernel(
-    tail: F16Ptr,
-    k: F16Ptr,
-    gate: F16Ptr,
-    iro: U32Ptr,
-    cache_lengths: U32Ptr,
-    slot_idx: U32Ptr,
+    tail: MutPointer[Float16, MutUnsafeUntrackedOrigin],
+    k: ImmPointer[Float16, ImmUnsafeUntrackedOrigin],
+    gate: ImmPointer[Float16, ImmUnsafeUntrackedOrigin],
+    iro: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    cache_lengths: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    slot_idx: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     batch: Int,
     num_cores: Int,
 ):
@@ -1964,28 +1967,42 @@ def glm53_kpool_ring_close(
 
 def glm53_kpool_seed_tail(
     ctx: DeviceContext,
-    tail: F16Ptr,
-    k: F16Ptr,
-    gate: F16Ptr,
-    input_row_offsets: U32Ptr,
-    cache_lengths: U32Ptr,
-    slot_idx: U32Ptr,
+    tail: MutPointer[Float16, _],
+    k: ImmPointer[Float16, _],
+    gate: ImmPointer[Float16, _],
+    input_row_offsets: ImmPointer[UInt32, _],
+    cache_lengths: ImmPointer[UInt32, _],
+    slot_idx: ImmPointer[UInt32, _],
     batch: Int,
     num_cores: Int = DRAGONFLY_NUM_CORES,
 ) raises:
-    """Launches the tail seed (`attention.mla.kpool.seed_tail`)."""
+    """Launches the tail seed (`attention.mla.kpool.seed_tail`).
+
+    Safety:
+        Nothing checks these, so the caller has to ensure them:
+
+        - Every buffer stays alive until the launch completes.
+        - There are `batch` cache lengths and `batch` ring slots,
+          and each slot is one of `tail` and in use by one sequence only.
+        - There are `batch + 1` row offsets, which never decrease,
+          and none is past the rows of `k` or `gate`.
+          The last one can be less than the rows, and the rest is not read.
+        - `k`, `gate`, and `tail` are packed.
+    """
     if batch == 0:
         return
     var f = ctx.compile_function[_kpool_seed_tail_kernel]()
+    # SAFETY: the casts only drop the origins, and the docstring makes the
+    # lifetimes the duty of the caller.
     ctx.enqueue_function(
         NPUExecutionConfiguration(num_cores=num_cores),
         f,
-        tail,
-        k,
-        gate,
-        input_row_offsets,
-        cache_lengths,
-        slot_idx,
+        tail.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        k.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        gate.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        input_row_offsets.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        cache_lengths.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        slot_idx.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         batch,
         num_cores,
     )
@@ -2811,6 +2828,81 @@ struct Glm53IndexerKpoolSeedTail:
             cache_lengths_ptr,
             slot_idx_ptr,
             Int(cache_lengths.shape()[0].value()),
+        )
+
+
+@extensibility.register("attention.mla.kpool.seed_tail", DRAGONFLY)
+struct MlaKpoolSeedTail:
+    """The stock tail seed, in fp16.
+
+    The operands are the mutated `tail [slots, 2, 4, 128]`,
+    `k` and `gate [T, 128]`, `input_row_offsets [B + 1]`,
+    `cache_lengths [B]`, and `slot_idx [B]`.
+    The offsets may cover fewer rows than `k` holds:
+    a speculative step passes all zeros to seed nothing.
+    """
+
+    @staticmethod
+    def execute[
+        *,
+        head_dim: Int,
+        kpool: Int,
+    ](
+        tail: Some[MutableInput & TileTensorable],
+        k: Some[Input & TileTensorable],
+        gate: Some[Input & TileTensorable],
+        input_row_offsets: Some[Input & TileTensorable],
+        cache_lengths: Some[Input & TileTensorable],
+        slot_idx: Some[Input & TileTensorable],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert (
+            kpool == _KP
+        ), "kpool.seed_tail on QAIC: only kpool 4 is compiled"
+        comptime assert (
+            head_dim == _D
+        ), "kpool.seed_tail on QAIC: only head_dim 128 is compiled"
+        comptime assert (
+            type_of(k).dtype == .float16 and type_of(gate).dtype == .float16
+        ), "kpool.seed_tail on QAIC: only fp16 keys and gates are compiled"
+        comptime assert type_of(tail).dtype == type_of(k).dtype, (
+            "kpool.seed_tail on QAIC: the tail ring must have the dtype of the"
+            " keys"
+        )
+        comptime assert type_of(input_row_offsets).dtype == .uint32
+        comptime assert type_of(cache_lengths).dtype == .uint32
+        comptime assert type_of(slot_idx).dtype == .uint32
+        comptime assert type_of(tail).rank == 4
+        comptime assert type_of(k).rank == 2
+        comptime assert type_of(gate).rank == 2
+        comptime assert type_of(input_row_offsets).rank == 1
+        comptime assert type_of(cache_lengths).rank == 1
+        comptime assert type_of(slot_idx).rank == 1
+        comptime name = "attention.mla.kpool.seed_tail"
+        comptime if not ctx.target.is_accelerator():
+            raise Error(
+                t"{name}: unsupported target {ctx.target.device_kind_label()}"
+            )
+        _check_kg(name, k, gate, input_row_offsets, cache_lengths)
+        if _dim[1](tail) != 2 or _dim[2](tail) != _KP or _dim[3](tail) != _D:
+            raise Error(t"{name}: tail must be [slots, 2, 4, 128]")
+        if _dim[0](slot_idx) != _dim[0](cache_lengths):
+            raise Error(t"{name}: slot_idx must be [batch]")
+        if _dim[0](k) == 0:
+            # A launch can't map the pointer of an empty buffer.
+            return
+        # SAFETY: the graph keeps the buffers alive until the launch completes.
+        # The caller of the op passes nondecreasing row offsets within `k`,
+        # and a ring slot of `tail` for each sequence that no other one uses.
+        glm53_kpool_seed_tail(
+            ctx,
+            tail.to_tile_tensor[.float16]().unsafe_ptr(),
+            k.to_tile_tensor[.float16]().unsafe_ptr(),
+            gate.to_tile_tensor[.float16]().unsafe_ptr(),
+            input_row_offsets.to_tile_tensor[.uint32]().unsafe_ptr(),
+            cache_lengths.to_tile_tensor[.uint32]().unsafe_ptr(),
+            slot_idx.to_tile_tensor[.uint32]().unsafe_ptr(),
+            _dim[0](cache_lengths),
         )
 
 

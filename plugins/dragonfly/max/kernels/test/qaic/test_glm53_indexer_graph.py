@@ -28,17 +28,38 @@ import functools
 import os
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import glm53_indexer_golden as golden
 import numpy as np
 import pytest
-from max.driver import CPU, Accelerator, Buffer
+from max.driver import (
+    CPU,
+    Accelerator,
+    Buffer,
+    set_virtual_device_api,
+    set_virtual_device_count,
+    set_virtual_device_target_arch,
+)
 from max.dtype import DType
 from max.engine import InferenceSession, Model
-from max.graph import BufferType, DeviceRef, Graph, TensorType, TensorValue, ops
-from max.nn._graph_ops import quantize_dynamic_scaled_float8
+from max.graph import (
+    BufferType,
+    BufferValue,
+    DeviceRef,
+    Graph,
+    TensorType,
+    TensorValue,
+    Value,
+    ops,
+)
+from max.nn._graph_ops import (
+    mla_kpool_append,
+    mla_kpool_seed_tail,
+    quantize_dynamic_scaled_float8,
+)
+from max.nn.kv_cache import PagedCacheValues
 from max.nn.quant_config import (
     InputScaleSpec,
     ScaleGranularity,
@@ -302,7 +323,377 @@ def test_stock_quantize(case: str) -> None:
     np.testing.assert_array_equal(scales[0, : len(x)], want_scales)
 
 
+def _input_types(
+    names: list[str],
+    *,
+    kpool: int = golden.KPOOL,
+    dim: int = golden.DIM,
+    key_dtype: DType = DType.float16,
+    ring_dtype: DType = DType.float16,
+    codes_dtype: DType = DType.float8_e4m3fn,
+    scales_dtype: DType = DType.float32,
+    page: int = golden.PAGE,
+) -> list[TensorType | BufferType]:
+    """Types of the named graph inputs.
+
+    Every length is symbolic, so one model runs every case.
+    """
+    dev = DeviceRef.from_device(_session()[1])
+    cpu = DeviceRef.CPU()
+    f32, u32 = DType.float32, DType.uint32
+    rows = [1, golden.LAYERS, page, 1]
+    types: dict[str, TensorType | BufferType] = {
+        "k": TensorType(key_dtype, ["T", dim], dev),
+        "gate": TensorType(key_dtype, ["T", dim], dev),
+        "ape": TensorType(f32, [kpool, dim], dev),
+        "row_offsets": TensorType(u32, ["batch_plus_one"], dev),
+        "cache_lengths": TensorType(u32, ["batch"], dev),
+        "slots": TensorType(u32, ["batch"], dev),
+        "lut": TensorType(u32, ["batch", "lut_cols"], dev),
+        "scales_lut": TensorType(u32, ["batch", "scales_lut_cols"], dev),
+        "max_seqlen_q": TensorType(u32, [1], cpu),
+        "max_cache_length": TensorType(u32, [1], cpu),
+        "page_stride": TensorType(DType.int64, [1], cpu),
+        "scales_page_stride": TensorType(DType.int64, [1], cpu),
+        "codes": BufferType(codes_dtype, ["pages", *rows, dim // kpool], dev),
+        "scales": BufferType(scales_dtype, ["scale_pages", *rows, 1], dev),
+        "tail": BufferType(ring_dtype, ["ring_rows", 2, kpool, dim], dev),
+    }
+    return [types[name] for name in names]
+
+
+_CACHE = [
+    "codes",
+    "page_stride",
+    "cache_lengths",
+    "lut",
+    "max_seqlen_q",
+    "max_cache_length",
+    "scales",
+    "scales_page_stride",
+    "scales_lut",
+]
+_APPEND = ["tail", "k", "gate", "ape", "row_offsets", "slots", *_CACHE]
+_SEED = ["tail", "k", "gate", "row_offsets", "cache_lengths", "slots"]
+
+_Inputs = dict[str, Any]
+
+
+def _stock_graph(
+    name: str,
+    names: list[str],
+    body: Callable[[_Inputs], list[Value[Any]]],
+    **types: Any,
+) -> Graph:
+    with Graph(name, input_types=_input_types(names, **types)) as graph:
+        values = dict(zip(names, graph.inputs, strict=True))
+        graph.output(
+            *body(
+                {
+                    n: v.buffer if isinstance(v, BufferValue) else v.tensor
+                    for n, v in values.items()
+                }
+            )
+        )
+    return graph
+
+
+def _collection(x: _Inputs) -> PagedCacheValues:
+    return PagedCacheValues(
+        kv_blocks=x["codes"],
+        cache_lengths=x["cache_lengths"],
+        lookup_table=x["lut"],
+        max_prompt_length=x["max_seqlen_q"],
+        max_cache_length=x["max_cache_length"],
+        page_stride=x["page_stride"],
+        kv_scales=x["scales"],
+        scales_page_stride=x["scales_page_stride"],
+        scales_lookup_table=x["scales_lut"],
+    )
+
+
+def _layer() -> TensorValue:
+    return ops.constant(
+        golden.LAYER, dtype=DType.uint32, device=DeviceRef.CPU()
+    )
+
+
+# About half of the pools of `ragged` have a value past it.
+_LOW_SCALE_UB = 4.0
+
+
+def _append(
+    x: _Inputs,
+    kpool: int = golden.KPOOL,
+    granularity: int = golden.DIM,
+    scale_ub: float = golden.SCALE_UB,
+) -> list[Value[Any]]:
+    mla_kpool_append(
+        x["tail"],
+        x["k"],
+        x["gate"],
+        x["ape"],
+        x["row_offsets"],
+        x["slots"],
+        _collection(x),
+        _layer(),
+        kpool,
+        granularity,
+        scale_ub,
+    )
+    return []
+
+
+def _seed_tail(x: _Inputs, kpool: int = golden.KPOOL) -> list[Value[Any]]:
+    mla_kpool_seed_tail(
+        x["tail"],
+        x["k"],
+        x["gate"],
+        x["row_offsets"],
+        x["cache_lengths"],
+        x["slots"],
+        kpool,
+    )
+    return []
+
+
+def _chain(x: _Inputs) -> list[Value[Any]]:
+    """The append and the tail seed, in the order of the stock layer."""
+    # The append reads the ring before the seed reuses its slots.
+    _append(x)
+    _seed_tail(x)
+    return []
+
+
+_STOCK_GRAPHS: dict[str, Callable[[], Graph]] = {
+    # The chain covers the default bound.
+    "append": lambda: _stock_graph(
+        "stock_append", _APPEND, lambda x: _append(x, scale_ub=_LOW_SCALE_UB)
+    ),
+    "seed_tail": lambda: _stock_graph("stock_seed_tail", _SEED, _seed_tail),
+    "chain": lambda: _stock_graph("stock_chain", _APPEND, _chain),
+}
+
+
+@functools.cache
+def _stock_model(name: str) -> Model:
+    return _session()[0].load(_STOCK_GRAPHS[name]())
+
+
+_FP8_INPUTS = ("codes",)
+
+
+def _execute(
+    model_name: str, names: list[str], values: Mapping[str, np.ndarray]
+) -> tuple[list[np.ndarray], dict[str, np.ndarray]]:
+    """Returns the outputs and the mutable inputs, FP8 ones as bytes."""
+    model = _stock_model(model_name)
+    buffers = []
+    for name, device in zip(names, model.input_devices, strict=True):
+        buffer = Buffer.from_numpy(np.ascontiguousarray(values[name]))
+        if name in _FP8_INPUTS:
+            buffer = buffer.view(DType.float8_e4m3fn)
+        buffers.append(buffer.to(device))
+
+    def host(buffer: Buffer) -> np.ndarray:
+        if buffer.dtype == DType.float8_e4m3fn:
+            buffer = buffer.view(DType.uint8)
+        return buffer.to(CPU()).to_numpy()
+
+    outputs = [host(out) for out in model.execute(*buffers)]
+    mutated = {
+        name: host(buffer)
+        for name, buffer in zip(names, buffers, strict=True)
+        if name in ("codes", "scales", "tail")
+    }
+    return outputs, mutated
+
+
+def _stock_inputs(c: golden.StockCase, s: int) -> dict[str, np.ndarray]:
+    """The step's inputs, and the case's buffers as the last op left them."""
+    st = c.step(s)
+    packed = np.asarray([-1], dtype=np.int64)
+    return {
+        **{name: x for name, x in st.items() if isinstance(x, np.ndarray)},
+        "max_seqlen_q": np.asarray([st["max_seqlen_q"]], dtype=np.uint32),
+        "max_cache_length": np.asarray(
+            [st["max_cache_length"]], dtype=np.uint32
+        ),
+        "ape": c.ape,
+        "slots": c.slots,
+        "lut": c.lut,
+        "scales_lut": c.scales_lut,
+        "codes": c.codes,
+        "scales": c.scales,
+        "tail": c.tail,
+        "page_stride": packed,
+        "scales_page_stride": packed,
+    }
+
+
+@pytest.mark.parametrize("case", ["ragged", "no_rows", "no_requests"])
+def test_stock_ops_alone(case: str) -> None:
+    """Each op on the state of the reference,
+    so an op is checked whatever the ones before it do."""
+    # `precompile_mefs` records only the graphs loaded before one executes.
+    for name in _STOCK_GRAPHS:
+        _stock_model(name)
+    c = golden.stock_case(case)
+    c.scale_ub = _LOW_SCALE_UB
+    for s in range(c.nsteps):
+        x = _stock_inputs(c, s)
+        _, out = _execute("append", _APPEND, x)
+        # The append only reads the ring.
+        np.testing.assert_array_equal(
+            out["tail"].view(np.uint16), c.tail.view(np.uint16)
+        )
+        c.check_append(s, out["codes"], out["scales"])
+        _, out = _execute("seed_tail", _SEED, x)
+        c.check_tail(s, out["tail"])
+        # The next step starts from the reference, so stop at an error.
+        assert c.ok
+        c.store_reference(s)
+        c.finish_step(s)
+
+
+def test_stock_seed_of_no_rows() -> None:
+    """A speculative step seeds nothing by passing offsets of zero
+    with the rows of the step."""
+    x = _stock_inputs(golden.stock_case("ragged"), 0)
+    assert x["k"].size
+    x["row_offsets"] = np.zeros_like(x["row_offsets"])
+    _, out = _execute("seed_tail", _SEED, x)
+    np.testing.assert_array_equal(
+        out["tail"].view(np.uint16), x["tail"].view(np.uint16)
+    )
+
+
+def test_stock_seed_of_accepted_rows() -> None:
+    """A speculative step pads the accepted rows,
+    and its offsets stop before the padding."""
+    c = golden.stock_case("ragged")
+    x = _stock_inputs(c, 0)
+    for name in ("k", "gate"):
+        padding = np.full((5, golden.DIM), 7, dtype=np.float16)
+        x[name] = np.concatenate([x[name], padding])
+    assert 0 < x["row_offsets"][-1] < len(x["k"])
+    _, out = _execute("seed_tail", _SEED, x)
+    c.check_tail(0, out["tail"])
+    assert c.ok
+
+
+# `unmapped` needs a buffer with a page past the cache,
+# so the Mojo test runs it.
+@pytest.mark.parametrize(
+    "case", [case for case in golden.STOCK_CASES if case != "unmapped"]
+)
+def test_stock_chain(case: str) -> None:
+    """The ops in one graph, step by step on one cache and ring."""
+    c = golden.stock_case(case)
+    for s in range(c.nsteps):
+        _, out = _execute("chain", _APPEND, _stock_inputs(c, s))
+        c.check_append(s, out["codes"], out["scales"])
+        c.check_tail(s, out["tail"])
+        c.finish_step(s)
+    assert c.ok
+
+
+@pytest.mark.parametrize("stride", ["page_stride", "scales_page_stride"])
+def test_stock_page_stride_raises(stride: str) -> None:
+    """Pages with a gap between them are refused, not misread.
+    The message names the cache."""
+    x = _stock_inputs(golden.stock_case("no_pool"), 0)
+    x[stride] = np.asarray([1 << 14], dtype=np.int64)
+    cache = r"paged \(scales\)" if stride == "scales_page_stride" else "paged"
+    with pytest.raises(Exception, match=f"{cache} on QAIC.*page_stride"):
+        _execute("append", _APPEND, x)
+
+
 _UNSUPPORTED: dict[str, tuple[Callable[[], Graph], str]] = {
+    "append_kpool_2": (
+        lambda: _stock_graph(
+            "append_kpool_2", _APPEND, lambda x: _append(x, 2), kpool=2
+        ),
+        "only kpool 4 is compiled",
+    ),
+    "append_head_dim_64": (
+        lambda: _stock_graph("append_head_dim_64", _APPEND, _append, dim=64),
+        "only head_dim 128 is compiled",
+    ),
+    "append_bf16_keys": (
+        lambda: _stock_graph(
+            "append_bf16_keys",
+            _APPEND,
+            _append,
+            key_dtype=DType.bfloat16,
+            ring_dtype=DType.bfloat16,
+        ),
+        "only fp16 keys and gates are compiled",
+    ),
+    "append_bf16_ring": (
+        lambda: _stock_graph(
+            "append_bf16_ring", _APPEND, _append, ring_dtype=DType.bfloat16
+        ),
+        "the tail ring must have the dtype of the keys",
+    ),
+    "append_fnuz_codes": (
+        lambda: _stock_graph(
+            "append_fnuz_codes",
+            _APPEND,
+            _append,
+            codes_dtype=DType.float8_e4m3fnuz,
+        ),
+        "only e4m3fn keys with fp32 scales",
+    ),
+    "append_bf16_scales": (
+        lambda: _stock_graph(
+            "append_bf16_scales", _APPEND, _append, scales_dtype=DType.bfloat16
+        ),
+        "only e4m3fn keys with fp32 scales",
+    ),
+    "append_granularity_64": (
+        lambda: _stock_graph(
+            "append_granularity_64",
+            _APPEND,
+            lambda x: _append(x, granularity=64),
+        ),
+        "only one scale per pooled key",
+    ),
+    "append_page_256": (
+        lambda: _stock_graph("append_page_256", _APPEND, _append, page=256),
+        "only pages of 128 tokens",
+    ),
+    "seed_tail_kpool_2": (
+        lambda: _stock_graph(
+            "seed_tail_kpool_2", _SEED, lambda x: _seed_tail(x, 2), kpool=2
+        ),
+        "only kpool 4 is compiled",
+    ),
+    "seed_tail_head_dim_64": (
+        lambda: _stock_graph(
+            "seed_tail_head_dim_64", _SEED, _seed_tail, dim=64
+        ),
+        "only head_dim 128 is compiled",
+    ),
+    "seed_tail_bf16_keys": (
+        lambda: _stock_graph(
+            "seed_tail_bf16_keys",
+            _SEED,
+            _seed_tail,
+            key_dtype=DType.bfloat16,
+            ring_dtype=DType.bfloat16,
+        ),
+        "only fp16 keys and gates are compiled",
+    ),
+    "seed_tail_bf16_ring": (
+        lambda: _stock_graph(
+            "seed_tail_bf16_ring",
+            _SEED,
+            _seed_tail,
+            ring_dtype=DType.bfloat16,
+        ),
+        "the tail ring must have the dtype of the keys",
+    ),
     "quantize_bf16": (
         lambda: _quantize_graph("quantize_bf16", dtype=DType.bfloat16),
         "only fp16 input is compiled",
@@ -358,4 +749,8 @@ def test_unsupported_fails_to_compile(name: str) -> None:
 
 
 if __name__ == "__main__":
+    # A compile that is rejected needs no device.
+    set_virtual_device_api("qaic")
+    set_virtual_device_target_arch("aic100")
+    set_virtual_device_count(1)
     _session()[0].load(_UNSUPPORTED[sys.argv[1]][0]())

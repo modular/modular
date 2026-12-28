@@ -25,3 +25,12 @@ mojo_dragonfly_binary(
         "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
     ],
 )
+
+# The stock indexer ops, with their cache of pooled keys.
+mojo_dragonfly_binary(
+    name = "bench_glm53_stock_indexer",
+    srcs = ["bench_glm53_stock_indexer.mojo"],
+    deps = [
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
