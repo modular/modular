@@ -3437,30 +3437,15 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             "enqueue_function with an execution config and a closure is only"
             " available on the HAL DeviceContext"
         )
-        var gpu_kernel = DeviceFunction[FuncType.__call__, target=Self.target](
-            self
-        )
-        gpu_kernel._dump()
-
         var config = execution_config.normalize_to[
             Self.MaxPlugin.ExecutionConfigType
         ]()
-
-        # Encoding makes a captured `DevicePointer` a device address.
-        comptime if conforms_to(FuncType, DevicePassable):
-            gpu_kernel._do_call_with_pack_checked(
-                self._impl._stream[],
-                config,
-                func,
-                location=location.or_else(call_location()),
-            )
-        else:
-            gpu_kernel._do_call_with_pack_checked(
-                self._impl._stream[],
-                config,
-                host_args=(func,),
-                location=location.or_else(call_location()),
-            )
+        self._enqueue_closure_hal(
+            func,
+            execution_config=config,
+            func_attribute=None,
+            location=location.or_else(call_location()),
+        )
 
     def execution_time[
         FuncType: def(Self) raises -> None,
