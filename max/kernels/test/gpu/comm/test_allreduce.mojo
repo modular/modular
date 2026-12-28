@@ -47,6 +47,12 @@ comptime test_lengths = (
     160 * 1024 + 8,  # Ragged 2-stage; 64-thread blocks on CDNA4 (8 GPUs, bf16)
     256 * 1024,  # Smallest bandwidth bound
     256 * 1024 + 5,  # Non-multimem: mid size, +5 non-zero rem mod simd_width
+    448 * 1024,  # 8xB200 bf16: last size (896 KiB) on the 1-stage kernel
+    448 * 1024 + 8,  # 8xB200 bf16: first size on the 2-stage kernel
+    512 * 1024 + 5,  # Non-multimem: scalar tail in the 2-stage band, 1-stage
+    768 * 1024,  # 8xB200 bf16: 1.5 MiB, mid 2-stage band
+    1024 * 1024,  # 8xB200 bf16: 2 MiB, the old 1-stage bucket edge
+    1024 * 1024 + 8,  # 8xB200 bf16: just past 2 MiB
     16 * 1024 * 1024,  # Bandwidth bound
     16 * 1024 * 1024 + 8,  # Large +8 offset (SIMD-multiple on common targets)
     16 * 1024 * 1024 + 24,  # Large +24 offset (SIMD-multiple typical)
