@@ -11,7 +11,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
-#include "Support/Telemetry/Exporters/FileLogExporter.h"
+#include "FileLogExporter.h"
 #include "Support/ErrorOr.h"
 #include "Support/FileSystemExtras.h"
 #include "opentelemetry/nostd/span.h"

@@ -385,6 +385,7 @@ modular_cc_test(
         "//Support:Configuration",
         "//Support:Filesystem",
         "//Support:Telemetry",
+        "//Support:TelemetryInternal",
         "@llvm-project//llvm:Support",
         "@opentelemetry-cpp//exporters/otlp:otlp_http_log_record_exporter",
         "@opentelemetry-cpp//exporters/otlp:otlp_http_metric_exporter",

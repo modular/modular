@@ -11,7 +11,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
-#include "Support/Telemetry/Exporters/FileMetricExporter.h"
+#include "FileMetricExporter.h"
 #include "Support/ErrorOr.h"
 #include "Support/FileSystemExtras.h"
 #include "opentelemetry/sdk/common/exporter_utils.h"

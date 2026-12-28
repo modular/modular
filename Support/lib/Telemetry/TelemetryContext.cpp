@@ -16,14 +16,26 @@
 #include "Support/Telemetry/Telemetry.h"
 
 #include "Config/Version.h"
+#include "FileLogExporter.h"
+#include "FileMetricExporter.h"
+#include "OtelExporters.h"
 #include "Support/Configuration.h"
 #include "Support/FileSystemExtras.h"
 #include "Support/MArchTarget/Host.h"
 #include "Support/Random.h"
-#include "Support/Telemetry/Exporters/FileLogExporter.h"
-#include "Support/Telemetry/Exporters/FileMetricExporter.h"
 #include "Support/Threading/HWInfo.h"
+#include "opentelemetry/common/attribute_value.h"
+#include "opentelemetry/context/context.h"
+#include "opentelemetry/logs/event_logger.h"
+#include "opentelemetry/logs/event_logger_provider.h"
+#include "opentelemetry/logs/logger_provider.h"
+#include "opentelemetry/logs/severity.h"
+#include "opentelemetry/metrics/meter.h"
+#include "opentelemetry/metrics/meter_provider.h"
 #include "opentelemetry/metrics/noop.h"
+#include "opentelemetry/metrics/sync_instruments.h"
+#include "opentelemetry/nostd/span.h"
+#include "opentelemetry/nostd/string_view.h"
 #include "opentelemetry/sdk/metrics/aggregation/aggregation_config.h"
 #include "opentelemetry/sdk/metrics/export/periodic_exporting_metric_reader_options.h"
 #include "opentelemetry/sdk/metrics/instruments.h"
@@ -51,7 +63,9 @@
 #include <string_view>
 #include <system_error>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "opentelemetry/exporters/otlp/otlp_http_log_record_exporter_factory.h"
@@ -83,6 +97,190 @@
 using namespace M;
 using namespace Telemetry;
 using namespace Exporter;
+
+static opentelemetry::nostd::string_view toOtelStringView(StringRef s) {
+  return {s.data(), s.size()};
+}
+
+static std::unordered_map<std::string, opentelemetry::common::AttributeValue>
+buildMetricAttributes(
+    const MetricAttributeMap &owned,
+    std::initializer_list<std::pair<llvm::StringRef, MetricAttributeValue>>
+        additional) {
+  std::unordered_map<std::string, opentelemetry::common::AttributeValue> attrs;
+  for (const auto &attr : owned)
+    std::visit([&](const auto &v) { attrs[attr.first] = v; }, attr.second);
+  for (const auto &attr : additional)
+    std::visit([&](const auto &v) { attrs[attr.first.str()] = v; },
+               attr.second);
+  return attrs;
+}
+
+static void
+populateOwnedAttributes(MetricAttributeMap &owned,
+                        const llvm::StringMap<MetricAttributeValue> &attrs) {
+  for (const auto &attr : attrs)
+    owned[attr.first().str()] = attr.second;
+}
+
+template <typename T>
+struct M::Telemetry::Counter<T>::Impl {
+  std::unique_ptr<opentelemetry::metrics::Counter<T>> counter;
+};
+
+template <typename T>
+Counter<T>::Counter(
+    std::unique_ptr<Impl> impl,
+    const llvm::StringMap<MetricAttributeValue> &additionalAttributes)
+    : impl(std::move(impl)) {
+  populateOwnedAttributes(owned_attributes, additionalAttributes);
+}
+
+template <typename T>
+Counter<T>::~Counter() = default;
+
+template <typename T>
+Counter<T>::Counter(Counter &&) noexcept = default;
+
+template <typename T>
+Counter<T> &Counter<T>::operator=(Counter &&) noexcept = default;
+
+template <typename T>
+void Counter<T>::add(
+    T value,
+    std::initializer_list<std::pair<llvm::StringRef, MetricAttributeValue>>
+        additionalAttributes) {
+  impl->counter->Add(
+      value, buildMetricAttributes(owned_attributes, additionalAttributes));
+}
+
+template <typename T>
+struct M::Telemetry::Gauge<T>::Impl {
+  std::unique_ptr<opentelemetry::metrics::UpDownCounter<T>> gauge;
+};
+
+template <typename T>
+Gauge<T>::Gauge(
+    std::unique_ptr<Impl> impl,
+    const llvm::StringMap<MetricAttributeValue> &additionalAttributes)
+    : impl(std::move(impl)) {
+  populateOwnedAttributes(owned_attributes, additionalAttributes);
+}
+
+template <typename T>
+Gauge<T>::~Gauge() = default;
+
+template <typename T>
+Gauge<T>::Gauge(Gauge &&) noexcept = default;
+
+template <typename T>
+Gauge<T> &Gauge<T>::operator=(Gauge &&) noexcept = default;
+
+template <typename T>
+void Gauge<T>::add(
+    T value,
+    std::initializer_list<std::pair<llvm::StringRef, MetricAttributeValue>>
+        additionalAttributes) {
+  impl->gauge->Add(
+      value, buildMetricAttributes(owned_attributes, additionalAttributes));
+}
+
+template <typename T>
+struct M::Telemetry::Histogram<T>::Impl {
+  std::unique_ptr<opentelemetry::metrics::Histogram<T>> histogram;
+  opentelemetry::context::Context context{};
+};
+
+template <typename T>
+Histogram<T>::Histogram(
+    std::unique_ptr<Impl> impl,
+    const llvm::StringMap<MetricAttributeValue> &additionalAttributes)
+    : impl(std::move(impl)) {
+  populateOwnedAttributes(owned_attributes, additionalAttributes);
+}
+
+template <typename T>
+Histogram<T>::~Histogram() = default;
+
+template <typename T>
+Histogram<T>::Histogram(Histogram &&) noexcept = default;
+
+template <typename T>
+Histogram<T> &Histogram<T>::operator=(Histogram &&) noexcept = default;
+
+template <typename T>
+void Histogram<T>::record(
+    T value,
+    std::initializer_list<std::pair<llvm::StringRef, MetricAttributeValue>>
+        additionalAttributes) {
+  impl->histogram->Record(
+      value, buildMetricAttributes(owned_attributes, additionalAttributes),
+      impl->context);
+}
+
+namespace M::Telemetry {
+template class Counter<uint64_t>;
+template class Counter<double>;
+template class Gauge<int64_t>;
+template class Gauge<double>;
+template class Histogram<uint64_t>;
+template class Histogram<double>;
+} // namespace M::Telemetry
+
+static_assert(static_cast<uint8_t>(Logs::Severity::kInvalid) ==
+              static_cast<uint8_t>(opentelemetry::logs::Severity::kInvalid));
+static_assert(static_cast<uint8_t>(Logs::Severity::kInfo) ==
+              static_cast<uint8_t>(opentelemetry::logs::Severity::kInfo));
+static_assert(static_cast<uint8_t>(Logs::Severity::kFatal4) ==
+              static_cast<uint8_t>(opentelemetry::logs::Severity::kFatal4));
+
+struct M::Telemetry::Logs::Logger::Impl {
+  std::shared_ptr<opentelemetry::logs::EventLogger> logger;
+};
+
+Logs::Logger::Logger(std::unique_ptr<Impl> impl, M::Telemetry::Level level)
+    : impl(std::move(impl)), telemetryLevel(level) {}
+
+Logs::Logger::~Logger() = default;
+
+void Logs::Logger::emitEvent(
+    StringRef eventName, Severity severity, M::Telemetry::Level level,
+    const llvm::StringMap<AttributeValue> &attributes) {
+  if (!eventEnabled(level))
+    return;
+  // Convert the attributes to unordered_map to pass to OTel.
+  std::unordered_map<std::string, opentelemetry::common::AttributeValue> attrs;
+  for (const auto &attr : attributes) {
+    std::visit(
+        [&](const auto &v) {
+          using V = std::decay_t<decltype(v)>;
+          if constexpr (std::is_same_v<V, std::string_view>) {
+            attrs[attr.first().str()] =
+                opentelemetry::nostd::string_view(v.data(), v.size());
+          } else {
+            attrs[attr.first().str()] = v;
+          }
+        },
+        attr.second);
+  }
+  // Use structured attributes rather than unstructured body
+  impl->logger->EmitEvent(toOtelStringView(eventName),
+                          static_cast<opentelemetry::logs::Severity>(severity),
+                          "", attrs);
+}
+
+struct M::Telemetry::TelemetryContext::Impl {
+  // Metrics.
+  std::unique_ptr<opentelemetry::metrics::MeterProvider> userMetricsProvider;
+  std::shared_ptr<opentelemetry::metrics::Meter> userMeter;
+  std::unique_ptr<opentelemetry::metrics::MeterProvider> metricsProvider;
+  std::shared_ptr<opentelemetry::metrics::Meter> meter;
+  std::unique_ptr<opentelemetry::metrics::MeterProvider> noopMetricsProvider;
+  std::shared_ptr<opentelemetry::metrics::Meter> noopMeter;
+  // Logs.
+  std::shared_ptr<opentelemetry::logs::LoggerProvider> loggerProvider;
+  std::shared_ptr<opentelemetry::logs::EventLoggerProvider> eventLoggerProvider;
+};
 
 static bool isModularEmployee() {
   const char *home = std::getenv("HOME");
@@ -333,49 +531,101 @@ static size_t getMaxProcessors(const HostMachineInfo &hostInfo) {
   return hostInfo.numPhysicalCores;
 }
 
+TelemetryContext::TelemetryContext(TelemetryContext &&other) noexcept = default;
+
 TelemetryContext::~TelemetryContext() {
+  if (!impl)
+    return;
   flush(kShutdownFlushTimeout);
   // Flush metrics.
   auto metricsProviderImpl =
       static_cast<opentelemetry::sdk::metrics::MeterProvider *>(
-          metricsProvider.get());
+          impl->metricsProvider.get());
   metricsProviderImpl->Shutdown();
-  if (userMetricsProvider) {
+  if (impl->userMetricsProvider) {
     auto userMetricsProviderImpl =
         static_cast<opentelemetry::sdk::metrics::MeterProvider *>(
-            userMetricsProvider.get());
+            impl->userMetricsProvider.get());
     userMetricsProviderImpl->Shutdown();
   }
 
   // Flush logs.
   auto loggerProviderImpl =
       std::static_pointer_cast<opentelemetry::sdk::logs::LoggerProvider>(
-          loggerProvider);
+          impl->loggerProvider);
   loggerProviderImpl->Shutdown();
 }
 
 void TelemetryContext::flush(std::chrono::microseconds timeout) {
+  if (!impl)
+    return;
   // Flush metrics.
   auto metricsProviderImpl =
       static_cast<opentelemetry::sdk::metrics::MeterProvider *>(
-          metricsProvider.get());
+          impl->metricsProvider.get());
   metricsProviderImpl->ForceFlush(timeout);
-  if (userMetricsProvider) {
+  if (impl->userMetricsProvider) {
     auto userMetricsProviderImpl =
         static_cast<opentelemetry::sdk::metrics::MeterProvider *>(
-            userMetricsProvider.get());
+            impl->userMetricsProvider.get());
     userMetricsProviderImpl->ForceFlush(timeout);
   }
 
   // Flush logs.
   auto loggerProviderImpl =
       std::static_pointer_cast<opentelemetry::sdk::logs::LoggerProvider>(
-          loggerProvider);
+          impl->loggerProvider);
   loggerProviderImpl->ForceFlush(timeout);
 }
 
+Counter<uint64_t> TelemetryContext::createUInt64Counter(
+    StringRef name, Level instrumentLevel,
+    const llvm::StringMap<MetricAttributeValue> &attributes,
+    StringRef description, StringRef unit) {
+  assert(!name.empty() && "instrument name is invalid");
+  const auto &m =
+      (isUserMetric(instrumentLevel) && impl->userMeter)
+          ? impl->userMeter
+          : (isInstrumentEnabled(instrumentLevel) ? impl->meter
+                                                  : impl->noopMeter);
+  auto counterImpl = std::make_unique<Counter<uint64_t>::Impl>(
+      Counter<uint64_t>::Impl{m->CreateUInt64Counter(
+          toOtelStringView(name), toOtelStringView(description),
+          toOtelStringView(unit))});
+  return Counter<uint64_t>(std::move(counterImpl), attributes);
+}
+
+Histogram<uint64_t> TelemetryContext::createUInt64Histogram(
+    StringRef name, Level instrumentLevel,
+    const llvm::StringMap<MetricAttributeValue> &attributes,
+    StringRef description, StringRef unit) {
+  assert(!name.empty() && "instrument name is invalid");
+  const auto &m =
+      isUserMetric(instrumentLevel)
+          ? (impl->userMeter ? impl->userMeter : impl->noopMeter)
+          : (isInstrumentEnabled(instrumentLevel) ? impl->meter
+                                                  : impl->noopMeter);
+  auto histImpl = std::make_unique<Histogram<uint64_t>::Impl>(
+      Histogram<uint64_t>::Impl{m->CreateUInt64Histogram(
+          toOtelStringView(name), toOtelStringView(description),
+          toOtelStringView(unit))});
+  return Histogram<uint64_t>(std::move(histImpl), attributes);
+}
+
+std::shared_ptr<Logs::Logger>
+TelemetryContext::getLogger(StringRef eventDomain) {
+  auto otelLogger = impl->loggerProvider->GetLogger("modular_logger");
+  auto otelEventLogger = impl->eventLoggerProvider->CreateEventLogger(
+      otelLogger, toOtelStringView(eventDomain));
+  auto loggerImpl =
+      std::make_unique<Logs::Logger::Impl>(Logs::Logger::Impl{otelEventLogger});
+  return std::shared_ptr<Logs::Logger>(
+      new Logs::Logger(std::move(loggerImpl), telemetryLevel));
+}
+
 TelemetryContext::TelemetryContext(Config &settings, StringRef programName,
-                                   StringRef subCommand) {
+                                   StringRef subCommand)
+    : impl(std::make_unique<Impl>()) {
   using namespace opentelemetry::sdk::resource;
   // -------- Resources --------
   // Get the map of resources for the full host info.
@@ -567,13 +817,14 @@ TelemetryContext::TelemetryContext(Config &settings, StringRef programName,
     provider->AddMetricReader(reader);
   }
 
-  metricsProvider = std::unique_ptr<opentelemetry::metrics::MeterProvider>(
-      provider.release());
-  meter = metricsProvider->GetMeter("modular");
+  impl->metricsProvider =
+      std::unique_ptr<opentelemetry::metrics::MeterProvider>(
+          provider.release());
+  impl->meter = impl->metricsProvider->GetMeter("modular");
 
-  noopMetricsProvider =
+  impl->noopMetricsProvider =
       std::make_unique<opentelemetry::metrics::NoopMeterProvider>();
-  noopMeter = noopMetricsProvider->GetMeter("modular");
+  impl->noopMeter = impl->noopMetricsProvider->GetMeter("modular");
 
   // -------- Logs --------
   // Get logs exporter config.
@@ -624,9 +875,10 @@ TelemetryContext::TelemetryContext(Config &settings, StringRef programName,
             std::move(asyncExporter)));
   }
 
-  loggerProvider = opentelemetry::sdk::logs::LoggerProviderFactory::Create(
-      std::move(processors), otelResources);
-  eventLoggerProvider =
+  impl->loggerProvider =
+      opentelemetry::sdk::logs::LoggerProviderFactory::Create(
+          std::move(processors), otelResources);
+  impl->eventLoggerProvider =
       opentelemetry::sdk::logs::EventLoggerProviderFactory::Create();
 
   // Emit the once-per-process program.initialized event: the usage-lane record

@@ -819,13 +819,15 @@ MODULAR_TELEMETRY_COPTS = [
 
 modular_cc_library(
     name = "Telemetry",
-    srcs = glob(["lib/Telemetry/**/*.cpp"]),
+    srcs = glob([
+        "lib/Telemetry/**/*.cpp",
+        "lib/Telemetry/**/*.h",
+    ]),
     hdrs = glob(["include/Support/Telemetry/**/*.h"]),
     copts = MODULAR_TELEMETRY_COPTS,
-    defines = [
+    local_defines = [
         "HAVE_CPP_STDLIB",
-    ],
-    local_defines = select({
+    ] + select({
         "//:production_build": [
             'MODULAR_TELEMETRY_URL=\\"https://telemetry.modular.com:443\\"',
         ],
@@ -849,6 +851,23 @@ modular_cc_library(
         "@opentelemetry-cpp//exporters/otlp:otlp_http_exporter",
         "@opentelemetry-cpp//exporters/otlp:otlp_http_log_record_exporter",
         "@opentelemetry-cpp//exporters/otlp:otlp_http_metric_exporter",
+        "@opentelemetry-cpp//sdk:headers",
+    ],
+)
+
+modular_cc_library(
+    name = "TelemetryInternal",
+    hdrs = ["lib/Telemetry/OtelExporters.h"],
+    copts = MODULAR_TELEMETRY_COPTS,
+    defines = [
+        "HAVE_CPP_STDLIB",
+    ],
+    visibility = ["//Support/unittests:__pkg__"],
+    deps = [
+        ":Base",
+        ":Telemetry",
+        "@llvm-project//llvm:Support",
+        "@opentelemetry-cpp//api",
         "@opentelemetry-cpp//sdk:headers",
     ],
 )
