@@ -44,7 +44,6 @@ from max._driver.max_license.device_context_dispatch.backend_selection import (
 from max._driver.max_license.device_context_dispatch.device_function import (
     DeviceExternalFunction,
     DeviceFunction,
-    _make_gpu_config,
 )
 from max._driver.max_license.hal import (
     Buffer,
@@ -2719,13 +2718,13 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         _ = M_driver_dim.checked["DeviceContext.enqueue_function", "block_dim"](
             block_dim, location=location.or_else(call_location())
         )
-        var config = _make_gpu_config(
+        var config = GPUExecutionConfiguration(
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
-            constant_memory=constant_memory,
+            constant_memory=constant_memory^,
         )
         comptime guard not use_legacy_backend() else:
             f._impl._legacy_external_call_with_pack(
@@ -2799,13 +2798,13 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the launch fails.
         """
-        var config = _make_gpu_config(
+        var config = GPUExecutionConfiguration(
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes.copy(),
-            constant_memory=constant_memory,
+            constant_memory=constant_memory.copy(),
         )
         comptime guard not use_legacy_backend() else:
             comptime if Self.MaxPlugin._handles_enqueue_function:
@@ -3272,13 +3271,13 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the compilation or the launch fails.
         """
-        var config = _make_gpu_config(
+        var config = GPUExecutionConfiguration(
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
-            constant_memory=constant_memory,
+            constant_memory=constant_memory^,
         )
         comptime if use_legacy_backend():
             _ = M_driver_dim.checked[
@@ -3359,13 +3358,13 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the compilation or the launch fails.
         """
-        var config = _make_gpu_config(
+        var config = GPUExecutionConfiguration(
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
-            constant_memory=constant_memory,
+            constant_memory=constant_memory^,
         )
         comptime if use_legacy_backend():
             _ = M_driver_dim.checked[

@@ -79,7 +79,6 @@ from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from max._driver.max_license.device_context_dispatch.device_function import (
     DeviceExternalFunction,
     DeviceFunction,
-    _make_gpu_config,
 )
 from max._driver.max_license.device_context_dispatch.device_context import (
     DeviceContext,
@@ -476,13 +475,13 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         Raises:
             If the launch fails.
         """
-        var config = _make_gpu_config(
+        var config = GPUExecutionConfiguration(
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
-            constant_memory=constant_memory,
+            constant_memory=constant_memory^,
         )
         comptime guard not use_legacy_backend() else:
             _ = M_driver_dim.checked[
@@ -646,13 +645,13 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         _ = M_driver_dim.checked["DeviceStream.enqueue_function", "block_dim"](
             block_dim, location=location.or_else(call_location())
         )
-        var config = _make_gpu_config(
+        var config = GPUExecutionConfiguration(
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
-            constant_memory=constant_memory,
+            constant_memory=constant_memory^,
         )
         var dense_args = DenseArgs(*args)
         self._impl._stream[].execute_grid_block(

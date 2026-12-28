@@ -67,42 +67,6 @@ from max.gpu.host.func_attribute import Attribute
 from max.gpu.host.info import default_accelerator
 
 
-@inline(.always)
-def _make_gpu_config(
-    *,
-    grid_dim: Dim,
-    block_dim: Dim,
-    cluster_dim: Optional[Dim],
-    shared_mem_bytes: OptionalReg[Int],
-    var attributes: List[LaunchAttribute],
-    constant_memory: List[ConstantMemoryMapping],
-) raises -> GPUExecutionConfiguration[
-    has_cluster_dim=True,
-    has_launch_attributes=True,
-    has_constant_memory=True,
-]:
-    """Constructs a GPU launch config from loose launch arguments."""
-    debug_assert(
-        shared_mem_bytes.or_else(0) >= 0,
-        "shared_mem_bytes must be non-negative",
-    )
-    var config = GPUExecutionConfiguration[
-        has_cluster_dim=True,
-        has_launch_attributes=True,
-        has_constant_memory=True,
-    ](
-        grid_dim=grid_dim,
-        block_dim=block_dim,
-        shared_mem_bytes=shared_mem_bytes.or_else(0),
-        attributes=attributes^,
-    )
-    if case .some(cluster_dim) = cluster_dim:
-        config.set_cluster_dim(cluster_dim)
-    config.set_constant_memory_mappings(constant_memory.copy())
-
-    return config^
-
-
 @fieldwise_init
 struct _DeviceFunctionInner[target: CompilationTarget](Movable):
     """Wrapper around a HAL-loaded `FunctionHandle`.
@@ -347,13 +311,13 @@ struct DeviceFunction[
         Raises:
             If the launch fails.
         """
-        var config = _make_gpu_config(
+        var config = GPUExecutionConfiguration(
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
-            constant_memory=constant_memory,
+            constant_memory=constant_memory^,
         )
         comptime if use_legacy_backend():
             self._impl._legacy_call_with_pack_checked(
@@ -411,13 +375,13 @@ struct DeviceFunction[
         Raises:
             If the launch fails.
         """
-        var config = _make_gpu_config(
+        var config = GPUExecutionConfiguration(
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
-            constant_memory=constant_memory,
+            constant_memory=constant_memory^,
         )
         comptime if use_legacy_backend():
             self._impl._legacy_call_with_pack_checked(

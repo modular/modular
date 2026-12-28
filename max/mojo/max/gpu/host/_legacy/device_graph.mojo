@@ -27,6 +27,9 @@ from .dim import Dim
 from .func_attribute import FuncAttribute
 from .launch_attribute import LaunchAttribute
 
+from max._driver.max_license.hal.execution_config import (
+    GPUExecutionConfiguration,
+)
 from max._driver.max_license.hal.plugins import (
     M_driver_dim,
     M_driver_queue_execute_config_gpu,
@@ -53,7 +56,6 @@ from max._driver.max_license.device_context_dispatch.device_context import (
 from max._driver.max_license.device_context_dispatch.device_function import (
     DeviceExternalFunction,
     DeviceFunction,
-    _make_gpu_config,
 )
 from max._driver.max_license.device_context_dispatch.backend_selection import (
     HAL_DEVICE_CONTEXT,
@@ -1676,13 +1678,13 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         # our C ABI, deps and all. (`_DeviceGraphBuilderEnqueuer` is defined
         # below `DeviceGraphBuilder` because it borrows `Self`.)
         var enqueuer = _DeviceGraphBuilderEnqueuer(self, dependencies^)
-        var config = _make_gpu_config(
+        var config = GPUExecutionConfiguration(
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
-            constant_memory=constant_memory,
+            constant_memory=constant_memory^,
         )
         f.unwrap_legacy()._legacy_call_with_pack_checked(
             enqueuer,
@@ -1756,13 +1758,13 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         # C ABI, deps and all. (`_DeviceGraphBuilderEnqueuer` is defined
         # below `DeviceGraphBuilder` because it borrows `Self`.)
         var enqueuer = _DeviceGraphBuilderEnqueuer(self, dependencies^)
-        var config = _make_gpu_config(
+        var config = GPUExecutionConfiguration(
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
-            constant_memory=constant_memory,
+            constant_memory=constant_memory^,
         )
         f._impl._legacy_external_call_with_pack(
             enqueuer,
@@ -1943,13 +1945,13 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         # Build a transient enqueuer that pairs the builder handle with the
         # caller-supplied deps; see the other `add_function` overloads.
         var enqueuer = _DeviceGraphBuilderEnqueuer(self, dependencies^)
-        var config = _make_gpu_config(
+        var config = GPUExecutionConfiguration(
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
-            constant_memory=constant_memory,
+            constant_memory=constant_memory^,
         )
         gpu_kernel._legacy_call_with_pack_checked(
             enqueuer,
@@ -2030,13 +2032,13 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         # Build a transient enqueuer that pairs the builder handle with the
         # caller-supplied deps; see the other `add_function` overloads.
         var enqueuer = _DeviceGraphBuilderEnqueuer(self, dependencies^)
-        var config = _make_gpu_config(
+        var config = GPUExecutionConfiguration(
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
-            constant_memory=constant_memory,
+            constant_memory=constant_memory^,
         )
         gpu_kernel._legacy_call_with_pack_checked(
             enqueuer,

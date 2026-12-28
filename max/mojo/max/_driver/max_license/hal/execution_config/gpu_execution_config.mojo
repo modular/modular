@@ -12,6 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 """Placeholder configuration to start to prototype the API with."""
 
+from std.collections.optional import OptionalReg
+
 from max.gpu.host import (
     BlockExecutionConfig,
     ClusterExecutionConfig,
@@ -248,6 +250,37 @@ struct GPUExecutionConfiguration[
             attributes=attributes^,
         )
         self.cluster_dim = cluster_dim
+
+    @doc_hidden
+    @inline(.always)
+    def __init__(
+        out self: GPUExecutionConfiguration[
+            has_cluster_dim=True,
+            has_launch_attributes=True,
+            has_constant_memory=True,
+        ],
+        *,
+        grid_dim: Dim,
+        block_dim: Dim,
+        cluster_dim: Optional[Dim],
+        shared_mem_bytes: OptionalReg[Int],
+        var attributes: List[LaunchAttribute],
+        var constant_memory: List[ConstantMemoryMapping],
+    ):
+        """Constructs a GPU launch config from loose launch arguments."""
+        debug_assert(
+            shared_mem_bytes.or_else(0) >= 0,
+            "shared_mem_bytes must be non-negative",
+        )
+        self = type_of(self)(
+            grid_dim=grid_dim,
+            block_dim=block_dim,
+            shared_mem_bytes=shared_mem_bytes.or_else(0),
+            attributes=attributes^,
+        )
+        if case .some(cluster_dim) = cluster_dim:
+            self.cluster_dim = cluster_dim
+        self.constant_memory = constant_memory^
 
     # ===-------------------------------------------------------------------===#
     # Normalization
