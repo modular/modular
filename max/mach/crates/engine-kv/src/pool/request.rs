@@ -1311,6 +1311,10 @@ impl Engine {
         if hold_hit {
             self.stats.checkpoint_hold_hits += 1;
         }
+        // A tail stands in for a recurrent rung the rules would miss.
+        if !fresh && tail.is_none() && t_pages < cap {
+            self.count_hit_lost(a, &path, len, cap);
+        }
         let rules = self.rules.clone();
         let branch = self.branch_point(&path, t_pages, cap);
         // The allocations below can evict and prune entries on `path`, and a
@@ -1703,6 +1707,23 @@ impl Engine {
             peer_tokens: (p_pages - l_pages) * page,
             replays_window: replays,
         })
+    }
+
+    /// Charges the prompt tokens the joint hit of `a` lost to the one leaf
+    /// that capped it below `cap` (`Stats::prefix_hit_tokens_lost`), over the
+    /// residency the admission priced: here, on a peer or tier-present.
+    fn count_hit_lost(&mut self, a: &Admit<'_>, path: &[Option<NodeIdx>], len: u32, cap: u32) {
+        let present = |l: LeafId, p: u32| {
+            self.couple_of(l).iter().all(|c| {
+                self.counts_as_device_hit(path, *c, p)
+                    || a.peer.is_some_and(|x| x.present(*c, p))
+                    || a.presence.is_some_and(|t| t.present(*c, p))
+            })
+        };
+        if let Some((leaf, pages)) = hit::capping_leaf(&self.rules, cap, len, &present) {
+            *self.stats.prefix_hit_tokens_lost.entry(leaf).or_default() +=
+                u64::from(pages) * u64::from(self.plan.page_size);
+        }
     }
 
     /// Group index and position of a recurrent leaf.

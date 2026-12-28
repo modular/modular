@@ -1734,6 +1734,9 @@ instruments! {
             "Huge pages retyped between KV leaves.",
         kv_prefix_hit_tokens: u64_counter("max.kv.prefix_hit_tokens")
             "Prompt tokens served from the prefix cache by source.",
+        kv_prefix_hit_tokens_lost: u64_counter("max.kv.prefix_hit_tokens_lost")
+            "Prompt tokens an admission's joint prefix hit lost to one leaf that \
+             lacked pages the other leaves held, by that leaf.",
         kv_cross_replica_pages_copied: u64_counter("max.kv.cross_replica_pages_copied",
             unit: "pages")
             "KV little pages copied from a peer data-parallel replica at admission.",
@@ -4163,6 +4166,15 @@ pub fn add_kv_prefix_hit_tokens(source: &str, n: u64) {
         .cache
         .kv_prefix_hit_tokens
         .add(n, &[KeyValue::new("source", source.to_owned())]);
+}
+
+/// Add `n` prompt tokens a joint prefix hit lost to `leaf`, the one leaf
+/// that lacked pages the others held (`max.kv.prefix_hit_tokens_lost`).
+pub fn add_kv_prefix_hit_tokens_lost(leaf: &str, n: u64) {
+    metrics()
+        .cache
+        .kv_prefix_hit_tokens_lost
+        .add(n, &[KeyValue::new("leaf", leaf.to_owned())]);
 }
 
 /// Add pages and bytes copied between DP replicas

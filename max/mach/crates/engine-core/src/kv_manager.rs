@@ -666,6 +666,10 @@ pub struct KvStats {
     /// With `prefix_hit_tokens_local` these are the device hits.
     pub prefix_hit_tokens_peer: u64,
     pub prefix_hit_tokens_tier: u64,
+    /// Prompt tokens admissions' joint hits lost to the one leaf that lacked
+    /// pages the others held, by that leaf
+    /// (`max.kv.prefix_hit_tokens_lost{leaf}`).
+    pub prefix_hit_tokens_lost: Vec<(LeafId, u64)>,
     /// Pages and bytes copied between DP replicas since boot
     /// (`max.kv.cross_replica_pages_copied`, `max.kv.cross_replica_bytes_copied`).
     pub cross_replica_pages_copied: u64,
@@ -1080,6 +1084,16 @@ impl KvStats {
         ] {
             if delta(now, before) > 0 {
                 m::add_kv_prefix_hit_tokens(source, delta(now, before));
+            }
+        }
+        for &(leaf, now) in &self.prefix_hit_tokens_lost {
+            let before = p
+                .prefix_hit_tokens_lost
+                .iter()
+                .find(|(l, _)| *l == leaf)
+                .map_or(0, |(_, n)| *n);
+            if delta(now, before) > 0 {
+                m::add_kv_prefix_hit_tokens_lost(name(leaf), delta(now, before));
             }
         }
         let (pages, bytes) = (

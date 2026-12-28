@@ -154,6 +154,49 @@ pub fn joint_hit<F: Fn(LeafId, u32) -> bool + ?Sized>(
     best
 }
 
+/// The leaf that holds the joint hit of a `len`-token request below what its
+/// full-attention leaves hold, with the pages it costs: how much deeper
+/// [`joint_hit`] reaches, up to the full leaves' own hit, when that leaf's
+/// rule alone accepts every page. Only a leaf that does not anchor the hit
+/// (a window, prompt-end window or recurrent leaf) is charged. `None` when the
+/// plan has no full leaf, when the joint hit reaches the full leaves' own, or
+/// when no single leaf holds it back.
+#[must_use]
+pub fn capping_leaf<F: Fn(LeafId, u32) -> bool + ?Sized>(
+    rules: &[LeafRule],
+    cap: u32,
+    len: u32,
+    resident: &F,
+) -> Option<(LeafId, u32)> {
+    let full: SmallVec<[LeafRule; MAX_LEAVES]> = rules
+        .iter()
+        .filter(|r| r.kind == RuleKind::Full)
+        .copied()
+        .collect();
+    if full.is_empty() {
+        return None;
+    }
+    let anchored = joint_hit(&full, cap, len, resident);
+    let hit = joint_hit(rules, anchored, len, resident);
+    if hit >= anchored {
+        return None;
+    }
+    let mut without: SmallVec<[LeafRule; MAX_LEAVES]> = rules.iter().copied().collect();
+    let mut best: Option<(LeafId, u32)> = None;
+    for i in 0..rules.len() {
+        if matches!(rules[i].kind, RuleKind::Full | RuleKind::Always) {
+            continue;
+        }
+        without[i].kind = RuleKind::Always;
+        let lost = joint_hit(&without, anchored, len, resident) - hit;
+        without[i].kind = rules[i].kind;
+        if lost > best.map_or(0, |(_, l)| l) {
+            best = Some((rules[i].leaf, lost));
+        }
+    }
+    best
+}
+
 /// Reference implementation for tests: the deepest endpoint of a `len`-token
 /// request every leaf accepts, by trying them all.
 #[must_use]
@@ -307,6 +350,33 @@ mod tests {
         assert_eq!(needed_range(rules[1].kind, 10, 164), 8..10);
         assert_eq!(needed_range(rules[1].kind, 10, 200), 10..10);
         assert_eq!(needed_range(rules[1].kind, 6, 164), 6..6);
+    }
+
+    #[test]
+    fn a_missing_draft_window_page_is_charged_to_the_draft_leaf() {
+        // Target pages 0..10 resident; the drafter's prompt-end window of a
+        // 164-token prompt reads pages 8 and 9, and page 8 is gone.
+        let cells: Vec<(u16, u32)> = (0..10).map(|p| (0, p)).chain([(1, 9)]).collect();
+        let r = resident(&cells);
+        let rules = [full(0), end_win(1, 32, 16)];
+        assert_eq!(joint_hit(&rules, 10, 164, &r), 8);
+        assert_eq!(capping_leaf(&rules, 10, 164, &r), Some((LeafId(1), 2)));
+        // A short target run caps the hit itself: nothing is lost to a leaf.
+        let cells: Vec<(u16, u32)> = (0..6).map(|p| (0, p)).chain([(1, 8), (1, 9)]).collect();
+        assert_eq!(capping_leaf(&rules, 10, 164, &resident(&cells)), None);
+        // Nor on a cold miss.
+        assert_eq!(capping_leaf(&rules, 10, 164, &resident(&[])), None);
+        // A hit that reaches the cap lost nothing.
+        let cells: Vec<(u16, u32)> = (0..10).map(|p| (0, p)).chain([(1, 8), (1, 9)]).collect();
+        assert_eq!(capping_leaf(&rules, 10, 164, &resident(&cells)), None);
+    }
+
+    #[test]
+    fn two_windows_missing_the_same_page_cap_the_hit_together() {
+        let r = resident(&[(0, 0), (0, 1), (0, 2), (0, 3), (1, 0), (2, 0)]);
+        let rules = [full(0), win(1, 2), win(2, 2)];
+        assert_eq!(joint_hit(&rules, 4, 0, &r), 1);
+        assert_eq!(capping_leaf(&rules, 4, 0, &r), None);
     }
 
     #[test]

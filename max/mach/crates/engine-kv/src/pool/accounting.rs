@@ -454,6 +454,7 @@ pub fn usage(pool: &Pool, held: &Held) -> Usage {
         lu.evictable += u64::from(k);
         if info.active == k {
             u.evictable += 1;
+            lu.evictable_huge_pages += 1;
         }
     }
     u
@@ -571,6 +572,10 @@ pub struct Stats {
     pub prefix_hit_tokens_tier: u64,
     /// Tokens of prefix hits served by a peer replica's copy.
     pub prefix_hit_tokens_peer: u64,
+    /// Prompt tokens an admission's joint hit lost to one leaf that lacked
+    /// pages the others held, keyed by that leaf: how much deeper the hit
+    /// would have reached had that leaf's rule accepted every page.
+    pub prefix_hit_tokens_lost: BTreeMap<LeafId, u64>,
     /// Side-stream peer loads that landed (their copies ran off the compute
     /// stream).
     pub peer_loads_landed: u64,
@@ -670,6 +675,8 @@ pub struct LeafUsage {
     pub active: u64,
     pub evictable: u64,
     pub huge_pages: u64,
+    /// Reclaimable huge pages, including hold-only pages in pressure snapshots.
+    pub evictable_huge_pages: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -700,12 +707,16 @@ impl Pool {
     #[must_use]
     pub fn usage(&self) -> Usage {
         let (leaves, typed_not_full) = self.usage_sums();
+        let mut leaves = leaves.to_vec();
+        for (leaf, evictable) in leaves.iter_mut().zip(self.evictable_sums()) {
+            leaf.evictable_huge_pages = evictable.huge_pages;
+        }
         Usage {
             pristine: self.pristine_count() as u64,
             evictable: self.evictable_count() as u64,
-            leaves: leaves.to_vec(),
             typed_not_full,
             typed: leaves.iter().map(|l| l.huge_pages).sum(),
+            leaves,
         }
     }
 
@@ -726,6 +737,7 @@ impl Pool {
                 lu.active += u64::from(info.active - u32::from(self.is_pinned(h)));
                 lu.evictable += u64::from(info.evictable);
                 lu.huge_pages += 1;
+                lu.evictable_huge_pages += u64::from(info.active == 0);
                 u.typed += 1;
                 if info.pristine > 0 {
                     u.typed_not_full += 1;
@@ -806,6 +818,7 @@ mod tests {
             active,
             evictable,
             huge_pages,
+            evictable_huge_pages: 0,
         }
     }
 

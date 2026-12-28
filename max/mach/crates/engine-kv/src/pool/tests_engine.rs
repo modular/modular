@@ -709,6 +709,38 @@ fn a_replayed_window_hit_needs_only_what_its_prompt_end_reads() {
     s.check().unwrap();
 }
 
+/// A hit the full leaf holds deeper than the drafter's window charges the
+/// pages it stopped short of to the drafter's leaf.
+#[test]
+fn a_hit_capped_by_a_missing_window_page_is_charged_to_the_window_leaf() {
+    let ts = TestSpec::new()
+        .full("kv", 2)
+        .window("w", 32, 1)
+        .replayed_window();
+    let mut s = Sim::new(&ts, 60);
+    let t = prompt(62, 10, 4);
+    s.admit(r(1), &t, &[], 16).unwrap();
+    s.prefill(r(1), 16).unwrap();
+    s.decode(r(1), 48).unwrap();
+    s.release(r(1), Release::Finish);
+    s.drop_all_leases();
+    assert!(s.eng.stats().prefix_hit_tokens_lost.is_empty());
+    // The fork's prompt end reads the window from page 5, which nothing
+    // kept: the full leaf holds 6 pages, the joint hit stops at 5.
+    let fork = [t[..6 * PAGE].to_vec(), prompt(65, 1, 0)].concat();
+    let adm = s.admit(r(2), &fork, &[], 16).unwrap();
+    assert_eq!(adm.cached_tokens, 80);
+    let lost: Vec<_> = s
+        .eng
+        .stats()
+        .prefix_hit_tokens_lost
+        .clone()
+        .into_iter()
+        .collect();
+    assert_eq!(lost, vec![(LeafId(1), PAGE as u64)]);
+    s.check().unwrap();
+}
+
 /// A kept prompt-end window page that a live request still holds, and that a
 /// longer turn passes, ranks `Demoted` in place, so it stays `Demoted` once its
 /// holder decodes on and lets it go.

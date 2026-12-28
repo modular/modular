@@ -28,9 +28,9 @@ use std::{
 };
 
 use engine_core::{
-    AsyncTokenStream, CapacitySnapshot, EngineError, EngineHandle, GrammarSpec, PrefillRefusal,
-    PrefillRefusalReason, RequestId, RequestTracker, SamplerConfig, SamplerOverrides, StreamError,
-    SubmitKind,
+    AsyncTokenStream, CapacitySnapshot, EngineError, EngineHandle, GrammarSpec, KvStats,
+    PrefillRefusal, PrefillRefusalReason, RequestId, RequestTracker, SamplerConfig,
+    SamplerOverrides, StreamError, SubmitKind,
     disagg::{Disaggregation, KvExport, KvTransferError},
     engine_handle::{DisaggRoles, ExportRelease, KvExportHandle},
     media_ingest::PreparedMedia,
@@ -667,6 +667,16 @@ impl KvPool {
 
     fn plan(&self) -> &Plan {
         self.engine.plan()
+    }
+
+    /// Exports the pool as `max.kv.*`, the series a complete engine's pool
+    /// exports: gauges as sampled, counters as the delta since `prev`, which
+    /// this snapshot replaces. Stages 1+ run no exporter, and every stage's
+    /// pages are the ids this pool hands out, so this is the pipeline's view.
+    fn record_metrics(&self, prev: &mut Option<KvStats>) {
+        let stats = engine_kv::engine_stats(&self.engine);
+        stats.record_metrics(prev.as_ref());
+        *prev = Some(stats);
     }
 
     /// Where a prompt resumes on a hit of `hit_pages`, as admission seats it:
@@ -1565,6 +1575,7 @@ async fn run(
     let mut tick = tokio::time::interval(Duration::from_millis(2));
     let diagnostics = std::env::var_os("MACH_PP_DIAGNOSTICS").is_some();
     let mut snapshot = Instant::now();
+    let mut kv_stats = None;
     let mut drains = Drains::new(snapshot);
     // Arrived requests waiting for a seat and pages, oldest first.
     let mut waiting = VecDeque::<Submission>::new();
@@ -1871,6 +1882,7 @@ async fn run(
                 engine_telemetry::metrics::record_pipeline_held_seats(
                     requests.values().filter(|r| r.hold.is_some()).count() as u64);
                 retention::record(&requests, config.shape.stages, Instant::now());
+                pool.record_metrics(&mut kv_stats);
                 record_backlog(&gauges, &mut drains, coordinator.in_flight(), &requests, &waiting, &looking_up);
                 if diagnostics {
                     let state = canceled.lock().map_err(|e| e.to_string())?;
@@ -3097,6 +3109,40 @@ mod kv_pool_tests {
         };
         let admitted = engine.try_admit(&adm, AdmitCtx::default()).unwrap();
         admitted.cached_tokens
+    }
+
+    /// The coordinator's pool exports the `max.kv.*` series a complete
+    /// engine's pool does, by the plan's leaf names, its counters as deltas.
+    #[test]
+    fn the_pool_exports_the_kv_series_by_leaf() {
+        let telemetry = engine_telemetry::test_scope::TestTelemetry::install();
+        let registry = telemetry.registry().clone();
+        let sample = |name: &str, label: (&str, &str)| -> f64 {
+            registry
+                .gather()
+                .iter()
+                .filter(|f| f.name() == name)
+                .flat_map(|f| f.get_metric().iter())
+                .filter(|m| {
+                    m.get_label()
+                        .iter()
+                        .any(|l| l.name() == label.0 && l.value() == label.1)
+                })
+                .map(|m| m.get_counter().value() + m.get_gauge().value())
+                .sum()
+        };
+        let mut pool = KvPool::with_env(plan(), &EngineConfig::default());
+        let mut prev = None;
+        assert_eq!(continuation_hit(&mut pool.engine), 48);
+        pool.record_metrics(&mut prev);
+        // A second snapshot with nothing new adds nothing.
+        pool.record_metrics(&mut prev);
+        assert_eq!(sample("max_kv_events_total", ("event", "admits")), 2.0);
+        assert_eq!(
+            sample("max_kv_prefix_hit_tokens_total", ("source", "local")),
+            48.0
+        );
+        assert!(sample("max_kv_leaf_pages", ("leaf", "g0.full")) > 0.0);
     }
 
     #[test]
