@@ -11,6 +11,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
+#include "AsyncRT/Runtime/HostSystem.h"
 #include "Config/Version.h"
 #include "Mojo/Compiler/LLVMIRUtils.h"
 #include "Mojo/Compiler/ObjectCompiler.h"
@@ -33,11 +34,13 @@
 #include "llvm/IR/Module.h"
 #include "llvm/IRReader/IRReader.h"
 #include "llvm/MC/TargetRegistry.h"
+#include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/ToolOutputFile.h"
 #include "llvm/Support/raw_ostream.h"
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -62,6 +65,8 @@ public:
   std::string outputPrefix{"-"};
   bool perFunctionSplit = false;
   bool outlineSharedSubtrees = false;
+  std::string passes;
+  bool dedupSharedFunctions = false;
   bool timeTrace = false;
   int timeTraceGranularity = 0;
 
@@ -88,6 +93,19 @@ private:
       llvm::cl::desc("emit a subtree reached from many anchors into a module "
                      "of its own instead of cloning it into each"),
       llvm::cl::location(outlineSharedSubtrees), llvm::cl::cat(cat)};
+
+  M::cl::MOpt<std::string, true> passesOpt{
+      "passes",
+      llvm::cl::desc("run this pipeline, in the syntax of `opt -passes`, on "
+                     "each module of the split"),
+      llvm::cl::location(passes), llvm::cl::cat(cat)};
+
+  M::cl::MOpt<bool, true> dedupSharedFunctionsOpt{
+      "dedup-shared-functions",
+      llvm::cl::desc("as ObjectCompiler does, split each module per function "
+                     "after --passes, and emit a function that several modules "
+                     "define only from the highest one that defines it"),
+      llvm::cl::location(dedupSharedFunctions), llvm::cl::cat(cat)};
 
   M::cl::MOpt<bool, true> timeTraceOpt{
       "time-trace",
@@ -119,11 +137,15 @@ using SliceOutputFn =
     llvm::function_ref<void(llvm::unique_function<LLVMModuleAndContext()>,
                             std::optional<int64_t>, unsigned)>;
 
+using SharedFunctions = llvm::StringMap<llvm::SmallVector<unsigned>>;
+
 /// Splits a module in the LLVM dialect as `ObjectCompiler` does before
-/// translation, then translates each slice to LLVM IR.
+/// translation, then translates each slice to LLVM IR. `sharedFns` gets
+/// `LLVMDialectModuleSplitter::getSharedFunctions`.
 static LogicalResult splitLLVMDialect(StringRef inputFilename,
                                       bool outlineSharedSubtrees,
-                                      SliceOutputFn output) {
+                                      SliceOutputFn output,
+                                      SharedFunctions &sharedFns) {
   DialectRegistry registry;
   registry.insert<MDialect>();
   registerKGENToLLVMTranslation(registry);
@@ -156,6 +178,7 @@ static LogicalResult splitLLVMDialect(StringRef inputFilename,
           : 0;
   if (failed(splitter.plan(isSliceLocalGlobal, outlineThreads)))
     return mlir::failure();
+  sharedFns = splitter.getSharedFunctions();
 
   size_t numSlices = splitter.getNumSlices();
   unsigned numSymbols = 0;
@@ -187,6 +210,74 @@ static LogicalResult splitLLVMDialect(StringRef inputFilename,
   return mlir::success();
 }
 
+/// Runs `passes`, in the syntax of `opt -passes`, on `module`.
+static llvm::Error runPasses(llvm::Module &module, StringRef passes) {
+  llvm::LoopAnalysisManager lam;
+  llvm::FunctionAnalysisManager fam;
+  llvm::CGSCCAnalysisManager cgam;
+  llvm::ModuleAnalysisManager mam;
+  llvm::PassBuilder pb(module.getContext());
+  pb.registerModuleAnalyses(mam);
+  pb.registerCGSCCAnalyses(cgam);
+  pb.registerFunctionAnalyses(fam);
+  pb.registerLoopAnalyses(lam);
+  pb.crossRegisterProxies(lam, fam, cgam, mam);
+  llvm::ModulePassManager mpm;
+  if (llvm::Error err = pb.parsePassPipeline(mpm, passes))
+    return err;
+  mpm.run(module, mam);
+  return llvm::Error::success();
+}
+
+namespace {
+struct SplitModule {
+  LLVMModuleAndContext module;
+  std::optional<int64_t> idx;
+  unsigned numFunctionsBase;
+};
+} // namespace
+
+using PrintPartFn = llvm::function_ref<void(
+    llvm::Module &, std::optional<int64_t>, std::optional<int64_t>)>;
+
+/// Splits each of `modules` per function and prints the parts, holding and
+/// dropping the functions in `sharedFns` as `ObjectCompiler` does.
+static void splitPerFunctionAndDedup(MutableArrayRef<SplitModule> modules,
+                                     SharedFunctions sharedFns,
+                                     PrintPartFn print) {
+  AsyncRT::CPUDeviceRef cpuDevice = AsyncRT::getOrCreateCPUDevice(
+      AsyncRT::CPUDeviceSource::Test,
+      AsyncRT::CPUDeviceOptions().withSingleThreaded());
+  auto owners = std::make_shared<SharedFunctionOwners>(
+      *cpuDevice, modules.size(), std::move(sharedFns));
+  for (size_t idx = 0; idx != modules.size(); ++idx)
+    owners->record(idx, getDefinedFunctions(*modules[idx].module));
+
+  llvm::StringMap<llvm::GlobalValue::LinkageTypes> symbolLinkageTypes;
+  for (size_t idx = 0; idx != modules.size(); ++idx) {
+    SplitModule &splitModule = modules[idx];
+    llvm::StringSet<> holdFns = owners->getSharedWithHigherSlices(
+        idx, getDefinedFunctions(*splitModule.module));
+    auto printPart =
+        [&](llvm::unique_function<LLVMModuleAndContext()> produceModule,
+            std::optional<int64_t> part,
+            unsigned) { print(*produceModule(), splitModule.idx, part); };
+    bool hold = !holdFns.empty();
+    LLVMHeldParts heldParts;
+    splitPerFunction(std::move(splitModule.module), printPart,
+                     symbolLinkageTypes, splitModule.idx.value_or(0),
+                     splitModule.numFunctionsBase, hold ? &holdFns : nullptr,
+                     hold ? &heldParts : nullptr);
+    if (!heldParts)
+      continue;
+    // Every module has recorded, so the callback runs right away.
+    owners->afterHigherSlicesRecord(idx, std::move(holdFns),
+                                    [&](const llvm::StringSet<> &dropFns) {
+                                      heldParts(dropFns, printPart);
+                                    });
+  }
+}
+
 int main(int argc, char **argv) {
   CLOptions clOptions(argc, argv, true);
 
@@ -213,6 +304,10 @@ int main(int argc, char **argv) {
   if (llvmDialect && clOptions.perFunctionSplit)
     return clOptions.options.reportError(
         "--per-func does not apply to an .mlir input");
+  if (clOptions.perFunctionSplit && clOptions.dedupSharedFunctions) {
+    return clOptions.options.reportError(
+        "--dedup-shared-functions does not apply with --per-func");
+  }
 
   std::unique_ptr<llvm::ToolOutputFile> output = nullptr;
   if (clOptions.outputPrefix == "-") {
@@ -225,42 +320,69 @@ int main(int argc, char **argv) {
                                          "':" + error.message()));
   }
 
+  auto printModule = [&](llvm::Module &subModule, std::optional<int64_t> idx,
+                         std::optional<int64_t> part) {
+    if (clOptions.outputPrefix == "-") {
+      output->os() << "##############################################\n";
+      output->os() << "# [LLVM Module Split: ";
+      if (idx)
+        output->os() << "submodule " << *idx;
+      else
+        output->os() << "main module";
+      if (part)
+        output->os() << ", part " << *part;
+      output->os() << "]\n";
+      output->os() << "##############################################\n";
+      output->os() << subModule;
+      output->os() << "\n";
+    } else {
+      std::string outPath = clOptions.outputPrefix;
+      if (idx)
+        outPath += "." + std::to_string(*idx);
+      if (part)
+        outPath += ".part" + std::to_string(*part);
+      outPath += ".ll";
+      auto outFile = mlir::openOutputFile(outPath);
+      if (!outFile) {
+        exit(clOptions.options.reportError("Cannot open output file: '" +
+                                           outPath + "."));
+      }
+      outFile->os() << subModule;
+      outFile->keep();
+      llvm::outs() << "Write llvm module to " << outPath << "\n";
+    }
+  };
+
+  // With --dedup-shared-functions, the modules wait here until all are split.
+  SmallVector<SplitModule> splitModules;
+  SharedFunctions sharedFns;
   auto outputLambda =
       [&](llvm::unique_function<LLVMModuleAndContext()> produceModule,
           std::optional<int64_t> idx, unsigned numFunctionsBase) mutable {
         LLVMModuleAndContext subModule = produceModule();
-        if (clOptions.outputPrefix == "-") {
-          output->os() << "##############################################\n";
-          if (idx)
-            output->os() << "# [LLVM Module Split: submodule " << *idx << "]\n";
-          else
-            output->os() << "# [LLVM Module Split: main module]\n";
-          output->os() << "##############################################\n";
-          output->os() << *subModule;
-          output->os() << "\n";
-        } else {
-          std::string outPath;
-          if (!idx) {
-            outPath = clOptions.outputPrefix + ".ll";
-          } else {
-            outPath =
-                (clOptions.outputPrefix + "." + Twine(*idx) + ".ll").str();
+        if (!clOptions.passes.empty()) {
+          if (llvm::Error err = runPasses(*subModule, clOptions.passes)) {
+            exit(clOptions.options.reportError("invalid --passes: " +
+                                               toString(std::move(err))));
           }
-          auto outFile = mlir::openOutputFile(outPath);
-          if (!outFile) {
-            exit(clOptions.options.reportError("Cannot open output file: '" +
-                                               outPath + "."));
-          }
-          outFile->os() << *subModule;
-          outFile->keep();
-          llvm::outs() << "Write llvm module to " << outPath << "\n";
         }
+        if (clOptions.dedupSharedFunctions)
+          splitModules.push_back({std::move(subModule), idx, numFunctionsBase});
+        else
+          printModule(*subModule, idx, std::nullopt);
       };
+  auto printSplitModules = [&] {
+    if (!clOptions.dedupSharedFunctions)
+      return;
+    splitPerFunctionAndDedup(splitModules, std::move(sharedFns), printModule);
+  };
 
   if (llvmDialect) {
     if (failed(splitLLVMDialect(clOptions.inputFilename,
-                                clOptions.outlineSharedSubtrees, outputLambda)))
+                                clOptions.outlineSharedSubtrees, outputLambda,
+                                sharedFns)))
       return -1;
+    printSplitModules();
     if (output)
       output->keep();
     return 0;
@@ -283,10 +405,13 @@ int main(int argc, char **argv) {
   if (clOptions.perFunctionSplit)
     splitPerFunction(std::move(module), outputLambda, symbolLinkageTypes);
   else {
-    splitPerExported(std::move(module), outputLambda, symbolLinkageTypes,
-                     clOptions.outlineSharedSubtrees,
-                     llvm::hardware_concurrency().compute_thread_count());
+    splitPerExported(
+        std::move(module), outputLambda, symbolLinkageTypes,
+        clOptions.outlineSharedSubtrees,
+        llvm::hardware_concurrency().compute_thread_count(),
+        [&](size_t, SharedFunctions shared) { sharedFns = std::move(shared); });
   }
+  printSplitModules();
 
   if (output)
     output->keep();

@@ -29,6 +29,10 @@ from . import (
 )
 from .launch_attribute import LaunchAttributeID
 
+from max._driver.max_license.hal.plugins import (
+    M_driver_queue_execute_config_gpu,
+)
+
 from std.collections.optional import OptionalReg
 from std.math import align_up
 from std.os import abort
@@ -41,7 +45,6 @@ from std.ffi import (
     CStringSpan,
 )
 from std.sys import (
-    bit_width_of,
     get_defined_bool,
     is_gpu,
     size_of,
@@ -57,7 +60,7 @@ from std.builtin.device_passable import (
     DeviceTypeEncoder,
 )
 from std.atomic import Atomic
-from std.compile.compile import CompiledFunctionInfo
+from std.compile.compile import CompiledFunctionInfo, EmissionKind
 from std.reflection import reflect, reflect_fn
 from std.memory import (
     ImmOpaquePointer,
@@ -70,28 +73,22 @@ from std.memory import (
 from std.memory import alloc, dealloc, ThinAllocation, Layout, MaybeUninit
 from std.memory.unsafe import bitcast
 
-from std.builtin._coroutine import (
-    AnyCoroutine,
-    _coro_resume_fn,
-    _coro_destroy_fn,
-)
+from std.runtime._asyncrt import Callback
 
 from std.utils import Variant
 from std.utils._serialize import _serialize_elements
 from std.utils.static_tuple import StaticTuple
 
-from ..info import _encoder_target_for
 from max._plugin import MaxPluginForTarget
 
-from ..info import get_gpu_info, default_accelerator
+from ..info import default_accelerator
 
 from ..compile import _compile_code, _cross_compilation
-from .._dump import _dump_forms, _KernelDumps
+from .._dump import _dump_launch
 
 from ._device_context_metal import (
     MetalEnqueueFunctionArgs,
     call_with_pack_checked_metal,
-    call_with_pack_metal,
 )
 
 from .. import _launch_args
@@ -116,29 +113,36 @@ from max.gpu.host._vendor_handles import (
 )
 from max.gpu.host._driver_common import (
     _string_from_owned_charptr,
-    _DumpPath,
     _checked,
+    HostRegisterFlags,
     StreamPriorityRange,
 )
 
 
 # Host tasks run after `enqueue_cpu_*` returns, when the caller's closure can
-# be gone, so they run a heap copy of it. The copy goes through an untracked
-# pointer: passing the closure to the coroutine as an owned argument does not
-# compile, because the coroutine keeps the origin of the consumed argument.
-def _heap_move[T: Movable](var value: T) -> Pointer[T, MutUntrackedOrigin]:
+# be gone, so they run a heap copy of it.
+def _heap_move[
+    T: Movable
+](var value: T) -> Pointer[T, MutUnsafeUntrackedOrigin]:
     return OwnedPointer(value^).unsafe_take_allocation().unsafe_leak()
 
 
-def _heap_free[T: Deinitable](ptr: Pointer[T, MutUntrackedOrigin]):
+def _heap_free[T: Deinitable](ptr: Pointer[T, MutUnsafeUntrackedOrigin]):
     _ = OwnedPointer(unsafe_from_raw_pointer=ptr)
 
 
-__async def _run_cpu_function[
+def _free_erased[
+    T: Deinitable
+](handle: MutOpaquePointer[MutUnsafeUntrackedOrigin]):
+    _heap_free(handle.unsafe_bitcast[T]())
+
+
+# The driver passes the closure back as an opaque pointer; this recovers its
+# type. The driver frees it afterwards through `_free_erased`.
+def _run_cpu_function[
     F: ImplicitlyCopyable & Deinitable & def() -> None
-](func: Pointer[F, MutUntrackedOrigin]):
-    func[]()
-    _heap_free(func)
+](handle: MutOpaquePointer[MutUnsafeUntrackedOrigin]):
+    handle.unsafe_bitcast[F]()[]()
 
 
 # All instances of one `enqueue_cpu_range` call share a single copy, because an
@@ -152,43 +156,32 @@ struct _CpuRangeFunc[F: ImplicitlyCopyable & Deinitable & def(Int) -> None](
     var pending: Int64
 
 
-__async def _run_cpu_range_function[
+@fieldwise_init
+struct _CpuRangeLane[F: ImplicitlyCopyable & Deinitable & def(Int) -> None](
+    Deinitable, Movable
+):
+    """The arguments of one `enqueue_cpu_range` instance."""
+
+    var shared: Pointer[_CpuRangeFunc[Self.F], MutUnsafeUntrackedOrigin]
+    var idx: Int
+
+
+def _run_cpu_range_function[
     F: ImplicitlyCopyable & Deinitable & def(Int) -> None
-](shared: Pointer[_CpuRangeFunc[F], MutUntrackedOrigin], idx: Int):
-    shared[].func(idx)
+](handle: MutOpaquePointer[MutUnsafeUntrackedOrigin]):
+    ref lane = handle.unsafe_bitcast[_CpuRangeLane[F]]()[]
+    lane.shared[].func(lane.idx)
     # Acquire-release orders every instance's use of `func` before the last
     # instance destroys it. ThreadSanitizer does not model a release
     # decrement followed by an acquire fence, so it would report a race.
     var pending = Atomic[Int64].fetch_add[ordering=.acquire_release](
-        Pointer(to=shared[].pending), -1
+        Pointer(to=lane.shared[].pending), -1
     )
     if pending == 1:
-        _heap_free(shared)
+        _heap_free(lane.shared)
 
 
 # Define helper methods to call AsyncRT bindings.
-
-
-@inline(.always)
-def _checked_call[
-    func: Some[TrivialRegisterPassable]
-](
-    err: _CString,
-    *,
-    device_context: LegacyDeviceContext,
-    location: SourceLocation,
-) raises:
-    # Use the source-level function name for the error message. This is purely
-    # a display string; kernel launch/compilation continues to use the mangled
-    # linkage name elsewhere.
-    comptime func_name = reflect_fn[func].display_name()
-    if err:
-        _raise_call_error(
-            err,
-            func_name=func_name,
-            device_context=device_context,
-            location=location,
-        )
 
 
 @inline(.never)
@@ -199,8 +192,9 @@ def _raise_call_error(
     device_context: LegacyDeviceContext,
     location: SourceLocation,
 ) raises:
-    # `_checked_call` is inlined into every kernel launch instantiation and
-    # this message build is the bulk of its body, so it stays out of line.
+    # The launch wrappers are inlined into every kernel launch instantiation
+    # and this message build is the bulk of the error branch, so it stays out
+    # of line.
     var err_msg = _string_from_owned_charptr(err)
     raise Error(
         location,
@@ -244,7 +238,7 @@ struct LegacyHostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
     # ===-------------------------------------------------------------------===#
 
     # Backing pointer for the host allocation; mirrors `DeviceBuffer._DevicePtr`.
-    comptime _HostPtr = Pointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    comptime _HostPtr = Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
 
     # ===-------------------------------------------------------------------===#
     # Fields
@@ -388,7 +382,7 @@ struct LegacyHostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
             The scalar value at the specified index.
         """
         comptime assert not is_gpu(), "HostBuffer is not supported on GPUs"
-        return self._host_ptr[unsafe_offset=idx]
+        return self._host_ptr.unsafe_offset(idx)[]
 
     @inline(.always)
     def __setitem__(self, idx: Int, val: Scalar[Self.dtype]):
@@ -402,7 +396,7 @@ struct LegacyHostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
             val: The new value to store at the specified index.
         """
         comptime assert not is_gpu(), "HostBuffer is not supported on GPUs"
-        self._host_ptr[unsafe_offset=idx] = val
+        self._host_ptr.unsafe_offset(idx)[] = val
 
     # ===-------------------------------------------------------------------===#
     # Trait implementations
@@ -483,7 +477,7 @@ struct LegacyHostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         comptime elem_size = size_of[view_type]()
         var new_handle: _DeviceBufferPtr[mut=True] = {}
         var new_host_ptr = Optional[
-            Pointer[Scalar[view_type], MutUntrackedOrigin]
+            Pointer[Scalar[view_type], MutUnsafeUntrackedOrigin]
         ]()
         # const char *AsyncRT_DeviceBuffer_createSubBuffer(
         #     const DeviceBuffer **result, void **device_ptr,
@@ -764,8 +758,8 @@ struct _LegacyBufferArg[dtype: DType](DevicePointerLike, Movable):
 
     comptime PointeeType: AnyType = Scalar[Self.dtype]
 
-    var _ptr: Pointer[Scalar[Self.dtype], MutUntrackedOrigin]
-    var _handle: OpaquePointer[MutUntrackedOrigin]
+    var _ptr: Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
+    var _handle: OpaquePointer[MutUnsafeUntrackedOrigin]
 
     def unsafe_ptr(ref self) -> Pointer[Scalar[Self.dtype], MutAnyOrigin]:
         """Returns the buffer's start address.
@@ -777,7 +771,7 @@ struct _LegacyBufferArg[dtype: DType](DevicePointerLike, Movable):
 
     def _buffer_handle(
         ref self,
-    ) -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    ) -> Optional[OpaquePointer[MutUnsafeUntrackedOrigin]]:
         return Optional(self._handle)
 
 
@@ -789,11 +783,10 @@ struct DefaultDeviceTypeEncoder[device_target: CompilationTarget](
 
     Parameters:
         device_target: The target of the device the arguments are encoded for.
-            The encoder's layout follows it, unless the target's plugin asks
-            for the host layout.
+            The encoder's layout follows it.
     """
 
-    comptime _raw_mlir_target = _encoder_target_for[Self.device_target]()
+    comptime _raw_mlir_target = Self.device_target._mlir_value
 
     def encode_device_ptr[
         DevicePointerType: DevicePointerLike
@@ -825,7 +818,7 @@ struct LegacyDeviceBuffer[dtype: DType](
     """
 
     # ABI first word passed to kernels (see below), coherent with `device_type`.
-    comptime _DevicePtr = Pointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    comptime _DevicePtr = Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
 
     # ===-------------------------------------------------------------------===#
     # Fields
@@ -953,15 +946,15 @@ struct LegacyDeviceBuffer[dtype: DType](
         comptime assert not is_gpu(), "DeviceBuffer is not supported on GPUs"
         comptime elem_size = size_of[_dtype]()
         var cpp_handle: _DeviceBufferPtr[mut=True] = {}
-        var device_ptr = rebind[Pointer[Scalar[_dtype], MutUntrackedOrigin]](
-            ptr
-        )
+        var device_ptr = rebind[
+            Pointer[Scalar[_dtype], MutUnsafeUntrackedOrigin]
+        ](ptr)
         external_call[
             "AsyncRT_DeviceContext_createBuffer_owning",
             NoneType,
             Pointer[_DeviceBufferPtr[mut=True], origin_of(cpp_handle)],
             _DeviceContextPtr[mut=True],
-            Pointer[Scalar[_dtype], MutUntrackedOrigin],
+            Pointer[Scalar[_dtype], MutUnsafeUntrackedOrigin],
             c_size_t,
             c_size_t,
             Bool,
@@ -1053,7 +1046,7 @@ struct LegacyDeviceBuffer[dtype: DType](
             _LegacyBufferArg[Self.dtype](
                 self.unsafe_ptr()
                 .unsafe_mut_cast[True]()
-                .unsafe_origin_cast[MutUntrackedOrigin](),
+                .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
                 self._handle.value().unsafe_bitcast[NoneType](),
             ),
             target,
@@ -1125,7 +1118,7 @@ struct LegacyDeviceBuffer[dtype: DType](
         comptime elem_size = size_of[view_type]()
         var new_handle: _DeviceBufferPtr[mut=True] = {}
         var new_device_ptr: Optional[
-            Pointer[Scalar[view_type], MutUntrackedOrigin]
+            Pointer[Scalar[view_type], MutUnsafeUntrackedOrigin]
         ] = {}
         # const char *AsyncRT_DeviceBuffer_createSubBuffer(
         #     const DeviceBuffer **result, void **device_ptr,
@@ -1627,21 +1620,17 @@ trait _FunctionEnqueuer:
     """Trait for contexts that can enqueue a `DeviceFunction`.
 
     Implementers (`DeviceContext`, `DeviceStream`, and `DeviceGraphBuilder`)
-    each call the appropriate AsyncRT C ABI inside their `enqueue`
-    implementation. The argument shape is fixed by the shared C ABI; only
-    the underlying function called varies between implementers.
+    each call the appropriate AsyncRT C ABI inside their implementation.
+    The argument shape is fixed by the shared C ABI; only the underlying
+    function called varies between implementers.
     """
 
-    def enqueue[
-        args_origin: ImmOrigin, //
+    def _legacy_enqueue[
+        args_origin: ImmOrigin, attr_origin: ImmOrigin, //
     ](
         self,
         func_handle: _DeviceFunctionPtr[mut=True],
-        grid_dim: Dim,
-        block_dim: Dim,
-        shared_mem_bytes: Int,
-        attributes: MutPointer[LaunchAttribute, _],
-        num_attributes: Int,
+        config: M_driver_queue_execute_config_gpu[attr_origin],
         args: MutPointer[ImmOpaquePointer[args_origin], _],
         arg_count: UInt32,
         arg_sizes: Optional[MutPointer[UInt64, _]],
@@ -1656,11 +1645,8 @@ trait _FunctionEnqueuer:
 
         Args:
             func_handle: Handle to the compiled `DeviceFunction` to launch.
-            grid_dim: Grid dimensions (number of thread blocks).
-            block_dim: Block dimensions (number of threads per block).
-            shared_mem_bytes: Bytes of dynamic shared memory per block.
-            attributes: Pointer to the launch attributes array.
-            num_attributes: Number of entries in `attributes`.
+            config: The grid and block dimensions, the dynamic shared memory
+                size in bytes, and the launch attributes.
             args: Pointer to the array of argument value pointers.
             arg_count: Number of entries in `args`.
             arg_sizes: Optional pointer to the per-argument sizes in bytes.
@@ -1673,7 +1659,7 @@ trait _FunctionEnqueuer:
         Returns:
             A C-string carrying an error message on failure, or an empty
             string on success. The caller is responsible for checking the
-            result (typically via `_checked_call`).
+            result (typically via `_enqueue_packed_checked`).
         """
         ...
 
@@ -1779,16 +1765,12 @@ struct LegacyDeviceStream(ImplicitlyCopyable, _FunctionEnqueuer):
     # ===-------------------------------------------------------------------===#
 
     @inline(.always)
-    def enqueue[
-        args_origin: ImmOrigin, //
+    def _legacy_enqueue[
+        args_origin: ImmOrigin, attr_origin: ImmOrigin, //
     ](
         self,
         func_handle: _DeviceFunctionPtr[mut=True],
-        grid_dim: Dim,
-        block_dim: Dim,
-        shared_mem_bytes: Int,
-        attributes: MutPointer[LaunchAttribute, _],
-        num_attributes: Int,
+        config: M_driver_queue_execute_config_gpu[attr_origin],
         args: MutPointer[ImmOpaquePointer[args_origin], _],
         arg_count: UInt32,
         arg_sizes: Optional[MutPointer[UInt64, _]],
@@ -1797,15 +1779,12 @@ struct LegacyDeviceStream(ImplicitlyCopyable, _FunctionEnqueuer):
 
         Forwards directly to `AsyncRT_DeviceStream_enqueueFunctionDirect`,
         scheduling the kernel on the underlying CUDA/HIP stream. See
-        `_FunctionEnqueuer.enqueue` for the full contract.
+        `_FunctionEnqueuer` for the full contract.
 
         Args:
             func_handle: Handle to the compiled `DeviceFunction` to launch.
-            grid_dim: Grid dimensions (number of thread blocks).
-            block_dim: Block dimensions (number of threads per block).
-            shared_mem_bytes: Bytes of dynamic shared memory per block.
-            attributes: Pointer to the launch attributes array.
-            num_attributes: Number of entries in `attributes`.
+            config: The grid and block dimensions, the dynamic shared memory
+                size in bytes, and the launch attributes.
             args: Pointer to the array of argument value pointers.
             arg_count: Number of entries in `args`.
             arg_sizes: Optional pointer to the per-argument sizes in bytes.
@@ -1814,24 +1793,23 @@ struct LegacyDeviceStream(ImplicitlyCopyable, _FunctionEnqueuer):
             A C-string carrying an error message on failure, or an empty
             string on success.
         """
-        # Match the `uint32_t` C ABI for the grid/block dimensions, shared
-        # memory size, and attribute count (see `MojoBindings.cpp`), so the
-        # emitted `external_call` signature lines up with the runtime symbol
-        # and with the other enqueue launch paths.
+        # The config's `UInt32` fields match the `uint32_t` C ABI (see
+        # `MojoBindings.cpp`), so the emitted `external_call` signature lines
+        # up with the runtime symbol.
         return external_call[
             "AsyncRT_DeviceStream_enqueueFunctionDirect", _CString[]
         ](
             self._handle,
             func_handle,
-            c_uint(grid_dim.x()),
-            c_uint(grid_dim.y()),
-            c_uint(grid_dim.z()),
-            c_uint(block_dim.x()),
-            c_uint(block_dim.y()),
-            c_uint(block_dim.z()),
-            c_uint(shared_mem_bytes),
-            attributes,
-            c_uint(num_attributes),
+            config.grid.x,
+            config.grid.y,
+            config.grid.z,
+            config.block.x,
+            config.block.y,
+            config.block.z,
+            config.shared_mem_bytes,
+            config.attributes,
+            config.num_attributes,
             # TODO(MSTDL-1904): Do backends really need these to be mutable? I
             #   hope none are mutating kernel arguments. For each backend, none
             #   specifically say they mutate these, and the API docs frequently
@@ -2117,7 +2095,7 @@ struct LegacyCompletionFlag(ImplicitlyCopyable):
                 ``M::Driver::CompletionFlag`` (as packed into a graph
                 payload buffer by the producer side).
         """
-        self._handle = Pointer[_CompletionFlagCpp, MutUntrackedOrigin](
+        self._handle = Pointer[_CompletionFlagCpp, MutUnsafeUntrackedOrigin](
             unsafe_from_address=unsafe_from_address
         )
         external_call["AsyncRT_CompletionFlag_retain", NoneType](self._handle)
@@ -2283,42 +2261,30 @@ def _check_func_attribute(func_attribute: OptionalReg[FuncAttribute]) raises:
 
 
 @inline(.never)
-def _enqueue_packed_checked[
-    # TODO(MOCO-5073): Remove once nested autoparameterization is supported
-    dense_args_origin: ImmOrigin,
-    dense_args_sizes_origin: MutOrigin,
-    //,
-](
+def _enqueue_packed_checked(
     ctx: Some[_FunctionEnqueuer],
     *,
     func_handle: _DeviceFunctionPtr[mut=True],
     device_context: LegacyDeviceContext,
     func_name: StaticString,
-    dense_args_addrs: MutPointer[ImmOpaquePointer[dense_args_origin], _],
-    dense_args_sizes: Optional[Pointer[UInt64, dense_args_sizes_origin]],
+    dense_args_addrs: MutPointer[ImmOpaquePointer[_], _],
+    dense_args_sizes: Optional[MutPointer[UInt64, _]],
     num_args: Int,
-    grid_dim: Dim,
-    block_dim: Dim,
-    shared_mem_bytes: Int,
-    attributes_ptr: Pointer[LaunchAttribute, MutAnyOrigin],
-    num_attributes: Int,
+    config: M_driver_queue_execute_config_gpu[_],
     location: SourceLocation,
 ) raises:
     """Enqueues a launch from packed argument slots.
 
-    This is the kernel-independent tail of `DeviceFunction._call_with_pack`
-    and `_call_with_pack_checked`. Those wrappers are inlined into every
-    launch site, so everything after argument encoding lives here and is
-    emitted once per enqueuer type instead of once per kernel.
+    This is the kernel-independent tail of
+    `LegacyDeviceFunction._legacy_call_with_pack_checked`. That wrapper is
+    inlined into every launch site, so everything after argument encoding
+    lives here and is emitted once per enqueuer type instead of once per
+    kernel.
     """
-    var err = ctx.enqueue(
+    var err = ctx._legacy_enqueue(
         func_handle,
-        grid_dim,
-        block_dim,
-        shared_mem_bytes,
-        attributes_ptr,
-        num_attributes,
-        dense_args_addrs.as_unsafe_any_origin(),
+        config,
+        dense_args_addrs,
         UInt32(num_args),
         dense_args_sizes,
     )
@@ -2444,9 +2410,9 @@ struct LegacyDeviceFunction[
     # ===-------------------------------------------------------------------===#
 
     # emit asm if cross compiling for nvidia gpus.
-    comptime _emission_kind = "asm" if (
+    comptime _emission_kind: EmissionKind = .asm if (
         _cross_compilation() and Self.target.is_nvidia_gpu()
-    ) else "object"
+    ) else .object
 
     comptime _wrapped_func = Self.Wrapper.wrap[Self.func]
 
@@ -2572,26 +2538,20 @@ struct LegacyDeviceFunction[
         )
 
     @doc_hidden
-    def _dump[dumps: _KernelDumps](imm self) raises:
-        """Dumps the forms of the compiled function that `dumps` and the
-        `DUMP_GPU_*` defines request.
-
-        Parameters:
-            dumps: Where to dump each form.
-
-        Raises:
-            If a dump file can't be written, or a CUDA toolkit tool fails.
-        """
-        _dump_forms[
+    def _dump(imm self):
+        """Dumps the kernel under `DUMP_ACCEL=ALL`, once per process."""
+        _dump_launch[
             Self.func,
+            Self.Wrapper,
             target=Self.target,
             compile_options=Self.compile_options,
             link_options=Self.link_options,
-            dumps=dumps,
         ]()
 
     @inline(.always)
-    def _check_pdl_wait(imm self, attributes: List[LaunchAttribute]) raises:
+    def _check_pdl_wait(
+        imm self, attributes: ImmSpan[LaunchAttribute, _]
+    ) raises:
         """Rejects a PDL launch of a kernel that never waits on its predecessor.
 
         A grid launched with `PROGRAMMATIC_STREAM_SERIALIZATION` can start
@@ -2642,11 +2602,11 @@ struct LegacyDeviceFunction[
 
                     def ptx() {imm} -> StaticString:
                         # Cross-compiling already holds the PTX.
-                        comptime if Self._emission_kind == "asm":
+                        comptime if Self._emission_kind == .asm:
                             return self._func_impl.asm
                         return _compile_code[
                             Self._wrapped_func,
-                            emission_kind="asm",
+                            emission_kind=.asm,
                             target=Self.target,
                             compile_options=Self.compile_options,
                             link_options=Self.link_options,
@@ -2666,68 +2626,6 @@ struct LegacyDeviceFunction[
                             ),
                         )
 
-    # Enqueue function on a stream
-    @inline(.always)
-    def _call_with_pack[
-        *Ts: AnyType,
-    ](
-        imm self,
-        ctx: Some[_FunctionEnqueuer],
-        *args: *Ts,
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
-        shared_mem_bytes: OptionalReg[Int] = None,
-        var attributes: List[LaunchAttribute] = [],
-        var constant_memory: List[ConstantMemoryMapping] = [],
-        location: Optional[SourceLocation] = None,
-    ) raises:
-        self._check_pdl_wait(attributes)
-        comptime num_args = Ts.length
-        var dense_args = DenseArgs(*args)
-
-        if case .some(cluster_dim) = cluster_dim:
-            attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
-
-        for i in range(len(constant_memory)):
-            self._copy_to_constant_memory(constant_memory[i])
-
-        comptime if Self.target.is_apple_gpu():
-            call_with_pack_metal[Self.func, num_args=num_args](
-                ctx,
-                func_handle=self._handle,
-                device_context=self._context.assert_default_target(),
-                dense_args_addrs=dense_args.addrs.unsafe_ptr(),
-                dense_args_sizes=dense_args.sizes.unsafe_ptr(),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                shared_mem_bytes=shared_mem_bytes.or_else(0),
-                attributes_ptr=attributes.unsafe_ptr().unsafe_origin_cast[
-                    MutAnyOrigin
-                ](),
-                num_attributes=len(attributes),
-                location=location.or_else(call_location()),
-            )
-        else:
-            comptime func_name = reflect_fn[Self.func].display_name()
-            _enqueue_packed_checked(
-                ctx,
-                func_handle=self._handle,
-                device_context=self._context,
-                func_name=func_name,
-                dense_args_addrs=dense_args.addrs.unsafe_ptr(),
-                dense_args_sizes=Optional(dense_args.sizes.unsafe_ptr()),
-                num_args=num_args,
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                shared_mem_bytes=shared_mem_bytes.or_else(0),
-                attributes_ptr=attributes.unsafe_ptr().unsafe_origin_cast[
-                    MutAnyOrigin
-                ](),
-                num_attributes=len(attributes),
-                location=location.or_else(call_location()),
-            )
-
     @inline(.always)
     @staticmethod
     def _check_trailing_host[Host: RegisterPassable, index: Int]():
@@ -2742,7 +2640,7 @@ struct LegacyDeviceFunction[
         )
 
     @inline(.always)
-    def _call_with_pack_checked[
+    def _legacy_call_with_pack_checked[
         HostArgs: TypeList[Trait=RegisterPassable, ...],
         //,
         *Ts: DevicePassable,
@@ -2751,21 +2649,21 @@ struct LegacyDeviceFunction[
         ctx: Some[_FunctionEnqueuer],
         *args: *Ts,
         host_args: Tuple[*HostArgs] = (),
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
-        shared_mem_bytes: OptionalReg[Int] = None,
-        var attributes: List[LaunchAttribute] = [],
+        config: M_driver_queue_execute_config_gpu[_],
         var constant_memory: List[ConstantMemoryMapping] = [],
         location: Optional[SourceLocation] = None,
     ) raises:
-        """Encode `DevicePassable` args, then pass `host_args` by host layout.
+        """Encodes `DevicePassable` args, then passes `host_args` by host
+        layout.
 
         Use when the named kernel's trailing parameter is a capturing
         closure compiled as the host callable. Encoding that closure would
         rewrite it to a synthesized `device_type` the kernel cannot read.
         """
-        self._check_pdl_wait(attributes)
+        if case .some(attributes) = config.attributes:
+            self._check_pdl_wait(
+                Span(unsafe_ptr=attributes, length=Int(config.num_attributes))
+            )
         comptime for idx in range(HostArgs.length):
             Self._check_trailing_host[HostArgs[idx], Ts.length + idx]()
 
@@ -2799,7 +2697,10 @@ struct LegacyDeviceFunction[
         # Space to store the arguments to the kernel that have been converted
         # from host dtype to device dtype. Shared by both the Metal and the
         # default branch below. The extra `args_layout.align` bytes let the
-        # arguments start at an aligned address.
+        # arguments start at an aligned address. It is not zero-filled: this
+        # code is inlined into every launch site, and a fill there costs
+        # compile time for padding bytes that nothing reads.
+        # TODO: Replace this with type-safe uninitialized memory handling.
         var translated_args = Array[Byte, args_layout.size + args_layout.align](
             uninitialized=True
         )
@@ -2808,9 +2709,6 @@ struct LegacyDeviceFunction[
 
         # Launch attributes and constant-memory copies are independent of the
         # arg-encoding scheme, so apply them once before branching on backend.
-        if case .some(cluster_dim) = cluster_dim:
-            attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
-
         if constant_memory:
             for i in range(len(constant_memory)):
                 self._copy_to_constant_memory(constant_memory[i])
@@ -2831,13 +2729,7 @@ struct LegacyDeviceFunction[
                 translated_arg_offsets=translated_arg_offsets,
                 extra_align=extra_align,
                 translated_args_ptr=translated_args.unsafe_ptr(),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                shared_mem_bytes=shared_mem_bytes.or_else(0),
-                attributes_ptr=attributes.unsafe_ptr().unsafe_origin_cast[
-                    MutAnyOrigin
-                ](),
-                num_attributes=len(attributes),
+                config=config,
                 location=location.or_else(call_location()),
             )
 
@@ -2867,9 +2759,9 @@ struct LegacyDeviceFunction[
                 var translated_arg_offset = translated_arg_offsets[i]
                 if translated_arg_offset >= 0:
                     var first_word_addr = Pointer(
-                        to=translated_args.unsafe_ptr()[
-                            unsafe_offset=translated_arg_offset + extra_align
-                        ]
+                        to=translated_args.unsafe_ptr().unsafe_offset(
+                            translated_arg_offset + extra_align
+                        )[]
                     ).unsafe_bitcast[NoneType]()
                     args[i]._to_device_type(
                         device_type_encoder, first_word_addr
@@ -2904,16 +2796,10 @@ struct LegacyDeviceFunction[
                 func_name=func_name,
                 dense_args_addrs=dense_args_addrs.unsafe_ptr(),
                 dense_args_sizes=Optional[
-                    Pointer[UInt64, MutUntrackedOrigin]
+                    Pointer[UInt64, MutUnsafeUntrackedOrigin]
                 ](),
                 num_args=num_translated_args,
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                shared_mem_bytes=shared_mem_bytes.or_else(0),
-                attributes_ptr=attributes.unsafe_ptr().unsafe_origin_cast[
-                    MutAnyOrigin
-                ](),
-                num_attributes=len(attributes),
+                config=config,
                 location=location.or_else(call_location()),
             )
 
@@ -3072,7 +2958,7 @@ struct LegacyDeviceExternalFunction[
         Raises:
             If function loading fails or if an unsupported attribute is provided.
         """
-        if info.emission_kind != "object":
+        if info.emission_kind != .object:
             raise Error(
                 "the function is not compiled to object code",
             )
@@ -3156,17 +3042,13 @@ struct LegacyDeviceExternalFunction[
     # ===-------------------------------------------------------------------===#
 
     @inline(.always)
-    def _call_with_pack[
+    def _legacy_external_call_with_pack[
         *Ts: AnyType,
     ](
         imm self,
         ctx: Some[_FunctionEnqueuer],
         *args: *Ts,
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
-        shared_mem_bytes: OptionalReg[Int] = None,
-        var attributes: List[LaunchAttribute] = [],
+        config: M_driver_queue_execute_config_gpu[_],
         var constant_memory: List[ConstantMemoryMapping] = [],
         location: Optional[SourceLocation] = None,
     ) raises:
@@ -3178,11 +3060,8 @@ struct LegacyDeviceExternalFunction[
         Args:
             ctx: The enqueuer to launch the function on.
             args: Arguments to pass to the device function.
-            grid_dim: Grid dimensions for the kernel launch.
-            block_dim: Block dimensions for the kernel launch.
-            cluster_dim: Optional cluster dimensions for multi-GPU execution.
-            shared_mem_bytes: Optional amount of shared memory to allocate.
-            attributes: Optional list of additional launch attributes.
+            config: The grid and block dimensions, the dynamic shared memory
+                size in bytes, and the launch attributes.
             constant_memory: Optional list of constant memory mappings.
             location: Source location for the function call.
 
@@ -3207,9 +3086,6 @@ struct LegacyDeviceExternalFunction[
                 .as_unsafe_any_origin()
             )
 
-        if case .some(cluster_dim) = cluster_dim:
-            attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
-
         if constant_memory:
             for i in range(len(constant_memory)):
                 self._copy_to_constant_memory(constant_memory[i])
@@ -3228,7 +3104,9 @@ struct LegacyDeviceExternalFunction[
             # device pointer, so this launch marks no used buffers resident.
             var dense_args_is_device_ptr = Array[Bool, num_args](fill=False)
 
-            var metal_args = MetalEnqueueFunctionArgs(
+            var metal_args = MetalEnqueueFunctionArgs[
+                buffers_origin=MutUnsafeUntrackedOrigin
+            ](
                 dense_args.addrs.unsafe_ptr(),
                 dense_args.sizes.unsafe_ptr(),
                 dense_args_is_device_ptr.unsafe_ptr(),
@@ -3243,34 +3121,28 @@ struct LegacyDeviceExternalFunction[
             )
             var metal_args_addrs = [ptr]
 
-            _checked(
-                ctx.enqueue(
-                    self._handle,
-                    grid_dim,
-                    block_dim,
-                    shared_mem_bytes.or_else(0),
-                    attributes.unsafe_ptr(),
-                    len(attributes),
-                    metal_args_addrs.unsafe_ptr(),
-                    UInt32(num_args),
-                    no_arg_sizes,
-                ),
+            _enqueue_packed_checked(
+                ctx,
+                func_handle=self._handle,
+                device_context=self._context,
+                func_name="<external function>",
+                dense_args_addrs=metal_args_addrs.ptr(),
+                dense_args_sizes=no_arg_sizes,
+                num_args=num_args,
+                config=config,
                 location=location.or_else(call_location()),
             )
             return
 
-        _checked(
-            ctx.enqueue(
-                self._handle,
-                grid_dim,
-                block_dim,
-                shared_mem_bytes.or_else(0),
-                attributes.unsafe_ptr(),
-                len(attributes),
-                dense_args.addrs.unsafe_ptr(),
-                UInt32(num_args),
-                no_arg_sizes,
-            ),
+        _enqueue_packed_checked(
+            ctx,
+            func_handle=self._handle,
+            device_context=self._context,
+            func_name="<external function>",
+            dense_args_addrs=dense_args.addrs.unsafe_ptr(),
+            dense_args_sizes=no_arg_sizes,
+            num_args=num_args,
+            config=config,
             location=location.or_else(call_location()),
         )
 
@@ -3355,7 +3227,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         target: The accelerator targeted by this device context.
 
     The device context can be used as a
-    [context manager](https://mojolang.org/docs/manual/errors/#use-a-context-manager).
+    [context manager](https://mojolang.org/docs/manual/errors/context-managers/).
     For example:
 
     ```mojo
@@ -3485,14 +3357,17 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
 
     @doc_hidden
     def __init__(out self, ctx_ptr: _DeviceContextPtr[mut=True]):
-        """Create a Mojo DeviceContext from a pointer to an existing C++ object.
+        """Creates a Mojo DeviceContext from a pointer to an existing C++
+        object.
         """
         self._handle = ctx_ptr
         self._owning = False
 
     @doc_hidden
-    def __init__(out self, handle: OpaquePointer[UntrackedOrigin[mut=True]]):
-        """Create a non-owning Mojo `DeviceContext` from a raw, type-erased
+    def __init__(
+        out self, handle: OpaquePointer[UnsafeUntrackedOrigin[mut=True]]
+    ):
+        """Creates a non-owning Mojo `DeviceContext` from a raw, type-erased
         pointer to an existing C++ `DeviceContext`.
 
         Used at the Python/C ABI boundary (for example,
@@ -3679,16 +3554,12 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         return String(api_ptr)
 
     @inline(.always)
-    def enqueue[
-        args_origin: ImmOrigin, //
+    def _legacy_enqueue[
+        args_origin: ImmOrigin, attr_origin: ImmOrigin, //
     ](
         self,
         func_handle: _DeviceFunctionPtr[mut=True],
-        grid_dim: Dim,
-        block_dim: Dim,
-        shared_mem_bytes: Int,
-        attributes: MutPointer[LaunchAttribute, _],
-        num_attributes: Int,
+        config: M_driver_queue_execute_config_gpu[attr_origin],
         args: MutPointer[ImmOpaquePointer[args_origin], _],
         arg_count: UInt32,
         arg_sizes: Optional[MutPointer[UInt64, _]],
@@ -3696,15 +3567,12 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         """Enqueues a kernel launch on this context's default stream.
 
         Forwards directly to `AsyncRT_DeviceContext_enqueueFunctionDirect`.
-        See `_FunctionEnqueuer.enqueue` for the full contract.
+        See `_FunctionEnqueuer` for the full contract.
 
         Args:
             func_handle: Handle to the compiled `DeviceFunction` to launch.
-            grid_dim: Grid dimensions (number of thread blocks).
-            block_dim: Block dimensions (number of threads per block).
-            shared_mem_bytes: Bytes of dynamic shared memory per block.
-            attributes: Pointer to the launch attributes array.
-            num_attributes: Number of entries in `attributes`.
+            config: The grid and block dimensions, the dynamic shared memory
+                size in bytes, and the launch attributes.
             args: Pointer to the array of argument value pointers.
             arg_count: Number of entries in `args`.
             arg_sizes: Optional pointer to the per-argument sizes in bytes.
@@ -3713,28 +3581,23 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
             A C-string carrying an error message on failure, or an empty
             string on success.
         """
-        # The C ABI declares the grid/block dimensions, shared memory size, and
-        # attribute count as `uint32_t` (see `MojoBindings.cpp`). Cast to
-        # `c_uint` so the emitted `external_call` signature matches the runtime
-        # symbol exactly. This also keeps the declaration identical to the
-        # parameter-pack launch path in `_call_with_pack`; without it the two
-        # paths declare `AsyncRT_DeviceContext_enqueueFunctionDirect` with
-        # conflicting (i64 vs i32) signatures, which fails to legalize when a
-        # graph composes both launch paths into one module.
+        # The config's `UInt32` fields match the `uint32_t` C ABI (see
+        # `MojoBindings.cpp`), so the emitted `external_call` signature lines
+        # up with the runtime symbol.
         return external_call[
             "AsyncRT_DeviceContext_enqueueFunctionDirect", _CString[]
         ](
             self._handle,
             func_handle,
-            c_uint(grid_dim.x()),
-            c_uint(grid_dim.y()),
-            c_uint(grid_dim.z()),
-            c_uint(block_dim.x()),
-            c_uint(block_dim.y()),
-            c_uint(block_dim.z()),
-            c_uint(shared_mem_bytes),
-            attributes,
-            c_uint(num_attributes),
+            config.grid.x,
+            config.grid.y,
+            config.grid.z,
+            config.block.x,
+            config.block.y,
+            config.block.z,
+            config.shared_mem_bytes,
+            config.attributes,
+            config.num_attributes,
             # TODO(MSTDL-1904): Do backends really need these to be mutable? I
             #   hope none are mutating kernel arguments. For each backend, none
             #   specifically say they mutate these, and the API docs frequently
@@ -3842,6 +3705,8 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         self,
         host_ptr: Pointer[Scalar[dtype], origin],
         size: Int,
+        *,
+        flags: HostRegisterFlags = HostRegisterFlags.NONE,
     ) raises -> LegacyDeviceBuffer[dtype]:
         """Makes a range of the caller's host memory accessible to this device.
 
@@ -3852,7 +3717,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         Address the range through the returned buffer, not through `host_ptr`:
         only on CUDA are the two the same address.
 
-        On CUDA and HIP the wrap page-locks (pins) the range
+        On CUDA and HIP the default wrap page-locks (pins) ordinary RAM
         (`cuMemHostRegister` / `hipHostRegister`), which is what makes
         transfers DMA-capable: they run on the copy engine and can overlap
         compute, instead of being staged through a driver-owned pinned buffer.
@@ -3862,9 +3727,10 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         and kernel that touches the range, or its pages can be freed under
         in-flight DMA.
 
-        Dropping the buffer queues the release rather than performing it, so
-        call `synchronize()` on every context that copied the range before
-        unmapping it.
+        I/O memory supports kernel loads and stores only. Copies through
+        these mappings are undefined and the driver does not check for them.
+        Dropping the last buffer view queues the release. Synchronize this
+        context and any other context that used the range before unmapping it.
 
         Parameters:
             origin: The origin of `host_ptr`, inferred at the call site.
@@ -3873,6 +3739,8 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         Args:
             host_ptr: Base of the caller's host range.
             size: The number of elements of `dtype` in the range.
+            flags: Use `HostRegisterFlags.IO_MEMORY` for a peer device's PCIe
+                BAR on CUDA or HIP with platform support for peer mappings.
 
         Returns:
             A `DeviceBuffer` addressing the wrapped range.
@@ -3897,10 +3765,9 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         var cpp_handle: _DeviceBufferPtr[mut=True] = {}
         var device_ptr: Optional[LegacyDeviceBuffer[dtype]._DevicePtr] = {}
 
-        # const char *AsyncRT_DeviceContext_wrapHostMemory(const DeviceBuffer **result, void **device_ptr, const DeviceContext *ctx, void *host_ptr, size_t len, size_t elem_size)
         _checked(
             external_call[
-                "AsyncRT_DeviceContext_wrapHostMemory",
+                "AsyncRT_DeviceContext_wrapHostMemory_v2",
                 _CString[],
             ](
                 Pointer(to=cpp_handle),
@@ -3909,6 +3776,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
                 host_ptr,
                 c_size_t(size),
                 c_size_t(elem_size),
+                flags._value,
             ),
             location=call_location(),
         )
@@ -4007,17 +3875,18 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
                 "enqueue_cpu_function is only supported on CPU DeviceContexts"
             )
 
-        var coro = _run_cpu_function(_heap_move(func))
-        coro._set_noop_callback()
+        comptime resume: Callback = _run_cpu_function[FuncType]
+        comptime destroy: Callback = _free_erased[FuncType]
+        var frame = _heap_move(func)
         _checked(
             external_call[
                 "AsyncRT_DeviceContext_enqueueHostFunction",
                 _CString[],
             ](
                 self._handle,
-                _coro_resume_fn,
-                _coro_destroy_fn,
-                coro^._take_handle(),
+                resume,
+                destroy,
+                frame.unsafe_bitcast[NoneType](),
             )
         )
 
@@ -4050,14 +3919,19 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
                 "enqueue_cpu_range is only supported on CPU DeviceContexts"
             )
 
-        var handles = List[AnyCoroutine](capacity=count)
+        comptime C = _CpuRangeLane[FuncType]
+        comptime resume: Callback = _run_cpu_range_function[FuncType]
+        comptime destroy: Callback = _free_erased[C]
+        var handles = List[MutOpaquePointer[MutUnsafeUntrackedOrigin]](
+            capacity=count
+        )
 
         if count > 0:
             var shared = _heap_move(_CpuRangeFunc(func, Int64(count)))
             for j in range(count):
-                var coro = _run_cpu_range_function(shared, j)
-                coro._set_noop_callback()
-                handles.append(coro^._take_handle())
+                handles.append(
+                    _heap_move(C(shared, j)).unsafe_bitcast[NoneType]()
+                )
 
         _checked(
             external_call[
@@ -4065,8 +3939,8 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
                 _CString[],
             ](
                 self._handle,
-                _coro_resume_fn,
-                _coro_destroy_fn,
+                resume,
+                destroy,
                 handles.unsafe_ptr(),
                 count,
             )
@@ -4842,7 +4716,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the operation fails.
         """
-        comptime bitwidth = bit_width_of[dtype]()
+        comptime bitwidth = 8 * size_of[dtype]()
         comptime assert (
             bitwidth == 8 or bitwidth == 16 or bitwidth == 32 or bitwidth == 64
         ), "bitwidth of memset dtype must be one of [8,16,32,64]"
@@ -4850,7 +4724,10 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
 
         comptime match bitwidth:
             case 8:
-                value = UInt64(Int(bitcast[.uint8, 1](val)))
+                comptime if dtype == .bool:
+                    value = UInt64(val.cast[.uint8]())
+                else:
+                    value = UInt64(Int(bitcast[.uint8, 1](val)))
             case 16:
                 value = UInt64(Int(bitcast[.uint16, 1](val)))
             case 32:
@@ -4891,7 +4768,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the operation fails.
         """
-        comptime bitwidth = bit_width_of[dtype]()
+        comptime bitwidth = 8 * size_of[dtype]()
         comptime assert (
             bitwidth == 8 or bitwidth == 16 or bitwidth == 32 or bitwidth == 64
         ), "bitwidth of memset dtype must be one of [8,16,32,64]"
@@ -4899,7 +4776,10 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
 
         comptime match bitwidth:
             case 8:
-                value = UInt64(Int(bitcast[.uint8, 1](val)))
+                comptime if dtype == .bool:
+                    value = UInt64(val.cast[.uint8]())
+                else:
+                    value = UInt64(Int(bitcast[.uint8, 1](val)))
             case 16:
                 value = UInt64(Int(bitcast[.uint16, 1](val)))
             case 32:
@@ -5530,7 +5410,8 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
 
     @staticmethod
     def enable_all_peer_access() raises:
-        """Enable peer-to-peer memory access between all available accelerators.
+        """Enables peer-to-peer memory access between all available
+        accelerators.
 
         This function detects all available accelerators in the system and enables
         peer-to-peer (P2P) memory access between every pair of devices.
@@ -5571,7 +5452,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
     @staticmethod
     @inline(.always)
     def all_peer_access_enabled() raises -> Bool:
-        """Check whether peer-to-peer memory access is enabled between all GPU pairs.
+        """Checks whether peer-to-peer memory access is enabled between all GPU pairs.
 
         This function queries whether P2P access has been successfully enabled
         between all pairs of GPUs in the system. It returns True only if every

@@ -119,7 +119,7 @@ trait Writer:
 
     def write_string(mut self, string: StringSpan):
         """
-        Write a `StringSpan` to this `Writer`.
+        Writes a `StringSpan` to this `Writer`.
 
         Args:
             string: The string slice to write to this Writer.
@@ -127,7 +127,7 @@ trait Writer:
         ...
 
     def write[*Ts: Writable](mut self, *args: *Ts):
-        """Write a sequence of Writable arguments to the provided Writer.
+        """Writes a sequence of Writable arguments to the provided Writer.
 
         Parameters:
             Ts: Types of the provided argument sequence.
@@ -195,7 +195,7 @@ trait Writable:
     """
 
     def write_to(self, mut writer: Some[Writer]):
-        """Write this value's text representation to a writer.
+        """Writes this value's text representation to a writer.
 
         This method is called by `print()`, `String()`, and format strings to
         convert the value to text. Override this method to define how your type
@@ -234,7 +234,7 @@ trait Writable:
         _reflection_write_to[f=call_write_to](self, writer)
 
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write this value's debug representation to a writer.
+        """Writes this value's debug representation to a writer.
 
         This method is called by `repr(value)` or the `"{!r}"` format specifier
         and should produce unambiguous, developer-facing output that shows the

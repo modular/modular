@@ -38,7 +38,7 @@ def main() raises:
 
 
 # RUN: %mojo-build-no-debug-no-assert %s --debug-level full -o %t
-# RUN: MODULAR_DEBUG=stack-trace-on-error %t 2> %t.log || true
+# RUN: env MODULAR_DEBUG=stack-trace-on-error %t 2> %t.log || true
 # RUN: cat %t.log | FileCheck --check-prefix=O3-FULL %s
 
 # RUN: %mojo-build-no-debug-no-assert %s --debug-level full -o %t

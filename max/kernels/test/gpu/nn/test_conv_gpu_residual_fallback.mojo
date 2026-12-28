@@ -135,7 +135,7 @@ def run_case[
     # `out_tt` is also the output, so the closure writes through an untracked
     # view of it.
     var out_view = TileTensor(
-        out_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        out_dev.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         out_tt.layout,
     )
 

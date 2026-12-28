@@ -237,10 +237,12 @@ def bench_prefill[
         {length = batch_size + 1}
     ).unsafe_leak()
     for i in range(batch_size):
-        input_row_offsets[i] = UInt32(i * seq_len)
-        cache_row_offsets[i] = UInt32(i * num_keys)
-    input_row_offsets[batch_size] = UInt32(batch_size * seq_len)
-    cache_row_offsets[batch_size] = UInt32(batch_size * num_keys)
+        input_row_offsets.unsafe_offset(i)[] = UInt32(i * seq_len)
+        cache_row_offsets.unsafe_offset(i)[] = UInt32(i * num_keys)
+    input_row_offsets.unsafe_offset(batch_size)[] = UInt32(batch_size * seq_len)
+    cache_row_offsets.unsafe_offset(batch_size)[] = UInt32(
+        batch_size * num_keys
+    )
     var input_row_offsets_device_ptr = ctx.enqueue_create_buffer[.uint32](
         batch_size + 1
     )
@@ -409,7 +411,7 @@ def bench_prefill_sparse[
     var lut_host_alloc = alloc[UInt32]({length = num_pages}).into_managed()
     var lut_host = lut_host_alloc.unsafe_ptr()
     for i in range(num_pages):
-        lut_host[i] = UInt32(i)
+        lut_host.unsafe_offset(i)[] = UInt32(i)
     var lut_device = ctx.enqueue_create_buffer[.uint32](num_pages)
     ctx.enqueue_copy(lut_device, lut_host)
 
@@ -417,7 +419,7 @@ def bench_prefill_sparse[
         {length = batch_size}
     ).into_managed()
     var cache_lengths_host = cache_lengths_host_alloc.unsafe_ptr()
-    cache_lengths_host[0] = UInt32(num_kv_tokens)
+    cache_lengths_host[] = UInt32(num_kv_tokens)
     var cache_lengths_device = ctx.enqueue_create_buffer[.uint32](batch_size)
     ctx.enqueue_copy(cache_lengths_device, cache_lengths_host)
 
@@ -429,14 +431,16 @@ def bench_prefill_sparse[
     for i in range(total_indices):
         var page_id = i % num_pages
         var tok_in_page = i % page_size
-        indices_host[i] = UInt32(page_id * page_size + tok_in_page)
+        indices_host.unsafe_offset(i)[] = UInt32(
+            page_id * page_size + tok_in_page
+        )
     var indices_device = ctx.enqueue_create_buffer[.uint32](total_indices)
     ctx.enqueue_copy(indices_device, indices_host)
 
     var topk_lengths_host_alloc = alloc[UInt32]({length = s_q}).into_managed()
     var topk_lengths_host = topk_lengths_host_alloc.unsafe_ptr()
     for i in range(s_q):
-        topk_lengths_host[i] = UInt32(topk)
+        topk_lengths_host.unsafe_offset(i)[] = UInt32(topk)
     var topk_lengths_device = ctx.enqueue_create_buffer[.uint32](s_q)
     ctx.enqueue_copy(topk_lengths_device, topk_lengths_host)
 

@@ -45,7 +45,7 @@ def launch_kernel[
     def _kernel() {var buf, var len}:
         var idx = global_idx.x * width
         if idx < Int(len):
-            buf[unsafe_offset=idx] = buf[unsafe_offset=idx] + 1
+            buf.unsafe_offset(idx)[] = buf.unsafe_offset(idx)[] + 1
 
     ctx.enqueue_closure(_kernel, grid_dim=1, block_dim=n // width)
 

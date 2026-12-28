@@ -82,18 +82,31 @@ def max_seq_len_fitting_in_cache(
     params: KVCacheParamInterface,
     available_cache_memory: int,
     model_name: str,
+    max_num_input_tokens: int | None,
 ) -> int | None:
     """Returns the longest request the manager for this cache holds.
 
     The cost of a request depends on the manager: the legacy pool charges
-    every leaf a page per slot, Jenga charges each leaf only what it retains.
+    every leaf a page per slot, Jenga charges each leaf only what it
+    retains -- plus, for a windowed leaf, the pages of the prefill forward
+    running when ``max_num_input_tokens`` is given, or of the whole prompt
+    when it is not.
+
+    Args:
+        params: The cache the manager holds.
+        available_cache_memory: The KV budget across all devices.
+        model_name: The model the cache serves, for the legacy opt-out.
+        max_num_input_tokens: Tokens one prefill chunk encodes, or ``None``
+            when a prompt is encoded whole. Must match what the manager is
+            created with: it sizes what a chunk holds, and with ``None`` the
+            whole prompt's pages ride on the window.
 
     Returns:
         The longest sequence, or ``None`` when no length exhausts the cache.
     """
     if _use_jenga_kv_cache(params, model_name):
         return JengaKVCacheManager.max_seq_len_fitting_in_cache(
-            params, available_cache_memory
+            params, available_cache_memory, max_num_input_tokens
         )
     return compute_max_seq_len_fitting_in_cache(
         params=params,

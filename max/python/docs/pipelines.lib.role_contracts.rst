@@ -21,6 +21,7 @@ Decoder
 
    DecoderInputs
    DecoderOutputs
+   StageOutputs
 
 Vision
 ------

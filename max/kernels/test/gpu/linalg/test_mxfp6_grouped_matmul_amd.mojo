@@ -73,12 +73,12 @@ def _mfma_format[fmt: FP6Format]() -> CDNA4F8F6F4MatrixFormat:
 def _mxfp6_matmul_ref[
     fmt: FP6Format
 ](
-    a_ptr: ImmPointer[UInt8, ImmUntrackedOrigin],
-    b_ptr: ImmPointer[UInt8, ImmUntrackedOrigin],
-    a_sf_ptr: ImmPointer[Float8_e8m0fnu, ImmUntrackedOrigin],
-    b_sf_ptr: ImmPointer[Float8_e8m0fnu, ImmUntrackedOrigin],
-    c_ptr: MutPointer[Float32, MutUntrackedOrigin],
-    mag_ptr: MutPointer[Float32, MutUntrackedOrigin],
+    a_ptr: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    b_ptr: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    a_sf_ptr: ImmPointer[Float8_e8m0fnu, ImmUnsafeUntrackedOrigin],
+    b_sf_ptr: ImmPointer[Float8_e8m0fnu, ImmUnsafeUntrackedOrigin],
+    c_ptr: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    mag_ptr: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     M_dev: Int32,
     N_dev: Int32,
     K_dev: Int32,
@@ -102,8 +102,12 @@ def _mxfp6_matmul_ref[
     var magnitude = Float32(0)
 
     for ko in range(k_groups):
-        var a_scale = a_sf_ptr[unsafe_offset=m * k_groups + ko].cast[.float32]()
-        var b_scale = b_sf_ptr[unsafe_offset=n * k_groups + ko].cast[.float32]()
+        var a_scale = a_sf_ptr.unsafe_offset(m * k_groups + ko)[].cast[
+            .float32
+        ]()
+        var b_scale = b_sf_ptr.unsafe_offset(n * k_groups + ko)[].cast[
+            .float32
+        ]()
 
         # 32 elements is one MX block = 24 packed bytes, always 8-byte aligned
         # because k_bytes is a multiple of 24 whenever K is a multiple of 32.
@@ -126,8 +130,8 @@ def _mxfp6_matmul_ref[
         accum += prod.reduce_add()
         magnitude += abs(prod).reduce_add()
 
-    c_ptr[unsafe_offset=m * Int(c_row_stride) + n] = accum
-    mag_ptr[unsafe_offset=m * Int(c_row_stride) + n] = magnitude
+    c_ptr.unsafe_offset(m * Int(c_row_stride) + n)[] = accum
+    mag_ptr.unsafe_offset(m * Int(c_row_stride) + n)[] = magnitude
 
 
 # ===----------------------------------------------------------------------=== #

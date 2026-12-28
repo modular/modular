@@ -20,13 +20,19 @@ from types import SimpleNamespace
 from unittest.mock import NonCallableMock
 
 import numpy as np
+import pytest
 from max.driver import Buffer
 from max.dtype import DType
 from max.graph.type import Shape
 from max.graph.weights import WeightData
+from max.nn.outputs import LogitRows
+from max.pipelines.architectures.hy_v4_flash.model_config import (
+    HYV4FlashConfig,
+)
 from max.pipelines.architectures.hy_v4_flash.weight_adapters import (
     hy_v4_flash_weight_rules,
 )
+from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
 from max.pipelines.lib.weight_transform import WeightTransform
 
 _L = "model.layers.3."
@@ -124,3 +130,18 @@ def test_the_fp8_checkpoint_names_the_expert_stacks_as_quantized_weights() -> (
     kept = {**_KEPT, **_FP8_KEPT}
     adapted = transform(_weights([*kept, *_DROPPED]))
     assert sorted(adapted) == sorted(kept.values())
+
+
+def test_finalize_refuses_verify_rows_without_a_tap() -> None:
+    """Only the speculative verify, which declares its tap, reads those rows.
+
+    The refusal fires before ``finalize`` reads the checkpoint's tables, so
+    an uninitialized instance exercises the gate without a model build.
+    """
+    config = object.__new__(HYV4FlashConfig)
+    with pytest.raises(ValueError, match="speculative verify"):
+        config.finalize(
+            SimpleNamespace(),
+            {},
+            ModelOutputConfig(logit_row_kind=LogitRows.VERIFY),
+        )

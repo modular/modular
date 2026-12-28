@@ -52,7 +52,7 @@ from max.tensor.sharding.placements import local_shard_shape_from_global
 from max.tensor.tensor import Tensor, defaults
 
 from .collective_ops import transfer_to
-from .dispatch import call_on_mesh
+from .dispatch import _op, call_on_mesh
 
 
 def _normalized_device(
@@ -206,6 +206,7 @@ def zeros(
     return full(shape, 0, dtype=dtype, device=device)
 
 
+@_op
 def full_like(like: Tensor, value: Number) -> Tensor:
     """Returns a tensor shaped and placed like ``like``, filled with one value.
 
@@ -566,6 +567,7 @@ def hann_window(
         )
 
 
+@_op
 def range(
     start: TensorValueLike,
     stop: TensorValueLike,
@@ -671,6 +673,7 @@ def shape_to_tensor(shape: ShapeLike) -> Tensor:
         return Tensor.from_graph_value(ops.shape_to_tensor(shape))
 
 
+@_op
 def constant(
     value: DLPackArray | NestedArray | Number,
     dtype: DType | None = None,

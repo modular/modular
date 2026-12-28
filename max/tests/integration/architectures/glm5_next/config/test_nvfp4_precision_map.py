@@ -23,6 +23,7 @@ layer included.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from types import SimpleNamespace
 
 import pytest
@@ -49,6 +50,13 @@ NVFP4_QUANT_CONFIG = {
         "model.language_model.layers.0.self_attn*",
         "model.language_model.layers.45*",
     ],
+}
+
+FP8_QUANT_CONFIG = {
+    "quant_method": "fp8",
+    "fmt": "e4m3",
+    "activation_scheme": "dynamic",
+    "weight_block_size": [128, 128],
 }
 
 _NVFP4 = {
@@ -94,13 +102,15 @@ def _stub(*, with_mtp: bool) -> dict[str, SimpleNamespace]:
     return {name: SimpleNamespace(dtype=dtype) for name, dtype in names.items()}
 
 
-def _fp8_stub() -> dict[str, SimpleNamespace]:
-    """The FP8 checkpoint: every MLP, and the sparse and MTP layers' four
-    attention projections, carry a block scale; ``kv_b_proj`` and the
-    indexer do not."""
+def _fp8_stub(
+    layers: Iterable[int] = range(NUM_LAYERS + 1),
+) -> dict[str, SimpleNamespace]:
+    """The FP8 checkpoint's ``layers``: every MLP, and the sparse and MTP
+    layers' four attention projections, carry a block scale; ``kv_b_proj``
+    and the indexer do not."""
     names: dict[str, DType] = {}
     proj = ("gate_proj", "up_proj", "down_proj")
-    for layer in range(NUM_LAYERS + 1):
+    for layer in layers:
         prefix = f"language_model.layers.{layer}"
         mlps = (
             [f"mlp.{p}" for p in proj]
@@ -197,18 +207,24 @@ def test_another_modelopt_algorithm_raises() -> None:
 
 def test_the_fp8_map_quantizes_the_mtp_layer_and_dispatches_fp8() -> None:
     scheme = checkpoint_quant_scheme(
-        {
-            "quant_method": "fp8",
-            "fmt": "e4m3",
-            "activation_scheme": "dynamic",
-            "weight_block_size": [128, 128],
-        },
-        DType.bfloat16,
-        _fp8_stub(),
+        FP8_QUANT_CONFIG, DType.bfloat16, _fp8_stub()
     )
     assert scheme is not None
     assert scheme.config.format == QuantFormat.BLOCKSCALED_FP8
     assert scheme.mlp_layers == frozenset(range(NUM_LAYERS + 1))
     assert scheme.attn_layers == frozenset({*SPARSE, MTP})
     assert scheme.mlp_config(MTP) is scheme.config
+    assert scheme.quantizes_every_moe
+
+
+def test_an_fp8_mtp_layer_alone_builds_and_dispatches_fp8() -> None:
+    """An NVFP4 export with ``mtp_quantization_config`` gives the draft the
+    map of its MTP layer alone, the FP8 checkpoint's: FP8 experts and
+    attention projections, and an FP8 exchange."""
+    scheme = checkpoint_quant_scheme(
+        FP8_QUANT_CONFIG, DType.bfloat16, _fp8_stub(layers=[MTP])
+    )
+    assert scheme is not None
+    assert scheme.config.format == QuantFormat.BLOCKSCALED_FP8
+    assert scheme.mlp_layers == scheme.attn_layers == frozenset({MTP})
     assert scheme.quantizes_every_moe

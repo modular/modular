@@ -18,16 +18,8 @@ paths:
         [Open Responses](https://huggingface.co/blog/open-responses)
         specification.
 
-        This endpoint is off by default. To enable it, add `responses` to the
-        `MAX_SERVE_API_TYPES` environment variable before you start the
-        server:
-
-        ```
-        export MAX_SERVE_API_TYPES='["openai","responses"]'
-        ```
-
-        Keep `openai` in the list, or the server doesn't serve the OpenAI
-        routes, such as `/v1/models` and `/v1/chat/completions`.
+        This endpoint is enabled automatically for image, video, and audio
+        generation models.
 
         This endpoint doesn't support streaming. If you set `stream` to
         `true`, the server returns a `422` error.
@@ -270,7 +262,8 @@ paths:
                           type: number
                           description: |
                             Secondary guidance scale applied at a boundary
-                            timestep. Supported by Wan models; ignored by
+                            timestep. Supported by video-generation models;
+                            ignored by
                             others.
                           exclusiveMinimum: 0.0
                         negative_prompt:
@@ -305,7 +298,7 @@ paths:
                             timesteps, which tends to give smoother motion in
                             long videos. Lower values weight early timesteps
                             more. If you omit it, the model uses its default.
-                            Only Wan models read this field.
+                            Only video-generation models read this field.
                           exclusiveMinimum: 0.0
                         response_format:
                           type: string
@@ -385,38 +378,6 @@ paths:
                       height: 1024
                       width: 1024
                       steps: 28
-              textToVideo:
-                summary: Text-to-video generation
-                value:
-                  model: "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
-                  input: "A campfire crackles in a forest clearing at night, sparks spiraling upward into a star-filled sky"
-                  provider_options:
-                    video:
-                      height: 512
-                      width: 512
-                      steps: 28
-                      num_frames: 81
-                      frames_per_second: 16
-                      response_format: b64_json
-              imageToVideo:
-                summary: Image-to-video generation
-                value:
-                  model: "Wan-AI/Wan2.2-I2V-A14B-Diffusers"
-                  input:
-                    - role: user
-                      content:
-                        - type: input_image
-                          image_url: "https://huggingface.co/datasets/huggingface/documentation-images/resolve/0052a70beed5bf71b92610a43a52df6d286cd5f3/diffusers/rabbit.jpg"
-                        - type: input_text
-                          text: "The rabbit hops forward through the grass"
-                  provider_options:
-                    video:
-                      height: 512
-                      width: 512
-                      steps: 28
-                      num_frames: 81
-                      frames_per_second: 16
-                      response_format: b64_json
               audioGeneration:
                 summary: Music generation from a caption and lyrics
                 value:
@@ -651,7 +612,7 @@ paths:
         Downloads an image that
         [`POST /v1/responses`](/rest-api/create-response) generated. The
         `image_url` field of that response holds the full URL of this
-        endpoint. This endpoint requires the `responses` API type.
+        endpoint.
 
         The file format matches `provider_options.image.output_format` in
         the request. If the request sets
@@ -709,7 +670,7 @@ paths:
         Downloads a video that
         [`POST /v1/responses`](/rest-api/create-response) generated. The
         `video_url` field of that response holds the full URL of this
-        endpoint. This endpoint requires the `responses` API type.
+        endpoint.
 
         If the request sets `provider_options.video.response_format` to
         `b64_json`, the response contains the video and the server doesn't
@@ -758,7 +719,7 @@ paths:
         Downloads audio that
         [`POST /v1/responses`](/rest-api/create-response) generated. The
         `audio_url` field of that response holds the full URL of this
-        endpoint. This endpoint requires the `responses` API type.
+        endpoint.
 
         The server keeps generated files on local disk until it shuts
         down. When the stored files exceed the limit that

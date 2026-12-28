@@ -659,6 +659,17 @@ StructGeneratorOp::getAnnotations(std::optional<int> fieldIdx) {
   return failure();
 }
 
+/// Use declaration order for the index, but read the unbound expression from
+/// the sparse generator metadata. A missing entry is not an invalid index.
+FailureOr<TypedAttr> StructGeneratorOp::getFieldDefault(size_t index) {
+  auto fields = cast<StructInstanceType>(getValueDomainType()).getFields();
+  if (index >= fields.size())
+    return failure();
+  DictionaryAttr defaults = getFieldDefaultsAttr();
+  return defaults ? defaults.getAs<TypedAttr>(fields[index].getName())
+                  : TypedAttr();
+}
+
 //===----------------------------------------------------------------------===//
 // StructInstanceOp
 //===----------------------------------------------------------------------===//

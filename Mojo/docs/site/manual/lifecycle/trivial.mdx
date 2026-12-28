@@ -6,8 +6,13 @@ description: >
   ownership transfer, and destruction.
 ---
 
-<!-- Compiler verified: 2026-10-16, Mojo 1.2.0.dev2026101520 (d2872eb2) -->
-<!-- Last updated: 2026-11-03 -->
+{/* Compiler verified: 2026-12-16, Mojo 1.3.0.dev2026121017 (07012fe3)
+     Last updated: 2026-12-16 (DOCS-3177: 1.3 check; fixes the non-trivial
+     stages paragraph)
+     VERIFIED: Mojo/stdlib/std/traits/ (is_trivially_* predicates),
+     Mojo/stdlib/std/builtin/value.mojo (RegisterPassable,
+     TrivialRegisterPassable), and compiler probes of each claim;
+     Mojo/docs/site/code/manual/lifecycle/trivial/tests.mojo. */}
 
 Mojo values follow a common lifecycle, but different types participate in
 its stages differently. An initializer [creates a
@@ -219,9 +224,7 @@ copies stay visible in code: `var backup = pixel.copy()`.
 
 Two things make a stage non-trivial. A field that isn't trivial, such as a
 `String`, makes copying and destruction non-trivial. A hand-written
-`__deinit__()` method you create does the same, making destruction
-non-trivial but copying stays trivial. Only a non-trivial field, like
-`String`, breaks both the copy and destruction stages.
+`__deinit__()` makes only destruction non-trivial; copying stays trivial.
 
 ## Check a lifecycle in generic code
 

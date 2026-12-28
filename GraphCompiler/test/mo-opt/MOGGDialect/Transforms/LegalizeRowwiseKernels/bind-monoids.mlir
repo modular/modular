@@ -1,7 +1,8 @@
 // RUN: mo-opt %s --mogg-rowwise-bind-monoids | FileCheck %s
 
 // Each fold's monoid dtype parameters are bound from its result types, and
-// its output fields are named. `accum` is the widest contribution type.
+// its output fields are named. `accum` is the narrowest type every
+// contribution converts to exactly.
 
 !DType = !lit.struct<@std::@builtin::@dtype::@DType>
 !SIMDLength = !lit.struct<@std::@builtin::@simd_length::@SIMDLength>
@@ -63,6 +64,90 @@ func.func @twoFolds(%shape: !mogg.shape, %ctx: !mogg.context, %x: !mogg.tensor, 
     %s = builtin.unrealized_conversion_cast %af, %b : !mogg.simd<f32>, !mogg.simd<f32> to !mogg.simd<f32>
     mogg.rowwise.map (%j : !map.index<2>) {
       mogg.tensor.store %co[%j] = %s : !mogg.tensor, !map.index<2>, !mogg.simd<f32>
+    }
+  }
+  return
+}
+
+// No 16-bit type holds both bf16 and f16 exactly, so `accum` is f32.
+// CHECK-LABEL: func.func @bf16AndF16
+// CHECK:       attributes {accum = f32}
+func.func @bf16AndF16(%shape: !mogg.shape, %ctx: !mogg.context, %x: !mogg.tensor, %y: !mogg.tensor, %out: !mogg.tensor) {
+  mogg.call.rowwise shape(%shape) axis(1) context(%ctx) (%row : !map.index<2>) capturing {%cx = %x : !mogg.tensor, %cy = %y : !mogg.tensor, %co = %out : !mogg.tensor} device = "cpu" {
+    %a = mogg.rowwise.reduce @builtin_kernels.monoids.ReduceSum (%i : !map.index<2>) -> !mogg.simd<bf16> {
+      %v = mogg.tensor.load %cx[%i] : !mogg.tensor, !map.index<2> -> !mogg.simd<bf16>
+      mogg.yield %v : !mogg.simd<bf16>
+    }
+    %b = mogg.rowwise.reduce @builtin_kernels.monoids.ReduceSum (%i : !map.index<2>) -> !mogg.simd<f16> {
+      %v = mogg.tensor.load %cy[%i] : !mogg.tensor, !map.index<2> -> !mogg.simd<f16>
+      mogg.yield %v : !mogg.simd<f16>
+    }
+    %s = builtin.unrealized_conversion_cast %a, %b : !mogg.simd<bf16>, !mogg.simd<f16> to !mogg.simd<f32>
+    mogg.rowwise.map (%j : !map.index<2>) {
+      mogg.tensor.store %co[%j] = %s : !mogg.tensor, !map.index<2>, !mogg.simd<f32>
+    }
+  }
+  return
+}
+
+// f32 holds every si16 value exactly.
+// CHECK-LABEL: func.func @intAndFloat
+// CHECK:       attributes {accum = f32}
+func.func @intAndFloat(%shape: !mogg.shape, %ctx: !mogg.context, %x: !mogg.tensor, %out: !mogg.tensor) {
+  mogg.call.rowwise shape(%shape) axis(1) context(%ctx) (%row : !map.index<2>) capturing {%cx = %x : !mogg.tensor, %co = %out : !mogg.tensor} device = "cpu" {
+    %f0 = mogg.rowwise.reduce @builtin_kernels.monoids.ReduceSum (%i : !map.index<2>) -> !mogg.simd<si16> {
+      %v = mogg.tensor.load %cx[%i] : !mogg.tensor, !map.index<2> -> !mogg.simd<si16>
+      mogg.yield %v : !mogg.simd<si16>
+    }
+    %f1 = mogg.rowwise.reduce @builtin_kernels.monoids.ReduceSum (%i : !map.index<2>) -> !mogg.simd<f32> {
+      %v = mogg.tensor.load %cx[%i] : !mogg.tensor, !map.index<2> -> !mogg.simd<f32>
+      mogg.yield %v : !mogg.simd<f32>
+    }
+    %s = builtin.unrealized_conversion_cast %f0, %f1 : !mogg.simd<si16>, !mogg.simd<f32> to !mogg.simd<f32>
+    mogg.rowwise.map (%j : !map.index<2>) {
+      mogg.tensor.store %co[%j] = %s : !mogg.tensor, !map.index<2>, !mogg.simd<f32>
+    }
+  }
+  return
+}
+
+// Neither si8 nor ui8 holds the other, so `accum` is f32.
+// CHECK-LABEL: func.func @signedAndUnsigned
+// CHECK:       attributes {accum = f32}
+func.func @signedAndUnsigned(%shape: !mogg.shape, %ctx: !mogg.context, %x: !mogg.tensor, %out: !mogg.tensor) {
+  mogg.call.rowwise shape(%shape) axis(1) context(%ctx) (%row : !map.index<2>) capturing {%cx = %x : !mogg.tensor, %co = %out : !mogg.tensor} device = "cpu" {
+    %f0 = mogg.rowwise.reduce @builtin_kernels.monoids.ReduceSum (%i : !map.index<2>) -> !mogg.simd<si8> {
+      %v = mogg.tensor.load %cx[%i] : !mogg.tensor, !map.index<2> -> !mogg.simd<si8>
+      mogg.yield %v : !mogg.simd<si8>
+    }
+    %f1 = mogg.rowwise.reduce @builtin_kernels.monoids.ReduceSum (%i : !map.index<2>) -> !mogg.simd<ui8> {
+      %v = mogg.tensor.load %cx[%i] : !mogg.tensor, !map.index<2> -> !mogg.simd<ui8>
+      mogg.yield %v : !mogg.simd<ui8>
+    }
+    %s = builtin.unrealized_conversion_cast %f0, %f1 : !mogg.simd<si8>, !mogg.simd<ui8> to !mogg.simd<f32>
+    mogg.rowwise.map (%j : !map.index<2>) {
+      mogg.tensor.store %co[%j] = %s : !mogg.tensor, !map.index<2>, !mogg.simd<f32>
+    }
+  }
+  return
+}
+
+// A bool is 0 or 1, so ui8 holds it.
+// CHECK-LABEL: func.func @boolAndUnsigned
+// CHECK:       attributes {accum = ui8}
+func.func @boolAndUnsigned(%shape: !mogg.shape, %ctx: !mogg.context, %x: !mogg.tensor, %out: !mogg.tensor) {
+  mogg.call.rowwise shape(%shape) axis(1) context(%ctx) (%row : !map.index<2>) capturing {%cx = %x : !mogg.tensor, %co = %out : !mogg.tensor} device = "cpu" {
+    %f0 = mogg.rowwise.reduce @builtin_kernels.monoids.ReduceSum (%i : !map.index<2>) -> !mogg.simd<i1> {
+      %v = mogg.tensor.load %cx[%i] : !mogg.tensor, !map.index<2> -> !mogg.simd<i1>
+      mogg.yield %v : !mogg.simd<i1>
+    }
+    %f1 = mogg.rowwise.reduce @builtin_kernels.monoids.ReduceSum (%i : !map.index<2>) -> !mogg.simd<ui8> {
+      %v = mogg.tensor.load %cx[%i] : !mogg.tensor, !map.index<2> -> !mogg.simd<ui8>
+      mogg.yield %v : !mogg.simd<ui8>
+    }
+    %s = builtin.unrealized_conversion_cast %f0, %f1 : !mogg.simd<i1>, !mogg.simd<ui8> to !mogg.simd<ui8>
+    mogg.rowwise.map (%j : !map.index<2>) {
+      mogg.tensor.store %co[%j] = %s : !mogg.tensor, !map.index<2>, !mogg.simd<ui8>
     }
   }
   return

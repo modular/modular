@@ -1,0 +1,58 @@
+load("//bazel/rust:defs.bzl", "modular_rust_test", "rust_library")
+load("//rust_kv:test_compat.bzl", "GPU_PLATFORM", "TEST_COMPATIBLE_WITH")
+
+# Open source and consumed by //dkv/dkv-device and //rust_kv/kv-tier-connector,
+# so public; the directive overrides the //rust_kv default for gazelle.
+# gazelle:default_visibility //visibility:public
+
+package(default_visibility = ["//visibility:public"])
+
+# Re-export non-bazel sources (Cargo.toml) so the find_unreferenced_files lint
+# sees them; the cargo builds of the dkv workspace consume them directly.
+exports_files(glob(["**/*"]))
+
+rust_library(
+    name = "max-driver",
+    srcs = glob(["src/**/*.rs"]),
+    # dkv-device's `stand-in`, which the dKV connector's tests use, needs
+    # max-driver's, and Bazel builds one library target for every consumer.
+    crate_features = ["stand-in"],
+    edition = "2024",
+    # No platform constraint: //rust_kv/kv-tier-connector links it, and the
+    # macOS packages ship that crate. The loader supports Linux and macOS.
+    deps = [
+        "@crates//:thiserror",
+    ],
+)
+
+# `test-util` compiles in the fake entry point table, the refused release log
+# and the native stream handle that GPU tests hand over as the engine's stream.
+# Bazel sets features per target, so a test that needs them builds against
+# this twin in place of the production library. Cargo turns the feature on
+# only from a dev-dependency.
+rust_library(
+    name = "max-driver-test-util",
+    testonly = True,
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["test-util"],
+    crate_name = "max_driver",
+    edition = "2024",
+    target_compatible_with = GPU_PLATFORM,
+    visibility = [
+        "//dkv/dkv-device:__pkg__",
+        "//rust_kv:__subpackages__",
+    ],
+    deps = [
+        "@crates//:thiserror",
+    ],
+)
+
+modular_rust_test(
+    name = "max-driver-test",
+    crate = ":max-driver",
+    edition = "2024",
+    target_compatible_with = TEST_COMPATIBLE_WITH,
+    deps = [
+        "@crates//:libc",
+    ],
+)

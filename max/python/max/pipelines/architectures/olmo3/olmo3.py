@@ -38,8 +38,14 @@ from max.pipelines.architectures.olmo2_modulev3.layers.rms_norm import (
 from max.pipelines.architectures.olmo3.layers.transformer import (
     Olmo3TransformerBlock,
 )
-from max.pipelines.lib import ModuleV3Outputs
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import Tensor
 
 from .layers.attention import Olmo3Attention
@@ -48,8 +54,8 @@ from .model_config import Olmo3Config
 
 class Olmo3TextModel(
     Module[
-        [Tensor, PagedCacheValues, PagedCacheValues, Tensor, Tensor],
-        ModuleV3Outputs,
+        [Tensor, PagedCacheValues, PagedCacheValues, LogitRowsArg, Tensor],
+        TailOutputs,
     ]
 ):
     """The Olmo3 language model.
@@ -187,7 +193,7 @@ class Olmo3TextModel(
         self.n_heads = config.num_attention_heads
         self.layers = ModuleList(layers)
         self.kv_params = config.kv_params
-        self.return_logits = config.return_logits
+        self.taps = tuple(config.taps)
         self.tie_word_embeddings = config.tie_word_embeddings
 
     def forward(
@@ -195,15 +201,16 @@ class Olmo3TextModel(
         tokens: Tensor,
         sliding_kv: PagedCacheValues,
         global_kv: PagedCacheValues,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Runs the text model over the graph inputs."""
         h = self.embed_tokens(tokens)
         kv_by_type = {
             "sliding_attention": sliding_kv,
             "full_attention": global_kv,
         }
+        rec = TapRecorder(self.taps)
         for idx, layer in enumerate(self.layers):
             layer_idx_tensor = F.constant(idx, DType.uint32, device=h.device)
             h = layer(
@@ -212,27 +219,24 @@ class Olmo3TextModel(
                 kv_by_type[self._layer_kv_key[idx]],
                 input_row_offsets,
             )
+            h = rec(idx, h)
+        return unified_tail(
+            h,
+            logit_rows,
+            rec,
+            LogitsHead(norm=self.norm, project=self._logits),
+            input_row_offsets=input_row_offsets,
+        )
 
-        last_token_indices = input_row_offsets[1:] - 1
-        last_token_h = F.gather(h, last_token_indices, axis=0)
-        last_token_h = self.norm(last_token_h)
-
+    def _logits(self, h: Tensor) -> Tensor:
+        """Returns the logits of normalized hidden-state rows."""
         if self.tie_word_embeddings:
-            last_logits = F.cast(
-                last_token_h @ self.embed_tokens.weight.T,
-                DType.float32,
-            )
-        else:
-            assert self.lm_head is not None
-            last_logits = F.cast(
-                self.lm_head(last_token_h),
-                DType.float32,
-            )
-
-        return ModuleV3Outputs(next_token_logits=last_logits)
+            return h @ self.embed_tokens.weight.T
+        assert self.lm_head is not None
+        return self.lm_head(h)
 
 
-class Olmo3(Module[[DecoderInputs], DecoderOutputs]):
+class Olmo3(Module[[RowDecoderInputs], TailOutputs]):
     """The Olmo3 decoder, registered for the ``DECODER`` role.
 
     Unflattens the hybrid KV inputs and delegates to
@@ -245,7 +249,7 @@ class Olmo3(Module[[DecoderInputs], DecoderOutputs]):
         self.config = config
         self.kv_params = config.kv_params
 
-    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
         """Unflattens the hybrid KV leaves, then runs the text model."""
         kv_inputs = iter(kv_input_values(inputs.kv))
         assert isinstance(self.kv_params, MultiKVCacheParams)
@@ -262,6 +266,6 @@ class Olmo3(Module[[DecoderInputs], DecoderOutputs]):
             inputs.tokens,
             sliding_kv,
             global_kv,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
         )

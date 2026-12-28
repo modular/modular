@@ -377,50 +377,6 @@ struct SharedMemBarrier(TrivialRegisterPassable):
         )
 
     @inline(.nodebug)
-    def wait_relaxed[
-        scope: Scope
-    ](ref[AddressSpace.shared] self, phase: UInt32 = 0):
-        """Wait until the barrier is satisfied with relaxed ordering.
-
-        Blocks the calling thread until the barrier is satisfied, either by
-        the expected number of threads arriving or the expected data transfer
-        completing. This method implements an efficient spin-wait mechanism
-        optimized for GPU execution.
-
-        Parameters:
-            scope: The scope of the barrier.
-
-        Args:
-            phase: The phase value to check against. Defaults to 0.
-
-        Note:
-            Minimizes thread divergence during synchronization by using
-            hardware-accelerated barrier instructions.
-        """
-        # Based on cccl
-        # https://github.com/NVIDIA/cccl/blob/ba510b38e01dac5ab9b5faad9b9b1701d60d9980/libcudacxx/include/cuda/__ptx/instructions/generated/mbarrier_try_wait_parity.h#L104
-
-        comptime assert (
-            scope == Scope.CLUSTER or scope == Scope.BLOCK
-        ), "wait_relaxed is only supported for cluster or block/CTA scope."
-
-        comptime asm = (
-            """{
-            .reg .pred P1;
-            LAB_WAIT:
-            mbarrier.try_wait.parity.relaxed."""
-            + scope.mnemonic()
-            + """.shared::cta.b64 P1, [$0], $1;
-            @P1 bra DONE;
-            bra LAB_WAIT;
-            DONE:
-            }"""
-        )
-        inlined_assembly[asm, NoneType, constraints="r,r"](
-            Int32(Int(self.unsafe_ptr())), phase
-        )
-
-    @inline(.nodebug)
     def try_wait(ref[AddressSpace.shared] self, phase: UInt32 = 0) -> Bool:
         """Non-blocking check if barrier phase is complete.
 
@@ -568,7 +524,7 @@ struct PipelineState[num_stages: Int](Defaultable, TrivialRegisterPassable):
                    3 for triple buffering).
     """
 
-    var _index: UInt32
+    var _index: UInt32 = 0
     """The current stage index in the pipeline.
 
     This field tracks which buffer in the circular pipeline is currently active.
@@ -576,7 +532,7 @@ struct PipelineState[num_stages: Int](Defaultable, TrivialRegisterPassable):
     the last stage.
     """
 
-    var _phase: UInt32
+    var _phase: UInt32 = 0
     """The current phase bit of the pipeline.
 
     This field alternates between 0 and 1 each time the index completes a full cycle.
@@ -584,7 +540,7 @@ struct PipelineState[num_stages: Int](Defaultable, TrivialRegisterPassable):
     useful for synchronization in producer-consumer scenarios.
     """
 
-    var _count: UInt32
+    var _count: UInt32 = 0
     """A monotonically increasing counter tracking pipeline iterations.
 
     This counter increments with each pipeline advancement, providing a
@@ -598,9 +554,7 @@ struct PipelineState[num_stages: Int](Defaultable, TrivialRegisterPassable):
 
         Creates a new PipelineState with index 0, phase 0, and count 0.
         """
-        self._index = 0
-        self._phase = 0
-        self._count = 0
+        pass
 
     @inline(.always)
     def __init__(out self, index: Int, phase: Int, count: Int):
@@ -1672,10 +1626,10 @@ struct TMATensorTile[
                     desc_ptr,
                     mbar_ptr,
                     Int32(cg * box_w),
-                    d_indices[idx + 0],
-                    d_indices[idx + 1],
-                    d_indices[idx + 2],
-                    d_indices[idx + 3],
+                    d_indices.unsafe_offset(idx + 0)[],
+                    d_indices.unsafe_offset(idx + 1)[],
+                    d_indices.unsafe_offset(idx + 2)[],
+                    d_indices.unsafe_offset(idx + 3)[],
                 )
 
     @inline(.always)
@@ -3258,9 +3212,7 @@ def _split_tma_gmem_tensor[
 ):
     comptime assert shape.is_flat, "gmem_shape must be a flat Coord"
     var runtime_shape = Coord[*ret.LayoutType.shape_types]()
-    Pointer(to=runtime_shape[0]).write(
-        rebind[type_of(runtime_shape[0])](Int64(dim0))
-    )
+    runtime_shape[0] = rebind[type_of(runtime_shape[0])](Int64(dim0))
     ret = {ptr, row_major(runtime_shape)}
 
 
@@ -3284,12 +3236,8 @@ def _split_tma_gmem_tensor[
 ):
     comptime assert shape.is_flat, "gmem_shape must be a flat Coord"
     var runtime_shape = Coord[*ret.LayoutType.shape_types]()
-    Pointer(to=runtime_shape[0]).write(
-        rebind[type_of(runtime_shape[0])](Int64(dim0))
-    )
-    Pointer(to=runtime_shape[1]).write(
-        rebind[type_of(runtime_shape[1])](Int64(dim1))
-    )
+    runtime_shape[0] = rebind[type_of(runtime_shape[0])](Int64(dim0))
+    runtime_shape[1] = rebind[type_of(runtime_shape[1])](Int64(dim1))
     ret = {ptr, row_major(runtime_shape)}
 
 
@@ -3652,7 +3600,7 @@ struct TMATensorTileArray[
             to accommodate hardware requirements like WGMMA.
     """
 
-    var tensormaps_ptr: MutPointer[UInt8, MutUntrackedOrigin]
+    var tensormaps_ptr: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
     """A static tuple of pointers to TMA descriptors.
 
     This field stores an array of pointers to `TMATensorTile` instances, where each pointer
@@ -3713,7 +3661,7 @@ struct TMATensorTileArray[
         """
         # TODO: this type should properly hold origins
         self.tensormaps_ptr = tensormaps_device.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
 
     @inline(.always)
@@ -3721,7 +3669,7 @@ struct TMATensorTileArray[
         self, index: Int
     ) -> MutPointer[
         TMATensorTile[Self.dtype, Self.cta_tile_shape, Self.desc_shape],
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ]:
         """
         Retrieve a TMA descriptor.

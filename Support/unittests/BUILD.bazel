@@ -439,7 +439,7 @@ _NIXL_PLATFORM = [
         defines = ["FIXTURE_HAS_FABRIC_1_8={}".format(1 if flavor == "efa" else 0)],
         linkopts = [
             "-Wl,-soname,libfabric.so.1",
-            "-Wl,--version-script,$(location nixl_libfabric_{}.map)".format(flavor),
+            "-Wl,--version-script,$(execpath nixl_libfabric_{}.map)".format(flavor),
         ],
         linkshared = True,
         tags = ["manual"],
@@ -462,7 +462,7 @@ _NIXL_PLATFORM = [
         defines = ["FIXTURE_HAS_IBVERBS_PRIVATE_59={}".format(1 if flavor == "efa" else 0)],
         linkopts = [
             "-Wl,-soname,libibverbs.so.1",
-            "-Wl,--version-script,$(location nixl_ibverbs_{}.map)".format(flavor),
+            "-Wl,--version-script,$(execpath nixl_ibverbs_{}.map)".format(flavor),
         ],
         linkshared = True,
         tags = ["manual"],
@@ -485,7 +485,7 @@ modular_cc_binary(
     linkopts = [
         "-Wl,-soname,libefa.so.1",
         "-Wl,-rpath,$$ORIGIN",
-        "$(location :nixl_ibverbs_efa_fixture.so)",
+        "$(execpath :nixl_ibverbs_efa_fixture.so)",
     ],
     linkshared = True,
     tags = ["manual"],
@@ -508,8 +508,8 @@ modular_cc_binary(
     # and the fabric stack is staged flat in <prefix>/lib.
     linkopts = [
         "-Wl,-rpath,$$ORIGIN/../..",
-        "$(location :nixl_efa_fixture.so)",
-        "$(location :nixl_libfabric_efa_fixture.so)",
+        "$(execpath :nixl_efa_fixture.so)",
+        "$(execpath :nixl_libfabric_efa_fixture.so)",
     ],
     linkshared = True,
     tags = ["manual"],

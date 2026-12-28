@@ -340,3 +340,94 @@ kgen.generator export @test_identical_nary_residual_settled() -> !kgen.scalar<bo
   hlcf.return %0 : !kgen.scalar<bool>
 }
 }
+
+// -----
+
+// #kgen.prop_chain: substitution rebuilds the chain in fold form, so a chain
+// decides once its operands are bound.
+
+// CHECK-LABEL: kgen.func @"chain_operands,a=true,b=false"
+// CHECK-NEXT: kgen.param.constant: scalar<bool> = <false>
+// CHECK-NEXT: kgen.param.constant: scalar<bool> = <true>
+// CHECK-LABEL: kgen.func @"chain_operands,a=true,b=true"
+// CHECK-NEXT: kgen.param.constant: scalar<bool> = <true>
+// CHECK-NEXT: kgen.param.constant: scalar<bool> = <true>
+kgen.generator @chain_operands<a: scalar<bool>, b: scalar<bool>>() {
+  kgen.param.constant: scalar<bool> = <#kgen.prop_chain<and, [a, b]>>
+  kgen.param.constant: scalar<bool> = <#kgen.prop_chain<or, [b, a]>>
+  hlcf.return
+}
+
+// CHECK-LABEL: kgen.func export @call_chain_operands
+kgen.generator export @call_chain_operands() {
+  kgen.call @chain_operands<:scalar<bool> true, :scalar<bool> false>() : () -> ()
+  kgen.call @chain_operands<:scalar<bool> true, :scalar<bool> true>() : () -> ()
+  hlcf.return
+}
+
+// -----
+
+// #kgen.prop_chain: like `cond`, evaluation stops at the first deciding
+// operand. The operand after it is never evaluated, so @no_impl is never
+// elaborated and its assertion never fires.
+
+// CHECK-NOT: @no_impl
+kgen.generator @no_impl() -> !kgen.scalar<bool> {
+  kgen.param.assert <false>, "bad"
+  %0 = kgen.param.constant: scalar<bool> = <true>
+  hlcf.return %0 : !kgen.scalar<bool>
+}
+
+kgen.generator @lazy_chain<a: scalar<bool>>() {
+  kgen.param.constant: scalar<bool> = <#kgen.prop_chain<and, [a, apply(:() -> !kgen.scalar<bool> @no_impl)]>>
+  kgen.param.constant: scalar<bool> = <#kgen.prop_chain<or, [xor(a, true), apply(:() -> !kgen.scalar<bool> @no_impl)]>>
+  hlcf.return
+}
+
+// CHECK-LABEL: kgen.func @"lazy_chain,a=false"
+// CHECK-NEXT: kgen.param.constant: scalar<bool> = <false>
+// CHECK-NEXT: kgen.param.constant: scalar<bool> = <true>
+// CHECK-LABEL: kgen.func export @call_lazy_chain
+kgen.generator export @call_lazy_chain() {
+  kgen.call @lazy_chain<:scalar<bool> false>() : () -> ()
+  hlcf.return
+}
+
+// -----
+
+// #kgen.prop_chain: a mangled name prints the chain's operands with the same
+// dedup labels as the rest of the name, so the repeated `conforms_to` prints
+// in full once. The `or` expression shows the same labeling.
+
+// CHECK-LABEL: kgen.func @"takes_bool,c=#kgen.prop_chain<or, [*?, e0 conforms_to(:type *?, :trait<~AT> ~AT), not(e0)]>"
+// CHECK-LABEL: kgen.func @"takes_bool,c=or(and(e0 conforms_to(:type *?, :trait<~AT> ~AT), *?), not(e0), *?)"
+kgen.generator @takes_bool<c: scalar<bool>>() {
+  hlcf.return
+}
+
+kgen.generator export @mangle_chain() {
+  kgen.call @takes_bool<:scalar<bool> #kgen.prop_chain<or, [*?, conforms_to(:type *?, :!kgen.trait<@T> @T), xor(conforms_to(:type *?, :!kgen.trait<@T> @T), true)]>>() : () -> ()
+  kgen.call @takes_bool<:scalar<bool> or(*?, and(conforms_to(:type *?, :!kgen.trait<@T> @T), *?), xor(conforms_to(:type *?, :!kgen.trait<@T> @T), true))>() : () -> ()
+  hlcf.return
+}
+
+// -----
+
+// Specialization substitutes the mode inside the function type's metadata.
+kgen.generator @nested_origin_mode<mode: i32>() {
+  "test.function_type"() {
+    type = !lit.fn<nested_origin_access(mode)() -> ()>
+  } : () -> ()
+  hlcf.return
+}
+
+kgen.generator export @specialize_nested_origin_modes() {
+  kgen.call @nested_origin_mode<:i32 1>() : () -> ()
+  kgen.call @nested_origin_mode<:i32 2>() : () -> ()
+  hlcf.return
+}
+
+// CHECK-LABEL: kgen.func @"nested_origin_mode,mode=1"
+// CHECK: type = !kgen.func<!lit.fn<no_nested_origin_exclusivity() -> ()>>
+// CHECK-LABEL: kgen.func @"nested_origin_mode,mode=2"
+// CHECK: type = !kgen.func<!lit.fn<no_nested_origin_access() -> ()>>

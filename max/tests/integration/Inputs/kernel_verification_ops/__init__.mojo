@@ -562,7 +562,7 @@ struct FillFromHostScalar:
             var tid = global_idx.x
             if tid >= Int(length):
                 return
-            ptr[unsafe_offset=tid] = value
+            ptr.unsafe_offset(tid)[] = value
 
         comptime block_dim = 256
         ctx.enqueue_closure(

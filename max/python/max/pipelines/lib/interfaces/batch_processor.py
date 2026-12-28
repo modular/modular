@@ -44,7 +44,7 @@ from max.nn.legacy.graph_groups import (
     TPSignals,
     VisionMerge,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import BaseContext, TextContext
 from max.pipelines.context.tokens import TokenBuffer
 from max.pipelines.graph_input_stager import (
@@ -56,7 +56,9 @@ from max.pipelines.lib.interfaces.pipeline_model import (
     ModelInputs,
     ModelOutputs,
     UnifiedSpecDecodeInputs,
+    next_token_logits_for,
 )
+from max.pipelines.lib.output_tail import host_logit_rows
 from max.pipelines.lora import LoRAManagerV3
 from max.pipelines.modeling.dataprocessing import collate_batch
 from max.pipelines.speculative.spec_input_types import draft_probs_rows_name
@@ -87,7 +89,8 @@ class BatchProcessorRuntime:
 
     pipeline_config: PipelineConfig
     devices: list[Device]
-    return_logits: ReturnLogits
+    logit_row_kind: LogitRows
+    """The rows of the batch's hidden states the head projects."""
 
     max_batch_size: int
     """Most contexts the scheduler puts in one replica's batch."""
@@ -112,7 +115,8 @@ class BatchProcessorRuntime:
     the whole product bounds the buffers it stages into.
     """
 
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the decoder returns, one output each."""
     signal_buffers: Sequence[Buffer] = ()
     lora_manager: LoRAManagerV3 | None = None
     pad_token_id: int = 0
@@ -126,6 +130,22 @@ class BatchProcessorRuntime:
         into one ragged stream.
         """
         return self.max_batch_size * self.data_parallel_degree
+
+    @property
+    def max_logit_rows(self) -> int:
+        """The largest number of row indices a step's ``logit_rows`` holds.
+
+        The bound covers the flat rows of the whole global batch.
+        """
+        batch = self.max_global_batch_size
+        if self.logit_row_kind is LogitRows.ALL:
+            return self.max_batch_active_tokens
+        if self.logit_row_kind is LogitRows.VERIFY:
+            speculative = self.pipeline_config.speculative
+            drafts = 0 if speculative is None else speculative.draft_width
+            # The drafts of one request, plus the row after the last draft.
+            return batch * (self.verify_rows_per_request(drafts) + 1)
+        return batch
 
     def max_dims(
         self, dims: Iterable[str], kv_params: KVCacheParamInterface
@@ -153,6 +173,7 @@ class BatchProcessorRuntime:
             "total_seq_len": tokens,
             "input_row_offsets_len": self.max_global_batch_size + 1,
             "return_n_logits": 1,
+            "logit_rows": self.max_logit_rows,
         }
         image_rows = {
             "num_image_tokens",
@@ -476,8 +497,8 @@ class SingleReplicaRaggedBatchProcessor(
         """Maps raw execution buffers to :class:`ModelOutputs`."""
         return process_ragged_kv_outputs(
             outputs,
-            return_logits=self.runtime.return_logits,
-            return_hidden_states=self.runtime.return_hidden_states,
+            logit_row_kind=self.runtime.logit_row_kind,
+            taps=self.runtime.taps,
         )
 
 
@@ -524,6 +545,18 @@ class ModuleV3SingleReplicaBatchProcessor(BatchProcessor[ContextT, InputsT]):
             ),
             kv_cache_inputs=kv_cache_inputs,
         )
+        kind = self.runtime.logit_row_kind
+        # An input that declares an unset ``logit_rows`` gets the rows built
+        # from the host offsets in hand, so no step reads them back.
+        if (
+            kind is not LogitRows.LAST
+            and (self.input_tree is None or "logit_rows" in self.input_tree)
+            and hasattr(inputs, "logit_rows")
+            and inputs.logit_rows is None
+        ):
+            inputs.logit_rows = host_logit_rows(
+                kind, offsets_np, device0, count=return_n_logits
+            )
         if isinstance(self.runtime.lora_manager, LoRAManagerV3):
             inputs.lora_buffers = self.runtime.lora_manager.input_buffers(
                 context_batch, offsets_np, device0
@@ -549,54 +582,57 @@ class ModuleV3SingleReplicaBatchProcessor(BatchProcessor[ContextT, InputsT]):
         """Maps raw execution buffers to :class:`ModelOutputs`."""
         return process_ragged_kv_outputs(
             outputs,
-            return_logits=self.runtime.return_logits,
-            return_hidden_states=self.runtime.return_hidden_states,
+            logit_row_kind=self.runtime.logit_row_kind,
+            taps=self.runtime.taps,
         )
 
 
 def process_ragged_kv_outputs(
     outputs: Sequence[Buffer | object],
     *,
-    return_logits: ReturnLogits,
-    return_hidden_states: ReturnHiddenStates,
+    logit_row_kind: LogitRows,
+    taps: tuple[TapSpec, ...],
 ) -> ModelOutputs:
-    """Maps standard ragged+KV logits buffers to :class:`ModelOutputs`."""
-    has_offsets = return_logits in (ReturnLogits.VARIABLE, ReturnLogits.ALL)
-    has_hidden_states = return_hidden_states != ReturnHiddenStates.NONE
+    """Maps standard ragged+KV logits buffers to :class:`ModelOutputs`.
 
-    assert isinstance(outputs[0], Buffer)
-    if has_offsets and has_hidden_states:
-        assert len(outputs) == 4
+    A decoder that exports one logits leaf, as every ModuleV3 decoder and the
+    registered graph-API decoders do, gives the next-token logits through
+    :func:`next_token_logits_for`. The older
+    graph-API models keep their fixed order: the next-token logits, then the
+    row logits and the graph's offsets when the rows are not last rows. One
+    tensor per declared tap follows either layout.
+
+    Args:
+        outputs: The graph's output buffers, in order.
+        logit_row_kind: The rows the decoder projected.
+        taps: The taps the deployment declared.
+
+    Returns:
+        The step's logits, next-token logits and one hidden state per tap.
+    """
+    next_token_logits: Buffer | None
+    # The one-logits count is exact: one row tensor plus one per declared
+    # tap, so only a graph-API model's three logits tensors take the rest.
+    if len(outputs) == 1 + len(taps):
+        assert isinstance(outputs[0], Buffer)
+        logits = outputs[0]
+        next_token_logits = next_token_logits_for(logits, None, logit_row_kind)
+        tail = outputs[1:]
+    else:
+        assert len(outputs) == 3 + len(taps)
+        assert isinstance(outputs[0], Buffer)
         assert isinstance(outputs[1], Buffer)
-        assert isinstance(outputs[2], Buffer)
-        assert isinstance(outputs[3], Buffer)
-        return ModelOutputs(
-            logits=outputs[1],
-            next_token_logits=outputs[0],
-            logit_offsets=outputs[2],
-            hidden_states=outputs[3],
-        )
-    if has_offsets:
-        assert len(outputs) == 3
-        assert isinstance(outputs[1], Buffer)
-        assert isinstance(outputs[2], Buffer)
-        return ModelOutputs(
-            logits=outputs[1],
-            next_token_logits=outputs[0],
-            logit_offsets=outputs[2],
-        )
-    if has_hidden_states:
-        assert len(outputs) == 2
-        assert isinstance(outputs[1], Buffer)
-        return ModelOutputs(
-            logits=outputs[0],
-            next_token_logits=outputs[0],
-            hidden_states=outputs[1],
-        )
-    assert len(outputs) == 1
+        next_token_logits, logits = outputs[0], outputs[1]
+        # The offsets follow the row logits; the host rebuilds them.
+        tail = outputs[3:]
+    hidden_states: list[Buffer] = []
+    for tensor in tail:
+        assert isinstance(tensor, Buffer)
+        hidden_states.append(tensor)
     return ModelOutputs(
-        logits=outputs[0],
-        next_token_logits=outputs[0],
+        logits=logits,
+        next_token_logits=next_token_logits,
+        hidden_states=tuple(hidden_states),
     )
 
 
@@ -611,10 +647,12 @@ def ragged_batch_inputs(
     """Returns the named per-batch graph inputs, in the order ``fields`` gives.
 
     Args:
-        device_ref: The device that holds the token and row-offset tensors.
+        device_ref: The device that holds the token, row-offset and
+            ``logit_rows`` tensors. The caller uploads ``logit_rows`` before
+            the step, so a captured graph has no host input to copy.
         fields: The inputs to include, in graph order. Any of ``tokens``,
             ``row_offsets``, ``host_row_offsets``, ``return_n_logits``,
-            ``data_parallel_splits`` and ``hidden_states``.
+            ``logit_rows``, ``data_parallel_splits`` and ``hidden_states``.
         data_parallel_degree: The number of replicas, which sizes
             ``data_parallel_splits``.
         hidden_states: The ``(dtype, hidden_size)`` of the EAGLE draft's
@@ -641,6 +679,9 @@ def ragged_batch_inputs(
         ),
         "return_n_logits": TensorType(
             DType.int64, shape=["return_n_logits"], device=DeviceRef.CPU()
+        ),
+        "logit_rows": TensorType(
+            DType.int32, shape=["logit_rows"], device=device_ref
         ),
         "data_parallel_splits": TensorType(
             DType.int64,
@@ -771,6 +812,7 @@ def modulev3_ragged_kv_symbolic_input_tree(
     *,
     kv_params: KVCacheParamInterface,
     device_refs: list[DeviceRef],
+    logit_rows: bool = False,
 ) -> OrderedDict[str, object]:
     """Returns the named inputs of a ModuleV3 ragged KV model.
 
@@ -781,6 +823,8 @@ def modulev3_ragged_kv_symbolic_input_tree(
     Args:
         kv_params: The KV cache parameters that supply the ``kv`` subtree.
         device_refs: The devices the model runs on.
+        logit_rows: Whether the head takes the batch's rows instead of a
+            logit count, in the count's slot.
 
     Returns:
         The tree of input types, keyed ``batch`` and ``kv``.
@@ -789,7 +833,11 @@ def modulev3_ragged_kv_symbolic_input_tree(
         kv_params=kv_params,
         device_refs=device_refs,
         include_signal_buffers=False,
-        batch_order=("tokens", "return_n_logits", "row_offsets"),
+        batch_order=(
+            "tokens",
+            "logit_rows" if logit_rows else "return_n_logits",
+            "row_offsets",
+        ),
     )
 
 
@@ -797,16 +845,25 @@ def modulev3_ragged_kv_symbolic_inputs(
     *,
     kv_params: KVCacheParamInterface,
     device_refs: list[DeviceRef],
+    logit_rows: bool = False,
 ) -> list[TensorType | BufferType]:
     """Symbolic compile inputs for ModuleV3 ragged KV models.
 
     ModuleV3 ``forward`` expects ``(tokens, return_n_logits, input_row_offsets,
     *kv)`` — a different argument order than the Graph-path
     :func:`ragged_kv_symbolic_inputs`.
+
+    Args:
+        kv_params: The KV cache parameters that supply the ``kv`` subtree.
+        device_refs: The devices the model runs on.
+        logit_rows: Whether the head takes the batch's rows instead of a
+            logit count, in the count's slot.
     """
     return tree.leaves(
         modulev3_ragged_kv_symbolic_input_tree(
-            kv_params=kv_params, device_refs=device_refs
+            kv_params=kv_params,
+            device_refs=device_refs,
+            logit_rows=logit_rows,
         )
     )
 
@@ -1095,8 +1152,20 @@ def modulev3_gemma_multimodal_language_symbolic_inputs(
     device_ref: DeviceRef,
     hidden_size: int,
     embedding_dtype: DType = DType.bfloat16,
+    logit_rows: bool = False,
 ) -> list[TensorType | BufferType]:
-    """Symbolic language-model inputs for Gemma3 multimodal ModuleV3 compile."""
+    """Symbolic language-model inputs for Gemma3 multimodal ModuleV3 compile.
+
+    Args:
+        kv_params: The KV cache parameters that supply the ``kv`` subtree.
+        device_ref: The device the language graph runs on.
+        hidden_size: The model's hidden size.
+        embedding_dtype: The vision tower's output dtype.
+        logit_rows: Whether the head takes the batch's rows instead of a
+            logit count, in the count's slot. The host builds them and the
+            caller uploads them to ``device_ref``, as in
+            :func:`ragged_batch_inputs`.
+    """
     tokens_type = TensorType(
         DType.int64, shape=["total_seq_len"], device=device_ref
     )
@@ -1115,13 +1184,17 @@ def modulev3_gemma_multimodal_language_symbolic_inputs(
         shape=["input_row_offsets_len"],
         device=device_ref,
     )
-    return_n_logits_type = TensorType(
-        DType.int64, shape=["return_n_logits"], device=DeviceRef.CPU()
+    rows_or_count_type = (
+        TensorType(DType.int32, shape=["logit_rows"], device=device_ref)
+        if logit_rows
+        else TensorType(
+            DType.int64, shape=["return_n_logits"], device=DeviceRef.CPU()
+        )
     )
     kv_inputs = kv_params.flattened_kv_inputs()
     return [
         tokens_type,
-        return_n_logits_type,
+        rows_or_count_type,
         input_row_offsets_type,
         image_embeddings_type,
         image_token_indices_type,

@@ -50,12 +50,14 @@ def compute_layer_norm_rope_ragged_ref[
         # LayerNorm: mean + variance over the full row.
         var sum_val = Scalar[accum_type](0)
         for c in range(cols):
-            sum_val += input_h[r * cols + c].cast[accum_type]()
+            sum_val += input_h.unsafe_offset(r * cols + c)[].cast[accum_type]()
         var mean = sum_val / Scalar[accum_type](cols)
 
         var sum_sq_diff = Scalar[accum_type](0)
         for c in range(cols):
-            var d = input_h[r * cols + c].cast[accum_type]() - mean
+            var d = (
+                input_h.unsafe_offset(r * cols + c)[].cast[accum_type]() - mean
+            )
             sum_sq_diff += d * d
         var variance = sum_sq_diff / Scalar[accum_type](cols)
         var inv = Scalar[accum_type](1) / math.sqrt(
@@ -64,22 +66,22 @@ def compute_layer_norm_rope_ragged_ref[
 
         var normed = List(length=cols, fill=Scalar[output_dtype](0))
         for c in range(cols):
-            var v = input_h[r * cols + c].cast[accum_type]()
-            var g = gamma_h[c].cast[accum_type]()
-            var b = beta_h[c].cast[accum_type]()
+            var v = input_h.unsafe_offset(r * cols + c)[].cast[accum_type]()
+            var g = gamma_h.unsafe_offset(c)[].cast[accum_type]()
+            var b = beta_h.unsafe_offset(c)[].cast[accum_type]()
             normed[c] = ((v - mean) * inv * g + b).cast[output_dtype]()
 
         # Ragged absolute position for this row.
         var batch_idx = 0
         for b in range(num_batches):
             if (
-                UInt32(r) >= row_offsets_h[b]
-                and UInt32(r) < row_offsets_h[b + 1]
+                UInt32(r) >= row_offsets_h.unsafe_offset(b)[]
+                and UInt32(r) < row_offsets_h.unsafe_offset(b + 1)[]
             ):
                 batch_idx = b
                 break
-        var token_idx = r - Int(row_offsets_h[batch_idx])
-        var pos = Int(start_pos_h[batch_idx]) + token_idx
+        var token_idx = r - Int(row_offsets_h.unsafe_offset(batch_idx)[])
+        var pos = Int(start_pos_h.unsafe_offset(batch_idx)[]) + token_idx
 
         # Interleaved complex-multiply RoPE on [0, rope_dim); passthrough on
         # [rope_dim, cols). Matches `_rope`'s own precision (the multiply
@@ -87,19 +89,21 @@ def compute_layer_norm_rope_ragged_ref[
         # `freq_dtype` doesn't produce a spurious reference/kernel mismatch.
         for c in range(cols):
             if c >= rope_dim:
-                output_ref[r * cols + c] = normed[c]
+                output_ref.unsafe_offset(r * cols + c)[] = normed[c]
                 continue
             var pair_base = (c // 2) * 2
             var re_c = pair_base
             var im_c = pair_base + 1
             var x_re = normed[re_c].cast[freq_dtype]()
             var x_im = normed[im_c].cast[freq_dtype]()
-            var f_re = freqs_h[pos * rope_dim + re_c]
-            var f_im = freqs_h[pos * rope_dim + im_c]
+            var f_re = freqs_h.unsafe_offset(pos * rope_dim + re_c)[]
+            var f_im = freqs_h.unsafe_offset(pos * rope_dim + im_c)[]
             var result_re = x_re * f_re - x_im * f_im
             var result_im = x_re * f_im + x_im * f_re
             var result = result_re if c == re_c else result_im
-            output_ref[r * cols + c] = result.cast[output_dtype]()
+            output_ref.unsafe_offset(r * cols + c)[] = result.cast[
+                output_dtype
+            ]()
 
 
 def run_layer_norm_rope_ragged_gpu[

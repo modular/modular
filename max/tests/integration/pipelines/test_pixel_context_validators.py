@@ -21,7 +21,6 @@ from max.pipelines.context import (
     PixelContext,
     TokenBuffer,
     validate_flux2_max_pixel_area,
-    validate_wan_max_pixel_area,
 )
 from max.pipelines.context.exceptions import InputError
 
@@ -47,20 +46,3 @@ class TestFlux2PixelAreaValidator:
         msg = str(excinfo.value)
         assert "1536x1536" in msg
         assert "1048576" in msg
-
-
-class TestWanPixelAreaValidator:
-    def test_2048_square_passes(self) -> None:
-        validate_wan_max_pixel_area(_make_context(2048, 2048))
-
-    def test_ticket_baseline_resolutions_pass(self) -> None:
-        # Resolutions explicitly iterated in wan_comparison.py per the ticket.
-        for w, h in [(2048, 1152), (2048, 1536), (2048, 2048)]:
-            validate_wan_max_pixel_area(_make_context(w, h))
-
-    def test_above_max_raises(self) -> None:
-        with pytest.raises(InputError, match="WAN") as excinfo:
-            validate_wan_max_pixel_area(_make_context(2048, 2064))
-        msg = str(excinfo.value)
-        assert "2048x2064" in msg
-        assert str(2048 * 2048) in msg

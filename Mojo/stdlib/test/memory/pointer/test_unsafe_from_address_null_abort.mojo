@@ -23,7 +23,7 @@ def test_null_address_aborts() raises:
     var address = 0
 
     def trigger() raises {address} -> None:
-        _ = Pointer[Int, MutUntrackedOrigin](unsafe_from_address=address)
+        _ = Pointer[Int, MutUnsafeUntrackedOrigin](unsafe_from_address=address)
 
     _assert_aborts(
         trigger,

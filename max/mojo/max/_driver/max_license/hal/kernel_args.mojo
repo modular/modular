@@ -417,9 +417,8 @@ struct DenseKernelArgs[
                     reflect[declared].name(),
                     "'",
                 )
-                ref handle = rebind[downcast[T, DeviceMemoryHandle]](args[i])
                 dst.unsafe_bitcast[UInt64]()[] = view_device_address(
-                    context, handle.memory_view(context)
+                    context, args[i].memory_view(context)
                 )
             else:
                 comptime DevT = downcast[T, DevicePassable]

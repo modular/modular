@@ -67,7 +67,7 @@ never in the latent, and is added last.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 
 from max import functional as F
 from max.driver import CPU
@@ -226,9 +226,8 @@ def _moe_sort_gather_quantize_mxfp8(
     once over a dynamic token count, so the op picks its arm at execution
     by the real slot count: decode-sized launches run everything in one
     kernel, larger ones fall back to ``moe_create_indices`` plus the
-    source-major scatter+quantize. ``expert_start_indices``,
-    ``expert_ids`` and the usage stats stay byte-identical to
-    ``moe_create_indices``'s; the order is a valid grouping whose
+    source-major scatter+quantize. Each expert keeps the same slots as in
+    ``moe_create_indices``'s output. The order is a valid grouping whose
     intra-expert positions were never load-bearing.
 
     ``activations`` may be wider than ``cols``: the merged entry GEMM writes
@@ -342,7 +341,7 @@ _SHARED_MEGAFFN_WORKSPACES: dict[tuple[str, int], BufferValue] = {}
 @contextlib.contextmanager
 def shared_megaffn_workspaces(
     moe: KimiK3LatentMoE, devices: Sequence[DeviceRef]
-) -> Iterator[None]:
+) -> Generator[None]:
     """Gives every MegaFFN call inside the block one workspace per device.
 
     The shared ``moe_block`` subgraph has one MegaFFN call site, so all
@@ -644,7 +643,7 @@ class KimiK3LatentMoE(Module[..., Tensor]):
         return memo[key]
 
     @contextlib.contextmanager
-    def shared_expert_stacks(self) -> Iterator[None]:
+    def shared_expert_stacks(self) -> Generator[None]:
         """Builds each stacked expert weight and the merged entry weight once.
 
         Inside the block each is built once however many readers it has (the

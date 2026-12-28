@@ -15,11 +15,14 @@
 #include "Mojo/HLCFDialect/HLCFOps.h"
 #include "Mojo/Interpreter/InterpreterAttrs.h"
 #include "Mojo/KGENDialect/KGENOps.h"
+#include "Mojo/KGENDialect/KGENUtils.h"
 #include "Mojo/POPDialect/POPOps.h"
 #include "Mojo/POPDialect/POPTypes.h"
+#include "Mojo/POPDialect/POPUtils.h"
 #include "Mojo/TransformUtils/ControlFlowUtils.h"
 #include "Support/DebugInfoDialect/IR/DebugInfoOps.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "llvm/ADT/ScopedHashTable.h"
 #include "llvm/ADT/SetVector.h"
@@ -47,6 +50,15 @@ struct PassStats {
 /// across the node and has to be carried through its regions as an iteration
 /// variable.
 using NodeVariantMap = DenseMap<Operation *, SmallVector<StackAllocationOp>>;
+
+/// What the single walk over an allocation's users established: which
+/// allocations promote, and the control-flow nodes each one's stores reach
+/// across. Keeping the nodes here is what saves walking every user a second
+/// time to commit them.
+struct Promotability {
+  DenseSet<Operation *> promotable;
+  DenseMap<Operation *, SmallVector<Operation *>> variantNodes;
+};
 } // namespace
 
 /// Return the pointer element type of an allocation.
@@ -54,26 +66,158 @@ static Type getAllocType(StackAllocationOp alloc) {
   return alloc.getType().getElementType();
 }
 
-/// We can promote a stack allocation if all its uses are as the pointer to
-/// loads and stores and no load or store crosses a region of an unknown
-/// operation.
+/// True when `cast` only reinterprets the pointee type, so its result reaches
+/// the same bytes of the same memory as its operand. A cast that changes the
+/// address space, or that leaves a pointer altogether, reaches other memory.
+static bool isPointeeRetype(PointerBitcastOp cast) {
+  auto input = dyn_cast<PointerType>(cast.getInput().getType());
+  auto output = dyn_cast<PointerType>(cast.getOutput().getType());
+  return input && output && input.getAddressSpace() == output.getAddressSpace();
+}
+
+/// Erase `copy`, and with it the bitcasts it was the last user of, so that
+/// nothing addresses the allocation once promotion takes it away.
+static void eraseCopy(POP::MemcpyOp copy) {
+  Value dst = copy.getDst();
+  Value src = copy.getSrc();
+  copy.erase();
+  for (Value ptr : {dst, src}) {
+    auto cast = ptr.getDefiningOp<PointerBitcastOp>();
+    if (cast && cast.getOutput().use_empty())
+      cast.erase();
+  }
+}
+
+/// The allocation that `ptr` addresses, through the bitcasts that only
+/// reinterpret the pointee type, or null when `ptr` addresses something else.
+static StackAllocationOp allocationBehind(Value ptr) {
+  while (auto cast = ptr.getDefiningOp<PointerBitcastOp>()) {
+    if (!isPointeeRetype(cast))
+      return {};
+    ptr = cast.getInput();
+  }
+  return ptr.getDefiningOp<StackAllocationOp>();
+}
+
+/// True when `ptr` addresses a parameter of an outermost function, through
+/// the hops that stay inside the object the parameter points at. Such memory
+/// sits in no allocation of this function, so a whole-aggregate access
+/// against it addresses memory that this function does not own.
 ///
-/// The walk to each store already visits exactly the control-flow nodes that
-/// the store makes the allocation variant across, so on success `alloc` is
-/// recorded in `nodeVariants` for each of them. This is why the promotability
-/// check owns the variance bookkeeping: recomputing it per node would mean
-/// re-testing every store against every node.
-static bool canPromote(StackAllocationOp alloc, NodeVariantMap &nodeVariants) {
-  // Only committed to `nodeVariants` once the allocation is known to be
-  // promotable, since the checks below bail out on the first bad user.
-  llvm::SmallSetVector<Operation *, 8> variantNodes;
+/// A nested region's entry block takes its arguments from inside the
+/// function, and a nested function is called from inside the enclosing one,
+/// which can hand it the address of a local allocation. Neither is a
+/// parameter the caller supplied.
+static bool addressesAnArgument(Value ptr) {
+  while (Operation *def = ptr.getDefiningOp()) {
+    if (auto cast = dyn_cast<PointerBitcastOp>(def)) {
+      if (!isPointeeRetype(cast))
+        return false;
+      ptr = cast.getInput();
+      continue;
+    }
+    if (auto cast = dyn_cast<POP::UnionBitcastOp>(def)) {
+      ptr = cast.getValue();
+      continue;
+    }
+    if (auto gep = dyn_cast<POP::ArrayGEPOp>(def)) {
+      ptr = gep.getArray();
+      continue;
+    }
+    if (auto gep = dyn_cast<StructGEPOp>(def)) {
+      ptr = gep.getContainer();
+      continue;
+    }
+    if (auto offset = dyn_cast<POP::OffsetOp>(def)) {
+      ptr = offset.getPtr();
+      continue;
+    }
+    return false;
+  }
+  auto arg = dyn_cast<BlockArgument>(ptr);
+  if (!arg || !arg.getOwner()->isEntryBlock())
+    return false;
+  auto func = dyn_cast_or_null<mlir::FunctionOpInterface>(
+      arg.getOwner()->getParentOp());
+  return func && !func->getParentOfType<mlir::FunctionOpInterface>();
+}
+
+/// True when `copy` reads or writes exactly the whole of `alloc`, so promotion
+/// can model it as the `pop.load` or `pop.store` it stands for. A shorter,
+/// longer or parametric length addresses part of the allocation or runs past
+/// it, and a copy whose operands are the same allocation would read and write
+/// one binding at once.
+static bool copiesWholeAllocation(POP::MemcpyOp copy, StackAllocationOp alloc) {
+  if (POP::isVolatileAccess(copy) || copy.getDst() == copy.getSrc())
+    return false;
+  auto count = dyn_cast<IntegerAttr>(alloc.getCount());
+  if (!count || count.getInt() != 1)
+    return false;
+  std::optional<int64_t> length = matchConstantIndex(copy.getLen());
+  if (!length)
+    return false;
+  // Looked up per copy rather than per allocation: a copy user is rare and an
+  // allocation is not. The size query reads the layout, and the REPL compiles
+  // with none.
+  TargetInfoAttr target = lookupTargetInfo(alloc);
+  if (!target || target.getDataLayout().toString().empty())
+    return false;
+  // TODO(MOCO-5757): read this through the layout cache if it shows in a
+  // compile time measurement. This is one query per allocation with a copy.
+  std::optional<int64_t> size =
+      DataLayoutInterface::getTypeStoreSize(target, getAllocType(alloc));
+  return size && *size == *length;
+}
+
+/// Walk `alloc`'s users, collecting into `variantNodes` the control-flow
+/// nodes its stores reach across, and into `otherAllocs` the allocation that
+/// defines the other operand of every copy. Returns false on the first user
+/// promotion cannot model, and judges each copy on its own shape. Whether
+/// that other allocation promotes is settled afterwards, since the two
+/// answers depend on each other.
+static bool checkUsers(StackAllocationOp alloc,
+                       llvm::SmallSetVector<Operation *, 8> &variantNodes,
+                       SmallVectorImpl<StackAllocationOp> *otherAllocs) {
   SmallVector<Operation *> enclosingNodes;
+
+  // Promotion leaves no whole-aggregate load or store against memory that
+  // this function owns. So an aggregate allocation is modelled where the
+  // other operand promotes with it, or where that operand addresses an
+  // argument. A scalar allocation leaves no such access, since the copy then
+  // stands for a load or a store of that scalar against the other operand's
+  // address, whatever defines it.
+  //
+  // `allocSide` is the operand that addresses `alloc`: the allocation
+  // itself, or a bitcast of it.
+  auto checkCopy = [&](POP::MemcpyOp copy, Value allocSide) {
+    if (!copiesWholeAllocation(copy, alloc))
+      return false;
+    Value other = copy.getSrc() == allocSide ? copy.getDst() : copy.getSrc();
+    StackAllocationOp otherAlloc = allocationBehind(other);
+    // A bitcast lets a copy join two allocations of different types that
+    // hold the same number of bytes. Where both promote, the copy binds the
+    // destination to the value of the source, which then has the wrong type.
+    if (otherAlloc && getAllocType(otherAlloc) != getAllocType(alloc))
+      return false;
+    if (!otherAlloc && !addressesAnArgument(other) &&
+        isa<StructType, POP::ArrayType, UntaggedUnionType>(getAllocType(alloc)))
+      return false;
+    if (otherAlloc && otherAllocs)
+      otherAllocs->push_back(otherAlloc);
+    if (copy.getSrc() == allocSide)
+      return !userCrossesFunctionCFG(alloc, copy);
+    enclosingNodes.clear();
+    if (userCrossesFunctionCFG(alloc, copy, &enclosingNodes))
+      return false;
+    variantNodes.insert_range(enclosingNodes);
+    return true;
+  };
 
   for (Operation *user : alloc->getUsers()) {
     if (isa<StackAllocLifetimeStartOp, StackAllocLifetimeEndOp>(user))
       continue;
     if (auto load = dyn_cast<LoadOp>(user)) {
-      if (userCrossesFunctionCFG(alloc, user) || load.mightBeVolatile())
+      if (userCrossesFunctionCFG(alloc, user) || POP::isVolatileAccess(load))
         return false;
       continue;
     }
@@ -83,8 +227,30 @@ static bool canPromote(StackAllocationOp alloc, NodeVariantMap &nodeVariants) {
         return false;
       continue;
     }
+
+    if (auto copy = dyn_cast<POP::MemcpyOp>(user)) {
+      if (!checkCopy(copy, alloc))
+        return false;
+      continue;
+    }
+
+    // A bitcast of the allocation reaches the same bytes under another
+    // pointee type, and a copy moves bytes whatever that type says. A load or
+    // a store through it reads a type the allocation does not hold, and
+    // promotion holds one value of one type.
+    if (auto cast = dyn_cast<PointerBitcastOp>(user)) {
+      if (!isPointeeRetype(cast) || cast.getOutput().use_empty())
+        return false;
+      for (Operation *castUser : cast->getUsers()) {
+        auto copy = dyn_cast<POP::MemcpyOp>(castUser);
+        if (!copy || !checkCopy(copy, cast.getOutput()))
+          return false;
+      }
+      continue;
+    }
+
     auto store = dyn_cast<StoreOp>(user);
-    if (!store || store.getArg() == alloc || store.mightBeVolatile())
+    if (!store || store.getArg() == alloc || POP::isVolatileAccess(store))
       return false;
     enclosingNodes.clear();
     if (userCrossesFunctionCFG(alloc, store, &enclosingNodes))
@@ -93,8 +259,73 @@ static bool canPromote(StackAllocationOp alloc, NodeVariantMap &nodeVariants) {
     variantNodes.insert_range(enclosingNodes);
   }
 
-  for (Operation *node : variantNodes)
-    nodeVariants[node].push_back(alloc);
+  return true;
+}
+
+/// Decide which allocations promote, for `root` as a whole.
+///
+/// One operand's answer depends on the other's. Recursion would accept an
+/// operand on an assumption the other later contradicts, so each allocation
+/// is judged on its own users first, then withdrawn once the allocation at
+/// the other operand is rejected, until the set stops shrinking.
+static Promotability buildPromotability(Operation *root) {
+  Promotability result;
+  // The allocations whose answer depends on each one, so a rejection reaches
+  // them without rescanning everything.
+  DenseMap<Operation *, SmallVector<Operation *>> dependents;
+  SmallVector<Operation *> rejected;
+
+  root->walk([&](StackAllocationOp alloc) {
+    llvm::SmallSetVector<Operation *, 8> variantNodes;
+    SmallVector<StackAllocationOp> allocOtherAllocs;
+    // Only an allocation that promotes earns an entry: `canPromote` reads a
+    // missing one as rejected, and most allocations are rejected, so storing
+    // them all costs far more than the answers are worth.
+    if (!checkUsers(alloc, variantNodes, &allocOtherAllocs)) {
+      rejected.push_back(alloc);
+      return;
+    }
+    result.promotable.insert(alloc);
+    if (!variantNodes.empty())
+      result.variantNodes[alloc] =
+          SmallVector<Operation *>(variantNodes.begin(), variantNodes.end());
+    for (StackAllocationOp other : allocOtherAllocs)
+      dependents[other].push_back(alloc);
+  });
+
+  // An allocation rejected at the other operand cannot be modelled either, and
+  // that travels: each rejection is pushed once.
+  while (!rejected.empty()) {
+    Operation *gone = rejected.pop_back_val();
+    auto it = dependents.find(gone);
+    if (it == dependents.end())
+      continue;
+    // The edges move out before the erase, which destroys the entry. Walking
+    // them once is enough; the entry is gone either way.
+    SmallVector<Operation *> edges = std::move(it->second);
+    dependents.erase(it);
+    for (Operation *dependent : edges) {
+      if (!result.promotable.contains(dependent))
+        continue;
+      result.promotable.erase(dependent);
+      result.variantNodes.erase(dependent);
+      rejected.push_back(dependent);
+    }
+  }
+  return result;
+}
+
+/// The walk to each store already visits exactly the nodes that store makes
+/// the allocation variant across, so it records them; recomputing per node
+/// would re-test every store against every node.
+static bool canPromote(StackAllocationOp alloc, NodeVariantMap &nodeVariants,
+                       const Promotability &promotability) {
+  if (!promotability.promotable.contains(alloc))
+    return false;
+  auto nodes = promotability.variantNodes.find(alloc);
+  if (nodes != promotability.variantNodes.end())
+    for (Operation *node : nodes->second)
+      nodeVariants[node].push_back(alloc);
   return true;
 }
 
@@ -356,7 +587,7 @@ static LogicalResult processRegion(
     Region &region, const HLCF::CFGAnalysis &cfg, PromotionState &state,
     DenseMap<HLCF::ControlFlowTerminator, ArrayRef<StackAllocationOp>>
         &termVariants,
-    NodeVariantMap &nodeVariants,
+    NodeVariantMap &nodeVariants, const Promotability &promotability,
     DebugInfo::DIExprLeafReplacer &exprLeafReplacer, PassStats &stats) {
   if (region.empty())
     return success();
@@ -371,12 +602,12 @@ static LogicalResult processRegion(
     if (auto alloc = dyn_cast<StackAllocationOp>(op)) {
       // If we can promote this stack allocation, initialize its state with an
       // undefined value.
-      if (canPromote(alloc, nodeVariants))
+      if (canPromote(alloc, nodeVariants, promotability))
         state.promote(alloc);
       continue;
     }
     if (auto load = dyn_cast<LoadOp>(op)) {
-      if (load.mightBeVolatile())
+      if (POP::isVolatileAccess(load))
         continue;
       // If we can elide this load, replace the result of the load with the last
       // value of the stack allocation.
@@ -423,6 +654,48 @@ static LogicalResult processRegion(
       }
       continue;
     }
+    if (auto copy = dyn_cast<POP::MemcpyOp>(op)) {
+      // `canPromote` accepted the copy as a whole-allocation access, so a
+      // promoted operand is the load or the store it stands for. An operand
+      // that was not promoted keeps its access.
+      StackAllocationOp dstAlloc = allocationBehind(copy.getDst());
+      StackAllocationOp srcAlloc = allocationBehind(copy.getSrc());
+      bool dstPromoted = dstAlloc && state.contains(dstAlloc);
+      bool srcPromoted = srcAlloc && state.contains(srcAlloc);
+      if (!dstPromoted && !srcPromoted)
+        continue;
+
+      if (dstPromoted && srcPromoted) {
+        state.forWrite(dstAlloc).updateValue(
+            copy, state.currValueOrUndef(srcAlloc, copy));
+        ++stats.numStoresElided;
+        eraseCopy(copy);
+        continue;
+      }
+
+      // `canPromote` accepts one operand alone for a scalar, and for an
+      // aggregate whose other operand addresses an argument. That operand
+      // keeps its memory.
+      OpBuilder b(copy);
+      Location loc = copy.getLoc();
+      StackAllocationOp promoted = dstPromoted ? dstAlloc : srcAlloc;
+      Value otherPtr = dstPromoted ? copy.getSrc() : copy.getDst();
+      auto want = PointerType::get(
+          getAllocType(promoted),
+          cast<PointerType>(otherPtr.getType()).getAddressSpace());
+      if (otherPtr.getType() != want)
+        otherPtr = PointerBitcastOp::create(b, loc, want, otherPtr);
+      if (dstPromoted) {
+        state.forWrite(dstAlloc).updateValue(copy,
+                                             LoadOp::create(b, loc, otherPtr));
+      } else {
+        StoreOp::create(b, loc, state.currValueOrUndef(srcAlloc, copy),
+                        otherPtr);
+      }
+      ++stats.numStoresElided;
+      eraseCopy(copy);
+      continue;
+    }
     if (auto term = dyn_cast<HLCF::ControlFlowTerminator>(op)) {
       // Look up the required variant values, if there are any.
       auto it = termVariants.find(term);
@@ -449,7 +722,7 @@ static LogicalResult processRegion(
       // only allocations defined inside them can be promoted there.
       for (Region &region : op.getRegions())
         if (failed(processRegion(region, cfg, state, termVariants, nodeVariants,
-                                 exprLeafReplacer, stats)))
+                                 promotability, exprLeafReplacer, stats)))
           return failure();
       continue;
     }
@@ -535,7 +808,7 @@ static LogicalResult processRegion(
 
       // Okay, now recurse into the region.
       if (failed(processRegion(region, cfg, state, termVariants, nodeVariants,
-                               exprLeafReplacer, stats)))
+                               promotability, exprLeafReplacer, stats)))
         return failure();
 
       // Erase elided allocations in the nested region.
@@ -584,6 +857,98 @@ struct Mem2RegPass : public M::KGEN::impl::Mem2RegBase<Mem2RegPass> {
 };
 } // namespace
 
+/// True if nothing ever reads `alloc`, so every write into it is dead.
+///
+/// A read is a load, a copy taking it as the source, or any operation this
+/// pass does not model, which may read through the address it is handed.
+/// Lifetime markers and debug values are neither.
+static bool isNeverRead(StackAllocationOp alloc) {
+  // An allocation holding only markers is the promotion path's business; this
+  // rule is about a write with no reader.
+  bool hasWrite = false;
+  SmallVector<Value> worklist{alloc.getResult()};
+  llvm::SmallPtrSet<Value, 8> seen{alloc.getResult()};
+  while (!worklist.empty()) {
+    Value ptr = worklist.pop_back_val();
+    for (Operation *user : ptr.getUsers()) {
+      if (isa<StackAllocLifetimeStartOp, StackAllocLifetimeEndOp,
+              DebugInfo::ValueOp>(user))
+        continue;
+      if (isa<POP::ArrayGEPOp, StructGEPOp, POP::OffsetOp, PointerBitcastOp>(
+              user)) {
+        Value derived = user->getResult(0);
+        if (seen.insert(derived).second)
+          worklist.push_back(derived);
+        continue;
+      }
+      if (auto store = dyn_cast<StoreOp>(user)) {
+        // Writing through it is dead; storing the pointer hands it out.
+        if (store.getArg() != ptr && !POP::isVolatileAccess(store)) {
+          hasWrite = true;
+          continue;
+        }
+        return false;
+      }
+      if (auto copy = dyn_cast<POP::MemcpyOp>(user)) {
+        // Writing into it is dead; reading from it is a read. A copy whose
+        // operands are the same pointer does both.
+        if (copy.getDst() == ptr && copy.getSrc() != ptr &&
+            !POP::isVolatileAccess(copy)) {
+          hasWrite = true;
+          continue;
+        }
+        return false;
+      }
+      return false;
+    }
+  }
+  return hasWrite;
+}
+
+/// Erase allocations no operation reads, along with the writes into them.
+/// Promotion already drops one whose users are only loads and stores; a
+/// `pop.memcpy` writing into it is the same case, but stops `canPromote`.
+static unsigned eraseUnreadAllocations(Operation *root) {
+  SmallVector<StackAllocationOp> dead;
+  root->walk([&](StackAllocationOp alloc) {
+    if (isNeverRead(alloc))
+      dead.push_back(alloc);
+  });
+
+  unsigned erased = 0;
+  for (StackAllocationOp alloc : dead) {
+    // An operation that takes the allocation twice appears once per use.
+    llvm::SmallSetVector<Operation *, 8> users(
+        alloc.getResult().getUsers().begin(),
+        alloc.getResult().getUsers().end());
+    // Erasing a derived pointer's users needs an order this flat walk does
+    // not have, so the allocation stays and the memory stays dead.
+    if (llvm::any_of(users, [](Operation *user) {
+          return isa<POP::ArrayGEPOp, StructGEPOp, POP::OffsetOp,
+                     PointerBitcastOp>(user);
+        }))
+      continue;
+    for (Operation *user : users) {
+      // A lifetime marker can name several allocations; drop this one's
+      // operand rather than the marker that the others still need.
+      if (isa<StackAllocLifetimeStartOp, StackAllocLifetimeEndOp>(user)) {
+        llvm::BitVector drop(user->getNumOperands());
+        for (auto [index, operand] : llvm::enumerate(user->getOperands()))
+          if (operand == alloc.getResult())
+            drop.set(index);
+        user->eraseOperands(drop);
+        if (user->getNumOperands() == 0)
+          user->erase();
+        continue;
+      }
+      user->erase();
+    }
+    alloc.erase();
+    ++erased;
+  }
+  return erased;
+}
+
 void Mem2RegPass::runOnOperation() {
   auto &cfg = getAnalysis<HLCF::CFGAnalysis>();
   PassStats stats;
@@ -591,6 +956,7 @@ void Mem2RegPass::runOnOperation() {
   DenseMap<HLCF::ControlFlowTerminator, ArrayRef<StackAllocationOp>>
       termVariants;
   NodeVariantMap nodeVariants;
+  Promotability promotability = buildPromotability(getOperation());
   for (Region &region : getOperation()->getRegions()) {
     // Reuse the same memory for the maps each time.
     termVariants.clear();
@@ -599,7 +965,7 @@ void Mem2RegPass::runOnOperation() {
     // The scope has to close before the state is reused for the next region.
     PromotionState::Scope entryScope(state);
     if (failed(processRegion(region, cfg, state, termVariants, nodeVariants,
-                             exprLeafReplacer, stats)))
+                             promotability, exprLeafReplacer, stats)))
       return signalPassFailure();
     // Erase elided allocations.
     for (StackAllocationOp alloc : entryScope.promotedAllocs()) {
@@ -607,6 +973,8 @@ void Mem2RegPass::runOnOperation() {
       ++stats.numAllocsElided;
     }
   }
+
+  stats.numAllocsElided += eraseUnreadAllocations(getOperation());
 
   numAllocsElided = stats.numAllocsElided;
   numLoadsElided = stats.numLoadsElided;

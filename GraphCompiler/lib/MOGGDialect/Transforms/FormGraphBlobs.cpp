@@ -316,6 +316,9 @@ bool isReadOutside(RoutineOp routine, SymbolTable &symbols,
   Block *block = routine->getBlock();
   auto device = MO::getDeviceOrDefaultAny(routine);
   SmallVector<Value> values(routine->result_begin(), routine->result_end());
+  // Chain joins can read other joins, so visit each join once. Walking every
+  // path to a join takes time exponential in the depth of the join chain.
+  llvm::DenseSet<Value> visited(values.begin(), values.end());
   while (!values.empty()) {
     for (Operation *user : values.pop_back_val().getUsers()) {
       // A reader nested in a region, such as a `mo.if` branch, is outside:
@@ -325,7 +328,8 @@ bool isReadOutside(RoutineOp routine, SymbolTable &symbols,
       if (user->hasTrait<OpTrait::IsTerminator>())
         continue;
       if (isa<MO::ChainCreateOp>(user)) {
-        values.push_back(user->getResult(0));
+        if (visited.insert(user->getResult(0)).second)
+          values.push_back(user->getResult(0));
         continue;
       }
       auto reader = dyn_cast<RoutineOp>(user);

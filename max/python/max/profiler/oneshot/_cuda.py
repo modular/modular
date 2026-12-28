@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 logger = logging.getLogger("max.profiler.oneshot")
@@ -132,7 +132,7 @@ def _call_in_context(
 
 
 @contextmanager
-def cuda_profiler_region() -> Iterator[None]:
+def cuda_profiler_region() -> Generator[None]:
     """Bracket a region with ``cuProfilerStart`` / ``cuProfilerStop``.
 
     Yields once with the CUDA profiler started and stops it on exit, so a

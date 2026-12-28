@@ -29,6 +29,12 @@ how a Mojo program becomes an executable.
 
 - [Debugging the compiler with LLDB](./MojoLLDB.md).
 
+- [Mojo IR reference](./ir_reference/): Every operation, attribute, type, enum
+  and interface of the Mojo dialects, generated from their TableGen
+  definitions. Open it with `./bazelw run //Mojo/docs/compiler/ir_reference`,
+  or build it with `./bazelw build //Mojo/docs/compiler/ir_reference` and open
+  `bazel-bin/Mojo/docs/compiler/ir_reference/index.html`.
+
 ## File Overview
 
 - `Mojo/` -- Mojo compiler sources, tests, and documentation

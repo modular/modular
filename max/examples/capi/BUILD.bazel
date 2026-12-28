@@ -33,7 +33,7 @@ modular_py_test(
         ":example",
     ],
     env = {
-        "GRAPH_EXECUTOR": "$(location :example)",
+        "GRAPH_EXECUTOR": "$(rootpath :example)",
     },
     tags = ["gpu"],
     # TODO(GEX-3548): vector-add MEF produces zeros instead of expected sums
@@ -57,7 +57,7 @@ modular_py_test(
         ":example",
     ],
     env = {
-        "GRAPH_EXECUTOR": "$(location :example)",
+        "GRAPH_EXECUTOR": "$(rootpath :example)",
     },
     tags = ["gpu"],
     # TODO(GEX-3548): vector-add MEF produces zeros instead of expected sums
@@ -93,7 +93,7 @@ modular_py_test(
         ":weights_example",
     ],
     env = {
-        "WEIGHTS_EXECUTOR": "$(location :weights_example)",
+        "WEIGHTS_EXECUTOR": "$(rootpath :weights_example)",
     },
     deps = [
         requirement("numpy"),
@@ -122,7 +122,7 @@ modular_py_test(
         ":safetensors_example",
     ],
     env = {
-        "SAFETENSORS_EXECUTOR": "$(location :safetensors_example)",
+        "SAFETENSORS_EXECUTOR": "$(rootpath :safetensors_example)",
     },
     deps = [
         requirement("numpy"),
@@ -140,7 +140,7 @@ modular_py_test(
         ":graph_capture",
     ],
     env = {
-        "GRAPH_EXECUTOR": "$(location :graph_capture)",
+        "GRAPH_EXECUTOR": "$(rootpath :graph_capture)",
     },
     tags = ["gpu"],
     target_compatible_with = ["//:has_gpu"],

@@ -1,0 +1,95 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel:internal_deps.bzl", "HAS_DKV", "MACH_PROFILER_SHIM", "internal_only")
+load(":native_libs.bzl", "NATIVE_LIBS")
+load(":runfiles.bzl", "runfiles_files")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(glob(
+    ["**/*"],
+    exclude = [
+        "target/**",
+        "**/target/**",
+    ],
+))
+
+# The shared libraries the native libs load at runtime (libLLVM, libMLIR,
+# libMGPRT, ...), which a plain `bazel build` of the libs does not download.
+runfiles_files(
+    name = "native_libs_runfiles",
+    srcs = NATIVE_LIBS + MACH_PROFILER_SHIM,
+)
+
+_NATIVE_DEPS = NATIVE_LIBS + [":native_libs_runfiles"]
+
+# The single declaration of the list for non-bazel consumers, which read it
+# back with `bazelw query 'labels(srcs, //max/mach:native_deps)'` and build the
+# labels it names. CI workflows, the Dockerfile and the benchmark artifact
+# script would otherwise each carry their own copy, and drift (MXTOOLS-532).
+#
+# They build the labels rather than this filegroup because a filegroup
+# forwards only its srcs' output files, dropping the _solib_k8 tree that
+# libmax.so resolves libMSupportGlobals.so and friends through at load time.
+filegroup(
+    name = "native_deps",
+    srcs = _NATIVE_DEPS,
+    # Only ever queried, never built, so nothing in the graph reaches it and
+    # find-unused-targets.sh would otherwise flag it.
+    tags = ["top-level"],
+)
+
+# MEFs the cargo tests run, found under bazel-bin/ like the native deps and
+# queried the same way. Kept off native_deps, which also feeds the release
+# image, and off //max/mach:build, since MiniMax-M3's graph builds only on Linux.
+filegroup(
+    name = "test_mefs",
+    srcs = [
+        "//max/mach/tools/test-mefs:gemma4_vision_preprocess",
+        "//max/mach/tools/test-mefs:glm5_next_vision_preprocess",
+        "//max/mach/tools/test-mefs:glm5_next_vision_preprocess_video",
+        "//max/mach/tools/test-mefs:qwen3_5_vision_preprocess",
+        "//max/mach/tools/test-mefs:qwen3_5_vision_preprocess_video",
+    ] + internal_only([
+        "//max/mach/tools/test-mefs:minimax_m3_vision_preprocess",
+        "//max/mach/tools/test-mefs:minimax_m3_vision_preprocess_video",
+    ]),
+    tags = ["top-level"],
+)
+
+filegroup(
+    name = "model_docs",
+    srcs = glob(
+        [
+            "docs/models/*.md",
+            "docs/internal/models/*.md",
+        ],
+        allow_empty = True,
+    ),
+)
+
+# `./bazelw run //max/mach:build` compiles the whole engine through cargo, with the
+# native deps provisioned by Bazel first. Mirrors dkv's //dkv:build pattern.
+[
+    sh_binary(
+        name = name,
+        srcs = ["scripts/bazel-run.sh"],
+        args = [command],
+        data = glob(
+            ["**/*"],
+            exclude = [
+                "target/**",
+                "**/target/**",
+            ],
+        ) + native_deps,
+        env = {
+            "MACH_DKV": "1" if HAS_DKV else "0",
+            "MACH_PACKAGE": package_name(),
+        },
+    )
+    for name, command, native_deps in [
+        ("build", "build", _NATIVE_DEPS),
+        ("clean", "clean", []),
+        ("run", "run", _NATIVE_DEPS),
+        ("benchmark", "bench", _NATIVE_DEPS),
+    ]
+]

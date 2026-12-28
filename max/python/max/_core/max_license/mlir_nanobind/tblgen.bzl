@@ -90,5 +90,5 @@ def mlir_nanobind(name, srcs, deps, output_dir, gentbl_filegroup, dialect = None
     native.filegroup(
         name = name,
         srcs = outputs,
-        **kwargs
+        **kwargs,
     )

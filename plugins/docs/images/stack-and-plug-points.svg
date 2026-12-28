@@ -1,0 +1,60 @@
+<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 760 520' role='img' aria-label='Four plug points let a vendor add new hardware without forking the stack' font-family='Inter, Helvetica, Arial, sans-serif' font-size='13'>
+<style>
+@media (prefers-color-scheme: dark) {
+  .t-ink { fill: #f2f1ec; }
+  .t-quiet { fill: #a9a79f; }
+  .s-edge { stroke: #5e5d57; }
+  .s-ink { stroke: #f2f1ec; }
+  .f-tint { fill: #ffffff; fill-opacity: 0.06; }
+  .c-accent { stroke: #5a9cf0; fill: #5a9cf0; fill-opacity: 0.18; }
+  .c-a2 { stroke: #f2834f; fill: #f2834f; fill-opacity: 0.18; }
+  .l-accent { stroke: #5a9cf0; }
+  .l-a2 { stroke: #f2834f; }
+}
+</style>
+<text x='24' y='34' class='t-ink' fill='#141413' font-size='15' font-weight='600'>Four plug points let a vendor add new hardware without forking the stack</text>
+<text x='24' y='80' class='t-quiet' fill='#52514e' font-size='11.5'>The shared MAX stack</text>
+<text x='456' y='80' class='t-quiet' fill='#52514e' font-size='11.5'>What a vendor provides for new hardware</text>
+<rect x='24' y='96' width='380' height='52' rx='8' class='f-tint s-edge' fill='#f0f0ed' stroke='#c3c2b7' stroke-width='1.25'/>
+<text x='40' y='127' class='t-ink' fill='#141413' font-weight='600'>Your models, apps and kernels</text>
+<rect x='24' y='164' width='380' height='52' rx='8' class='s-edge' fill='none' stroke='#c3c2b7' stroke-width='1.25'/>
+<text x='40' y='186' class='t-ink' fill='#141413' font-weight='600'>MAX</text>
+<text x='40' y='204' class='t-quiet' fill='#52514e' font-size='11.5'>graph compiler, runtime, serving</text>
+<rect x='24' y='232' width='380' height='52' rx='8' class='s-edge' fill='none' stroke='#c3c2b7' stroke-width='1.25'/>
+<text x='40' y='254' class='t-ink' fill='#141413' font-weight='600'>Mojo standard library</text>
+<text x='40' y='272' class='t-quiet' fill='#52514e' font-size='11.5'>math, memory, threads, printing</text>
+<rect x='24' y='300' width='380' height='52' rx='8' class='s-edge' fill='none' stroke='#c3c2b7' stroke-width='1.25'/>
+<text x='40' y='322' class='t-ink' fill='#141413' font-weight='600'>Mojo compiler</text>
+<text x='40' y='340' class='t-quiet' fill='#52514e' font-size='11.5'>turns Mojo into code for a device</text>
+<rect x='24' y='368' width='380' height='52' rx='8' class='s-edge' fill='none' stroke='#c3c2b7' stroke-width='1.25'/>
+<text x='40' y='390' class='t-ink' fill='#141413' font-weight='600'>Driver</text>
+<text x='40' y='408' class='t-quiet' fill='#52514e' font-size='11.5'>finds devices, moves memory, runs work</text>
+<rect x='456' y='164' width='280' height='52' rx='8' class='c-accent' fill='#2a78d6' fill-opacity='0.12' stroke='#2a78d6' stroke-width='2'/>
+<line x1='404' y1='190.0' x2='456' y2='190.0' class='l-accent' stroke='#2a78d6' stroke-width='2' stroke-dasharray='4 4'/>
+<text x='472' y='186' class='t-ink' fill='#141413' font-weight='600'>MAX hooks</text>
+<text x='472' y='204' class='t-quiet' fill='#52514e' font-size='11.5'>Mojo code: barriers, shuffles, async copies</text>
+<rect x='456' y='232' width='280' height='52' rx='8' class='c-accent' fill='#2a78d6' fill-opacity='0.12' stroke='#2a78d6' stroke-width='2'/>
+<line x1='404' y1='258.0' x2='456' y2='258.0' class='l-accent' stroke='#2a78d6' stroke-width='2' stroke-dasharray='4 4'/>
+<text x='472' y='254' class='t-ink' fill='#141413' font-weight='600'>Standard-library hooks</text>
+<text x='472' y='272' class='t-quiet' fill='#52514e' font-size='11.5'>Mojo code: fast math, casts, ids</text>
+<rect x='456' y='300' width='280' height='52' rx='8' class='c-a2' fill='#eb6834' fill-opacity='0.12' stroke='#eb6834' stroke-width='2'/>
+<line x1='404' y1='326.0' x2='456' y2='326.0' class='l-a2' stroke='#eb6834' stroke-width='2' stroke-dasharray='4 4'/>
+<text x='472' y='322' class='t-ink' fill='#141413' font-weight='600'>Compiler plugin</text>
+<text x='472' y='340' class='t-quiet' fill='#52514e' font-size='11.5'>shared library: code generation</text>
+<rect x='456' y='368' width='280' height='52' rx='8' class='c-a2' fill='#eb6834' fill-opacity='0.12' stroke='#eb6834' stroke-width='2'/>
+<line x1='404' y1='394.0' x2='456' y2='394.0' class='l-a2' stroke='#eb6834' stroke-width='2' stroke-dasharray='4 4'/>
+<text x='472' y='390' class='t-ink' fill='#141413' font-weight='600'>Driver plugin</text>
+<text x='472' y='408' class='t-quiet' fill='#52514e' font-size='11.5'>shared library, plus Mojo driver hooks</text>
+<rect x='24' y='452' width='86' height='36' rx='8' class='s-edge' fill='none' stroke='#c3c2b7' stroke-width='1.25'/>
+<rect x='122' y='452' width='86' height='36' rx='8' class='s-edge' fill='none' stroke='#c3c2b7' stroke-width='1.25'/>
+<rect x='220' y='452' width='86' height='36' rx='8' class='s-edge' fill='none' stroke='#c3c2b7' stroke-width='1.25'/>
+<rect x='318' y='452' width='86' height='36' rx='8' class='s-ink' fill='none' stroke='#141413' stroke-width='2.5'/>
+<text x='67' y='475' class='t-ink' fill='#141413' text-anchor='middle'>CPU</text>
+<text x='165' y='475' class='t-ink' fill='#141413' text-anchor='middle'>GPU</text>
+<text x='263' y='475' class='t-ink' fill='#141413' text-anchor='middle'>NPU</text>
+<text x='361' y='475' class='t-ink' fill='#141413' font-weight='600' text-anchor='middle'>New</text>
+<rect x='456' y='458' width='12' height='12' rx='3' class='c-accent' fill='#2a78d6' fill-opacity='0.12' stroke='#2a78d6' stroke-width='2'/>
+<text x='476' y='469' class='t-quiet' fill='#52514e' font-size='11.5'>written in Mojo</text>
+<rect x='586' y='458' width='12' height='12' rx='3' class='c-a2' fill='#eb6834' fill-opacity='0.12' stroke='#eb6834' stroke-width='2'/>
+<text x='606' y='469' class='t-quiet' fill='#52514e' font-size='11.5'>shared library (.so)</text>
+</svg>

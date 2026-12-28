@@ -75,11 +75,15 @@ namespace {
 /// Hierarchical map to allow easy caching of device buffers with Tensor keys.
 /// Since TensorSpec is not hashable (and could be slow to hash anyway), but at
 /// the same time, it's uncommon to have many tensors with identical buffers
-/// but different specs, this is okay.
+/// but different specs, this is okay. The key includes the device, since two
+/// distinct buffers can have the same address on different devices.
 struct DeviceBufferCache {
-  M::Driver::DeviceBufferRef &findOrInsertNull(const Tensor &tensor) {
+  M::Driver::DeviceBufferRef &
+  findOrInsertNull(const Tensor &tensor,
+                   const M::Engine::ConfiguredDevice *device) {
     auto [it, _] = map.try_emplace(
-        KeyTy{tensor.getBuffer(), tensor.getSizeInBytes()}, SpecMapTy());
+        KeyTy{tensor.getBuffer(), tensor.getSizeInBytes(), device},
+        SpecMapTy());
     SpecMapTy &specMap = it->getSecond();
     for (auto &[spec, buffer] : specMap)
       if (spec == tensor.getSpec())
@@ -92,7 +96,8 @@ struct DeviceBufferCache {
 private:
   using SpecMapTy =
       SmallVector<std::pair<TensorSpec, M::Driver::DeviceBufferRef>>;
-  using KeyTy = std::tuple<const void *, size_t>;
+  using KeyTy =
+      std::tuple<const void *, size_t, const M::Engine::ConfiguredDevice *>;
   llvm::DenseMap<KeyTy, SpecMapTy> map;
 };
 } // namespace
@@ -163,7 +168,8 @@ extractDriverResults(const M::Engine::Context &context,
       // AIPIPE-115: Need an output tensor <--> device mapping.
       const M::Engine::ConfiguredDevice *resultDevice =
           resultDevices[resultDeviceIndex];
-      M::Driver::DeviceBufferRef &buffer = bufferCache.findOrInsertNull(tensor);
+      M::Driver::DeviceBufferRef &buffer =
+          bufferCache.findOrInsertNull(tensor, resultDevice);
       if (!buffer) {
         // If we haven't seen this tensor yet, we construct its buffer. Note
         // that we must take a shallow copy of the tensor, otherwise aliasing

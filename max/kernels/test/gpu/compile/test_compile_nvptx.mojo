@@ -43,7 +43,7 @@ def test_compile_code() raises:
     print(_compile_code[parametric[kernel]]())
     # CHECK: ; ModuleID =
     # CHECK: lvm.nvvm.read.ptx.sreg.tid.x()
-    print(_compile_code[parametric[kernel], emission_kind="llvm"]())
+    print(_compile_code[parametric[kernel], emission_kind=.llvm]())
 
 
 # CHECK-LABEL: test_compile_function
@@ -51,11 +51,11 @@ def test_compile_function() raises:
     print("== test_compile_function")
 
     def kernel[x_origin: MutOrigin](x: MutPointer[Int, x_origin]):
-        x[0] = thread_idx.x
+        x[] = thread_idx.x
 
     # CHECK: tid.x
 
-    dump_kernel[kernel[MutUntrackedOrigin], asm=True]()
+    dump_kernel[kernel[MutUnsafeUntrackedOrigin]]()
 
 
 def kernel_inlined_assembly():
@@ -71,7 +71,7 @@ def test_compile_function_with_assembly() raises:
     # CHECK: nanosleep
     # CHECK-NOT: begin assembly
 
-    dump_kernel[kernel_inlined_assembly, asm=True]()
+    dump_kernel[kernel_inlined_assembly]()
 
 
 # CHECK-LABEL: test_compile_function_with_path
@@ -81,28 +81,9 @@ def test_compile_function_with_path() raises:
     # CHECK: nanosleep
     # CHECK-NOT: begin assembly
 
-    comptime out_file = Path("/tmp/my_file.ptx")
-    dump_kernel[kernel_inlined_assembly, asm=out_file]()
-    print(out_file.read_text())
-
-
-# CHECK-LABEL: test_compile_function_with_path_func
-def test_compile_function_with_path_func() raises:
-    print("== test_compile_function_with_path_func")
-
-    # CHECK: nanosleep
-    # CHECK-NOT: begin assembly
-
-    comptime out_file_name = "my_file_2.ptx"
-    comptime out_dir = Path("/tmp")
-
-    def dummy_fn() -> Path:
-        return out_dir / out_file_name
-
-    dump_kernel[kernel_inlined_assembly, asm=dummy_fn]()
-
-    var out_file = out_dir / out_file_name
-    print(out_file.read_text())
+    # The plugin appends the PTX's extension to the path.
+    dump_kernel[kernel_inlined_assembly]("/tmp/my_file")
+    print(Path("/tmp/my_file.ptx").read_text())
 
 
 # CHECK-LABEL: test_short_nvptx_ptr
@@ -113,7 +94,7 @@ def test_short_nvptx_ptr() raises:
         src_origin: ImmOrigin
     ](src: ImmPointer[Int32, src_origin]):
         var a = unsafe_stack_allocation[20, Int32, address_space=.shared]()
-        a[thread_idx.x] = src[0]
+        a.unsafe_offset(thread_idx.x)[] = src[]
         barrier()
 
     # CHECK: // demoted variable
@@ -124,7 +105,7 @@ def test_short_nvptx_ptr() raises:
     # CHECK-NEXT: add.s32
     # CHECK-NEXT: ld.global.b32
     # CHECK-NEXT: st.shared.b32
-    dump_kernel[do_some_shared_mem_op[ImmUntrackedOrigin], asm=True]()
+    dump_kernel[do_some_shared_mem_op[ImmUnsafeUntrackedOrigin]]()
 
 
 # CHECK-LABEL: test_exp2_compile
@@ -142,24 +123,24 @@ def test_exp2_compile() raises:
     # CHECK: "target-cpu"="sm_80" "target-features"="+ptx81,+sm_80" "tune-cpu"="sm_80"
     print(
         _compile_code[
-            exp_op[MutUntrackedOrigin],
-            target=A100.target,
-            emission_kind="llvm-opt",
+            exp_op[MutUnsafeUntrackedOrigin],
+            target=A100,
+            emission_kind=.llvm_opt,
         ]()
     )
     # CHECK: fma.rn.f32
     print(
         _compile_code[
-            exp_op[MutUntrackedOrigin], target=A100.target, emission_kind="asm"
+            exp_op[MutUnsafeUntrackedOrigin], target=A100, emission_kind=.asm
         ]()
     )
 
     # CHECK: fma.rn.ftz.f32
     print(
         _compile_code[
-            exp_op[MutUntrackedOrigin],
-            target=A100.target,
-            emission_kind="asm",
+            exp_op[MutUnsafeUntrackedOrigin],
+            target=A100,
+            emission_kind=.asm,
             compile_options="target-abi=shortptr,denormal-fp-math-f32=preserve-sign",
         ]()
     )
@@ -170,6 +151,5 @@ def main() raises:
     test_compile_function()
     test_compile_function_with_assembly()
     test_compile_function_with_path()
-    test_compile_function_with_path_func()
     test_short_nvptx_ptr()
     test_exp2_compile()

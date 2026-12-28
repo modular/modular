@@ -153,13 +153,11 @@ void MojoBuilder::def(const MojoValue &name, ArrayRef<NamedMojoDef> parameters,
   funcBody(body);
 }
 
-MojoValue
-MojoBuilder::lambda(StringRef lambdaName, ArrayRef<NamedMojoDef> parameters,
-                    ArrayRef<NamedMojoDef> arguments,
-                    std::optional<MojoValue> returnType,
-                    LambdaInline inlineKind, bool isAsync, bool raises,
-                    llvm::StringRef captureConvention,
-                    std::function<void(const FunctionBody &)> &&lambdaBody) {
+MojoValue MojoBuilder::lambda(
+    StringRef lambdaName, ArrayRef<NamedMojoDef> parameters,
+    ArrayRef<NamedMojoDef> arguments, std::optional<MojoValue> returnType,
+    LambdaInline inlineKind, bool raises, llvm::StringRef captureConvention,
+    std::function<void(const FunctionBody &)> &&lambdaBody) {
   MojoValue lambdaParam = newVar(lambdaName.str());
   FunctionBody body;
 
@@ -184,7 +182,7 @@ MojoBuilder::lambda(StringRef lambdaName, ArrayRef<NamedMojoDef> parameters,
     effects += llvm::formatv("{{{0}}", captureConvention).str();
   }
 
-  statement(isAsync ? "__async def " : "def ", lambdaParam,
+  statement("def ", lambdaParam,
             funcDefBase(parameters, arguments, returnType, effects, body));
 
   MojoBuilderScopeGuard guard(this);

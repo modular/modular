@@ -51,7 +51,7 @@ def im2col_load_kernel[
     BK: Int,
 ](
     act_tma_op: TMATensorTileIm2col[dtype, tile_shape, desc_shape],
-    output_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    output_ptr: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     k_coord: Int32,
     m_coord: Int32,
 ):
@@ -104,7 +104,7 @@ def im2col_load_kernel[
     comptime for i in range(tile_size // 128 + 1):
         var idx = thread_idx.x + i * 128
         if idx < tile_size:
-            output_ptr[idx] = smem_ptr[idx]
+            output_ptr.unsafe_offset(idx)[] = smem_ptr.unsafe_offset(idx)[]
 
 
 # ============================================================================
@@ -151,7 +151,9 @@ def im2col_reference[
         if m >= batch * hw:
             # Out of bounds - fill with zeros
             for k_local in range(BK):
-                output[m_local * BK + k_local] = Scalar[dtype](0)
+                output.unsafe_offset(m_local * BK + k_local)[] = Scalar[dtype](
+                    0
+                )
             continue
 
         # Decompose M into (n, oh, ow)
@@ -162,7 +164,9 @@ def im2col_reference[
             var k = k_start + k_local
             if k >= filter_h * filter_w * in_channels:
                 # Out of bounds
-                output[m_local * BK + k_local] = Scalar[dtype](0)
+                output.unsafe_offset(m_local * BK + k_local)[] = Scalar[dtype](
+                    0
+                )
                 continue
 
             # Decompose K into (r, s, c)
@@ -185,7 +189,7 @@ def im2col_reference[
                 )
                 val = input.unsafe_load(input_idx)
 
-            output[m_local * BK + k_local] = val
+            output.unsafe_offset(m_local * BK + k_local)[] = val
 
 
 # ============================================================================

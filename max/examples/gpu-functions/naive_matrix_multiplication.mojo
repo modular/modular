@@ -96,9 +96,9 @@ def main() raises:
 
 
 def naive_matrix_multiplication(
-    m: ImmTileTensor[float_dtype, type_of(m_layout), ImmUntrackedOrigin],
-    n: ImmTileTensor[float_dtype, type_of(n_layout), ImmUntrackedOrigin],
-    p: MutTileTensor[float_dtype, type_of(p_layout), MutUntrackedOrigin],
+    m: ImmTileTensor[float_dtype, type_of(m_layout), ImmUnsafeUntrackedOrigin],
+    n: ImmTileTensor[float_dtype, type_of(n_layout), ImmUnsafeUntrackedOrigin],
+    p: MutTileTensor[float_dtype, type_of(p_layout), MutUnsafeUntrackedOrigin],
 ):
     """Naive matrix multiplication of M_ij x N_jk = P_ik."""
     var row = global_idx.y

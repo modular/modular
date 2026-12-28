@@ -30,12 +30,12 @@ comptime _DynamicLayout[rank: Int] = TileLayout[
 ]
 
 comptime ShardStackInput[dtype: DType, rank: Int] = TileTensor[
-    dtype, _DynamicLayout[rank], ImmUntrackedOrigin
+    dtype, _DynamicLayout[rank], ImmUnsafeUntrackedOrigin
 ]
 """An input of `shard_and_stack`: a host tensor with a dynamic layout."""
 
 comptime ShardStackOutput[dtype: DType, rank: Int] = TileTensor[
-    dtype, _DynamicLayout[rank], MutUntrackedOrigin
+    dtype, _DynamicLayout[rank], MutUnsafeUntrackedOrigin
 ]
 """An output of `shard_and_stack`: one device's stack of input shards."""
 

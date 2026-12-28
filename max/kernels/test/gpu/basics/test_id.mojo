@@ -27,7 +27,7 @@ def test_fill_thread_idx(ctx: DeviceContext) raises:
     def kernel[
         output_origin: MutOrigin
     ](output: MutPointer[Int, output_origin]):
-        output[global_idx.x] = thread_idx.x
+        output.unsafe_offset(global_idx.x)[] = thread_idx.x
 
     ctx.enqueue_function[kernel[origin_of(output_buffer)]](
         output_buffer,
@@ -51,7 +51,7 @@ def test_fill_block_idx(ctx: DeviceContext) raises:
     def kernel[
         output_origin: MutOrigin
     ](output: MutPointer[Int, output_origin]):
-        output[global_idx.x] = block_idx.x
+        output.unsafe_offset(global_idx.x)[] = block_idx.x
 
     ctx.enqueue_function[kernel[origin_of(output_buffer)]](
         output_buffer,

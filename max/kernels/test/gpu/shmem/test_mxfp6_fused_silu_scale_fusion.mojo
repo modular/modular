@@ -288,7 +288,7 @@ def main() raises:
     seed(0)
     var ctx = DeviceContext()
     comptime assert (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
     ), "test_mxfp6_fused_silu_scale_fusion currently requires MI355X"
 
     print("===> fused_silu_mxfp6: slot round trip + dequant")

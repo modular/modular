@@ -22,7 +22,7 @@ comptime num_elements = 20
 
 
 def scalar_add(
-    vector: MutPointer[Float32, MutUntrackedOrigin],
+    vector: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     size: Int32,
     scalar: Float32,
 ):
@@ -53,7 +53,7 @@ def scalar_add(
     if idx < Int(size):
         # Each thread adds the scalar to its corresponding vector element
         # This operation happens in parallel across all GPU threads
-        vector[unsafe_offset=idx] += scalar
+        vector.unsafe_offset(idx)[] += scalar
 
 
 def main() raises:

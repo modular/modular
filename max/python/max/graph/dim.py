@@ -265,6 +265,14 @@ class SymbolicDim(Dim):
     def __repr__(self) -> str:
         return f"Dim({self.name!r})"
 
+    def __reduce__(self) -> tuple[type[SymbolicDim], tuple[str]]:
+        """Rebuilds the dim from its name when unpickled.
+
+        :meth:`Dim.__new__` needs the value, which pickle doesn't pass to a
+        frozen dataclass.
+        """
+        return (SymbolicDim, (self.name,))
+
     def __eq__(self, other: object) -> bool:
         """Whether the dimension is the same as another symbolic dimension.
 
@@ -536,6 +544,14 @@ class StaticDim(Dim):
 
     def __repr__(self) -> str:
         return f"Dim({repr(self.dim)})"
+
+    def __reduce__(self) -> tuple[type[StaticDim], tuple[int]]:
+        """Rebuilds the dim from its size when unpickled.
+
+        :meth:`Dim.__new__` needs the value, which pickle doesn't pass to a
+        frozen dataclass.
+        """
+        return (StaticDim, (self.dim,))
 
     def __int__(self) -> int:
         return self.dim

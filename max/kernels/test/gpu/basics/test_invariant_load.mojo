@@ -11,7 +11,8 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import H100
+from std.compile import EmissionKind
 from max.gpu.host.compile import _compile_code
 from layout import ComptimeInt, RowMajorLayout, TileTensor
 from std.testing import assert_true
@@ -24,18 +25,18 @@ def layout_kernel(
     b = a[0]
 
 
-def test_layout_kernel[emission_kind: StaticString]() raises -> String:
+def test_layout_kernel[emission_kind: EmissionKind]() raises -> String:
     return _compile_code[
         layout_kernel,
         emission_kind=emission_kind,
-        target=get_gpu_target["sm_90a"](),
+        target=H100,
     ]().asm
 
 
 def test_layout_kernel() raises:
-    var llvm = test_layout_kernel["llvm"]()
+    var llvm = test_layout_kernel[.llvm]()
     assert_true("!invariant.load !1" in llvm)
-    var asm = test_layout_kernel["asm"]()
+    var asm = test_layout_kernel[.asm]()
     assert_true("ld.global.nc.b8" in asm)
 
 

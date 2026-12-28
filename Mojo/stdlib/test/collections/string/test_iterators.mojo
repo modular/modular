@@ -90,29 +90,29 @@ def test_chars_iter() raises:
     var s3_iter = s3.codepoints()
 
     # Iterator __len__ returns length in codepoints, not bytes.
-    assert_equal(s3_iter.__len__(), 5)
+    assert_equal(len(s3_iter), 5)
     assert_equal(s3_iter._slice.byte_length(), 13)
     assert_equal(s3_iter.__next__(), Codepoint("߷"))
 
-    assert_equal(s3_iter.__len__(), 4)
+    assert_equal(len(s3_iter), 4)
     assert_equal(s3_iter._slice.byte_length(), 11)
     assert_equal(s3_iter.__next__(), Codepoint("ക"))
 
     # Combining character, visually comes first, but codepoint-wise comes
     # after the character it combines with.
-    assert_equal(s3_iter.__len__(), 3)
+    assert_equal(len(s3_iter), 3)
     assert_equal(s3_iter._slice.byte_length(), 8)
     assert_equal(s3_iter.__next__(), Codepoint("ൈ"))
 
-    assert_equal(s3_iter.__len__(), 2)
+    assert_equal(len(s3_iter), 2)
     assert_equal(s3_iter._slice.byte_length(), 5)
     assert_equal(s3_iter.__next__(), Codepoint("🔄"))
 
-    assert_equal(s3_iter.__len__(), 1)
+    assert_equal(len(s3_iter), 1)
     assert_equal(s3_iter._slice.byte_length(), 1)
     assert_equal(s3_iter.__next__(), Codepoint("!"))
 
-    assert_equal(s3_iter.__len__(), 0)
+    assert_equal(len(s3_iter), 0)
     assert_equal(s3_iter._slice.byte_length(), 0)
     with assert_raises[StopIteration]():
         _ = s3_iter.__next__()

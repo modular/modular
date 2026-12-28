@@ -40,10 +40,10 @@ struct _CUevent_st:
     pass
 
 
-comptime CUcontext = Optional[Pointer[_CUctx_st, MutUntrackedOrigin]]
-comptime CUstream = Optional[Pointer[_CUstream_st, MutUntrackedOrigin]]
-comptime CUmodule = Optional[Pointer[_CUmod_st, MutUntrackedOrigin]]
-comptime CUevent = Optional[Pointer[_CUevent_st, MutUntrackedOrigin]]
+comptime CUcontext = Optional[Pointer[_CUctx_st, MutUnsafeUntrackedOrigin]]
+comptime CUstream = Optional[Pointer[_CUstream_st, MutUnsafeUntrackedOrigin]]
+comptime CUmodule = Optional[Pointer[_CUmod_st, MutUnsafeUntrackedOrigin]]
+comptime CUevent = Optional[Pointer[_CUevent_st, MutUnsafeUntrackedOrigin]]
 
 # ===-------------------------------------------------------------------===#
 # HIP
@@ -62,6 +62,12 @@ struct _ihipModule_t:
     pass
 
 
-comptime hipDevice_t = Optional[Pointer[_ihipDevice_t, MutUntrackedOrigin]]
-comptime hipStream_t = Optional[Pointer[_ihipStream_t, MutUntrackedOrigin]]
-comptime hipModule_t = Optional[Pointer[_ihipModule_t, MutUntrackedOrigin]]
+comptime hipDevice_t = Optional[
+    Pointer[_ihipDevice_t, MutUnsafeUntrackedOrigin]
+]
+comptime hipStream_t = Optional[
+    Pointer[_ihipStream_t, MutUnsafeUntrackedOrigin]
+]
+comptime hipModule_t = Optional[
+    Pointer[_ihipModule_t, MutUnsafeUntrackedOrigin]
+]

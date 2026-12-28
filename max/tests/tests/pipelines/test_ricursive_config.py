@@ -23,7 +23,7 @@ import pytest
 from max import functional as F
 from max.dtype import DType
 from max.graph.weights import WeightsFormat
-from max.nn.legacy.transformer import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.ricursiveforcausallm import (
     network as network_module,
 )
@@ -294,19 +294,9 @@ def test_finalize_applies_the_output_config() -> None:
     config.finalize(
         SimpleNamespace(tie_word_embeddings=True, quantization_config=None),
         {},
-        ModelOutputConfig(return_logits=ReturnLogits.VARIABLE),
+        ModelOutputConfig(taps=(TapSpec(layers=(1,), rows=LogitRows.LAST),)),
     )
 
-    assert config.return_logits == ReturnLogits.VARIABLE
-    assert config.return_hidden_states == ReturnHiddenStates.NONE
+    assert config.taps == (TapSpec(layers=(1,), rows=LogitRows.LAST),)
     assert config.tie_word_embeddings
     assert config.mlp_quant_config is None
-
-
-def test_finalize_rejects_hidden_states() -> None:
-    with pytest.raises(ValueError, match="does not return hidden states"):
-        _config().finalize(
-            SimpleNamespace(tie_word_embeddings=True, quantization_config=None),
-            {},
-            ModelOutputConfig(return_hidden_states=ReturnHiddenStates.LAST),
-        )

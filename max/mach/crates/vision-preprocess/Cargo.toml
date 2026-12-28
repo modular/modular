@@ -1,0 +1,76 @@
+[package]
+name = "vision-preprocess"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+description = "CPU-only image preprocessing for the mach vision encoder: encoded image bytes to patchified bf16 tensor inputs (decode, aspect-ratio-preserving resize, rescale/normalize, patchify, pooling gather-index). Libmax-free, GPU-free; a faithful port of MAX's Gemma4 image processor + vision pooling that reuses `multimodal` for the sizing decision so patch counts match the routing layer."
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"
+
+[features]
+default = []
+# Decodes H.265/HEVC (`hvc1`/`hev1`) MP4 clips for MiniMax-M3 through the
+# system FFmpeg: libavcodec, libavutil and libswscale, found by pkg-config.
+hevc = ["dep:ffmpeg-sys-next"]
+
+[dependencies]
+# SIMD (SSE4.1/AVX2/NEON) antialiased resampler; pure Rust, no C deps. Its
+# `Convolution(CatmullRom)` matches Pillow / the `image` crate bicubic but is
+# ~10-20x faster than the scalar `image::imageops::resize` it replaces.
+fast_image_resize = "5"
+multimodal = { path = "../multimodal" }
+# Video demux + decode, both pure-Rust-buildable: re_mp4 parses the container
+# and openh264's `source` feature compiles Cisco's C in-tree via cc. This keeps
+# the engine free of a system ffmpeg dependency and leaves its container image
+# unchanged, which the design doc flagged as review-worthy. Coverage is
+# H.264/MP4 only -- the entire eval corpus measured (ForBiggerBlazes, concert,
+# VideoMMMU) is avc1/MP4, and anything else is a clean typed rejection.
+openh264 = { version = "0.9", default-features = false, features = ["source"] }
+re_mp4 = "0.5"
+# H.265/HEVC decode behind the `hevc` feature: FFmpeg's libavcodec, the
+# decoder MAX's PyAV runs, so frames match it, plus libswscale for the pixel
+# formats PyAV converts through it (anything but 8-bit 4:2:0). Links the
+# system FFmpeg; bindgen generates the bindings, so the build needs libclang.
+# Off by default: the H.264-only engine keeps no FFmpeg dependency.
+ffmpeg-sys-next = { version = "9", default-features = false, features = [
+    "avcodec",
+    "swscale",
+], optional = true }
+# Only the formats on multimodal's dimension allow-list (JPEG/PNG/GIF/WebP/BMP/
+# TIFF); anything else is rejected at the sizing stage before decode, so the
+# heavy AVIF/EXR codec deps in image's defaults are not needed.
+image = { version = "0.25", default-features = false, features = [
+    "png",
+    "jpeg",
+    "gif",
+    "webp",
+    "bmp",
+    "tiff",
+] }
+# The strict JPEG decode `src/decode.rs` confirms a suspected truncation with;
+# `image` drives the same zune-jpeg only in its lenient mode.
+zune-core = "0.5"
+zune-jpeg = "0.5"
+# libjpeg-turbo's decompressor (MozJPEG's vendored copy), for JPEGs that must
+# decode bit for bit as Pillow decodes them (`src/jpeg.rs`). Built from C with
+# `cc`, as openh264 is; no nasm, so its SIMD is off, which leaves the output
+# unchanged. `unwinding` builds it with -fexceptions so libjpeg's error
+# callback can unwind back to Rust; `arith_dec` reads arithmetic-coded files
+# as Pillow's libjpeg-turbo does.
+mozjpeg-sys = { version = "2.2", default-features = false, features = [
+    "unwinding",
+    "arith_dec",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }

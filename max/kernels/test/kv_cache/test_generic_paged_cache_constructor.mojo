@@ -11,17 +11,9 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from extensibility import (
-    ManagedTensorSlice,
-    IOSpec,
-    get_row_major_tensor_spec_static,
-)
-from extensibility.managed_tensor_slice import (
-    StaticTensorSpec,
-    _IndexListToTileLayout,
-)
 from kv_cache.types import KVCacheStaticParams, PagedKVCacheCollection
-from layout import RowMajorLayout, TileTensor, row_major
+from layout import Coord, Idx, RowMajorLayout, TileTensor, row_major
+from layout.layout import Layout
 from nn.kv_cache import (
     generic_get_paged_cache,
     generic_get_paged_cache_with_scales,
@@ -29,21 +21,6 @@ from nn.kv_cache import (
 from std.testing import assert_equal
 from std.utils.coord import DynamicCoord
 from std.utils.index import IndexList
-
-
-def _graph_input[
-    dtype: DType, rank: Int, *dims: Int
-](
-    mut data: List[Scalar[dtype]],
-) -> ManagedTensorSlice[
-    io_spec=IOSpec.Input,
-    static_spec=get_row_major_tensor_spec_static[dtype, rank, *dims](),
-]:
-    comptime assert rank == len(dims)
-    var shape = IndexList[rank]()
-    comptime for i in range(rank):
-        shape[i] = dims[i]
-    return {data.unsafe_ptr(), shape}
 
 
 def _view[
@@ -195,33 +172,40 @@ def _run[
     elif graph_wrapper:
         # Graph cache views historically use packed logical shapes even when
         # runtime metadata carries a different physical page pitch.
-        comptime block_spec = StaticTensorSpec[
-            .float32,
-            6,
-            static_layout=_IndexListToTileLayout[
-                IndexList[6](4, kv_dim, 2, 2, 1, 4),
-                IndexList[6](-1, -1, -1, -1, -1, -1),
-            ],
-        ](4, .generic)
-        var graph_blocks = ManagedTensorSlice[
-            io_spec=IOSpec.MutableInput, static_spec=block_spec
-        ](
+        var graph_blocks = TileTensor(
             values.unsafe_ptr(),
-            IndexList[6](4, kv_dim, 2, 2, 1, 4),
-            IndexList[6](value_page, 16, 8, 4, 4, 1),
+            Layout(
+                Coord(Idx[4], Idx[kv_dim], Idx[2], Idx[2], Idx[1], Idx[4]),
+                Coord(value_page, 16, 8, 4, 4, 1),
+            ),
         )
-        var graph_stride = _graph_input[.int64, 1, 1](page_stride)
-        var graph_lengths = _graph_input[.uint32, 1, 1](lens)
-        var graph_lookup = _graph_input[.uint32, 2, 1, 2](luts)
-        var graph_prompt = _graph_input[.uint32, 1, 1](prompt)
-        var graph_maximum = _graph_input[.uint32, 1, 1](maximum)
+        var graph_stride = TileTensor(
+            page_stride.unsafe_ptr(),
+            row_major[1](),
+        )
+        var graph_lengths = TileTensor(
+            lens.unsafe_ptr(),
+            row_major[1](),
+        )
+        var graph_lookup = TileTensor(
+            luts.unsafe_ptr(),
+            row_major[1, 2](),
+        )
+        var graph_prompt = TileTensor(
+            prompt.unsafe_ptr(),
+            row_major[1](),
+        )
+        var graph_maximum = TileTensor(
+            maximum.unsafe_ptr(),
+            row_major[1](),
+        )
         var collection = generic_get_paged_cache(
             graph_blocks,
-            graph_stride,
-            graph_lengths,
-            graph_lookup,
-            graph_prompt,
-            graph_maximum,
+            graph_stride.as_imm(),
+            graph_lengths.as_imm(),
+            graph_lookup.as_imm(),
+            graph_prompt.as_imm(),
+            graph_maximum.as_imm(),
         )
         expected = _check[is_mla, padded, scaled, separate_lut](
             collection, scales
@@ -242,15 +226,6 @@ def _run[
     # Checks every K/V region, unused page, and physical page padding.
     for i in range(len(values)):
         assert_equal(values[i], expected[i])
-
-    # The graph wrapper's collection carries untracked origins, so its
-    # metadata views must not outlive their owning Lists.
-    _ = lens
-    _ = luts
-    _ = prompt
-    _ = maximum
-    _ = page_stride
-    _ = scales_page_stride
 
 
 def main() raises:

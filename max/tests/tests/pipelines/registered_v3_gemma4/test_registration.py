@@ -25,28 +25,20 @@ from max import tree
 from max._artifact.value_types import treedef_to_json
 from max.driver import Buffer
 from max.dtype import DType
-from max.graph import DeviceRef, TensorType
+from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn import Module
-from max.nn.legacy.graph_groups import GraphGroup, vision_outputs
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.graph_groups import vision_outputs
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.quant_config import QuantConfig
-from max.pipelines.architectures.gemma4 import Gemma3_MultiModalModel
-from max.pipelines.architectures.gemma4.model_config import (
-    Gemma4ForConditionalGenerationConfig as GraphGemma4Config,
-)
-from max.pipelines.architectures.gemma4.vision_model.preprocess_graph import (
-    Gemma4ImagePreprocess as GraphGemma4ImagePreprocess,
-)
-from max.pipelines.architectures.gemma4.vision_model.vision_model import (
-    Gemma4VisionModel,
-)
 from max.pipelines.architectures.gemma4_modulev3 import (
     gemma4_modulev3_arch,
     gemma4_unified_modulev3_arch,
     spec_adapters,
 )
-from max.pipelines.architectures.gemma4_modulev3.gemma4 import Gemma4TextModel
+from max.pipelines.architectures.gemma4_modulev3.gemma4 import (
+    Gemma4TextModel,
+)
 from max.pipelines.architectures.gemma4_modulev3.model_config import (
     Gemma4Config,
     Gemma4ForConditionalGenerationConfig,
@@ -67,9 +59,10 @@ from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
 from max.pipelines.lib.module_registration import (
     ModuleV3DecoderPipelineModel,
     RegisteredDecoderBuilder,
+    VisionGraph,
     _registered_weight_naming,
-    _VisionGraph,
 )
+from max.pipelines.lib.output_tail import TailOutputs
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _SpecDecodeModuleV3VisionCachePipelineModel,
 )
@@ -77,6 +70,7 @@ from max.pipelines.lib.registration_runtime import role_weights
 from max.pipelines.lib.role_contracts import VisionInputs
 from max.pipelines.lib.weight_transform import CheckpointRole
 from max.pipelines.speculative.driver import SequentialBatch
+from max.pipelines.speculative.spec_target import NORMALIZED_FINAL_TAP
 from max.tensor import Tensor
 
 
@@ -171,7 +165,7 @@ def _finalize(
     monkeypatch.setattr(
         Gemma4ForConditionalGenerationConfig,
         "finalize",
-        lambda self, huggingface_config, state_dict, return_logits: None,
+        lambda self, huggingface_config, state_dict, outputs: None,
     )
     config = Gemma4Config.__new__(Gemma4Config)
     config.devices = [DeviceRef.CPU()] * n_devices
@@ -180,8 +174,8 @@ def _finalize(
         NonCallableMock(),
         {},
         ModelOutputConfig(
-            return_logits=ReturnLogits.LAST_TOKEN,
-            return_hidden_states=ReturnHiddenStates.ALL_NORMALIZED,
+            logit_row_kind=LogitRows.LAST,
+            taps=(NORMALIZED_FINAL_TAP,),
         ),
     )
     return config
@@ -194,11 +188,8 @@ def test_finalize_completes_a_copy_of_the_text_config(
     planning = _planning_text_config()
     config = _finalize(planning, monkeypatch)
     assert config.text_config is not planning
-    assert (
-        config.text_config.return_hidden_states
-        == ReturnHiddenStates.ALL_NORMALIZED
-    )
-    assert planning.return_hidden_states == ReturnHiddenStates.NONE
+    assert config.text_config.taps == (NORMALIZED_FINAL_TAP,)
+    assert planning.taps == ()
 
 
 @pytest.mark.parametrize(
@@ -272,23 +263,26 @@ def test_a_decoder_without_a_vision_tower_takes_no_image_inputs() -> None:
 
 def test_a_decoder_without_image_inputs_passes_none_for_them() -> None:
     calls: list[tuple[object, ...]] = []
+    logits = NonCallableMock(spec=Tensor)
 
-    def model(*args: object) -> tuple[object, ...]:
-        calls.append(args)
-        return (SimpleNamespace(local_shards=["logits"]),)
+    def model(*args: object, boundary: object) -> TailOutputs:
+        calls.append((*args, boundary))
+        return TailOutputs(logits)
 
     decoder: Any = object.__new__(Gemma4Decoder)
     decoder.model = model
     inputs: Any = SimpleNamespace(
         tokens="tokens",
         return_n_logits="n",
+        logit_rows="rows",
         input_row_offsets="offsets",
         vision=None,
         kv=("k", "v"),
+        stage_boundary=None,
     )
     outputs = decoder.forward(inputs)
-    assert calls == [("tokens", "n", "offsets", None, None, "k", "v")]
-    assert outputs.next_token_logits == "logits"
+    assert calls == [("tokens", "rows", "offsets", None, None, "k", "v", None)]
+    assert outputs.logits is logits
 
 
 def _pipeline_config(checkpoint: Path) -> Any:
@@ -337,35 +331,24 @@ def _vision_model_config(
     return config
 
 
-def test_export_records_the_graph_api_vision_preprocessing(
+def test_export_records_the_vision_preprocessing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`max export` reads the vision metadata and the image preprocessing
     graph off the pipeline model, for the config its VISION module is built
-    with. They match the graph-API Gemma 4's, so a serving engine can't tell
-    the two exports apart."""
+    with."""
     pipeline_config = _pipeline_config(tmp_path)
     config = _vision_model_config(monkeypatch, NonCallableMock())
     pipeline_model = _registered(gemma4_modulev3_arch)
-    graph_api_config: Any = GraphGemma4Config.__new__(GraphGemma4Config)
-    graph_api_config.vision_config = object()
-    graph_api_config.unquantized_dtype = DType.float16
 
     spec = pipeline_model.vision_preprocess_spec_for(pipeline_config, config)
-    expected = Gemma3_MultiModalModel.vision_preprocess_spec_for(
-        pipeline_config, graph_api_config
-    )
-    assert spec is not None and expected is not None
-    assert spec.name == expected.name == "gemma4_vision_preprocess"
-    assert spec.input_types == expected.input_types
+    assert spec is not None
+    assert spec.name == "gemma4_vision_preprocess"
     assert spec.weights == {}
     assert isinstance(spec.module, Gemma4ImagePreprocess)
-    assert isinstance(expected.module, GraphGemma4ImagePreprocess)
-    assert spec.module.dtype == expected.module.dtype == DType.float16
-    metadata = pipeline_model.vision_metadata_for(pipeline_config, config)
-    assert metadata is not None
-    assert metadata == Gemma3_MultiModalModel.vision_metadata_for(
-        pipeline_config, graph_api_config
+    assert spec.module.dtype == DType.float16
+    assert (
+        pipeline_model.vision_metadata_for(pipeline_config, config) is not None
     )
 
 
@@ -443,31 +426,6 @@ def _vision_config(device: DeviceRef) -> Any:
     )
 
 
-def _fields(
-    groups: OrderedDict[str, object],
-) -> list[tuple[str, str | None, str, tuple[TensorType, ...]]]:
-    """Lists each group's fields as a serving engine reads them: by group
-    kind and field name, with one type per device."""
-    fields = []
-    for name, group in groups.items():
-        assert isinstance(group, GraphGroup)
-        for field, types in group.items():
-            per_device = types if isinstance(types, tuple) else (types,)
-            fields.append((name, group.kind, field, per_device))
-    return fields
-
-
-def test_the_vision_inputs_are_named_as_the_graph_api_names_them() -> None:
-    """The serving engine plans the encoder from its input tree's groups and
-    fills each field from the preprocessing graph's output of that name,
-    which both exports share."""
-    vision: Any = object.__new__(Gemma4Vision)
-    vision.config = _vision_config(DeviceRef.GPU())
-    graph_api: Any = object.__new__(Gemma4VisionModel)
-    graph_api.config = vision.config
-    assert _fields(vision.input_types()) == _fields(graph_api.input_tree())
-
-
 class _Echo(Module[..., Tensor]):
     """Takes the Gemma 4 encoder's arguments and returns its patches."""
 
@@ -488,7 +446,7 @@ def test_the_vision_graph_records_its_named_trees() -> None:
     vision: Any = object.__new__(Gemma4Vision)
     vision.config = _vision_config(DeviceRef.CPU())
     types = vision.input_types()
-    staged, _ = _VisionGraph(_Echo()).stage(types)
+    staged, _ = VisionGraph(_Echo()).stage(types)
 
     assert treedef_to_json(staged.in_tree) == treedef_to_json(
         tree.flatten(((types,), {}))[1]
@@ -518,7 +476,7 @@ def test_the_vision_graph_keeps_each_devices_embeddings() -> None:
     the output group, rather than nesting the tuple in one entry."""
     vision: Any = object.__new__(Gemma4Vision)
     vision.config = _vision_config(DeviceRef.CPU())
-    staged, _ = _VisionGraph(_EchoPerDevice()).stage(vision.input_types())
+    staged, _ = VisionGraph(_EchoPerDevice()).stage(vision.input_types())
 
     assert treedef_to_json(staged.out_tree) == treedef_to_json(
         tree.flatten(vision_outputs([object(), object()]))[1]
@@ -570,21 +528,34 @@ def test_the_spec_target_verifies_the_wrapped_language_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[tuple[object, object]] = []
-    monkeypatch.setattr(spec_adapters, "tensor_compat_verify", lambda f: f)
+    monkeypatch.setattr(spec_adapters, "as_tensors", lambda value: value)
+    monkeypatch.setattr(spec_adapters, "as_graph_values", lambda value: value)
     monkeypatch.setattr(
         spec_adapters,
         "_verify",
         lambda target, batch: calls.append((target, batch)),
     )
     language_model = object.__new__(Gemma4TextModel)
+    language_model.taps = (NORMALIZED_FINAL_TAP,)
     decoder: Any = object.__new__(Gemma4Decoder)
     decoder.model = SimpleNamespace(language_model=language_model)
     verify = spec_adapters.verify(
-        decoder, None, ReturnHiddenStates.ALL_NORMALIZED, None
+        decoder,
+        None,
+        NORMALIZED_FINAL_TAP,
+        None,
     )
     batch = NonCallableMock(spec=SequentialBatch)
     verify(batch)
     assert calls == [(language_model, batch)]
+
+
+def test_the_spec_target_refuses_a_tap_without_per_device_shards() -> None:
+    tap = TapSpec((-1,), final_norm=True, rows=LogitRows.ALL, per_device=False)
+    target = object.__new__(Gemma4TextModel)
+    target.taps = (tap,)
+    with pytest.raises(ValueError, match="last normalized layer"):
+        spec_adapters.verify(target, None, tap, None)
 
 
 def test_the_spec_target_takes_image_inputs_only_with_a_vision_tower() -> None:

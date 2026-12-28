@@ -78,12 +78,14 @@ def dyn_dsmem_kernel(
     # comptime config value. Verify it returns the launched `P` even with NO
     # static `nvvm.cluster_dim` metadata (the whole point of the dynamic path).
     if thread_idx.x == 0:
-        cdim_out[Int(me)] = UInt32(rt_cluster_dim.x)
+        cdim_out.unsafe_offset(Int(me))[] = UInt32(rt_cluster_dim.x)
 
     # Phase 1: each CTA writes its own rank-distinct pattern.
     if thread_idx.x == 0:
         comptime for i in range(W):
-            smem[i] = UInt32(BASE) + me * UInt32(RANK_STRIDE) + UInt32(i)
+            smem.unsafe_offset(i)[] = (
+                UInt32(BASE) + me * UInt32(RANK_STRIDE) + UInt32(i)
+            )
 
     # Publish the writes to the whole cluster (release + acquire).
     cluster_sync()
@@ -96,7 +98,7 @@ def dyn_dsmem_kernel(
         for r in range(p_i):
             var v = load_cluster_smem[.uint32, W](smem, UInt32(r))
             comptime for w in range(W):
-                output[(me_i * p_i + r) * W + w] = v[w]
+                output.unsafe_offset((me_i * p_i + r) * W + w)[] = v[w]
 
     # All peers must finish reading before any CTA exits and reclaims its smem.
     cluster_sync()

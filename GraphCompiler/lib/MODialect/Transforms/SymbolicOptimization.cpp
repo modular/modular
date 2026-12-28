@@ -86,12 +86,12 @@ struct SymbolicOptimizationPass
     // Split patterns must run before splits are lowered back to slices, or
     // they would never match. The concat fold belongs to this stage for the
     // same reason.
-    if (applyCorePatternsPlusExtraPatterns<SliceToSplitPattern<>,
+    if (applyCorePatternsPlusExtraPatterns<SliceToSplitPattern,
                                            ConcatOfSplitResultsPattern>()
             .failed())
       return failure();
 
-    return applyCorePatternsPlusExtraPatterns<SplitToSlicePattern<true>>();
+    return applyCorePatternsPlusExtraPatterns<SplitToSlicePattern>();
   }
 
   void runOnOperation() override {

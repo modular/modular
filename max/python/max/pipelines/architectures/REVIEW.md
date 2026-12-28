@@ -1,5 +1,8 @@
 # Model PR review
 
+Target-specific code goes into the stock model it changes. Each occurrence
+should be tracked by an issue until shared code can replace it.
+
 ## Read first
 
 - `.agents/skills/model-bringup/SKILL.md` and its
@@ -15,15 +18,22 @@
   merge, where no check on the PR can see it.
 - A departure from the repository's written rules for model work with no
   reason in the PR.
+- Target-specific code that another target can reach, such as a call to an
+  op only one target registers, or a dtype, shape or graph change made for
+  one target. Gate it on the target, such as the device's `api`, so other
+  targets build the same graph as before.
+- Target-specific code with no `TODO(<issue>)` comment naming the issue that
+  tracks its removal and the gap in shared code that keeps it. This one
+  blocks with no caller path.
 
 ## Not blocking
 
 - Scope: a cheaper route to the same result (an existing helper, flag or
   config, or a fix in the caller), the same fix already on main or in
   another open PR, or more than one independent change in the PR.
-- Design: shared logic copied into the model, a per-model case added to
-  shared code, a parallel mechanism where sibling models do the same thing
-  another way, or an invariant bent without stating it where it is pinned.
+- Design: a per-model case added to shared code, a parallel mechanism where
+  sibling models do the same thing another way, or an invariant bent without
+  stating it where it is pinned.
 - Correctness: a fix on one path (MAX or Mach, one architecture or
   package) whose analogue stays unchanged; bad input dropped, clamped or
   defaulted without a log or an error; something written but never
@@ -42,6 +52,11 @@
   controls and why it has its value; help text or docs that disagree with
   the code; a comment that leaks internal or temporary detail; a new name
   for a concept the codebase already names.
+- Targets: target-specific code that no test on its target reaches, or a
+  PR that records no run of it on that target and its result; code moved
+  from a plugin's copy of the model while the copy stays, with no PR or
+  issue named that deletes it; a partner name or a target's internal code
+  name where its public name belongs.
 
 ## Never a finding
 
@@ -49,6 +64,16 @@
 - Something the author already raised in the PR, unless what they wrote is
   wrong.
 - Scope beyond the PR: ask for a follow-up instead.
+- That a stock model carries target-specific code that is gated and
+  tracked as above, or its TODO. Don't ask to make it target-agnostic,
+  extend it to other targets or move it to a plugin. Review the code itself
+  as usual.
+- A fix that helps every target, such as a float16 overflow fix. It isn't
+  target-specific code and needs no gate or TODO.
+
+## Flag for
+
+- Target-specific code added to a stock model: @modularml/max-framework
 
 ## Review principles
 

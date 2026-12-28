@@ -27,14 +27,16 @@ from max.gpu.host import DeviceContext
 comptime SIZE = 8
 
 
-def check[use_abort: Bool](data: MutPointer[Float32, MutUntrackedOrigin]):
+def check[use_abort: Bool](data: MutPointer[Float32, MutUnsafeUntrackedOrigin]):
     var i = global_idx.x
     if i == 3:
         comptime if use_abort:
             abort("element 3 is bad")
         else:
-            debug_assert(data[unsafe_offset=i] < 0, "element 3 is not negative")
-    data[unsafe_offset=i] = Float32(i)
+            debug_assert(
+                data.unsafe_offset(i)[] < 0, "element 3 is not negative"
+            )
+    data.unsafe_offset(i)[] = Float32(i)
 
 
 def main() raises:

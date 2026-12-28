@@ -332,7 +332,7 @@ struct LoadOrderBarrier:
             arrive_count: Number of arrives to expect (default 1 for
                 single mainloop load warp).
         """
-        self.barrier[0].init(arrive_count)
+        self.barrier[].init(arrive_count)
 
     @inline(.always)
     def arrive(self):
@@ -340,7 +340,7 @@ struct LoadOrderBarrier:
 
         Called by the mainloop load warp after issuing prologue TMA loads.
         """
-        _ = self.barrier[0].arrive()
+        _ = self.barrier[].arrive()
 
     @inline(.always)
     def wait(self):
@@ -348,7 +348,7 @@ struct LoadOrderBarrier:
 
         Called by the epilogue load warp before starting C loads.
         """
-        self.barrier[0].wait(self.phase)
+        self.barrier[].wait(self.phase)
 
     @inline(.always)
     def step(mut self):

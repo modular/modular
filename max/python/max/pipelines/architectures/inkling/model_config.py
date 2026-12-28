@@ -21,9 +21,12 @@ from typing import Any, ClassVar
 
 from max.pipelines.lib import MAXModelConfig, PipelineConfig
 from max.pipelines.lib.graph_specs import GraphRole
-from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
+from max.pipelines.lib.interfaces.arch_config import (
+    ModelOutputConfig,
+    TapLayers,
+)
 from max.pipelines.lib.registration_runtime import DeploymentConfig
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 from .arch_config import InklingArchConfig
@@ -38,6 +41,7 @@ _EXPERT_SCALE = re.compile(
 class InklingConfig(InklingArchConfig, DeploymentConfig):
     """Finalizes both roles and records image preprocessing and outputs."""
 
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
     weight_prefixes: ClassVar[Mapping[str, str]] = {
         GraphRole.DECODER: "decoder.",
         GraphRole.VISION: "vision.",
@@ -68,7 +72,7 @@ class InklingConfig(InklingArchConfig, DeploymentConfig):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig | None = None,
     ) -> None:

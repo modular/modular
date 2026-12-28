@@ -23,7 +23,6 @@ import functools
 from max import functional as F
 from max import tree
 from max.dtype import DType
-from max.graph import ops
 from max.nn import Module
 from max.nn._graph_ops import scatter_nd_skip_oob_indices as _scatter_nd
 from max.nn.common_layers.attention import AttentionWithRope
@@ -36,8 +35,14 @@ from max.nn.kv_cache import (
 )
 from max.nn.linear import Linear
 from max.nn.norm import RMSNorm
-from max.nn.outputs import ReturnLogits
 from max.nn.sequential import ModuleList
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
 from max.tensor import Tensor
 
 from ...llama3_modulev3.layers.mlp import LlamaStackedMLP
@@ -81,8 +86,8 @@ def merge_multimodal_embeddings(
 
 class Idefics3TextModel(
     Module[
-        [Tensor, PagedCacheValues, Tensor, Tensor, Tensor, Tensor],
-        tuple[Tensor, ...],
+        [Tensor, PagedCacheValues, LogitRowsArg, Tensor, Tensor, Tensor],
+        TailOutputs,
     ]
 ):
     """Idefics3 text model (ModuleV3).
@@ -170,26 +175,25 @@ class Idefics3TextModel(
             )
 
         self.layers = ModuleList(layers)
-        self.return_logits = config.return_logits
         self.embedding_multiplier = config.embedding_multiplier
         self.logits_scaling = config.logits_scaling
 
     def _compute_logits(self, h: Tensor) -> Tensor:
         """Compute logits from hidden states, handling weight tying."""
         if self.tie_word_embeddings:
-            return F.cast(h @ self.embed_tokens.weight.T, DType.float32)
+            return h @ self.embed_tokens.weight.T
         assert self.lm_head is not None
-        return F.cast(self.lm_head(h), DType.float32)
+        return self.lm_head(h)
 
     def forward(
         self,
         tokens: Tensor,
         kv_collection: PagedCacheValues,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         image_embeddings: Tensor,
         image_token_indices: Tensor,
-    ) -> tuple[Tensor, ...]:
+    ) -> TailOutputs:
         """Runs the decoder over ``tokens``, merging the image embeddings."""
         # Get text embeddings and merge in image embeddings.
         h = self.embed_tokens(tokens)
@@ -212,55 +216,21 @@ class Idefics3TextModel(
                 input_row_offsets=input_row_offsets,
             )
 
-        # Compute logits.
-        last_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        last_logits = self._compute_logits(self.norm(last_h))
-        logits = None
-        offsets = None
-
-        if self.return_logits == ReturnLogits.VARIABLE:
-            # Descending range [n, n-1, ..., 1]: subtracting from each
-            # row-end offset gives the indices of the last n tokens per row.
-            return_n_logits_range = ops.range(
-                return_n_logits[0],
-                0,
-                -1,
-                out_dim="return_n_logits_range",
-                device=h.device,
-                dtype=DType.int64,
-            )
-            offsets = (
-                F.unsqueeze(input_row_offsets[1:], -1) - return_n_logits_range
-            )
-            last_indices = F.reshape(offsets, shape=(-1,))
-            last_tokens = F.gather(h, last_indices, axis=0)
-            logits = self._compute_logits(self.norm(last_tokens))
-            offsets = ops.range(
-                0,
-                last_indices.shape[0] + return_n_logits[0],
-                return_n_logits[0],
-                out_dim="logit_offsets",
-                device=h.device,
-                dtype=DType.int64,
-            )
-        elif self.return_logits == ReturnLogits.ALL:
-            logits = self._compute_logits(self.norm(h))
-            offsets = input_row_offsets
-
-        if self.logits_scaling != 1.0:
-            last_logits = last_logits / self.logits_scaling
-            if logits is not None:
-                logits = logits / self.logits_scaling
-
-        ret_val: tuple[Tensor, ...] = (last_logits,)
-        if offsets is not None:
-            assert logits is not None
-            ret_val += (logits, offsets)
-
-        return ret_val
+        head = LogitsHead(
+            norm=self.norm,
+            project=self._compute_logits,
+            scaling=self.logits_scaling,
+        )
+        return unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(()),
+            head,
+            input_row_offsets=input_row_offsets,
+        )
 
 
-class Idefics3Language(Module[..., tuple[Tensor, ...]]):
+class Idefics3Language(Module[..., TailOutputs]):
     """Top-level language model wrapper (ModuleV3).
 
     Unflattens the variadic KV cache arguments and delegates to
@@ -280,12 +250,12 @@ class Idefics3Language(Module[..., tuple[Tensor, ...]]):
     def forward(
         self,
         tokens: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
-        return_n_logits: Tensor,
         image_embeddings: Tensor,
         image_token_indices: Tensor,
         *variadic_args,
-    ) -> tuple[Tensor, ...]:
+    ) -> TailOutputs:
         """Runs the language model over the tokens and the KV inputs."""
         symbolic_inputs = self.kv_params.unflatten_kv_inputs(
             iter(variadic_args)
@@ -297,7 +267,7 @@ class Idefics3Language(Module[..., tuple[Tensor, ...]]):
         return self.language_model(
             tokens,
             kv_collections[0],
-            return_n_logits,
+            logit_rows,
             input_row_offsets,
             image_embeddings,
             image_token_indices,

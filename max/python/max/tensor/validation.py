@@ -19,7 +19,7 @@ import contextlib
 import logging
 import os
 import sys
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from types import TracebackType
 from typing import Any, Protocol, TypeVar
@@ -350,7 +350,7 @@ class EagerUsageValidator:
     # Escape hatches.
 
     @contextlib.contextmanager
-    def allow_eager(self, *, reason: str) -> Iterator[None]:
+    def allow_eager(self, *, reason: str) -> Generator[None]:
         """Opts in to eager execution for the duration of the block.
 
         Args:
@@ -365,7 +365,7 @@ class EagerUsageValidator:
             self._allow_eager -= 1
 
     @contextlib.contextmanager
-    def graph_break(self, *, reason: str) -> Iterator[None]:
+    def graph_break(self, *, reason: str) -> Generator[None]:
         """Marks the block as an expected boundary between compiled graphs.
 
         Args:
@@ -382,7 +382,7 @@ class EagerUsageValidator:
             self._last_graph = None
 
     @contextlib.contextmanager
-    def allow_device_transfer(self, *, reason: str) -> Iterator[None]:
+    def allow_device_transfer(self, *, reason: str) -> Generator[None]:
         """Opts in to device-to-host transfers for the duration of the block.
 
         Prefer one bulk transfer inside such a block over a transfer per

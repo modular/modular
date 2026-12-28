@@ -1,0 +1,14 @@
+load("//plugins/dragonfly/bazel:mojo_dragonfly_binary.bzl", "mojo_dragonfly_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+# The two candidate-sampling kernels per launch at Gemma 4's vocabulary over
+# TP4, for each decode batch; see the module docstring.
+mojo_dragonfly_binary(
+    name = "bench_candidate_sampling",
+    srcs = ["bench_candidate_sampling.mojo"],
+    deps = [
+        "//max:max_mojo",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)

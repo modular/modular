@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "mojo_filecheck_test", "mojo_test")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -11,6 +10,13 @@ exports_files([
 ])
 
 _EXTRA_COPTS = {}
+
+# Tests that compile kernels for an NVIDIA GPU on every GPU host. The host
+# compiler has no NVIDIA target, so their builds load the NVPTX compiler plugin.
+_NVIDIA_CODEGEN_TESTS = [
+    "test_coord_codegen.mojo",
+    "test_new_layout_codegen.mojo",
+]
 
 _H100_TESTS = [
     "test_stmatrix.mojo",
@@ -53,7 +59,7 @@ _EXTRA_CONSTRAINTS = {
     # TMA load from a TileTensor source; runs wherever TMA is supported.
     "test_tma_async_tile_tensor.mojo": select({
         "//:h100_gpu": [],
-        "//:b200_gpu": [],
+        "//:sm10x_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
 } | {
@@ -120,11 +126,11 @@ _FILECHECK_EXTRA_DEPS = {
             src,
             "matmul_kernels.mojo",
         ],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         exec_properties = {
             "test.resources:gpu-memory": "2",
         },
         main = src,
+        override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target" if src in _NVIDIA_CODEGEN_TESTS else None,
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"] + _EXTRA_CONSTRAINTS.get(src, []),
         deps = [
@@ -156,6 +162,7 @@ _FILECHECK_EXTRA_DEPS = {
             "test_optional_device_pointer_tile.mojo",
             "test_owned_tensor_gpu_engine.mojo",
             "test_tile_layout_device_launch.mojo",
+            "test_tile_tensor_unsafe_from_uninit_shared.mojo",
             # Blackwell-only `TmemEngine` probe; dedicated target below.
             "test_tmem_engine.mojo",
             # Blackwell-only TMEM atoms; dedicated target below.
@@ -172,7 +179,6 @@ mojo_test(
     name = "test_layout_mma.mojo.test",
     size = "large",
     srcs = ["test_layout_mma.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "2",
     },
@@ -194,7 +200,6 @@ mojo_test(
         name = src + ".test",
         size = "large",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"],
         deps = [
@@ -208,6 +213,7 @@ mojo_test(
         "test_optional_device_pointer_tile.mojo",
         "test_owned_tensor_gpu_engine.mojo",
         "test_tile_layout_device_launch.mojo",
+        "test_tile_tensor_unsafe_from_uninit_shared.mojo",
         "test_tensor_engine_plugin_gpu.mojo",
     ]
 ]
@@ -217,12 +223,8 @@ mojo_test(
     name = "test_tmem_atom.mojo.test",
     size = "large",
     srcs = ["test_tmem_atom.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:layout",
         "//max:max_mojo",
@@ -236,12 +238,8 @@ mojo_test(
     name = "test_cp_async_seal.mojo.test",
     size = "large",
     srcs = ["test_cp_async_seal.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:layout",
         "//max:max_mojo",
@@ -254,12 +252,8 @@ mojo_test(
     name = "test_tmem_engine.mojo.test",
     size = "large",
     srcs = ["test_tmem_engine.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:layout",
         "//max:max_mojo",
@@ -276,7 +270,7 @@ mojo_test(
             "tensor_core_kernels.mojo",
             "test_tensor_core_amd_utils.mojo",
         ],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _EXTRA_COPTS.get(src, []),
+        copts = _EXTRA_COPTS.get(src, []),
         # KERN-2339: naive_matmul kernel has out-of-bounds indexing bugs that need proper fixing
         enable_assertions = src not in ["test_tiled_matmul_gpu.mojo"],
         main = src,
@@ -299,7 +293,6 @@ mojo_test(
     name = "test_tensor_core_bulk_tile.mojo.test",
     size = "large",
     srcs = ["test_tensor_core_bulk_tile.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
     target_compatible_with = ["//:has_gpu"] + select({
         "//:nvidia_gpu": [],
@@ -317,7 +310,6 @@ mojo_test(
     name = "test_tensor_core_quantized_b_tile.mojo.test",
     size = "large",
     srcs = ["test_tensor_core_quantized_b_tile.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
     target_compatible_with = [
         "//:has_gpu",
@@ -334,12 +326,8 @@ mojo_test(
     name = "test_local_to_shared_numeric_conversion.mojo.test",
     size = "large",
     srcs = ["test_local_to_shared_numeric_conversion.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:layout",
         "//max:max_mojo",

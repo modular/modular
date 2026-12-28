@@ -21,7 +21,7 @@ from max.driver import CPU
 from max.dtype import DType
 from max.graph import DeviceRef, TensorType
 from max.nn.kv_cache import KVCacheInputsPerDevice
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures import register_all_models
 from max.pipelines.architectures.mtp_qwen3_5_modulev3 import (
     Qwen3_5MTP,
@@ -41,6 +41,9 @@ from max.pipelines.architectures.qwen3_5_modulev3.context import (
 )
 from max.pipelines.architectures.qwen3_5_modulev3.model_config import (
     Qwen3_5Config,
+)
+from max.pipelines.architectures.qwen3_5_modulev3.spec_adapters import (
+    Qwen3_5MTPProposer,
 )
 from max.pipelines.architectures.qwen3_5_modulev3.vision import (
     Qwen3_5VisionEncoder,
@@ -97,6 +100,35 @@ def test_the_mtp_head_registers_as_a_draft() -> None:
     assert (
         find_architecture("MTPQwen3_5DraftModel", prefer_module_v3=True) is arch
     )
+
+
+def test_per_row_methods_list_dflash2() -> None:
+    """The DFlash2 block route wires the per-row prefix selection."""
+    assert spec_adapters.verifies_per_row(qwen3_5_modulev3_arch.name, "dflash2")
+
+
+def test_per_row_methods_list_mtp() -> None:
+    """The MTP route wires the per-row prefix selection."""
+    assert spec_adapters.verifies_per_row(qwen3_5_modulev3_arch.name, "mtp")
+
+
+def test_dflash2_merged_rows_marker() -> None:
+    """The DFlash2 per-row width read pins the merged extent."""
+    assert spec_adapters.merged_rows_marker(
+        "Qwen3_5ForConditionalGeneration_ModuleV3", "dflash2"
+    )
+
+
+def test_mtp_opts_out_of_the_merged_rows_marker() -> None:
+    """The sequential driver pins the merged extent, so MTP stages none."""
+    assert not spec_adapters.merged_rows_marker(
+        "Qwen3_5ForConditionalGeneration_ModuleV3", "mtp"
+    )
+
+
+def test_mtp_proposer_reads_verify_lengths() -> None:
+    """The sequential driver's per-row refusal reads this declaration."""
+    assert Qwen3_5MTPProposer.reads_verify_lengths is True
 
 
 def test_m_rope_positions_are_declared_only_with_a_tower() -> None:
@@ -213,7 +245,7 @@ def _unbound_batching(mrope_enabled: bool) -> Qwen3_5BatchProcessor:
         BatchProcessorRuntime(
             pipeline_config=NonCallableMock(),
             devices=[CPU()],
-            return_logits=ReturnLogits.VARIABLE,
+            logit_row_kind=LogitRows.VERIFY,
             max_batch_size=1,
             max_seq_len=16,
             max_batch_input_tokens=16,

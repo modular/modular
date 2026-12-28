@@ -10,11 +10,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Tests for the composite routing runtimes.
+"""Tests for device-hint routing in :class:`HybridRuntime`.
 
-Covers round-robin dispatch, pool deployment over multiple child runtimes, and
-device-hint routing in :class:`HybridRuntime` -- using in-process
-:class:`LocalRuntime` children and recording stubs so the tests stay fast and
+Recording stubs stand in for the child runtimes, so the tests stay fast and
 launch no subprocesses.
 """
 
@@ -25,72 +23,8 @@ from contextlib import AbstractAsyncContextManager
 from types import TracebackType
 
 import pytest
-from max.experimental.cascade import (
-    LocalRuntime,
-    Runtime,
-    Worker,
-    worker_method,
-)
-from max.experimental.cascade.core.pipeline_method import (
-    _pipeline_method_scope,
-)
-from max.experimental.cascade.deployment.routing import (
-    HybridRuntime,
-    RoundRobinPool,
-    RoundRobinProxy,
-)
-
-
-class _Recorder:
-    """Records how many times its method is called."""
-
-    def __init__(self, tag: str) -> None:
-        self.tag = tag
-        self.calls = 0
-
-    def ping(self) -> str:
-        self.calls += 1
-        return self.tag
-
-
-def test_round_robin_proxy_cycles() -> None:
-    """Successive accesses cycle through delegates in order."""
-    a, b = _Recorder("a"), _Recorder("b")
-    proxy = RoundRobinProxy([a, b])
-    assert [proxy.ping() for _ in range(4)] == ["a", "b", "a", "b"]
-    assert a.calls == 2
-    assert b.calls == 2
-
-
-def test_round_robin_proxy_requires_delegate() -> None:
-    """An empty delegate list is rejected."""
-    with pytest.raises(ValueError, match="at least one"):
-        RoundRobinProxy([])
-
-
-class _Echo(Worker):
-    """Minimal scalar worker."""
-
-    @worker_method()
-    async def add(self, a: int, b: int) -> int:
-        return a + b
-
-
-@pytest.mark.asyncio
-async def test_pool_runs_calls_over_children() -> None:
-    """A pool deploys to every child and returns a round-robin proxy."""
-    async with RoundRobinPool([LocalRuntime(), LocalRuntime()]) as pool:
-        async with _pipeline_method_scope():
-            echo = await pool.deploy(_Echo())
-            assert isinstance(echo, RoundRobinProxy)
-            assert await (await echo.add(2, 3)) == 5
-            assert await (await echo.add(10, 4)) == 14
-
-
-def test_pool_requires_a_runtime() -> None:
-    """An empty pool is rejected."""
-    with pytest.raises(ValueError, match="at least one"):
-        RoundRobinPool([])
+from max.experimental.cascade import Runtime, Worker, worker_method
+from max.experimental.cascade.deployment.routing import HybridRuntime
 
 
 class _RecordingRuntime(Runtime):

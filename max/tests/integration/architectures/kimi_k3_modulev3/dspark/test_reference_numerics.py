@@ -295,7 +295,8 @@ def _run_module(
             Tensor(np.array([anchor_token]), dtype=DType.int64).to(devices[0]),
             None,
         )
-    return logits.to_numpy(), drafts.to_numpy()
+    # Widened for NumPy, which reads no bfloat16; widening is exact.
+    return logits.cast(DType.float32).to_numpy(), drafts.to_numpy()
 
 
 def _reference_logits(

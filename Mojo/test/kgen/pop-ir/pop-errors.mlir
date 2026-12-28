@@ -50,6 +50,30 @@ kgen.generator @bitcast_simd(%a: !kgen.simd<4, f32>) {
 
 // -----
 
+kgen.generator @bitcast_bool_to_int(%a: !kgen.simd<8, bool>) {
+  // expected-error @below {{'pop.bitcast' op input type '!kgen.simd<8, bool>' and result type '!kgen.simd<8, si8>' are cast incompatible}}
+  %0 = pop.bitcast %a : !kgen.simd<8, bool> to !kgen.simd<8, si8>
+  hlcf.return
+}
+
+// -----
+
+kgen.generator @bitcast_int_to_bool(%a: !kgen.scalar<ui8>) {
+  // expected-error @below {{'pop.bitcast' op input type '!kgen.scalar<ui8>' and result type '!kgen.scalar<bool>' are cast incompatible}}
+  %0 = pop.bitcast %a : !kgen.scalar<ui8> to !kgen.scalar<bool>
+  hlcf.return
+}
+
+// -----
+
+kgen.generator @bitcast_bool_resize(%a: !kgen.simd<8, bool>) {
+  // expected-error @below {{'pop.bitcast' op input type '!kgen.simd<8, bool>' and result type '!kgen.scalar<bool>' are cast incompatible}}
+  %0 = pop.bitcast %a : !kgen.simd<8, bool> to !kgen.scalar<bool>
+  hlcf.return
+}
+
+// -----
+
 kgen.generator @cast_simd_size<type: dtype>(%a: !kgen.simd<2, type>) {
   // expected-error @below {{are cast incompatible}}
   %0 = pop.cast %a : !kgen.simd<2, type> to !kgen.simd<4, type>

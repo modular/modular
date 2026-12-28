@@ -43,7 +43,7 @@
 #
 # C reference: c_reference.c
 # RUN: mkdir -p %t.dir
-# RUN: mojo build -Xlinker $(dirname %s)/libc_effect_reference.lo %s -o %t.dir/test_mojo_defined_extern_c
+# RUN: mojo build -Xlinker %S/libc_effect_reference.lo %s -o %t.dir/test_mojo_defined_extern_c
 # RUN: %t.dir/test_mojo_defined_extern_c | FileCheck %s
 
 from std.ffi import external_call

@@ -12,12 +12,12 @@
 //  -> execute(in %alloc0, out %alloc1)
 //  -> execute(in %alloc1, out %alloc0)
 
-mgp.model @serial devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @serial devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
+  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
 
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>, %inTensor: !mgp.tensor<?x?xf32>) -> (!mef.chain, !mgp.tensor<?x?xf32>) {
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>, %inTensor: !mgp.tensor<?x?xf32>) -> (!mef.chain, !mgp.tensor<?x?xf32>) {
   // CHECK: %[[INBUFFER:.*]] = mgp.tensor.extract.buffer
   %inBuffer = mgp.tensor.extract.buffer %inTensor : !mgp.tensor<?x?xf32>
   %inTensorSpec = mgp.tensor.extract.tensor_spec %inTensor : <?x?xf32>
@@ -54,12 +54,12 @@ mgp.model @serial devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<
 // Even though the lifetimes are the same as above and indicate that the buffer
 // can be reused, the sizes are different so the simple buffer reuse pass will
 // not reuse.
-mgp.model @serial_negative devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @serial_negative devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
+  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
 
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>, %inTensor: !mgp.tensor<?x?xf32>) -> (!mef.chain, !mgp.tensor<?x?xf32>) {
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>, %inTensor: !mgp.tensor<?x?xf32>) -> (!mef.chain, !mgp.tensor<?x?xf32>) {
   // CHECK: %[[INBUFFER:.*]] = mgp.tensor.extract.buffer
   %inBuffer = mgp.tensor.extract.buffer %inTensor : !mgp.tensor<?x?xf32>
   %inTensorSpec = mgp.tensor.extract.tensor_spec %inTensor : <?x?xf32>
@@ -100,12 +100,12 @@ mgp.model @serial_negative devices [#M.device_ref<"cpu", 0>] init (%weights: !mg
 // buffer here. The lifetime analysis gives up at the stable create, so the
 // buffer is never a reuse candidate even though its visible uses all precede
 // the consumer's.
-mgp.model @stable_slot_not_reused devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @stable_slot_not_reused devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
+  mef.output %0, %1, %weights, %gpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
 
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>, %inTensor: !mgp.tensor<4xf32, <"gpu", 0>>) -> (!mef.chain, !mgp.tensor<4xf32, <"gpu", 0>>) {
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>, %inTensor: !mgp.tensor<4xf32, <"gpu", 0>>) -> (!mef.chain, !mgp.tensor<4xf32, <"gpu", 0>>) {
   %inBuffer = mgp.tensor.extract.buffer %inTensor : <4xf32, <"gpu", 0>>
   %spec = mgp.tensor.extract.tensor_spec %inTensor : <4xf32, <"gpu", 0>>
   %size = index.constant 16
@@ -132,12 +132,12 @@ mgp.model @stable_slot_not_reused devices [#M.device_ref<"gpu", 0>] init (%weigh
 // -----
 
 // Allocations on one stream view reuse each other's buffer.
-mgp.model @same_stream_reused devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @same_stream_reused devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
+  mef.output %0, %1, %weights, %gpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
 
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) -> (!mef.chain) {
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) -> (!mef.chain) {
   %size = index.constant 16
   %view = mgp.device_context.select_stream[1] %gpu : !mgp.device_context<<"gpu", 0>>
 
@@ -158,12 +158,12 @@ mgp.model @same_stream_reused devices [#M.device_ref<"gpu", 0>] init (%weights: 
 // A buffer on a side stream and one on its base stream stay apart, though the
 // chain order alone allows the reuse. The merged buffer would return to the
 // free list of one stream while the other still reads it.
-mgp.model @cross_stream_not_reused devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @cross_stream_not_reused devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
+  mef.output %0, %1, %weights, %gpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
 
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) -> (!mef.chain) {
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) -> (!mef.chain) {
   %size = index.constant 16
   %view = mgp.device_context.select_stream[1] %gpu : !mgp.device_context<<"gpu", 0>>
 

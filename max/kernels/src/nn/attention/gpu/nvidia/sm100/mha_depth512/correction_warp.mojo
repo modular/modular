@@ -243,7 +243,7 @@ def depth512_correction[
 
         # Read correction factor from softmax.
         pipeline_c.wait()
-        var c_scalar: Scalar[accum_type] = correction_smem[0]
+        var c_scalar: Scalar[accum_type] = correction_smem[]
 
         var change = vote[.uint32](c_scalar < 1.0) != 0
 

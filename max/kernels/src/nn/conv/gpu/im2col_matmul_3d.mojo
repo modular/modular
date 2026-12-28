@@ -27,11 +27,7 @@ from std.math.uutils import udivmod
 from std.sys import align_of, simd_width_of, size_of
 from max.gpu import block_dim, block_idx, global_idx, thread_idx
 from max.gpu.host import DeviceContext
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from layout import (
     Coord,
     TensorLayout,
@@ -391,9 +387,11 @@ def dispatch_im2col_matmul_conv3d[
         ](
             filter.as_imm(),
             filter_nk_buf,
-            grid_dim=transpose_grid,
-            block_dim=transpose_block,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=transpose_grid,
+                block_dim=transpose_block,
+                pdl_level=PDLLevel.ON,
+            ),
         )
     else:
         ctx.enqueue_function[
@@ -403,9 +401,11 @@ def dispatch_im2col_matmul_conv3d[
         ](
             filter.as_imm(),
             filter_nk_buf,
-            grid_dim=transpose_grid,
-            block_dim=transpose_block,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=transpose_grid,
+                block_dim=transpose_block,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
     # --- Decide M-tile size so scratch stays bounded. ---
@@ -460,9 +460,11 @@ def dispatch_im2col_matmul_conv3d[
             Int32(stride[2]),
             Int32(_m_offset),
             Int32(_m_count),
-            grid_dim=_m_count,
-            block_dim=im2col_block,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=_m_count,
+                block_dim=im2col_block,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
         var a_tt = TileTensor(im2col_buf, row_major(_m_count, K))

@@ -28,25 +28,10 @@ if "MODULAR_RUNNING_TESTS" not in os.environ:
         "\033[31merror\033[0m: use 'bazel test' instead of 'bazel run' to run tests"
     )
 
-# Choose between lit's internal shell pipeline runner and a real shell.  If
-# LIT_USE_INTERNAL_SHELL is in the environment, we use that as an override.
-use_lit_shell = os.environ.get("LIT_USE_INTERNAL_SHELL")
-if use_lit_shell:
-    # 0 is external, "" is default, and everything else is internal.
-    execute_external = use_lit_shell == "0"
-else:
-    # Otherwise we default to internal on Windows and external elsewhere, as
-    # bash on Windows is usually very slow.
-    execute_external = sys.platform not in ["win32"]
-
 import modular_test_format
 
-config.test_format = modular_test_format.ModularShTest(
-    execute_external, force_execute_external=execute_external
-)
+config.test_format = modular_test_format.ModularShTest()
 
-if execute_external:
-    config.available_features.add("shell")
 # excludes: A list of directories to exclude from the testsuite. The 'Inputs'
 # subdirectories contain auxiliary inputs for various tests in their parent
 # directories.
@@ -132,9 +117,12 @@ llvm_config.add_tool_substitutions([
 #---------------------------------------
 
 # For %mpirun-gpu-per-process, we dynamically detect the number of GPUs at runtime
+# TODO(llvm/llvm-project#249895): drop bash once lit's internal shell supports command substitution.
 mpirun_gpu_per_process = (
-    "N=$(nvidia-smi --query-gpu=name --format=csv,noheader | wc -l);"
-    "mpirun --allow-run-as-root --bind-to none -n $N"
+    "bash -c '"
+    "N=$(nvidia-smi --query-gpu=name --format=csv,noheader | wc -l); "
+    'exec mpirun --allow-run-as-root --bind-to none -n $N "$@"'
+    "' mpirun-gpu-per-process"
 )
 
 config.substitutions.append(("%mpirun-gpu-per-process", mpirun_gpu_per_process))

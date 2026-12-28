@@ -1,7 +1,7 @@
 """Helpers for running lit tests in bazel"""
 
 load("@rules_python//python/private:py_test_rule.bzl", upstream_py_test = "py_test")  # buildifier: disable=bzl-visibility
-load("//bazel/internal:config.bzl", "GPU_TEST_ENV", "RUNTIME_SANITIZER_DATA", "env_for_available_tools", "get_default_exec_properties", "get_default_test_env", "runtime_sanitizer_env", "validate_gpu_tags")  # buildifier: disable=bzl-visibility
+load("//bazel/internal:config.bzl", "GPU_TEST_ENV", "HAL_DRIVER_PLUGINS_ENV", "RUNTIME_SANITIZER_DATA", "env_for_available_tools", "get_default_exec_properties", "get_default_test_env", "runtime_sanitizer_env", "validate_gpu_tags")  # buildifier: disable=bzl-visibility
 load(":mojo_test_environment.bzl", "mojo_test_environment")  # buildifier: disable=bzl-visibility
 
 _HEADER_PATH_ADDITIONS = """
@@ -52,7 +52,7 @@ def _lit_test(name, srcs, args = None, data = None, deps = None, **kwargs):
         args = args + ["-v"] + ["$(execpath %s)" % src for src in srcs],
         data = data + srcs,
         deps = deps + [Label("@llvm-project//llvm:lit")],
-        **kwargs
+        **kwargs,
     )
 
 def _generate_site_cfg_impl(ctx):
@@ -196,16 +196,6 @@ def lit_tests(
 
     validate_gpu_tags(tags, target_compatible_with + gpu_constraints)
 
-    tool_names = []
-    tool_paths = []
-
-    for tool in tools:
-        separator = "/"
-        if ":" in tool:
-            separator = ":"
-        tool_names.append('"{}"'.format(tool.split(separator)[-1]))
-        tool_paths.append('"{}"'.format(Label(tool).package))
-
     tools = list(tools)
     tools.append("@llvm-project//llvm:llvm-symbolizer")
 
@@ -255,9 +245,13 @@ EOF
 
     mojo_test_deps = []
     mojo_test_env = {}
+    plugin_env = {}
     extra_tool_paths = []
     if mojo_deps:
         mojo_test_deps.append(name + "_mojo_deps")
+        plugin_env = {
+            "MODULAR_COMPILER_PLUGINS": "$(MODULAR_COMPILER_PLUGINS)",
+        } | HAL_DRIVER_PLUGINS_ENV
         mojo_test_env = {
             "MODULAR_MOJO_MAX_COMPILERRT_PATH": "$(COMPILER_RT_PATH)",
             "MODULAR_MOJO_MAX_DRIVER_PATH": "$(MOJO_BINARY_PATH)",
@@ -316,7 +310,9 @@ EOF
             "@llvm-project//llvm:FileCheck",
             "@llvm-project//llvm:not",
         ],
-        "env": env_for_available_tools() | default_env | env | mojo_test_env,
+        # A suite that names its own plugins in `env` overrides the
+        # toolchain's.
+        "env": env_for_available_tools() | default_env | plugin_env | env | mojo_test_env,
         "env_inherit": env_inherit,
         "size": size,
         "exec_properties": all_exec_properties,
@@ -330,7 +326,7 @@ EOF
             target_compatible_with = target_compatible_with + gpu_constraints,
             tags = tags + ["no-mypy", "lit", "enable-sanitizers"],
             args = default_args + ["-a"],
-            **kwargs
+            **kwargs,
         )
 
     upstream_py_test(
@@ -360,5 +356,5 @@ EOF
         tags = tags + ["manual", "no-mypy"],
         target_compatible_with = target_compatible_with + gpu_constraints,
         args = default_args + ["-sv"],
-        **kwargs
+        **kwargs,
     )

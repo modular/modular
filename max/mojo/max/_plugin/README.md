@@ -125,11 +125,12 @@ GPU and NPU plugins and targets that carry them.
 ## MAX hooks
 
 `MaxPluginHooks` ([`_trait.mojo`](_trait.mojo)) is the same pattern for the
-`max` package: elementwise launches, barriers and `syncwarp`, async-copy
-groups, the four warp shuffles, `vote`, `match_any`, and `match_all`. Its one
-required member is `warp_size`, which `WARP_SIZE` reads. A GPU plugin must
-also lower `shuffle_idx_fn`: the other shuffles default to it, and a target
-that leaves it out rejects every shuffle at compile time.
+`max` package: elementwise launches, barriers and `syncwarp`, async-copy groups,
+programmatic dependent launch (`launch_dependent_grids_fn` and
+`wait_on_dependent_grids_fn`), the four warp shuffles, `vote`, `match_any`, and
+`match_all`. Its one required member is `warp_size`, which `WARP_SIZE` reads. A
+GPU plugin must also lower `shuffle_idx_fn`: the other shuffles default to it,
+and a target that leaves it out rejects every shuffle at compile time.
 
 The layout library adds `LayoutPluginHooks`, which picks, for each address space
 and tile layout, the `TensorEngine` that tiles use to address their storage,
@@ -138,9 +139,11 @@ a vendor registers it in the layout library's `_overlay.mojo`.
 
 ## Codegen backend plugin
 
-The Mojo compiler loads codegen backends as shared libraries from the plugin
-paths in `modular.cfg` or, if it lists none, from
-`MODULAR_COMPILER_PLUGINS`, a `;`-separated list of paths. A backend exports
+The Mojo compiler loads codegen backends as shared libraries. It first loads
+the paths listed in `MODULAR_COMPILER_PLUGINS`, separated by `;`. If that
+variable is unset or empty, it loads the paths in `modular.cfg` instead. Then it
+loads every shared library in its compiler plugin directory. That directory
+holds the backends that ship with the compiler. A backend exports
 `M_KGEN_getTargetLowering`, `M_KGEN_getTargetTraits`, and
 `M_KGEN_getTargetBackend`, and the compiler skips any entry point a backend
 leaves out. A backend can wrap an existing LLVM backend for the device.

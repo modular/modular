@@ -118,10 +118,12 @@ def _run[
             (source_batch_stride, source_channel_stride, source_inner_stride),
         ),
     )
-    var dest_ptr = dest_d.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var dest_ptr = dest_d.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
     comptime if alias_state:
         dest_ptr = previous_d.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
     var dest_tt = TileTensor(
         dest_ptr,

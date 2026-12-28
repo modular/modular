@@ -42,12 +42,18 @@ LLAMA = "LlamaForCausalLM"
 
 
 def _config(
-    target: str, method: str, draft: str, stage: PipelineStage | None
+    target: str,
+    method: str,
+    draft: str,
+    stage: PipelineStage | None,
+    watermark: bool = False,
 ) -> Any:
     """Stands in for a resolved pipeline config of a pairing at ``stage``."""
     return SimpleNamespace(
         models=SimpleNamespace(main_architecture_name=target),
-        speculative=SimpleNamespace(speculative_method=method),
+        speculative=SimpleNamespace(
+            speculative_method=method, watermark=watermark
+        ),
         draft_model=SimpleNamespace(
             huggingface_config=SimpleNamespace(architectures=[draft])
         ),
@@ -73,6 +79,14 @@ def test_gemma4_mtp_builds_a_later_last_stage() -> None:
     assert SpecDecodePipelineModel.stage_speculation_error(config) is None
 
 
+def test_a_watermark_is_refused_on_a_stage() -> None:
+    last = pipeline_stages([30, 30])[1]
+    config = _config(GEMMA4, "mtp", GEMMA4_ASSISTANT, last, watermark=True)
+    error = SpecDecodePipelineModel.stage_speculation_error(config)
+    assert error and "watermarked" in error, error
+    assert _stage_error(config) == error
+
+
 @pytest.mark.parametrize(
     "sizes, index",
     [
@@ -87,18 +101,6 @@ def test_no_stage_but_a_later_last_one_speculates(
     stage = pipeline_stages(sizes)[index]
     error = _stage_error(_config(GEMMA4, "mtp", GEMMA4_ASSISTANT, stage))
     assert error and "only the last of two or more" in error, error
-
-
-def test_a_pairing_that_does_not_opt_in_is_refused_on_a_stage() -> None:
-    last = pipeline_stages([16, 16])[1]
-    config = _config(LLAMA, "eagle", LLAMA, last)
-    error = SpecDecodePipelineModel.stage_speculation_error(config)
-    assert error and "does not speculate with eagle" in error, error
-    assert _stage_error(config) == error
-
-
-def test_the_whole_model_builds_unstaged() -> None:
-    assert _stage_error(_config(LLAMA, "eagle", LLAMA, None)) is None
 
 
 def test_a_later_stage_takes_its_boundary_over_the_merged_window() -> None:

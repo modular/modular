@@ -381,6 +381,7 @@ def _text_gen_options(
         stop=_convert_stop(request.stop),
         stop_token_ids=request.stop_token_ids,
         dkv_cache_hint=request.dkv_cache_hint,
+        cache_salt=request.cache_salt,
         response_format=_response_format(
             request, structured_output_enabled, structured_output_unsupported
         ),
@@ -521,7 +522,9 @@ class OpenAIChatCompletionPipeline(CascadePipeline):
         # client's behalf.
         if Modality.IMAGE not in self.gen_ai.supported_input_modalities():
             raise InvalidRequestError(
-                "This model takes no image_url content parts."
+                "This deployment takes no image_url content parts. If the "
+                "model takes images, pass --legacy to serve them on the "
+                "Python engine."
             )
         return await _resolve_images(req, self.settings)
 

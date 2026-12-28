@@ -46,6 +46,10 @@ public:
 
   ~MojoDWARFParser() override;
 
+  /// Return a new parser for `typeSystem` if it is a MojoTypeSystem.
+  static std::unique_ptr<lldb_private::plugin::dwarf::DWARFASTParser>
+  CreateInstance(lldb_private::TypeSystem &typeSystem);
+
   /// Create a type from the given DW_AT_type die or return a cached one.
   ///
   /// If `typeIsNewPtr` is provided, it should be set to true if a new type is

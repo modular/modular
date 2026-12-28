@@ -43,12 +43,12 @@ from max.nn.quant_config import (
     WeightScaleSpec,
 )
 from max.pipelines.modeling.config_enums import SupportedEncoding
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 
 def gptq_quant_config(
     quantization_encoding: SupportedEncoding | None,
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> QuantizationConfig | None:
     """Builds the GPTQ ``QuantizationConfig`` for a ``"gptq"`` encoding.
 
@@ -89,7 +89,7 @@ def gptq_quant_config(
     )
 
 
-def _get_num_hidden_layers(huggingface_config: AutoConfig) -> int:
+def _get_num_hidden_layers(huggingface_config: PreTrainedConfig) -> int:
     """Retrieve the number of hidden layers from the HuggingFace configuration.
 
     If the model is multi-modal, the number of hidden layers is taken from the text_config.
@@ -101,7 +101,7 @@ def _get_num_hidden_layers(huggingface_config: AutoConfig) -> int:
 
 
 def _quantized_layers_and_embedding_dtype(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     ignored_modules: set[str],
     state_dict: Mapping[str, WeightData],
     state_dict_name_prefix: str = "",
@@ -219,7 +219,7 @@ build FP4 projections over bf16 weights.
 
 
 def _attention_subtree_per_layer(
-    huggingface_config: AutoConfig, num_hidden_layers: int
+    huggingface_config: PreTrainedConfig, num_hidden_layers: int
 ) -> list[tuple[str, ...]]:
     """Which attention module name each layer actually carries.
 
@@ -275,7 +275,7 @@ def _modelopt_layer_subtree_ignored(
 
 
 def _quantized_layers_from_modelopt_ignore(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     ignore_patterns: Sequence[str],
     *,
     modules_prefix: str = "model.",
@@ -366,7 +366,7 @@ def _embedding_output_dtype_from_state_dict(
 
 
 def _parse_compressed_tensors_block_fp8_config(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     group_config: Mapping[str, Any],
     state_dict: Mapping[str, WeightData],
 ) -> QuantConfig:
@@ -411,7 +411,7 @@ def _parse_compressed_tensors_block_fp8_config(
 
 
 def _parse_compressed_tensors_fp8_config(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     state_dict: Mapping[str, WeightData],
     dtype: DType,
     state_dict_name_prefix: str = "",
@@ -581,7 +581,7 @@ def _bias_dtype(state_dict: Mapping[str, WeightData]) -> DType | None:
 
 
 def _parse_fbgemm_fp8_config(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     state_dict: Mapping[str, WeightData],
     dtype: DType,
 ) -> QuantConfig:
@@ -636,7 +636,7 @@ def _parse_fbgemm_fp8_config(
 
 
 def _parse_tensorwise_fp8_config(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     state_dict: Mapping[str, WeightData],
     dtype: DType,
 ) -> QuantConfig:
@@ -711,7 +711,7 @@ def _parse_tensorwise_fp8_config(
 
 
 def _parse_blockscaled_fp8_config(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     state_dict: Mapping[str, WeightData],
     dtype: DType,
 ) -> QuantConfig:
@@ -759,7 +759,7 @@ def _parse_blockscaled_fp8_config(
 
 
 def _parse_mxfp8_config(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     state_dict: Mapping[str, WeightData],
     dtype: DType,
 ) -> QuantConfig:
@@ -829,7 +829,7 @@ def _parse_mxfp8_config(
 
 
 def _parse_fp8_config(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     state_dict: Mapping[str, WeightData],
     dtype: DType,
     state_dict_name_prefix: str = "",
@@ -894,7 +894,7 @@ _FP4_DTYPES = (DType.uint8, DType.float4_e2m1fn)
 
 
 def _load_standalone_quant_config(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> dict[str, Any] | None:
     """Try to load quantization config from a standalone hf_quant_config.json file.
 
@@ -971,7 +971,7 @@ def _load_standalone_quant_config(
 
 
 def resolve_hf_quant_config(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     state_dict: Mapping[str, Any],
 ) -> dict[str, Any] | None:
     """Resolves a checkpoint's Hugging Face quantization config.
@@ -1122,7 +1122,7 @@ def read_modelopt_quantized_layers(
 
 
 def _parse_modelopt_float4_config(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     state_dict: Mapping[str, WeightData],
     dtype: DType,
     *,
@@ -1162,7 +1162,7 @@ def _parse_modelopt_float4_config(
 
 
 def build_modelopt_nvfp4_config(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     state_dict: Mapping[str, WeightData],
     resolved_quant_config: Mapping[str, Any] | None,
     *,
@@ -1295,7 +1295,7 @@ def _mxfp6_element_format(hf_quant_config: dict[str, Any]) -> str:
 
 
 def _parse_mxfp6_config(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     state_dict: Mapping[str, WeightData],
     dtype: DType,
 ) -> QuantConfig:
@@ -1337,7 +1337,7 @@ def _parse_mxfp6_config(
     )
 
 
-def is_mxfp4_checkpoint(huggingface_config: AutoConfig) -> bool:
+def is_mxfp4_checkpoint(huggingface_config: PreTrainedConfig) -> bool:
     """Reports whether a checkpoint's quantization config describes MXFP4.
 
     Unlike :func:`parse_quant_config` this reads the HuggingFace config alone,
@@ -1363,7 +1363,7 @@ def is_mxfp4_checkpoint(huggingface_config: AutoConfig) -> bool:
 
 
 def _parse_mxfp4_config(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     state_dict: Mapping[str, WeightData],
     dtype: DType,
 ) -> QuantConfig:
@@ -1385,7 +1385,7 @@ def _parse_mxfp4_config(
 
 
 def _parse_float4_config(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     state_dict: Mapping[str, WeightData],
     dtype: DType,
     state_dict_name_prefix: str = "",
@@ -1419,7 +1419,7 @@ def _parse_float4_config(
 
 
 def parse_quant_config(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     state_dict: Mapping[str, WeightData],
     dtype: DType,
     state_dict_name_prefix: str = "",

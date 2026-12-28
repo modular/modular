@@ -139,6 +139,8 @@ RowwiseTileOp CallRowwiseOp::getTile() {
 
 bool CallForeachTileOp::isThrows(mlir::SymbolTable &) { return true; }
 
+bool CallViewCopyOp::isThrows(mlir::SymbolTable &) { return true; }
+
 bool CallForeachOp::isThrows(mlir::SymbolTable &) { return true; }
 
 void RoutineOp::getEffects(
@@ -296,6 +298,10 @@ LaunchPlacement TensorCreateBroadcastOp::getLaunchPlacement() {
   return LaunchPlacement::Kernel;
 }
 
+LaunchPlacement TensorCreateCollapseOp::getLaunchPlacement() {
+  return LaunchPlacement::Kernel;
+}
+
 // A run-time permutation is read from `$permutations` on the host.
 LaunchPlacement TensorCreateTransposeOp::getLaunchPlacement() {
   return getPermutations() ? LaunchPlacement::HostOnly
@@ -305,6 +311,10 @@ LaunchPlacement TensorCreateTransposeOp::getLaunchPlacement() {
 // The starts, stops and steps are read on the host.
 LaunchPlacement TensorCreateSliceOp::getLaunchPlacement() {
   return LaunchPlacement::HostOnly;
+}
+
+LaunchPlacement TensorCreateStaticSliceOp::getLaunchPlacement() {
+  return LaunchPlacement::Kernel;
 }
 
 LaunchPlacement TensorGetPtrOp::getLaunchPlacement() {

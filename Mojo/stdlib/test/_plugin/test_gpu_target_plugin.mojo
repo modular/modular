@@ -32,10 +32,10 @@ from std._plugin.hip import HIPPlugin, HIPPluginHooks
 from std._plugin.selector import PluginSelector
 
 from max.gpu.host.info import (
-    _a100_target,
-    _h100_target,
-    _metal_m1_target,
-    _mi300x_target,
+    A100,
+    H100,
+    MetalM1,
+    MI300X,
 )
 
 
@@ -130,14 +130,14 @@ comptime _npu_target = CompilationTarget[
 
 
 def test_gpu_plugin_hooks() raises:
-    comptime cuda = _h100_target.stdlib_plugin
-    comptime hip = _mi300x_target.stdlib_plugin
+    comptime cuda = H100.stdlib_plugin
+    comptime hip = MI300X.stdlib_plugin
 
     comptime assert cuda.unary_math_fn[.sqrt, DType.float32, 4]
     comptime assert not cuda.unary_math_fn[.sqrt, DType.float64, 1]
     comptime assert cuda.unary_math_fn[.log, DType.float32, 1]
     comptime assert not cuda.unary_math_fn[.log, DType.float16, 1]
-    comptime assert not CUDAPluginHooks[_a100_target].unary_math_fn[
+    comptime assert not CUDAPluginHooks[A100].unary_math_fn[
         .exp2, DType.bfloat16, 1
     ]
     comptime assert cuda.unary_math_fn[.exp2, DType.bfloat16, 2]
@@ -149,7 +149,7 @@ def test_gpu_plugin_hooks() raises:
     comptime assert not cuda.native_float8_cast[
         DType.float8_e4m3fn, DType.float32
     ]
-    comptime assert not CUDAPluginHooks[_a100_target].native_float8_cast[
+    comptime assert not CUDAPluginHooks[A100].native_float8_cast[
         DType.float32, DType.float8_e4m3fn
     ]
     comptime assert hip.native_float8_cast[DType.float8_e4m3fnuz, DType.float32]
@@ -157,9 +157,9 @@ def test_gpu_plugin_hooks() raises:
         DType.float8_e4m3fn, DType.float32
     ]
     comptime assert cuda.has_native_float8
-    comptime assert not CUDAPluginHooks[_a100_target].has_native_float8
+    comptime assert not CUDAPluginHooks[A100].has_native_float8
     comptime assert hip.has_native_float8
-    comptime metal = _metal_m1_target.stdlib_plugin
+    comptime metal = MetalM1.stdlib_plugin
     comptime assert metal.unary_math_fn[.sqrt, DType.float32, 1]
     comptime assert not metal.unary_math_fn[.exp2, DType.bfloat16, 1]
     comptime assert not metal.unary_math_fn[.log, DType.float32, 1]
@@ -168,9 +168,7 @@ def test_gpu_plugin_hooks() raises:
 
     comptime assert cuda.gpu_id_fn["thread_idx", "x"]
     comptime assert cuda.gpu_id_fn["cluster_idx", "x"]
-    comptime assert not CUDAPluginHooks[_a100_target].gpu_id_fn[
-        "cluster_idx", "x"
-    ]
+    comptime assert not CUDAPluginHooks[A100].gpu_id_fn["cluster_idx", "x"]
     comptime assert not hip.gpu_id_fn["cluster_dim", "y"]
     comptime assert not metal.gpu_id_fn["block_id_in_cluster", "z"]
     comptime assert hip.gpu_id_fn["lane_id", ""]
@@ -189,7 +187,7 @@ def test_gpu_plugin_hooks() raises:
 
     comptime assert cuda.prefetch_fn[.generic, PrefetchOptions()]
     comptime assert not hip.prefetch_fn[.generic, PrefetchOptions()]
-    comptime assert _metal_m1_target.stdlib_plugin.prefetch_fn[
+    comptime assert MetalM1.stdlib_plugin.prefetch_fn[
         .generic, PrefetchOptions()
     ]
 
@@ -200,10 +198,10 @@ def test_gpu_plugin_hooks() raises:
 def test_payload_plugin_selection() raises:
     # fmt: off
     comptime assert _host_target.stdlib_plugin == DefaultPluginHooks[_host_target]
-    comptime assert _a100_target.stdlib_plugin == CUDAPluginHooks[_a100_target]
-    comptime assert _h100_target.stdlib_plugin == CUDAPluginHooks[_h100_target]
-    comptime assert _mi300x_target.stdlib_plugin == HIPPluginHooks[_mi300x_target]
-    comptime assert _metal_m1_target.stdlib_plugin == MetalPluginHooks[_metal_m1_target]
+    comptime assert A100.stdlib_plugin == CUDAPluginHooks[A100]
+    comptime assert H100.stdlib_plugin == CUDAPluginHooks[H100]
+    comptime assert MI300X.stdlib_plugin == HIPPluginHooks[MI300X]
+    comptime assert MetalM1.stdlib_plugin == MetalPluginHooks[MetalM1]
     # fmt: on
 
 
@@ -243,7 +241,7 @@ def test_registry_follows_stdlib_plugin() raises:
     ]
     # fmt: off
     comptime assert selector.ForTarget[_host_target._mlir_value] == DefaultPlugin
-    comptime assert selector.ForTarget[_h100_target._mlir_value] == CUDAPlugin
+    comptime assert selector.ForTarget[H100._mlir_value] == CUDAPlugin
     comptime assert selector.ForTarget[_bare_nvptx_target._mlir_value] == CUDAPlugin
     comptime assert selector.ForTarget[_bare_amdgcn_target._mlir_value] == HIPPlugin
     comptime assert selector.ForTarget[_bare_air_target._mlir_value] == MetalPlugin
@@ -254,7 +252,7 @@ def test_registry_follows_stdlib_plugin() raises:
 def test_registry_falls_back_to_default() raises:
     comptime selector = PluginSelector[MetalPlugin, CUDAPlugin]
     # fmt: off
-    comptime assert selector.ForTargetOrDefault[_h100_target._mlir_value, HIPPlugin] == CUDAPlugin
+    comptime assert selector.ForTargetOrDefault[H100._mlir_value, HIPPlugin] == CUDAPlugin
     comptime assert selector.ForTargetOrDefault[_bare_air_target._mlir_value, HIPPlugin] == MetalPlugin
     comptime assert selector.ForTargetOrDefault[_host_target._mlir_value, HIPPlugin] == HIPPlugin
     comptime assert selector.ForTargetOrDefault[_bare_amdgcn_target._mlir_value, DefaultPlugin] == DefaultPlugin
@@ -276,12 +274,12 @@ def test_plugin_classifies_target() raises:
     comptime assert not _host_target.is_accelerator()
     comptime assert not CompilationTarget().is_gpu()
 
-    comptime assert _h100_target.is_gpu()
-    comptime assert _mi300x_target.is_gpu()
-    comptime assert _metal_m1_target.is_gpu()
-    comptime assert _h100_target.is_accelerator()
-    comptime assert _mi300x_target.is_accelerator()
-    comptime assert _metal_m1_target.is_accelerator()
+    comptime assert H100.is_gpu()
+    comptime assert MI300X.is_gpu()
+    comptime assert MetalM1.is_gpu()
+    comptime assert H100.is_accelerator()
+    comptime assert MI300X.is_accelerator()
+    comptime assert MetalM1.is_accelerator()
 
     comptime assert _bare_nvptx_target.is_gpu()
     comptime assert _bare_amdgcn_target.is_gpu()
@@ -290,11 +288,11 @@ def test_plugin_classifies_target() raises:
 
 
 def test_plugin_for_target_specializes_on_target() raises:
-    assert_true(_h100_target.stdlib_plugin._handles_debug_assert)
-    assert_true(_mi300x_target.stdlib_plugin._handles_debug_assert)
+    assert_true(H100.stdlib_plugin._handles_debug_assert)
+    assert_true(MI300X.stdlib_plugin._handles_debug_assert)
     assert_false(_host_target.stdlib_plugin._handles_debug_assert)
     assert_true(_host_target.stdlib_plugin.supports_assertions)
-    assert_true(_h100_target.stdlib_plugin.supports_assertions)
+    assert_true(H100.stdlib_plugin.supports_assertions)
 
 
 def main() raises:

@@ -21,13 +21,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from max.experimental.cascade.pipelines.common_textgen import (
-    CommonTextGenPipeline,
-)
 from max.graph.weights import WeightsFormat
 from max.pipelines.lib import (
     GraphRole,
-    ServeEngine,
     SupportedArchitecture,
 )
 from max.pipelines.modeling.types import InputModality, PipelineTask
@@ -75,9 +71,15 @@ glm5_next_arch = SupportedArchitecture(
     # The KDA state checkpoints only at a page boundary, which a step's
     # accepted drafts move past.
     prefix_caching_under_spec=False,
-    checkpoint_drafts={"mtp": "MTPGlm5NextDraftModel"},
+    checkpoint_drafts={
+        "mtp": "MTPGlm5NextDraftModel",
+        "dfly": "DFlyGlm53DraftModel_ModuleV3",
+    },
     # Keeps the fused graph's name stable, the graph-API pairing's.
-    spec_decode_graph_names={"mtp": "glm5_next_with_mtp_graph"},
+    spec_decode_graph_names={
+        "mtp": "glm5_next_with_mtp_graph",
+        "dfly": "glm5_next_with_dfly",
+    },
     multi_gpu_supported=True,
     supports_empty_batches=True,
     requires_max_batch_context_length=True,
@@ -87,6 +89,5 @@ glm5_next_arch = SupportedArchitecture(
     # unit test fails when the two differ.
     format_spec=Path(__file__).parent / "formatspec.json",
     supports_device_graph_capture=True,
-    cascade_pipeline_factory=CommonTextGenPipeline,
-    engine=ServeEngine.MACH_ONLY,
+    mach_only=True,
 )

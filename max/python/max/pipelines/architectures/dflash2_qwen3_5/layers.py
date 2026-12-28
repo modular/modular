@@ -207,7 +207,8 @@ class DFlash2CandidateSelector(Module):
             anchor_token_ids: ``[batch]`` id of the last verified token.
 
         Returns:
-            ``[batch, steps, top_k, top_k]`` indexed ``[b, l, p, c]``.
+            ``[batch, steps, top_k, top_k]`` float32, indexed
+            ``[b, l, p, c]``.
         """
         top_k = self.top_k
         hidden = self.hidden_projection(hidden_states)
@@ -226,7 +227,7 @@ class DFlash2CandidateSelector(Module):
             predecessors * ops.unsqueeze(hidden, 2),
             ops.transpose(successors, -1, -2),
         )
-        return ops.unsqueeze(unary_logits, 2) + edges
+        return ops.unsqueeze(ops.cast(unary_logits, DType.float32), 2) + edges
 
     def select_path(
         self,

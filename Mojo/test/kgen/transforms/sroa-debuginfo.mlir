@@ -95,14 +95,23 @@ kgen.func @load_debug_var(%arg0: !kgen.struct<(index, index)>) {
 // CHECK-DAG: #[[VAR:.*]] = #debuginfo.local_variable<{{.*}}, name = "a"> : !{{.*}}
 
 // CHECK-LABEL: @sroa_array_valueop
-kgen.func @sroa_array_valueop() {
-  // CHECK-NEXT: %0 = pop.stack_allocation 1 x index
-  // CHECK-NEXT: %1 = pop.stack_allocation 1 x index
+kgen.func @sroa_array_valueop(%out: !kgen.pointer<index>) {
+  %c0 = kgen.param.constant: scalar<index> = <0>
+  %c1 = kgen.param.constant: scalar<index> = <1>
+  // CHECK: %[[A0:.*]] = pop.stack_allocation 1 x index
+  // CHECK-NEXT: %[[A1:.*]] = pop.stack_allocation 1 x index
   %0 = pop.stack_allocation 1 x !pop.array<2, index> loc(#loc)
-  // CHECK-NEXT: debuginfo.value #[[VAR]] #[[REF0]] = %0 : !kgen.pointer<index>
-  // CHECK-NEXT: debuginfo.value #[[VAR]] #[[REF1]] = %1 : !kgen.pointer<index>
+  // CHECK-NEXT: debuginfo.value #[[VAR]] #[[REF0]] = %[[A0]] : !kgen.pointer<index>
+  // CHECK-NEXT: debuginfo.value #[[VAR]] #[[REF1]] = %[[A1]] : !kgen.pointer<index>
   debuginfo.value #local_variable = %0 : !kgen.pointer<array<2, index>> loc(#loc)
-  // CHECK-NEXT: hlcf.return
+  // An access to each element keeps every element a partition of its own.
+  %g0 = pop.array.gep %0[%c0] : <array<2, index>> loc(#loc)
+  %v0 = pop.load %g0 : !kgen.pointer<index> loc(#loc)
+  pop.store %v0, %out : !kgen.pointer<index> loc(#loc)
+  %g1 = pop.array.gep %0[%c1] : <array<2, index>> loc(#loc)
+  %v1 = pop.load %g1 : !kgen.pointer<index> loc(#loc)
+  pop.store %v1, %out : !kgen.pointer<index> loc(#loc)
+  // CHECK: hlcf.return
   hlcf.return loc(#loc)
 } loc(#loc)
 
@@ -131,13 +140,23 @@ kgen.func @sroa_array_valueop() {
 // CHECK-DAG: #debuginfo.expr.agg<#[[SAGG1]], 1> : !pop.array<2, struct<(index, index)>>
 
 // CHECK-LABEL: @sroa_array_of_struct_valueop
-kgen.func @sroa_array_of_struct_valueop() {
+kgen.func @sroa_array_of_struct_valueop(
+    %out: !kgen.pointer<struct<(index, index)>>) {
+  %c0 = kgen.param.constant: scalar<index> = <0>
+  %c1 = kgen.param.constant: scalar<index> = <1>
   // 2 array elements x 2 struct fields = 4 scalar allocations.
   // CHECK-COUNT-4: pop.stack_allocation 1 x index
   %0 = pop.stack_allocation 1 x !pop.array<2, struct<(index, index)>> loc(#loc)
   // CHECK-COUNT-4: debuginfo.value
   debuginfo.value #local_variable = %0
       : !kgen.pointer<array<2, struct<(index, index)>>> loc(#loc)
+  // An access to each element keeps every element a partition of its own.
+  %g0 = pop.array.gep %0[%c0] : <array<2, struct<(index, index)>>> loc(#loc)
+  %v0 = pop.load %g0 : !kgen.pointer<struct<(index, index)>> loc(#loc)
+  pop.store %v0, %out : !kgen.pointer<struct<(index, index)>> loc(#loc)
+  %g1 = pop.array.gep %0[%c1] : <array<2, struct<(index, index)>>> loc(#loc)
+  %v1 = pop.load %g1 : !kgen.pointer<struct<(index, index)>> loc(#loc)
+  pop.store %v1, %out : !kgen.pointer<struct<(index, index)>> loc(#loc)
   // CHECK: hlcf.return
   hlcf.return loc(#loc)
 } loc(#loc)
@@ -155,7 +174,10 @@ kgen.func @sroa_array_of_struct_valueop() {
 #loc = loc(fused<#sp>["f.mojo":0:0])
 
 // CHECK-LABEL: @sroa_array_load_debug_var
-kgen.func @sroa_array_load_debug_var(%arg0: !pop.array<2, index>) {
+kgen.func @sroa_array_load_debug_var(%arg0: !pop.array<2, index>,
+                                     %out: !kgen.pointer<index>) {
+  %c0 = kgen.param.constant: scalar<index> = <0>
+  %c1 = kgen.param.constant: scalar<index> = <1>
   // CHECK-COUNT-2: pop.stack_allocation 1 x index
   %0 = pop.stack_allocation 1 x !pop.array<2, index> loc(#loc)
   pop.store %arg0, %0 : !kgen.pointer<array<2, index>> loc(#loc)
@@ -163,6 +185,13 @@ kgen.func @sroa_array_load_debug_var(%arg0: !pop.array<2, index>) {
   // CHECK: [[ARR:%.*]] = pop.array.create
   // CHECK-NEXT: debuginfo.value #{{.*}} = [[ARR]] : !pop.array<2, index>
   debuginfo.value #local_variable = %1 : !pop.array<2, index> loc(#loc)
+  // An access to each element keeps every element a partition of its own.
+  %g0 = pop.array.gep %0[%c0] : <array<2, index>> loc(#loc)
+  %v0 = pop.load %g0 : !kgen.pointer<index> loc(#loc)
+  pop.store %v0, %out : !kgen.pointer<index> loc(#loc)
+  %g1 = pop.array.gep %0[%c1] : <array<2, index>> loc(#loc)
+  %v1 = pop.load %g1 : !kgen.pointer<index> loc(#loc)
+  pop.store %v1, %out : !kgen.pointer<index> loc(#loc)
   // CHECK: hlcf.return
   hlcf.return loc(#loc)
 } loc(#loc)

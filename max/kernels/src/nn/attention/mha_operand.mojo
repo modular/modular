@@ -63,7 +63,9 @@ from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.memory import MutOpaquePointer
 
 
-trait MHAOperand(DevicePassable, TrivialRegisterPassable):
+trait MHAOperand(
+    Deinitable, DevicePassable, ImplicitlyCopyable, RegisterPassable
+):
     """This serves as the trait to support arguments to our MHA kernel."""
 
     comptime dtype: DType
@@ -607,7 +609,7 @@ struct SparseRowsMHAOperand[
     //,
     row_width: Int,
     predicated: Bool = False,
-](MHAOperand, TrivialRegisterPassable):
+](ImplicitlyCopyable, MHAOperand, RegisterPassable):
     """A K operand whose key rows are a top-k selection from a paged cache.
 
     Key `j` of batch entry `b` is the cache row named by the selection's
@@ -642,17 +644,19 @@ struct SparseRowsMHAOperand[
     comptime Engine: TensorEngine = Self.base_t.Engine
 
     var base: Self.base_t
-    var blocks_base: ImmPointer[Scalar[Self.dtype], ImmUntrackedOrigin]
+    var blocks_base: ImmPointer[Scalar[Self.dtype], ImmUnsafeUntrackedOrigin]
     """Base of the cache storage that `base.get_tma_row` rows index."""
-    var zero_row: ImmPointer[Scalar[Self.dtype], ImmUntrackedOrigin]
+    var zero_row: ImmPointer[Scalar[Self.dtype], ImmUnsafeUntrackedOrigin]
     """A `row_width`-element row of zeros; unused when `predicated`."""
-    var indices: ImmPointer[Int32, ImmUntrackedOrigin, address_space=.global]
+    var indices: ImmPointer[
+        Int32, ImmUnsafeUntrackedOrigin, address_space=.global
+    ]
     """Encoded physical indices, `[batch, indices_stride]`, `-1` unused."""
     var valid_lengths: ImmPointer[
-        UInt32, ImmUntrackedOrigin, address_space=.global
+        UInt32, ImmUnsafeUntrackedOrigin, address_space=.global
     ]
     """Per-entry count of leading valid slots; unused when `predicated`."""
-    var topk_lengths: ImmPointer[Int32, ImmUntrackedOrigin]
+    var topk_lengths: ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
     """Per-entry top-k slot counts, read only when `has_topk_lengths`."""
     var indices_stride: Int32
     var selection_lag: Int32
@@ -696,23 +700,23 @@ struct SparseRowsMHAOperand[
         ), "SparseRowsMHAOperand does not support quantized KV caches"
         self.base = base
         self.blocks_base = blocks_base.as_imm().unsafe_origin_cast[
-            ImmUntrackedOrigin
+            ImmUnsafeUntrackedOrigin
         ]()
         self.zero_row = zero_row.as_imm().unsafe_origin_cast[
-            ImmUntrackedOrigin
+            ImmUnsafeUntrackedOrigin
         ]()
         self.indices = (
             indices.as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin]()
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
             .unsafe_address_space_cast[.global]()
         )
         self.valid_lengths = (
             valid_lengths.as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin]()
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
             .unsafe_address_space_cast[.global]()
         )
         self.topk_lengths = ImmPointer[
-            Int32, ImmUntrackedOrigin
+            Int32, ImmUnsafeUntrackedOrigin
         ].unsafe_dangling()
         debug_assert(indices_stride > 0, "a top-k selection needs a slot")
         self.indices_stride = Int32(indices_stride)
@@ -751,21 +755,21 @@ struct SparseRowsMHAOperand[
         ), "SparseRowsMHAOperand does not support quantized KV caches"
         self.base = base
         self.blocks_base = blocks_base.as_imm().unsafe_origin_cast[
-            ImmUntrackedOrigin
+            ImmUnsafeUntrackedOrigin
         ]()
         self.zero_row = ImmPointer[
-            Scalar[Self.dtype], ImmUntrackedOrigin
+            Scalar[Self.dtype], ImmUnsafeUntrackedOrigin
         ].unsafe_dangling()
         self.indices = (
             indices.as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin]()
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
             .unsafe_address_space_cast[.global]()
         )
         self.valid_lengths = ImmPointer[
-            UInt32, ImmUntrackedOrigin, address_space=.global
+            UInt32, ImmUnsafeUntrackedOrigin, address_space=.global
         ].unsafe_dangling()
         self.topk_lengths = topk_lengths.as_imm().unsafe_origin_cast[
-            ImmUntrackedOrigin
+            ImmUnsafeUntrackedOrigin
         ]()
         debug_assert(indices_stride > 0, "a top-k selection needs a slot")
         self.indices_stride = Int32(indices_stride)
@@ -784,7 +788,10 @@ struct SparseRowsMHAOperand[
         """
         var stride = Int(self.indices_stride)
         if self.has_topk_lengths:
-            return min(max(Int(self.topk_lengths[Int(batch_idx)]), 0), stride)
+            return min(
+                max(Int(self.topk_lengths.unsafe_offset(Int(batch_idx))[]), 0),
+                stride,
+            )
         return stride
 
     @inline(.always)
@@ -872,7 +879,8 @@ struct SparseRowsMHAOperand[
                 Int(batch_idx) * Int(self.indices_stride)
             )
             debug_assert(
-                (n == 0 or row[n - 1] >= 0) and (n >= topk_len or row[n] < 0),
+                (n == 0 or row.unsafe_offset(n - 1)[] >= 0)
+                and (n >= topk_len or row.unsafe_offset(n)[] < 0),
                 (
                     "AMD sparse MLA decode: the closed-form valid length does"
                     " not match the row's -1 padding"
@@ -1060,7 +1068,7 @@ struct SparseRowsMHAOperand[
 
 struct KVCacheMHAOperand[
     cache_t: KVCacheT,
-](MHAOperand, TrivialRegisterPassable):
+](ImplicitlyCopyable, MHAOperand, RegisterPassable):
     """An `MHAOperand` backed by a `KVCacheT` argument to an MHA kernel.
 
     We can eventually remove this trait and just add it as a sub-trait in the
@@ -1508,7 +1516,7 @@ struct KVCacheMHAOperand[
 
 struct KVCacheScalesMHAOperand[
     cache_t: KVCacheT,
-](MHAOperand, TrivialRegisterPassable):
+](ImplicitlyCopyable, MHAOperand, RegisterPassable):
     """An MHAOperand that accesses the scales field of a KVCache.
 
     This is useful for MLA attention where k_s (per-token scales) are stored
@@ -1853,7 +1861,7 @@ struct TileTensorMHAOperand[
     ],
     buffer_engine: TensorEngine = DefaultEngine[element_width=1],
     scale_buffer_engine: TensorEngine = DefaultEngine[element_width=1],
-](MHAOperand, TrivialRegisterPassable):
+](ImplicitlyCopyable, MHAOperand, RegisterPassable):
     """An implementation for contiguous tensor arguments to MHA kernels.
 
     Parameters:
@@ -2318,7 +2326,7 @@ struct RaggedMHAOperand[
     scale_buffer_engine: TensorEngine,
     scale_dtype_: DType = dtype_,
     scale_layout: TensorLayout = RowMajorLayout[*Coord[Int64, Int64].Ts],
-](MHAOperand, TrivialRegisterPassable) where (
+](ImplicitlyCopyable, MHAOperand, RegisterPassable) where (
     buffer_engine.element_size == 1
     and scale_buffer_engine.element_size == 1
     and cache_row_offsets_engine.element_size == 1

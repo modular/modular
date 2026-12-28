@@ -15,16 +15,17 @@
 The framework packs the ragged text batch (``DecoderBatchProcessor``)
 and its vision cache selects each step's not-yet-encoded images; this
 processor packs the tower's inputs for those images: the processor's
-unpadded patch rows, plus four host-built tables the graph cannot
-derive in-graph — the bilinear reads of the learned position table,
-the per-tile ``cu_seqlens``, the largest tile's patch count, and the
-2x2 fold indices.
+unpadded patch rows, plus the host-built tables the graph cannot
+derive in-graph — each patch's weights over the learned position
+table, the per-tile ``cu_seqlens``, the largest tile's patch
+count, and the 2x2 fold indices.
 
 Everything the tower needs is a function of the per-tile grids the
 stock tokenizer forwards from the processor (``extra_model_args
 ["spatial_shapes"]``, see ``tokenizer.py``), so the tables are built
-here in numpy and are exact integers/floats, not a second
-implementation to drift.
+here in numpy and are exact integers/floats. The exported preprocessing
+graph shares this module's position weights and the 2x2 fold from
+``position_tables.py``.
 """
 
 from __future__ import annotations
@@ -42,26 +43,48 @@ from max.pipelines.lib.vision_encoder_cache import VisionEncodeResult
 from max.tensor.compilation import CompiledCallable
 
 from .model_config import Lfm2VlConfig
+from .position_tables import fold_blocks
 from .tokenizer import TILE_GRIDS_KEY
 
 
-def _bilinear_rows(
-    grid: int, source: int
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Torch-bilinear (`align_corners=False`) reads of a 1-D axis.
+def upsample_bilinear2d_aa_weights(target: int, source: int) -> np.ndarray:
+    """Torch's antialiased bilinear resize of one axis, as weights.
 
-    For each of `grid` outputs, the two source rows it reads and their
-    weights: torch samples at (t + 0.5) * S / T - 0.5, clamped into
-    [0, S - 1]. Plain bilinear — the antialiased downscale torch adds
-    when scaling BELOW the source grid is not replicated (see the
-    vision/tower.py TODO).
+    Returns the ``[target, source]`` matrix ``W`` with
+    ``F.interpolate(x, mode="bilinear", align_corners=False,
+    antialias=True)`` equal to ``W @ x`` along that axis. It follows
+    torch's ``_upsample_bilinear2d_aa``: a triangle filter whose support
+    widens to ``source / target`` when the axis shrinks, over a window
+    clamped to the source, normalized to sum to 1. When the axis grows
+    or keeps its size, the support is 1 and the weights equal plain
+    bilinear's, borders included.
     """
-    t = np.arange(grid, dtype=np.float64) + 0.5
-    s = np.clip(t * source / grid - 0.5, 0.0, source - 1)
-    i0 = np.floor(s).astype(np.int64)
-    i1 = np.minimum(i0 + 1, source - 1)
-    w1 = s - i0
-    return i0, i1, w1
+    scale = source / target
+    support = max(scale, 1.0)
+    invscale = 1.0 / scale if scale >= 1.0 else 1.0
+    center = scale * (np.arange(target, dtype=np.float64) + 0.5)
+    # Torch truncates toward zero; the lower bound is clamped to 0 after.
+    lo = np.maximum(np.trunc(center - support + 0.5), 0.0)
+    hi = np.minimum(np.trunc(center + support + 0.5), source)
+    j = np.arange(source, dtype=np.float64)[None, :]
+    inside = (j >= lo[:, None]) & (j < hi[:, None])
+    taps = np.maximum(0.0, 1.0 - np.abs((j - center[:, None] + 0.5) * invscale))
+    taps = np.where(inside, taps, 0.0)
+    return taps / taps.sum(axis=1, keepdims=True)
+
+
+def tile_position_weights(height: int, width: int, source: int) -> np.ndarray:
+    """Each patch's weights over the ``source x source`` position table.
+
+    Returns ``[height * width, source * source]`` for the tile's
+    row-major patches: the resize is separable, so patch (y, x) reads
+    table row ``a * source + b`` with weight ``wy[y, a] * wx[x, b]``.
+    """
+    wy = upsample_bilinear2d_aa_weights(height, source)
+    wx = upsample_bilinear2d_aa_weights(width, source)
+    return np.einsum("ya,xb->yxab", wy, wx).reshape(
+        height * width, source * source
+    )
 
 
 @dataclass
@@ -69,8 +92,7 @@ class Lfm2VlVisionRawInputs:
     """The tower's six buffers for one launch, its input tree's order."""
 
     pixel_values: Buffer
-    pos_idx: Buffer
-    pos_w: Buffer
+    pos_weights: Buffer
     tile_offsets: Buffer
     max_tile_len: Buffer
     block_gather: Buffer
@@ -121,8 +143,7 @@ class Lfm2VlBatchProcessor(DecoderBatchProcessor):
         # Unpadded patch rows, tile after tile (the tokenizer already
         # unpacked each request's canvas in processor tile order).
         pixels: list[np.ndarray] = []
-        pos_idx_rows: list[np.ndarray] = []
-        pos_w_rows: list[np.ndarray] = []
+        pos_rows: list[np.ndarray] = []
         tile_lengths: list[int] = []
         fold_rows: list[np.ndarray] = []
         base = 0
@@ -166,51 +187,8 @@ class Lfm2VlBatchProcessor(DecoderBatchProcessor):
                         f"{config.downsample_factor} fold would eat a "
                         "partial block"
                     )
-                if ph < source or pw < source:
-                    # Below the learned source x source position grid,
-                    # the reference downsamples that grid ANTIALIASED
-                    # (HF siglip2 upcasts to float32 for it); the plain
-                    # two-tap bilinear here would read different
-                    # positional embeddings. Refuse until the
-                    # antialiased resample is implemented.
-                    raise ValueError(
-                        f"a {ph}x{pw} patch grid is smaller than the "
-                        f"{source}x{source} learned position grid: the "
-                        "antialiased downscale the reference applies "
-                        "there is not implemented, so the tower would "
-                        "place patches against the wrong positional "
-                        "embeddings"
-                    )
-                ys0, ys1, wy = _bilinear_rows(ph, source)
-                xs0, xs1, wx = _bilinear_rows(pw, source)
-                i00 = ys0[:, None] * source + xs0[None, :]
-                i10 = ys1[:, None] * source + xs0[None, :]
-                i01 = ys0[:, None] * source + xs1[None, :]
-                i11 = ys1[:, None] * source + xs1[None, :]
-                pos_idx_rows.append(
-                    np.stack([i00, i10, i01, i11], axis=-1).reshape(ph * pw, 4)
-                )
-                w00 = (1 - wy)[:, None] * (1 - wx)[None, :]
-                w10 = wy[:, None] * (1 - wx)[None, :]
-                w01 = (1 - wy)[:, None] * wx[None, :]
-                w11 = wy[:, None] * wx[None, :]
-                pos_w_rows.append(
-                    np.stack([w00, w10, w01, w11], axis=-1).reshape(ph * pw, 4)
-                )
-                # The 2x2 fold: block (bh, bw) gathers its four patches
-                # in (jh, jw) order — top-left, top-right, bottom-left,
-                # bottom-right (see vision/projector.py).
-                index = np.arange(ph * pw).reshape(ph, pw)
-                blocks = np.stack(
-                    [
-                        index[0::2, 0::2].reshape(-1),
-                        index[0::2, 1::2].reshape(-1),
-                        index[1::2, 0::2].reshape(-1),
-                        index[1::2, 1::2].reshape(-1),
-                    ],
-                    axis=-1,
-                )
-                fold_rows.append(blocks + base)
+                pos_rows.append(tile_position_weights(ph, pw, source))
+                fold_rows.append(fold_blocks(ph, pw) + base)
                 tile_lengths.append(ph * pw)
                 base += ph * pw
 
@@ -221,8 +199,7 @@ class Lfm2VlBatchProcessor(DecoderBatchProcessor):
                 "unpick dropped or duplicated rows"
             )
         pixel_values = np.concatenate(pixels, axis=0)
-        pos_idx = np.concatenate(pos_idx_rows, axis=0).astype(np.uint32)
-        pos_w = np.concatenate(pos_w_rows, axis=0).astype(np.float32)
+        pos_weights = np.concatenate(pos_rows, axis=0).astype(np.float32)
         block_gather = (
             np.concatenate(fold_rows, axis=0).astype(np.uint32)
             if fold_rows
@@ -236,8 +213,7 @@ class Lfm2VlBatchProcessor(DecoderBatchProcessor):
         )
         return Lfm2VlVisionRawInputs(
             pixel_values=Buffer.from_numpy(pixel_values).to(device0),
-            pos_idx=Buffer.from_numpy(pos_idx).to(device0),
-            pos_w=Buffer.from_numpy(pos_w).to(device0),
+            pos_weights=Buffer.from_numpy(pos_weights).to(device0),
             tile_offsets=Buffer.from_numpy(tile_offsets).to(device0),
             # Stays on the HOST: the ragged kernel validates max_seq_len
             # as a CPU uint32 scalar (see max.nn.kernels).
@@ -267,8 +243,7 @@ class Lfm2VlBatchProcessor(DecoderBatchProcessor):
         # order.
         (device0_embeddings,) = self._vision_model.execute_raw(
             packed.pixel_values,
-            packed.pos_idx,
-            packed.pos_w,
+            packed.pos_weights,
             packed.tile_offsets,
             packed.max_tile_len,
             packed.block_gather,

@@ -27,7 +27,7 @@ def mocha_test(name, srcs, args = [], data = [], env = {}, **kwargs):
             "--node-option enable-source-maps",
             "--reporter",
             native.package_name() + "/src/reporter.js",
-            "--config=$(location //Mojo/test/mojo-lsp-server-node:.mocharc.json)",
+            "--config=$(rootpath //Mojo/test/mojo-lsp-server-node:.mocharc.json)",
             native.package_name() + "/src/**/*.spec.js",
         ] + args,
         data = data + srcs + [
@@ -45,5 +45,5 @@ def mocha_test(name, srcs, args = [], data = [], env = {}, **kwargs):
         },
         env_inherit = ["FORCE_COLOR"],
         toolchains = [":mojo_test_env"],
-        **kwargs
+        **kwargs,
     )

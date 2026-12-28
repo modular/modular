@@ -44,10 +44,11 @@ struct NVPTXTraits final : TargetTraits {
 
   // This is max only target
   bool isBaseTarget() const override { return false; }
-
-  /// Shared stateless instance for the backend/lowering `traits()`.
-  static const NVPTXTraits &get();
 };
+
+/// Returns the NVPTX traits. The NVPTX backend and lowering return it from
+/// `traits()`, and the NVPTX compiler plugin hands it to the host.
+const NVPTXTraits &getNVPTXTraits();
 
 } // namespace M::KGEN
 

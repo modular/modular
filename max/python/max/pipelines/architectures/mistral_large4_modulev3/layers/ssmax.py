@@ -122,17 +122,21 @@ class SSMaxScaling(Module[[Tensor, Tensor], Tensor]):
 
     def forward(self, query: Tensor, positions: Tensor) -> Tensor:
         """Scales ``query`` rows by their own positions' factor."""
-        return ssmax_scale(
-            query,
-            query_factor(positions, self.s, self.b, query.dtype),
-        )
+        return self.scale_by_log(query, log_positions(positions, query.dtype))
 
     def scale_by_log(self, query: Tensor, log_pos: Tensor) -> Tensor:
         """Scales ``query`` as :meth:`forward` does, from :func:`log_positions`.
 
         Without the log, the factor is cheap enough for the graph compiler to
-        compute inside the multiply's own launch.
+        compute inside the multiply's own launch -- which it does only when the
+        factor chain and the multiply share one rank, so the chain runs on
+        ``[rows, heads, 1]`` rather than on :func:`factor_from_log`'s
+        ``[rows, heads]``. Each step rounds to ``query.dtype`` as that function
+        does, so the result is bit-identical to it.
         """
-        return ssmax_scale(
-            query, factor_from_log(log_pos, self.s, self.b, query.dtype)
-        )
+        dtype = query.dtype
+        log3 = F.unsqueeze(F.unsqueeze(log_pos, axis=-1), axis=-1)
+        scale3 = F.unsqueeze(F.unsqueeze(self.s, axis=0), axis=-1)
+        bias3 = F.unsqueeze(F.unsqueeze(self.b, axis=0), axis=-1)
+        product = F.cast(log3 * scale3, dtype)
+        return query * F.cast(product + bias3, dtype)

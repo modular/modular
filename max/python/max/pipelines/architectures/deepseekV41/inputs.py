@@ -20,13 +20,13 @@ from dataclasses import dataclass, field
 from max import tree
 from max.driver import Buffer
 from max.pipelines.lib import ModelInputs
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 from .interface import V41Config
 
 
 def v41_config(
-    huggingface_config: Mapping[str, object] | PretrainedConfig,
+    huggingface_config: Mapping[str, object] | PreTrainedConfig,
     *,
     artifact_export: bool,
 ) -> V41Config:

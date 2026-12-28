@@ -33,7 +33,7 @@ def copied_by_memcpy() -> List[StaticString]:
     # heap buffer.
     var words: Array[StaticString, 4] = ["905", "906", "907", "908"]
     unsafe_uninit_copy_n[overlapping=False](
-        dest=out.unsafe_ptr(), src=words.unsafe_ptr(), count=4
+        dest=out.unsafe_ptr(), src=words.ptr(), count=4
     )
     return out^
 

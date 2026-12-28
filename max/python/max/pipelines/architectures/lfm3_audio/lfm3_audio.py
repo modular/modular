@@ -28,7 +28,8 @@ from max import functional as F
 from max.dtype import DType
 from max.nn import Embedding, Linear, Module, ModuleList, as_subgraph
 from max.nn.norm import LayerNorm, RMSNorm
-from max.pipelines.lib import ModuleV3Outputs
+from max.nn.outputs import TapSpec
+from max.pipelines.lib.output_tail import LogitRowsArg, TailOutputs
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
 from max.tensor import Tensor
 
@@ -319,20 +320,23 @@ class Lfm3AudioLanguage(Lfm3VlLanguage):
         mask = np.zeros(self.vocab_size, dtype=np.float32)
         mask[self.suppressed_token_ids] = -np.inf
         logits = super()._logits(h)
-        return logits + F.constant(mask, device=logits.device)
+        return logits + F.constant(mask, device=logits.device).cast(
+            logits.dtype
+        )
 
 
 class Lfm3SpeechLanguage(Lfm3AudioLanguage):
     """The audio language tower that also reads the frames it spoke.
 
-    Each speech frame is the sum of its codes' embeddings. Returns the hidden
-    states the depth decoder samples the next frame from.
+    Each speech frame is the sum of its codes' embeddings. Returns the taps
+    the depth decoder samples the next frame from.
     """
-
-    returns_hidden_states = True
 
     def __init__(self, config: Lfm3AudioConfig) -> None:
         super().__init__(config)
+        # The depth decoder samples each request's next frame from its last
+        # normed row, so the speech graph always returns that tap.
+        self.taps = (*self.taps, TapSpec((-1,), final_norm=True))
         speech = config.speech
         self.codebook_embedding = Embedding(
             speech.num_codebooks * speech.codebook_size, dim=config.hidden_size
@@ -345,16 +349,15 @@ class Lfm3SpeechLanguage(Lfm3AudioLanguage):
     def forward(
         self,
         tokens: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         *inputs: Tensor,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Runs the tower over the media and spoken frame inputs.
 
         Takes the frame codes and their placeholder indices after the media
         inputs.
         """
-        del return_n_logits
         media, media_indices, codes, frame_indices, *kv_inputs = inputs
         offsets = F.constant(self.codebook_offsets, device=codes.device)
         frames = F.sum(
@@ -369,4 +372,6 @@ class Lfm3SpeechLanguage(Lfm3AudioLanguage):
             ),
             frame_indices,
         )
-        return self.decode(embeds, input_row_offsets, tuple(kv_inputs))
+        return self.decode(
+            embeds, logit_rows, input_row_offsets, tuple(kv_inputs)
+        )

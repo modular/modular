@@ -24,7 +24,7 @@ module :class:`~max.graph.TensorValue` fields.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Generic
 
 from max import tree
@@ -33,12 +33,15 @@ from max.tensor import Tensor
 from typing_extensions import TypeVar
 
 from .interfaces.pipeline_model import ModuleV3Outputs
+from .output_tail import AllRows, LastRows, VerifyRows
 
 __all__ = [
     "BlockDiffusionInputs",
     "BlockDiffusionOutputs",
+    "BroadcastsVerifyRange",
     "DecoderInputs",
     "DecoderOutputs",
+    "RowDecoderInputs",
     "StageOutputs",
     "VisionInputs",
 ]
@@ -99,8 +102,21 @@ class DecoderInputs(Generic[TensorT, _SignalT]):
     copy inside the graph.
     """
 
-    return_n_logits: TensorT
-    """How many logits per sequence to return, a CPU tensor of shape ``[1]``.
+    return_n_logits: TensorT | None = None
+    """How many logits per sequence to return, a CPU tensor of shape ``[1]``,
+    for a graph that takes the count rather than the host's rows."""
+
+    logit_rows: TensorT | LastRows | VerifyRows | AllRows | None = None
+    """The rows of the batch's hidden states the head projects, a flat
+    rank-1 integer tensor (``int32``, or the offsets' dtype for derived
+    trailing rows) on the decoder's first device.
+
+    The host builds and uploads it each step, except for ``LAST`` rows, which
+    the graph builds from ``input_row_offsets`` and takes no input for. A
+    graph-API decoder that takes a count instead leaves it ``None``; a
+    ModuleV3 decoder reads :class:`RowDecoderInputs`, where it is always
+    set. Under data parallelism the graph takes no rows: each replica
+    derives its frame from its own offsets or hidden rows.
     """
 
     data_parallel_splits: TensorT | None = None
@@ -115,10 +131,11 @@ class DecoderInputs(Generic[TensorT, _SignalT]):
     """The allreduce signal buffers, one per device, of a graph-API decoder.
 
     A multi-device graph-API decoder takes them, and so does one that sets
-    ``always_signal_buffers``. A ModuleV3 decoder never sees them: its
-    compiled graph adds its own, where its ``input_layout`` names them.
-    Runtime inputs hold driver buffers; graph-API inputs hold buffer values
-    by default.
+    ``always_signal_buffers``, unless it sets ``supports_pure_collectives``
+    and ``MODULAR_MAX_ENABLE_PURE_DISTRIBUTED_OPS`` is ``1``. A ModuleV3
+    decoder never sees them: its compiled graph adds its own, where its
+    ``input_layout`` names them. Runtime inputs hold driver buffers;
+    graph-API inputs hold buffer values by default.
     """
 
     kv: Any
@@ -180,6 +197,38 @@ class DecoderInputs(Generic[TensorT, _SignalT]):
     tree in a :class:`StageOutputs`."""
 
 
+@tree.dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True)
+class RowDecoderInputs(DecoderInputs[TensorT, _SignalT]):
+    """The inputs of a ModuleV3 ``DECODER`` module's ``forward``.
+
+    The same fields as :class:`DecoderInputs`, with ``logit_rows`` always
+    set to a row tensor or a :class:`~max.pipelines.lib.output_tail.LastRows`,
+    :class:`~max.pipelines.lib.output_tail.VerifyRows` or
+    :class:`~max.pipelines.lib.output_tail.AllRows` marker that the decoder
+    or tail materialises from the graph's offsets, count or hidden rows, so
+    a decoder reads it without a ``None`` check. The exported graph's inputs
+    are the same as for :class:`DecoderInputs`.
+    """
+
+    # field() drops the parent's ``None`` default, which a bare annotation
+    # would inherit.
+    logit_rows: TensorT | LastRows | VerifyRows | AllRows = field()
+    """The rows of the batch's hidden states the head projects, or
+    :class:`~max.pipelines.lib.output_tail.LastRows` for each request's last
+    or :class:`~max.pipelines.lib.output_tail.VerifyRows` for a verify's, or
+    :class:`~max.pipelines.lib.output_tail.AllRows` for an ``ALL`` step."""
+
+
+class BroadcastsVerifyRange:
+    """Marks a decoder whose plain ``VERIFY`` broadcasts one range.
+
+    Such a decoder keeps the single range its gather built before the tail
+    owned the rows, which avoids a cross-device rebind of the shared
+    symbolic length.
+    """
+
+
 DecoderOutputs = ModuleV3Outputs
 """The outputs of a ``DECODER`` module's ``forward``.
 
@@ -192,7 +241,7 @@ class StageOutputs(Generic[TensorT]):
     """The outputs of a ``DECODER`` on a pipeline stage before the last.
 
     A decoder returns them when it also returns the captures of its
-    ``SELECTED_LAYERS``. The captures are never a graph output.
+    layer taps. The captures are never a graph output.
     """
 
     handoff: tree.Tree[TensorT]

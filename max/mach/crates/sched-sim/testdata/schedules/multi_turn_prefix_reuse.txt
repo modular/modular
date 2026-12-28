@@ -1,0 +1,51 @@
+# multi_turn_prefix_reuse
+# gemma-4-31B-it dp1: one session of 3 turns, each its predecessor's prompt plus 1,000 tokens
+
+## (defaults)
+
+   step    t_ms  dur_ms  kind        pf/dec  in_tok hit_tok out_tok queued  run done
+      1     0.0   149.9  prefill        1/0    3000       0       1      0    1    0
+   2-63   149.9    11.8  decode x62     0/1       1       0       1      0    1    0
+     64   879.7    11.8  decode         0/1       1       0       1      0    1    1
+     65  1391.5    60.5  prefill        1/0    1056    2944       1      0    1    0
+ 66-127  1452.0    11.8  decode x62     0/1       1       0       1      0    1    0
+    128  2182.6    11.8  decode         0/1       1       0       1      0    1    1
+    129  2694.4    60.3  prefill        1/0    1032    3968       1      0    1    0
+130-191  2754.7    11.8  decode x62     0/1       1       0       1      0    1    0
+    192  3486.2    11.8  decode         0/1       1       0       1      0    1    1
+
+## --no-enable-prefix-caching
+
+   step    t_ms  dur_ms  kind        pf/dec  in_tok hit_tok out_tok queued  run done
+      1     0.0   149.9  prefill        1/0    3000       0       1      0    1    0
+   2-63   149.9    11.8  decode x62     0/1       1       0       1      0    1    0
+     64   879.7    11.8  decode         0/1       1       0       1      0    1    1
+     65  1391.5   199.0  prefill        1/0    4000       0       1      0    1    0
+ 66-127  1590.5    11.8  decode x62     0/1       1       0       1      0    1    0
+    128  2321.1    11.8  decode         0/1       1       0       1      0    1    1
+    129  2832.9   249.1  prefill        1/0    5000       0       1      0    1    0
+130-191  3082.0    11.8  decode x62     0/1       1       0       1      0    1    0
+    192  3813.5    11.8  decode         0/1       1       0       1      0    1    1
+
+## totals
+
+steps pf_steps  in_tok hit_tok out_tok  queue_mean queue_max  ttft_mean ttft_max  tpot_mean  e2e_mean e2e_max  end_ms  flags
+  192        3    5277    6912     192           0         0       90.2      150       11.8       833     892    3500  (defaults)
+  192        3   12189       0     192           0         0        199      249       11.8       942     992    3830  --no-enable-prefix-caching
+
+step: the step's number, or a range of consecutive steps that ran the same rows (xN in kind).
+t_ms: when the (first) step started. dur_ms: how long it ran (the mean over a folded range).
+kind: prefill, decode, or mixed (prompt and decode rows in one step). pf/dec: prompt rows /
+decode rows. in_tok: tokens computed, the prompt tokens and one a decode row. hit_tok: prompt
+tokens the prefix cache held for requests scheduled for the first time. out_tok: output tokens
+delivered. queued: requests waiting for their first step. run: requests running. done: requests
+finished.
+bs/replica, in_toks/replica, stall_ms/replica (DP only): each replica's rows, in_tok, and time
+stalled, idle on the slowest replica to end the step, replica 0 first.
+totals: pf_steps are steps with prompt tokens; queue (arrival to first step), ttft, tpot and e2e
+(arrival to last token) in ms over the requests; end_ms is when the last step finished. pf_stall_ms, dec_stall_ms (DP only):
+replica stalls summed over steps with prompt tokens and over decode-only steps; pf_stall%,
+dec_stall%: those over the same steps' replica time (step time times replicas). A `!` line
+reports KV preemptions. peer copies: the batches of prefix pages copied from a peer replica, one
+per destination device a step, the MiB they moved, and the mean time from a batch's submit to
+its completion.

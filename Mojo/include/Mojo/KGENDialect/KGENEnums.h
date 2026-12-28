@@ -31,10 +31,18 @@ namespace M::KGEN {
 // ArgConvention
 //===----------------------------------------------------------------------===//
 
+static inline bool isDeinitArgument(ArgConvention conv) {
+  return conv == ArgConvention::DeinitMem || conv == ArgConvention::DeinitReg;
+}
+
+static inline bool isOwnedRegisterArgument(ArgConvention conv) {
+  return conv == ArgConvention::OwnedReg || conv == ArgConvention::DeinitReg;
+}
+
 /// Determine whether an argument with the given input convention expects to
 /// have a pointer or reference type.
 static inline bool hasAddress(ArgConvention conv) {
-  return conv != ArgConvention::OwnedReg && conv != ArgConvention::ImmReg;
+  return !isOwnedRegisterArgument(conv) && conv != ArgConvention::ImmReg;
 }
 
 /// Determine whether an argument with the given input convention expects to
@@ -44,6 +52,7 @@ static inline bool hasImplicitOrigin(ArgConvention conv) {
   case ArgConvention::Ref:
   case ArgConvention::MutRef:
   case ArgConvention::OwnedReg:
+  case ArgConvention::DeinitReg:
   case ArgConvention::ImmReg:
     return false;
   case ArgConvention::OwnedMem:

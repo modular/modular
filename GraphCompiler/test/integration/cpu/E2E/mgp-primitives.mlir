@@ -3,12 +3,12 @@
 
 // CHECK-LABEL: --- Running 'debug_print'
 // CHECK-NEXT: [label] This is a debug string
-mgp.model @debug_print devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @debug_print devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
   %ch2 = mgp.runtime.create %ch0, %ctx[0]
-  mef.output %ch2, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
+  mef.output %ch2, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
   %ch1 = mgp.debug.print %ch0, %ctx, "This is a debug string", "label"
   mef.output %ch1 : !mef.chain
 }
@@ -16,12 +16,12 @@ mgp.model @debug_print devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.op
 // CHECK-LABEL: --- Running 'debug_tensor_print'
 // CHECK-NEXT: test = tensor<2x2xui8> [255, 254, 253, 252]
 // CHECK-NEXT: sliced = tensor<1xsi16> [-771]
-mgp.model @debug_tensor_print devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @debug_tensor_print devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
   %ch2 = mgp.runtime.create %ch0, %ctx[0]
-  mef.output %ch2, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-} execute(%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain) {
+  mef.output %ch2, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+} execute(%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain) {
   %one = index.constant 1
   %two = index.constant 2
   %buffer = mgp.buffer.constant dense_resource<resource> : !M.aligned_bytes<4, align 128>
@@ -35,12 +35,12 @@ mgp.model @debug_tensor_print devices [#M.device_ref<"cpu", 0>] init (%weights: 
 
 // CHECK-LABEL: --- Running 'tensor_spec_get_dim'
 // CHECK: 'tensor_spec_get_dim' returned tensor<1x8xui8> [8, 0, 0, 0, 0, 0, 0, 0]
-mgp.model @tensor_spec_get_dim devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @tensor_spec_get_dim devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
   %ch2 = mgp.runtime.create %ch0, %ctx[0]
-  mef.output %ch2, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-} execute(%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain, !mgp.tensor<1x?xui8>) {
+  mef.output %ch2, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+} execute(%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain, !mgp.tensor<1x?xui8>) {
   %size = index.constant 8
   %buf = mgp.buffer.alloc %ch0, %size, %cpu : !mgp.buffer, !mgp.device_context<<"cpu", 0>>
   %tensor_spec = mgp.tensor_spec.create %size : !mgp.tensor_spec<1x?xui8>
@@ -52,12 +52,12 @@ mgp.model @tensor_spec_get_dim devices [#M.device_ref<"cpu", 0>] init (%weights:
 
 // CHECK-LABEL: --- Running 'cache'
 // CHECK-NEXT: tensor<4xui8> [255, 254, 253, 252]
-mgp.model @cache devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @cache devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 3
   %ch2 = mgp.runtime.create %ch0, %ctx[1]
-  mef.output %ch2, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-} execute(%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain, !mgp.tensor<4xui8>) {
+  mef.output %ch2, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+} execute(%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain, !mgp.tensor<4xui8>) {
   %buf0 = mgp.buffer.constant dense_resource<resource> : !M.aligned_bytes<4, align 128>
   %ch1 = mgp.buffer.cache %ch0, %ctx[2], %buf0 : (!mef.chain, !mgp.context, !mgp.buffer) -> !mef.chain
   %idx = index.constant 2
@@ -69,12 +69,12 @@ mgp.model @cache devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"
 
 // CHECK-LABEL: --- Running 'remove_cache'
 // CHECK-NEXT: tensor<6xui8> [1, 2, 3, 4, 5, 6]
-mgp.model @remove_cache devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @remove_cache devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 3
   %ch2 = mgp.runtime.create %ch0, %ctx[1]
-  mef.output %ch2, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-} execute(%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain, !mgp.tensor<6xui8>) {
+  mef.output %ch2, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+} execute(%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain, !mgp.tensor<6xui8>) {
   %buf0 = mgp.buffer.constant dense_resource<resource> : !M.aligned_bytes<4, align 128>
   %buf1 = mgp.buffer.constant #M.dense_array<1, 2, 3, 4, 5, 6> : !M.array<6xui8>
   %idx = index.constant 2
@@ -87,12 +87,12 @@ mgp.model @remove_cache devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.o
 
 // CHECK-LABEL: --- Running 'buffer_get_size'
 // CHECK-NEXT: tensor<1xsi64> [4]
-mgp.model @buffer_get_size devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @buffer_get_size devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 2
   %ch2 = mgp.runtime.create %ch0, %ctx[1]
-  mef.output %ch2, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-} execute(%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain, !mgp.tensor<1xsi64>) {
+  mef.output %ch2, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+} execute(%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain, !mgp.tensor<1xsi64>) {
   %size = index.constant 8
   %buf0 = mgp.buffer.constant dense_resource<resource> : !M.aligned_bytes<4, align 128>
   %buf_size = mgp.buffer.get_size %ch0, %buf0 : !mgp.buffer
@@ -105,12 +105,12 @@ mgp.model @buffer_get_size devices [#M.device_ref<"cpu", 0>] init (%weights: !mg
 
 // CHECK-LABEL: --- Running 'to_tensor_from_tensor':
 // CHECK-NEXT: 'to_tensor_from_tensor' returned tensor<1xsi32> [-50462977]
-mgp.model @to_tensor_from_tensor {argument_device_indices = [0 : ui32], result_device_indices = [0 : ui32]} devices [#M.device_ref<"cpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @to_tensor_from_tensor {argument_device_indices = [0 : ui32], result_device_indices = [0 : ui32]} devices [#M.device_ref<"cpu", 0>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"cpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 1
   %2 = mgp.runtime.create %0, %1[0]
-  mef.output %2, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain, !mgp.tensor<1xsi32>) {
+  mef.output %2, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain, !mgp.tensor<1xsi32>) {
   %buffer = mgp.buffer.constant dense_resource<resource> : !M.aligned_bytes<4, align 128>
   %sliceLen = index.constant 4
   %idx0 = index.constant 0
@@ -128,12 +128,12 @@ mgp.model @to_tensor_from_tensor {argument_device_indices = [0 : ui32], result_d
 
 // CHECK-LABEL: --- Running 'buffer_to_bool':
 // CHECK-NEXT: 'buffer_to_bool' returned 1, 0, 1
-mgp.model @buffer_to_bool devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @buffer_to_bool devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 2
   %ch2 = mgp.runtime.create %ch0, %ctx[1]
-  mef.output %ch2, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-} execute(%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain, i1, i1, i1) {
+  mef.output %ch2, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+} execute(%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain, i1, i1, i1) {
   %buf1 = mgp.buffer.constant #M.dense_array<1> : !M.array<1xui8>
   %buf2 = mgp.buffer.constant #M.dense_array<0> : !M.array<1xui8>
   %buf3 = mgp.buffer.constant #M.dense_array<2> : !M.array<1xui8>
@@ -145,12 +145,12 @@ mgp.model @buffer_to_bool devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp
 
 // CHECK-LABEL: --- Running 'buffer_concat'
 // CHECK-NEXT: tensor<10xui8> [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-mgp.model @buffer_concat devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @buffer_concat devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 2
   %ch2 = mgp.runtime.create %ch0, %ctx[1]
-  mef.output %ch2, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-} execute(%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain, !mgp.tensor<10xui8>) {
+  mef.output %ch2, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+} execute(%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain, !mgp.tensor<10xui8>) {
   %buf0 = mgp.buffer.constant #M.dense_array<1, 2, 3, 4> : !M.array<4xui8>
   %buf1 = mgp.buffer.constant #M.dense_array<5, 6, 7, 8, 9, 10> : !M.array<6xui8>
   %size = index.constant 10
@@ -161,12 +161,12 @@ mgp.model @buffer_concat devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.
   mef.output %ch0, %tensor  : !mef.chain, !mgp.tensor<10xui8>
 }
 
-mgp.model @tensor_create_extract devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @tensor_create_extract devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 2
   %ch2 = mgp.runtime.create %ch0, %ctx[1]
-  mef.output %ch2, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-} execute(%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain, !mgp.tensor<1x?xui8>) {
+  mef.output %ch2, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+} execute(%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain, !mgp.tensor<1x?xui8>) {
   %size = index.constant 4
   %const0 = mgp.buffer.constant dense_resource<resource> : !M.aligned_bytes<4, align 128>
   %spec0 = mgp.tensor_spec.create %size : !mgp.tensor_spec<1x?xui8>

@@ -29,6 +29,7 @@ complex indexing that implicitly performs the im2col transformation.
 from max.gpu import block_idx, thread_idx, block_dim, grid_dim
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
+from std.memory import unsafe_stack_allocation
 
 from conv_utils import idx_x, idx_y, conv_cpu, init_data, verify_results
 from std.math import ceildiv
@@ -43,9 +44,9 @@ def conv_layer_mm_kernel(
     W_dev: Int32,
     K_dev: Int32,
     N_batch_dev: Int32,
-    F: ImmPointer[Float32, ImmUntrackedOrigin],
-    X: ImmPointer[Float32, ImmUntrackedOrigin],
-    Y: MutPointer[Float32, MutUntrackedOrigin],
+    F: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    X: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    Y: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     """Tiled matrix multiplication kernel for convolution.
 
@@ -76,16 +77,16 @@ def conv_layer_mm_kernel(
 
     # Allocate shared memory for tiles
     # Fds[TILE_WIDTH][TILE_WIDTH] + Bds[TILE_WIDTH][TILE_WIDTH]
-    @__address_space(.shared)
-    var Fds_storage = Array[Float32, TILE_WIDTH * TILE_WIDTH](
-        uninitialized=True
-    )
-    var Fds = Fds_storage.unsafe_ptr()
-    @__address_space(.shared)
-    var Bds_storage = Array[Float32, TILE_WIDTH * TILE_WIDTH](
-        uninitialized=True
-    )
-    var Bds = Bds_storage.unsafe_ptr()
+    var Fds = unsafe_stack_allocation[
+        TILE_WIDTH * TILE_WIDTH,
+        Float32,
+        address_space=.shared,
+    ]()
+    var Bds = unsafe_stack_allocation[
+        TILE_WIDTH * TILE_WIDTH,
+        Float32,
+        address_space=.shared,
+    ]()
 
     var bx = block_idx.x
     var by = block_idx.y
@@ -115,9 +116,11 @@ def conv_layer_mm_kernel(
         var f_col = ph * TILE_WIDTH + tx
         if Row < M and f_col < width_A:
             # F[Row, f_col] = F[Row * width_A + f_col]
-            Fds[ty * TILE_WIDTH + tx] = F[Row * width_A + f_col]
+            Fds.unsafe_offset(ty * TILE_WIDTH + tx)[] = F.unsafe_offset(
+                Row * width_A + f_col
+            )[]
         else:
-            Fds[ty * TILE_WIDTH + tx] = 0.0
+            Fds.unsafe_offset(ty * TILE_WIDTH + tx)[] = 0.0
 
         # Load B tile (from X) into shared memory
         # B is (C*K*K, H_out*W_out)
@@ -146,15 +149,18 @@ def conv_layer_mm_kernel(
             var h_out, w_out = divmod(v, W_out)
 
             var x_idx = idx_x(bz, c, h_out + p, w_out + q, N_batch, C, H, W)
-            Bds[ty * TILE_WIDTH + tx] = X[x_idx]
+            Bds.unsafe_offset(ty * TILE_WIDTH + tx)[] = X.unsafe_offset(x_idx)[]
         else:
-            Bds[ty * TILE_WIDTH + tx] = 0.0
+            Bds.unsafe_offset(ty * TILE_WIDTH + tx)[] = 0.0
 
         barrier()
 
         # Compute dot product for this tile
         for k in range(TILE_WIDTH):
-            Pvalue += Fds[ty * TILE_WIDTH + k] * Bds[k * TILE_WIDTH + tx]
+            Pvalue += (
+                Fds.unsafe_offset(ty * TILE_WIDTH + k)[]
+                * Bds.unsafe_offset(k * TILE_WIDTH + tx)[]
+            )
 
         barrier()
 
@@ -162,7 +168,7 @@ def conv_layer_mm_kernel(
     if Row < M and Col < H_out * W_out:
         var h_out, w_out = divmod(Col, W_out)
         var y_idx = idx_y(bz, Row, h_out, w_out, N_batch, M, H_out, W_out)
-        Y[y_idx] = Pvalue
+        Y.unsafe_offset(y_idx)[] = Pvalue
 
 
 def main() raises:

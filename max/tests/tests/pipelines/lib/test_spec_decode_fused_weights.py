@@ -23,7 +23,7 @@ from max.driver import CPU, Buffer
 from max.dtype import DType
 from max.graph.weights import WeightData
 from max.nn import Module, module_dataclass
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.lib.pipeline_variants import spec_decode_pipeline_model
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _Modules,
@@ -73,7 +73,7 @@ def test_fused_weights_compile_in_their_parameters_dtypes(
         target_config=MagicMock(),
         draft=_bfloat16_module(),
         draft_config=MagicMock(),
-        hidden_states=ReturnHiddenStates.LAST,
+        tap=TapSpec((-1,), rows=LogitRows.LAST),
         weights={
             "target.weight": _float32("target.weight"),
             "draft.weight": _float32("draft.weight"),
@@ -98,12 +98,21 @@ def test_fused_weights_compile_in_their_parameters_dtypes(
         _SpecDecodeModule, "driver_call", lambda self: MagicMock()
     )
     monkeypatch.setattr(_SpecDecodeModule, "compile", compile)
+    pairing = MagicMock()
+    monkeypatch.setattr(
+        spec_decode_pipeline_model._Pairing,
+        "from_pipeline_config",
+        lambda config: pairing,
+    )
+    monkeypatch.setattr(
+        spec_decode_pipeline_model,
+        "_takes_signal_buffers",
+        lambda *args: False,
+    )
     model = object.__new__(cls)
     model.pipeline_config = MagicMock()
     model.device_refs = []
     model.max_batch_size = 1
-    model.__dict__["pairing"] = MagicMock()
-    model.__dict__["takes_signal_buffers"] = False
 
     with pytest.raises(_Stop):
         model.load_model(MagicMock())

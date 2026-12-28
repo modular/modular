@@ -30,11 +30,10 @@ def return_logits_sampler(session: InferenceSession) -> Model:
     The test is skipped anyway per MXSERV-41.
     """
     device_ref = DeviceRef.from_device(session.devices[0])
-    sampling_config = SamplingConfig(
-        in_dtype=DType.float32,
-        out_dtype=DType.float32,
+    sampling_config = SamplingConfig()
+    graph = token_sampler(
+        sampling_config, device=device_ref, logits_dtype=DType.float32
     )
-    graph = token_sampler(sampling_config, device=device_ref)
     return session.load(graph)
 
 

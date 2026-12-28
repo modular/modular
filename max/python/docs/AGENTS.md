@@ -16,6 +16,12 @@ Output: `bazel-bin/max/python/docs/python-api-docs_output/`
 `conf.py.in` is a Bazel-processed template (`modular_versioned_expand_template`)
 that becomes `conf.py` at build time.
 
+CLI reference pages render their option lists from Python with `.. click::`. A
+command's published options come from its `pipeline_config_options(command=...)`
+profile in `max/_entrypoints/cli/config.py`. Mark a shared option hidden there
+to keep it out of a command's help and docs. Don't filter options in the
+Sphinx configuration.
+
 ## Markdown output (sphinx-markdown-builder)
 
 Sphinx outputs **Markdown** (not HTML) so the pages can be consumed by
@@ -145,7 +151,7 @@ directive with it.
 1. Create `{module}.rst` with `.. automodule::` and `.. autosummary::` sections
    (copy an existing file like `nn.rst` as a starting point).
 2. Add the filename (without `.rst`) to the toctree in `index.rst`.
-3. Add a sidebar entry in `max/docs/site/sidebars.json` with
+3. Add a sidebar entry in `max/docs/site/docs/sidebars.json` with
    `"__AUTOGEN:max.module.name__"` as the items stub.
 4. Run `./bazelw build //max/python/docs:python-api-docs` and verify.
 
@@ -159,7 +165,7 @@ Read these when you need to understand or modify the doc build:
 - `max/docs/site/scripts/post-process-docs.py` -- Runs after Sphinx generates
   markdown. Demotes headings, removes empty sections, populates
   `__AUTOGEN:prefix__` stubs in `sidebars.json` with generated page paths.
-- `max/docs/site/sidebars.json` -- Docusaurus sidebar definition. Each
+- `max/docs/site/docs/sidebars.json` -- Docusaurus sidebar definition. Each
   module's `items` array uses an `__AUTOGEN` stub that `post-process-docs.py`
   fills in.
 - `_templates/autosummary/` -- Jinja2 templates for autosummary stub pages

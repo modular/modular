@@ -40,7 +40,7 @@ def copy_into_array():
     var tile = make_tile[2]()
     # CHECK-NOT: kgen.rebind %tile
     # CHECK: lit.memcpy %tile, %{{.*}} : <:meta<!lit.struct<#Tile {{.*}}sugar_preserved({{.*}} -> <!lit.struct<#Tile <:!Int {:scalar<index> 4}>>
-    var tiles: Array[type_of(tile), 1] = [tile]
+    var tiles = Array[type_of(tile), 1](tile, __list_literal__=None)
     _ = tiles^
 
 
@@ -49,5 +49,5 @@ def copy_into_array_generic[n: Int]():
     var tile = make_tile[n]()
     # CHECK-NOT: kgen.rebind %tile
     # CHECK: lit.memcpy %tile, %{{.*}} : {{.*}}sugar_preserved({{.*}} -> <!lit.struct<#Tile
-    var tiles: Array[type_of(tile), 1] = [tile]
+    var tiles = Array[type_of(tile), 1](tile, __list_literal__=None)
     _ = tiles^

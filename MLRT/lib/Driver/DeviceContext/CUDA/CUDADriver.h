@@ -502,6 +502,38 @@ using CUmemcpyAttributes = struct CUmemcpyAttributes_st {
   unsigned int flags;
 };
 
+using CUgreenCtx = struct CUgreenCtx_st *;
+using CUdevResourceDesc = struct CUdevResourceDesc_st *;
+
+enum class CUdevResourceType : int {
+  CU_DEV_RESOURCE_TYPE_INVALID = 0,
+  CU_DEV_RESOURCE_TYPE_SM = 1,
+};
+
+/// Required by cuGreenCtxCreate.
+inline constexpr unsigned int CU_GREEN_CTX_DEFAULT_STREAM = 0x1;
+
+struct CUdevSmResource {
+  unsigned int smCount;
+  unsigned int minSmPartitionSize;
+  unsigned int smCoscheduledAlignment;
+  unsigned int flags;
+};
+
+/// Mirrors cuda.h's CUdevResource (RESOURCE_ABI_VERSION 1): the driver writes
+/// the whole struct.
+struct CUdevResource {
+  CUdevResourceType type;
+  unsigned char internalPadding[92];
+  union {
+    CUdevSmResource sm;
+    unsigned char oversize[40];
+  };
+  CUdevResource *nextResource;
+};
+static_assert(sizeof(CUdevResource) == 144,
+              "CUdevResource must match the driver ABI");
+
 /// Check if CUDA API logging is enabled at runtime via MLRT_CUDA_DEBUG env var.
 inline bool isCUDADebugLoggingEnabled() {
   static const bool enabled =
@@ -563,6 +595,13 @@ public:
   /// device graphs can carry programmatic edges.
   bool hasCuGraphAddDependenciesV2() const {
     return cuGraphAddDependencies_v2_ != nullptr;
+  }
+
+  /// Returns true when every green-context entry point loaded.
+  bool hasGreenContexts() const {
+    return cuDeviceGetDevResource_ && cuDevSmResourceSplitByCount_ &&
+           cuDevResourceGenerateDesc_ && cuGreenCtxCreate_ &&
+           cuGreenCtxDestroy_ && cuCtxFromGreenCtx_ && cuGreenCtxStreamCreate_;
   }
 
   // CUDADriver object lifetime is tied to a static unique_ptr.

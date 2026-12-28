@@ -53,21 +53,26 @@ def _row_start[N: Int, K: Int](m: Int) -> Int:
     return -1
 
 
-def assert_band[N: Int, K: Int, m_start: Int, m_end: Int]() raises:
-    """`[m_start, m_end)` takes the row starting at `m_start`; the M on
-    either side of it takes no row."""
-    for m in [m_start, m_end - 1]:
-        assert_equal(
-            _row_start[N, K](m), m_start, String(N, "x", K, " M=", m, ": row")
-        )
-    for m in [m_start - 1, m_end]:
+def assert_rows[N: Int, K: Int](edges: List[Int]) raises:
+    """Each `[edges[i], edges[i + 1])` takes the row starting at `edges[i]`;
+    the M on either side of the run takes no row."""
+    for i in range(len(edges) - 1):
+        for m in [edges[i], edges[i + 1] - 1]:
+            assert_equal(
+                _row_start[N, K](m),
+                edges[i],
+                String(N, "x", K, " M=", m, ": row"),
+            )
+    for m in [edges[0] - 1, edges[len(edges) - 1]]:
         assert_equal(
             _row_start[N, K](m), -1, String(N, "x", K, " M=", m, ": no row")
         )
 
 
 def _fill_kernel(
-    ptr: MutPointer[BFloat16, MutUntrackedOrigin], n: Int64, stream: UInt32
+    ptr: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
+    n: Int64,
+    stream: UInt32,
 ):
     var i = global_idx.x
     while i < Int(n):
@@ -75,7 +80,7 @@ def _fill_kernel(
         x ^= x >> 16
         x *= 0x7FEB352D
         x ^= x >> 15
-        ptr[unsafe_offset=i] = (
+        ptr.unsafe_offset(i)[] = (
             Float32(Int32(x >> 8) - Int32(1 << 23)) / Float32(1 << 23)
         ).cast[DType.bfloat16]()
         i += grid_dim.x * block_dim.x
@@ -88,14 +93,14 @@ def _check[N: Int, K: Int](ctx: DeviceContext, m: Int) raises:
     var c_ref = ctx.enqueue_create_buffer[DType.bfloat16](m * N)
     var c_got = ctx.enqueue_create_buffer[DType.bfloat16](m * N)
     ctx.enqueue_function[_fill_kernel](
-        a_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        a_buf.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         Int64(m * K),
         UInt32(1),
         grid_dim=512,
         block_dim=256,
     )
     ctx.enqueue_function[_fill_kernel](
-        w_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        w_buf.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         Int64(N * K),
         UInt32(2),
         grid_dim=512,
@@ -138,14 +143,14 @@ def _check_gate[sigmoid: Bool](ctx: DeviceContext, m: Int) raises:
     var o_ref = ctx.enqueue_create_buffer[DType.float32](m * N)
     var o_got = ctx.enqueue_create_buffer[DType.float32](m * N)
     ctx.enqueue_function[_fill_kernel](
-        a_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        a_buf.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         Int64(m * K),
         UInt32(3),
         grid_dim=512,
         block_dim=256,
     )
     ctx.enqueue_function[_fill_kernel](
-        w_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        w_buf.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         Int64(N * K),
         UInt32(4),
         grid_dim=512,
@@ -211,14 +216,14 @@ def _check_gate[sigmoid: Bool](ctx: DeviceContext, m: Int) raises:
 
 
 def main() raises:
-    assert_band[24896, 4096, 49, 81]()
-    assert_band[20480, 1536, 48, 129]()
-    assert_band[19360, 4096, 32, 72]()
-    assert_band[8192, 128, 79, 89]()
+    assert_rows[24896, 4096]([49, 81, 97, 113, 129, 145])
+    assert_rows[20480, 1536]([48, 129])
+    assert_rows[19360, 4096]([32, 72])
+    assert_rows[8192, 128]([79, 89])
     with DeviceContext() as ctx:
-        # Each band's edges, the heuristic's M on either side, and one
-        # ragged M inside.
-        for m in [48, 49, 67, 80, 81]:
+        # Each band's edges or first M, a ragged M, and the heuristic's M on
+        # either side of each run.
+        for m in [48, 49, 67, 80, 81, 97, 113, 129, 144, 145]:
             _check[24896, 4096](ctx, m)
         for m in [47, 48, 85, 128, 129]:
             _check[20480, 1536](ctx, m)

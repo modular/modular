@@ -34,7 +34,7 @@ const M::KGEN::TargetBackend *M_KGEN_getTargetBackend() {
 }
 
 const M::KGEN::TargetTraits *M_KGEN_getTargetTraits() {
-  return &M::KGEN::NVPTXTraits::get();
+  return &M::KGEN::getNVPTXTraits();
 }
 
 const M::KGEN::TargetLowering *M_KGEN_getTargetLowering() {

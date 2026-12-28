@@ -43,9 +43,9 @@ comptime mat = row_major[N, N]()
 def matmul[
     unrolled: Bool
 ](
-    a: ImmTileTensor[dtype, type_of(mat), ImmUntrackedOrigin],
-    b: ImmTileTensor[dtype, type_of(mat), ImmUntrackedOrigin],
-    c: MutTileTensor[dtype, type_of(mat), MutUntrackedOrigin],
+    a: ImmTileTensor[dtype, type_of(mat), ImmUnsafeUntrackedOrigin],
+    b: ImmTileTensor[dtype, type_of(mat), ImmUnsafeUntrackedOrigin],
+    c: MutTileTensor[dtype, type_of(mat), MutUnsafeUntrackedOrigin],
 ):
     var row0 = (block_idx.y * BLOCK + thread_idx.y) * TM
     var col0 = (block_idx.x * BLOCK + thread_idx.x) * TN

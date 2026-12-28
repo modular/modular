@@ -18,9 +18,8 @@ from max import functional as F
 from max.driver import CPU, Device
 from max.dtype import DType
 from max.nn.common_layers.rotary_embedding import RotaryEmbedding
+from max.nn.rope_scaling import ProportionalScalingParams
 from max.tensor import Tensor
-
-from ..rope_scaling import ProportionalScalingParams
 
 
 class ProportionalRotaryEmbedding(RotaryEmbedding):

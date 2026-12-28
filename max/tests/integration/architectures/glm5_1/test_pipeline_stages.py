@@ -59,6 +59,20 @@ def _glm_5_3() -> Any:
 
 def _cached_layers(stage: PipelineStage | None) -> tuple[int, int]:
     """Returns the MLA and indexer layer counts a stage's caches hold."""
+    mla, indexer = _stage_caches(stage)
+    return mla.num_layers, indexer.num_layers
+
+
+def _held_layers(stage: PipelineStage | None) -> tuple[int | None, int | None]:
+    """Returns the MLA and indexer layers a stage records it holds."""
+    mla, indexer = _stage_caches(stage)
+    return mla.held_layers, indexer.held_layers
+
+
+def _stage_caches(
+    stage: PipelineStage | None,
+) -> tuple[KVCacheParams, KVCacheParams]:
+    """Returns a stage's MLA and indexer cache params."""
     pipeline_config: Any = SimpleNamespace(
         model=SimpleNamespace(
             data_parallel_degree=1,
@@ -78,7 +92,7 @@ def _cached_layers(stage: PipelineStage | None) -> tuple[int, int]:
     mla, indexer = params.children["mla"], params.children["indexer"]
     assert isinstance(mla, KVCacheParams)
     assert isinstance(indexer, KVCacheParams)
-    return mla.num_layers, indexer.num_layers
+    return mla, indexer
 
 
 def test_pp8_splits_the_layers_evenly() -> None:
@@ -105,6 +119,35 @@ def test_a_stage_that_starts_mid_group_counts_that_group() -> None:
     slot past its two full layers' slots, the proportion every stage keeps."""
     assert _cached_layers(PipelineStage(2, 8, range(20, 30))) == (12, 3)
     assert _cached_layers(PipelineStage(7, 8, range(69, 78))) == (12, 3)
+
+
+def test_a_padded_stage_records_the_layers_it_holds() -> None:
+    """A hand-off to a whole decoder counts a stage's layers, not its spare
+    slots: the first stage holds 10 layers in its 16 latent slots, and a
+    stage that starts mid-group holds 2 full layers in its 3 indexer slots.
+    A cache whose every slot holds a layer records nothing."""
+    assert _held_layers(PipelineStage(0, 8, range(10))) == (10, None)
+    assert _held_layers(PipelineStage(1, 8, range(10, 22))) == (None, None)
+    assert _held_layers(PipelineStage(2, 8, range(20, 30))) == (10, 2)
+    assert _held_layers(PipelineStage(7, 8, range(69, 78))) == (9, 2)
+    assert _held_layers(PipelineStage(0, 1, range(78))) == (None, None)
+    assert _held_layers(None) == (None, None)
+
+
+def test_a_partitions_held_layers_add_up_to_the_whole_decoder() -> None:
+    """Over the stages of a partition, the layers each stage holds (its slots
+    where it records none) sum to the whole decoder's 78 MLA and 21 indexer
+    layers, whatever spare slots the stages pad with."""
+    spec = Glm5_1Config.construct_partition_spec(_glm_5_3())
+    for counts in (split_layers(spec, 8), [10, 8, 12, 8, 12, 8, 12, 8]):
+        start, latent, index = 0, 0, 0
+        for i, n in enumerate(counts):
+            stage = PipelineStage(i, len(counts), range(start, start + n))
+            mla, indexer = _stage_caches(stage)
+            latent += mla.held_layers or mla.num_layers
+            index += indexer.held_layers or indexer.num_layers
+            start += n
+        assert (latent, index) == (78, 21), counts
 
 
 def test_a_stage_numbers_its_indexer_slots_from_its_first_layer() -> None:

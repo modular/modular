@@ -50,10 +50,12 @@ from ..model_config import position_capacity
 from .csa2 import (
     INDEX_WIDTH,
     MAX_COMPRESSED,
-    PREFILL_ROWS,
+    PREFILL_COMPRESSED_ROWS,
     ROPE_Q_HEADS,
     WINDOW_ENTRIES,
     WindowStore,
+    call_workspace_rows,
+    compressed_slots_bound,
     csa2_attention,
     csa2_attention_mxfp8,
     leaf_slots,
@@ -95,42 +97,6 @@ __all__ = [
 _DECODE_MAX_QUERY_TOKENS = 8
 
 
-def prefill_rows_bound(
-    tokens: TensorValue,
-    batch: TensorValue,
-    longest: TensorValue,
-    cached: TensorValue,
-    ratio: int | None,
-) -> TensorValue:
-    """Returns the most distinct slots a forward's CSA2 lists can name.
-
-    ``T + 128 * B`` window slots (each request's tokens and the 127 before
-    them), plus each request's compressed slots: at most 512 a token and
-    every group of its context. The longest request's ``L`` tokens name at
-    most ``min(512 * L, G)`` of them and the other ``T - L`` tokens at most
-    ``min(512 * (T - L), (B - 1) * G)``, with ``G`` the groups of the
-    longest context.
-
-    Args:
-        tokens: Host int64 scalar ``T``, the forward's query tokens.
-        batch: Host int64 scalar ``B``, its requests.
-        longest: Host int64 scalar ``L``, the most query tokens a request
-            brings.
-        cached: Host int64 scalar, the most tokens a request has cached.
-        ratio: The layer's compression ratio, ``None`` without a
-            compressed cache.
-    """
-    named = tokens + batch * WINDOW_ENTRIES
-    if ratio is None:
-        return named
-    groups = ops.floor_div(longest + cached + (ratio - 1), ratio)
-    return (
-        named
-        + ops.min(longest * MAX_COMPRESSED, groups)
-        + ops.min((tokens - longest) * MAX_COMPRESSED, (batch - 1) * groups)
-    )
-
-
 # The CSA2 graph ops, bridged into the experimental-tensor world: the
 # ``F.functional`` machinery converts each tensor argument to the graph
 # value its parameter's hint names (``BufferValue`` for the cache blocks)
@@ -142,12 +108,15 @@ def _use_prefill(
     cached: TensorValue,
     ratio: int | None,
 ) -> TensorValue:
-    named = prefill_rows_bound(tokens, batch, longest, cached, ratio)
-    return ops.logical_and(
-        longest
-        > ops.constant(_DECODE_MAX_QUERY_TOKENS, DType.int64, DeviceRef.CPU()),
-        named <= ops.constant(PREFILL_ROWS, DType.int64, DeviceRef.CPU()),
-    )
+    def host(value: int) -> TensorValue:
+        return ops.constant(value, DType.int64, DeviceRef.CPU())
+
+    long_prompt = longest > host(_DECODE_MAX_QUERY_TOKENS)
+    if ratio is None:
+        return long_prompt
+    # The workspace holds at most PREFILL_COMPRESSED_ROWS compressed slots.
+    named = compressed_slots_bound(tokens, batch, longest, cached, ratio)
+    return ops.logical_and(long_prompt, named <= host(PREFILL_COMPRESSED_ROWS))
 
 
 _use_prefill_op = F.functional(_use_prefill)
@@ -657,28 +626,38 @@ class Attention(Module[..., Tensor]):
         total: int | Dim,
         batch: int | Dim,
     ) -> Tensor:
-        """Prefill needs a long prompt and bounded rows; one graph reads this flag at runtime."""
+        """Returns whether this step takes the prefill attention.
+
+        It needs a long prompt whose slots fit the workspace; one graph reads
+        the flag at runtime.
+        """
         tokens = F.reshape(F.shape_to_tensor([total]), [])
         batch_t = F.reshape(F.shape_to_tensor([batch]), [])
         longest = F.cast(F.reshape(swa.max_prompt_length, []), DType.int64)
         cached = F.cast(F.reshape(swa.max_cache_length, []), DType.int64)
-        # A window-only layer (ratio 0) gets a placeholder compressed
-        # leaf from ``layer_plan`` but selects nothing: its bound is
-        # the window-only one, so the ratio must arrive as ``None`` --
-        # ``prefill_rows_bound`` divides by the ratio, and 0 is not a
-        # valid divisor.
-        ratio = (
-            None
-            if comp is None or self.compress_ratio == 0
-            else self.compress_ratio
-        )
         return _use_prefill_op(
-            tokens,
-            batch_t,
-            longest,
-            cached,
-            ratio,
+            tokens, batch_t, longest, cached, self._layer_ratio(comp)
         )
+
+    def _workspace_rows(
+        self, comp: PagedCacheValues | None, total: int | Dim, batch: int | Dim
+    ) -> Dim:
+        """Returns the rows of the op's prefill workspace for this call."""
+        return call_workspace_rows(
+            total, batch, self._layer_ratio(comp) is not None
+        )
+
+    def _layer_ratio(self, comp: PagedCacheValues | None) -> int | None:
+        """Returns the ratio the flag's bound divides by, or ``None``.
+
+        ``None`` marks a layer that selects no compressed slots.
+        A window-only layer (ratio 0) gets a placeholder compressed leaf from
+        ``layer_plan`` but selects nothing: its workspace and flag are the
+        window-only ones, and 0 is not a valid divisor for the bound.
+        """
+        if comp is None or self.compress_ratio == 0:
+            return None
+        return self.compress_ratio
 
     def _index_list(
         self,
@@ -855,6 +834,7 @@ class Attention(Module[..., Tensor]):
         kv_comp = None if comp is None else comp.kv_blocks
         comp_stride = None if comp is None else comp.page_stride
         prefill = self._use_prefill(swa, comp, total, rows.batch)
+        ws_rows = self._workspace_rows(comp, total, rows.batch)
         if self._attends_to_mxfp8(q):
             # The attention kernel writes ``wo_a``'s input itself: rotated
             # back and quantized, the bytes the separate rope-quantize
@@ -871,7 +851,7 @@ class Attention(Module[..., Tensor]):
                 comp_stride=comp_stride,
                 compressed_rows=self.index_topk,
                 prefill=prefill,
-                max_distinct_rows=PREFILL_ROWS,
+                max_distinct_rows=ws_rows,
                 rope_q=self.ropes_query_in_attention(q),
                 window_offset=window_offset,
             )
@@ -894,7 +874,7 @@ class Attention(Module[..., Tensor]):
             comp_stride=comp_stride,
             compressed_rows=self.index_topk,
             prefill=prefill,
-            max_distinct_rows=PREFILL_ROWS,
+            max_distinct_rows=ws_rows,
             window_offset=window_offset,
         )
         # The rule-less ``F.functional`` wrapper leaves the attention's

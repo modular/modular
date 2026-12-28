@@ -28,6 +28,12 @@ from .value_types import (
     expect,
 )
 
+TABLES_FILE_NAME = "tokenizer/tables.blob"
+"""Where an artifact stores the fast tokenizer's compiled tables."""
+
+DESCRIPTOR_FILE_NAME = "tokenizer/family.json"
+"""Where an artifact stores the descriptor of a registered tokenizer family."""
+
 
 @dataclass(frozen=True)
 class Tokenizer:
@@ -45,6 +51,14 @@ class Tokenizer:
         sampleable_vocab_size: How many token ids the tokenizer defines, at
             most ``vocab_size``; the rows past it are padding.
         eos_token_ids: The token ids that end generation.
+        tables: The fast tokenizer's tables compiled from the checkpoint's
+            tokenizer files, or ``None`` for a family with none, such as
+            Universal, or a build without the fast tokenizer.
+        descriptor: The descriptor of the tokenizer family, as JSON, when
+            the family is registered at run time rather than built in, so a
+            reader serves it without the package that registered it.
+        reasoning_token_ids: The token ids that open and close a reasoning
+            span, or ``None`` for a tokenizer that names none.
     """
 
     family: str | None
@@ -54,16 +68,21 @@ class Tokenizer:
     vocab_size: int
     sampleable_vocab_size: int
     eos_token_ids: tuple[int, ...]
+    tables: bytes | Path | None = None
+    descriptor: str | Path | None = None
+    reasoning_token_ids: tuple[int, int] | None = None
 
     def __serialize__(self) -> Mapping[str, ArtifactType]:
-        """Returns the ids, the file references and the templates."""
-        return {
+        """Returns the ids, the file references, the templates and the tables."""
+        serialized: dict[str, ArtifactType] = {
             "family": self.family,
             "flavor": self.flavor,
             "files": dict(self.files),
             "chat_templates": {
                 name: ArtifactFile(
-                    f"tokenizer/chat_templates/{name}.jinja", template
+                    f"tokenizer/chat_templates/{name}.jinja",
+                    template,
+                    license="checkpoint",
                 )
                 for name, template in self.chat_templates.items()
             },
@@ -71,6 +90,15 @@ class Tokenizer:
             "sampleable_vocab_size": self.sampleable_vocab_size,
             "eos_token_ids": list(self.eos_token_ids),
         }
+        if self.tables is not None:
+            serialized["tables"] = ArtifactFile(TABLES_FILE_NAME, self.tables)
+        if self.descriptor is not None:
+            serialized["descriptor"] = ArtifactFile(
+                DESCRIPTOR_FILE_NAME, self.descriptor
+            )
+        if self.reasoning_token_ids is not None:
+            serialized["reasoning_token_ids"] = list(self.reasoning_token_ids)
+        return serialized
 
     @classmethod
     def __deserialize__(cls, value: Mapping[str, ArtifactType]) -> Self:
@@ -99,7 +127,25 @@ class Tokenizer:
                 "eos_token_ids",
                 lambda v: tuple(expect(i, int) for i in expect(v, list)),
             ),
+            tables=(
+                expect(expect(value["tables"], ArtifactFile).content, Path)
+                if "tables" in value
+                else None
+            ),
+            descriptor=(
+                expect(expect(value["descriptor"], ArtifactFile).content, Path)
+                if "descriptor" in value
+                else None
+            ),
+            reasoning_token_ids=None
+            if "reasoning_token_ids" not in value
+            else decode_field(value, "reasoning_token_ids", _read_pair),
         )
+
+
+def _read_pair(value: ArtifactType) -> tuple[int, int]:
+    start, end = (expect(i, int) for i in expect(value, list))
+    return start, end
 
 
 def _read_files(value: ArtifactType) -> dict[str, Path]:

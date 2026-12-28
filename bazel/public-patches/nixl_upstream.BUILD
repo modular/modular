@@ -32,7 +32,7 @@ genrule(
           "__odr_asan_gen__Z*N4absl*; };' > $@",
 )
 
-_PLUGIN_LINKOPTS = ["-Wl,--version-script,$(location :absl_local.lds)"]
+_PLUGIN_LINKOPTS = ["-Wl,--version-script,$(execpath :absl_local.lds)"]
 
 # Upstream NIXL is Linux-only (uses SOCK_NONBLOCK, dlopen, etc.). Apply the
 # constraint at the package level so every target inherits it.

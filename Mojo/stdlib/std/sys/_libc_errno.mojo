@@ -15,7 +15,7 @@ from std.ffi import CStringSpan, c_char, c_int, external_call
 from std.sys.info import CompilationTarget, platform_map
 
 
-def _errno_ptr(out result: Pointer[c_int, MutUntrackedOrigin]):
+def _errno_ptr(out result: Pointer[c_int, MutUnsafeUntrackedOrigin]):
     comptime if CompilationTarget.is_linux():
         result = external_call["__errno_location", type_of(result)]()
     elif CompilationTarget.is_macos():
@@ -87,11 +87,6 @@ struct ErrNo(Equatable, TrivialRegisterPassable, Writable):
 
     comptime success = Self(0)
     """Success."""
-
-    @doc_hidden
-    @deprecated(use=success)
-    comptime SUCCESS = Self.success
-    """Alias for `success`."""
 
     # fmt: off
     comptime EPERM          = Self(1)
@@ -424,7 +419,7 @@ struct ErrNo(Equatable, TrivialRegisterPassable, Writable):
         comptime if CompilationTarget.is_macos():
             assert self != ErrNo.success, "macos can't stringify ErrNo.success"
         var ptr = external_call[
-            "strerror", Pointer[c_char, ImmUntrackedOrigin]
+            "strerror", Pointer[c_char, ImmUnsafeUntrackedOrigin]
         ](self.value)
         CStringSpan(unsafe_from_ptr=ptr).write_to(writer)
 

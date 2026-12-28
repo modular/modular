@@ -60,7 +60,7 @@ from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import MLAKVCacheParams, MultiKVCacheParams
 from max.nn.legacy.graph_groups import BatchContext, DecoderGraphInputs
 from max.nn.legacy.quant_config import QuantConfig
-from max.nn.legacy.transformer import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.quant_config import DISABLE_FUSED_SWIGLU_NVFP4_ENV
 from max.pipelines.architectures.mistral_large4_modulev3 import (
     config as ml4_config,
@@ -78,7 +78,6 @@ from max.pipelines.architectures.mistral_large4_modulev3.layers.sparse_mla impor
 )
 from max.pipelines.architectures.mistral_large4_modulev3.mistral_large4 import (
     _log_row_invariance_off,
-    concat_taps,
 )
 from max.pipelines.architectures.mistral_large4_modulev3.model_config import (
     ML4_DSPARK_VERIFY_ROWS,
@@ -92,6 +91,7 @@ from max.pipelines.lib.module_registration import (
     _DecoderGraph,
     decoder_input_types,
 )
+from max.pipelines.lib.output_tail import TapRecorder, concat_taps
 from max.pipelines.lib.registration_runtime import (
     batch_context_length_types,
     ep_input_tree,
@@ -325,7 +325,9 @@ def _build(
     )
     config.target_layer_ids = list(taps)
     if taps:
-        config.return_hidden_states = ReturnHiddenStates.SELECTED_LAYERS
+        config.taps = (
+            TapSpec(layers=tuple(taps), rows=LogitRows.ALL, per_device=True),
+        )
     n_devices = len(devices)
     mesh = DeviceMesh(
         tuple(Accelerator(i) for i in range(n_devices)), (n_devices,), ("tp",)
@@ -351,6 +353,7 @@ def _build(
             if config.ep_config is None
             else ep_input_tree(config, config.ep_config)
         ),
+        logit_rows=True,
         input_layout=MistralLarge4Decoder.input_layout,
     )
     return decoder, inputs
@@ -360,7 +363,7 @@ def _trace(decoder: MistralLarge4Decoder, inputs: DecoderGraphInputs) -> str:
     """Stages the registered decoder graph as the framework does."""
     graph = _DecoderGraph(
         decoder,
-        return_hidden_states=decoder.model.language_model.return_hidden_states,
+        taps=decoder.model.language_model.taps,
         ep_mesh=decoder.model.config.mesh,
     )
     return str(graph.trace(inputs))
@@ -473,6 +476,28 @@ def test_decode_launches_take_the_verify_kernels(
     found = graph.count('"mo.matmul.row_invariant"')
     assert found == per_rank * DEVICES, (
         f"{found} row-invariant matmuls; expected {per_rank} per rank"
+    )
+
+
+@pytest.mark.parametrize("arm", ["base", "spec"])
+def test_the_combined_sparse_op_applies_ssmax_itself(
+    staged_combined_graphs: dict[str, str], arm: str
+) -> None:
+    """Each combined sparse MLA op takes the SSMax operands and the query
+    unscaled, so no layer multiplies the query by the factor in its own
+    launch."""
+    graph = staged_combined_graphs[arm]
+    sparse = [
+        line
+        for line in graph.splitlines()
+        if '"attention.mla.graph.prefill.decode.paged.sparse"' in line
+    ]
+    assert sparse, "no combined sparse MLA op in the graph"
+    unfolded = [
+        line.strip() for line in sparse if "has_ssmax = true" not in line
+    ]
+    assert not unfolded, (
+        "sparse MLA ops that leave SSMax outside:\n" + "\n".join(unfolded)
     )
 
 
@@ -770,7 +795,7 @@ def test_the_router_moves_the_activation_cast_into_its_gemv(
         ("decode", staged_decode_graph),
         ("DSpark", staged_tap_graph),
     ):
-        routers = graph.count('"moe.single.group.router"')
+        routers = graph.count('"moe.single.group.router.softmax"')
         assert routers, f"the {name} graph stages no router"
         fused = graph.count('"moe.router.gate.mixed.gemv"')
         assert fused == routers, (
@@ -828,21 +853,22 @@ def test_a_target_without_that_gemv_keeps_the_cast(
     assert '"moe.router.gate.mixed.gemv"' not in graph
     assert '"mo.mixed.gemv.epilogue"' not in graph
     assert _FP32_ACTIVATION_CAST.search(graph)
-    assert '"moe.single.group.router"' in graph
+    assert '"moe.single.group.router.softmax"' in graph
 
 
 def test_the_indexer_takes_the_fused_epilogues(
     staged_decode_graph: str, staged_tap_graph: str
 ) -> None:
-    """Each indexer quantizes its query and stores its key in one launch each.
+    """Each indexer quantizes its query and stores its key in one launch.
 
-    The query's SSMax, rope and FP8 quantize are one op, and the key's whole
-    tail -- the LayerNorm, the rope, the FP8 quantize and both cache stores --
-    is another. The separate key-scale store and the FP8 quantize of the old
-    chain are gone from both arms, and so are the key's own LayerNorm and rope
-    launches; the key's columns come out of the merged projection in place, so
-    no copy of them is staged either. Each rank runs every indexer, so each op
-    appears once per indexer owner and rank.
+    The query's SSMax, rope and FP8 quantize and the key's whole tail -- the
+    LayerNorm, the rope, the FP8 quantize and both cache stores -- are one op,
+    and the separate query and key ops it replaced are gone. The separate
+    key-scale store and the FP8 quantize of the old chain are gone from both
+    arms, and so are the key's own LayerNorm and rope launches; the key's
+    columns come out of the merged projection in place, so no copy of them is
+    staged either. Each rank runs every indexer, so each op appears once per
+    indexer owner and rank.
     """
     owners = len(
         MistralLarge4NormalizedConfig.from_params_json(
@@ -853,14 +879,18 @@ def test_the_indexer_takes_the_fused_epilogues(
         ("decode", staged_decode_graph),
         ("DSpark", staged_tap_graph),
     ):
+        fused = '"indexer.qk.ssmax_rope_quantize_store.fp8.paged.ragged"'
+        found = graph.count(fused)
+        assert found == owners * DEVICES, (
+            f"the {name} graph stages {found} {fused}; expected {owners} per"
+            " rank"
+        )
         for op in (
             '"indexer.q.ssmax_rope_quantize.fp8"',
             '"indexer.k.quantize_store.fp8.paged.ragged"',
         ):
-            found = graph.count(op)
-            assert found == owners * DEVICES, (
-                f"the {name} graph stages {found} {op}; expected {owners} per"
-                " rank"
+            assert op not in graph, (
+                f"the {name} graph still stages the separate {op}"
             )
         # Only the old chain quantized with E8M0 scales; every projection's
         # activation quantize keeps float32 scales.
@@ -1195,29 +1225,27 @@ def test_the_tap_arm_emits_the_concatenated_taps(
 
 
 class _TapConcat(Module[..., Tensor]):
-    """Traces one tap concat, so its column order is read off the graph."""
-
-    def __init__(self, order: tuple[int, ...]) -> None:
-        """Records the declared order to concatenate in."""
-        super().__init__()
-        self.order = order
+    """Traces one tap's concat, so its column order is read off the graph."""
 
     def forward(self, first: Tensor, second: Tensor) -> Tensor:
-        """Concatenates the two taps in the declared order."""
-        # Keyed in the opposite order on purpose: the columns follow ``order``,
-        # not the mapping's insertion order.
-        return concat_taps({3: second, 1: first}, self.order)
+        """Joins layer 1's and layer 3's captures as the tap declares."""
+        recorder = TapRecorder((TapSpec((1, 3), rows=LogitRows.ALL),))
+        # Recorded in the opposite order on purpose: the columns follow the
+        # declared layers, not the order the layers ran in.
+        recorder(3, second)
+        recorder(1, first)
+        return concat_taps(recorder.captures(first))
 
 
 def test_the_taps_are_concatenated_in_the_declared_order() -> None:
-    """Tap ``1``'s columns come before tap ``3``'s, as the checkpoint names them.
+    """Layer 1's columns come before layer 3's, as the tap declares them.
 
     The drafter's projection columns are order-dependent, so this reads the
     staged concat's operand order rather than trusting the list literal.
     """
     cpu = DeviceRef.CPU()
     with F.lazy():
-        module = _TapConcat((1, 3))
+        module = _TapConcat()
     graph = str(
         module.trace(
             TensorType(DType.bfloat16, ["rows", 8], device=cpu),
@@ -1226,9 +1254,8 @@ def test_the_taps_are_concatenated_in_the_declared_order() -> None:
     )
     concat = [line.strip() for line in graph.splitlines() if "concat" in line]
     assert len(concat) == 1, graph
-    # The operands are the op's parenthesized list; the trace names the first
-    # input ``%arg0`` and the second ``%arg1``, so the declared order is the one
-    # that lists ``%arg0`` first.
+    # The trace names the first input ``%arg0`` and the second ``%arg1``, so
+    # the declared order is the one that lists ``%arg0`` first.
     operands = re.search(r"concat\(([^)]*)\)", concat[0])
     assert operands is not None, concat[0]
     first, second = [

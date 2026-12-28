@@ -341,7 +341,7 @@ def tile_middle_unswitch_boundaries[
     tile_size: Int,
     size: Int,
 ](work_fn: Some[Static1DTileUnitFuncWithFlags],):
-    """Tile 1d iteration space with boundary conditions at both ends.
+    """Tiles 1d iteration space with boundary conditions at both ends.
 
     This generator is primarily for convolution with static shapes. `work_fn`'s
     flags hints the function to handle padding at the boundary. The size is the

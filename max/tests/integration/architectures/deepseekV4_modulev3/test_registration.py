@@ -56,18 +56,19 @@ from max.pipelines.lib import (
     KVCacheConfig,
     MAXModelConfig,
     ModelManifest,
-    ModuleV3Outputs,
     PipelineConfig,
     WeightTransform,
 )
+from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
 from max.pipelines.lib.module_registration import decoder_input_types
-from max.pipelines.lib.role_contracts import DecoderInputs
+from max.pipelines.lib.output_tail import LogitRowsArg, TailOutputs
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import Tensor
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
-def _hf_config() -> PretrainedConfig:
-    return PretrainedConfig(
+def _hf_config() -> PreTrainedConfig:
+    return PreTrainedConfig(
         vocab_size=128,
         hidden_size=64,
         num_hidden_layers=2,
@@ -186,17 +187,17 @@ def test_the_registered_decoder_keeps_the_modulev3_graph_name() -> None:
 
 def test_forward_rebuilds_the_positional_call_from_decoder_inputs() -> None:
     """The role tree reaches the trunk's positional call unchanged."""
-    calls: list[tuple[Tensor, ...]] = []
+    calls: list[tuple[LogitRowsArg, ...]] = []
 
     class Trunk(DeepseekV4):
         def forward(
             self,
             tokens: Tensor,
-            return_n_logits: Tensor,
+            logit_rows: LogitRowsArg,
             input_row_offsets: Tensor,
             *rest: Tensor,
-        ) -> ModuleV3Outputs:
-            calls.append((tokens, return_n_logits, input_row_offsets, *rest))
+        ) -> TailOutputs:
+            calls.append((tokens, logit_rows, input_row_offsets, *rest))
             return NonCallableMock()
 
     class Decoder(RegisteredDeepseekV4Decoder, Trunk):
@@ -205,9 +206,9 @@ def test_forward_rebuilds_the_positional_call_from_decoder_inputs() -> None:
     swa = TensorType(DType.bfloat16, ["total_seq_len"], DeviceRef.GPU(0))
     state = TensorType(DType.bfloat16, ["batch_size"], DeviceRef.GPU(0))
     kv = OrderedDict([("swa", [swa]), ("state", [state])])
-    inputs = DecoderInputs[Tensor, BufferValue](
+    inputs = RowDecoderInputs[Tensor, BufferValue](
         tokens=Tensor.zeros([1], dtype=DType.int64),
-        return_n_logits=Tensor.zeros([1], dtype=DType.int64),
+        logit_rows=Tensor.zeros([2], dtype=DType.int32),
         input_row_offsets=Tensor.zeros([1], dtype=DType.uint32),
         kv=kv,
     )
@@ -217,7 +218,7 @@ def test_forward_rebuilds_the_positional_call_from_decoder_inputs() -> None:
     assert calls == [
         (
             inputs.tokens,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
             swa,
             state,
@@ -231,16 +232,17 @@ def test_the_decoder_records_a_named_input_tree() -> None:
     types = decoder_input_types(
         _kv_params(devices),
         devices[0],
+        logit_rows=True,
         input_layout=RegisteredDeepseekV4Decoder.input_layout,
     )
     assert list(types) == [
         "tokens",
-        "return_n_logits",
+        "logit_rows",
         "input_row_offsets",
         "kv",
     ]
     assert isinstance(types["tokens"], TensorType)
-    assert isinstance(types["return_n_logits"], TensorType)
+    assert isinstance(types["logit_rows"], TensorType)
     assert isinstance(types["input_row_offsets"], TensorType)
     # Seven cache groups: the window, three zones and three state caches.
     assert len(types["kv"]) == 7
@@ -283,7 +285,7 @@ def test_the_arch_serves_the_artifact_through_the_weight_rules() -> None:
     # The rules rename the decoder's checkpoint scale sibling and drop
     # the draft stage's tensors.
     transform = WeightTransform(
-        arch.weight_rules(PretrainedConfig(quantization_config={}))
+        arch.weight_rules(PreTrainedConfig(quantization_config={}))
     )
     adapted = transform.apply_data(
         {
@@ -321,7 +323,7 @@ def test_finalize_completes_the_config_from_the_state_dict() -> None:
         "norm.weight": _weight("norm.weight", DType.float32),
         "embed.weight": _weight("embed.weight", DType.bfloat16),
     }
-    finalized = config.finalize(_hf_config(), state_dict, NonCallableMock())
+    finalized = config.finalize(_hf_config(), state_dict, ModelOutputConfig())
     assert finalized.norm_dtype == DType.float32
     assert finalized.quant_config is not None
     assert finalized.dtype == DType.bfloat16

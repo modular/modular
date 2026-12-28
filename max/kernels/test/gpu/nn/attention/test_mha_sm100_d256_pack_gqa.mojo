@@ -116,7 +116,9 @@ def execute_pack_gqa_test[
     var q_bf16_host = q_bf16.host_tensor().unsafe_ptr()
     randn(q_fp8_host, total_length * num_q_heads * head_dim)
     for i in range(total_length * num_q_heads * head_dim):
-        q_bf16_host[i] = q_fp8_host[i].cast[bf16_dtype]()
+        q_bf16_host.unsafe_offset(i)[] = q_fp8_host.unsafe_offset(i)[].cast[
+            bf16_dtype
+        ]()
     q_fp8.to_device()
     q_bf16.to_device()
 
@@ -157,7 +159,9 @@ def execute_pack_gqa_test[
     )
     randn(kv_fp8_host, kv_pool)
     for i in range(kv_pool):
-        kv_bf16_host[i] = kv_fp8_host[i].cast[bf16_dtype]()
+        kv_bf16_host.unsafe_offset(i)[] = kv_fp8_host.unsafe_offset(i)[].cast[
+            bf16_dtype
+        ]()
     kv_fp8.to_device()
     kv_bf16.to_device()
     paged_lut.to_device()

@@ -22,7 +22,7 @@ from max.tensor.compilation import CompiledCallable
 from typing_extensions import Self
 
 from .codec import prefix_files
-from .value_types import ArtifactError, ArtifactType
+from .value_types import ArtifactError, ArtifactFile, ArtifactType
 
 
 @dataclass(frozen=True)
@@ -79,12 +79,19 @@ class PipelineModules:
             for role, compiled in self.roles.items()
         }
         for role, graphs in self.stage_graphs.items():
-            serialized[role] = [
-                None
-                if graph is None
-                else prefix_files(graph.__serialize__(), f"{role}/stage-{i}")
-                for i, graph in enumerate(graphs)
-            ]
+            stages: list[ArtifactType] = []
+            # The first stage holding each MEF, by the writer that writes it.
+            homes: dict[object, int] = {}
+            for i, graph in enumerate(graphs):
+                if graph is None:
+                    stages.append(None)
+                    continue
+                entry = graph.__serialize__()
+                mef = entry["mef"]
+                assert isinstance(mef, ArtifactFile)
+                home = homes.setdefault(mef.content, i)
+                stages.append(prefix_files(entry, f"{role}/stage-{home}"))
+            serialized[role] = stages
         return dict(sorted(serialized.items()))
 
     @classmethod

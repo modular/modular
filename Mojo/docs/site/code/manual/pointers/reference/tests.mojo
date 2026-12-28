@@ -108,7 +108,7 @@ struct LinkedList[T: ImplicitlyCopyable & Writable & Deinitable]:
         Node.print_list(self._head)
 
     def __deinit__(deinit self):
-        """Clean up the list by freeing all nodes.
+        """Cleans up the list by freeing all nodes.
 
         See Also:
             "Choose the form of the Destructor!"

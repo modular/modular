@@ -29,6 +29,7 @@
 // across repeated alloc/free cycles.
 
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "MLRT/lib/Driver/DeviceContext/DeviceContextInternal.h"
 #include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "TestUtils.h"
 
@@ -67,7 +68,7 @@ protected:
 TEST_F(GPUMemoryManagerFallthroughTest,
        DISABLED_FallthroughAllocReusesSameAddress) {
   ASSIGN_NO_ERR(DeviceContextRef, ctx, createTestDeviceContext());
-  MemoryManagerFreeList &freeList = ctx->freeList();
+  MemoryManagerFreeList &freeList = DeviceContextInternal::freeList(*ctx);
 
   // 8MB exceeds the 4MB maxCacheSize configured in BUILD, triggering the
   // fallthrough allocation path.
@@ -124,9 +125,11 @@ TEST_F(GPUMemoryManagerFallthroughTest,
 
   // Warmup all contexts.
   for (auto &ctx : contexts) {
-    ASSIGN_NO_ERR(void *, ptr, ctx->freeList().allocate(allocSize, mode));
+    ASSIGN_NO_ERR(
+        void *, ptr,
+        DeviceContextInternal::freeList(*ctx).allocate(allocSize, mode));
     EXPECT_NE(ptr, nullptr);
-    EXPECT_NO_ERR(ctx->freeList().free(ptr));
+    EXPECT_NO_ERR(DeviceContextInternal::freeList(*ctx).free(ptr));
     EXPECT_NO_ERR(ctx->synchronize());
   }
 
@@ -136,10 +139,11 @@ TEST_F(GPUMemoryManagerFallthroughTest,
   for (int cycle = 0; cycle < numCyclesPerContext; ++cycle) {
     for (int c = 0; c < numContexts; ++c) {
       ASSIGN_NO_ERR(void *, ptr,
-                    contexts[c]->freeList().allocate(allocSize, mode));
+                    DeviceContextInternal::freeList(*contexts[c])
+                        .allocate(allocSize, mode));
       EXPECT_NE(ptr, nullptr);
       perContextPointers[c].insert(ptr);
-      EXPECT_NO_ERR(contexts[c]->freeList().free(ptr));
+      EXPECT_NO_ERR(DeviceContextInternal::freeList(*contexts[c]).free(ptr));
     }
   }
 
@@ -160,7 +164,7 @@ TEST_F(GPUMemoryManagerFallthroughTest,
 // bytes to the measured peak, so each one is counted until a reset.
 TEST_F(GPUMemoryManagerFallthroughTest, FallthroughIsCountedUntilAReset) {
   ASSIGN_NO_ERR(DeviceContextRef, ctx, createTestDeviceContext());
-  MemoryManagerFreeList &freeList = ctx->freeList();
+  MemoryManagerFreeList &freeList = DeviceContextInternal::freeList(*ctx);
   // 8MB exceeds the 4MB maxCacheSize configured in BUILD.
   const size_t allocSize = 8 * 1024 * 1024;
 

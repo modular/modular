@@ -308,7 +308,7 @@ def test_transpose_b_n1_value_fns[
         cols.store(idx, SIMD[.int32, 1](Int32(idx[1])))
 
     var null_c_ptr: Optional[
-        MutPointer[Scalar[out_type], MutUntrackedOrigin]
+        MutPointer[Scalar[out_type], MutUnsafeUntrackedOrigin]
     ] = None
     var c_shape_only = TileTensor(
         null_c_ptr._unsafe_nullable(), row_major(m, Idx[N])

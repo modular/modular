@@ -96,8 +96,11 @@ LogicalResult BitcastOp::verify() {
     return success();
 
   TargetInfoAttr target = lookupTargetInfo(*this);
-  ssize_t inputDTypeWidth = inputDType->getWidthInBits(target);
-  ssize_t outputDTypeWidth = outputDType->getWidthInBits(target);
+  // A bool value is 1 bit, but KGENDType gives the 8 bits it takes in memory.
+  ssize_t inputDTypeWidth =
+      inputDType->isBool() ? 1 : inputDType->getWidthInBits(target);
+  ssize_t outputDTypeWidth =
+      outputDType->isBool() ? 1 : outputDType->getWidthInBits(target);
 
   // If we have a simd type, then the bitwidths must match.
   std::optional<int64_t> inputSize = 1, outputSize = 1;
@@ -110,10 +113,6 @@ LogicalResult BitcastOp::verify() {
       return success();
   }
 
-  if (inputDType->isBool())
-    return success(*inputSize == outputDTypeWidth * *outputSize);
-  if (outputDType->isBool())
-    return success(*outputSize == inputDTypeWidth * *inputSize);
   // If the sizes do not match, then we cannot cast.
   if (inputDTypeWidth * *inputSize == outputDTypeWidth * *outputSize)
     return success();

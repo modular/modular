@@ -159,6 +159,8 @@ def redundant_var_ref():
     var n = 1
     # expected-warning @+1 @times(2) {{nested 'var' or 'ref' patterns are redundant, remove the outer pattern}}
     var ref a = n
+    _ = a
     # https://github.com/modular/modular/issues/6700
     # expected-warning @+1 {{nested 'var' or 'ref' patterns are redundant, remove the outer pattern}}
     ref var y : Int = n
+    y = 2

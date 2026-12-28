@@ -1,10 +1,12 @@
-load("//bazel:api.bzl", "lit_tests")
+load("//bazel:api.bzl", "lit_tests", "modular_cc_test")
 
 package(default_visibility = ["//visibility:private"])
 
-# Runs with libmojo-compiler-nvptx-plugin loaded. The compiler prefers a
-# plugin's target over its built-in one. NVPTX compiles therefore go through
-# the plugin while the host still links the NVPTX target.
+# Runs with libmojo-compiler-nvptx-plugin loaded. The host compiler links no
+# NVPTX target, so every NVPTX compile goes through the plugin.
+#
+# A test that points MODULAR_COMPILER_PLUGINS at a missing file reaches the same
+# plugin through the compiler plugin directory in the test's runfiles.
 lit_tests(
     name = "test",
     srcs = glob(["*.mojo"]),
@@ -18,5 +20,35 @@ lit_tests(
     tools = [
         "//Mojo:mojo-compiler-nvptx-plugin",
         "//Mojo/tools/mojo",
+    ],
+)
+
+# While the test's libraries load, MODULAR_COMPILER_PLUGINS is empty and the
+# plugin directory does not exist. The test body then names the NVPTX plugin,
+# the way the `max._core` Python module sets the plugin search path after its
+# libraries load.
+modular_cc_test(
+    name = "PluginLoadingTest",
+    size = "small",
+    srcs = ["PluginLoadingTest.cpp"],
+    data = ["//Mojo:mojo-compiler-nvptx-plugin"],
+    dynamic_deps = [
+        "//AsyncRT:RuntimeGlobals",
+        "//MLRT:Driver/Compilation",
+        "//Mojo:TargetTraitsShared",
+        "//Support:Globals",
+        "//bazel/internal:MLIR",
+        "@llvm-project//clang:clangBasic",
+        "@llvm-project//llvm:LLVM",
+    ],
+    env = {
+        "MODULAR_COMPILER_PLUGINS": "",
+        "MODULAR_MOJO_MAX_COMPILER_PLUGIN_DIR": "/nonexistent",
+        "NVPTX_COMPILER_PLUGIN": "$(rootpath //Mojo:mojo-compiler-nvptx-plugin)",
+    },
+    deps = [
+        "//Mojo:TargetTraits",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:TargetParser",
     ],
 )

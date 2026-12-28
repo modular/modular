@@ -25,7 +25,6 @@ from std.testing import (
 def test_ordering_equality_comparable() raises:
     var ordering = Ordering.sequential
 
-    assert_not_equal(ordering, Ordering(42))
     assert_not_equal(ordering, Ordering.not_atomic)
     assert_not_equal(ordering, Ordering.unordered)
     assert_not_equal(ordering, Ordering.relaxed)
@@ -35,8 +34,17 @@ def test_ordering_equality_comparable() raises:
     assert_equal(ordering, Ordering.sequential)
 
 
-def test_ordering_representable() raises:
-    assert_equal(repr(Ordering(42)), "Ordering.unknown")
+def test_ordering_values() raises:
+    assert_equal(Ordering.not_atomic._uint8_value(), UInt8(0))
+    assert_equal(Ordering.unordered._uint8_value(), UInt8(1))
+    assert_equal(Ordering.relaxed._uint8_value(), UInt8(2))
+    assert_equal(Ordering.acquire._uint8_value(), UInt8(3))
+    assert_equal(Ordering.release._uint8_value(), UInt8(4))
+    assert_equal(Ordering.acquire_release._uint8_value(), UInt8(5))
+    assert_equal(Ordering.sequential._uint8_value(), UInt8(6))
+
+
+def test_ordering_repr() raises:
     assert_equal(repr(Ordering.not_atomic), "Ordering.not_atomic")
     assert_equal(repr(Ordering.unordered), "Ordering.unordered")
     assert_equal(repr(Ordering.relaxed), "Ordering.relaxed")
@@ -47,7 +55,6 @@ def test_ordering_representable() raises:
 
 
 def test_ordering_stringable() raises:
-    assert_equal(String(Ordering(42)), "unknown")
     assert_equal(String(Ordering.not_atomic), "not_atomic")
     assert_equal(String(Ordering.unordered), "unordered")
     assert_equal(String(Ordering.relaxed), "relaxed")

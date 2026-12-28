@@ -54,7 +54,6 @@ dspark_deepseekV41_draft_arch = SupportedArchitecture(
     config=DSparkDeepseekV41DraftArchConfigBase,
     modules={GraphRole.DRAFT: DSparkDeepseekV41Draft},
     draft=dspark_draft_registration,
-    per_row_sampling_acceptance=True,
     weight_rules=dspark_v41_weight_rules,
     use_weight_rules=True,
     weight_rules_for_artifacts_only=True,

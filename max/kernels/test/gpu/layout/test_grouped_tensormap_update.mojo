@@ -150,8 +150,8 @@ def test_grouped_tensormap_update_kernel[
     for group_idx in range(num_groups):
         # Reinitialize barriers for each iteration
         if thread_idx.x == 0:
-            mbar[0].init()
-            mbar[1].init()
+            mbar[].init()
+            mbar.unsafe_offset(1)[].init()
             # Copy template to SMEM (fresh copy for each group)
             template_tma_a.smem_tensormap_init(smem_desc_a)
             template_tma_b.smem_tensormap_init(smem_desc_b)
@@ -167,10 +167,10 @@ def test_grouped_tensormap_update_kernel[
             var a_addr = Int(group_a_ptrs[group_idx, 0])
             var b_addr = Int(group_b_ptrs[group_idx, 0])
 
-            var a_ptr = MutPointer[Scalar[dtype], MutUntrackedOrigin](
+            var a_ptr = MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=a_addr
             )
-            var b_ptr = MutPointer[Scalar[dtype], MutUntrackedOrigin](
+            var b_ptr = MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=b_addr
             )
 
@@ -197,17 +197,19 @@ def test_grouped_tensormap_update_kernel[
 
         # ===== Step 4: Load tiles using block's (now updated) GMEM tensormaps =====
         if thread_idx.x == 0:
-            mbar[0].expect_bytes(Int32(expected_bytes))
-            mbar[1].expect_bytes(Int32(expected_bytes))
+            mbar[].expect_bytes(Int32(expected_bytes))
+            mbar.unsafe_offset(1)[].expect_bytes(Int32(expected_bytes))
 
             # Load A tile using block's GMEM tensormap
-            device_tma_a[block_idx.x][].async_copy(tile_a, mbar[0], (0, 0))
+            device_tma_a[block_idx.x][].async_copy(tile_a, mbar[], (0, 0))
             # Load B tile using block's GMEM tensormap
-            device_tma_b[block_idx.x][].async_copy(tile_b, mbar[1], (0, 0))
+            device_tma_b[block_idx.x][].async_copy(
+                tile_b, mbar.unsafe_offset(1)[], (0, 0)
+            )
 
         barrier()
-        mbar[0].wait()
-        mbar[1].wait()
+        mbar[].wait()
+        mbar.unsafe_offset(1)[].wait()
 
         # ===== Step 5: Copy loaded tiles to output for verification =====
         var dst_a_tile = dst_a.tile[M, N](Coord(group_idx, 0))

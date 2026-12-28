@@ -11,39 +11,26 @@
 # limitations under the License.
 ##===----------------------------------------------------------------------===##
 
+# Filing without the web form (gh CLI, API, or an agent)? Copy the questions
+# from `value` below into the issue body and answer each one briefly.
+
 name: Documentation issue
-description: Report a problem with the docs
-title: "[Docs]"
+description: Report a problem with the Mojo or MAX docs
+title: "[Docs] "
 labels:
-  - "documentation,needs: triage"
+  - documentation
+  - "needs: triage"
 body:
-  - type: markdown
+  - type: textarea
+    id: description
     attributes:
+      label: Description
+      description: Answer each question briefly.
       value: |
-        Please add a title above and fill in the following fields.
+        - Which page and section is it? Link it with the heading anchor.
 
-  - type: input
-    id: url
-    attributes:
-      label: Where is the problem?
-      description: Provide a link to the problematic page (with a heading anchor).
+        - What's wrong, missing, or unclear?
+
+        - How would you fix it?
     validations:
       required: true
-
-  - type: textarea
-    attributes:
-      label: What can we do better?
-      description: Describe the documentation problem and how you suggest we fix it.
-    validations:
-      required: true
-
-  - type: textarea
-    attributes:
-      label: Anything else?
-    validations:
-      required: false
-
-  - type: markdown
-    attributes:
-      value: |
-        Thank you for helping us improve the docs!

@@ -44,10 +44,11 @@ struct AMDGPUTraits final : TargetTraits {
 
   // This is max only target
   bool isBaseTarget() const override { return false; }
-
-  /// Shared stateless instance for the backend/lowering `traits()`.
-  static const AMDGPUTraits &get();
 };
+
+/// Returns the AMDGPU traits. The AMDGPU backend and lowering return it from
+/// `traits()`.
+const AMDGPUTraits &getAMDGPUTraits();
 
 } // namespace M::KGEN
 

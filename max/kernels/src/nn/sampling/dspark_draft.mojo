@@ -177,14 +177,14 @@ def _draft_block_reduce[block_size: Int](val: _DraftBest) -> _DraftBest:
 
     var res = _draft_warp_reduce(val)
     if lane_id() == 0:
-        w_value[warp_id()] = res.value
-        w_index[warp_id()] = res.index
+        w_value.unsafe_offset(warp_id())[] = res.value
+        w_index.unsafe_offset(warp_id())[] = res.index
     barrier()
 
     var out = _DraftBest()
     if warp_id() == 0 and lane_id() < n_warps:
-        out.value = w_value[lane_id()]
-        out.index = w_index[lane_id()]
+        out.value = w_value.unsafe_offset(lane_id())[]
+        out.index = w_index.unsafe_offset(lane_id())[]
     return _draft_warp_reduce(out)
 
 
@@ -270,8 +270,10 @@ def DSparkDraftSampleClusterKernel[
     wait_on_dependent_grids()
     launch_dependent_grids()
 
-    var inv_temp = Float32(1.0) / max(temperature[bx], _DRAFT_MIN_TEMP)
-    var seed_val = seed[bx]
+    var inv_temp = Float32(1.0) / max(
+        temperature.unsafe_offset(bx)[], _DRAFT_MIN_TEMP
+    )
+    var seed_val = seed.unsafe_offset(bx)[]
 
     var logits_row = logits[bx : bx + 1, :]
     var bias_row = bias[bx : bx + 1, :]

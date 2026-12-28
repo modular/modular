@@ -43,13 +43,13 @@ def _callee_fill_and_reduce(
         alignment=4,
         name="callee_ext",
     ]()
-    smem[local_idx] = Float32(local_idx)
+    smem.unsafe_offset(local_idx)[] = Float32(local_idx)
     barrier()
     if local_idx == 0:
         var s = Float32(0)
         for i in range(BLOCK_SIZE):
-            s += smem[i]
-        data[blk_idx] = s
+            s += smem.unsafe_offset(i)[]
+        data.unsafe_offset(blk_idx)[] = s
 
 
 def test_external_memory_in_callee(ctx: DeviceContext) raises:
@@ -99,13 +99,13 @@ def _deep_baz(data: MutPointer[Float32, _], local_idx: Int, blk_idx: Int):
         alignment=4,
         name="deep_ext",
     ]()
-    smem[local_idx] = Float32(local_idx)
+    smem.unsafe_offset(local_idx)[] = Float32(local_idx)
     barrier()
     if local_idx == 0:
         var s = Float32(0)
         for i in range(BLOCK_SIZE):
-            s += smem[i]
-        data[blk_idx] = s
+            s += smem.unsafe_offset(i)[]
+        data.unsafe_offset(blk_idx)[] = s
 
 
 @inline(.never)

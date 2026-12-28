@@ -487,7 +487,7 @@ def _load_tile_to_smem[
             if global_col < max_k and global_row < max_rows:
                 val = tile.load[width=1]((global_col, global_row))
 
-            smem[row * SMEM_STRIDE + col] = val
+            smem.unsafe_offset(row * SMEM_STRIDE + col)[] = val
 
 
 @inline(.always)

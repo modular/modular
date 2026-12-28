@@ -93,7 +93,7 @@ def host_cast_fp8_to_bf16[
 ):
     """Cast FP8 data to BF16 element-by-element on the host."""
     for i in range(size):
-        dst[i] = src[i].cast[bf16_t]()
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[].cast[bf16_t]()
 
 
 @inline(.always)
@@ -107,7 +107,7 @@ def host_quantize_bf16_to_fp8[
 ):
     """Quantize BF16 data to FP8 element-by-element on the host."""
     for i in range(size):
-        dst[i] = src[i].cast[fp8_t]()
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[].cast[fp8_t]()
 
 
 def is_benchmark() -> Bool:

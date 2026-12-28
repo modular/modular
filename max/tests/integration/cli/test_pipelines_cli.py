@@ -751,19 +751,6 @@ def test_pipelines_cli__generate_checks_the_input_image_before_loading(
     assert image_builds == []
 
 
-def test_pipelines_cli__generate_rejects_video_models_before_loading(
-    tmp_path: Path, image_builds: list[tuple[PipelineConfig, PipelineTask]]
-) -> None:
-    with pytest.raises(ValueError) as error:
-        _generate_images(
-            _image_args(tmp_path, "WanPipeline"), tmp_path / "fox.png"
-        )
-    assert str(error.value).startswith(
-        "max generate does not support video generation."
-    )
-    assert image_builds == []
-
-
 @pytest.mark.parametrize(
     "flags",
     [["--num-inference-steps=0"], ["--num-images-per-prompt=0"]],

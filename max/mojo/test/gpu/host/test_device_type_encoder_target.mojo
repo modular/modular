@@ -20,7 +20,6 @@ from std.sys.info import (
 from std.testing import assert_true, TestSuite
 
 from max.gpu.host import DefaultDeviceTypeEncoder, default_accelerator
-from max.gpu.host.info import _encoder_target_for
 
 
 def _same_target[a: _TargetType, b: _TargetType]() -> Bool:
@@ -30,34 +29,17 @@ def _same_target[a: _TargetType, b: _TargetType]() -> Bool:
 
 
 def test_host_target_encodes_as_itself() raises:
-    comptime host = CompilationTarget.current()
-    assert_true(_same_target[_encoder_target_for[host](), _current_target()]())
+    comptime Encoder = DefaultDeviceTypeEncoder[CompilationTarget.current()]
+    assert_true(_same_target[Encoder.target()._mlir_value, _current_target()]())
 
 
-def test_accelerator_encodes_as_itself_unless_its_plugin_asks_for_host() raises:
-    comptime if _accelerator_arch() != "":
-        comptime accelerator = default_accelerator()
-        comptime if accelerator.stdlib_plugin.encode_device_types_with_host_layout:
-            assert_true(
-                _same_target[
-                    _encoder_target_for[accelerator](), _current_target()
-                ]()
-            )
-        else:
-            assert_true(
-                _same_target[
-                    _encoder_target_for[accelerator](), accelerator._mlir_value
-                ]()
-            )
-
-
-def test_encoder_reports_the_resolved_target() raises:
+def test_accelerator_encodes_as_itself() raises:
     comptime if _accelerator_arch() != "":
         comptime accelerator = default_accelerator()
         comptime Encoder = DefaultDeviceTypeEncoder[accelerator]
         assert_true(
             _same_target[
-                Encoder.target()._mlir_value, _encoder_target_for[accelerator]()
+                Encoder.target()._mlir_value, accelerator._mlir_value
             ]()
         )
 

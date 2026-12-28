@@ -26,7 +26,6 @@ from std.sys import has_accelerator, simd_width_of
 from layout import TileTensor
 from layout.tensor_engine import DefaultEngine
 from layout.layout import Layout, row_major
-from extensibility import InputTensor, OutputTensor
 
 
 comptime float_dtype = DType.float32

@@ -317,3 +317,23 @@ def repro_variadic_attr():
         return ToyIndex[2](), ToyIndex[2]()
 
     variadic_callee[2, type_of(my_map_fn)](my_map_fn)
+
+
+trait CaptureCollection:
+    comptime Element: ImplicitlyCopyable & RegisterPassable & Deinitable
+
+    def get(self) -> Self.Element:
+        ...
+
+
+def capture_associated_type[C: CaptureCollection](collection: C):
+    var element = collection.get()
+
+    def copy_element() {var element}:
+        _ = element
+
+    def move_element() {var element^}:
+        _ = element
+
+    takesRegisterPassable(copy_element)
+    takesRegisterPassable(move_element)

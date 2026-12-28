@@ -85,14 +85,14 @@ def grouped_gemv_decode_kernel[
     AOffsetsLayout: TensorLayout,
     ExpertIdsLayout: TensorLayout,
 ](
-    c: TileTensor[mut=True, c_type, CLayout, MutUntrackedOrigin],
-    a: TileTensor[mut=False, a_type, ALayout, ImmUntrackedOrigin],
-    b: TileTensor[mut=False, b_type, BLayout, ImmUntrackedOrigin],
+    c: TileTensor[mut=True, c_type, CLayout, MutUnsafeUntrackedOrigin],
+    a: TileTensor[mut=False, a_type, ALayout, ImmUnsafeUntrackedOrigin],
+    b: TileTensor[mut=False, b_type, BLayout, ImmUnsafeUntrackedOrigin],
     a_offsets: TileTensor[
-        mut=False, .uint32, AOffsetsLayout, ImmUntrackedOrigin
+        mut=False, .uint32, AOffsetsLayout, ImmUnsafeUntrackedOrigin
     ],
     expert_ids: TileTensor[
-        mut=False, .int32, ExpertIdsLayout, ImmUntrackedOrigin
+        mut=False, .int32, ExpertIdsLayout, ImmUnsafeUntrackedOrigin
     ],
 ):
     """Computes one `tile_n`-wide block of one expert's output rows.

@@ -56,7 +56,7 @@ comptime _TileProjection[mut: Bool, TensorType: Tensor]: AnyType = TileTensor[
     mut=mut,
     TensorType.dtype,
     LayoutType=_AsTileTensorable[TensorType].LayoutType,
-    origin=UntrackedOrigin[mut=mut],
+    origin=UnsafeUntrackedOrigin[mut=mut],
     Engine=_AsTileTensorable[TensorType].Engine,
 ]
 

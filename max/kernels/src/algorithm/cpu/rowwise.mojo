@@ -485,7 +485,7 @@ def pjoin[
             var sc = state.reduce()
             var num_splits = Int(ctx._blocks_per_row)
             var split = Int(ctx._block_in_row)
-            ctx.row_partial[State.Single](split)[0] = sc
+            ctx.row_partial[State.Single](split)[] = sc
             var counter_ptr = ctx._counters_base.unsafe_offset(
                 Int(ctx._row_idx)
             )
@@ -499,7 +499,7 @@ def pjoin[
                 for s in range(num_splits):
                     if s == split:
                         continue
-                    sc.join(ctx.row_partial[State.Single](s)[0])
+                    sc.join(ctx.row_partial[State.Single](s)[])
                 sc.join_parallel(SerialReducer())
             state = State(sc)
     elif ctx.emit_tile_width == 1:
@@ -571,7 +571,7 @@ def pointwise_splitk_store_partial[
         size_of[State.Single]() <= _SPLITK_STATE_BYTES
     ), "monoid state too large for per-element split-K; pass dtype_size=0"
     var s = state.reduce()
-    ctx.phase_partial[State.Single](reduce_index, Int(ctx._block_in_row))[0] = s
+    ctx.phase_partial[State.Single](reduce_index, Int(ctx._block_in_row))[] = s
     state = State(s)
 
 
@@ -593,9 +593,9 @@ def pointwise_splitk_combine[
     Returns:
         The finalized row-wide state.
     """
-    var sc = ctx.phase_partial[State.Single](reduce_index, 0)[0]
+    var sc = ctx.phase_partial[State.Single](reduce_index, 0)[]
     for s in range(1, Int(ctx._blocks_per_row)):
-        sc.join(ctx.phase_partial[State.Single](reduce_index, s)[0])
+        sc.join(ctx.phase_partial[State.Single](reduce_index, s)[])
     sc.join_parallel(SerialReducer())
     return State(sc)
 
@@ -760,9 +760,9 @@ def launch[
                         )
                         var ctx = Context[params_phased](
                             partials_base=phased_buf,
-                            counters_base=MutPointer[Int32, MutUntrackedOrigin](
-                                unsafe_from_address=1
-                            ),
+                            counters_base=MutPointer[
+                                Int32, MutUnsafeUntrackedOrigin
+                            ](unsafe_from_address=1),
                             blocks_per_row=Int32(num_splits),
                             block_in_row=Int32(split_idx),
                             row_idx=Int32(row_idx),

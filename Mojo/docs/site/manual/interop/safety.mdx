@@ -6,6 +6,11 @@ description: >
   avoid unsafe calls across language boundaries.
 ---
 
+{/* Compiler verified: 2026-12-16, Mojo 1.3.0.dev2026121017 (07012fe3) on macOS
+    ARM64 and Linux ARM64. */}
+{/* Last updated: 2026-12-16 (DOCS-3173: 1.3 sweep; reassignment,
+    CStringSpan, and Python exception rules) */}
+
 Mojo checks types, mutability, and lifetimes, but it can't inspect what
 happens inside functions written in other languages. At the foreign
 function interface (FFI), Mojo trusts the interface you declare. A wrong
@@ -55,10 +60,11 @@ A callable returned by `OwnedDLHandle.get_function()` borrows the library
 handle, keeping the library open while the callable is in use.
 
 An origin stops you from moving the owner while a pointer or callable
-depends on it, but not from reassigning it. Assigning a new value to
-`line` or `lib` destroys the old value, and a span or callable from it
-then refers to freed memory or a closed library. Don't reassign the
-owner while you use anything that borrows from it.
+depends on it. It also stops you from changing a string while a span from
+it is in use. It doesn't stop you from reassigning `lib`: assigning a new
+handle closes the old library, and a callable from it then refers to a
+closed library. Don't reassign the owner while you use anything that
+borrows from it.
 
 For Python objects, checked downcasts raise on type mismatches, and Python
 exceptions reach Mojo as catchable `Error` values.
@@ -75,8 +81,8 @@ are useful, but they don't verify a function against its C declaration.
 - **Conflicting C ABI signatures for one symbol** (`external_call()`):
   Declaring `strchr` twice in the same module with incompatible lowered C
   ABI signatures won't build. Different Mojo types that lower to the same
-  signature don't trigger this check. The diagnostic points into `std.ffi`
-  rather than at either of your call sites. This is easy to hit when a
+  signature don't trigger this check. The error is reported inside
+  `std.ffi`, with a note at one of the calls. This is easy to hit when a
   wrapper and an inline call disagree. `get_function()` casts a runtime
   pointer instead, so it has no module-level declaration to collide.
 - **String arguments** (`external_call()`): Passing a Mojo `String` is
@@ -99,7 +105,8 @@ are useful, but they don't verify a function against its C declaration.
 Loading a missing library with `OwnedDLHandle`, or looking up a missing
 symbol with `get_function[]()`, raises an error you can catch. This lets
 you check for optional features and provide fallbacks.
-`OwnedDLHandle.call[]()` and `borrow()` abort on a missing symbol instead.
+`OwnedDLHandle.call[]()` aborts on a missing symbol instead, and so do
+lookups through the handle that `borrow()` returns.
 
 For example, loading an unavailable library raises an error:
 
@@ -117,6 +124,7 @@ def main():
         # use the optional feature
     except:
         # fall back
+        pass
 ```
 
 Use `check_symbol()` to test whether a library exports a function or
@@ -161,7 +169,7 @@ on another platform.
 
 - **Return type width:** Declaring a narrower return than C returns keeps
   only the low bits. Declare `strchr`'s `char*` return as `c_int` and the
-  `Pointer` comes back truncated. That's truncation rather than noise, so a
+  address comes back truncated. That's truncation rather than noise, so a
   wrong value can still look plausible.
 - **Argument types:** Mojo uses the widths and signedness you declare;
   it doesn't compare them with the C function's actual signature.
@@ -208,8 +216,9 @@ on another platform.
   documentation for whether a function retains the pointer.
 - **Non-nul-terminated buffers:** A bare `Pointer[c_char]` into a
   buffer with no terminator sends a C string function reading off
-  the end. `CStringSpan` is the guardrail for this, ensuring a null
-  terminator is present.
+  the end. Building a `CStringSpan` from a `Span[Byte]` or `StringSpan`
+  checks for the terminator and raises if it's missing.
+  `CStringSpan(unsafe_from_ptr=)` trusts the pointer.
 
 ### Callbacks and exports
 
@@ -255,9 +264,11 @@ on another platform.
   but not free-threaded Python builds.
 - **Mojo errors become generic Python exceptions.** A Mojo `Error`
   raised from a function registered with `def_function()` reaches
-  Python as `Exception`. Use `raise_python_exception()` with an
-  `ExceptionType` to raise a specific type, such as `ValueError`
-  or `TypeError`.
+  Python as `Exception`. To raise a specific type, register a raw
+  wrapper with `def_py_c_function()` and return
+  `raise_python_exception(e, ExceptionType.ValueError)` (or
+  `.TypeError`) from it. `ExceptionType` provides `Exception`,
+  `TypeError`, and `ValueError`.
 
 ### Python-specific memory and pointers
 
@@ -267,8 +278,8 @@ on another platform.
 - **Downcast pointers:** `downcast_value_ptr[T]()` returns a pointer
   with a wildcard origin, so Mojo doesn't track aliasing through
   it. Don't mutate an object through two downcast pointers at the
-  same time. `unchecked_downcast_value_ptr[T]()` also skips the
-  type check.
+  same time. `unchecked_downcast_value_ptr[T]()` keeps the object's
+  origin but skips the type check.
 
 ### Python-specific conversions
 

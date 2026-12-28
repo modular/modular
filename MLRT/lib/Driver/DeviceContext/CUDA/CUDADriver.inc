@@ -255,6 +255,21 @@ CUDA_OPT_FUNC(cuMemcpyBatchAsync, Result, void **, const void **, size_t *,
 // does not.
 CUDA_OPT_FUNC(cuDeviceGetUuid_v2, Result, CUuuid *, CUdevice)
 
+// Green contexts. Optional, so drivers without them still initialize.
+CUDA_OPT_FUNC(cuDeviceGetDevResource, Result, CUdevice, CUdevResource *,
+              CUdevResourceType)
+CUDA_OPT_FUNC(cuDevSmResourceSplitByCount, Result, CUdevResource *,
+              unsigned int *, const CUdevResource *, CUdevResource *,
+              unsigned int, unsigned int)
+CUDA_OPT_FUNC(cuDevResourceGenerateDesc, Result, CUdevResourceDesc *,
+              CUdevResource *, unsigned int)
+CUDA_OPT_FUNC(cuGreenCtxCreate, Result, CUgreenCtx *, CUdevResourceDesc,
+              CUdevice, unsigned int)
+CUDA_OPT_FUNC(cuGreenCtxDestroy, Result, CUgreenCtx)
+CUDA_OPT_FUNC(cuCtxFromGreenCtx, Result, CUcontext *, CUgreenCtx)
+CUDA_OPT_FUNC(cuGreenCtxStreamCreate, Result, CUstream *, CUgreenCtx,
+              unsigned int, int)
+
 #ifdef CUDA_OPT_FUNC_DEFINED_LOCALLY
 #undef CUDA_OPT_FUNC
 #undef CUDA_OPT_FUNC_DEFINED_LOCALLY

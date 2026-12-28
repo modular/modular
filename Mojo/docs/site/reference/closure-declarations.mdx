@@ -2,531 +2,405 @@
 title: Mojo closure declarations reference
 sidebar_label: Closure declarations
 description: >
-  Reference for Mojo closure declaration syntax. Covers capture
-  lists, capture conventions, the transfer sigil, parametric
-  closures, declaration-level effects, nesting, and the common
+  Reference for Mojo closure declaration syntax. Covers capture lists,
+  capture conventions, transfer capture, default conventions, copying
+  closures, parametric closures, effects, nesting, lifetime, and
   capture-list errors.
 ---
 
-<!-- VERIFIED: Signatures.cpp (parseCaptureList, ParsedCaptureList),
-     Signatures.h (CaptureConvention, ParsedCaptureList),
-     DeclResolution.cpp (isNonlegacyClosure classification,
-     createCaptureValues, setDefaultCaptureForScope),
-     unified_closures.mojo, unified_closures_mem.mojo,
-     unified_closures_params.mojo,
-     unified_closure_captured_param.mojo,
-     unified_closure_structs.mojo, unified_closure_inline.mojo.
-     Consulted: StructEmitter.cpp, ASTDecl.h, MojoDiags.h -->
+{/*
+Compiler verified: 2026-12-14, Mojo 1.3.0.dev2026121017 (07012fe3)
+Last updated: 2026-12-14 (1.3 rewrite; signature rules now live on the
+function declarations page; thin closures section)
 
-A *closure* is a nested function with a *capture list* that controls how
-it accesses values from the scope it's nested in:
+VERIFIED: compiler probes and a run of every code block on the build above;
+Mojo/docs/site/code/reference/closure-declarations/tests.mojo.
+Leads only: Mojo/docs/site/releases/v1.3.0.md, Mojo/docs/site/releases/v1.2.0.md.
+*/}
+
+A *closure* is a `def` nested in a function, with a *capture list* that names
+the enclosing-scope values it uses:
 
 ```mojo
 def main():
     var multiplier = 3
 
-    def scale(x: Int) {imm multiplier} -> Int:
-        return x * multiplier
+    def scale(reading: Int) {imm multiplier} -> Int:
+        return reading * multiplier
 
-    print(scale(5))  # 15
+    print(scale(14))  # 42
 ```
 
-`{imm multiplier}` references `multiplier` from the enclosing scope as an
-immutable reference. Without the capture list, referencing any outer value
-is a compile error.
+Parameters, arguments, conventions, effects, and return types follow the
+[function declaration](/docs/reference/function-declarations/) rules. This
+page covers what captures add.
 
-A closure can't outlive the scope where it's declared.
-Mojo doesn't support escaping closures or async execution.
-
-:::note
-A closure is Copyable when every value it captures is Copyable. A closure
-can be copied manually into heap-allocated memory, but Mojo doesn't provide
-a built-in mechanism for heap-allocated or existential closures.
-:::
-
-## Closure syntax
-
-<!-- VERIFIED: From parseCaptureList in Signatures.cpp:1327-1424 -->
+## Syntax
 
 ```text
-def name(argument-list) {capture-list} -> ReturnType:
-    body
-
-def name[parameter-list](argument-list) {capture-list}
-    -> ReturnType:
-    body
-
-def name(argument-list) raises {capture-list} -> ReturnType:
+def name[parameter-list](argument-list) effects {capture-list} -> ReturnType:
     body
 ```
 
-Effects (for example, `raises`) go between the argument list and
-the capture list. The capture list appears immediately before the
-return arrow. It can be empty (`{}`) or omitted entirely; both forms
-prohibit references to outer values.
+The capture list goes after the effects and before `->`. A capture list before
+the effects is a parse error.
 
-The argument list, parameter list, effects, return type, and `where`
-clauses follow the same rules as top-level functions. See
-[Function declarations](./function-declarations.mdx).
+A nested `def` with no capture list, or with `{}`, captures nothing.
+Referencing an enclosing-scope value from its body is an error:
+
+```mojo
+def main():
+    var multiplier = 3
+
+    def scale(reading: Int) -> Int:
+        return reading * multiplier  # Error: multiplier isn't captured
+```
+
+Without captures, a nested `def` can still call module-level functions and use
+`comptime` values and the enclosing function's parameters:
+
+```mojo
+def scaled[factor: Int](reading: Int) -> Int:
+    def apply(value: Int) {} -> Int:
+        return value * factor  # parameters substitute, not capture
+    return apply(reading)
+
+def main():
+    print(scaled[3](14))  # 42
+```
 
 ## Capture list grammar
 
-<!-- VERIFIED: parseCaptureList, Signatures.cpp:1327-1424 -->
+A capture list holds comma-separated entries in braces:
 
-A capture list is a brace-enclosed, comma-separated sequence of
-*entries*:
+{/* markdownlint-disable MD013 */}
 
-<!-- markdownlint-disable MD013 -->
+| Form        | Meaning                                                   |
+|-------------|-----------------------------------------------------------|
+| `{}`        | Capture nothing                                           |
+| `conv name` | Capture `name` with convention `conv`                     |
+| `name`      | Capture `name` with `imm`                                 |
+| `conv`      | Default convention for every unnamed value the body uses  |
+| `var name^` | Transfer `name` into the closure                          |
+| `name^`     | Same as `var name^`                                       |
+| `var^`      | Default: transfer every unnamed value the body uses       |
 
-| Form           | Meaning                                           |
-|----------------|---------------------------------------------------|
-| `<conv> name`  | Capture `name` with convention `<conv>`           |
-| `<conv>`       | Default convention for all free variables         |
-| `name`         | Capture `name` with convention `imm`              |
-| `<conv> name^` | Transfer-capture (only with `var` or no `<conv>`) |
+{/* markdownlint-enable MD013 */}
 
-<!-- markdownlint-enable MD013 -->
+`conv` is `imm`, `mut`, `ref`, or `var`.
 
-`<conv>` is one of `imm`, `mut`, `var`, or `ref`. Position within
-the list isn't significant: `{mut, var z}` and `{var z, mut}` are
-equivalent. Trailing commas are accepted.
+Rules:
 
-At most one entry can omit a name (the default-convention entry). A second
-unnamed entry produces an error, naming the default capture convention
-duplication.
-
-You may only use the `^` marker on `var` entries or entries with no
-convention keyword.
+- A list can hold one default entry.
+- Entry order doesn't matter.
+- A trailing comma is allowed.
+- `^` requires `var` or no convention. `{imm name^}` is an error.
+- A named entry must name a value in scope. It doesn't have to be used.
+- A named entry overrides the default. In `{mut, var label}`, `label` uses
+  `var`.
+- A bare name in a mixed list uses `imm`. In `{mut total, limit}`, `limit`
+  uses `imm`, not `mut`.
 
 ## Capture conventions
 
-<!-- markdownlint-disable MD013 -->
+{/* markdownlint-disable MD013 */}
 
-| Convention | Form                     | Storage in closure                | Lifetime tie to outer |
-|------------|--------------------------|-----------------------------------|-----------------------|
-| `imm`      | `{imm name}` / `{imm}`   | Immutable reference               | Live                  |
-| `mut`      | `{mut name}` / `{mut}`   | Mutable reference                 | Live                  |
-| `ref`      | `{ref name}` / `{ref}`   | Reference, mutability from origin | Live                  |
-| `var`      | `{var name}` / `{var}`   | Owned copy                        | Independent           |
-| Transfer   | `{var name^}`            | Owned, consumed from outer        | Consumes outer        |
-| Copyable   | `{var^}`                 | Owned, closure is `Copyable`      | Independent           |
+| Convention  | Closure holds                         | Sees later outer changes | Outer value after declaration  |
+|-------------|---------------------------------------|--------------------------|--------------------------------|
+| `imm`       | Immutable reference                   | Yes                      | Usable                         |
+| `mut`       | Mutable reference                     | Yes                      | Usable, holds closure's writes |
+| `ref`       | Reference with the outer mutability   | Yes                      | Usable                         |
+| `var`       | Copy made at the declaration          | No                       | Usable                         |
+| `var name^` | Value transferred at the declaration  | No                       | Uninitialized until reassigned |
 
-<!-- markdownlint-enable MD013 -->
+{/* markdownlint-enable MD013 */}
 
-## `imm`
+### `imm`
 
-<!-- VERIFIED: unified_closures_mem.mojo:72-80,
-     unified_closure_captured_param.mojo:98 -->
-
-Immutable reference. The default convention. The closure reads the outer
-value each time it's called, rather than capturing a copy:
+Reads the outer value at each call. Writing through an `imm` capture is an
+error:
 
 ```mojo
 def main():
     var limit = 10
 
-    def check(x: Int) {imm limit} -> Bool:
-        return x < limit
+    def within(reading: Int) {imm limit} -> Bool:
+        return reading < limit
 
-    print(check(5))   # True
+    print(within(5))  # True
     limit = 3
-    print(check(5))   # False
+    print(within(5))  # False
 ```
 
-`{imm}` with no variable name applies `imm` to every free variable in the
-body. A bare name without a convention keyword also defaults to `imm`:
-`{x}` is equivalent to `{imm x}`.
+### `mut`
 
-## `mut`
-
-<!-- VERIFIED: unified_closures.mojo:384,
-     unified_closures_mem.mojo:61 -->
-
-Mutable reference. Writing to a captured value inside the closure modifies
-its binding in the outer scope:
+Writes through to the outer value:
 
 ```mojo
 def main():
     var total = 0
 
-    def accumulate(x: Int) {mut total}:
-        total += x
+    def record(amount: Int) {mut total}:
+        total += amount
 
-    accumulate(10)
-    accumulate(20)
-    print(total)  # 30
+    record(120)
+    record(45)
+    print(total)  # 165
 ```
 
-`{mut}` with no variable name applies `mut` to every free variable in the
-body, capturing each one by mutable reference.
+### `var`
 
-<!--
-Removed for now:
-
-The outer binding must be mutable. Capturing an immutable
-register-passable name (like an `imm` parameter of type `Int`)
-with `mut` or `ref` produces the same diagnostic, with the
-offending convention substituted into the message:
-
-```text
-error: register passible value 'x' can not be captured by
-       'mut'. Do you mean 'imm'?
-
-error: register passible value 'x' can not be captured by
-       'ref'. Do you mean 'imm'?
-```
--->
-
-## `var`
-
-<!-- VERIFIED: unified_closures_mem.mojo:50-57 -->
-
-Owned copy. The closure receives its own copy of the value when the closure
-is declared. Later changes to the outer binding don't affect the closure's
-copy, and vice versa:
+Copies at the declaration. Each call starts from that copy: writes in the body
+don't persist across calls and don't reach the outer value:
 
 ```mojo
 def main():
-    var snapshot = 42
+    var start = 1
 
-    def frozen() {var snapshot} -> Int:
-        return snapshot
+    def next_id() {var start} -> Int:
+        start += 1
+        return start
 
-    snapshot = 999
-    print(frozen())  # 42
+    print(next_id(), next_id(), start)  # 2 2 1
 ```
 
-`{var}` with no variable name copies every free variable referenced in the
-closure body. The copy initializer runs once per closure declaration.
+The copy is implicit, so the value's type must be `ImplicitlyCopyable`.
+`{var samples}` with a `List` is an error. Transfer the value with
+`{var samples^}` instead.
 
-Capturing a large `List` or `String` by `var` allocates at that point. Use
-`imm` or `mut` when an independent copy isn't needed.
+### `var name^`
 
-## Transfer capture: `var name^`
-
-<!-- VERIFIED: unified_closures.mojo:260,
-     Signatures.cpp:1371-1386 -->
-
-Transfers ownership of `name` into the closure. The outer binding is
-consumed; using it after the closure declaration is a compile error:
+Transfers ownership and skips the copy. Using the outer name afterward is an
+error until it's reassigned:
 
 ```mojo
 def main():
-    var data: List[Int] = [1, 2, 3]
+    var samples: List[Int] = [5500, 5480, 5530]
 
-    def take_data() {var data^}:
-        print(data)
+    def report() {var samples^}:
+        print(samples)
 
-    take_data()      # [1, 2, 3]
-    # print(data)    # error: 'data' is uninitialized
-                     #        after transfer
+    report()            # [5500, 5480, 5530]
+    # print(samples)    # Error because samples was transferred
 ```
 
-Move capture skips the copy that `var name` would perform.
+### `ref`
 
-Constraints:
-
-- Only legal after `var` or after a bare name with no convention.
-- `{imm name^}`, `{mut name^}`, and `{ref name^}` are rejected.
-- A bare `name^` is equivalent to `var name^`.
-
-## Copyable closures: `var^`
-
-<!-- VERIFIED: unified_closures_mem.mojo:94-103,
-     unified_closures.mojo:185, Signatures.cpp:1391-1406 -->
-
-`{var^}` with no variable name makes owned capture the default for every free
-variable in the body. When every captured type is `Copyable`, the resulting
-closure value is also `Copyable`:
+Keeps the outer binding's mutability:
 
 ```mojo
-def main():
-    var label = "sensor-1"
-
-    def tag() {var^} -> String:
-        return label
-
-    var clone = tag           # closure value copied
-    print(tag())              # sensor-1
-    print(clone())            # sensor-1
-```
-
-Copying the closure invokes the copy initializer of each captured value. The
-copy happens at the assignment, not at the closure declaration.
-
-Constraints:
-
-- `{var^}` is a default-convention entry. A capture list can contain at most
-  one default-convention entry.
-- If any captured type is move-only, the closure is `Movable` but not
-  `Copyable`.
-
-Comparison with `{var name^}`:
-
-<!-- markdownlint-disable MD013 -->
-
-| Form          | Captured names                  | Closure value                         |
-|---------------|---------------------------------|---------------------------------------|
-| `{var name^}` | Only `name`, transfers          | Not `Copyable` by default             |
-| `{var^}`      | All referenced names, transfers | `Copyable` if captures are `Copyable` |
-
-<!-- markdownlint-enable MD013 -->
-
-## `ref`
-
-<!-- VERIFIED: unified_closures.mojo:239-254,
-     MutOrigin/origin_of usage -->
-
-Reference whose mutability comes from the outer binding's origin. The closure
-doesn't choose `imm` or `mut`; it preserves the mutability of that origin:
-
-```mojo
-def show_mutability(ref items: List[Int]):
-    def report() {ref items}:
-        comptime if origin_of(items).mut:
-            print("mut")
+def describe(ref readings: List[Int]):
+    def mutability() {ref readings}:
+        comptime if origin_of(readings).mut:
+            print("mutable")
         else:
-            print("immut")
-    report()
+            print("immutable")
+    mutability()
 
-# `xs` uses default `imm` convention, immutable reference
-def from_imm(xs: List[Int]):
-    show_mutability(xs)
+def from_imm(readings: List[Int]):
+    describe(readings)
 
-# `xs` uses `mut` convention, mutable reference
-def from_mut(mut xs: List[Int]):
-    show_mutability(xs)
+def from_mut(mut readings: List[Int]):
+    describe(readings)
 
 def main():
-    var nums: List[Int] = [10, 20, 30]
-    from_imm(nums)    # immut
-    from_mut(nums)    # mut
-```
-
-`ref` is the only convention that forwards origin information unchanged.
-`imm` and `mut` create references with fixed mutability; `var` removes the
-origin relationship entirely.
-
-`ref` captures are intended for parameterized code that must work with
-different mutability contexts. In ordinary closures, `imm` and `mut` produce
-clearer signatures.
-
-## Empty and omitted capture lists
-
-<!-- VERIFIED: parseCaptureList early return,
-     Signatures.cpp:1330-1331 -->
-
-An empty capture list (`{}`) has the same result as omitting the capture list:
-any reference to an outer value is rejected with an error about inferring the
-capture convention.
-
-Both forms allow a body that uses only its arguments and locally declared
-values. The function behaves as a plain nested function without captures.
-
-Prefer `{}` when the absence of captures is intentional. The explicit braces
-make the constraint visible at the declaration.
-
-## Mixing conventions
-
-<!-- VERIFIED: parseCaptureList loop, Signatures.cpp:1412-1423 -->
-
-Each captured value can use its own convention:
-
-```mojo
-def main():
-    var config = "prod"
-    var count = 0
-    var label = "run-1"
-
-    def process() {imm config, mut count, var label}:
-        count += 1
-        print(config, count, label)
-
-    process()   # prod 1 run-1
-    label = "run-2"
-    process()   # prod 2 run-1
-                # (label was copied at declaration time)
-```
-
-A bare name in a mixed list uses `imm`, not the convention of surrounding
-entries:
-
-```mojo
-# y is captured as 'imm', not 'mut'
-def f() {var z, mut x, y}:
-    # ...
+    var readings: List[Int] = [5500]
+    from_imm(readings)  # immutable
+    from_mut(readings)  # mutable
 ```
 
 ## Default convention
 
-<!-- VERIFIED: captureAllByConvention path,
-     Signatures.cpp:1393-1406 -->
-
-A convention keyword without a name sets the default for every free variable
-not explicitly named:
+A convention with no name applies to every enclosing-scope value the body
+uses that the list doesn't name:
 
 ```mojo
 def main():
-    var a = 1
-    var b = 2
-    var z = "snapshot"
+    var processed = 0
+    var label = "batch-1"
 
-    def mixed() {mut, var z}:
-        a += 10           # 'a' uses default: mut
-        b += 20           # 'b' uses default: mut
-        print(a, b, z)
+    def step() {mut, var label}:
+        processed += 1         # default: mut
+        print(label, processed)
 
-    mixed()               # 11 22 snapshot
-    z = "changed"
-    mixed()               # 21 42 snapshot
-                          # ('z' was copied at declaration)
+    step()                     # batch-1 1
+    label = "batch-2"
+    step()                     # batch-1 2 (label was copied)
 ```
 
-Rules:
+## Copying closures
 
-- A capture list can contain at most one default-convention entry.
-- Position within the list isn't significant.
-- Trailing commas are accepted.
-- The default doesn't apply to names covered by an explicit entry. In
-  `{mut, var z}`, `var z` overrides the default for `z`.
-
-## Parametric closures
-
-<!-- VERIFIED: unified_closure_captured_param.mojo,
-     unified_closures_params.mojo:90-102 -->
-
-A closure can declare its own compile-time parameter list:
+A closure is `Copyable` when every capture is `Copyable`, and
+`ImplicitlyCopyable` when every capture is `ImplicitlyCopyable`. Reference
+captures (`imm`, `mut`, `ref`) count as implicitly copyable.
 
 ```mojo
 def main():
-    # The `Intable` trait supports `Int` conversion
-    def double[T: Intable](x: T) {} -> Int:
-        return Int(x) * 2
+    var hits = 0
 
-    print(double[Int](5))         # 10
-    print(double[Float64](3.4))   # 6
+    def bump() {mut hits}:
+        hits += 1
+
+    var other = bump  # implicit copy; both copies reference hits
+    other()
+    bump()
+    print(hits)       # 2
+
+    var label = "sensor-1"
+    def tag() {var^} -> String:
+        return label
+
+    var clone = type_of(tag)(copy=tag)  # explicit copy
+    print(clone())                      # sensor-1
 ```
 
-The parameter list, capture list, effects, and return type appear in the
-same order as on top-level functions:
-`name[parameters](arguments) effects {captures} -> ReturnType`.
+Edge cases:
 
-Parameters and captures work independently. Parameters are supplied at each
-call site, while the capture list controls the closure's relationship to the
-enclosing scope. Variadic parameters are also supported
-(`def closure[*Ts: Coord](*args: *Ts)`).
+- A closure has no `.copy()` method. Copy one with `type_of(c)(copy=c)`.
+- A closure that transfers in a `List`, such as `report` with
+  `{var samples^}`, is `Copyable` but not `ImplicitlyCopyable`.
+  `var other = report` is an error; `type_of(report)(copy=report)` works.
 
-## Effects
+## Parameters, effects, and nesting
 
-<!-- VERIFIED: unified_closures.mojo:50-56, 408-412, 432-438 -->
-
-Effects appear between the argument list and the capture list.
-
-<!-- markdownlint-disable MD013 -->
-
-| Effect          | Form                            | Type example                          |
-|-----------------|---------------------------------|---------------------------------------|
-| `raises`        | `(args) raises {captures} -> T` | def (String) raises -> Int            |
-| `thin`          | `(args) thin -> T`              | def (T) thin -> U                     |
-| `abi(language)` | `(args) abi(language) -> T`     | def (Float64) thin abi(.c) -> Float64 |
-
-<!-- markdownlint-enable MD013 -->
-
-:::caution
-
-You may not combine non-Mojo `abi()` effects with raising functions.
-Raising functions change calling conventions in a non-obvious ways.
-The Mojo compiler:
-
-- accepts `def (String) abi(.mojo) raises`
-- rejects `def (String) abi(.c) raises`
-
-:::
-
-`raises` example:
+A closure can declare compile-time parameters and effects:
 
 ```mojo
 def main() raises:
-    var y = 2
+    var base = 100
+    var limit = 3
 
-    def divide(x: Int) raises {var y} -> Int:
-        if y == 0:
-            raise Error("divide by zero")
-        return x // y
+    def offset[T: Intable](value: T) {imm base} -> Int:
+        return Int(value) + base
 
-    print(divide(10))   # 5
+    def check(count: Int) raises {var limit} -> Int:
+        if count > limit:
+            raise Error("over limit")
+        return count
+
+    print(offset(5), offset[Float64](3.7))  # 105 103
+    print(check(2))                         # 2
 ```
 
-The `thin` effect applies to function *types*, not to closure declarations.
-`thin` describes a non-capturing function type, so it can't represent a
-closure that captures. A `thin` function type is also the only one that accepts
-trailing `where` clauses. See
-[Function declarations](./function-declarations.mdx).
-
-## Nesting
-
-<!-- VERIFIED: unified_closures.mojo:309-329 -->
-
-Closures can nest inside closures. Each level has its own capture list. An
-inner closure can capture a name already captured by its enclosing closure:
+A capture list can name another closure:
 
 ```mojo
 def main():
-    var y = 4
+    var step = 3
 
-    def outer() {var y} -> Int:
-        def inner() {var y} -> Int:
-            return y
-        return inner() + y
+    def advance(position: Int) {var step} -> Int:
+        return position + step
 
-    print(outer())   # 8
+    def advance_twice(position: Int) {var advance} -> Int:
+        return advance(advance(position))
+
+    print(advance_twice(5))  # 11
 ```
 
-An inner closure can capture an outer closure by name. This is how nested
-callbacks compose:
+A method's closure can capture `self`:
+
+```mojo
+@fieldwise_init
+struct Tally:
+    var count: Int
+
+    def add_twice(mut self):
+        def bump() {mut self}:
+            self.count += 1
+        bump()
+        bump()
+
+def main():
+    var tally = Tally(0)
+    tally.add_twice()
+    print(tally.count)  # 2
+```
+
+## Thin closures and lifetime
+
+A closure that captures nothing is *thin*: it carries no data, so it converts
+to a `thin` function type. A nested `def` with no capture list or with `{}` is
+thin. An explicit convention, even `{imm}` with no names, makes a closure
+non-thin.
+
+A parametric thin closure converts to a `thin` type that declares the same
+parameters, or, once its parameters are bound, to a plain `thin` type:
 
 ```mojo
 def main():
-    def make_adder(n: Int):
-        def add(x: Int) {var n} -> Int:
-            return x + n
+    def round_to[step: Int](value: Int) {} -> Int:
+        return value // step * step
 
-        def twice(x: Int) {var add} -> Int:
-            return add(add(x))
-
-        print(twice(5))   # ((5 + 3) + 3) = 11
-                          # add(add(5)) = add(8) = 11
-
-    make_adder(3)
+    var to_tens: def(Int) thin -> Int = round_to[10]
+    print(to_tens(5487))  # 5480
 ```
 
-Closures are values and can be used in capture lists. An inner closure
-captures an outer closure by `var`, `imm`, `mut`, or `ref`, just like any
-other value.
+Thinness decides where a callable can go. A thin closure is a plain function
+pointer with one concrete type and no ties to the enclosing scope. It can be
+stored in a field, reassigned to another function with the same signature,
+returned from a function, passed as a compile-time parameter declared with a
+`thin` function type, and, with `abi(.c)`, handed to C as a callback. A
+capturing closure can do none of these. It travels only as a `Some[...]`
+argument or through a type parameter, and only while its captures stay alive.
 
-## Capture-list errors
+A thin closure can be returned through a `thin` return type:
 
-<!-- VERIFIED: parseCaptureList diagnostics,
-     Signatures.cpp:1355-1423 -->
+```mojo
+def pick_rounding() -> def(Int) thin -> Int:
+    def round_to_ten(value: Int) {} -> Int:
+        return (value + 5) // 10 * 10
+    return round_to_ten
 
-<!-- markdownlint-disable MD013 -->
+def main():
+    var rounding = pick_rounding()
+    print(rounding(5487))  # 5490
+```
 
-| Compiler complaint                          | Trigger                                                      |
-|---------------------------------------------|--------------------------------------------------------------|
-| Transfer sigil `^` without `var` convention | `^` after `mut`, `imm`, or `ref`                             |
-| Duplicate default convention                | Two bare convention keywords in one list                     |
-| Unrecognized token in capture position      | Token that isn't a convention keyword or name                |
-| Missing comma between entries               | Identifier followed by an unrecognized token                 |
-| Unterminated capture list                   | Missing closing `}`                                          |
-| Outer name not covered by capture list      | Body references an outer name the capture list doesn't cover |
-| Use after move capture                      | Reference to a name after `{var name^}` consumed it          |
+A function can't return a capturing closure. Its type is a non-`thin`
+function type, which can't annotate a result, and `Some[...]` isn't accepted
+as a return type.
 
-<!-- markdownlint-enable MD013 -->
+A closure passes to a `Some[def(...)]` argument or a type parameter bounded by
+a function type. A struct with such a type parameter can store a closure while
+the closure's captures stay alive:
 
-## Restrictions
+```mojo
+struct Calibrator[F: def(Int) -> Int](Movable):
+    var adjust: Self.F
 
-- **No escape.** A closure can't outlive its enclosing scope. Returning a
-  closure from its declaring function or storing it past the enclosing
-  scope's end isn't supported.
-- **No `thin` on declarations.** These apply to function types,
-  not closure declarations. A declaration with captures can't be `thin`.
+    def __init__(out self, var adjust: Self.F):
+        self.adjust = adjust^
+
+    def calibrate(self, reading: Int) -> Int:
+        return self.adjust(reading)
+
+def main():
+    var gain = 4
+
+    def apply_gain(reading: Int) {var gain} -> Int:
+        return reading * gain
+
+    var calibrator = Calibrator(apply_gain)
+    print(calibrator.calibrate(5))  # 20
+```
+
+## Errors
+
+{/* markdownlint-disable MD013 */}
+
+| Complaint                      | Trigger                                                                                                              |
+|--------------------------------|----------------------------------------------------------------------------------------------------------------------|
+| Can't infer capture convention | The body uses an enclosing-scope value the capture list doesn't cover                                                |
+| `^` requires `var`             | `{imm name^}`, `{mut name^}`, or `{ref name^}`                                                                       |
+| Duplicate default convention   | Two unnamed entries in one capture list                                                                              |
+| Unknown value                  | A capture list names a value that isn't in scope                                                                     |
+| Capture lists expect variables | A missing comma between entries, or a missing closing `}`                                                            |
+| Expected `}`                   | A token that isn't a convention or a name, such as a literal                                                         |
+| Capture list position          | A capture list before the effects                                                                                    |
+| Must be mutable                | Writing through an `imm` capture or a bare-name capture                                                              |
+| Use of uninitialized value     | Using a name after a transfer capture                                                                                |
+| Can't be implicitly copied     | A `var` capture of a non-implicitly-copyable value, such as a `List`, or implicitly copying a closure that holds one |
+| Can't convert to `thin`        | Passing a capturing closure where a `thin` function type is required                                                 |
+| No attribute `copy`            | Calling `.copy()` on a closure                                                                                       |
+
+{/* markdownlint-enable MD013 */}

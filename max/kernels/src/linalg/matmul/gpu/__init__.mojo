@@ -21,7 +21,7 @@ from std.sys import (
     simd_width_of,
     size_of,
 )
-from std.sys.info import _accelerator_arch
+from std.sys.info import CompilationTarget, _accelerator_arch
 
 from std.algorithm.functional import tile_and_unswitch
 
@@ -30,7 +30,7 @@ from max.gpu import global_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.primitives.grid_controls import PDLLevel
 from max.gpu.host import DeviceContext, GridBlockLaunchConfig
-from max.gpu.host.info import A100, B200, H100, MI355X, get_gpu_info
+from max.gpu.host.info import A100, B200, H100, MI355X, default_accelerator
 from layout import (
     Coord,
     Idx,
@@ -93,6 +93,7 @@ from .amd_rdna import (
     gemm_kernel_rdna_epilogue_fn,
 )
 from .apple import enqueue_apple_matmul_8x8
+from .portable import enqueue_portable_gemm, supports_portable_gemm
 from .sm80.dispatch import create_matmul_configs_ampere
 from .sm90.dispatch import matmul_dispatch_sm90
 from .sm100_structured.default.dispatch import matmul_dispatch_sm100
@@ -216,7 +217,7 @@ def matmul_kernel[
             ) else 0.0
         else:
             a_val = a[row, offset + localCol] if row < m else 0.0
-        a_shared[localRow * tile_size + localCol] = a_val
+        a_shared.unsafe_offset(localRow * tile_size + localCol)[] = a_val
 
         # Load B tile into shared memory.
         var b_val: Scalar[b_type]
@@ -227,14 +228,18 @@ def matmul_kernel[
             ) else 0.0
         else:
             b_val = b[offset + localRow, col] if col < n else 0.0
-        b_shared[localRow * tile_size + localCol] = b_val
+        b_shared.unsafe_offset(localRow * tile_size + localCol)[] = b_val
 
         barrier()
 
         for kk in range(tile_size):
             result += (
-                a_shared[localRow * tile_size + kk].cast[s_type]()
-                * b_shared[kk * tile_size + localCol].cast[s_type]()
+                a_shared.unsafe_offset(localRow * tile_size + kk)[].cast[
+                    s_type
+                ]()
+                * b_shared.unsafe_offset(kk * tile_size + localCol)[].cast[
+                    s_type
+                ]()
             )
 
         barrier()
@@ -638,7 +643,7 @@ def _amdgpu_matmul_config_from_block_shape[
 
 
 def _amdgpu_matmul_build_block_shape_list[N: Int]() -> List[Tuple[Int, Int]]:
-    comptime sm_count = get_gpu_info().sm_count
+    comptime sm_count = default_accelerator().gpu_info().sm_count
 
     comptime block_sizes_alias = [16, 32, 64, 96, 128, 160, 192, 224, 256]
     comptime len_block_sizes = len(block_sizes_alias)
@@ -1097,6 +1102,42 @@ def _matmul_gpu[
     ](c, a, b, no_epilogue_fn, compute_fn, ctx)
 
 
+def _portable_gemm_enabled[target: CompilationTarget]() -> Bool:
+    """Returns whether the dispatch on `target` can use the portable kernel in
+    place of the naive one.
+
+    The portable kernel is off unless the `MODULAR_ENABLE_PORTABLE_MATMUL`
+    compile define is true, for example with
+    `mojo -D MODULAR_ENABLE_PORTABLE_MATMUL=true`. It is tested only on NVIDIA,
+    AMD and Apple GPUs, so any other accelerator keeps the naive kernel.
+    """
+    return get_defined_bool["MODULAR_ENABLE_PORTABLE_MATMUL", False]() and (
+        target.is_nvidia_gpu() or target.is_amd_gpu() or target.is_apple_gpu()
+    )
+
+
+def _prefer_portable_gemm[
+    target: CompilationTarget, *, has_epilogue_fn: Bool
+](c: TileTensor, a: TileTensor, b: TileTensor) -> Bool:
+    """Returns whether the dispatch on `target` uses the portable kernel, not
+    the naive one, for these operands.
+
+    A thin output leaves most of a block's tile idle, so the kernel with one
+    thread for each element, which also takes any stride, can be faster.
+    Apple's limit is where the naive kernel stops being faster. NVIDIA and AMD
+    keep a margin over B200 and MI355, the only GPUs of theirs that were
+    measured.
+    """
+    comptime tiled_on_thin = target.is_amd_gpu() or target.is_apple_gpu()
+    comptime min_m = 1 if tiled_on_thin else 16
+    comptime min_n = 8 if tiled_on_thin else 16
+    return (
+        Int(c.dim[0]()) >= min_m
+        and Int(c.dim[1]()) >= min_n
+        and supports_portable_gemm[has_epilogue_fn=has_epilogue_fn](c, a, b)
+    )
+
+
 def _matmul_gpu_impl[
     EpilogueFnType: ElementwiseEpilogueFn,
     ComputeFnType: ElementwiseComputeFn,
@@ -1166,7 +1207,7 @@ def _matmul_gpu_impl[
     comptime amd_float8_dtypes = (
         DType.float8_e4m3fn,
         DType.float8_e5m2,
-    ) if ctx.default_device_info == MI355X else (
+    ) if ctx.default_device_info == MI355X.gpu_info() else (
         DType.float8_e4m3fnuz,
         DType.float8_e5m2fnuz,
     )
@@ -1199,7 +1240,7 @@ def _matmul_gpu_impl[
     # NOTE: k has to be a multiple of BK * num_stages. Hard coded this condition to 128 for now.
     # TODO: Need to find a better dispatch strategy.
     var h100_matmul_cond = (
-        materialize[ctx.default_device_info == H100]()
+        materialize[ctx.default_device_info == H100.gpu_info()]()
         and n % 8 == 0
         and a_type == .bfloat16
     )
@@ -1362,7 +1403,7 @@ def _matmul_gpu_impl[
                 row_invariant=row_invariant,
             ](c, a, b, ctx)
 
-    comptime if ctx.default_device_info == H100:
+    comptime if ctx.default_device_info == H100.gpu_info():
         var status = matmul_dispatch_sm90[
             c_type,
             a_type,
@@ -1627,7 +1668,7 @@ def _matmul_gpu_impl[
                 comptime if (
                     _4wave_dtype_ok
                     and transpose_b
-                    and ctx.default_device_info == MI355X
+                    and ctx.default_device_info == MI355X.gpu_info()
                 ):
 
                     @inline(.always)
@@ -2307,7 +2348,7 @@ def _matmul_gpu_impl[
                 comptime if (
                     a_type == b_type
                     and a_type.is_half_float()
-                    and ctx.default_device_info == A100
+                    and ctx.default_device_info == A100.gpu_info()
                     and transpose_b
                 ):
                     comptime Ms: List[Int32] = [
@@ -2573,6 +2614,18 @@ def _matmul_gpu_impl[
                 WARP_TILE_M=2,
                 WARP_TILE_N=2,
             ]()
+            return
+
+    comptime if _portable_gemm_enabled[ctx.target]():
+        if _prefer_portable_gemm[ctx.target, has_epilogue_fn=has_epilogue_fn](
+            c, a, b
+        ):
+            logger.info("Executing: Portable MATMUL kernel")
+            enqueue_portable_gemm[
+                transpose_b=transpose_b,
+                has_epilogue_fn=has_epilogue_fn,
+                has_compute_fn=has_compute_fn,
+            ](c, a, b, epilogue_fn, compute_fn, ctx)
             return
 
     logger.info("Executing: Naive MATMUL kernel")

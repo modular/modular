@@ -1,0 +1,25 @@
+[package]
+name = "engine-proto"
+version = "0.1.0"
+edition.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+description = "Protocol buffer types for the Mach Inference Engine"
+
+[dependencies]
+prost = "0.14.3"
+tonic = { version = "0.14.6", default-features = false, features = ["codegen", "channel"] }
+tonic-prost = "0.14.6"
+
+# Codegen runs through the buf CLI (see buf.gen.yaml and build.rs), so this
+# crate needs no in-process build-dependencies.
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"

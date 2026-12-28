@@ -75,7 +75,7 @@ from max.pipelines.lib.weight_transform import (
     WeightRenaming,
     WeightRule,
 )
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 _SCALE_SUFFIX = ".scale"
 _MAX_SCALE_SUFFIX = ".weight_scale"
@@ -335,7 +335,7 @@ _DSPARK_PREFIX = "mtp."
 
 def convert_safetensor_state_dict(
     state_dict: dict[str, Weights],
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
     **unused_kwargs,
 ) -> dict[str, WeightData]:
     """The trunk's weights; the DSpark stages (``mtp.*``) are dropped.

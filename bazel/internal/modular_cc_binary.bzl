@@ -123,7 +123,7 @@ def modular_cc_binary(
         testonly = testonly,
         visibility = visibility,
         tags = tags,
-        **kwargs
+        **kwargs,
     )
 
     native.filegroup(

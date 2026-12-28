@@ -46,11 +46,11 @@ def canary_kernel[
     var overflow = Int(overflow_dev)
     var gid = global_idx.x
     if gid < n:
-        dst[gid] = Float32(gid)
+        dst.unsafe_offset(gid)[] = Float32(gid)
     # One thread writes `overflow` elements past the end of the n-element
     # buffer: an OOB write iff overflow > 0 (lands in the redzone / unmapped).
     if gid == 0 and overflow > 0:
-        dst[n - 1 + overflow] = Float32(1.0)
+        dst.unsafe_offset(n - 1 + overflow)[] = Float32(1.0)
 
 
 @fieldwise_init

@@ -18,7 +18,7 @@
 
 from std.compile import compile_info
 from std.math.math import sin, cos
-from max.gpu.host.info import _h100_target
+from max.gpu.host.info import H100
 
 
 def sin_func(x: Float64) raises -> Float64:
@@ -33,15 +33,15 @@ def main() raises:
     print(
         compile_info[
             sin_func,
-            emission_kind="llvm",
-            target=_h100_target,
+            emission_kind=.llvm,
+            target=H100,
         ]()
     )
     print(
         compile_info[
             cos_func,
-            emission_kind="llvm",
-            target=_h100_target,
+            emission_kind=.llvm,
+            target=H100,
         ]()
     )
 

@@ -478,6 +478,7 @@ modular_py_test(
     precompile_mefs = True,
     tags = [
         "gpu",
+        "requires-device-graphs",
         "requires-network",
     ],
     deps = [

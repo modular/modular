@@ -12,9 +12,9 @@
 # ===----------------------------------------------------------------------=== #
 """The overlap pipeline keeps per-replica draft distributions in their slots.
 
-Under ``draft_probs_layout="replica"`` each data-parallel replica's proposal
-distributions live in its own persistent buffer. Every step clears the rows
-it binds, then carries each request's previous distribution into its new
+Under data parallelism a block draft keeps each replica's proposal
+distributions in that replica's own persistent buffer. Every step clears the
+rows it binds, then carries each request's previous distribution into its new
 slot, so a slot reused by a preempted, resumed or new request never reads a
 stale distribution.
 """
@@ -38,12 +38,12 @@ from max.graph import (
     ops,
 )
 from max.nn import ModuleList
+from max.nn._graph_group import add_debug_output
 from max.pipelines.lib import OverlapTextGenerationPipeline
 from max.pipelines.lib.interfaces.pipeline_model import UnifiedEagleOutputs
 from max.pipelines.lib.pipeline_variants.overlap_text_generation import (
     _OOB_IDX,
     _carry_replica_draft_probs,
-    _sampled_draft_vocab_size,
 )
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     SpecDecodePipelineModel,
@@ -142,43 +142,6 @@ def test_score_on_buffers_do_not_populate_the_distributions() -> None:
     )
     assert score_on.next_draft_probs_full is None
     assert score_on.next_draft_probs_replicas == dists
-
-
-@pytest.mark.parametrize(
-    ("layout", "distributions", "accepted"),
-    [
-        ("device0", 1, True),
-        ("replica", 2, True),
-        ("replica", 1, False),
-        ("device0", 2, False),
-    ],
-)
-def test_the_layout_must_match_the_graphs_distributions(
-    layout: str, distributions: int, accepted: bool
-) -> None:
-    model = object.__new__(SpecDecodePipelineModel)
-    model.model = cast(
-        Any,
-        SimpleNamespace(
-            output_metadata=[SimpleNamespace(shape=[1])] * 3
-            + [SimpleNamespace(shape=[1, K, VOCAB])] * distributions
-        ),
-    )
-    speculative = SpeculativeConfig.model_validate(
-        {
-            "speculative_method": "dspark",
-            "num_speculative_tokens": K,
-            "draft_proposal": "sampled",
-            "draft_head_parallelism": "replica",
-            "draft_probs_layout": layout,
-        }
-    )
-    model.pipeline_config = cast(Any, SimpleNamespace(speculative=speculative))
-    if accepted:
-        assert _sampled_draft_vocab_size(model, speculative) == VOCAB
-    else:
-        with pytest.raises(ValueError, match="draft_probs_layout"):
-            _sampled_draft_vocab_size(model, speculative)
 
 
 @pytest.mark.parametrize(
@@ -289,19 +252,26 @@ class _StubDriver:
 
 @dataclass(frozen=True)
 class _StubCall(_DriverCall):
-    """Returns ``count`` copies of the graph's input as the driver's outputs."""
+    """Returns ``count`` copies of the graph's input as the driver's outputs,
+    and adds one more as a debug output."""
 
     count: int = 3
+    debug: bool = False
 
     def __call__(
         self,
         graph_inputs: Any,
         signal_buffers: Sequence[BufferValue] | None = None,
     ) -> Sequence[TensorValue]:
+        if self.debug:
+            add_debug_output("trace", graph_inputs[0])
         return [graph_inputs[0]] * self.count
 
 
-def _module_output_keys(per_row: bool, count: int) -> list[str]:
+def _module_output_keys(
+    per_row: bool, count: int, *, debug: bool = False
+) -> dict[str, list[str]]:
+    """The names in each group the fused module returns, in order."""
     call = _StubCall(
         driver=cast("Any", _StubDriver(per_row)),
         target_arch="",
@@ -313,16 +283,17 @@ def _module_output_keys(per_row: bool, count: int) -> list[str]:
         input_types=(),
         boundary_types=(),
         count=count,
+        debug=debug,
     )
     module = _SpecDecodeModule(
         ModuleList(), ModuleList(), lambda target, draft: call
     )
     staged = module.trace(TensorType(DType.int64, [2], DeviceRef.CPU()))
-    children = treedef_to_json(staged.out_tree)["children"]
-    assert isinstance(children, list)
-    (spec,) = children
-    assert isinstance(spec, dict)
-    return list(spec["keys"])
+    groups: Any = treedef_to_json(staged.out_tree)
+    return {
+        name: group["keys"]
+        for name, group in zip(groups["keys"], groups["children"], strict=True)
+    }
 
 
 @pytest.mark.parametrize(
@@ -340,9 +311,12 @@ def test_the_fused_module_names_the_per_row_verify_outputs(
     """The ModuleV3 fused module names the scores and verify lengths as the
     graph API's fused graph does, so an export never reads them as draft
     distributions."""
-    assert _module_output_keys(per_row, count) == [
-        "num_accepted",
-        "next_tokens",
-        "next_draft_tokens",
-        *keys,
-    ]
+    assert _module_output_keys(per_row, count) == {
+        "spec": ["num_accepted", "next_tokens", "next_draft_tokens", *keys]
+    }
+
+
+def test_debug_outputs_follow_the_step_outputs() -> None:
+    plain = _module_output_keys(False, 4)
+    traced = _module_output_keys(False, 4, debug=True)
+    assert list(traced.items()) == [*plain.items(), ("debug", ["trace"])]

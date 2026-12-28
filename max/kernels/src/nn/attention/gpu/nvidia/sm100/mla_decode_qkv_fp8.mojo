@@ -558,7 +558,7 @@ struct MLA_SM100_Decode_QKV_FP8[
                 fold_q=Self.fold_q,
                 q_len_fold=Self.q_len_fold,
             ](
-                ptr_tmem_addr[0],
+                ptr_tmem_addr[],
                 s_bars,
                 p_bars,
                 p_smem.unsafe_bitcast[
@@ -580,7 +580,7 @@ struct MLA_SM100_Decode_QKV_FP8[
         elif warp_idx >= 4 and warp_idx < 8:  # correction warpgroup
             warpgroup_reg_alloc[num_reg_correction]()
             Self.Common_MLA_Op.Correction(
-                ptr_tmem_addr[0],
+                ptr_tmem_addr[],
                 o_bars,
                 c_bars,
                 corr_done_bars,
@@ -601,7 +601,7 @@ struct MLA_SM100_Decode_QKV_FP8[
                 )
             elif warp_idx == 9:
                 Self.mmaQK(
-                    ptr_tmem_addr[0],
+                    ptr_tmem_addr[],
                     q_smem.as_unsafe_any_origin(),
                     kv_smem.as_unsafe_any_origin(),
                     mbar_q,
@@ -611,7 +611,7 @@ struct MLA_SM100_Decode_QKV_FP8[
                 )
             elif warp_idx == 10:
                 Self.mmaPV(
-                    ptr_tmem_addr[0],
+                    ptr_tmem_addr[],
                     kv_smem.as_unsafe_any_origin(),
                     p_smem.as_unsafe_any_origin(),
                     p_bars,
@@ -637,7 +637,7 @@ struct MLA_SM100_Decode_QKV_FP8[
         if warp_idx == 9:
             tcgen05_release_allocation_lock[Int32(Self.config.cta_group)]()
             tcgen05_dealloc[Int32(Self.config.cta_group)](
-                ptr_tmem_addr[0], Self.config.sm100_tmem_cols
+                ptr_tmem_addr[], Self.config.sm100_tmem_cols
             )
 
     # --------------------------------------------------------------------------

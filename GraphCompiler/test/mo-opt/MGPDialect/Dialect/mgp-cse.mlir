@@ -11,11 +11,11 @@
 //}
 
 module {
-  mgp.model @basicMoGraph devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+  mgp.model @basicMoGraph devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
     %0 = grt.chain.create ()
     %1 = mgp.context.create 0
-    mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-  } execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain, !mgp.tensor<8xf32>) {
+    mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+  } execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain, !mgp.tensor<8xf32>) {
     %0 = mgp.buffer.constant #M.aligned_bytes<"0x0000803F0000004000004040000080400000A0400000C0400000E04000000041", align 32>
     %1 = mgp.tensor_spec.create  : !mgp.tensor_spec<8xf32>
     %2 = mgp.tensor.create %arg0, %0, %1 : !mgp.tensor<8xf32>
@@ -59,11 +59,11 @@ module {
 
 // -----
 
-mgp.model @tensor_extract_fold devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @tensor_extract_fold devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 0
-  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>, %in_spec: !mgp.tensor_spec<si32>, %in_buf: !mgp.buffer) -> (!mef.chain, !mgp.buffer, !mgp.tensor_spec<si32>) {
+  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>, %in_spec: !mgp.tensor_spec<si32>, %in_buf: !mgp.buffer) -> (!mef.chain, !mgp.buffer, !mgp.tensor_spec<si32>) {
   %0 = mgp.tensor.create %arg0, %in_buf, %in_spec  : !mgp.tensor<si32>
   %buf = mgp.tensor.extract.buffer %0 : !mgp.tensor<si32>
   %spec = mgp.tensor.extract.tensor_spec %0 : <si32>
@@ -85,11 +85,11 @@ mgp.model @tensor_extract_fold devices [#M.device_ref<"cpu", 0>] init (%weights:
 // CSE-PLAN: %[[HWM:.*]], %[[OFFS:.*]]:2 = mgp.buffer.plan
 // CSE-PLAN-SAME: canShare = <"0000">
 // CSE-PLAN-NOT: mgp.buffer.plan
-mgp.model @buffer_plan_cse_after_canonicalize devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @buffer_plan_cse_after_canonicalize devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"gpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index, %arg5: index) -> !mef.chain {
+  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index, %arg5: index) -> !mef.chain {
   // Both ops have the same canShare matrix and operands — CSE deduplicates.
   %hwm0, %off0a, %off0b = mgp.buffer.plan(%arg4, %arg5) <
     alignments = [16, 16],
@@ -113,11 +113,11 @@ mgp.model @buffer_plan_cse_after_canonicalize devices [#M.device_ref<"gpu", 0>] 
 // CSE-PLAN: %[[HWM:.*]], %[[OFFS:.*]]:3 = mgp.buffer.plan
 // CSE-PLAN-SAME: canShare = <"000000000">
 // CSE-PLAN-NOT: mgp.buffer.plan
-mgp.model @buffer_plan_cse_identical_sharing devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @buffer_plan_cse_identical_sharing devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"gpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index, %arg5: index, %arg6: index) -> !mef.chain {
+  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index, %arg5: index, %arg6: index) -> !mef.chain {
   %hwm0, %off0a, %off0b, %off0c = mgp.buffer.plan(%arg4, %arg5, %arg6) <
     alignments = [16, 16, 16],
     canShare = <"000000000">

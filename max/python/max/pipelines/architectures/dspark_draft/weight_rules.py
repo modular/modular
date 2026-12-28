@@ -21,13 +21,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from max.pipelines.lib import Ignore, WeightRule
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 __all__ = ["speculators_dspark_weight_rules"]
 
 
 def speculators_dspark_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that drop the checkpoint's unread tensors.
 

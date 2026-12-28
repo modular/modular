@@ -620,6 +620,7 @@ def _test_swiglu_dispatch[
     var a_offsets_immut = a_offsets_tensor.as_imm()
     var a_scale_offsets_immut = a_scale_offsets_tensor.as_imm()
     var input_scales_immut = input_scales_tensor.as_imm()
+    var expert_ids_immut = expert_ids_tensor.as_imm()
 
     comptime fused_silu_ref = fused_silu_nvfp4_interleaved_kernel[
         fp4_dtype,
@@ -631,6 +632,7 @@ def _test_swiglu_dispatch[
         a_offsets_immut.LayoutType,
         a_scale_offsets_immut.LayoutType,
         input_scales_immut.LayoutType,
+        expert_ids_immut.LayoutType,
         hw_info.max_thread_block_size,
         hw_info.sm_count,
         activation=activation,
@@ -640,6 +642,7 @@ def _test_swiglu_dispatch[
         RowOffsetsEngine=type_of(a_offsets_immut).Engine,
         ScalesOffsetsEngine=type_of(a_scale_offsets_immut).Engine,
         InputScalesEngine=type_of(input_scales_immut).Engine,
+        ExpertIdsEngine=type_of(expert_ids_immut).Engine,
     ]
     ctx.enqueue_function[fused_silu_ref](
         O_ref_tensor,
@@ -648,6 +651,7 @@ def _test_swiglu_dispatch[
         a_offsets_immut,
         a_scale_offsets_immut,
         input_scales_immut,
+        expert_ids_immut,
         grid_dim=hw_info.sm_count,
         block_dim=hw_info.max_thread_block_size,
         attributes=pdl_launch_attributes(PDLLevel.ON),

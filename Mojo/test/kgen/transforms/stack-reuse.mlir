@@ -121,6 +121,166 @@ kgen.func @control_flow_if_lifetime(%arg0: index, %arg1: index, %arg2: !kgen.sca
   hlcf.return %1 : index
 }
 
+// The lifetime of %s0 ends on both paths through the `hlcf.if`, so the load of
+// %s1 must not read %s0 even though both hold %arg0.
+// CHECK-LABEL: @lifetime_ends_in_branches
+kgen.func @lifetime_ends_in_branches(%arg0: index, %arg1: !kgen.scalar<bool>) -> (index, index) {
+  // CHECK-NEXT: %[[S0:.*]] = pop.stack_allocation
+  %s0 = pop.stack_allocation 1 x index marked
+  pop.stack_alloc.lifetime.start(%s0) : !kgen.pointer<index>
+  pop.store %arg0, %s0 : !kgen.pointer<index>
+  // CHECK: pop.load %[[S0]]
+  %0 = pop.load %s0 : !kgen.pointer<index>
+  // CHECK: hlcf.if
+  hlcf.if %arg1 {
+    pop.stack_alloc.lifetime.end(%s0) : !kgen.pointer<index>
+    hlcf.yield
+  } else {
+    pop.stack_alloc.lifetime.end(%s0) : !kgen.pointer<index>
+    hlcf.yield
+  }
+  // CHECK: %[[S1:.*]] = pop.stack_allocation
+  %s1 = pop.stack_allocation 1 x index marked
+  pop.stack_alloc.lifetime.start(%s1) : !kgen.pointer<index>
+  pop.store %arg0, %s1 : !kgen.pointer<index>
+  // CHECK: pop.load %[[S1]]
+  %1 = pop.load %s1 : !kgen.pointer<index>
+  pop.stack_alloc.lifetime.end(%s1) : !kgen.pointer<index>
+  hlcf.return %0, %1 : index, index
+}
+
+// The lifetime of %s0 ends before the load of %s1. Both allocations come first,
+// so the end does not dominate %s1 itself.
+// CHECK-LABEL: @lifetime_ends_before_load
+kgen.func @lifetime_ends_before_load(%arg0: index) -> (index, index) {
+  // CHECK-NEXT: %[[S0:.*]] = pop.stack_allocation
+  // CHECK-NEXT: %[[S1:.*]] = pop.stack_allocation
+  %s0 = pop.stack_allocation 1 x index marked
+  %s1 = pop.stack_allocation 1 x index marked
+  pop.stack_alloc.lifetime.start(%s0) : !kgen.pointer<index>
+  pop.store %arg0, %s0 : !kgen.pointer<index>
+  // CHECK: pop.load %[[S0]]
+  %0 = pop.load %s0 : !kgen.pointer<index>
+  pop.stack_alloc.lifetime.end(%s0) : !kgen.pointer<index>
+  pop.stack_alloc.lifetime.start(%s1) : !kgen.pointer<index>
+  pop.store %arg0, %s1 : !kgen.pointer<index>
+  // CHECK: pop.load %[[S1]]
+  %1 = pop.load %s1 : !kgen.pointer<index>
+  pop.stack_alloc.lifetime.end(%s1) : !kgen.pointer<index>
+  hlcf.return %0, %1 : index, index
+}
+
+// %s0 holds %arg0 from before the loop, and its lifetime ends after the load in
+// the loop body. On the next iteration, that end has executed before the load.
+// CHECK-LABEL: @lifetime_ends_later_in_loop
+kgen.func @lifetime_ends_later_in_loop(%arg0: index) {
+  // CHECK-NEXT: %[[S0:.*]] = pop.stack_allocation
+  // CHECK-NEXT: %[[S1:.*]] = pop.stack_allocation
+  %s0 = pop.stack_allocation 1 x index marked
+  %s1 = pop.stack_allocation 1 x index marked
+  pop.stack_alloc.lifetime.start(%s0) : !kgen.pointer<index>
+  pop.store %arg0, %s0 : !kgen.pointer<index>
+  // CHECK: pop.load %[[S0]]
+  %0 = pop.load %s0 : !kgen.pointer<index>
+  // CHECK: hlcf.loop
+  hlcf.loop {
+    pop.stack_alloc.lifetime.start(%s1) : !kgen.pointer<index>
+    pop.store %arg0, %s1 : !kgen.pointer<index>
+    // CHECK: pop.load %[[S1]]
+    %1 = pop.load %s1 : !kgen.pointer<index>
+    pop.stack_alloc.lifetime.end(%s1) : !kgen.pointer<index>
+    pop.stack_alloc.lifetime.end(%s0) : !kgen.pointer<index>
+    hlcf.continue
+  }
+  hlcf.return
+}
+
+// %s0 is stored to in each iteration before the load, so its lifetime end in
+// the previous iteration does not prevent the reuse.
+// CHECK-LABEL: @lifetime_restarts_in_loop
+kgen.func @lifetime_restarts_in_loop(%arg0: index) {
+  // CHECK-NEXT: %[[S0:.*]] = pop.stack_allocation
+  // CHECK-NOT: pop.stack_allocation
+  %s0 = pop.stack_allocation 1 x index marked
+  %s1 = pop.stack_allocation 1 x index marked
+  // CHECK: hlcf.loop
+  hlcf.loop {
+    pop.stack_alloc.lifetime.start(%s0) : !kgen.pointer<index>
+    pop.store %arg0, %s0 : !kgen.pointer<index>
+    // CHECK: pop.load %[[S0]]
+    %0 = pop.load %s0 : !kgen.pointer<index>
+    pop.stack_alloc.lifetime.start(%s1) : !kgen.pointer<index>
+    pop.store %arg0, %s1 : !kgen.pointer<index>
+    // CHECK: pop.load %[[S0]]
+    %1 = pop.load %s1 : !kgen.pointer<index>
+    pop.stack_alloc.lifetime.end(%s1) : !kgen.pointer<index>
+    pop.stack_alloc.lifetime.end(%s0) : !kgen.pointer<index>
+    hlcf.continue
+  }
+  hlcf.return
+}
+
+// The lifetime of %s0 ends in an elif condition, which runs before the
+// following arm, so the load of %s1 in that arm must not read %s0.
+// CHECK-LABEL: @lifetime_ends_in_elif_condition
+kgen.func @lifetime_ends_in_elif_condition(%arg0: index, %arg1: !kgen.scalar<bool>, %arg2: !kgen.scalar<bool>) -> index {
+  // CHECK-NEXT: %[[S0:.*]] = pop.stack_allocation
+  // CHECK-NEXT: %[[S1:.*]] = pop.stack_allocation
+  %s0 = pop.stack_allocation 1 x index marked
+  %s1 = pop.stack_allocation 1 x index marked
+  pop.stack_alloc.lifetime.start(%s0) : !kgen.pointer<index>
+  pop.store %arg0, %s0 : !kgen.pointer<index>
+  %if = hlcf.if %arg1 -> index {
+    // CHECK: pop.load %[[S0]]
+    %0 = pop.load %s0 : !kgen.pointer<index>
+    pop.stack_alloc.lifetime.end(%s0) : !kgen.pointer<index>
+    hlcf.yield %0 : index
+  } else {
+    pop.stack_alloc.lifetime.end(%s0) : !kgen.pointer<index>
+    hlcf.if.elifcond.yield %arg2
+  } then {
+    pop.stack_alloc.lifetime.start(%s1) : !kgen.pointer<index>
+    pop.store %arg0, %s1 : !kgen.pointer<index>
+    // CHECK: pop.load %[[S1]]
+    %0 = pop.load %s1 : !kgen.pointer<index>
+    pop.stack_alloc.lifetime.end(%s1) : !kgen.pointer<index>
+    hlcf.yield %0 : index
+  } else {
+    hlcf.yield %arg0 : index
+  }
+  hlcf.return %if : index
+}
+
+// %s0 is stored to in the outer loop but not the inner one, and its lifetime
+// ends after the load in the inner loop body. On the next inner iteration, that
+// end has executed before the load.
+// CHECK-LABEL: @lifetime_ends_later_in_inner_loop
+kgen.func @lifetime_ends_later_in_inner_loop(%arg0: index) {
+  // CHECK-NEXT: %[[S0:.*]] = pop.stack_allocation
+  // CHECK-NEXT: %[[S1:.*]] = pop.stack_allocation
+  %s0 = pop.stack_allocation 1 x index marked
+  %s1 = pop.stack_allocation 1 x index marked
+  // CHECK: hlcf.loop
+  hlcf.loop {
+    pop.stack_alloc.lifetime.start(%s0) : !kgen.pointer<index>
+    pop.store %arg0, %s0 : !kgen.pointer<index>
+    // CHECK: pop.load %[[S0]]
+    %0 = pop.load %s0 : !kgen.pointer<index>
+    // CHECK: hlcf.loop
+    hlcf.loop {
+      pop.stack_alloc.lifetime.start(%s1) : !kgen.pointer<index>
+      pop.store %arg0, %s1 : !kgen.pointer<index>
+      // CHECK: pop.load %[[S1]]
+      %1 = pop.load %s1 : !kgen.pointer<index>
+      pop.stack_alloc.lifetime.end(%s1) : !kgen.pointer<index>
+      pop.stack_alloc.lifetime.end(%s0) : !kgen.pointer<index>
+      hlcf.continue
+    }
+    hlcf.continue
+  }
+  hlcf.return
+}
+
 // CHECK-LABEL: @loop_and_gep
 kgen.func @loop_and_gep(%arg0: !pop.array<2, index>, %arg1: index) {
   // CHECK-NEXT: %[[S0:.*]] = pop.stack_allocation

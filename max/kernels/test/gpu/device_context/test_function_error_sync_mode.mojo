@@ -15,7 +15,7 @@ from max.gpu.host import DeviceBuffer, DeviceContext
 from std.testing import *
 
 
-def kernel(res: MutPointer[UInt32, MutUntrackedOrigin]):
+def kernel(res: MutPointer[UInt32, MutUnsafeUntrackedOrigin]):
     res[] = 0
 
 

@@ -176,13 +176,25 @@ class JengaKVCacheManager(JengaBlockManager, PagedKVCacheManagerInterface):
 
     @classmethod
     def max_seq_len_fitting_in_cache(
-        cls, params: KVCacheParamInterface, available_bytes: int
+        cls,
+        params: KVCacheParamInterface,
+        available_bytes: int,
+        max_num_input_tokens: int | None = None,
     ) -> int | None:
         """Returns the longest request a slab of ``available_bytes`` holds one of.
 
         Plans the geometry :meth:`create` allocates for the same budget, so
         the answer is a length ``create`` accepts. Net of the
         speculative-decode slack a request may occupy past its cap.
+
+        Args:
+            params: The cache the slab holds.
+            available_bytes: The KV budget across all devices.
+            max_num_input_tokens: Tokens one prefill chunk encodes, or
+                ``None`` when a prompt is encoded whole. A windowed leaf
+                holds the chunk's pages -- or, with ``None``, every page
+                the prompt writes -- on top of its window while the
+                forward runs.
 
         Returns:
             The longest sequence, or ``None`` when no length exhausts the slab.
@@ -194,6 +206,7 @@ class JengaKVCacheManager(JengaBlockManager, PagedKVCacheManagerInterface):
             geometry.num_huge_blocks,
             geometry.ratios,
             enable_prefix_caching=params.enable_prefix_caching,
+            max_num_input_tokens=max_num_input_tokens,
         )
         # A static lookup table holds no deeper request than its width.
         widths = [

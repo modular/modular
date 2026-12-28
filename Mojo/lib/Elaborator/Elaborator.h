@@ -104,9 +104,13 @@ public:
   //===--------------------------------------------------------------------===//
 
   /// Concretize all non-parametric symbol references within the provided
-  /// parameter expression.
-  ErrorTreeOr<Attribute>
-  concretizeSymbolsWithin(Attribute value, ImplNode *parent, Location loc);
+  /// parameter expression. With `waitForFunctions`, elaboration of `parent`
+  /// blocks until each referenced function is fully elaborated. Without it,
+  /// `parent` only depends on those functions and gets their concrete names
+  /// right away.
+  ErrorTreeOr<Attribute> concretizeSymbolsWithin(Attribute value,
+                                                 ImplNode *parent, Location loc,
+                                                 bool waitForFunctions = true);
 
   /// Lookup an existing concrete function.
   InstantiatedOpInterface lookupInstantiatedOp(SymbolRefAttr symbol) {
@@ -125,6 +129,10 @@ public:
     return concreteNodes.read([name](auto &map) { return map.at(name); });
   }
 
+  /// Look up the node registered under the concrete function name `name`.
+  ErrorTreeOr<ImplNode *> lookupConcreteFunctionNode(Location loc,
+                                                     StringAttr name);
+
   /// Look up the callee symbol. If it's a FuncOp, return it. Otherwise,
   /// elaborate the generator or interface and return the first concrete
   /// implementation. Return none if the specialization is not ready yet.
@@ -136,6 +144,22 @@ public:
   /// ready yet, its error if it failed to elaborate.
   ErrorTreeOr<FuncOp> concretizeCallee(ImplNode *parent, ParamNode *node,
                                        Location loc);
+
+  /// Return the error for an expansion of `node` past the depth limit.
+  ErrorTree getMaxDepthError(ParamNode *node);
+
+  /// Look up the callee symbol, by generator or by concrete name, and return a
+  /// reference to its concrete function. If the callee is not elaborated yet,
+  /// dispatch its elaboration, track it as a dependency of `parent`, and
+  /// return a reference to its concrete name. Never returns none.
+  ErrorTreeOr<FuncSymbolGenerator>
+  getConcreteFunctionReference(ImplNode *parent, Location loc,
+                               FuncSymbolGenerator symbol);
+
+  /// Make `parent` depend on `node`, which is not elaborated yet, without
+  /// blocking `parent`: `parent` completes only after `node` does.
+  void addNonblockingDependency(ImplNode *parent, Location loc,
+                                ParamNode *node);
 
   /// Look up the callee symbol (for a struct generator). If elaboration is
   /// already in-progress or done, return the concrete symbol reference.
@@ -369,6 +393,11 @@ private:
   ErrorTreeOrSuccess bundleCompileOffloadOp(CompileOffloadOp op,
                                             StringAttr name);
 
+  /// Return the location of `op` as called from one host call path that
+  /// reached it. The path ends at a node with no caller outside the path, or
+  /// at a prelude call site when prelude frames are excluded.
+  Location getOffloadLaunchLoc(CompileOffloadOp op);
+
   /// Process a deferred op by replacing it with an operation and attributes it
   /// stores.
   ElaborationState processDeferredOp(ImplNode *node, DeferredOp op);
@@ -402,6 +431,11 @@ private:
   FailureOr<ImplNode *> collectConcreteImplementations(Location loc,
                                                        ImplNode *parent,
                                                        ParamNode *calleeNode);
+
+  /// Wrap the error of `calleeNode`, which failed to elaborate, as the error at
+  /// `loc` where it is referenced.
+  ErrorTree getCallExpansionError(Location loc, ParamNode *calleeNode,
+                                  ErrorTree cause);
 
   /// Before any node of a broken SCC finalizes, set an error on each node that
   /// calls an errored node, directly or through other nodes of the SCC.
@@ -487,6 +521,9 @@ private:
   Shared<llvm::MapVector<TargetInfoAttr, OffloadInfo>> targetOffloadInfos;
 
   Shared<llvm::SetVector<CompileOffloadOp>> compileOffloadOps;
+
+  /// The node whose instance holds each op in `compileOffloadOps`.
+  Shared<DenseMap<Operation *, ParamNode *>> compileOffloadNodes;
 
   /// call instantiation graph where
   /// the keys are each ParamNode

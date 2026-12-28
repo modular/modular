@@ -28,6 +28,8 @@ PipelineConfig object.
 from __future__ import annotations
 
 import abc
+import enum
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, Protocol, cast, runtime_checkable
 
@@ -36,7 +38,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParams
 from max.nn.kv_cache.cache_params import KVCacheParamInterface
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.kv_cache.config import (
     KVCacheConfig,
     cache_dtype_for_encoding,
@@ -49,7 +51,7 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 if TYPE_CHECKING:
@@ -59,20 +61,117 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class ModelOutputConfig:
-    """The outputs a pipeline requires from the modules it builds.
-
-    An architecture's ``finalize`` reads this to decide which logits and
-    hidden states its decoder returns.
-    """
-
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    """The logits the decoder must produce."""
-
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
-    """The hidden states the decoder must produce."""
+    """The outputs a pipeline requires from the modules it builds."""
 
     target_layer_ids: tuple[int, ...] | None = None
     """The target layers a speculative draft reads, when selected."""
+
+    logit_row_kind: LogitRows = LogitRows.LAST
+    """The rows of the batch's hidden states the decoder's head projects."""
+
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the decoder returns, one output each."""
+
+    def __post_init__(self) -> None:
+        # Only a verify deployment stages each request's trailing rows.
+        if self.logit_row_kind is LogitRows.VERIFY:
+            return
+        for tap in self.taps:
+            if tap.rows is LogitRows.VERIFY:
+                raise ValueError(
+                    f"a {self.logit_row_kind.value}-row deployment stages no "
+                    f"verify rows, so it serves no tap with {tap.rows.value} "
+                    "rows"
+                )
+
+
+@dataclass(kw_only=True)
+class LogitRowsConfig:
+    """Base of an arch config whose decoder reads the rows its head projects.
+
+    ``finalize`` stamps the deployment's rows from its
+    :class:`ModelOutputConfig`.
+    """
+
+    logit_row_kind: LogitRows = LogitRows.LAST
+    """The rows of the batch's hidden states the decoder's head projects."""
+
+
+class TailRowsConfig(Protocol):
+    """What a decoder's output tail reads from its config.
+
+    :class:`LogitRowsConfig` supplies ``logit_row_kind``. A decoder that
+    serves data parallelism declares ``data_parallel_degree`` itself.
+    """
+
+    @property
+    def logit_row_kind(self) -> LogitRows:
+        """The rows of the batch's hidden states the head projects."""
+        ...
+
+    @property
+    def data_parallel_degree(self) -> int:
+        """The number of attention replicas, one when there is no split."""
+        ...
+
+
+class TapLayers(enum.Enum):
+    """The layers an arch config's decoder can tap.
+
+    An arch config declares it as the class variable ``tap_layers``;
+    without one, the decoder taps any layer.
+    """
+
+    ANY = "any"
+    """Any layer of the stack, final or not."""
+    FINAL = "final"
+    """Only the stack's last hidden state."""
+    NONE = "none"
+    """No layer: the decoder returns no hidden state."""
+
+
+@runtime_checkable
+class DeclaresTapLayers(Protocol):
+    """An arch config class that names the layers its decoder can tap."""
+
+    tap_layers: ClassVar[TapLayers]
+
+
+def served_tap_layers(config_cls: type | None) -> TapLayers:
+    """Returns the layers ``config_cls``'s decoder can tap."""
+    if isinstance(config_cls, DeclaresTapLayers):
+        return config_cls.tap_layers
+    return TapLayers.ANY
+
+
+def check_taps(config_cls: type, taps: Sequence[TapSpec]) -> None:
+    """Refuses a tap ``config_cls``'s decoder can't fill.
+
+    A final-only decoder hands every tap its last hidden state, so a tap
+    over another layer would get it silently. The engine reads a tap by
+    its declaration, so two equal taps would share one output.
+
+    Raises:
+        ValueError: If ``taps`` repeats a tap, the decoder serves no tap and
+            ``taps`` isn't empty, or it serves the final layer only and a
+            tap names another.
+    """
+    name = config_cls.__name__
+    if len(set(taps)) != len(taps):
+        raise ValueError(f"{name} got a repeated tap in {list(taps)}")
+    served = served_tap_layers(config_cls)
+    if served is TapLayers.NONE and taps:
+        raise ValueError(
+            f"{name} serves no hidden-state tap, but the deployment "
+            f"declares {len(taps)}"
+        )
+    if served is TapLayers.FINAL:
+        for tap in taps:
+            if tap.layers != (-1,):
+                raise ValueError(
+                    f"{name} captures only the final hidden state, so it "
+                    f"serves no tap over layers {tap.layers}; name (-1,)"
+                )
 
 
 @runtime_checkable
@@ -115,7 +214,7 @@ class ArchConfig(Protocol):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """Returns the resolved maximum sequence length.
@@ -155,7 +254,7 @@ class ArchConfigWithVisionCache(Protocol):
 
     @classmethod
     def estimate_vision_cache_entry_bytes(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> int:
         """Worst-case bytes for one vision encoder cache entry.
 
@@ -167,7 +266,7 @@ class ArchConfigWithVisionCache(Protocol):
 
     @classmethod
     def get_vision_cache_row_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> tuple[int, DType] | None:
         """Describes one merged vision token's embedding row in the cache.
 
@@ -179,7 +278,7 @@ class ArchConfigWithVisionCache(Protocol):
 
 
 def arch_has_vision_tower(
-    arch_config_cls: type, huggingface_config: AutoConfig
+    arch_config_cls: type, huggingface_config: PreTrainedConfig
 ) -> bool:
     """Whether this architecture encodes images at all.
 
@@ -208,7 +307,7 @@ class ArchConfigWithBoundedMaxSeqLen:
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """Bounds ``max_length`` by ``max_position_embeddings``."""
@@ -255,7 +354,7 @@ class ArchConfigWithStoredKVParams(ArchConfigWithBoundedMaxSeqLen):
         return self.kv_params
 
     @staticmethod
-    def get_head_dim(huggingface_config: AutoConfig) -> int:
+    def get_head_dim(huggingface_config: PreTrainedConfig) -> int:
         """Attention head size from ``head_dim`` or ``hidden_size // num_attention_heads``."""
         head_dim = getattr(huggingface_config, "head_dim", None)
         if head_dim is not None:
@@ -266,14 +365,14 @@ class ArchConfigWithStoredKVParams(ArchConfigWithBoundedMaxSeqLen):
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """Layer count for the decoder stack (override when HF uses a different field)."""
         return int(huggingface_config.num_hidden_layers)
 
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -305,7 +404,7 @@ class ArchConfigWithPermissiveMaxSeqLen:
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """Uses ``max_length`` when set, else ``max_position_embeddings``."""
@@ -344,7 +443,9 @@ class ArchVLConfigWithTextSubconfig:
         return ArchConfigWithStoredKVParams
 
     @classmethod
-    def _hf_text_config(cls, huggingface_config: AutoConfig) -> AutoConfig:
+    def _hf_text_config(
+        cls, huggingface_config: PreTrainedConfig
+    ) -> PreTrainedConfig:
         hf_text = getattr(huggingface_config, "text_config", None)
         if hf_text is None:
             hf_text = getattr(huggingface_config, "llm_config", None)
@@ -358,7 +459,7 @@ class ArchVLConfigWithTextSubconfig:
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -379,7 +480,7 @@ class ArchVLConfigWithTextSubconfig:
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """Delegates to the annotated text config class."""
@@ -438,7 +539,7 @@ class ArchConfigWithAttentionKVCache(ArchConfigWithKVCache, abc.ABC):
     data_parallel_degree: int = 1
     """The data parallel degree to use when running the model."""
 
-    huggingface_config: AutoConfig | None = None
+    huggingface_config: PreTrainedConfig | None = None
 
     _kv_params: KVCacheParams | None = None
 

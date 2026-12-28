@@ -45,10 +45,15 @@ def is_ignored_file(filename: StringSpan) -> Bool:
         return True
 
     # Generated files
-    if (
-        filename == "max/python/max/serve/schemas/kserve.py"
-        or filename == "max/python/max/serve/schemas/openai.py"
-    ):
+    if filename == "max/python/max/serve/schemas/openai.py":
+        return True
+
+    # Third-party code that keeps its owner's notice, as listed in
+    # plugins/dragonfly/THIRD_PARTY_LICENSES.toml.
+    comptime dragonfly = "plugins/dragonfly/"
+    if filename.startswith(dragonfly + "qaic_sdk/"):
+        return True
+    if filename.startswith(dragonfly + "qaic_plugin/mojo/qaic_max/_qhmath/"):
         return True
 
     return False
@@ -73,18 +78,16 @@ def get_git_files() raises -> Set[String]:
 
 
 def check_path(path: Path, mut files_without_license: List[Path]) raises:
-    var file_text = path.read_text()
+    # LICENSE uses LF, so a CRLF file must be normalized before comparing.
+    var file_text = path.read_text().replace("\r\n", "\n")
 
-    var has_license: Bool
+    var header_start = 0
     # Ignore #! in scripts
     if file_text.startswith("#!"):
-        has_license = "\n".join(List(file_text.splitlines()[1:])).startswith(
-            LICENSE
-        )
-    else:
-        has_license = file_text.startswith(LICENSE)
+        if case .some(newline) = file_text.find("\n"):
+            header_start = newline + 1
 
-    if not has_license:
+    if not file_text[byte=header_start:].startswith(LICENSE):
         files_without_license.append(path)
 
 

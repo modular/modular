@@ -52,7 +52,9 @@ def bench_rms_norm_gpu[
 
     # FIXME: RMS normalization reads and writes this buffer in phases that
     # origin tracking cannot express, so hide the input closure's alias.
-    var data_buf_untracked = data_buf.unsafe_origin_cast[MutUntrackedOrigin]()
+    var data_buf_untracked = data_buf.unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
 
     # `rms_norm_gpu` migrated to a `Coord` shape boundary (softmax PR #88203).
     @inline(.always)

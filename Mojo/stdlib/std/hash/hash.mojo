@@ -86,7 +86,7 @@ trait Hashable:
             hasher: The hasher instance to contribute to.
         """
         # An `EnumLike` type hashes its active case and that case's payload.
-        # Its fields are storage: an `__enum` has one field that holds the
+        # Its fields are storage: an `enum` has one field that holds the
         # payload of whichever case is active.
         comptime if conforms_to(Self, EnumLike):
             _enum_reflection_hash(self, hasher)
@@ -145,7 +145,7 @@ def hash[
     //,
     HasherType: Hasher & Defaultable & Deinitable = DefaultHasher,
 ](hashable: T) -> UInt64:
-    """Hash a Hashable type using its underlying hash implementation.
+    """Hashes a Hashable type using its underlying hash implementation.
 
     Parameters:
         T: Any Hashable type.
@@ -166,7 +166,7 @@ def hash[
 def hash_bytes[
     HasherType: Hasher & Defaultable & Deinitable = DefaultHasher
 ](bytes: ImmSpan[Byte, _]) -> UInt64:
-    """Hash a sequence of bytes using the specified hasher.
+    """Hashes a sequence of bytes using the specified hasher.
 
     This hashes `bytes` as a flat byte sequence. It is distinct from
     `hash()`, which hashes a `Hashable` value: a `Span`, `List` or `Array`

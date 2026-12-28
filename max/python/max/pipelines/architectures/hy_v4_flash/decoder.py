@@ -24,8 +24,9 @@ from max.dtype import DType
 from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
+from max.pipelines.lib.output_tail import TailOutputs
 from max.pipelines.lib.registration_runtime import ConstantInputs
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import default_dtype
 
 from .engram_init import table_name
@@ -35,7 +36,7 @@ from .layers.indexer import IndexCaches
 from .model_config import HYV4FlashConfig
 
 
-class HYV4FlashDecoder(Module[[DecoderInputs], DecoderOutputs]):
+class HYV4FlashDecoder(Module[[RowDecoderInputs], TailOutputs]):
     """Runs Hy4-flash with the shared decoder input and output trees."""
 
     graph_name: ClassVar[str] = "HYV4Flash"
@@ -81,7 +82,7 @@ class HYV4FlashDecoder(Module[[DecoderInputs], DecoderOutputs]):
             config, max_batch_size=max_batch_size, devices=devices
         )
 
-    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
         """Runs the decoder over the batch."""
         assert inputs.batch_context_lengths is not None
         assert inputs.state is not None
@@ -107,8 +108,9 @@ class HYV4FlashDecoder(Module[[DecoderInputs], DecoderOutputs]):
             inputs.constants[table_name(ordinal)]
             for ordinal in range(self.num_tables)
         ]
-        outputs = self.language_model(
+        return self.language_model(
             tokens,
+            inputs.logit_rows,
             row_offsets,
             batch_context_length,
             dsa,
@@ -116,18 +118,4 @@ class HYV4FlashDecoder(Module[[DecoderInputs], DecoderOutputs]):
             IndexCaches(token_key=token_key, pool=pool),
             engram_lookback,
             engram_tables,
-        )
-        device = mesh.devices[0]
-        logits = outputs.logits
-        # The input offsets are already on the first device, unlike their
-        # broadcast copies.
-        offsets = (
-            inputs.input_row_offsets
-            if outputs.logit_offsets is not None
-            else None
-        )
-        return DecoderOutputs(
-            next_token_logits=outputs.next_token_logits.to(device),
-            logits=logits.to(device) if logits is not None else None,
-            logit_offsets=offsets.to(device) if offsets is not None else None,
         )

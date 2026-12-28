@@ -56,7 +56,7 @@ def coop_combine_kernel[
     for _ in range(Int(iters)):
         acc = coop.combine[8, _sum](workspace, table, acc)
     if thread_idx.x == 0 and rank == 0:
-        sink[row] = acc[0]
+        sink.unsafe_offset(row)[] = acc[0]
 
 
 def main() raises:

@@ -31,7 +31,6 @@ from layout import (
     TensorLayout,
     TileTensor,
 )
-from std.collections import OptionalReg
 from structured_kernels.tile_types import create_tma_tile
 from structured_kernels.kernel_common import _to_batched_3d
 
@@ -51,13 +50,13 @@ def _blackwell_matmul_swiglu[
     pdl_level: PDLLevel = PDLLevel(),
     BiasLayoutType: TensorLayout = RowMajorLayout[Int64],
     BiasEngine: TensorEngine = DefaultEngine[element_width=1],
-    bias_origin: ImmOrigin = ImmUntrackedOrigin,
+    bias_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
 ](
     c_out: TileTensor[...],
     a_device: TileTensor,
     b_device: TileTensor,
     ctx: DeviceContext,
-    bias_tensor: OptionalReg[
+    bias_tensor: Optional[
         TileTensor[
             config.c_type,
             BiasLayoutType,
@@ -165,20 +164,20 @@ def _blackwell_matmul_swiglu[
 
     var mnk = StaticTuple[UInt32, 3](UInt32(M), UInt32(N), UInt32(K))
 
-    var workspace = Span[UInt64, MutUntrackedOrigin]()
+    var workspace = Span[UInt64, MutUnsafeUntrackedOrigin]()
 
     # c_out is always user-frame [user_M, user_H]; derive H from c_out so
     # this is correct under both AB_swapped values.
-    var c_gmem_ptr = rebind[MutPointer[Scalar[c_type], MutUntrackedOrigin]](
-        c_out.unsafe_ptr()
-    )
+    var c_gmem_ptr = rebind[
+        MutPointer[Scalar[c_type], MutUnsafeUntrackedOrigin]
+    ](c_out.unsafe_ptr())
     var c_gmem_stride = UInt32(Int(c_out.dim[1]()))
 
-    var bias_1d_tile: OptionalReg[KernelType.Bias1DTile]
+    var bias_1d_tile: Optional[KernelType.Bias1DTile]
     comptime if config.use_bias:
         bias_1d_tile = KernelType.Bias1DTile(
-            bias_tensor.value()._unsafe_storage_cast[
-                to_origin=ImmUntrackedOrigin
+            bias_tensor.unsafe_value()._unsafe_storage_cast[
+                to_origin=ImmUnsafeUntrackedOrigin
             ](),
             KernelType.Bias1DTileLayout,
         )

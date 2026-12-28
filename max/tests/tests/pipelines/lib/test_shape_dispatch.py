@@ -143,6 +143,67 @@ def test_dispatch_rejects_a_varying_dim_that_is_not_static() -> None:
         trace_shape_dispatch("dispatch", variants)
 
 
+_SYMBOLIC_ROWS = TensorType(DType.float32, ["rows", 4], device=_CPU)
+
+
+def _scaled_rows(n: int | str) -> ShapeVariant:
+    def forward(rows: TensorValue, scale: TensorValue) -> TensorValue:
+        return rows * scale
+
+    rows = _SYMBOLIC_ROWS if isinstance(n, str) else _rows(n)
+    return ShapeVariant(input_types=[rows, _SCALE], forward=forward)
+
+
+def test_fallback_takes_its_inputs_and_gives_its_output_types() -> None:
+    graph = trace_shape_dispatch(
+        "fallback",
+        [_scaled_rows(2), _scaled_rows(8)],
+        fallback=_scaled_rows("rows"),
+    )
+
+    assert [value.type for value in graph.inputs] == [_SYMBOLIC_ROWS, _SCALE]
+    assert graph.output_types == [_SYMBOLIC_ROWS]
+    # One `mo.if` per variant, and the last else runs the fallback.
+    assert str(graph._mlir_op).count("mo.if") == 2
+
+
+def test_fallback_rejects_variants_that_do_not_pin_its_dims() -> None:
+    fallback = _scaled_rows("rows")
+    unpinned = ShapeVariant(
+        [TensorType(DType.float32, [2, 8], device=_CPU), _SCALE],
+        fallback.forward,
+    )
+
+    with pytest.raises(ValueError, match="pin no symbolic dim"):
+        trace_shape_dispatch("fallback", [fallback], fallback=fallback)
+    with pytest.raises(ValueError, match="does not pin"):
+        trace_shape_dispatch("fallback", [unpinned], fallback=fallback)
+    with pytest.raises(ValueError, match="pass only one"):
+        trace_shape_dispatch(
+            "fallback", [_scaled_rows(2)], padding=_PADDING, fallback=fallback
+        )
+
+
+def test_fallback_runs_the_steps_that_match_no_variant_on_cpu() -> None:
+    def doubled(rows: TensorValue, scale: TensorValue) -> TensorValue:
+        return rows * scale * 2
+
+    graph = trace_shape_dispatch(
+        "fallback_run",
+        [ShapeVariant([_rows(2), _SCALE], doubled)],
+        fallback=_scaled_rows("rows"),
+    )
+    model = InferenceSession(devices=[CPU()]).load(graph)
+
+    def run(rows: int) -> np.ndarray:
+        x = np.ones((rows, 4), np.float32)
+        (out,) = model.execute(x, np.array(3.0, np.float32))
+        return out.to_numpy()
+
+    np.testing.assert_array_equal(run(2), np.full((2, 4), 6.0))
+    np.testing.assert_array_equal(run(3), np.full((3, 4), 3.0))
+
+
 def _ragged_variant(rows: int, tokens: int) -> ShapeVariant:
     def forward(
         x: TensorValue, offsets: TensorValue, lengths: TensorValue

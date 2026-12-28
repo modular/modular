@@ -17,14 +17,15 @@ from .config import (
     SpeculativeConfig,
     SpeculativeMethod,
     VerifyWidthRange,
+    artifact_draft_window,
 )
 from .draft_weights import (
     NO_ALIASES,
     DraftAliases,
     validate_draft_state_dict,
 )
-from .drafter_export import DrafterExport, sampleable_vocab_size
 from .ragged_token_merger import RaggedTokenMerger, ragged_token_merger
+from .sampleable_vocab import sampleable_vocab_size
 from .spec_input_types import (
     SpecDecodeGraphInputs,
     SpecDecodeInputTypeSpec,
@@ -36,13 +37,13 @@ __all__ = [
     "MAGIC_DRAFT_TOKEN_ID",
     "NO_ALIASES",
     "DraftAliases",
-    "DrafterExport",
     "RaggedTokenMerger",
     "SpecDecodeGraphInputs",
     "SpecDecodeInputTypeSpec",
     "SpeculativeConfig",
     "SpeculativeMethod",
     "VerifyWidthRange",
+    "artifact_draft_window",
     "build_spec_decode_input_types",
     "decode_spec_decode_input_values",
     "ragged_token_merger",

@@ -131,7 +131,7 @@ struct MatmulConfig[
         else:
             num_consumer_groups = 1 if M <= 64 else 2
 
-        comptime num_SMs = H100.sm_count
+        comptime num_SMs = H100.gpu_info().sm_count
         # Nvidia mma instruction process 32B in K.
         comptime K_bytes_per_mma = 32  # 16 * 2
         # We use 128B swizzle, tile size in K is 128B over element size.
@@ -221,7 +221,7 @@ struct MatmulConfig[
         var tma_mbar_bytes_per_stage = MBAR_BYTES
         var mma_mbar_bytes_per_stage = MBAR_BYTES
 
-        comptime h100_smem = H100.shared_memory_per_multiprocessor - 1024
+        comptime h100_smem = H100.gpu_info().shared_memory_per_multiprocessor - 1024
         # Assume largest c smem tile is BM * 128
         var c_smem_bytes = BM * 128 * size_of[Self.c_type]()
 
@@ -475,7 +475,7 @@ def swapAB_smallM[
 
     var BM = 64 * num_consumer
 
-    comptime num_SMs = H100.sm_count
+    comptime num_SMs = H100.gpu_info().sm_count
 
     var num_waves = Int.max
     var compute_ratio = Float64.max

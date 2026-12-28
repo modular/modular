@@ -20,9 +20,9 @@ from max.gpu.host import DeviceContext
 
 
 def vec_add(
-    a_h: MutPointer[Float32, MutUntrackedOrigin],
-    b_h: MutPointer[Float32, MutUntrackedOrigin],
-    c_h: MutPointer[Float32, MutUntrackedOrigin],
+    a_h: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    b_h: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    c_h: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     n: Int,
     ctx: DeviceContext,
 ) raises:

@@ -13,6 +13,8 @@
 
 # RUN: %parse-mojo-isolated %s --kgen-print-inline-type-values -verify-diagnostics | FileCheck %s
 
+from std.reflection import reflect
+
 # ===----------------------------------------------------------------------=== #
 # Support types
 # ===----------------------------------------------------------------------=== #
@@ -45,8 +47,8 @@ struct DtorExample2(AnyType, RegisterPassable):
 
 
 # CHECK-LABEL: lit.struct.decl @DtorExample3
-# Trivial destructor RPT is obviously trivial
-# CHECK: kgen.witness "__unsafe_is_trivially_deinitable" : !Bool = {:scalar<bool> true}
+# The destructor flag follows the field's witness even under an RPTrivial bound.
+# CHECK: kgen.witness "__unsafe_is_trivially_deinitable" : !Bool = #kgen.get_witness<:{{.*}} T, @{{.*}}::@Deinitable, "__unsafe_is_trivially_deinitable">
 struct DtorExample3[T: RPTTrait](Movable where False):
     var thing: Self.T
 
@@ -146,10 +148,11 @@ struct FieldwiseInitExample1[T: Movable & Deinitable](Movable where False):
 
 # CHECK-LABEL: lit.struct.decl @FieldwiseInitExample1
 # CHECK: lit.fn @"__init__(::SIMD
-# CHECK-SAME: (%x: !alias_Int1, %y: !lit.ref<:!AnyType_Deinitable_Movable T, mut *"y`"> owned_in_mem,
-# CHECK-SAME: %self: !lit.ref<{{.*}}> byref_result)
+# CHECK-SAME: (%x: !lit.ref<:meta<!Int> #alias_Int, mut *"x`"> owned_in_mem, %y: !lit.ref<:!AnyType_Deinitable_Movable T, mut *"y`"> owned_in_mem,
+# CHECK-SAME: ?, %self: !lit.ref<{{.*}}> byref_result)
 # CHECK-NEXT: [[TMP:%.*]] = lit.ref.struct.ger %self[x]
-# CHECK-NEXT: lit.ref.store %x, [[TMP]]
+# CHECK-NEXT: [[X:%.*]] = lit.load.consume %x
+# CHECK-NEXT: lit.ref.store [[X]], [[TMP]]
 # CHECK-NEXT: [[TMP:%.*]] = lit.ref.struct.ger %self[y]
 # CHECK-NEXT: lit.call{{.*}}"__init__(move:$0$)">{{.*}}(%y, [[TMP]])
 # CHECK-NEXT: %none = kgen.param.constant: none = <#kgen.none>
@@ -162,7 +165,10 @@ struct FieldwiseInitExample2(Movable where False):
 
 
 # CHECK-LABEL: lit.fn @"testFieldwiseInitExample2
-# CHECK: FieldwiseInitExample2::@"__init__{{.*}}(%0, %b)
+# CHECK: [[REBOUND:%.*]] = kgen.rebind %a
+# CHECK: [[ARG:%.*]] = lit.var.decl "anonymous*" synth
+# CHECK: lit.ref.store [[REBOUND]], [[ARG]]
+# CHECK: FieldwiseInitExample2::@"__init__{{.*}}([[ARG]], %b)
 def testFieldwiseInitExample2(a: Int):
     var b: FieldwiseInitExample2 = a
 
@@ -339,3 +345,120 @@ def useNonmaterializable(p: Bool):
     # CHECK-NEXT: [[TMP2:%.*]] = lit.call {{.*}}NmTarget::@"__init__{{.*}}([[TMP]])
     # CHECK-NEXT: lit.ref.store [[TMP2]], %nmResult
     var nmResult = nmResult()
+
+
+# Looking up InputType requires resolving Box's body. Copy and move synthesis
+# must not resolve the ordinary initializer, which depends on InputType.
+comptime InputType = Box.Element
+
+
+struct Box(Copyable, Movable):
+    comptime Element = Int
+    var value: Int
+
+    def __init__(out self, value: InputType):
+        self.value = value
+
+    def __init__(out self, *, `copy`: Self):
+        self.value = `copy`.value + 1
+
+
+# CHECK: kgen.witness "__init__(copy:$0)" {{.*}}@Box::@"__init__(copy:
+# CHECK-LABEL: lit.fn @"make_box(
+# CHECK: lit.call {{.*}}__init__{{.*}}value
+# CHECK: lit.call {{.*}}@"copy(
+def make_box() -> Box:
+    return Box(7).copy()
+
+
+# CHECK-LABEL: lit.struct.decl @FieldDefaults
+# CHECK: lit.struct.field literal : [[INT:![^ ]+]] =
+# CHECK: lit.struct.field from_param : !Int =
+# CHECK: lit.struct.field required : [[INT]]{{$}}
+struct FieldDefaults[n: Int]:
+    var literal: Int = 3
+    var from_param = Self.n + 1
+    var required: Int
+
+    # CHECK-LABEL: lit.fn @"__init__
+    # CHECK-SAME: (%value: !Int
+    # CHECK: [[LITERAL:%.*]] = lit.ref.struct.ger %self[literal]
+    # CHECK-NEXT: lit.materialize_into [[LITERAL]]
+    # CHECK-NEXT: [[PARAM:%.*]] = lit.ref.struct.ger %self[from_param]
+    # CHECK-NEXT: lit.materialize_into [[PARAM]]
+    # CHECK: lit.ref.struct.ger %self[required]
+    def __init__(out self, value: Int):
+        self.required = value
+        self.literal = value
+
+    # CHECK-LABEL: lit.fn @"__init__
+    # CHECK-SAME: (%value: !Bool
+    # CHECK: [[LITERAL:%.*]] = lit.ref.struct.ger %self[literal]
+    # CHECK-NEXT: lit.materialize_into [[LITERAL]]
+    # CHECK-NEXT: [[PARAM:%.*]] = lit.ref.struct.ger %self[from_param]
+    # CHECK-NEXT: lit.materialize_into [[PARAM]]
+    # CHECK: lit.ref.struct.ger %self[required]
+    def __init__(out self, value: Bool):
+        self.required = self.from_param
+
+
+# CHECK-LABEL: lit.struct.decl @TransferFieldDefault
+struct TransferFieldDefault(Copyable, Movable):
+    var value = 42
+
+    # CHECK-LABEL: lit.fn @"__init__(copy:
+    # CHECK-NOT: lit.materialize_into
+    # CHECK: lit.return
+    def __init__(out self, *, copy: Self):
+        self.value = copy.value
+
+    # CHECK-LABEL: lit.fn @"__init__(move:
+    # CHECK-NOT: lit.materialize_into
+    # CHECK: lit.return
+    def __init__(out self, *, deinit move: Self):
+        self.value = move.value
+
+
+# CHECK-LABEL: lit.struct.decl @RegisterFieldDefault
+# CHECK: lit.struct.field value : [[INT]] = {{.*}} = 42}> : !Int> : [[INT]]
+struct RegisterFieldDefault(TrivialRegisterPassable):
+    var value = 42
+
+    # CHECK: [[SELF:%.*]] = lit.var.decl "self" initoutarg
+    # CHECK: [[FIELD:%.*]] = lit.ref.struct.ger [[SELF]][value]
+    # CHECK-NEXT: lit.materialize_into [[FIELD]]
+    def __init__(out self):
+        pass
+
+
+@fieldwise_init
+struct ReflectedPinned(not Movable):
+    var value: Int
+
+
+struct ReflectedDefaults[n: Int](not Movable):
+    var required: Int
+    var typed: Int = Self.n + 1
+    var inferred = 7
+    var empty: Optional[Int] = None
+    var pinned = ReflectedPinned(5)
+
+
+# CHECK-LABEL: lit.fn @"check_reflected_defaults(
+# CHECK-NOT: param.assert
+# CHECK: lit.return
+def check_reflected_defaults():
+    comptime r = reflect[ReflectedDefaults[40]]
+    comptime assert not r._has_field_default[0]
+    comptime assert r._has_field_default[1]
+    comptime assert r._field_default_value[1] == 41
+    comptime assert r._field_default_value[2] == 7
+    comptime assert r._has_field_default[3]  # An explicit None is a default.
+    comptime assert r._has_field_default[4]
+
+    # The accessor must type-check without fetching a missing default or
+    # requiring that the reflected field be movable.
+    comptime missing = r.field_default[0]
+    comptime pinned = r.field_default[4]
+    comptime assert type_of(missing) == Optional[Int]
+    comptime assert type_of(pinned) == Optional[ReflectedPinned]

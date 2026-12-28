@@ -27,13 +27,14 @@ from .weight_adapters import kimik2_5_weight_rules
 # Kimi-K2.5 (ModuleV3). The vision encoder runs single-device; the DeepseekV3
 # language tower is multi-GPU (TP attention + EP MoE), so multi_gpu_supported
 # stays True. The EAGLE/dflash speculative-decode variants are not migrated
-# (they depend on ``eagle_common``, which has no V3 counterpart).
+# to ModuleV3.
 kimik2_5_modulev3_arch = SupportedArchitecture(
     name="KimiK25ForConditionalGeneration_ModuleV3",
     task=PipelineTask.TEXT_GENERATION,
     example_repo_ids=[
         "nvidia/Kimi-K2.5-NVFP4",
         "nvidia/Kimi-K2.6-NVFP4",
+        "amd/Kimi-K2.7-Code-MXFP4",
     ],
     default_encoding=KimiK2_5Config.DEFAULT_ENCODING,
     supported_encodings=KimiK2_5Config.SUPPORTED_ENCODINGS,

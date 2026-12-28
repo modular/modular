@@ -118,9 +118,9 @@ def test_causal_mask_asm() raises:
             )
             == TileMaskStatus.PARTIAL_MASK
         ):
-            x[0] = vec[3]
+            x[] = vec[3]
 
-        x[0] = vec[2]
+        x[] = vec[2]
 
     comptime target = default_accelerator()
 
@@ -267,9 +267,9 @@ def test_sliding_window_causal_mask_asm() raises:
             )
             == TileMaskStatus.PARTIAL_MASK
         ):
-            x[0] = vec[3]
+            x[] = vec[3]
 
-        x[0] = vec[2]
+        x[] = vec[2]
 
     comptime target = default_accelerator()
 
@@ -374,6 +374,24 @@ def test_sliding_window_noncausal_mask_dispatch() raises:
     assert_equal(dispatched_name, "SlidingWindowNonCausalMask")
 
 
+def test_sliding_window_band_mask_dispatch() raises:
+    """The `"sliding_window_band"` string (emitted by Python's
+    `AttentionMaskVariant`) resolves through `dispatch_mask` to
+    `SlidingWindowBandMask`.
+    """
+    print("test_sliding_window_band_mask_dispatch")
+
+    var dispatched_name = String("")
+
+    def capture[mask_t: MHAMask](mask: mask_t) raises {mut}:
+        dispatched_name = mask_t.get_type_name()
+
+    dispatch_mask[MaskName.SLIDING_WINDOW_BAND.name, local_window_size=4](
+        capture
+    )
+    assert_equal(dispatched_name, "SlidingWindowBandMask")
+
+
 def main() raises:
     test_causal_mask()
     test_causal_mask_asm()
@@ -382,3 +400,4 @@ def main() raises:
     test_sliding_window_causal_mask_asm()
     test_sliding_window_noncausal_mask()
     test_sliding_window_noncausal_mask_dispatch()
+    test_sliding_window_band_mask_dispatch()

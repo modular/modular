@@ -8,7 +8,7 @@
   "uri":"test:///styles.mojo",
   "languageId":"mojo",
   "version":1,
-  "text":"@fieldwise_init\nstruct Flags:\n    var a: Bool\n    var b: Bool\n\ndef foo(flag: Bool, f: Flags):\n    match flag:\n        case True: pass\n\n    match flag, flag:\n    case True, _: pass\n\n    match f:\n    case Flags(a=True, b=True): pass\n"
+  "text":"@fieldwise_init\nstruct Flags:\n    var a: Bool\n    var b: Bool\n\ndef foo(flag: Bool, f: Flags):\n    match flag:\n        case True: pass\n\n    match flag, flag:\n    case True, _: pass\n\n    match f:\n    case Flags(a=True, b=True): pass\n\n@fieldwise_init\nstruct Mixed:\n    var flag: Bool\n    var value: Int\n\ndef mixed_cases(opt: Optional[Int], n: Int, mixed: Mixed):\n    match opt, n:\n    case .none, _: pass\n\n    match mixed:\n    case Mixed(flag=True): pass\n"
 }}}
 // -----
 {"jsonrpc":"2.0","id":1,"method":"textDocument/codeAction","params":{
@@ -130,6 +130,24 @@
 // CHECK-NEXT:      "title": "Add missing cases"
 // CHECK-NEXT:    }
 // CHECK-NEXT:  ]
+// -----
+{"jsonrpc":"2.0","id":4,"method":"textDocument/codeAction","params":{
+  "textDocument":{"uri":"test:///styles.mojo"},
+  "range":{"start":{"line":21,"character":10},"end":{"line":21,"character":10}},
+  "context":{"diagnostics":[],"triggerKind":1}
+}}
+// CHECK-LABEL: "id": 4
+// CHECK: "newText": "\n    case .some, _:\n        pass"
+// CHECK: "title": "Add missing cases"
+// -----
+{"jsonrpc":"2.0","id":5,"method":"textDocument/codeAction","params":{
+  "textDocument":{"uri":"test:///styles.mojo"},
+  "range":{"start":{"line":24,"character":10},"end":{"line":24,"character":10}},
+  "context":{"diagnostics":[],"triggerKind":1}
+}}
+// CHECK-LABEL: "id": 5
+// CHECK: "newText": "\n    case Mixed(flag=False, value=_):\n        pass"
+// CHECK: "title": "Add missing cases"
 // -----
 {"jsonrpc":"2.0","id":10,"method":"shutdown"}
 // -----

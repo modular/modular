@@ -279,6 +279,8 @@ With `@align`, the type encodes your alignment requirement:
 <!-- Can't be docs-tested -->
 
 ```mojo
+from std.memory import alloc
+
 @align(64)
 struct TensorMap:
     # Descriptor fields

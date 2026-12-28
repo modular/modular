@@ -10,10 +10,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""FLUX.2 ModuleV3 dual-stream and single-stream transformer blocks.
+"""FLUX.2 dual-stream and single-stream transformer blocks.
 
-Single-device only: the legacy ``Allreduce`` / ``Signals`` plumbing and
-sharded attention paths are deferred to a multi-device follow-up.
+Built on a device mesh, a block is tensor parallel over it. See
+:mod:`.layers.attention`.
 """
 
 from __future__ import annotations
@@ -22,9 +22,11 @@ from max import functional as F
 from max.dtype import DType, finfo
 from max.nn import Module
 from max.nn.norm import LayerNorm
+from max.nn.quant_config import QuantConfig
 from max.tensor import Tensor
 
 from .layers import Flux2Attention, Flux2FeedForward, Flux2ParallelSelfAttention
+from .model_config import Flux2BlockQuant
 
 _FLOAT16_MAX = finfo(DType.float16).max
 
@@ -46,6 +48,7 @@ class Flux2TransformerBlock(Module[..., tuple[Tensor, Tensor]]):
         mlp_ratio: float = 3.0,
         eps: float = 1e-6,
         bias: bool = False,
+        quant: Flux2BlockQuant = Flux2BlockQuant(),  # noqa: B008
     ) -> None:
         self.norm1 = LayerNorm(
             dim, eps=eps, elementwise_affine=False, use_bias=False
@@ -70,12 +73,21 @@ class Flux2TransformerBlock(Module[..., tuple[Tensor, Tensor]]):
             added_proj_bias=bias,
             out_bias=bias,
             eps=eps,
+            quant=quant,
         )
         self.ff = Flux2FeedForward(
-            dim=dim, dim_out=dim, mult=mlp_ratio, bias=bias
+            dim=dim,
+            dim_out=dim,
+            mult=mlp_ratio,
+            bias=bias,
+            quant_config=quant.ff,
         )
         self.ff_context = Flux2FeedForward(
-            dim=dim, dim_out=dim, mult=mlp_ratio, bias=bias
+            dim=dim,
+            dim_out=dim,
+            mult=mlp_ratio,
+            bias=bias,
+            quant_config=quant.ff_context,
         )
 
     def forward(
@@ -88,7 +100,7 @@ class Flux2TransformerBlock(Module[..., tuple[Tensor, Tensor]]):
         temb_mod_params_txt: tuple[
             tuple[Tensor, Tensor, Tensor], tuple[Tensor, Tensor, Tensor]
         ],
-        image_rotary_emb: tuple[Tensor, Tensor] | None = None,
+        image_rotary_emb: Tensor | None = None,
     ) -> tuple[Tensor, Tensor]:
         """Run the dual-stream block.
 
@@ -99,7 +111,8 @@ class Flux2TransformerBlock(Module[..., tuple[Tensor, Tensor]]):
                 for the image stream (msa, mlp).
             temb_mod_params_txt: Two ``(shift, scale, gate)`` triples
                 for the text stream.
-            image_rotary_emb: Optional ``(cos, sin)`` RoPE.
+            image_rotary_emb: Optional packed RoPE, as
+                :func:`~.layers.attention.flux2_rope_freqs_cis` returns.
 
         Returns:
             Tuple ``(encoder_hidden_states, hidden_states)``, matching
@@ -186,6 +199,7 @@ class Flux2SingleTransformerBlock(Module[..., Tensor]):
         mlp_ratio: float = 3.0,
         eps: float = 1e-6,
         bias: bool = False,
+        quant_config: QuantConfig | None = None,
     ) -> None:
         self.norm = LayerNorm(
             dim, eps=eps, elementwise_affine=False, use_bias=False
@@ -200,13 +214,14 @@ class Flux2SingleTransformerBlock(Module[..., Tensor]):
             eps=eps,
             mlp_ratio=mlp_ratio,
             mlp_mult_factor=2,
+            quant_config=quant_config,
         )
 
     def forward(
         self,
         hidden_states: Tensor,
         temb_mod_params: tuple[Tensor, Tensor, Tensor],
-        image_rotary_emb: tuple[Tensor, Tensor] | None = None,
+        image_rotary_emb: Tensor | None = None,
     ) -> Tensor:
         """Run the single-stream block: pre-norm + mod + parallel attn+MLP."""
         mod_shift, mod_scale, mod_gate = temb_mod_params

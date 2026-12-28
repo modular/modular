@@ -37,6 +37,7 @@
 #include "mlir/IR/Verifier.h"
 #include "mlir/Support/DebugStringHelper.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetOperations.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
@@ -84,18 +85,22 @@ void KGENDialect::registerAttributes() {
   // constants are cheap to reprint; SugarAttr and type references print the
   // same as the form they wrap; ParamListAttr splats its elements into the
   // parent without delimiters, so a label would appear to mark only the first
-  // element.
+  // element. StructAttr and VariantAttr are constants, but unlike a scalar
+  // constant their fields can repeat a shared subvalue, so reprinting one can
+  // grow exponentially with nesting.
   registerNonTrivialParamAttrs<
-      ParamOperatorAttr, ParamIdenticalAttr, BindParamsAttr,
-      CastFromBuiltinAttr, CastToBuiltinAttr, TypeConformsToTraitAttr,
-      UpcastAttr, DowncastAttr, ExtensionAttr, QuoteAttr, GeneratorAttr,
-      FuncPtrBitcastAttr, GetWitnessAttr, ParamListReduceAttr,
-      ParamListTabulateAttr, ParamListSizeAttr, ParamListGetAttr,
-      ParamListConcatAttr, GetTypeNameAttr, GetBaseTypeNameAttr,
-      StructFieldTypesAttr, StructFieldNamesAttr, StructFieldIndexByNameAttr,
-      StructFieldTypeByNameAttr, StructFieldOffsetByIndexAttr,
-      StructFieldOffsetByNameAttr, GetNumAnnotationsAttr,
-      GetAnnotationValueAttr, GetAnnotationTypeAttr>();
+      ParamOperatorAttr, ParamIdenticalAttr, PropositionChainAttr,
+      BindParamsAttr, CastFromBuiltinAttr, CastToBuiltinAttr,
+      TypeConformsToTraitAttr, UpcastAttr, DowncastAttr, ExtensionAttr,
+      QuoteAttr, GeneratorAttr, FuncPtrBitcastAttr, GetWitnessAttr,
+      ParamListReduceAttr, ParamListTabulateAttr, ParamListSizeAttr,
+      ParamListGetAttr, ParamListConcatAttr, TypeTreeRecAttr, GetTypeNameAttr,
+      GetBaseTypeNameAttr, StructFieldTypesAttr, StructFieldNamesAttr,
+      StructFieldIndexByNameAttr, StructFieldTypeByNameAttr,
+      StructFieldHasDefaultAttr, StructFieldDefaultAttr,
+      StructFieldOffsetByIndexAttr, StructFieldOffsetByNameAttr,
+      GetNumAnnotationsAttr, GetAnnotationValueAttr, GetAnnotationTypeAttr,
+      StructAttr, VariantAttr>();
 }
 
 //===----------------------------------------------------------------------===//
@@ -242,6 +247,7 @@ bool ParamListSizeAttr::isConstant() const { return false; }
 bool ParamListGetAttr::isConstant() const { return false; }
 bool ParamListTabulateAttr::isConstant() const { return false; }
 bool ParamListConcatAttr::isConstant() const { return false; }
+bool TypeTreeRecAttr::isConstant() const { return false; }
 
 LogicalResult
 ParamListReduceAttr::verify(function_ref<InFlightDiagnostic()> emitError,
@@ -310,6 +316,41 @@ ParamListTabulateAttr::verify(function_ref<InFlightDiagnostic()> emitError,
     return emitError()
            << "expected generator body type to match variadic element type: "
            << type.getElementType() << ", got: " << genType.getBody();
+
+  return success();
+}
+
+LogicalResult
+TypeTreeRecAttr::verify(function_ref<InFlightDiagnostic()> emitError, Type type,
+                        TypedAttr trait, TypedAttr step, TypedAttr node) {
+  auto genType = dyn_cast<GeneratorType>(step.getType());
+  if (!genType)
+    return emitError() << "expected step to have GeneratorType, got: "
+                       << step.getType();
+
+  IndexDepthAdjuster raise(1);
+  ArrayRef<Type> inputTps = genType.getInputParamTypes();
+  auto resultsType = ParamListType::get(type);
+  if (inputTps.size() != 2 || inputTps[1] != raise.replace(resultsType) ||
+      genType.getBody() != raise.replace(type))
+    return emitError() << "expected a step of type [N, " << resultsType << "] "
+                       << type << ", got: " << step.getType();
+
+  // Trait types are only known before LIT lowering, where each composition
+  // already lists every trait it inherits.
+  // TODO: Respect `where` constraints.
+  auto traitParam = sugarDynCast<TypeParamAttr>(trait);
+  auto have = traitParam ? sugarDynCast<TraitSymbolInterface>(
+                               raise.replace(traitParam.getTypeValue()))
+                         : TraitSymbolInterface();
+  auto need = sugarDynCast<TraitSymbolInterface>(inputTps[0]);
+  if (have && need) {
+    DenseSet<TraitSymbolAttr> haveSet(have.getTraitSymbols().begin(),
+                                      have.getTraitSymbols().end());
+    if (!llvm::set_is_subset(need.getTraitSymbols(), haveSet))
+      return emitError() << "expected step to accept " << traitParam
+                         << ", got: " << inputTps[0];
+  }
 
   return success();
 }
@@ -822,8 +863,12 @@ TypeConformsToTraitAttr::simplify(StructDeclInterface traitTableOp,
     if (!conformOp)
       return {SIMDAttr::getScalarBool(getContext(), false)};
 
-    props.push_back(evaluator.replace(
-        getCanonicalAttr(conformOp.getConstraint().getProposition())));
+    auto prop = evaluator.replace(
+        getCanonicalAttr(conformOp.getConstraint().getProposition()));
+    // A pending dependency must be retried before building the conjunction.
+    if (!prop)
+      return TypedAttr();
+    props.push_back(prop);
   }
   if (props.empty())
     return {SIMDAttr::getScalarBool(getContext(), true)};
@@ -1055,6 +1100,12 @@ bool StructFieldIndexByNameAttr::isConstant() const { return false; }
 //===----------------------------------------------------------------------===//
 
 bool StructFieldTypeByNameAttr::isConstant() const { return false; }
+
+// Neither query is constant until the evaluation context can find the struct
+// declaration, even when the type and index are already concrete.
+bool StructFieldDefaultAttr::isConstant() const { return false; }
+
+bool StructFieldHasDefaultAttr::isConstant() const { return false; }
 
 //===----------------------------------------------------------------------===//
 // StructFieldOffsetByIndexAttr
@@ -1354,12 +1405,9 @@ Type BindParamsAttr::inferResultType(
 static TypedAttr stripSugarAndSugarRebinds(TypedAttr value) {
   while (true) {
     value = SugarAttr::strip(value);
-    auto rebind = dyn_cast<ParamOperatorAttr>(value);
-    // FIXME(MOCO-5297): Recognize sugar-only rebinds structurally.
-    if (!rebind || rebind.getOpcode() != POC::Rebind ||
-        !isEqualCanon(rebind.getOperand(0).getType(), rebind.getType()))
+    if (!isSugarOnlyRebind(value))
       return value;
-    value = rebind.getOperand(0);
+    value = cast<ParamOperatorAttr>(value).getOperand(0);
   }
 }
 
@@ -4300,13 +4348,35 @@ static TypedAttr simplifyCond(MutableArrayRef<TypedAttr> operands) {
     if (isAllIntLikeZero(then) && condAttr == elseAttr)
       return thenAttr;
 
-  auto c = sugarDynCast<SIMDAttr>(condAttr);
-  if (!c)
+  if (auto c = sugarDynCast<SIMDAttr>(condAttr)) {
+    if (isAllIntLikeOne(c))
+      return thenAttr;
+    if (isAllIntLikeZero(c))
+      return elseAttr;
     return {};
-  if (isAllIntLikeOne(c))
-    return thenAttr;
-  if (isAllIntLikeZero(c))
-    return elseAttr;
+  }
+
+  // Some scalar Boolean conditionals fold into a `prop_chain`.
+  if (!isScalarOf<KGENDType::kBool>(thenAttr.getType()))
+    return {};
+  auto isBool = [](TypedAttr attr, bool value) {
+    auto simd = sugarDynCast<SIMDAttr>(attr);
+    return simd && (value == simd.getAsBool());
+  };
+  if (isBool(elseAttr, false) || isEqualCanon(elseAttr, condAttr))
+    return PropositionChainAttr::get(PropositionChainKind::And,
+                                     {condAttr, thenAttr});
+  if (isBool(thenAttr, true) || isEqualCanon(thenAttr, condAttr))
+    return PropositionChainAttr::get(PropositionChainKind::Or,
+                                     {condAttr, elseAttr});
+  if (isBool(thenAttr, false))
+    return PropositionChainAttr::get(
+        PropositionChainKind::And,
+        {ParamOperatorAttr::getNot(condAttr), elseAttr});
+  if (isBool(elseAttr, true))
+    return PropositionChainAttr::get(
+        PropositionChainKind::Or,
+        {ParamOperatorAttr::getNot(condAttr), thenAttr});
   return {};
 }
 
@@ -5047,6 +5117,131 @@ ParamIdenticalAttr::verify(function_ref<InFlightDiagnostic()> emitError,
 bool ParamIdenticalAttr::isConstant() const { return false; }
 
 //===----------------------------------------------------------------------===//
+// PropositionChainAttr
+//===----------------------------------------------------------------------===//
+
+/// Rewrite a canonical proposition into value-level `and`/`or` operators,
+/// recursing through chains and negation.
+static TypedAttr toLogicalForm(TypedAttr prop) {
+  if (auto chain = dyn_cast<PropositionChainAttr>(prop)) {
+    auto opcode =
+        chain.getKind() == PropositionChainKind::And ? POC::And : POC::Or;
+    return ParamOperatorAttr::get(
+        opcode, llvm::map_to_vector(chain.getOperands(), toLogicalForm));
+  }
+  if (auto op = dyn_cast<ParamOperatorAttr>(prop);
+      op && op.getOpcode() == POC::Xor)
+    return ParamOperatorAttr::get(
+        POC::Xor, llvm::map_to_vector(op.getOperands(), toLogicalForm));
+  return prop;
+}
+
+TypedAttr PropositionChainAttr::getLogicalForm(TypedAttr prop) {
+  return toLogicalForm(getCanonicalAttr(prop));
+}
+
+Type PropositionChainAttr::getType() const {
+  return SIMDType::getScalarBoolType(getContext());
+}
+
+bool PropositionChainAttr::isDecidingConstant(PropositionChainKind kind,
+                                              TypedAttr operand) {
+  auto constant = sugarDynCast<SIMDAttr>(operand);
+  if (!constant)
+    return false;
+  return kind == PropositionChainKind::And ? isAllIntLikeZero(constant)
+                                           : isAllIntLikeOne(constant);
+}
+
+TypedAttr PropositionChainAttr::get(PropositionChainKind kind,
+                                    ArrayRef<TypedAttr> operandsIn) {
+  assert(!operandsIn.empty() && "a chain needs an operand for its context");
+  MLIRContext *ctx = operandsIn.front().getContext();
+
+  // Never reorder: a later operand may assume the earlier ones. A nested chain
+  // is already in fold form, so it holds no constant and one level of
+  // flattening suffices. Sugar must not block flattening.
+  SmallVector<TypedAttr> operands;
+  for (TypedAttr operand : operandsIn) {
+    if (isDecidingConstant(kind, operand))
+      return operand;
+    if (sugarIsa<SIMDAttr>(operand))
+      continue;
+    auto nested = sugarDynCast<PropositionChainAttr>(operand);
+    ArrayRef<TypedAttr> parts = nested && nested.getKind() == kind
+                                    ? nested.getOperands()
+                                    : ArrayRef<TypedAttr>(operand);
+    for (TypedAttr part : parts)
+      if (!llvm::is_contained(operands, part))
+        operands.push_back(part);
+  }
+
+  if (operands.empty())
+    return SIMDAttr::getScalarBool(ctx, kind == PropositionChainKind::And);
+  if (operands.size() == 1)
+    return operands.front();
+  return Base::get(ctx, kind, operands);
+}
+
+TypedAttr PropositionChainAttr::get(MLIRContext *ctx, PropositionChainKind kind,
+                                    ArrayRef<TypedAttr> operands) {
+  return get(kind, operands);
+}
+
+TypedAttr
+PropositionChainAttr::getChecked(function_ref<InFlightDiagnostic()> emitError,
+                                 PropositionChainKind kind,
+                                 ArrayRef<TypedAttr> operands) {
+  if (failed(verify(emitError, kind, operands)))
+    return {};
+  return get(kind, operands);
+}
+
+TypedAttr
+PropositionChainAttr::getChecked(function_ref<InFlightDiagnostic()> emitError,
+                                 MLIRContext *ctx, PropositionChainKind kind,
+                                 ArrayRef<TypedAttr> operands) {
+  if (failed(verify(emitError, kind, operands)))
+    return {};
+  return get(kind, operands);
+}
+
+LogicalResult
+PropositionChainAttr::verify(function_ref<InFlightDiagnostic()> emitError,
+                             PropositionChainKind kind,
+                             ArrayRef<TypedAttr> operands) {
+  if (operands.size() < 2)
+    return emitError() << "'prop_chain' must have at least two operands";
+
+  if (!llvm::all_of(operands, [](TypedAttr operand) {
+        return isScalarOf<KGENDType::kBool>(operand.getType());
+      }))
+    return emitError() << "'prop_chain' operands must be '!kgen.scalar<bool>'";
+
+  return success();
+}
+
+bool PropositionChainAttr::isConstant() const { return false; }
+
+bool PropositionChainAttr::isLessThan(Attribute rhs) const {
+  auto other = ::cast<PropositionChainAttr>(rhs);
+  if (getKind() != other.getKind())
+    return getKind() < other.getKind();
+  return ParameterAttr::compareSubElements(*this, rhs);
+}
+
+LogicalResult
+PropositionChainAttr::printDisplayValue(AsmPrinter &p,
+                                        KGENParamPrinter &printer) const {
+  p << "#kgen.prop_chain<" << stringifyEnum(getKind()) << ", [";
+  llvm::interleaveComma(getOperands(), p, [&](TypedAttr operand) {
+    printer.printParamValue(p, operand);
+  });
+  p << "]>";
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
 // MLIROpAttr
 //===----------------------------------------------------------------------===//
 
@@ -5728,6 +5923,13 @@ bool KGEN::isEqualCanon(TypedAttr ta1, TypedAttr ta2) {
   return getCanonicalAttr(ta1) == getCanonicalAttr(ta2);
 }
 
+bool KGEN::isSugarOnlyRebind(TypedAttr attr) {
+  auto rebind = sugarDynCast<ParamOperatorAttr>(attr);
+  // FIXME(MOCO-5297): Recognize sugar-only rebinds structurally.
+  return rebind && rebind.getOpcode() == POC::Rebind &&
+         isEqualCanon(rebind.getOperand(0).getType(), rebind.getType());
+}
+
 TypedAttr KGEN::stripIdentityWrappers(TypedAttr attr) {
   while (true) {
     TypedAttr stripped = ParamOperatorAttr::stripRebind(attr);
@@ -5752,7 +5954,7 @@ DTypeValue::DTypeValue(APSInt value, KGENDType dtype)
 }
 
 DTypeValue::DTypeValue(APInt data, KGENDType dtype)
-    : DTypeValue(APSInt(std::move(data), dtype.isUInt()), dtype) {}
+    : DTypeValue(APSInt(std::move(data)), dtype) {}
 
 DTypeValue::DTypeValue(APFloat value, KGENDType dtype)
     : DTypeValue(value.bitcastToAPInt(), dtype) {
@@ -5969,21 +6171,32 @@ LogicalResult SIMDAttr::verify(function_ref<InFlightDiagnostic()> emitError,
 /// Value is a constant by definition.
 bool SIMDAttr::isConstant() const { return true; }
 
-SIMDAttr SIMDAttr::get(uint64_t intVal, SIMDType type) {
+bool SIMDAttr::isLessThan(Attribute rhs) const {
+  auto other = ::cast<SIMDAttr>(rhs);
+  if (getType() != other.getType())
+    return ParameterAttr::compareSubElements(getType(), other.getType());
+
+  // Lane data isn't an MLIR sub-element. Compare it with the same width
+  // independence as DTypeValue equality, including for target-sized indices.
+  for (auto [a, b] : llvm::zip_equal(getValues(), other.getValues()))
+    if (int cmp = APSInt::compareValues(a.getData(), b.getData()))
+      return cmp < 0;
+  return false;
+}
+
+/// Returns `intVal` as a value of the dtype of `type`.
+static DTypeValue getIntScalar(uint64_t intVal, SIMDType type) {
   KGENDType dtype = *type.getResolvedDType();
-  APInt apVal(dtype.getWidthInBits(nullptr), intVal);
-  APSInt apsVal(std::move(apVal), /*isUnsigned=*/dtype.isUInt());
-  DTypeValue scalarVal(std::move(apsVal), dtype);
-  return SIMDAttr::get(scalarVal, type);
+  return DTypeValue(APInt(dtype.getWidthInBits(nullptr), intVal), dtype);
+}
+
+SIMDAttr SIMDAttr::get(uint64_t intVal, SIMDType type) {
+  return SIMDAttr::get(getIntScalar(intVal, type), type);
 }
 
 SIMDAttr SIMDAttr::getChecked(function_ref<InFlightDiagnostic()> emitError,
                               uint64_t intVal, SIMDType type) {
-  KGENDType dtype = *type.getResolvedDType();
-  APInt apVal(dtype.getWidthInBits(nullptr), intVal);
-  APSInt apsVal(std::move(apVal), /*isUnsigned=*/dtype.isUInt());
-  DTypeValue scalarVal(std::move(apsVal), dtype);
-  return SIMDAttr::getChecked(emitError, scalarVal, type);
+  return SIMDAttr::getChecked(emitError, getIntScalar(intVal, type), type);
 }
 
 /// Create a "zero" value initialized to 0, 0.0, false, etc.  NOTE: This can
@@ -6018,13 +6231,16 @@ SIMDAttr SIMDAttr::getZeroValue(SIMDType type) {
 
 /// Create a bool scalar value
 SIMDAttr SIMDAttr::getScalarBool(MLIRContext *ctx, bool value) {
-  return SIMDAttr::get(DTypeValue(value, KGENDType::kBool),
-                       SIMDType::get(ctx, 1, KGENDType::kBool));
+  return SIMDAttr::get(ctx, DTypeValue(value, KGENDType::kBool));
+}
+
+SIMDAttr SIMDAttr::getScalarIndex(MLIRContext *ctx, int64_t value) {
+  return SIMDAttr::get(ctx, DTypeValue(value, KGENDType::index));
 }
 
 bool SIMDAttr::getAsBool() const {
   assert(isScalarOf<KGENDType::kBool>(getType()));
-  return isAllIntLikeOne(*this);
+  return getValues().front().getBoolVal();
 }
 
 //===----------------------------------------------------------------------===//

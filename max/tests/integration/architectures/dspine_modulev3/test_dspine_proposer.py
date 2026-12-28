@@ -68,7 +68,7 @@ from max.pipelines.speculative.config import SpeculativeConfig
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
 from module_fixture import bridge_module, draft_module, module_config
-from transformers import AutoConfig, PretrainedConfig
+from transformers import AutoConfig, PreTrainedConfig
 
 
 @pytest.fixture
@@ -180,7 +180,7 @@ def test_the_factory_refuses_a_tied_target_head(
 
 
 def _select(
-    draft: DSpineDraft, hf_config: PretrainedConfig
+    draft: DSpineDraft, hf_config: PreTrainedConfig
 ) -> tuple[SupportedArchitecture, object]:
     """Selects the proposer as the served route does, on ``hf_config``."""
     fused = spec_decode_architecture(
@@ -212,9 +212,9 @@ def test_the_factory_refuses_a_top_level_tied_target(
     draft: DSpineDraft,
 ) -> None:
     # The head follows the top-level flag, not the text sub-object's.
-    hf_config = PretrainedConfig(
+    hf_config = PreTrainedConfig(
         tie_word_embeddings=True,
-        text_config=PretrainedConfig(tie_word_embeddings=False),
+        text_config=PreTrainedConfig(tie_word_embeddings=False),
     )
     with pytest.raises(ValueError, match="tie_word_embeddings"):
         _select(draft, hf_config)
@@ -225,9 +225,9 @@ def test_the_registered_pair_builds_a_top_level_untied_nested_tied_target(
 ) -> None:
     # A nested text config tied on its own must not refuse the pair; the
     # fused name records the resolved route.
-    hf_config = PretrainedConfig(
+    hf_config = PreTrainedConfig(
         tie_word_embeddings=False,
-        text_config=PretrainedConfig(tie_word_embeddings=True),
+        text_config=PreTrainedConfig(tie_word_embeddings=True),
     )
     fused, proposer = _select(draft, hf_config)
     assert fused.name == "Qwen3_5ForConditionalGeneration_ModuleV3+dspine"

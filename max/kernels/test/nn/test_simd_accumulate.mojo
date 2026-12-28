@@ -24,12 +24,10 @@ def test_maybe_partial_load() raises:
 
     var a = Array[Float32, size](fill=1.0)
 
-    var vec = _simd_load_maybe_partial[simd_size, False](a.unsafe_ptr(), 0)
+    var vec = _simd_load_maybe_partial[simd_size, False](a.ptr(), 0)
     assert_equal(vec, SIMD[.float32, simd_size](1.0))
 
-    vec = _simd_load_maybe_partial[simd_size, True](
-        a.unsafe_ptr(), simd_size, 1
-    )
+    vec = _simd_load_maybe_partial[simd_size, True](a.ptr(), simd_size, 1)
     assert_equal(vec, SIMD[.float32, simd_size](1.0, 0.0, 0.0, 0.0))
 
 
@@ -46,8 +44,8 @@ def test_accumulate[
     var a_base_ptr: MutPointer[Scalar[type], origin_of(a)] = a.unsafe_ptr()
     for i in range(2 * num_rows):
         var a_ptr = a_base_ptr.unsafe_offset(i * length)
-        a_ptr[0] = Scalar[type](i)
-        a_ptr[1] = Scalar[type](i)
+        a_ptr[] = Scalar[type](i)
+        a_ptr.unsafe_offset(1)[] = Scalar[type](i)
 
     # 4 x 0.0 denotes 0.0, 0.0, 0.0, 0.0
     # B: [[4 x 0.0, 4 x 0.0, 4 x 1.0, 4 x 1.0],
@@ -141,8 +139,8 @@ def test_accumulate_with_offsets[
     var a_base_ptr: MutPointer[Scalar[type], origin_of(a)] = a.unsafe_ptr()
     for i in range(2 * num_rows):
         var a_ptr = a_base_ptr.unsafe_offset(i * length)
-        a_ptr[0] = Scalar[type](i)
-        a_ptr[1] = Scalar[type](i)
+        a_ptr[] = Scalar[type](i)
+        a_ptr.unsafe_offset(1)[] = Scalar[type](i)
 
     # 4 x 0.0 denotes 0.0, 0.0, 0.0, 0.0
     # B: [[4 x 0.0, 4 x 0.0, 4 x 1.0, 4 x 1.0],

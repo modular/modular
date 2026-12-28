@@ -196,7 +196,7 @@ struct RegWeirdArray(RegisterPassable):
 
 # CHECK-LABEL: lit.fn @"test_dlvalue_to_pvalue
 def test_dlvalue_to_pvalue[arr: RegWeirdArray, y: Int]():
-    # CHECK-NEXT: lit.alias.decl *"x{{.*}}": !alias_Int1 = <apply({{.*}}@RegWeirdArray::@"__getitem__{{.*}}"), store_to_mem(arr), y)>
+    # CHECK-NEXT: lit.alias.decl *"x{{.*}}": !alias_Int1 = <apply({{.*}}@RegWeirdArray::@"__getitem__{{.*}}", arr, y)>
     comptime x = arr[y]
 
 

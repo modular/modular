@@ -22,7 +22,7 @@ from max import tree
 from max.driver import Buffer, Device, DeviceSpec
 from max.engine.api import InferenceSession, Model
 from max.graph.weights import SafetensorWeights, Weights, WeightsAdapter
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import TextContext
 from max.pipelines.lib import (
     BatchProcessor,
@@ -91,8 +91,8 @@ class DeepseekV2Model(
         *,
         memory_plan: MemoryPlan,
         adapter: WeightsAdapter | None = None,
-        return_logits: ReturnLogits = ReturnLogits.ALL,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        logit_row_kind: LogitRows = LogitRows.ALL,
+        taps: tuple[TapSpec, ...] = (),
         max_batch_size: int = 1,
     ) -> None:
         if pipeline_config.model.device_specs[0] == DeviceSpec.cpu():
@@ -105,8 +105,8 @@ class DeepseekV2Model(
             kv_cache_config,
             weights,
             adapter=adapter,
-            return_logits=return_logits,
-            return_hidden_states=return_hidden_states,
+            logit_row_kind=logit_row_kind,
+            taps=taps,
             max_batch_size=max_batch_size,
             memory_plan=memory_plan,
         )
@@ -137,11 +137,11 @@ class DeepseekV2Model(
         if len(model_outputs) == 3:
             assert isinstance(model_outputs[0], Buffer)
             assert isinstance(model_outputs[1], Buffer)
-            assert isinstance(model_outputs[2], Buffer)
+            # The host row builder owns the rows, so the mapping drops the
+            # third buffer.
             return ModelOutputs(
                 next_token_logits=model_outputs[0],
                 logits=model_outputs[1],
-                logit_offsets=model_outputs[2],
             )
         else:
             assert isinstance(model_outputs[0], Buffer)

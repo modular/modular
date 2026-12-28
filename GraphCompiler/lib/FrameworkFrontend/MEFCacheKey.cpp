@@ -85,10 +85,12 @@ ErrorOrSuccess feedFile(llvm::BLAKE3 &hasher, llvm::StringRef libraryPath,
   return success();
 }
 
-/// Replaces the device-info mapping with the one bit of it that changes
+/// Replaces the device-info mapping with the compile options in it that change
 /// codegen, so a digest describes the program rather than the machines that
 /// were present when it was built. A split's two halves do not hold the same
 /// devices, so the mapping's keys and values differ between them.
+/// `k_major_matmul_weights` appears only when it is off, so the keys of
+/// compiles that leave it on do not change.
 void canonicalizeDeviceMapping(mlir::ModuleOp module) {
   auto *ctx = module.getContext();
   auto dict =
@@ -96,14 +98,21 @@ void canonicalizeDeviceMapping(mlir::ModuleOp module) {
   if (!dict)
     return;
   bool fused = false;
+  bool kMajorMatmulWeights = true;
   for (NamedAttribute entry : dict) {
-    if (auto info = dyn_cast<DeviceInfoAttr>(entry.getValue()))
+    if (auto info = dyn_cast<DeviceInfoAttr>(entry.getValue())) {
       fused = fused || info.getTileBasedFusion();
+      kMajorMatmulWeights =
+          kMajorMatmulWeights && info.getKMajorMatmulWeights();
+    }
   }
-  module->setAttr(
-      MO::DeviceInfoMapping::kAttrName,
-      DictionaryAttr::get(ctx, {{StringAttr::get(ctx, "tile_based_fusion"),
-                                 BoolAttr::get(ctx, fused)}}));
+  SmallVector<NamedAttribute, 2> options = {
+      {StringAttr::get(ctx, "tile_based_fusion"), BoolAttr::get(ctx, fused)}};
+  if (!kMajorMatmulWeights)
+    options.emplace_back(StringAttr::get(ctx, "k_major_matmul_weights"),
+                         BoolAttr::get(ctx, false));
+  module->setAttr(MO::DeviceInfoMapping::kAttrName,
+                  DictionaryAttr::get(ctx, options));
 }
 
 /// Drops the kernel-library paths a graph records. They point into the tree

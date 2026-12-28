@@ -33,7 +33,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from max.pipelines.speculative.config import SpeculativeConfig
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 __all__ = [
     "K3_BLOCK_SIZE",
@@ -83,7 +83,7 @@ _TRANSFORMERS_KEYS = frozenset(
         "transformers_version",
     }
 )
-"""Bookkeeping ``PretrainedConfig`` adds, so an ``AutoConfig`` round trip keeps
+"""Bookkeeping ``PreTrainedConfig`` adds, so an ``AutoConfig`` round trip keeps
 them and the parse must tolerate them. They describe no model behaviour."""
 
 _HANDLED_KEYS = frozenset(
@@ -268,7 +268,7 @@ def yarn_get_mscale(scale: float, mscale: float) -> float:
 
 
 def _mapping(
-    hf_config: AutoConfig | Mapping[str, object],
+    hf_config: PreTrainedConfig | Mapping[str, object],
 ) -> Mapping[str, object]:
     """Returns the config's fields, whether passed as a mapping or not."""
     if isinstance(hf_config, Mapping):
@@ -423,7 +423,7 @@ def _layer_causal(
 
 
 def parse_k3_dspark_config(
-    hf_config: AutoConfig | Mapping[str, object],
+    hf_config: PreTrainedConfig | Mapping[str, object],
     *,
     num_speculative_tokens: int | None = None,
 ) -> K3DSparkDraftConfig:
@@ -739,8 +739,8 @@ def _block_width(trained: int, requested: int | None) -> int:
 
 def k3_dspark_draft_width(
     speculative: SpeculativeConfig,
-    target_huggingface_config: AutoConfig | None,
-    draft_huggingface_config: AutoConfig | Mapping[str, object] | None,
+    target_huggingface_config: PreTrainedConfig | None,
+    draft_huggingface_config: PreTrainedConfig | Mapping[str, object] | None,
 ) -> int:
     """Returns the draft width this checkpoint serves at.
 

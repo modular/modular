@@ -1998,7 +1998,7 @@ ParametricElaborator::bundleCompileOffloadOp(CompileOffloadOp op,
     auto pair = iter->second.insert(
         {symbol.getInstantiatedFuncSymbol(),
          OffloadInfo::KernelInfo{
-             name, offloadInfo.numKernels, {}, sourceName}});
+             name, offloadInfo.numKernels, {}, sourceName, {}}});
 
     if (pair.second)
       offloadInfo.numKernels += 1;

@@ -89,9 +89,11 @@ struct Graph : public SCCGraph<Graph, Node> {
   /// functions cannot be modified.
   void checkNonCallOp(Operation *op) {
     mlir::AttrTypeWalker walker;
+    // A reference can also name a symbol that is not a function, such as the
+    // struct instance in the type value of a debug type.
     walker.addWalk([&](FlatSymbolRefAttr ref) {
-      nodes.find(symtab.lookup<FuncOp>(ref.getAttr()))->second.canPromote =
-          false;
+      if (Node *node = lookup(symtab.lookup<FuncOp>(ref.getAttr())))
+        node->canPromote = false;
     });
     for (const NamedAttribute &attr : op->getAttrs())
       walker.walk(attr.getValue());
@@ -218,6 +220,7 @@ static std::pair<bool, bool> getInOutFlags(ArgConvention conv) {
   case ArgConvention::Unresolved:
     llvm_unreachable("unresolved convention in a resolved signature");
   case ArgConvention::ImmReg:
+  case ArgConvention::DeinitReg:
   case ArgConvention::OwnedReg:
     llvm_unreachable("these conventions should be treated as capturing");
 

@@ -40,8 +40,6 @@ struct PartialInitType:
         self.mem1 = other
         self.mem2 = MemType1(2)
 
-        # This copy is entirely elided since it is dead.
-        self.setTwice = other
         if cond > 2:
             raise Error("bail on init")
         self.setTwice = MemType1(98)
@@ -49,6 +47,50 @@ struct PartialInitType:
 
     def __deinit__(deinit self):
         print("destroy PartialInitType")
+
+
+struct DefaultFields[n: Int]:
+    var count = Self.n + 1
+    var label = "default"
+    var values: List[Int] = {length = Self.n, fill = 2}
+
+    def __init__(out self):
+        pass
+
+    def __init__(out self, label: String):
+        self.label = label
+
+
+@fieldwise_init
+struct FieldwiseDefaults[n: Int]:
+    var count = Self.n + 1
+    var label: String
+    var values: List[Int] = {length = Self.n, fill = 2}
+    var code: Int
+
+
+@fieldwise_init
+struct AllDefaulted(TrivialRegisterPassable):
+    var value = 42
+    var flag = False
+
+
+@fieldwise_init
+struct TrailingDefaults:
+    var required: Int
+    var first = 2
+    var last = 3
+
+
+@fieldwise_init
+struct Node(Deinitable, Movable):
+    # Converting the list literal requires Self's Movable conformance.
+    var children: List[Self] = []
+
+
+@fieldwise_init
+struct EmptyDefaultable(Defaultable):
+    pass
 
 
 def main():
@@ -69,3 +111,30 @@ def main():
         print(e)
 
     print("done")
+    # CHECK-NEXT: 5 default 4
+    # CHECK-NEXT: 8 override 7
+    var defaults = DefaultFields[4]()
+    print(defaults.count, defaults.label, len(defaults.values))
+    var overridden = DefaultFields[7]("override")
+    print(overridden.count, overridden.label, len(overridden.values))
+
+    # CHECK-NEXT: 5 required 4 17
+    # CHECK-NEXT: 9 named 7 19
+    var mixed = FieldwiseDefaults[4](label="required", code=17)
+    print(mixed.count, mixed.label, len(mixed.values), mixed.code)
+    var custom = FieldwiseDefaults[7](code=19, count=9, label="named")
+    print(custom.count, custom.label, len(custom.values), custom.code)
+    # CHECK-NEXT: 42 21 True
+    var positional = AllDefaulted(21, True)
+    print(AllDefaulted().value, positional.value, positional.flag)
+
+    # CHECK-NEXT: 1 4 3
+    var trailing = TrailingDefaults(1, 4)
+    print(trailing.required, trailing.first, trailing.last)
+
+    # CHECK-NEXT: 0 1
+    var leaf = Node()
+    var parent = Node(children=[Node()])
+    print(len(leaf.children), len(parent.children))
+
+    _ = EmptyDefaultable()

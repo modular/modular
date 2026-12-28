@@ -64,7 +64,6 @@ from .logit_processors_type import (
 from .outputs import GenerationOutput, TextGenerationOutput
 from .pixel_context_validators import (
     validate_flux2_max_pixel_area,
-    validate_wan_max_pixel_area,
 )
 from .sampling_params import (
     SamplingParams,
@@ -146,5 +145,4 @@ __all__ = [
     "validate_requires_vision_context",
     "validate_video",
     "validate_vision_position_ids",
-    "validate_wan_max_pixel_area",
 ]

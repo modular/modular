@@ -165,29 +165,117 @@ public:
     TypedAttr typeAttr;          ///< Bound closure storage struct type.
   };
 
+  /// A closure whose storage struct has its fields, but whose methods and
+  /// instance are not emitted yet.
+  class PendingClosure {
+  public:
+    /// The storage struct's `__call__` method, whose body is parsed in the
+    /// scope of the enclosing function.
+    DefASTDecl &getCallDecl() const { return *callDecl; }
+
+    /// Bind each capture name in the closure's body to its field in `self`.
+    void emitCaptureUnpacking(IREmitter &emitter);
+
+    /// Move the parsed body into the storage struct as `__call__`, synthesize
+    /// the rest of the struct, and instantiate it in the enclosing function.
+    Value finish();
+
+  private:
+    friend class ClosureEmitter;
+
+    PendingClosure(ClosureEmitter &emitter, DefASTDecl &nestedFnDecl,
+                   Location location, Block *insertBlock,
+                   Operation *insertBefore)
+        : emitter(emitter), nestedFnDecl(nestedFnDecl), location(location),
+          insertBlock(insertBlock), insertBefore(insertBefore) {}
+
+    ClosureEmitter &emitter;
+    DefASTDecl &nestedFnDecl;
+    DefASTDecl *callDecl = nullptr;
+    Location location;
+    /// Where the closure instance is emitted in the enclosing function.
+    Block *insertBlock;
+    Operation *insertBefore;
+
+    /// One entry per capture, in field order.
+    SmallVector<Value> captureValues;
+    SmallVector<CValue> constructorArgs;
+    SmallVector<CaptureConvention> captureConventions;
+    SmallVector<StructDefFieldAttr> fieldDecls;
+    SmallVector<Type> selfBoundFieldTypes;
+    SmallVector<Type> deviceCaptureFieldTypes;
+    bool capturesEncodable = true;
+
+    SmallVector<ParamDeclAttr> structParams;
+    /// The value of each of `structParams` in the enclosing function.
+    SmallVector<TypedAttr> structParamBindings;
+
+    TypeConvention convention = TypeConvention::RegisterPassableTrivial;
+    SmallVector<ClosureParent> parents;
+    SymbolRefAttr parentSymbolRef;
+    StringAttr name;
+
+    StructASTDecl *structDecl = nullptr;
+    KGEN::StructType kgenStructType;
+    TraitType traitType;
+    PromotedClosureSelfArg selfArg;
+  };
+
+  /// Create the storage struct of `nestedFnDecl` and make the function, whose
+  /// body is not parsed yet, a method of it.
+  FailureOr<PendingClosure>
+  beginClosure(ModuleASTDecl &moduleDecl, DefASTDecl &nestedFnDecl,
+               ArrayRef<Capture> captures, Location location,
+               ClosureCopyability copyability,
+               ArrayRef<ParamDeclRefAttr> paramCaptures);
+
 private:
   MLIRContext *ctx;
 
   // Cached attributes and types.
   StringAttr selfName, copyName;
 
+  /// Move the function of `nestedFnDecl` to the end of `targetParent`, and
+  /// prepend `prependedParams` and, if set, `selfArg` to its signature.
+  void moveIntoParent(DefASTDecl &nestedFnDecl,
+                      ArrayRef<ParamDeclAttr> prependedParams,
+                      std::optional<PromotedClosureSelfArg> selfArg,
+                      OpASTDecl &targetParent);
+
+  DefASTDecl &createCallDecl(DefASTDecl &nestedFnDecl,
+                             StringAttr nestedSymbolPath);
+
   /// Augment a synthesized struct with trivial lifecycle traits.
   void addTrivialClosureLifecycle(StructASTDecl &structDecl,
                                   const ClosureParent &callParent);
 
-  /// Construct the closure struct, lift the nested function into a method, and
-  /// emit witness tables for all closure parents.
-  Closure liftClosure(ModuleASTDecl &moduleDecl, SMLoc smLoc,
-                      SmallVector<ClosureParent> &closureParents,
-                      SymbolRefAttr parentSymbolRef,
-                      SmallVector<StructDefFieldAttr> &&fieldDecls,
-                      SmallVector<Value> &&fieldCaptures,
-                      SmallVector<CaptureConvention> &&fieldCaptureConventions,
-                      SmallVector<ParamDeclAttr> &&allStructParams,
-                      SmallVector<TypedAttr> &&structParamBindings,
-                      StringAttr name, TypeConvention typeConvention,
-                      SmallVector<Type> &&deviceCaptureFieldTypes,
-                      bool capturesEncodable, DefASTDecl &nestedFnDecl);
+  /// Compute the storage struct of `nestedFnDecl` from its captures and create
+  /// it with its fields.
+  FailureOr<PendingClosure>
+  createPendingClosure(ModuleASTDecl &moduleDecl, DefASTDecl &nestedFnDecl,
+                       ArrayRef<Capture> captures, Location location,
+                       ClosureCopyability copyability,
+                       ArrayRef<ParamDeclRefAttr> paramCaptures);
+
+  /// Compute the fields, parameters, and parent traits of the storage struct
+  /// of `nestedFnDecl` from its captures.
+  LogicalResult computeClosureLayout(PendingClosure &closure,
+                                     DefASTDecl &nestedFnDecl,
+                                     ArrayRef<Capture> captures,
+                                     ClosureCopyability copyability,
+                                     ArrayRef<ParamDeclRefAttr> paramCaptures);
+
+  /// Create the storage struct and its fields.
+  void createClosureStorage(PendingClosure &closure, ModuleASTDecl &moduleDecl,
+                            SMLoc smLoc);
+
+  /// Synthesize the initializer, lifecycle methods, and witness tables of a
+  /// storage struct whose `__call__` method is `callDecl`.
+  Closure finishClosureStorage(const PendingClosure &closure,
+                               DefASTDecl &callDecl, SMLoc smLoc);
+
+  /// Instantiate the storage struct of `closure` in the enclosing function.
+  Value emitClosureInstance(const PendingClosure &closure);
 
   /// Given the signature of a trait function, specialize it and add it to the
   /// struct as \p fnName.

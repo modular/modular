@@ -35,10 +35,12 @@ joins the denominator only. Each record is both key and value.
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import NamedTuple, TypeVar
 
+from max._core.dialects import kgen
 from max.dtype import DType
 from max.graph import (
+    AlgebraicDim,
     BufferValue,
     DeviceRef,
     Dim,
@@ -70,9 +72,80 @@ WINDOW_ENTRIES = 128
 """The window slots a token's list names."""
 MAX_COMPRESSED = 512
 """The most compressed slots a token's list names."""
-PREFILL_ROWS = 1 << 18
-"""Distinct named slots a model's prefill workspace holds: a forward whose
-lists may name more runs the decode attention instead."""
+
+
+PREFILL_COMPRESSED_ROWS = 1 << 20
+"""The most distinct compressed slots a call's prefill workspace holds.
+
+A constant, so the workspace depends on the step's shape alone and the
+warmup at the widest chunk allocates the largest one. A step whose lists
+could name more runs the decode attention instead."""
+
+_Count = TypeVar("_Count", int, TensorValue)
+
+
+def _lesser(a: _Count, b: _Count) -> _Count:
+    if isinstance(a, int) and isinstance(b, int):
+        return min(a, b)
+    return ops.min(a, b)
+
+
+def compressed_slots_bound(
+    tokens: _Count,
+    batch: _Count,
+    longest: _Count,
+    cached: _Count,
+    ratio: int,
+) -> _Count:
+    """Returns the most distinct compressed slots a step's lists can name.
+
+    Each token names at most ``512``, and a request at most every group of
+    its context. The longest request's ``L`` tokens name at most
+    ``min(512 * L, G)`` and the other ``T - L`` tokens at most
+    ``min(512 * (T - L), (B - 1) * G)``, with ``G`` the groups of the
+    longest context. It never exceeds ``512 * T``.
+
+    Args:
+        tokens: The step's query tokens ``T``: an int or a host int64
+            scalar.
+        batch: Its requests ``B``, of the same kind as ``tokens``.
+        longest: The most query tokens a request brings, ``L``.
+        cached: The most tokens a request has cached.
+        ratio: The layer's compression ratio.
+    """
+    groups = (longest + cached + (ratio - 1)) // ratio
+    return _lesser(longest * MAX_COMPRESSED, groups) + _lesser(
+        (tokens - longest) * MAX_COMPRESSED, (batch - 1) * groups
+    )
+
+
+def call_workspace_rows(
+    tokens: Dim | int, batch: Dim | int, compressed: bool
+) -> Dim:
+    """Returns the distinct slots a call's prefill workspace holds.
+
+    ``T + 128 * B`` window slots (each request's tokens and the 127 before
+    them), plus, on a layer with a compressed cache, the lesser of ``512``
+    compressed slots a token and :data:`PREFILL_COMPRESSED_ROWS`. It depends
+    on the call's shape alone, never on the cache's size, so the warmups
+    that size the cache measure it.
+
+    Args:
+        tokens: The call's query tokens ``T``.
+        batch: Its requests ``B``.
+        compressed: Whether the layer selects compressed slots.
+    """
+    rows = Dim(tokens) + Dim(batch) * WINDOW_ENTRIES
+    if not compressed:
+        return rows
+    named = Dim(tokens) * MAX_COMPRESSED
+    if isinstance(named, StaticDim):
+        return rows + Dim(min(int(named), PREFILL_COMPRESSED_ROWS))
+    return rows + AlgebraicDim.apply(
+        kgen.POC.min, named, Dim(PREFILL_COMPRESSED_ROWS)
+    )
+
+
 ROPE_Q_HEADS = 64
 """Query heads of the MXFP8 attention that takes Q before its RoPE."""
 DECODE_SPLIT_ROWS = 296

@@ -177,11 +177,6 @@ struct TypeList[
         ```
     """
 
-    @doc_hidden
-    @deprecated(use=Of)
-    comptime of[Trait: type_of(AnyType), //, *Ts: Trait] = Self.Of[*Ts]
-    """Alias for `Of`."""
-
     comptime _IndexToIntTypeTabulateWrap[
         Trait: type_of(AnyType),
         //,
@@ -213,16 +208,6 @@ struct TypeList[
         Mapper: The generator to apply, mapping from Int to ToT.
     """
 
-    @doc_hidden
-    @deprecated(use=Tabulate)
-    comptime tabulate[
-        Trait: type_of(AnyType),
-        //,
-        count: Int,
-        Mapper: __generator_type[Idx: Int] Trait,
-    ] = Self.Tabulate[count, Mapper]
-    """Alias for `Tabulate`."""
-
     comptime _SplatTypeTabulator[
         Trait: type_of(AnyType), T: Trait, index: Int
     ]: Trait = T
@@ -237,13 +222,6 @@ struct TypeList[
         count: The number of times to splat the type.
         T: The type to splat.
     """
-
-    @doc_hidden
-    @deprecated(use=Splat)
-    comptime splat[
-        Trait: type_of(AnyType), //, count: Int, T: Trait
-    ] = Self.Splat[count, T]
-    """Alias for `Splat`."""
 
     # Note: this is _Concat instead of Concat because it takes MLIR typelists
     comptime _Concat[
@@ -475,15 +453,6 @@ struct TypeList[
             The generator type is `[T: Trait] -> To`.
     """
 
-    @doc_hidden
-    @deprecated(use=Map)
-    comptime map[
-        ToTrait: type_of(AnyType),
-        //,
-        Mapper: __generator_type[From: Self.Trait] ToTrait,
-    ] = Self.Map[Mapper]
-    """Alias for `Map`."""
-
     comptime _FilterIdxTabulator[
         predicate: __generator_type[Elt: Self.Trait, Idx: Int] Bool,
         idx: Int,
@@ -517,13 +486,6 @@ struct TypeList[
         A `TypeList` of the same trait containing the kept elements in order.
     """
 
-    @doc_hidden
-    @deprecated(use=FilterIdx)
-    comptime filter_idx[
-        predicate: __generator_type[Elt: Self.Trait, Idx: Int] Bool,
-    ] = Self.FilterIdx[predicate]
-    """Alias for `FilterIdx`."""
-
     comptime _map_to_values_int_tabulator[
         ValueType: AnyType,
         //,
@@ -554,15 +516,6 @@ struct TypeList[
             The generator type is `[T: Self.Trait] -> ValueType`.
     """
 
-    @doc_hidden
-    @deprecated(use=MapToValues)
-    comptime map_to_values[
-        ValueType: AnyType,
-        //,
-        mapper: __generator_type[Elt: Self.Trait] ValueType,
-    ] = Self.MapToValues[mapper]
-    """Alias for `MapToValues`."""
-
     # ===-------------------------------------------------------------------===#
     # Other
     # ===-------------------------------------------------------------------===#
@@ -570,8 +523,13 @@ struct TypeList[
     comptime _ReverseTabulator[idx: Int]: Self.Trait = Self.__getitem_param__[
         Self.length - 1 - idx
     ]
-    comptime reverse = TypeList.Tabulate[Self.length, Self._ReverseTabulator[_]]
+    comptime Reverse = TypeList.Tabulate[Self.length, Self._ReverseTabulator[_]]
     """Returns this type list in reverse order."""
+
+    @doc_hidden
+    @deprecated(use=Reverse)
+    comptime reverse = Self.Reverse
+    """Alias for `Reverse`."""
 
     comptime _SliceTabulator[
         start: Int,
@@ -598,14 +556,6 @@ struct TypeList[
         0 <= start <= end <= length.
     """
 
-    @doc_hidden
-    @deprecated(use=Slice)
-    comptime slice[
-        start: Int = 0,
-        end: Int = Self.length,
-    ] = Self.Slice[start, end]
-    """Alias for `Slice`."""
-
     @inline(.always)
     def __len__(self) -> Int:
         """Gets the number of elements in the TypeList.
@@ -623,7 +573,11 @@ struct TypeList[
 
 @fieldwise_init
 struct _ParameterListIter[T: Copyable, //, *values: T](
-    ImplicitlyCopyable, Iterable, Iterator, TrivialRegisterPassable
+    ImplicitlyCopyable,
+    Iterable,
+    IterableOwned,
+    Iterator,
+    TrivialRegisterPassable,
 ):
     """Const Iterator for ParameterList.
 
@@ -636,6 +590,7 @@ struct _ParameterListIter[T: Copyable, //, *values: T](
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
+    comptime IteratorOwnedType: Iterator = Self
 
     var index: Int
 
@@ -651,6 +606,9 @@ struct _ParameterListIter[T: Copyable, //, *values: T](
         return Self.values[index]
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
+        return self
+
+    def __iter__(var self) -> Self.IteratorOwnedType:
         return self
 
     @inline(.always)
@@ -715,11 +673,6 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
         T: The type of the elements in the list.
         values: The values in the list.
     """
-
-    @doc_hidden
-    @deprecated(use=T)
-    comptime type = Self.T
-    """Alias for `T`."""
 
     comptime _mlir_type = _MLIR.KGENParamListType[Self.T]
     """The low-level MLIR type of the parameter list."""
@@ -815,11 +768,6 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
         ```
     """
 
-    @doc_hidden
-    @deprecated(use=EmptyOf)
-    comptime empty_of[T: AnyType] = Self.EmptyOf[T]
-    """Alias for `EmptyOf`."""
-
     comptime Of[T: AnyType, //, *values: T] = ParameterList[T=T, values.values]
     """Form a compile-time list of values with some elements, uninstantiated.
 
@@ -833,11 +781,6 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
         comptime Strings = ParameterList.Of["foo", "bar", "baz"]
         ```
     """
-
-    @doc_hidden
-    @deprecated(use=Of)
-    comptime of[T: AnyType, //, *values: T] = Self.Of[*values]
-    """Alias for `Of`."""
 
     comptime _index_to_int_tabulate_wrap[
         ToT: AnyType,
@@ -871,16 +814,6 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
         mapper: Compile-time generator mapping `Int` index to a value of `T`.
     """
 
-    @doc_hidden
-    @deprecated(use=Tabulate)
-    comptime tabulate[
-        T: AnyType,
-        //,
-        count: Int,
-        mapper: __generator_type[Idx: Int] T,
-    ] = Self.Tabulate[count, mapper]
-    """Alias for `Tabulate`."""
-
     comptime _splat_tabulator[value: Some[AnyType], idx: Int] = value
     comptime Splat[T: AnyType, //, count: Int, value: T] = Self.Tabulate[
         count, Self._splat_tabulator[value, _]
@@ -892,13 +825,6 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
         count: The number of copies of `value` in the result.
         value: The value to repeat at every index.
     """
-
-    @doc_hidden
-    @deprecated(use=Splat)
-    comptime splat[T: AnyType, //, count: Int, value: T] = Self.Splat[
-        count, value
-    ]
-    """Alias for `Splat`."""
 
     comptime _concat[
         T: AnyType, //, *values: _MLIR.KGENParamListType[T]
@@ -1025,7 +951,7 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
         value: Self.T,
     ]() -> Bool where conforms_to(Self.T, Equatable):
         """
-        Check if a value is contained in a variadic sequence of values.
+        Checks if a value is contained in a variadic sequence of values.
 
         Parameters:
             value: The value to search for.
@@ -1062,15 +988,6 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
         Trait: The trait of the resulting TypeList.
         Mapper: A generator that maps an element of this list to a type.
     """
-
-    @doc_hidden
-    @deprecated(use=MapToType)
-    comptime map_to_type[
-        Trait: type_of(AnyType),
-        //,
-        Mapper: __generator_type[Elt: Self.T] Trait,
-    ] = Self.MapToType[Mapper]
-    """Alias for `MapToType`."""
 
     # ===-------------------------------------------------------------------===#
     # Other
@@ -1138,7 +1055,7 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
             )
         ]()
     ] where conforms_to(Self.T, Copyable):
-        """Iterate over the list.
+        """Iterates over the list.
 
         Returns:
             An iterator to the start of the list.
@@ -1171,7 +1088,7 @@ struct _VariadicListIter[
                   passed as an 'var' argument.
     """
 
-    comptime variadic_list_type = VariadicList[
+    comptime VariadicListType = VariadicList[
         origin=Self.elt_origin,
         Self.T,
         Self.is_owned,
@@ -1180,12 +1097,12 @@ struct _VariadicListIter[
     comptime Element = Self.T
 
     var index: Int
-    var src: Pointer[Self.variadic_list_type, Self.list_origin]
+    var src: Pointer[Self.VariadicListType, Self.list_origin]
 
     def __init__(
         out self,
         index: Int,
-        ref[Self.list_origin] list: Self.variadic_list_type,
+        ref[Self.list_origin] list: Self.VariadicListType,
     ):
         self.index = index
         self.src = Pointer(to=list)
@@ -1225,14 +1142,10 @@ struct VariadicList[
                   passed as an 'var' argument.
     """
 
-    @doc_hidden
-    @deprecated(use=T)
-    comptime element_type = Self.T
-    """Alias for `T`."""
-
     comptime _EltPointerType = Pointer[Self.T, Self.origin]
-    # FIXME: This should be the origin of the container, not UntrackedOrigin.
-    var _value: Span[Self._EltPointerType, ImmUntrackedOrigin]
+    # FIXME: This should be the origin of the container, not
+    # UnsafeUntrackedOrigin.
+    var _value: Span[Self._EltPointerType, ImmUnsafeUntrackedOrigin]
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
@@ -1264,7 +1177,7 @@ struct VariadicList[
         var array_up = Pointer(to=Pointer(_mlir_value=value)[])
         var elt_ptr = array_up.unsafe_bitcast[
             Self._EltPointerType
-        ]().unsafe_origin_cast[ImmUntrackedOrigin]()
+        ]().unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         self._value = Span(unsafe_ptr=elt_ptr, length=Int(mlir_value=size))
 
     # The destructor for this type is trivial if not an "owned" list.
@@ -1298,7 +1211,7 @@ struct VariadicList[
     ) where (
         Self.is_owned
     ) else "consume_elements may only be called on owned variadic lists":
-        """Consume the variadic list by transferring ownership of each element
+        """Consumes the variadic list by transferring ownership of each element
         into the provided closure one at a time.  This is only valid on 'owned'
         variadic lists.
 
@@ -1309,15 +1222,12 @@ struct VariadicList[
 
         for i in range(len(self)):
             var ptr = Pointer(to=self[i])
-            # TODO: Cannot use Pointer.unsafe_take_pointee because it requires
-            # the element to be Movable, which is not required here.
             elt_handler(
-                i, __get_address_as_owned_value(ptr._get_kgen_pointer())
+                i,
+                __unsafe_assume_referent_lifetime[
+                    __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+                ](ptr.unsafe_mut_cast[True]()._mlir_value),
             )
-
-    # FIXME: This is a hack to work around a miscompile, do not use.
-    def _annihilate(deinit self):
-        pass
 
     # ===-------------------------------------------------------------------===#
     # Trait implementations
@@ -1418,7 +1328,7 @@ struct VariadicList[
     ) -> _VariadicListIter[
         Self.T, Self.origin, self_origin, Self.is_owned
     ]:
-        """Iterate over the list.
+        """Iterates over the list.
 
         Parameters:
             self_origin: The origin of the list.
@@ -1569,7 +1479,7 @@ struct VariadicPack[
     ](deinit self, elt_handler: F, /) where (
         Self.is_owned
     ) else "consume_elements may only be called on owned variadic packs":
-        """Consume the variadic pack by transferring ownership of each element
+        """Consumes the variadic pack by transferring ownership of each element
         into the provided closure one at a time.  This is only valid on 'owned'
         variadic packs.
 
@@ -1583,10 +1493,10 @@ struct VariadicPack[
 
         comptime for i in range(Self.__len__()):
             var ptr = Pointer(to=self[i])
-            # TODO: Cannot use Pointer.unsafe_take_pointee because it requires
-            # the element to be Movable, which is not required here.
             elt_handler[i](
-                __get_address_as_owned_value(ptr._get_kgen_pointer())
+                __unsafe_assume_referent_lifetime[
+                    __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+                ](ptr.unsafe_mut_cast[True]()._mlir_value)
             )
 
     # ===-------------------------------------------------------------------===#
@@ -1596,7 +1506,7 @@ struct VariadicPack[
     @always_inline("builtin")
     @staticmethod
     def __len__() -> Int:
-        """Return the VariadicPack length.
+        """Returns the VariadicPack length.
 
         Returns:
             The number of elements in the variadic pack.
@@ -1605,7 +1515,7 @@ struct VariadicPack[
 
     @inline(.always)
     def __len__(self) -> Int:
-        """Return the VariadicPack length.
+        """Returns the VariadicPack length.
 
         Returns:
             The number of elements in the variadic pack.
@@ -1620,7 +1530,7 @@ struct VariadicPack[
     def __getitem_param__[
         index: Int
     ](self) -> ref[Self.origin._get_element[index]] Self.Ts[index]:
-        """Return a reference to an element of the pack.
+        """Returns a reference to an element of the pack.
 
         Parameters:
             index: The element of the pack to return.
@@ -1788,7 +1698,7 @@ def _call_with_dynamic_pack_pointers[
     //,
     user_func: def(*args: *Args) thin raises RaiseType -> RetType,
 ](make_elem_ptr: MakeElemPtr) raises RaiseType -> RetType:
-    """Call `user_func` using a `VariadicPack` whose elements are initialized
+    """Calls `user_func` using a `VariadicPack` whose elements are initialized
     by per-index calls to `make_elem_ptr`.
 
     Ordinarily, the compiler constructs `VariadicPack` values automatically and

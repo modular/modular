@@ -50,7 +50,7 @@ from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping
 
 if TYPE_CHECKING:
-    from transformers import AutoConfig
+    from transformers import PreTrainedConfig
 
     from ..layer_resolver import LayerInfo
 
@@ -76,7 +76,7 @@ class RopeParams:
     yarn_original_max_position: int
 
     @classmethod
-    def from_text_config(cls, text_config: AutoConfig) -> RopeParams:
+    def from_text_config(cls, text_config: PreTrainedConfig) -> RopeParams:
         """Reads ``qk_rope_head_dim`` and ``rope_scaling`` off the text config."""
         scaling = text_config.rope_scaling
         return cls(

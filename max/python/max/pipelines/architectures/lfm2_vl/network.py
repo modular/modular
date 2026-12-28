@@ -60,13 +60,17 @@ from max.nn.kv_cache import (
 )
 from max.nn.linear import Linear
 from max.nn.norm import RMSNorm
-from max.nn.outputs import ReturnLogits
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
 from max.pipelines.lib.module_registration import decoder_vision_input_types
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
 from max.pipelines.lib.role_contracts import (
-    DecoderInputs,
-    DecoderOutputs,
+    RowDecoderInputs,
     VisionInputs,
 )
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
@@ -104,12 +108,12 @@ class Lfm2VlTextModel(
             Tensor,
             PagedCacheValues,
             RecurrentStateInputsPerDevice[Tensor, Tensor],
-            Tensor,
+            LogitRowsArg,
             Tensor,
             Tensor | None,
             Tensor | None,
         ],
-        ModuleV3Outputs,
+        TailOutputs,
     ]
 ):
     """The LFM2 hybrid decoder, with the image rows merged before layer 0."""
@@ -193,7 +197,6 @@ class Lfm2VlTextModel(
             )
         self.layers = ModuleList(layers)
         self.kv_params = config.kv_params
-        self.return_logits = config.return_logits
 
     def _compute_logits(self, h: Tensor) -> Tensor:
         # Logits TRANSPOSED: weight [vocab, hidden] @ h.T -> [vocab, M],
@@ -207,18 +210,18 @@ class Lfm2VlTextModel(
             else self.lm_head.weight
         )
         logits_t = w @ F.transpose(h, 1, 0)
-        return F.cast(F.transpose(logits_t, 1, 0), DType.float32)
+        return F.transpose(logits_t, 1, 0)
 
     def forward(
         self,
         tokens: Tensor,
         kv_collection: PagedCacheValues,
         state: RecurrentStateInputsPerDevice[Tensor, Tensor],
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         image_embeddings: Tensor | None,
         image_token_indices: Tensor | None,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Decode a ragged batch, merging image rows before layer 0.
 
         A text-only graph (no vision tower) takes no image rows.
@@ -273,53 +276,22 @@ class Lfm2VlTextModel(
                 input_row_offsets,
             )
 
-        last_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        last_logits = self._compute_logits(self.norm(last_h))
-        logits = None
-        offsets = None
-        # VARIABLE/ALL logits modes feed /v1/completions logprobs (the
-        # teacher-forced parity walk and the eval gate both need them).
-        if self.return_logits == ReturnLogits.VARIABLE:
-            return_n_logits_range = F.range(
-                return_n_logits[0],
-                0,
-                -1,
-                out_dim="return_n_logits_range",
-                device=CPU(),
-                dtype=DType.int64,
-            )
-            offsets = (
-                F.unsqueeze(input_row_offsets[1:], -1) - return_n_logits_range
-            )
-            last_indices = F.reshape(offsets, shape=(-1,))
-            last_tokens = F.gather(h, last_indices, axis=0)
-            logits = self._compute_logits(self.norm(last_tokens))
-            offsets = F.range(
-                0,
-                last_indices.shape[0] + return_n_logits[0],
-                return_n_logits[0],
-                out_dim="logit_offsets",
-                device=CPU(),
-                dtype=DType.int64,
-            )
-        elif self.return_logits == ReturnLogits.ALL:
-            logits = self._compute_logits(self.norm(h))
-            offsets = input_row_offsets
-        return ModuleV3Outputs(
-            next_token_logits=last_logits,
-            logits=logits,
-            logit_offsets=offsets,
-            hidden_states=None,
+        return unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(()),
+            LogitsHead(norm=self.norm, project=self._compute_logits),
+            input_row_offsets=input_row_offsets,
         )
 
 
-class Lfm2VlDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
+class Lfm2VlDecoder(Module[[RowDecoderInputs[Tensor]], TailOutputs]):
     """The registered DECODER: unflatten the KV tree, run the text model.
 
     Registered under ``GraphRole.DECODER`` (see ``arch.py``); the
     framework's registered pipeline model constructs it from the
     finalized config, wraps it in the named-input graph and calls it
-    with a ``DecoderInputs``. ``consumes_vision`` adds the ``vision``
+    with a ``RowDecoderInputs``. ``consumes_vision`` adds the ``vision``
     merge group, whose image rows the pipeline's vision cache encodes
     with the registered tower. ``input_layout`` pins the operand order
     the graph had before the registration (tokens, logits mask, row
@@ -332,6 +304,7 @@ class Lfm2VlDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
     input_layout = (
         "tokens",
         "return_n_logits",
+        "logit_rows",
         "input_row_offsets",
         "vision",
         "kv",
@@ -357,7 +330,7 @@ class Lfm2VlDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
             mesh, config.dtype, config.hidden_size
         )
 
-    def forward(self, inputs: DecoderInputs[Tensor]) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs[Tensor]) -> TailOutputs:
         """Unflatten the KV tree and run the decoder.
 
         ``unflatten_kv_inputs`` rebuilds the same tree
@@ -383,7 +356,7 @@ class Lfm2VlDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
             tokens,
             kv_collection,
             state_leaves[0],
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
             vision.embeddings if vision is not None else None,
             vision.scatter_indices if vision is not None else None,

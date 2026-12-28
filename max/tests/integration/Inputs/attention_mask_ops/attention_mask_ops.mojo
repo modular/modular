@@ -127,10 +127,10 @@ struct RaggedAttentionLoadMask:
 @inline(.always)
 def _imm_tile[
     dtype: DType, T: TileTensorable
-](operand: T) -> ImmTileTensor[dtype, T.LayoutType, ImmUntrackedOrigin]:
+](operand: T) -> ImmTileTensor[dtype, T.LayoutType, ImmUnsafeUntrackedOrigin]:
     var tile = operand.to_tile_tensor[dtype, mut=False]()
     return {
-        ptr = rebind[Pointer[Scalar[dtype], ImmUntrackedOrigin]](
+        ptr = rebind[Pointer[Scalar[dtype], ImmUnsafeUntrackedOrigin]](
             tile.unsafe_ptr()
         ),
         layout = tile.layout,

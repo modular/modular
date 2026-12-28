@@ -14,7 +14,7 @@
 
 def main():
     var line = "  one, two, three\n"
-    var words = line.strip().split(",")
+    var words = List(line.strip().split(","))
     print(len(words))
     for word in words:
         print(t"[{word}] [{word.strip()}]")

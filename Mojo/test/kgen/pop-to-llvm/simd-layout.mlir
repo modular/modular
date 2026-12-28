@@ -43,11 +43,13 @@ kgen.func @struct_i32_simd_v128_entry(%arg0: !kgen.struct<(i32, simd<4, f32>)>) 
   hlcf.return
 }
 
-// CHECK-LABEL: @load_simd_v128_entry
-// CHECK: llvm.load %{{.*}} <alignment = 8> : !llvm.ptr -> vector<4xf32>
-kgen.func @load_simd_v128_entry(%src: !kgen.pointer<simd<4, f32>>) -> !kgen.simd<4, f32> {
+// CHECK-LABEL: @load_store_simd_v128_entry
+// CHECK: llvm.load %{{.*}} <alignment = 16> : !llvm.ptr -> vector<4xf32>
+// CHECK: llvm.store %{{.*}}, %{{.*}} <alignment = 16> : vector<4xf32>, !llvm.ptr
+kgen.func @load_store_simd_v128_entry(%src: !kgen.pointer<simd<4, f32>>, %dst: !kgen.pointer<simd<4, f32>>) {
   %0 = pop.load %src : !kgen.pointer<simd<4, f32>>
-  hlcf.return %0 : !kgen.simd<4, f32>
+  pop.store %0, %dst : !kgen.pointer<simd<4, f32>>
+  hlcf.return
 }
 
 }

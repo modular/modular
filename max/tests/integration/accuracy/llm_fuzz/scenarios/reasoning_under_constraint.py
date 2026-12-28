@@ -151,7 +151,9 @@ class ReasoningUnderConstraint(BaseScenario):
         "regression",
         "correctness",
     ]
-    model_filter = "gemma4"
+    # Limited to the profiles it has run against. Ergo's forced grammar alone
+    # allows an empty reasoning block, which this scenario catches.
+    model_filter = ("gemma4", "ergo")
 
     async def run(
         self, client: FuzzClient, config: RunConfig

@@ -1,0 +1,24 @@
+load("//bazel:api.bzl", "overlay_layer")
+
+package(default_visibility = ["//visibility:public"])
+
+# The plugin's Mojo hooks, input to `max_hal`: the base `max` sources plus the
+# files here, which replace their base counterparts or add new ones.
+# //plugins/example/max/mojo/max_hal stacks these layers under the HAL
+# DeviceContext overlay to build the plugin's `max`.
+
+_MAX_OVERLAY_SRCS = glob(["**/*.mojo"])
+
+overlay_layer(
+    name = "max_base_layer",
+    srcs = ["//max/mojo/max:max_srcs"],
+    strip_prefix = "max/mojo/",
+)
+
+overlay_layer(
+    name = "plugin_max_overlay",
+    file_map = {
+        src: "max/" + src
+        for src in _MAX_OVERLAY_SRCS
+    },
+)

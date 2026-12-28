@@ -25,15 +25,15 @@ from std.memory import Layout, alloc
 @fieldwise_init
 struct Node(Movable):
     var value: Int
-    var next: Pointer[Self, MutUntrackedOrigin]
+    var next: Pointer[Self, MutUnsafeUntrackedOrigin]
 
 
 @fieldwise_init
 struct Graph(Movable):
-    var head: Pointer[Node, MutUntrackedOrigin]
+    var head: Pointer[Node, MutUnsafeUntrackedOrigin]
 
 
-def node() -> Pointer[Node, MutUntrackedOrigin]:
+def node() -> Pointer[Node, MutUnsafeUntrackedOrigin]:
     return alloc(Layout[Node](length=1)).unsafe_leak()
 
 

@@ -13,8 +13,8 @@
 
 """Constructor for hybrid sliding + full KV trees.
 
-Copied from ``gpt_oss/hybrid_kv_params_util.py`` (main ff595979200) so this
-directory imports no other architecture.
+Copied from ``lib/hybrid_kv_params_util.py`` so this directory imports no
+other architecture.
 """
 
 from __future__ import annotations

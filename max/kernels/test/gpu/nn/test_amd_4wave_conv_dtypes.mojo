@@ -83,7 +83,7 @@ def _host_im2col_general[
             for wo in range(W_out):
                 var m = (n * H_out + ho) * W_out + wo
                 for k in range(K_padded):
-                    im2col_host_ptr[m * K_padded + k] = 0
+                    im2col_host_ptr.unsafe_offset(m * K_padded + k)[] = 0
                 for r in range(R):
                     var hi = ho * stride_h + r - pad_h
                     for s in range(S):
@@ -92,9 +92,9 @@ def _host_im2col_general[
                             for c in range(C_in):
                                 var k = (r * S + s) * C_in + c
                                 var in_idx = ((n * H + hi) * W + wi) * C_in + c
-                                im2col_host_ptr[
+                                im2col_host_ptr.unsafe_offset(
                                     m * K_padded + k
-                                ] = input_host_ptr[in_idx]
+                                )[] = input_host_ptr.unsafe_offset(in_idx)[]
 
 
 def test_conv[

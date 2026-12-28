@@ -75,6 +75,62 @@ PIPELINES: Final[list[PipelineEntry]] = [
         # no reasoning or tool parser for MiMo, so its lane fails on parsing.
         mach_key="XiaomiMiMo/MiMo-V2.6-Flash-RL",
     ),
+    # Qwen3-VL's two architecture names on one B200 each, serving their
+    # ModuleV3 `max export` artifacts: the dense 4B is
+    # Qwen3VLForConditionalGeneration and the MoE 30B-A3B is
+    # Qwen3VLMoeForConditionalGeneration. Each artifact records the vision
+    # graph, its preprocessing graphs and the media layout; the orchestrator
+    # takes the format spec by name instead of reading it from the artifact,
+    # as the Mach entry passes `--format-spec qwen3_vl`. Only the Kimi-K3 row
+    # passes `--pipeline-artifact`.
+    PipelineEntry(
+        pipeline="Qwen/Qwen3-VL-4B-Instruct-FP8",
+        model_path="Qwen/Qwen3-VL-4B-Instruct-FP8",
+        runner="modrunner-b200",
+        gpu_flag="--devices gpu:0",
+        instance_type="bm.gpu.b200.1",
+        timeout=90,
+        # Mach only.
+        mach_key="Qwen/Qwen3-VL-4B-Instruct-FP8",
+    ),
+    PipelineEntry(
+        pipeline="Qwen/Qwen3-VL-30B-A3B-Instruct-FP8",
+        model_path="Qwen/Qwen3-VL-30B-A3B-Instruct-FP8",
+        runner="modrunner-b200",
+        gpu_flag="--devices gpu:0",
+        instance_type="bm.gpu.b200.1",
+        timeout=90,
+        # Mach only.
+        mach_key="Qwen/Qwen3-VL-30B-A3B-Instruct-FP8",
+    ),
+    # Qwen3.5's dense 9B (Qwen3_5ForConditionalGeneration) on one B200,
+    # serving the ModuleV3 `max export` artifact of the same `qwen3_5`
+    # architecture the Qwen3.8 family serves: the artifact records the
+    # gated-DeltaNet state pools, the vision graph and the sizing. The
+    # orchestrator takes the format spec by name, as the Mach entry passes
+    # `--format-spec qwen3_5`; only the Kimi-K3 row passes
+    # `--pipeline-artifact`. Its reasoning channel is on by default, so the
+    # reasoning scenarios drive it without a config knob.
+    PipelineEntry(
+        pipeline="Qwen/Qwen3.5-9B",
+        model_path="Qwen/Qwen3.5-9B",
+        runner="modrunner-b200",
+        gpu_flag="--devices gpu:0",
+        instance_type="bm.gpu.b200.1",
+        timeout=90,
+        # Mach only.
+        mach_key="Qwen/Qwen3.5-9B",
+    ),
+    PipelineEntry(
+        pipeline="XiaomiMiMo/MiMo-V2.6-Pro-MOPD",
+        model_path="XiaomiMiMo/MiMo-V2.6-Pro-MOPD",
+        runner="modrunner-b200-efa-8x",
+        gpu_flag="--devices gpu:0,1,2,3,4,5,6,7",
+        instance_type="bm.gpu.b200.8",
+        timeout=210,
+        # Mach only, serving the export artifact at TP8, as for Flash.
+        mach_key="XiaomiMiMo/MiMo-V2.6-Pro-MOPD",
+    ),
     PipelineEntry(
         pipeline="meta-models/Muse-Spark-Open-816B-A42B-NVFP4",
         model_path="meta-models/Muse-Spark-Open-816B-A42B-NVFP4",

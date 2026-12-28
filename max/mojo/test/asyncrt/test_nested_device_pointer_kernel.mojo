@@ -106,7 +106,7 @@ def write_sentinel_via_direct_field(arg: DevicePtrAndSentinel[MutAnyOrigin]):
     """
     if global_idx.x != 0:
         return
-    arg.raw_ptr[unsafe_offset=0] = Float32(arg.sentinel)
+    arg.raw_ptr.unsafe_offset(0)[] = Float32(arg.sentinel)
 
 
 def write_sentinel_via_reinterpret(arg: DevicePtrAndSentinel[MutAnyOrigin]):
@@ -127,7 +127,7 @@ def write_sentinel_via_reinterpret(arg: DevicePtrAndSentinel[MutAnyOrigin]):
     var reinterpreted = Pointer(to=arg).unsafe_bitcast[
         Pointer[Float32, MutAnyOrigin]
     ]()[]
-    reinterpreted[unsafe_offset=0] = Float32(arg.sentinel)
+    reinterpreted.unsafe_offset(0)[] = Float32(arg.sentinel)
 
 
 def test_kernel_receives_encoded_pointer_and_sibling() raises:

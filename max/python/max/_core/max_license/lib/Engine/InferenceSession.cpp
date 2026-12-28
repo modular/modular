@@ -660,11 +660,12 @@ compileModel(const M::Engine::Context &runtimeContext,
 
 std::string M::Core::InferenceSession::computeContentDigest(
     const nb::capsule &model,
-    std::vector<std::filesystem::path> &&customExtensions,
-    bool tileBasedFusion) {
+    std::vector<std::filesystem::path> &&customExtensions, bool tileBasedFusion,
+    bool kMajorMatmulWeights) {
   CompilationRequest compileConfig =
       populateCompileConfig(std::move(customExtensions));
   compileConfig.setTileBasedFusion(tileBasedFusion);
+  compileConfig.setKMajorMatmulWeights(kMajorMatmulWeights);
   // The compile adds these before it names its artifact; a digest has to see
   // the same options or the two would disagree about one graph.
   compileConfig.setDevices(runtimeContext->getConfig().getDevices());
@@ -691,13 +692,15 @@ AsyncRT::AsyncValueRef<CompiledModels> M::Core::InferenceSession::compile(
 AsyncRT::AsyncValueRef<CompiledModels> M::Core::InferenceSession::compile(
     const nb::capsule &model,
     std::vector<std::filesystem::path> &&customExtensions,
-    std::string &&pipelineName, bool tileBasedFusion) {
+    std::string &&pipelineName, bool tileBasedFusion,
+    bool kMajorMatmulWeights) {
   CompilationRequest compileConfig =
       populateCompileConfig(std::move(customExtensions));
   // Set pipeline name. Tracked for telemetry.
   compileConfig.setPipelineName(std::move(pipelineName));
   // Opt into the tile-based programming model if requested.
   compileConfig.setTileBasedFusion(tileBasedFusion);
+  compileConfig.setKMajorMatmulWeights(kMajorMatmulWeights);
   // When the format is Max Graph, model is a opaque pointer of graph.
   // So we cast it to a pointer representation and pass it along.
   // The C API will open appropriate dylib for the format and pass the

@@ -143,7 +143,7 @@ struct Trivial(TrivialRegisterPassable):
 
 # A trivial copy out of SHARED is a plain load into a default address space var.
 # CHECK-LABEL: lit.fn @"match_copies_trivial_value
-# CHECK: %s = lit.var.decl "s" var : !lit.ref<!Trivial, mut *"s`", sugar_preserved({{.*}}, 2)>
+# CHECK: %s = lit.var.decl "s" var : !lit.ref<!Trivial, mut *"s`{{[0-9]*}}", sugar_preserved({{.*}}, 2)>
 # CHECK: %y = lit.var.decl "y" var : !lit.ref<!Trivial, mut *"y`{{[0-9]*}}">
 # CHECK-NEXT: %[[VALUE:.*]] = lit.ref.load %s
 # CHECK-NEXT: lit.ref.store %[[VALUE]], %y
@@ -236,7 +236,7 @@ struct RegOverloaded(TrivialRegisterPassable):
 # 'mut self' overload would write a copy of the value back after the call.
 # CHECK-LABEL: lit.fn @"register_passable_overload_on_address_space
 # CHECK: [[INIT:%.*]] = lit.call {{.*}}RegOverloaded::@"__init__(
-# CHECK-NEXT: [[R:%.*]] = lit.var.decl "r" var : !lit.ref<!RegOverloaded, mut *"r`", {{.*}}, 2)>
+# CHECK-NEXT: [[R:%.*]] = lit.var.decl "r" var : !lit.ref<!RegOverloaded, mut *"r`{{[0-9]*}}", {{.*}}, 2)>
 # CHECK-NEXT: lit.ref.store [[INIT]], [[R]]
 # CHECK-NEXT: [[GET:%.*]] = lit.call {{.*}}RegOverloaded::@"get[::AddressSpace,{{.*}}([[R]])
 # CHECK-NEXT: lit.ownership.use [[GET]]
@@ -251,9 +251,9 @@ def register_passable_overload_on_address_space():
 
 # CHECK-LABEL: lit.fn @"register_passable_overload_in_default
 # CHECK: [[INIT:%.*]] = lit.call {{.*}}RegOverloaded::@"__init__(
-# CHECK: [[R:%.*]] = lit.var.decl "r" var : !lit.ref<!RegOverloaded, mut *"r`">
-# CHECK: lit.ref.store [[INIT]], [[R]] : <!RegOverloaded, mut *"r`">
-# CHECK: [[VAL:%.*]] = lit.ref.load [[R]] : <!RegOverloaded, mut *"r`">
+# CHECK: [[R:%.*]] = lit.var.decl "r" var : !lit.ref<!RegOverloaded, mut *"[[ORIGIN:r`[0-9]*]]">
+# CHECK: lit.ref.store [[INIT]], [[R]] : <!RegOverloaded, mut *"[[ORIGIN]]">
+# CHECK: [[VAL:%.*]] = lit.ref.load [[R]] : <!RegOverloaded, mut *"[[ORIGIN]]">
 # CHECK: lit.call {{.*}}RegOverloaded::@"get({{.*}}([[VAL]])
 # CHECK: lit.call {{.*}}RegOverloaded::@"bump({{.*}}([[R]])
 # CHECK: lit.return

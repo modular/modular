@@ -84,7 +84,7 @@ example) also have lifecycles. They're destroyed after their last use.
 ## Deinitializer behavior
 
 `__deinit__()` uses the `deinit`
-[argument convention](/docs/manual/values/ownership/#argument-conventions)
+[argument convention](/docs/manual/values/#argument-conventions-and-ownership)
 for `self`. The value and its fields remain valid while `__deinit__()`
 performs cleanup. When the method returns, the instance becomes logically
 deinitialized.

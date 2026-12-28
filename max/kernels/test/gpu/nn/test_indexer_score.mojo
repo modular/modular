@@ -42,7 +42,7 @@ comptime PAGE = 32
 def _fnv1a(ptr: Pointer[UInt8, _], n: Int) -> UInt64:
     var h = UInt64(0xCBF29CE484222325)
     for i in range(n):
-        h = (h ^ ptr[i].cast[DType.uint64]()) * 0x100000001B3
+        h = (h ^ ptr.unsafe_offset(i)[].cast[DType.uint64]()) * 0x100000001B3
     return h
 
 

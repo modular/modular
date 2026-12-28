@@ -1,0 +1,59 @@
+{
+  "argument_syntax": "namespace_xml",
+  "call": {
+    "begin": {
+      "id": 200052,
+      "special": false,
+      "text": "<tool_call>"
+    },
+    "end": {
+      "id": 200053,
+      "special": false,
+      "text": "</tool_call>"
+    },
+    "name_layout": {
+      "invoke_close": "</invoke>",
+      "invoke_prefix": "<invoke name=\"",
+      "invoke_suffix": "\">",
+      "kind": "xml_invoke",
+      "ns": {
+        "id": 200058,
+        "special": false,
+        "text": "]<]minimax[>["
+      },
+      "seam_ws": 1
+    },
+    "section": null,
+    "sep": null
+  },
+  "delivery": {
+    "kind": "id",
+    "string_delim": null
+  },
+  "format": "formatspec.spec",
+  "json_whitespace": "compact",
+  "parses_calls_without_tools": true,
+  "parses_section_opener_without_namespace": true,
+  "reasoning": {
+    "close": {
+      "id": 200060,
+      "special": false,
+      "text": "</mm:think>"
+    },
+    "default": "adaptive",
+    "open": {
+      "id": 200059,
+      "special": false,
+      "text": "<mm:think>"
+    },
+    "prompt_start": "prefilled_when_on",
+    "strip_prefix": ""
+  },
+  "spec_version": 1,
+  "terminators": [
+    {
+      "id": 200020,
+      "text": "[e~["
+    }
+  ]
+}

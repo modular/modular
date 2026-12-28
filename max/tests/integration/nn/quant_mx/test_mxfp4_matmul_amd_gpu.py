@@ -30,6 +30,8 @@ import pytest
 import torch
 from max.driver import Accelerator, accelerator_count
 from max.dtype import DType
+from max.graph import DeviceRef, TensorType
+from max.nn import Module
 from max.nn.common_layers import quant_ops
 from max.nn.common_layers.quant_tensor import MXFP4Quantizer
 from max.tensor import Tensor
@@ -67,26 +69,47 @@ def _dequantize(packed: torch.Tensor, scales: torch.Tensor) -> torch.Tensor:
     return values * scales.repeat_interleave(_MX_BLOCK, dim=-1)
 
 
+class _MatmulAndQuantizeMXFP4(
+    Module[[Tensor, Tensor], tuple[Tensor, Tensor, Tensor]]
+):
+    def forward(self, x: Tensor, w: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        weight = MXFP4Quantizer(w)
+        out = quant_ops.matmul(x, weight).cast(DType.float32)
+        quantized = weight.quant_tensor
+        return (
+            out,
+            quantized.weight,
+            quantized.weight_scale.cast(DType.float32),
+        )
+
+
+class _QuantizeMXFP4(Module[[Tensor], tuple[Tensor, Tensor]]):
+    def forward(self, w: Tensor) -> tuple[Tensor, Tensor]:
+        quantized = MXFP4Quantizer(w).quant_tensor
+        return quantized.weight, quantized.weight_scale
+
+
 @pytest.mark.skipif(accelerator_count() == 0, reason="requires a GPU")
 def test_mxfp4_matmul_matches_a_dequantized_reference() -> None:
     """``matmul`` on an MXFP4 weight agrees with dequantize-then-matmul."""
     device = Accelerator()
+    device_ref = DeviceRef.from_device(device)
+    compiled = _MatmulAndQuantizeMXFP4().compile(
+        TensorType(DType.bfloat16, [_M, _K], device=device_ref),
+        TensorType(DType.bfloat16, [_N, _K], device=device_ref),
+    )
+
     generator = torch.Generator().manual_seed(17)
     x_host = torch.randn(_M, _K, generator=generator).to(torch.bfloat16)
     w_host = torch.randn(_N, _K, generator=generator).to(torch.bfloat16)
 
-    weight = MXFP4Quantizer(Tensor.from_dlpack(w_host).to(device))
-    x = Tensor.from_dlpack(x_host).to(device)
-
-    out = quant_ops.matmul(x, weight)
-    # Reading a result realizes the pending eager graph.
-    got = torch.from_dlpack(out.cast(DType.float32)).cpu()
-
-    # Eager first use: the quantizer runs its functional ops outside any
-    # graph, with no `ensure_context` needed.
-    quantized = weight.quant_tensor
-    packed = torch.from_dlpack(quantized.weight).cpu()
-    scales = torch.from_dlpack(quantized.weight_scale.cast(DType.float32)).cpu()
+    out, packed_t, scales_t = compiled(
+        Tensor.from_dlpack(x_host).to(device),
+        Tensor.from_dlpack(w_host).to(device),
+    )
+    got = torch.from_dlpack(out).cpu()
+    packed = torch.from_dlpack(packed_t).cpu()
+    scales = torch.from_dlpack(scales_t).cpu()
     w_dequantized = _dequantize(packed, scales)
     assert w_dequantized.shape == (_N, _K)
 
@@ -109,13 +132,18 @@ def test_mxfp4_matmul_matches_a_dequantized_reference() -> None:
 def test_mxfp4_quantized_weight_has_the_stored_layout() -> None:
     """The packed weight halves K and carries one E8M0 scale per 32 inputs."""
     device = Accelerator()
+    compiled = _QuantizeMXFP4().compile(
+        TensorType(
+            DType.bfloat16, [_N, _K], device=DeviceRef.from_device(device)
+        )
+    )
+
     generator = torch.Generator().manual_seed(23)
     w_host = torch.randn(_N, _K, generator=generator).to(torch.bfloat16)
 
-    weight = MXFP4Quantizer(Tensor.from_dlpack(w_host).to(device))
-    quantized = weight.quant_tensor
+    weight, weight_scale = compiled(Tensor.from_dlpack(w_host).to(device))
 
-    assert quantized.weight.dtype == DType.uint8
-    assert list(quantized.weight.shape) == [_N, _K // 2]
-    assert quantized.weight_scale.dtype == DType.float8_e8m0fnu
-    assert list(quantized.weight_scale.shape) == [_N, _K // _MX_BLOCK]
+    assert weight.dtype == DType.uint8
+    assert list(weight.shape) == [_N, _K // 2]
+    assert weight_scale.dtype == DType.float8_e8m0fnu
+    assert list(weight_scale.shape) == [_N, _K // _MX_BLOCK]

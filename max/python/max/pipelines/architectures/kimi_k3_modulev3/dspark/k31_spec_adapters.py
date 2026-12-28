@@ -14,19 +14,15 @@
 
 K3.1 is K3 post-trained, so the verify, the proposer and the fused graph are
 Kimi K3's and this module restates none of them: it takes the K3 adapter and
-changes how the batch is packed. Kimi K3 keeps main's adapter, as
-``max/mach/docs/models/kimi-k3.md`` records: its verify takes one token and its
-drafts.
-
-Neither pairing records a mixed verify, and K3.1 cannot: on a served graph
-the verify's token and offset extents are symbolic, which selects the fused
-verify op (``layers.kda_attention._fused_verify_eligible``), and that op
-holds every row to one token and its drafts -- it refuses a mixed step at
-graph build (``kda_verify_ring_conv_packed``). So a mixed step would fail
-rather than serve, and the export records no capability an engine may turn
-on. The layer's unfused arm does run a mixed verify, and the rollback grades
-it (``test_spec_kda_rollback.py``), but a served K3.1 graph never reaches
-that arm.
+changes how the batch is packed. Both K3 and K3.1 inherit mixed-verify support
+from the K3 adapter: on a served graph with symbolic extents, the fused KDA
+verify ops (``kda_verify_ring_conv_packed`` and
+``kda_verify_ring_conv_packed_gate_up``) run the 1-launch fused kernel on
+uniform decode-only verify steps and delegate mixed steps at run time to the
+mixed conv, ring and gfx950 chunk pipeline, committing prompt rows at their
+last real token while folding decode rows from the verify ring. An export
+declares prompt rows only where that pipeline runs: gfx950, the bounded gate
+and a float32 state pool.
 
 The gate is this module's registration in
 :mod:`max.pipelines.speculative.spec_adapters`: the architecture's fused graph

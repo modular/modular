@@ -103,25 +103,38 @@ def MGP_DTypeType : MGP_Type<"DType", "dtype"> {
 }
 
 //===----------------------------------------------------------------------===//
-// Opaque
+// WeightsRegistryType
 //===----------------------------------------------------------------------===//
 
-def MGP_OpaqueType : MGP_Type<"Opaque", "opaque",
+def MGP_WeightsRegistryType : MGP_Type<"WeightsRegistry", "weights_registry",
   [DeclareTypeInterfaceMethods<MEF_AnyTypeInterface>]> {
-  let summary = "Opaque MGP type";
+  let summary = "The registry a model reads its external weights from";
   let description = [{
-    Can represent anything; backed by an AnyAsyncValue.
+    The implicit argument of a model's `init` and `execute` entry points that
+    `mgp.buffer.constant.external` looks weights up in.
 
     Example:
     ```mlir
-    !mgp.opaque
-    !mgp.opaque<{foo = "bar"}>
+    !mgp.weights_registry
     ```
   }];
+}
 
-  let parameters = (ins "StringAttr": $symbol,
-                        OptionalParameter<"std::optional<DictionaryAttr>">:$metadata);
-  let assemblyFormat = "`<` $symbol (`,` $metadata^)? `>`";
+//===----------------------------------------------------------------------===//
+// StringType
+//===----------------------------------------------------------------------===//
+
+def MGP_StringType : MGP_Type<"String", "string",
+  [DeclareTypeInterfaceMethods<MEF_AnyTypeInterface>]> {
+  let summary = "A Mojo string";
+  let description = [{
+    A string that `mgp.string.create` builds, for example a weight name.
+
+    Example:
+    ```mlir
+    !mgp.string
+    ```
+  }];
 }
 
 //===----------------------------------------------------------------------===//

@@ -53,12 +53,14 @@ struct UInt128Decomposed(ImplicitlyCopyable, RegisterPassable):
 
 
 def strip_unused_characters(x: StringSpan[_]) -> type_of(x):
-    return x.strip().removeprefix("+").removesuffix("f").removesuffix("F")
+    return x.removesuffix("f").removesuffix("F")
 
 
 def get_sign(x: StringSpan[_]) -> Tuple[Float64, type_of(x)]:
     if x.startswith("-"):
         return (-1.0, x[byte=1:])
+    if x.startswith("+"):
+        return (1.0, x[byte=1:])
     return (1.0, x)
 
 
@@ -816,18 +818,20 @@ def _is_inf(stripped: StringSpan) -> Bool:
     comptime `f` = Byte(ord("f"))
     comptime `t` = Byte(ord("t"))
     comptime `y` = Byte(ord("y"))
+    var length = stripped.byte_length()
+    # Check the length first, so a short input is never read past its end.
+    if length != 3 and length != 8:
+        return False
     var ptr = stripped.as_bytes().unsafe_ptr()
-    var in_start = (ptr.unsafe_offset(0)[] | _ascii_lower == `i`) and (
-        ptr.unsafe_offset(1)[] | _ascii_lower == `n`
+    var inf_start = (
+        (ptr.unsafe_offset(0)[] | _ascii_lower == `i`)
+        and (ptr.unsafe_offset(1)[] | _ascii_lower == `n`)
+        and (ptr.unsafe_offset(2)[] | _ascii_lower == `f`)
     )
-    # f was removed previously
-    var is_in = stripped.byte_length() == 2 and in_start
-    return in_start and (
-        is_in
+    return inf_start and (
+        length == 3
         or (
-            stripped.byte_length() == 8
-            and (ptr.unsafe_offset(2)[] | _ascii_lower == `f`)
-            and (ptr.unsafe_offset(3)[] | _ascii_lower == `i`)
+            (ptr.unsafe_offset(3)[] | _ascii_lower == `i`)
             and (ptr.unsafe_offset(4)[] | _ascii_lower == `n`)
             and (ptr.unsafe_offset(5)[] | _ascii_lower == `i`)
             and (ptr.unsafe_offset(6)[] | _ascii_lower == `t`)
@@ -955,7 +959,7 @@ def _atof(x: StringSpan) raises -> Float64:
     """
     if x == "" or x == ".":
         raise Error("String is not convertible to float: ", repr(x))
-    var stripped = strip_unused_characters(x)
+    var stripped = x.strip()
     var sign_and_stripped = get_sign(stripped)
     var sign = sign_and_stripped[0]
     stripped = sign_and_stripped[1]
@@ -963,6 +967,8 @@ def _atof(x: StringSpan) raises -> Float64:
         return FloatLiteral.nan
     elif _is_inf(stripped):
         return FloatLiteral.infinity * sign
+    # Remove the `f` suffix only after the `inf` check, so `inf` keeps its `f`.
+    stripped = strip_unused_characters(stripped)
     try:
         return _parse_decimal_text(stripped) * sign
     except e:

@@ -26,7 +26,7 @@ The driver is the device and memory layer underneath every MAX graph: it
 enumerates accelerators, allocates host and device buffers, moves data between
 them, and launches work on device queues. The Python API lives in
 [`max/python/max/driver`](/max/python/max/driver) and the C++ sources
-underneath it in [`max/driver`](/max/driver). We accept bug fixes only.
+underneath it in `max/driver`. We accept bug fixes only.
 
 To find a place to start, see the
 [open driver issues](https://github.com/modular/modular/issues?q=is%3Aissue+state%3Aopen+label%3Adriver).
@@ -85,7 +85,14 @@ The model library in
 [`max/python/max/pipelines/architectures`](/max/python/max/pipelines/architectures)
 holds the architectures that `max serve` runs natively. We accept bug fixes to
 existing architectures, with a logit or accuracy check showing the fix. We're
-not currently accepting new models, and plan to open this up again over time.
+not currently accepting new built-in models, and plan to open this up again over
+time.
+
+To contribute a new model architecture, add it to [`max/contrib`](/max/contrib),
+which holds community-maintained architectures that users install with
+`max[contrib]`. See the
+[contributing guide for new model architectures](/max/docs/contributing-models.md)
+for the workflow.
 
 To find a place to start, see the
 [open model issues](https://github.com/modular/modular/issues?q=is%3Aissue+state%3Aopen+label%3Aext-model-contrib).

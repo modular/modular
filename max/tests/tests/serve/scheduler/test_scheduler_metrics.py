@@ -2311,6 +2311,8 @@ def test_create_carries_dkv_fail_open_counters_through() -> None:
         dkv_prepare_load_degraded=1,
         dkv_load_with_plan_degraded=2,
         dkv_load_with_plan_expired=3,
+        dkv_expired_leases_released=4,
+        dkv_expired_lease_keys_released=400,
     )
 
     metrics = BatchMetrics.create(
@@ -2327,6 +2329,8 @@ def test_create_carries_dkv_fail_open_counters_through() -> None:
     assert metrics.dkv_prepare_load_degraded == 1
     assert metrics.dkv_load_with_plan_degraded == 2
     assert metrics.dkv_load_with_plan_expired == 3
+    assert metrics.dkv_expired_leases_released == 4
+    assert metrics.dkv_expired_lease_keys_released == 400
 
 
 def test_dkv_fail_open_counters_reach_the_log_and_the_counters() -> None:
@@ -2337,6 +2341,8 @@ def test_dkv_fail_open_counters_reach_the_log_and_the_counters() -> None:
         dkv_prepare_load_degraded=4,
         dkv_load_with_plan_degraded=5,
         dkv_load_with_plan_expired=6,
+        dkv_expired_leases_released=7,
+        dkv_expired_lease_keys_released=700,
     )
 
     with patch("max.serve.scheduler.utils.METRICS") as mock_metrics:
@@ -2345,10 +2351,14 @@ def test_dkv_fail_open_counters_reach_the_log_and_the_counters() -> None:
     mock_metrics.dkv_prepare_load_degraded.assert_called_once_with(4)
     mock_metrics.dkv_load_with_plan_degraded.assert_called_once_with(5)
     mock_metrics.dkv_load_with_plan_expired.assert_called_once_with(6)
+    mock_metrics.dkv_expired_leases_released.assert_called_once_with(7)
+    mock_metrics.dkv_expired_lease_keys_released.assert_called_once_with(700)
     extra = metrics.to_log_extra()
     assert extra["dkv_prepare_load_degraded"] == 4
     assert extra["dkv_load_with_plan_degraded"] == 5
     assert extra["dkv_load_with_plan_expired"] == 6
+    assert extra["dkv_expired_leases_released"] == 7
+    assert extra["dkv_expired_lease_keys_released"] == 700
 
 
 def test_dkv_fail_open_counters_are_silent_without_a_tier() -> None:
@@ -2360,6 +2370,8 @@ def test_dkv_fail_open_counters_are_silent_without_a_tier() -> None:
     mock_metrics.dkv_prepare_load_degraded.assert_not_called()
     mock_metrics.dkv_load_with_plan_degraded.assert_not_called()
     mock_metrics.dkv_load_with_plan_expired.assert_not_called()
+    mock_metrics.dkv_expired_leases_released.assert_not_called()
+    mock_metrics.dkv_expired_lease_keys_released.assert_not_called()
     mock_metrics.dkv_peer_rounds_while_degraded.assert_not_called()
     mock_metrics.dkv_own_runs_short_of_hint.assert_not_called()
     mock_metrics.dkv_split_loads.assert_not_called()

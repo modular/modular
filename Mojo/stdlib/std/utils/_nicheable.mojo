@@ -32,7 +32,7 @@ struct NicheIndex(Equatable, TrivialRegisterPassable):
 
     @inline(.always)
     def __init__(out self, index: Int):
-        """Construct a `NicheIndex` with the given index value. Must be in the
+        """Constructs a `NicheIndex` with the given index value. Must be in the
         range (`0` <= index <= `Int.max`).
 
         Args:

@@ -728,7 +728,7 @@ def main() raises:
     with DeviceContext() as ctx:
         test_bf16(ctx)
 
-        comptime if ctx.default_device_info == MI355X:
+        comptime if ctx.default_device_info == MI355X.gpu_info():
             test_float8[.float8_e4m3fn](ctx)
             test_float8[.float8_e5m2](ctx)
         else:

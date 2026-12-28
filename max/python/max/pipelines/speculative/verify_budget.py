@@ -105,9 +105,8 @@ def rows_without_proposals(
         draft_tokens: Draft token ids, ``[B, K]`` int64.
         num_steps: The bound draft width ``K``.
         device: The device the flag is built on.
-        padded: Whether the driver pads the drafts with one MAGIC
-            column; the sequential driver does, the block driver does
-            not, and each driver's flag must match its own form.
+        padded: Adds a sentinel column when the caller needs a defined
+            result even for a prefill step with no draft positions.
     """
     batch_size = draft_tokens.shape[0]
     if padded:

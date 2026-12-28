@@ -13,11 +13,9 @@
 //! Which prefix of a hash chain a cache tree can reuse.
 //!
 //! The rules here are about attention shape alone. They take residency as a
-//! predicate, so the same code answers for any tier: the device pools, or a KV
-//! connector reporting what an external store holds (`GroupLoadPlan`'s
-//! residency mask, in dkv-connector). A connector therefore needs no notion of
-//! full attention, sliding window or SSM -- it reports presence, and this
-//! decides what that presence is worth.
+//! predicate, so the same code answers for any tier. A tier reports presence
+//! and needs no notion of full attention, sliding window or SSM; this decides
+//! what that presence is worth.
 //!
 //! Two shapes, and they behave differently under narrowing:
 //!
@@ -31,10 +29,9 @@
 //! taking a minimum: narrowing for one group can invalidate another's window,
 //! which narrows it again.
 //!
-//! MAX and Mach both run these rules, MAX through the `max._kv_core` extension,
-//! so a hybrid-model bug is fixed once rather than twice (SERVOPT-1621). MAX
-//! also has recurrent and scratch leaves, which [`LeafShape`] covers; Mach does
-//! not have them yet and reaches the rules through [`longest_group_hit`].
+//! MAX runs these rules through the `max._kv_core` extension. [`LeafShape`]
+//! covers its recurrent and scratch leaves as well as full and sliding-window
+//! ones.
 
 /// The run of cached blocks from the root, which is what a full group reads.
 ///
@@ -166,21 +163,6 @@ pub fn longest_joint_prefix_hit(
     candidate
 }
 
-/// How much of `candidate` a group of this shape serves: the rule above that
-/// its `blocks_in_window` selects. [`LeafShape::longest_hit`] also covers
-/// MAX's recurrent and scratch leaves.
-#[must_use]
-pub fn longest_group_hit(
-    candidate: usize,
-    blocks_in_window: Option<usize>,
-    is_cached: impl Fn(usize) -> bool,
-) -> usize {
-    match blocks_in_window {
-        None => longest_full_attention_hit(candidate, is_cached),
-        Some(window) => longest_sliding_window_hit(candidate, window, is_cached),
-    }
-}
-
 /// The deepest boundary a recurrent leaf holds a state for.
 ///
 /// A recurrent state is published at one boundary rather than as a run of
@@ -256,136 +238,11 @@ pub fn blocks_held_of_hit(num_hit_blocks: usize, blocks_in_window: Option<usize>
     }
 }
 
-/// One group's residency for a request, in ABSOLUTE page slots.
-///
-/// The adaptation between what a store answers (positions in what this group
-/// asked for) and what the rules above take (absolute slots), so the two
-/// engines' rules can be applied to a Mach round without restating the
-/// slot-offset convention at each call site.
-#[derive(Debug, Clone, Copy)]
-pub struct GroupResidency<'a> {
-    /// Absolute slot `resident[0]` describes.
-    pub slot_offset: usize,
-    /// Root-anchored local prefix already resident below `slot_offset`. Equal
-    /// to `slot_offset` for an ordinary claim, and `0` for a null-headed window
-    /// whose lower slots are genuinely absent. Values strictly between the two
-    /// are not a shape any producer emits and are rejected in debug.
-    pub local_prefix_pages: usize,
-    /// This group's window in whole blocks, or `None` for full attention.
-    pub blocks_in_window: Option<usize>,
-    /// How many blocks this group was asked about, which bounds the slots it
-    /// can speak for. Carried separately from `resident.len()` so a group that
-    /// answered nothing at all still constrains the joint over its whole ask
-    /// rather than dropping out of it.
-    pub probed: usize,
-    /// Blocks from `slot_offset` that the TRANSFER can move: the store's
-    /// leading run (`GroupLoadPlan::matched_blocks`). Residency past a gap is
-    /// visible to the rules but unreachable by `load_with_plan`, whose device
-    /// ids pair positionally with a leading run, so this is what bounds a
-    /// credit that a request will be staked on.
-    pub loadable_blocks: usize,
-    /// What the store answered, positionally over what this group asked for.
-    /// May be shorter than `probed`; the missing tail reads absent.
-    pub resident: &'a [bool],
-}
-
-impl GroupResidency<'_> {
-    /// Residency at an ABSOLUTE slot. Below `slot_offset` the answer is the
-    /// local prefix rather than the store's: those slots were never asked
-    /// about, and a root-anchored claim already holds them.
-    #[must_use]
-    pub fn is_cached(&self, slot: usize) -> bool {
-        if slot < self.slot_offset {
-            // The branch is load-bearing on `local_prefix_pages` being one of
-            // the two shapes: a value in between would report every
-            // below-offset slot absent rather than only those past the prefix.
-            // `joint_contribution` asserted this and no longer sits on the
-            // load path, so the guard lives here now.
-            debug_assert!(
-                self.local_prefix_pages == 0 || self.local_prefix_pages == self.slot_offset,
-                "local_prefix_pages {} is neither 0 nor slot_offset {}",
-                self.local_prefix_pages,
-                self.slot_offset,
-            );
-            return self.local_prefix_pages == self.slot_offset;
-        }
-        self.resident
-            .get(slot - self.slot_offset)
-            .copied()
-            .unwrap_or(false)
-    }
-
-    /// One past the deepest slot this group can speak about.
-    #[must_use]
-    pub fn extent(&self) -> usize {
-        self.slot_offset + self.probed
-    }
-
-    /// Deepest absolute prefix the transfer path can actually fill for this
-    /// group. See [`loadable_blocks`][Self::loadable_blocks].
-    #[must_use]
-    pub fn loadable_depth(&self) -> usize {
-        self.slot_offset + self.loadable_blocks
-    }
-}
-
-/// The joint prefix these groups serve for one request, in ABSOLUTE page slots.
-///
-/// The whole reconciliation, in one place so a connector and a test fixture
-/// cannot drift: each group answers under the run the others have allowed,
-/// through the rule its own shape selects.
-///
-/// The candidate starts at the deepest slot any group was asked about, capped
-/// by the shallowest depth any of them can actually FILL
-/// ([`loadable_depth`][GroupResidency::loadable_depth]). Without that cap the
-/// rules will happily credit a complete window sitting above a gap, which is a
-/// true statement about residency and an unfillable one about transfer: the
-/// caller stakes the request on the credit, `load_with_plan` moves the leading
-/// run only, and the round fails and rolls back every member. Capping the
-/// candidate rather than the answer keeps each group's rule evaluated only at
-/// depths it could be asked to fill.
-///
-/// Ragged extents are admitted on purpose, where MAX's connector rejects them:
-/// mach's groups carry per-group `slot_offset`s and ask different ranges, so
-/// there is no single width to check against. A slot above a group's own extent
-/// reads absent, which narrows the joint rather than widening it.
-#[must_use]
-pub fn longest_joint_residency_hit(groups: &[GroupResidency<'_>]) -> usize {
-    let deepest_asked = groups.iter().map(GroupResidency::extent).max().unwrap_or(0);
-    let fillable = groups
-        .iter()
-        .map(GroupResidency::loadable_depth)
-        .min()
-        .unwrap_or(0);
-    longest_joint_prefix_hit(
-        deepest_asked.min(fillable),
-        groups.len(),
-        |gi, candidate| {
-            let g = &groups[gi];
-            longest_group_hit(candidate, g.blocks_in_window, |slot| g.is_cached(slot))
-        },
-    )
-}
-
-/// A group's window in whole blocks, or `None` for a group attending over its
-/// whole history.
-///
-/// `ceildiv(window_size - 1, page_size)`, which is the arithmetic MAX's
-/// `KVCacheGroupId.blocks_in_window` runs for a windowed leaf (MAX returns a
-/// `-1` sentinel for a full one where this returns `None`). The formula is kept
-/// identical rather than simplified because these rules are shared with MAX,
-/// and an off-by-one here moves the depth the two engines agree on.
-#[must_use]
-pub fn blocks_in_window(window: Option<usize>, page_size: usize) -> Option<usize> {
-    window.map(|w| w.saturating_sub(1).div_ceil(page_size))
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        GroupResidency, LeafShape, blocks_held_of_hit, blocks_in_window,
-        longest_full_attention_hit, longest_group_hit, longest_joint_prefix_hit,
-        longest_joint_residency_hit, longest_recurrent_hit, longest_sliding_window_hit,
+        LeafShape, blocks_held_of_hit, longest_full_attention_hit, longest_joint_prefix_hit,
+        longest_recurrent_hit, longest_sliding_window_hit,
     };
 
     /// The ported form of the joint rule: one callable per group, as
@@ -539,129 +396,6 @@ mod tests {
     #[test]
     fn no_groups_is_no_hit() {
         assert_eq!(joint_hit(5, &[]), 0);
-    }
-
-    /// MAX's own table for the same arithmetic
-    /// (`test_blocks_in_window_excludes_the_query_token`). The `- 1` is what
-    /// excludes the query token's own page, and it only shows up when
-    /// `window ≡ 1 (mod page_size)` -- which no registry window reaches today,
-    /// so without this the formula is protected by coincidence.
-    #[test]
-    fn blocks_in_window_excludes_the_query_token() {
-        // Two is the shallowest window `KVCacheConfig::validate` admits.
-        assert_eq!(blocks_in_window(Some(2), 128), Some(1));
-        assert_eq!(blocks_in_window(Some(128), 128), Some(1));
-        assert_eq!(blocks_in_window(Some(129), 128), Some(1));
-        assert_eq!(blocks_in_window(Some(130), 128), Some(2));
-        // Gemma 4's geometry, the one this PR is measured on.
-        assert_eq!(blocks_in_window(Some(1024), 128), Some(8));
-        // A full-attention group has no window at all, where MAX carries a
-        // `-1` sentinel it translates at its own boundary.
-        assert_eq!(blocks_in_window(None, 128), None);
-    }
-
-    /// A view that asked about `probed` blocks and can move `loadable_blocks`
-    /// of them from `slot_offset`.
-    fn view(
-        slot_offset: usize,
-        local_prefix_pages: usize,
-        blocks_in_window: Option<usize>,
-        probed: usize,
-        loadable_blocks: usize,
-        resident: &[bool],
-    ) -> GroupResidency<'_> {
-        GroupResidency {
-            slot_offset,
-            local_prefix_pages,
-            blocks_in_window,
-            probed,
-            loadable_blocks,
-            resident,
-        }
-    }
-
-    /// The cap is this module's invariant, so this module proves it rather than
-    /// leaving the proof one crate away. A windowed group holding a complete
-    /// window above a gap is a true statement about residency and an unfillable
-    /// one about transfer; the joint must not exceed any group's
-    /// `loadable_depth`.
-    #[test]
-    fn a_joint_never_exceeds_what_a_group_can_move() {
-        let full = [true; 19];
-        let mut window = [false; 19];
-        for slot in window.iter_mut().skip(11) {
-            *slot = true;
-        }
-        // The rule does see the window; the leading run reaches nothing.
-        assert_eq!(longest_sliding_window_hit(19, 8, held(&window)), 19);
-
-        let groups = [
-            view(0, 0, None, 19, 19, &full),
-            view(0, 0, Some(8), 19, 0, &window),
-        ];
-        assert_eq!(longest_joint_residency_hit(&groups), 0);
-    }
-
-    /// Capping the CANDIDATE is not the same as capping the ANSWER, and this is
-    /// the case that separates them. The windowed group can move one block from
-    /// slot 3 and holds no complete window of 2 at or below that depth, so the
-    /// only sound joint is 0. An answer-cap would run the rules unbounded and
-    /// then clamp, keeping a number the windowed group never endorsed at the
-    /// depth it was clamped to.
-    #[test]
-    fn the_cap_bounds_the_candidate_not_the_answer() {
-        let full = [true; 12];
-        let window = [true; 6];
-        let groups = [
-            view(0, 0, None, 12, 12, &full),
-            view(3, 0, Some(2), 6, 1, &window),
-        ];
-        assert_eq!(longest_joint_residency_hit(&groups), 0);
-
-        let answer_capped = longest_joint_prefix_hit(12, groups.len(), |gi, candidate| {
-            let g = &groups[gi];
-            longest_group_hit(candidate, g.blocks_in_window, |slot| g.is_cached(slot))
-        })
-        .min(
-            groups
-                .iter()
-                .map(GroupResidency::loadable_depth)
-                .min()
-                .unwrap(),
-        );
-        assert_ne!(
-            answer_capped, 0,
-            "if these agreed, this test would not be pinning the choice",
-        );
-    }
-
-    /// The below-offset branch decides whether a null head reads as present,
-    /// and only a band whose held run is SHORTER than its window reaches it:
-    /// the walk exhausts the band, resets, and steps down through the offset. A
-    /// band whose run already fills its window returns before it gets there,
-    /// which is why the partly-filled-band case does not cover this.
-    #[test]
-    fn a_null_head_reads_absent_below_its_offset() {
-        let full = [true; 6];
-        // Two held blocks at slots 4..6 against a window of four.
-        let short_band = [true; 2];
-        let null_headed = [
-            view(0, 0, None, 6, 6, &full),
-            view(4, 0, Some(4), 2, 2, &short_band),
-        ];
-        assert_eq!(
-            longest_joint_residency_hit(&null_headed),
-            0,
-            "a null head must not read as resident: nothing fills the window",
-        );
-
-        // The same band whose head IS resident locally does serve it, which is
-        // the other direction of the same branch.
-        let local_head = [
-            view(0, 0, None, 6, 6, &full),
-            view(4, 4, Some(4), 2, 2, &short_band),
-        ];
-        assert_eq!(longest_joint_residency_hit(&local_head), 6);
     }
 
     #[test]

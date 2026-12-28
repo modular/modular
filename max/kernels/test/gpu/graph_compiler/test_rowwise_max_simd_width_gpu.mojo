@@ -23,7 +23,7 @@ from algorithm.rowwise import pick_simd_width
 from builtin_kernels.monoids import ReduceSum, Welford
 from builtin_primitives.primitives import _rowwise
 from layout import Coord, CoordLike, Idx
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import DeviceContext, default_accelerator
 from std.atomic import Atomic
 from std.testing import TestSuite, assert_equal
 from std.utils.coord import DynamicCoord
@@ -31,7 +31,7 @@ from std.utils.coord import DynamicCoord
 comptime ROWS = 3
 comptime W = pick_simd_width[
     ReduceSum[DType.float32, 1],
-    get_gpu_target(),
+    default_accelerator(),
     64,
     DType.float32,
     DType.float32,
@@ -86,7 +86,9 @@ def widest_load[
 
             @inline(.always)
             def write(oc: DynamicCoord[DType.int, rank]) {var acc, var sums}:
-                sums[Int(oc[0])] = acc.slice[params.emit_tile_width]()[0]
+                sums.unsafe_offset(Int(oc[0]))[] = acc.slice[
+                    params.emit_tile_width
+                ]()[0]
 
             row.emit(write)
 
@@ -160,7 +162,9 @@ def widest_load_of_welford_fold(cols: Int) raises -> Int:
 
             @inline(.always)
             def write(oc: DynamicCoord[DType.int, rank]) {var mean, var means}:
-                means[Int(oc[0])] = mean.slice[params.emit_tile_width]()[0]
+                means.unsafe_offset(Int(oc[0]))[] = mean.slice[
+                    params.emit_tile_width
+                ]()[0]
 
             row.emit(write)
 
@@ -216,14 +220,14 @@ def test_monoid_budget() raises:
     # row's width; its own budget keeps the natural width.
     comptime own = pick_simd_width[
         Welford[DType.float32, 1],
-        get_gpu_target(),
+        default_accelerator(),
         Welford[DType.float32, 1]._simd_budget_hint,
         DType.bfloat16,
         DType.float32,
     ]()
     comptime default = pick_simd_width[
         Welford[DType.float32, 1],
-        get_gpu_target(),
+        default_accelerator(),
         64,
         DType.bfloat16,
         DType.float32,

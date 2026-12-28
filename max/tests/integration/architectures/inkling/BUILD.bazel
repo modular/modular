@@ -17,7 +17,19 @@ modular_py_test(
     name = "test_conv_state_layout",
     srcs = ["test_conv_state_layout.py"],
     deps = [
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
         "//max/python/max/pipelines/architectures/inkling",
+    ],
+)
+
+modular_py_test(
+    name = "test_short_conv_ring_graph",
+    srcs = ["test_short_conv_ring_graph.py"],
+    deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
     ],
 )
 

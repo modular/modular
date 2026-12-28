@@ -10,9 +10,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""C ABI manifest: `<stdint.h>` limits, for testing the constant checks."""
+"""C ABI manifest: `<stdint.h>` declarations, for testing the checker."""
 
-from test_utils.cabi_check import AbiConstant, AbiTypedefLike
+from test_utils.cabi_check import AbiConstant, AbiTypedef, AbiTypedefLike
 
 comptime CABI_INCLUDES: List[StaticString] = ["<stdint.h>"]
 """The headers that declare the C side."""
@@ -20,7 +20,11 @@ comptime CABI_INCLUDES: List[StaticString] = ["<stdint.h>"]
 comptime CABI_STRUCTS = TypeList.Of[Trait=AnyType]()
 """The struct mirrors to check."""
 
-comptime CABI_TYPEDEFS = TypeList.Of[Trait=AbiTypedefLike]()
+comptime CABI_TYPEDEFS = TypeList.Of[
+    Trait=AbiTypedefLike,
+    AbiTypedef["unsigned long long", UInt64],
+    AbiTypedef["int8_t", Int8],
+]()
 """The type aliases to check."""
 
 # C gives `INT8_MIN` and `UINT16_MAX` the type `int`, so their mirrors are

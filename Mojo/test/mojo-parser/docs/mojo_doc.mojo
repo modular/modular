@@ -130,29 +130,6 @@ comptime _private_member = ""
 comptime __double_underscore_private_member = ""
 
 
-# CHECK-LABEL:  "name": "fn_that_async",
-# CHECK:  "overloads":
-# CHECK:      "async": true
-# CHECK:      "returns": {
-# CHECK:        "doc": "An Int.",
-# CHECK:        "path": "{{.*}}",
-# CHECK:        "type": "Int"
-# CHECK:      },
-# CHECK:      "signature": "def fn_that_async() -> Int"
-# CHECK:      "summary": "This is a function summary."
-
-
-__async def fn_that_async() -> Int:
-    """This is a function summary.
-
-    The is some kind of description.
-
-    Returns:
-        An Int.
-    """
-    return 33
-
-
 # CHECK:  "kind": "function",
 # CHECK:  "name": "fn_that_raises",
 # CHECK:  "overloads":
@@ -1027,6 +1004,7 @@ struct DeprecatedStruct:
 # CHECK:      "name": "f_default",
 # CHECK:    "kind": "trait",
 # CHECK:    "name": "Trait",
+# CHECK:    "signature": "trait Trait",
 # CHECK:    "summary": "This is a trait doc."
 
 
@@ -1047,6 +1025,7 @@ trait Trait:
 
 # CHECK: "deprecated": "deprecated trait"
 # CHECK: "name": "DeprecatedTrait"
+# CHECK: "signature": "trait DeprecatedTrait"
 @deprecated("deprecated trait")
 trait DeprecatedTrait:
     pass

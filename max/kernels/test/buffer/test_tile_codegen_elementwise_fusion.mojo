@@ -16,19 +16,23 @@ Covers these platform-agnostic pieces:
 
 - The real `Add.elementwise` / `Mul.elementwise` overloads on `TileTensor`
   (numeric checks on CPU).
-- The `ElementwiseFusionTile` trait (compile-time conformance check).
+- A generated `TileCompute` function (numeric check on CPU).
 - `get_kernel_tile_shape` (compile-time tile-shape lookup).
 """
 
-from builtin_kernels.elementwise import Add, Mul
-from extensibility import ElementwiseFusionTile, get_kernel_tile_shape
+from builtin_kernels.elementwise import Add, Cast, Mul
+from extensibility import get_kernel_tile_shape
 
-from layout import ComptimeInt, RowMajorLayout, TileTensor, row_major
-from layout.tile_io import TileCopier
-from layout.layout import TensorLayout
+from layout import (
+    ComptimeInt,
+    Coord,
+    RowMajorLayout,
+    TileTensor,
+    row_major,
+)
+from layout.tile_tensor import _TileTensorLike
 
 from std.testing import TestSuite, assert_equal
-from std.utils.coord import DynamicCoord
 
 # 4x4 row-major float32 tile layout used by the numeric add test.
 comptime _4x4 = RowMajorLayout[ComptimeInt[4], ComptimeInt[4]]
@@ -79,41 +83,55 @@ def test_tile_mul_elementwise() raises:
 
 
 # ===-----------------------------------------------------------------------===#
-# `ElementwiseFusionTile` trait conformance (compile-time)
+# A generated `TileCompute` function (numeric, CPU-runnable)
 # ===-----------------------------------------------------------------------===#
 
 
-struct _TileElemFusionProbe(ElementwiseFusionTile):
-    """Minimal struct that conforms to `ElementwiseFusionTile`.
-
-    Only exists to exercise trait conformance at compile time; `compute` is
-    never actually invoked.
-    """
-
-    def __init__(out self):
-        pass
-
-    def compute[
-        dtype: DType,
-        rank: Int,
-        LayoutType: TensorLayout,
-        Copier: TileCopier,
-    ](
-        self,
-        tile_coords: DynamicCoord[DType.int, rank],
-        copier: Copier,
-        dst: TileTensor[dtype, LayoutType, MutAnyOrigin],
-    ) -> TileTensor[dtype, LayoutType, MutAnyOrigin]:
-        comptime assert False, "probe compute() is not callable"
-
-
-def _requires_elementwise_fusion_tile[T: ElementwiseFusionTile]():
-    pass
+@always_inline
+def _add_expr[
+    out_dtype: DType, //, *StagedTypes: _TileTensorLike
+](
+    index: Coord,
+    dst: TileTensor[mut=True, out_dtype, ...],
+    operands: Tuple[*StagedTypes],
+):
+    """`lhs + rhs`, in the slots the graph compiler emits."""
+    comptime Tile = TileTensor[
+        out_dtype,
+        type_of(dst)._LayoutType,
+        MutAnyOrigin,
+        Engine=type_of(dst)._Engine,
+        address_space=type_of(dst).address_space,
+    ]
+    var tile0 = rebind[Tile](dst)
+    var tile1 = rebind[Tile](operands[0])
+    var tile2 = rebind[Tile](operands[1])
+    _ = Add.elementwise(tile1, tile2)
+    _ = Cast.elementwise(tile0, tile1)
 
 
-def test_elementwise_fusion_tile_conformance() raises:
-    """The probe struct satisfies the `ElementwiseFusionTile` trait bound."""
-    _requires_elementwise_fusion_tile[_TileElemFusionProbe]()
+def test_tile_compute() raises:
+    """A generated `TileCompute` function writes its value into `dst`."""
+    var lhs_arr = Array[Float32, 16](
+        fill_with=lambda (index: Int) -> Float32: Float32(index)
+    )
+    var rhs_arr = Array[Float32, 16](
+        fill_with=lambda (index: Int) -> Float32: Float32(100 + index)
+    )
+    var dst_arr = Array[Float32, 16](
+        fill_with=lambda (index: Int) -> Float32: -1
+    )
+    var lhs = TileTensor(lhs_arr, row_major[4, 4]())
+    var rhs = TileTensor(rhs_arr, row_major[4, 4]())
+    var dst = TileTensor(dst_arr, row_major[4, 4]())
+
+    _add_expr(Coord(0, 0), dst, Tuple(lhs, rhs))
+
+    for row in range(4):
+        for col in range(4):
+            assert_equal(
+                dst[row, col], Float32((row * 4 + col) + (100 + row * 4 + col))
+            )
 
 
 # ===-----------------------------------------------------------------------===#

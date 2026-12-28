@@ -6,6 +6,13 @@ load("@with_cfg.bzl//with_cfg/private:select.bzl", "decompose_select_elements") 
 load("//bazel:config.bzl", "DEFAULT_GPU_MEMORY")
 load("//bazel/internal:test_resources.bzl", "TEST_RESOURCES")  # buildifier: disable=bzl-visibility
 
+# Passes on the driver plugins that the target's `mojo_test_environment`
+# names. The HAL DeviceContext finds its devices only through them.
+HAL_DRIVER_PLUGINS_ENV = select({
+    Label("//:hal_device_context_enabled"): {"MODULAR_DRIVER_PLUGINS": "$(MODULAR_DRIVER_PLUGINS)"},
+    "//conditions:default": {},
+})
+
 GPU_TEST_ENV = {
     "GPU_ENV_DO_NOT_USE": "$(GPU_CACHE_ENV)",
 }
@@ -89,6 +96,26 @@ def validate_gpu_tags(tags, target_compatible_with):
     ])
     if has_gpu_constraints:
         fail("tests that have 'gpu_constraints' must specify 'tags = [\"gpu\"],' to be run on CI")
+
+def device_graph_constraints(tags):
+    """Return the constraints that keep a device-graph test off the HAL DeviceContext.
+
+    The HAL DeviceContext cannot capture device graphs yet (DRIV-309), so a
+    test tagged `requires-device-graphs` is incompatible under it rather than
+    failing. Remove the tag from every target once the HAL captures graphs.
+
+    Args:
+        tags: The target's 'tags'
+
+    Returns:
+        A value to add to the target's 'target_compatible_with'
+    """
+    if "requires-device-graphs" not in tags:
+        return []
+    return select({
+        "@@//:hal_device_context_enabled": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    })
 
 def get_default_exec_properties(tags, target_compatible_with):
     """Return exec_properties that should be shared between different test target types.
@@ -304,7 +331,7 @@ def env_for_available_tools(
     added to data.
 
     Args:
-        location_specifier: The variant of $(location) that we try to emulate with the produced path
+        location_specifier: The location make variable (execpath or rootpath) that we try to emulate with the produced path
         os: Either 'unknown' for macros, or 'linux', or 'macos'
 
     Returns:

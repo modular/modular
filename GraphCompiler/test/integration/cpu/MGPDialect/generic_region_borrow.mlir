@@ -12,12 +12,12 @@
 // CHECK-NEXT: Tensor(4xui8, TensorBufferRef(0x[[PTR_VAL_1:[[:xdigit:]]*]],
 // CHECK-NEXT: Tensor(4xui8, TensorBufferRef(0x[[PTR_VAL_0]]
 
-mgp.model @buffer_borrow_intrinsic devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %arg0: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @buffer_borrow_intrinsic devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %arg0: !mgp.device_context<<"cpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
   %2 = mgp.runtime.create %0, %1[1]
-  mef.output %2, %1, %weights, %arg0 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %arg2: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
+  mef.output %2, %1, %weights, %arg0 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.weights_registry, %arg2: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
 
   %size = index.constant 4
   %buf0 = mgp.buffer.alloc %arg0, %size, %arg2: !mgp.buffer, !mgp.device_context<<"cpu", 0>>
@@ -50,12 +50,12 @@ mgp.model @buffer_borrow_intrinsic devices [#M.device_ref<"cpu", 0>] init (%weig
 // Output2 should have the pointer of buf2 with storage of buf1
 // CHECK-NEXT: Tensor(3xf32, TensorBufferRef(0x[[CONST_PTR_VAL]], 12)
 
-mgp.model @buffer_borrow_constant devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %arg0: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @buffer_borrow_constant devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %arg0: !mgp.device_context<<"cpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
   %2 = mgp.runtime.create %0, %1[1]
-  mef.output %2, %1, %weights, %arg0 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %arg2: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
+  mef.output %2, %1, %weights, %arg0 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.weights_registry, %arg2: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
 
   %size = index.constant 12
 

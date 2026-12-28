@@ -12,10 +12,10 @@
 # ===----------------------------------------------------------------------=== #
 """Shared scaffolding for per-pipeline GitHub Actions matrix generators.
 
-Concrete generators (``dataset_eval_matrix.py``, ``llm_fuzz_matrix.py``)
-own the ``PIPELINES`` list, the configs directory, and the smoke-test
-key; this module provides the dataclass shape, the PR-mode change
-detector, and the event-name → entries filter that they share.
+The concrete generator (``llm_fuzz_matrix.py``) owns the ``PIPELINES``
+list, the configs directory, and the smoke-test key; this module provides
+the dataclass shape, the PR-mode change detector, and the event-name →
+entries filter.
 """
 
 from __future__ import annotations

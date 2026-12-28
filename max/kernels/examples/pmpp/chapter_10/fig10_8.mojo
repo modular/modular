@@ -24,8 +24,8 @@ comptime BLOCK_DIM = 256
 
 # ========================== KERNEL CODE ==========================
 def convergent_sum_reduction_kernel(
-    input: MutPointer[Float32, MutUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    input: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     """Convergent sum reduction with less control divergence (loop unrolled).
 
@@ -41,11 +41,11 @@ def convergent_sum_reduction_kernel(
     comptime for s in range(NUM_ITERATIONS):
         comptime stride = BLOCK_DIM >> s
         if thread_idx.x < stride:
-            input[i] += input[i + stride]
+            input.unsafe_offset(i)[] += input.unsafe_offset(i + stride)[]
         barrier()
 
     if thread_idx.x == 0:
-        output[0] = input[0]
+        output[] = input[]
 
 
 # ========================== TEST CODE ==========================
@@ -63,8 +63,8 @@ def cpu_sum(
     """
     var sum = Float32(0.0)
     for i in range(N):
-        sum += input[i]
-    output[0] = sum
+        sum += input.unsafe_offset(i)[]
+    output[] = sum
 
 
 def main() raises:

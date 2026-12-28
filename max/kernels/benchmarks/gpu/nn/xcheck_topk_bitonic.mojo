@@ -69,8 +69,8 @@ def _launch[
     in_dtype: DType, deterministic: Bool
 ](
     ctx: DeviceContext,
-    scores_t: TileTensor[in_dtype, ...],
-    idxs_t: TileTensor[.int32, ...],
+    scores: ImmPointer[Scalar[in_dtype], _],
+    idxs: MutPointer[Int32, _],
     N: Int,
     K: Int,
     rows: Int,
@@ -78,10 +78,8 @@ def _launch[
 ) raises:
     persistent_topk_block_split[deterministic=deterministic](
         ctx,
-        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-            scores_t.unsafe_ptr()
-        ),
-        rebind[MutPointer[Int32, MutAnyOrigin]](idxs_t.unsafe_ptr()),
+        scores,
+        idxs,
         N,
         K,
         rows,
@@ -133,19 +131,19 @@ def _run[
             for r in range(rows):
                 b[r] = Int32(num_keys[r])
         row_bounds = Optional(
-            RowBoundsPtr(
-                rebind[ImmPointer[Scalar[DType.int32], ImmAnyOrigin]](
-                    TileTensor(bounds_buf, row_major(rows)).unsafe_ptr()
-                )
-            )
+            RowBoundsPtr(TileTensor(bounds_buf, row_major(rows)).unsafe_ptr())
         )
 
-    var scores_t = TileTensor(scores_buf, row_major(rows, N))
-    var idxs_t = TileTensor(idxs_buf, row_major(rows, K))
     ctx.synchronize()
 
     _launch[in_dtype, deterministic](
-        ctx, scores_t, idxs_t, N, K, rows, row_bounds
+        ctx,
+        scores_buf.unsafe_ptr(),
+        idxs_buf.unsafe_ptr(),
+        N,
+        K,
+        rows,
+        row_bounds,
     )
     ctx.synchronize()
 
@@ -153,13 +151,25 @@ def _run[
     # distribution-matched but bit-identical.
     for _ in range(20):
         _launch[in_dtype, deterministic](
-            ctx, scores_t, idxs_t, N, K, rows, row_bounds
+            ctx,
+            scores_buf.unsafe_ptr(),
+            idxs_buf.unsafe_ptr(),
+            N,
+            K,
+            rows,
+            row_bounds,
         )
     ctx.synchronize()
     var t0 = perf_counter_ns()
     for _ in range(iters):
         _launch[in_dtype, deterministic](
-            ctx, scores_t, idxs_t, N, K, rows, row_bounds
+            ctx,
+            scores_buf.unsafe_ptr(),
+            idxs_buf.unsafe_ptr(),
+            N,
+            K,
+            rows,
+            row_bounds,
         )
     ctx.synchronize()
     var t1 = perf_counter_ns()

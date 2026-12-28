@@ -490,7 +490,7 @@ struct SMemTileArrayWithLayout[
 
     # Pointer to the array data
     var ptr: MutPointer[
-        Scalar[Self.dtype], MutUntrackedOrigin, address_space=.shared
+        Scalar[Self.dtype], MutUnsafeUntrackedOrigin, address_space=.shared
     ]
 
     def __init__(ref[AddressSpace.shared] storage: Self.Storage) -> Self:
@@ -628,7 +628,7 @@ struct SMemTileArray[
     comptime Storage = Self._Array.Storage
 
     var ptr: MutPointer[
-        Scalar[Self.dtype], MutUntrackedOrigin, address_space=.shared
+        Scalar[Self.dtype], MutUnsafeUntrackedOrigin, address_space=.shared
     ]
 
     def __init__(ref[AddressSpace.shared] storage: Self.Storage) -> Self:
@@ -783,7 +783,7 @@ struct SMemTileArray2D[
     comptime Storage = Self._Array.Storage
 
     var ptr: MutPointer[
-        Scalar[Self.dtype], MutUntrackedOrigin, address_space=.shared
+        Scalar[Self.dtype], MutUnsafeUntrackedOrigin, address_space=.shared
     ]
 
     def __init__(ref[AddressSpace.shared] storage: Self.Storage) -> Self:
@@ -907,7 +907,7 @@ struct SMemTileArray2DRowMajor[
     comptime Storage = Self._Array.Storage
 
     var ptr: MutPointer[
-        Scalar[Self.dtype], MutUntrackedOrigin, address_space=.shared
+        Scalar[Self.dtype], MutUnsafeUntrackedOrigin, address_space=.shared
     ]
 
     def __init__(ref[AddressSpace.shared] storage: Self.Storage) -> Self:

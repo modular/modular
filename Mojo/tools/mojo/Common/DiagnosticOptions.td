@@ -36,6 +36,13 @@ def diagnose_missing_doc_strings : Flag<["--", "-"],
   HelpText<"Emits diagnostics for missing or partial doc strings.">,
   MarshallingInfoFlag<FrontendOpts<"diagnoseMissingDocStrings">>;
 
+def emit_closure_struct : Flag<["--", "-"],
+  "emit-closure-struct">, Group<DiagnosticOptionGroup>,
+  HelpText<"Emits a nested closure's body directly as the `__call__` method of "
+           "its storage struct instead of lifting it afterwards.">,
+  Flags<[HelpHidden]>,
+  MarshallingInfoFlag<FrontendOpts<"emitClosureStruct">>;
+
 defm max_notes : CommandOption<["--", "-"], "max-notes-per-diagnostic",
   DiagnosticOptionGroup, MetaVarName<"INTEGER">,
   HelpText<"When the Mojo compiler emits diagnostics, it sometimes also prints "

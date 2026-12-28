@@ -89,7 +89,7 @@ trait Fused:
     pass
 
 
-trait UnsafeFusedView(Fused, TrivialRegisterPassable):
+trait UnsafeFusedView(Deinitable, Fused, ImplicitlyCopyable, RegisterPassable):
     """Flags a fused trait argument whose host and device views share a
     byte-identical layout.
 
@@ -115,7 +115,7 @@ trait UnsafeFusedView(Fused, TrivialRegisterPassable):
     and the free function routes through it.
     """
 
-    comptime FusedViewType: TrivialRegisterPassable
+    comptime FusedViewType: Deinitable & ImplicitlyCopyable & RegisterPassable
 
 
 @inline(.always)
@@ -282,9 +282,6 @@ trait _LegacyComputeOutput:
     `_LegacyComputable` or `Storable`, depending on the fused epilogue, and the
     kernel must handle both.
 
-    It is the trait-lane counterpart of the legacy `_FusedComputeOutputTensor`
-    and follows the same rules.
-
     This trait and `_LegacyComputable` are slated for deprecation and will be
     removed once more principled epilogue forms are available. They couple the
     epilogue's value transform to the kernel's store, and their fallback rules
@@ -369,10 +366,10 @@ trait TileTensorable(Tensor):
     projects the argument on every target it supports, or refine to it in the
     body with `conforms_to` when that varies by target.
 
-    The projection's origin is `UntrackedOrigin` because the backing memory
-    belongs to the graph executor: its liveness guarantee is invisible to the
-    origin system, and the generated argument has no call-site origin it could
-    name instead.
+    The projection's origin is `UnsafeUntrackedOrigin` because the backing
+    memory belongs to the graph executor: its liveness guarantee is invisible to
+    the origin system, and the generated argument has no call-site origin it
+    could name instead.
     """
 
     comptime LayoutType: TensorLayout
@@ -400,7 +397,7 @@ trait TileTensorable(Tensor):
     ) -> TileTensor[
         Self.dtype,
         LayoutType=Self.LayoutType,
-        origin=UntrackedOrigin[mut=Self.mut],
+        origin=UnsafeUntrackedOrigin[mut=Self.mut],
         Engine=Self.Engine,
     ]:
         """Projects the argument to a `TileTensor` over its storage.
@@ -433,7 +430,7 @@ trait TileTensorable(Tensor):
             mut=mut,
             dtype,
             LayoutType=Self.LayoutType,
-            origin=UntrackedOrigin[mut=mut],
+            origin=UnsafeUntrackedOrigin[mut=mut],
             Engine=Self.Engine,
         ],
     ):

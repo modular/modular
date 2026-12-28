@@ -12,8 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 """SM100 (B200) warp-specialized PREFILL variant of the FP8 MLA indexer scorer.
 
-Computes the identical per-(query token, key) logit as the shipped scorer
-(`sparse_index_fp8_sm100.fp8_index_score_sm100`) and the scalar
+Computes the identical per-(query token, key) logit as the shipped scorer,
+`fp8_index_score_sm100` in `sparse_index_fp8_sm100`, and the scalar
 `nn.index_fp8.fp8_index_kernel`:
 
     score[token, key] = k_scale[key]
@@ -935,7 +935,7 @@ struct IndexPrefillConfig[
         # accumulation carried to the end -- so the launcher's
         # `shared_mem_bytes` and the depth derivation cannot disagree.
         self.carveout = (
-            B200.shared_memory_per_multiprocessor // self.ctas_per_sm
+            B200.gpu_info().shared_memory_per_multiprocessor // self.ctas_per_sm
             - SM100_RESERVED_SMEM_BYTES
         )
         # Per Q slot: the resident Q, its MXFP4 scale-factor atom, its f32
@@ -1079,7 +1079,7 @@ def _cp_layout[
     one.
     """
     comptime if cp_size > 1:
-        return ContextParallelLayout[cp_size, cp_interleave](Int(cp_rank[0]))
+        return ContextParallelLayout[cp_size, cp_interleave](Int(cp_rank[]))
     return ContextParallelLayout[cp_size, cp_interleave](0)
 
 
@@ -1658,7 +1658,7 @@ def _fp8_index_score_prefill_kernel_sm100[
     # The load warp initializes `clc_full` itself: it is the only role that
     # touches it, and it does so before the CTA barrier.
     if tid < N_MBAR and tid != CLC_FULL_OFF:
-        mbar[tid].init(
+        mbar.unsafe_offset(tid)[].init(
             Int32(K_EMPTY_ARRIVES) if (
                 tid >= K_EMPTY_OFF and tid < S_FULL_OFF
             ) else Int32(Q_EMPTY_ARRIVES) if (
@@ -1755,7 +1755,7 @@ def _fp8_index_score_prefill_kernel_sm100[
     @inline(.always)
     def resolve_steal(mut bb: Int, mut phase: UInt32) {imm} -> _Item:
         while True:
-            clc_full[0].wait(phase)
+            clc_full[].wait(phase)
             phase ^= 1
             if clusterlaunchcontrol_query_cancel_is_canceled(clc_resp) == 0:
                 return _Item(0, 0, 0, 0, 0, 0, 0, 0)
@@ -1794,7 +1794,7 @@ def _fp8_index_score_prefill_kernel_sm100[
         var clc_phase: UInt32 = 0
         if wid == TMA_WARP:
             if lane_id() == 0:
-                clc_full[0].init(1)
+                clc_full[].init(1)
                 fence_mbarrier_init()
             syncwarp()
             # Only the load warp needs the item itself -- every other role reads it
@@ -1804,7 +1804,7 @@ def _fp8_index_score_prefill_kernel_sm100[
                 issue_cancel()
                 var it = resolve_steal(b, clc_phase)
                 if lane_id() == 0:
-                    clc_found[0] = it.n_tiles
+                    clc_found[] = it.n_tiles
                 start_of_seq = it.start_of_seq
                 seq_len = it.seq_len
                 tok0 = it.tok0
@@ -1814,7 +1814,7 @@ def _fp8_index_score_prefill_kernel_sm100[
                 tile_begin = it.tile_begin
                 n_tiles_local = it.n_tiles
         barrier()
-        if own_empty and clc_found[0] <= 0:
+        if own_empty and clc_found[] <= 0:
             return
 
         comptime k_bytes = k_elems * size_of[dtype]()
@@ -1827,7 +1827,7 @@ def _fp8_index_score_prefill_kernel_sm100[
             # The MMA warp arrives once it has allocated TMEM, so this publishes
             # the TMEM address.
             named_barrier[Int32(CONS_THREADS + WARP_SIZE)](_CONSUMER_BAR)
-            var tmem_addr: UInt32 = ptr_tmem[0]
+            var tmem_addr: UInt32 = ptr_tmem[]
             # `tcgen05_ld[datapaths=32]` maps warp w, lane l -> accumulator row
             # `WARP_SIZE * (w % 4) + l`, so the consumer warpgroup's 4 warps cover
             # all BM_key rows one-per-thread. A thread owning a whole key row makes
@@ -1930,7 +1930,7 @@ def _fp8_index_score_prefill_kernel_sm100[
                     # `PipelineState.index()` is already `UInt32`; keep it that way
                     # rather than round-tripping through 64-bit `Int`.
                     var cs = c_state.index()
-                    s_full[cs].wait(c_state.phase())
+                    s_full.unsafe_offset(cs)[].wait(c_state.phase())
                     var s_it = tmem_addr + cs * UInt32(S_COLS)
 
                     # No `k_full` wait here: the MMA warp waited it before issuing, and
@@ -1957,10 +1957,10 @@ def _fp8_index_score_prefill_kernel_sm100[
                                 + ks_off
                                 + row % Int32(KS_KEYS) * Int32(pool_row_tokens)
                             )
-                        k_scale = ks_smem[
+                        k_scale = ks_smem.unsafe_offset(
                             ks * UInt32(KS_SLOT) + UInt32(ks_idx)
-                        ].cast[.float32]()
-                        _ = k_empty[ks].arrive()
+                        )[].cast[.float32]()
+                        _ = k_empty.unsafe_offset(ks)[].arrive()
 
                     # Legacy order: a token owns a CONTIGUOUS column range (`col //
                     # num_heads`), so its sum is final at its last column: store it right
@@ -2131,7 +2131,7 @@ def _fp8_index_score_prefill_kernel_sm100[
                             consume_group[c * EPI_CHUNK + ACCW * g](frag, acc)
                     tcgen05_load_wait()
                     tcgen05_fence_before()
-                    _ = s_empty[cs].arrive()
+                    _ = s_empty.unsafe_offset(cs)[].arrive()
 
                     c_state.step()
                     k_state.step()
@@ -2147,9 +2147,9 @@ def _fp8_index_score_prefill_kernel_sm100[
                 var qslot = q_state.index()
                 var own_xpose = Q_INTERLEAVE and first
                 if Q_INTERLEAVE and not own_xpose:
-                    qs_ready[qslot].wait(q_state.phase())
+                    qs_ready.unsafe_offset(qslot)[].wait(q_state.phase())
                 else:
-                    qs_full[qslot].wait(q_state.phase())
+                    qs_full.unsafe_offset(qslot)[].wait(q_state.phase())
                 var md = md_smem.unsafe_offset(
                     qslot * UInt32(_MD_WORDS)
                 ).unsafe_load[width=_MD_WORDS, alignment=32]()
@@ -2170,12 +2170,12 @@ def _fp8_index_score_prefill_kernel_sm100[
                     var src = Int(row)
                     var v = Float32(0)
                     if src < MMA_N:
-                        v = qs_slot[src]
+                        v = qs_slot.unsafe_offset(src)[]
                     named_barrier[Int32(CONS_THREADS)](_CONSUMER_BAR)
                     if src < MMA_N:
-                        qs_slot[
+                        qs_slot.unsafe_offset(
                             (src % num_heads) * N_TOKENS + src // num_heads
-                        ] = v
+                        )[] = v
                     named_barrier[Int32(CONS_THREADS)](_CONSUMER_BAR)
                 # Read FOUR at a time: adjacent scalar reads coalesce into one
                 # 16-byte access and an explicit width-2 load does not re-merge.
@@ -2187,7 +2187,7 @@ def _fp8_index_score_prefill_kernel_sm100[
                     ](4 * j)
                     qs_reg[2 * j] = qs4.slice[2, offset=0]().cast[FT]()
                     qs_reg[2 * j + 1] = qs4.slice[2, offset=2]().cast[FT]()
-                _ = q_empty[qslot].arrive()
+                _ = q_empty.unsafe_offset(qslot)[].arrive()
                 consume_item()
                 q_state.step()
                 first = False
@@ -2220,7 +2220,7 @@ def _fp8_index_score_prefill_kernel_sm100[
                 named_barrier_arrive[Int32(CONS_THREADS + WARP_SIZE)](
                     _CONSUMER_BAR
                 )
-                var tmem_addr: UInt32 = ptr_tmem[0]
+                var tmem_addr: UInt32 = ptr_tmem[]
                 var e = elect()
                 var kc_state = PipelineState[NSTAGE]()
                 # The MMA warp is the PRODUCER of the S^T stages, so its WAR state starts
@@ -2242,10 +2242,10 @@ def _fp8_index_score_prefill_kernel_sm100[
                 var q_state = PipelineState[Q_SLOTS]()
                 while True:
                     var qslot = q_state.index()
-                    q_full[qslot].wait(q_state.phase())
-                    n_tiles_local = md_smem[
+                    q_full.unsafe_offset(qslot)[].wait(q_state.phase())
+                    n_tiles_local = md_smem.unsafe_offset(
                         qslot * UInt32(_MD_WORDS) + UInt32(_MD_N_TILES)
-                    ]
+                    )[]
                     if n_tiles_local == 0:
                         break
                     var q0 = smem_descriptor[
@@ -2269,12 +2269,12 @@ def _fp8_index_score_prefill_kernel_sm100[
                             comptime if 32 * (i + 1) <= MMA_N:
                                 var n = Int32(lane_id()) + Int32(32 * i)
                                 comptime if Q_INTERLEAVE:
-                                    words[i] = qsf[
+                                    words[i] = qsf.unsafe_offset(
                                         (n % Int32(N_TOKENS)) * Int32(num_heads)
                                         + n // Int32(N_TOKENS)
-                                    ]
+                                    )[]
                                 else:
-                                    words[i] = qsf[n]
+                                    words[i] = qsf.unsafe_offset(n)[]
                         _store_sf_atom(qsf, words)
                         if e != 0:
                             tcgen05_cp[
@@ -2294,7 +2294,7 @@ def _fp8_index_score_prefill_kernel_sm100[
                     # tile window.
                     for _ in range(n_tiles_local):
                         var s = kc_state.index()
-                        k_full[s].wait(kc_state.phase())
+                        k_full.unsafe_offset(s)[].wait(kc_state.phase())
                         # One MMA per K tile into the ring, so the ring's issue
                         # counter IS the tile counter. `sp_state` tracks it and is
                         # re-read and stepped here rather than hoisted.
@@ -2306,19 +2306,19 @@ def _fp8_index_score_prefill_kernel_sm100[
                             var ks_atom = ks_smem.unsafe_bitcast[
                                 UInt32
                             ]().unsafe_offset(s * UInt32(KS_SLOT))
-                            var row_off = md_smem[
+                            var row_off = md_smem.unsafe_offset(
                                 qslot * UInt32(_MD_WORDS) + UInt32(_MD_KS_OFF)
-                            ] + Int32(lane_id())
+                            )[] + Int32(lane_id())
                             var words = SIMD[DType.uint32, _SF_ATOM_COLS]()
                             comptime for i in range(_SF_ATOM_COLS):
                                 comptime row0 = 32 * i
-                                words[i] = ks_atom[
+                                words[i] = ks_atom.unsafe_offset(
                                     Int32(
                                         row0 // KS_KEYS * KS_STRIDE
                                         + row0 % KS_KEYS
                                     )
                                     + row_off
-                                ]
+                                )[]
                             _store_sf_atom(ks_atom, words)
                         # WAR: the consumers must have drained this S stage before the
                         # MMA overwrites it. The first pass over each stage falls through
@@ -2326,7 +2326,7 @@ def _fp8_index_score_prefill_kernel_sm100[
                         # this is the consumer's `release_stage()`. MXFP4's A atom for
                         # this stage was last read by the MMA two tiles back, which that
                         # drain also waited out.
-                        s_empty[Int(st)].wait(sp_state.phase())
+                        s_empty.unsafe_offset(Int(st))[].wait(sp_state.phase())
                         comptime if FP4:
                             if e != 0:
                                 var sfa = (
@@ -2467,10 +2467,10 @@ def _fp8_index_score_prefill_kernel_sm100[
                         if evict_k_dev != 0:
                             k_tma.async_copy_4d_elect[
                                 eviction_policy=CacheEviction.EVICT_FIRST
-                            ](k_dst, k_full[s], k_coords, e)
+                            ](k_dst, k_full.unsafe_offset(s)[], k_coords, e)
                         else:
                             k_tma.async_copy_4d_elect(
-                                k_dst, k_full[s], k_coords, e
+                                k_dst, k_full.unsafe_offset(s)[], k_coords, e
                             )
                     # The scales ride the K tile's barrier: the bytes are summed
                     # into the one `expect_tx`, so the slot opens when the last byte
@@ -2511,7 +2511,10 @@ def _fp8_index_score_prefill_kernel_sm100[
                             ks_flat_layout,
                         )
                         ks_tma.async_copy_elect(
-                            ks_dst, k_full[s], (Int(ks_row0), Int(ks_blk)), e
+                            ks_dst,
+                            k_full.unsafe_offset(s)[],
+                            (Int(ks_row0), Int(ks_blk)),
+                            e,
                         )
 
                 # Item stream: publish the item into the next Q slot, stream its K
@@ -2525,7 +2528,7 @@ def _fp8_index_score_prefill_kernel_sm100[
                 var q_state = PipelineState[Q_SLOTS](0, 1, 0)
                 while True:
                     var qslot = q_state.index()
-                    q_empty[qslot].wait(q_state.phase())
+                    q_empty.unsafe_offset(qslot)[].wait(q_state.phase())
                     # The consumers read the slot's q-scales with `LDS` (generic
                     # proxy) before arriving; the TMA below rewrites it through the
                     # async proxy. Same hazard as the K ring.
@@ -2573,7 +2576,7 @@ def _fp8_index_score_prefill_kernel_sm100[
                             q_smem.unsafe_offset(qslot * UInt32(q_elems)),
                             q_flat_layout,
                         ),
-                        q_full[qslot],
+                        q_full.unsafe_offset(qslot)[],
                         _q_tma_coords[Q_INTERLEAVE, num_heads](tok_row),
                         e,
                     )
@@ -2591,7 +2594,7 @@ def _fp8_index_score_prefill_kernel_sm100[
                                 ).unsafe_bitcast[Float32](),
                                 qs_flat_layout,
                             ),
-                            q_full[qslot],
+                            q_full.unsafe_offset(qslot)[],
                             (0, tok_row),
                             e,
                         )
@@ -2607,13 +2610,15 @@ def _fp8_index_score_prefill_kernel_sm100[
                             qs_smem.unsafe_offset(qslot * UInt32(MMA_N)),
                             qs_flat_layout,
                         ),
-                        qs_full[qslot],
+                        qs_full.unsafe_offset(qslot)[],
                         (0, tok_row),
                         e,
                     )
                     q_state.step()
                     for i in range(n_tiles_local):
-                        k_empty[kp_state.index()].wait(kp_state.phase())
+                        k_empty.unsafe_offset(kp_state.index())[].wait(
+                            kp_state.phase()
+                        )
                         # Write-after-read across proxies: the consumers read this
                         # slot's k-scales with `LDS` (generic proxy) before arriving,
                         # and the refill below writes it through the async proxy. The
@@ -2638,11 +2643,13 @@ def _fp8_index_score_prefill_kernel_sm100[
                     tile_begin = nxt.tile_begin
                     n_tiles_local = nxt.n_tiles
                 var qslot = q_state.index()
-                q_empty[qslot].wait(q_state.phase())
+                q_empty.unsafe_offset(qslot)[].wait(q_state.phase())
                 if e != 0:
-                    md_smem[qslot * UInt32(_MD_WORDS) + UInt32(_MD_N_TILES)] = 0
-                    _ = q_full[qslot].arrive()
-                    _ = qs_full[qslot].arrive()
+                    md_smem.unsafe_offset(
+                        qslot * UInt32(_MD_WORDS) + UInt32(_MD_N_TILES)
+                    )[] = 0
+                    _ = q_full.unsafe_offset(qslot)[].arrive()
+                    _ = qs_full.unsafe_offset(qslot)[].arrive()
             elif wid == XPOSE_WARP:
                 warpgroup_reg_dealloc[CFG.reg_producer]()
                 # The slot lands token-major, `[t * num_heads + h]`, as `q_s`
@@ -2671,19 +2678,19 @@ def _fp8_index_score_prefill_kernel_sm100[
                     # first item's TMA is still in flight and take the first item
                     # for that one -- transposing it under the consumers and
                     # handing them its stale metadata.
-                    qs_full[0].wait(0)
-                    _ = qs_ready[0].arrive()
+                    qs_full[].wait(0)
+                    _ = qs_ready[].arrive()
                     q_state.step()
                     while True:
                         var qslot = q_state.index()
-                        qs_full[qslot].wait(q_state.phase())
+                        qs_full.unsafe_offset(qslot)[].wait(q_state.phase())
                         if (
-                            md_smem[
+                            md_smem.unsafe_offset(
                                 qslot * UInt32(_MD_WORDS) + UInt32(_MD_N_TILES)
-                            ]
+                            )[]
                             == 0
                         ):
-                            _ = qs_ready[qslot].arrive()
+                            _ = qs_ready.unsafe_offset(qslot)[].arrive()
                             break
                         var qs_slot = qs_smem.unsafe_offset(
                             qslot * UInt32(MMA_N)
@@ -2694,16 +2701,16 @@ def _fp8_index_score_prefill_kernel_sm100[
                         comptime for i in range(PER_LANE):
                             var src = lane + i * WARP_SIZE
                             if (i + 1) * WARP_SIZE <= MMA_N or src < MMA_N:
-                                v[i] = qs_slot[src]
+                                v[i] = qs_slot.unsafe_offset(src)[]
                         syncwarp()
                         comptime for i in range(PER_LANE):
                             var src = lane + i * WARP_SIZE
                             if (i + 1) * WARP_SIZE <= MMA_N or src < MMA_N:
-                                qs_slot[
+                                qs_slot.unsafe_offset(
                                     (src % num_heads) * N_TOKENS
                                     + src // num_heads
-                                ] = v[i]
-                        _ = qs_ready[qslot].arrive()
+                                )[] = v[i]
+                        _ = qs_ready.unsafe_offset(qslot)[].arrive()
                         q_state.step()
             else:
                 # Idle warp, and the ONLY reason it is launched: it must

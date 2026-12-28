@@ -315,7 +315,8 @@ def MOComposite_FusedMatmulAddOp : MO_DotBase<"composite.matmul_add", [MO_Compos
   let description = [{
     Computes C = A @ B (optionally transposed) + residual in one kernel.
     `residual` is rank-2 (output shape) or rank-1 (a bias broadcast along
-    rows). Only lowered for SM100 (B200), as a matmul epilogue tensor.
+    rows). Lowered only where a kernel is registered for the device, as a
+    matmul epilogue tensor.
 
     Example (2-D residual):
 
@@ -408,8 +409,10 @@ def MOComposite_MatmulSwiGLUBiasOp : MO_CompositeOp<"matmul_swiglu_bias", [
 //===----------------------------------------------------------------------===//
 
 def MOComposite_AllReduceAddRMSNormQuantFP8Op : MO_DistributedOp<"composite.distributed.allreduce_add_rms_norm_quant_fp8", [
+  MO_TakesSignalBuffers,
   MO_MultiDevice,
-  MO_CompositeOpTrait
+  MO_CompositeOpTrait,
+  MO_DistributedExpansion
 ]> {
   string cppNamespace = MODialect.cppNamespace # "::Composite";
   let summary = "Fused AllreduceSum + Add + RMSNorm + Quant across N devices for a single device.";
@@ -452,6 +455,7 @@ def MOComposite_AllReduceAddRMSNormQuantFP8Op : MO_DistributedOp<"composite.dist
 //===----------------------------------------------------------------------===//
 
 def MOComposite_AllReduceRMSNormFusedScaledResidualAddOp : MO_DistributedOp<"composite.distributed.allreduce_rms_norm_fused_scaled_residual_add", [
+  MO_TakesSignalBuffers,
   MO_MultiDevice,
   MO_CompositeOpTrait
 ]> {
@@ -502,6 +506,7 @@ def MOComposite_AllReduceRMSNormFusedScaledResidualAddOp : MO_DistributedOp<"com
 //===----------------------------------------------------------------------===//
 
 def MOComposite_AllReduceRMSNormFusedResidualAddOp : MO_DistributedOp<"composite.distributed.allreduce_rms_norm_fused_residual_add", [
+  MO_TakesSignalBuffers,
   MO_MultiDevice,
   MO_CompositeOpTrait
 ]> {
@@ -551,6 +556,7 @@ def MOComposite_AllReduceRMSNormFusedResidualAddOp : MO_DistributedOp<"composite
 
 def MOComposite_BundledAllReduceAddRMSNormQuantFP8Op : MO_CompositeOp<
     "bundled.allreduce_add_rms_norm_quant_fp8", [
+  MO_TakesSignalBuffers,
   MO_SingleDeviceWithPeerInputs<["scaleUb"]>,
   DeclareOpInterfaceMethods<MO_MutableOpInterface>,
   DeclareOpInterfaceMethods<MemoryEffectsOpInterface>,
@@ -558,12 +564,18 @@ def MOComposite_BundledAllReduceAddRMSNormQuantFP8Op : MO_CompositeOp<
   MO_BundledCollective
 ]> {
   let summary = "Per-device fused allreduce.sum + add + rms_norm + fp8 "
-                "quantize, for use inside mo.parallel.";
+                "quantize, for use inside mo.parallel or a device graph.";
   let description = [{
     Bundled analog of
     `mo.composite.distributed.allreduce_add_rms_norm_quant_fp8`, used inside
-    an `mo.parallel` region. Takes N peer inputs (from `mo.bundled.expand`)
-    and N signal buffers (captured from graph scope).
+    an `mo.parallel` region or a device graph. Takes N peer inputs (from
+    `mo.bundled.expand`, or through stable slots in a device graph) and N
+    signal buffers (captured from graph scope).
+
+    `multiply_before_cast` is the distributed composite's cast order.
+    `peer_rank` is this device's index in the world, so in `inputs` and
+    `signalBuffers`; without it the kernel takes the rank from the physical
+    device id, which is right only when the devices are 0..N-1 in order.
   }];
   let arguments = (ins
     Variadic<MO_Tensor>:$inputs,
@@ -573,7 +585,9 @@ def MOComposite_BundledAllReduceAddRMSNormQuantFP8Op : MO_CompositeOp<
     MO_RankedScalarFloatTensor:$scaleUb,
     MO_Chain:$inChain,
     MO_F32ScalarAttr:$epsilon,
-    MO_F32ScalarAttr:$weight_offset
+    MO_F32ScalarAttr:$weight_offset,
+    BoolAttr:$multiply_before_cast,
+    OptionalAttr<I64Attr>:$peer_rank
   );
   let results = (outs
     MO_Tensor:$output,
@@ -581,9 +595,12 @@ def MOComposite_BundledAllReduceAddRMSNormQuantFP8Op : MO_CompositeOp<
     MO_Tensor:$outResidual,
     MO_Chain:$outChain
   );
+  let hasVerifier = 1;
   let assemblyFormat = [{
     `(` operands `)`
-    `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `}`
+    `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `,`
+    `multiply_before_cast` `=` $multiply_before_cast
+    (`,` `peer_rank` `=` $peer_rank^)? `}`
     attr-dict `:` functional-type(operands, results)
   }];
 }
@@ -699,6 +716,7 @@ def MOComposite_MatmulFusedPartialRMSNormOp
 //===----------------------------------------------------------------------===//
 
 def MOComposite_DistributedMatmulReduceScatterSumOp : MO_DistributedOp<"composite.distributed.matmul_reduce_scatter.sum", [
+  MO_TakesSignalBuffers,
   MO_MultiDeviceFrom<"inputsA">,
   MO_CompositeOpTrait
 ]> {
@@ -744,6 +762,7 @@ def MOComposite_DistributedMatmulReduceScatterSumOp : MO_DistributedOp<"composit
 //===----------------------------------------------------------------------===//
 
 def MOComposite_DistributedReduceScatterRMSNormOp : MO_DistributedOp<"composite.distributed.reduce_scatter_rms_norm", [
+  MO_TakesSignalBuffers,
   MO_MultiDevice,
   MO_CompositeOpTrait
 ]> {
@@ -807,6 +826,7 @@ def MOComposite_DistributedReduceScatterRMSNormOp : MO_DistributedOp<"composite.
 //===----------------------------------------------------------------------===//
 
 def MOComposite_DistributedAllGatherRMSNormOp : MO_DistributedOp<"composite.distributed.allgather_rms_norm", [
+  MO_TakesSignalBuffers,
   MO_MultiDevice,
   MO_CompositeOpTrait
 ]> {
@@ -856,6 +876,7 @@ def MOComposite_DistributedAllGatherRMSNormOp : MO_DistributedOp<"composite.dist
 }
 
 def MOComposite_DistributedAllGatherGatedResidualRMSNormOp : MO_DistributedOp<"composite.distributed.allgather_gated_residual_rms_norm", [
+  MO_TakesSignalBuffers,
   MO_MultiDevice,
   MO_CompositeOpTrait
 ]> {
@@ -899,6 +920,7 @@ def MOComposite_DistributedAllGatherGatedResidualRMSNormOp : MO_DistributedOp<"c
 }
 
 def MOComposite_DistributedAllGatherRMSNormQuantMXFP8Op : MO_DistributedOp<"composite.distributed.allgather_rms_norm_quant_mxfp8", [
+  MO_TakesSignalBuffers,
   MO_MultiDevice,
   MO_CompositeOpTrait
 ]> {
@@ -947,6 +969,7 @@ def MOComposite_DistributedAllGatherRMSNormQuantMXFP8Op : MO_DistributedOp<"comp
 }
 
 def MOComposite_DistributedAllGatherRMSNormQuantMXFP6Op : MO_DistributedOp<"composite.distributed.allgather_rms_norm_quant_mxfp6", [
+  MO_TakesSignalBuffers,
   MO_MultiDevice,
   MO_CompositeOpTrait
 ]> {
@@ -992,6 +1015,7 @@ def MOComposite_DistributedAllGatherRMSNormQuantMXFP6Op : MO_DistributedOp<"comp
 //===----------------------------------------------------------------------===//
 
 def MOComposite_DistributedAllReducePostNormResidualRMSNormOp : MO_DistributedOp<"composite.distributed.allreduce_post_norm_residual_rms_norm", [
+  MO_TakesSignalBuffers,
   MO_MultiDevice,
   MO_CompositeOpTrait
 ]> {
@@ -1037,6 +1061,7 @@ def MOComposite_DistributedAllReducePostNormResidualRMSNormOp : MO_DistributedOp
 //===----------------------------------------------------------------------===//
 
 def MOComposite_DistributedAllReduceRMSNormOp : MO_DistributedOp<"composite.distributed.allreduce_rms_norm", [
+  MO_TakesSignalBuffers,
   MO_MultiDevice,
   MO_CompositeOpTrait
 ]> {
@@ -1090,6 +1115,7 @@ def MOComposite_DistributedAllReduceRMSNormOp : MO_DistributedOp<"composite.dist
 //===----------------------------------------------------------------------===//
 
 def MOComposite_DistributedAllReduceRMSNormExitConcatOp : MO_DistributedOp<"composite.distributed.allreduce_rms_norm_exit_concat", [
+  MO_TakesSignalBuffers,
   MO_MultiDevice,
   MO_CompositeOpTrait
 ]> {

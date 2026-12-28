@@ -38,7 +38,7 @@ def writeTile(
     for row in range(tM):
         for col in range(tN):
             if row < maxRow and col < maxCol:
-                c[row * ldc + col] = C_r[row * tN + col]
+                c.unsafe_offset(row * ldc + col)[] = C_r[row * tN + col]
 
 
 def main():

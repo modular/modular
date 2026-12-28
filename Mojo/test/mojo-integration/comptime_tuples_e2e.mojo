@@ -28,13 +28,15 @@ from std.memory import ThinAllocation, alloc, dealloc
 # and Copyable checks in method bodies resolve after the struct is defined.
 struct MTuple[T: ImplicitlyCopyable & Deinitable](ImplicitlyCopyable, Writable):
     comptime Element = Variant[Self.T, Self]
-    var _data: Pointer[Self.Element, MutUntrackedOrigin]
+    var _data: Pointer[Self.Element, MutUnsafeUntrackedOrigin]
     var _len: Int
     var _cap: Int
 
     @always_inline
     def __init__(out self):
-        self._data = Pointer[Self.Element, MutUntrackedOrigin].unsafe_dangling()
+        self._data = Pointer[
+            Self.Element, MutUnsafeUntrackedOrigin
+        ].unsafe_dangling()
         self._len = 0
         self._cap = 0
 
@@ -52,11 +54,11 @@ struct MTuple[T: ImplicitlyCopyable & Deinitable](ImplicitlyCopyable, Writable):
             self._data = alloc[Self.Element]({length = copy._len}).unsafe_leak()
             for i in range(copy._len):
                 self._data.unsafe_offset(i).unsafe_write(
-                    copy._data[unsafe_offset=i]
+                    copy._data.unsafe_offset(i)[]
                 )
         else:
             self._data = Pointer[
-                Self.Element, MutUntrackedOrigin
+                Self.Element, MutUnsafeUntrackedOrigin
             ].unsafe_dangling()
 
     def __deinit__(deinit self):
@@ -95,27 +97,27 @@ struct MTuple[T: ImplicitlyCopyable & Deinitable](ImplicitlyCopyable, Writable):
     def cons(self, var other: Self) -> Self:
         var new = self
         for i in range(other._len):
-            new._append(other._data[unsafe_offset=i])
+            new._append(other._data.unsafe_offset(i)[])
         return new
 
     @always_inline
     def __add__(self, var other: Self) -> Self:
         var new = Self()
         for i in range(self._len):
-            new._append(self._data[unsafe_offset=i])
+            new._append(self._data.unsafe_offset(i)[])
         for i in range(other._len):
-            new._append(other._data[unsafe_offset=i])
+            new._append(other._data.unsafe_offset(i)[])
         return new
 
     def write_to(self, mut writer: Some[Writer]):
         writer.write("(")
 
         for i in range(self._len):
-            if self._data[unsafe_offset=i].isa[Int]():
-                var value = self._data[unsafe_offset=i]
+            if self._data.unsafe_offset(i)[].isa[Int]():
+                var value = self._data.unsafe_offset(i)[]
                 writer.write(value[Int])
-            elif self._data[unsafe_offset=i].isa[MTuple[Self.T]]():
-                var value = self._data[unsafe_offset=i]
+            elif self._data.unsafe_offset(i)[].isa[MTuple[Self.T]]():
+                var value = self._data.unsafe_offset(i)[]
                 writer.write(value[MTuple[Self.T]])
             else:
                 writer.write("?")

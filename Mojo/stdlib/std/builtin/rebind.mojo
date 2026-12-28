@@ -108,7 +108,7 @@ def rebind_var[
     """
     ref dest_ref = rebind[DestType](src)
     dest = Pointer(to=dest_ref).unsafe_take_pointee()
-    std.memory.forget_deinit(src^)
+    std.memory.unsafe_forget_deinit(src^)
 
 
 comptime downcast[

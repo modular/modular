@@ -127,7 +127,7 @@ class LocalRuntime(Runtime):
         func_name: str,
         args: Sequence[object],
         kwargs: Mapping[str, object],
-    ) -> AsyncIterator[str]:
+    ) -> AsyncGenerator[str]:
         """Launch a worker method asynchronously and yield its ``result_id``.
 
         The result id is minted here and is valid for the duration of the

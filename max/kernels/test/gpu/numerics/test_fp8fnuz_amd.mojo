@@ -22,7 +22,7 @@ def test_fp8_constructor(ctx: DeviceContext) raises:
 
     # CHECK: v_mov_b32_e32 {{.*}}, 0x55
     # CHECK: store i8 85, ptr %{{.*}}, align 1
-    dump_kernel[kernel[MutUntrackedOrigin], llvm=True, asm=True]()
+    dump_kernel[kernel[MutUnsafeUntrackedOrigin]]()
 
 
 def main() raises:

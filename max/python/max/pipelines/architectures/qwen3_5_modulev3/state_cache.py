@@ -22,9 +22,21 @@ in.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 
+from max.driver import accelerator_api
 from max.dtype import DType
+from max.nn._graph_ops.state_space.kimi_delta import (
+    KDA_BT16_CHECKPOINT_GRANULARITY,
+    has_blackwell_tcgen05,
+    kda_bt16_checkpoints_servable,
+    kda_chunk_is_built,
+    kda_chunk_rows_servable,
+    kda_chunk_supports_head_dims,
+)
 from max.nn.kv_cache import (
+    CheckpointNone,
+    CheckpointWritten,
     KVCacheParamInterface,
     KVCacheParams,
     MHAKVCacheParams,
@@ -64,6 +76,104 @@ forward over the accepted prefix alone."""
 
 COMPILED_RING_LENS = (2, 4, 8, 16)
 """Ring lengths the ring kernels are compiled for."""
+
+GDN_CHECKPOINT_GRANULARITY = KDA_BT16_CHECKPOINT_GRANULARITY
+"""Token multiple a recurrent-state checkpoint lands on: the chunk of the
+SM100 bt16 chain the chunked prefill runs. The token-serial recurrence
+writes one at any token, as the conv does."""
+
+GDN_CHECKPOINT_SLOTS = 2
+"""Checkpoints the linear layers write per row inside one forward: the
+engine asks for at most a branch point and the prompt's last page
+boundary."""
+
+
+def gated_delta_chunk_servable(
+    key_head_dim: int, value_head_dim: int, registered: Callable[[], bool]
+) -> bool:
+    """Returns whether a prompt row's recurrence runs through ``kda_chunk``.
+
+    The chunk op's speed is in its tcgen05 scan and chain bodies, so a part
+    without tcgen05 keeps the token-serial recurrence. A build without the
+    closed-source kernels doesn't register the op either. The layer and the
+    cache declaration both decide with this, so the two can't disagree.
+
+    Args:
+        key_head_dim: Head width of the linear layers' keys.
+        value_head_dim: Head width of the linear layers' values.
+        registered: Whether the build registers ``kda_chunk``: the current
+            graph's library in the layer, the default one before any graph
+            exists. Asked last, as it can parse the kernel library.
+    """
+    return (
+        accelerator_api() == "cuda"
+        and has_blackwell_tcgen05()
+        and kda_chunk_supports_head_dims(key_head_dim, value_head_dim)
+        and registered()
+    )
+
+
+def gated_delta_in_forward_checkpoints(
+    *,
+    key_head_dim: int,
+    value_head_dim: int,
+    state_dtype: DType,
+    page_size: int,
+    staged: bool,
+    speculative: bool,
+    per_row_verify: bool = False,
+) -> bool:
+    """Returns whether the linear layers write prompt checkpoints inline.
+
+    A plain forward runs the conv as ``gated_delta_conv1d_fwd_checkpoint``,
+    which writes a window at any token. Its recurrence runs a prompt row
+    through ``kda_chunk`` where the layer's chunk predicate holds (SM100
+    with the closed-source kernels), which writes checkpoints only on the
+    bt16 chain, so the pool must be bf16; elsewhere it runs
+    ``gated_delta_recurrence_fwd_checkpoint``, which writes them at any
+    token. A speculative graph runs a draft-free prefill through the verify
+    conv and ``kda_chunk``, and a mixed verify's prompt rows through the
+    verify conv and ``kda_chunk_rows``, which write them on the same bt16
+    chain; without the chunk op its verify rings write none, so there only
+    a non-speculative graph checkpoints. The engine lands checkpoints on
+    page boundaries. A pipeline stage takes none, since the engine stamps no
+    in-forward checkpoint across stages.
+
+    Temporary, as the checkpoint declaration is: it goes away with the
+    engine's page-boundary cut (MXSERV-1534).
+
+    Args:
+        key_head_dim: Head width of the linear layers' keys.
+        value_head_dim: Head width of the linear layers' values.
+        state_dtype: Storage dtype of the state pools.
+        page_size: Tokens per KV page.
+        staged: Whether this export is one pipeline stage.
+        speculative: Whether the graph verifies drafts.
+        per_row_verify: Whether a verify's rows each take their own draft
+            count. That graph does not support the checkpoint ops yet, so it
+            keeps the cut.
+    """
+    # TODO(MXSERV-1534): the per-row verify graph keeps the cut until it
+    # compiles with the checkpoint ops in.
+    if staged or per_row_verify or page_size % GDN_CHECKPOINT_GRANULARITY:
+        return False
+    # The layer's predicate, asked of the library every graph starts from:
+    # where it holds the layer's graph registers the op too. Without the op
+    # the layer runs the token-serial recurrence, which writes them in a
+    # prefill but not in a verify.
+    if not gated_delta_chunk_servable(
+        key_head_dim, value_head_dim, kda_chunk_is_built
+    ):
+        return not speculative
+    # TODO(MXSERV-1534): SM100 writes checkpoints only on the bt16 chain,
+    # so a non-bf16 pool keeps the cut there; the gate goes away with the
+    # engine's page-boundary cut.
+    return kda_bt16_checkpoints_servable(
+        key_head_dim, value_head_dim, state_dtype
+    ) and (
+        not speculative or kda_chunk_rows_servable(key_head_dim, value_head_dim)
+    )
+
 
 _RING_RECORD_ALIGN = 32
 """Elements a ring record's stride is a multiple of, one 128-byte line."""
@@ -118,6 +228,7 @@ def linear_state_regions(
     dtype: DType,
     num_devices: int,
     ring_len: int = 0,
+    in_forward_checkpoints: bool = False,
 ) -> tuple[RecurrentStateRegion, ...]:
     """Returns the pool leaves one request's state occupies, per device.
 
@@ -135,6 +246,12 @@ def linear_state_regions(
         num_devices: How many devices the state is sharded over.
         ring_len: Record capacity of the speculative verify ring, or zero to
             declare no ring. One of :data:`COMPILED_RING_LENS`.
+        in_forward_checkpoints: Whether every path a prompt row takes writes
+            the live leaves' checkpoints inside the forward
+            (:func:`gated_delta_in_forward_checkpoints`): the conv at any
+            token, the recurrence at :data:`GDN_CHECKPOINT_GRANULARITY`.
+            Otherwise the engine cuts the prefill at a page boundary to
+            checkpoint there.
 
     Raises:
         ValueError: If ``ring_len`` is neither zero nor a compiled length.
@@ -143,6 +260,13 @@ def linear_state_regions(
         raise ValueError(
             f"ring_len must be zero or one of {COMPILED_RING_LENS}, got "
             f"{ring_len}"
+        )
+    conv_checkpoint: CheckpointNone | CheckpointWritten = CheckpointNone()
+    recurrent_checkpoint: CheckpointNone | CheckpointWritten = CheckpointNone()
+    if in_forward_checkpoints:
+        conv_checkpoint = CheckpointWritten(granularity=1)
+        recurrent_checkpoint = CheckpointWritten(
+            granularity=GDN_CHECKPOINT_GRANULARITY
         )
     conv_dim = (
         linear_conv_dim(
@@ -159,6 +283,7 @@ def linear_state_regions(
             num_layers=num_linear_layers,
             row_shape=(conv_dim, conv_kernel_dim - 1),
             dtype=dtype,
+            checkpoint=conv_checkpoint,
         ),
         RecurrentStateRegion(
             leaf_id=RECURRENT_LEAF_ID,
@@ -169,6 +294,7 @@ def linear_state_regions(
                 value_head_dim,
             ),
             dtype=dtype,
+            checkpoint=recurrent_checkpoint,
         ),
     )
     assert tuple(region.leaf_id for region in regions) == _LEAF_IDS

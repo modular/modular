@@ -31,7 +31,7 @@ from std.benchmark import Bench, BenchConfig, Bencher, BenchId, black_box, keep
 def make_string[
     length: Int = 0
 ](filename: String = "UN_charter_EN.txt") -> String:
-    """Make a `String` from the `./data` directory.
+    """Makes a `String` from the `./data` directory.
 
     Parameters:
         length: The length in bytes. If == 0 -> the whole file.

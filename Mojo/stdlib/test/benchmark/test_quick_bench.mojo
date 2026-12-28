@@ -68,6 +68,15 @@ def test_captures() raises:
     qb.dump_report()
 
 
+def test_owned_result() raises:
+    var qb = QuickBench()
+
+    qb.run(
+        lambda () -> String: String("result"),
+        bench_id=BenchId("owned_result"),
+    )
+
+
 @inline(.always)
 def exp(x: SIMD[.float32, 4]) -> type_of(x):
     return std.math.exp(x)

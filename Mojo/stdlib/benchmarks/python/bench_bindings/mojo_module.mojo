@@ -106,7 +106,7 @@ def add_raw(py_self: PyObjectPtr, args: PyObjectPtr) abi(.c) -> PyObjectPtr:
 @export
 def noop_raw_fastcall(
     py_self: PyObjectPtr,
-    args: Pointer[PyObjectPtr, MutUntrackedOrigin],
+    args: Pointer[PyObjectPtr, MutUnsafeUntrackedOrigin],
     nargs: Py_ssize_t,
 ) abi(.c) -> PyObjectPtr:
     ref cpy = Python().cpython()
@@ -116,7 +116,7 @@ def noop_raw_fastcall(
 @export
 def add_raw_fastcall(
     py_self: PyObjectPtr,
-    args: Pointer[PyObjectPtr, MutUntrackedOrigin],
+    args: Pointer[PyObjectPtr, MutUnsafeUntrackedOrigin],
     nargs: Py_ssize_t,
 ) abi(.c) -> PyObjectPtr:
     ref cpy = Python().cpython()

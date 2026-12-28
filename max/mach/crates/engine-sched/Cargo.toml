@@ -1,0 +1,96 @@
+[package]
+name = "engine-sched"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+description = "Scheduler, RequestManager, scheduling policies."
+autotests = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+# Reads the heap counters of the whole process and sets an environment
+# variable every grammar compile reads; .config/nextest.toml runs its tests
+# one at a time.
+[[test]]
+name = "grammar_memory_accounting"
+path = "tests/grammar_memory_accounting.rs"
+
+# Sets MACH_HISPARSE_FORCE_RELEASE, which every scheduler reads at
+# construction.
+[[test]]
+name = "hisparse_scheduler_test"
+path = "tests/hisparse_scheduler_test.rs"
+
+[dependencies]
+engine-core = { path = "../engine-core" }
+engine-kv = { path = "../engine-kv" }
+engine-telemetry = { path = "../engine-telemetry" }
+formatspec-engine = { workspace = true }
+formatspec-xgrammar = { workspace = true }
+hashbrown = "0.17"
+opentelemetry = { version = "0.33.1", features = ["trace"] }
+rayon = { workspace = true }
+# `DefaultSchedulingConfig` deserializes, so a tool can take the policy's
+# flags from a file.
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+smallvec = "1.13"
+thiserror = "2"
+tokio = { version = "1", features = ["sync"] }
+tokenizer-models = { path = "../../../../tokenizer/crates/tokenizer-models" }
+tracing.workspace = true
+# `OpenTelemetrySpanExt::add_link` for the request→batch join on the
+# `max.batch.construct` span. Cheap no-op unless the OTLP layer is installed.
+tracing-opentelemetry = "0.34.0"
+
+[dev-dependencies]
+# `test-util` exposes the fake bridge and the test fixtures.
+engine-core = { path = "../engine-core", features = ["test-util"] }
+# For PrefixCache* tests that need the real KVCacheManager, and the unified
+# manager over a fake bridge (`test-util`, which includes the pool's
+# `testing` helpers) for the unified-KV scheduler tests.
+engine-kv = { path = "../engine-kv", features = ["test-util"] }
+engine-host-tier = { path = "../engine-host-tier" }
+# Planning real tool sets through the shipped specs, so the grammar tests walk
+# the grammar the engine actually enforces.
+formatspec = { workspace = true }
+# `test-util` adds the reference backend the seam test runs on.
+formatspec-engine = { workspace = true, features = ["test-util"] }
+# `test-util` shares the backend's own byte-level vocabulary fixtures, so the
+# grammar tests here mask over the same table it compiles against.
+formatspec-xgrammar = { workspace = true, features = ["test-util"] }
+# Scrapes an admission's metrics back out of a real registry: the label a
+# scheduler call site picked is only observable through the exposition.
+prometheus = "0.14"
+# These tests install the meter provider, which under `otel` also builds an
+# OTLP exporter — a hyper transport that needs a reactor to construct.
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+# Reads `engine::kv_preempt` lines back as JSON.
+tracing-subscriber = { workspace = true, default-features = true, features = ["env-filter", "json"] }
+# `test-util` exposes the recompute-wait backdating hook to the tests in
+# `tests/`.
+engine-sched = { path = ".", features = ["test-util"] }
+
+[features]
+default = []
+# Test hooks for the tests in `tests/`. Never enabled by a release build.
+test-util = []
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"
+
+[build-dependencies]
+engine-build-helper = { path = "../engine-build-helper" }

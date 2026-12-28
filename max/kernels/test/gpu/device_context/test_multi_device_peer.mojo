@@ -149,13 +149,13 @@ def test_copy_from_another_driver_fails_cleanly() raises:
 
 
 def _enable_all_worker(
-    error_slot: Pointer[NoneType, MutUntrackedOrigin]
-) -> Pointer[NoneType, MutUntrackedOrigin]:
+    error_slot: Pointer[NoneType, MutUnsafeUntrackedOrigin]
+) -> Pointer[NoneType, MutUnsafeUntrackedOrigin]:
     try:
         DeviceContext.enable_all_peer_access()
     except e:
         error_slot.unsafe_bitcast[Optional[Error]]()[] = e^
-    return Pointer[NoneType, MutUntrackedOrigin].unsafe_dangling()
+    return Pointer[NoneType, MutUnsafeUntrackedOrigin].unsafe_dangling()
 
 
 def test_enable_all_concurrent() raises:
@@ -170,17 +170,16 @@ def test_enable_all_concurrent() raises:
     var errors = Array[Optional[Error], num_callers](fill=Optional[Error]())
     var threads = Array[UInt64, num_callers](fill=0)
 
-    # `parallelize` is serial on the HAL backend, and capturing `__async`
-    # workers fail to compile (MOCO-5065), so use OS threads.
+    # `parallelize` is serial on the HAL backend, so use OS threads.
     for i in range(num_callers):
         var rc = external_call["pthread_create", c_int](
             Pointer(to=threads[i]),
-            Optional[Pointer[NoneType, MutUntrackedOrigin]](),
+            Optional[Pointer[NoneType, MutUnsafeUntrackedOrigin]](),
             _enable_all_worker,
             Pointer(to=errors[i]).unsafe_bitcast[NoneType](),
         )
         assert_equal(rc, 0, "pthread_create failed")
-    var retval = Pointer[NoneType, MutUntrackedOrigin].unsafe_dangling()
+    var retval = Pointer[NoneType, MutUnsafeUntrackedOrigin].unsafe_dangling()
     for i in range(num_callers):
         var rc = external_call["pthread_join", c_int](
             threads[i], Pointer(to=retval)

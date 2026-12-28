@@ -81,8 +81,8 @@ def _verify_buffers_gpu[
     var i = global_idx.x
     var stride = grid_dim.x * block_dim.x
     while i < Int(length):
-        var x = output[i].cast[.float32]()
-        var y = reference[i].cast[.float32]()
+        var x = output.unsafe_offset(i)[].cast[.float32]()
+        var y = reference.unsafe_offset(i)[].cast[.float32]()
         abs_diff_sum += abs(x - y)
         abs_ref_sum += abs(y)
         max_violation = max(max_violation, abs(x - y) - (atol + rtol * abs(y)))
@@ -100,11 +100,11 @@ def _verify_buffers_gpu[
 
     if thread_idx.x == 0:
         var base = block_idx.x * 5
-        result[base + 0] = abs_diff_sum
-        result[base + 1] = abs_ref_sum
-        result[base + 2] = max_violation
-        result[base + 3] = out_nz
-        result[base + 4] = ref_nz
+        result.unsafe_offset(base + 0)[] = abs_diff_sum
+        result.unsafe_offset(base + 1)[] = abs_ref_sum
+        result.unsafe_offset(base + 2)[] = max_violation
+        result.unsafe_offset(base + 3)[] = out_nz
+        result.unsafe_offset(base + 4)[] = ref_nz
 
 
 def _check_verification_result[
@@ -153,11 +153,13 @@ def _check_verification_result[
 
     for b_idx in range(NUM_BLOCKS):
         var base = b_idx * 5
-        total_abs_diff += result_host[base + 0]
-        total_abs_ref += result_host[base + 1]
-        worst_violation = max(worst_violation, result_host[base + 2])
-        any_out_nz = max(any_out_nz, result_host[base + 3])
-        any_ref_nz = max(any_ref_nz, result_host[base + 4])
+        total_abs_diff += result_host.unsafe_offset(base + 0)[]
+        total_abs_ref += result_host.unsafe_offset(base + 1)[]
+        worst_violation = max(
+            worst_violation, result_host.unsafe_offset(base + 2)[]
+        )
+        any_out_nz = max(any_out_nz, result_host.unsafe_offset(base + 3)[])
+        any_ref_nz = max(any_ref_nz, result_host.unsafe_offset(base + 4)[])
 
     dealloc(result_host_alloc^)
 
@@ -418,9 +420,9 @@ def bench_matmul_1d_tma_epilogue[
             for i in range(M):
                 for j in range(N):
                     var ref_idx = i * N + j
-                    c_ref_host[ref_idx] = (
-                        c_ref_host[ref_idx].cast[.float32]()
-                        + bias_host[j].cast[.float32]()
+                    c_ref_host.unsafe_offset(ref_idx)[] = (
+                        c_ref_host.unsafe_offset(ref_idx)[].cast[.float32]()
+                        + bias_host.unsafe_offset(j)[].cast[.float32]()
                     ).cast[dtype]()
 
             ctx.enqueue_copy(c_ref_dev, c_ref_host)

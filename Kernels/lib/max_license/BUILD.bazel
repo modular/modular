@@ -85,8 +85,5 @@ modular_cc_library(
     deps = [
         ":tracing_c_api",
         "//Support:SymbolExport",
-    ] + select({
-        "//:tracy_enabled": ["@tracy//:Tracy.import"],
-        "//conditions:default": [],
-    }),
+    ],
 )

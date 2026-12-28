@@ -198,6 +198,57 @@ def KGEN_ParamListTabulateAttr : KGEN_ExprAttr<"ParamListTabulate", "param_list.
   let skipDefaultBuilders = 1;
 }
 
+def KGEN_TypeTreeRecAttr : KGEN_ExprAttr<"TypeTreeRec", "type_tree.rec",
+  [DeclareAttrInterfaceMethods<ContextuallyEvaluatedAttrInterface,
+                               ["evaluateWithContext"]>]> {
+  let summary = "Recurse over a type-level tree of struct types";
+  let description = [{
+    #kgen.type_tree.rec<trait, step, node> : R
+
+    The `#kgen.type_tree.rec` attribute performs a bottom-up fold over a
+    type-level tree of trait-conforming types. Since type trees are always
+    finite, the recursive fold always terminates.
+
+    A type-level tree over trait `trait` is defined as a tree composed of
+    struct types, where nodes of the tree are the parameters of a struct type
+    that conform to `trait`. A parameter holding a `param_list` of `trait`
+    elements contributes each element as a node too.
+
+    - `trait` defines the structure of the type tree as described above.
+    - `node` is the root Type to fold over.
+    - `step` is the step function that is applied to each node. It has type
+        `!kgen.generator<<node: N, results: param_list<R>> R>`
+      where
+      - `N` is the node being recursed on,
+      - `results` are the recursive results already computed for the children of
+        `N`, in parameter order.
+
+    The attribute stays unevaluated until `node` and every parameter that can
+    be a child are concrete.
+
+    Example:
+
+    ```mlir
+    #kgen.type_tree.rec<:!lit.trait<@CoordLike> !CoordLike,
+                        #kgen.gen<...> : !kgen.generator<<N, param_list<R>>R>,
+                        :!lit.trait<@CoordLike> @Coord<...>> : R
+    ```
+  }];
+
+  let parameters = (ins
+    AttributeSelfTypeParameter<"">:$type,
+    "TypedAttr":$trait,
+    "TypedAttr":$step,
+    "TypedAttr":$node
+  );
+
+  let assemblyFormat = [{
+    `<` custom<TypeParamValue>($trait) `,` $step `,`
+    custom<TypeParamValue>($node) `>`
+  }];
+  let genVerifyDecl = 1;
+}
+
 def KGEN_ParamListSizeAttr : KGEN_ExprAttr<"ParamListSize", "param_list.size",
     [ContextuallyEvaluatedAttrInterface]> {
   let summary = "return the size of a !kgen.param_list";
@@ -1511,6 +1562,40 @@ def KGEN_StructFieldTypeByNameAttr : KGEN_ExprAttr<"StructFieldTypeByName",
 }
 
 //===----------------------------------------------------------------------===//
+// Struct field default reflection
+//===----------------------------------------------------------------------===//
+
+def KGEN_StructFieldHasDefaultAttr : KGEN_ExprAttr<"StructFieldHasDefault",
+    "struct_field_has_default",
+    [DeclareAttrInterfaceMethods<ContextuallyEvaluatedAttrInterface,
+                                 ["evaluateWithContext"]>]> {
+  let summary = "Check whether a struct field has a declared default.";
+  let parameters = (ins
+    "TypedAttr":$typeValue,
+    "TypedAttr":$fieldIndex,
+    AttributeSelfTypeParameter<"", "IntegerType">:$type
+  );
+  let assemblyFormat = "`<` custom<TypeParamValue>($typeValue) `,` $fieldIndex `>`";
+}
+
+def KGEN_StructFieldDefaultAttr : KGEN_ExprAttr<"StructFieldDefault",
+    "struct_field_default",
+    [DeclareAttrInterfaceMethods<ContextuallyEvaluatedAttrInterface,
+                                 ["evaluateWithContext"]>]> {
+  let summary = "Get a struct field's declared default.";
+  let description = [{
+    The default expression is evaluated with the parameters of the queried
+    struct. The field must have a declared default.
+  }];
+  let parameters = (ins
+    "TypedAttr":$typeValue,
+    "TypedAttr":$fieldIndex,
+    AttributeSelfTypeParameter<"", "Type">:$type
+  );
+  let assemblyFormat = "`<` custom<TypeParamValue>($typeValue) `,` $fieldIndex `>`";
+}
+
+//===----------------------------------------------------------------------===//
 // StructFieldOffsetByIndexAttr
 //===----------------------------------------------------------------------===//
 
@@ -2548,6 +2633,72 @@ def KGEN_ParamIdenticalAttr
 }
 
 //===----------------------------------------------------------------------===//
+// PropositionChainAttr
+//===----------------------------------------------------------------------===//
+
+def KGEN_PropositionChainAttr
+    : KGEN_ExprAttr<"PropositionChain", "prop_chain", [
+    DeclareAttrInterfaceMethods<ParameterAttrInterface,
+                                ["isLessThan", "printDisplayValue"]>
+  ]> {
+  let summary = "Ordered short-circuit conjunction or disjunction";
+  let description = [{
+    The `#kgen.prop_chain` attribute joins two or more `!kgen.scalar<bool>`
+    operands with `and` or `or`. Operands are evaluated left to right, and
+    each one may assume the operands before it (`and`) or their negations
+    (`or`). The first `false` decides an `and` and the first `true` decides an
+    `or`. Its result is always `!kgen.scalar<bool>`.
+
+    Unlike the commutative `and`/`or` operators of `#kgen.param.expr`, the
+    operands are never reordered: `a and b` and `b and a` are distinct
+    attributes.
+
+    Example:
+
+    ```mlir
+    #kgen.prop_chain<and, [a, b, c]>
+    ```
+  }];
+
+  let parameters = (ins "PropositionChainKind":$kind,
+                        ArrayRefParameter<"TypedAttr">:$operands);
+
+  let skipDefaultBuilders = 1;
+  let builders = [
+    // Build the chain in fold form, so it may not return a
+    // PropositionChainAttr.
+    AttrBuilderWithInferredContext<(ins "PropositionChainKind":$kind,
+                                        "ArrayRef<TypedAttr>":$operands), "",
+                                   "TypedAttr">,
+
+    // Verbose form with MLIRContext, needed for the ODS constructors used by
+    // the generated parser.
+    AttrBuilder<(ins "PropositionChainKind":$kind,
+                     "ArrayRef<TypedAttr>":$operands), "", "TypedAttr">
+  ];
+
+  let assemblyFormat =
+      "`<` $kind `,` `[` custom<BoolParamValues>($operands) `]` `>`";
+  let genVerifyDecl = 1;
+
+  let extraClassDeclaration = [{
+    /// The result is always `!kgen.scalar<bool>`.
+    Type getType() const;
+
+    size_t getNumOperands() const { return getOperands().size(); }
+    TypedAttr getOperand(size_t i) const { return getOperands()[i]; }
+
+    /// Whether `operand` is the constant that decides a chain of `kind`.
+    static bool isDecidingConstant(PropositionChainKind kind,
+                                   TypedAttr operand);
+
+    /// Rewrite `proposition` into the equivalent value-level `and`/`or`
+    /// operators, recursing through chains and negation.
+    static TypedAttr getLogicalForm(TypedAttr proposition);
+  }];
+}
+
+//===----------------------------------------------------------------------===//
 // MLIROpAttr
 //===----------------------------------------------------------------------===//
 
@@ -3495,7 +3646,8 @@ def KGEN_CastToBuiltinAttr : KGEN_ExprAttr<"CastToBuiltin", "cast_to_builtin"> {
 // SIMDAttr
 //===----------------------------------------------------------------------===//
 
-def KGEN_SIMDAttr : KGEN_ExprAttr<"SIMD", "simd"> {
+def KGEN_SIMDAttr : KGEN_ExprAttr<"SIMD", "simd",
+    [DeclareAttrInterfaceMethods<ParameterAttrInterface, ["isLessThan"]>]> {
   let summary = "A SIMD vector attribute.";
   let description = [{
     The `#kgen.simd` attribute represents a constant SIMD vector value. It
@@ -3533,9 +3685,15 @@ def KGEN_SIMDAttr : KGEN_ExprAttr<"SIMD", "simd"> {
                                         "SIMDType":$type), [{
       return get(ArrayRef(value), type);
     }]>,
-    AttrBuilderWithInferredContext<(ins "uint64_t":$intVal, "SIMDType":$type)>
+    AttrBuilderWithInferredContext<(ins "uint64_t":$intVal, "SIMDType":$type)>,
+    // Builds a SIMD of `values.size()` elements with the dtype of the values.
+    AttrBuilder<(ins "ArrayRef<DTypeValue>":$values), [{
+      assert(!values.empty() && "a SIMD attribute needs at least one value");
+      return get($_ctxt, values,
+                 SIMDType::get($_ctxt, values.size(),
+                               values.front().getDType()));
+    }]>
   ];
-
 
   let extraClassDeclaration = [{
     /// Create a "zero" value initialized to 0, 0.0, false, etc.  NOTE: This can
@@ -3545,6 +3703,9 @@ def KGEN_SIMDAttr : KGEN_ExprAttr<"SIMD", "simd"> {
 
     /// Create a bool scalar simd attr.
     static SIMDAttr getScalarBool(MLIRContext *ctx, bool value);
+
+    /// Create an index scalar simd attr.
+    static SIMDAttr getScalarIndex(MLIRContext *ctx, int64_t value);
 
     /// Returns true/false for the simd literal. It *asserts* the simd value has
     /// a scalar<bool> type.

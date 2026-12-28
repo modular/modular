@@ -102,6 +102,7 @@ from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
     pdl_launch_attributes,
+    pdl_launch_config,
 )
 from max.gpu.sync import (
     barrier,
@@ -333,8 +334,8 @@ struct Conv2dFpropF192[
         out_narrow_tma: Self.OutNarrowTma,
         out_w: Int32,
         out_h: Int32,
-        out_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
-        src_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
+        out_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
+        src_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
         beta: Float32,
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,
@@ -954,14 +955,14 @@ def conv2d_f192_fprop[
     )
 
     # `output.dtype == act_type` is asserted above.
-    var out_ptr = rebind[MutPointer[Scalar[act_type], MutUntrackedOrigin]](
-        output.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    )
+    var out_ptr = rebind[
+        MutPointer[Scalar[act_type], MutUnsafeUntrackedOrigin]
+    ](output.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]())
     var src_ptr = out_ptr
     comptime if has_residual:
         # SAFETY: set when has_residual == True
         src_ptr = source_ptr.unsafe_value().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
 
     comptime kernel = K.run[EpilogueFnType, ComputeFnType]
@@ -1149,9 +1150,11 @@ def conv2d_f192_dispatch[
             ctx.enqueue_function[pack](
                 filter.as_imm(),
                 krsc,
-                grid_dim=K.FOUT,
-                block_dim=K.TAPS * K.CIN // _PACK_V,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=K.FOUT,
+                    block_dim=K.TAPS * K.CIN // _PACK_V,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
             conv2d_f192_fprop[
                 input_type,

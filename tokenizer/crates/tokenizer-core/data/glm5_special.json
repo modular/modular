@@ -1,0 +1,146 @@
+{
+  "<|endoftext|>": {
+    "id": 154820,
+    "special": true
+  },
+  "[MASK]": {
+    "id": 154821,
+    "special": true
+  },
+  "[gMASK]": {
+    "id": 154822,
+    "special": true
+  },
+  "[sMASK]": {
+    "id": 154823,
+    "special": true
+  },
+  "<sop>": {
+    "id": 154824,
+    "special": true
+  },
+  "<eop>": {
+    "id": 154825,
+    "special": true
+  },
+  "<|system|>": {
+    "id": 154826,
+    "special": true
+  },
+  "<|user|>": {
+    "id": 154827,
+    "special": true
+  },
+  "<|assistant|>": {
+    "id": 154828,
+    "special": true
+  },
+  "<|observation|>": {
+    "id": 154829,
+    "special": true
+  },
+  "<|begin_of_image|>": {
+    "id": 154830,
+    "special": true
+  },
+  "<|end_of_image|>": {
+    "id": 154831,
+    "special": true
+  },
+  "<|begin_of_video|>": {
+    "id": 154832,
+    "special": true
+  },
+  "<|end_of_video|>": {
+    "id": 154833,
+    "special": true
+  },
+  "<|begin_of_audio|>": {
+    "id": 154834,
+    "special": true
+  },
+  "<|end_of_audio|>": {
+    "id": 154835,
+    "special": true
+  },
+  "<|begin_of_transcription|>": {
+    "id": 154836,
+    "special": true
+  },
+  "<|end_of_transcription|>": {
+    "id": 154837,
+    "special": true
+  },
+  "<|code_prefix|>": {
+    "id": 154838,
+    "special": false
+  },
+  "<|code_middle|>": {
+    "id": 154839,
+    "special": false
+  },
+  "<|code_suffix|>": {
+    "id": 154840,
+    "special": false
+  },
+  "<think>": {
+    "id": 154841,
+    "special": false
+  },
+  "</think>": {
+    "id": 154842,
+    "special": false
+  },
+  "<tool_call>": {
+    "id": 154843,
+    "special": false
+  },
+  "</tool_call>": {
+    "id": 154844,
+    "special": false
+  },
+  "<tool_response>": {
+    "id": 154845,
+    "special": false
+  },
+  "</tool_response>": {
+    "id": 154846,
+    "special": false
+  },
+  "<arg_key>": {
+    "id": 154847,
+    "special": false
+  },
+  "</arg_key>": {
+    "id": 154848,
+    "special": false
+  },
+  "<arg_value>": {
+    "id": 154849,
+    "special": false
+  },
+  "</arg_value>": {
+    "id": 154850,
+    "special": false
+  },
+  "/nothink": {
+    "id": 154851,
+    "special": false
+  },
+  "<|begin_of_box|>": {
+    "id": 154852,
+    "special": false
+  },
+  "<|end_of_box|>": {
+    "id": 154853,
+    "special": false
+  },
+  "<|image|>": {
+    "id": 154854,
+    "special": false
+  },
+  "<|video|>": {
+    "id": 154855,
+    "special": false
+  }
+}

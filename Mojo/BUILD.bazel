@@ -1,4 +1,5 @@
 load("@bazel_skylib//lib:selects.bzl", "selects")
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//bazel:api.bzl", "copy_files", "dialect_checksum", "modular_cc_library", "modular_py_binary", "modular_shared_library", "pkg_files", "tsan_variant")
 load(
     "//bazel:config.bzl",
@@ -8,7 +9,7 @@ load(
     "KERNEL_PROFILING_LOCAL_DEFINES",
     "TOP_LEVEL_TAG",
 )
-load("//bazel:tablegen.bzl", "gentbl_cc_library", "gentbl_mlir_dialect", "gentbl_modular_passes", "mlir_nanobind", "td_library")
+load("//bazel:tablegen.bzl", "gentbl_cc_library", "gentbl_filegroup", "gentbl_mlir_dialect", "gentbl_modular_passes", "mlir_nanobind", "td_library")
 
 # gazelle:default_visibility //Mojo:consumers
 
@@ -56,6 +57,101 @@ pkg_files(
     ],
     prefix = "Mojo/docs/compiler",
 )
+
+# Dialect sources that //Mojo/docs/compiler/ir_reference searches for the
+# parse and print functions behind custom<...> assembly directives.
+filegroup(
+    name = "DialectAsmSources",
+    srcs = glob([
+        "include/Mojo/**/*.h",
+        "lib/CODialect/**/*.cpp",
+        "lib/DepGraphDialect/**/*.cpp",
+        "lib/HLCFDialect/**/*.cpp",
+        "lib/Interpreter/**/*.cpp",
+        "lib/KGENDialect/**/*.cpp",
+        "lib/LITDialect/**/*.cpp",
+        "lib/POPDialect/**/*.cpp",
+    ]),
+)
+
+# TableGen files that //Mojo/docs/compiler/ir_reference reads for attribute
+# and type assembly formats. Its build fails when an interface defined here
+# has no doc target below.
+filegroup(
+    name = "DialectTdFiles",
+    srcs = glob(["include/Mojo/**/*.td"]),
+)
+
+# Interface reference docs, read by //Mojo/docs/compiler/ir_reference.
+[
+    gentbl_filegroup(
+        name = name + ".doc",
+        includes = ["include"],
+        tbl_outs = [(
+            ["-gen-%s-interface-docs" % kind],
+            td_file.removesuffix(".td") + "." + kind + ".md",
+        )],
+        tblgen = "@llvm-project//mlir:mlir-tblgen",
+        td_file = td_file,
+        deps = deps,
+    )
+    for name, kind, td_file, deps in [
+        (
+            "HLCFInterfaces",
+            "op",
+            "include/Mojo/HLCFDialect/HLCFInterfaces.td",
+            [":HLCFInterfacesTdFiles"],
+        ),
+        (
+            "InterpreterDelegateInterfaces",
+            "op",
+            "include/Mojo/Interpreter/InterpreterInterface.td",
+            [":InterpreterTdFiles"],
+        ),
+        (
+            "InterpreterOpInterface",
+            "op",
+            "include/Mojo/Interpreter/InterpreterInterfaceGen.td",
+            [":InterpreterTdFiles"],
+        ),
+        (
+            "InterpreterTypeInterface",
+            "type",
+            "include/Mojo/Interpreter/InterpreterInterfaceGen.td",
+            [":InterpreterTdFiles"],
+        ),
+        (
+            "KGENAttrInterfaces",
+            "attr",
+            "include/Mojo/KGENDialect/KGENAttrInterfaces.td",
+            [":KGENDialectTdFiles"],
+        ),
+        (
+            "KGENInterfaces",
+            "op",
+            "include/Mojo/KGENDialect/KGENInterfaces.td",
+            [":KGENDialectTdFiles"],
+        ),
+        (
+            "KGENTypeInterfaces",
+            "type",
+            "include/Mojo/KGENDialect/KGENTypeInterfaces.td",
+            [":KGENDialectTdFiles"],
+        ),
+        (
+            "LITInterfaces",
+            "op",
+            "include/Mojo/LITDialect/LITInterfaces.td",
+            [":LITDialectTdFiles"],
+        ),
+        (
+            "POPInterfaces",
+            "op",
+            "include/Mojo/POPDialect/POPInterfaces.td",
+            [":POPDialectTdFiles"],
+        ),
+    ]
+]
 
 td_library(
     name = "CODialectTdFiles",
@@ -981,6 +1077,7 @@ modular_cc_library(
     srcs = glob(["lib/Compiler/*.cpp"]),
     hdrs = glob(["include/Mojo/Compiler/*.h"]),
     deps = [
+        ":BuildInfo",
         ":ExecutionEngine.headers",
         ":JIT",
         ":KGENDialect",
@@ -1099,11 +1196,17 @@ modular_cc_library(
     name = "Support",
     srcs = glob(
         ["lib/Support/**/*.cpp"],
-        exclude = ["lib/Support/ForceLinkMLIRC/**"],
+        exclude = [
+            "lib/Support/BuildInfo.cpp",
+            "lib/Support/ForceLinkMLIRC/**",
+        ],
     ),
     hdrs = glob(
         ["include/Mojo/Support/**/*.h"],
-        exclude = ["include/Mojo/Support/ForceLinkMLIRC.h"],
+        exclude = [
+            "include/Mojo/Support/BuildInfo.h",
+            "include/Mojo/Support/ForceLinkMLIRC.h",
+        ],
     ),
     local_defines = CONFIG_SECTION_LOCAL_DEFINES + [
         "MODULAR_KGEN_PROFILING_ENABLED=1",
@@ -1118,7 +1221,6 @@ modular_cc_library(
         ":DialectChecksum",
         "//AsyncRT:Support",
         "//Support:Base",
-        "//Support:BinaryID",
         "//Support:Compiler",
         "//Support:Configuration",
         "//Support:Context",
@@ -1131,6 +1233,23 @@ modular_cc_library(
         "@llvm-project//llvm:Support",
         "@llvm-project//mlir:IR",
         "@xxhash",
+    ],
+)
+
+# Each image keeps its own hidden copy, so the version and the cache owner
+# describe the binary that compiles, as //Support:BinaryID does.
+modular_cc_library(
+    name = "BuildInfo",
+    srcs = ["lib/Support/BuildInfo.cpp"],
+    hdrs = ["include/Mojo/Support/BuildInfo.h"],
+    tags = ["LINKABLE_MORE_THAN_ONCE"],
+    visibility = [
+        "//Mojo:consumers",
+        "//Mojo:plugin_consumers",
+    ],
+    deps = [
+        "//Config",
+        "//Support:BinaryID",
     ],
 )
 
@@ -1195,12 +1314,13 @@ modular_cc_library(
 modular_cc_library(
     name = "TargetTraits",
     # TargetLowering.{cpp,h} live in this same directory but belong to the
-    # separate :TargetLowering target, and NVPTX belongs to :NVPTXTraits, so
-    # exclude them from this recursive glob.
+    # separate :TargetLowering target, NVPTX belongs to :NVPTXTraits, and AMDGPU
+    # belongs to :AMDGPUTraits, so exclude them from this recursive glob.
     srcs = glob(
         ["lib/Target/**/*.cpp"],
         exclude = [
             "lib/Target/TargetLowering.cpp",
+            "lib/Target/max_license/AMDGPU/**",
             "lib/Target/max_license/NVPTX/**",
         ],
     ),
@@ -1208,6 +1328,7 @@ modular_cc_library(
         ["lib/Target/**/*.h"],
         exclude = [
             "lib/Target/TargetLowering.h",
+            "lib/Target/max_license/AMDGPU/**",
             "lib/Target/max_license/NVPTX/**",
         ],
     ),
@@ -1220,6 +1341,7 @@ modular_cc_library(
         ":KGENEnums.headers",
         ":Support",
         "//Support:Configuration",
+        "//Support:SymbolExport",
         "@llvm-project//llvm:Support",
     ],
     # TargetTraits implementations self-register via a static initializer and
@@ -1228,9 +1350,77 @@ modular_cc_library(
     alwayslink = True,
 )
 
-# NVPTX is built outside the per-target globs so a compiler plugin can link it
-# too. :ObjectCompiler links :NVPTXLowering and :NVPTXBackend, so every binary
-# with a codegen stack keeps NVPTX.
+# :TargetTraits as a shared library, so the host and the compiler plugins it
+# loads share one traits registry and one plugin loader. A plugin that linked
+# its own copy would load every plugin again. Bazel allows one exporter per
+# library among the shared libraries that a target links. libMGPRT links this
+# library and :CompilerRT, so xxhash and //Support:ML come from :CompilerRT.
+modular_shared_library(
+    name = "TargetTraitsShared",
+    dynamic_deps = [
+        ":CompilerRT",
+        "//AsyncRT:RuntimeGlobals",
+        "//MLRT:Driver/Compilation",
+        "//Support:Globals",
+        "//bazel/internal:MLIR",
+        "@llvm-project//clang:clangBasic",
+        "@llvm-project//llvm:LLVM",
+    ],
+    exports_filter = [
+        "//AsyncRT:__pkg__",
+        "//Config:__pkg__",
+        "//Mojo:__pkg__",
+        "//Support:__pkg__",
+        "//bazel/public-patches:__pkg__",
+    ],
+    visibility = [
+        "//Mojo:consumers",
+        "//Mojo:plugin_consumers",
+    ],
+    exports = [
+        ":DialectChecksum",
+        ":Support",
+        ":TargetTraits",
+        "//Support:Compiler",
+        "//Support:Context",
+    ],
+)
+
+# AMDGPU is built outside the per-target globs so a compiler plugin can link it
+# too. :ObjectCompiler links :AMDGPULowering, :AMDGPUBackend and
+# :AMDGPUTraitsRegistration, so every binary with a codegen stack keeps AMDGPU.
+modular_cc_library(
+    name = "AMDGPUTraits",
+    srcs = glob(
+        ["lib/Target/max_license/AMDGPU/*.cpp"],
+        # Owned by :AMDGPUTraitsRegistration.
+        exclude = ["lib/Target/max_license/AMDGPU/RegisterAMDGPUTraits.cpp"],
+    ),
+    hdrs = glob(["lib/Target/max_license/AMDGPU/*.h"]),
+    strip_include_prefix = "lib",
+    deps = [
+        ":TargetTraits",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:TargetParser",
+    ],
+)
+
+# Registers the AMDGPU target that the compiler links. A compiler plugin links
+# :AMDGPUTraits but not this, because the plugin loader registers the traits a
+# plugin hands back.
+modular_cc_library(
+    name = "AMDGPUTraitsRegistration",
+    srcs = ["lib/Target/max_license/AMDGPU/RegisterAMDGPUTraits.cpp"],
+    deps = [
+        ":AMDGPUTraits",
+        ":TargetTraits",
+    ],
+    # Self-registered via static initializer, never referenced directly.
+    alwayslink = True,
+)
+
+# NVPTX is built outside the per-target globs because only
+# :mojo-compiler-nvptx-plugin links it.
 modular_cc_library(
     name = "NVPTXTraits",
     srcs = glob(
@@ -1245,8 +1435,6 @@ modular_cc_library(
         "@llvm-project//llvm:Support",
         "@llvm-project//llvm:TargetParser",
     ],
-    # Self-registered via static initializer, never referenced directly.
-    alwayslink = True,
 )
 
 modular_cc_library(
@@ -1256,16 +1444,24 @@ modular_cc_library(
             "lib/KGENToLLVM/*.cpp",
             "lib/KGENToLLVM/Target/**/*.cpp",
         ],
-        # Owned by :NVPTXLowering.
-        exclude = ["lib/KGENToLLVM/Target/max_license/NVPTX/**"],
+        exclude = [
+            # Owned by :AMDGPULowering.
+            "lib/KGENToLLVM/Target/max_license/AMDGPU/**",
+            # Owned by :NVPTXLowering.
+            "lib/KGENToLLVM/Target/max_license/NVPTX/**",
+        ],
     ),
     hdrs = glob(
         [
             "lib/KGENToLLVM/*.h",
             "lib/KGENToLLVM/Target/**/*.h",
         ],
-        # Owned by :NVPTXLowering.
-        exclude = ["lib/KGENToLLVM/Target/max_license/NVPTX/**"],
+        exclude = [
+            # Owned by :AMDGPULowering.
+            "lib/KGENToLLVM/Target/max_license/AMDGPU/**",
+            # Owned by :NVPTXLowering.
+            "lib/KGENToLLVM/Target/max_license/NVPTX/**",
+        ],
     ),
     strip_include_prefix = "lib",
     visibility = [
@@ -1289,6 +1485,28 @@ modular_cc_library(
     # TargetLowering implementations self-register via a static initializer and
     # aren't referenced directly, so the linker would drop them. Force them to
     # be linked.
+    alwayslink = True,
+)
+
+modular_cc_library(
+    name = "AMDGPULowering",
+    srcs = glob(["lib/KGENToLLVM/Target/max_license/AMDGPU/*.cpp"]),
+    strip_include_prefix = "lib",
+    deps = [
+        ":AMDGPUTraits",
+        ":KGENToLLVM",
+        ":POPDialect",
+        ":TargetLowering",
+        "//Support:Compiler",
+        "//Support:MDialect",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:TargetParser",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:LLVMDialect",
+        "@llvm-project//mlir:ROCDLDialect",
+        "@llvm-project//mlir:TransformUtils",
+    ],
+    # Self-registered via static initializer, never referenced directly.
     alwayslink = True,
 )
 
@@ -1435,6 +1653,8 @@ modular_cc_library(
             "lib/Compiler/ObjectCompiler/LLVM/Transforms/SetFunctionAttributes.h",
             # Owned by :HostBackend.
             "lib/Compiler/ObjectCompiler/Target/Host/HostBackend.h",
+            # Owned by :AMDGPUBackend.
+            "lib/Compiler/ObjectCompiler/Target/max_license/AMDGPU/**",
             # Owned by :NVPTXBackend.
             "lib/Compiler/ObjectCompiler/Target/max_license/NVPTX/**",
         ],
@@ -1501,8 +1721,8 @@ modular_cc_library(
     alwayslink = True,
 )
 
-# Split out to break the :ObjectCompiler -> :NVPTXBackend -> :ObjectCompiler
-# cycle.
+# Split out so :NVPTXBackend, which only the NVPTX plugin links, does not
+# depend on :ObjectCompiler.
 modular_cc_library(
     name = "ObjectCompiler.SetFunctionAttributes",
     srcs = ["lib/Compiler/ObjectCompiler/LLVM/Transforms/SetFunctionAttributes.cpp"],
@@ -1514,6 +1734,24 @@ modular_cc_library(
         "@llvm-project//llvm:Core",
         "@llvm-project//llvm:Support",
     ],
+)
+
+modular_cc_library(
+    name = "AMDGPUBackend",
+    srcs = glob(["lib/Compiler/ObjectCompiler/Target/max_license/AMDGPU/*.cpp"]),
+    strip_include_prefix = "lib/Compiler/ObjectCompiler",
+    deps = [
+        ":AMDGPUTraits",
+        ":HostBackend",
+        ":ToolCommon",
+        "@llvm-project//llvm:Core",
+        "@llvm-project//llvm:TargetParser",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:ROCDLDialect",
+        "@llvm-project//mlir:ROCDLTarget",
+    ],
+    # Self-registered via static initializer, never referenced directly.
+    alwayslink = True,
 )
 
 modular_cc_library(
@@ -1558,16 +1796,20 @@ modular_cc_library(
             "lib/Compiler/ObjectCompiler/Target/TargetBackend.cpp",
             "lib/Compiler/ObjectCompiler/Target/Host/HostBackend.cpp",
             "lib/Compiler/ObjectCompiler/Target/Host/HostBackend.h",
+            # Owned by :AMDGPUBackend.
+            "lib/Compiler/ObjectCompiler/Target/max_license/AMDGPU/**",
             # Owned by :NVPTXBackend.
             "lib/Compiler/ObjectCompiler/Target/max_license/NVPTX/**",
         ],
     ),
     deps = [
+        ":AMDGPUBackend",
+        ":AMDGPULowering",
+        ":AMDGPUTraitsRegistration",
+        ":BuildInfo",
         ":Compiler",
         ":HostBackend",
         ":KGENToLLVM",
-        ":NVPTXBackend",
-        ":NVPTXLowering",
         ":ObjectCompiler.BitcodeWriter",
         ":ObjectCompiler.SetFunctionAttributes",
         ":Pipeline",
@@ -1586,19 +1828,45 @@ modular_cc_library(
     alwayslink = True,
 )
 
-# The NVPTX target as a compiler plugin.
-# The compiler loads it only when modular.cfg or
-# MODULAR_COMPILER_PLUGINS names it.
+write_file(
+    name = "mojo-compiler-nvptx-plugin_version_script",
+    out = "mojo-compiler-nvptx-plugin.map",
+    content = [
+        "{",
+        "  global: M_KGEN_get*;",
+        "  local: *;",
+        "};",
+    ],
+)
+
+# The NVPTX target as a compiler plugin. The compiler loads every shared
+# library in mojo-compiler-plugins/, so nothing else may be built there.
 modular_shared_library(
     name = "mojo-compiler-nvptx-plugin",
     srcs = glob(["lib/Target/max_license/NVPTX/NVPTXPlugin*.cpp"]),
+    additional_linker_inputs = [":mojo-compiler-nvptx-plugin.map"],
     dynamic_deps = [
         ":KGENPassCLOptions",
+        ":TargetTraitsShared",
         "@llvm-project//clang:clangBasic",
         "@llvm-project//llvm:LLVM",
         "//MLRT:Driver/Compilation",
         "//bazel/internal:MLIR",
     ],
+    # Export only the entry points the host looks up by name. The Mojo dialects
+    # give their classes default visibility. Exported from the plugin, they
+    # bind to any copy a host library exports, so the plugin would mix two
+    # copies. Mach-O binds them to the plugin's own copies already.
+    linkopts = select({
+        "@platforms//os:linux": [
+            "-Wl,--version-script,$(execpath :mojo-compiler-nvptx-plugin.map)",
+        ],
+        "//conditions:default": [],
+    }),
+    shared_lib_name = select({
+        "@platforms//os:macos": "mojo-compiler-plugins/libmojo-compiler-nvptx-plugin.dylib",
+        "//conditions:default": "mojo-compiler-plugins/libmojo-compiler-nvptx-plugin.so",
+    }),
     deps = [
         ":NVPTXBackend",
         ":NVPTXLowering",
@@ -1839,6 +2107,7 @@ modular_shared_library(
     hdrs = glob(["lib/MojoLLDB/**/*.h"]),
     dynamic_deps = [
         "@llvm-project//clang:clangBasic",
+        "@llvm-project//lldb:lldb24.0.0git",
         "@llvm-project//llvm:LLVM",
         "//AsyncRT:RuntimeGlobals",
         "//MLRT:Driver/Compilation",
@@ -1887,8 +2156,8 @@ modular_shared_library(
         "//Support:Context",
         "//Support:CrashReporting",
         "//Support:Globals.static",
-        "@llvm-project//lldb:liblldb.wrapper",
-        "@llvm-project//lldb:lldb24.0.0git",
+        "@llvm-project//lldb:API",
+        "@llvm-project//lldb:Interpreter",
         "@llvm-project//llvm:ExecutionEngine",
         "@llvm-project//llvm:MCJIT",
     ],
@@ -1924,10 +2193,10 @@ genrule(
     ],
     outs = ["MojoJupyter/MatplotlibInitialization.h"],
     cmd = """
-$(location :gen_matplotlib_initialization_tool) \
-    $(location :lib/MojoJupyter/MatplotlibInitialization.h.in) \
-    $(location :lib/MojoJupyter/enable_matplotlib.py) \
-    $(location :lib/MojoJupyter/matplotlib_backend.py) > $(OUTS)
+$(execpath :gen_matplotlib_initialization_tool) \
+    $(execpath :lib/MojoJupyter/MatplotlibInitialization.h.in) \
+    $(execpath :lib/MojoJupyter/enable_matplotlib.py) \
+    $(execpath :lib/MojoJupyter/matplotlib_backend.py) > $(OUTS)
 """,
     tools = [":gen_matplotlib_initialization_tool"],
 )
@@ -1938,7 +2207,9 @@ modular_shared_library(
     hdrs = glob(["include/Mojo/MojoJupyter/*.h"]),
     dynamic_deps = [
         ":MojoLLDB",
+        "@llvm-project//lldb:lldb24.0.0git",
         "@llvm-project//llvm:LLVM",
+        "//bazel/internal:LLVMSupport",
         "//bazel/internal:MLIR",
     ],
     deps = [
@@ -1947,8 +2218,8 @@ modular_shared_library(
         ":MojoLLDBPublicHeaders",
         ":MojoTooling",
         "//Support:Context",
-        "@llvm-project//lldb:liblldb.wrapper",
-        "@llvm-project//lldb:lldb24.0.0git",
+        "@llvm-project//lldb:API",
+        "@llvm-project//lldb:Interpreter",
     ],
 )
 

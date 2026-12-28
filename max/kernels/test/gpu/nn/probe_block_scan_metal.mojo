@@ -49,7 +49,7 @@ def block_scan_kernel[
     and additionally captures the inclusive scan to compare against the total.
     """
     var tx = thread_idx.x
-    var v = inp[tx]
+    var v = inp.unsafe_offset(tx)[]
 
     # block.sum (broadcast=True), mirroring topk_fi.mojo:472.
     var total = block.sum[block_size=block_size, broadcast=True](v)
@@ -65,9 +65,9 @@ def block_scan_kernel[
     # inclusive = exclusive + v).
     var incl = excl + v
 
-    out_excl[tx] = excl
-    out_incl[tx] = incl
-    out_sum[tx] = total
+    out_excl.unsafe_offset(tx)[] = excl
+    out_incl.unsafe_offset(tx)[] = incl
+    out_sum.unsafe_offset(tx)[] = total
 
 
 def run_case[

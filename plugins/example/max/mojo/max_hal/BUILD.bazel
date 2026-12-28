@@ -1,0 +1,33 @@
+load("//bazel:api.bzl", "mojo_library", "overlay_srcs")
+load("//bazel:config.bzl", "TOP_LEVEL_TAG")
+
+package(default_visibility = ["//visibility:public"])
+
+# The plugin's max overlay over the HAL DeviceContext.
+overlay_srcs(
+    name = "max_srcs_hal",
+    layers = [
+        "//plugins/example/max/mojo/max:max_base_layer",
+        "//plugins/example/max/mojo/max:plugin_max_overlay",
+        "//max/mojo/max/_driver/max_license/hal_backend:hal_backend_layer",
+    ],
+)
+
+# Stands in for //max:max_mojo and @mojo//:hal_device_context_max under
+# `--config=example` (see MODULE.bazel). Shaped like
+# //max/mojo/max/_driver/max_license:max. It must not dep on
+# //MLRT:Driver/DeviceContext: the HAL exports depend on this library, so that
+# dep closes a cycle in the unconfigured graph, which `bazel query` rejects.
+mojo_library(
+    name = "max",
+    srcs = [":max_srcs_hal"],
+    tags = [
+        "manual",
+        # Only reached through //max:max_mojo under --config=example.
+        TOP_LEVEL_TAG,
+    ],
+    deps = ["@mojo//:std"] + select({
+        "//:hal_device_context_enabled": ["//MLRT:Driver/MojoRuntimeBindings.import"],
+        "//conditions:default": [],
+    }),
+)

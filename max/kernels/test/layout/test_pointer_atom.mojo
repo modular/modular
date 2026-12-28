@@ -13,7 +13,8 @@
 
 from layout import TileTensor, row_major
 from layout.atoms import (
-    INDEX_LANE,
+    MODE_LANE,
+    MODE_WARP,
     AddressEncoding,
     HasBarrier,
     HasCount,
@@ -22,7 +23,6 @@ from layout.atoms import (
     Synchronous,
     registers_map,
 )
-from layout.bit_layout import bits
 from layout.owned_tensor import OwnedGPUTensor
 from layout.atoms.pointer import PointerLoad, PointerStore
 from layout.atoms.tmem import TMemLoad, TMemStore
@@ -47,10 +47,11 @@ def test_maps() raises:
     assert_true(load.mem_map.encoding == AddressEncoding.BYTES)
     # Value v is 4 v bytes past the thread's address; lanes are free but
     # keep clear of the 16 bytes one access covers.
-    assert_equal(load.mem_map.fixed(UInt64(3)), UInt64(12))
-    assert_equal(
-        load.mem_map.free(bits(INDEX_LANE, 5) | 3), bits(INDEX_LANE, 5)
-    )
+    assert_equal(load.mem_map.extent(0), 4)
+    assert_equal(load.mem_map.stride(0), 4)
+    assert_equal(load.mem_map.extent(1), 1)
+    assert_equal(load.mem_map.extent(MODE_LANE), 1)
+    assert_equal(load.mem_map.extent(MODE_WARP), 1)
     assert_equal(load.mem_map.avoid, UInt64(15))
     comptime regs_match = load.reg_map == registers_map(4)
     assert_true(regs_match)

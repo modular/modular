@@ -81,7 +81,7 @@ def _host[dt: DType](ctx: DeviceContext, n: Int) raises -> HostBuffer[dt]:
     return buf^
 
 
-def _fill_q[dt: DType, S: Int = 1](q: HostBuffer[dt]):
+def _fill_q[dt: DType, S: Int = 1](mut q: HostBuffer[dt]):
     for i in range(batch * S * num_heads * k_cache_dim):
         # The rope tail is zero so the oracle can ignore it outright.
         var v = Float32(0)
@@ -90,7 +90,9 @@ def _fill_q[dt: DType, S: Int = 1](q: HostBuffer[dt]):
         q[i] = v.cast[dt]()
 
 
-def _fill_k[dt: DType](k: HostBuffer[dt], rows: Int, pos: HostBuffer[.int32]):
+def _fill_k[
+    dt: DType
+](mut k: HostBuffer[dt], rows: Int, pos: HostBuffer[.int32]):
     """Fills a `[batch, rows, k_cache_dim]` table; every batch slice is copied
     from the same `pos` list of key positions."""
     for b in range(batch):
@@ -120,7 +122,7 @@ def _run[
     valid: HostBuffer[.uint32],
     num_partitions: Optional[Int],
     split_len_bound: Int,
-    dst: HostBuffer[.float32],
+    mut dst: HostBuffer[.float32],
     lse: HostBuffer[.float32],
 ) raises:
     """Runs one dense AMD MLA decode launch and copies back output and LSE."""
@@ -187,8 +189,8 @@ def _oracle[
     k: HostBuffer[dt],
     rows: Int,
     valid: HostBuffer[.uint32],
-    dst: HostBuffer[.float32],
-    lse: HostBuffer[.float32],
+    mut dst: HostBuffer[.float32],
+    mut lse: HostBuffer[.float32],
 ) raises:
     """Float64 reference over the same rounded inputs, in the exp2 domain.
 

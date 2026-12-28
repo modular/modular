@@ -1,0 +1,173 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_rs//rs:rules_rust_bindgen.bzl", "rust_bindgen")
+load("//bazel:api.bzl", "modular_cc_library", "modular_cc_test", "modular_shared_library")
+load("//bazel/rust:defs.bzl", "run_rust_test_per_process", "rust_library", "rust_test_per_process")
+
+package(default_visibility = ["//visibility:public"])
+
+# Re-export non-bazel sources (Cargo.toml, build.rs, src/, wrapper.h) so
+# the find_unreferenced_files lint sees them. Without this, the new
+# subpackage hides them from the parent workspace's exports_files glob.
+exports_files(glob(["**/*"]))
+
+# Built as a shared library (not a static cc_library) so that llvm Support
+# symbols and MAX/MLRT C++ internals are bundled in the resulting .dylib /
+# .so. Mirrors how //max/lib/max_license:max bundles its transitive deps. The
+# Rust crate (max-sys-internal) links this dylib in addition to libmax.
+# Marked `top-level` because the consumer is the cargo build outside
+# bazel — no in-tree bazel target depends on this, so the
+# find-unused-targets lint would flag it otherwise.
+modular_shared_library(
+    name = "max_sys_internal_shim",
+    srcs = [
+        "cpp/pp_transport.cpp",
+        "cpp/shim.cpp",
+    ],
+    hdrs = [
+        "cpp/pp_transport.inc",
+        "cpp/shim.h",
+    ],
+    dynamic_deps = [
+        "//AsyncRT:RuntimeGlobals",
+        "//MLRT:Driver/Compilation",
+        # Implements the C++ driver under the HAL device context.
+        "//MLRT:Driver/DeviceContext",
+        "//MLRT:Driver/Runtime",
+        "//Mojo:CompilerRT",
+        "//max/lib/max_license:max",
+    ],
+    includes = ["cpp"],
+    tags = ["top-level"],
+    with_import = True,
+    deps = [
+        "//GraphCompiler",
+        "//MLRT:Driver/DeviceContextAPI",
+        "//Support:Base",
+        # M::Profiling control surface (Support/Profiling/Ranges.h) wrapped by the
+        # m_ext_profiling_* shim for on-demand, request-correlated capture;
+        # the host glue provides the plugin loader behind it.
+        "//Support:ProfilingRanges",
+        # `//max:CAPI.headers` is reached transitively through
+        # `//max/lib/max_license:max`. Listing it directly would require a
+        # visibility grant in `max/BUILD.bazel`, which is OSS-tracked;
+        # keeping it transitive avoids that change.
+        "//max/lib/max_license:max.static",
+    ],
+)
+
+modular_cc_test(
+    name = "PPTransportTest",
+    srcs = [
+        "cpp/pp_transport.inc",
+        "cpp/pp_transport_test.cpp",
+        "cpp/pp_transport_test.inc",
+        "cpp/shim.h",
+    ],
+    dynamic_deps = ["//max/lib/max_license:max"],
+    deps = ["//max/lib/max_license:max.static"],
+)
+
+# rust_bindgen needs its header to belong to `cc_lib`.
+modular_cc_library(
+    name = "wrapper",
+    hdrs = ["wrapper.h"],
+    deps = [":max_sys_internal_shim.static"],
+)
+
+# The bindings cargo's build.rs generates, with its bindgen options; M_* types
+# come from max-sys.
+rust_bindgen(
+    name = "bindings",
+    bindgen_flags = [
+        "--allowlist-function=m_ext_.*",
+        "--blocklist-type=M_.*",
+        "--raw-line=use max_sys::*;",
+        "--raw-line=pub use max_sys;",
+        "--default-enum-style=rust",
+        "--with-derive-default",
+        "--no-layout-tests",
+    ],
+    cc_lib = ":wrapper",
+    header = "wrapper.h",
+)
+
+# src/lib.rs `include!`s OUT_DIR/bindings.rs. With :bindings among the srcs,
+# rules_rust lays every source out in one tree, so it sits one directory above
+# src/lib.rs.
+#
+# On Linux, as in build.rs, libAsyncRTMojoBindings is linked ahead of the shim
+# and `mlrt_bindings_pin` keeps it needed: the shim bundles its own copy of the
+# MLRT Driver code, which must not win ELF interposition (see src/lib.rs).
+rust_library(
+    name = "max-sys-internal",
+    srcs = glob(["src/**/*.rs"]) + [":bindings"],
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    rustc_env = {"OUT_DIR": ".."},
+    rustc_flags = select({
+        "@platforms//os:linux": ["--cfg=mlrt_bindings_pin"],
+        "//conditions:default": [],
+    }),
+    version = "0.1.0",
+    deps = select({
+        "@platforms//os:linux": ["//MLRT:Driver/DeviceContext.import"],
+        "//conditions:default": [],
+    }) + [
+        ":max_sys_internal_shim.import",
+        "//max/lib/max_license:max.import",
+        "//max/mach/crates/max-sys",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "max-sys-internal_test",
+    crate = ":max-sys-internal",
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+# The #[ignore]d GPU tests, which call the shim directly.
+run_rust_test_per_process(
+    name = "max-sys-internal_gpu_test",
+    args = [
+        "--ignored",
+        "--skip",
+        "pp_transport_gpu_tests::",
+    ],
+    binary = ":max-sys-internal_test_binary",
+    env = {"RUST_TEST_PER_PROCESS_REQUIRE_TESTS": "1"},
+    # Measured 4.68 GB peak on B200 (1.44 on MI355) for seven tests, four
+    # more than it runs now, plus 1 GB.
+    exec_properties = {"test.resources:gpu-memory": "6"},
+    tags = ["gpu"],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "//:has_gpu",
+    ],
+)
+
+# NVIDIA only: pp_transport.inc loads libnccl and libcuda itself.
+# TODO(DRIV-224): manual until the GPU executor image ships libnccl.so.2; the
+# PP transport needs a green GPU run before it moves to the C interface.
+run_rust_test_per_process(
+    name = "pp_transport_gpu_test",
+    args = [
+        "--ignored",
+        "pp_transport_gpu_tests::",
+    ],
+    binary = ":max-sys-internal_test_binary",
+    env = {"RUST_TEST_PER_PROCESS_REQUIRE_TESTS": "1"},
+    # Unmeasured.
+    exec_properties = {"test.resources:gpu-memory": "4"},
+    tags = [
+        "gpu",
+        "manual",
+    ],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "//:has_multi_gpu",
+        "//:nvidia_gpu",
+    ],
+)

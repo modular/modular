@@ -53,7 +53,7 @@ from max.pipelines.architectures.deepseekV41.weight_adapters import (
     convert_safetensor_state_dict,
     unpack_e2m1_to_e4m3,
 )
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 # Not a multiple of the rows per pinning chunk the tests set.
 ROWS = 37
@@ -248,9 +248,9 @@ def test_engram_embed_keys_are_checked(field: str, value: object) -> None:
         EngramTableFormat.from_quantization_config(config, [LAYER])
 
 
-def _hf_config(engram_keys: Mapping[str, Any]) -> PretrainedConfig:
-    return PretrainedConfig(
-        text_config=PretrainedConfig(
+def _hf_config(engram_keys: Mapping[str, Any]) -> PreTrainedConfig:
+    return PreTrainedConfig(
+        text_config=PreTrainedConfig(
             num_hidden_layers=1, engram_layer_ids=[LAYER]
         ),
         quantization_config={

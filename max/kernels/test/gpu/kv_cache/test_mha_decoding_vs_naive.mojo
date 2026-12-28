@@ -19,9 +19,8 @@
 # reproducibility.
 #
 # This test is separate from test_batch_kv_cache_flash_attention_*
-# because that test compares continuous-vs-paged (both go through the
-# same mha_decoding kernel, so they can't detect bugs in mha_decoding
-# itself).
+# because that test compares two page sizes (both go through the same
+# mha_decoding kernel, so they can't detect bugs in mha_decoding itself).
 
 from std.math import rsqrt
 from std.memory import bitcast
@@ -29,9 +28,10 @@ from std.random import seed
 
 from max.gpu.host import DeviceContext
 from kv_cache.types import (
-    ContinuousBatchingKVCacheCollection,
     KVCacheStaticParams,
+    PagedKVCacheCollection,
 )
+from kv_cache_test_utils import padded_lut_cols
 from layout import Idx, TileTensor, row_major
 from layout._fillers import random
 from layout._host_device_tile_tensor import HostDeviceTileTensor
@@ -78,7 +78,8 @@ def test_decode_kv_cache[
     the noise floor. This drives the targeted head's scores to an extreme
     magnitude that random inputs never reach.
     """
-    comptime page_size = 256
+    # One page per sequence, large enough for every context below.
+    comptime page_size = 1024
     var batch_size = len(cache_lengths)
     var num_layers = 2
     var layer_idx = 1
@@ -142,46 +143,76 @@ def test_decode_kv_cache[
     # Naive reference output
     var ref_output = HostDeviceTileTensor[dtype](q_layout, ctx)
 
-    # Continuous KV blocks
-    var num_continuous_blocks = batch_size + 2
-    var kv_block_continuous = HostDeviceTileTensor[dtype](
+    # KV pages, one per sequence. The random values are drawn over the
+    # context rows only, so the hashed inputs do not depend on page_size.
+    assert (
+        max_full_context_length <= page_size
+    ), "every context must fit in one page"
+    var num_blocks = batch_size + 2
+    var kv_values_shape = row_major(
+        Int64(num_blocks),
+        Int64(2),
+        Int64(num_layers),
+        Int64(max_full_context_length),
+        Idx[kv_params.num_heads],
+        Idx[kv_params.head_size],
+    )
+    var kv_values_heap = List(
+        length=kv_values_shape.product(), fill=Scalar[dtype](0)
+    )
+    var kv_values = TileTensor(Span(kv_values_heap), kv_values_shape)
+    random(kv_values)
+    var kv_block = HostDeviceTileTensor[dtype](
         row_major(
-            Int64(num_continuous_blocks),
-            Int64(2),
+            Int64(num_blocks),
+            Idx[2],
             Int64(num_layers),
-            Int64(max_full_context_length),
+            Idx[page_size],
             Idx[kv_params.num_heads],
             Idx[kv_params.head_size],
         ),
         ctx,
     )
-    var kv_block_host = kv_block_continuous.host_tensor()
-    random(kv_block_host)
+    var kv_block_host = kv_block.host_tensor()
+    for blk in range(num_blocks):
+        for kv_idx in range(2):
+            for layer in range(num_layers):
+                for pos in range(max_full_context_length):
+                    for h in range(kv_params.num_heads):
+                        for d in range(kv_params.head_size):
+                            kv_block_host[
+                                blk, kv_idx, layer, pos, h, d
+                            ] = kv_values[blk, kv_idx, layer, pos, h, d]
     if target_q_head >= 0:
         var group = num_q_heads // kv_params.num_heads
         var target_kv_head = target_q_head // group
-        for blk in range(num_continuous_blocks):
+        for blk in range(num_blocks):
             for pos in range(max_full_context_length):
                 kv_block_host[
                     blk, 0, layer_idx, pos, target_kv_head, channel_idx
                 ] = Scalar[dtype](k_channel_value)
-    kv_block_continuous.to_device()
+    kv_block.to_device()
 
-    # Lookup table for continuous batching
     var lookup_table = HostDeviceTileTensor[.uint32](
-        row_major(Int64(batch_size)), ctx
+        row_major(Int64(batch_size), Int64(padded_lut_cols(1))), ctx
     )
     var lookup_host = lookup_table.host_tensor()
+    _ = lookup_host.fill(0)
     for i in range(batch_size):
-        lookup_host[i] = UInt32(i)
+        lookup_host[i, 0] = UInt32(i)
     lookup_table.to_device()
 
-    # Build continuous collection
-    comptime Collection = ContinuousBatchingKVCacheCollection[
-        dtype, kv_params, MutAnyOrigin, ImmAnyOrigin, ImmAnyOrigin
+    comptime Collection = PagedKVCacheCollection[
+        dtype,
+        kv_params,
+        page_size,
+        MutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
+        MutAnyOrigin,
     ]
-    var kv_continuous = Collection(
-        kv_block_continuous.device_tensor().as_unsafe_any_origin(),
+    var kv_collection = Collection(
+        kv_block.device_tensor().as_unsafe_any_origin(),
         cache_lens.device_tensor().as_imm().as_unsafe_any_origin(),
         lookup_table.device_tensor().as_imm().as_unsafe_any_origin(),
         UInt32(max_prompt_length),
@@ -190,12 +221,11 @@ def test_decode_kv_cache[
 
     var scale = rsqrt(Float32(kv_params.head_size))
 
-    # Run flash_attention with continuous KV cache
     flash_attention[ragged=True](
         output.device_tensor(),
         q.device_tensor(),
-        kv_continuous.get_key_cache(layer_idx),
-        kv_continuous.get_value_cache(layer_idx),
+        kv_collection.get_key_cache(layer_idx),
+        kv_collection.get_value_cache(layer_idx),
         CausalMask(),
         row_offsets.device_tensor(),
         scale,
@@ -204,8 +234,8 @@ def test_decode_kv_cache[
 
     mha_gpu_naive[ragged=True](
         q.device_tensor(),
-        kv_continuous.get_key_cache(layer_idx),
-        kv_continuous.get_value_cache(layer_idx),
+        kv_collection.get_key_cache(layer_idx),
+        kv_collection.get_value_cache(layer_idx),
         CausalMask(),
         ref_output.device_tensor(),
         row_offsets.device_tensor(),

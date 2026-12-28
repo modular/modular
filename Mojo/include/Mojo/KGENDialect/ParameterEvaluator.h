@@ -166,7 +166,9 @@ public:
   ///
   /// If the attribute is not evaluatable, returns failure(). This does not
   /// indicate an unexpected situation, but rather no further evaluation was
-  /// possible.
+  /// possible. A null result stops the enclosing evaluation; see
+  /// `ContextuallyEvaluatedAttrInterface::evaluateWithContext` for when one
+  /// may be produced and how callers must forward it.
   FailureOr<TypedAttr>
   evaluateExpression(ContextuallyEvaluatedAttrInterface attr);
 
@@ -186,6 +188,14 @@ public:
   ///   to see if concrete info can be used directly.
   virtual FailureOr<ResolvedStructHandle> resolveStructOp(TypedAttr typeValue,
                                                           bool acceptAsync) = 0;
+
+  /// Check whether a field has a default without evaluating its expression.
+  virtual FailureOr<bool> hasStructFieldDefault(ResolvedStructHandle resolved,
+                                                size_t index);
+
+  /// Read a stored field default, resolving its expression first if necessary.
+  virtual FailureOr<TypedAttr>
+  resolveStructFieldDefault(ResolvedStructHandle resolved, size_t index);
 
   /// Resolve the conformance op for a struct and trait in this context.
   /// For now, this conformance op is always parametric (non-concrete).
@@ -212,7 +222,8 @@ public:
 
   /// Handle context-specific attributes that aren't covered by the base class.
   /// Returns failure() if the attribute cannot be evaluated, which is the
-  /// normal case for unsupported attributes.
+  /// normal case for unsupported attributes. Results follow the contract of
+  /// `ContextuallyEvaluatedAttrInterface::evaluateWithContext`.
   virtual FailureOr<TypedAttr>
   evaluateContextSpecific(ContextuallyEvaluatedAttrInterface attr);
 

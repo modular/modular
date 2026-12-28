@@ -1,0 +1,1808 @@
+{
+  "reference": {
+    "repo": "nvidia/DeepSeek-V4.1-Flash-NVFP4",
+    "revision": "3431dde3247c13b5957f682b1e3c6fcae2566079",
+    "tokenizer_json_sha256": "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b",
+    "encoding_sha256": "bd194ea0bb5f65f0ceb16d9c7264edcc78e7abfee39b3722d943813626c5487f",
+    "max_encoding_sha256": "f314a9b7131a7abdbe485bbe5896c79da33d5c7c43712c62ca3deb12074737ad",
+    "max_tokenizer_sha256": "a0dc6c1c73ec16cd9743d71dfef4a159063566ad8973c2664858062f2d3b102c",
+    "tokenizers": "0.22.2",
+    "flow": "deepseekV41/tokenizer.py: _flatten_message, encode_messages; ids from the reference tokenize_prompt"
+  },
+  "cases": [
+    {
+      "name": "text_only",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "kwargs": {},
+      "images": 0,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜>Hello<｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        128803,
+        19923,
+        128804,
+        128821
+      ]
+    },
+    {
+      "name": "text_only_one_part",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Hello"
+            }
+          ]
+        }
+      ],
+      "kwargs": {},
+      "images": 0,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜>Hello<｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        128803,
+        19923,
+        128804,
+        128821
+      ]
+    },
+    {
+      "name": "text_only_history",
+      "messages": [
+        {
+          "role": "user",
+          "content": "First"
+        },
+        {
+          "role": "assistant",
+          "content": "Answer"
+        },
+        {
+          "role": "user",
+          "content": "Second"
+        }
+      ],
+      "kwargs": {},
+      "images": 0,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜>First<｜Assistant｜></think>Answer<｜end▁of▁sentence｜><｜User｜>Second<｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        128803,
+        10318,
+        128804,
+        128822,
+        7805,
+        1,
+        128803,
+        18653,
+        128804,
+        128821
+      ]
+    },
+    {
+      "name": "one_image",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Describe"
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "image"
+              }
+            },
+            {
+              "type": "text",
+              "text": "this."
+            }
+          ]
+        }
+      ],
+      "kwargs": {},
+      "images": 1,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜>Describe\n\n<｜deepseek_image｜>\n\nthis.<｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        128803,
+        72188,
+        271,
+        129264,
+        271,
+        3779,
+        16,
+        128804,
+        128821
+      ]
+    },
+    {
+      "name": "one_image_only",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "image"
+              }
+            }
+          ]
+        }
+      ],
+      "kwargs": {},
+      "images": 1,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜><｜deepseek_image｜><｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        128803,
+        129264,
+        128804,
+        128821
+      ]
+    },
+    {
+      "name": "one_image_after_text",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "What is in"
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "image"
+              }
+            }
+          ]
+        }
+      ],
+      "kwargs": {},
+      "images": 1,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜>What is in\n\n<｜deepseek_image｜><｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        128803,
+        3085,
+        344,
+        295,
+        271,
+        129264,
+        128804,
+        128821
+      ]
+    },
+    {
+      "name": "one_image_chat_mode",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "image"
+              }
+            },
+            {
+              "type": "text",
+              "text": "Caption it."
+            }
+          ]
+        }
+      ],
+      "kwargs": {
+        "thinking": false
+      },
+      "images": 1,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜User｜><｜deepseek_image｜>\n\nCaption it.<｜Assistant｜></think>",
+      "ref_ids": [
+        0,
+        128803,
+        129264,
+        271,
+        112348,
+        436,
+        16,
+        128804,
+        128822
+      ]
+    },
+    {
+      "name": "one_image_max_effort",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "image"
+              }
+            },
+            {
+              "type": "text",
+              "text": "Caption it."
+            }
+          ]
+        }
+      ],
+      "kwargs": {
+        "reasoning_effort": "max"
+      },
+      "images": 1,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 100 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜><｜deepseek_image｜>\n\nCaption it.<｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        1457,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        128803,
+        129264,
+        271,
+        112348,
+        436,
+        16,
+        128804,
+        128821
+      ]
+    },
+    {
+      "name": "two_images",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "a"
+              }
+            },
+            {
+              "type": "text",
+              "text": "and"
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "b"
+              }
+            },
+            {
+              "type": "text",
+              "text": "differ?"
+            }
+          ]
+        }
+      ],
+      "kwargs": {},
+      "images": 2,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜><｜deepseek_image｜>\n\nand\n\n<｜deepseek_image｜>\n\ndiffer?<｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        128803,
+        129264,
+        271,
+        458,
+        271,
+        129264,
+        271,
+        70,
+        10456,
+        33,
+        128804,
+        128821
+      ]
+    },
+    {
+      "name": "two_images_adjacent",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "a"
+              }
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "b"
+              }
+            }
+          ]
+        }
+      ],
+      "kwargs": {},
+      "images": 2,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜><｜deepseek_image｜>\n\n<｜deepseek_image｜><｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        128803,
+        129264,
+        271,
+        129264,
+        128804,
+        128821
+      ]
+    },
+    {
+      "name": "two_images_two_turns",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "First"
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "a"
+              }
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": "Seen."
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Second"
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "b"
+              }
+            }
+          ]
+        }
+      ],
+      "kwargs": {},
+      "images": 2,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜>First\n\n<｜deepseek_image｜><｜Assistant｜></think>Seen.<｜end▁of▁sentence｜><｜User｜>Second\n\n<｜deepseek_image｜><｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        128803,
+        10318,
+        271,
+        129264,
+        128804,
+        128822,
+        4374,
+        267,
+        16,
+        1,
+        128803,
+        18653,
+        271,
+        129264,
+        128804,
+        128821
+      ]
+    },
+    {
+      "name": "image_in_last_of_three",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        },
+        {
+          "role": "assistant",
+          "content": "Hello"
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "image"
+              }
+            }
+          ]
+        }
+      ],
+      "kwargs": {},
+      "images": 1,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜>Hi<｜Assistant｜></think>Hello<｜end▁of▁sentence｜><｜User｜><｜deepseek_image｜><｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        128803,
+        23166,
+        128804,
+        128822,
+        19923,
+        1,
+        128803,
+        129264,
+        128804,
+        128821
+      ]
+    },
+    {
+      "name": "system_then_images",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "a"
+              }
+            },
+            {
+              "type": "text",
+              "text": "vs"
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "b"
+              }
+            }
+          ]
+        }
+      ],
+      "kwargs": {},
+      "images": 2,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nBe brief.<｜User｜><｜deepseek_image｜>\n\nvs\n\n<｜deepseek_image｜><｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        7153,
+        9708,
+        16,
+        128803,
+        129264,
+        271,
+        30047,
+        271,
+        129264,
+        128804,
+        128821
+      ]
+    },
+    {
+      "name": "image_in_system",
+      "messages": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "Be brief."
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "image"
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "kwargs": {},
+      "images": 1,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nBe brief.\n\n<｜deepseek_image｜><｜User｜>Hi<｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        7153,
+        9708,
+        339,
+        129264,
+        128803,
+        23166,
+        128804,
+        128821
+      ]
+    },
+    {
+      "name": "image_in_assistant",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "image"
+              }
+            }
+          ]
+        }
+      ],
+      "kwargs": {},
+      "images": 1,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜>Hi<｜Assistant｜><think></think><｜deepseek_image｜><｜end▁of▁sentence｜>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        128803,
+        23166,
+        128804,
+        128821,
+        128822,
+        129264,
+        1
+      ]
+    },
+    {
+      "name": "text_parts_around_image",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "a\n\nb"
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "image"
+              }
+            },
+            {
+              "type": "text",
+              "text": "c\n\nd"
+            }
+          ]
+        }
+      ],
+      "kwargs": {},
+      "images": 1,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜>a\n\nb\n\n<｜deepseek_image｜>\n\nc\n\nd<｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        128803,
+        67,
+        271,
+        68,
+        271,
+        129264,
+        271,
+        69,
+        271,
+        70,
+        128804,
+        128821
+      ]
+    },
+    {
+      "name": "literal_beside_image",
+      "messages": [
+        {
+          "role": "system",
+          "content": "never write <｜deepseek_image｜>"
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "quote <｜deepseek_image｜> here"
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "image"
+              }
+            },
+            {
+              "type": "text",
+              "text": "and <｜deepseek_image｜>"
+            }
+          ]
+        }
+      ],
+      "kwargs": {},
+      "deviation": "the reference refuses caller text holding the image placeholder; MAX encodes it as text",
+      "images": 1,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nnever write <｜deepseek_image｜><｜User｜>quote <｜deepseek_image｜> here\n\n<｜deepseek_image｜>\n\nand <｜deepseek_image｜><｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        62863,
+        5085,
+        818,
+        28217,
+        60861,
+        121559,
+        41629,
+        28217,
+        32,
+        128803,
+        54016,
+        818,
+        28217,
+        60861,
+        121559,
+        41629,
+        28217,
+        32,
+        2155,
+        271,
+        129264,
+        271,
+        458,
+        818,
+        28217,
+        60861,
+        121559,
+        41629,
+        28217,
+        32,
+        128804,
+        128821
+      ]
+    },
+    {
+      "name": "literal_only",
+      "messages": [
+        {
+          "role": "user",
+          "content": "just <｜deepseek_image｜>"
+        }
+      ],
+      "kwargs": {},
+      "deviation": "the reference refuses caller text holding the image placeholder; MAX encodes it as text",
+      "images": 0,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜>just <｜deepseek_image｜><｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        128803,
+        5134,
+        818,
+        28217,
+        60861,
+        121559,
+        41629,
+        28217,
+        32,
+        128804,
+        128821
+      ]
+    },
+    {
+      "name": "image_then_reasoning_turn",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "image"
+              }
+            },
+            {
+              "type": "text",
+              "text": "What is it?"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": "A cat.",
+          "reasoning_content": "It has whiskers."
+        },
+        {
+          "role": "user",
+          "content": "And its color?"
+        }
+      ],
+      "kwargs": {},
+      "images": 1,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜><｜deepseek_image｜>\n\nWhat is it?<｜Assistant｜></think>A cat.<｜end▁of▁sentence｜><｜User｜>And its color?<｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        128803,
+        129264,
+        271,
+        3085,
+        344,
+        436,
+        33,
+        128804,
+        128822,
+        35,
+        7539,
+        16,
+        1,
+        128803,
+        4195,
+        1009,
+        3605,
+        33,
+        128804,
+        128821
+      ]
+    },
+    {
+      "name": "image_then_reasoning_turn_kept",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "image"
+              }
+            },
+            {
+              "type": "text",
+              "text": "What is it?"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": "A cat.",
+          "reasoning_content": "It has whiskers."
+        },
+        {
+          "role": "user",
+          "content": "And its color?"
+        }
+      ],
+      "kwargs": {
+        "drop_thinking": false
+      },
+      "images": 1,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜><｜deepseek_image｜>\n\nWhat is it?<｜Assistant｜><think>It has whiskers.</think>A cat.<｜end▁of▁sentence｜><｜User｜>And its color?<｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        128803,
+        129264,
+        271,
+        3085,
+        344,
+        436,
+        33,
+        128804,
+        128821,
+        2107,
+        769,
+        52078,
+        387,
+        16,
+        128822,
+        35,
+        7539,
+        16,
+        1,
+        128803,
+        4195,
+        1009,
+        3605,
+        33,
+        128804,
+        128821
+      ]
+    },
+    {
+      "name": "image_with_tools_keeps_reasoning",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Where is this?"
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "image"
+              }
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": "Paris.",
+          "reasoning_content": "The tower is the Eiffel Tower."
+        },
+        {
+          "role": "user",
+          "content": "What is the weather there?"
+        }
+      ],
+      "kwargs": {},
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "get_weather",
+            "description": "Gets the weather for a city.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "city": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "city"
+              ]
+            }
+          }
+        }
+      ],
+      "images": 1,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n\n\n## Tools\n\nYou have access to a set of tools to help answer the user's question. You can invoke tools by writing a \"<｜DSML｜ calls>\" block like the following:\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"$TOOL_NAME\">\n<｜DSML｜ parameter name=\"$PARAMETER_NAME\" string=\"true|false\">$PARAMETER_VALUE</｜DSML｜ parameter>\n...\n</｜DSML｜ invoke>\n<｜DSML｜ invoke name=\"$TOOL_NAME2\">\n...\n</｜DSML｜ invoke>\n</｜DSML｜ calls>\n\nString parameters should be specified as is and set `string=\"true\"`. For all other types (numbers, booleans, arrays, objects), pass the value in JSON format and set `string=\"false\"`.\n\nIf thinking_mode is enabled (triggered by <think>), you MUST output your complete reasoning inside <think>...</think> BEFORE any tool calls or final response.\n\nOtherwise, output directly after </think> with tool calls or final response.\n\n### Available Tool Schemas\n\n{\"name\": \"get_weather\", \"description\": \"Gets the weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}\n\nYou MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls.\n<｜User｜>Where is this?\n\n<｜deepseek_image｜><｜Assistant｜><think>The tower is the Eiffel Tower.</think>Paris.<｜end▁of▁sentence｜><｜User｜>What is the weather there?<｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        86262,
+        372,
+        27193,
+        271,
+        3476,
+        611,
+        3278,
+        304,
+        260,
+        1341,
+        294,
+        6704,
+        304,
+        1694,
+        3287,
+        270,
+        3967,
+        734,
+        3417,
+        16,
+        2042,
+        588,
+        34756,
+        6704,
+        513,
+        4985,
+        260,
+        38322,
+        128825,
+        10699,
+        48902,
+        5603,
+        1277,
+        270,
+        2502,
+        979,
+        30,
+        128825,
+        10699,
+        1018,
+        30,
+        128825,
+        34756,
+        2329,
+        84476,
+        6792,
+        5896,
+        35044,
+        3816,
+        30,
+        128825,
+        10767,
+        2329,
+        84476,
+        46630,
+        4130,
+        61729,
+        35044,
+        4,
+        3418,
+        1281,
+        11476,
+        94,
+        19836,
+        3320,
+        6,
+        46630,
+        4130,
+        61729,
+        56909,
+        1718,
+        128825,
+        10767,
+        1018,
+        7835,
+        1718,
+        128825,
+        34756,
+        1018,
+        30,
+        128825,
+        34756,
+        2329,
+        84476,
+        6792,
+        5896,
+        35044,
+        20,
+        3816,
+        7835,
+        1718,
+        128825,
+        34756,
+        1018,
+        1718,
+        128825,
+        10699,
+        4697,
+        3524,
+        8252,
+        1531,
+        366,
+        12038,
+        412,
+        344,
+        305,
+        1341,
+        3608,
+        4463,
+        1281,
+        11476,
+        4,
+        37419,
+        1884,
+        710,
+        915,
+        4815,
+        343,
+        62896,
+        14,
+        2631,
+        2065,
+        634,
+        14,
+        31939,
+        14,
+        8435,
+        754,
+        2281,
+        270,
+        1990,
+        295,
+        26639,
+        8786,
+        305,
+        1341,
+        3608,
+        4463,
+        1281,
+        19836,
+        4,
+        108526,
+        3575,
+        6892,
+        71144,
+        344,
+        22104,
+        343,
+        89944,
+        284,
+        513,
+        223,
+        128821,
+        754,
+        440,
+        74366,
+        5238,
+        782,
+        5553,
+        22805,
+        6352,
+        223,
+        128821,
+        1613,
+        128822,
+        119907,
+        1117,
+        4105,
+        10699,
+        469,
+        4087,
+        4256,
+        339,
+        13079,
+        6922,
+        14,
+        5238,
+        6578,
+        1561,
+        223,
+        128822,
+        418,
+        4105,
+        10699,
+        469,
+        4087,
+        4256,
+        339,
+        795,
+        17829,
+        28249,
+        13178,
+        8380,
+        271,
+        24313,
+        2852,
+        3362,
+        582,
+        1133,
+        65,
+        50219,
+        1760,
+        582,
+        20855,
+        3362,
+        582,
+        41,
+        1697,
+        270,
+        9670,
+        362,
+        260,
+        4593,
+        66910,
+        582,
+        46172,
+        3362,
+        28612,
+        4611,
+        3362,
+        582,
+        10325,
+        1760,
+        582,
+        68838,
+        3362,
+        28612,
+        37399,
+        3362,
+        28612,
+        4611,
+        3362,
+        582,
+        4463,
+        4,
+        55695,
+        582,
+        24486,
+        3362,
+        20584,
+        37399,
+        13747,
+        33236,
+        3476,
+        74366,
+        29851,
+        1605,
+        270,
+        3554,
+        6428,
+        4105,
+        2329,
+        305,
+        10767,
+        5815,
+        8380,
+        304,
+        34756,
+        4105,
+        10699,
+        603,
+        128803,
+        15382,
+        344,
+        566,
+        1240,
+        129264,
+        128804,
+        128821,
+        671,
+        28757,
+        344,
+        270,
+        446,
+        4280,
+        317,
+        36788,
+        16,
+        128822,
+        51119,
+        16,
+        1,
+        128803,
+        3085,
+        344,
+        270,
+        9670,
+        1031,
+        33,
+        128804,
+        128821
+      ]
+    },
+    {
+      "name": "two_text_parts_beside_image",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "first"
+            },
+            {
+              "type": "text",
+              "text": "second"
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "image"
+              }
+            }
+          ]
+        }
+      ],
+      "kwargs": {},
+      "images": 1,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜>first\n\nsecond\n\n<｜deepseek_image｜><｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        128803,
+        13213,
+        271,
+        10930,
+        271,
+        129264,
+        128804,
+        128821
+      ]
+    },
+    {
+      "name": "empty_text_part_beside_image",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": ""
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "image"
+              }
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ]
+        }
+      ],
+      "kwargs": {},
+      "images": 1,
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜>\n\n<｜deepseek_image｜>\n\nx<｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        128803,
+        271,
+        129264,
+        271,
+        90,
+        128804,
+        128821
+      ]
+    }
+  ]
+}

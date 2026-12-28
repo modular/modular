@@ -286,6 +286,7 @@ def whitespace(
         if prevp.type == token.EQUAL:
             if prevp.parent:
                 if prevp.parent.type in {
+                    syms.access_spec,
                     syms.arglist,
                     syms.argument,
                     syms.parameters,
@@ -441,8 +442,8 @@ def whitespace(
         elif prev.type != token.COMMA:
             return NO
 
-    elif p.type == syms.argument:
-        # single argument
+    elif p.type in {syms.argument, syms.access_spec}:
+        # A named access mode uses the same spacing as a keyword argument.
         if t == token.EQUAL:
             return NO
 

@@ -890,7 +890,9 @@ struct PRegisterBufferRDNA[
             comptime for k in range(Self.mma_shape[2]):
                 var key = k_key_base + k
                 var smem_offset = key * Self.BM + seq
-                mma_reg_tile[m_mma, k] = self.shared_memory_ptr[smem_offset]
+                mma_reg_tile[m_mma, k] = self.shared_memory_ptr.unsafe_offset(
+                    smem_offset
+                )[]
 
         return mma_reg_tile
 
@@ -961,7 +963,9 @@ struct PRegisterBufferRDNA[
                     var global_key = mma_key_base + key_in_mma
 
                     var smem_offset = global_key * Self.BM + global_seq
-                    var fp32_val = reg_ptr[reg_base_offset + elem]
-                    self.shared_memory_ptr[smem_offset] = fp32_val.cast[
-                        Self.dtype
-                    ]()
+                    var fp32_val = reg_ptr.unsafe_offset(
+                        reg_base_offset + elem
+                    )[]
+                    self.shared_memory_ptr.unsafe_offset(
+                        smem_offset
+                    )[] = fp32_val.cast[Self.dtype]()

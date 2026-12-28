@@ -18,7 +18,13 @@ import importlib
 import importlib.util
 import json
 import logging
-from collections.abc import AsyncIterable, AsyncIterator, Callable, Mapping
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterable,
+    AsyncIterator,
+    Callable,
+    Mapping,
+)
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +36,7 @@ from max._artifact.value_types import ARTIFACT_FILE_NAME
 from max.experimental.cascade.core import InvalidRequestError, worker_method
 from max.experimental.cascade.interfaces.gen_ai import (
     ChatMessage,
+    GenAIImageChunk,
     GenAIStreamMetadata,
     GenAITextChunk,
     GenAITool,
@@ -41,6 +48,7 @@ from max.experimental.cascade.workers.tokenizer_worker import (
     TokenizerWorker,
     stream_incremental_text,
 )
+from max.pipelines.lib.tokenizer import run_with_default_executor
 from max.pipelines.sampling import ToolCallPolicy
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
@@ -48,42 +56,35 @@ logger = logging.getLogger(__name__)
 Int32Array = npt.NDArray[np.int32]
 
 
-_FAST_TOKENIZER_MODULE = "max.experimental.cascade.mach.fast_tokenizer_worker"
+_RUST_TOKENIZER_MODULE = "max.experimental.cascade.rust_runtime.tokenizer"
 
 
-def _fast_tokenizer_module() -> Any | None:
-    """The Mach fast tokenizer worker module, or ``None`` if not in the build.
+def _rust_tokenizer_module() -> Any | None:
+    """The Rust tokenizer's worker module, or ``None`` if not in the build.
 
-    The open-source build leaves the Mach package out, so it is imported by
-    name.
+    The cascade Rust runtime ships only in builds that carry Mach, and the
+    open-source build leaves it out, so it is imported by name.
     """
     try:
-        spec = importlib.util.find_spec(_FAST_TOKENIZER_MODULE)
+        spec = importlib.util.find_spec(_RUST_TOKENIZER_MODULE)
     except ModuleNotFoundError:
         spec = None
     if spec is None:
         return None
-    return importlib.import_module(_FAST_TOKENIZER_MODULE)
-
-
-# The tokenizer families whose fast renderer writes the engine's image
-# placeholder once per image block, in message order. The Mach model worker
-# expands each placeholder into its image's run, so only these families take
-# images.
-RENDERS_IMAGES = frozenset({"deepseek-v4.1", "gemma4"})
+    return importlib.import_module(_RUST_TOKENIZER_MODULE)
 
 
 def takes_images(artifact: Path | None) -> bool:
     """Whether the Mach worker serves images for a pipeline *artifact*.
 
-    It needs the artifact's vision component, which lays images out, and a
-    tokenizer family that renders their placeholders.
+    It needs the artifact's vision component, which lays images out. The
+    model's chat template writes each image's placeholder, and the Mach
+    worker refuses a prompt whose placeholders don't match its images.
     """
     if artifact is None:
         return False
     sections = json.loads((artifact / ARTIFACT_FILE_NAME).read_text())
-    tokenizer = sections.get("tokenizer") or {}
-    return "vision" in sections and tokenizer.get("family") in RENDERS_IMAGES
+    return "vision" in sections
 
 
 def _import_tokenizer_worker_class(
@@ -144,12 +145,15 @@ def make_tokenizer_worker(
         tokenizer_impl: The ``TokenizerWorker`` subclass to construct, either
             as the class itself or as a ``"module.path:ClassName"`` import
             path. ``None`` picks as the orchestrator does: in a build that
-            ships the Mach fast tokenizer, a pipeline *artifact* whose
-            ``tokenizer`` section names a tokenizer gets that one, and so
-            does a model name the crate routes to a fast path. Anything else
-            gets :class:`MAXTokenizer` (HuggingFace ``transformers``). A
-            ``--chat-template`` in *hf* keeps the Hugging Face tokenizer,
-            since only it applies a replacement template.
+            ships the cascade Rust runtime, a pipeline *artifact* whose
+            ``tokenizer`` section names a family gets the Rust tokenizer, and
+            so does one that names none for a model name the crate routes to
+            a fast path, and so does a checkpoint whose Universal tokenizer
+            matches Hugging Face's. Anything else, a model served without an
+            artifact among them, gets :class:`MAXTokenizer` (HuggingFace
+            ``transformers``). A ``--chat-template`` in *hf* keeps the
+            Hugging Face tokenizer, since only it applies a replacement
+            template.
         tool_call_policy: The policy the tokenizer uses to resolve each
             tool's effective ``strict`` flag.
         artifact: The pipeline artifact the Mach model worker boots, if any.
@@ -161,16 +165,16 @@ def make_tokenizer_worker(
             ``TokenizerWorker`` subclass.
     """
     if tokenizer_impl is None:
-        fast = _fast_tokenizer_module()
+        rust = _rust_tokenizer_module()
         custom_template = hf is not None and hf.chat_template is not None
         if (
             not custom_template
-            and fast is not None
-            and fast.serves(model_path, artifact)
+            and rust is not None
+            and rust.serves(model_path, artifact)
         ):
             return cast(
                 TokenizerWorker,
-                fast.FastTokenizer(model_path, tool_call_policy, artifact, hf),
+                rust.RustTokenizer(model_path, tool_call_policy, artifact),
             )
         logger.info("Using the HuggingFace tokenizer for %s", model_path)
         return MAXTokenizer(model_path, tool_call_policy, hf)
@@ -204,25 +208,45 @@ def make_tokenizer_worker(
     return build(model_path)
 
 
+# A chat template reads only where an image block is; the bytes go to the
+# model worker.
+# Client text that spells a placeholder stays text for some templates
+# (DeepSeek-V4.1) and adds one for others (Gemma 4), which the Mach worker
+# refuses as a count mismatch.
+_IMAGE_BLOCK = {"type": "image", "source": "request"}
+
+
 def flatten_message(message: ChatMessage) -> dict[str, Any]:
     """Render a message as the dict a chat template wants.
 
-    Text parts become ``content``. A replayed assistant turn's tool calls
-    become ``tool_calls`` and a tool turn's ``tool_call_id`` is carried, so a
-    multi-turn tool history reaches the template exactly as it does on the
-    standard server. Other content parts are refused: HuggingFace chat
-    templates take multimodal content in a per-model layout, so a pipeline
-    that accepts images has to build the template input itself rather than go
-    through here.
+    Text parts become ``content``. A message with images keeps its text and
+    images as ``{"type": ...}`` blocks, in order, which chat templates render
+    as each image's placeholder; the bytes go to the model worker, which
+    refuses a prompt whose placeholders don't match its images. A replayed
+    assistant turn's tool calls become ``tool_calls`` and a tool turn's
+    ``tool_call_id`` is carried, so a multi-turn tool history reaches the
+    template exactly as it does on the standard server.
 
     Raises:
-        InvalidRequestError: If the message carries a non-text content part.
+        InvalidRequestError: If the message carries another kind of content
+            part, or a tool message carries an image.
     """
+    has_images = any(
+        isinstance(part, GenAIImageChunk) for part in message.content
+    )
+    if has_images and message.role == "tool":
+        # Renderers move tool results into the order of the assistant's
+        # calls, which would pair their images with the wrong placeholders.
+        raise InvalidRequestError("Images are not accepted in tool messages.")
     text_parts: list[str] = []
+    blocks: list[dict[str, Any]] = []
     tool_calls: list[dict[str, Any]] = []
     for part in message.content:
         if isinstance(part, GenAITextChunk):
             text_parts.append(part.text)
+            blocks.append({"type": "text", "text": part.text})
+        elif isinstance(part, GenAIImageChunk):
+            blocks.append(dict(_IMAGE_BLOCK))
         elif isinstance(part, GenAIToolCall):
             # Chat templates iterate the arguments as a mapping, as the
             # standard server hands them over; a JSON string renders with
@@ -251,7 +275,7 @@ def flatten_message(message: ChatMessage) -> dict[str, Any]:
 
     flattened: dict[str, Any] = {
         "role": message.role,
-        "content": "".join(text_parts),
+        "content": blocks if has_images else "".join(text_parts),
     }
     if tool_calls:
         flattened["tool_calls"] = tool_calls
@@ -344,7 +368,7 @@ class MAXTokenizer(TokenizerWorker):
         self._tokenizer: PreTrainedTokenizerBase | None = None
 
     @asynccontextmanager
-    async def open(self) -> AsyncIterator[MAXTokenizer]:
+    async def open(self) -> AsyncGenerator[MAXTokenizer]:
         """Load the HuggingFace tokenizer for the worker's lifetime."""
         self._tokenizer = AutoTokenizer.from_pretrained(
             self.model_path,
@@ -388,7 +412,9 @@ class MAXTokenizer(TokenizerWorker):
         *chat_template_kwargs* reach the template as variables, as the
         standard server passes them.
         """
-        return self._apply_chat_template(messages, None, chat_template_kwargs)
+        return await run_with_default_executor(
+            self._apply_chat_template, messages, None, chat_template_kwargs
+        )
 
     @worker_method()
     async def max_length(self) -> int | None:
@@ -412,7 +438,9 @@ class MAXTokenizer(TokenizerWorker):
         conversation.
         """
         assert self._tokenizer is not None, "MAXTokenizer must be deployed"
-        token_ids = self._tokenizer.encode(prompt, add_special_tokens=True)
+        token_ids = await run_with_default_executor(
+            self._tokenizer.encode, prompt, add_special_tokens=True
+        )
         return np.asarray(token_ids, dtype=np.int32)
 
     @worker_method()
@@ -428,7 +456,8 @@ class MAXTokenizer(TokenizerWorker):
         changes the prompt -- and the model's answer -- for any tool request.
         The standard server passes ``tools`` to the template; so does this.
         """
-        return self._apply_chat_template(
+        return await run_with_default_executor(
+            self._apply_chat_template,
             messages,
             template_tools(tools, self._tool_call_policy),
             chat_template_kwargs,

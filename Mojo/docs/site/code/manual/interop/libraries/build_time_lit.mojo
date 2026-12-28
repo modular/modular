@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Tests "Call build-time libraries" in interop/libraries.mdx: link libcustom
+# Tests "Call a library linked at build time" in interop/libraries.mdx: link libcustom
 # with the page's -Xlinker options, then run the program from another
 # directory, so only the rpath (@loader_path or $ORIGIN) can find the library.
 #

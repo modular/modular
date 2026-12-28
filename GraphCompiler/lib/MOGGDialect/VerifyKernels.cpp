@@ -358,41 +358,6 @@ declVerifyStableTensorArguments(KernelDeclOp decl,
                       KernelFunctionKind::ExecuteConfiguration);
 }
 
-/// `execute` and `build_graph` take tensor trait arguments;
-/// `ManagedTensorSlice` and its variadic forms are no longer accepted. Shape
-/// functions reject them at import, and `declVerifyDeclarative` covers
-/// `execute_device`.
-LogicalResult declVerifyTakesTraitArguments(KernelDeclOp decl,
-                                            const KernelDeclAdaptor &adaptor) {
-  bool ok = true;
-  for (KernelFunctionKind kind :
-       {KernelFunctionKind::Execute, KernelFunctionKind::BuildGraph}) {
-    // Without a written `execute`, `executeFunction` is a declarative kernel's
-    // `execute_device` or an elementwise kernel's synthesized entry point.
-    if (kind == KernelFunctionKind::Execute && !decl.getExecute())
-      continue;
-    const KernelDeclFunctionAdaptor *function = adaptor.getFunction(kind);
-    if (!function)
-      continue;
-    auto sig = function->attr.getSignature();
-    for (size_t i = 0, n = sig.getNumArguments(); i < n; ++i) {
-      KGEN::LIT::StructType legacyType =
-          getLegacyTensorArgType(sig.getArgument(i));
-      if (!legacyType)
-        continue;
-      mlir::emitError(decl.getMojoArgLocation(kind, i))
-          << stringifyKernelFunctionKind(kind)
-          << " functions take tensor trait arguments; argument at position "
-          << i << " is a '"
-          << legacyType.getSymbol().getLeafReference().getValue()
-          << "'; use a trait bound such as 'Some[Input & Tensor]', or "
-             "'TensorTuple' for variadic operands";
-      ok = false;
-    }
-  }
-  return success(ok);
-}
-
 LogicalResult declVerifyBuildGraphHasBuilder(KernelDeclOp decl,
                                              const KernelDeclAdaptor &adaptor) {
   if (!adaptor.buildGraphFunction.has_value())
@@ -1027,22 +992,11 @@ LogicalResult declVerifyElementwiseFunction(KernelDeclOp decl,
       !elemwiseFn.outputResult->isScalarType())
     return decl->emitError() << "Elementwise kernels must return an SIMD value";
 
-  size_t operandsCount = 0;
-  for (size_t i = 0, inputsCount = elemwiseFn.inputArguments.size();
-       i < inputsCount; ++i) {
-    // The last argument might be the `Coord` index. Skip it -- it is an
-    // elementwise-only concept.
-    if (i + 1 == inputsCount && elemwiseFn.takesIndex())
-      continue;
-    ++operandsCount;
-    const KernelDeclOperandAdaptor &arg = elemwiseFn.inputArguments[i];
-    // A trailing `IndexList` is the index's old type: name the fix rather
-    // than report a non-SIMD operand.
-    if (i + 1 == inputsCount && arg.isUnsupportedStructNamed(
-                                    kMojoInternalDpsIndexListTypeQualifiedName))
-      return decl->emitError()
-             << "Elementwise kernels take the element's index as a trailing "
-                "`Coord`, not an `IndexList`";
+  if (elemwiseFn.inputArguments.empty())
+    return decl->emitError()
+           << "Elementwise kernels must have at least one operand";
+
+  for (const KernelDeclOperandAdaptor &arg : elemwiseFn.inputArguments) {
     if (!arg.isScalarType())
       return decl->emitError() << "Elementwise kernels must have SIMD operands";
     // Fused consumers of a load share its value, so an operand must not be
@@ -1057,10 +1011,6 @@ LogicalResult declVerifyElementwiseFunction(KernelDeclOp decl,
              << position << " uses '"
              << KGEN::stringifyArgConvention(convention) << "')";
   }
-
-  if (!operandsCount)
-    return decl->emitError()
-           << "Elementwise kernels must have at least one operand";
 
   return success();
 }
@@ -1388,10 +1338,6 @@ struct VerifyKernelsPass : public impl::VerifyKernelsBase<VerifyKernelsPass> {
           continue;
         continue;
       }
-
-      if (setFlagIfFailed(failed, declVerifyTakesTraitArguments, decl, adaptor)
-              .failed())
-        continue;
 
       if (setFlagIfFailed(failed, declVerifyShapeFunctionReturnsShape, decl,
                           shapeFnAdaptor)

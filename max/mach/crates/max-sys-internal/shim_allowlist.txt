@@ -1,0 +1,41 @@
+# The m_ext_* functions shim.h may declare. This list only shrinks:
+# bazel/lint/lint_mach_shim_allowlist.py fails on a function not listed
+# here, and on a listed one shim.h no longer declares. New driver work goes
+# in the driver C API; see the device-context-boundary skill.
+m_ext_async_exec_free
+m_ext_await_async_results
+m_ext_device_alloc_tensor
+m_ext_device_stream_handle
+m_ext_execute_chained_async_keep
+m_ext_execute_model_async
+m_ext_free_raw_input_array
+m_ext_last_launch_error
+m_ext_map_init_input_slots
+m_ext_map_populate_capture_outputs
+m_ext_map_to_raw_input_array
+m_ext_map_wire_scalar_borrowed
+m_ext_map_wire_slot
+m_ext_model_device_refs
+m_ext_model_spec_input_info
+m_ext_model_tensor_decls
+m_ext_pp_nccl_abort
+m_ext_pp_nccl_completion_free
+m_ext_pp_nccl_create_for_device
+m_ext_pp_nccl_destroy
+m_ext_pp_nccl_last_error
+m_ext_pp_nccl_poll
+m_ext_pp_nccl_recv_bf16
+m_ext_pp_nccl_send_bf16
+m_ext_pp_nccl_unique_id
+m_ext_profiling_begin_user_range
+m_ext_profiling_disable
+m_ext_profiling_enable
+m_ext_profiling_end_user_range
+m_ext_profiling_ensure_recording
+m_ext_profiling_init_backend
+m_ext_profiling_is_enabled
+m_ext_profiling_is_recording
+m_ext_profiling_step
+m_ext_tensor_copy_from_host_range_side_stream
+m_ext_tensor_create_view
+m_ext_tensor_create_view_at

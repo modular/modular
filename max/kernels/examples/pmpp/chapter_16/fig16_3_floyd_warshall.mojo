@@ -40,11 +40,13 @@ def floyd_warshall_cpu(dist: MutPointer[Float32, _], V: Int):
             var idx_ik = i * V + k
             var idx_kj = k * V + j
 
-            var current_dist = dist[idx_ij]
-            var new_dist = dist[idx_ik] + dist[idx_kj]
+            var current_dist = dist.unsafe_offset(idx_ij)[]
+            var new_dist = (
+                dist.unsafe_offset(idx_ik)[] + dist.unsafe_offset(idx_kj)[]
+            )
 
             if current_dist > new_dist:
-                dist[idx_ij] = new_dist
+                dist.unsafe_offset(idx_ij)[] = new_dist
 
 
 def initialize_dist(dist: MutPointer[Float32, _], V: Int):
@@ -55,7 +57,7 @@ def initialize_dist(dist: MutPointer[Float32, _], V: Int):
         V: Number of vertices.
     """
     for i in range(V * V):
-        dist[i] = INF
+        dist.unsafe_offset(i)[] = INF
 
 
 def verify_results(
@@ -75,15 +77,15 @@ def verify_results(
     """
     var errors = 0
     for i in range(V * V):
-        if result[i] != expected[i]:
+        if result.unsafe_offset(i)[] != expected.unsafe_offset(i)[]:
             if errors < 10:
                 print(
                     "Mismatch at index",
                     i,
                     ": got",
-                    result[i],
+                    result.unsafe_offset(i)[],
                     "expected",
-                    expected[i],
+                    expected.unsafe_offset(i)[],
                 )
             errors += 1
 

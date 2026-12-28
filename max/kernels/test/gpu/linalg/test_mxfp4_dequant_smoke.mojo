@@ -53,17 +53,21 @@ def _cpu_dequant_mxfp4[
     for row in range(num_rows):
         for col in range(num_cols):
             var packed_col = col // 2
-            var packed_byte = input_data[row * packed_cols + packed_col]
+            var packed_byte = input_data.unsafe_offset(
+                row * packed_cols + packed_col
+            )[]
             var nibble_shift = UInt8((col % 2) * 4)
             var fp4_bits = Int((packed_byte >> nibble_shift) & UInt8(0x0F))
             var fp32_val = E2M1_TO_FLOAT32[fp4_bits]
 
             var scale_col = col // 32
-            var scale_byte = scales_data[row * scale_cols + scale_col]
+            var scale_byte = scales_data.unsafe_offset(
+                row * scale_cols + scale_col
+            )[]
             var scale_f32 = _e8m0_to_float32(scale_byte)
 
             var result = (fp32_val * scale_f32).cast[out_dtype]()
-            expected[row * num_cols + col] = result
+            expected.unsafe_offset(row * num_cols + col)[] = result
 
 
 def test_mxfp4_dequant[

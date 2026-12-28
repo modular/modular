@@ -69,11 +69,9 @@ def _fill_page(
         for r in range(PAGE):
             var position = logical_page * PAGE + r
             for k in range(ROW_BYTES):
-                dst[
-                    unsafe_offset=page * page_bytes
-                    + (layer * PAGE + r) * ROW_BYTES
-                    + k
-                ] = _byte(request, position, layer, k)
+                dst.unsafe_offset(
+                    page * page_bytes + (layer * PAGE + r) * ROW_BYTES + k
+                )[] = _byte(request, position, layer, k)
 
 
 struct Model(Copyable, Movable):

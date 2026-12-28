@@ -114,7 +114,8 @@ from ..profiler import (
     MatmulProfileWarp,
     MatmulWarpSpecializationWorkSpaceManager,
 )
-from .pipeline import ProducerConsumerPipeline, MbarPtr
+from structured_kernels.pipeline import ProducerConsumerPipeline
+from structured_kernels.pipeline_backend import MbarPtr
 from linalg.fp4_utils import (
     MXFP8_SF_DTYPE,
     NVFP4_SF_DTYPE,
@@ -464,7 +465,7 @@ def load_AB_SFA[
 
     if elect_one_sync():
         if elect_one_cta:
-            tma_mbar[0].expect_bytes(Int32(expected_bytes))
+            tma_mbar[].expect_bytes(Int32(expected_bytes))
 
         for jj in range(k_group_size):
             var j = UInt32(jj)
@@ -488,7 +489,7 @@ def load_AB_SFA[
 
             a_tma_op.async_multicast_load_3d[cta_group](
                 a_smem_slice,
-                tma_mbar[0],
+                tma_mbar[],
                 (
                     Int(iter_idx + j) * BK,
                     a_gmem_slice_coord,
@@ -499,7 +500,7 @@ def load_AB_SFA[
 
             b_tma_op.async_multicast_load_3d[cta_group](
                 b_smem_slice,
-                tma_mbar[0],
+                tma_mbar[],
                 (
                     Int(iter_idx + j) * BK,
                     b_gmem_slice_coord,
@@ -512,7 +513,7 @@ def load_AB_SFA[
             var sfa_smem_u16 = sfa_smem_tile.bitcast[sfa_tma_dtype]()
             sfa_tma_op.async_copy_4d[cta_group](
                 sfa_smem_u16,
-                tma_mbar[0],
+                tma_mbar[],
                 (
                     0,
                     Int(iter_idx + j) * num_sf_k_tiles,
@@ -678,7 +679,7 @@ def _prefetch_weight_tiles_sbn[
 
     if elect_one_sync():
         if elect_one_cta:
-            tma_mbar[0].expect_bytes(Int32(expected_bytes))
+            tma_mbar[].expect_bytes(Int32(expected_bytes))
 
         for jj in range(k_group_size):
             var j = UInt32(jj)
@@ -694,7 +695,7 @@ def _prefetch_weight_tiles_sbn[
                 )
                 b_tma_op.async_multicast_load_3d[cta_group](
                     b_smem_slice,
-                    tma_mbar[0],
+                    tma_mbar[],
                     (
                         Int(iter_idx + j) * BK,
                         b_gmem_slice_coord,
@@ -712,7 +713,7 @@ def _prefetch_weight_tiles_sbn[
                 )
                 a_tma_op.async_multicast_load_3d[cta_group](
                     a_smem_slice,
-                    tma_mbar[0],
+                    tma_mbar[],
                     (
                         Int(iter_idx + j) * BK,
                         a_gmem_slice_coord,
@@ -724,7 +725,7 @@ def _prefetch_weight_tiles_sbn[
                 var sfa_smem_u16 = sfa_smem_tile.bitcast[sfa_tma_dtype]()
                 sfa_tma_op.async_copy_4d[cta_group](
                     sfa_smem_u16,
-                    tma_mbar[0],
+                    tma_mbar[],
                     (
                         0,
                         Int(iter_idx + j) * num_sf_k_tiles,
@@ -820,7 +821,7 @@ def _complete_activation_tiles_sbn[
                 )
                 a_tma_op.async_multicast_load_3d[cta_group](
                     a_smem_slice,
-                    tma_mbar[0],
+                    tma_mbar[],
                     (
                         Int(iter_idx + j) * BK,
                         a_gmem_slice_coord,
@@ -832,7 +833,7 @@ def _complete_activation_tiles_sbn[
                 var sfa_smem_u16 = sfa_smem_tile.bitcast[sfa_tma_dtype]()
                 sfa_tma_op.async_copy_4d[cta_group](
                     sfa_smem_u16,
-                    tma_mbar[0],
+                    tma_mbar[],
                     (
                         0,
                         Int(iter_idx + j) * num_sf_k_tiles,
@@ -850,7 +851,7 @@ def _complete_activation_tiles_sbn[
                 )
                 b_tma_op.async_multicast_load_3d[cta_group](
                     b_smem_slice,
-                    tma_mbar[0],
+                    tma_mbar[],
                     (
                         Int(iter_idx + j) * BK,
                         b_gmem_slice_coord,
@@ -1018,7 +1019,9 @@ def consumer_main_loop[
     comptime if cta_group == 1:
         sfb_pipeline.wait_producer()
     else:
-        sfb_ready_mbars[sfb_ready_state.index()].wait(sfb_ready_state.phase())
+        sfb_ready_mbars.unsafe_offset(sfb_ready_state.index())[].wait(
+            sfb_ready_state.phase()
+        )
 
     if elect_one_sync():
         for jj in range(k_group_size):
@@ -1115,7 +1118,7 @@ def _sfb_cpasync_produce_tile[
     for i in range(num_iters // UInt32(k_group_size)):
         # Wait for MMA to release SMEM (via tcgen05.commit on
         # load_mma_pipeline's empty barrier).
-        load_mma_pipeline.consumer_mbar(smem_release_state.index())[0].wait(
+        load_mma_pipeline.consumer_mbar(smem_release_state.index())[].wait(
             smem_release_state.phase()
         )
         smem_release_state.step()
@@ -1184,8 +1187,8 @@ def _sfb_cpasync_produce_tile[
         comptime for p in range(num_passes):
             var pos = p * WARP_SIZE + lane_id()
             if pos < MMA_N:
-                async_copy_arrive(sfb_mbar[0].unsafe_ptr())
-                _ = sfb_mbar[0].arrive()
+                async_copy_arrive(sfb_mbar[].unsafe_ptr())
+                _ = sfb_mbar[].arrive()
 
         sfb_pipeline.producer_step()
 
@@ -1271,7 +1274,7 @@ def _sfb_cpasync_produce_tile_warpwide[
     for i in range(num_iters // UInt32(k_group_size)):
         # Wait for MMA to release SMEM (via tcgen05.commit on
         # load_mma_pipeline's empty barrier).
-        load_mma_pipeline.consumer_mbar(smem_release_state.index())[0].wait(
+        load_mma_pipeline.consumer_mbar(smem_release_state.index())[].wait(
             smem_release_state.phase()
         )
         smem_release_state.step()
@@ -1325,8 +1328,8 @@ def _sfb_cpasync_produce_tile_warpwide[
                     )
 
         if active:
-            async_copy_arrive(sfb_mbar[0].unsafe_ptr())
-            _ = sfb_mbar[0].arrive()
+            async_copy_arrive(sfb_mbar[].unsafe_ptr())
+            _ = sfb_mbar[].arrive()
 
         sfb_pipeline.producer_step()
 
@@ -1396,7 +1399,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
     sfa_tma_op: TMATensorTile[sfa_tma_dtype, sfa_tile_shape, sfa_desc_shape],
     cluster_dim: StaticTuple[Int32, 3],
     mnk: StaticTuple[UInt32, 3],
-    workspace: Span[UInt64, MutUntrackedOrigin],
+    workspace: Span[UInt64, MutUnsafeUntrackedOrigin],
     alpha: Float32,
     sfb_global_ptr: ImmPointer[Scalar[sfb_dtype], ImmAnyOrigin],
     sfb_batch_stride: Int32,
@@ -1654,7 +1657,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
 
     var ptr_tmem_addr: MutPointer[
         UInt32, origin_of(tmem_addr_storage), address_space=.shared
-    ] = tmem_addr_storage.unsafe_ptr()
+    ] = tmem_addr_storage.ptr()
 
     var clc_response = clc_response_storage.unsafe_ptr()
     var clc_full_mbar: MutPointer[
@@ -1668,7 +1671,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
         address_space=.shared,
     ] = clc_mbars_empty_storage.unsafe_ptr()
 
-    var tmem_dealloc_mbar = tmem_dealloc_mbar_storage.unsafe_ptr()
+    var tmem_dealloc_mbar = tmem_dealloc_mbar_storage.ptr()
     var sfb_ready_mbars: MutPointer[
         SharedMemBarrier,
         origin_of(sfb_ready_mbars_storage),
@@ -1724,13 +1727,15 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
         # MMA warp waits here before tcgen05_cp[cta_group=2].
         comptime if config.cta_group == 2:
             comptime for i in range(SmemType.num_group_pipeline_stages):
-                sfb_ready_mbars[i].init(Int32(config.cta_group))
+                sfb_ready_mbars.unsafe_offset(i)[].init(Int32(config.cta_group))
 
         tmem_dealloc_mbar[].init(Int32(EPILOGUE_THREADS * config.cta_group))
 
         comptime for i in range(config.num_clc_pipeline_stages):
-            clc_full_mbar[i].init(Int32(clc_producer_arv_count))
-            clc_empty_mbar[i].init(Int32(clc_consumer_arv_count))
+            clc_full_mbar.unsafe_offset(i)[].init(Int32(clc_producer_arv_count))
+            clc_empty_mbar.unsafe_offset(i)[].init(
+                Int32(clc_consumer_arv_count)
+            )
 
     fence_mbarrier_init()
 
@@ -1921,7 +1926,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
                         )
                         _ = load_clc_pipeline.producer_mbar(
                             load_clc_producer_state
-                        )[0].arrive()
+                        )[].arrive()
                         load_clc_pipeline.producer_step()
 
                 # DO TMA LOAD: first tile starts after prefetched K-groups
@@ -2074,9 +2079,9 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
             comptime for i in range(
                 config.num_pipeline_stages // config.k_group_size
             ):
-                load_mma_pipeline.consumer_mbar(smem_release_state.index())[
-                    0
-                ].wait(smem_release_state.phase())
+                load_mma_pipeline.consumer_mbar(
+                    smem_release_state.index()
+                )[].wait(smem_release_state.phase())
                 smem_release_state.step()
                 sfb_pipeline.producer_step()
 
@@ -2137,7 +2142,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
                     )
                     _ = load_clc_pipeline.consumer_mbar(
                         load_clc_consumer_stage
-                    )[0].arrive()
+                    )[].arrive()
                     load_clc_pipeline.consumer_step()
 
                     # advance to next work
@@ -2155,9 +2160,9 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
 
             # make sure all pipes are empty before kernel exit
             comptime for i in range(config.num_clc_pipeline_stages):
-                clc_empty_mbar[clc_pipe_producer_state.index()].wait(
-                    clc_pipe_producer_state.phase()
-                )
+                clc_empty_mbar.unsafe_offset(
+                    clc_pipe_producer_state.index()
+                )[].wait(clc_pipe_producer_state.phase())
                 clc_pipe_producer_state.step()
 
     if WarpRole.is_mma():
@@ -2167,7 +2172,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
             # non blocking, arrives and proceeds
             named_barrier_arrive[Int32(MMA_THREADS + EPILOGUE_THREADS)](1)
 
-            var tmem_addr = ptr_tmem_addr[0]
+            var tmem_addr = ptr_tmem_addr[]
             var sfa_tmem = tmem_addr + UInt32(
                 config.num_accum_pipeline_stages * MMA_N
             )
@@ -2284,7 +2289,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
         ):
             wait_on_dependent_grids()
         named_barrier[Int32(MMA_THREADS + EPILOGUE_THREADS)](1)
-        var tmem_addr = ptr_tmem_addr[0]
+        var tmem_addr = ptr_tmem_addr[]
         var tile_writer = TileWriterType(Pointer(to=c_tma_op))
 
         var tile_idx = 0
@@ -2588,7 +2593,7 @@ def _create_tma_and_launch[
     var mnk = StaticTuple[UInt32, 3](UInt32(M), UInt32(N), UInt32(K))
 
     # Profiling workspace
-    var workspace: Span[UInt64, MutUntrackedOrigin]
+    var workspace: Span[UInt64, MutUnsafeUntrackedOrigin]
 
     comptime if enable_profiling:
         workspace = MatmulWarpSpecializationWorkSpaceManager[

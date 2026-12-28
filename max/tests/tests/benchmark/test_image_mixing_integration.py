@@ -21,7 +21,6 @@ images to outgoing requests, and --dry-run workload stats reporting them.
 from __future__ import annotations
 
 import asyncio
-from typing import Any
 
 import pytest
 from max.benchmark.benchmark_shared.config import SamplingConfig
@@ -56,8 +55,8 @@ from pytest_mock import MockerFixture
 from tests.benchmark.benchmark_fakes import (
     CapturingDriver,
     FakeTokenizer,
-    StreamBody,
     fake_loader,
+    mock_chat_turns,
     sent_json,
 )
 
@@ -142,7 +141,6 @@ async def test_serialized_payload_carries_the_image(
     drops images during serialization, which is the failure this whole
     feature is exposed to.
     """
-    mocker.patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"})
     image: OpenAIImage = {
         "type": "image_url",
         "image_url": {"url": "data:image/jpeg;base64,AAA"},
@@ -164,23 +162,7 @@ async def test_serialized_payload_carries_the_image(
         wire_history=wire,
     )
 
-    client = mocker.MagicMock()
-
-    def post(**_: Any) -> Any:
-        response = mocker.AsyncMock()
-        response.status = 200
-        response.content = StreamBody(
-            [
-                b'data: {"choices": [{"delta": {"content": "ok"}}]}\n\n',
-                b"data: [DONE]\n\n",
-            ]
-        )
-        post_ctx = mocker.AsyncMock()
-        post_ctx.__aenter__ = mocker.AsyncMock(return_value=response)
-        post_ctx.__aexit__ = mocker.AsyncMock(return_value=None)
-        return post_ctx
-
-    client.post = mocker.Mock(side_effect=post)
+    client = mock_chat_turns(mocker)
 
     await OpenAIChatCompletionsRequestDriver(session=client).request(
         request_input

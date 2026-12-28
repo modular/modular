@@ -130,11 +130,11 @@ def mac_loop[
     if (end_iter % iters_per_tile) == 0:
         sema.wait(0)
         if global_r < M and global_c < N:
-            C[c_offset] = accum
+            C.unsafe_offset(c_offset)[] = accum
     else:
         sema.wait(end_iter)
         if global_r < M and global_c < N:
-            C[c_offset] += accum
+            C.unsafe_offset(c_offset)[] += accum
     sema.release(Int32(start_iter))
 
 
@@ -296,7 +296,7 @@ def full_tiles_kernel[
                 accum += a_val.cast[c_type]() * b_val.cast[c_type]()
 
     if global_r < M and global_c < N:
-        C[global_r * stride_cm + global_c * stride_cn] = accum
+        C.unsafe_offset(global_r * stride_cm + global_c * stride_cn)[] = accum
 
 
 # (1) Stream-K wave:  multiple blocks subdivide K across some subset of tiles

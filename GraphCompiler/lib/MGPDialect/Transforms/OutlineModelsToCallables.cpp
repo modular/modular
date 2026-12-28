@@ -172,8 +172,7 @@ class OutlineModelsToCallablesPass
         Block *execBlock = model.getExecuteBlock();
         Block *initBlock = model.getInitBlock();
 
-        auto mojoStringType = MGP::OpaqueType::get(
-            builder.getContext(), builder.getStringAttr("mojo_string"), {});
+        auto mojoStringType = MGP::StringType::get(builder.getContext());
 
         // Exec: between the implicit and explicit args. Init: at the end.
         Value execPrefix = execBlock->insertArgument(
@@ -326,9 +325,7 @@ class OutlineModelsToCallablesPass
         GraphContext::SealedGraphContext target = ctx->sealedContext.value();
 
         // The prefix also travels through the bundle to exec.
-        auto mojoStringType =
-            MGP::OpaqueType::get(initBuilder.getContext(),
-                                 initBuilder.getStringAttr("mojo_string"), {});
+        auto mojoStringType = MGP::StringType::get(initBuilder.getContext());
 
         Value prefixValue = StringCreateOp::create(initBuilder, call->getLoc(),
                                                    mojoStringType, prefix)

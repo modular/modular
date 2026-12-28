@@ -236,7 +236,7 @@ def test_pack_k_byte_index(ctx: DeviceContext) raises:
 def main() raises:
     var ctx = DeviceContext()
     comptime assert (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
     ), "pack_K MFMA test requires MI355X"
 
     print("== test_block_scaled_mma_amd_pack_k")

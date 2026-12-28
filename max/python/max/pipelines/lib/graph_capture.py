@@ -39,6 +39,7 @@ from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import replace
 from functools import cached_property
+from itertools import islice
 from typing import Any
 
 import numpy as np
@@ -52,11 +53,17 @@ from max.nn.kv_cache import (
     recurrent_leaves,
 )
 from max.nn.kv_cache.utils import AttnKeyInterface, MultiAttnKey
+from max.nn.outputs import LogitRows
 from max.profiler import traced
 from max.tensor.compilation import CompiledCallable
 from tqdm import tqdm
 
-from .interfaces import ModelInputs, ModelOutputs, UnifiedEagleOutputs
+from .interfaces import (
+    ModelInputs,
+    ModelOutputs,
+    UnifiedEagleOutputs,
+    next_token_logits_for,
+)
 
 logger = logging.getLogger("max.pipelines")
 
@@ -166,46 +173,55 @@ def _release_graph_capture_outputs_to_borrowed(
     The returned buffers continue to point at the same storage, but later
     captures or replays may overwrite that memory.
     """
-    buffer_field_names: list[str] = []
-    buffers: list[Buffer] = []
-    for field_name in (
-        "logits",
-        "next_token_logits",
-        "logit_offsets",
-        "hidden_states",
-        "num_accepted_draft_tokens",
-        "next_tokens",
-        "next_draft_tokens",
-        "next_draft_probs_full",
-    ):
-        value = getattr(outputs, field_name, None)
-        if isinstance(value, Buffer):
-            buffer_field_names.append(field_name)
-            buffers.append(value)
+    scalar_fields = [
+        name
+        for name in (
+            "logits",
+            "next_token_logits",
+            "num_accepted_draft_tokens",
+            "next_tokens",
+            "next_draft_tokens",
+            "next_draft_probs_full",
+        )
+        if isinstance(getattr(outputs, name, None), Buffer)
+    ]
+    scalars = [getattr(outputs, name) for name in scalar_fields]
+    taps = tuple(outputs.hidden_states)
 
     replicas = (
         outputs.next_draft_probs_replicas or []
         if isinstance(outputs, UnifiedEagleOutputs)
         else []
     )
-    if not buffers and not replicas:
+    if not scalars and not taps and not replicas:
         return outputs
 
-    released_buffers = _release_buffers_to_borrowed([*buffers, *replicas])
+    released = iter(_release_buffers_to_borrowed([*scalars, *taps, *replicas]))
+    borrowed = {name: next(released) for name in scalar_fields}
+    hidden_states = tuple(islice(released, len(taps)))
     outputs = replace(
         outputs,
-        **dict(
-            zip(
-                buffer_field_names,
-                released_buffers[: len(buffers)],
-                strict=True,
-            )
+        logits=borrowed.get("logits", outputs.logits),
+        next_token_logits=borrowed.get(
+            "next_token_logits", outputs.next_token_logits
         ),
+        next_tokens=borrowed.get("next_tokens", outputs.next_tokens),
+        hidden_states=hidden_states or outputs.hidden_states,
     )
-    if replicas:
-        assert isinstance(outputs, UnifiedEagleOutputs)
+    if isinstance(outputs, UnifiedEagleOutputs):
         outputs = replace(
-            outputs, next_draft_probs_replicas=released_buffers[len(buffers) :]
+            outputs,
+            num_accepted_draft_tokens=borrowed.get(
+                "num_accepted_draft_tokens", outputs.num_accepted_draft_tokens
+            ),
+            next_draft_tokens=borrowed.get(
+                "next_draft_tokens", outputs.next_draft_tokens
+            ),
+            next_draft_probs_full=borrowed.get(
+                "next_draft_probs_full", outputs.next_draft_probs_full
+            ),
+            next_draft_probs_replicas=list(released)
+            or outputs.next_draft_probs_replicas,
         )
     return outputs
 
@@ -261,6 +277,106 @@ def debug_verify_replay_refusal(
     )
 
 
+def _captured_output_name(path: str) -> str | None:
+    """Returns the ``ModelOutputs`` field a captured leaf path names.
+
+    A graph that also returns state wraps each group in a tuple, which
+    prefixes the path with the group's position.
+    """
+    position, _, rest = path.partition(".")
+    if position.isdigit() and rest:
+        path = rest
+    group, _, leaf = path.partition(".")
+    if group == "logits":
+        # A unified tail's one tensor sits at the leaf, not in a group.
+        return leaf or "logits"
+    if group in ("hidden_states", "state"):
+        return group
+    return None
+
+
+def _model_outputs_from_paths(
+    paths: Sequence[str],
+    buffers: Sequence[Buffer],
+    logit_row_kind: LogitRows,
+    tap_count: int = 0,
+) -> ModelOutputs:
+    """Maps a captured graph's outputs to their ``ModelOutputs`` fields.
+
+    A compiled decoder names its outputs by the traced tree, so each buffer
+    goes to the field its path names; a positional mapping would shift a
+    buffer into the wrong field whenever the graph returns more than one
+    output. A tree that names none of the fields -- a positional tree, or a
+    graph-API decoder's, which has no traced tree -- maps its buffers in
+    ``ModelOutputs`` field order: one logits leaf plus the taps. That order
+    has no ``logit_offsets`` slot, so the fallback assumes no captured buffer
+    is one. A named tree with no
+    ``logits`` leaf fails the assert below; no decoder returns one today.
+    Either way a graph with one logits tensor gets the next-token field from
+    :func:`~max.pipelines.lib.interfaces.next_token_logits_for`.
+
+    Args:
+        paths: The traced tree's leaf path of each buffer, one per buffer, or
+            none for a graph-API decoder.
+        buffers: The graph's output buffers.
+        logit_row_kind: The rows the decoder projected.
+        tap_count: The declared taps. A graph-API decoder that returns the
+            logits and one tensor per tap maps to those fields. A per-device
+            tap returns one buffer per device, which this split does not
+            cover.
+
+    Raises:
+        ValueError: If a buffer's path names a group this mapping lacks, or
+            the paths and buffers differ in count.
+    """
+    if paths and len(paths) != len(buffers):
+        raise ValueError(
+            f"the graph returned {len(buffers)} buffers for {len(paths)} "
+            "traced output leaves"
+        )
+    names = [_captured_output_name(path) for path in paths]
+    if not any(names):
+        first, *rest = buffers
+        if tap_count and len(rest) == tap_count:
+            return ModelOutputs(
+                logits=first,
+                next_token_logits=next_token_logits_for(
+                    first, None, logit_row_kind
+                ),
+                hidden_states=tuple(rest),
+            )
+        return ModelOutputs(
+            logits=first,
+            next_token_logits=next_token_logits_for(
+                first, rest[0] if rest else None, logit_row_kind
+            ),
+            next_tokens=rest[1] if len(rest) > 1 else None,
+            hidden_states=tuple(rest[2:]),
+        )
+    logits: Buffer | None = None
+    next_token_logits: Buffer | None = None
+    hidden_states: list[Buffer] = []
+    for path, name, buffer in zip(paths, names, buffers, strict=True):
+        if name == "logits":
+            logits = buffer
+        elif name == "next_token_logits":
+            next_token_logits = buffer
+        elif name == "hidden_states":
+            hidden_states.append(buffer)
+        elif name not in ("logit_offsets", "state"):
+            raise ValueError(
+                f"captured output {path!r} names no ModelOutputs field"
+            )
+    assert logits is not None
+    return ModelOutputs(
+        logits=logits,
+        next_token_logits=next_token_logits_for(
+            logits, next_token_logits, logit_row_kind
+        ),
+        hidden_states=tuple(hidden_states),
+    )
+
+
 class ServeGraphCaptureRunner:
     """Central owner for serve-time graph capture state."""
 
@@ -275,10 +391,14 @@ class ServeGraphCaptureRunner:
         num_speculative_tokens: int = 0,
         skip_output_count: int = 0,
         widths_by_batch_size: Sequence[Sequence[int]] | None = None,
+        logit_row_kind: LogitRows = LogitRows.LAST,
+        tap_count: int = 0,
     ) -> None:
         # A ModuleV3 callable adds its signal buffers to every call of its
         # engine model, so capture, replay and verification add them too.
         self._compiled = model if isinstance(model, CompiledCallable) else None
+        self._logit_row_kind = logit_row_kind
+        self._tap_count = tap_count
         self._engine_model = (
             model.engine_model if isinstance(model, CompiledCallable) else model
         )
@@ -358,6 +478,21 @@ class ServeGraphCaptureRunner:
         if self._compiled is None:
             return list(buffers)
         return self._compiled.engine_inputs(buffers)
+
+    def _model_outputs_by_name(self, buffers: Sequence[Buffer]) -> ModelOutputs:
+        """Maps a captured graph's outputs to their ``ModelOutputs`` fields."""
+        paths: list[str] = []
+        if self._compiled is not None:
+            # A distributed leaf returns one buffer per device of its mesh.
+            for path, layout in zip(
+                self._compiled.out_tree.leaf_paths,
+                self._compiled.out_layouts,
+                strict=True,
+            ):
+                paths.extend([path] * layout.mesh.num_devices)
+        return _model_outputs_from_paths(
+            paths, buffers, self._logit_row_kind, self._tap_count
+        )
 
     def _probe_verify_widths(self, batch_size: int) -> list[int]:
         """Returns the verify widths to capture for ``batch_size``."""
@@ -458,7 +593,7 @@ class ServeGraphCaptureRunner:
                         *self._engine_inputs(input_buffers),
                     )
                     if not self._is_spec_decode:
-                        outputs = ModelOutputs(*output_buffers)
+                        outputs = self._model_outputs_by_name(output_buffers)
                     else:
                         outputs = UnifiedEagleOutputs.from_buffers(
                             output_buffers,

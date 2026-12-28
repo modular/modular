@@ -25,7 +25,7 @@ from max.pipelines.lib import (
     WeightRule,
     WeightTransform,
 )
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 QWEN3_5_WEIGHT_RULES: tuple[WeightRule, ...] = (
     Ignore(
@@ -66,7 +66,7 @@ loads as the draft's.
 
 
 def qwen3_5_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns :data:`QWEN3_5_WEIGHT_RULES`, which no config changes."""
     del huggingface_config

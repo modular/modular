@@ -402,6 +402,12 @@ def localize_reshape_target(x: TensorLayout, shape: Any) -> Shape | None:
         return target
     minus = minus_ones[0] if minus_ones else None
     source, tgt = list(global_shape(x.shape)), list(global_shape(target))
+    if minus is not None and all(
+        isinstance(d, StaticDim) for d in (*source, *tgt)
+    ):
+        # A -1 that resolves to 1 cannot take a sharded axis.
+        tgt = _resolve_minus_one(source, tgt)
+        minus = None
     if minus is None and all(isinstance(d, StaticDim) for d in (*source, *tgt)):
         before, after = _product(source), _product(tgt)
         if before != after:

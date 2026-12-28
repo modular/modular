@@ -16,11 +16,16 @@ from __future__ import annotations
 
 from max import functional as F
 from max.dtype import DType
-from max.graph import TensorValue, ops
 from max.nn import Embedding, Linear, Module
 from max.nn.kv_cache import KVCacheParamInterface
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
 from max.tensor import Tensor, default_dtype
 from max.tensor.sharding import DeviceMapping, DeviceMesh
 
@@ -91,27 +96,7 @@ class DeepseekV4Block(Module[..., PendingPost]):
         return PendingPost(h, residual, post, comb)
 
 
-# Extracted from deepseekV3_modulev3/deepseekV3.py at dfc8109fc0c.
-def gather_last_tokens(h: Tensor, input_row_offsets: Tensor) -> Tensor:
-    """Gathers the last token of each request from the ragged batch, per shard.
-
-    Under data parallelism ``input_row_offsets`` is rebased into each replica's
-    local frame, so its values only address that replica's own rows; the gather
-    runs on each device's own rows, never through the auto-sharded
-    ``F.gather``.
-    """
-
-    def _body(h: TensorValue, offsets: TensorValue) -> TensorValue:
-        return ops.gather(h, offsets[1:] - 1, axis=0)
-
-    if not h.is_distributed:
-        return F.gather(h, input_row_offsets[1:] - 1, axis=0)
-    # The rule-less body runs on each device's own rows; its result keeps h's
-    # placements.
-    return F.functional(_body)(h, input_row_offsets).rebind_mapping(h.mapping)
-
-
-class DeepseekV4(Module[..., ModuleV3Outputs]):
+class DeepseekV4(Module[..., TailOutputs]):
     """DeepSeek-V4-Flash with the flattened cache inputs unpacked."""
 
     def __init__(
@@ -147,12 +132,11 @@ class DeepseekV4(Module[..., ModuleV3Outputs]):
     def forward(
         self,
         tokens: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         *variadic_args: Tensor,
-    ) -> ModuleV3Outputs:
-        """Runs the trunk on a ragged batch and returns last-token logits."""
-        del return_n_logits
+    ) -> TailOutputs:
+        """Runs the trunk and the head over the host's rows."""
         if self.mesh.num_devices > 1:
             tokens = F.distributed_broadcast(tokens, self.mesh)
             input_row_offsets = F.distributed_broadcast(
@@ -184,10 +168,20 @@ class DeepseekV4(Module[..., ModuleV3Outputs]):
             self.config.rms_norm_eps,
             self.config.hc_eps,
         )
-        h = self.norm(gather_last_tokens(h, input_row_offsets))
-        logits = h.cast(self.head.weight.dtype) @ self.head.weight.T
-        if self.mesh.num_devices > 1:
-            # Every device computed them whole (the head is replicated, as in
-            # V2); the sampler reads the first device's.
-            logits = logits.to(self.mesh.devices[0])
-        return ModuleV3Outputs(next_token_logits=logits.cast(DType.float32))
+        return unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(()),
+            LogitsHead(norm=self._head_norm, project=self._logits),
+            input_row_offsets=input_row_offsets,
+        )
+
+    def _head_norm(self, rows: Tensor) -> Tensor:
+        """Returns ``rows`` normed, in the head's dtype."""
+        return self.norm(rows).cast(self.head.weight.dtype)
+
+    def _logits(self, normed: Tensor) -> Tensor:
+        """Returns the logits of normed hidden-state rows, unconverted."""
+        # The head is replicated, so every device computes the whole logits
+        # and the tail reads the first device's, then converts them.
+        return normed @ self.head.weight.T

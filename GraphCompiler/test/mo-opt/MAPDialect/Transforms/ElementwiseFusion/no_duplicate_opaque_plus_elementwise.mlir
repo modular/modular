@@ -1,4 +1,4 @@
-// RUN: MAX_GC_USE_ADV_FUSION=1 mo-opt %s --mogg-import-packages --mo-to-map --map-fuse-kernels | FileCheck %s
+// RUN: env MAX_GC_USE_ADV_FUSION=1 mo-opt %s --mogg-import-packages --mo-to-map --map-fuse-kernels | FileCheck %s
 
 // Regression guard for GEX-4228: a cheap multi-use producer that feeds an opaque
 // consumer (through a prologue-capable input) AND an elementwise foreach at the

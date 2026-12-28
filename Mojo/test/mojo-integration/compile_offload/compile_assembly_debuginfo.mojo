@@ -27,7 +27,7 @@ def compiled_fn[dtype: DType](M: SIMD[get_type(dtype), 4]) -> Int:
 
 def main():
     comptime myCompiledFn = compiled_fn[.uint32]
-    print(compile_info[myCompiledFn, emission_kind="llvm"]())
+    print(compile_info[myCompiledFn, emission_kind=.llvm]())
 
 
 # CHECK: define {{.*}} @"compile_assembly_debuginfo::compiled_fn{{.*}} !dbg ![[SP:[0-9]+]]

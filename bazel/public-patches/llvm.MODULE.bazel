@@ -1,5 +1,13 @@
 """LLVM setup for the internal build."""
 
+# Generates LLDB's Python bindings. The overlay can't declare it, since
+# @llvm-raw is not a module.
+bazel_dep(name = "swig", version = "4.3.0.bcr.2")
+
+# swig asks for pcre2 10.43, whose BUILD file predates Bazel 9 removing the
+# native cc rules.
+bazel_dep(name = "pcre2", version = "10.49")
+
 llvm_source = use_extension("//bazel/public-patches:llvm_source.bzl", "llvm_source")
 use_repo(llvm_source, "llvm-raw")
 
@@ -25,10 +33,10 @@ llvm_source.configure(
         # Don't merge stores into HVX vectors without auto-HVX:
         # https://github.com/llvm/llvm-project/pull/242323
         "//bazel/public-patches:llvm-hexagon-store-merge-no-autohvx.patch",
-        # Don't fold to a floating-point vector constant of illegal scalars
-        # once types are legal:
-        # https://github.com/llvm/llvm-project/pull/247214
-        "//bazel/public-patches:llvm-hexagon-fp-const-illegal-scalar.patch",
+        # Truncate HVX halfword and word lanes to i1 by the lane's low bit,
+        # not the low bit of each byte:
+        # https://github.com/llvm/llvm-project/pull/250554
+        "//bazel/public-patches:llvm-hexagon-hvx-trunc-bool.patch",
         # Convert a qf value that reaches a spill through a phi:
         # https://github.com/llvm/llvm-project/pull/251040
         "//bazel/public-patches:llvm-hexagon-qfp-phi-spill.patch",
@@ -39,6 +47,18 @@ llvm_source.configure(
         # Temporary: upstream removed it in
         # https://github.com/llvm/llvm-project/pull/244971
         "//bazel/public-patches:llvm-llc-driver.patch",
+        # Builds LLDB's Python script interpreter behind
+        # --@llvm-project//lldb:enable_python, off by default upstream.
+        # TODO(MOTO-1714): Upstream.
+        "//bazel/public-patches:llvm-lldb-python.patch",
+        # Resolves a symlinked liblldb, as Bazel loads it on Linux, when the
+        # Python plugin is dynamic, as the linked-in interpreter already does.
+        # TODO(MOTO-1714): Upstream.
+        "//bazel/public-patches:llvm-lldb-dynamic-shlib-dir.patch",
+        # Turns enable_python on by default, and keeps Python's own readline
+        # module on Linux in place of LLDB's replacement, which a statically
+        # linked libedit doesn't need. Local only.
+        "//bazel/public-patches:llvm-lldb-python-local.patch",
     ],
 )
 

@@ -449,6 +449,10 @@ MODULAR_CXX_EXPORT DeviceRefAttr getHostDevice(Operation *op);
 /// its id: `cpu:1` is as host-resident as `cpu:0`.
 MODULAR_CXX_EXPORT bool isHostPlaced(DeviceRefAttr device);
 
+/// Returns true if `label` is the host (CPU) device label, for ops that record
+/// only a device's label.
+MODULAR_CXX_EXPORT bool isHostPlaced(StringRef label);
+
 //===----------------------------------------------------------------------===//
 // DeviceSpecAttr
 //===----------------------------------------------------------------------===//

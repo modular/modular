@@ -73,7 +73,7 @@ from std.utils.numerics import nan
 
 def _fill_randn_fp8[
     dtype: DType
-](buf: HostBuffer[dtype], n: Int, ctx: DeviceContext) raises:
+](mut buf: HostBuffer[dtype], n: Int, ctx: DeviceContext) raises:
     """Fills `buf` with standard normals, going through bf16 for fp8."""
     var tmp = ctx.enqueue_create_host_buffer[.bfloat16](n)
     ctx.synchronize()

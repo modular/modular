@@ -83,7 +83,7 @@ def _float_value(i: Int, salt: Int) -> Float32:
     return Float32((h >> 8) % 2000001) / 1000000.0 - 1.0
 
 
-def _fill[exact: Bool](buf: HostBuffer[.float32], n: Int, salt: Int):
+def _fill[exact: Bool](mut buf: HostBuffer[.float32], n: Int, salt: Int):
     for i in range(n):
         comptime if exact:
             buf[i] = _hash_value(i, salt)
@@ -255,7 +255,7 @@ def run_geometry[
     # The storing closure writes through a view of its own: it may not borrow
     # the tensor `conv_gpu` receives alongside it.
     var out_view = TileTensor(
-        out_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        out_dev.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         row_major(batch, out_h, out_w, COUT),
     )
     # `conv_gpu` takes its residual source as an any-origin pointer.

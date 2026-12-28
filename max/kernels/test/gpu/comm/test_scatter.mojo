@@ -77,7 +77,6 @@ def _test_pull[
         .as_unsafe_any_origin()
         .as_imm()
     )
-    var tt_input_bufs = Array[InputTileType, dp_size](uninitialized=True)
 
     for dp in range(dp_size):
         var n = len(expected[dp])
@@ -86,27 +85,35 @@ def _test_pull[
             host_buf[j] = expected[dp][j]
         ctxs[0].enqueue_copy(dev_buf, host_buf)
         ctxs[0].synchronize()
-        tt_input_bufs[dp] = (
-            TileTensor(dev_buf, row_major(n)).as_unsafe_any_origin().as_imm()
-        )
         input_devbufs.append(dev_buf)
+
+    var tt_input_bufs = Array[InputTileType, dp_size](
+        fill_with=lambda i: TileTensor(
+            input_devbufs[i], row_major(len(expected[i]))
+        )
+        .as_unsafe_any_origin()
+        .as_imm()
+    )
 
     # Output buffers on each GPU (sized to its replica's chunk).
     var output_devbufs = List[DeviceBuffer[dtype]]()
     comptime OutputTileType = TileTensor[
         dtype, type_of(row_major(Int(0))), MutAnyOrigin
     ]
-    var out_tiles = Array[OutputTileType, ngpus](uninitialized=True)
     for i in range(ngpus):
         var replica = i // tp_size
         var n = len(expected[replica])
         var out_buf = ctxs[i].enqueue_create_buffer[dtype](n)
         ctxs[i].enqueue_memset(out_buf, 0)
         ctxs[i].synchronize()
-        out_tiles[i] = OutputTileType(
-            out_buf.unsafe_ptr().as_unsafe_any_origin(), row_major(n)
-        )
         output_devbufs.append(out_buf)
+
+    var out_tiles = Array[OutputTileType, ngpus](
+        fill_with=lambda i {ref output_devbufs, imm}: OutputTileType(
+            output_devbufs[i].unsafe_ptr().as_unsafe_any_origin(),
+            row_major(len(expected[i // tp_size])),
+        )
+    )
 
     # Signal buffers.
     var signal_bufs = List[DeviceBuffer[.uint8]]()

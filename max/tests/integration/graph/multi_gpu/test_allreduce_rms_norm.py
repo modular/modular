@@ -173,7 +173,11 @@ def _ar_rms_norm_graph(
         for device in devices
     ]
     input_types += signals.input_types()
-    with Graph("allreduce_rms_norm", input_types=input_types) as graph:
+    graph_name = (
+        f"allreduce_rms_norm_{cols}_{int(multiply_before_cast)}_"
+        f"{int(output_summed)}_{dtype.name}_{gamma_dtype.name}"
+    )
+    with Graph(graph_name, input_types=input_types) as graph:
         inputs = [v.tensor for v in graph.inputs[:NUM_GPUS]]
         gammas = [v.tensor for v in graph.inputs[NUM_GPUS : 2 * NUM_GPUS]]
         sigs = [v.buffer for v in graph.inputs[2 * NUM_GPUS :]]
@@ -380,16 +384,27 @@ class _GraphCache:
         )
         self.devices = [Accelerator(n) for n in range(NUM_GPUS)]
         self.session = InferenceSession(devices=[CPU(), *self.devices])
-        self._models: dict[tuple[int, bool, bool], Model] = {}
+        self._models: dict[tuple[int, bool, bool, DType, DType], Model] = {}
 
     def model(
-        self, cols: int, multiply_before_cast: bool, output_summed: bool
+        self,
+        cols: int,
+        multiply_before_cast: bool,
+        output_summed: bool,
+        dtype: DType = DType.bfloat16,
+        gamma_dtype: DType | None = None,
     ) -> Model:
-        key = (cols, multiply_before_cast, output_summed)
+        resolved_gamma = dtype if gamma_dtype is None else gamma_dtype
+        key = (cols, multiply_before_cast, output_summed, dtype, resolved_gamma)
         if key not in self._models:
             self._models[key] = self.session.load(
                 _ar_rms_norm_graph(
-                    self.signals, cols, multiply_before_cast, output_summed
+                    self.signals,
+                    cols,
+                    multiply_before_cast,
+                    output_summed,
+                    dtype=dtype,
+                    gamma_dtype=resolved_gamma,
                 )
             )
         return self._models[key]
@@ -431,9 +446,8 @@ def _execute(
 
 
 @pytest.mark.parametrize("multiply_before_cast", [False, True])
-@pytest.mark.parametrize("rows", [1, 8, 40])
 def test_allreduce_rms_norm_execution(
-    graphs: _GraphCache, rows: int, multiply_before_cast: bool
+    graphs: _GraphCache, multiply_before_cast: bool
 ) -> None:
     """Both dispatch arms, both gamma cast orders, against an fp64 reference.
 
@@ -442,24 +456,25 @@ def test_allreduce_rms_norm_execution(
     and 2xB200 (the norm reads the unrounded float32 sum) and run the
     two-launch chain elsewhere (the norm reads the bfloat16-rounded sum).
     """
-    outputs, host_shards, host_gammas = _execute(
-        graphs, rows, multiply_before_cast
-    )
-    label = f"rows={rows} (mbc={multiply_before_cast})"
-    _check(
-        outputs,
-        host_shards,
-        host_gammas,
-        multiply_before_cast,
-        label,
-        round_sum=not _fuses_on_target(rows),
-    )
+    model = graphs.model(COLS, multiply_before_cast, False)
+    for rows in (1, 8, 40):
+        outputs, host_shards, host_gammas = _run(
+            model, graphs.signals, graphs.devices, rows
+        )
+        label = f"rows={rows} (mbc={multiply_before_cast})"
+        _check(
+            outputs,
+            host_shards,
+            host_gammas,
+            multiply_before_cast,
+            label,
+            round_sum=not _fuses_on_target(rows),
+        )
 
 
 @pytest.mark.parametrize("multiply_before_cast", [False, True])
-@pytest.mark.parametrize("rows", [3, 31, 37, 129, 511, 513, 600])
 def test_allreduce_rms_norm_non_divisible_rows(
-    graphs: _GraphCache, rows: int, multiply_before_cast: bool
+    graphs: _GraphCache, multiply_before_cast: bool
 ) -> None:
     """Row counts that never split evenly across the two ranks.
 
@@ -473,26 +488,30 @@ def test_allreduce_rms_norm_non_divisible_rows(
     above the fuse gate as today's two-launch chain. On 2xB200, 3-129 fuse
     through Lamport and 511 on run the two-launch chain.
     """
-    two_launch = not _fuses_on_target(rows)
-    outputs, host_shards, host_gammas = _execute(
-        graphs, rows, multiply_before_cast, output_summed=two_launch
-    )
-    label = f"rows={rows} non-divisible (mbc={multiply_before_cast})"
-
-    if not two_launch:
-        _check(
-            outputs,
-            host_shards,
-            host_gammas,
-            multiply_before_cast,
-            label,
-            round_sum=False,
+    # Compile both arms before allocating device inputs so precompile_mefs
+    # records every graph this test replays.
+    fused_model = graphs.model(COLS, multiply_before_cast, False)
+    two_launch_model = graphs.model(COLS, multiply_before_cast, True)
+    for rows in (3, 31, 37, 129, 511, 513, 600):
+        two_launch = not _fuses_on_target(rows)
+        model = two_launch_model if two_launch else fused_model
+        outputs, host_shards, host_gammas = _run(
+            model, graphs.signals, graphs.devices, rows
         )
-        return
-
-    _check_two_launch(
-        outputs, host_shards, host_gammas, multiply_before_cast, label
-    )
+        label = f"rows={rows} non-divisible (mbc={multiply_before_cast})"
+        if not two_launch:
+            _check(
+                outputs,
+                host_shards,
+                host_gammas,
+                multiply_before_cast,
+                label,
+                round_sum=False,
+            )
+        else:
+            _check_two_launch(
+                outputs, host_shards, host_gammas, multiply_before_cast, label
+            )
 
 
 @pytest.mark.parametrize("multiply_before_cast", [False, True])
@@ -570,26 +589,27 @@ def test_allreduce_rms_norm_empty_batch(graphs: _GraphCache) -> None:
 
 @pytest.mark.parametrize("cols", UNTILEABLE_COLS)
 @pytest.mark.parametrize("multiply_before_cast", [False, True])
-@pytest.mark.parametrize("rows", [1, 3])
 def test_allreduce_rms_norm_untileable_cols(
-    graphs: _GraphCache, rows: int, multiply_before_cast: bool, cols: int
+    graphs: _GraphCache, multiply_before_cast: bool, cols: int
 ) -> None:
     """Widths the fused kernel cannot warp-tile fall back to two-launch.
 
     A few rows of these widths sit far under the byte threshold, so a
     payload-only gate would fuse and the kernel would raise.
     """
-    assert not _fuses_on_target(rows, cols)
-    outputs, host_shards, host_gammas = _execute(
-        graphs, rows, multiply_before_cast, output_summed=True, cols=cols
-    )
-    _check_two_launch(
-        outputs,
-        host_shards,
-        host_gammas,
-        multiply_before_cast,
-        f"rows={rows} cols={cols} (mbc={multiply_before_cast})",
-    )
+    model = graphs.model(cols, multiply_before_cast, True)
+    for rows in (1, 3):
+        assert not _fuses_on_target(rows, cols)
+        outputs, host_shards, host_gammas = _run(
+            model, graphs.signals, graphs.devices, rows, cols
+        )
+        _check_two_launch(
+            outputs,
+            host_shards,
+            host_gammas,
+            multiply_before_cast,
+            f"rows={rows} cols={cols} (mbc={multiply_before_cast})",
+        )
 
 
 @pytest.mark.parametrize("multiply_before_cast", [False, True])
@@ -629,15 +649,16 @@ FP32_FUSE_MAX_ROWS = FUSE_THRESHOLD_BYTES // (COLS * 4)
 FP32_RTOL = 1e-5
 
 
-@pytest.mark.parametrize(
-    "rows",
-    # 1 and 3 take the fused 1-stage kernel at two ranks, 32 (K3's decode
-    # step) through 256 the fused 2-stage kernel, 257 the two-launch chain
-    # (a plain allreduce, then a standalone norm).
-    [1, 3, 32, 37, FP32_FUSE_MAX_ROWS, FP32_FUSE_MAX_ROWS + 1],
-)
+# 1 and 3 take the fused 1-stage kernel at two ranks, 32 (K3's decode
+# step) through 256 the fused 2-stage kernel, 257 the two-launch chain
+# (a plain allreduce, then a standalone norm).
+FP32_ROWS = (1, 3, 32, 37, FP32_FUSE_MAX_ROWS, FP32_FUSE_MAX_ROWS + 1)
+
+
 @pytest.mark.parametrize("gamma_dtype", [DType.float32, DType.bfloat16])
-def test_allreduce_rms_norm_float32(rows: int, gamma_dtype: DType) -> None:
+def test_allreduce_rms_norm_float32(
+    graphs: _GraphCache, gamma_dtype: DType
+) -> None:
     """Float32 in/out, K3's routed-expert latent, against an fp64 reference.
 
     With float32 data the cast order selects nothing, so the graph is built
@@ -647,56 +668,60 @@ def test_allreduce_rms_norm_float32(rows: int, gamma_dtype: DType) -> None:
     float32 latent): every arm widens it exactly, so it must match the
     reference built from the same rounded weight.
     """
-    _skip_unless_two_gpus()
-
-    signals = Signals(devices=[DeviceRef.GPU(id=i) for i in range(NUM_GPUS)])
-    devices = [Accelerator(n) for n in range(NUM_GPUS)]
-    model = InferenceSession(devices=[CPU(), *devices]).load(
-        _ar_rms_norm_graph(
-            signals,
-            COLS,
-            False,
-            dtype=DType.float32,
-            gamma_dtype=gamma_dtype,
-        )
+    model = graphs.model(
+        COLS,
+        False,
+        False,
+        dtype=DType.float32,
+        gamma_dtype=gamma_dtype,
     )
+    devices = graphs.devices
+    signals = graphs.signals
 
-    rng = np.random.default_rng(rows)
-    shards = [
-        rng.standard_normal((rows, COLS)).astype(np.float32)
-        for _ in range(NUM_GPUS)
-    ]
     gamma = (((np.arange(COLS) % 7) * 0.01) + 0.5).astype(np.float32)
-    outputs = model.execute(
-        *[
-            Buffer.from_numpy(s).to(d)
-            for s, d in zip(shards, devices, strict=True)
-        ],
-        *[
-            _to_device_bf16(gamma, d)
-            if gamma_dtype == DType.bfloat16
-            else Buffer.from_numpy(gamma).to(d)
-            for d in devices
-        ],
-        *signals.buffers(),
-    )
-    got = []
-    for out in outputs:
-        assert isinstance(out, Buffer)
-        got.append(out.to(CPU()).to_numpy())
+    gamma_buffers = [
+        _to_device_bf16(gamma, d)
+        if gamma_dtype == DType.bfloat16
+        else Buffer.from_numpy(gamma).to(d)
+        for d in devices
+    ]
+    effective_gamma = (
+        _bf16(gamma) if gamma_dtype == DType.bfloat16 else gamma
+    ).astype(np.float64)
 
-    sums = _peer_sum(shards)
-    want = (
-        sums
-        / np.sqrt(np.mean(sums * sums, axis=-1, keepdims=True) + EPS)
-        * (_bf16(gamma) if gamma_dtype == DType.bfloat16 else gamma).astype(
-            np.float64
+    for rows in FP32_ROWS:
+        rng = np.random.default_rng(rows)
+        shards = [
+            rng.standard_normal((rows, COLS)).astype(np.float32)
+            for _ in range(NUM_GPUS)
+        ]
+        outputs = model.execute(
+            *[
+                Buffer.from_numpy(s).to(d)
+                for s, d in zip(shards, devices, strict=True)
+            ],
+            *gamma_buffers,
+            *signals.buffers(),
         )
-    )
-    for dev_idx in range(NUM_GPUS):
-        np.testing.assert_allclose(
-            got[dev_idx], want, rtol=FP32_RTOL, atol=FP32_RTOL
+        got = []
+        for out in outputs:
+            assert isinstance(out, Buffer)
+            got.append(out.to(CPU()).to_numpy())
+
+        sums = _peer_sum(shards)
+        want = (
+            sums
+            / np.sqrt(np.mean(sums * sums, axis=-1, keepdims=True) + EPS)
+            * effective_gamma
         )
-    assert np.array_equal(got[0], got[1]), (
-        f"rows={rows}: the two GPUs hold different allreduced outputs"
-    )
+        for dev_idx in range(NUM_GPUS):
+            np.testing.assert_allclose(
+                got[dev_idx],
+                want,
+                rtol=FP32_RTOL,
+                atol=FP32_RTOL,
+                err_msg=f"rows={rows} GPU {dev_idx}",
+            )
+        assert np.array_equal(got[0], got[1]), (
+            f"rows={rows}: the two GPUs hold different allreduced outputs"
+        )

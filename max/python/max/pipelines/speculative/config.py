@@ -41,6 +41,7 @@ __all__ = [
     "SpeculativeConfig",
     "SpeculativeMethod",
     "VerifyWidthRange",
+    "artifact_draft_window",
 ]
 
 MAGIC_DRAFT_TOKEN_ID = 42
@@ -52,6 +53,28 @@ out acceptance during prefill, and the overlap pipeline writes it when seeding
 draft slots before any real draft exists. Defined here so the graph side
 (``architectures``) and the runtime side (``lib``) agree on a single value.
 """
+
+
+def artifact_draft_window(
+    window: int | None, *, artifact_export: bool
+) -> int | None:
+    """Returns the window a block drafter's KV cache keeps.
+
+    A pipeline artifact's cache keeps only ``window``, the drafter's attention
+    window, or ``None`` when its layers read the whole context. MAX Serve keeps
+    the whole cache, because its disaggregated transfer moves only full
+    caches.
+
+    Args:
+        window: The drafter's attention window from its checkpoint config.
+        artifact_export: Whether the pipeline is built for a pipeline
+            artifact (``PipelineConfig.artifact_export``).
+
+    Returns:
+        The window the cache keeps, or ``None`` for the whole context.
+    """
+    return window if artifact_export else None
+
 
 SpeculativeMethod = Literal[
     "eagle", "mtp", "dflash", "dflash2", "dspark", "dfly", "dspine"
@@ -314,8 +337,8 @@ class SpeculativeConfig(ConfigModel):
 
     ``None`` leaves mixed batches on the batch-size schedule, which is the
     behavior when the field is unset. Reachable only alongside
-    ``--enable-spec-decode-mixed-batches``; without it a mixed batch verifies
-    nothing at all.
+    ``--enable-in-flight-batching``; without it no batch mixes prefill and
+    decode requests.
     """
 
     synthetic_acceptance_rate: float | None = Field(
@@ -447,47 +470,6 @@ class SpeculativeConfig(ConfigModel):
         ),
     )
 
-    draft_head_parallelism: Literal["device0", "replica"] = Field(
-        default="device0",
-        description=(
-            "Where a data-parallel block draft runs its sequential head. "
-            "'device0' (default) runs it on device 0 over the whole batch. "
-            "'replica' runs it on each replica's own device over that "
-            "replica's rows, trading extra device memory for a shorter "
-            "draft step. Has no effect without data parallelism or on an "
-            "architecture whose draft head is not split."
-        ),
-    )
-
-    draft_probs_layout: Literal["device0", "replica"] = Field(
-        default="device0",
-        description=(
-            "Where the sampled draft's proposal distributions live between "
-            "steps. 'device0' (default) keeps one ``[batch, K, vocab]`` "
-            "tensor on device 0. 'replica' keeps each data-parallel "
-            "replica's rows on its own device and verifies them there, "
-            "which drops the allgather onto device 0 and the verify's "
-            "single-device cost. Requires ``draft_proposal='sampled'`` and "
-            "``draft_head_parallelism='replica'``; the engine feeding the "
-            "graph has to bind one distribution per replica. MAX Serve's "
-            "speculative pipeline does not."
-        ),
-    )
-
-    logits_delivery: Literal["allgather", "replica"] = Field(
-        default="allgather",
-        description=(
-            "How the lm_head's logits reach the devices that read them. "
-            "'allgather' (default) gathers the whole batch's logits onto "
-            "every device. 'replica' delivers each data-parallel replica "
-            "only its own rows, moving one eighth of the bytes at DP8, for "
-            "the verify and the draft head both. Each replica's rows are "
-            "padded to the widest replica's first, so any split of the batch "
-            "works. Requires ``draft_probs_layout='replica'`` and "
-            "``draft_head_parallelism='replica'``."
-        ),
-    )
-
     bitmask_side_stream: bool = Field(
         default=False,
         description=(
@@ -505,8 +487,8 @@ class SpeculativeConfig(ConfigModel):
             "Declares presence/frequency penalty inputs on the fused "
             "speculative graph and applies them to the verified logits "
             "before acceptance. It takes effect only in an engine that feeds "
-            "those inputs. MAX Serve's speculative pipeline doesn't, and a "
-            "block draft refuses them."
+            "those inputs. MAX Serve's speculative pipeline doesn't. A "
+            "block draft refuses them, and so does data parallelism."
         ),
     )
 
@@ -524,6 +506,16 @@ class SpeculativeConfig(ConfigModel):
         ),
     )
 
+    watermark: bool = Field(
+        default=False,
+        description=(
+            "Builds the fused graph with the architecture's text watermark. "
+            "Requires a block draft with ``draft_proposal='sampled'``, an "
+            "architecture that provides a watermark and an engine that "
+            "supplies its inputs. MAX Serve does not supply these inputs."
+        ),
+    )
+
     draft_score_source: Literal["head", "head_free"] | None = Field(
         default=None,
         description=(
@@ -533,13 +525,20 @@ class SpeculativeConfig(ConfigModel):
             "per draft position; 'head_free' scores each position with the "
             "log-odds of its top token computed from the drafter's own "
             "biased sampling logits, with no head mounted. Unset scores "
-            "head-free, the same as 'head_free'. The export's sidecar "
-            "records the source; the route must wire it."
+            "head-free, the same as 'head_free'. The route must wire it."
         ),
     )
 
     @model_validator(mode="after")
-    def _validate_draft_proposal(self) -> Self:
+    def _validate_acceptance(self) -> Self:
+        self.check_acceptance()
+        return self
+
+    def check_acceptance(self) -> None:
+        """Validates the proposal and acceptance options together.
+
+        Drivers recheck copied configs because ``model_copy`` skips validators.
+        """
         if (
             self.draft_proposal == "sampled"
             and self.use_relaxed_acceptance_for_thinking
@@ -550,36 +549,25 @@ class SpeculativeConfig(ConfigModel):
                 " takes the drafted token to be the draft's argmax, which a"
                 " sampled proposal does not guarantee"
             )
-        if self.draft_probs_layout == "replica" and (
-            self.draft_proposal != "sampled"
-            or self.draft_head_parallelism != "replica"
-        ):
-            raise ValueError(
-                "draft_probs_layout='replica' needs draft_proposal='sampled'"
-                " and draft_head_parallelism='replica': the distributions"
-                " are drawn on each replica's device and stay there"
-            )
-        if self.logits_delivery == "replica" and (
-            self.draft_probs_layout != "replica"
-            or self.draft_head_parallelism != "replica"
-        ):
-            raise ValueError(
-                "logits_delivery='replica' needs draft_probs_layout='replica'"
-                " and draft_head_parallelism='replica': it hands each device"
-                " only its own replica's logits, which only those layouts"
-                " read"
-            )
-        return self
-
-    @model_validator(mode="after")
-    def _validate_per_row_verify_proposal(self) -> Self:
+        if self.watermark:
+            if not self.is_block_draft():
+                raise ValueError("speculative.watermark needs a block draft")
+            if self.draft_proposal != "sampled":
+                raise ValueError("watermark needs draft_proposal='sampled'")
+            if self.use_greedy_acceptance:
+                raise ValueError("watermark requires stochastic acceptance")
+            if (
+                self.per_row_verify
+                or self.synthetic_acceptance_rate is not None
+            ):
+                raise ValueError(
+                    "watermark cannot be combined with per_row_verify or"
+                    " synthetic_acceptance_rate"
+                )
         self.check_per_row_acceptance()
-        return self
 
     def check_per_row_acceptance(self) -> None:
         """Checks that the per-row verify's config is self-consistent.
-
-        Drivers call this again because ``model_copy`` skips validators.
 
         Raises:
             ValueError: If per-row verification conflicts with another
@@ -608,11 +596,6 @@ class SpeculativeConfig(ConfigModel):
         # source without it would mount a head whose output nothing reads.
         if self.draft_score_source is not None and not self.per_row_verify:
             raise ValueError("draft_score_source needs per_row_verify")
-
-    @model_validator(mode="after")
-    def _validate_draft_score_source_needs_per_row_verify(self) -> Self:
-        self.check_per_row_acceptance()
-        return self
 
     @field_validator("relaxed_topk")
     @classmethod

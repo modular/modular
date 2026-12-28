@@ -1,18 +1,22 @@
 diff --git a/lldb/include/lldb/API/SBDefines.h b/lldb/include/lldb/API/SBDefines.h
-index 5fcc685050c0..17ffc9b3a34b 100644
+index a5a2ffa..541d1e1 100644
 --- a/lldb/include/lldb/API/SBDefines.h
 +++ b/lldb/include/lldb/API/SBDefines.h
-@@ -25,7 +25,7 @@
+@@ -25,7 +25,12 @@
  #define LLDB_API __declspec(dllimport)
  #endif
  #else // defined (_WIN32)
--#define LLDB_API
++// SWIG cannot parse an attribute between `class` and the class name.
++#ifdef SWIG
+ #define LLDB_API
++#else
 +#define LLDB_API __attribute__((visibility("default")))
++#endif
  #endif
  #endif
  
 diff --git a/lldb/include/lldb/Core/DumpDataExtractor.h b/lldb/include/lldb/Core/DumpDataExtractor.h
-index 08501b512a2b..082c9a49b499 100644
+index 08501b5..082c9a4 100644
 --- a/lldb/include/lldb/Core/DumpDataExtractor.h
 +++ b/lldb/include/lldb/Core/DumpDataExtractor.h
 @@ -87,7 +87,7 @@ class Stream;
@@ -24,8 +28,28 @@ index 08501b512a2b..082c9a49b499 100644
  DumpDataExtractor(const DataExtractor &DE, Stream *s, lldb::offset_t offset,
                    lldb::Format item_format, size_t item_byte_size,
                    size_t item_count, size_t num_per_line, uint64_t base_addr,
+diff --git a/lldb/include/lldb/Core/PluginManager.h b/lldb/include/lldb/Core/PluginManager.h
+index accde8f..d7be174 100644
+--- a/lldb/include/lldb/Core/PluginManager.h
++++ b/lldb/include/lldb/Core/PluginManager.h
+@@ -36,11 +36,13 @@
+ // initializer always succeeds.
+ #define LLDB_PLUGIN_DEFINE_ADV(ClassName, PluginName)                          \
+   extern "C" {                                                                 \
+-  bool lldb_initialize_##PluginName() {                                        \
++  LLDB_PRIVATE_EXPORT bool lldb_initialize_##PluginName() {                    \
+     ClassName::Initialize();                                                   \
+     return true;                                                               \
+   }                                                                            \
+-  void lldb_terminate_##PluginName() { ClassName::Terminate(); }               \
++  LLDB_PRIVATE_EXPORT void lldb_terminate_##PluginName() {                     \
++    ClassName::Terminate();                                                    \
++  }                                                                            \
+   }
+ 
+ #define LLDB_PLUGIN_DEFINE(PluginName)                                         \
 diff --git a/lldb/include/lldb/DataFormatters/FormattersHelpers.h b/lldb/include/lldb/DataFormatters/FormattersHelpers.h
-index 6a47cf37eac6..d0ce26b03d00 100644
+index fbd5c2d..5e69844 100644
 --- a/lldb/include/lldb/DataFormatters/FormattersHelpers.h
 +++ b/lldb/include/lldb/DataFormatters/FormattersHelpers.h
 @@ -36,13 +36,13 @@ void AddOneLineSummary(TypeCategoryImpl::SharedPointer category_sp,
@@ -54,7 +78,7 @@ index 6a47cf37eac6..d0ce26b03d00 100644
  /// Prints the summary for the pointer value of a C++
  /// std::unique_ptr/std::shared_ptr/std::weak_ptr.
 diff --git a/lldb/include/lldb/Expression/ExpressionTypeSystemHelper.h b/lldb/include/lldb/Expression/ExpressionTypeSystemHelper.h
-index 72b9ccbf7dd0..47d50a584144 100644
+index 72b9ccb..47d50a5 100644
 --- a/lldb/include/lldb/Expression/ExpressionTypeSystemHelper.h
 +++ b/lldb/include/lldb/Expression/ExpressionTypeSystemHelper.h
 @@ -23,7 +23,7 @@ namespace lldb_private {
@@ -66,8 +90,64 @@ index 72b9ccbf7dd0..47d50a584144 100644
      : public llvm::RTTIExtends<ExpressionTypeSystemHelper, llvm::RTTIRoot> {
  public:
    /// LLVM RTTI support
+diff --git a/lldb/include/lldb/Host/FileBase.h b/lldb/include/lldb/Host/FileBase.h
+index 54ca89f..d91a9a9 100644
+--- a/lldb/include/lldb/Host/FileBase.h
++++ b/lldb/include/lldb/Host/FileBase.h
+@@ -387,7 +387,7 @@ private:
+ ///
+ /// Holds the descriptor / stream state and provides the platform-neutral
+ /// method bodies.
+-class NativeFileBase : public File {
++class LLDB_PRIVATE_EXPORT NativeFileBase : public File {
+ public:
+   enum TransferOwnership : bool {
+     Owned = true,
+diff --git a/lldb/include/lldb/Host/JSONTransport.h b/lldb/include/lldb/Host/JSONTransport.h
+index e60c369..7fc44fb 100644
+--- a/lldb/include/lldb/Host/JSONTransport.h
++++ b/lldb/include/lldb/Host/JSONTransport.h
+@@ -44,7 +44,7 @@ namespace lldb_private::transport {
+ 
+ /// An error to indicate that the transport reached EOF but there were still
+ /// unhandled contents in the read buffer.
+-class TransportUnhandledContentsError
++class __attribute__((visibility("default"))) TransportUnhandledContentsError
+     : public llvm::ErrorInfo<TransportUnhandledContentsError> {
+ public:
+   static char ID;
+@@ -64,7 +64,8 @@ private:
+ 
+ /// An error to indicate that the parameters of a Req, Resp or Evt could not be
+ /// deserialized.
+-class InvalidParams : public llvm::ErrorInfo<InvalidParams> {
++class __attribute__((visibility("default"))) InvalidParams
++    : public llvm::ErrorInfo<InvalidParams> {
+ public:
+   static char ID;
+ 
+@@ -87,7 +88,8 @@ private:
+ 
+ /// An error to indicate that an incoming message could not be parsed as a
+ /// valid protocol message.
+-class InvalidMessage : public llvm::ErrorInfo<InvalidMessage> {
++class __attribute__((visibility("default"))) InvalidMessage
++    : public llvm::ErrorInfo<InvalidMessage> {
+ public:
+   static char ID;
+ 
+@@ -105,7 +107,8 @@ private:
+ };
+ 
+ /// An error to indicate that no handler was registered for a given method.
+-class MethodNotFound : public llvm::ErrorInfo<MethodNotFound> {
++class __attribute__((visibility("default"))) MethodNotFound
++    : public llvm::ErrorInfo<MethodNotFound> {
+ public:
+   static char ID;
+ 
 diff --git a/lldb/include/lldb/Host/MainLoopBase.h b/lldb/include/lldb/Host/MainLoopBase.h
-index c64e6988bfb2..9dd5234e0615 100644
+index c64e698..9dd5234 100644
 --- a/lldb/include/lldb/Host/MainLoopBase.h
 +++ b/lldb/include/lldb/Host/MainLoopBase.h
 @@ -38,7 +38,7 @@ namespace lldb_private {
@@ -79,8 +159,82 @@ index c64e6988bfb2..9dd5234e0615 100644
  private:
    class ReadHandle;
  
+diff --git a/lldb/include/lldb/Host/MemoryMonitor.h b/lldb/include/lldb/Host/MemoryMonitor.h
+index 541a647..644c0a6 100644
+--- a/lldb/include/lldb/Host/MemoryMonitor.h
++++ b/lldb/include/lldb/Host/MemoryMonitor.h
+@@ -15,7 +15,7 @@
+ 
+ namespace lldb_private {
+ 
+-class MemoryMonitor {
++class __attribute__((visibility("default"))) MemoryMonitor {
+ public:
+   using Callback = std::function<void()>;
+ 
+diff --git a/lldb/include/lldb/Host/ScriptInterpreterRuntimeLoader.h b/lldb/include/lldb/Host/ScriptInterpreterRuntimeLoader.h
+index 378dc33..a7dcc04 100644
+--- a/lldb/include/lldb/Host/ScriptInterpreterRuntimeLoader.h
++++ b/lldb/include/lldb/Host/ScriptInterpreterRuntimeLoader.h
+@@ -20,7 +20,7 @@ namespace lldb_private {
+ /// registration itself depends on the runtime's symbols already being
+ /// resolvable. Subclasses encode a single language's resolution policy
+ /// (search order, env-var overrides, platform candidates).
+-class ScriptInterpreterRuntimeLoader {
++class __attribute__((visibility("default"))) ScriptInterpreterRuntimeLoader {
+ public:
+   virtual ~ScriptInterpreterRuntimeLoader();
+ 
+diff --git a/lldb/include/lldb/Host/Socket.h b/lldb/include/lldb/Host/Socket.h
+index 831b62e..796af10 100644
+--- a/lldb/include/lldb/Host/Socket.h
++++ b/lldb/include/lldb/Host/Socket.h
+@@ -65,7 +65,7 @@ private:
+   shared_fd_t m_fd;
+ };
+ 
+-class Socket : public IOObject {
++class __attribute__((visibility("default"))) Socket : public IOObject {
+ public:
+   enum SocketProtocol {
+     ProtocolTcp,
+diff --git a/lldb/include/lldb/Host/Terminal.h b/lldb/include/lldb/Host/Terminal.h
+index 3d66515..cae5798 100644
+--- a/lldb/include/lldb/Host/Terminal.h
++++ b/lldb/include/lldb/Host/Terminal.h
+@@ -16,7 +16,7 @@ namespace lldb_private {
+ 
+ class TerminalState;
+ 
+-class Terminal {
++class LLDB_PRIVATE_EXPORT Terminal {
+ public:
+   enum class Parity {
+     No,
+@@ -96,7 +96,7 @@ protected:
+ ///
+ /// This class can be used to remember the terminal state for a file
+ /// descriptor and later restore that state as it originally was.
+-class TerminalState {
++class LLDB_PRIVATE_EXPORT TerminalState {
+ public:
+   /// Construct a new instance and optionally save terminal state.
+   ///
+diff --git a/lldb/include/lldb/Host/linux/HostInfoLinux.h b/lldb/include/lldb/Host/linux/HostInfoLinux.h
+index 0270cbc..5ad26cd 100644
+--- a/lldb/include/lldb/Host/linux/HostInfoLinux.h
++++ b/lldb/include/lldb/Host/linux/HostInfoLinux.h
+@@ -18,7 +18,7 @@
+ 
+ namespace lldb_private {
+ 
+-class HostInfoLinux : public HostInfoPosix {
++class __attribute__((visibility("default"))) HostInfoLinux : public HostInfoPosix {
+   friend class HostInfoBase;
+ 
+ public:
 diff --git a/lldb/include/lldb/Host/macosx/HostInfoMacOSX.h b/lldb/include/lldb/Host/macosx/HostInfoMacOSX.h
-index 6c2cabbf55c7..bc1500dfe577 100644
+index 7133182..f7a3a25 100644
 --- a/lldb/include/lldb/Host/macosx/HostInfoMacOSX.h
 +++ b/lldb/include/lldb/Host/macosx/HostInfoMacOSX.h
 @@ -20,7 +20,7 @@ namespace lldb_private {
@@ -92,8 +246,21 @@ index 6c2cabbf55c7..bc1500dfe577 100644
    friend class HostInfoBase;
  
  public:
+diff --git a/lldb/include/lldb/Host/posix/FilePosix.h b/lldb/include/lldb/Host/posix/FilePosix.h
+index 3e7073e..771187b 100644
+--- a/lldb/include/lldb/Host/posix/FilePosix.h
++++ b/lldb/include/lldb/Host/posix/FilePosix.h
+@@ -15,7 +15,7 @@ namespace lldb_private {
+ 
+ /// \class NativeFilePosix FilePosix.h "lldb/Host/posix/FilePosix.h"
+ /// POSIX implementation of NativeFile.
+-class NativeFilePosix : public NativeFileBase {
++class __attribute__((visibility("default"))) NativeFilePosix : public NativeFileBase {
+ public:
+   NativeFilePosix() = default;
+ 
 diff --git a/lldb/include/lldb/Host/posix/MainLoopPosix.h b/lldb/include/lldb/Host/posix/MainLoopPosix.h
-index 92cdbe9d87ec..2904787dd04d 100644
+index 92cdbe9..2904787 100644
 --- a/lldb/include/lldb/Host/posix/MainLoopPosix.h
 +++ b/lldb/include/lldb/Host/posix/MainLoopPosix.h
 @@ -24,7 +24,7 @@ namespace lldb_private {
@@ -105,8 +272,21 @@ index 92cdbe9d87ec..2904787dd04d 100644
  private:
    class SignalHandle;
  
+diff --git a/lldb/include/lldb/Host/posix/PipePosix.h b/lldb/include/lldb/Host/posix/PipePosix.h
+index 0bec206..a43f984 100644
+--- a/lldb/include/lldb/Host/posix/PipePosix.h
++++ b/lldb/include/lldb/Host/posix/PipePosix.h
+@@ -19,7 +19,7 @@ namespace lldb_private {
+ ///        unix style pipes.
+ ///
+ /// A class that abstracts the LLDB core from host pipe functionality.
+-class PipePosix : public PipeBase {
++class __attribute__((visibility("default"))) PipePosix : public PipeBase {
+ public:
+   static int kInvalidDescriptor;
+ 
 diff --git a/lldb/include/lldb/Interpreter/CommandObject.h b/lldb/include/lldb/Interpreter/CommandObject.h
-index 925377159d74..5d4c9c25000c 100644
+index 2b08db9..4ae9c21 100644
 --- a/lldb/include/lldb/Interpreter/CommandObject.h
 +++ b/lldb/include/lldb/Interpreter/CommandObject.h
 @@ -67,7 +67,8 @@ FindLongestCommandWord(std::map<std::string, ValueType, std::less<>> &dict) {
@@ -119,8 +299,114 @@ index 925377159d74..5d4c9c25000c 100644
  public:
    typedef llvm::StringRef(ArgumentHelpCallbackFunction)();
  
+diff --git a/lldb/include/lldb/Interpreter/ScriptInterpreter.h b/lldb/include/lldb/Interpreter/ScriptInterpreter.h
+index 0d1a371..8a177f8 100644
+--- a/lldb/include/lldb/Interpreter/ScriptInterpreter.h
++++ b/lldb/include/lldb/Interpreter/ScriptInterpreter.h
+@@ -101,7 +101,7 @@ private:
+   bool m_silent = false;
+ };
+ 
+-class ScriptInterpreterIORedirect {
++class LLDB_PRIVATE_EXPORT ScriptInterpreterIORedirect {
+ public:
+   /// Create an IO redirect. If IO is enabled, this will redirects the output
+   /// to the command return object if set or to the debugger otherwise. If IO
+diff --git a/lldb/include/lldb/Protocol/MCP/Client.h b/lldb/include/lldb/Protocol/MCP/Client.h
+index 71e179c..b2f8e5e 100644
+--- a/lldb/include/lldb/Protocol/MCP/Client.h
++++ b/lldb/include/lldb/Protocol/MCP/Client.h
+@@ -16,6 +16,8 @@
+ #include <memory>
+ #include <string>
+ 
++#pragma GCC visibility push(default)
++
+ namespace lldb_protocol::mcp {
+ 
+ /// An MCP client: the counterpart to Server. It speaks the MCP protocol to a
+@@ -95,4 +97,6 @@ private:
+ 
+ } // namespace lldb_protocol::mcp
+ 
++#pragma GCC visibility pop
++
+ #endif
+diff --git a/lldb/include/lldb/Protocol/MCP/Protocol.h b/lldb/include/lldb/Protocol/MCP/Protocol.h
+index 1836afa..c88131b 100644
+--- a/lldb/include/lldb/Protocol/MCP/Protocol.h
++++ b/lldb/include/lldb/Protocol/MCP/Protocol.h
+@@ -21,6 +21,8 @@
+ #include <variant>
+ #include <vector>
+ 
++#pragma GCC visibility push(default)
++
+ namespace lldb_protocol::mcp {
+ 
+ static llvm::StringLiteral kProtocolVersion = "2024-11-05";
+@@ -333,4 +335,6 @@ MakeRequest(int64_t id, llvm::StringRef method,
+ 
+ } // namespace lldb_protocol::mcp
+ 
++#pragma GCC visibility pop
++
+ #endif
+diff --git a/lldb/include/lldb/Protocol/MCP/Server.h b/lldb/include/lldb/Protocol/MCP/Server.h
+index fa37b47..89fd778 100644
+--- a/lldb/include/lldb/Protocol/MCP/Server.h
++++ b/lldb/include/lldb/Protocol/MCP/Server.h
+@@ -28,6 +28,8 @@
+ #include <string>
+ #include <vector>
+ 
++#pragma GCC visibility push(default)
++
+ namespace lldb_protocol::mcp {
+ 
+ class Server {
+@@ -129,4 +131,6 @@ private:
+ 
+ } // namespace lldb_protocol::mcp
+ 
++#pragma GCC visibility pop
++
+ #endif
+diff --git a/lldb/include/lldb/Protocol/MCP/Transport.h b/lldb/include/lldb/Protocol/MCP/Transport.h
+index 4e55b79..8b84ad2 100644
+--- a/lldb/include/lldb/Protocol/MCP/Transport.h
++++ b/lldb/include/lldb/Protocol/MCP/Transport.h
+@@ -18,6 +18,8 @@
+ #include "llvm/Support/Error.h"
+ #include <sys/types.h>
+ 
++#pragma GCC visibility push(default)
++
+ namespace lldb_protocol::mcp {
+ 
+ struct ProtocolDescriptor {
+@@ -104,4 +106,6 @@ private:
+ 
+ } // namespace lldb_protocol::mcp
+ 
++#pragma GCC visibility pop
++
+ #endif
+diff --git a/lldb/include/lldb/Target/ScriptedThreadPlan.h b/lldb/include/lldb/Target/ScriptedThreadPlan.h
+index 99f0c3f..3b624b7 100644
+--- a/lldb/include/lldb/Target/ScriptedThreadPlan.h
++++ b/lldb/include/lldb/Target/ScriptedThreadPlan.h
+@@ -27,7 +27,7 @@
+ 
+ namespace lldb_private {
+ 
+-class ScriptedThreadPlan : public ThreadPlan {
++class LLDB_PRIVATE_EXPORT ScriptedThreadPlan : public ThreadPlan {
+ public:
+   ScriptedThreadPlan(Thread &thread, const ScriptedMetadata &scripted_metadata);
+ 
 diff --git a/lldb/include/lldb/Utility/ConstString.h b/lldb/include/lldb/Utility/ConstString.h
-index 1bfefec9638a..587284161bd1 100644
+index b2d56bf..836b106 100644
 --- a/lldb/include/lldb/Utility/ConstString.h
 +++ b/lldb/include/lldb/Utility/ConstString.h
 @@ -9,6 +9,7 @@
@@ -141,7 +427,7 @@ index 1bfefec9638a..587284161bd1 100644
  } // namespace lldb_private
  
 diff --git a/lldb/include/lldb/Utility/ErrorMessages.h b/lldb/include/lldb/Utility/ErrorMessages.h
-index 3476cf29f099..4bd2c8aef07d 100644
+index 3476cf2..4bd2c8a 100644
 --- a/lldb/include/lldb/Utility/ErrorMessages.h
 +++ b/lldb/include/lldb/Utility/ErrorMessages.h
 @@ -16,7 +16,8 @@
@@ -155,7 +441,7 @@ index 3476cf29f099..4bd2c8aef07d 100644
  } // namespace lldb_private
  #endif
 diff --git a/lldb/include/lldb/Utility/FileSpec.h b/lldb/include/lldb/Utility/FileSpec.h
-index c5e5151590f0..833e8f7b283f 100644
+index e3a01de..ed2569d 100644
 --- a/lldb/include/lldb/Utility/FileSpec.h
 +++ b/lldb/include/lldb/Utility/FileSpec.h
 @@ -53,7 +53,7 @@ namespace lldb_private {
@@ -166,9 +452,9 @@ index c5e5151590f0..833e8f7b283f 100644
 +class __attribute__((visibility("default"))) FileSpec {
  public:
    using Style = llvm::sys::path::Style;
-
+ 
 diff --git a/lldb/include/lldb/Utility/LLDBAssert.h b/lldb/include/lldb/Utility/LLDBAssert.h
-index e76dac46b94f..c7bec7ce023a 100644
+index e76dac4..c7bec7c 100644
 --- a/lldb/include/lldb/Utility/LLDBAssert.h
 +++ b/lldb/include/lldb/Utility/LLDBAssert.h
 @@ -30,7 +30,7 @@
@@ -196,7 +482,7 @@ index e76dac46b94f..c7bec7ce023a 100644
  /// The default LLDB assert callback, which prints to stderr.
  typedef void (*LLDBAssertCallback)(llvm::StringRef message,
 diff --git a/lldb/include/lldb/Utility/LLDBLog.h b/lldb/include/lldb/Utility/LLDBLog.h
-index 250e895fbce8..8912f045afa0 100644
+index 250e895..8912f04 100644
 --- a/lldb/include/lldb/Utility/LLDBLog.h
 +++ b/lldb/include/lldb/Utility/LLDBLog.h
 @@ -62,7 +62,8 @@ public:
@@ -209,8 +495,43 @@ index 250e895fbce8..8912f045afa0 100644
  } // namespace lldb_private
  
  #endif // LLDB_UTILITY_LLDBLOG_H
+diff --git a/lldb/include/lldb/Utility/Log.h b/lldb/include/lldb/Utility/Log.h
+index 1cd3e23..58a866d 100644
+--- a/lldb/include/lldb/Utility/Log.h
++++ b/lldb/include/lldb/Utility/Log.h
+@@ -347,7 +347,7 @@ template <typename Cat> Log *GetLog(Cat mask) {
+ /// Utility and Host.
+ /// @{
+ void SetLLDBErrorLog(Log *log);
+-Log *GetLLDBErrorLog();
++__attribute__((visibility("default"))) Log *GetLLDBErrorLog();
+ /// @}
+ 
+ } // namespace lldb_private
+diff --git a/lldb/include/lldb/Utility/Policy.h b/lldb/include/lldb/Utility/Policy.h
+index b3f2e1b..63f35f2 100644
+--- a/lldb/include/lldb/Utility/Policy.h
++++ b/lldb/include/lldb/Utility/Policy.h
+@@ -30,7 +30,7 @@ class Stream;
+ /// raw unwinder frames, while public clients see the augmented view. Rather
+ /// than checking thread identity at every callsite, the private state thread
+ /// pushes Policy::CreatePrivateState() and the rest follows from the policy.
+-struct Policy {
++struct __attribute__((visibility("default"))) Policy {
+   /// What view of the process this thread sees.
+   enum class View {
+     Public,  ///< Provider-augmented frames, public state, public run lock.
+@@ -95,7 +95,7 @@ struct Policy {
+ /// For thread pool workers that don't inherit thread_local storage, the
+ /// policy must be passed into the lambda and pushed onto the worker
+ /// thread's stack when the task starts.
+-class PolicyStack {
++class __attribute__((visibility("default"))) PolicyStack {
+ public:
+   static PolicyStack &Get();
+ 
 diff --git a/lldb/include/lldb/Utility/StringList.h b/lldb/include/lldb/Utility/StringList.h
-index bb3e18ba3c2d..1b8e0de1dd98 100644
+index bb3e18b..1b8e0de 100644
 --- a/lldb/include/lldb/Utility/StringList.h
 +++ b/lldb/include/lldb/Utility/StringList.h
 @@ -9,6 +9,8 @@
@@ -222,15 +543,100 @@ index bb3e18ba3c2d..1b8e0de1dd98 100644
  #include "llvm/ADT/StringRef.h"
  #include "llvm/ADT/Twine.h"
  
+diff --git a/lldb/include/lldb/Utility/StructuredData.h b/lldb/include/lldb/Utility/StructuredData.h
+index 8c7ab1b..a6583a7 100644
+--- a/lldb/include/lldb/Utility/StructuredData.h
++++ b/lldb/include/lldb/Utility/StructuredData.h
+@@ -51,7 +51,7 @@ namespace lldb_private {
+ /// of lldb can iterate through the parsed data set to find keys and values
+ /// that may be present.
+ 
+-class StructuredData {
++class __attribute__((visibility("default"))) StructuredData {
+   template <typename N> class Integer;
+ 
+ public:
+diff --git a/lldb/include/lldb/Utility/TildeExpressionResolver.h b/lldb/include/lldb/Utility/TildeExpressionResolver.h
+index 3253767..44ad8e4 100644
+--- a/lldb/include/lldb/Utility/TildeExpressionResolver.h
++++ b/lldb/include/lldb/Utility/TildeExpressionResolver.h
+@@ -53,7 +53,8 @@ public:
+                        llvm::SmallVectorImpl<char> &Output);
+ };
+ 
+-class StandardTildeExpressionResolver : public TildeExpressionResolver {
++class __attribute__((visibility("default"))) StandardTildeExpressionResolver
++    : public TildeExpressionResolver {
+ public:
+   bool ResolveExact(llvm::StringRef Expr,
+                     llvm::SmallVectorImpl<char> &Output) override;
+diff --git a/lldb/include/lldb/Utility/Timer.h b/lldb/include/lldb/Utility/Timer.h
+index bf7bed0..b6fbecd 100644
+--- a/lldb/include/lldb/Utility/Timer.h
++++ b/lldb/include/lldb/Utility/Timer.h
+@@ -21,7 +21,7 @@ class Stream;
+ /// \class Timer Timer.h "lldb/Utility/Timer.h"
+ /// A timer class that simplifies common timing metrics.
+ 
+-class Timer {
++class __attribute__((visibility("default"))) Timer {
+ public:
+   class Category {
+   public:
+diff --git a/lldb/include/lldb/Utility/UUID.h b/lldb/include/lldb/Utility/UUID.h
+index 232650a..e593b25 100644
+--- a/lldb/include/lldb/Utility/UUID.h
++++ b/lldb/include/lldb/Utility/UUID.h
+@@ -24,7 +24,7 @@ class Stream;
+ /// Represents UUID's of various sizes.  In all cases, a uuid of all zeros is
+ /// treated as an "Invalid UUID" marker, and the UUID created from such data
+ /// will return false for IsValid.
+-class UUID {
++class __attribute__((visibility("default"))) UUID {
+ public:
+   UUID() = default;
+ 
+diff --git a/lldb/include/lldb/Utility/UnimplementedError.h b/lldb/include/lldb/Utility/UnimplementedError.h
+index 989c4ec..f0a391f 100644
+--- a/lldb/include/lldb/Utility/UnimplementedError.h
++++ b/lldb/include/lldb/Utility/UnimplementedError.h
+@@ -13,7 +13,8 @@
+ #include "llvm/Support/Error.h"
+ 
+ namespace lldb_private {
+-class UnimplementedError : public llvm::ErrorInfo<UnimplementedError> {
++class __attribute__((visibility("default"))) UnimplementedError
++    : public llvm::ErrorInfo<UnimplementedError> {
+   std::string m_message;
+ 
+ public:
+diff --git a/lldb/include/lldb/Utility/UriParser.h b/lldb/include/lldb/Utility/UriParser.h
+index 311cff9..1f5b730 100644
+--- a/lldb/include/lldb/Utility/UriParser.h
++++ b/lldb/include/lldb/Utility/UriParser.h
+@@ -18,7 +18,7 @@ class raw_ostream;
+ 
+ namespace lldb_private {
+ 
+-struct URI {
++struct __attribute__((visibility("default"))) URI {
+   llvm::StringRef scheme;
+   llvm::StringRef hostname;
+   std::optional<uint16_t> port;
 diff --git a/lldb/include/lldb/lldb-forward.h b/lldb/include/lldb/lldb-forward.h
-index 67888f7d32ed..01ca34ebfcc5 100644
+index 34d7258..812e371 100644
 --- a/lldb/include/lldb/lldb-forward.h
 +++ b/lldb/include/lldb/lldb-forward.h
-@@ -14,6 +14,107 @@
+@@ -14,6 +14,124 @@
  // lldb forward declarations
  namespace lldb_private {
  
++// SWIG cannot parse an attribute between `class` and the class name.
++#ifdef SWIG
++#define LLDB_PRIVATE_EXPORT
++#else
 +#define LLDB_PRIVATE_EXPORT __attribute__((visibility("default")))
++#endif
 +
 +class LLDB_PRIVATE_EXPORT Address;
 +class LLDB_PRIVATE_EXPORT AddressRange;
@@ -238,6 +644,7 @@ index 67888f7d32ed..01ca34ebfcc5 100644
 +class LLDB_PRIVATE_EXPORT Args;
 +class LLDB_PRIVATE_EXPORT Block;
 +class LLDB_PRIVATE_EXPORT Breakpoint;
++class LLDB_PRIVATE_EXPORT BreakpointOptions;
 +class LLDB_PRIVATE_EXPORT BreakpointResolverName;
 +class LLDB_PRIVATE_EXPORT Broadcaster;
 +class LLDB_PRIVATE_EXPORT CommandInterpreter;
@@ -245,6 +652,7 @@ index 67888f7d32ed..01ca34ebfcc5 100644
 +class LLDB_PRIVATE_EXPORT CompileUnit;
 +class LLDB_PRIVATE_EXPORT CompilerType;
 +class LLDB_PRIVATE_EXPORT CompletionResult;
++class LLDB_PRIVATE_EXPORT ConnectionFileDescriptor;
 +class LLDB_PRIVATE_EXPORT ConstString;
 +class LLDB_PRIVATE_EXPORT DWARFExpression;
 +class LLDB_PRIVATE_EXPORT DataBufferHeap;
@@ -261,6 +669,7 @@ index 67888f7d32ed..01ca34ebfcc5 100644
 +class LLDB_PRIVATE_EXPORT ExecutionContextRef;
 +class LLDB_PRIVATE_EXPORT ExpressionTypeSystemHelper;
 +class LLDB_PRIVATE_EXPORT ExpressionVariable;
++class LLDB_PRIVATE_EXPORT File;
 +class LLDB_PRIVATE_EXPORT FileSpec;
 +class LLDB_PRIVATE_EXPORT FileSpecList;
 +class LLDB_PRIVATE_EXPORT FileSystem;
@@ -273,7 +682,9 @@ index 67888f7d32ed..01ca34ebfcc5 100644
 +class LLDB_PRIVATE_EXPORT Function;
 +class LLDB_PRIVATE_EXPORT HostInfoBase;
 +class LLDB_PRIVATE_EXPORT HostInfoPosix;
++class LLDB_PRIVATE_EXPORT IOHandler;
 +class LLDB_PRIVATE_EXPORT IOHandlerDelegate;
++class LLDB_PRIVATE_EXPORT IOObject;
 +class LLDB_PRIVATE_EXPORT IRMemoryMap;
 +class LLDB_PRIVATE_EXPORT Language;
 +class LLDB_PRIVATE_EXPORT LanguageRuntime;
@@ -292,6 +703,9 @@ index 67888f7d32ed..01ca34ebfcc5 100644
 +class LLDB_PRIVATE_EXPORT ProcessLaunchInfo;
 +class LLDB_PRIVATE_EXPORT ProcessInfo;
 +class LLDB_PRIVATE_EXPORT REPL;
++class LLDB_PRIVATE_EXPORT ScriptInterpreter;
++class LLDB_PRIVATE_EXPORT ScriptInterpreterBridge;
++class LLDB_PRIVATE_EXPORT ScriptedInstanceRegistry;
 +class LLDB_PRIVATE_EXPORT Section;
 +class LLDB_PRIVATE_EXPORT SectionList;
 +class LLDB_PRIVATE_EXPORT StackFrame;
@@ -312,6 +726,7 @@ index 67888f7d32ed..01ca34ebfcc5 100644
 +class LLDB_PRIVATE_EXPORT ThreadPlan;
 +class LLDB_PRIVATE_EXPORT ThreadPlanCallFunction;
 +class LLDB_PRIVATE_EXPORT ThreadPlanCallUserExpression;
++class LLDB_PRIVATE_EXPORT ThreadedCommunication;
 +class LLDB_PRIVATE_EXPORT Type;
 +class LLDB_PRIVATE_EXPORT TypeSummaryOptions;
 +class LLDB_PRIVATE_EXPORT TypeSystem;
@@ -319,6 +734,9 @@ index 67888f7d32ed..01ca34ebfcc5 100644
 +class LLDB_PRIVATE_EXPORT Value;
 +class LLDB_PRIVATE_EXPORT ValueObject;
 +class LLDB_PRIVATE_EXPORT ValueObjectConstResult;
++class LLDB_PRIVATE_EXPORT ValueObjectList;
++class LLDB_PRIVATE_EXPORT WatchpointList;
++class LLDB_PRIVATE_EXPORT WatchpointOptions;
 +namespace plugin {
 +namespace dwarf {
 +class LLDB_PRIVATE_EXPORT DWARFBaseDIE;
@@ -334,8 +752,22 @@ index 67888f7d32ed..01ca34ebfcc5 100644
  class ABI;
  class ASTResultSynthesizer;
  class ASTStructExtractor;
+diff --git a/lldb/source/API/liblldb-private.exports b/lldb/source/API/liblldb-private.exports
+index 4f30577..c2c3387 100644
+--- a/lldb/source/API/liblldb-private.exports
++++ b/lldb/source/API/liblldb-private.exports
+@@ -3,6 +3,9 @@ _ZNK4lldb*
+ _ZN12lldb_private*
+ _ZNK12lldb_private*
+ _ZTVN12lldb_private*
++_ZN13lldb_protocol*
++_ZNK13lldb_protocol*
++_ZTVN13lldb_protocol*
+ _ZN4llvm*
+ _ZNK4llvm*
+ _ZTVN4llvm*
 diff --git a/lldb/source/Plugins/SymbolFile/DWARF/DWARFBaseDIE.h b/lldb/source/Plugins/SymbolFile/DWARF/DWARFBaseDIE.h
-index 9736b80ac375..48d680c3a527 100644
+index 9736b80..48d680c 100644
 --- a/lldb/source/Plugins/SymbolFile/DWARF/DWARFBaseDIE.h
 +++ b/lldb/source/Plugins/SymbolFile/DWARF/DWARFBaseDIE.h
 @@ -132,8 +132,8 @@ protected:
@@ -350,7 +782,7 @@ index 9736b80ac375..48d680c3a527 100644
  } // namespace lldb_private::plugin
  
 diff --git a/lldb/source/Plugins/SymbolFile/DWARF/DWARFDefines.h b/lldb/source/Plugins/SymbolFile/DWARF/DWARFDefines.h
-index 6e33371c3485..29219d35c5d8 100644
+index 6e33371..29219d3 100644
 --- a/lldb/source/Plugins/SymbolFile/DWARF/DWARFDefines.h
 +++ b/lldb/source/Plugins/SymbolFile/DWARF/DWARFDefines.h
 @@ -9,13 +9,14 @@
@@ -370,7 +802,7 @@ index 6e33371c3485..29219d35c5d8 100644
  } // namespace dwarf
  } // namespace lldb_private::plugin
 diff --git a/lldb/source/Plugins/SymbolFile/DWARF/LogChannelDWARF.h b/lldb/source/Plugins/SymbolFile/DWARF/LogChannelDWARF.h
-index 7f254a1162bd..790403586faf 100644
+index 7f254a1..7904035 100644
 --- a/lldb/source/Plugins/SymbolFile/DWARF/LogChannelDWARF.h
 +++ b/lldb/source/Plugins/SymbolFile/DWARF/LogChannelDWARF.h
 @@ -31,7 +31,8 @@ public:

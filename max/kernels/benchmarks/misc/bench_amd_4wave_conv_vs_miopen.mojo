@@ -58,7 +58,9 @@ def _permute_filter_frsc_to_rscf_host[
                 for c in range(C):
                     var src_idx = ((f * R + r) * S + s) * C + c
                     var dst_idx = ((r * S + s) * C + c) * F + f
-                    dst_ptr[dst_idx] = src_ptr[src_idx]
+                    dst_ptr.unsafe_offset(dst_idx)[] = src_ptr.unsafe_offset(
+                        src_idx
+                    )[]
 
 
 def _bench_one[

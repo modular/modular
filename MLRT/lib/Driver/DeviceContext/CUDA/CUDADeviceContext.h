@@ -20,6 +20,7 @@
 
 #include "CUDADriver.h"
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "MLRT/Driver/DeviceContext/DeviceGraphBuilder.h"
 #include "NVML.h"
 #include "Support/ErrorOr.h"
 #include "Support/LLVMForwardDecls.h"
@@ -283,9 +284,15 @@ public:
   /// Check if this graph has a stored stream for replay.
   bool hasStream() const { return hasCaptureStream(); }
 
+  /// The SM partitions the graph's nodes run on, kept alive with the graph.
+  void setPartitions(llvm::SmallVector<SMPartitionRef> partitions) {
+    partitions_ = std::move(partitions);
+  }
+
 private:
   CUgraph rawGraph_ = nullptr; // non-null until instantiate() is called
   CUgraphExec exec_ = nullptr; // non-null after instantiate() succeeds
+  llvm::SmallVector<SMPartitionRef> partitions_;
 };
 
 class MODULAR_CXX_EXPORT CUDADeviceStream : public DeviceStream {
@@ -581,8 +588,8 @@ private:
 
   ErrorOrSuccess memAlloc(void **ptr, size_t byteSize,
                           Device::AllocMode mode) override;
-  ErrorOrSuccess memWrap(void **devPtr, void *hostPtr,
-                         size_t byteSize) override;
+  ErrorOrSuccess memWrap(void **devPtr, void *hostPtr, size_t byteSize,
+                         HostRegisterFlags flags) override;
   ErrorOrSuccess memFree(void *ptr, Device::FreeKind kind) override;
 
   void *driverContext() const override;

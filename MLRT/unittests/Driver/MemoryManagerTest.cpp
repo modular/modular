@@ -14,6 +14,7 @@
 #include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "MLRT/Driver/DeviceContext/CPU/CpuDeviceContext.h"
 #include "MLRT/lib/Driver/DeviceContext/DeviceAllocator.h"
+#include "MLRT/lib/Driver/DeviceContext/DeviceContextInternal.h"
 #include "ScopedEnvVar.h"
 #include "TestUtils.h"
 
@@ -90,7 +91,7 @@ TEST_F(MemoryManagerTest, MemoryManagerCreation) {
   // Test creation through CPU device
   {
     CpuDeviceRef device = createTestDevice();
-    MemoryManager &cache = device->memoryManager();
+    MemoryManager &cache = DeviceContextInternal::memoryManager(*device);
 
     // CPU device with memInfo creates device memory manager, not host cache
     EXPECT_FALSE(cache.isHost());
@@ -182,7 +183,7 @@ TEST_F(MemoryManagerTest, MemoryManagerCreation) {
 
     CpuDeviceRef device =
         CpuDeviceRef::create(memInfo, /*useMemoryManager=*/false);
-    EXPECT_FALSE(device->memoryManager().isEnabled());
+    EXPECT_FALSE(DeviceContextInternal::memoryManager(*device).isEnabled());
   }
 
   // Test unknown free memory, which sizes the cache against total memory
@@ -191,7 +192,7 @@ TEST_F(MemoryManagerTest, MemoryManagerCreation) {
     memInfo.total = 2 * 1024 * 1024;
 
     CpuDeviceRef device = CpuDeviceRef::create(memInfo);
-    EXPECT_TRUE(device->memoryManager().isEnabled());
+    EXPECT_TRUE(DeviceContextInternal::memoryManager(*device).isEnabled());
   }
 }
 
@@ -199,7 +200,7 @@ TEST_F(MemoryManagerTest, AlignmentHandling) {
   // Test device memory manager alignment
   {
     CpuDeviceRef device = createTestDevice();
-    MemoryManager &cache = device->memoryManager();
+    MemoryManager &cache = DeviceContextInternal::memoryManager(*device);
 
     // CPU device should have 64-byte alignment by default
     EXPECT_EQ(cache.allocationAlignment(), 64);
@@ -208,7 +209,8 @@ TEST_F(MemoryManagerTest, AlignmentHandling) {
 
 TEST_F(MemoryManagerTest, BasicAllocationAndFree) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
   size_t allocAlignment = device->allocationAlignment();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
@@ -230,7 +232,8 @@ TEST_F(MemoryManagerTest, BasicAllocationAndFree) {
 
 TEST_F(MemoryManagerTest, MultipleAllocations) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
   size_t allocAlignment = device->allocationAlignment();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
@@ -261,7 +264,8 @@ TEST_F(MemoryManagerTest, MultipleAllocations) {
 
 TEST_F(MemoryManagerTest, AllocationSizes) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
   size_t allocAlignment = device->allocationAlignment();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
@@ -381,7 +385,8 @@ TEST_F(MemoryManagerTest, LargeStartAlignmentDisabledPacksBlocks) {
 
 TEST_F(MemoryManagerTest, FreeListEmpty) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   // Initially, the free list should be empty (no chunks allocated yet)
   EXPECT_TRUE(freeList.empty());
@@ -401,7 +406,8 @@ TEST_F(MemoryManagerTest, FreeListEmpty) {
 
 TEST_F(MemoryManagerTest, FreeListSorting) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
   std::vector<void *> ptrs;
@@ -436,7 +442,8 @@ TEST_F(MemoryManagerTest, FreeListSorting) {
 
 TEST_F(MemoryManagerTest, FreeListMerging) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
   size_t allocAlignment = device->allocationAlignment();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
@@ -472,7 +479,8 @@ TEST_F(MemoryManagerTest, FreeListMerging) {
 
 TEST_F(MemoryManagerTest, BlockSplittingAndReuse) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
   size_t allocAlignment = device->allocationAlignment();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
@@ -513,7 +521,8 @@ TEST_F(MemoryManagerTest, BlockSplittingAndReuse) {
 
 TEST_F(MemoryManagerTest, MemoryReuse) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
 
@@ -554,7 +563,8 @@ TEST_F(MemoryManagerTest, MemoryReuse) {
 
 TEST_F(MemoryManagerTest, FragmentationHandling) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
   size_t allocAlignment = device->allocationAlignment();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
@@ -602,7 +612,7 @@ TEST_F(MemoryManagerTest, ConfigurationVariations) {
         "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_CHUNK_PERCENT", "50");
 
     CpuDeviceRef device = createTestDevice();
-    MemoryManager &cache = device->memoryManager();
+    MemoryManager &cache = DeviceContextInternal::memoryManager(*device);
     MemoryManagerFreeList &freeList = *cache.freeList();
 
     const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
@@ -620,7 +630,7 @@ TEST_F(MemoryManagerTest, ConfigurationVariations) {
         "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_CHUNK_PERCENT", "10");
 
     CpuDeviceRef device = createTestDevice();
-    MemoryManager &cache = device->memoryManager();
+    MemoryManager &cache = DeviceContextInternal::memoryManager(*device);
     MemoryManagerFreeList &freeList = *cache.freeList();
 
     const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
@@ -634,7 +644,8 @@ TEST_F(MemoryManagerTest, ConfigurationVariations) {
 
 TEST_F(MemoryManagerTest, ChunkAllocationBehavior) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
   std::vector<void *> ptrs;
@@ -661,7 +672,8 @@ TEST_F(MemoryManagerTest, ChunkAllocationBehavior) {
 
 TEST_F(MemoryManagerTest, LargeAllocationHandling) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
 
@@ -686,7 +698,8 @@ TEST_F(MemoryManagerTest, LargeAllocationHandling) {
 
 TEST_F(MemoryManagerTest, AllocationModeHandling) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   // Test different allocation modes
   std::vector<AllocatorContext::AllocMode> modes = {
@@ -703,7 +716,8 @@ TEST_F(MemoryManagerTest, AllocationModeHandling) {
 
 TEST_F(MemoryManagerTest, BoundaryConditions) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
 
@@ -727,7 +741,8 @@ TEST_F(MemoryManagerTest, BoundaryConditions) {
 
 TEST_F(MemoryManagerTest, MemoryPattern) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
 
@@ -751,7 +766,8 @@ TEST_F(MemoryManagerTest, MemoryPattern) {
 
 TEST_F(MemoryManagerTest, StressTestAllocation) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
 
@@ -779,7 +795,8 @@ TEST_F(MemoryManagerTest, StressTestAllocation) {
 
 TEST_F(MemoryManagerTest, InvalidOperations) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   // Test free with nullptr (should succeed)
   EXPECT_NO_ERR(freeList.free(nullptr));
@@ -804,7 +821,7 @@ TEST_F(MemoryManagerTest, ConfigurationLimits) {
 
     // Should still create a valid device even with zero configuration
     CpuDeviceRef device = createTestDevice();
-    MemoryManager &cache = device->memoryManager();
+    MemoryManager &cache = DeviceContextInternal::memoryManager(*device);
 
     // Cache should be functional even with minimal configuration
     EXPECT_EQ(cache.allocationAlignment(), 64);
@@ -817,7 +834,7 @@ TEST_F(MemoryManagerTest, ConfigurationLimits) {
         "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_CHUNK_PERCENT", "100");
 
     CpuDeviceRef device = createTestDevice();
-    MemoryManager &cache = device->memoryManager();
+    MemoryManager &cache = DeviceContextInternal::memoryManager(*device);
     MemoryManagerFreeList &freeList = *cache.freeList();
 
     const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
@@ -834,7 +851,8 @@ TEST_F(MemoryManagerTest, ConfigurationLimits) {
 TEST_F(MemoryManagerTest, SelfCheckValidation) {
   // Test with self-check enabled (already enabled in test setup)
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
   std::vector<void *> ptrs;
@@ -863,7 +881,8 @@ TEST_F(MemoryManagerTest, LoggingOutput) {
   // Test with logging disabled (set in test setup)
   {
     CpuDeviceRef device = createTestDevice();
-    MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+    MemoryManagerFreeList &freeList =
+        *DeviceContextInternal::memoryManager(*device).freeList();
 
     const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
 
@@ -879,7 +898,8 @@ TEST_F(MemoryManagerTest, LoggingOutput) {
                                "True");
 
     CpuDeviceRef device = createTestDevice();
-    MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+    MemoryManagerFreeList &freeList =
+        *DeviceContextInternal::memoryManager(*device).freeList();
 
     const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
 
@@ -899,7 +919,8 @@ TEST_F(MemoryManagerTest, OOMFragmentationDumpStructure) {
   // markers we depend on at production log parse time: begin/end sentinels,
   // mm summary, freelist label, per-bucket lines, and per-chunk layout.
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
   std::vector<void *> ptrs;
@@ -945,7 +966,8 @@ TEST_F(MemoryManagerTest, OOMFragmentationDumpEmptyState) {
   // and must still emit the begin/end sentinels plus a chunks=0 summary so
   // production logs are unambiguous about the "MM never primed" failure mode.
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   testing::internal::CaptureStderr();
   freeList.dumpFragmentationDiagnostic(1024, "no allocations yet");
@@ -967,7 +989,8 @@ TEST_F(MemoryManagerTest, OOMFragmentationDumpHistogramAndTopN) {
   // that leaves multiple free entries across distinct log2 size buckets, so
   // we can verify the histogram and top-N largest output land in stderr.
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
   // Pick sizes that span multiple log2 buckets after alignment.
@@ -1007,7 +1030,8 @@ TEST_F(MemoryManagerTest, MemoryLeakDetection) {
   // Test proper cleanup on scope exit
   {
     CpuDeviceRef device = createTestDevice();
-    MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+    MemoryManagerFreeList &freeList =
+        *DeviceContextInternal::memoryManager(*device).freeList();
 
     const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
     std::vector<void *> ptrs;
@@ -1032,7 +1056,8 @@ TEST_F(MemoryManagerTest, MemoryLeakDetection) {
 
 TEST_F(MemoryManagerTest, DescriptorManagement) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
 
@@ -1076,7 +1101,8 @@ TEST_F(MemoryManagerTest, MaxSizeHandling) {
       "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_CHUNK_PERCENT", "25");
 
   CpuDeviceRef device = CpuDeviceRef::create(smallMemInfo);
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
   std::vector<void *> ptrs;
@@ -1126,7 +1152,7 @@ TEST_F(MemoryManagerTest, FreeListHierarchy) {
 TEST_F(MemoryManagerTest, FreeListTeardownRedirectsAllocatedBy) {
   CpuDeviceRef device = createTestDevice();
   ASSIGN_NO_ERR(DeviceContextRef, ctx, device->createContext());
-  MemoryManager &memMgr = device->memoryManager();
+  MemoryManager &memMgr = DeviceContextInternal::memoryManager(*device);
   MemoryManagerFreeList &rootFreeList = *memMgr.freeList();
 
   void *ptr = nullptr;
@@ -1152,7 +1178,8 @@ TEST_F(MemoryManagerTest, FreeListTeardownRedirectsAllocatedBy) {
 
 TEST_F(MemoryManagerTest, MemoryPressure) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
   std::vector<void *> large_ptrs;
@@ -1307,7 +1334,8 @@ TEST_F(MemoryManagerTest, MultipleContexts) {
 
 TEST_F(MemoryManagerTest, ConcurrentAllocations) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
   const int numThreads = 4;
@@ -1351,7 +1379,8 @@ TEST_F(MemoryManagerTest, ConcurrentAllocations) {
 
 TEST_F(MemoryManagerTest, ConcurrentFrees) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
   const int numBlocks = 20;
@@ -1391,7 +1420,8 @@ TEST_F(MemoryManagerTest, ConcurrentFrees) {
 
 TEST_F(MemoryManagerTest, MixedConcurrentOperations) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
   const int numThreads = 4;
@@ -1465,7 +1495,8 @@ TEST_F(MemoryManagerTest, MixedConcurrentOperations) {
 TEST_F(MemoryManagerTest, AllocationSpeed) {
   // Test allocation performance compared to direct device allocation
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   ASSIGN_NO_ERR(DeviceContextRef, ctx, createTestDeviceContext());
 
@@ -1523,7 +1554,8 @@ TEST_F(MemoryManagerTest, AllocationSpeed) {
 
 TEST_F(MemoryManagerTest, FragmentationMeasurement) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
 
@@ -1585,7 +1617,8 @@ TEST_F(MemoryManagerTest, FragmentationMeasurement) {
 
 TEST_F(MemoryManagerTest, CacheEfficiency) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+  MemoryManagerFreeList &freeList =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
   const int totalOperations = 200;
@@ -1677,7 +1710,8 @@ TEST_F(MemoryManagerTest, ScalingBehavior) {
         config.chunkPercent);
 
     CpuDeviceRef device = createTestDevice();
-    MemoryManagerFreeList &freeList = *device->memoryManager().freeList();
+    MemoryManagerFreeList &freeList =
+        *DeviceContextInternal::memoryManager(*device).freeList();
 
     const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
 
@@ -2014,7 +2048,7 @@ TEST_F(MemoryManagerTest, GetMemoryInfoDisabledDefaults) {
   ScopedEnvVar cacheSize("MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE", "0");
 
   CpuDeviceRef device = createTestDevice();
-  MemoryManager &cache = device->memoryManager();
+  MemoryManager &cache = DeviceContextInternal::memoryManager(*device);
 
   AllocatorMemInfo memInfo = cache.getMemoryInfo();
 
@@ -2024,7 +2058,7 @@ TEST_F(MemoryManagerTest, GetMemoryInfoDisabledDefaults) {
 
 TEST_F(MemoryManagerTest, GetMemoryInfoAccuracy) {
   CpuDeviceRef device = createTestDevice();
-  MemoryManager &cache = device->memoryManager();
+  MemoryManager &cache = DeviceContextInternal::memoryManager(*device);
   MemoryManagerFreeList &freeList = *cache.freeList();
 
   // Get initial memory info

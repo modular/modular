@@ -55,7 +55,7 @@ class DummyModel:
         self.input_devices = [CPU()]
         self.input_metadata = [
             SimpleNamespace(name=name)
-            for name in ("tokens", "input_row_offsets", "return_n_logits")
+            for name in ("tokens", "input_row_offsets", "logit_rows")
         ]
         self.capture_calls: list[tuple[int, list[Buffer]]] = []
         self.replay_calls: list[tuple[int, list[Buffer]]] = []
@@ -206,7 +206,7 @@ def capture_model() -> CapturePipelineModel:
         kv_cache_config=MagicMock(),
         weights=MagicMock(),
         adapter=None,
-        return_logits=MagicMock(),
+        logit_row_kind=MagicMock(),
         # The value the mock's clamp derived before plans became required:
         # min(MOCK_MODEL_MAX_SEQ_LEN, max_length=128).
         memory_plan=MemoryPlan(
@@ -254,7 +254,7 @@ def test_replay_miss_raises(capture_model: CapturePipelineModel) -> None:
 def _runner_with_captured_host_input(
     model: DummyModel,
 ) -> tuple[ServeGraphCaptureRunner, Buffer]:
-    """Returns a runner holding one graph captured with ``return_n_logits=1``.
+    """Returns a runner holding one graph captured with ``logit_rows=1``.
 
     On CPU every captured input is host-resident, so ``replay`` sends each one
     through the host-input guard.
@@ -262,14 +262,12 @@ def _runner_with_captured_host_input(
     runner = _make_runner(model)
     key = _gk(num_partitions=1, q_max_seq_len=1)
     runner._records[_bc(1, 1, 1)] = key
-    captured = MockModelInputs(
-        active_batch_size=1, eos_prob=0.0, return_n_logits=1
-    )
+    captured = MockModelInputs(active_batch_size=1, eos_prob=0.0, logit_rows=1)
     runner.graph_entries[key] = (
         captured.buffers,
         ModelOutputs(logits=model.output_buffer),
     )
-    return runner, captured.return_n_logits
+    return runner, captured.logit_rows
 
 
 def test_replay_guard_abort_reads_the_captured_value_before_refresh(
@@ -283,11 +281,11 @@ def test_replay_guard_abort_reads_the_captured_value_before_refresh(
     """
     monkeypatch.setenv(_HOST_INPUT_GUARD_ENV, "abort")
     runner, captured = _runner_with_captured_host_input(capture_model.model)
-    live = MockModelInputs(active_batch_size=1, eos_prob=0.0, return_n_logits=4)
+    live = MockModelInputs(active_batch_size=1, eos_prob=0.0, logit_rows=4)
 
     with pytest.raises(
         RuntimeError,
-        match=r"'return_n_logits' \(index 2\) changed since capture",
+        match=r"'logit_rows' \(index 2\) changed since capture",
     ):
         runner.replay(model_inputs=live, batch_characteristics=_bc(1, 1, 1))
     assert captured.to_numpy()[0] == 1
@@ -307,7 +305,7 @@ def test_replay_guard_names_the_inputs_after_placed_signal_buffers(
             "tokens",
             "signals",
             "input_row_offsets",
-            "return_n_logits",
+            "logit_rows",
         )
     ]
     signal = Buffer.zeros((1,), dtype=DType.float32)
@@ -320,18 +318,16 @@ def test_replay_guard_names_the_inputs_after_placed_signal_buffers(
     )
     key = _gk(num_partitions=1, q_max_seq_len=1)
     runner._records[_bc(1, 1, 1)] = key
-    captured = MockModelInputs(
-        active_batch_size=1, eos_prob=0.0, return_n_logits=1
-    )
+    captured = MockModelInputs(active_batch_size=1, eos_prob=0.0, logit_rows=1)
     runner.graph_entries[key] = (
         captured.buffers,
         ModelOutputs(logits=model.output_buffer),
     )
-    live = MockModelInputs(active_batch_size=1, eos_prob=0.0, return_n_logits=4)
+    live = MockModelInputs(active_batch_size=1, eos_prob=0.0, logit_rows=4)
 
     with pytest.raises(
         RuntimeError,
-        match=r"'return_n_logits' \(index 2\) changed since capture",
+        match=r"'logit_rows' \(index 2\) changed since capture",
     ):
         runner.replay(model_inputs=live, batch_characteristics=_bc(1, 1, 1))
 
@@ -345,11 +341,11 @@ def test_replay_guard_report_warns_once_and_keeps_replaying(
     runner, captured = _runner_with_captured_host_input(capture_model.model)
 
     with caplog.at_level(logging.WARNING, logger="max.pipelines"):
-        for return_n_logits in (4, 8):
+        for logit_rows in (4, 8):
             live = MockModelInputs(
                 active_batch_size=1,
                 eos_prob=0.0,
-                return_n_logits=return_n_logits,
+                logit_rows=logit_rows,
             )
             runner.replay(model_inputs=live, batch_characteristics=_bc(1, 1, 1))
 

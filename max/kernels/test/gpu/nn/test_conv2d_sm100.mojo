@@ -1977,6 +1977,13 @@ def main() raises:
         # ============================================================
         print("\n--- Native TMA Residual Add ---")
         test_conv_gpu_residual[1, 16, 16, 512, 3, 3, 512, 1, "3x3_512_res"](ctx)
+        # Batch 2: the epilogue's (m, n) -> (n, h, w, c) split divides by H*W.
+        test_conv_gpu_scale_epilogue[
+            2, 16, 32, 256, 3, 3, 256, 1, "3x3_batch2"
+        ](ctx)
+        test_conv_gpu_residual[2, 16, 32, 256, 3, 3, 256, 1, "3x3_batch2_res"](
+            ctx
+        )
         test_conv_gpu_residual[
             1, 32, 32, 512, 3, 3, 256, 1, "3x3_512to256_res"
         ](ctx)

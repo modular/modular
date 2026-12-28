@@ -1,0 +1,22 @@
+load("//plugins/dragonfly/bazel:mojo_dragonfly_binary.bzl", "mojo_dragonfly_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+# `to_crouton` / `from_crouton` time per conversion of a VTCM matrix. Run it
+# through `kbench-dragonfly` with `bench_crouton_convert.yaml`; this target builds
+# the default shape so CI compiles the source.
+mojo_dragonfly_binary(
+    name = "bench_crouton_convert",
+    srcs = ["bench_crouton_convert.mojo"],
+    deps = [
+        "//max:internal_utils",
+        "//max:layout",
+        "//max:max_mojo",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+filegroup(
+    name = "kbench_configs",
+    srcs = ["bench_crouton_convert.yaml"],
+)

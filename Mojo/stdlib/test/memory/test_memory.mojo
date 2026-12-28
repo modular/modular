@@ -25,7 +25,7 @@ from std.memory import (
     unsafe_destroy_n,
     unsafe_uninit_copy_n,
     unsafe_uninit_move_n,
-    forget_deinit,
+    unsafe_forget_deinit,
     dealloc,
 )
 from std.memory.memory import _memcmp_short_bytes
@@ -921,8 +921,8 @@ def test_memmove_overlapping_regions() raises:
     # shift all values down by 1
     unsafe_memmove(
         # NOTE: need `as_unsafe_any_origin` to avoid exclusivity violations
-        dest=list.unsafe_ptr().as_unsafe_any_origin(),
-        src=list.unsafe_ptr().as_unsafe_any_origin().unsafe_offset(1),
+        dest=list.ptr().as_unsafe_any_origin(),
+        src=list.ptr().as_unsafe_any_origin().unsafe_offset(1),
         count=len(list) - 1,
     )
     assert_equal(list, [2, 3, 4, 5, 6, 7, 7])
@@ -930,24 +930,24 @@ def test_memmove_overlapping_regions() raises:
 
 def shift_up_with_memmove() -> List[Int]:
     var list: List[Int] = [1, 2, 3, 4, 5, 6, 7]
-    # UntrackedOrigin is needed to prevent exclusivity violations
-    var ptr = list.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    # UnsafeUntrackedOrigin is needed to prevent exclusivity violations
+    var ptr = list.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     unsafe_memmove(dest=ptr.unsafe_offset(2), src=ptr, count=5)
     return list^
 
 
 def shift_down_with_memmove() -> List[Int]:
     var list: List[Int] = [1, 2, 3, 4, 5, 6, 7]
-    # UntrackedOrigin is needed to prevent exclusivity violations
-    var ptr = list.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    # UnsafeUntrackedOrigin is needed to prevent exclusivity violations
+    var ptr = list.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     unsafe_memmove(dest=ptr, src=ptr.unsafe_offset(2), count=5)
     return list^
 
 
 def shift_strings_up_with_memmove() -> List[String]:
     var list: List[String] = ["a", "b", "c"]
-    # UntrackedOrigin is needed to prevent exclusivity violations
-    var ptr = list.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    # UnsafeUntrackedOrigin is needed to prevent exclusivity violations
+    var ptr = list.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     var last = ptr.unsafe_offset(2).unsafe_take_pointee()
     unsafe_memmove(dest=ptr.unsafe_offset(1), src=ptr, count=2)
     ptr.unsafe_write(last^)
@@ -970,9 +970,7 @@ def test_memmove_non_overlapping_regions() raises:
     var list1 = [1, 2, 3]
     var list2 = [4, 5, 6]
     # shift all values down by 1
-    unsafe_memmove(
-        dest=list1.unsafe_ptr(), src=list2.unsafe_ptr(), count=len(list1)
-    )
+    unsafe_memmove(dest=list1.ptr(), src=list2.ptr(), count=len(list1))
     assert_equal(list1, [4, 5, 6])
     assert_equal(list2, [4, 5, 6])
 
@@ -1126,8 +1124,10 @@ def test_uninit_copy_n_nontrivial() raises:
 # checker allows only for an untracked origin.
 def _untracked[
     T: AnyType
-](mut allocation: Allocation[T]) -> Pointer[T, MutUntrackedOrigin]:
-    return allocation.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+](mut allocation: Allocation[T]) -> Pointer[T, MutUnsafeUntrackedOrigin]:
+    return allocation.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
 
 
 def test_uninit_move_n_overlapping_trivial() raises:
@@ -1377,14 +1377,14 @@ struct Child(Movable):
         abort("@ Child.__deinit__ should not have run")
 
 
-def test_forget_deinit() raises:
+def test_unsafe_forget_deinit() raises:
     # Test that simple case skips destructors
     var abort_on_del = AbortOnDel(0)
-    forget_deinit(abort_on_del^)
+    unsafe_forget_deinit(abort_on_del^)
 
     # Test that field destructors are skipped as well
     var parent = Parent(Child())
-    forget_deinit(parent^)
+    unsafe_forget_deinit(parent^)
 
 
 def main() raises:

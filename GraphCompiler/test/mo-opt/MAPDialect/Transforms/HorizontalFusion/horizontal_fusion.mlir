@@ -46,7 +46,7 @@ mo.graph @no_shared_operand(
 // CHECK:       %[[OUT:.*]]:2 = map.iter.elementwise<[8]>
 // CHECK:       outputs (%[[O0:[a-z0-9]+]]: !mo.tensor<[8], f32>, %[[O1:[a-z0-9]+]]: !mo.tensor<[8], si32>)
 // CHECK:       map.store %[[O0]][%{{.*}}] = %{{.*}} : !mo.tensor<[8], f32>
-// CHECK:       %[[CAST:.*]] = map.call.elementwise @{{.*}}.Cast(%{{.*}}) : !map.index<1>, f32 -> si32
+// CHECK:       %[[CAST:.*]] = map.call.elementwise @{{.*}}.Cast(%{{[[:alnum:]_]+}}) : f32 -> si32
 // CHECK-NEXT:  map.store %[[O1]][%{{.*}}] = %[[CAST]] : !mo.tensor<[8], si32>
 // CHECK:       mo.output %[[OUT]]#0, %[[OUT]]#1
 mo.graph @add_and_cast_share_operand(
@@ -133,20 +133,38 @@ mo.graph @merge_launch_attrs_and_locs(
 }
 
 // Two slices of one tensor share their loaded input, but each is a pure view
-// that `RaiseBackContiguousViews` turns into a zero-copy view. Merged, they
-// would be a kernel copying both windows, so they stay apart.
+// that `RaiseBackContiguousViews` turns into a zero-copy view, as kernels read
+// them. Merged, they would be a kernel copying both windows, so they stay apart.
 
 // CHECK-LABEL: mo.graph @two_views_of_one_tensor
-// CHECK:       map.iter.elementwise<[4, 64]>
-// CHECK-NOT:   map.store
-// CHECK:       map.store
-// CHECK-NOT:   map.store
-// CHECK:       map.iter.elementwise<[4, 64]>
-// CHECK-NOT:   map.store
-// CHECK:       map.store
-// CHECK-NOT:   map.store
+// CHECK-COUNT-4: map.iter.elementwise<[4, 64]>
+// CHECK-NOT:   map.iter.elementwise
 // CHECK:       mo.output
 mo.graph @two_views_of_one_tensor(%w: !mo.tensor<[8, 64], f32>) -> (!mo.tensor<[4, 64], f32>, !mo.tensor<[4, 64], f32>) {
+  %start0 = mo.constant <#M.dense_array<0, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %stop0 = mo.constant <#M.dense_array<4, 64> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %start1 = mo.constant <#M.dense_array<4, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %stop1 = mo.constant <#M.dense_array<8, 64> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %step = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %v0 = mo.slice(%w, %start0, %stop0, %step) : (
+    !mo.tensor<[8, 64], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
+  ) -> !mo.tensor<[4, 64], f32>
+  %v1 = mo.slice(%w, %start1, %stop1, %step) : (
+    !mo.tensor<[8, 64], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
+  ) -> !mo.tensor<[4, 64], f32>
+  %n0 = mo.negative(%v0) : !mo.tensor<[4, 64], f32>
+  %n1 = mo.negative(%v1) : !mo.tensor<[4, 64], f32>
+  mo.output %n0, %n1 : !mo.tensor<[4, 64], f32>, !mo.tensor<[4, 64], f32>
+}
+
+// The graph outputs both slices, so each stays a copy kernel, as only a kernel
+// may read a slice in place: the two copies merge into one kernel.
+
+// CHECK-LABEL: mo.graph @two_copied_slices_of_one_tensor
+// CHECK:       %[[OUT:.*]]:2 = map.iter.elementwise<[4, 64]>
+// CHECK-NOT:   map.iter.elementwise
+// CHECK:       mo.output %[[OUT]]#0, %[[OUT]]#1
+mo.graph @two_copied_slices_of_one_tensor(%w: !mo.tensor<[8, 64], f32>) -> (!mo.tensor<[4, 64], f32>, !mo.tensor<[4, 64], f32>) {
   %start0 = mo.constant <#M.dense_array<0, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
   %stop0 = mo.constant <#M.dense_array<4, 64> : tensor<2xsi64>> : !mo.tensor<[2], si64>
   %start1 = mo.constant <#M.dense_array<4, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>

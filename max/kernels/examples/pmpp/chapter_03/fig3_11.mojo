@@ -23,9 +23,9 @@ from std.itertools import product
 
 
 def matrix_mul_kernel(
-    M: MutPointer[Float32, MutUntrackedOrigin],
-    N: MutPointer[Float32, MutUntrackedOrigin],
-    P: MutPointer[Float32, MutUntrackedOrigin],
+    M: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    N: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    P: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     width_dev: Int32,
 ):
     """GPU kernel for matrix multiplication.
@@ -44,8 +44,11 @@ def matrix_mul_kernel(
     if row < Width and col < Width:
         var Pvalue = Float32(0)
         for k in range(Width):
-            Pvalue += M[row * Width + k] * N[k * Width + col]
-        P[row * Width + col] = Pvalue
+            Pvalue += (
+                M.unsafe_offset(row * Width + k)[]
+                * N.unsafe_offset(k * Width + col)[]
+            )
+        P.unsafe_offset(row * Width + col)[] = Pvalue
 
 
 # ========================== TEST CODE ==========================
@@ -69,8 +72,11 @@ def matmul_cpu(
         var out_idx = i * Width + j
         var tmp = Float32(0)
         for k in range(Width):
-            tmp += A_host[i * Width + k] * B_host[k * Width + j]
-        C_ref[out_idx] = tmp
+            tmp += (
+                A_host.unsafe_offset(i * Width + k)[]
+                * B_host.unsafe_offset(k * Width + j)[]
+            )
+        C_ref.unsafe_offset(out_idx)[] = tmp
 
 
 def initialize_host(
@@ -87,8 +93,8 @@ def initialize_host(
     """
     for i, j in product(range(Width), range(Width)):
         var idx = i * Width + j
-        A_host[idx] = Float32(idx)
-        B_host[idx] = Float32(idx)
+        A_host.unsafe_offset(idx)[] = Float32(idx)
+        B_host.unsafe_offset(idx)[] = Float32(idx)
 
 
 def main() raises:

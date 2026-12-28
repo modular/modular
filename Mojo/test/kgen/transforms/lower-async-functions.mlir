@@ -509,15 +509,15 @@ kgen.func @in_frame_cf(%arg1: index, %arg2: index, %arg3: i1) async -> index {
   // CHECK-NEXT: [[ARG3:%.*]] = pop.load [[ARG3_SLOT]] : !kgen.pointer<i1>
   // CHECK-NEXT: [[ARG3SB:%.*]] = pop.cast_from_builtin [[ARG3]] : i1 to !kgen.scalar<bool>
   // CHECK-NEXT: hlcf.if [[ARG3SB]] {
-  // CHECK-NEXT: [[ARG2_SLOT:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 + 1]]]
+  // CHECK-NEXT: [[ARG2_SLOT:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 - 1]]]
   // CHECK-NEXT: [[ARG2:%.*]] = pop.load [[ARG2_SLOT]] : !kgen.pointer<index>
-  // CHECK-NEXT: [[SA:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 - 1]]]
+  // CHECK-NEXT: [[SA:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 - 3]]]
   // CHECK-NEXT: pop.store [[ARG2]], [[SA]] : !kgen.pointer<index>
   // CHECK-NEXT: hlcf.yield
   // CHECK-NEXT: } else {
-  // CHECK-NEXT: [[ARG1_SLOT:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 + 2]]]
+  // CHECK-NEXT: [[ARG1_SLOT:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 - 2]]]
   // CHECK-NEXT: [[ARG1:%.*]] = pop.load [[ARG1_SLOT]] : !kgen.pointer<index>
-  // CHECK-NEXT: [[SA2:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 - 1]]]
+  // CHECK-NEXT: [[SA2:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 - 3]]]
   // CHECK-NEXT: pop.store [[ARG1]], [[SA2]] : !kgen.pointer<index>
   // CHECK-NEXT: hlcf.yield
   // CHECK-NEXT: }
@@ -542,7 +542,7 @@ kgen.func @in_frame_cf(%arg1: index, %arg2: index, %arg3: i1) async -> index {
     co.suspend.end
   }
   %2 = kgen.call @use(%0) : (!kgen.pointer<index>) -> index
-  // CHECK-NEXT: [[SA3:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 - 1]]]
+  // CHECK-NEXT: [[SA3:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 - 3]]]
   // CHECK-NEXT: kgen.call @use([[SA3]]) : (!kgen.pointer<index>) -> index
   // CHECK-NEXT: [[ARG3_SLOT:%.*]] = kgen.struct.gep %arg0[[[#FRAME9]]]
   // CHECK-NEXT: [[ARG3:%.*]] = pop.load [[ARG3_SLOT]] : !kgen.pointer<i1>
@@ -880,14 +880,14 @@ module attributes {M.target_info = #M.target<triple="", arch="", features="", da
 
 // CHECK-LABEL: kgen.func @missing_markers_resume
 kgen.func @missing_markers(%arg1: index, %arg2: i1) async -> index {
-  // CHECK-NEXT: [[STACK_ALLOC:%.*]] = kgen.struct.gep %arg0[[[#FRAME7:]]]
+  // CHECK-NEXT: [[STACK_ALLOC:%.*]] = kgen.struct.gep %arg0[[[#FRAME8:]]]
   // CHECK-NEXT: [[V2:%.*]] = kgen.struct.gep [[STACK_ALLOC]][1] : <struct<(index, index)>>
   %0 = pop.stack_allocation 1 x !kgen.struct<(index, index)>
   %1 = kgen.struct.gep %0[1] : <struct<(index, index)>>
   // CHECK: hlcf.if
   %arg2_sb = pop.cast_from_builtin %arg2 : i1 to !kgen.scalar<bool>
   hlcf.if %arg2_sb {
-    // CHECK-NEXT: [[V12:%.*]] = kgen.struct.gep %arg0[[[#FRAME7 + 1]]]
+    // CHECK-NEXT: [[V12:%.*]] = kgen.struct.gep %arg0[[[#FRAME8 - 1]]]
     // CHECK-NEXT: [[V13:%.*]] = kgen.call @use2([[V12]]) : (!kgen.pointer<index>) -> index
     %3 = pop.stack_allocation 1 x index
     %4 = kgen.call @use2(%3) : (!kgen.pointer<index>) -> index
@@ -895,7 +895,7 @@ kgen.func @missing_markers(%arg1: index, %arg2: i1) async -> index {
   } else {
     hlcf.yield
   }
-  // CHECK:      [[INFRAME:%.*]] = kgen.struct.gep %arg0[[[#FRAME7 + 3]]]
+  // CHECK:      [[INFRAME:%.*]] = kgen.struct.gep %arg0[[[#FRAME8 + 1]]]
   // CHECK-NEXT: [[V6:%.*]] = pop.load [[INFRAME]] : !kgen.pointer<index>
   // CHECK-NEXT: pop.store [[V6]], [[V2]] : !kgen.pointer<index>
   // CHECK-NEXT: kgen.param.constant: i32 = <1>
@@ -1276,7 +1276,7 @@ module attributes {M.target_info = #M.target<triple="", arch="", features="", da
 
 // A hot start stores every argument the cold frame slots, so the resume reads
 // the same indices from either start and needs no bitcast to a wider type.
-// CHECK-LABEL: @conditional_suspoint_resume(%arg0: !kgen.pointer<struct<(i32, pointer<none>, (!kgen.pointer<none>) -> (), pointer<none>, pointer<none>, pointer<none>, struct<(index)>, index, index, scalar<bool>)>>)
+// CHECK-LABEL: @conditional_suspoint_resume(%arg0: !kgen.pointer<struct<(i32, pointer<none>, (!kgen.pointer<none>) -> (), pointer<none>, pointer<none>, pointer<none>, struct<(index)>, index, scalar<bool>, index)>>)
 kgen.func @conditional_suspoint(%arg0: !kgen.scalar<bool>,
                      %arg1: index,
                      %__result__: !kgen.pointer<index> byref_result) async -> index {
@@ -1293,9 +1293,9 @@ kgen.func @conditional_suspoint(%arg0: !kgen.scalar<bool>,
     // CHECK:      co.suspend {
     // CHECK-NEXT:   co.suspend.end
     // CHECK-NEXT: }
-    // CHECK-NEXT: [[V16:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 - 2]]]
+    // CHECK-NEXT: [[V16:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 - 1]]]
     // CHECK-NEXT: [[V17:%.*]] = pop.load
-    // CHECK-NEXT: [[V18:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 - 1]]]
+    // CHECK-NEXT: [[V18:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 + 1]]]
     co.suspend (%hdl) {
       co.suspend.end
     }
@@ -1469,7 +1469,7 @@ module attributes {M.target_info = #M.target<triple="", arch="", features="", da
 // CHECK: pop.store %arg0, {{.*}} : !kgen.pointer<(!kgen.pointer<none>) -> ()>
 // CHECK-NEXT: [[A0_SLOT:%.*]] = kgen.struct.gep [[CONT]][[[#FRAME9:]]]
 // CHECK-NEXT: pop.store %arg2, [[A0_SLOT]] : !kgen.pointer<index>
-// CHECK-NEXT: [[A1_SLOT:%.*]] = kgen.struct.gep [[CONT]][[[#FRAME9 - 1]]]
+// CHECK-NEXT: [[A1_SLOT:%.*]] = kgen.struct.gep [[CONT]][[[#FRAME9 + 1]]]
 // CHECK-NEXT: pop.store %arg3, [[A1_SLOT]] : !kgen.pointer<index>
 kgen.func @mixedArgs(%arg0: index, %arg1: index) async -> index {
   %a = index.add %arg1, %arg1
@@ -1486,7 +1486,7 @@ kgen.func @mixedArgs(%arg0: index, %arg1: index) async -> index {
 // The resume reads both arguments, so it reads the same slots from either
 // start.
 // CHECK-LABEL: kgen.func @mixedArgs_resume
-// CHECK: [[A1:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 - 1]]]
+// CHECK: [[A1:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 + 1]]]
 // CHECK: [[A0:%.*]] = kgen.struct.gep %arg0[[[#FRAME9]]]
 
 kgen.func @triggerHot(%arg0: index, %arg1: index) async {

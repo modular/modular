@@ -19,7 +19,8 @@ from max.driver import CPU
 from max.dtype import DType
 from max.graph import TensorType
 from max.nn import Module
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.output_tail import TailOutputs
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import Tensor, default_dtype
 
 from .multimodal_config import Gemma3ForConditionalGenerationConfig
@@ -38,7 +39,7 @@ def _unquantized_dtype(config: Gemma3ForConditionalGenerationConfig) -> DType:
     )
 
 
-class Gemma3Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
+class Gemma3Decoder(Module[[RowDecoderInputs[Tensor]], TailOutputs]):
     """Runs the existing multimodal language computation on registered inputs."""
 
     graph_name = "Gemma3LanguageModel"
@@ -51,21 +52,16 @@ class Gemma3Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
             self.model = Gemma3LanguageModel(config, config.kv_params)
         self.model.name_transparent = True
 
-    def forward(self, inputs: DecoderInputs[Tensor]) -> DecoderOutputs:
-        """Runs the language tower and names its logits and offsets."""
+    def forward(self, inputs: RowDecoderInputs[Tensor]) -> TailOutputs:
+        """Runs the language tower and returns the logits and its taps."""
         assert inputs.vision is not None
-        outputs = self.model(
+        return self.model(
             inputs.tokens,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
             inputs.vision.embeddings,
             inputs.vision.scatter_indices,
             *tree.leaves(inputs.kv),
-        )
-        return DecoderOutputs(
-            next_token_logits=outputs[0],
-            logits=outputs[1] if len(outputs) == 3 else None,
-            logit_offsets=outputs[2] if len(outputs) == 3 else None,
         )
 
 

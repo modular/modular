@@ -35,7 +35,7 @@ from max.graph import DeviceRef
 from max.graph.type import Shape
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.beam_modulev3.beam import Beam
 from max.pipelines.architectures.beam_modulev3.model_config import BeamConfig
 from max.pipelines.architectures.dflash2_beam_modulev3 import (
@@ -55,7 +55,7 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _Pairing,
     _SpecDecodeModule,
 )
-from max.pipelines.speculative import DrafterExport, SpeculativeConfig
+from max.pipelines.speculative import SpeculativeConfig
 from max.tensor import default_device, default_dtype
 
 TESTDATA = Path(__file__).parent / "testdata"
@@ -204,8 +204,6 @@ def build_parts(
         dtype=DType.bfloat16,
         devices=devices,
         kv_params=target_kv,
-        # As the pairing builds the target: every row scores its logits.
-        return_logits=ReturnLogits.VARIABLE,
         mesh=device_mesh([ref.to_device() for ref in devices], 1),
     )
     draft = DFlash2BeamConfig.from_huggingface_config(
@@ -232,12 +230,6 @@ def build_module(
     draft_config = DFlash2BeamDraftConfig(
         module=draft,
         sampleable_vocab_size=SAMPLEABLE,
-        drafter_export=DrafterExport(
-            directory=Path(),
-            target_layer_ids=list(draft.target_layer_ids),
-            num_speculative_tokens=DRAFTS,
-            spec_block_size=BLOCK,
-        ),
     )
     return _SpecDecodeModule(
         target,
@@ -250,7 +242,13 @@ def build_module(
             include_signal_buffers=True,
             target_config=config,
             draft_config=draft_config,
-            hidden_states=ReturnHiddenStates.SELECTED_LAYERS,
+            # As the pairing builds a block draft's target: selected layers,
+            # every row, each device's shard.
+            tap=TapSpec(
+                tuple(draft.target_layer_ids),
+                rows=LogitRows.ALL,
+                per_device=True,
+            ),
             trace_owns_signal_buffers=False,
             signal_buffer_index=None,
         ),

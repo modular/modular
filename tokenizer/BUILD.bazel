@@ -1,0 +1,4 @@
+package(default_visibility = ["//visibility:public"])
+
+# `make -C tokenizer tables` compiles the tables cargo tests read.
+exports_files(["Makefile"])

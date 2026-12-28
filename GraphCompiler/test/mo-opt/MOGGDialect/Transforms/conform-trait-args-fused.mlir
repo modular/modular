@@ -6,10 +6,10 @@
 // its fusion functor is a local of the prologue/epilogue emit. So the contract
 // is stamped onto the `mogg.tensor.create.prologue` / `.epilogue` producer at
 // MAP lowering (where the fused-tensor -> call edge is still explicit), and emit
-// reads that attr to wrap the functor in the conforming trait tensor rather than
-// binding it onto a `ManagedTensorSlice`. Here we only assert the stamp on the
-// prologue (the fused-input lane); the wrap + numerics, and the epilogue lane
-// (which needs the accumulating-buffer pass), are covered by the e2e tests.
+// reads that attr to wrap the functor in the conforming trait tensor. Here we
+// only assert the stamp on the prologue (the fused-input lane); the wrap +
+// numerics, and the epilogue lane (which needs the accumulating-buffer pass),
+// are covered by the e2e tests.
 
 // `trait_fused_load_negate` declares its input `Some[Input & Fused & LoadAccess]`,
 // so the `mo.add` producer fuses into it and the prologue carries a `load` input

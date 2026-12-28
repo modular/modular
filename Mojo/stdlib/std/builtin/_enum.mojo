@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""The runtime half of `__union` and `__enum`: the compiler declares their
+"""The runtime half of `union` and `enum`: the compiler declares their
 members against this module. It is private: nothing in it is stable.
 
 The module also defines `EnumLike`, the trait pattern matching reads a
@@ -20,7 +20,7 @@ the derived `write_to` share.
 For
 
 ```mojo
-__union Token:
+union Token:
     case eof()
     case ident(String)
     case span(Int, Int)
@@ -52,7 +52,7 @@ The union's lifecycle uses ordinary struct synthesis over that field.
 `__Union` supplies initialization and access defaults through `EnumLike`.
 The compiler finds these declarations by module path.
 
-An `__enum` stores only its scalar tag and conforms to `__Enum`. Its cases
+An `enum` stores only its scalar tag and conforms to `__Enum`. Its cases
 take no parentheses and become `comptime` values. For `case eof`, the
 compiler generates `comptime eof: Token = Token.__enum_init[0]()`.
 """
@@ -73,7 +73,7 @@ comptime KGENString = __mlir_type.`!kgen.string`
 trait EnumLike:
     """A type with named, mutually exclusive alternatives.
 
-    `__enum` declarations synthesize this conformance. Hand-written types
+    `enum` declarations synthesize this conformance. Hand-written types
     (notably `Optional`) may also conform so pattern matching can treat their
     alternatives as cases, such as `case .some(x):` / `case .none:`.
 
@@ -106,7 +106,7 @@ trait EnumLike:
     """Whether no case carries a payload."""
 
     def _get_enum_discriminant(self) -> Int:
-        """Return the active case index.
+        """Returns the active case index.
 
         Different cases must return different discriminants. Two values are
         equal when their discriminants and payloads are equal, so for a case
@@ -123,7 +123,7 @@ trait EnumLike:
     ](ref self) -> ref[origin_of(self)._subtree] TypeList[
         Trait=AnyType, Self._enum_case_types
     ]()[id]:
-        """Return a reference to the payload of case `id`.
+        """Returns a reference to the payload of case `id`.
 
         Only valid when `_get_enum_discriminant()` equals `id`.
 
@@ -179,7 +179,7 @@ comptime __EnumTag[num_cases: Int] = Scalar[
     __enum_discriminant_dtype(num_cases)
 ]
 """The scalar that holds the index of one of `num_cases` cases: the type of a
-`__union`'s tag and of an `__enum`'s only field."""
+`union`'s tag and of an `enum`'s only field."""
 
 
 @doc_hidden
@@ -200,7 +200,7 @@ struct __UnionStorage[case_types: _MLIR.KGENParamListType[AnyType]](
         RegisterPassable
     ](),
 ):
-    """Stores a `__union`'s active payload and the index of that case.
+    """Stores a `union`'s active payload and the index of that case.
 
     Cases are identified by index rather than by payload type, so several cases
     may share a payload type.
@@ -334,13 +334,13 @@ struct __UnionStorage[case_types: _MLIR.KGENParamListType[AnyType]](
 
 
 trait __Enum(EnumLike):
-    """Provides the defaults of an `__enum` stored as its discriminant."""
+    """Provides the defaults of an `enum` stored as its discriminant."""
 
     comptime _EnumCases = TypeList[Trait=AnyType, Self._enum_case_types]
     """The enum's cases, as a `TypeList` of their payload types."""
 
     comptime _EnumStorage = __EnumTag[Self._EnumCases.length]
-    """The scalar an `__enum` stores its discriminant in."""
+    """The scalar an `enum` stores its discriminant in."""
 
     # The return type spells `Self._EnumStorage` out: with the alias here,
     # `type_of(result.__get_enum_storage())` in `__enum_init` is an alias
@@ -350,10 +350,12 @@ trait __Enum(EnumLike):
     def __get_enum_storage(
         ref self,
     ) -> ref[self] Scalar[__enum_discriminant_dtype(Self._EnumCases.length)]:
-        comptime assert (
+        # An enum without cases stores no discriminant, but it has no values,
+        # so nothing reads its storage.
+        comptime assert Self._EnumCases.length == 0 or (
             size_of[Self]() == size_of[Self._EnumStorage]()
             and align_of[Self]() == align_of[Self._EnumStorage]()
-        ), "an '__enum' must have its discriminant as its only field"
+        ), "an 'enum' must have its discriminant as its only field"
         return Pointer(to=self).unsafe_bitcast[Self._EnumStorage]()[]
 
     @staticmethod
@@ -388,7 +390,7 @@ trait __Enum(EnumLike):
 
 
 trait __Union(EnumLike):
-    """Provides the defaults every `__union` gets.
+    """Provides the defaults every `union` gets.
 
     The compiler generates each one's only field, `__union_storage`, an
     `__UnionStorage` over its case types. `__get_enum_storage` reaches that
@@ -401,10 +403,12 @@ trait __Union(EnumLike):
     ) -> ref[self] __UnionStorage[Self._enum_case_types]:
         """Returns the storage field, the union's only field."""
         comptime Storage = __UnionStorage[Self._enum_case_types]
-        comptime assert (
+        # A union without cases stores no `__UnionStorage`, but it has no
+        # values, so nothing reads its storage.
+        comptime assert Storage._Cases.length == 0 or (
             size_of[Self]() == size_of[Storage]()
             and align_of[Self]() == align_of[Storage]()
-        ), "a '__union' must have its storage as its only field"
+        ), "a 'union' must have its storage as its only field"
         # A cast, not a field access: a register-passable union is lowered as
         # its storage itself, and a field access on the generic `Self` relies
         # on the compiler folding it away for such a union.
@@ -439,9 +443,9 @@ trait __Union(EnumLike):
             __get_mvalue_as_litref(result)
         )
         var storage = Pointer(to=result.__get_enum_storage())
-        __get_address_as_uninit_lvalue(storage._get_kgen_pointer()) = Storage(
-            unsafe_uninitialized=()
-        )
+        __unsafe_assume_referent_lifetime[
+            __mlir_attr.`#lit.referent_lifetime_mode<initialize>`
+        ](storage._mlir_value) = Storage(unsafe_uninitialized=())
         storage[]._discriminant() = Storage._Discriminant(from_int=id)
         var slot = storage[].payload_ptr[id]()
 

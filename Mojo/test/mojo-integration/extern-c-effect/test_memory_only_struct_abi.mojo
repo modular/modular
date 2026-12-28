@@ -19,7 +19,7 @@
 #   Pair  {float×2}   8 B  x86-64 SysV: SSE      ARM64 AAPCS: HFA-2
 #   Big   {int64×3}  24 B  x86-64 SysV: Memory   ARM64 AAPCS: indirect
 # RUN: mkdir -p %t.dir
-# RUN: mojo build -Xlinker $(dirname %s)/libc_effect_reference.lo %s -o %t.dir/test_memory_only_struct_abi
+# RUN: mojo build -Xlinker %S/libc_effect_reference.lo %s -o %t.dir/test_memory_only_struct_abi
 # RUN: %t.dir/test_memory_only_struct_abi | FileCheck %s
 
 

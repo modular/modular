@@ -8,15 +8,15 @@ description: >
   compile-time control flow with comptime if/for/match.
 ---
 
-{/* VERIFIED: ParserStmts.cpp parseIfStmt(), parseWhileStmt(),
-     parseMatchStmt(), parseForStmt(), parseTryStmt(), parseWithStmt(),
-     parseComptimeCompoundStmt(), parseComptimeIf(), parseComptimeFor(),
-     parseSuite(); ExprPatterns.h; Signatures.cpp parseCaptureList()
-     Compiler verified: 2026-12-03, repo build at 261a32dfa56 (bazel tests
-       on macOS ARM64) and Mojo 1.3.0.dev2026120317 (unions, guard case,
-       coverage warnings, typed except handlers, mixed error types)
-     Last updated: 2026-12-03 (pattern sections replace the old match
-       material; typed handlers added; coverage scoped to match) */}
+{/* Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3);
+     `enum` and `union` against the 1.3 release branch (max/v26.8), where
+     they're keywords.
+     Last updated: 2026-12-15 (DOCS-3193: 1.3 accuracy pass)
+     VERIFIED: Mojo/lib/MojoParser/ParserStmts.cpp (if, while, match, for,
+     try, with, comptime statements, suites), Mojo/lib/MojoParser/
+     ExprPatterns.h, Mojo/stdlib/std/io/file.mojo (open), and compiler
+     probes of each claim; Mojo/docs/site/code/reference/
+     compound-statements/tests.mojo and guard_statement.mojo. */}
 
 A *compound statement* has a header and a body. The header ends
 with `:` and is followed by an indented block with the body.
@@ -205,9 +205,9 @@ def main():
 ```
 
 The body of a guard statement comes after `else:` and must leave scope,
-typically with `return`, `break`, `continue`, or `raise`. If all statements
-made in the guard declaration are true, the else clause does not run and
-execution continues normally.
+typically with `return`, `break`, `continue`, or `raise`. A guard takes one
+condition or one pattern. If the condition is true, or the pattern matches,
+the else clause does not run and execution continues normally.
 
 Any name bound in a guard statement remains bound in the enclosing scope, unlike
 names bound in a loop or a `match` statement.
@@ -284,7 +284,7 @@ def fetch() raises NetworkError -> String:
     raise NetworkError("HTCPCP", 418)   # See RFC 2324 *
 
 try:
-    var result = fetch()
+    _ = fetch()
 except e:              # e is inferred as `NetworkError`
     print(e.message)   # Known types support direct field access
     print(e.code)      # `.code` and `.message` only work because `e`
@@ -320,9 +320,9 @@ except as error:
 ```
 
 Mojo runs the first handler whose type accepts the raised error. A final
-untyped handler, `except as name:` or `except:`, catches the remaining
-errors. The compiler reports an error when no handler accepts an error
-type the `try` block can raise, and warns about a handler that can't be
+untyped handler, `except name:`, `except as name:`, or `except:`, catches the
+remaining errors. The compiler reports an error when no handler accepts an
+error type the `try` block can raise, and warns about a handler that can't be
 reached.
 
 ## Cases and pattern tests
@@ -339,7 +339,7 @@ the pattern, the statement takes its true branch, and any names the pattern
 binds hold the matched data:
 
 ```mojo
-__union SampleUnion:
+union SampleUnion:
     case first()             # No data
     case second(String)      # One value
     case third(Int, String)  # Two values
@@ -352,7 +352,9 @@ def main():
 ```
 
 A pattern test isn't a `Bool` expression, so you can't combine it with
-`and` or `or`.
+`and` or `or`. In `if case .some(x) = opt and x > 0:`, the value being
+matched is `opt and x > 0`. To add a condition, use `match` with a case
+condition, or nest an `if` in the body.
 
 One case can show up three ways:
 
@@ -404,10 +406,11 @@ match marker:   # Optional[Point]
         print("elsewhere")
 ```
 
-A list pattern takes at most one `*name`, which captures the elements
-between the leading and trailing patterns. A list with a different length
-doesn't match. The subject must conform to `Sized` and support integer
-subscripts. A `*name` pattern also requires slice subscripts.
+A list pattern takes at most one `*name`, which captures the elements between
+the leading and trailing patterns, possibly none. Without `*name`, a list with
+a different length doesn't match. With it, the list needs at least as many
+elements as the other patterns. The subject must conform to `Sized` and
+support integer subscripts. A `*name` pattern also requires slice subscripts.
 
 A tuple subject doesn't need parentheses. `match x > 0, y > 0:` matches a
 tuple of two `Bool` values, such as `(True, False)`.
@@ -500,7 +503,7 @@ match maybe_reading:
 
 ### if case
 
-Use `if case = pattern` to test whether a value matches a pattern. If the
+Use `if case pattern = value:` to test whether a value matches a pattern. If the
 pattern matches, the body runs. Any names the pattern binds are available
 only within that body.
 
@@ -565,8 +568,9 @@ For a `match`:
 - For a subject with a fixed set of values, such as `Bool`, `Optional`, or
   an enum or a union, the warning names the missing case.
 - For an open-ended subject, such as `Int` or `String`, the compiler can't
-  list every value, so a `match` without a `case _` catch-all produces the
-  warning, even when its cases use case conditions.
+  list every value, so a `match` without a catch-all case (`case _`, or a
+  bare name such as `case code:`) produces the warning, even when its cases
+  use case conditions.
 
 Use `case _: pass` when unmatched values should do nothing. A build that
 treats warnings as errors, such as one with `-Werror`, fails on a `match`
@@ -584,7 +588,7 @@ managers* define setup (`__enter__`) and cleanup (`__exit__`) operations.
 The cleanup always runs when the block exits, even if an error occurs:
 
 ```mojo
-with open("file.txt") as f:
+with open("file.txt", "r") as f:
     var content = f.read()
 # File is closed here, even if an error occurred
 ```
@@ -592,7 +596,7 @@ with open("file.txt") as f:
 Multiple context managers can share a single `with` statement:
 
 ```mojo
-with open("input.txt") as f_in, open("output.txt", "w") as f_out:
+with open("input.txt", "r") as f_in, open("output.txt", "w") as f_out:
     f_out.write(f_in.read())
 ```
 
@@ -675,9 +679,8 @@ comptime if runtime_value > 0:   # Error because 'comptime if' requires
 ### comptime for
 
 `comptime for` unrolls a loop at compile time. Each iteration is
-compiled as separate code. This creates a bigger binary but improves
-runtime performance by eliminating loop overhead and enabling further
-optimizations.
+compiled as separate code. This creates a bigger binary, and can remove
+loop overhead.
 
 ```mojo
 comptime for i in range(3):
@@ -722,7 +725,7 @@ print(x)   # Error: x is not in scope
 `with` statement variables bound with `as` are scoped to the `with` block:
 
 ```mojo
-with open("file.txt") as f:
+with open("file.txt", "r") as f:
     var data = f.read()
 # f is not accessible here
 ```

@@ -1,0 +1,456 @@
+{
+  "_comment": "Model matrix for the live HF parity harness (test_live_hf_parity_via_rust_ffi_boundary). Loaded by the Rust test like corpus.jsonl is, so adding/removing a model is a data edit. modes: 0 = native dispatch (Family::detect routes `name`), 2 = forced Universal fallback (HF tokenizers + minijinja, addressed by `repo`). `name` drives dispatch routing; `repo` is the HF repo the oracle loads. chat_differential declares that a model's native chat framing agrees with its checkpoint's, opting it into whichever chat sweep can reach it (tests/hf_differential.rs for the checkpoints shipping a tokenizer.json, tests/kimi_differential.rs for the ones that do not); docs/benchmarks-and-verification.md lists the gaps keeping the rest opted out.",
+  "models": [
+    {
+      "name": "kimi-k2",
+      "repo": "moonshotai/Kimi-K2-Instruct",
+      "modes": [
+        0
+      ],
+      "note": "tiktoken, no fast tokenizer.json -> native only (no Universal fallback)",
+      "chat_differential": true
+    },
+    {
+      "name": "kimi-k2.5",
+      "repo": "moonshotai/Kimi-K2.5",
+      "modes": [
+        0
+      ],
+      "note": "tiktoken, native only",
+      "chat_differential": true
+    },
+    {
+      "name": "kimi-k2.6",
+      "repo": "moonshotai/Kimi-K2.6",
+      "modes": [
+        0
+      ],
+      "note": "tiktoken, native only; the K2.5 fast path, with K2.6's preserve_thinking",
+      "chat_differential": true
+    },
+    {
+      "name": "kimi-k2.7",
+      "repo": "moonshotai/Kimi-K2.7-Code",
+      "modes": [
+        0
+      ],
+      "note": "tiktoken, native only; K2.5 vocab + specials, distinct (no-split) framing",
+      "chat_differential": true
+    },
+    {
+      "name": "kimi-k3",
+      "repo": "moonshotai/Kimi-K3",
+      "modes": [
+        0
+      ],
+      "note": "tiktoken, native only; K2's merge table with eighteen re-spelled special ids, XTML framing instead of a Jinja template",
+      "chat_differential": true
+    },
+    {
+      "name": "deepseek-v3",
+      "repo": "deepseek-ai/DeepSeek-V3",
+      "modes": [
+        0,
+        2
+      ],
+      "note": "Flavor::V3"
+    },
+    {
+      "name": "deepseek-v3-0324",
+      "repo": "deepseek-ai/DeepSeek-V3-0324",
+      "modes": [
+        0,
+        2
+      ],
+      "note": "Flavor::V3_0324"
+    },
+    {
+      "name": "deepseek-v3.1",
+      "repo": "deepseek-ai/DeepSeek-V3.1",
+      "modes": [
+        0,
+        2
+      ],
+      "note": "Flavor::V3_1 (default flavor; carries <think>/</think>)"
+    },
+    {
+      "name": "deepseek-v3.1-terminus",
+      "repo": "deepseek-ai/DeepSeek-V3.1-Terminus",
+      "modes": [
+        0,
+        2
+      ],
+      "note": "Flavor::Terminus"
+    },
+    {
+      "name": "deepseek-ai/DeepSeek-V3.2-Exp",
+      "repo": "deepseek-ai/DeepSeek-V3.2-Exp",
+      "modes": [
+        0,
+        2
+      ],
+      "note": "Flavor::V32Exp; ships the same placeholders at 128793-128795 as V3.1 and Terminus, which is why all three share one special-token table"
+    },
+    {
+      "name": "deepseek-ai/DeepSeek-R1",
+      "repo": "deepseek-ai/DeepSeek-R1",
+      "modes": [
+        0,
+        2
+      ],
+      "note": "Flavor::R1; names <think>/</think> but keeps placeholders at 128796/128797, so it encodes with the V3.1 table, whose search names there the model never emits"
+    },
+    {
+      "name": "deepseek-ai/DeepSeek-R1-0528",
+      "repo": "deepseek-ai/DeepSeek-R1-0528",
+      "modes": [
+        0,
+        2
+      ],
+      "note": "Flavor::R1_0528; its template raises on an assistant turn with null content, which the native framing renders as empty"
+    },
+    {
+      "name": "nvidia/DeepSeek-R1-0528-FP4-V2",
+      "repo": "nvidia/DeepSeek-R1-0528-FP4-V2",
+      "modes": [
+        0,
+        2
+      ],
+      "note": "Flavor::R1_0528V2; ships R1's template minus the <think> generation prompt, not R1-0528's"
+    },
+    {
+      "name": "google/gemma-4-31B-it",
+      "repo": "google/gemma-4-31B-it",
+      "modes": [
+        0
+      ],
+      "note": "Gemma4 fast path, Thinking flavor (gated repo: CI provides HF auth, cache-hot locally)"
+    },
+    {
+      "name": "google/gemma-4-E2B-it",
+      "repo": "google/gemma-4-E2B-it",
+      "modes": [
+        0
+      ],
+      "note": "Gemma4 fast path, NonThinking flavor (gated)"
+    },
+    {
+      "name": "meta-llama/Llama-3.1-8B-Instruct",
+      "repo": "meta-llama/Llama-3.1-8B-Instruct",
+      "modes": [
+        0,
+        2
+      ],
+      "note": "Llama3 fast path, Standard flavor (built-in-tool/python_tag framing); gated repo",
+      "chat_differential": true
+    },
+    {
+      "name": "meta-llama/Llama-3.2-3B-Instruct",
+      "repo": "meta-llama/Llama-3.2-3B-Instruct",
+      "modes": [
+        0,
+        2
+      ],
+      "note": "Llama3 fast path, Lite flavor (text-only 3.2; no python_tag/eom_id); gated repo",
+      "chat_differential": true
+    },
+    {
+      "name": "meta-llama/Llama-3.3-70B-Instruct",
+      "repo": "meta-llama/Llama-3.3-70B-Instruct",
+      "modes": [
+        0,
+        2
+      ],
+      "note": "Llama3 fast path, Standard flavor; byte-identical template to 3.1, shares its vocab/BPE; gated repo",
+      "chat_differential": true
+    },
+    {
+      "name": "Qwen/Qwen3-8B",
+      "repo": "Qwen/Qwen3-8B",
+      "modes": [
+        0
+      ]
+    },
+    {
+      "name": "Qwen/Qwen3.5-9B",
+      "repo": "Qwen/Qwen3.5-9B",
+      "modes": [
+        0
+      ],
+      "note": "tokenizer.json declares 26 added_tokens against tokenizer_config.json's 33; the audio/TTS block at 248070-248076 is decoder-only here, the opposite gap from the NVFP4 quant's. AutoTokenizer unions both for 248077 addressable ids -- see docs/qwen-parity.md",
+      "chat_differential": true
+    },
+    {
+      "name": "Qwen/Qwen3.6-27B",
+      "repo": "Qwen/Qwen3.6-27B",
+      "modes": [
+        0
+      ],
+      "note": "byte-identical tokenizer.json to Qwen/Qwen3.5-9B, so it carries the same 26-vs-33 added-token gap -- see docs/qwen-parity.md",
+      "chat_differential": true
+    },
+    {
+      "name": "Qwen/Qwen3.8-27B",
+      "repo": "Qwen/Qwen3.8-27B",
+      "modes": [
+        0
+      ],
+      "note": "Qwen 3.5+ ships a tokenizer.json whose split regex keeps \\p{M} attached to the letter, but still declares tokenizer_class Qwen2Tokenizer -- a hub-class-vs-model_type mismatch (model_type qwen3_5 registers Qwen3_5Tokenizer) that AutoTokenizer resolves by loading tokenizer.json verbatim rather than running Qwen2Tokenizer.__init__, so this entry is what catches a regression in universal.rs's class pre-tokenizer allow-list overriding a checkpoint it should leave alone",
+      "chat_differential": true
+    },
+    {
+      "name": "RadixArk/Qwen3.8-27B-NVFP4",
+      "repo": "RadixArk/Qwen3.8-27B-NVFP4",
+      "modes": [
+        0
+      ],
+      "note": "the served NVFP4 quant; tokenizer.json/vocab.json/merges.txt/chat_template.jinja are byte-identical to Qwen/Qwen3.8-27B, but its tokenizer_config.json drops added_tokens_decoder and moves the template to chat_template.jinja, so it covers both of those load paths",
+      "chat_differential": true
+    },
+    {
+      "name": "Qwen/Qwen3.8-Flash-Next",
+      "repo": "Qwen/Qwen3.8-Flash-Next",
+      "modes": [
+        0
+      ],
+      "note": "model_type qwen4_exp, and its whole tokenizer bundle is byte-identical to Qwen/Qwen3.8-27B's (tokenizer.json, vocab.json, merges.txt, tokenizer_config.json, chat_template.jinja all match by md5), so this entry proves the model_type change does not move tokenization -- AutoTokenizer resolves the same hub-class-vs-model_type mismatch here, and the oracle's pinned transformers range loads tokenizer.json verbatim",
+      "chat_differential": true
+    },
+    {
+      "name": "RadixArk/Qwen3.8-Flash-Next-NVFP4",
+      "repo": "RadixArk/Qwen3.8-Flash-Next-NVFP4",
+      "modes": [
+        0
+      ],
+      "note": "the served NVFP4 quant; unlike the 27B quant its tokenizer_config.json is byte-identical to the base repo's (all 33 added_tokens_decoder entries present), so it covers the quant load path without the missing-decoder variation",
+      "chat_differential": true
+    },
+    {
+      "name": "Qwen/Qwen2.5-7B-Instruct",
+      "repo": "Qwen/Qwen2.5-7B-Instruct",
+      "modes": [
+        0
+      ]
+    },
+    {
+      "name": "XiaomiMiMo/MiMo-V2.6-Flash-RL",
+      "repo": "XiaomiMiMo/MiMo-V2.6-Flash-RL",
+      "modes": [
+        0,
+        2
+      ],
+      "note": "MiMo-V2 fast path: Qwen 2's byte-level BPE and pattern (tokenizer_class Qwen2Tokenizer, shipped regex matches it, so AutoTokenizer loads tokenizer.json verbatim) with 32 added tokens, the last six MiMo media markers; its template guards on `tools is iterable`, which renders only because the fast path registers an `iterable` test that rejects None as jinja2 does; Universal keeps minijinja's builtin and refuses every request without tools",
+      "chat_differential": true
+    },
+    {
+      "name": "ProCreations/MiMo-V2.6-Flash-RL-NVFP4",
+      "repo": "ProCreations/MiMo-V2.6-Flash-RL-NVFP4",
+      "modes": [
+        0,
+        2
+      ],
+      "note": "the served NVFP4 quant; tokenizer.json, tokenizer_config.json, chat_template.jinja, vocab.json and merges.txt are byte-identical to XiaomiMiMo/MiMo-V2.6-Flash-RL",
+      "chat_differential": true
+    },
+    {
+      "name": "zai-org/GLM-5.3",
+      "repo": "zai-org/GLM-5.3",
+      "modes": [
+        0,
+        2
+      ],
+      "note": "glm5 fast path: Llama 3's pattern, no normalizer, over a tiktoken conversion with ignore_merges, so it runs on the rank-priority engine over the converter's merges; 36 added tokens, 18 of them special: false; tokenizer.json is byte-identical across GLM-5.1 through 5.3-Flash, only the template differs; the vendored GLM-5.3 template renders in Universal's environment",
+      "chat_differential": true
+    },
+    {
+      "name": "nvidia/GLM-5.3-NVFP4",
+      "repo": "nvidia/GLM-5.3-NVFP4",
+      "modes": [
+        0,
+        2
+      ],
+      "note": "the NVFP4 quant Mach serves (MAX serves RadixArk's); tokenizer.json and chat_template.jinja are byte-identical to zai-org/GLM-5.3",
+      "chat_differential": true
+    },
+    {
+      "name": "RadixArk/GLM-5.3-NVFP4",
+      "repo": "RadixArk/GLM-5.3-NVFP4",
+      "modes": [
+        0,
+        2
+      ],
+      "note": "the NVFP4 quant served in production; tokenizer.json and chat_template.jinja are byte-identical to zai-org/GLM-5.3",
+      "chat_differential": true
+    },
+    {
+      "name": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+      "repo": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+      "modes": [
+        0,
+        2
+      ],
+      "note": "nemotron-3.5-lightning fast path: o200k_base minus contractions with a single-digit cap, on the applicative engine; 131072 model rows carry the byte-level encoded markers (e.g. `<|im_start|>` is row 10); the 1000-entry added_tokens table re-lists them as ids 0..=999 for the decoder; its chat template guards on `tools is iterable`, which renders only because the fast path registers an `iterable` test that rejects None as jinja2 does; Universal keeps minijinja's builtin and refuses every request without tools; reasoning is gated on enable_thinking",
+      "chat_differential": true
+    },
+    {
+      "name": "tencent/Hy4-preview-FP8",
+      "repo": "tencent/Hy4-preview-FP8",
+      "modes": [
+        0,
+        2
+      ],
+      "note": "hy4 fast path: DeepSeek V3's three-stage pre-tokenizer, no normalizer, over Tencent's own BPE on the rank-priority engine (four merges break id order); 832 added tokens, 26 of them special: false; the framing maps reasoning kwargs as MAX Serve's hy_v4 tokenizer does before the vendored template sees them",
+      "chat_differential": true
+    },
+    {
+      "name": "tencent/Hy4-FP8",
+      "repo": "tencent/Hy4-FP8",
+      "modes": [
+        0,
+        2
+      ],
+      "note": "hy4-vl fast path: Hy4-preview's BPE and pre-tokenizer with this checkpoint's added tokens (image and video markers at 120118-120124; 120126-120139 special placeholders, so 12 are special: false); reasoning kwargs map as for hy4; list content reaches the template as parts and tools as vLLM's FunctionDefinition dump, as vLLM's server hands them, so the goldens are HF's apply_chat_template on that request",
+      "chat_differential": true
+    },
+    {
+      "name": "meta-models/Muse-Spark-Open-816B-A42B-NVFP4",
+      "repo": "meta-models/Muse-Spark-Open-816B-A42B-NVFP4",
+      "modes": [
+        0,
+        2
+      ],
+      "note": "muse-spark fast path: o200k_base's pattern, no normalizer, over Meta's own BPE on the rank-priority engine (the converter's 439802 merges; 72243 break id order); 1818 added tokens, all special; renders the vendored template as Universal does, kwargs passed through; gated repo",
+      "chat_differential": true
+    },
+    {
+      "name": "LiquidAI/LFM3-1.7B",
+      "repo": "LiquidAI/LFM3-1.7B",
+      "modes": [
+        2
+      ],
+      "note": "LFM3 on the Universal path: no fast path, so cascade's Rust tokenizer builds Universal from the checkpoint's tokenizer.json and chat template; the 1xB200 smoke row serves it"
+    },
+    {
+      "name": "microsoft/Phi-3.5-mini-instruct",
+      "repo": "microsoft/Phi-3.5-mini-instruct",
+      "modes": [
+        0
+      ]
+    },
+    {
+      "name": "microsoft/phi-2",
+      "repo": "microsoft/phi-2",
+      "modes": [
+        0
+      ]
+    },
+    {
+      "name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+      "repo": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+      "modes": [
+        0
+      ]
+    },
+    {
+      "name": "ibm-granite/granite-3.1-8b-instruct",
+      "repo": "ibm-granite/granite-3.1-8b-instruct",
+      "modes": [
+        0
+      ]
+    },
+    {
+      "name": "allenai/OLMo-2-1124-7B-Instruct",
+      "repo": "allenai/OLMo-2-1124-7B-Instruct",
+      "modes": [
+        0
+      ]
+    },
+    {
+      "name": "stabilityai/stablelm-2-1_6b-chat",
+      "repo": "stabilityai/stablelm-2-1_6b-chat",
+      "modes": [
+        0
+      ]
+    },
+    {
+      "name": "NousResearch/Hermes-3-Llama-3.1-8B",
+      "repo": "NousResearch/Hermes-3-Llama-3.1-8B",
+      "modes": [
+        0
+      ]
+    },
+    {
+      "name": "NousResearch/Hermes-2-Pro-Mistral-7B",
+      "repo": "NousResearch/Hermes-2-Pro-Mistral-7B",
+      "modes": [
+        0
+      ]
+    },
+    {
+      "name": "deepseek-ai/DeepSeek-R1-Distill-Llama-8B",
+      "repo": "deepseek-ai/DeepSeek-R1-Distill-Llama-8B",
+      "modes": [
+        0
+      ],
+      "note": "distill suffix routes to Universal (validates the route-away)"
+    },
+    {
+      "name": "gpt2",
+      "repo": "gpt2",
+      "modes": [
+        0
+      ]
+    },
+    {
+      "name": "EleutherAI/gpt-neox-20b",
+      "repo": "EleutherAI/gpt-neox-20b",
+      "modes": [
+        0
+      ]
+    },
+    {
+      "name": "bigscience/bloom-560m",
+      "repo": "bigscience/bloom-560m",
+      "modes": [
+        0
+      ]
+    },
+    {
+      "name": "deepseek-ai/DeepSeek-V4.1-Flash",
+      "repo": "deepseek-ai/DeepSeek-V4.1-Flash",
+      "modes": [
+        0
+      ],
+      "note": "encoding/encoding.py framing; Jinja chat parity is not declared; shared pinned V4.1 tokenizer table",
+      "live_chat_parity": false
+    },
+    {
+      "name": "deepseek-ai/DeepSeek-V4-Flash-0731",
+      "repo": "deepseek-ai/DeepSeek-V4-Flash-0731",
+      "modes": [
+        0
+      ],
+      "note": "encoding/encoding_dsv4.py framing (no chat template); V4.1's rank table with nine added tokens respelled",
+      "live_chat_parity": false
+    },
+    {
+      "name": "nvidia/DeepSeek-V4.1-Flash-NVFP4",
+      "repo": "nvidia/DeepSeek-V4.1-Flash-NVFP4",
+      "modes": [
+        0
+      ],
+      "note": "encoding/encoding.py framing; Jinja chat parity is not declared; shared pinned V4.1 tokenizer table",
+      "live_chat_parity": false
+    },
+    {
+      "name": "mistral-large4",
+      "repo": "mistralai/Mistral-Large-4-1T-A52B",
+      "modes": [
+        0,
+        2
+      ],
+      "note": "tekken BPE, 204,800 rows; tool-call arguments follow mistral_common (which re-serializes JSON strings), so the checkpoint template is not the id oracle for tool conversations and chat parity is pinned by the committed goldens (src/mistral_large4_chat_tests.rs) against both references",
+      "live_chat_parity": false
+    }
+  ]
+}

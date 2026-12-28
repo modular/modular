@@ -16,7 +16,7 @@ from std.math import exp, log
 from std.testing import assert_equal
 from std.utils.numerics import inf, min_finite, neg_inf
 
-from builtin_kernels.monoids import TopTokenLogit, TopTokenPieces
+from builtin_kernels.monoids import TopTokenLogit
 
 
 def scrambled_logit(row: Int, col: Int, d: Int) -> Float64:
@@ -51,34 +51,6 @@ def reference_score(logits: List[Float64]) -> Float64:
     if mass <= 0.0:
         return inf[DType.float64]()
     return -log(mass)
-
-
-def reference_pieces(
-    logits: List[Float64], start: Int
-) -> Tuple[Float64, Float64, Float64]:
-    """The pieces from the definition, in float64.
-
-    The index is the lowest among the tied maxima, plus `start`.
-    """
-    var d = len(logits)
-    var l_max = neg_inf[DType.float64]()
-    for i in range(d):
-        if logits[i] > l_max:
-            l_max = logits[i]
-
-    var excluded = 0.0
-    var ties = 0
-    var top_idx = d
-    for i in range(d):
-        if logits[i] == l_max:
-            ties += 1
-            if i < top_idx:
-                top_idx = i
-        elif logits[i] > neg_inf[DType.float64]():
-            excluded += exp(logits[i] - l_max)
-
-    var mass = excluded + Float64(ties - 1)
-    return (l_max, Float64(top_idx + start), mass)
 
 
 def confident_filler(row: Int, col: Int, d: Int) -> Float64:
@@ -161,44 +133,18 @@ def top_token_state_checks() -> SIMD[.int32, 4]:
     var singleton = TopTokenLogit[.float32, 1]()
     singleton.accumulate[.float32, 1](SIMD[.float32, 1](minimum))
     scores.join(singleton)
+    var singleton_kept = scores.t[0] == 1.0
 
-    var pieces = TopTokenPieces[.float32, 1]()
-    var right = TopTokenPieces[.float32, 1]()
-    right.accumulate[.float32, 1](
-        SIMD[.float32, 1](minimum), SIMD[.int64, 1](Int64(5))
-    )
-    pieces.join(right)
-    var singleton_kept = (
-        scores.t[0] == 1.0 and pieces.t[0] == 1.0 and pieces.i[0] == 5
-    )
-
-    var lower_index = TopTokenPieces[.float32, 1]()
-    lower_index.accumulate[.float32, 1](
-        SIMD[.float32, 1](minimum), SIMD[.int64, 1](Int64(2))
-    )
     scores.join(singleton)
-    pieces.join(lower_index)
-    var tie_kept = (
-        scores.t[0] == 2.0 and pieces.t[0] == 2.0 and pieces.i[0] == 2
-    )
+    var tie_kept = scores.t[0] == 2.0
 
     var padded = TopTokenLogit[.float32, 2]()
     padded.accumulate[.float32, 1](SIMD[.float32, 1](minimum))
-    var padded_pieces = TopTokenPieces[.float32, 2]()
-    padded_pieces.accumulate[.float32, 1](
-        SIMD[.float32, 1](minimum), SIMD[.int64, 1](Int64(2))
-    )
     var padding_neutral = (
         padded.t[0] == 1.0
         and padded.t[1] == 0.0
         and padded.b[1] == 0.0
         and padded.m[1] == empty
-        and padded_pieces.t[0] == 1.0
-        and padded_pieces.i[0] == 2
-        and padded_pieces.t[1] == 0.0
-        and padded_pieces.b[1] == 0.0
-        and padded_pieces.m[1] == empty
-        and padded_pieces.i[1] == Int32.max
     )
 
     var both_empty = TopTokenLogit[.float32, 1]()
@@ -219,6 +165,6 @@ def top_token_state_checks() -> SIMD[.int32, 4]:
 def assert_top_token_states(checks: SIMD[.int32, 4]) raises:
     """Reports which invariant failed after the fixture executes."""
     assert_equal(checks[0], 1, "Empty-left join lost the finite singleton")
-    assert_equal(checks[1], 1, "Tie join lost the lowest index or count")
+    assert_equal(checks[1], 1, "Tie join lost the tie count")
     assert_equal(checks[2], 1, "Padding contributed to a reduction")
     assert_equal(checks[3], 1, "Joining two empty states changed the identity")

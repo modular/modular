@@ -2,7 +2,7 @@
 
 load("@rules_mojo//mojo:mojo_test.bzl", _upstream_mojo_test = "mojo_test")
 load("//bazel:config.bzl", "ALLOW_UNUSED_TAG")
-load("//bazel/internal:config.bzl", "GPU_TEST_ENV", "RUNTIME_SANITIZER_DATA", "get_default_exec_properties", "get_default_test_env", "get_resources_exec_properties", "get_resources_tags", "runtime_sanitizer_env", "validate_gpu_tags")  # buildifier: disable=bzl-visibility
+load("//bazel/internal:config.bzl", "GPU_TEST_ENV", "RUNTIME_SANITIZER_DATA", "device_graph_constraints", "get_default_exec_properties", "get_default_test_env", "get_resources_exec_properties", "get_resources_tags", "runtime_sanitizer_env", "validate_gpu_tags")  # buildifier: disable=bzl-visibility
 load(":mojo_binary.bzl", "mojo_binary")
 
 def mojo_test(
@@ -29,6 +29,7 @@ def mojo_test(
         **kwargs: Everything else passed through to modular_cc_binary with the exception of `size` and `timeout`
     """
     validate_gpu_tags(tags, target_compatible_with)
+    target_compatible_with = target_compatible_with + device_graph_constraints(tags)
 
     default_exec_properties = get_default_exec_properties(tags, target_compatible_with)
     resources_exec_properties = get_resources_exec_properties(name)
@@ -42,7 +43,7 @@ def mojo_test(
         env = GPU_TEST_ENV | runtime_sanitizer_env() | default_test_env.env | env,
         size = size,
         exec_properties = default_exec_properties | resources_exec_properties | exec_properties,
-        **kwargs
+        **kwargs,
     )
 
     # NOTE: Different from modular_cc_test just to exercise both rules
@@ -57,5 +58,5 @@ def mojo_test(
         toolchains = toolchains + ["//bazel/internal:current_gpu_toolchain"],
         env = env,
         testonly = True,
-        **kwargs
+        **kwargs,
     )

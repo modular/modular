@@ -28,9 +28,10 @@ from max.pipelines.lib import (
 )
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
+from max.pipelines.speculative import artifact_draft_window
 from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from ..speculators_common.draft_config import DSparkSpeculatorsDraftArchConfig
 from .dspark_muse_spark import MuseSparkDraftConfig, MuseSparkDSpark
@@ -129,15 +130,17 @@ class MuseSparkDSparkDraftArchConfig(DSparkSpeculatorsDraftArchConfig):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
         cache_dtype: DType,
     ) -> KVCacheParams:
-        """Returns the drafter's own KV leaf, BF16 and full-length.
+        """Returns the drafter's own KV leaf, BF16.
 
-        The drafter's sliding window is its attention mask's, not its cache's.
+        Its window is what
+        :func:`~max.pipelines.speculative.artifact_draft_window` returns for
+        the drafter's attention window.
         """
         del cache_dtype
         spec = MuseSparkDraftConfig.from_huggingface_config(
@@ -156,4 +159,8 @@ class MuseSparkDSparkDraftArchConfig(DSparkSpeculatorsDraftArchConfig):
             data_parallel_degree=pipeline_config.model.data_parallel_degree,
             speculative_method=speculative.speculative_method,
             num_draft_tokens=speculative.draft_width,
+            window_size=artifact_draft_window(
+                spec.cache_window,
+                artifact_export=pipeline_config.artifact_export,
+            ),
         )

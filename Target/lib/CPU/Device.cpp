@@ -28,8 +28,11 @@ namespace AsyncRT = M::AsyncRT;
 
 #include <dlpack/dlpack.h>
 
+#include "Target/lib/Support/Validate.h"
 #include "llvm/ADT/StringRef.h"
 #include <cstring>
+
+using M::Target::checkArgs;
 
 void M_driver_device::registerQueue(M_driver_queue_t queue) {
   std::lock_guard<std::mutex> lock(queuesMutex);
@@ -54,20 +57,16 @@ llvm::SmallVector<AsyncRT::AnyAsyncValueRef, 4> M_driver_device::pendingWork() {
 
 M_driver_status_t M_driver_device_count(M_driver_driver_t driver,
                                         int64_t *count) {
-  if (count == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
-  if (driver == nullptr)
-    return M_DRIVER_STATUS_BAD_DRIVER;
+  if (M_driver_status_t status = checkArgs(driver, count))
+    return status;
   *count = 1;
   return M_DRIVER_STATUS_SUCCESS;
 }
 
 M_driver_status_t M_driver_device_get(M_driver_driver_t driver, int64_t id,
                                       M_driver_device_t *device) {
-  if (device == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
-  if (driver == nullptr)
-    return M_DRIVER_STATUS_BAD_DRIVER;
+  if (M_driver_status_t status = checkArgs(driver, device))
+    return status;
   if (id != 0)
     return M_DRIVER_STATUS_BAD_DEVICE;
   *device = &driver->device;
@@ -77,10 +76,8 @@ M_driver_status_t M_driver_device_get(M_driver_driver_t driver, int64_t id,
 M_driver_status_t M_driver_device_property(M_driver_device_t device,
                                            const char *property_name,
                                            void *value) {
-  if (device == nullptr)
-    return M_DRIVER_STATUS_BAD_DEVICE;
-  if (property_name == nullptr || value == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(device, property_name, value))
+    return status;
   if (llvm::StringRef(property_name) == M_DRIVER_DEVICE_PROPERTY_NAME) {
     // Matches the legacy CPU DeviceContext, so `DeviceContext.name()` is the
     // same under both backends.
@@ -108,10 +105,8 @@ M_driver_status_t M_driver_device_property(M_driver_device_t device,
 M_driver_status_t
 M_driver_device_attribute([[maybe_unused]] M_driver_device_t device,
                           int32_t attribute, int32_t *value) {
-  if (device == nullptr)
-    return M_DRIVER_STATUS_BAD_DEVICE;
-  if (value == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(device, value))
+    return status;
   // Mirrors CpuDeviceContext::getAttribute: only PARALLELISM_LEVEL (1000) is
   // answered; other attributes report a soft error so callers can fall back.
   if (attribute != 1000)

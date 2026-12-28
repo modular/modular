@@ -1,11 +1,12 @@
 # Driver plugin conformance suite
 
-`//Target:DriverPluginTests` is the shared conformance suite for driver
-plugins: the cases in `PluginTest.cpp` and the fixtures in `Fixture.h`. It
-loads one plugin, calls its `M_driver_*` entry points directly, and checks
-them against the contracts in `SDK/include/HAL`. Each in-tree plugin's own
-test, such as `CUDAPluginTest.cpp`, adds cases for behavior only that backend
-defines and pins the optional symbol groups that plugin exports.
+`//Target:DriverPluginTests` is the shared conformance suite for driver plugins:
+the cases in `PluginTest.cpp` and `ArgumentContractTest.cpp`, and the fixtures
+in `Fixture.h`. It loads one plugin, calls its `M_driver_*` entry points
+directly, and checks them against the contracts in `SDK/include/HAL`. Each
+in-tree plugin's own test, such as `CUDAPluginTest.cpp`, adds cases for behavior
+only that backend defines and pins the optional symbol groups that plugin
+exports.
 
 ## Run the suite against a plugin
 
@@ -53,13 +54,21 @@ the rest:
 
 - `current_context`: setting and reading the calling thread's current context.
 - `host_func`: `M_driver_queue_launch_host_func()`.
+- `queue_priority`: `M_driver_context_queue_priority_range()` and
+  `M_driver_queue_create_with_priority()`.
 - `memory_async`: allocation and free ordered on a queue.
 - `completion_flag`, `completion_flag_reset` and `completion_flag_address`:
-  signal, load, wait, reset and the flag's device address.
+  host and queue signals, load, wait, reset and the flag's device address,
+  including a queue wait in another context on a queue signal.
   `M_driver_queue_wait_flag()` must return `M_DRIVER_STATUS_UNSUPPORTED` for a
   condition outside the mask `M_driver_flag_conditions()` reports.
-- `peer_access`: peer queries and enabling peer access.
+- `peer_access`: peer queries, enabling peer access, and the per-pair
+  properties against `M_driver_device_can_access_peer()`.
+- `host_register`: registering a host range, overlap, copies through it,
+  flags the plugin does not report and argument checks.
 - `trace_capture`: argument checks and a start and stop round trip.
+- `allocation_range`: the bytes from an offset to the end of its allocation,
+  and, with `vmm`, to the end of the mapping that holds the offset.
 
 The shared suite has no cases for `occupancy` and `tensor_map`; the CUDA and
 HIP tests cover them.
@@ -72,11 +81,14 @@ Other optional features are gated by what the plugin reports:
 - The `arch` device property and the `native_handle` queue property: tested
   when the plugin returns them, skipped when it returns
   `M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME`.
+- `runtime_suballocation`: when the plugin reports a nonzero value, the suite
+  expects a nonzero power-of-two `allocation_alignment`.
 
 ## Build the suite outside this repository
 
 A plugin built outside this repository can still run the suite. Compile
-`Target/test/PluginTest.cpp` into a test binary with:
+`Target/test/PluginTest.cpp` and `Target/test/ArgumentContractTest.cpp` into
+one test binary with:
 
 - C++20.
 - `SDK/include` and `MLRT/include` on the include path. The suite reads only
@@ -92,5 +104,11 @@ Then run the binary with the environment above.
 
 A pass does not cover the cases of an optional group the plugin leaves out,
 or cases its test filters out with `--gtest_filter`, such as the CPU plugin's
-code-loading cases. The suite does not launch kernels yet, so each plugin's
-own test covers `M_driver_queue_execute()`.
+code-loading cases.
+
+`ArgumentContractTest.cpp` has one case per entry point and invalid argument,
+which checks the status that the argument checks in `M_driver_common.h` name.
+Each case is named `Contract/DriverPluginArgumentTest.Rejects/<case>`, so a
+plugin that does not pass a case yet can name it in its `--gtest_filter`, with a
+`TODO(<ticket>)` that says when to remove it. The suite does not launch kernels
+yet, so each plugin's own test covers `M_driver_queue_execute()`.

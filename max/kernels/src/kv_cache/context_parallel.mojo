@@ -28,7 +28,7 @@ them unconditionally.
 from std.math import ceildiv
 
 
-comptime CPRankPtr = ImmPointer[Int32, ImmUntrackedOrigin]
+comptime CPRankPtr = ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
 """Device pointer to a context-parallel rank, one `int32`.
 
 Kernels take it as an argument, so its origin is untracked; host entry points

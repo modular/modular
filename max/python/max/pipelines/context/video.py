@@ -35,7 +35,7 @@ import io
 import logging
 import os
 import tempfile
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -191,7 +191,7 @@ def open_video_container(
 
 
 @contextmanager
-def _wrap_decode_errors() -> Iterator[None]:
+def _wrap_decode_errors() -> Generator[None]:
     """Turns PyAV/IO failures on untrusted input into :class:`MediaDecodeError`.
 
     PyAV reports malformed, truncated, and unreadable media as
@@ -668,7 +668,7 @@ def _fill_gaps(
 
 
 @contextmanager
-def _as_path(source: VideoSource) -> Iterator[str]:
+def _as_path(source: VideoSource) -> Generator[str]:
     """Yields a filesystem path for ``source``, writing a temp file if needed.
 
     One shared file lets every decode worker open its own container and seek to

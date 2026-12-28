@@ -259,7 +259,7 @@ def run_case[num_q_heads: Int](ctx: DeviceContext) raises:
         packed_host[i] = value_poison
     var sf_host_bytes = sf_host.unsafe_ptr().unsafe_bitcast[UInt8]()
     for i in range(sf_n):
-        sf_host_bytes[i] = scale_poison
+        sf_host_bytes.unsafe_offset(i)[] = scale_poison
     var packed_dev = ctx.enqueue_create_buffer[.uint8](packed_n)
     var sf_dev = ctx.enqueue_create_buffer[NVFP4_SF_DTYPE](sf_n)
     ctx.enqueue_copy(packed_dev, packed_host)
@@ -468,7 +468,7 @@ def run_case[num_q_heads: Int](ctx: DeviceContext) raises:
     var sf_bad = 0
     var sf_out_bytes = sf_out.unsafe_ptr().unsafe_bitcast[UInt8]()
     for i in range(sf_n):
-        if sf_out_bytes[i] != expected_sf[i]:
+        if sf_out_bytes.unsafe_offset(i)[] != expected_sf[i]:
             sf_bad += 1
     print("packed byte mismatches:", packed_bad, " scale mismatches:", sf_bad)
     assert_equal(packed_bad, 0)

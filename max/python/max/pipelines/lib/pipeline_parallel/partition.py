@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from ..pipeline_stage import PipelineStage
 
 if TYPE_CHECKING:
-    from transformers import AutoConfig
+    from transformers import PreTrainedConfig
 
     from ..arch_lookup import SupportedArchitecture
     from ..config import PipelineConfig
@@ -55,6 +55,12 @@ class PartitionSpec:
     share one KV pool whose page proportions follow a stage's mix of kinds,
     so every stage must hold the kinds in the model's proportion."""
 
+    draft_slots: int = 0
+    """Cache slots a speculating last stage holds past its layers for the
+    layers it drafts with inside the model's own caches, such as
+    GLM-5.3-Flash's MTP layer: the :attr:`PipelineStage.draft_slots` of a
+    speculating partition's stages."""
+
 
 @runtime_checkable
 class ArchConfigWithPartitionSpec(Protocol):
@@ -67,7 +73,7 @@ class ArchConfigWithPartitionSpec(Protocol):
 
     @classmethod
     def construct_partition_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> PartitionSpec:
         """Returns where the checkpoint's decoder may be cut.
 
@@ -85,7 +91,7 @@ class ArchConfigWithPartitionSpec(Protocol):
 
 
 def partition_spec(
-    arch: SupportedArchitecture, huggingface_config: AutoConfig
+    arch: SupportedArchitecture, huggingface_config: PreTrainedConfig
 ) -> PartitionSpec:
     """Returns where the architecture allows the checkpoint to be cut.
 

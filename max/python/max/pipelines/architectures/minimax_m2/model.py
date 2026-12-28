@@ -28,7 +28,7 @@ from max.pipelines.lib.graph_specs import GraphRole, GraphSpec
 from max.pipelines.lib.interfaces import AlwaysSignalBuffersMixin
 from typing_extensions import override
 
-from ..llama3.model import Llama3Inputs, LlamaModelBase
+from ..llama3_common.model import Llama3CommonInputs, LlamaModelBase
 from .batch_processor import MiniMaxM2BatchProcessor
 from .minimax_m2 import MiniMaxM2
 from .model_config import MiniMaxM2Config
@@ -37,7 +37,7 @@ logger = logging.getLogger("max.pipelines")
 
 
 @dataclass
-class MiniMaxM2Inputs(Llama3Inputs):
+class MiniMaxM2Inputs(Llama3CommonInputs):
     """Inputs for MiniMax-M2 with EP and DP support."""
 
     ep_inputs: tuple[Buffer, ...] = field(kw_only=True, default=())

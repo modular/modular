@@ -222,7 +222,7 @@ struct TensorCore[
     comptime c_fragment_type = TileTensor[
         Self.out_type,
         type_of(Self.c_fragment_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     """Native local-memory type for the C register fragment."""
@@ -292,7 +292,7 @@ struct TensorCore[
                     1, num_matrix_reg[Int(Self.shape[0]), a.static_shape[1]]()
                 ]()
             ),
-            MutUntrackedOrigin,
+            MutUnsafeUntrackedOrigin,
             address_space=.local,
         ],
     ):
@@ -372,7 +372,7 @@ struct TensorCore[
                     1,
                 ]()
             ),
-            MutUntrackedOrigin,
+            MutUnsafeUntrackedOrigin,
             address_space=.local,
         ],
     ):

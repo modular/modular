@@ -285,9 +285,9 @@ def _stage_verify(mesh: DeviceMesh, *, kv_dtype: DType = DType.bfloat16) -> str:
         offsets = np.zeros(_BATCH + 1, np.uint32)
         offsets[1:] = np.cumsum([_VERIFY_ROWS] * _BATCH)
         input_row_offsets = Tensor(offsets, dtype=DType.uint32, device=source)
-        return_n_logits = Tensor.zeros(
-            [1], dtype=DType.int64, device=DeviceRef.CPU().to_device()
-        )
+        # The host's verify rows: each request's whole K+1-row window,
+        # placed on the mesh the tower gathers against.
+        logit_rows = Tensor(np.arange(_STEP_ROWS, dtype=np.int32)).to(mesh)
         # What `KimiK3BlockTarget` hands the tower: the adapter's rebuild of the
         # tree, then the host MLA extent the plan would read.
         batch = SimpleNamespace(
@@ -302,10 +302,8 @@ def _stage_verify(mesh: DeviceMesh, *, kv_dtype: DType = DType.bfloat16) -> str:
         extent = Tensor.zeros(
             [1], dtype=DType.int32, device=DeviceRef.CPU().to_device()
         )
-        outputs = model(
-            tokens, return_n_logits, input_row_offsets, *leaves, extent
-        )
-        assert list(outputs.next_token_logits.shape) == [_BATCH, _VOCAB]
+        outputs = model(tokens, logit_rows, input_row_offsets, *leaves, extent)
+        assert list(outputs.logits.shape) == [_STEP_ROWS, _VOCAB]
         return str(Graph.current._mlir_op)
 
 

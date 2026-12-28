@@ -670,6 +670,7 @@ class InferenceSession:
         custom_extensions: Sequence[str | os.PathLike],
         pipeline_name: str,
         tile_based_fusion: bool = False,
+        k_major_matmul_weights: bool = True,
     ) -> max._core.mlrt.AsyncValue[CompiledModels]:
         """
         Compiles a model from an in-memory capsule object.
@@ -680,6 +681,9 @@ class InferenceSession:
             pipeline_name: The name identifier for the compiled pipeline.
             tile_based_fusion: When ``True``, compiles the graph under the
                 tile-based programming model. Defaults to ``False``.
+            k_major_matmul_weights: When ``False``, fusion keeps constant matmul
+                weights on accelerators in the graph's ``[K, N]`` layout
+                instead of storing them as ``[N, K]``. Defaults to ``True``.
 
         Returns:
             A handle to the compiled artifact, ready to be initialized with
@@ -701,6 +705,7 @@ class InferenceSession:
         model: types.CapsuleType,
         custom_extensions: Sequence[str | os.PathLike],
         tile_based_fusion: bool = False,
+        k_major_matmul_weights: bool = True,
     ) -> str:
         """
         Returns the portable digest of what a model would compile to.
@@ -716,6 +721,8 @@ class InferenceSession:
             custom_extensions: The paths to custom Mojo extension libraries.
             tile_based_fusion: Whether the graph compiles under the tile-based
                 programming model.
+            k_major_matmul_weights: Whether fusion may store constant matmul
+                weights on accelerators as ``[N, K]``.
 
         Returns:
             The digest, as base64 text.

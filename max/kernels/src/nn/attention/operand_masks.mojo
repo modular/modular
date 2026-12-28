@@ -89,8 +89,12 @@ def aligned_load[
 
 @fieldwise_init
 struct AdditiveMask[
-    Bias: Loadable & Tensor & TrivialRegisterPassable = NoView,
-](MHAMask, TrivialRegisterPassable):
+    Bias: Loadable
+    & Tensor
+    & Deinitable
+    & ImplicitlyCopyable
+    & RegisterPassable = NoView,
+](ImplicitlyCopyable, MHAMask, RegisterPassable):
     """Adds `bias[b, q - p, k]` (rank 3) or `bias[b, h, q - p, k]` (rank 4) to
     the score, where `p` is the bias's key length minus its query length.
     Positions outside the bias are masked.
@@ -263,9 +267,12 @@ struct AdditiveMask[
 
 @fieldwise_init
 struct SegmentMask[
-    Ids: Loadable & TrivialRegisterPassable = NoView,
-    Offsets: Loadable & TrivialRegisterPassable = NoView,
-](MHAMask, TrivialRegisterPassable):
+    Ids: Loadable & Deinitable & ImplicitlyCopyable & RegisterPassable = NoView,
+    Offsets: Loadable
+    & Deinitable
+    & ImplicitlyCopyable
+    & RegisterPassable = NoView,
+](ImplicitlyCopyable, MHAMask, RegisterPassable):
     """Segment mask over ragged sequences: a query sees a key iff either
     token's segment id is -1 or the two ids are equal.
 
@@ -501,13 +508,55 @@ struct SegmentMask[
 
 
 @fieldwise_init
+struct SeqOffsetView[
+    T: Loadable & Tensor & Deinitable & ImplicitlyCopyable & RegisterPassable
+](ImplicitlyCopyable, Loadable, RegisterPassable, Tensor):
+    """A rank-1 operand read at `base` + the index, so a batch view that starts
+    at row `base` reads its rows of a whole-batch operand."""
+
+    comptime dtype: DType = Self.T.dtype
+    comptime rank: Int = Self.T.rank
+    comptime __shape_types = Self.T.__shape_types
+    comptime _shape_types = Self.T._shape_types
+
+    var inner: Self.T
+    # Not `Int`: the kernel launch rejects it as a device field.
+    var base: Int32
+
+    def shape(self) -> Coord[*Self._shape_types]:
+        return self.inner.shape()
+
+    @inline(.always)
+    def load[
+        width: Int, element_alignment: Int = 1
+    ](self, idx: Coord) -> SIMD[Self.dtype, width]:
+        return self.inner.load[width, element_alignment=element_alignment](
+            (Int(idx[0].value()) + Int(self.base),)
+        )
+
+
+@fieldwise_init
 struct RelativeLogitsMask[
     window_size: Int = 0,
-    Bias: Loadable & Tensor & TrivialRegisterPassable = NoView,
-    CacheLengths: Loadable & TrivialRegisterPassable = NoView,
-    RowOffsets: Loadable & TrivialRegisterPassable = NoView,
-    Sink: Loadable & Tensor & TrivialRegisterPassable = NoView,
-](MHAMask, TrivialRegisterPassable):
+    Bias: Loadable
+    & Tensor
+    & Deinitable
+    & ImplicitlyCopyable
+    & RegisterPassable = NoView,
+    CacheLengths: Loadable
+    & Deinitable
+    & ImplicitlyCopyable
+    & RegisterPassable = NoView,
+    RowOffsets: Loadable
+    & Deinitable
+    & ImplicitlyCopyable
+    & RegisterPassable = NoView,
+    Sink: Loadable
+    & Tensor
+    & Deinitable
+    & ImplicitlyCopyable
+    & RegisterPassable = NoView,
+](ImplicitlyCopyable, MHAMask, RegisterPassable):
     """Causal (or sliding-window causal when `window_size > 0`) visibility,
     plus an additive bias by relative distance.
 
@@ -592,6 +641,63 @@ struct RelativeLogitsMask[
                 load_view(operands[0]),
                 load_view(operands[1]),
                 load_view(operands[2]),
+                NoView(),
+            }
+
+    comptime SeqOffsetMaskType[*Ts: Input & Fused & LoadAccess]: MHAMask = (
+        RelativeLogitsMask[
+            Self.window_size,
+            LoadView[Ts[0]],
+            SeqOffsetView[LoadView[Ts[1]]],
+            SeqOffsetView[LoadView[Ts[2]]],
+            LoadView[Ts[3]] if len(Ts) == 4 else NoView,
+        ]
+    )
+
+    @staticmethod
+    def make_at_seq_base[
+        *Ts: Input & Fused & LoadAccess
+    ](operands: TensorTuple[*Ts], seq_base: Int) -> Self.SeqOffsetMaskType[*Ts]:
+        """Builds the mask for a batch view whose sequence 0 is the whole
+        batch's sequence `seq_base`.
+
+        The bias and sink are indexed by whole-batch ragged rows, so only the
+        cache lengths and row offsets shift; the view's rows then map to the
+        same bias rows as in the whole batch.
+
+        Parameters:
+            Ts: The operand types, as for `make`.
+
+        Args:
+            operands: The whole batch's operands, as for `make`.
+            seq_base: The whole-batch index of the view's first sequence.
+
+        Returns:
+            The mask.
+        """
+        comptime assert len(Ts) in (3, 4), (
+            "RelativeLogitsMask takes three mask operands, and a fourth for"
+            " sink logits"
+        )
+        comptime assert (
+            LoadView[Ts[1]].rank == 1 and LoadView[Ts[2]].rank == 1
+        ), "cache lengths and row offsets must be rank 1"
+        var cache_lengths = SeqOffsetView(
+            load_view(operands[1]), Int32(seq_base)
+        )
+        var row_offsets = SeqOffsetView(load_view(operands[2]), Int32(seq_base))
+        comptime if len(Ts) == 4:
+            return {
+                load_view(operands[0]),
+                cache_lengths,
+                row_offsets,
+                load_view(operands[3]),
+            }
+        else:
+            return {
+                load_view(operands[0]),
+                cache_lengths,
+                row_offsets,
                 NoView(),
             }
 
@@ -756,13 +862,20 @@ struct RelativeLogitsMask[
         tile_size: Coord[Int, Int],
     ) -> TileMaskStatus:
         # The visibility mask owns the FULL_MASK boundary; downgrade its
-        # NO_MASK (skip `mask()`) to PARTIAL_MASK, since the bias must be added
-        # on every visible tile.
+        # NO_MASK (skip `mask()`) to PARTIAL_MASK wherever the bias may apply.
         var inner: TileMaskStatus
         comptime if Self.window_size > 0:
             inner = Self._window.status(seq_id, tile_offset, tile_size)
         else:
             inner = Self._causal.status(seq_id, tile_offset, tile_size)
+        # On global layers, a tile whose nearest key is `extent` or more back
+        # gets no bias, so it keeps the visibility mask's NO_MASK.
+        comptime if Self.window_size <= 0:
+            var min_dist = tile_offset[0] - (tile_offset[1] + tile_size[1] - 1)
+            if inner == TileMaskStatus.NO_MASK and min_dist >= Int(
+                self.bias.shape()[2].value()
+            ):
+                return inner
         return (
             TileMaskStatus.PARTIAL_MASK if inner
             == TileMaskStatus.NO_MASK else inner
@@ -801,7 +914,9 @@ struct RelativeLogitsMask[
 
     @staticmethod
     def count_nonfull_sets(BM: Int, BN: Int) -> Int:
-        return 1
+        # Causal: the key tiles `extent` or more behind every query row carry
+        # no bias and run unmasked, ahead of the biased band.
+        return 1 if Self.window_size > 0 else 2
 
     @inline(.always)
     def last_masked_set_end[
@@ -815,22 +930,34 @@ struct RelativeLogitsMask[
     ](self, seq_id: UInt32, row: UInt32, num_cols: UInt32) -> StaticTuple[
         UInt32, Self.count_nonfull_sets(BM, BN)
     ]:
-        return {
-            self.last_masked_set_end[BM, BN, page_size](seq_id, row, num_cols)
-        }
+        var end = self.last_masked_set_end[BM, BN, page_size](
+            seq_id, row, num_cols
+        )
+        comptime if Self.window_size > 0:
+            return {end}
+        else:
+            # Tile `i` ends at key `(i + 1) * BN - 1`; it is unbiased for every
+            # row of the block iff `row - ((i + 1) * BN - 1) >= extent`.
+            var extent = Int(self.bias.shape()[2].value())
+            var span = Int(row) + 1 - extent
+            var num_unbiased = UInt32(max(span, 0) // BN)
+            return {min(num_unbiased, end), end}
 
     @staticmethod
     def nonfull_sets[
         BM: Int, BN: Int
     ]() -> StaticTuple[TileMaskStatus, Self.count_nonfull_sets(BM, BN)]:
-        # One contiguous PARTIAL band when the visibility mask publishes a
-        # known partition (the bias hits every visible tile); else UNKNOWN.
+        # Global layers: unbiased tiles far back, then the biased band. Window
+        # layers: one PARTIAL band when the window publishes a known partition
+        # (the bias may hit every visible tile); else UNKNOWN.
         comptime known = _nonfull_sets_known[
             type_of(Self._window), BM, BN
         ]() if Self.window_size > 0 else _nonfull_sets_known[
             CausalMask, BM, BN
         ]()
-        comptime if known:
+        comptime if Self.window_size <= 0:
+            return {TileMaskStatus.NO_MASK, TileMaskStatus.PARTIAL_MASK}
+        elif known:
             return {TileMaskStatus.PARTIAL_MASK}
         else:
             return {TileMaskStatus.UNKNOWN_MASK}
@@ -839,7 +966,13 @@ struct RelativeLogitsMask[
     def mask_strategies[
         BM: Int, BN: Int
     ]() -> StaticTuple[MaskStrategy, Self.count_nonfull_sets(BM, BN)]:
-        return {MaskStrategy.COMPUTED | MaskStrategy.OUT_OF_BOUNDS}
+        comptime if Self.window_size <= 0:
+            return {
+                MaskStrategy.NO_MASK,
+                MaskStrategy.COMPUTED | MaskStrategy.OUT_OF_BOUNDS,
+            }
+        else:
+            return {MaskStrategy.COMPUTED | MaskStrategy.OUT_OF_BOUNDS}
 
     @inline(.always)
     def mask_bits(

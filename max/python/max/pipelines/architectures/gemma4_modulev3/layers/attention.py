@@ -15,9 +15,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from max import functional as F
-from max.driver import CPU
+from max.driver import CPU, Device
 from max.dtype import DType
+from max.graph import DeviceRef, TensorType, TensorValue, ops
 from max.nn import Module
 from max.nn.attention_mask import MHAMaskVariant
 from max.nn.common_layers import quant_ops
@@ -37,6 +40,7 @@ from max.nn.common_layers.quant_tensor import NVFP4Tensor, QuantAwareTensor
 from max.nn.common_layers.rotary_embedding import RotaryEmbedding
 from max.nn.kernels import flash_attention_ragged, rope_split_store_ragged
 from max.nn.kv_cache import KVCacheParams
+from max.nn.kv_cache import PagedCacheValues as GraphPagedCacheValues
 from max.nn.quant_config import QuantConfig
 from max.tensor import Tensor, default_device
 from max.tensor.sharding import NamedMapping
@@ -46,6 +50,117 @@ from .rms_norm import Gemma4RMSNorm
 # One attention projection: a plain parallel Linear (bf16) or a
 # QuantizedLinear wrapping a QTensor weight (NVFP4 community quants).
 _AttentionProj = Linear | QuantizedLinear
+
+
+def _uses_declarative_kv_ops(
+    devices: Sequence[Device],
+    activation_dtype: DType,
+    kv_params: KVCacheParams,
+) -> bool:
+    """Returns whether the paged KV ops take their declarative form.
+
+    A QAIC launch can't take a host pointer, and the built-in paged KV ops
+    read host tensors, so on that device they can't join the launch of the
+    ops around them. The declarative forms take device operands only. They
+    read fp16 activations and an fp16 cache. ``devices`` are the devices
+    the layer runs on, which can differ from the host's accelerator.
+    """
+    # TODO(GEX-4567): Remove when the built-in paged KV ops drop host operands.
+    return (
+        all(device.api == "qaic" for device in devices)
+        and activation_dtype == DType.float16
+        and kv_params.dtype == DType.float16
+    )
+
+
+def _rope_split_store_declarative(
+    qkv: TensorValue,
+    input_row_offsets: TensorValue,
+    freqs_cis: TensorValue,
+    q_norm_weight: TensorValue,
+    k_norm_weight: TensorValue,
+    kv_collection: GraphPagedCacheValues,
+    layer_idx: TensorValue,
+    *,
+    n_heads: int,
+    head_dim: int,
+    interleaved: bool,
+    rms_norm_eps: float,
+    k_eq_v: bool,
+) -> TensorValue:
+    """Norms Q, K, and V, applies RoPE, stores K and V, returns roped Q.
+
+    This is the declarative form of ``rope_split_store_ragged`` with the QK
+    norms fused. It takes no page stride, so the cache's pages must be
+    packed.
+    """
+    return ops.inplace_custom(
+        "kv_cache.rope_split_store.ragged.paged.with_qk_norm.declarative",
+        device=qkv.device,
+        values=[
+            qkv,
+            input_row_offsets,
+            freqs_cis,
+            q_norm_weight,
+            k_norm_weight,
+            kv_collection.kv_blocks,
+            kv_collection.cache_lengths,
+            kv_collection.lookup_table,
+            layer_idx,
+        ],
+        out_types=[
+            TensorType(
+                dtype=qkv.dtype,
+                shape=qkv.shape[:-1] + [n_heads * head_dim],
+                device=qkv.device,
+            )
+        ],
+        parameters={
+            "interleaved": interleaved,
+            "epsilon": float(rms_norm_eps),
+            "k_eq_v": k_eq_v,
+        },
+    )[0].tensor
+
+
+def _flash_attention_declarative(
+    input: TensorValue,
+    input_row_offsets: TensorValue,
+    kv_collection: GraphPagedCacheValues,
+    layer_idx: TensorValue,
+    *,
+    scale: float,
+    local_window_size: int,
+) -> TensorValue:
+    """Computes causal self-attention over the paged KV cache.
+
+    This is the declarative form of ``flash_attention_ragged``. A positive
+    ``local_window_size`` limits each query to that many keys, and -1 sets
+    no limit.
+    """
+    return ops.inplace_custom(
+        "attention.mha.ragged.paged.declarative",
+        device=input.device,
+        values=[
+            input,
+            input_row_offsets,
+            kv_collection.kv_blocks,
+            kv_collection.cache_lengths,
+            kv_collection.lookup_table,
+            layer_idx,
+            ops.constant(scale, dtype=DType.float32, device=DeviceRef.CPU()),
+        ],
+        out_types=[
+            TensorType(
+                dtype=input.dtype, shape=input.shape, device=input.device
+            )
+        ],
+        parameters={"local_window_size": local_window_size},
+    )[0].tensor
+
+
+_rope_split_store_declarative_op = F.functional(_rope_split_store_declarative)
+_flash_attention_declarative_op = F.functional(_flash_attention_declarative)
 
 
 class Gemma4Attention(Module[..., Tensor]):
@@ -238,44 +353,74 @@ class Gemma4Attention(Module[..., Tensor]):
             [x_q, x_k, x_v] if self._has_v_proj else [x_q, x_k], axis=-1
         )
         rope = self.rope_local if self.use_local else self.rope_global
+        declarative = _uses_declarative_kv_ops(
+            x.mesh.devices, x.dtype, self.kv_params
+        )
 
-        xq = rope_split_store_ragged(
-            kv_params=self.kv_params,
-            qkv=qkv,
-            input_row_offsets=input_row_offsets,
-            freqs_cis=rope.freqs_cis,
-            kv_collection=kv_collection,
-            layer_idx=layer_idx,
-            n_heads=per_device_n_heads,
-            interleaved=rope.interleaved,
-            # flash_attention_ragged reads Q in the cache dtype (FP8 under
-            # an FP8 KV cache), but in the activation dtype under a scaled
-            # one, which dequantizes K and V.
-            q_out_dtype=None
-            if self.kv_params.quantized_kv_cache
-            else self.kv_params.dtype,
-            q_norm_weight=self.q_norm.weight,
-            k_norm_weight=self.k_norm.weight,
-            rms_norm_eps=self.q_norm.eps,
-            k_eq_v=not self._has_v_proj,
-        ).rebind_mapping(qkv.mapping)
+        if declarative:
+            xq = _rope_split_store_declarative_op(
+                qkv,
+                input_row_offsets,
+                rope.freqs_cis,
+                self.q_norm.weight,
+                self.k_norm.weight,
+                kv_collection,
+                layer_idx,
+                n_heads=per_device_n_heads,
+                head_dim=head_dim,
+                interleaved=rope.interleaved,
+                rms_norm_eps=self.q_norm.eps,
+                k_eq_v=not self._has_v_proj,
+            ).rebind_mapping(qkv.mapping)
+        else:
+            xq = rope_split_store_ragged(
+                kv_params=self.kv_params,
+                qkv=qkv,
+                input_row_offsets=input_row_offsets,
+                freqs_cis=rope.freqs_cis,
+                kv_collection=kv_collection,
+                layer_idx=layer_idx,
+                n_heads=per_device_n_heads,
+                interleaved=rope.interleaved,
+                # flash_attention_ragged reads Q in the cache dtype (FP8 under
+                # an FP8 KV cache), but in the activation dtype under a scaled
+                # one, which dequantizes K and V.
+                q_out_dtype=None
+                if self.kv_params.quantized_kv_cache
+                else self.kv_params.dtype,
+                q_norm_weight=self.q_norm.weight,
+                k_norm_weight=self.k_norm.weight,
+                rms_norm_eps=self.q_norm.eps,
+                k_eq_v=not self._has_v_proj,
+            ).rebind_mapping(qkv.mapping)
         xq = xq.reshape((-1, self.n_heads, head_dim))
 
-        mask_variant = (
-            MHAMaskVariant.SLIDING_WINDOW_CAUSAL_MASK
-            if self.use_local
-            else MHAMaskVariant.CAUSAL_MASK
-        )
-        attn_out = flash_attention_ragged(
-            self.kv_params,
-            input=xq,
-            kv_collection=kv_collection,
-            layer_idx=layer_idx,
-            input_row_offsets=input_row_offsets,
-            mask_variant=mask_variant,
-            scale=self.scale,
-            local_window_size=self.local_window_size if self.use_local else -1,
-            output_dtype=x.dtype,
-        ).rebind_mapping(xq.mapping)
+        local_window_size = self.local_window_size if self.use_local else -1
+        if declarative:
+            attn_out = _flash_attention_declarative_op(
+                xq,
+                input_row_offsets,
+                kv_collection,
+                layer_idx,
+                scale=self.scale,
+                local_window_size=local_window_size,
+            ).rebind_mapping(xq.mapping)
+        else:
+            mask_variant = (
+                MHAMaskVariant.SLIDING_WINDOW_CAUSAL_MASK
+                if self.use_local
+                else MHAMaskVariant.CAUSAL_MASK
+            )
+            attn_out = flash_attention_ragged(
+                self.kv_params,
+                input=xq,
+                kv_collection=kv_collection,
+                layer_idx=layer_idx,
+                input_row_offsets=input_row_offsets,
+                mask_variant=mask_variant,
+                scale=self.scale,
+                local_window_size=local_window_size,
+                output_dtype=x.dtype,
+            ).rebind_mapping(xq.mapping)
         attn_out = attn_out.reshape((-1, self.n_heads * head_dim))
         return self.o_proj(attn_out)

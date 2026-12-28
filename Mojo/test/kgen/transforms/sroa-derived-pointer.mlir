@@ -16,9 +16,14 @@ kgen.func @struct_field_escapes_through_unknown_user() -> index {
   hlcf.return %v : index
 }
 
-// CHECK-LABEL: @struct_field_offset_keeps_aggregate
-// CHECK: pop.stack_allocation 1 x struct<(index, index)>
-kgen.func @struct_field_offset_keeps_aggregate() -> index {
+// A byte offset from a field GEP lands on the field after it, so the access
+// is re-rooted there and the allocation still decomposes.
+// CHECK-LABEL: @struct_field_offset_lands_on_the_next_field
+// CHECK: %[[F0:.*]] = pop.stack_allocation 1 x index
+// CHECK: %[[F1:.*]] = pop.stack_allocation 1 x index
+// CHECK-NOT: pop.stack_allocation 1 x struct
+// CHECK: pop.load %[[F1]]
+kgen.func @struct_field_offset_lands_on_the_next_field() -> index {
   %a = pop.stack_allocation 1 x !kgen.struct<(index, index)>
   %g0 = kgen.struct.gep %a[0] : <struct<(index, index)>>
   %c1 = kgen.param.constant: scalar<index> = <1>
@@ -220,12 +225,15 @@ kgen.func @bitcast_to_an_aggregate_of_the_same_width_decomposes(
   hlcf.return %v : !kgen.pointer<none>
 }
 
-// An aggregate view wider than the field reaches the field after it, so
-// the allocation stays whole.
-// CHECK-LABEL: @bitcast_to_a_wider_aggregate_keeps_aggregate
-// CHECK: pop.stack_allocation 1 x struct<(index, index)>
-// CHECK-NOT: pop.stack_allocation 1 x index
-kgen.func @bitcast_to_a_wider_aggregate_keeps_aggregate(%x: index) -> index {
+// An aggregate view wider than the field reaches the field after it. The
+// offset says which field that is, so the access is re-rooted onto it.
+// CHECK-LABEL: @bitcast_to_a_wider_aggregate_lands_on_the_next_field
+// CHECK: %[[F0:.*]] = pop.stack_allocation 1 x index
+// CHECK: %[[F1:.*]] = pop.stack_allocation 1 x index
+// CHECK-NOT: pop.stack_allocation 1 x struct
+// CHECK: pop.store %arg0, %[[F1]]
+// CHECK: pop.load %[[F1]]
+kgen.func @bitcast_to_a_wider_aggregate_lands_on_the_next_field(%x: index) -> index {
   %a = pop.stack_allocation 1 x !kgen.struct<(index, index)>
   %g0 = kgen.struct.gep %a[0] : <struct<(index, index)>>
   %g1 = kgen.struct.gep %a[1] : <struct<(index, index)>>
@@ -236,13 +244,15 @@ kgen.func @bitcast_to_a_wider_aggregate_keeps_aggregate(%x: index) -> index {
   hlcf.return %v : index
 }
 
-// A view whose alignment is still a parametric expression states no number
-// to compare, so the allocation stays whole. The allocation's own alignment
-// is a number here, so nothing else declines it first.
-// CHECK-LABEL: @bitcast_to_a_parametric_alignment_keeps_aggregate
-// CHECK: pop.stack_allocation 1 x struct<(index, index)>
-// CHECK-NOT: pop.stack_allocation 1 x index
-kgen.generator @bitcast_to_a_parametric_alignment_keeps_aggregate<n>(%v: index)
+// A view whose alignment is still a parametric expression states no number to
+// compare. The offset it reaches is zero either way, so the access is
+// re-rooted onto the first field and the view goes away with it.
+// CHECK-LABEL: @bitcast_to_a_parametric_alignment_lands_on_the_first_field
+// CHECK: %[[F0:.*]] = pop.stack_allocation 1 x index
+// CHECK: %[[F1:.*]] = pop.stack_allocation 1 x index
+// CHECK-NOT: pop.stack_allocation 1 x struct
+// CHECK: pop.load %[[F0]]
+kgen.generator @bitcast_to_a_parametric_alignment_lands_on_the_first_field<n>(%v: index)
     -> index {
   %a = pop.stack_allocation 1 x !kgen.struct<(index, index)>
   %g0 = kgen.struct.gep %a[0] : <struct<(index, index)>>
@@ -330,7 +340,7 @@ kgen.generator @nested_struct_gep_parametric_index_keeps_aggregate<I>(%x: index)
 }
 
 // The control: the GEP off the aliased element is only loaded, so the stack
-// still decomposes.
+// still decomposes, and each field of each slot gets its own allocation.
 // CHECK-LABEL: @stack_offset_gep_load_decomposes
 // CHECK-COUNT-4: pop.stack_allocation 1 x index
 // CHECK-NOT: pop.stack_allocation

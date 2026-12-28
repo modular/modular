@@ -46,7 +46,7 @@ from std.utils.coord import Coord, DynamicCoord
 from std.utils.index import Index
 
 from ....arch.sm100 import MmaOpSM100_SS
-from .pipeline import ProducerConsumerPipeline
+from structured_kernels.pipeline import ProducerConsumerPipeline
 
 
 @fieldwise_init

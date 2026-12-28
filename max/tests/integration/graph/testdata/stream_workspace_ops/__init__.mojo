@@ -28,20 +28,20 @@ comptime MIB_FLOATS = (1 << 20) // 4
 
 
 def _fill(
-    workspace: Pointer[Float32, MutUntrackedOrigin],
-    input: Pointer[Float32, MutUntrackedOrigin],
+    workspace: Pointer[Float32, MutUnsafeUntrackedOrigin],
+    input: Pointer[Float32, MutUnsafeUntrackedOrigin],
     n_dev: Int32,
     total_dev: Int64,
 ):
     """Tiles the input over the whole workspace."""
     var i = global_idx.x
     if i < Int(total_dev):
-        workspace[unsafe_offset=i] = input[unsafe_offset=i % Int(n_dev)]
+        workspace.unsafe_offset(i)[] = input.unsafe_offset(i % Int(n_dev))[]
 
 
 def _read(
-    output: Pointer[Float32, MutUntrackedOrigin],
-    workspace: Pointer[Float32, MutUntrackedOrigin],
+    output: Pointer[Float32, MutUnsafeUntrackedOrigin],
+    workspace: Pointer[Float32, MutUnsafeUntrackedOrigin],
     n_dev: Int32,
     total_dev: Int64,
 ):
@@ -50,8 +50,8 @@ def _read(
     var n = Int(n_dev)
     if i < n:
         var last = Int(total_dev) - n + i
-        output[unsafe_offset=i] = 0.5 * (
-            workspace[unsafe_offset=i] + workspace[unsafe_offset=last]
+        output.unsafe_offset(i)[] = 0.5 * (
+            workspace.unsafe_offset(i)[] + workspace.unsafe_offset(last)[]
         )
 
 
@@ -80,19 +80,23 @@ struct StreamWorkspace:
             return
         var total = max(mib * MIB_FLOATS, n)
         var workspace = ctx.enqueue_create_buffer[.float32](total)
-        var ws = workspace.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var ws = workspace.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ]()
         ctx.enqueue_function[_fill](
             ws,
             input_tile.unsafe_ptr()
             .unsafe_mut_cast[True]()
-            .unsafe_origin_cast[MutUntrackedOrigin](),
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             Int32(n),
             Int64(total),
             grid_dim=ceildiv(total, BLOCK_THREADS),
             block_dim=BLOCK_THREADS,
         )
         ctx.enqueue_function[_read](
-            output_tile.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+            output_tile.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ](),
             ws,
             Int32(n),
             Int64(total),

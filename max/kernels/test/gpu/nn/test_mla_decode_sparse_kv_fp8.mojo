@@ -140,14 +140,16 @@ def host_reference_with_attn_sink[
                 var dot = Float64(0)
                 for d in range(depth):
                     dot += (
-                        q_ptr[q_base + d].cast[.float64]()
-                        * k_bf16_ptr[k_base + d].cast[.float64]()
+                        q_ptr.unsafe_offset(q_base + d)[].cast[.float64]()
+                        * k_bf16_ptr.unsafe_offset(k_base + d)[].cast[
+                            .float64
+                        ]()
                     )
                 s_buf[k] = dot * Float64(scale)
                 if s_buf[k] > max_s:
                     max_s = s_buf[k]
 
-            var attn_sink_val = Float64(attn_sink_host[h])
+            var attn_sink_val = Float64(attn_sink_host.unsafe_offset(h)[])
             if attn_sink_val > max_s:
                 max_s = attn_sink_val
 
@@ -165,8 +167,13 @@ def host_reference_with_attn_sink[
                 var acc = Float64(0)
                 for k in range(num_keys):
                     var k_base = b * num_keys * depth + k * depth
-                    acc += s_buf[k] * k_bf16_ptr[k_base + d].cast[.float64]()
-                output_ptr[o_base + d] = acc.cast[q_type]()
+                    acc += (
+                        s_buf[k]
+                        * k_bf16_ptr.unsafe_offset(k_base + d)[].cast[
+                            .float64
+                        ]()
+                    )
+                output_ptr.unsafe_offset(o_base + d)[] = acc.cast[q_type]()
             _ = s_buf^
 
 
@@ -207,8 +214,10 @@ def host_reference_varkeys[
                 var dot = Float64(0)
                 for d in range(depth):
                     dot += (
-                        q_ptr[q_base + d].cast[.float64]()
-                        * k_bf16_ptr[k_base + d].cast[.float64]()
+                        q_ptr.unsafe_offset(q_base + d)[].cast[.float64]()
+                        * k_bf16_ptr.unsafe_offset(k_base + d)[].cast[
+                            .float64
+                        ]()
                     )
                 s_buf[k] = dot * Float64(scale)
                 if s_buf[k] > max_s:
@@ -226,8 +235,13 @@ def host_reference_varkeys[
                 var acc = Float64(0)
                 for k in range(num_keys):
                     var k_base = k_base_offset + k * depth
-                    acc += s_buf[k] * k_bf16_ptr[k_base + d].cast[.float64]()
-                output_ptr[o_base + d] = acc.cast[q_type]()
+                    acc += (
+                        s_buf[k]
+                        * k_bf16_ptr.unsafe_offset(k_base + d)[].cast[
+                            .float64
+                        ]()
+                    )
+                output_ptr.unsafe_offset(o_base + d)[] = acc.cast[q_type]()
             _ = s_buf^
     _ = k_offsets^
 

@@ -140,11 +140,11 @@ def run_case[
 
     var q_ptr = q_ragged.host_tensor().unsafe_ptr()
     for i in range(total_q * num_heads * depth):
-        q_ptr[unsafe_offset=i] = Scalar[dtype](hash_unit(i, 1))
+        q_ptr.unsafe_offset(i)[] = Scalar[dtype](hash_unit(i, 1))
     q_ragged.to_device()
     var out_init = test_output.host_tensor().unsafe_ptr()
     for i in range(total_q * num_heads * depth):
-        out_init[unsafe_offset=i] = Scalar[dtype](7)
+        out_init.unsafe_offset(i)[] = Scalar[dtype](7)
     test_output.to_device()
 
     # Dense K/V on the host, `[sum(num_keys), depth]` (one KV head), kept for
@@ -195,7 +195,7 @@ def run_case[
                 for kv in range(2):
                     var dst = ((blk * 2 + kv) * page_size + tok) * depth
                     for d in range(depth):
-                        kv_ptr[unsafe_offset=dst + d] = (
+                        kv_ptr.unsafe_offset(dst + d)[] = (
                             k_dense[src + d] if kv == 0 else v_dense[src + d]
                         )
     kv_block.to_device()
@@ -288,11 +288,9 @@ def run_case[
                     var s = Float32(0)
                     for d in range(depth):
                         s += (
-                            q_ptr[
-                                unsafe_offset=((row0 + t) * num_heads + h)
-                                * depth
-                                + d
-                            ].cast[.float32]()
+                            q_ptr.unsafe_offset(
+                                ((row0 + t) * num_heads + h) * depth + d
+                            )[].cast[.float32]()
                             * k_dense[(key_base[b] + lo + j) * depth + d].cast[
                                 .float32
                             ]()

@@ -29,7 +29,7 @@ def p2p_copy_kernel(
     var num_elements = Int(num_elements_dev)
     var tid = global_idx.x
     if tid < num_elements:
-        dst[tid] = src[tid]
+        dst.unsafe_offset(tid)[] = src.unsafe_offset(tid)[]
 
 
 def launch_p2p_copy_kernel(

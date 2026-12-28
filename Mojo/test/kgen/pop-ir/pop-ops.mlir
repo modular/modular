@@ -420,6 +420,19 @@ kgen.generator @bitcast_simd_to_bool(%a: !kgen.simd<1, f32>) {
   hlcf.return
 }
 
+// A bool is 1 bit, so a bool vector can bitcast to a bool vector of the same
+// size, and 8 bools can bitcast to one ui8.
+// CHECK-LABEL: @bitcast_bool_bits
+kgen.generator @bitcast_bool_bits(%a: !kgen.simd<8, bool>, %b: !kgen.scalar<ui8>) {
+  // CHECK: pop.bitcast %arg0 : !kgen.simd<8, bool> to !kgen.simd<8, bool>
+  %0 = pop.bitcast %a : !kgen.simd<8, bool> to !kgen.simd<8, bool>
+  // CHECK: pop.bitcast %arg0 : !kgen.simd<8, bool> to !kgen.scalar<ui8>
+  %1 = pop.bitcast %a : !kgen.simd<8, bool> to !kgen.scalar<ui8>
+  // CHECK: pop.bitcast %arg1 : !kgen.scalar<ui8> to !kgen.simd<8, bool>
+  %2 = pop.bitcast %b : !kgen.scalar<ui8> to !kgen.simd<8, bool>
+  hlcf.return
+}
+
 // CHECK-LABEL: @bitcast_parametric
 kgen.generator @bitcast_parametric<size1, size2, type1: dtype, type2: dtype>(
   %arg0: !kgen.simd<size1, type1>, %arg1: !kgen.simd<size2, f32>,

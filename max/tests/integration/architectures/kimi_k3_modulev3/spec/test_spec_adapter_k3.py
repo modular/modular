@@ -27,7 +27,7 @@ import asyncio
 from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, NonCallableMock, patch
 
 import pytest
 from max import tree
@@ -40,9 +40,16 @@ from max.nn.kv_cache import (
     RecurrentStateInputsPerDevice,
     RecurrentStateParams,
 )
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.kimi_k3_modulev3.dspark.spec_adapters import (
     ADAPTER,
+    KimiK3BlockTarget,
     target_kv_inputs,
+    verify,
+)
+from max.pipelines.architectures.kimi_k3_modulev3.kimi_k3 import KimiK3Decoder
+from max.pipelines.architectures.kimi_k3_modulev3.layers.kda_attention import (
+    KimiK3KDAAttention,
 )
 from max.pipelines.architectures.kimi_k3_modulev3.model import (
     KimiK3Model,
@@ -236,3 +243,63 @@ def test_the_verify_binds_the_buffers_the_model_mutates() -> None:
                 leaves.leaves, was_leaves.leaves, strict=True
             ):
                 assert bound.pool is decoded.pool
+
+
+_SELECTED_TAP = TapSpec((1, 3), rows=LogitRows.ALL, per_device=True)
+
+
+def _kimi_tower(taps: tuple[TapSpec, ...]) -> object:
+    tower = NonCallableMock(spec=KimiK3Model)
+    tower.taps = taps
+    tower.layers = [
+        SimpleNamespace(attention=NonCallableMock(spec=KimiK3KDAAttention))
+    ]
+    tower.kv_params = None
+    return tower
+
+
+def _kimi_draft_config(layers: tuple[int, ...] = (1, 3)) -> SimpleNamespace:
+    return SimpleNamespace(target_layer_ids=list(layers))
+
+
+def test_verify_accepts_the_registered_selected_tap() -> None:
+    tower = _kimi_tower((_SELECTED_TAP,))
+    verify_fn = verify(tower, None, _SELECTED_TAP, _kimi_draft_config())
+    assert isinstance(verify_fn, KimiK3BlockTarget)
+    assert verify_fn.target is tower
+
+
+def test_verify_checks_the_unwrapped_decoder_tower() -> None:
+    tower = _kimi_tower(())
+    decoder = NonCallableMock(spec=KimiK3Decoder)
+    decoder.model = tower
+    with pytest.raises(ValueError):
+        verify(decoder, None, _SELECTED_TAP, _kimi_draft_config())
+
+
+def test_verify_refuses_a_request_that_differs_from_the_built_tower() -> None:
+    tower = _kimi_tower((_SELECTED_TAP,))
+    request = TapSpec((1,), rows=LogitRows.ALL, per_device=True)
+    with pytest.raises(ValueError):
+        verify(tower, None, request, _kimi_draft_config())
+
+
+@pytest.mark.parametrize(
+    "draft_layers, built_taps",
+    [
+        ((1, 3), ()),
+        ((1, 3), (TapSpec((1,), rows=LogitRows.ALL, per_device=True),)),
+        ((1, 3), (_SELECTED_TAP, _SELECTED_TAP)),
+        ((3, 1), (TapSpec((3, 1), rows=LogitRows.ALL, per_device=True),)),
+        ((1, 3), (TapSpec((1, 3), rows=LogitRows.LAST, per_device=True),)),
+        ((1, 3), (TapSpec((1, 3), rows=LogitRows.ALL, per_device=False),)),
+    ],
+    ids=["absent", "layers", "count", "reversed", "rows", "placement"],
+)
+def test_verify_refuses_built_tower_taps_it_cannot_consume(
+    draft_layers: tuple[int, ...], built_taps: tuple[TapSpec, ...]
+) -> None:
+    tower = _kimi_tower(built_taps)
+    request = built_taps[0] if built_taps else _SELECTED_TAP
+    with pytest.raises(ValueError):
+        verify(tower, None, request, _kimi_draft_config(draft_layers))

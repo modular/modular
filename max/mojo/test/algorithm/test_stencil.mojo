@@ -21,7 +21,7 @@ from std.utils.numerics import min_or_neg_inf
 
 
 def _linear_index[rank: Int](coords: Coord, shape: IndexList[rank]) -> Int:
-    """Convert multi-dimensional coordinates to linear index (row-major)."""
+    """Converts multi-dimensional coordinates to linear index (row-major)."""
     var linear_idx = 0
     var stride = 1
 
@@ -146,7 +146,7 @@ def test_stencil_avg_pool() raises:
     for i in range(0, output_height):
         for j in range(0, output_width):
             var idx = _linear_index(Coord(0, i, j, 0), output_shape)
-            print(output_ptr[unsafe_offset=idx], "\t", end="")
+            print(output_ptr.unsafe_offset(idx)[], "\t", end="")
         print("")
 
 
@@ -264,7 +264,7 @@ def test_stencil_avg_pool_padded() raises:
     for i in range(0, output_height):
         for j in range(0, output_width):
             var idx = _linear_index(Coord(0, i, j, 0), output_shape)
-            print(output_ptr[unsafe_offset=idx], "\t", end="")
+            print(output_ptr.unsafe_offset(idx)[], "\t", end="")
         print("")
 
 
@@ -379,7 +379,7 @@ def test_stencil_avg_pool_stride_2() raises:
     for i in range(0, output_height):
         for j in range(0, output_width):
             var idx = _linear_index(Coord(0, i, j, 0), output_shape)
-            print(output_ptr[unsafe_offset=idx], "\t", end="")
+            print(output_ptr.unsafe_offset(idx)[], "\t", end="")
         print("")
 
 
@@ -498,7 +498,7 @@ def test_stencil_max_pool_dilation_2() raises:
     for i in range(0, output_height):
         for j in range(0, output_width):
             var idx = _linear_index(Coord(0, i, j, 0), output_shape)
-            print(output_ptr[unsafe_offset=idx], "\t", end="")
+            print(output_ptr.unsafe_offset(idx)[], "\t", end="")
         print("")
 
 

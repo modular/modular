@@ -362,13 +362,13 @@ trait SwiGLUOutput(DevicePassable, TrivialRegisterPassable):
         """
         ...
 
-    def input_scale(self, active_expert_idx: Int) -> Float32:
-        """Read per-active-expert input scale (`tensor_sf` in ep_comm).
+    def input_scale(self, expert_id: Int) -> Float32:
+        """Read per-expert input scale (`tensor_sf` in ep_comm).
         Unused for MXFP8 (gated out by the kernel).
 
         Args:
-            active_expert_idx: Index into the per-active-expert input
-                scales array.
+            expert_id: Expert id of the group, the index into the
+                per-expert input scales array.
         """
         ...
 
@@ -448,7 +448,7 @@ struct NullSwiGLUOutput[
         pass
 
     @inline(.always)
-    def input_scale(self, active_expert_idx: Int) -> Float32:
+    def input_scale(self, expert_id: Int) -> Float32:
         return Float32(0.0)
 
     @inline(.always)
@@ -512,13 +512,13 @@ struct RealSwiGLUOutput[
 
     comptime device_type: AnyType = Self
 
-    var c_packed_ptr: MutPointer[UInt8, MutUntrackedOrigin]
+    var c_packed_ptr: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
 
     var c_swiglu_scales_ptr: MutPointer[
-        Scalar[Self._sf_dtype], MutUntrackedOrigin
+        Scalar[Self._sf_dtype], MutUnsafeUntrackedOrigin
     ]
 
-    var c_input_scales_ptr: ImmPointer[Float32, ImmUntrackedOrigin]
+    var c_input_scales_ptr: ImmPointer[Float32, ImmUnsafeUntrackedOrigin]
 
     @inline(.always)
     def __init__(
@@ -528,13 +528,13 @@ struct RealSwiGLUOutput[
         c_input_scales_ptr: ImmPointer[Float32, _],
     ):
         self.c_packed_ptr = c_packed_ptr.unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
         self.c_swiglu_scales_ptr = c_swiglu_scales_ptr.unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
         self.c_input_scales_ptr = c_input_scales_ptr.unsafe_origin_cast[
-            ImmUntrackedOrigin
+            ImmUnsafeUntrackedOrigin
         ]()
 
     @inline(.always)
@@ -576,8 +576,8 @@ struct RealSwiGLUOutput[
         self.c_swiglu_scales_ptr.unsafe_store(linear_idx, sf)
 
     @inline(.always)
-    def input_scale(self, active_expert_idx: Int) -> Float32:
-        return self.c_input_scales_ptr[active_expert_idx]
+    def input_scale(self, expert_id: Int) -> Float32:
+        return self.c_input_scales_ptr.unsafe_offset(expert_id)[]
 
     @inline(.always)
     def pad_sf_zero_block(
@@ -1300,7 +1300,7 @@ struct Grouped1D1DMatmulKernel[
         var s_scale: Float32 = 1.0
 
         if lane_id() == 0:
-            var slot = smem.sched_slots()[slot_idx]
+            var slot = smem.sched_slots().unsafe_offset(slot_idx)[]
             s_m = slot.m
             s_n = slot.n
             s_gidx = slot.group_idx
@@ -1327,12 +1327,12 @@ struct Grouped1D1DMatmulKernel[
         mut sched_phase: UInt32,
     ) -> GroupedWorkContext1D1D:
         var slot_idx = sched_ci % 2
-        smem.sched_full_mbar()[slot_idx].wait(sched_phase)
+        smem.sched_full_mbar().unsafe_offset(slot_idx)[].wait(sched_phase)
         if slot_idx == 1:
             sched_phase ^= 1
         var ctx = Self._load_sched_ctx(smem, slot_idx)
         if lane_id() == 0:
-            _ = smem.sched_empty_mbar()[slot_idx].arrive()
+            _ = smem.sched_empty_mbar().unsafe_offset(slot_idx)[].arrive()
         sched_ci += 1
         return ctx
 
@@ -1543,11 +1543,18 @@ struct Grouped1D1DMatmulKernel[
         var sched_expert_ids = smem.sched_expert_ids()
         var sched_expert_scales = smem.sched_expert_scales()
 
+        # Offsets do not decrease, so a skipped group that ends where the
+        # last group starts has only empty groups after it.
         var si: UInt32 = 0
+        var last_start: UInt32 = 0
         if use_group_cache:
-            si = sched_group_offsets[Int(grp)]
+            si = sched_group_offsets.unsafe_offset(Int(grp))[]
+            last_start = sched_group_offsets.unsafe_offset(
+                num_active_experts - 1
+            )[]
         else:
             si = a_offsets[Int(grp)][0]
+            last_start = a_offsets[num_active_experts - 1][0]
 
         var found = False
         var s_m: UInt32 = 0
@@ -1562,14 +1569,16 @@ struct Grouped1D1DMatmulKernel[
             var ei: UInt32 = 0
             var eid: Int32 = 0
             if use_group_cache:
-                ei = sched_group_offsets[Int(grp + 1)]
-                eid = sched_expert_ids[Int(grp)]
+                ei = sched_group_offsets.unsafe_offset(Int(grp + 1))[]
+                eid = sched_expert_ids.unsafe_offset(Int(grp))[]
             else:
                 ei = a_offsets[Int(grp + 1)][0]
                 eid = expert_ids[Int(grp)][0]
             var gs = ei - si
             if eid < 0 or gs <= 0:
                 grp += 1
+                if ei == last_start:
+                    grp = max(grp, UInt32(num_active_experts - 1))
                 si = ei
                 continue
             var mb = ceildiv(gs, _cta_m)
@@ -1584,7 +1593,7 @@ struct Grouped1D1DMatmulKernel[
                 s_ms = si
                 s_me = ei
                 if use_group_cache:
-                    s_scale = sched_expert_scales[Int(grp)]
+                    s_scale = sched_expert_scales.unsafe_offset(Int(grp))[]
                 else:
                     s_scale = expert_scales[Int(eid)][0]
                 found = True
@@ -1615,8 +1624,8 @@ struct Grouped1D1DMatmulKernel[
         slot_idx: Int,
         sched_slot: SchedulerSlot,
     ):
-        smem.sched_slots()[slot_idx] = sched_slot
-        _ = smem.sched_full_mbar()[slot_idx].arrive()
+        smem.sched_slots().unsafe_offset(slot_idx)[] = sched_slot
+        _ = smem.sched_full_mbar().unsafe_offset(slot_idx)[].arrive()
 
     # ========== Kernel Entry Point ==========
 
@@ -1818,7 +1827,7 @@ struct Grouped1D1DMatmulKernel[
             if elect_one_warp and elect_one_thread:
                 var sfb_mbars_ptr = smem.sfb_load_mbars_ptr()
                 comptime for i in range(Self.num_group_pipeline_stages):
-                    sfb_mbars_ptr[i].init(
+                    sfb_mbars_ptr.unsafe_offset(i)[].init(
                         Int32(Self.WarpRole.NUM_SFB_LOAD_THREADS)
                     )
                 ProducerConsumerPipeline[Self.num_group_pipeline_stages](
@@ -1827,14 +1836,16 @@ struct Grouped1D1DMatmulKernel[
 
         # Init scheduler: 4 mbarriers (full[0,1] + empty[0,1]).
         if elect_one_warp and elect_one_thread:
-            smem.sched_full_mbar()[0].init(Int32(1))
-            smem.sched_full_mbar()[1].init(Int32(1))
+            smem.sched_full_mbar()[].init(Int32(1))
+            smem.sched_full_mbar().unsafe_offset(1)[].init(Int32(1))
             # One arrival per consumer warp (lane 0) per slot drain:
             # MMA_N < 64: 4 Epilogue + 1 Load + 1 MMA + 1 SfbTMA + 4 SfbTMEM
             # MMA_N >= 64: 4 Epilogue + 1 Load + 1 MMA (SFB warps idle).
             comptime num_sched_empty_arrivals = 11 if Self.MMA_N < 64 else 6
-            smem.sched_empty_mbar()[0].init(Int32(num_sched_empty_arrivals))
-            smem.sched_empty_mbar()[1].init(Int32(num_sched_empty_arrivals))
+            smem.sched_empty_mbar()[].init(Int32(num_sched_empty_arrivals))
+            smem.sched_empty_mbar().unsafe_offset(1)[].init(
+                Int32(num_sched_empty_arrivals)
+            )
 
         fence_mbarrier_init()
         cluster_sync()
@@ -2106,9 +2117,9 @@ struct Grouped1D1DMatmulKernel[
                                         # Wait for SFB load warps to
                                         # finish writing SFB to TMEM.
                                         comptime if Self.MMA_N < 64:
-                                            sfb_mbars[
+                                            sfb_mbars.unsafe_offset(
                                                 sfb_pipe_state.index()
-                                            ].wait(sfb_pipe_state.phase())
+                                            )[].wait(sfb_pipe_state.phase())
 
                                         # T_MMA_START tile i: AFTER both
                                         # output- and input-pipeline
@@ -2150,9 +2161,7 @@ struct Grouped1D1DMatmulKernel[
                                             if elect_one_sync():
                                                 _ = sfb_tma_pipeline.consumer_mbar(
                                                     sfb_tma_pipeline.consumer_stage()
-                                                )[
-                                                    0
-                                                ].arrive()
+                                                )[].arrive()
                                             sfb_tma_pipeline.consumer_step()
 
                                         # T_MMA_END tile i: after the LAST
@@ -2403,8 +2412,8 @@ struct Grouped1D1DMatmulKernel[
 
                         # The barrier counts MMA_N producer arrivals.
                         if lane_id() < Self.MMA_N:
-                            async_copy_arrive(sfb_tma_mbar[0].unsafe_ptr())
-                            _ = sfb_tma_mbar[0].arrive()
+                            async_copy_arrive(sfb_tma_mbar[].unsafe_ptr())
+                            _ = sfb_tma_mbar[].arrive()
 
                         sfb_tma_pipeline.producer_step()
 
@@ -2458,7 +2467,9 @@ struct Grouped1D1DMatmulKernel[
                             UInt32(k_tile),
                         )
 
-                        _ = sfb_mbars[sfb_pipe_state.index()].arrive()
+                        _ = sfb_mbars.unsafe_offset(
+                            sfb_pipe_state.index()
+                        )[].arrive()
                         sfb_input_pipeline.consumer_step()
                         sfb_pipe_state.step()
 
@@ -2503,7 +2514,9 @@ struct Grouped1D1DMatmulKernel[
                     # slot the producer writes is (iter-1)%2.
                     var slot = Int(it - 1) % 2
                     if it >= 3:
-                        smem.sched_empty_mbar()[slot].wait(prod_phase)
+                        smem.sched_empty_mbar().unsafe_offset(slot)[].wait(
+                            prod_phase
+                        )
                         if slot == 1:
                             prod_phase ^= 1
 
@@ -2572,13 +2585,13 @@ struct Grouped1D1DMatmulKernel[
                     var sched_expert_scales = smem.sched_expert_scales()
                     var lane = Int(lane_id())
                     for i in range(lane, _num_active_experts + 1, WARP_SIZE):
-                        sched_group_offsets[i] = a_offsets[i][0]
+                        sched_group_offsets.unsafe_offset(i)[] = a_offsets[i][0]
                     for i in range(lane, _num_active_experts, WARP_SIZE):
                         var eid = expert_ids[i][0]
-                        sched_expert_ids[i] = eid
-                        sched_expert_scales[i] = expert_scales[Int(eid)][
-                            0
-                        ] if eid >= 0 else Float32(1.0)
+                        sched_expert_ids.unsafe_offset(i)[] = eid
+                        sched_expert_scales.unsafe_offset(i)[] = expert_scales[
+                            Int(eid)
+                        ][0] if eid >= 0 else Float32(1.0)
 
                 # --- Steady-state: use SMEM cache (fast) ---
                 # warp.broadcast() is shuffle_idx with full mask — it includes
@@ -2592,7 +2605,9 @@ struct Grouped1D1DMatmulKernel[
                             # Align with consumer's `ci % 2`: iter=ci+1, so
                             # the slot the producer writes is (iter-1)%2.
                             var slot = Int(it - 1) % 2
-                            smem.sched_empty_mbar()[slot].wait(prod_phase)
+                            smem.sched_empty_mbar().unsafe_offset(slot)[].wait(
+                                prod_phase
+                            )
                             if slot == 1:
                                 prod_phase ^= 1
 
@@ -2963,7 +2978,7 @@ struct Grouped1D1DMatmulKernel[
                         # `load_weights=False, load_activations=True`
                         # follow-up call for the same stage re-arms
                         # neither and no transaction is left outstanding.
-                        wr_mbar.unsafe_value()[0].expect_bytes(
+                        wr_mbar.unsafe_value()[].expect_bytes(
                             Int32(weight_txn_bytes)
                         )
                         tiles.expect_bytes(activation_txn_bytes)
@@ -3011,14 +3026,14 @@ struct Grouped1D1DMatmulKernel[
                 if load_a_side:
                     a_tma_op.async_multicast_load[Self.cta_group](
                         a_peer_tt,
-                        a_side_barrier[0],
+                        a_side_barrier[],
                         (k_coord, a_gmem_m_coord),
                         a_multicast_mask,
                     )
                 if load_b_side:
                     b_tma_op.async_multicast_load[Self.cta_group](
                         b_peer_tt,
-                        b_side_barrier[0],
+                        b_side_barrier[],
                         (k_coord, b_gmem_n_coord),
                         b_multicast_mask,
                     )
@@ -3063,7 +3078,7 @@ struct Grouped1D1DMatmulKernel[
                     )
                     sfa_tma_op.async_copy_4d[Self.cta_group](
                         sfa_tt_u16,
-                        a_side_barrier[0],
+                        a_side_barrier[],
                         (
                             0,
                             Int(
@@ -3095,7 +3110,7 @@ struct Grouped1D1DMatmulKernel[
                         )
                         sfb_tma_op.async_copy_4d[Self.cta_group](
                             sfb_tt_u16,
-                            b_side_barrier[0],
+                            b_side_barrier[],
                             (
                                 0,
                                 Int(
@@ -3246,6 +3261,7 @@ struct Grouped1D1DMatmulKernel[
         m_start: UInt32,
         expert_scale: Float32,
         active_expert_idx: UInt32,
+        expert_id: Int32,
         a_scale_offsets: Self.AScaleOffsetsTile,
         swiglu_out: Self.SwiGLUOutputT,
         trace_buf: Self.TraceBufT,
@@ -3355,7 +3371,7 @@ struct Grouped1D1DMatmulKernel[
         comptime if is_mxfp8:
             tensor_sf = Float32(1.0)
         else:
-            tensor_sf = swiglu_out.input_scale(Int(active_expert_idx))
+            tensor_sf = swiglu_out.input_scale(Int(expert_id))
         # Fold recip(6.0) and recip(448.0) at comptime so the per-iter
         # SF math emits a mul, not rcp.approx, on the cooperative
         # critical path (4 epilogue warps = 1 warp/scheduler).
@@ -3833,7 +3849,7 @@ struct Grouped1D1DMatmulKernel[
                                 + UInt32(t_par)
                             )
                             if lane_row == UInt32(0):
-                                amax_smem[slot] = half_max
+                                amax_smem.unsafe_offset(slot)[] = half_max
                             WarpGroupBarrier[
                                 num_output_warps * WARP_SIZE
                             ].sync()
@@ -3844,7 +3860,8 @@ struct Grouped1D1DMatmulKernel[
                                     + UInt32(t_par)
                                 )
                                 block_max = max(
-                                    half_max, amax_smem[partner_slot]
+                                    half_max,
+                                    amax_smem.unsafe_offset(partner_slot)[],
                                 )
                             # Slots are reused on the next (r2, t_par)
                             # round; resync before they are rewritten.
@@ -4288,9 +4305,6 @@ struct Grouped1D1DMatmulKernel[
                             )
 
             comptime if not drain_first or step == num_stages:
-                # Cooperative read + SwiGLU + quant + GMEM store. Threads
-                # execute a uniform iteration count (comptime for); the per-store
-                # bounds check skips out-of-range tokens.
                 var stage_m_offset = m_abs + UInt32(loop_stage) * UInt32(stageN)
                 # Iteration `it` reads whole token rows past iteration 0's.
                 # Their part in whole 1024-element swizzle patterns passes
@@ -4308,116 +4322,125 @@ struct Grouped1D1DMatmulKernel[
 
                 comptime for it in range(coop_iters):
                     var linear_var = Int(tid_within_epi) + it * total_threads
-                    var in_bounds = linear_var < coop_work
                     var token_idx, hid_idx = divmod(
                         UInt32(linear_var), UInt32(n_threads_per_token)
                     )
                     var m_global = stage_m_offset + token_idx
                     var k_post = hid_idx * UInt32(src_width)
+                    var in_bounds = linear_var < coop_work and m_global < m_end
 
-                    # The bf16 XOR swizzle keeps only 8-bf16 contiguity (bits
-                    # 0..2), so a wider single load would cross a swizzle
-                    # boundary. Use width-8 chunks (one ld.shared.b128 each)
-                    # then deinterleave for the (gate, up) stride-2 split.
-                    comptime BF16_LOAD_W = 8
-                    comptime n_loads = (2 * src_width) // BF16_LOAD_W
-                    comptime it_off = (
-                        UInt32(it * (total_threads // n_threads_per_token) * BM)
-                        + scratch_base
-                    )
-                    comptime it_lo = it_off % 1024
-                    var pair_bf = SIMD[.bfloat16, 2 * src_width]()
-                    comptime for li in range(n_loads):
-                        var smem_idx = SWIZZLE_BF(
-                            lane_row + it_lo + UInt32(li * BF16_LOAD_W)
-                        ) + (it_off - it_lo)
-                        # Without the alignment the load splits into
-                        # 2-byte LDS.
-                        var chunk = smem_bf16_ptr.unsafe_load[
-                            width=BF16_LOAD_W,
-                            alignment=BF16_LOAD_W * size_of[BFloat16](),
-                        ](Int(smem_idx))
-                        comptime for ci in range(BF16_LOAD_W):
-                            pair_bf[li * BF16_LOAD_W + ci] = chunk[ci]
-                    var pair = pair_bf.cast[.float32]()
-                    var gate, up = pair.deinterleave()
+                    # A lane owns a full NVFP4 block. Skip padding before
+                    # activation, especially for short experts with SiTU.
+                    # Keep all lanes in the MXFP8 cross-lane reduction.
+                    if is_mxfp8 or in_bounds:
+                        # The bf16 XOR swizzle keeps only 8-bf16 contiguity (bits
+                        # 0..2), so a wider single load would cross a swizzle
+                        # boundary. Use width-8 chunks (one ld.shared.b128 each)
+                        # then deinterleave for the (gate, up) stride-2 split.
+                        comptime BF16_LOAD_W = 8
+                        comptime n_loads = (2 * src_width) // BF16_LOAD_W
+                        comptime it_off = (
+                            UInt32(
+                                it * (total_threads // n_threads_per_token) * BM
+                            )
+                            + scratch_base
+                        )
+                        comptime it_lo = it_off % 1024
+                        var pair_bf = SIMD[.bfloat16, 2 * src_width]()
+                        comptime for li in range(n_loads):
+                            var smem_idx = SWIZZLE_BF(
+                                lane_row + it_lo + UInt32(li * BF16_LOAD_W)
+                            ) + (it_off - it_lo)
+                            # Without the alignment the load splits into
+                            # 2-byte LDS.
+                            var chunk = smem_bf16_ptr.unsafe_load[
+                                width=BF16_LOAD_W,
+                                alignment=BF16_LOAD_W * size_of[BFloat16](),
+                            ](Int(smem_idx))
+                            comptime for ci in range(BF16_LOAD_W):
+                                pair_bf[li * BF16_LOAD_W + ci] = chunk[ci]
+                        var pair = pair_bf.cast[.float32]()
+                        var gate, up = pair.deinterleave()
 
-                    # The final SF reciprocal uses `recip()`
-                    # (`rcp.approx.ftz.f32`) rather than fp32 `/`: with only
-                    # 4 epilogue warps (1 warp/scheduler) IEEE `div.f32`
-                    # latency does not hide.
-                    var z = apply_swiglu_activation[activation](gate, up)
+                        # The final SF reciprocal uses `recip()`
+                        # (`rcp.approx.ftz.f32`) rather than fp32 `/`: with only
+                        # 4 epilogue warps (1 warp/scheduler) IEEE `div.f32`
+                        # latency does not hide.
+                        var z = apply_swiglu_activation[activation](gate, up)
 
-                    # MXFP8 needs cross-lane amax across the 2 lanes that
-                    # share one 32-elt SF block; NVFP4's 16-elt block fits
-                    # inside one lane's fragment.
-                    var thread_max = abs(z).reduce_max()
-                    var block_max = thread_max
-                    comptime if NUM_THREADS_PER_SF > 1:
-                        block_max = warp.lane_group_max[
-                            num_lanes=NUM_THREADS_PER_SF
-                        ](thread_max)
+                        # MXFP8 needs cross-lane amax across the 2 lanes that
+                        # share one 32-elt SF block; NVFP4's 16-elt block fits
+                        # inside one lane's fragment.
+                        var thread_max = abs(z).reduce_max()
+                        var block_max = thread_max
+                        comptime if NUM_THREADS_PER_SF > 1:
+                            block_max = warp.lane_group_max[
+                                num_lanes=NUM_THREADS_PER_SF
+                            ](thread_max)
 
-                    # NVFP4 folds tensor_sf into the SF; MXFP8 (E8M0,
-                    # exponent-only) cannot, and uses block_max / 448
-                    # (FP8-E4M3 maxabs) rounded to a power of two.
-                    var sf_f32: Float32
-                    comptime if is_mxfp8:
-                        sf_f32 = block_max * E4M3_MAXABS_RECIP
-                    else:
-                        sf_f32 = tensor_sf * (block_max * SIXTH)
-                    var sf_byte = sf_f32.cast[SfDtype]()
-
-                    # Algebraic simplification for NVFP4:
-                    #   recip(sf.fp32() * recip(tensor_sf))
-                    # = tensor_sf * recip(sf.fp32())
-                    var output_scale = Float32(0.0)
-                    if block_max != Float32(0.0):
+                        # NVFP4 folds tensor_sf into the SF; MXFP8 (E8M0,
+                        # exponent-only) cannot, and uses block_max / 448
+                        # (FP8-E4M3 maxabs) rounded to a power of two.
+                        var sf_f32: Float32
                         comptime if is_mxfp8:
-                            output_scale = recip(sf_byte.cast[.float32]())
+                            sf_f32 = block_max * E4M3_MAXABS_RECIP
                         else:
-                            output_scale = tensor_sf * recip(
-                                sf_byte.cast[.float32]()
-                            )
+                            sf_f32 = tensor_sf * (block_max * SIXTH)
+                        var sf_byte = sf_f32.cast[SfDtype]()
 
-                    var z_scaled = z * output_scale
+                        # Algebraic simplification for NVFP4:
+                        #   recip(sf.fp32() * recip(tensor_sf))
+                        # = tensor_sf * recip(sf.fp32())
+                        var output_scale = Float32(0.0)
+                        if block_max != Float32(0.0):
+                            comptime if is_mxfp8:
+                                output_scale = recip(sf_byte.cast[.float32]())
+                            else:
+                                output_scale = tensor_sf * recip(
+                                    sf_byte.cast[.float32]()
+                                )
 
-                    # NVFP4 packs 16 fp32 → 8 bytes (2 cvt + 2 word stores);
-                    # MXFP8 emits 16 fp32 → 16 fp8_e4m3fn bytes (1 cast +
-                    # 4 word stores). byte_base_global is a multiple of 4
-                    # under the kernel's MMA geometry, so word stores
-                    # coalesce on the L2 sector.
-                    comptime if is_mxfp8:
-                        var packed16 = z_scaled.cast[.float8_e4m3fn]()
-                        if in_bounds and m_global < m_end:
-                            var byte_base_global = Int(n_abs // 2) + Int(k_post)
-                            var packed_u32 = bitcast[.uint32, 4](packed16)
-                            swiglu_out.store_packed_word(
-                                Int(m_global), byte_base_global, packed_u32[0]
+                        var z_scaled = z * output_scale
+
+                        # NVFP4 packs 16 fp32 → 8 bytes (2 cvt + 2 word stores);
+                        # MXFP8 emits 16 fp32 → 16 fp8_e4m3fn bytes (1 cast +
+                        # 4 word stores). byte_base_global is a multiple of 4
+                        # under the kernel's MMA geometry, so word stores
+                        # coalesce on the L2 sector.
+                        comptime if is_mxfp8:
+                            var packed16 = z_scaled.cast[.float8_e4m3fn]()
+                            if in_bounds:
+                                var byte_base_global = Int(n_abs // 2) + Int(
+                                    k_post
+                                )
+                                var packed_u32 = bitcast[.uint32, 4](packed16)
+                                swiglu_out.store_packed_word(
+                                    Int(m_global),
+                                    byte_base_global,
+                                    packed_u32[0],
+                                )
+                                swiglu_out.store_packed_word(
+                                    Int(m_global),
+                                    byte_base_global + 4,
+                                    packed_u32[1],
+                                )
+                                swiglu_out.store_packed_word(
+                                    Int(m_global),
+                                    byte_base_global + 8,
+                                    packed_u32[2],
+                                )
+                                swiglu_out.store_packed_word(
+                                    Int(m_global),
+                                    byte_base_global + 12,
+                                    packed_u32[3],
+                                )
+                        else:
+                            var packed_lo = cast_fp32_to_fp4e2m1(
+                                z_scaled.slice[8, offset=0]()
                             )
-                            swiglu_out.store_packed_word(
-                                Int(m_global),
-                                byte_base_global + 4,
-                                packed_u32[1],
+                            var packed_hi = cast_fp32_to_fp4e2m1(
+                                z_scaled.slice[8, offset=8]()
                             )
-                            swiglu_out.store_packed_word(
-                                Int(m_global),
-                                byte_base_global + 8,
-                                packed_u32[2],
-                            )
-                            swiglu_out.store_packed_word(
-                                Int(m_global),
-                                byte_base_global + 12,
-                                packed_u32[3],
-                            )
-                    else:
-                        var packed_lo = cast_fp32_to_fp4e2m1(
-                            z_scaled.slice[8, offset=0]()
-                        )
-                        var packed_hi = cast_fp32_to_fp4e2m1(
-                            z_scaled.slice[8, offset=8]()
-                        )
-                        if in_bounds and m_global < m_end:
                             var byte_base_global = Int(n_abs // 4) + Int(
                                 k_post // 2
                             )
@@ -4425,29 +4448,31 @@ struct Grouped1D1DMatmulKernel[
                                 Int(m_global), byte_base_global, packed_lo
                             )
                             swiglu_out.store_packed_word(
-                                Int(m_global), byte_base_global + 4, packed_hi
+                                Int(m_global),
+                                byte_base_global + 4,
+                                packed_hi,
                             )
 
-                    # SF store: only the SF-owner lane writes. NVFP4 owns
-                    # its 16-elt block alone; MXFP8's 32-elt block is
-                    # shared between paired lanes, so only the even lane in
-                    # the pair (lane_id % 2 == 0) issues the store. set_sf
-                    # indexes the 5D tile via effective_m so i0 lands in
-                    # the active expert's reserved block.
-                    var sf_owns: Bool
-                    comptime if NUM_THREADS_PER_SF == 1:
-                        sf_owns = True
-                    else:
-                        sf_owns = hid_idx % UInt32(NUM_THREADS_PER_SF) == 0
-                    if in_bounds and m_global < m_end and sf_owns:
-                        var effective_m = (
-                            Int(m_global) - m_local_base + sf_block_base
-                        )
-                        swiglu_out.set_sf(
-                            effective_m,
-                            Int(n_abs // 2) + Int(k_post),
-                            sf_byte,
-                        )
+                        # SF store: only the SF-owner lane writes. NVFP4 owns
+                        # its 16-elt block alone; MXFP8's 32-elt block is
+                        # shared between paired lanes, so only the even lane in
+                        # the pair (lane_id % 2 == 0) issues the store. set_sf
+                        # indexes the 5D tile via effective_m so i0 lands in
+                        # the active expert's reserved block.
+                        var sf_owns: Bool
+                        comptime if NUM_THREADS_PER_SF == 1:
+                            sf_owns = True
+                        else:
+                            sf_owns = hid_idx % UInt32(NUM_THREADS_PER_SF) == 0
+                        if in_bounds and sf_owns:
+                            var effective_m = (
+                                Int(m_global) - m_local_base + sf_block_base
+                            )
+                            swiglu_out.set_sf(
+                                effective_m,
+                                Int(n_abs // 2) + Int(k_post),
+                                sf_byte,
+                            )
 
                 # Sub-phase trace: COOP_DONE (stage 0 only).
                 comptime if Self.swiglu_enable_trace:
@@ -4581,6 +4606,7 @@ struct Grouped1D1DMatmulKernel[
                 work_ctx.m_start(),
                 work_ctx.expert_scale,
                 work_ctx.group_idx(),
+                work_ctx.expert_id(),
                 a_scale_offsets,
                 swiglu_out,
                 trace_buf,

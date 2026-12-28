@@ -25,18 +25,18 @@ from std.math import ceildiv
 
 def spmv_ell_kernel(
     ellMatrix: DeviceELLMatrix,
-    x: ImmPointer[Float32, ImmUntrackedOrigin],
-    y: MutPointer[Float32, MutUntrackedOrigin],
+    x: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    y: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     var row = block_idx.x * block_dim.x + thread_idx.x
     if row < Int(ellMatrix.numRows):
         var sum: Float32 = 0.0
         for t in range(Int(ellMatrix.nnzPerRow)):
             var i = t * Int(ellMatrix.numRows) + row
-            var col = ellMatrix.colIdx[i]
-            var val = ellMatrix.value[i]
-            sum += x[Int(col)] * val
-        y[row] = sum
+            var col = ellMatrix.colIdx.unsafe_offset(i)[]
+            var val = ellMatrix.value.unsafe_offset(i)[]
+            sum += x.unsafe_offset(Int(col))[] * val
+        y.unsafe_offset(row)[] = sum
 
 
 def main() raises:

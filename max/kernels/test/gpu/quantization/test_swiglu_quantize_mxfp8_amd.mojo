@@ -144,9 +144,11 @@ def _host_situ_fp64[
 def _situ_activation[
     activation: swiglu_activation_type, M: Int, N: Int
 ](
-    h: TileTensor[.bfloat16, type_of(row_major[M, N]()), MutUntrackedOrigin],
+    h: TileTensor[
+        .bfloat16, type_of(row_major[M, N]()), MutUnsafeUntrackedOrigin
+    ],
     gate_up: TileTensor[
-        .bfloat16, type_of(row_major[M, 2 * N]()), ImmUntrackedOrigin
+        .bfloat16, type_of(row_major[M, 2 * N]()), ImmUnsafeUntrackedOrigin
     ],
 ):
     """Elementwise `h = activation(gate_up)`, bfloat16 rounded: the arm the

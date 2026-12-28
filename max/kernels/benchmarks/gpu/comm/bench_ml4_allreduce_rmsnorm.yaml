@@ -1,0 +1,23 @@
+##===----------------------------------------------------------------------===##
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions:
+# https://llvm.org/LICENSE.txt
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+##===----------------------------------------------------------------------===##
+
+# The fused Lamport all-reduce + RMSNorm of a 6144-wide model's draft layers on
+# 8 GPUs, at 4, 8 and 32 rows, against the unfused all-reduce + RMSNorm.
+name: bench_ml4_allreduce_rmsnorm
+file: $KERNEL_BENCHMARKS_ROOT/gpu/comm/bench_lamport_allreduce_rmsnorm.mojo
+
+params:
+- in_dtype: [DType.bfloat16]
+  num_gpus: [8]
+  $num_rows: [4, 8, 32]
+  num_cols: [6144]

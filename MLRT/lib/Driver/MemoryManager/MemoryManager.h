@@ -273,6 +273,9 @@ inline size_t deriveVmmPageSize(size_t budget, size_t granularity) {
 struct MemoryManagerOptions {
   size_t maxSize = 0;
   size_t chunkSize = 0;
+  // The largest chunk the backing can allocate at once, which chunk growth
+  // never passes; 0 means no limit.
+  size_t maxChunkSize = 0;
   size_t alignment = 0;
   bool isHost = false;
   bool useOnlyMemoryManagerMode = false;

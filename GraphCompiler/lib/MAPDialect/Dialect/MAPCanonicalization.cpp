@@ -17,7 +17,9 @@
 #include "GraphCompiler/MODialect/MOTypes.h"
 #include "GraphCompiler/MODialect/MOUtils.h"
 #include "GraphCompiler/MOGGDialect/Support/TypeTraits.h"
+#include "Mojo/KGENDialect/KGENAttrs.h"
 #include "Support/AssertStream.h"
+#include "mlir/IR/AttrTypeSubElements.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 
@@ -81,6 +83,125 @@ struct DropUnusedStructuredIterOutputs
                                 PatternRewriter &rewriter) const override {
     Operation *kernel = op.getOperation();
     return success(op.dropUnreadOutputs(rewriter).getOperation() != kernel);
+  }
+};
+
+// Collects the symbol renames a rebind from `source` to `result` makes. Fails
+// when the two differ in anything else.
+static bool collectSymbolRenames(M::MO::TensorType source,
+                                 M::MO::TensorType result,
+                                 DenseMap<Attribute, Attribute> &renames) {
+  if (source.cloneWith(result.getShape()) != result)
+    return false;
+  for (auto [from, to] : llvm::zip(source.getDims(), result.getDims())) {
+    if (from == to)
+      continue;
+    if (!isa<M::KGEN::ParamDeclRefAttr>(from) ||
+        !isa<M::KGEN::ParamDeclRefAttr>(to))
+      return false;
+    renames.try_emplace(from, to);
+  }
+  return !renames.empty();
+}
+
+// Makes `replacer` rename each symbol in `renames`. A renamed symbol is not
+// renamed again, so a swap such as `B -> C, C -> B` works.
+static void addSymbolRenames(AttrTypeReplacer &replacer,
+                             const DenseMap<Attribute, Attribute> &renames) {
+  replacer.addReplacement(
+      [&renames](M::KGEN::ParamDeclRefAttr ref)
+          -> std::optional<std::pair<Attribute, WalkResult>> {
+        auto it = renames.find(ref);
+        if (it == renames.end())
+          return std::nullopt;
+        return std::make_pair(it->second, WalkResult::skip());
+      });
+}
+
+// Whether a rebind from `source` to `result` can move to `producer`'s inputs,
+// and on through every kernel above them. No fuser looks through a rebind, so
+// one left on a kernel's result blocks fusing that kernel into its user.
+static bool canMoveRebindAbove(IterElementwiseOp producer,
+                               M::MO::TensorType source,
+                               M::MO::TensorType result) {
+  if (!producer || producer->getNumResults() != 1 ||
+      !producer->getResult(0).hasOneUse())
+    return false;
+  DenseMap<Attribute, Attribute> renames;
+  if (!collectSymbolRenames(source, result, renames))
+    return false;
+  AttrTypeReplacer replacer;
+  addSymbolRenames(replacer, renames);
+  if (replacer.replace(source) != result)
+    return false;
+  for (Value input : producer.getInputs()) {
+    Type renamed = replacer.replace(input.getType());
+    if (renamed == input.getType())
+      continue;
+    auto renamedTensor = dyn_cast<M::MO::TensorType>(renamed);
+    if (!renamedTensor)
+      return false;
+    Operation *def = input.getDefiningOp();
+    if (isa_and_present<IterOpInterface>(def) &&
+        !canMoveRebindAbove(dyn_cast<IterElementwiseOp>(def),
+                            cast<M::MO::TensorType>(input.getType()),
+                            renamedTensor))
+      return false;
+  }
+  return true;
+}
+
+// Moves a `mo.rebind` of an elementwise kernel's result to the kernel's
+// inputs, so the kernel computes the rebound shape and input fusion can merge
+// it into the rebind's users. A rebind moves no data and its dims are equal at
+// runtime, so renaming them throughout the kernel keeps its shapes consistent:
+//
+//   %p = map.iter.elementwise<[B, 2]> inputs (%x: [B, 2])
+//   %r = mo.rebind(%p) : [B, 2] -> [C, 2]
+//     =>
+//   %y = mo.rebind(%x) : [B, 2] -> [C, 2]
+//   %r = map.iter.elementwise<[C, 2]> inputs (%y: [C, 2])
+//
+// Only a rebind that renames symbolic dims to symbolic dims qualifies: a
+// static dim or an expression renamed in place breaks the relations that
+// verifiers check between shapes, such as a concat's. The rebind must feed
+// only kernels and move all the way up its chain of kernels; otherwise it
+// trades one fusion for another.
+struct RebindElementwiseInputs : OpRewritePattern<M::MO::RebindOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(M::MO::RebindOp rebind,
+                                PatternRewriter &rewriter) const override {
+    if (!rebind.getOutputParamDecls().empty() ||
+        !llvm::all_of(rebind->getUsers(), llvm::IsaPred<IterOpInterface>))
+      return failure();
+    auto producer = rebind.getInput().getDefiningOp<IterElementwiseOp>();
+    auto sourceType = cast<M::MO::TensorType>(rebind.getInput().getType());
+    if (!canMoveRebindAbove(producer, sourceType, rebind.getType()))
+      return failure();
+
+    DenseMap<Attribute, Attribute> renames;
+    collectSymbolRenames(sourceType, rebind.getType(), renames);
+    AttrTypeReplacer replacer;
+    addSymbolRenames(replacer, renames);
+
+    M::MO::DeviceAwareRewriter deviceRewriter(rebind, rewriter);
+    rewriter.setInsertionPoint(producer);
+    for (OpOperand &input : producer.getInputsMutable()) {
+      Type renamed = replacer.replace(input.get().getType());
+      if (renamed == input.get().getType())
+        continue;
+      Value rebound = deviceRewriter.create<M::MO::RebindOp>(
+          rebind.getLoc(), renamed, input.get());
+      rewriter.modifyOpInPlace(producer, [&] { input.set(rebound); });
+    }
+    rewriter.modifyOpInPlace(producer, [&] {
+      replacer.recursivelyReplaceElementsIn(producer, /*replaceAttrs=*/true,
+                                            /*replaceLocs=*/false,
+                                            /*replaceTypes=*/true);
+    });
+    rewriter.replaceOp(rebind, producer->getResult(0));
+    return success();
   }
 };
 
@@ -332,10 +453,10 @@ bool IterOpInterface::dedupeInputs(RewriterBase &rewriter) {
 }
 
 // Applies to every op implementing `IterOpInterface` or
-// `StructuredIterOpInterface`.
+// `StructuredIterOpInterface`, and to `mo.rebind`.
 void MAPDialect::getCanonicalizationPatterns(RewritePatternSet &results) const {
-  results.add<DedupeIterInputs, DropUnusedStructuredIterOutputs>(
-      results.getContext());
+  results.add<DedupeIterInputs, DropUnusedStructuredIterOutputs,
+              RebindElementwiseInputs>(results.getContext());
 }
 
 void IterOpaqueOp::getCanonicalizationPatterns(RewritePatternSet &results,

@@ -560,7 +560,7 @@ def main() raises:
                     ctx, m, "1d1d_quantization", rows
                 )
             m.dump_report()
-        elif ctx.default_device_info == MI355X:
+        elif ctx.default_device_info == MI355X.gpu_info():
             var m = Bench(BenchConfig(num_repetitions=1))
             # 0 times the ungated quantize, 1 the gated fusion, 2 the
             # two-kernel chain it replaces. All three take their output

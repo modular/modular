@@ -137,6 +137,7 @@ modular_py_test(
     tags = [
         "gpu",
         "no-sandbox",
+        "requires-device-graphs",
         "requires-network",
     ],
     deps = [
@@ -268,6 +269,7 @@ modular_py_test(
     size = "large",
     srcs = ["test_pipelines_cli_lightweight.py"],
     deps = [
+        "//max/python/max/_entrypoints",
         "//max/python/max/_entrypoints:pipelines",
         requirement("click"),
     ],

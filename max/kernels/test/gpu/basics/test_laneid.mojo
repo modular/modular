@@ -23,7 +23,7 @@ def kernel[
     var global_tid = global_idx.x
     if global_tid >= size:
         return
-    output[global_tid] = Float32(lane_id())
+    output.unsafe_offset(global_tid)[] = Float32(lane_id())
 
 
 def test_grid_dim(ctx: DeviceContext) raises:

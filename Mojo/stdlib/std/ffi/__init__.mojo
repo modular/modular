@@ -59,7 +59,7 @@ from std.memory.alloc import dealloc, ThinAllocation
 from std.memory.pointer import unsafe_cast
 
 from std.sys.info import CompilationTarget, is_32bit, is_64bit, size_of
-from .cstring import CStringSpan
+from .cstring import CStringSpan, InteriorNulError, NulTerminationError
 from .unsafe_union import UnsafeUnion
 
 # ===-----------------------------------------------------------------------===#
@@ -136,7 +136,7 @@ comptime _null[
     mut: Bool,
     //,
     T: AnyType,
-    origin: Origin[mut=mut] = MutUntrackedOrigin,
+    origin: Origin[mut=mut] = MutUnsafeUntrackedOrigin,
     *,
     address_space: AddressSpace = .generic,
 ] = Optional[Pointer[T, origin, address_space=address_space]]()
@@ -235,12 +235,6 @@ comptime default_rtld = RTLD.NOW | RTLD.GLOBAL
 """Default runtime linker flags for dynamic library loading."""
 
 
-@doc_hidden
-@deprecated(use=default_rtld)
-comptime DEFAULT_RTLD = default_rtld
-"""Alias for `default_rtld`."""
-
-
 @fieldwise_init
 struct _DLCallable[
     ReturnType: RegisterPassable,
@@ -263,7 +257,7 @@ struct _DLCallable[
         individually, using the C ABI (`abi(.c)`).
     """
 
-    var _opaque: Pointer[NoneType, MutUntrackedOrigin]
+    var _opaque: Pointer[NoneType, MutUnsafeUntrackedOrigin]
     """The raw function pointer resolved via `dlsym`, stored opaquely."""
 
     var _lib: Pointer[OwnedDLHandle, Self.origin]
@@ -329,7 +323,7 @@ struct OwnedDLHandle(Boolable, Movable):
 
     @inline(.always)
     def __init__(out self, flags: Int = default_rtld) raises:
-        """Initialize an owned handle to all global symbols in the current
+        """Initializes an owned handle to all global symbols in the current
         process.
 
         Args:
@@ -343,7 +337,7 @@ struct OwnedDLHandle(Boolable, Movable):
     def __init__[
         PathLike: stdPathLike, //
     ](out self, path: PathLike, flags: Int = default_rtld) raises:
-        """Initialize an OwnedDLHandle by loading the dynamic library at the
+        """Initializes an OwnedDLHandle by loading the dynamic library at the
         given path.
 
         Parameters:
@@ -364,7 +358,7 @@ struct OwnedDLHandle(Boolable, Movable):
         self._handle = _DLHandle({})
 
     def __deinit__(deinit self):
-        """Unload the associated dynamic library.
+        """Unloads the associated dynamic library.
 
         This automatically calls `dlclose()` on the underlying library handle.
         """
@@ -394,7 +388,7 @@ struct OwnedDLHandle(Boolable, Movable):
         return self._handle.__bool__()
 
     def check_symbol(self, var name: String) -> Bool:
-        """Check that the symbol exists in the dynamic library.
+        """Checks that the symbol exists in the dynamic library.
 
         Args:
             name: The symbol to check.
@@ -571,7 +565,7 @@ struct OwnedDLHandle(Boolable, Movable):
         ReturnType: RegisterPassable = NoneType,
         *Ts: AnyType,
     ](self, *args: *Ts) -> ReturnType:
-        """Call a function with any amount of arguments.
+        """Calls a function with any amount of arguments.
 
         Parameters:
             name: The name of the function.
@@ -624,12 +618,12 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
         library. For safer usage, prefer `OwnedDLHandle`.
     """
 
-    var handle: Optional[Pointer[NoneType, MutUntrackedOrigin]]
+    var handle: Optional[Pointer[NoneType, MutUnsafeUntrackedOrigin]]
     """The handle to the dynamic library."""
 
     @inline(.always)
     def __init__(out self, flags: Int = default_rtld) raises:
-        """Initialize a dynamic library handle to all global symbols in the
+        """Initializes a dynamic library handle to all global symbols in the
         current process.
 
         Args:
@@ -643,13 +637,13 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
             If `dlopen(nullptr, flags)` fails.
         """
         self = Self._dlopen(
-            Optional[Pointer[c_char, ImmUntrackedOrigin]](), flags
+            Optional[Pointer[c_char, ImmUnsafeUntrackedOrigin]](), flags
         )
 
     def __init__[
         PathLike: stdPathLike, //
     ](out self, path: PathLike, flags: Int = default_rtld) raises:
-        """Initialize a DLHandle object by loading the dynamic library at the
+        """Initializes a DLHandle object by loading the dynamic library at the
         given path.
 
         Parameters:
@@ -668,7 +662,7 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
             fspath.as_c_string_span()
             .ptr()
             .as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin]()
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         )
         var handle = Self._dlopen(file, flags)
         # `file` carries an untracked origin, so nothing ties it back to
@@ -679,7 +673,7 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
 
     @staticmethod
     def _dlopen(
-        file: Optional[ImmPointer[c_char, ImmUntrackedOrigin]], flags: Int
+        file: Optional[ImmPointer[c_char, ImmUnsafeUntrackedOrigin]], flags: Int
     ) raises -> _DLHandle:
         var handle = dlopen(file, Int32(flags))
         if not handle:
@@ -693,7 +687,7 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
         return _DLHandle(handle)
 
     def check_symbol(self, var name: String) -> Bool:
-        """Check that the symbol exists in the dynamic library.
+        """Checks that the symbol exists in the dynamic library.
 
         Args:
             name: The symbol to check.
@@ -709,7 +703,7 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
         return Bool(opaque_function_ptr)
 
     def close(mut self):
-        """Unload the associated dynamic library.
+        """Unloads the associated dynamic library.
 
         Warning:
             Since `DLHandle` is trivially copyable, multiple copies of this
@@ -800,7 +794,7 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
 
     def get_symbol[
         T: AnyType,
-    ](self, name: StringSpan) -> Optional[Pointer[T, MutUntrackedOrigin]]:
+    ](self, name: StringSpan) -> Optional[Pointer[T, MutUnsafeUntrackedOrigin]]:
         """Returns a pointer to the symbol with the given name in the dynamic
         library, or `None` if the symbol is not found.
 
@@ -819,7 +813,7 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
     def get_symbol[
         T: AnyType
     ](self, *, cstr_name: CStringSpan[_]) -> Optional[
-        Pointer[T, MutUntrackedOrigin]
+        Pointer[T, MutUnsafeUntrackedOrigin]
     ]:
         """Returns a pointer to the symbol with the given name in the dynamic
         library, or `None` if the symbol is not found.
@@ -850,7 +844,7 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
         # Clear any pre-existing error.
         _ = dlerror()
 
-        var res: Optional[Pointer[T, MutUntrackedOrigin]] = dlsym[T](
+        var res: Optional[Pointer[T, MutUnsafeUntrackedOrigin]] = dlsym[T](
             self.handle, cstr_name.ptr()
         )
 
@@ -875,7 +869,7 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
         ReturnType: RegisterPassable = NoneType,
         *Ts: AnyType,
     ](self, *args: *Ts) -> ReturnType:
-        """Call a function with any amount of arguments.
+        """Calls a function with any amount of arguments.
 
         Parameters:
             name: The name of the function.
@@ -919,7 +913,7 @@ def _get_dylib_function[
     external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
         StringSpan(func_cache_name),
         Pointer(to=new_func).unsafe_bitcast[
-            OpaquePointer[MutUntrackedOrigin]
+            OpaquePointer[MutUnsafeUntrackedOrigin]
         ]()[],
     )
 
@@ -929,7 +923,7 @@ def _get_dylib_function[
 def _try_find_dylib[
     name: StaticString = ""
 ](paths: List[Path]) raises -> OwnedDLHandle:
-    """Try to load a dynamically linked library given a list of possible paths.
+    """Tries to load a dynamically linked library given a list of possible paths.
 
     Parameters:
         name: Optional name for the library to be used in error messages.
@@ -964,7 +958,7 @@ def _try_find_dylib[
 def _try_find_dylib[
     name: StaticString = ""
 ](*paths: Path) raises -> OwnedDLHandle:
-    """Load a dynamically linked library given a variadic list of possible names.
+    """Loads a dynamically linked library given a variadic list of possible names.
     """
     # Convert the variadic pack to a list.
     return _try_find_dylib[name](
@@ -975,7 +969,7 @@ def _try_find_dylib[
 def _find_dylib[
     name: StaticString = "", abort_on_failure: Bool = True
 ](paths: List[Path]) -> OwnedDLHandle:
-    """Load a dynamically linked library given a list of possible paths or names.
+    """Loads a dynamically linked library given a list of possible paths or names.
 
     If the library is not found, the function will abort.
 
@@ -1004,7 +998,7 @@ def _find_dylib[
 def _find_dylib[
     msg: def() thin -> String, abort_on_failure: Bool = True
 ](paths: List[Path]) -> OwnedDLHandle:
-    """Load a dynamically linked library given a list of possible paths or names.
+    """Loads a dynamically linked library given a list of possible paths or names.
 
     If the library is not found, the function will abort.
 
@@ -1032,7 +1026,7 @@ def _find_dylib[
 
 
 def _find_dylib[name: StaticString = ""](*paths: Path) -> OwnedDLHandle:
-    """Load a dynamically linked library given a variadic list of possible names.
+    """Loads a dynamically linked library given a variadic list of possible names.
     """
     # Convert the variadic pack to a list.
     var paths_list = List[Path]()
@@ -1055,14 +1049,14 @@ struct _Global[
     init_fn: def() thin -> StorageType,
     on_error_msg: Optional[def() thin -> Error] = None,
 ](Defaultable):
-    comptime ResultType = Pointer[Self.StorageType, MutUntrackedOrigin]
+    comptime ResultType = Pointer[Self.StorageType, MutUnsafeUntrackedOrigin]
 
     def __init__(out self):
         pass
 
     @staticmethod
     def _init_wrapper() -> (
-        Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
+        Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]]
     ):
         var ptr = OwnedPointer[Self.StorageType](
             init_with=lambda (): Self.init_fn()
@@ -1074,7 +1068,7 @@ struct _Global[
 
     @staticmethod
     def _deinit_wrapper(
-        opaque_ptr: Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
+        opaque_ptr: Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]]
     ):
         # Deinitialize and deallocate the storage.
         if case .some(opaque_ptr) = opaque_ptr:
@@ -1113,7 +1107,7 @@ struct _Global[
     def get_or_create_indexed_ptr(idx: Int) raises -> Self.ResultType:
         var ptr = external_call[
             "KGEN_CompilerRT_GetOrCreateGlobalIndexed",
-            Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]],
+            Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]],
         ](
             idx,
             Self._init_wrapper,
@@ -1131,15 +1125,15 @@ struct _Global[
 def _get_global[
     name: StaticString,
     init_fn: def() thin -> Optional[
-        Pointer[NoneType, UntrackedOrigin[mut=True]]
+        Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]
     ],
     destroy_fn: def(
-        Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
+        Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]]
     ) thin -> None,
-]() -> Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]:
+]() -> Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]]:
     return external_call[
         "KGEN_CompilerRT_GetOrCreateGlobal",
-        Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]],
+        Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]],
     ](
         name,
         init_fn,
@@ -1150,10 +1144,10 @@ def _get_global[
 @inline(.always)
 def _get_global_or_null(
     name: StringSpan,
-) -> Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]:
+) -> Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]]:
     return external_call[
         "KGEN_CompilerRT_GetGlobalOrNull",
-        Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]],
+        Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]],
     ](name.as_bytes().unsafe_ptr(), name.byte_length())
 
 
@@ -1283,7 +1277,7 @@ def _external_call_const[
     ReturnType: TrivialRegisterPassable,
     *Ts: AnyType,
 ](*args: *Ts) -> ReturnType:
-    """Mark the external function call as having no observable effects to the
+    """Marks the external function call as having no observable effects to the
     program state. This allows the compiler to optimize away successive calls
     to the same function.
 

@@ -43,11 +43,11 @@ comptime bf16 = DType.bfloat16
 
 
 def late_producer(
-    src: MutPointer[Scalar[bf16], MutUntrackedOrigin],
-    dst: MutPointer[Scalar[bf16], MutUntrackedOrigin],
+    src: MutPointer[Scalar[bf16], MutUnsafeUntrackedOrigin],
+    dst: MutPointer[Scalar[bf16], MutUnsafeUntrackedOrigin],
     length: Int32,
-    gate_src: MutPointer[Scalar[bf16], MutUntrackedOrigin],
-    gate_dst: MutPointer[Scalar[bf16], MutUntrackedOrigin],
+    gate_src: MutPointer[Scalar[bf16], MutUnsafeUntrackedOrigin],
+    gate_dst: MutPointer[Scalar[bf16], MutUnsafeUntrackedOrigin],
     delay_us: Int32,
 ):
     """Releases the dependent grid at entry, then writes `dst` and the gate late.
@@ -64,9 +64,9 @@ def late_producer(
         remaining -= 1000
     var stride = Int(grid_dim.x * block_dim.x)
     for i in range(global_idx.x, Int(length), stride):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
     if global_idx.x == 0:
-        gate_dst[0] = gate_src[0]
+        gate_dst[] = gate_src[]
 
 
 def run_gemm[

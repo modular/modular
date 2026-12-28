@@ -214,7 +214,7 @@ def _group_client_args(key: str) -> bool:
 
 
 def _group_steady_state(key: str) -> bool:
-    return key.startswith("steady_state") or key == "num_outliers_rejected"
+    return key.startswith("steady_state")
 
 
 def _group_raw(key: str) -> bool:

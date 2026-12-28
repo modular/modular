@@ -60,9 +60,9 @@ modular_shared_library(
         "//bazel/internal:MLIR",
     ],
     linkopts = select({
-        "@platforms//os:linux": ["-Wl,--version-script,$(location :libmax.map)"],
+        "@platforms//os:linux": ["-Wl,--version-script,$(execpath :libmax.map)"],
         "@platforms//os:macos": [
-            "-Wl,-exported_symbols_list,$(location :libmax.exports)",
+            "-Wl,-exported_symbols_list,$(execpath :libmax.exports)",
             # ld64.lld warns for every hidden symbol an export glob matches,
             # and only -w, which silences all warnings, turns that off.
             "-Wl,-w",

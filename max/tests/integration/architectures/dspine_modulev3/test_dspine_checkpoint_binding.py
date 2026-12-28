@@ -37,7 +37,7 @@ from max.driver import CPU, DeviceSpec
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import SafetensorWeights, weights_format
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.dspine_modulev3 import (
     DSpineConfig,
     DSpineDraft,
@@ -117,8 +117,8 @@ def _draft_context(weights: SafetensorWeights, path: Path) -> ModelLoadContext:
             footprint=0,
             planned_max_length=MAX_LENGTH,
         ),
-        return_logits=ReturnLogits.LAST_TOKEN,
-        return_hidden_states=ReturnHiddenStates.NONE,
+        logit_row_kind=LogitRows.LAST,
+        taps=(),
         kv_params=DSpineDraftArchConfig.construct_kv_params(
             _HF,
             pc,
@@ -209,7 +209,7 @@ def test_the_builder_binds_the_checkpoint_and_the_target_slots(
             None,
             draft,
             config,
-            ReturnHiddenStates.SELECTED_LAYERS,
+            TapSpec(config.target_layer_ids, rows=LogitRows.ALL),
             weight_map,
         )
     )

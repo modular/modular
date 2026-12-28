@@ -40,7 +40,9 @@ comptime STORE = 2
 
 
 def fill_kernel(
-    ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin], n: Int64, stream: UInt32
+    ptr: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    n: Int64,
+    stream: UInt32,
 ):
     var i = Int(global_idx.x)
     var stride = Int(grid_dim.x * block_dim.x)
@@ -50,7 +52,9 @@ def fill_kernel(
         x ^= x >> 16
         x *= 0x7FEB352D
         x ^= x >> 15
-        ptr[i] = Scalar[dtype](Float32(Int32(x >> 24) - 128) / 128.0)
+        ptr.unsafe_offset(i)[] = Scalar[dtype](
+            Float32(Int32(x >> 24) - 128) / 128.0
+        )
         i += stride
 
 

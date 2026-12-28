@@ -215,6 +215,11 @@ build --per_file_copt=external/re2.*@-Wno-suggest-override
 build --host_per_file_copt=external/grpc.*@-Wno-suggest-override,-Wno-unused-function
 build --per_file_copt=external/grpc.*@-Wno-suggest-override,-Wno-unused-function
 
+# Our flags fail swig's sources: its classes don't mark overrides, and a
+# GCC-only "#pragma GCC diagnostic" names a warning group clang doesn't know.
+build --host_per_file_copt=external/swig.*@-Wno-suggest-override,-Wno-unknown-warning-option
+build --per_file_copt=external/swig.*@-Wno-suggest-override,-Wno-unknown-warning-option
+
 build --host_per_file_copt=external/glfw.*@-Wno-missing-field-initializers,-Wno-incompatible-pointer-types-discards-qualifiers
 build --per_file_copt=external/glfw.*@-Wno-missing-field-initializers,-Wno-incompatible-pointer-types-discards-qualifiers
 

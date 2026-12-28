@@ -280,8 +280,11 @@ def matmul_naive[
 
     var accum = Float32(0)
     for i in range(k):
-        accum = a_ptr[x * k + i] * b_ptr[i * n + y] + accum
-    c_ptr[x * n + y] = accum
+        accum = (
+            a_ptr.unsafe_offset(x * k + i)[] * b_ptr.unsafe_offset(i * n + y)[]
+            + accum
+        )
+    c_ptr.unsafe_offset(x * n + y)[] = accum
 
 
 def bench_matmuls(mut m: Bench, ctx: DeviceContext[]) raises:

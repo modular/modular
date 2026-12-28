@@ -49,6 +49,7 @@ def test_errno_kinds() raises:
     assert_kind(ErrNo.EWOULDBLOCK, IOErrorKind.would_block)
     assert_kind(ErrNo.ETIMEDOUT, IOErrorKind.timed_out)
     assert_kind(ErrNo.EINTR, IOErrorKind.interrupted)
+    assert_kind(ErrNo.ENOSYS, IOErrorKind.unsupported)
 
 
 def test_unmapped_errno_is_uncategorized() raises:

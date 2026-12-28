@@ -85,6 +85,16 @@ Attention and rotary embeddings
    ~max.nn.common_layers.rotary_embedding.RotaryEmbedding
    ~max.nn.common_layers.rotary_embedding.YarnRotaryEmbedding
 
+Feed-forward layers
+-------------------
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/class.rst
+
+   ~max.nn.common_layers.mlp.MLP
+
 LoRA
 ----
 
@@ -197,6 +207,8 @@ it in ``forward`` and return the completed tensor with its resulting mapping.
    :template: autosummary/class.rst
 
    ~max.nn.common_layers.stored_experts.StackedExpertWeights
+   ~max.nn.common_layers.stored_experts.StoredExpert
+   ~max.nn.common_layers.stored_experts.StoredExpertProjection
    ~max.nn.common_layers.stored_experts.StoredExperts
    ~max.nn.common_layers.moe_exchange.SupportsInputMapping
 

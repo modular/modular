@@ -19,11 +19,11 @@ from dataclasses import dataclass
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.pipelines.lib import PipelineConfig
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 
-def has_vision_tower(huggingface_config: PretrainedConfig) -> bool:
+def has_vision_tower(huggingface_config: PreTrainedConfig) -> bool:
     """Returns whether the checkpoint configures an image tower."""
     # The registered HF config shim turns an absent or null `vision_config`
     # into an empty object, so test for the geometry.
@@ -60,7 +60,7 @@ class KimiK3VisionConfig:
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: PretrainedConfig,
+        huggingface_config: PreTrainedConfig,
     ) -> Self | None:
         """Reads the vision geometry from the checkpoint configuration.
 

@@ -16,13 +16,13 @@
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import ClassVar
 
 from max import functional as F
 from max import tree
 from max.dtype import DType
-from max.graph import DeviceRef, ops
+from max.graph import DeviceRef
 from max.nn import Module
 from max.nn.common_layers.attention import AttentionWithRope
 from max.nn.common_layers.kv_cache import per_device_caches
@@ -34,10 +34,20 @@ from max.nn.kv_cache import (
 )
 from max.nn.linear import Linear
 from max.nn.norm import LayerNorm, RMSNorm
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.output_tail import (
+    AllRows,
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TailRows,
+    TapRecorder,
+    finish_logits,
+    replica_last_rows,
+    unified_tail,
+)
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.pipelines.lib.utils import split_replicated_batch
 from max.pipelines.lora import LoRATargetModule
 from max.tensor import Tensor
@@ -54,16 +64,12 @@ from .model_config import Llama3Config
 
 
 class Llama3TextModel(
-    Module[[Tensor, PagedCacheValues, Tensor, Tensor], ModuleV3Outputs]
+    Module[[Tensor, PagedCacheValues, LogitRowsArg, Tensor], TailOutputs]
 ):
     """The Llama3 language model.
 
     Decoder-only Transformer with SwiGLU MLP, rotary embeddings,
     and grouped-query attention.
-
-    Raises:
-        ValueError: If it returns selected layers and ``target_layer_ids``
-            is empty or names a layer it doesn't have.
     """
 
     def __init__(self, config: Llama3Config) -> None:
@@ -169,47 +175,53 @@ class Llama3TextModel(
         self.n_heads = config.num_attention_heads
         self.layers = ModuleList(layers)
         self.kv_params = config.kv_params
-        self.return_logits = config.return_logits
-        self.return_hidden_states = config.return_hidden_states
-        self.target_layer_ids = tuple(config.target_layer_ids or ())
-        depth = config.num_hidden_layers
-        if self.return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS and (
-            not self.target_layer_ids
-            or not set(self.target_layer_ids) <= set(range(depth))
-        ):
-            raise ValueError(
-                "Llama 3 returns selected layers only for target_layer_ids in"
-                f" [0, {depth}); got {list(self.target_layer_ids)}."
-            )
+        self.taps = tuple(config.taps)
+        self.logit_row_kind = config.logit_row_kind
         self.embedding_multiplier = config.embedding_multiplier
         self.logits_scaling = config.logits_scaling
 
     def _compute_logits(self, h: Tensor) -> Tensor:
         """Compute logits from hidden states, handling weight tying."""
         if self.tie_word_embeddings:
-            return F.cast(h @ self.embed_tokens.weight.T, DType.float32)
+            return h @ self.embed_tokens.weight.T
         assert self.lm_head is not None
-        return F.cast(self.lm_head(h), DType.float32)
+        return self.lm_head(h)
+
+    def embed(self, tokens: Tensor) -> Tensor:
+        """Embeds tokens with the checkpoint's input scale."""
+        h = self.embed_tokens(tokens)
+        if self.embedding_multiplier != 1.0:
+            h = h * float(self.embedding_multiplier)
+        return h
+
+    def project_logits(self, h: Tensor) -> Tensor:
+        """Projects normalized rows to logits.
+
+        A logits scale, when the checkpoint sets one, divides in float32.
+        """
+        logits = self._compute_logits(h)
+        if self.logits_scaling != 1.0:
+            logits = logits.cast(DType.float32) / self.logits_scaling
+        return logits
+
+    def _head(self) -> LogitsHead:
+        return LogitsHead(
+            norm=self.norm,
+            project=self._compute_logits,
+            scaling=self.logits_scaling,
+        )
 
     def forward(
         self,
         tokens: Tensor,
         kv_collection: PagedCacheValues,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Runs the text model over the graph inputs."""
-        h = self.embed_tokens(tokens)
+        h = self.embed(tokens)
 
-        if self.embedding_multiplier != 1.0:
-            h = h * float(self.embedding_multiplier)
-
-        capture = (
-            set(self.target_layer_ids)
-            if self.return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS
-            else set()
-        )
-        captures: list[Tensor] = []
+        rec = TapRecorder(self.taps)
 
         # Run through transformer layers.
         for idx, layer in enumerate(self.layers):
@@ -220,68 +232,20 @@ class Llama3TextModel(
                 kv_collection,
                 input_row_offsets=input_row_offsets,
             )
-            if idx in capture:
-                captures.append(h)
+            h = rec(idx, h)
 
-        # Compute logits based on return mode.
-        last_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        last_logits = self._compute_logits(self.norm(last_h))
-        logits = None
-        offsets = None
-
-        if self.return_logits == ReturnLogits.VARIABLE:
-            return_n_logits_range = ops.range(
-                return_n_logits[0],
-                0,
-                -1,
-                out_dim="return_n_logits_range",
-                device=h.device,
-                dtype=DType.int64,
-            )
-            offsets = (
-                F.unsqueeze(input_row_offsets[1:], -1) - return_n_logits_range
-            )
-            last_indices = F.reshape(offsets, shape=(-1,))
-            last_tokens = F.gather(h, last_indices, axis=0)
-            logits = self._compute_logits(self.norm(last_tokens))
-            offsets = ops.range(
-                0,
-                last_indices.shape[0] + return_n_logits[0],
-                return_n_logits[0],
-                out_dim="logit_offsets",
-                device=h.device,
-                dtype=DType.int64,
-            )
-        elif self.return_logits == ReturnLogits.ALL:
-            logits = self._compute_logits(self.norm(h))
-            offsets = input_row_offsets
-
-        if self.logits_scaling != 1.0:
-            last_logits = last_logits / self.logits_scaling
-            if logits is not None:
-                logits = logits / self.logits_scaling
-
-        hidden_states = None
-        if self.return_hidden_states == ReturnHiddenStates.LAST:
-            hidden_states = last_h
-        elif self.return_hidden_states == ReturnHiddenStates.ALL_NORMALIZED:
-            hidden_states = self.norm(h)
-        elif self.return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS:
-            hidden_states = (
-                captures[0]
-                if len(captures) == 1
-                else F.concat(captures, axis=-1)
-            )
-
-        return ModuleV3Outputs(
-            next_token_logits=last_logits,
-            logits=logits,
-            logit_offsets=offsets,
-            hidden_states=hidden_states,
+        return unified_tail(
+            h,
+            logit_rows,
+            rec,
+            self._head(),
+            # Each replica is one replica to the tail, so DP stays degree 1.
+            rows=TailRows(self.logit_row_kind),
+            input_row_offsets=input_row_offsets,
         )
 
 
-class Llama3(Module[..., ModuleV3Outputs]):
+class Llama3(Module[..., TailOutputs]):
     """The Llama3 model.
 
     Top-level wrapper that unflattens the variadic KV cache arguments
@@ -301,14 +265,14 @@ class Llama3(Module[..., ModuleV3Outputs]):
     def forward(
         self,
         tokens: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         *variadic_args: Tensor,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Unflattens the KV inputs, then runs the text model."""
         kv_collections = per_device_caches(self.kv_params, variadic_args)
         return self.language_model(
-            tokens, kv_collections[0], return_n_logits, input_row_offsets
+            tokens, kv_collections[0], logit_rows, input_row_offsets
         )
 
 
@@ -336,9 +300,12 @@ def _dp_mesh(devices: list[DeviceRef]) -> DeviceMesh:
 
 
 def _split_batch(
-    devices: list[DeviceRef], inputs: DecoderInputs
-) -> list[tuple[Tensor, Tensor]]:
-    """Returns each replica's tokens and row offsets, on its device.
+    devices: list[DeviceRef], inputs: RowDecoderInputs
+) -> tuple[list[tuple[Tensor, Tensor]], Tensor]:
+    """Returns each replica's tokens and row offsets, and the offsets whole.
+
+    Each pair is on its replica's device; the offsets tensor keeps their
+    placement across the replicas.
 
     The batch arrives on the first device, and a broadcast collective copies
     it to the others. A transfer would make each device's stream wait on the
@@ -355,7 +322,10 @@ def _split_batch(
         inputs.data_parallel_splits,
         DeviceMapping(mesh, (Sharded(0),)),
     )
-    return list(zip(tokens.local_shards, row_offsets.local_shards, strict=True))
+    pairs = list(
+        zip(tokens.local_shards, row_offsets.local_shards, strict=True)
+    )
+    return pairs, row_offsets
 
 
 @F.functional
@@ -369,10 +339,10 @@ def _join_logits(devices: list[DeviceRef], logits: list[Tensor]) -> Tensor:
     per_replica = Tensor.from_shard_values(
         logits, DeviceMapping(_dp_mesh(devices), (Sharded(0),))
     )
-    return F.allgather(per_replica, mesh_axis="dp").local_shards[0]
+    return finish_logits(F.allgather(per_replica, mesh_axis="dp"))
 
 
-class Llama3Decoder(Module[[DecoderInputs], DecoderOutputs]):
+class Llama3Decoder(Module[[RowDecoderInputs], TailOutputs]):
     """The Llama 3 decoder, registered for the ``DECODER`` role.
 
     On several devices each device runs a whole replica of
@@ -380,9 +350,8 @@ class Llama3Decoder(Module[[DecoderInputs], DecoderOutputs]):
 
     Raises:
         ValueError: If it runs on several devices without one data-parallel
-            replica per device.
-        NotImplementedError: If it runs data-parallel and must return more
-            than the last token's logits.
+            replica per device, a data-parallel deployment stages verify
+            rows, or a data-parallel step declares a per-device tap.
     """
 
     graph_name: ClassVar[str] = "Llama3"
@@ -398,38 +367,64 @@ class Llama3Decoder(Module[[DecoderInputs], DecoderOutputs]):
                 f"data-parallel replica per device, not {num_replicas} over "
                 f"{len(config.devices)} devices"
             )
-        if num_replicas > 1 and (
-            config.return_logits != ReturnLogits.LAST_TOKEN
-            or config.return_hidden_states != ReturnHiddenStates.NONE
-        ):
-            raise NotImplementedError(
-                "data-parallel Llama 3 returns only the last token's logits"
+        if num_replicas > 1 and config.logit_row_kind is LogitRows.VERIFY:
+            raise ValueError(
+                "Llama 3 data parallelism cuts each replica's frame as last "
+                "or all rows, so it serves no verify rows"
             )
         self.language_model = Llama3TextModel(config)
         self.kv_params = config.kv_params
+        self.logit_row_kind = config.logit_row_kind
         self.devices = config.devices
 
-    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
         """Runs each replica over its sequences, then joins their logits."""
         kv_collections = per_device_caches(self.kv_params, inputs.kv)
         if inputs.data_parallel_splits is None:
             return self.language_model(
                 inputs.tokens,
                 kv_collections[0],
-                inputs.return_n_logits,
+                inputs.logit_rows,
                 inputs.input_row_offsets,
             )
-        logits = []
-        for index, (tokens, input_row_offsets) in enumerate(
-            _split_batch(self.devices, inputs)
-        ):
-            outputs = _replica(self.language_model, index)(
-                tokens,
-                kv_collections[index],
-                inputs.return_n_logits,
-                input_row_offsets,
+        if any(tap.per_device for tap in self.language_model.taps):
+            # The join below gathers one copy, so a per-device tap would
+            # serve device 0's shard as every device's.
+            raise ValueError(
+                "data parallelism serves no per-device tap; each replica's"
+                f" rows are gathered into one copy, got {self.language_model.taps}"
             )
-            logits.append(outputs.next_token_logits)
-        return DecoderOutputs(
-            next_token_logits=_join_logits(self.devices, logits)
+        batches, split_offsets = _split_batch(self.devices, inputs)
+        rows: Sequence[LogitRowsArg]
+        if self.logit_row_kind is LogitRows.ALL:
+            rows = [AllRows() for _ in batches]
+        else:
+            rows = replica_last_rows(
+                split_offsets, _dp_mesh(self.devices), len(self.devices)
+            ).local_shards
+        outputs_per_replica: list[TailOutputs] = []
+        for index, (tokens, input_row_offsets) in enumerate(batches):
+            outputs_per_replica.append(
+                _replica(self.language_model, index)(
+                    tokens,
+                    kv_collections[index],
+                    rows[index],
+                    input_row_offsets,
+                )
+            )
+        # A DP tap request returns each replica's taps joined in replica
+        # order, like the logits.
+        hidden_states = tuple(
+            _join_logits(self.devices, list(taps))
+            for taps in zip(
+                *(outputs.hidden_states for outputs in outputs_per_replica),
+                strict=True,
+            )
+        )
+        return TailOutputs(
+            logits=_join_logits(
+                self.devices,
+                [outputs.logits for outputs in outputs_per_replica],
+            ),
+            hidden_states=hidden_states,
         )

@@ -161,11 +161,13 @@ def bench_scatter[
     comptime OutputTileType = TileTensor[
         dtype, type_of(row_major(num_elems)), MutAnyOrigin
     ]
-    var out_tiles = Array[OutputTileType, ngpus](uninitialized=True)
-    for gpu_idx in range(ngpus):
-        out_tiles[gpu_idx] = OutputTileType(
-            out_bufs_list[gpu_idx], row_major(num_elems)
+    var out_tiles = Array[OutputTileType, ngpus](
+        fill_with=lambda i {ref out_bufs_list, imm}: OutputTileType(
+            ptr=out_bufs_list[i].unsafe_ptr().as_unsafe_any_origin(),
+            layout=row_major(num_elems),
         )
+    )
+    for gpu_idx in range(ngpus):
         list_of_ctx[gpu_idx].synchronize()
 
     @inline(.always)

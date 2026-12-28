@@ -36,7 +36,7 @@ from linalg.gemv import (
 def _fill[
     dtype: DType, integral: Bool
 ](
-    x: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    x: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     length: Int32,
     seed: Int32,
 ):
@@ -51,9 +51,9 @@ def _fill[
     comptime if integral:
         # Small integers keep an f32 dot product of K<=1024 terms exact, so a
         # host reference matches the GPU regardless of summation order.
-        x[i] = Float32(Int(h % UInt32(9)) - 4).cast[dtype]()
+        x.unsafe_offset(i)[] = Float32(Int(h % UInt32(9)) - 4).cast[dtype]()
     else:
-        x[i] = (
+        x.unsafe_offset(i)[] = (
             Float32(Int(h & UInt32(0xFFFF)) - 32768) / Float32(32768.0)
         ).cast[dtype]()
 

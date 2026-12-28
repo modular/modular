@@ -211,8 +211,8 @@ def tile_io_sram_to_dram_kernel[
 def _assert_buffers_equal[
     dtype: DType, simd_size: Int
 ](
-    actual_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    expected_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    actual_ptr: ImmPointer[Scalar[dtype], _],
+    expected_ptr: ImmPointer[Scalar[dtype], _],
     num_elements: Int,
     label: String,
 ) raises:
@@ -244,14 +244,14 @@ def _assert_buffers_equal[
     while i < num_elements:
         comptime if dtype.is_float8():
             assert_equal(
-                bitcast[.uint8](actual_ptr[i]),
-                bitcast[.uint8](expected_ptr[i]),
+                bitcast[.uint8](actual_ptr.unsafe_offset(i)[]),
+                bitcast[.uint8](expected_ptr.unsafe_offset(i)[]),
                 String(label, " mismatch at element ", i),
             )
         else:
             assert_equal(
-                actual_ptr[i],
-                expected_ptr[i],
+                actual_ptr.unsafe_offset(i)[],
+                expected_ptr.unsafe_offset(i)[],
                 String(label, " mismatch at element ", i),
             )
         i += 1

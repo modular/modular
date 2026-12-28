@@ -309,11 +309,11 @@ def load_AB[
 
     var stage = producer_phase.index()
     var phase = producer_phase.phase()
-    mma_mbar[stage].wait(phase)
+    mma_mbar.unsafe_offset(stage)[].wait(phase)
 
     var a_gmem_slice_coord = Int32(
         peer_cta_coord[2] * a_tma_rows + work_tile_coord[0]
-    ) + expert_ids[Int(scheduler.current_group_idx)] * Int32(
+    ) + expert_ids.unsafe_offset(Int(scheduler.current_group_idx))[] * Int32(
         scheduler.static_MN
     )
     var b_gmem_slice_coord = (
@@ -351,18 +351,18 @@ def load_AB[
 
     if elect_one_sync():
         if elect_one_cta:
-            tma_mbar[stage].expect_bytes(Int32(expected_bytes))
+            tma_mbar.unsafe_offset(stage)[].expect_bytes(Int32(expected_bytes))
 
         a_tma_op.async_multicast_load[cta_group](
             a_smem_slice,
-            tma_mbar[stage],
+            tma_mbar.unsafe_offset(stage)[],
             (Int(iter_idx) * BK, Int(a_gmem_slice_coord)),
             a_multicast_mask,
         )
 
         b_tma_op.async_multicast_load[cta_group](
             b_smem_slice,
-            tma_mbar[stage],
+            tma_mbar.unsafe_offset(stage)[],
             (Int(iter_idx) * BK, b_gmem_slice_coord),
             b_multicast_mask,
         )
@@ -483,12 +483,12 @@ def load_AB_cuda_core[
     comptime BK = a_dim1
 
     var stage = producer_phase.index()
-    mma_mbar[stage].wait(producer_phase.phase())
+    mma_mbar.unsafe_offset(stage)[].wait(producer_phase.phase())
 
     # Tile base coordinates (Int32, same as TMA path).
     var a_row0 = Int32(
         peer_cta_coord[2] * BM + work_tile_coord[0]
-    ) + expert_ids[Int(scheduler.current_group_idx)] * Int32(
+    ) + expert_ids.unsafe_offset(Int(scheduler.current_group_idx))[] * Int32(
         scheduler.static_MN
     )
     var a_col0 = Int32(iter_idx) * Int32(BK)
@@ -585,7 +585,7 @@ def load_AB_cuda_core[
     # mbarrier async proxy before signaling completion.
     fence_async_view_proxy()
     if elect_one_sync():
-        _ = tma_mbar[stage].arrive()
+        _ = tma_mbar.unsafe_offset(stage)[].arrive()
 
 
 @inline(.always)
@@ -703,7 +703,7 @@ def consumer_main_loop[
     var stage = consumer_phase.index()
     var phase = consumer_phase.phase()
 
-    tma_mbar[stage].wait(phase)
+    tma_mbar.unsafe_offset(stage)[].wait(phase)
 
     var a_smem_tile = a_smem_tiles[stage]
     var b_smem_tile = b_smem_tiles[stage]
@@ -982,7 +982,7 @@ def multi_stage_store_C[
     # on the accum_full_mbar barrier
     var index = accum_pipeline_consumer_state.index()
     var phase = accum_pipeline_consumer_state.phase()
-    accum_full_mbar[index].wait(phase)
+    accum_full_mbar.unsafe_offset(index)[].wait(phase)
     var accum = AccumTile[accum_type](
         AccumStorage[accum_type](tmem_addr), ACCUM_LAYOUT
     )
@@ -1727,15 +1727,19 @@ def blackwell_tma_umma_warp_specialized_kernel[
         c_tma_op.prefetch_descriptor()
 
         comptime for i in range(num_pipeline_stages):
-            tma_mbar[i].init()
+            tma_mbar.unsafe_offset(i)[].init()
             # we need to have 5 arrivals, 2 M, 4 N, top left M/N is shared
-            mma_mbar[i].init(
+            mma_mbar.unsafe_offset(i)[].init(
                 Int32(cluster_shape[0] // cta_group + cluster_shape[1] - 1)
             )
 
         comptime for i in range(num_accum_pipeline_stages):
-            accum_full_mbar[i].init(accum_pipeline_producer_arv_count)
-            accum_empty_mbar[i].init(Int32(accum_pipeline_consumer_arv_count))
+            accum_full_mbar.unsafe_offset(i)[].init(
+                accum_pipeline_producer_arv_count
+            )
+            accum_empty_mbar.unsafe_offset(i)[].init(
+                Int32(accum_pipeline_consumer_arv_count)
+            )
 
         tmem_dealloc_mbar[].init(Int32(EPILOGUE_THREADS * cta_group))
 
@@ -1785,7 +1789,7 @@ def blackwell_tma_umma_warp_specialized_kernel[
     # num_active_experts is a TileScheduler loop bound, and the persistent grid
     # is fixed at one CTA per SM, so it can be read from the device tensor
     # rather than taken as a host scalar. (`[0]` = max tokens, unused here.)
-    var num_active_experts = Int(expert_usage_stats[1])
+    var num_active_experts = Int(expert_usage_stats.unsafe_offset(1)[])
 
     var b_offsets_tensor = TileTensor(
         ptr=b_offsets, layout=row_major(num_active_experts + 1)
@@ -1841,7 +1845,8 @@ def blackwell_tma_umma_warp_specialized_kernel[
         while not work_info.is_done():
             if (
                 not work_info.is_valid()
-                or expert_ids[Int(scheduler.current_group_idx)] < 0
+                or expert_ids.unsafe_offset(Int(scheduler.current_group_idx))[]
+                < 0
             ):
                 work_info = scheduler.fetch_next_work()
                 continue
@@ -1902,7 +1907,9 @@ def blackwell_tma_umma_warp_specialized_kernel[
             work_info = next_work_info
 
         comptime for i in range(num_pipeline_stages):
-            mma_mbar[producer_phase.index()].wait(producer_phase.phase())
+            mma_mbar.unsafe_offset(producer_phase.index())[].wait(
+                producer_phase.phase()
+            )
             producer_phase.step()
 
     if WarpRole.is_mma():
@@ -1923,12 +1930,13 @@ def blackwell_tma_umma_warp_specialized_kernel[
         comptime if pdl_level == PDLLevel.OVERLAP_AT_BEGINNING:
             launch_dependent_grids()
 
-        var tmem_addr = ptr_tmem_addr[0]
+        var tmem_addr = ptr_tmem_addr[]
 
         while not work_info.is_done():
             if (
                 not work_info.is_valid()
-                or expert_ids[Int(scheduler.current_group_idx)] < 0
+                or expert_ids.unsafe_offset(Int(scheduler.current_group_idx))[]
+                < 0
             ):
                 work_info = scheduler.fetch_next_work()
                 continue
@@ -1939,7 +1947,7 @@ def blackwell_tma_umma_warp_specialized_kernel[
                 var accum_index = accum_pipeline_producer_state.index()
                 var accum_phase = accum_pipeline_producer_state.phase()
 
-                accum_empty_mbar[accum_index].wait(accum_phase)
+                accum_empty_mbar.unsafe_offset(accum_index)[].wait(accum_phase)
                 var tmem_offset = tmem_addr + (
                     accum_index * UInt32(stage_stride_cols)
                 )
@@ -1989,7 +1997,7 @@ def blackwell_tma_umma_warp_specialized_kernel[
 
     if WarpRole.is_epilogue():
         named_barrier[Int32(MMA_THREADS + EPILOGUE_THREADS)](1)
-        var tmem_addr = ptr_tmem_addr[0]
+        var tmem_addr = ptr_tmem_addr[]
 
         # while work_info.is_valid():
         while not work_info.is_done():
@@ -1997,7 +2005,7 @@ def blackwell_tma_umma_warp_specialized_kernel[
                 work_info = scheduler.fetch_next_work()
                 continue
 
-            if expert_ids[Int(scheduler.current_group_idx)] < 0:
+            if expert_ids.unsafe_offset(Int(scheduler.current_group_idx))[] < 0:
                 comptime if has_epilogue_fn:
                     # An epilogue owns every store and `c_ptr` may be dangling,
                     # so zero the inactive group THROUGH the epilogue (accum==0)
@@ -2397,7 +2405,7 @@ def _grouped_matmul_sm100_persistent[
     ](ctx, c_device)
 
     # ctx.default_device_info.shared_memory_per_multiprocessor gives this magic number on B200
-    comptime b200_smem = B200.shared_memory_per_multiprocessor - 1024
+    comptime b200_smem = B200.gpu_info().shared_memory_per_multiprocessor - 1024
     comptime a_smem_bytes_per_stage = BM * BK * size_of[a_type]()
     comptime b_smem_bytes_per_stage = BN * BK * size_of[b_type]()
     # A and B per pipeline stage
@@ -2504,7 +2512,7 @@ def _grouped_matmul_sm100_persistent[
     )
 
     var grid_dim = (
-        B200.sm_count,
+        B200.gpu_info().sm_count,
         1,
         1,
     )

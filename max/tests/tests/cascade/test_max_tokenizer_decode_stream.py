@@ -35,6 +35,7 @@ from max.experimental.cascade.workers.tokenizer_worker import (
     _REPLACEMENT_CHAR,
     stream_incremental_text,
 )
+from pydantic import TypeAdapter
 from transformers import PreTrainedTokenizerBase
 
 # Byte fragments per token id. The 4-byte emoji U+1F600 (b"\xf0\x9f\x98\x80")
@@ -170,4 +171,20 @@ async def test_decode_stream_passes_the_metadata_packet_through() -> None:
     assert pieces[-1] is metadata
     assert (
         "".join(p.text for p in pieces if isinstance(p, RawTextChunk)) == "ab"
+    )
+
+
+def test_token_stream_item_builds_a_type_adapter() -> None:
+    """``ResultIter`` builds a ``TypeAdapter`` for the stream item type.
+
+    pydantic_core 2.50 raised a ``SchemaError`` for an isinstance check against
+    a parameterized ``NDArray``, which made every Cascade request fail.
+    """
+    adapter = TypeAdapter(TokenStreamItem)
+    batch = np.array([1, 2], dtype=np.int32)
+
+    assert adapter.validate_python(batch) is batch
+    assert isinstance(
+        adapter.validate_python({"cached_prompt_tokens": 3}),
+        GenAIStreamMetadata,
     )

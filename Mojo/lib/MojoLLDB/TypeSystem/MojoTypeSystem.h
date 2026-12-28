@@ -247,11 +247,10 @@ public:
     return false;
   }
 
-  lldb_private::ConstString GetTypeName(lldb::opaque_compiler_type_t type,
-                                        bool baseOnly) override;
+  std::string GetTypeName(lldb::opaque_compiler_type_t type,
+                          bool baseOnly) override;
 
-  lldb_private::ConstString
-  GetDisplayTypeName(lldb::opaque_compiler_type_t type) override;
+  std::string GetDisplayTypeName(lldb::opaque_compiler_type_t type) override;
 
   uint32_t GetTypeInfo(
       lldb::opaque_compiler_type_t type,
@@ -320,7 +319,7 @@ public:
   // DeclContext
   //===--------------------------------------------------------------------===//
 
-  lldb_private::ConstString DeclGetName(void *opaqueDecl) override {
+  std::string DeclGetName(void *opaqueDecl) override {
     // This will be used when we create decls from DWARF.
     // https://github.com/modularml/modular/issues/20114
     return {};
@@ -334,12 +333,11 @@ public:
 
   /// Return the name of the given decl context (i.e. a decl that is also a
   /// scope).
-  lldb_private::ConstString DeclContextGetName(void *opaqueDeclCtx) override;
+  std::string DeclContextGetName(void *opaqueDeclCtx) override;
 
   /// Return the type name of the given decl context (i.e. a decl that is also a
   /// scope).
-  lldb_private::ConstString
-  DeclContextGetScopeQualifiedName(void *opaqueDeclCtx) override;
+  std::string DeclContextGetScopeQualifiedName(void *opaqueDeclCtx) override;
 
   bool DeclContextIsClassMethod(void *opaqueDeclCtx) override {
     // This will be used when we create decls from DWARF.
@@ -561,10 +559,10 @@ public:
   GetPointerType(lldb::opaque_compiler_type_t type) override;
 
   /// Returns the type unchanged: Mojo pointer types carry their address
-  /// space themselves, and the base implementation returns an invalid type.
-  lldb_private::CompilerType
+  /// space themselves, and the base implementation returns an error.
+  llvm::Expected<lldb_private::CompilerType>
   AddAddressSpaceModifier(lldb::opaque_compiler_type_t type,
-                          uint32_t addressSpace) override;
+                          lldb::addr_space_t addressSpace) override;
 
   //===--------------------------------------------------------------------===//
   // Type Navigation
@@ -675,9 +673,6 @@ public:
   //===--------------------------------------------------------------------===//
   // Debug Info Parsing
   //===--------------------------------------------------------------------===//
-
-  /// Get the DWARF Parser for Mojo.
-  lldb_private::plugin::dwarf::DWARFASTParser *GetDWARFParser() override;
 
   /// Get the MLIR type for the given type name. If the type couldn't be
   /// recovered, an invalid CompilerType is returned and it's assumed that the

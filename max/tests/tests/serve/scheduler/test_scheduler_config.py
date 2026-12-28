@@ -15,8 +15,9 @@ from unittest.mock import MagicMock
 
 import pytest
 from max.pipelines.lib import MemoryPlan
-from max.pipelines.speculative import SpeculativeConfig
+from max.pipelines.speculative import SpeculativeConfig, SpeculativeMethod
 from max.serve.scheduler import TokenGenerationSchedulerConfig
+from max.serve.scheduler import config as scheduler_config
 
 
 def test_scheduler_max_batch_size_less_than_target_tokens_per_batch_ce() -> (
@@ -128,26 +129,42 @@ def test_from_pipeline_config_without_a_memory_plan() -> None:
     assert config.max_batch_total_tokens is None
 
 
+def _stub_architecture(
+    monkeypatch: pytest.MonkeyPatch, supports_mixed_batches: bool
+) -> None:
+    arch = MagicMock()
+    arch.name = "test-arch"
+    arch.supports_spec_decode_mixed_batches = supports_mixed_batches
+    monkeypatch.setattr(
+        scheduler_config.PIPELINE_REGISTRY,
+        "architecture_for_config",
+        lambda _: arch,
+    )
+
+
 @pytest.mark.parametrize(
-    ("mixed_batches", "mixed_width", "expected"),
+    ("in_flight", "mixed_width", "expected"),
     [(False, None, 0), (False, 1, 0), (True, None, 3), (True, 1, 1)],
 )
 def test_from_pipeline_config_resolves_the_mixed_verify_width(
-    mixed_batches: bool, mixed_width: int | None, expected: int
+    monkeypatch: pytest.MonkeyPatch,
+    in_flight: bool,
+    mixed_width: int | None,
+    expected: int,
 ) -> None:
     """The batch constructor reserves this many tokens per decode row on a
     mixed step, so it must match what the pipeline verifies."""
+    _stub_architecture(monkeypatch, supports_mixed_batches=True)
     pipeline_config = MagicMock()
     pipeline_config.runtime.max_batch_input_tokens = 8192
     pipeline_config.runtime.enable_chunked_prefill = True
     pipeline_config.runtime.chunked_prefill_min_chunk_size = 0
     pipeline_config.runtime.max_request_input_tokens = 0
-    pipeline_config.runtime.enable_in_flight_batching = True
+    pipeline_config.runtime.enable_in_flight_batching = in_flight
     pipeline_config.runtime.prefill_coalesce_min_pending = 0
     pipeline_config.runtime.prefill_coalesce_max_held_steps = 0
     pipeline_config.runtime.prefill_schedule_interval = 1
     pipeline_config.runtime.dp_ce_balance_threshold = 0.8
-    pipeline_config.runtime.enable_spec_decode_mixed_batches = mixed_batches
     pipeline_config.model.data_parallel_degree = 1
     pipeline_config.speculative = SpeculativeConfig(
         speculative_method="eagle",
@@ -161,6 +178,57 @@ def test_from_pipeline_config_resolves_the_mixed_verify_width(
 
     assert config.num_speculative_tokens == 3
     assert config.spec_decode_mixed_verify_width == expected
+
+
+def test_from_pipeline_config_refuses_mixed_batches_it_cannot_verify(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every scheduler built from a pipeline config runs the check, including
+    the offline engine benchmark's, which skips the model worker."""
+    _stub_architecture(monkeypatch, supports_mixed_batches=False)
+    pipeline_config = MagicMock()
+    pipeline_config.runtime.enable_in_flight_batching = True
+    pipeline_config.speculative = SpeculativeConfig(
+        speculative_method="eagle", num_speculative_tokens=3
+    )
+
+    with pytest.raises(ValueError, match="'test-arch'"):
+        TokenGenerationSchedulerConfig.from_pipeline_config(
+            pipeline_config, max_batch_size=1, memory_plan=None
+        )
+
+
+@pytest.mark.parametrize(
+    ("in_flight", "method", "supported", "refused"),
+    [
+        (True, "dflash", True, False),
+        (True, "eagle", False, True),
+        (True, None, False, False),
+        (False, "eagle", False, False),
+    ],
+)
+def test_python_engine_refuses_mixed_batches_it_cannot_verify(
+    monkeypatch: pytest.MonkeyPatch,
+    in_flight: bool,
+    method: SpeculativeMethod | None,
+    supported: bool,
+    refused: bool,
+) -> None:
+    """In-flight batching makes speculative decoding verify mixed steps, so
+    the Python engine refuses an architecture that can't, rather than serve
+    those steps without verification."""
+    pipeline_config = MagicMock()
+    pipeline_config.runtime.enable_in_flight_batching = in_flight
+    pipeline_config.speculative = SpeculativeConfig.model_construct(
+        speculative_method=method
+    )
+    _stub_architecture(monkeypatch, supports_mixed_batches=supported)
+
+    if refused:
+        with pytest.raises(ValueError, match="'test-arch'"):
+            scheduler_config.check_spec_decode_mixed_batches(pipeline_config)
+    else:
+        scheduler_config.check_spec_decode_mixed_batches(pipeline_config)
 
 
 def test_prefill_schedule_interval_must_be_at_least_one() -> None:

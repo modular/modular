@@ -74,8 +74,8 @@ recursion to provide lightweight, customizable pattern matching.
 
 You can use lambdas to call a function for each element in a collection
 without producing a result. This is useful for side effects, such as
-updating state. Lambda return types are optional. When omitted, they
-default to None:
+updating state. Lambda return types are optional. When omitted, the
+compiler infers the return type from the body:
 
 ```mojo
 # `histogram`, defined in a later example, is a dictionary of counts
@@ -105,8 +105,10 @@ lambda (value: Int) -> c_int: c_int(value)
 lambda (value: Int) -> Int: value * 2
 ```
 
-All higher-order functions in Mojo share one thing in common: they accept
-functions as arguments, not parameters, using infer-only typing.
+Higher-order functions usually accept functions as runtime arguments,
+with the argument's type as an infer-only parameter. A function can also
+be a compile-time parameter, as
+[Thin lambdas and parameters](#thin-lambdas-and-parameters) shows.
 
 ### Bubble sort
 
@@ -220,11 +222,11 @@ var magnitude = (
     lambda -> Float64: (x**2 + y**2) ** 0.5
 )
 var distance = magnitude()
-print(t"distance of ({x}, {y}): {distance}")  # 5.408326913175031
+print(t"distance of ({x}, {y}): {distance}")  # about 5.41
 
 x, y = -2.5, 1.5
 distance = magnitude()
-print(t"distance of ({x}, {y}): {distance}")  # 2.9154759474226504
+print(t"distance of ({x}, {y}): {distance}")  # about 2.92
 ```
 
 ### Runtime arguments
@@ -299,8 +301,9 @@ var word_list = [String(w) for w in words.split(" ")]
 print(t"word_list: {word_list}")
 
 # Count each word
-var counter = lambda (x: String) -> Int: x.count_codepoints()
-var counts = transform(counter, word_list)
+var counts = transform(
+    lambda (x: String) -> Int: x.count_codepoints(), word_list
+)
 print(t"Initial counts: {counts}")
 # [5, 5, 5, 3, 4, 11, 10, 4, 3, 9, 4, 6, 4, 8]
 ```
@@ -365,6 +368,6 @@ def main():
     print(t"Sorted keys: {c_values}")  # [3, 4, 5, 6, 9, 10, 11]
 ```
 
-Don't miss first lambda call shown in this example. It converts a list
+Don't miss the first lambda call shown in this example. It converts a list
 of integers to a list of `c_int` values with `transform()` before passing
 them to "qsort".

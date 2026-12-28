@@ -126,7 +126,7 @@ trait DevicePointerLike:
 
     def _buffer_handle(
         ref self,
-    ) -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    ) -> Optional[OpaquePointer[MutUnsafeUntrackedOrigin]]:
         """Returns the owning driver buffer's handle, if available."""
         return None
 

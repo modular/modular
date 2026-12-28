@@ -94,8 +94,8 @@ def _vec_func_zero(
     var tid = global_idx.x
     if tid >= len:
         return
-    output[unsafe_offset=tid] = (
-        in0[unsafe_offset=tid] + in1[unsafe_offset=tid] + zs.value()
+    output.unsafe_offset(tid)[] = (
+        in0.unsafe_offset(tid)[] + in1.unsafe_offset(tid)[] + zs.value()
     )
 
 
@@ -111,8 +111,8 @@ def _vec_func_not_zero(
     var tid = global_idx.x
     if tid >= len:
         return
-    output[unsafe_offset=tid] = (
-        in0[unsafe_offset=tid] + in1[unsafe_offset=tid] + zs.value()
+    output.unsafe_offset(tid)[] = (
+        in0.unsafe_offset(tid)[] + in1.unsafe_offset(tid)[] + zs.value()
     )
 
 
@@ -130,8 +130,8 @@ def _vec_func[
     var tid = global_idx.x
     if tid >= len:
         return
-    output[unsafe_offset=tid] = (
-        in0[unsafe_offset=tid] + in1[unsafe_offset=tid] + zs.value()
+    output.unsafe_offset(tid)[] = (
+        in0.unsafe_offset(tid)[] + in1.unsafe_offset(tid)[] + zs.value()
     )
 
 

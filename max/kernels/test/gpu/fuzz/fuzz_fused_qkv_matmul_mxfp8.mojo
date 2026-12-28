@@ -458,7 +458,7 @@ def run_one_case(
         origin_of(blocks_device),
         ImmOrigin(origin_of(cache_lengths_device)),
         ImmOrigin(origin_of(lookup_table_device)),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ]
     comptime CollectionLayout = Collection.blocks_tt_layout
     var blocks_shape = Coord[*CollectionLayout.shape_types]()

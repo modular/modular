@@ -196,11 +196,35 @@ def launch_gather(
     )
 
 
+def group_of[
+    num_experts: Int
+](start: HostBuffer[.uint32], ids: HostBuffer[.int32]) raises -> List[Int]:
+    """Returns each expert's group index in a CSR group table.
+
+    Checks that `ids` is a permutation of the experts and that `start` is a
+    non-decreasing prefix sum from 0. Slot membership must then be checked
+    through the returned map, so that a table that gives an expert another
+    expert's rows fails.
+    """
+    assert_equal(Int(start[0]), 0, "first group start")
+    var out = List[Int](length=num_experts, fill=-1)
+    for g in range(num_experts):
+        var e = Int(ids[g])
+        assert_true(
+            0 <= e and e < num_experts and out[e] < 0,
+            "expert_ids is not a permutation",
+        )
+        assert_true(start[g] <= start[g + 1], "group starts decrease")
+        out[e] = g
+    return out^
+
+
 def check_order_contract(
     topk: List[Int32],
     order: HostBuffer[.uint32],
     start: HostBuffer[.uint32],
     restore: HostBuffer[.uint32],
+    ids: HostBuffer[.int32],
     num_slots: Int,
 ) raises:
     """The index contract downstream relies on: `order` is a bijection, each
@@ -208,12 +232,14 @@ def check_order_contract(
     var counts = List[Int](length=NUM_EXPERTS, fill=0)
     for i in range(num_slots):
         counts[Int(topk[i])] += 1
-    var ref_start = List[Int](length=NUM_EXPERTS + 1, fill=0)
-    for g in range(NUM_EXPERTS):
-        ref_start[g + 1] = ref_start[g] + counts[g]
-    for g in range(NUM_EXPERTS + 1):
+    var gof = group_of[NUM_EXPERTS](start, ids)
+    assert_equal(Int(start[NUM_EXPERTS]), num_slots, "last group end")
+    for e in range(NUM_EXPERTS):
+        var g = gof[e]
         assert_equal(
-            Int(start[g]), ref_start[g], "expert_start_indices mismatch"
+            Int(start[g + 1]) - Int(start[g]),
+            counts[e],
+            "expert group size differs from its token count",
         )
 
     var seen = List[Bool](length=num_slots, fill=False)
@@ -222,9 +248,9 @@ def check_order_contract(
         assert_true(0 <= i and i < num_slots, "order value out of range")
         assert_true(not seen[i], "order visits a slot twice")
         seen[i] = True
-        var g = Int(topk[i])
+        var g = gof[Int(topk[i])]
         assert_true(
-            ref_start[g] <= p and p < ref_start[g + 1],
+            Int(start[g]) <= p and p < Int(start[g + 1]),
             "slot sorted outside its expert's range",
         )
     for i in range(num_slots):
@@ -322,6 +348,7 @@ def run_case(num_tokens: Int, spread: String, ctx: DeviceContext) raises:
     var order_h = ctx.enqueue_create_host_buffer[.uint32](slots)
     var start_h = ctx.enqueue_create_host_buffer[.uint32](NUM_EXPERTS + 1)
     var restore_h = ctx.enqueue_create_host_buffer[.uint32](slots)
+    var ids_h = ctx.enqueue_create_host_buffer[.int32](NUM_EXPERTS)
     var chain_q_h = ctx.enqueue_create_host_buffer[.float8_e4m3fn](
         slots * LATENT
     )
@@ -337,13 +364,14 @@ def run_case(num_tokens: Int, spread: String, ctx: DeviceContext) raises:
     ctx.enqueue_copy(order_h, order_d)
     ctx.enqueue_copy(start_h, start_d)
     ctx.enqueue_copy(restore_h, restore_d)
+    ctx.enqueue_copy(ids_h, ids_d)
     ctx.enqueue_copy(chain_q_h, chain_q_d)
     ctx.enqueue_copy(chain_s_h, chain_s_d)
     ctx.enqueue_copy(fused_q_h, fused_q_d)
     ctx.enqueue_copy(fused_s_h, fused_s_d)
     ctx.synchronize()
 
-    check_order_contract(topk_h, order_h, start_h, restore_h, slots)
+    check_order_contract(topk_h, order_h, start_h, restore_h, ids_h, slots)
     check_bytes_equal(chain_q_h, chain_s_h, fused_q_h, fused_s_h, slots)
     print("ok M=", num_tokens, " spread=", spread, sep="")
 
@@ -532,12 +560,12 @@ def run_teeth[broken: Int](ctx: DeviceContext) raises:
 def _moe_sort_broken_rank_kernel[
     BUG: Int
 ](
-    order: MutPointer[UInt32, MutUntrackedOrigin],
-    start: MutPointer[UInt32, MutUntrackedOrigin],
-    restore: MutPointer[UInt32, MutUntrackedOrigin],
-    ids: MutPointer[Int32, MutUntrackedOrigin],
-    stats: MutPointer[UInt32, MutUntrackedOrigin],
-    topk_ids: ImmPointer[Int32, ImmUntrackedOrigin],
+    order: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    start: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    restore: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    ids: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    stats: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    topk_ids: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
     num_slots: Int32,
 ):
     """The frozen negative control for the index checks: the production
@@ -691,23 +719,29 @@ def check_sort_indices_contract[
     stats: HostBuffer[.uint32],
     num_slots: Int,
 ) raises:
-    """The byte-identity scope for the sort-fused kernel's index outputs.
+    """The identity scope for the sort-fused kernel's index outputs.
 
-    `expert_start_indices`, `expert_ids` and `expert_usage_stats` must be
-    byte-equal to `moe_create_indices`'s on the same ids. The order pair
+    Each expert's group must hold the same slots as in `moe_create_indices`'s
+    output on the same ids, but the groups can come in another order.
+    `expert_usage_stats` must be byte-equal. The order pair
     follows a relaxed-atomic cursor in the reference, so the order check is
     per-group membership, bijection and `restore == order^-1` -- never exact
     intra-expert positions.
     """
-    for g in range(num_experts + 1):
+    var want_of = group_of[num_experts](ref_start, ref_ids)
+    var got_of = group_of[num_experts](start, ids)
+    assert_equal(
+        Int(start[num_experts]),
+        Int(ref_start[num_experts]),
+        "sortfused last group end differs from moe_create_indices'",
+    )
+    for e in range(num_experts):
+        var w = want_of[e]
+        var g = got_of[e]
         assert_equal(
-            Int(start[g]),
-            Int(ref_start[g]),
-            "sortfused expert_start_indices differs from moe_create_indices'",
-        )
-    for g in range(num_experts):
-        assert_equal(
-            Int(ids[g]), Int(ref_ids[g]), "sortfused expert_ids mismatch"
+            Int(start[g + 1]) - Int(start[g]),
+            Int(ref_start[w + 1]) - Int(ref_start[w]),
+            "sortfused expert group size differs from moe_create_indices'",
         )
     assert_equal(
         Int(stats[0]),
@@ -727,9 +761,9 @@ def check_sort_indices_contract[
         )
         assert_true(not seen[i], "sortfused order visits a slot twice")
         seen[i] = True
-        var g = Int(topk[i])
+        var g = got_of[Int(topk[i])]
         assert_true(
-            Int(ref_start[g]) <= p and p < Int(ref_start[g + 1]),
+            Int(start[g]) <= p and p < Int(start[g + 1]),
             "sortfused slot sorted outside its expert's range",
         )
         assert_equal(
@@ -1823,19 +1857,20 @@ def run_sort_out_of_range_case[
     ctx.enqueue_copy(cand_s_h, cand_s_d)
     ctx.synchronize()
 
-    # The index outputs must byte-equal `moe_create_indices`'s.
-    for g in range(num_experts + 1):
+    # Each expert's group must hold the same slots as in
+    # `moe_create_indices`'s output, which may order its groups differently.
+    var want_of = group_of[num_experts](start_h, ids_h)
+    var got_of = group_of[num_experts](cand_start_h, cand_ids_h)
+    for e in range(num_experts):
+        var w = want_of[e]
+        var g = got_of[e]
         assert_equal(
-            Int(cand_start_h[g]),
-            Int(start_h[g]),
+            Int(cand_start_h[g + 1]) - Int(cand_start_h[g]),
+            Int(start_h[w + 1]) - Int(start_h[w]),
             (
-                "sortfused out-of-range: expert_start_indices differs from"
+                "sortfused out-of-range: expert group size differs from"
                 " moe_create_indices'"
             ),
-        )
-    for g in range(num_experts):
-        assert_equal(
-            Int(cand_ids_h[g]), Int(ids_h[g]), "sortfused out-of-range ids"
         )
     for s in range(2):
         assert_equal(
@@ -1876,8 +1911,9 @@ def run_sort_out_of_range_case[
                 i,
                 "sortfused out-of-range: restore is not order's inverse",
             )
+            var g = got_of[e]
             assert_true(
-                Int(cand_start_h[e]) <= pos and pos < Int(cand_start_h[e + 1]),
+                Int(cand_start_h[g]) <= pos and pos < Int(cand_start_h[g + 1]),
                 (
                     "sortfused out-of-range: a valid pair sorted outside its"
                     " expert's range"
@@ -2126,6 +2162,106 @@ def run_gather_order_guard_case(ctx: DeviceContext) raises:
     _ = ref_q
     _ = ref_s
     _ = patched
+
+
+def run_swapped_ids_tooth(ctx: DeviceContext) raises:
+    """Proves the index-contract checks fail when two equal-sized non-empty
+    groups swap their `expert_ids`.
+
+    Such a table keeps every group size and slot position, so only a check
+    that maps each expert through the candidate's own `expert_ids` catches
+    that the GEMM would apply the wrong expert's weights to the rows.
+    """
+    comptime num_tokens = 32
+    var slots = num_tokens * TOPK
+    var topk_h = gen_topk_ids("u", num_tokens, 7)
+
+    var topk_d = ctx.enqueue_create_buffer[.int32](slots)
+    var order_d = ctx.enqueue_create_buffer[.uint32](slots)
+    var start_d = ctx.enqueue_create_buffer[.uint32](NUM_EXPERTS + 1)
+    var restore_d = ctx.enqueue_create_buffer[.uint32](slots)
+    var ids_d = ctx.enqueue_create_buffer[.int32](NUM_EXPERTS)
+    var stats_d = ctx.enqueue_create_buffer[.uint32](2)
+    ctx.enqueue_copy(topk_d, topk_h)
+    moe_create_indices[input_type=DType.int32](
+        TileTensor(order_d, row_major(slots)),
+        TileTensor(start_d, row_major(NUM_EXPERTS + 1)),
+        TileTensor(restore_d, row_major(slots)),
+        TileTensor(ids_d, row_major(NUM_EXPERTS)),
+        TileTensor(stats_d, row_major(2)),
+        TileTensor(topk_d, row_major(slots)),
+        ctx,
+    )
+
+    var order_h = ctx.enqueue_create_host_buffer[.uint32](slots)
+    var start_h = ctx.enqueue_create_host_buffer[.uint32](NUM_EXPERTS + 1)
+    var restore_h = ctx.enqueue_create_host_buffer[.uint32](slots)
+    var ids_h = ctx.enqueue_create_host_buffer[.int32](NUM_EXPERTS)
+    var stats_h = ctx.enqueue_create_host_buffer[.uint32](2)
+    var swapped_h = ctx.enqueue_create_host_buffer[.int32](NUM_EXPERTS)
+    ctx.enqueue_copy(order_h, order_d)
+    ctx.enqueue_copy(start_h, start_d)
+    ctx.enqueue_copy(restore_h, restore_d)
+    ctx.enqueue_copy(ids_h, ids_d)
+    ctx.enqueue_copy(stats_h, stats_d)
+    ctx.enqueue_copy(swapped_h, ids_d)
+    ctx.synchronize()
+
+    # The untouched table must pass, so a failure below is the swap's.
+    check_order_contract(topk_h, order_h, start_h, restore_h, ids_h, slots)
+    check_sort_indices_contract(
+        topk_h,
+        start_h,
+        ids_h,
+        stats_h,
+        order_h,
+        start_h,
+        restore_h,
+        ids_h,
+        stats_h,
+        slots,
+    )
+
+    var a = -1
+    var b = -1
+    for g in range(NUM_EXPERTS):
+        var size = Int(start_h[g + 1]) - Int(start_h[g])
+        if size == 0:
+            continue
+        if a < 0:
+            a = g
+        elif size == Int(start_h[a + 1]) - Int(start_h[a]):
+            b = g
+            break
+    assert_true(b >= 0, "no two equal-sized non-empty groups to swap")
+    swapped_h[a] = ids_h[b]
+    swapped_h[b] = ids_h[a]
+
+    with assert_raises(contains="outside its expert's range"):
+        check_order_contract(
+            topk_h, order_h, start_h, restore_h, swapped_h, slots
+        )
+    with assert_raises(contains="outside its expert's range"):
+        check_sort_indices_contract(
+            topk_h,
+            start_h,
+            ids_h,
+            stats_h,
+            order_h,
+            start_h,
+            restore_h,
+            swapped_h,
+            stats_h,
+            slots,
+        )
+    print("swapped-ids tooth failed as expected")
+
+    _ = topk_d
+    _ = order_d
+    _ = start_d
+    _ = restore_d
+    _ = ids_d
+    _ = stats_d
 
 
 def run_sort_teeth[bug: Int](ctx: DeviceContext) raises:
@@ -2438,10 +2574,10 @@ def run_source_major_case[
 def _moe_source_broken_kernel[
     BUG: Int
 ](
-    output: MutPointer[Scalar[.float8_e4m3fn], MutUntrackedOrigin],
-    scales: MutPointer[Scalar[.float8_e8m0fnu], MutUntrackedOrigin],
-    input: ImmPointer[Scalar[.bfloat16], ImmUntrackedOrigin],
-    restore: ImmPointer[UInt32, ImmUntrackedOrigin],
+    output: MutPointer[Scalar[.float8_e4m3fn], MutUnsafeUntrackedOrigin],
+    scales: MutPointer[Scalar[.float8_e8m0fnu], MutUnsafeUntrackedOrigin],
+    input: ImmPointer[Scalar[.bfloat16], ImmUnsafeUntrackedOrigin],
+    restore: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     topk: Int32,
     num_slots: Int32,
 ):
@@ -3101,6 +3237,7 @@ def main() raises:
         run_sort_out_of_range_case(8, ctx)
         run_sort_out_of_range_case[64, 256, 4](8, ctx)
 
+        run_swapped_ids_tooth(ctx)
         run_sort_teeth[1](ctx)
         run_sort_teeth[2](ctx)
         run_sort_teeth[3](ctx)

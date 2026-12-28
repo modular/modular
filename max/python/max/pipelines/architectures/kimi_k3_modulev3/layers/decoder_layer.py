@@ -73,7 +73,11 @@ from .fused_decode_moe import (
     fused_moe_supported,
     fused_moe_weights,
 )
-from .kda_attention import KimiK3KDAAttention, tensor_parallel_kda_attention
+from .kda_attention import (
+    KdaLayerCheckpoints,
+    KimiK3KDAAttention,
+    tensor_parallel_kda_attention,
+)
 from .mla_attention import KimiK3MLAAttention, tensor_parallel_mla_attention
 from .mlp import KimiK3DenseMLP, tensor_parallel_dense_mlp
 from .moe_latent import (
@@ -143,6 +147,7 @@ class KimiK3DecoderLayer(
         conv_row_id: Tensor | None = None,
         state_pool: Tensor | None = None,
         recurrent_row_id: Tensor | None = None,
+        kda_checkpoints: KdaLayerCheckpoints | None = None,
         input_row_offsets: Tensor | None = None,
         ep: EPBuffers | None = None,
         kv_collection: PagedCacheValues | None = None,
@@ -165,6 +170,8 @@ class KimiK3DecoderLayer(
             state_pool: KDA's recurrent-state pool, mutated in place at
             ``recurrent_row_id``; required when ``is_kda``.
             recurrent_row_id: The recurrent-state row of each sequence.
+            kda_checkpoints: KDA's in-forward checkpoint operands, when the
+            cache declares its leaves written; KDA layers only.
             input_row_offsets: The batch's ragged metadata. An MLA layer
             reads only this, and only when serving over ``kv_collection``.
             ep: The exchange's buffers when the FFN is an expert-parallel
@@ -210,6 +217,7 @@ class KimiK3DecoderLayer(
                 state_pool,
                 recurrent_row_id,
                 input_row_offsets,
+                checkpoints=kda_checkpoints,
             )
         elif kv_collection is not None:
             assert isinstance(self.attention, KimiK3MLAAttention)

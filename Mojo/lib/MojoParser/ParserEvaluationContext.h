@@ -46,6 +46,12 @@ protected:
   FailureOr<ResolvedStructHandle> resolveStructOp(TypedAttr typeValue,
                                                   bool acceptAsync) override;
 
+  FailureOr<bool> hasStructFieldDefault(ResolvedStructHandle resolved,
+                                        size_t index) override;
+
+  FailureOr<TypedAttr> resolveStructFieldDefault(ResolvedStructHandle resolved,
+                                                 size_t index) override;
+
   /// Resolve a function symbol via the parser's `DeclResolver` to its
   /// underlying `lit.fn`.
   FuncInterface resolveFunctionDecl(SymbolRefAttr symbol) override;

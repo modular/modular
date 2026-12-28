@@ -26,9 +26,10 @@ from sse_starlette.sse import EventSourceResponse
 logger = logging.getLogger("max.serve")
 
 router = APIRouter()
+health_router = APIRouter()
 
 
-@router.get("/ping")
+@health_router.get("/ping")
 async def ping() -> Response:
     """Health check."""
     return Response(status_code=200)

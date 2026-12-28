@@ -35,6 +35,10 @@ from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh, NamedMapping, Partial
 
 from ..config import MistralLarge4Config
+from .add_norm_quant import (
+    add_rms_norm_quantize_fp8_block,
+    fuses_add_norm_quant,
+)
 from .mlp import MistralLarge4MLP
 from .moe import (
     MistralLarge4ExpertParallelMoE,
@@ -45,6 +49,18 @@ from .sparse_mla import (
     MistralLarge4SparseMLA,
     tensor_parallel_sparse_mla,
 )
+
+
+def residual_allreduce(
+    mode: ParallelismMode, config: MistralLarge4Config, partial: Tensor
+) -> Tensor:
+    """Completes a ``TP_TP`` block's partial sum without adding the residual.
+
+    The all-reduce :func:`post_attention` runs before its add, for a block
+    whose add moves into the fused norm after it.
+    """
+    assert mode is ParallelismMode.TP_TP, mode
+    return F.allreduce_sum(partial, mesh_axis=attention_tp_axis(partial.mesh))
 
 
 def _normed_query_input(
@@ -166,6 +182,7 @@ class MistralLarge4TransformerBlock(
         ep_config: EPConfig | None = None,
         index_norm_eps: float = 1e-6,
         row_invariant_decode: bool = False,
+        fused_add_norm_quant: bool = False,
     ) -> None:
         """Builds one layer from the resolved schedule.
 
@@ -203,6 +220,15 @@ class MistralLarge4TransformerBlock(
             row_invariant_decode: Whether the decode step takes the DSpark
                 verify's kernels; see
                 :func:`~..config.row_invariant_decode_blocker`.
+            fused_add_norm_quant: Whether a ``TP_TP`` block runs its attention
+                residual add in the post-attention norm; see
+                :attr:`fused_add_norm_quant`. The expert-parallel layouts
+                ignore it.
+
+        Raises:
+            ValueError: If ``fused_add_norm_quant`` is set on a ``TP_TP``
+                block whose norm or FFN input projection the fused op does not
+                fit.
         """
         super().__init__()
         self.config = config
@@ -231,6 +257,7 @@ class MistralLarge4TransformerBlock(
             norm_eps=rms_norm_eps,
             index_norm_eps=index_norm_eps,
             row_invariant_decode=row_invariant_decode,
+            deterministic=config.deterministic,
         )
         tensor_parallel_sparse_mla(self.self_attn)
         self.mlp: (
@@ -300,6 +327,32 @@ class MistralLarge4TransformerBlock(
         )
         self.graph_mode = graph_mode
         self.buffer_size = buffer_size
+        self.fused_add_norm_quant = (
+            fused_add_norm_quant and self.mode is ParallelismMode.TP_TP
+        )
+        """Whether the attention residual add runs in the post-attention norm,
+        fused with the norm and the FP8 quantize of the FFN's input projection
+        (:func:`~.add_norm_quant.add_rms_norm_quantize_fp8_block`): the shared
+        expert's, or layer 0's dense FFN's.
+
+        The MLP residual add stays where it is: its all-reduce absorbs it as an
+        epilogue, so the next block's input norm reads one tensor."""
+        if self.fused_add_norm_quant and not fuses_add_norm_quant(
+            self.post_attention_layernorm, self._ffn_input_weight()
+        ):
+            raise ValueError(
+                f"layer {layer_idx} cannot fuse its attention residual add into"
+                " its post-attention norm: that needs a plain RMSNorm over a"
+                " 6144-wide stream and an FP8 block FFN input projection with"
+                " 128-column blocks"
+            )
+
+    def _ffn_input_weight(self) -> object:
+        """Returns the FP8 weight of the FFN's input projection."""
+        if isinstance(self.mlp, MistralLarge4MLP):
+            return self.mlp.w1.weight
+        assert not isinstance(self.mlp, MistralLarge4ExpertParallelMoE)
+        return self.mlp.shared_experts.w1.weight
 
     def forward(
         self,
@@ -363,14 +416,28 @@ class MistralLarge4TransformerBlock(
             mla_prefill_metadata=mla_prefill_metadata,
             ssmax_log_positions=ssmax_log_positions,
         )
-        hidden_states = post_attention(
-            self.mode, self.config, residual, attn_out
-        )
-        norm_h = self.post_attention_layernorm(hidden_states)
-        if isinstance(self.mlp, MistralLarge4ExpertParallelMoE):
-            mlp_out = self.mlp(norm_h, ep=ep)
+        if self.fused_add_norm_quant:
+            ffn_weight = self._ffn_input_weight()
+            assert isinstance(ffn_weight, FP8BlockTensor)
+            assert not isinstance(self.mlp, MistralLarge4ExpertParallelMoE)
+            hidden_states, norm_h, ffn_activation = (
+                add_rms_norm_quantize_fp8_block(
+                    residual,
+                    residual_allreduce(self.mode, self.config, attn_out),
+                    self.post_attention_layernorm,
+                    ffn_weight,
+                )
+            )
+            mlp_out = self.mlp(norm_h, ffn_activation)
         else:
-            mlp_out = self.mlp(norm_h)
+            hidden_states = post_attention(
+                self.mode, self.config, residual, attn_out
+            )
+            norm_h = self.post_attention_layernorm(hidden_states)
+            if isinstance(self.mlp, MistralLarge4ExpertParallelMoE):
+                mlp_out = self.mlp(norm_h, ep=ep)
+            else:
+                mlp_out = self.mlp(norm_h)
         return (
             post_mlp(self.mode, self.config, hidden_states, mlp_out),
             topk_indices,

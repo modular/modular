@@ -245,7 +245,7 @@ def multistage_mma[
     b_next_smem_layout: TensorLayout = b_smem_layout,
     next_op_b_iter_masked: Bool = False,
     k_group_size: Int = 1,
-    next_op_b_origin: ImmOrigin = ImmUntrackedOrigin,
+    next_op_b_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
 ](
     c: TileTensor[mut=True, c_type, c_layout, address_space=.local, ...],
     a_iter_arg: TileTensorIter[_, a_layout, ...],

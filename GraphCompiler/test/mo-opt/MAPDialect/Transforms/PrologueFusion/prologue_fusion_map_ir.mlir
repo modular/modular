@@ -18,7 +18,7 @@ mogg.kernel.decl @kernels.consumer registration = "kernels.consumer" struct_para
 // CHECK-NEXT:  %[[PRO:.*]] = map.iter.prologue (%[[PI:.*]] : !map.index<1>) capturing {%[[CA:.*]] = %[[A]] : !mo.tensor<[4], f32>, %[[CB:.*]] = %[[B]] : !mo.tensor<[4], f32>}
 // CHECK-NEXT:  %[[AV:.*]] = map.load %[[CA]][%[[PI]]] : !mo.tensor<[4], f32>
 // CHECK-NEXT:  %[[BV:.*]] = map.load %[[CB]][%[[PI]]] : !mo.tensor<[4], f32>
-// CHECK-NEXT:  %[[SUM:.*]] = map.call.elementwise @builtin_kernels.elementwise.Add(%[[PI]], %[[AV]], %[[BV]]) : !map.index<1>, f32, f32 -> f32
+// CHECK-NEXT:  %[[SUM:.*]] = map.call.elementwise @builtin_kernels.elementwise.Add(%[[AV]], %[[BV]]) : f32, f32 -> f32
 // CHECK-NEXT:  map.yield %[[SUM]] : f32
 // CHECK-NEXT:  } : !mo.tensor<[4], f32>
 // CHECK-NEXT:  map.call.opaque @kernels.consumer[] inputs(%[[PRO]]) outputs(%[[O]])
@@ -36,8 +36,8 @@ mo.graph @fuse_add_into_prologue(
   {
     %av = map.load %a[%i] : !mo.tensor<[4], f32>
     %bv = map.load %b[%i] : !mo.tensor<[4], f32>
-    %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%i, %av, %bv)
-               : !map.index<1>, f32, f32 -> f32
+    %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%av, %bv)
+               : f32, f32 -> f32
     map.store %ewout[%i] = %sum : !mo.tensor<[4], f32>
   }
   %res = map.iter.opaque inputs (%ew : !mo.tensor<[4], f32>) outputs (%o : !mo.tensor<[4], f32>) {
@@ -56,7 +56,7 @@ mo.graph @fuse_add_into_prologue(
 // CHECK:       %[[DRES:.*]] = map.iter.opaque
 // CHECK-NEXT:  inputs (%[[DA]]: !mo.tensor<[D0], f32>, %[[DB]]: !mo.tensor<[D0], f32>)
 // CHECK:       map.iter.prologue (%[[DPI:.*]] : !map.index<1>) capturing {%[[DCA:.*]] = %[[DA]] : !mo.tensor<[D0], f32>, %[[DCB:.*]] = %[[DB]] : !mo.tensor<[D0], f32>}
-// CHECK:       map.call.elementwise @builtin_kernels.elementwise.Add({{.*}}) : !map.index<1>, f32, f32 -> f32
+// CHECK:       map.call.elementwise @builtin_kernels.elementwise.Add(%{{[[:alnum:]_]+}}, %{{[[:alnum:]_]+}}) : f32, f32 -> f32
 // CHECK:       map.yield
 // CHECK:       mo.output %[[DRES]] : !mo.tensor<[D0], f32>
 mo.graph @fuse_add_into_prologue_dynamic<D0>(
@@ -71,8 +71,8 @@ mo.graph @fuse_add_into_prologue_dynamic<D0>(
   {
     %av = map.load %a[%i] : !mo.tensor<[D0], f32>
     %bv = map.load %b[%i] : !mo.tensor<[D0], f32>
-    %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%i, %av, %bv)
-               : !map.index<1>, f32, f32 -> f32
+    %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%av, %bv)
+               : f32, f32 -> f32
     map.store %ewout[%i] = %sum : !mo.tensor<[D0], f32>
   }
   %res = map.iter.opaque inputs (%ew : !mo.tensor<[D0], f32>) outputs (%o : !mo.tensor<[D0], f32>) {
@@ -108,8 +108,8 @@ mo.graph @no_fuse_multi_use(
   {
     %av = map.load %a[%i] : !mo.tensor<[4], f32>
     %bv = map.load %b[%i] : !mo.tensor<[4], f32>
-    %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%i, %av, %bv)
-               : !map.index<1>, f32, f32 -> f32
+    %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%av, %bv)
+               : f32, f32 -> f32
     map.store %ewout[%i] = %sum : !mo.tensor<[4], f32>
   }
   %res = map.iter.opaque inputs (%ew : !mo.tensor<[4], f32>) outputs (%o : !mo.tensor<[4], f32>) {

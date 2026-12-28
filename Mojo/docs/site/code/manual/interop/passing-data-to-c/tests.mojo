@@ -14,6 +14,14 @@
 # Tests for interop/passing-data-to-c.mdx. Banners follow the page's
 # headings. Every call goes to the C standard library, as on the page.
 #
+# Compiler verified: 2026-12-16, Mojo 1.3.0.dev2026121017 (07012fe3) on
+# macOS ARM64 and Linux ARM64. `Array.ptr()` is 1.3 API pending its
+# cherry-pick to max/v26.8 (#118215); re-verify those lines when it lands.
+# Last updated: 2026-12-16 (DOCS-3173: 1.3 sweep)
+#
+# Not tested here: a copy of the `with` block's `buf` kept after the block
+# ends still compiles, and using it reads freed memory (undefined behavior).
+#
 # Page claims, and where each is verified:
 #    1. `frexp()` returns the mantissa and writes the exponent through a
 #       C-style out argument                          -> test_frexp
@@ -135,10 +143,10 @@ def test_file_handle() raises:
     # char *fgets(char *buf, int size, FILE *stream);
     var read = external_call[
         "fgets", Optional[Pointer[c_char, MutUnsafeUntrackedOrigin]]
-    ](line.unsafe_ptr(), c_int(len(line)), file)
+    ](line.ptr(), c_int(len(line)), file)
     assert_true(Bool(read))
-    assert_true(external_call["strlen", c_size_t](line.unsafe_ptr()) > 0)
-    var text = CStringSpan(unsafe_from_ptr=line.unsafe_ptr())
+    assert_true(external_call["strlen", c_size_t](line.ptr()) > 0)
+    var text = CStringSpan(unsafe_from_ptr=line.ptr())
     assert_true(String(from_utf8=text.as_bytes()).byte_length() > 0)
     # int fclose(FILE *stream);
     assert_equal(external_call["fclose", c_int](file), 0)
@@ -216,7 +224,7 @@ def test_getentropy() raises:
     var key = Array[UInt8, 16](fill=0)
     # int getentropy(void *buf, size_t len);
     var status = external_call["getentropy", c_int](
-        key.unsafe_ptr(), c_size_t(len(key))
+        key.ptr(), c_size_t(len(key))
     )
     assert_equal(status, 0)
     var nonzero = 0
@@ -251,10 +259,10 @@ def test_gethostname() raises:
     var name = Array[c_char, 256](fill=0)
     # int gethostname(char *name, size_t len);
     var status = external_call["gethostname", c_int](
-        name.unsafe_ptr(), c_size_t(len(name) - 1)
+        name.ptr(), c_size_t(len(name) - 1)
     )
     assert_equal(status, 0)
-    var text = CStringSpan(unsafe_from_ptr=name.unsafe_ptr())
+    var text = CStringSpan(unsafe_from_ptr=name.ptr())
     assert_true(String(from_utf8=text.as_bytes()).byte_length() > 0)
     assert_equal(name[len(name) - 1], 0)
 
@@ -264,9 +272,9 @@ def test_getcwd() raises:
     # char *getcwd(char *buf, size_t size);
     var path = external_call[
         "getcwd", Optional[Pointer[c_char, origin_of(buf)]]
-    ](buf.unsafe_ptr(), c_size_t(len(buf)))
+    ](buf.ptr(), c_size_t(len(buf)))
     assert_true(Bool(path))
-    assert_true(path.value() == buf.unsafe_ptr())
+    assert_true(path.value() == buf.ptr())
     var text = CStringSpan(unsafe_from_ptr=path.value())
     assert_true(String(from_utf8=text.as_bytes()).startswith("/"))
 

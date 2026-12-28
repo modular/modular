@@ -96,7 +96,7 @@ struct Interval[T: IntervalElement](
     """The exclusive end of the interval."""
 
     def __init__(out self, start: Self.T, end: Self.T):
-        """Initialize an interval with start and end values.
+        """Initializes an interval with start and end values.
 
         Args:
             start: The starting value of the interval.
@@ -110,7 +110,7 @@ struct Interval[T: IntervalElement](
         self.end = end.copy()
 
     def __init__(out self, interval: Tuple[Self.T, Self.T], /):
-        """Initialize an interval with a tuple of start and end values.
+        """Initializes an interval with a tuple of start and end values.
 
         Args:
             interval: A tuple containing the start and end values.
@@ -119,7 +119,7 @@ struct Interval[T: IntervalElement](
         self.end = interval[1].copy()
 
     def __init__(out self, *, copy: Self):
-        """Create a new instance of the interval by copying the values
+        """Creates a new instance of the interval by copying the values
         from an existing one.
 
         Args:
@@ -128,7 +128,7 @@ struct Interval[T: IntervalElement](
         self.start = copy.start.copy()
         self.end = copy.end.copy()
 
-    def overlaps(self, other: Self) -> Bool:
+    def overlaps(self, other: Self, /) -> Bool:
         """Returns whether this interval overlaps with another interval.
 
         Args:
@@ -139,7 +139,7 @@ struct Interval[T: IntervalElement](
         """
         return other.start < self.end and other.end > self.start
 
-    def union(self, other: Self) -> Self:
+    def union(self, other: Self, /) -> Self:
         """Returns the union of this interval and another interval.
 
         Args:
@@ -163,7 +163,7 @@ struct Interval[T: IntervalElement](
         var end = self.end.copy() if self.end > other.end else other.end.copy()
         return Self(start, end)
 
-    def intersection(self, other: Self) -> Self:
+    def intersection(self, other: Self, /) -> Self:
         """Returns the intersection of this interval and another interval.
 
         Args:
@@ -297,7 +297,7 @@ struct _IntervalNode[
           and collection operations.
     """
 
-    comptime _PointerType = Optional[Pointer[Self, MutUntrackedOrigin]]
+    comptime _PointerType = Optional[Pointer[Self, MutUnsafeUntrackedOrigin]]
 
     var interval: Interval[Self.T]
     """The interval contained in this node."""
@@ -322,19 +322,19 @@ struct _IntervalNode[
 
     def left(
         ref self,
-    ) -> ref[self._left] Optional[Pointer[Self, MutUntrackedOrigin]]:
+    ) -> ref[self._left] Optional[Pointer[Self, MutUnsafeUntrackedOrigin]]:
         """Returns a reference to the left child pointer."""
         return self._left
 
     def right(
         ref self,
-    ) -> ref[self._right] Optional[Pointer[Self, MutUntrackedOrigin]]:
+    ) -> ref[self._right] Optional[Pointer[Self, MutUnsafeUntrackedOrigin]]:
         """Returns a reference to the right child pointer."""
         return self._right
 
     def parent(
         ref self,
-    ) -> ref[self._parent] Optional[Pointer[Self, MutUntrackedOrigin]]:
+    ) -> ref[self._parent] Optional[Pointer[Self, MutUnsafeUntrackedOrigin]]:
         """Returns a reference to the parent pointer."""
         return self._parent
 
@@ -461,7 +461,7 @@ struct IntervalTree[
     """
 
     comptime _IntervalNodePointer = Optional[
-        Pointer[_IntervalNode[Self.T, Self.U], MutUntrackedOrigin]
+        Pointer[_IntervalNode[Self.T, Self.U], MutUnsafeUntrackedOrigin]
     ]
 
     var _root: Self._IntervalNodePointer
@@ -482,7 +482,7 @@ struct IntervalTree[
 
     @staticmethod
     def _del_helper(
-        node: Pointer[_IntervalNode[Self.T, Self.U], MutUntrackedOrigin],
+        node: Pointer[_IntervalNode[Self.T, Self.U], MutUnsafeUntrackedOrigin],
     ):
         if case .some(left) = node[].left():
             Self._del_helper(left)
@@ -637,7 +637,7 @@ struct IntervalTree[
             )
 
     def insert(mut self, interval: Tuple[Self.T, Self.T], data: Self.U):
-        """Insert a new interval into the tree using a tuple representation.
+        """Inserts a new interval into the tree using a tuple representation.
 
         Args:
             interval: A tuple containing the start and end values of the interval.
@@ -646,7 +646,7 @@ struct IntervalTree[
         self.insert(Interval(interval[0], interval[1]), data)
 
     def insert(mut self, interval: Interval[Self.T], data: Self.U):
-        """Insert a new interval into the tree.
+        """Inserts a new interval into the tree.
 
         This method inserts a new interval and its associated data into the interval tree.
         It maintains the binary search tree property based on interval start times and
@@ -659,7 +659,7 @@ struct IntervalTree[
         # Allocate memory for a new node and initialize it with the interval
         # and data
         var new_node: Pointer[
-            _IntervalNode[Self.T, Self.U], MutUntrackedOrigin
+            _IntervalNode[Self.T, Self.U], MutUnsafeUntrackedOrigin
         ] = alloc(Layout[_IntervalNode[Self.T, Self.U]].single()).unsafe_leak()
         new_node.unsafe_write(_IntervalNode(interval, data))
         self._len += 1
@@ -776,7 +776,7 @@ struct IntervalTree[
 
     @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the repr of this `IntervalTree` to a writer.
+        """Writes the repr of this `IntervalTree` to a writer.
 
         Args:
             writer: The object to write to.

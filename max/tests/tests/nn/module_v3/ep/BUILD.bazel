@@ -43,14 +43,17 @@ modular_py_test(
     name = "test_no_legacy_ep_imports",
     srcs = ["test_no_legacy_ep_imports.py"],
     data = ALL_ARCHITECTURES + [
+        # The shared graph-API family packages, which stay on the legacy
+        # exchange, as llama3_common does.
+        "//max/python/max/pipelines/architectures/llama3_common",
         # The community architectures: a ModuleV2 model that uses the legacy
         # exchange may live there, as Qwen3 does.
         "//max/contrib/python/max_contrib/architectures",
         "//max/contrib/python/max_contrib/architectures/gemma3",
         "//max/contrib/python/max_contrib/architectures/qwen3",
         "//max/tests/integration/architectures/beam_modulev3:py_srcs",
-        "//max/tests/integration/architectures/deepseekV3:py_srcs",
-        "//max/tests/integration/architectures/deepseekV3_2:py_srcs",
+        "//max/tests/integration/architectures/deepseekV3_2_modulev3:py_srcs",
+        "//max/tests/integration/architectures/deepseekV3_common:py_srcs",
         "//max/tests/integration/architectures/deepseekV41:py_srcs",
         "//max/tests/integration/architectures/deepseekV41/assembly:py_srcs",
         "//max/tests/integration/architectures/deepseekV41/cache:py_srcs",
@@ -76,7 +79,6 @@ modular_py_test(
         "//max/tests/integration/architectures/kimik2_5_modulev3:py_srcs",
         "//max/tests/integration/architectures/mimo_v2_modulev3:py_srcs",
         "//max/tests/integration/architectures/mistral_large4:py_srcs",
-        "//max/tests/integration/architectures/mtp_deepseekV3:py_srcs",
         "//max/tests/integration/architectures/mtp_glm5_next:py_srcs",
         "//max/tests/integration/architectures/muse_spark:py_srcs",
     ],

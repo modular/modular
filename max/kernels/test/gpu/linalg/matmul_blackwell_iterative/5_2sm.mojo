@@ -193,8 +193,8 @@ def kernel_5[
     barrier()
 
     if elect_one_warp and elect_one_thread:
-        tma_mbar[0].init()
-        mma_mbar[0].init(
+        tma_mbar[].init()
+        mma_mbar[].init(
             Int32(cluster_shape[0] // cta_group + cluster_shape[1] - 1)
         )
 
@@ -203,7 +203,7 @@ def kernel_5[
     var tma_phase: UInt32 = 0
     var mma_phase: UInt32 = 0
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     var rank_m = block_id_in_cluster.x
     var rank_n = block_id_in_cluster.y
@@ -251,7 +251,7 @@ def kernel_5[
     for i in range(Int(num_iters)):
         if elect_one_warp and elect_one_thread:
             if elect_one_cta:
-                tma_mbar[0].expect_bytes(Int32(expected_bytes))
+                tma_mbar[].expect_bytes(Int32(expected_bytes))
 
             var a_gmem_slice_coord = (
                 peer_cta_coord[2] * a_tma_rows + block_idx.x * BM
@@ -282,20 +282,20 @@ def kernel_5[
                 )
                 a_tma_op.async_multicast_load[cta_group](
                     a_smem_slice,
-                    tma_mbar[0],
+                    tma_mbar[],
                     (i * BK + k, a_gmem_slice_coord),
                     a_multicast_mask,
                 )
 
                 b_tma_op.async_multicast_load[cta_group](
                     b_smem_slice,
-                    tma_mbar[0],
+                    tma_mbar[],
                     (i * BK + k, b_gmem_slice_coord),
                     b_multicast_mask,
                 )
 
         if elect_one_cta:
-            tma_mbar[0].wait(tma_phase)
+            tma_mbar[].wait(tma_phase)
             tma_phase ^= 1
 
             if elect_one_warp and elect_one_thread:
@@ -308,7 +308,7 @@ def kernel_5[
 
                 mma_op.commit(mma_mbar)
 
-        mma_mbar[0].wait(mma_phase)
+        mma_mbar[].wait(mma_phase)
         mma_phase ^= 1
 
     # For tcgen05.ld 16x256, we need to split the register to deal with

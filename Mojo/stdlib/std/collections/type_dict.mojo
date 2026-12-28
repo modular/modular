@@ -72,11 +72,6 @@ struct TypeDict[
         `key` must be present in `keys`.
     """
 
-    @doc_hidden
-    @deprecated(use=Get)
-    comptime get[key: Self.T] = Self.Get[key]
-    """Alias for `Get`."""
-
     @staticmethod
     def _assert_key_is_present[key: Self.T]() -> Int:
         """Checks if `key` is present in `keys`.

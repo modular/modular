@@ -24,7 +24,7 @@ from max.engine import InferenceSession
 from max.graph import DeviceRef
 from max.graph.weights import Weights, WeightsAdapter
 from max.nn.kv_cache import KVCacheInputs, KVCacheParams, MHAKVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import TextContext
 from max.pipelines.lib import (
     KVCacheConfig,
@@ -35,7 +35,7 @@ from max.pipelines.lib import (
 )
 from max.pipelines.lib.memory_plan import MemoryPlan
 from max.pipelines.lora import LoRAManagerV3
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 # The mock model's sequence-length clamp; plan builders use it to populate
 # mock plans the way the estimator would.
@@ -48,7 +48,7 @@ class MockModelInputs(ModelInputs):
         active_batch_size: int,
         eos_prob: float,
         kv_cache_inputs: KVCacheInputs[Buffer, Buffer] | None = None,
-        return_n_logits: int | Buffer = 1,
+        logit_rows: int | Buffer = 1,
     ) -> None:
         self.active_batch_size = active_batch_size
         self.eos_prob = eos_prob
@@ -62,11 +62,11 @@ class MockModelInputs(ModelInputs):
         self.kv_cache_inputs: KVCacheInputs[Buffer, Buffer] | None = (
             kv_cache_inputs
         )
-        if isinstance(return_n_logits, Buffer):
-            self.return_n_logits = return_n_logits
+        if isinstance(logit_rows, Buffer):
+            self.logit_rows = logit_rows
         else:
-            self.return_n_logits = Buffer.from_numpy(
-                np.array([return_n_logits], dtype=np.uint32)
+            self.logit_rows = Buffer.from_numpy(
+                np.array([logit_rows], dtype=np.int32)
             )
 
     @property
@@ -74,7 +74,7 @@ class MockModelInputs(ModelInputs):
         return (
             self.tokens,
             self.input_row_offsets,
-            self.return_n_logits,
+            self.logit_rows,
             *self.signal_buffers,
             *(
                 tree.leaves(self.kv_cache_inputs)
@@ -95,8 +95,8 @@ class MockPipelineModel(PipelineModelWithKVCache):  # type: ignore[type-arg]
         memory_plan: MemoryPlan,
         devices: list[Device] = [],  # noqa: B006
         adapter: WeightsAdapter | None = None,
-        return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        logit_row_kind: LogitRows = LogitRows.LAST,
+        taps: tuple[TapSpec, ...] = (),
         max_batch_size: int = 1,
     ) -> None:
         self.pipeline_config = pipeline_config
@@ -107,8 +107,8 @@ class MockPipelineModel(PipelineModelWithKVCache):  # type: ignore[type-arg]
         self.kv_cache_config = kv_cache_config
         self.weights = weights
         self.adapter = adapter
-        self.return_logits = return_logits
-        self.return_hidden_states = return_hidden_states
+        self.logit_row_kind = logit_row_kind
+        self.taps = taps
 
         if not devices:
             self.devices = [CPU()]
@@ -138,7 +138,7 @@ class MockPipelineModel(PipelineModelWithKVCache):  # type: ignore[type-arg]
         )
 
     @property
-    def huggingface_config(self) -> AutoConfig:
+    def huggingface_config(self) -> PreTrainedConfig:
         """Returns the HuggingFace config from pipeline config."""
         config = self.pipeline_config.model.huggingface_config
         if config is None:
@@ -148,10 +148,15 @@ class MockPipelineModel(PipelineModelWithKVCache):  # type: ignore[type-arg]
             )
         return config
 
+    @property
+    def logits_dtype(self) -> DType:
+        """Returns the dtype of the random logits :meth:`execute` returns."""
+        return DType.float32
+
     @classmethod
     def get_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -185,10 +190,7 @@ class MockPipelineModel(PipelineModelWithKVCache):  # type: ignore[type-arg]
             if np.random.uniform() <= model_inputs.eos_prob:
                 rand_values[i, self.eos_token] += 0.9
 
-        return ModelOutputs(
-            logits=Buffer.from_numpy(rand_values),
-            next_token_logits=Buffer.from_numpy(rand_values),
-        )
+        return ModelOutputs(logits=Buffer.from_numpy(rand_values))
 
     def prepare_initial_token_inputs(
         self,
@@ -201,5 +203,5 @@ class MockPipelineModel(PipelineModelWithKVCache):  # type: ignore[type-arg]
             active_batch_size=actual_batch_size,
             eos_prob=self.eos_prob,
             kv_cache_inputs=kv_cache_inputs,
-            return_n_logits=return_n_logits,
+            logit_rows=return_n_logits,
         )

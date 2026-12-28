@@ -153,5 +153,5 @@ def precompiled_pipeline_mefs(
         producer = producer,
         producer_args = producer_args,
         testonly = testonly,
-        **kwargs
+        **kwargs,
     )

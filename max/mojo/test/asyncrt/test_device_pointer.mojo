@@ -424,8 +424,8 @@ def test_unsafe_origin_cast_retargets_origin() raises:
     var buf = ctx.enqueue_create_buffer[.float32](_LENGTH)
     var p = buf.device_ptr() + 4
     var q: DevicePointer[
-        DType.float32, MutUntrackedOrigin
-    ] = p.unsafe_origin_cast[MutUntrackedOrigin]()
+        DType.float32, MutUnsafeUntrackedOrigin
+    ] = p.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     assert_equal(q.offset(), 4)
     assert_true(q == p)
 

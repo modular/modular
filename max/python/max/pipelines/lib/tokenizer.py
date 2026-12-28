@@ -145,6 +145,23 @@ def open_image(image: bytes | Image.Image) -> Image.Image:
     return decoded
 
 
+def to_rgb(pil_image: Image.Image) -> Image.Image:
+    """Converts the image to RGB when it is not already."""
+    if pil_image.mode == "RGB":
+        # ``convert("RGB")`` on an RGB image copies every pixel to produce an
+        # identical image. On a 1920x1080 screenshot that copy is pure waste,
+        # and a vision request carries tens of them.
+        return pil_image
+    if pil_image.mode == "RGBA":
+        white_background = Image.new("RGB", pil_image.size, (255, 255, 255))
+        white_background.paste(
+            pil_image, mask=pil_image.split()[3]
+        )  # Use alpha channel as mask
+        return white_background
+    else:
+        return pil_image.convert("RGB")
+
+
 async def convert_token_to_id(
     tokenizer: PipelineTokenizer[Any, Any, Any],
     token: str,

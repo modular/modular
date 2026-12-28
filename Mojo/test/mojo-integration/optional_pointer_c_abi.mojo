@@ -18,7 +18,9 @@
 # RUN: mojo build --target-triple aarch64-unknown-linux-gnu --target-cpu=generic --emit=llvm -o - %s | FileCheck %s
 # RUN: mojo build --target-triple arm64-apple-macosx --target-cpu=apple-m1 --emit=llvm -o - %s | FileCheck %s
 
-comptime NullablePointer = Optional[MutPointer[NoneType, MutUntrackedOrigin]]
+comptime NullablePointer = Optional[
+    MutPointer[NoneType, MutUnsafeUntrackedOrigin]
+]
 
 
 # CHECK: declare i64 @echo_nullable_pointer(i64)

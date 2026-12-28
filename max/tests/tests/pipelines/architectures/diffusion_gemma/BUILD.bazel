@@ -1,0 +1,20 @@
+load("//bazel:api.bzl", "modular_py_test")
+
+package(default_visibility = [
+    "//:__pkg__",
+    "//max/tests:__subpackages__",
+    "//oss/modular/max/tests:__subpackages__",
+])
+
+modular_py_test(
+    name = "test_diffusion_gemma_untied_head",
+    srcs = ["test_diffusion_gemma_untied_head.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/architectures/diffusion_gemma",
+        "//max/python/max/pipelines/lib",
+    ],
+)

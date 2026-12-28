@@ -80,7 +80,7 @@ def use_gated_fn():
 
 # expected-note @below {{'CompoundStruct' declared here}}
 struct CompoundStruct[N: Int]
-    # expected-note @below {{constraint declared here evaluated to False, expected '(N < Int(10)) if (N > Int(0)) else (N > Int(0))': N must be in (0, 10)}}
+    # expected-note @below {{constraint declared here evaluated to False, expected '(N > Int(0)) and (N < Int(10))': N must be in (0, 10)}}
     where (N > 0 and N < 10, "N must be in (0, 10)"):
     pass
 

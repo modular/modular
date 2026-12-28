@@ -57,7 +57,7 @@ def cpu_reference_one_video[
             var acc = Scalar[dtype](0)
             for ti in range(t):
                 var row = in_offset + ti * (h * w) + spatial_flat
-                acc += x[row * D + d]
+                acc += x.unsafe_offset(row * D + d)[]
             acc = acc / Scalar[dtype](t)
             out_base.unsafe_store(pat_idx * D + d, acc)
 

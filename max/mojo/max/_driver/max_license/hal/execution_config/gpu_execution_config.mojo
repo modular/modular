@@ -22,21 +22,13 @@ from max.gpu.host import (
     LaunchAttribute,
     NearComputeGeneralPurposeScratchpadExecutionConfig,
 )
-from max.gpu.host import _DumpPath
-from max.gpu.host._dump import _dump_requested, _KernelDumps
 from max.gpu.host.nvidia import LaunchAttributeHolderExecutionConfig
 from max.gpu.host.nvidia.launch_config import (
     _CLUSTER_DIM_ATTRIBUTE_ERROR,
     _holds_cluster_dim_attribute,
 )
 from ..status import STATUS_INVALID_ARG, STATUS_UNSUPPORTED, HALError
-from . import (
-    AsmDumpableExecutionConfig,
-    ConstantMemoryMappingExecutionConfig,
-    LlvmDumpableExecutionConfig,
-    PtxasInfoExecutionConfig,
-    VendorIRDumpableExecutionConfig,
-)
+from . import ConstantMemoryMappingExecutionConfig
 
 
 # ===-----------------------------------------------------------------------===#
@@ -49,24 +41,18 @@ struct GPUExecutionConfiguration[
     has_cluster_dim: Bool = False,
     has_launch_attributes: Bool = False,
     has_constant_memory: Bool = False,
-    has_asm: Bool = False,
-    has_vendor_ir: Bool = False,
-    has_ptxas_info: Bool = False,
-    dumps: _KernelDumps = _KernelDumps(),
+    has_shared_memory: Bool = True,
 ](
-    AsmDumpableExecutionConfig where has_asm,
     BlockExecutionConfig,
     ClusterExecutionConfig where has_cluster_dim,
     ConstantMemoryMappingExecutionConfig where has_constant_memory,
     Copyable,
+    Defaultable,
     ExecutionConfig,
     GridBlockExecutionConfig,
     LaunchAttributeHolderExecutionConfig where has_launch_attributes,
-    LlvmDumpableExecutionConfig,
     Movable,
-    NearComputeGeneralPurposeScratchpadExecutionConfig,
-    PtxasInfoExecutionConfig where has_ptxas_info,
-    VendorIRDumpableExecutionConfig where has_vendor_ir,
+    NearComputeGeneralPurposeScratchpadExecutionConfig where has_shared_memory,
 ):
     """Describes the execution configuration of a GPU kernel launch.
 
@@ -84,21 +70,14 @@ struct GPUExecutionConfiguration[
         has_constant_memory: Whether the target supports constant memory
             mappings. If so, the configuration holds them and conforms to
             `ConstantMemoryMappingExecutionConfig`.
-        has_asm: Whether the target has an assembly form to dump.
-        has_vendor_ir: Whether the target has a vendor IR form to dump.
-        has_ptxas_info: Whether the target can print `ptxas -v` resource usage.
-        dumps: Where to dump each form of the kernel, and whether to print
-            `ptxas -v` output.
+        has_shared_memory: Whether the target supports dynamic shared memory.
+            If so, the configuration holds a size in bytes and conforms to
+            `NearComputeGeneralPurposeScratchpadExecutionConfig`. Unlike the
+            other flags, this one defaults to `True`.
     """
 
-    comptime asm_dump_path: _DumpPath = Self.dumps.asm
-    """Where to dump the kernel's assembly."""
-    comptime llvm_dump_path: _DumpPath = Self.dumps.llvm
-    """Where to dump the kernel's optimized LLVM IR."""
-    comptime vendor_ir_dump_path: _DumpPath = Self.dumps.vendor_ir
-    """Where to dump the kernel's vendor IR."""
-    comptime ptxas_info_verbose: Bool = Self.dumps.ptxas_info_verbose
-    """Whether to print `ptxas -v` resource usage."""
+    comptime _SharedMemory = Int if Self.has_shared_memory else NoneType
+    """The type of the shared memory size: `Int`, or `NoneType` without it."""
 
     # ===-------------------------------------------------------------------===#
     # Fields
@@ -107,7 +86,7 @@ struct GPUExecutionConfiguration[
     var grid_dim: Dim
     var block_dim: Dim
     var cluster_dim: Dim if Self.has_cluster_dim else NoneType
-    var shared_mem_bytes: Int
+    var shared_mem_bytes: Self._SharedMemory
     var attributes: (
         List[LaunchAttribute] if Self.has_launch_attributes else NoneType
     )
@@ -119,23 +98,22 @@ struct GPUExecutionConfiguration[
     # Life cycle methods
     # ===-------------------------------------------------------------------===#
 
+    # TODO(HWABS-611): Remove this constructor. `normalize_to()` builds the
+    # plugin's config type with it. Find a way to build that config without a
+    # default constructor.
+    @doc_hidden
+    def __init__(out self):
+        """Creates a configuration with a 1x1x1 grid and block."""
+        self = Self(grid_dim=Dim(1, 1, 1), block_dim=Dim(1, 1, 1))
+
     def __init__(
         out self,
         *,
         var grid_dim: Dim,
         var block_dim: Dim,
-        var shared_mem_bytes: Int = 0,
+        var shared_mem_bytes: Self._SharedMemory = Self._SharedMemory(),
     ):
         """The 'all members' constructor with reasonable defaults set."""
-        comptime assert (
-            Self.has_asm or not _dump_requested[Self.dumps.asm]()
-        ), "an assembly dump needs a configuration with `has_asm`"
-        comptime assert (
-            Self.has_vendor_ir or not _dump_requested[Self.dumps.vendor_ir]()
-        ), "a vendor IR dump needs a configuration with `has_vendor_ir`"
-        comptime assert (
-            Self.has_ptxas_info or not Self.dumps.ptxas_info_verbose
-        ), "`ptxas -v` output needs a configuration with `has_ptxas_info`"
         self.grid_dim = grid_dim
         self.block_dim = block_dim
         comptime if Self.has_cluster_dim:
@@ -167,7 +145,7 @@ struct GPUExecutionConfiguration[
         var block_dim: Dim,
         var shared_mem_bytes: Int = 0,
         var attributes: List[LaunchAttribute],
-    ) where Self.has_launch_attributes:
+    ) where Self.has_launch_attributes and Self.has_shared_memory:
         """Creates a configuration with launch attributes.
 
         Args:
@@ -202,7 +180,7 @@ struct GPUExecutionConfiguration[
         var block_dim: Dim,
         var cluster_dim: Dim,
         var shared_mem_bytes: Int = 0,
-    ) where Self.has_cluster_dim:
+    ) where Self.has_cluster_dim and Self.has_shared_memory:
         """The 'all members' constructor with a cluster dimension."""
         self = Self(
             grid_dim=grid_dim,
@@ -219,7 +197,11 @@ struct GPUExecutionConfiguration[
         var cluster_dim: Dim,
         var shared_mem_bytes: Int = 0,
         var attributes: List[LaunchAttribute],
-    ) where Self.has_cluster_dim and Self.has_launch_attributes:
+    ) where (
+        Self.has_cluster_dim
+        and Self.has_launch_attributes
+        and Self.has_shared_memory
+    ):
         """Creates a cluster configuration with launch attributes.
 
         Args:
@@ -241,6 +223,98 @@ struct GPUExecutionConfiguration[
         self.cluster_dim = cluster_dim
 
     # ===-------------------------------------------------------------------===#
+    # Normalization
+    # ===-------------------------------------------------------------------===#
+
+    def normalize_to[
+        U: Defaultable & Deinitable & Movable
+    ](self) raises HALError -> U:
+        """Makes a `U` with the grid, block and shared memory sizes, and the
+        cluster dimension, launch attributes and constant memory mappings this
+        type holds.
+
+        `U` must have a grid and block, and a field for each of the cluster
+        dimension, launch attributes and constant memory mappings that this
+        type declares. It can lack shared memory if this configuration asks for
+        none.
+
+        Parameters:
+            U: The type of the destination configuration.
+
+        Returns:
+            The destination configuration, filled in.
+
+        Raises:
+            If `U` refuses a value, such as a shared memory size it cannot hold.
+        """
+        comptime assert conforms_to(
+            U, GridBlockExecutionConfig
+        ), "the destination of `normalize_to` must take a grid and block"
+        var canonical = U()
+        canonical.set_grid_dim(self.get_grid_dim())
+        canonical.set_block_dim(self.get_block_dim())
+
+        # TODO(HWABS-611): Fail to compile when `canonical` statically can't
+        #   hold a field, even if the runtime value of the source field is at
+        #   its default value, and drop the runtime checks below. Fields that
+        #   are not statically supported should always statically be rejected.
+        comptime if Self.has_shared_memory:
+            comptime if conforms_to(
+                U, NearComputeGeneralPurposeScratchpadExecutionConfig
+            ):
+                canonical.set_near_compute_scratchpad_usage(
+                    self.shared_mem_bytes
+                )
+            else:
+                if self.shared_mem_bytes != 0:
+                    raise HALError(
+                        STATUS_UNSUPPORTED,
+                        message=(
+                            "this target doesn't take dynamic shared memory"
+                        ),
+                    )
+
+        comptime if Self.has_cluster_dim:
+            comptime assert conforms_to(U, ClusterExecutionConfig), (
+                "the destination launch configuration does not support cluster"
+                " dimensions"
+            )
+            canonical.set_cluster_dim(self.get_cluster_dim())
+
+        comptime if Self.has_launch_attributes:
+            comptime assert conforms_to(
+                U, LaunchAttributeHolderExecutionConfig
+            ), (
+                "the destination launch configuration does not support launch"
+                " attributes"
+            )
+            # When one config converts to another, the cluster dimension goes
+            # through `ClusterExecutionConfig`, with `get_cluster_dim()` and
+            # `set_cluster_dim()`. It never goes as a launch attribute. A
+            # cluster attribute in this list would skip that conversion, and
+            # `Queue.execute_grid_block()` would add a second one for the
+            # cluster field.
+            if _holds_cluster_dim_attribute(self.get_launch_attributes()):
+                raise HALError(
+                    STATUS_INVALID_ARG,
+                    message=String(_CLUSTER_DIM_ATTRIBUTE_ERROR),
+                )
+            canonical.set_launch_attributes(List(self.get_launch_attributes()))
+
+        comptime if Self.has_constant_memory:
+            comptime assert conforms_to(
+                U, ConstantMemoryMappingExecutionConfig
+            ), (
+                "the destination launch configuration does not support constant"
+                " memory"
+            )
+            canonical.set_constant_memory_mappings(
+                List(self.get_constant_memory_mappings())
+            )
+
+        return canonical^
+
+    # ===-------------------------------------------------------------------===#
     # Methods
     # ===-------------------------------------------------------------------===#
 
@@ -252,12 +326,16 @@ struct GPUExecutionConfiguration[
         """
         return self.grid_dim
 
-    def set_grid_dim(mut self, var grid_dim: Dim):
+    def set_grid_dim(mut self, var grid_dim: Dim) raises HALError:
         """Sets the grid dimensions for the kernel launch.
 
         Args:
             grid_dim: The grid dimensions as a `Dim` value.
+
+        Raises:
+            If a dimension is outside `[1, Int32.max]`.
         """
+        _check_launch_dims(grid_dim, "grid_dim")
         self.grid_dim = grid_dim
 
     def get_block_dim(self) -> Dim:
@@ -268,15 +346,21 @@ struct GPUExecutionConfiguration[
         """
         return self.block_dim
 
-    def set_block_dim(mut self, var block_dim: Dim):
+    def set_block_dim(mut self, var block_dim: Dim) raises HALError:
         """Sets the block dimensions for the kernel launch.
 
         Args:
             block_dim: The block dimensions as a `Dim` value.
+
+        Raises:
+            If a dimension is outside `[1, Int32.max]`.
         """
+        _check_launch_dims(block_dim, "block_dim")
         self.block_dim = block_dim
 
-    def get_near_compute_scratchpad_usage(self) -> Int:
+    def get_near_compute_scratchpad_usage(
+        self,
+    ) -> Int where Self.has_shared_memory:
         """Gets the near-compute scratchpad usage configuration.
 
         Returns:
@@ -284,12 +368,18 @@ struct GPUExecutionConfiguration[
         """
         return self.shared_mem_bytes
 
-    def set_near_compute_scratchpad_usage(mut self, var usage: Int):
+    def set_near_compute_scratchpad_usage(
+        mut self, var usage: Int
+    ) raises HALError where Self.has_shared_memory:
         """Sets the near-compute scratchpad usage configuration.
 
         Args:
             usage: The amount of scratchpad to use in bytes.
+
+        Raises:
+            If `usage` is outside `[0, UInt32.max]`.
         """
+        _check_scratchpad_usage(usage)
         self.shared_mem_bytes = usage
 
     # ===-------------------------------------------------------------------===#
@@ -306,7 +396,7 @@ struct GPUExecutionConfiguration[
 
     def set_cluster_dim(
         mut self, var cluster_dim: Dim
-    ) where Self.has_cluster_dim:
+    ) raises HALError where Self.has_cluster_dim:
         """Sets the cluster dimensions for the kernel launch.
 
         Args:
@@ -328,7 +418,7 @@ struct GPUExecutionConfiguration[
 
     def set_launch_attributes(
         mut self, var attributes: List[LaunchAttribute]
-    ) where Self.has_launch_attributes:
+    ) raises HALError where Self.has_launch_attributes:
         """Sets launch attributes used for kernel launch.
 
         Args:
@@ -367,131 +457,36 @@ struct GPUExecutionConfiguration[
 # ===-----------------------------------------------------------------------===#
 
 
-def _to_gpu_execution_config[
-    ExecutionConfigType: GridBlockExecutionConfig,
-    attributes_origin: ImmOrigin,
-    //,
-    *,
-    has_cluster_dim: Bool = False,
-    has_launch_attributes: Bool = False,
-    has_constant_memory: Bool = False,
-    has_asm: Bool = False,
-    has_vendor_ir: Bool = False,
-    has_ptxas_info: Bool = False,
-](
-    execution_config: ExecutionConfigType,
-    attributes: Optional[
-        ImmSpan[LaunchAttribute, attributes_origin]
-    ] = Optional[ImmSpan[LaunchAttribute, ImmUntrackedOrigin]](),
-) raises HALError -> GPUExecutionConfiguration[
-    has_cluster_dim=has_cluster_dim,
-    has_launch_attributes=has_launch_attributes,
-    has_constant_memory=has_constant_memory,
-    has_asm=has_asm,
-    has_vendor_ir=has_vendor_ir,
-    has_ptxas_info=has_ptxas_info,
-]:
-    """Converts a generic execution config to a concrete GPU config.
+def _check_launch_dims(dim: Dim, name: StaticString) raises HALError:
+    # Drivers take launch dims as 32-bit values, so a larger one would be
+    # truncated.
+    _check_launch_dim(dim.x(), name, "x")
+    _check_launch_dim(dim.y(), name, "y")
+    _check_launch_dim(dim.z(), name, "z")
 
-    The result holds all the launch attributes of the launch: the caller's,
-    followed by those the config carries.
 
-    Args:
-        execution_config: The config to convert.
-        attributes: The caller's launch attributes, which come first.
-
-    Returns:
-        A config with the dimensions and scratchpad usage of
-        `execution_config`, and the caller's attributes followed by its own.
-
-    Raises:
-        If the config holds a cluster dimension launch attribute, or the
-        launch has attributes and the result can't hold them.
-    """
-    var grid_dim = execution_config.get_grid_dim()
-    var block_dim = execution_config.get_block_dim()
-
-    debug_assert(
-        grid_dim.x() > 0 and grid_dim.y() > 0 and grid_dim.z() > 0,
-        "grid dimensions must be positive",
-    )
-    debug_assert(
-        block_dim.x() > 0 and block_dim.y() > 0 and block_dim.z() > 0,
-        "block dimensions must be positive",
-    )
-    debug_assert(
-        grid_dim.x() <= 0xFFFFFFFF
-        and grid_dim.y() <= 0xFFFFFFFF
-        and grid_dim.z() <= 0xFFFFFFFF,
-        "grid dimensions must fit in 32 bits",
-    )
-    debug_assert(
-        block_dim.x() <= 0xFFFFFFFF
-        and block_dim.y() <= 0xFFFFFFFF
-        and block_dim.z() <= 0xFFFFFFFF,
-        "block dimensions must fit in 32 bits",
-    )
-
-    var near_compute_scratchpad_usage: Int = 0
-    comptime if conforms_to(
-        ExecutionConfigType,
-        NearComputeGeneralPurposeScratchpadExecutionConfig,
-    ):
-        near_compute_scratchpad_usage = (
-            execution_config.get_near_compute_scratchpad_usage()
+def _check_scratchpad_usage(usage: Int) raises HALError:
+    # Drivers take the scratchpad usage as a 32-bit value too.
+    if usage < 0 or usage > Int(UInt32.max):
+        raise HALError(
+            STATUS_INVALID_ARG,
+            message=String(
+                (
+                    "near-compute scratchpad usage must be in [0, UInt32.max],"
+                    " but it is "
+                ),
+                usage,
+            ),
         )
 
-    debug_assert(
-        near_compute_scratchpad_usage <= 0xFFFFFFFF,
-        "near compute scratchpad usage must fit in 32 bits",
-    )
 
-    # Attributes the config carries are appended to the caller's. A
-    # 1x1x1 cluster, the vendor configurations' default, emits no
-    # attribute so that targets without cluster launch accept it.
-    var config_attributes = List[LaunchAttribute]()
-    comptime if conforms_to(
-        ExecutionConfigType, LaunchAttributeHolderExecutionConfig
-    ):
-        if _holds_cluster_dim_attribute(
-            execution_config.get_launch_attributes()
-        ):
-            raise HALError(
-                STATUS_INVALID_ARG,
-                message=String(_CLUSTER_DIM_ATTRIBUTE_ERROR),
-            )
-        config_attributes.extend(execution_config.get_launch_attributes())
-    comptime if conforms_to(ExecutionConfigType, ClusterExecutionConfig):
-        var cluster_dim = execution_config.get_cluster_dim()
-        if cluster_dim.x() != 1 or cluster_dim.y() != 1 or cluster_dim.z() != 1:
-            config_attributes.append(
-                LaunchAttribute.from_cluster_dim(cluster_dim)
-            )
-
-    var all_attributes = List[LaunchAttribute]()
-    if case .some(caller_attributes) = attributes:
-        all_attributes.extend(caller_attributes)
-    all_attributes.extend(config_attributes^)
-
-    comptime if not has_launch_attributes:
-        if all_attributes:
-            raise HALError(
-                STATUS_UNSUPPORTED,
-                message="this target doesn't take launch attributes",
-            )
-
-    var result = GPUExecutionConfiguration[
-        has_cluster_dim=has_cluster_dim,
-        has_launch_attributes=has_launch_attributes,
-        has_constant_memory=has_constant_memory,
-        has_asm=has_asm,
-        has_vendor_ir=has_vendor_ir,
-        has_ptxas_info=has_ptxas_info,
-    ](
-        grid_dim=grid_dim,
-        block_dim=block_dim,
-        shared_mem_bytes=near_compute_scratchpad_usage,
-    )
-    comptime if has_launch_attributes:
-        result.attributes = all_attributes^
-    return result^
+def _check_launch_dim(
+    value: Int, name: StaticString, axis: StaticString
+) raises HALError:
+    if value <= 0 or value > Int(Int32.max):
+        raise HALError(
+            STATUS_INVALID_ARG,
+            message=String(
+                name, ".", axis, " must be in [1, Int32.max], but it is ", value
+            ),
+        )

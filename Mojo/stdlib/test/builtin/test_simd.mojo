@@ -61,6 +61,32 @@ def test_cast() raises:
         SIMD[.bool, 4](False, True, False, True),
     )
 
+    # A cast to bool compares with zero, so 2 and 256 cast to True. The
+    # black_box calls keep the casts from folding at compile time.
+    assert_equal(
+        black_box(SIMD[.int32, 4](0, 2, 256, -1)).cast[.bool](),
+        SIMD[.bool, 4](False, True, True, True),
+    )
+    assert_equal(
+        black_box(SIMD[.uint8, 4](0, 2, 128, 255)).cast[.bool](),
+        SIMD[.bool, 4](False, True, True, True),
+    )
+    var n = nan[DType.float32]()
+    assert_equal(
+        black_box(SIMD[.float32, 4](-0.0, 0.5, n, -12)).cast[.bool](),
+        SIMD[.bool, 4](False, True, True, True),
+    )
+    assert_equal(
+        black_box(SIMD[.bool, 4](False, True, False, True)).cast[.float32](),
+        SIMD[.float32, 4](0, 1, 0, 1),
+    )
+    assert_equal(
+        black_box(SIMD[.bool, 4](False, True, False, True)).cast[.int8](),
+        SIMD[.int8, 4](0, 1, 0, 1),
+    )
+    comptime folded = SIMD[.int32, 4](0, 2, 256, -1).cast[.bool]()
+    assert_equal(folded, SIMD[.bool, 4](False, True, True, True))
+
     var b: UInt16 = 128
     assert_equal(Int(b.cast[.uint8]()), 128)
     assert_equal(Int(b.cast[.uint16]()), 128)
@@ -527,7 +553,7 @@ def test_truthy() raises:
         assert_false(Scalar[dtype](0))
         assert_true(Scalar[dtype](1))
 
-    comptime for i in range(dtypes.__len__()):
+    comptime for i in range(len(dtypes)):
         comptime dtype = dtypes[i]
         test_dtype[dtype]()
 
@@ -536,34 +562,34 @@ def test_truthy() raises:
 
 def test_len() raises:
     var i1 = Int32(0)
-    assert_equal(i1.__len__(), 1)
+    assert_equal(len(i1), 1)
 
     comptime I32 = SIMD[.int32, 4]
     var i2 = I32(-1)
-    assert_equal(4, i2.__len__())
+    assert_equal(4, len(i2))
     var i3 = I32(-1, 0, 1, 3)
-    assert_equal(4, i3.__len__())
+    assert_equal(4, len(i3))
 
     var i4 = Int8(1)
-    assert_equal(1, i4.__len__())
+    assert_equal(1, len(i4))
 
     comptime UI64 = SIMD[.uint64, 16]
     var i5 = UI64(10)
-    assert_equal(16, i5.__len__())
+    assert_equal(16, len(i5))
     var i6 = UI64(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
-    assert_equal(16, i6.__len__())
+    assert_equal(16, len(i6))
 
     comptime BF16 = SIMD[.bfloat16, 2]
     var f1 = BF16(0.0)
-    assert_equal(2, f1.__len__())
+    assert_equal(2, len(f1))
     var f2 = BF16(0.1, 0.2)
-    assert_equal(2, f2.__len__())
+    assert_equal(2, len(f2))
 
     comptime F = SIMD[.float64, 8]
     var f3 = F(1.0)
-    assert_equal(8, f3.__len__())
+    assert_equal(8, len(f3))
     var f4 = F(0, -1.0, 1.0, -1.111, 1.111, -2.2222, 2.2222, 3.1415)
-    assert_equal(8, f4.__len__())
+    assert_equal(8, len(f4))
 
 
 def test_add() raises:
@@ -1683,6 +1709,53 @@ def test_reduce() raises:
             assert_equal(x8b.reduce_or[8](), x8b)
             assert_equal(SIMD[.bool, 2](False, False).reduce_or(), False)
 
+            # reduce_min
+            x8b = SIMD[.bool, 8](
+                False, False, True, True, False, True, False, True
+            )
+            x4b = SIMD[.bool, 4](False, False, False, True)
+            x2b = SIMD[.bool, 2](False, False)
+            x1b = Scalar[.bool](False)
+            assert_equal(x8b.reduce_min(), x1b)
+            assert_equal(x4b.reduce_min(), x1b)
+            assert_equal(x2b.reduce_min(), x1b)
+            assert_equal(x1b.reduce_min(), x1b)
+            assert_equal(x8b.reduce_min[2](), x2b)
+            assert_equal(x4b.reduce_min[2](), x2b)
+            assert_equal(x2b.reduce_min[2](), x2b)
+            assert_equal(x8b.reduce_min[4](), x4b)
+            assert_equal(x4b.reduce_min[4](), x4b)
+            assert_equal(x8b.reduce_min[8](), x8b)
+            assert_equal(SIMD[.bool, 2](True, True).reduce_min(), True)
+
+            # reduce_max
+            x8b = SIMD[.bool, 8](
+                False, False, True, True, False, True, False, True
+            )
+            x4b = SIMD[.bool, 4](False, True, True, True)
+            x2b = SIMD[.bool, 2](True, True)
+            x1b = Scalar[.bool](True)
+            assert_equal(x8b.reduce_max(), x1b)
+            assert_equal(x4b.reduce_max(), x1b)
+            assert_equal(x2b.reduce_max(), x1b)
+            assert_equal(x1b.reduce_max(), x1b)
+            assert_equal(x8b.reduce_max[2](), x2b)
+            assert_equal(x4b.reduce_max[2](), x2b)
+            assert_equal(x2b.reduce_max[2](), x2b)
+            assert_equal(x8b.reduce_max[4](), x4b)
+            assert_equal(x4b.reduce_max[4](), x4b)
+            assert_equal(x8b.reduce_max[8](), x8b)
+            assert_equal(SIMD[.bool, 2](False, False).reduce_max(), False)
+
+            comptime comptime_min = SIMD[.bool, 4](
+                True, False, True, True
+            ).reduce_min()
+            comptime comptime_max = SIMD[.bool, 4](
+                False, True, False, False
+            ).reduce_max()
+            assert_equal(comptime_min, False)
+            assert_equal(comptime_max, True)
+
         comptime if dtype.is_integral():
             # reduce_and
             x8 = X8(0, 1, 2, 3, 4, 5, 6, 7)
@@ -2286,7 +2359,7 @@ def test_comparison() raises:
             assert_true(mixed_ge[2])
             assert_true(mixed_ge[3])
 
-    comptime for i in range(dtypes.__len__()):
+    comptime for i in range(len(dtypes)):
         comptime dtype = dtypes[i]
         test_dtype[dtype]()
 
@@ -2398,6 +2471,20 @@ def test_from_bytes_as_bytes() raises:
     assert_equal(reconstructed_be, int32_vals)
 
 
+@fieldwise_init
+struct _OffsetBytes:
+    var pad: Byte
+    var bytes: Array[Byte, size_of[SIMD[DType.uint8, 16]]()]
+
+
+def test_from_bytes_unaligned() raises:
+    # `bytes` is at offset 1, so it is not aligned for a 16-byte vector.
+    comptime V = SIMD[DType.uint8, 16]
+    var expected = V(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+    var s = _OffsetBytes(0, expected.as_bytes())
+    assert_equal(V.from_bytes(s.bytes), expected)
+
+
 def test_vector_from_bytes_as_bytes() raises:
     # Test various SIMD vector types with comprehensive byte conversions
     var v8_u8 = SIMD[.uint8, 8](1, 2, 3, 4, 5, 6, 7, 8)
@@ -2440,6 +2527,98 @@ def test_vector_from_bytes_as_bytes() raises:
         True, True, False, True, False, True, True, True
     )
     assert_equal(v8_bool, SIMD[.bool, 8].from_bytes(v8_bool.as_bytes()))
+
+    var v16_bool = SIMD[.bool, 16](
+        True,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        True,
+        True,
+        False,
+        False,
+        False,
+        False,
+        True,
+    )
+    var v16_bytes = v16_bool.as_bytes()
+    assert_equal(SIMD[.bool, 16].from_bytes(v16_bytes), v16_bool)
+
+    # A bool element has no byte order, so `endian` does not change the bytes.
+    var v16_big = v16_bool.as_bytes[endian=.big]()
+    var v16_little = v16_bool.as_bytes[endian=.little]()
+    for i in range(len(v16_bytes)):
+        assert_equal(v16_big[i], v16_bytes[i])
+        assert_equal(v16_little[i], v16_bytes[i])
+    assert_equal(SIMD[.bool, 16].from_bytes[endian=.big](v16_big), v16_bool)
+    assert_equal(
+        SIMD[.bool, 16].from_bytes[endian=.little](v16_little), v16_bool
+    )
+    assert_equal(
+        SIMD[.bool, 4].from_bytes[endian=.big](
+            SIMD[.bool, 4](True, False, False, True).as_bytes[endian=.big]()
+        ),
+        SIMD[.bool, 4](True, False, False, True),
+    )
+
+    # The expected values put element 0 in the lowest bit, which is the layout
+    # on a little-endian target. Mojo supports no big-endian target, so the
+    # test has no big-endian values to check.
+    comptime if Endian.native() == .little:
+        assert_equal(v8_bool.as_bytes()[0], 0b1110_1011)
+        assert_equal(v16_bytes[0], 0b0000_0001)
+        assert_equal(v16_bytes[1], 0b1000_0110)
+
+        # as_bytes clears the padding bits of a vector smaller than a byte.
+        var v4_bool = SIMD[.bool, 4](True, False, False, True)
+        assert_equal(v4_bool.as_bytes()[0], 0b0000_1001)
+        assert_equal(v4_bool.as_bytes[endian=.big]()[0], 0b0000_1001)
+        assert_equal(SIMD[.bool, 2](False, True).as_bytes()[0], 0b0000_0010)
+        assert_equal(Scalar[.bool](True).as_bytes()[0], 0b0000_0001)
+        comptime v4_comptime_byte = SIMD[.bool, 4](
+            True, False, False, True
+        ).as_bytes()[0]
+        assert_equal(v4_comptime_byte, 0b0000_1001)
+
+        # from_bytes ignores the padding bits of a vector smaller than a byte.
+        var padded = v8_bool.as_bytes()
+        padded[0] = 0b1111_0101
+        assert_equal(
+            SIMD[.bool, 4].from_bytes(padded),
+            SIMD[.bool, 4](True, False, True, False),
+        )
+        padded[0] = 0b1111_1110
+        assert_equal(Scalar[.bool].from_bytes(padded), False)
+
+
+def _list_of_bool_vectors_matches() -> Bool:
+    comptime Mask = SIMD[.bool, 4]
+    var expected = [
+        Mask(False, True, True, True),
+        Mask(False, False, True, True),
+        Mask(True, False, True, False),
+    ]
+    var masks = List[Mask]()
+    for mask in expected:
+        masks.append(mask)
+    for i in range(len(expected)):
+        if masks[i] != expected[i]:
+            return False
+    for i, mask in enumerate(masks):
+        if mask != expected[i]:
+            return False
+    return True
+
+
+def test_list_of_bool_vectors() raises:
+    assert_true(_list_of_bool_vectors_matches())
+    comptime matches = _list_of_bool_vectors_matches()
+    assert_true(matches)
 
 
 def test_to_endian() raises:

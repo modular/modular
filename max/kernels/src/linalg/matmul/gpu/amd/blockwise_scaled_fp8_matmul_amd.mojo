@@ -856,6 +856,9 @@ def blockwise_scaled_fp8_matmul_amd[
         return
 
     # === Decode-regime split-K (small M) ===
+    # A closed-source fused decode GEMM mirrors this split-K rule (and BM/BN/BK)
+    # so it sums the K bands in the same order and stays byte-identical to this
+    # kernel; a retune here must change it too.
     # At small M the problem is launch-starved, not bandwidth-bound: the
     # plain geometry runs `ceildiv(N, BN) * ceildiv(M, BM)` CTAs on ~256 CUs,
     # far short of filling them. Two comptime split factors cover the M

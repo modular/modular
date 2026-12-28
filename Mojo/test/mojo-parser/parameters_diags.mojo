@@ -617,9 +617,9 @@ struct TestAutoParamsAndSugar[f1: HasSize](Movable where False):
         # expected-error @+1 {{invalid call to 'takes4': value passed to 'x' cannot be converted from 'HasSize[Int(42)]' to 'HasSize[Int(4)]'}}
         takes4(HasSize[StructWithAlias.size_lit]())
 
-def test_differ_origins(a: Optional[Pointer[Int, UntrackedOrigin[mut=True]]]):
+def test_differ_origins(a: Optional[Pointer[Int, UnsafeUntrackedOrigin[mut=True]]]):
     # expected-error @below {{cannot implicitly convert}}
-    # expected-note @below {{.T.origin of the first value is 'MutUntrackedOrigin' but the second value is 'MutAnyOrigin'}}
+    # expected-note @below {{.T.origin of the first value is 'MutUnsafeUntrackedOrigin' but the second value is 'MutAnyOrigin'}}
     # expected-note @below {{'MutAnyOrigin' is aka 'MutUnsafeAnyOrigin'}}
     var b : Optional[Pointer[Int, MutAnyOrigin]] = a
 

@@ -30,6 +30,7 @@ from max.benchmark.benchmark_shared.metrics import (
     PixelGenAggregates,
     RatePercentileMetrics,
     RequestRecord,
+    RunTokenRates,
     SpecDecodeStats,
     StandardPercentileMetrics,
     TextGenAggregates,
@@ -44,10 +45,7 @@ from max.benchmark.benchmark_shared.request import (
     compute_chunk_tpots,
     measured_window_duration,
 )
-from max.benchmark.benchmark_shared.steady_state import (
-    detect_steady_state,
-    reject_metric_outliers,
-)
+from max.benchmark.benchmark_shared.steady_state import detect_steady_state
 from max.profiler.cpu import CPUMetrics
 from transformers import PreTrainedTokenizerBase
 
@@ -320,7 +318,6 @@ def calculate_metrics(
     metrics_by_endpoint: Mapping[str, ParsedMetrics] | None = None,
     *,
     gpu_device_groups: Mapping[str, str] | None = None,
-    reject_outliers: bool = False,
     record_request_text: bool = False,
     all_outputs: Sequence[RequestFuncOutput] | None = None,
     goodput_targets: GoodputTargets | None = None,
@@ -614,12 +611,9 @@ def calculate_metrics(
         else None
     )
 
-    # Interactivity, from the unrejected per-request series: the published
-    # figures apply no outlier rejection, so they must not inherit the
-    # steady-state path's. ``tpots`` here is still the raw series; the
-    # rejection block below rebinds it for ``tpot_ms``. Like the other
-    # per-request metrics these cover the measured (skip-trimmed) requests,
-    # while the per-GPU throughput below spans all successful requests.
+    # Interactivity covers the measured (skip-trimmed) requests, like the
+    # other per-request metrics, while the per-GPU throughput below spans
+    # all successful requests.
     interactivity = interactivity_from_per_request_durations(content_itls)
     full_response_interactivity = interactivity_from_per_request_durations(
         tpots
@@ -662,23 +656,6 @@ def calculate_metrics(
         else None
     )
 
-    # Per-request outlier rejection via Iglewicz-Hoaglin modified z-score.
-    # Applied independently to each latency series so one noisy metric
-    # doesn't mask a clean one. Only active when the caller opts in
-    # (steady-state window path); the default head/tail trim path leaves
-    # all series unchanged.
-    if reject_outliers:
-        ttft_keep = reject_metric_outliers(ttfts)
-        tpot_keep = reject_metric_outliers(tpots)
-        itl_keep = reject_metric_outliers(itls)
-        latency_keep = reject_metric_outliers(latencies)
-        ttfts = [v for v, k in zip(ttfts, ttft_keep, strict=False) if k]
-        tpots = [v for v, k in zip(tpots, tpot_keep, strict=False) if k]
-        itls = [v for v, k in zip(itls, itl_keep, strict=False) if k]
-        latencies = [
-            v for v, k in zip(latencies, latency_keep, strict=False) if k
-        ]
-
     text_data = TextGenAggregates(
         duration=measured_duration,
         completed=measured_count,
@@ -686,8 +663,7 @@ def calculate_metrics(
         request_throughput=measured_count / measured_duration,
         excluded_successful=total_successful - measured_count,
         # Over the same requests and window as ``request_throughput``, so
-        # the two rates compare directly. Taken before outlier rejection,
-        # which drops samples from the latency series, not requests.
+        # the two rates compare directly.
         goodput_ttft_ms=goodput_targets.ttft_ms if goodput_targets else None,
         goodput_tpot_ms=goodput_targets.tpot_ms if goodput_targets else None,
         goodput_e2el_ms=goodput_targets.e2el_ms if goodput_targets else None,
@@ -1020,6 +996,51 @@ def run_cache_hit_rate(
     return cached / prompt if prompt else None
 
 
+def run_token_rates(
+    outputs: Sequence[BaseRequestFuncOutput], duration_s: float
+) -> RunTokenRates | None:
+    """Uncached input and output tokens per minute over a whole run.
+
+    Covers the completed requests ``run_cache_hit_rate`` does, so the rates
+    describe the load the server carried over ``duration_s``. Unlike the hit
+    rate, it needs every completed request's counts, including one that
+    reports no prompt tokens.
+
+    Args:
+        outputs: The run's request outputs.
+        duration_s: The run's wall-clock duration.
+
+    Returns:
+        The rates, or None when no request completed, a completed request's
+        usage lacked a prompt, cached or completion count, or a request
+        reported more cached than prompt tokens. Such a request would make
+        the rates read wrong rather than unknown.
+    """
+    if duration_s <= 0:
+        return None
+    uncached = output = completed = 0
+    for o in outputs:
+        if not isinstance(o, RequestFuncOutput) or not o.success:
+            continue
+        stats = o.server_token_stats
+        if (
+            not stats.cached_tokens_reported
+            or stats.prompt_tokens is None
+            or stats.completion_tokens is None
+            or stats.cached_tokens > stats.prompt_tokens
+        ):
+            return None
+        uncached += stats.prompt_tokens - stats.cached_tokens
+        output += stats.completion_tokens
+        completed += 1
+    if not completed:
+        return None
+    per_minute = 60.0 / duration_s
+    return RunTokenRates(
+        uncached_input=uncached * per_minute, output=output * per_minute
+    )
+
+
 def build_text_generation_result(
     *,
     outputs: Sequence[BaseRequestFuncOutput],
@@ -1052,23 +1073,20 @@ def build_text_generation_result(
       succeeded keeps them, so it still reports and fails on its failures.
     - Run MAD-based steady-state detection (``detect_steady_state``),
       unless ``steady_state_filtering`` is ``False``.
-    - If detection succeeds: compute metrics over the detected steady-state
-      window with ``skip_first=0``, ``skip_last=0``, and per-request
-      outlier rejection via the Iglewicz-Hoaglin modified z-score
-      (``reject_outliers=True``). Duration is the wall-clock span of the
-      window (first submit to last complete of the window requests).
+    - If detection succeeds: compute metrics over every request in the
+      detected steady-state window, with ``skip_first=0`` and
+      ``skip_last=0``. Duration is the wall-clock span of the window (first
+      submit to last complete of the window requests).
     - If detection is disabled, skipped (concurrency==1) or fails: fall back
-      to the full-run path with the caller-supplied head/tail trim and no
-      outlier rejection. This guarantees identical behavior to the previous
-      implementation for non-steady-state runs. When disabled,
-      ``steady_state_mode`` is ``"disabled"`` and the other detection
-      diagnostics are ``None``.
+      to the full-run path with the caller-supplied head/tail trim. When
+      disabled, ``steady_state_mode`` is ``"disabled"`` and the other
+      detection diagnostics are ``None``.
 
     Lightweight detection diagnostics (``steady_state_detected``,
-    ``steady_state_window_count``, ``steady_state_mode``,
-    ``steady_state_warning``, ``num_outliers_rejected``) are attached to
-    the returned ``BenchmarkResult`` for observability without duplicating
-    the full metric set. So are the client's socket-read statistics
+    ``steady_state_window_count``, ``steady_state_mode`` and
+    ``steady_state_warning``) are attached to the returned
+    ``BenchmarkResult`` for observability without duplicating the full
+    metric set. So are the client's socket-read statistics
     (``stream_reads``, ``stream_reads_bunched``, ``events_per_read_*``,
     ``itl_unresolved``), which say whether the ITLs came from one event per
     read or from reads the client fell behind on, and how many text events a
@@ -1152,8 +1170,6 @@ def build_text_generation_result(
     else:
         mode = None
 
-    num_outliers_rejected: int | None = 0 if steady is not None else None
-
     if steady is not None and steady.detected:
         # Build the steady-state sub-list and compute its wall-clock span.
         # The window's indices are positions in the list the detector saw.
@@ -1194,8 +1210,8 @@ def build_text_generation_result(
             else ""
         )
         logger.info(
-            "Post-run steady-state analysis (informational, reported as"
-            f" ss_* metrics): window of {steady.steady_state_count} valid"
+            "Steady-state filtering: reporting a window of"
+            f" {steady.steady_state_count} valid"
             f" requests (dispatch range [{steady.start_index},"
             f" {steady.end_index}){span_note};"
             f" {steady.total_requests} total valid in the run)"
@@ -1216,23 +1232,10 @@ def build_text_generation_result(
             metrics_by_endpoint=metrics_by_endpoint,
             gpu_device_groups=gpu_device_groups,
             kv_block_size=kv_block_size,
-            reject_outliers=True,
             record_request_text=record_request_text,
             all_outputs=outputs,
             goodput_targets=goodput_targets,
             num_gpus=num_gpus,
-        )
-
-        # Diagnostic: number of per-request TTFT outliers rejected in the
-        # steady-state window. TTFT is the headline steady-state metric and
-        # is one value per request, so this count is bounded by the request
-        # count and directly interpretable (a step-level count over per-chunk
-        # ITL/TPOT series would be far larger than the request count and
-        # misleading as a headline diagnostic).
-        _active = [o for o in ss_outputs if o.success and not o.cancelled]
-        _ss_ttfts = [o.ttft for o in _active if o.ttft is not None]
-        num_outliers_rejected = sum(
-            1 for keep in reject_metric_outliers(_ss_ttfts) if not keep
         )
 
     else:
@@ -1270,7 +1273,6 @@ def build_text_generation_result(
             metrics_by_endpoint=metrics_by_endpoint,
             gpu_device_groups=gpu_device_groups,
             kv_block_size=kv_block_size,
-            reject_outliers=False,
             record_request_text=record_request_text,
             all_outputs=outputs,
             goodput_targets=goodput_targets,
@@ -1302,7 +1304,6 @@ def build_text_generation_result(
         ),
         steady_state_mode=mode,
         steady_state_warning=steady.warning if steady else None,
-        num_outliers_rejected=num_outliers_rejected,
         stream_reads=stream_reads,
         stream_reads_bunched=stream_reads_bunched,
         events_per_read_max=events_per_read_max,

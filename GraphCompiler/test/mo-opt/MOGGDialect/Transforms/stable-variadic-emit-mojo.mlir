@@ -10,13 +10,12 @@
 // wraps its slot address in a `_MoggStableTensorArg`, and the `tensor_tuple`
 // pack gathers those into the kernel's `TensorTuple`.
 
-// A slot-backed `mogg.tensor.create` builds the same `ManagedTensorSlice` as
-// any other, over the slot address, and the wrapper takes that pointer back off
-// the slice.
+// A slot-backed `mogg.tensor.create` builds the same tensor as any other, over
+// the slot address, and the wrapper takes that pointer back off the tensor.
 // CHECK-LABEL: def consume_build_graph(
-// CHECK-SAME: [[P0:[a-z_0-9]+]]: std.memory.OpaquePointer[MutAnyOrigin], [[P1:[a-z_0-9]+]]: std.memory.OpaquePointer[MutAnyOrigin], {{.*}}, mut [[BUILDER:[a-z_0-9]+]]: {{[^,]*}}DeviceGraphBuilder) raises:
-// CHECK: var [[A:var[_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32, 1, False, extensibility.IO.Input, {{[0-9]+}}]([[P0]].unsafe_bitcast[NoneType](),
-// CHECK: var [[B:var[_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32, 1, False, extensibility.IO.Input, {{[0-9]+}}]([[P1]].unsafe_bitcast[NoneType](),
+// CHECK-SAME: [[P0:[a-z_0-9]+]]: builtin_primitives.primitives.MutByteBuffer, [[P1:[a-z_0-9]+]]: builtin_primitives.primitives.MutByteBuffer, {{.*}}, mut [[BUILDER:[a-z_0-9]+]]: {{[^,]*}}DeviceGraphBuilder) raises:
+// CHECK: var [[A:var[_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32]([[P0]],
+// CHECK: var [[B:var[_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32]([[P1]],
 // CHECK: var [[A_SLOT:var[_0-9]+]] = [[A]].unsafe_ptr().unsafe_bitcast[NoneType]().as_unsafe_any_origin()
 // CHECK: var [[A_ARG:var[_0-9]+]] = _MoggStableTensorArg[{{.*}}_MoggTensorIO.INPUT]([[A_SLOT]],
 // CHECK: var [[B_SLOT:var[_0-9]+]] = [[B]].unsafe_ptr().unsafe_bitcast[NoneType]().as_unsafe_any_origin()

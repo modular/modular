@@ -33,21 +33,35 @@ with the ordinary all-reduce and then feeds the whole ``y`` to the step.
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Generic, TypeVar
+
 from max import functional as F
 from max.dtype import DType
 from max.graph import BufferType, Dim, TensorType, TensorValue, ops
+from max.nn import Module
 from max.nn._graph_ops import (
     _block_scaled_quantize_out_types,
     _is_sm10x_gpu,
     mhc_post_supports,
 )
 from max.nn._graph_ops import mhc_post as _mhc_post_kernel
+from max.nn.hyper_connection import (
+    collapse_streams,
+    identity_collapse,
+    mhc_final_collapse,
+)
 from max.nn.kernels import hyper_connection_gates
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMapping
+from max.tensor.sharding import DeviceMapping, DeviceMesh
 
 from .mxfp8_linear import Mxfp8Rows, trace_device_is_gpu
 from .norm import RMSNorm
+
+if TYPE_CHECKING:
+    from ..layer_resolver import LayerInfo
+    from ..model_config import DeepseekV41Config
 
 # Arrival counters one fused step keeps between calls.
 _MEGA_MHC_COUNTERS = 1136
@@ -136,43 +150,6 @@ def _hc_gates(
     return pre, post, comb.reshape([rows, hc_mult, hc_mult])
 
 
-def _collapse(stream: Tensor, pre_mix: Tensor) -> Tensor:
-    """Weighted-sums the streams down to one copy, accumulating float32.
-
-    ``sum`` keeps the reduced axis at size 1 (max reduction semantics),
-    so the ``[rows, 1, hidden]`` result is squeezed back to a 2-D copy.
-    """
-    return (
-        (pre_mix.unsqueeze(-1) * stream.cast(DType.float32))
-        .sum(axis=1)
-        .squeeze(1)
-    )
-
-
-def _identity_pre_mix(rows: int | Dim, hc_mult: int, ref: Tensor) -> Tensor:
-    """The one-hot mix: ``[rows, 1, 0, 0]``, float32 on ``ref``'s mapping.
-
-    Built from the mapping, never ``ref.device``: a multi-device mesh has
-    no single device, and the mix's rows must follow the stream's
-    placement (per-rank rows under data parallelism).
-    """
-    return F.concat(
-        [
-            F.ones([rows, 1], dtype=DType.float32, device=ref.mapping),
-            F.zeros(
-                [rows, hc_mult - 1], dtype=DType.float32, device=ref.mapping
-            ),
-        ],
-        axis=1,
-    )
-
-
-def _identity_collapse(stream: Tensor, hc_mult: int) -> Tensor:
-    """Collapses by copying stream 0 unweighted (the one-hot ``pre_mix``)."""
-    identity = _identity_pre_mix(stream.shape[0], hc_mult, stream)
-    return _collapse(stream, identity).cast(stream.dtype)
-
-
 def mhc_pre(
     stream: Tensor,
     hc_fn: Tensor,
@@ -242,10 +219,10 @@ def mhc_pre(
         sinkhorn_iters,
     )
     if pre_mix is None:
-        collapsed = _identity_collapse(stream, hc_mult)
+        collapsed = identity_collapse(stream, hc_mult)
     else:
         mix = pre_mix if isinstance(pre_mix, Tensor) else pre
-        collapsed = _collapse(stream, mix).cast(stream.dtype)
+        collapsed = collapse_streams(stream, mix).cast(stream.dtype)
     return post, comb, pre, collapsed
 
 
@@ -465,30 +442,6 @@ def mhc_initial(
     )
 
 
-def mhc_final_collapse(stream: Tensor, last_ffn_pre: Tensor) -> Tensor:
-    """Collapses the final stream with the last FFN's ``pre`` -- no ``hc_head``.
-
-    V4.1 has no ``hc_head`` weights: the trunk's last FFN ``hc_post``
-    write-back produces the full un-collapsed stream, and the model output is
-    the plain weighted sum over the stream axis using that same layer's own
-    freshly computed FFN ``pre``, followed by the final ``norm`` (HF
-    the reference). Collapsing the bare FFN output instead would
-    silently skip that layer's write-back.
-
-    Args:
-        stream: The full stream after the last layer's FFN ``post``,
-            ``[rows, hc_mult, hidden]``.
-        last_ffn_pre: The last layer's FFN ``pre`` (the fourth value of the
-            last :func:`mhc_shifted_post_pre` call), float32 ``[rows,
-            hc_mult]``.
-
-    Returns:
-        ``[rows, hidden]``, in ``stream``'s dtype. The caller applies the
-        final RMSNorm.
-    """
-    return _collapse(stream, last_ffn_pre).cast(stream.dtype)
-
-
 def mhc_identity_writeback(
     stream: Tensor, y: Tensor | None = None
 ) -> tuple[Tensor, Tensor, Tensor]:
@@ -513,3 +466,181 @@ def _identity_gates(
         pieces += [one, post]
     pieces.append(one)
     return post, F.concat(pieces, axis=1)
+
+
+_WindowT = TypeVar("_WindowT")
+
+
+class MHCDrafterStage(
+    Module[..., tuple[Tensor, Tensor, Tensor, Tensor, Tensor]],
+    Generic[_WindowT],
+    ABC,
+):
+    """One drafter sublayer between two fused mHC boundaries.
+
+    The shared body of a block drafter's stage: the checkpoint's hc
+    tables, the two norms and the ``mhc_fused_post_pre`` schedule. A
+    model sets ``attn`` and ``ffn`` and answers :meth:`attend`; the one
+    difference between the drafter families is whether the attention
+    also reads the block's absolute positions.
+    """
+
+    hc_attn_fn: Tensor
+    hc_attn_base: Tensor
+    hc_attn_scale: Tensor
+    hc_ffn_fn: Tensor
+    hc_ffn_base: Tensor
+    hc_ffn_scale: Tensor
+    attn: Module[..., Tensor]
+    ffn: Module[..., Tensor]
+    hc_mult: int
+
+    def __init__(
+        self, config: DeepseekV41Config, info: LayerInfo, mesh: DeviceMesh
+    ) -> None:
+        super().__init__()
+        self.layer_id = info.layer_id
+        self.hc_mult = config.hc_mult
+        h = config.hidden_size
+        self.attn_norm = RMSNorm(h, config.rms_norm_eps)
+        self.ffn_norm = RMSNorm(h, config.rms_norm_eps)
+        mix = (2 + config.hc_mult) * config.hc_mult
+        for role in ("attn", "ffn"):
+            setattr(
+                self,
+                f"hc_{role}_fn",
+                Tensor.zeros(
+                    [mix, config.hc_mult * h],
+                    dtype=DType.float32,
+                    device=mesh,
+                ),
+            )
+            setattr(
+                self,
+                f"hc_{role}_base",
+                Tensor.zeros([mix], dtype=DType.float32, device=mesh),
+            )
+            setattr(
+                self,
+                f"hc_{role}_scale",
+                Tensor.zeros([3], dtype=DType.float32, device=mesh),
+            )
+
+    @abstractmethod
+    def attend(
+        self, x: Tensor, window: _WindowT, positions: Tensor | None = None
+    ) -> Tensor:
+        """Runs this stage's attention over ``x`` and its window."""
+
+    def forward(
+        self,
+        y: Tensor,
+        stream: Tensor,
+        post: Tensor,
+        comb: Tensor,
+        pre: Tensor,
+        window: _WindowT,
+        positions: Tensor | None = None,
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+        """One stage on the deferred stream, returning its own deferred tail.
+
+        Args:
+            y: The previous stage's feed-forward output, unwritten.
+            stream: The stream *before* that write-back, ``[t, hc, hidden]``.
+            post: The previous stage's FFN ``post``, float32 ``[t, hc]``.
+            comb: The previous stage's FFN ``comb``, row-major float32
+                ``[t, hc * hc]``.
+            pre: The carried collapse weights, float32 ``[t, hc]``.
+            window: This stage's attention window.
+            positions: ``[t]`` int32, each block row's absolute position,
+                for an attention that reads them.
+
+        Returns:
+            ``(stream, pre, y, post, comb)``: the stream before this
+            stage's feed-forward write-back, this stage's FFN ``pre``,
+            and the unwritten feed-forward output with its gates.
+        """
+        stream, post, comb, pre, x, _ = mhc_fused_post_pre(
+            stream,
+            y,
+            post,
+            comb,
+            pre,
+            self.hc_attn_fn,
+            self.hc_attn_scale,
+            self.hc_attn_base,
+            self.attn_norm,
+        )
+        y = self.attend(x, window, positions)
+        stream, post, comb, pre, x, _ = mhc_fused_post_pre(
+            stream,
+            y,
+            post,
+            comb,
+            pre,
+            self.hc_ffn_fn,
+            self.hc_ffn_scale,
+            self.hc_ffn_base,
+            self.ffn_norm,
+        )
+        y = self.ffn(x)
+        return stream, pre, y, post, comb
+
+
+def run_mhc_stages(
+    stages: Sequence[MHCDrafterStage[_WindowT]],
+    hidden: Tensor,
+    windows: Sequence[_WindowT],
+    *,
+    positions: Tensor | None = None,
+) -> Tensor:
+    """Runs a drafter's stages over the stream and collapses the result.
+
+    The stage stack's shared schedule: the identity write-back seeds the
+    stream, each stage runs between its two mHC boundaries, and the last
+    stage's feed-forward write-back is materialized ahead of the final
+    collapse. The caller applies its own final norm.
+
+    Args:
+        stages: The drafter's stages, in layer order.
+        hidden: ``[rows, hidden]`` the already-embedded block rows.
+        windows: Each stage's attention window, in stage order.
+        positions: ``[rows]`` int32 absolute positions, for stages whose
+            attention reads them.
+    """
+    hc = stages[0].hc_mult
+    stream = F.stack([hidden] * hc, axis=1)
+    pre = F.concat(
+        [
+            F.full(
+                [hidden.shape[0], 1],
+                1.0,
+                dtype=DType.float32,
+                device=hidden.mapping,
+            ),
+            F.full(
+                [hidden.shape[0], hc - 1],
+                0.0,
+                dtype=DType.float32,
+                device=hidden.mapping,
+            ),
+        ],
+        axis=1,
+    )
+    # The embedding is finite, so it stands in for the identity's ``y``
+    # instead of a zero fill.
+    y, post, comb = mhc_identity_writeback(stream, hidden)
+    for stage, window in zip(stages, windows, strict=True):
+        stream, pre, y, post, comb = stage(
+            y, stream, post, comb, pre, window, positions
+        )
+    # Materialize the last stage's feed-forward write-back, then collapse
+    # with that stage's FFN ``pre`` -- the trunk's final-collapse schedule.
+    stream = mhc_post(
+        y,
+        stream,
+        post,
+        comb.reshape([stream.shape[0], hc, hc]),
+        hc,
+    )
+    return mhc_final_collapse(stream, pre)

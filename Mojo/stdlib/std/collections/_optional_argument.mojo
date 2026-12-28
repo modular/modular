@@ -20,7 +20,7 @@ from std.builtin.variadics import ParameterList, TypeList, _MLIR
 from std.collections.optional import _OptionalIter
 from std.format._utils import FormatStruct, TypeNames
 from std.hash import Hasher
-from std.memory import forget_deinit
+from std.memory import unsafe_forget_deinit
 
 
 struct _OptionalArgument[T: AnyType, present: Bool](
@@ -353,7 +353,7 @@ struct _OptionalArgument[T: AnyType, present: Bool](
         """
         comptime if Self.present:
             return Optional[Self.T](self^._take_value())
-        forget_deinit(self^)
+        unsafe_forget_deinit(self^)
         return Optional[Self.T]()
 
     @inline(.always)
@@ -364,7 +364,7 @@ struct _OptionalArgument[T: AnyType, present: Bool](
         # SAFETY: `self` is consumed, and its storage is forgotten below, so
         # the moved-from element is not destroyed again.
         value = self._element_ptr().unsafe_take_pointee()
-        forget_deinit(self._storage^)
+        unsafe_forget_deinit(self._storage^)
 
     def deinit_with[F: def(var Self.T)](deinit self, deinit_func: F, /):
         """Destroys the contained value in place using a caller-provided
@@ -384,7 +384,7 @@ struct _OptionalArgument[T: AnyType, present: Bool](
             # SAFETY: `self` is consumed, and its storage is forgotten below,
             # so the element is not destroyed again.
             self._element_ptr().unsafe_deinit_pointee_with(deinit_func)
-        forget_deinit(self._storage^)
+        unsafe_forget_deinit(self._storage^)
 
     def deinit_assert_empty(
         deinit self,
@@ -396,7 +396,7 @@ struct _OptionalArgument[T: AnyType, present: Bool](
         Unlike `Optional.deinit_assert_empty()`, calling this on a non-empty
         `_OptionalArgument` is a compile-time error.
         """
-        forget_deinit(self^)
+        unsafe_forget_deinit(self^)
 
     def or_else(
         deinit self, var default: Self.T
@@ -411,8 +411,38 @@ struct _OptionalArgument[T: AnyType, present: Bool](
         """
         comptime if Self.present:
             return self^._take_value()
-        forget_deinit(self^)
+        unsafe_forget_deinit(self^)
         return default^
+
+    # TODO(MOCO-5645): Accept a closure that `raises E` once overload
+    # inference no longer crashes on a contextual `.member` argument such as
+    # `or_else(.single(x))`.
+    def or_else(
+        deinit self, default_with: Some[def() -> Self.T]
+    ) -> Self.T where conforms_to(Self.T, Movable):
+        """Returns the contained value, or the result of calling
+        `default_with` if there is none.
+
+        Unlike the overload that takes a value, this one computes the fallback
+        only when no value is present.
+
+        Args:
+            default_with: A closure that returns the value to use if no value
+                is present. Not called if a value is present.
+
+        Returns:
+            The contained value or the result of `default_with`.
+
+        Constraints:
+            `T` must be `Movable`, because the contained value is moved out
+            and returned.
+        """
+        comptime if Self.present:
+            return self^._take_value()
+        # SAFETY: `present` is false, so the storage is an empty tuple and
+        # there is no value to destroy.
+        unsafe_forget_deinit(self^)
+        return default_with()
 
     def map[
         To: Movable,
@@ -439,7 +469,7 @@ struct _OptionalArgument[T: AnyType, present: Bool](
             return rebind_var[_OptionalArgument[To, Self.present]](
                 _OptionalArgument[To, True](mapper(self^._take_value()))
             )
-        forget_deinit(self^)
+        unsafe_forget_deinit(self^)
         return rebind_var[_OptionalArgument[To, Self.present]](
             _OptionalArgument[To, False]()
         )
@@ -474,7 +504,7 @@ struct _OptionalArgument[T: AnyType, present: Bool](
         ]
         comptime if Self.present:
             return rebind_var[ResultType](mapper(self^._take_value()))
-        forget_deinit(self^)
+        unsafe_forget_deinit(self^)
         return rebind_var[ResultType](_OptionalArgument[To, False]())
 
     # ===-------------------------------------------------------------------===#

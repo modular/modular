@@ -27,41 +27,47 @@ from std.builtin.device_passable import DevicePassable
 from std.collections.optional import OptionalReg
 from std.compile.compile import CompiledFunctionInfo
 from std.memory import ArcPointer, Pointer
-from std.builtin.rebind import downcast
 from std.reflection import SourceLocation, reflect
 from std.sys import get_defined_bool, size_of
 from std.sys.info import CompilationTarget
 
 from max._driver.max_license.hal.execution_config import (
-    ConstantMemoryMappingExecutionConfig,
     GPUExecutionConfiguration,
 )
 from max._plugin import MaxPluginForTarget
 from max.gpu.host import (
     ClusterExecutionConfig,
-    ExecutionConfig,
     LaunchAttributeID,
 )
+from max.gpu.host._dump import _dump_launch
 from max.gpu.host.compile import _compile_code
-from max.gpu.host._dump import _KernelDumps
 from max.gpu.host.nvidia import LaunchAttributeHolderExecutionConfig
+from max.gpu.host.nvidia.launch_config import (
+    _CLUSTER_DIM_ATTRIBUTE_ERROR,
+    _holds_cluster_dim_attribute,
+)
+from max._driver.max_license.hal.status import (
+    STATUS_INVALID_ARG,
+    STATUS_UNSUPPORTED,
+    HALError,
+)
 from max._driver.max_license.hal import (
     Context,
     FunctionHandle,
     Stream,
 )
-from max._driver.max_license.hal.extensions.traits import SupportsOccupancyV1
-from max._driver.max_license.hal.execution_config.gpu_execution_config import (
-    _to_gpu_execution_config,
+from max._driver.max_license.hal.extensions.traits import extension
+from max._driver.max_license.hal.extensions.occupancy import RawPluginOccupancy
+from max._driver.max_license.hal.plugins import (
+    M_driver_dim,
+    M_driver_queue_execute_config_gpu,
 )
-from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from max._driver.max_license.device_context_dispatch.device_context import (
     DeviceContext,
 )
 from .device_context import use_legacy_backend
 from .host_types import DeviceStream
 from max.gpu.host._launch_args import (
-    DenseArgs,
     DeviceFunctionWrapper,
     _IdentityWrapper,
 )
@@ -75,28 +81,173 @@ from max.gpu.host._legacy.func_attribute import FuncAttribute
 from max.gpu.host._legacy.launch_attribute import LaunchAttribute
 from max.gpu.host.func_attribute import Attribute
 from max.gpu.host.info import default_accelerator
-from max.gpu.host.launch_config import GridBlockExecutionConfig
 
 
-def _check_exec_config_launch_support[
+@inline(.always)
+def _make_launch_config[
+    ExecutionConfigType: Defaultable & Deinitable & Movable
+](
     *,
-    Caller: ExecutionConfig,
-    Supported: ExecutionConfig,
-    api_name: StringLiteral = "HAL DeviceContext.enqueue_function",
-]():
-    comptime if conforms_to(Caller, ClusterExecutionConfig):
-        comptime assert conforms_to(
-            Supported, ClusterExecutionConfig
-        ), "cluster launch is not supported on this device"
+    grid_dim: Dim,
+    block_dim: Dim,
+    cluster_dim: Optional[Dim],
+    shared_mem_bytes: OptionalReg[Int],
+    var attributes: List[LaunchAttribute],
+    constant_memory: List[ConstantMemoryMapping],
+) raises -> ExecutionConfigType:
+    """Construct the plugin's config from loose launch arguments."""
+    # `constant_memory` mappings DO change semantics and are not yet
+    # plumbed through, so refuse them rather than silently dropping them.
+    if constant_memory:
+        raise Error(
+            "HAL DeviceContext.enqueue_function does not support"
+            " `constant_memory` mappings."
+        )
+    debug_assert(
+        shared_mem_bytes.or_else(0) >= 0,
+        "shared_mem_bytes must be non-negative",
+    )
+    # The config has a cluster field and an attribute list only if the
+    # plugin's own config type does. A launch for a plugin without them
+    # then compiles, and raises only if the caller set one.
+    var config = GPUExecutionConfiguration[
+        has_cluster_dim=conforms_to(
+            ExecutionConfigType, ClusterExecutionConfig
+        ),
+        has_launch_attributes=conforms_to(
+            ExecutionConfigType,
+            LaunchAttributeHolderExecutionConfig,
+        ),
+    ](grid_dim=grid_dim, block_dim=block_dim)
+    config.set_near_compute_scratchpad_usage(shared_mem_bytes.or_else(0))
+    comptime if config.has_cluster_dim:
+        if case .some(cluster_dim) = cluster_dim:
+            config.set_cluster_dim(cluster_dim)
+    else:
+        if cluster_dim:
+            raise HALError(
+                STATUS_UNSUPPORTED,
+                message="this target doesn't take cluster dims",
+            )
+    comptime if config.has_launch_attributes:
+        config.set_launch_attributes(attributes^)
+    else:
+        if attributes:
+            raise HALError(
+                STATUS_UNSUPPORTED,
+                message="this target doesn't take launch attributes",
+            )
 
-    comptime if conforms_to(Caller, LaunchAttributeHolderExecutionConfig):
-        comptime assert conforms_to(
-            Supported, LaunchAttributeHolderExecutionConfig
-        ), "this target does not support launch attributes"
+    return config.normalize_to[ExecutionConfigType]()
 
-    comptime assert not conforms_to(
-        Caller, ConstantMemoryMappingExecutionConfig
-    ), String(api_name, " does not support `constant_memory` mappings.")
+
+def _make_driver_config[
+    func_name: StringLiteral
+](
+    *,
+    grid_dim: Dim,
+    block_dim: Dim,
+    cluster_dim: Optional[Dim],
+    shared_mem_bytes: OptionalReg[Int],
+    mut attributes: List[LaunchAttribute],
+    constant_memory: List[ConstantMemoryMapping],
+    location: SourceLocation,
+) raises -> M_driver_queue_execute_config_gpu[ImmOrigin(origin_of(attributes))]:
+    """Construct the driver's launch config from loose launch arguments.
+
+    The result borrows `attributes`, so the list must outlive it.
+    """
+    var grid = M_driver_dim.checked[func_name, "grid_dim"](
+        grid_dim, location=location
+    )
+    var block = M_driver_dim.checked[func_name, "block_dim"](
+        block_dim, location=location
+    )
+
+    # Launch `attributes` (e.g. PDL / programmatic stream serialization,
+    # cluster dimensions) are forwarded to the plugin via the attribute
+    # array assembled below. `constant_memory` mappings DO change
+    # semantics and are not yet plumbed through, so refuse them rather
+    # than silently dropping them.
+    if constant_memory:
+        raise Error(
+            "HAL DeviceContext.enqueue_function does not support"
+            " `constant_memory` mappings."
+        )
+
+    # Kernels that use `with PDL()` emit `griddepcontrol` instructions
+    # and require the launch to be configured with the matching attribute;
+    # dropping it faults the launch.
+    return M_driver_queue_execute_config_gpu(
+        grid=grid,
+        block=block,
+        shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+        attributes_list=attributes,
+        cluster_dim=cluster_dim,
+    )
+
+
+def _convert_to_driver_config(
+    execution_config: GPUExecutionConfiguration[
+        has_cluster_dim=_,
+        has_launch_attributes=_,
+        has_constant_memory=_,
+        has_shared_memory=_,
+    ],
+    mut attributes: List[LaunchAttribute],
+) raises HALError -> M_driver_queue_execute_config_gpu[
+    ImmOrigin(origin_of(attributes))
+]:
+    """Construct the driver's launch config from a GPU execution config.
+
+    The result borrows `attributes`, so the list must outlive it.
+    """
+    comptime if execution_config.has_constant_memory:
+        # The legacy backend copies these mappings before a launch, and the
+        # HAL does not yet. The check is at run time so that the same user
+        # code compiles on both backends, which we need to unify them.
+        if len(execution_config.constant_memory) != 0:
+            raise HALError(
+                STATUS_UNSUPPORTED,
+                message=String(
+                    "the HAL backend does not support constant memory mappings"
+                ),
+            )
+    var grid_dim = execution_config.get_grid_dim()
+    var block_dim = execution_config.get_block_dim()
+
+    comptime if execution_config.has_launch_attributes:
+        attributes.extend(execution_config.get_launch_attributes())
+    var cluster_dim = Optional[Dim]()
+    comptime if execution_config.has_cluster_dim:
+        var config_cluster_dim = execution_config.get_cluster_dim()
+        if (
+            config_cluster_dim.x() != 1
+            or config_cluster_dim.y() != 1
+            or config_cluster_dim.z() != 1
+        ):
+            # The driver takes a cluster as a launch attribute, so the
+            # config's own attributes must not already hold one.
+            if _holds_cluster_dim_attribute(attributes):
+                raise HALError(
+                    STATUS_INVALID_ARG,
+                    message=String(_CLUSTER_DIM_ATTRIBUTE_ERROR),
+                )
+            cluster_dim = Optional(config_cluster_dim)
+
+    var shared_mem_bytes = UInt32(0)
+    comptime if execution_config.has_shared_memory:
+        shared_mem_bytes = UInt32(
+            execution_config.get_near_compute_scratchpad_usage()
+        )
+
+    return M_driver_queue_execute_config_gpu(
+        grid=M_driver_dim(unchecked=grid_dim),
+        block=M_driver_dim(unchecked=block_dim),
+        shared_mem_bytes=shared_mem_bytes,
+        attributes_list=attributes,
+        cluster_dim=cluster_dim,
+    )
 
 
 @fieldwise_init
@@ -295,27 +446,15 @@ struct DeviceFunction[
         self._impl = _legacy
 
     @doc_hidden
-    def _dump[dumps: _KernelDumps](self) raises:
-        """Dumps the forms of the compiled function that `dumps` and the
-        `DUMP_GPU_*` defines request.
-
-        Parameters:
-            dumps: Where to dump each form.
-
-        Raises:
-            If a dump file can't be written, or a CUDA toolkit tool fails.
-        """
-        comptime if use_legacy_backend():
-            self._impl._dump[dumps]()
-        else:
-            # Dump the caller's kernel, not the plugin's entry wrapper, as the
-            # legacy backend does.
-            self._impl._inner[]._context._dump_once[
-                Self.func,
-                compile_options=Self.compile_options,
-                link_options=Self.link_options,
-                dumps=dumps,
-            ]()
+    def _dump(self):
+        """Dumps the kernel under `DUMP_ACCEL=ALL`, once per process."""
+        _dump_launch[
+            Self.func,
+            Self.Wrapper,
+            target=Self.target,
+            compile_options=Self.compile_options,
+            link_options=Self.link_options,
+        ]()
 
     # Out of line, x86 copies by-value arguments such as 128-byte TMA
     # descriptors one byte at a time.
@@ -332,7 +471,7 @@ struct DeviceFunction[
         host_args: Tuple[*HostArgs] = (),
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -356,29 +495,37 @@ struct DeviceFunction[
             If the launch fails.
         """
         comptime if use_legacy_backend():
-            self._impl._call_with_pack_checked(
+            var config = M_driver_queue_execute_config_gpu(
+                grid=M_driver_dim(unchecked=grid_dim),
+                block=M_driver_dim(unchecked=block_dim),
+                shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+                attributes_list=attributes,
+                cluster_dim=cluster_dim,
+            )
+            self._impl._legacy_call_with_pack_checked(
                 ctx._impl,
                 *args,
                 host_args=host_args,
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
+                config=config,
                 constant_memory=constant_memory^,
                 location=location,
             )
         else:
-            self._call_with_pack_checked_hal(
-                ctx._hal_stream()[],
-                *args,
-                host_args=host_args,
+            var config = _make_launch_config[
+                Self._MaxPlugin.ExecutionConfigType
+            ](
                 grid_dim=grid_dim,
                 block_dim=block_dim,
                 cluster_dim=cluster_dim,
                 shared_mem_bytes=shared_mem_bytes,
                 attributes=attributes^,
-                constant_memory=constant_memory^,
+                constant_memory=constant_memory,
+            )
+            self._call_with_pack_checked_hal(
+                ctx._hal_stream()[],
+                *args,
+                host_args=host_args,
+                execution_config=config,
                 location=location,
             )
 
@@ -395,7 +542,7 @@ struct DeviceFunction[
         host_args: Tuple[*HostArgs] = (),
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -420,29 +567,37 @@ struct DeviceFunction[
             If the launch fails.
         """
         comptime if use_legacy_backend():
-            self._impl._call_with_pack_checked(
+            var config = M_driver_queue_execute_config_gpu(
+                grid=M_driver_dim(unchecked=grid_dim),
+                block=M_driver_dim(unchecked=block_dim),
+                shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+                attributes_list=attributes,
+                cluster_dim=cluster_dim,
+            )
+            self._impl._legacy_call_with_pack_checked(
                 stream._impl,
                 *args,
                 host_args=host_args,
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
+                config=config,
                 constant_memory=constant_memory^,
                 location=location,
             )
         else:
-            self._call_with_pack_checked_hal(
-                stream._hal_stream()[],
-                *args,
-                host_args=host_args,
+            var config = _make_launch_config[
+                Self._MaxPlugin.ExecutionConfigType
+            ](
                 grid_dim=grid_dim,
                 block_dim=block_dim,
                 cluster_dim=cluster_dim,
                 shared_mem_bytes=shared_mem_bytes,
                 attributes=attributes^,
-                constant_memory=constant_memory^,
+                constant_memory=constant_memory,
+            )
+            self._call_with_pack_checked_hal(
+                stream._hal_stream()[],
+                *args,
+                host_args=host_args,
+                execution_config=config,
                 location=location,
             )
 
@@ -457,12 +612,7 @@ struct DeviceFunction[
         mut stream: Stream[Self.target],
         *args: *Ts,
         host_args: Tuple[*HostArgs] = (),
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
-        shared_mem_bytes: OptionalReg[Int] = None,
-        var attributes: List[LaunchAttribute] = [],
-        var constant_memory: List[ConstantMemoryMapping] = [],
+        execution_config: Self._MaxPlugin.ExecutionConfigType,
         location: Optional[SourceLocation] = None,
     ) raises where not use_legacy_backend():
         """Encodes `args`, passes `host_args` by host layout, and launches.
@@ -471,47 +621,20 @@ struct DeviceFunction[
             stream: The stream to launch on.
             args: The device arguments.
             host_args: The host-only arguments.
-            grid_dim: The grid dimensions.
-            block_dim: The block dimensions.
-            cluster_dim: The cluster dimensions.
-            shared_mem_bytes: The dynamic shared memory in bytes.
-            attributes: The launch attributes.
-            constant_memory: The constant memory mappings.
+            execution_config: The launch configuration.
             location: The source location of the call.
 
         Raises:
             If the launch fails.
         """
-        # Launch `attributes` (e.g. PDL / programmatic stream
-        # serialization, cluster dimensions) are forwarded to the plugin
-        # via the attribute array assembled below. `constant_memory`
-        # mappings DO change semantics and are not yet plumbed through, so
-        # refuse them rather than silently dropping them.
-        if case .some(cluster_dim) = cluster_dim:
-            attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
-        if constant_memory:
-            raise Error(
-                "HAL DeviceContext.enqueue_function does not support"
-                " `constant_memory` mappings."
-            )
-        debug_assert(
-            shared_mem_bytes.or_else(0) >= 0,
-            "shared_mem_bytes must be non-negative",
-        )
-        var config = GPUExecutionConfiguration(
-            grid_dim=grid_dim, block_dim=block_dim
-        )
-        config.set_near_compute_scratchpad_usage(shared_mem_bytes.or_else(0))
-
         comptime for idx in range(HostArgs.length):
             Self._check_trailing_host[HostArgs[idx], Ts.length + idx]()
 
         self._do_call_with_pack_checked[*Ts](
             stream,
-            config,
+            execution_config,
             *args,
             host_args=host_args,
-            attributes=attributes^,
             location=location,
         )
 
@@ -570,7 +693,7 @@ struct DeviceFunction[
                     # kernel to PTX to look for the wait.
                     var ptx = _compile_code[
                         Self._HAL._wrapped_func,
-                        emission_kind="asm",
+                        emission_kind=.asm,
                         target=Self.target,
                     ]().asm
                     if "griddepcontrol.wait" not in ptx:
@@ -589,111 +712,33 @@ struct DeviceFunction[
                     return
 
     @inline(.always)
-    def _call_closure_checked[
-        FuncType: ImplicitlyCopyable & RegisterPassable & def() -> None,
-    ](
-        self,
-        mut stream: Stream[Self.target],
-        closure: FuncType,
-        *,
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: OptionalReg[Dim],
-        shared_mem_bytes: OptionalReg[Int],
-        var attributes: List[LaunchAttribute],
-        var constant_memory: List[ConstantMemoryMapping],
-        location: Optional[SourceLocation],
-    ) raises where not use_legacy_backend():
-        # Encoding makes a captured `DevicePointer` a device address.
-        comptime if conforms_to(FuncType, DevicePassable):
-            self._call_with_pack_checked_hal(
-                stream,
-                rebind[downcast[FuncType, DevicePassable]](closure),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
-                constant_memory=constant_memory^,
-                location=location,
-            )
-        else:
-            self._call_with_pack_checked_hal(
-                stream,
-                host_args=(closure,),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
-                constant_memory=constant_memory^,
-                location=location,
-            )
-
-    @inline(.always)
-    def _do_call_closure_checked[
-        ExecutionConfigType: ExecutionConfig,
-        FuncType: ImplicitlyCopyable & RegisterPassable & def() -> None,
-    ](
-        self,
-        mut stream: Stream[Self.target],
-        execution_config: ExecutionConfigType,
-        closure: FuncType,
-        location: Optional[SourceLocation],
-    ) raises where not use_legacy_backend():
-        # Encoding makes a captured `DevicePointer` a device address.
-        comptime if conforms_to(FuncType, DevicePassable):
-            self._do_call_with_pack_checked(
-                stream,
-                execution_config,
-                rebind[downcast[FuncType, DevicePassable]](closure),
-                location=location,
-            )
-        else:
-            self._do_call_with_pack_checked(
-                stream,
-                execution_config,
-                host_args=(closure,),
-                location=location,
-            )
-
-    @inline(.always)
     def _do_call_with_pack_checked[
-        ExecutionConfigType: ExecutionConfig,
         HostArgs: TypeList[Trait=RegisterPassable, ...],
         //,
         *Ts: DevicePassable,
     ](
         self,
         mut stream: Stream[Self.target],
-        execution_config: ExecutionConfigType,
+        execution_config: Self._MaxPlugin.ExecutionConfigType,
         *args: *Ts,
         host_args: Tuple[*HostArgs] = (),
-        var attributes: List[LaunchAttribute] = [],
         location: Optional[SourceLocation] = None,
     ) raises where not use_legacy_backend():
         # Every launch of a compiled function, from a DeviceContext or a
         # DeviceStream, ends up here and goes to the stream's queue, where the
         # `ArgPacker` and `enqueue` of the context's own target take it.
         # External functions and plugin-only launch APIs skip it.
-        _check_exec_config_launch_support[
-            Caller=ExecutionConfigType,
-            Supported=DeviceContext[Self.target].ContextExecutionConfigType,
-        ]()
-        self._check_pdl_wait(Span(attributes))
         comptime if conforms_to(
-            ExecutionConfigType, LaunchAttributeHolderExecutionConfig
+            Self._MaxPlugin.ExecutionConfigType,
+            LaunchAttributeHolderExecutionConfig,
         ):
             self._check_pdl_wait(execution_config.get_launch_attributes())
         try:
-            var config = Self._MaxPlugin._normalize_config(
-                execution_config, Span(attributes)
-            )
             stream._pack_and_launch_chained[
                 Self.Wrapper, Self.declared_arg_types
             ](
                 self._impl._inner[]._func_handle,
-                config,
+                execution_config,
                 *args,
                 host_args=host_args,
             )
@@ -781,9 +826,11 @@ struct DeviceFunction[
 
         ref ctx = self._impl._inner[]._context[]
         comptime Ext = type_of(ctx.extensions())
-        comptime if conforms_to(Ext, SupportsOccupancyV1):
+        comptime if Ext.has[RawPluginOccupancy]():
             return Int(
-                ctx.extensions().occupancy_max_active_blocks(
+                extension[RawPluginOccupancy](
+                    ctx.extensions()
+                ).max_active_blocks(
                     ctx.raw_driver()[],
                     ctx.handle(),
                     self._impl._inner[]._func_handle,
@@ -901,7 +948,7 @@ struct DeviceExternalFunction[
         Raises:
             If `info` is not object code or the load fails.
         """
-        if info.emission_kind != "object":
+        if info.emission_kind != .object:
             raise Error("the function is not compiled to object code")
         self = Self(
             ctx,
@@ -970,94 +1017,3 @@ struct DeviceExternalFunction[
             use_legacy_backend()
         ), "get_attribute is only available on the legacy DeviceContext"
         return self._impl.get_attribute(attr)
-
-    # ===-------------------------------------------------------------------===#
-    # HAL launch
-    # ===-------------------------------------------------------------------===#
-
-    @inline(.always)
-    def _call_with_pack[
-        *Ts: AnyType,
-    ](
-        self,
-        mut stream: Stream[Self.target],
-        *args: *Ts,
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
-        shared_mem_bytes: OptionalReg[Int] = None,
-        var attributes: List[LaunchAttribute] = [],
-        var constant_memory: List[ConstantMemoryMapping] = [],
-        location: Optional[SourceLocation] = None,
-    ) raises where not use_legacy_backend():
-        # Launch `attributes` (e.g. PDL / programmatic stream serialization,
-        # cluster dimensions) are forwarded to the plugin via the attribute
-        # array assembled below. `constant_memory` mappings DO change
-        # semantics and are not yet plumbed through, so refuse them rather
-        # than silently dropping them.
-        if case .some(cluster_dim) = cluster_dim:
-            attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
-        if constant_memory:
-            raise Error(
-                "HAL DeviceContext.enqueue_function does not support"
-                " `constant_memory` mappings."
-            )
-
-        var dense_args = DenseArgs(*args)
-
-        # Kernels that use `with PDL()` emit `griddepcontrol` instructions
-        # and require the launch to be configured with the matching attribute;
-        # dropping it faults the launch.
-        stream.execute_raw_grid_block(
-            self._impl._inner[]._func_handle,
-            grid=(
-                UInt32(grid_dim.x()),
-                UInt32(grid_dim.y()),
-                UInt32(grid_dim.z()),
-            ),
-            block=(
-                UInt32(block_dim.x()),
-                UInt32(block_dim.y()),
-                UInt32(block_dim.z()),
-            ),
-            args=UntypedKernelArgsSpan(
-                dense_args.addrs.unsafe_ptr(),
-                dense_args.sizes.unsafe_ptr(),
-                UInt32(Ts.length),
-            ),
-            shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-            attributes=Optional(Span(attributes).as_imm()),
-        )
-
-    @inline(.always)
-    def _call_with_pack[
-        ExecutionConfigType: GridBlockExecutionConfig,
-        //,
-        *Ts: AnyType,
-    ](
-        self,
-        mut stream: Stream[Self.target],
-        execution_config: ExecutionConfigType,
-        *args: *Ts,
-        location: Optional[SourceLocation] = None,
-    ) raises where not use_legacy_backend():
-        _check_exec_config_launch_support[
-            Caller=ExecutionConfigType,
-            Supported=DeviceContext[Self.target].ContextExecutionConfigType,
-        ]()
-
-        var dense_args = DenseArgs(*args)
-
-        var gpu_config = _to_gpu_execution_config[has_launch_attributes=True](
-            execution_config
-        )
-
-        stream.execute_grid_block(
-            self._impl._inner[]._func_handle,
-            gpu_config,
-            args=UntypedKernelArgsSpan(
-                dense_args.addrs.unsafe_ptr(),
-                dense_args.sizes.unsafe_ptr(),
-                UInt32(Ts.length),
-            ),
-        )

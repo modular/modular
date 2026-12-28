@@ -1,4 +1,6 @@
 import * as assert from "assert";
+import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { Document, LanguageServer } from "./harness";
 import {
@@ -98,6 +100,67 @@ import std.builtin.
       ),
       "expected directory 'dir' among: " +
         completions.map((i) => i.label).join(", ")
+    );
+  });
+
+  // Import completion renders a sibling module's docstring without parsing the
+  // module, so check it matches what the parser would extract.
+  it("should document sibling modules and packages in imports", async function () {
+    let file = path.resolve(
+      "Mojo/test/mojo-lsp-server-node/data/import_docs/consumer.mojo"
+    );
+    let doc = new Document(server, `file://${file}`, `import d\n`);
+    await doc.open();
+
+    let completions = await doc.complete(doc.findFirstRange("import d").end);
+    assert.ok(completions);
+    let docs = Object.fromEntries(
+      completions
+        .filter((i) =>
+          [
+            "documented",
+            "undocumented",
+            "docs_pkg",
+            "dotted",
+            "same_line",
+          ].includes(i.label)
+        )
+        .map((i) => [i.label, (i.documentation as MarkupContent)?.value])
+    );
+    assert.deepStrictEqual(docs, {
+      documented:
+        "### module `documented`\n\n---\n\n###\nA documented module.\n\n" +
+        "Its description spans\ntwo lines.\n\n\n---\n\n###\n```mojo\n\n```",
+      undocumented: "### module `undocumented`\n\n---\n\n###\n```mojo\n\n```",
+      docs_pkg:
+        "### package `docs_pkg`\n\n---\n\n###\nA documented source " +
+        "package.\n\n\n---\n\n###\n```mojo\n\n```",
+      // A package is named after its whole directory name, periods included.
+      dotted:
+        "### package `dotted.pkg`\n\n---\n\n###\nA package with a " +
+        "period in its name.\n\n\n---\n\n###\n```mojo\n\n```",
+      // A string followed by more code on the same line isn't a docstring.
+      same_line: "### module `same_line`\n\n---\n\n###\n```mojo\n\n```",
+    });
+  });
+
+  it("should not document a module from an unterminated string", async function () {
+    // Written at test time, since the formatter can't parse this file.
+    let dir = fs.mkdtempSync(path.join(os.tmpdir(), "import_docs_"));
+    fs.writeFileSync(path.join(dir, "unterminated.mojo"), '"""Never closed.\n');
+    let doc = new Document(
+      server,
+      `file://${path.join(dir, "consumer.mojo")}`,
+      `import u\n`
+    );
+    await doc.open();
+
+    let completions = await doc.complete(doc.findFirstRange("import u").end);
+    assert.ok(completions);
+    let item = completions.find((i) => i.label === "unterminated");
+    assert.strictEqual(
+      (item?.documentation as MarkupContent)?.value,
+      "### module `unterminated`\n\n---\n\n###\n```mojo\n\n```"
     );
   });
 

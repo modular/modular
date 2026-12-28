@@ -1912,44 +1912,96 @@ def test_effective_max_seq_length_weighs_by_ratio() -> None:
 
 
 def test_effective_max_seq_length_sliding_window_saturates_to_none() -> None:
-    """A sliding-window-only geometry has no ceiling once windows fill.
+    """A chunked sliding-window-only geometry has no ceiling once windows
+    fill.
 
-    Once every leaf's window is fully covered, more blocks add no more
-    capacity, so there is no finite bound on how long a sequence it can
-    serve: the eviction rotates old blocks out as the window slides.
+    Once every leaf's window and chunk are fully covered, more blocks add
+    no more capacity, so there is no finite bound on how long a sequence
+    it can serve: the eviction rotates old blocks out as the window slides.
+    """
+    bm = make_manager(
+        {SLIDING: sliding(ratio=1, window=3)},
+        block_size=1,
+        num_huge_blocks=10,
+        max_num_input_tokens=1,
+    )
+    assert bm.effective_max_seq_length is None
+
+
+def test_effective_max_seq_length_sliding_window_is_capped_by_the_pool() -> (
+    None
+):
+    """A prompt encoded whole holds every page it writes until the forward
+    frees the slid-past ones, so the window never lifts the bound: the
+    pool serves as many tokens as it has huge blocks past the null page.
     """
     bm = make_manager(
         {SLIDING: sliding(ratio=1, window=3)},
         block_size=1,
         num_huge_blocks=10,
     )
-    assert bm.effective_max_seq_length is None
+    assert bm.effective_max_seq_length == 9
 
 
 def test_effective_max_seq_length_sliding_window_below_saturation() -> None:
-    """Below saturation, a sliding-window leaf still grows like a full one."""
+    """A prompt encoded whole holds every page it writes, so even a
+    windowed leaf grows like a full one until the pool ends."""
     bm = make_manager(
         {SLIDING: sliding(ratio=1, window=3)},
         block_size=1,
         num_huge_blocks=3,
     )
-    # 2 allocable huge blocks, short of the 3 needed to saturate the window.
+    # 2 allocable huge blocks past the null page.
     assert bm.effective_max_seq_length == 2
+
+
+def test_effective_max_seq_length_counts_the_prefill_chunk() -> None:
+    """A chunked manager serves past the whole-prompt fit: while a chunk
+    runs, a windowed leaf holds only its window and the chunk's pages."""
+    geometry = {FULL: full(ratio=1), SLIDING: sliding(ratio=1, window=2)}
+    whole = make_manager(geometry, block_size=1, num_huge_blocks=9)
+    chunked = make_manager(
+        geometry, block_size=1, num_huge_blocks=9, max_num_input_tokens=1
+    )
+    # 9 huge blocks less the two the null blocks pin leave 7. A prompt
+    # encoded whole makes both leaves hold every page, so 2L <= 7: three
+    # tokens. Chunked, the windowed leaf caps at its window (2) plus the
+    # chunk (1) = 3 pages, so L + 3 <= 7: four -- one chunk's page past the
+    # whole-prompt fit.
+    assert whole.effective_max_seq_length == 3
+    assert chunked.effective_max_seq_length == 4
 
 
 def test_effective_max_seq_length_full_leaf_is_the_bottleneck_once_swa_caps() -> (
     None
 ):
-    """A saturated sliding leaf drops out; the full leaf alone sets the bound."""
+    """A chunked sliding leaf drops out once its window and chunk are
+    covered; the full leaf alone sets the bound."""
+    bm = make_manager(
+        {FULL: full(ratio=1), SLIDING: sliding(ratio=1, window=2)},
+        block_size=1,
+        num_huge_blocks=8,
+        max_num_input_tokens=1,
+    )
+    # 8 huge blocks less the two the null blocks pin leave 6. The sliding
+    # leaf caps at its window (2) plus the chunk (1) = 3 pages, so the full
+    # leaf alone grows to the other 3: the bound sits where the sliding
+    # leaf has already dropped out.
+    assert bm.effective_max_seq_length == 3
+
+
+def test_effective_max_seq_length_whole_prompt_holds_every_page() -> None:
+    """A prompt encoded whole holds every page it writes, the windowed
+    leaf included, so both leaves grow together and the pool alone sets
+    the bound."""
     bm = make_manager(
         {FULL: full(ratio=1), SLIDING: sliding(ratio=1, window=2)},
         block_size=1,
         num_huge_blocks=7,
     )
-    # 5 huge blocks past the two the null blocks pin: full=1,sliding=0 ->
-    # full=1,sliding=1 -> full=2,sliding=1 -> full=2,sliding capped (None) ->
-    # full=3.
-    assert bm.effective_max_seq_length == 3
+    # 7 huge blocks, one page of each leaf per block, less the two null
+    # pages: a 2-token request.
+    assert bm.effective_max_seq_length == 2
 
 
 # ===--------------------------------------------------------------------=== #

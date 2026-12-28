@@ -14,6 +14,7 @@ from std.builtin.device_passable import DevicePassable
 from std.collections import Optional
 from std.collections.string import StaticString
 from std.math import ceildiv
+from max._driver.max_license.hal.status import HALError
 from max.gpu import global_idx
 from std.sys import align_of
 from std.sys.info import simd_width_of
@@ -30,11 +31,7 @@ from max.gpu.host import (
     GridBlockExecutionConfig,
 )
 from max.gpu.host import DeviceGraphBuilder
-from extensibility import (
-    foreach,
-    simd_load_from_managed_tensor_slice,
-    simd_store_into_managed_tensor_slice,
-)
+from extensibility import foreach
 from extensibility import (
     _TileProjection as TileProjection,
 )
@@ -61,13 +58,6 @@ from extensibility import (
 
 from std.utils import IndexList, StaticTuple
 from std.utils.coord import Coord, coord_to_index_list
-
-
-# TODO(MOCO-1413): remove this need to keep imported exported funcs alive.
-@export
-def export() abi(.mojo):
-    comptime _simd_load_from_managed_tensor_slice = simd_load_from_managed_tensor_slice
-    comptime _simd_store_into_managed_tensor_slice = simd_store_into_managed_tensor_slice
 
 
 # ===-----------------------------------------------------------------------===#
@@ -180,9 +170,8 @@ def _gpu_negate_kernel[
 
 
 # Trait-lane dense unary kernel (Slice 3 / Phase 4 e2e proof). Uses the
-# composable tensor-argument traits instead of `ManagedTensorSlice`: the graph
-# compiler emits an inline `_MoggDenseTensorArg` for each arg and infers the
-# generic `T` from it. Computes `z[i] = -x[i]` over the flat element range.
+# composable tensor-argument traits: the graph compiler emits an inline
+# `_MoggDenseTensorArg` for each arg and infers the generic `T` from it. Computes `z[i] = -x[i]` over the flat element range.
 # A single struct serves both targets: the CPU path runs the host
 # `TileTensorable` projection; the GPU path crosses the same value as a
 # `DevicePassable` and projects to a device `TileTensor`.
@@ -253,10 +242,12 @@ struct TraitFusedLoadHostNegative:
 def _gpu_fused_load_negate_host_unified_closure_kernel[
     dtype: DType,
     LayoutType: TensorLayout,
-    LoadFn: TrivialRegisterPassable
+    LoadFn: Deinitable
+    & ImplicitlyCopyable
+    & RegisterPassable
     & def[dtype: DType, width: Int](Int) -> SIMD[dtype, width],
 ](
-    zt: TileTensor[dtype, LayoutType, MutUntrackedOrigin, Engine=_],
+    zt: TileTensor[dtype, LayoutType, MutUnsafeUntrackedOrigin, Engine=_],
     n_dev: Int32,
     load_fn: LoadFn,
 ):
@@ -284,7 +275,9 @@ def _fused_load_negate[
     regular device call can still take it as a comptime parameter.
     """
     comptime assert conforms_to(Z, TileTensorable)
-    comptime assert conforms_to(type_of(load_fn), TrivialRegisterPassable)
+    comptime assert conforms_to(
+        type_of(load_fn), Deinitable & ImplicitlyCopyable & RegisterPassable
+    )
     comptime if ctx.target.is_cpu():
         var zt = z.to_tile_tensor()
         var zf = zt.reshape(row_major(n))
@@ -333,7 +326,8 @@ struct TraitFusedLoadHostClosureNegative:
         # `Loadable & ImplicitlyCopyable` so the closure captures the host
         # proxy itself -- the case this negative is meant to reject.
         comptime assert conforms_to(
-            type_of(x), Loadable & ImplicitlyCopyable & TrivialRegisterPassable
+            type_of(x),
+            Loadable & Deinitable & ImplicitlyCopyable & RegisterPassable,
         )
 
         # Not the failing line, despite appearances, and neither is the call
@@ -944,7 +938,7 @@ struct TraitFusedStoreHostNegative:
 # computed value and leaves the parent responsible for the store).
 # `_LegacyComputable` is the sole access form; `TileTensorable` adds only the
 # dense projection used for that final store. In the store form (the graph
-# compiler downgraded a cast, reshape, or multi-store epilogue) it calls
+# compiler downgraded a cast or reshape epilogue) it calls
 # `z.store`, which runs the whole epilogue. `x` is a plain dense input.
 # Device entry for the fused legacy compute path: one thread per element
 # computes `x[i] + 1`, applies the fused compute via `z.compute`, and stores
@@ -1453,7 +1447,8 @@ struct AddFuseLHS:
         ctx: DeviceContext,
     ) raises:
         comptime assert conforms_to(
-            type_of(x), Loadable & TrivialRegisterPassable
+            type_of(x),
+            Loadable & Deinitable & ImplicitlyCopyable & RegisterPassable,
         )
         comptime assert conforms_to(type_of(y), TileTensorable)
         comptime dtype = type_of(z).dtype
@@ -1487,7 +1482,11 @@ struct AddComputeFusion:
 
         comptime if has_compute_lambda:
             comptime assert conforms_to(
-                type_of(z), TileTensorable & TrivialRegisterPassable
+                type_of(z),
+                TileTensorable
+                & Deinitable
+                & ImplicitlyCopyable
+                & RegisterPassable,
             )
             var zt = z.to_tile_tensor()
 
@@ -1508,7 +1507,8 @@ struct AddComputeFusion:
             elementwise[1](func, z.shape(), ctx)
         else:
             comptime assert conforms_to(
-                type_of(z), Storable & TrivialRegisterPassable
+                type_of(z),
+                Storable & Deinitable & ImplicitlyCopyable & RegisterPassable,
             )
 
             @inline(.always)
@@ -1680,7 +1680,8 @@ struct ElementwisePrintShape:
         ctx: DeviceContext,
     ) raises:
         comptime assert conforms_to(
-            type_of(x), Loadable & TrivialRegisterPassable
+            type_of(x),
+            Loadable & Deinitable & ImplicitlyCopyable & RegisterPassable,
         )
         comptime dtype = type_of(z).dtype
 
@@ -1972,26 +1973,18 @@ struct CastElementwise:
         return x.cast[out_dtype]()
 
 
-@extensibility.register("print_vector_size")
-struct PrintVectorSize:
+# Returns the loop's SIMD width class and ignores `x`: bit 0 is the native
+# `int8` width, bit 1 the native `float32` width.
+@extensibility.register("probe_simd_width")
+struct ProbeSIMDWidth:
     @staticmethod
     def elementwise[
         dtype: DType,
         width: SIMDLength,
-    ](x: SIMD[dtype, width], idx: Coord) -> SIMD[dtype, width]:
-        if Int(idx[0]) == 0:
-            # Only print once
-            # We can't directly print `width` as it's HW-dependent.
-            # Instead compare it with the width of i8 / f32.
-            print(
-                "width == simd_width_of[DType.int8]():",
-                width == simd_width_of[DType.int8](),
-            )
-            print(
-                "width == simd_width_of[DType.float32]():",
-                width == simd_width_of[DType.float32](),
-            )
-        return x
+    ](x: SIMD[dtype, width]) -> SIMD[dtype, width]:
+        comptime matches_i8 = Int(width == simd_width_of[DType.int8]())
+        comptime matches_f32 = Int(width == simd_width_of[DType.float32]())
+        return SIMD[dtype, width](matches_i8 + 2 * matches_f32)
 
 
 @extensibility.register("test_simd_input_size_1")
@@ -2111,7 +2104,8 @@ struct InplaceNoOutFunc:
         ctx: DeviceContext,
     ) raises:
         comptime assert conforms_to(
-            type_of(input), Loadable & TrivialRegisterPassable
+            type_of(input),
+            Loadable & Deinitable & ImplicitlyCopyable & RegisterPassable,
         )
         comptime dtype = type_of(output).dtype
         var out_tile = output.to_tile_tensor()
@@ -2204,19 +2198,6 @@ struct ElemwiseAddWithParam:
         bias: Int,
     ](input: SIMD[dtype, width]) -> SIMD[dtype, width]:
         return input + Scalar[dtype](bias)
-
-
-@extensibility.register("elemwise_add_with_index")
-struct ElemwiseAddWithIndex:
-    @staticmethod
-    def elementwise[
-        dtype: DType,
-        width: SIMDLength,
-    ](input: SIMD[dtype, width], indices: Coord) -> SIMD[dtype, width]:
-        var bias = SIMD[dtype, width]()
-        comptime for i in range(width):
-            bias[i] = Scalar[dtype](Int(indices[0]) + i)
-        return input + bias
 
 
 # Kernel that exposes only an `execute` entry point. Device-graph synthesis
@@ -2485,6 +2466,17 @@ struct MapLowerNoContext:
 struct DeclarativeLaunchConfig(Copyable, GridBlockExecutionConfig):
     var grid_dim: Dim
     var block_dim: Dim
+
+    def normalize_to[
+        U: Defaultable & Deinitable & Movable
+    ](self) raises HALError -> U:
+        comptime assert conforms_to(
+            U, GridBlockExecutionConfig
+        ), "the destination of `normalize_to` must take a grid and block"
+        var canonical = U()
+        canonical.set_grid_dim(self.get_grid_dim())
+        canonical.set_block_dim(self.get_block_dim())
+        return canonical^
 
     def get_grid_dim(self) -> Dim:
         return self.grid_dim

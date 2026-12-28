@@ -25,6 +25,11 @@ modular_py_library(
 )
 
 modular_py_library(
+    name = "host_cpu",
+    srcs = ["_host_cpu.py"],
+)
+
+modular_py_library(
     name = "taskgroups",
     srcs = ["_taskgroups.py"],
     deps = [

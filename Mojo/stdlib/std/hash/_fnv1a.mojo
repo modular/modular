@@ -31,11 +31,11 @@ struct Fnv1a(Defaultable, Hasher):
     var _value: UInt64
 
     def __init__(out self):
-        """Initialize the hasher."""
+        """Initializes the hasher."""
         self._value = 0xCBF29CE484222325
 
     def update(mut self, data: ImmSpan[Byte, _]):
-        """Consume provided data to update the internal buffer.
+        """Consumes provided data to update the internal buffer.
 
         Args:
             data: Span of bytes to hash.
@@ -45,7 +45,7 @@ struct Fnv1a(Defaultable, Hasher):
             self._value *= 0x100000001B3
 
     def _update_with_simd(mut self, value: SIMD[_, _]):
-        """Update the buffer value with new data.
+        """Updates the buffer value with new data.
 
         Args:
             value: Value used for update.

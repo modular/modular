@@ -17,12 +17,10 @@ from __future__ import annotations
 
 import random
 
-import numpy as np
 from max.benchmark.benchmark_shared.request import RequestFuncOutput
 from max.benchmark.benchmark_shared.steady_state import (
     _rolling_mad_over_median,
     detect_steady_state,
-    reject_metric_outliers,
 )
 
 
@@ -344,60 +342,3 @@ def test_steady_state_indices_map_to_original_order() -> None:
     assert len(ss_slice) == result.end_index - result.start_index
     for out in ss_slice:
         assert out.success
-
-
-def test_reject_metric_outliers_keep_all_for_small_input() -> None:
-    """With fewer than 2 values every element is kept."""
-    assert reject_metric_outliers([]) == []
-    assert reject_metric_outliers([0.5]) == [True]
-
-
-def test_reject_metric_outliers_keep_all_when_mad_zero() -> None:
-    """When all values are identical MAD==0 and nothing is rejected."""
-    values = [0.05] * 20
-    keep = reject_metric_outliers(values)
-    assert all(keep)
-    assert len(keep) == 20
-
-
-def test_reject_metric_outliers_drops_extremes() -> None:
-    """Clear outliers (modified z-score >> 3.5) are rejected.
-
-    The MAD is only non-zero when the center of the distribution has spread.
-    Use a mix of values with two different levels so the MAD is positive,
-    then inject extreme outliers.
-    """
-    # Build a stable set with some natural spread (so MAD > 0).
-    # Values alternate between 0.04 and 0.06 → median≈0.05, MAD≈0.01.
-    center = [0.04, 0.06] * 9  # 18 values; median 0.05, MAD 0.01
-    outliers = [100.0, -100.0]  # |mz| ≈ 0.6745 * 99.95 / 0.01 ≈ 6740 >> 3.5
-    values = center + outliers
-    keep = reject_metric_outliers(values)
-    assert len(keep) == len(values)
-    # The last two (outliers) must be rejected
-    assert keep[-1] is False
-    assert keep[-2] is False
-    # All stable values must be kept (|mz| ≤ 0.6745)
-    assert all(keep[:18])
-
-
-def test_reject_metric_outliers_constant_0645_factor() -> None:
-    """Modified z-score uses the 0.6745 Iglewicz-Hoaglin constant.
-
-    With a known dataset the threshold at k=3.5 maps to a specific
-    absolute deviation from the median. Verify the constant is correct by
-    checking that a value just at the boundary is kept and one beyond is
-    dropped.
-    """
-    # Build 10 values with median=0 and MAD=1.
-    # Boundary: |mz| = 0.6745 * |x| / 1 = 3.5  =>  |x| = 3.5/0.6745 ≈ 5.189
-    base = [-1.0, -1.0, -1.0, -1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]
-    # median = 0; MAD = median(|x|) = 1.0
-    assert float(np.median(np.abs(np.array(base) - np.median(base)))) == 1.0
-
-    threshold_val = 3.5 / 0.6745  # ≈ 5.189
-    below = base + [threshold_val - 0.01]  # |mz| < 3.5 → keep
-    above = base + [threshold_val + 0.01]  # |mz| > 3.5 → drop
-
-    assert reject_metric_outliers(below)[-1] is True
-    assert reject_metric_outliers(above)[-1] is False

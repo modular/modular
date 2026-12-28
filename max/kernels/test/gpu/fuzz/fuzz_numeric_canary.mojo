@@ -46,11 +46,11 @@ def numeric_canary_kernel[
     var n = Int(n_dev)
     var gid = global_idx.x
     if gid < n:
-        var v = inp[gid] * Float32(2.0)
+        var v = inp.unsafe_offset(gid)[] * Float32(2.0)
         # Deliberate shape-dependent wrong answer: corrupt element 0 for even n.
         if gid == 0 and n % 2 == 0:
             v = v + Float32(5.0)
-        dst[gid] = v
+        dst.unsafe_offset(gid)[] = v
 
 
 @fieldwise_init

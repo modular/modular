@@ -21,7 +21,7 @@ from unittest.mock import NonCallableMock
 import numpy as np
 from max.dtype import DType
 from max.graph.weights import WeightData
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.olmo3 import Olmo3, olmo3_arch
 from max.pipelines.architectures.olmo3.model_config import Olmo3Config
 from max.pipelines.lib import GraphRole
@@ -58,7 +58,6 @@ def _config() -> Olmo3Config:
         dtype=DType.bfloat16,
         devices=[],
         interleaved_rope_weights=False,
-        return_logits=ReturnLogits.LAST_TOKEN,
         kv_params=NonCallableMock(),
     )
 
@@ -80,13 +79,13 @@ def test_finalize_returns_a_finalized_copy() -> None:
     finalized = config.finalize(
         SimpleNamespace(tie_word_embeddings=False),
         {"language_model.lm_head.weight": _weight()},
-        ModelOutputConfig(return_logits=ReturnLogits.VARIABLE),
+        ModelOutputConfig(taps=(TapSpec((-1,), rows=LogitRows.ALL),)),
     )
 
     assert finalized is not config
-    assert finalized.return_logits == ReturnLogits.VARIABLE
+    assert finalized.taps == (TapSpec((-1,), rows=LogitRows.ALL),)
     assert not finalized.tie_word_embeddings
-    assert config.return_logits == ReturnLogits.LAST_TOKEN
+    assert config.taps == ()
 
 
 def test_finalize_ties_embeddings_without_an_lm_head() -> None:

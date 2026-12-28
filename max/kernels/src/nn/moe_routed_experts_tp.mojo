@@ -114,9 +114,9 @@ from max.gpu.sync import (
 )
 
 comptime SPtr = Pointer[
-    _, MutUntrackedOrigin, address_space=AddressSpace.shared
+    _, MutUnsafeUntrackedOrigin, address_space=AddressSpace.shared
 ]
-comptime GPtr = Pointer[_, MutUntrackedOrigin]
+comptime GPtr = Pointer[_, MutUnsafeUntrackedOrigin]
 
 comptime BM = 128
 """Weight rows of a tile: the MMA's M."""
@@ -231,7 +231,7 @@ struct RoutedTpWorkspace[num_experts: Int, top_k: Int, inter: Int]:
 struct RoutingArgs(DevicePassable, ImplicitlyCopyable):
     """The routing kernel's operands, one kernel parameter."""
 
-    var topk_ids: Pointer[Int32, ImmUntrackedOrigin]
+    var topk_ids: Pointer[Int32, ImmUnsafeUntrackedOrigin]
     """`[tokens, top_k]` expert ids."""
     var header: GPtr[UInt32]
     """The counters: the block count goes to `NBLOCKS_WORD`, and the claim
@@ -271,7 +271,7 @@ def _routing_blocks[num_experts: Int, top_k: Int, tn: Int](a: RoutingArgs):
     var table = (
         external_memory[UInt8, address_space=.shared, alignment=16]()
         .unsafe_bitcast[UInt32]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
     var totals = table.unsafe_offset(ROUTE_WARPS * E)
     var starts = totals.unsafe_offset(E)
@@ -284,27 +284,27 @@ def _routing_blocks[num_experts: Int, top_k: Int, tn: Int](a: RoutingArgs):
     launch_dependent_grids()
     var row = table.unsafe_offset(w * E)
     for e in range(lane, E, WARP_SIZE):
-        row[unsafe_offset=e] = 0
+        row.unsafe_offset(e)[] = 0
     syncwarp()
     var slots = Int(a.tokens) * top_k
     var s = tid
     var e = E
     if s < slots:
-        var id = Int(a.topk_ids[unsafe_offset=s])
+        var id = Int(a.topk_ids.unsafe_offset(s)[])
         if id >= 0 and id < E:
             e = id
     var same = UInt32(warp.match_any[mask_type=DType.uint32](Int32(e)))
     var below = same & ((UInt32(1) << UInt32(lane)) - 1)
     if e < E and below == 0:
-        row[unsafe_offset=e] = UInt32(pop_count(same))
+        row.unsafe_offset(e)[] = UInt32(pop_count(same))
     barrier()
     if tid < E:
         var run = UInt32(0)
         comptime for ww in range(ROUTE_WARPS):
-            var c = table[unsafe_offset=ww * E + tid]
-            table[unsafe_offset=ww * E + tid] = run
+            var c = table.unsafe_offset(ww * E + tid)[]
+            table.unsafe_offset(ww * E + tid)[] = run
             run += c
-        totals[unsafe_offset=tid] = run
+        totals.unsafe_offset(tid)[] = run
     barrier()
     if w == 0:
         comptime per = ceildiv(E, WARP_SIZE)
@@ -312,30 +312,30 @@ def _routing_blocks[num_experts: Int, top_k: Int, tn: Int](a: RoutingArgs):
         var mine = UInt32(0)
         comptime for j in range(per):
             if first + j < E:
-                mine += ceildiv(totals[unsafe_offset=first + j], UInt32(tn))
+                mine += ceildiv(totals.unsafe_offset(first + j)[], UInt32(tn))
         var at = warp.prefix_sum[exclusive=True](mine)
         comptime for j in range(per):
             if first + j < E:
-                starts[unsafe_offset=first + j] = at
-                at += ceildiv(totals[unsafe_offset=first + j], UInt32(tn))
+                starts.unsafe_offset(first + j)[] = at
+                at += ceildiv(totals.unsafe_offset(first + j)[], UInt32(tn))
         if lane == WARP_SIZE - 1:
-            a.header[unsafe_offset=NBLOCKS_WORD] = at
+            a.header.unsafe_offset(NBLOCKS_WORD)[] = at
     barrier()
     if tid < E:
-        var n = Int(totals[unsafe_offset=tid])
-        var b0 = Int(starts[unsafe_offset=tid])
+        var n = Int(totals.unsafe_offset(tid)[])
+        var b0 = Int(starts.unsafe_offset(tid)[])
         for j in range(ceildiv(n, tn)):
-            a.binfo[unsafe_offset=b0 + j] = Int32(
+            a.binfo.unsafe_offset(b0 + j)[] = Int32(
                 (tid << 16) | min(tn, n - j * tn)
             )
-            a.header[unsafe_offset=LINE_WORDS * (1 + b0 + j)] = 0
+            a.header.unsafe_offset(LINE_WORDS * (1 + b0 + j))[] = 0
     if tid == 0:
-        a.header[unsafe_offset=CLAIM_WORD] = 0
+        a.header.unsafe_offset(CLAIM_WORD)[] = 0
     if e < E:
-        var r = Int(table[unsafe_offset=w * E + e] + UInt32(pop_count(below)))
-        var at = Int(starts[unsafe_offset=e]) * tn + r
-        a.row_token[unsafe_offset=at] = Int32(s // top_k)
-        a.row_slot[unsafe_offset=at] = Int32(s)
+        var r = Int(table.unsafe_offset(w * E + e)[] + UInt32(pop_count(below)))
+        var at = Int(starts.unsafe_offset(e)[]) * tn + r
+        a.row_token.unsafe_offset(at)[] = Int32(s // top_k)
+        a.row_slot.unsafe_offset(at)[] = Int32(s)
 
 
 def routing_blocks_smem(num_experts: Int) -> Int:
@@ -468,7 +468,7 @@ struct RoutedTpParams(DevicePassable, ImplicitlyCopyable):
         return "RoutedTpParams"
 
 
-comptime ParamsPtr = Pointer[RoutedTpParams, ImmUntrackedOrigin]
+comptime ParamsPtr = Pointer[RoutedTpParams, ImmUnsafeUntrackedOrigin]
 
 
 @always_inline
@@ -512,12 +512,12 @@ struct Task(TrivialRegisterPassable):
     @always_inline
     def read(slot: SPtr[Int32]) -> Self:
         return Self(
-            slot[unsafe_offset=0],
-            slot[unsafe_offset=1],
-            slot[unsafe_offset=2],
-            slot[unsafe_offset=3],
-            slot[unsafe_offset=4],
-            slot[unsafe_offset=5],
+            slot.unsafe_offset(0)[],
+            slot.unsafe_offset(1)[],
+            slot.unsafe_offset(2)[],
+            slot.unsafe_offset(3)[],
+            slot.unsafe_offset(4)[],
+            slot.unsafe_offset(5)[],
         )
 
 
@@ -682,19 +682,19 @@ struct RoutedTpExperts[
         var dst = Self.task_slot(smem, slot)
         var n1 = nb * C.NL1
         if t >= nb * (C.NL1 + C.NL2):
-            dst[unsafe_offset=0] = 0
+            dst.unsafe_offset(0)[] = 0
             return
         var l2 = 0 if t < n1 else 1
         var q = divmod(t, C.NL1) if t < n1 else divmod(t - n1, C.NL2)
         var b = q[0]
         var n = q[1]
-        var info = _gptr[Int32](p[].binfo)[unsafe_offset=b]
-        dst[unsafe_offset=0] = 1
-        dst[unsafe_offset=1] = Int32(b)
-        dst[unsafe_offset=2] = Int32(n)
-        dst[unsafe_offset=3] = Int32(l2)
-        dst[unsafe_offset=4] = info >> 16
-        dst[unsafe_offset=5] = info & 0xFFFF
+        var info = _gptr[Int32](p[].binfo).unsafe_offset(b)[]
+        dst.unsafe_offset(0)[] = 1
+        dst.unsafe_offset(1)[] = Int32(b)
+        dst.unsafe_offset(2)[] = Int32(n)
+        dst.unsafe_offset(3)[] = Int32(l2)
+        dst.unsafe_offset(4)[] = info >> 16
+        dst.unsafe_offset(5)[] = info & 0xFFFF
 
     @staticmethod
     def sched(p: ParamsPtr, smem: SPtr[UInt8], nb: Int):
@@ -798,7 +798,7 @@ struct RoutedTpExperts[
         tile, as a TMA box lands it."""
         comptime for j in range(8):
             var src = Pointer[
-                UInt32, ImmUntrackedOrigin, address_space=.global
+                UInt32, ImmUnsafeUntrackedOrigin, address_space=.global
             ](unsafe_from_address=src0 + j * 16)
             async_copy[size=16, fill=UInt32(0)](
                 src,
@@ -831,7 +831,7 @@ struct RoutedTpExperts[
             var brow = Int(t.block) * Self.TN + r
             var tok = 0
             if ok and not l2:
-                tok = max(Int(row_token[unsafe_offset=brow]), 0)
+                tok = max(Int(row_token.unsafe_offset(brow)[]), 0)
             var kb = C.KB2 if l2 else C.KB1
             for k in range(kb):
                 Self.bar(smem, Int32(C.AB_EMPTY) + cu.slot)[].wait(cu.phase)
@@ -952,7 +952,7 @@ struct RoutedTpExperts[
                 .cast[DType.float32]()
             )
             if gate_lane and k < Int(t.rows):
-                act[unsafe_offset=(base + k) * Self.inter + col] = (
+                act.unsafe_offset((base + k) * Self.inter + col)[] = (
                     sg * u
                 ).cast[DType.bfloat16]()
 
@@ -970,16 +970,16 @@ struct RoutedTpExperts[
         var col = 256 * Int(t.n) + row
         var slot = Int32(0)
         if lane < Int(t.rows):
-            slot = _gptr[Int32](p[].row_slot)[
-                unsafe_offset=Int(t.block) * Self.TN + lane
-            ]
+            slot = _gptr[Int32](p[].row_slot).unsafe_offset(
+                Int(t.block) * Self.TN + lane
+            )[]
         comptime for k in range(Self.TN):
             var s = Int(warp.shuffle_idx(slot, UInt32(k)))
             if k < Int(t.rows):
-                y[unsafe_offset=s * Self.hidden + col] = lo[k].cast[
+                y.unsafe_offset(s * Self.hidden + col)[] = lo[k].cast[
                     DType.bfloat16
                 ]()
-                y[unsafe_offset=s * Self.hidden + col + BM] = hi[k].cast[
+                y.unsafe_offset(s * Self.hidden + col + BM)[] = hi[k].cast[
                     DType.bfloat16
                 ]()
 
@@ -1037,7 +1037,9 @@ struct RoutedTpExperts[
         var smem = external_memory[
             UInt8, address_space=AddressSpace.shared, alignment=1024
         ]()
-        var p = Pointer(to=params).unsafe_origin_cast[ImmUntrackedOrigin]()
+        var p = Pointer(to=params).unsafe_origin_cast[
+            ImmUnsafeUntrackedOrigin
+        ]()
         var tid = thread_idx.x
         if tid == 0:
             prefetch_tma_descriptor(
@@ -1079,7 +1081,7 @@ def _bf16_buf(
 ) raises -> DeviceBuffer[DType.bfloat16]:
     return DeviceBuffer[DType.bfloat16](
         ctx,
-        Pointer[BFloat16, MutUntrackedOrigin](unsafe_from_address=addr),
+        Pointer[BFloat16, MutUnsafeUntrackedOrigin](unsafe_from_address=addr),
         n,
         owning=False,
     )
@@ -1168,7 +1170,9 @@ def routed_experts_tp_launch[
     var rsmem = routing_blocks_smem(num_experts)
     ctx.enqueue_function[route](
         RoutingArgs(
-            Pointer[Int32, ImmUntrackedOrigin](unsafe_from_address=topk_ids),
+            Pointer[Int32, ImmUnsafeUntrackedOrigin](
+                unsafe_from_address=topk_ids
+            ),
             GPtr[UInt32](unsafe_from_address=workspace),
             GPtr[Int32](
                 unsafe_from_address=workspace + WS.binfo_offset(max_tokens)

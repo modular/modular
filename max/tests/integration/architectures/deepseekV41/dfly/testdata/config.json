@@ -1,0 +1,171 @@
+{
+  "architectures": [
+    "DFlyDeepseekV41DraftModel"
+  ],
+  "model_type": "deepseek_v41",
+  "quantization_config": {
+    "quant_method": "fp8",
+    "activation_scheme": "dynamic",
+    "weight_block_size": [
+      32,
+      32
+    ],
+    "scale_fmt": "ue8m0",
+    "expert_dtype": "fp4",
+    "ignored_layers": [
+      "model.layers.40.ffn.shared_experts.down_proj",
+      "model.layers.40.ffn.shared_experts.gate_up_proj",
+      "model.layers.41.ffn.shared_experts.down_proj",
+      "model.layers.41.ffn.shared_experts.gate_up_proj",
+      "model.layers.42.ffn.shared_experts.down_proj",
+      "model.layers.42.ffn.shared_experts.gate_up_proj"
+    ]
+  },
+  "text_config": {
+    "vocab_size": 129280,
+    "hidden_size": 5120,
+    "moe_intermediate_size": 2304,
+    "num_hidden_layers": 40,
+    "num_attention_heads": 64,
+    "head_dim": 512,
+    "qk_rope_head_dim": 64,
+    "q_lora_rank": 1280,
+    "o_lora_rank": 1024,
+    "o_groups": 8,
+    "swiglu_limit": 10.0,
+    "rms_norm_eps": 1e-20,
+    "max_position_embeddings": 1048576,
+    "rope_theta": 10000,
+    "rope_scaling": {
+      "rope_type": "yarn",
+      "factor": 16,
+      "beta_fast": 32,
+      "beta_slow": 1,
+      "original_max_position_embeddings": 65536
+    },
+    "n_routed_experts": 384,
+    "n_shared_experts": 1,
+    "num_experts_per_tok": 6,
+    "routed_scaling_factor": 1.5,
+    "sliding_window": 128,
+    "compress_ratios": [
+      0,
+      0,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      0
+    ],
+    "compress_rope_theta": 160000,
+    "kv_source_layer_ids": [
+      2,
+      8,
+      14,
+      20
+    ],
+    "index_source_layer_ids": [
+      2,
+      8,
+      14,
+      20,
+      24,
+      28,
+      32,
+      36
+    ],
+    "index_n_heads": 32,
+    "index_head_dim": 128,
+    "index_topk": 512,
+    "candidate_source_layer_id": 20,
+    "candidate_topk_blocks": 2048,
+    "candidate_block_size": 8,
+    "hc_mult": 4,
+    "engram_layer_ids": [
+      1,
+      14
+    ],
+    "engram_num_embeddings": [
+      384006168,
+      384016682
+    ],
+    "engram_max_ngram_size": 4,
+    "engram_vocab_size": 16000000,
+    "engram_n_heads": 8,
+    "engram_head_dim": 256,
+    "engram_pad_token_id": 2,
+    "engram_compressed_vocab_size": 99092,
+    "num_nextn_predict_layers": 3
+  },
+  "dfly_config": {
+    "block_size": 6,
+    "causal_block": false,
+    "target_kv_layers": [
+      28,
+      32,
+      36
+    ],
+    "target_index_layers": [
+      28,
+      32,
+      36
+    ],
+    "index_topk": 512,
+    "mask_token_id": 128799,
+    "rope": {
+      "theta": 160000.0,
+      "original_seq_len": 65536,
+      "factor": 16.0,
+      "beta_fast": 32.0,
+      "beta_slow": 1.0
+    },
+    "mtp_fusion": "slot0",
+    "hidden_correction": {
+      "intermediate_size": 5120
+    },
+    "attentive_correction": {
+      "source_layer": -1,
+      "block_keys": true,
+      "block_mode": "gated",
+      "block_kv_in": "hidden_embed",
+      "max_block_slots": 16
+    },
+    "dense_dtype": "bfloat16"
+  }
+}

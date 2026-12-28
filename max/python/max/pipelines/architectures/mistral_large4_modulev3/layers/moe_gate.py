@@ -50,7 +50,10 @@ import numpy as np
 from max import functional as F
 from max.dtype import DType
 from max.nn.common_layers.moe import MoEGate
-from max.nn.kernels import moe_router_group_limited, router_gate_mixed_gemv
+from max.nn.kernels import (
+    moe_router_softmax_single_group,
+    router_gate_mixed_gemv,
+)
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping
 
@@ -143,8 +146,8 @@ class MistralLarge4Router(MoEGate):
         logits = _gate_logits(hidden_states, weight)
         # The reference softmaxes all experts, then renormalizes the selection;
         # with one group the group mask is all-true, so no group selection and
-        # no `noaux_tc` two-stage trick.
-        scores = F.softmax(logits, axis=-1)
+        # no `noaux_tc` two-stage trick. The router softmaxes each token's row
+        # itself, which is the same softmax without two launches ahead of it.
         # No `e_score_correction_bias` tensor exists in this checkpoint, so the
         # kernel's per-expert bias term is an all-zero constant rather than a
         # loaded parameter. It is built at the replicated mapping every rank
@@ -154,19 +157,17 @@ class MistralLarge4Router(MoEGate):
         bias = F.constant(
             np.zeros(self.num_experts, dtype=np.float32),
             DType.float32,
-            device=DeviceMapping.replicated(scores.mesh),
+            device=DeviceMapping.replicated(logits.mesh),
         )
-        topk_idx, topk_weight = moe_router_group_limited(
-            scores,
+        topk_idx, topk_weight = moe_router_softmax_single_group(
+            logits,
             bias,
             self.num_experts,
             self.num_experts_per_token,
-            1,
-            1,
             True,
             1.0,
         )
         return (
-            topk_idx.rebind_mapping(scores.mapping),
-            topk_weight.rebind_mapping(scores.mapping),
+            topk_idx.rebind_mapping(logits.mapping),
+            topk_weight.rebind_mapping(logits.mapping),
         )

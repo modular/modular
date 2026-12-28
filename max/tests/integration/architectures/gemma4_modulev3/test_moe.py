@@ -10,11 +10,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Gemma4 ModuleV3 MoE checkpoint keys and TP2 expert placement, traced lazily."""
+"""Gemma4 ModuleV3 MoE checkpoint keys, expert ops and TP2 expert placement,
+traced lazily."""
 
 from __future__ import annotations
 
 import re
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -24,17 +26,17 @@ from max.dtype import DType
 from max.graph import DeviceRef, Graph, Shape
 from max.graph.weights import WeightData
 from max.nn.activation import GatedActivation
+from max.nn.common_layers.quant_moe import QuantizedMoE
 from max.nn.common_layers.quant_tensor import NVFP4Tensor
 from max.nn.kv_cache import MHAKVCacheParams, MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.nn.quant_config import QuantConfig
+from max.nn.rope_scaling import ProportionalScalingParams
 from max.pipelines.architectures.gemma4_modulev3.gemma4 import Gemma4TextModel
+from max.pipelines.architectures.gemma4_modulev3.layers import moe as moe_layers
 from max.pipelines.architectures.gemma4_modulev3.layers.moe import (
     Gemma4MoE,
     Gemma4StackedExperts,
-)
-from max.pipelines.architectures.gemma4_modulev3.layers.rotary_embedding import (
-    ProportionalScalingParams,
 )
 from max.pipelines.architectures.gemma4_modulev3.layers.transformer_block import (
     Gemma4TransformerBlock,
@@ -42,13 +44,14 @@ from max.pipelines.architectures.gemma4_modulev3.layers.transformer_block import
 from max.pipelines.architectures.gemma4_modulev3.model_config import (
     Gemma4Config,
     Gemma4TextConfig,
+    check_moe_tensor_parallel_split,
 )
 from max.pipelines.architectures.gemma4_modulev3.modules import Gemma4Decoder
 from max.pipelines.lib.registration_runtime import ModuleRuntime
 from max.pipelines.weights.quant import parse_quant_config
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.sharding import DeviceMesh, Replicated
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 # ``_MOE_DIM`` splits over TP2 into whole 16-wide NVFP4 scale blocks.
 _HIDDEN = 64
@@ -65,6 +68,7 @@ _N_KV_HEADS = 2
 _N_GLOBAL_KV_HEADS = 2
 _GLOBAL_HEAD_DIM = 64
 _EPS = 1e-6
+_TOKENS = 4
 
 _GELU_TANH = GatedActivation("gelu_tanh")
 
@@ -130,7 +134,7 @@ def _model_config(
         layer_types=_LAYER_TYPES,
         quant_config=quant_config,
     )
-    text_config.return_logits = ReturnLogits.LAST_TOKEN
+    text_config.logit_row_kind = LogitRows.LAST
     return Gemma4Config(
         devices=devices,
         # uint8 = packed float4_e2m1fnx2, as the pipeline resolves it.
@@ -150,13 +154,14 @@ def _model_config(
         vision_config=None,
         image_token_index=0,
         tie_word_embeddings=True,
+        layer_ids=range(text_config.num_hidden_layers),
     )
 
 
 def _nvfp4_quant_config() -> QuantConfig:
     """The parsed modelopt config of ``nvidia/Gemma-4-26B-A4B-NVFP4``."""
     prefix = "model.language_model.layers"
-    hf_config = PretrainedConfig.from_dict(
+    hf_config = PreTrainedConfig.from_dict(
         {
             "quantization_config": {
                 "quant_method": "modelopt",
@@ -187,7 +192,7 @@ def _nvfp4_quant_config() -> QuantConfig:
             }
         }
     )
-    hf_config.text_config = PretrainedConfig.from_dict(
+    hf_config.text_config = PreTrainedConfig.from_dict(
         {"num_hidden_layers": _N_LAYERS}
     )
     quant_config = parse_quant_config(
@@ -213,7 +218,7 @@ def _model_on_devices(config: Gemma4Config, n: int) -> Gemma4TextModel:
 
 
 def _moe(model: Gemma4TextModel, layer: int) -> Gemma4MoE:
-    block = model.layers[layer]
+    block = model.layers[str(layer)]
     assert isinstance(block, Gemma4TransformerBlock)
     assert isinstance(block.moe_block, Gemma4MoE)
     return block.moe_block
@@ -378,6 +383,95 @@ def test_nvfp4_moe_quantizes_only_the_experts() -> None:
     assert weights[f"{expert}.weight"].dtype == DType.uint8
     assert weights[f"{expert}.weight_scale"].dtype == DType.float8_e4m3fn
     assert weights[f"{expert}.weight_scale_2"].dtype == DType.float32
+
+
+# ---------------------------------------------------------------------------
+# Tensor-parallel split
+# ---------------------------------------------------------------------------
+
+
+# ``_MOE_DIM`` 32 gives BF16 whole 8-element vectors on up to 4 devices and
+# NVFP4 whole 16-wide scale blocks on up to 2.
+@pytest.mark.parametrize(
+    "nvfp4, n_devices, block",
+    [(False, 4, None), (False, 8, 8), (True, 2, None), (True, 4, 16)],
+    ids=["bf16_tp4", "bf16_tp8", "nvfp4_tp2", "nvfp4_tp4"],
+)
+def test_moe_tensor_parallel_split_takes_whole_blocks(
+    nvfp4: bool, n_devices: int, block: int | None
+) -> None:
+    """Each device's expert width fills whole blocks, or the config fails."""
+    quant_config = _nvfp4_quant_config() if nvfp4 else None
+    text = _model_config([DeviceRef.CPU()], quant_config).text_config
+    if block is None:
+        check_moe_tensor_parallel_split(text, n_devices)
+        return
+    with pytest.raises(ValueError, match=f"multiples of {block} per device"):
+        check_moe_tensor_parallel_split(text, n_devices)
+
+
+# ---------------------------------------------------------------------------
+# Expert ops
+# ---------------------------------------------------------------------------
+
+
+def test_bf16_moe_runs_its_experts_as_one_expert_ffn_op() -> None:
+    """The BF16 experts trace to one ``moe.expert.ffn``, then the combine.
+
+    A backend replaces the op with its own kernel. The fused ``[gate | up]``
+    rows match the op's concatenated layout, and the combine returns the
+    activations' dtype.
+    """
+    config = _model_config([DeviceRef.CPU()], None)
+    mesh = DeviceMesh((CPU(),), (1,), ("tp",))
+    with (
+        F.lazy(),
+        default_dtype(config.unquantized_dtype),
+        default_device(mesh),
+    ):
+        moe = _moe(Gemma4TextModel(config, mesh), 0)
+        moe(Tensor.zeros([_TOKENS, _HIDDEN]))
+        ir = str(Graph.current._mlir_op)
+
+    ffn = re.findall(
+        r'parameters = \{([^}]*)\}, symbol = "(moe\.expert\.ffn[^"]*)"\}> : '
+        r"\(([^)]*)\)",
+        ir,
+    )
+    assert len(ffn) == 1
+    parameters, symbol, operands = ffn[0]
+    assert symbol == "moe.expert.ffn"
+    assert 'activation = "gelu_tanh"' in parameters
+    assert "interleaved = false" in parameters
+    assert f"[{_NUM_EXPERTS}, {2 * _MOE_DIM}, {_HIDDEN}], bf16" in operands
+    assert f"[{_NUM_EXPERTS}, {_HIDDEN}, {_MOE_DIM}], bf16" in operands
+    assert re.search(
+        r'symbol = "moe\.finalize"\}> : \([^)]*\) -> '
+        rf"!mo\.tensor<\[{_TOKENS}, {_HIDDEN}\], bf16>",
+        ir,
+    )
+
+
+def test_nvfp4_moe_keeps_the_grouped_matmul_experts() -> None:
+    """Quantized experts take the base layer's grouped-matmul path."""
+    moe = _moe(
+        _model_on_devices(
+            _model_config([DeviceRef.CPU()], _nvfp4_quant_config()), 1
+        ),
+        0,
+    )
+    args = [mock.sentinel.x, mock.sentinel.idx, mock.sentinel.weight]
+    weights = [mock.sentinel.gate_up, mock.sentinel.down]
+    with (
+        mock.patch.object(
+            QuantizedMoE, "_routed_experts", autospec=True
+        ) as grouped,
+        mock.patch.object(moe_layers, "moe_expert_ffn") as expert_ffn,
+    ):
+        out = moe._routed_experts(*args, *weights)
+    grouped.assert_called_once_with(moe, *args, *weights)
+    assert out is grouped.return_value
+    expert_ffn.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

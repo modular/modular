@@ -83,6 +83,7 @@ kimi_k3_modulev3_arch = SupportedArchitecture(
     # signal buffers after every declared input
     # (max/mach/docs/models/kimi-k3.md).
     spec_decode_graph_names={"dspark": "unified_dspark_kimi_k3_modulev3"},
+    supports_spec_decode_mixed_batches=True,
 )
 
 kimi_k31_modulev3_arch = SupportedArchitecture(
@@ -129,4 +130,5 @@ kimi_k31_modulev3_arch = SupportedArchitecture(
     # (`KimiK31Config.apply_runtime`).
     # A K3.1 DSpark drafter pairs through the same fused ModuleV3 graph.
     spec_decode_graph_names={"dspark": "unified_dspark_kimi_k3_modulev3"},
+    supports_spec_decode_mixed_batches=True,
 )

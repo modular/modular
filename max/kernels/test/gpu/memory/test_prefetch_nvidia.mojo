@@ -35,8 +35,8 @@ def _kernel[
     var local_storage = Array[Float32, _N](uninitialized=True)
     var local = local_storage.unsafe_ptr()
     for i in range(_N):
-        shared[i] = data[i]
-        local[i] = data[i] * 2
+        shared.unsafe_offset(i)[] = data.unsafe_offset(i)[]
+        local.unsafe_offset(i)[] = data.unsafe_offset(i)[] * 2
 
     prefetch(data)
     prefetch(data.unsafe_address_space_cast[.global]())
@@ -44,7 +44,9 @@ def _kernel[
     prefetch(local)
 
     for i in range(_N):
-        output[i] = shared[i] + local[i]
+        output.unsafe_offset(i)[] = (
+            shared.unsafe_offset(i)[] + local.unsafe_offset(i)[]
+        )
 
 
 def main() raises:

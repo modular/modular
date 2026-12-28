@@ -16,12 +16,11 @@ Provides the SM100 (Blackwell) flash-attention host-side dispatch entry point
 that selects a 1Q or 2Q FA4 kernel configuration, builds the Q/K/V/O TMA
 descriptors and tile scheduler, and enqueues the kernel onto the device.
 """
-
-from std.collections import OptionalReg
 from std.math import ceildiv, clamp, nan
 from std.sys import get_defined_int
 from max.gpu.primitives.grid_controls import pdl_launch_attributes
-from max.gpu.host.info import B200
+from max.gpu.host.info import B200, GPUInfo, _max_resident_clusters
+from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.host import (
     DeviceBuffer,
     DeviceContext,
@@ -36,6 +35,7 @@ from layout import Coord, TensorEngine
 from layout.tma_async import RaggedTMA3DTile, TMATensorTile
 from std.logger import Logger
 from nn.attention.gpu.nvidia.sm100.attention import (
+    FA4_CLUSTER_SPLITK_SIZES,
     FA4Config,
     MHA_PDL_LEVEL,
 )
@@ -47,7 +47,12 @@ from nn.attention.gpu.nvidia.common import (
     q_tma_fused,
     q_tma_prefill,
 )
-from nn.attention.mha_mask import CausalMask, MHAMask, TileMaskStatus
+from nn.attention.mha_mask import (
+    CausalMask,
+    MHAMask,
+    TileMaskStatus,
+    sliding_window_causal_start_column,
+)
 from nn.attention.mha_operand import MHAOperand
 from nn.attention.gpu.nvidia.mha_tile_scheduler import TransientScheduler
 from nn.attention.mha_utils import (
@@ -59,7 +64,6 @@ from nn.attention.mha_utils import (
     StaticInt,
 )
 from .attention_utils import (
-    clusters_per_wave,
     kv_sub_tile_rows,
     kv_tma_fold_chunks,
     fa4_o_store_swizzle,
@@ -239,6 +243,38 @@ def _ws_g_p_ceiling[
 
 
 @inline(.always)
+def _ws_g_by_cache[
+    MaskType: MHAMask, //, depth: Int, BM_mask: Int, BN: Int, page_size: Int
+](mask: MaskType, num_keys: UInt32) -> UInt32:
+    """Returns the split-K partition count that the WS-G decode route wants.
+    `_bucket_ws` then snaps the count to a rung and caps it.
+
+    A row bias adds a bias load and computed masking to each key tile. For
+    a sliding window with a row bias, a partition takes half the usual keys,
+    but at least one `BN` tile, because the extra tile work costs more than
+    the split-K combine. The span is the widest window that a replayed decode
+    graph can see. The start of a window aligns only to
+    `start_column_alignment`, so a row can see up to `alignment - 1` keys
+    more than `window`.
+
+    Other masks get one partition for each `512 * depth // 128` visible keys.
+    """
+    comptime base_kpp = 512 * depth // 128
+    comptime window = MaskType.sliding_window_size()
+    comptime if window > 0 and MaskType.has_row_bias:
+        comptime alignment = MaskType.start_column_alignment[
+            BM_mask, BN, page_size
+        ]()
+        comptime kpp = max(BN, base_kpp // 2)
+        return ceildiv(
+            min(num_keys, UInt32(window + alignment - 1)), UInt32(kpp)
+        )
+    return _visible_keys[BM_mask, BN, page_size](mask, num_keys) // UInt32(
+        base_kpp
+    )
+
+
+@inline(.always)
 def _1q_fills_waves_better[
     sm_count: UInt32
 ](raw_grid_2q: UInt32, raw_grid_1q: UInt32, visible_keys: UInt32) -> Bool:
@@ -261,8 +297,8 @@ def _raw_grid[
 ](max_prompt_len: UInt32, batch_size: UInt32) -> UInt32:
     """Work items the launch needs: prompt tiles x scheduled heads x batch.
 
-    The config type is unbound (not `FA4Config[dtype]`) so any `cross_p` value
-    flows through; `dtype` was only ever used to pin that type.
+    The config type is unbound (not `FA4Config[dtype]`); `dtype` was only ever
+    used to pin that type.
     """
     comptime heads_sched = UInt32(
         cfg.num_kv_heads if cfg.fuse_gqa else cfg.num_q_heads
@@ -446,40 +482,509 @@ def _visible_keys[
 
 
 @inline(.always)
-def _cluster_splitk_candidates[sm_count: Int]() -> List[Int]:
+def _cluster_splitk_candidates[gpu: GPUInfo]() -> List[Int]:
     """Cluster/DSMEM split-K candidate set: partition counts whose per-GPC
-    tiling wastes zero SMs (`clusters_per_wave[C] * C == sm_count`).
+    tiling wastes zero SMs (`_max_resident_clusters[gpu](C) * C == sm_count`).
 
     A cluster/DSMEM launch is GPC-resident, so a `C` that doesn't evenly divide
     every GPC size leaves idle SMs past one wave. Restricting to zero-waste sizes
     means oversubscribing across waves is as cheap as the workspace route, so
     partition-count and mechanism become independent: pick `P` via the shared
     `ws_p_ceiling` / `_bucket_ws`, use cluster/DSMEM iff `P` is one of these,
-    else workspace. This replaces the old per-route ladders and their
-    `fits_wave` scans.
+    else workspace.
 
-    B200 (148 SMs): only `C=2` divides every GPC size. B300 (160 SMs,
-    8x20 GPCs): keep the validated even candidates `{2,4,10}`. Every candidate
-    is already on some existing per-route ladder, so this only prunes the
-    auto-set -- no new kernel instantiations. B300 is untested here (no B300
-    hardware), matching `clusters_per_wave`'s unverified B300 branch; the
-    `comptime assert`s keep it self-consistent with that model.
+    This gives `[2]` on B200 and `[2, 4, 10]` on B300. A GPU with no known
+    GPC layout gets no candidates, so it always takes the
+    workspace split-K, which needs no occupancy model.
     """
-    comptime if sm_count == 148:
-        comptime assert (
-            clusters_per_wave[2, sm_count]() * 2 == sm_count
-        ), "B200 cluster candidate 2 does not fill all SMs"
-        return [2]
-    elif sm_count == 160:
-        comptime for c in [2, 4, 10]:
-            comptime assert (
-                clusters_per_wave[c, sm_count]() * c == sm_count
-            ), "B300 cluster candidate does not fill all SMs"
-        return [2, 4, 10]
-    else:
-        comptime assert (
-            False
-        ), "_cluster_splitk_candidates: only B200 (148) / B300 (160) modeled"
+    var candidates = List[Int]()
+    comptime for c in FA4_CLUSTER_SPLITK_SIZES:
+        comptime resident = _max_resident_clusters[gpu](c)
+        comptime if resident and resident.value() * c == gpu.sm_count:
+            candidates.append(c)
+    return candidates^
+
+
+# ===-----------------------------------------------------------------------===#
+# Decode launch planning
+# ===-----------------------------------------------------------------------===#
+
+# Routes `FA4DecodeRoutes.plan` picks. Zero is no route: a caller that keys
+# graph captures on a plan's code reads zero as "not planned".
+comptime FA4_ROUTE_FUSED_1Q = 1
+comptime FA4_ROUTE_WS_G_FUSED = 2
+comptime FA4_ROUTE_WS_G_UNFUSED = 3
+comptime FA4_ROUTE_WS_E = 4
+comptime FA4_ROUTE_1Q = 5
+comptime FA4_ROUTE_1Q_TAIL = 6
+comptime FA4_ROUTE_2Q = 7
+
+
+@fieldwise_init
+struct FA4DecodePlan(TrivialRegisterPassable):
+    """The launch `mha_sm100_dispatch` makes for a dense, unsplit cache."""
+
+    var route: Int
+    """An `FA4_ROUTE_*` value."""
+    var partitions: UInt32
+    """Split-K partitions the route launches; 1 runs unsplit."""
+
+    def code(self) -> Int:
+        """Returns one positive integer per distinct launch."""
+        return self.route * (P_MAX + 1) + Int(self.partitions)
+
+
+trait FA4KeyBand:
+    """What the decode split reads of a mask: the keys it leaves a row.
+
+    `mha_sm100_dispatch` reads them off its mask type. The attention dispatch
+    policy knows the window only at run time and reads them through
+    `WindowKeyBand`, which calls the same start-column function.
+    """
+
+    @staticmethod
+    def known_range[BM: Int, BN: Int]() -> Bool:
+        """Whether the mask's visible range is statically known, which every
+        split-K route needs."""
+        ...
+
+    def oversubscribe(self) -> Bool:
+        """Whether the split may target more than one CTA per SM: true when
+        no window caps the cache length."""
+        ...
+
+    def visible_keys[
+        BM_mask: Int, BN: Int, page_size: Int
+    ](self, num_keys: UInt32) -> UInt32:
+        """Returns the keys the mask leaves the last query row."""
+        ...
+
+    def ws_g_by_cache[
+        depth: Int, BM_mask: Int, BN: Int, page_size: Int
+    ](self, num_keys: UInt32) -> UInt32:
+        """Returns the partitions the WS-G route wants before bucketing."""
+        ...
+
+
+@fieldwise_init
+struct MaskKeyBand[MaskType: MHAMask](FA4KeyBand):
+    """The key band of the mask a launch carries."""
+
+    var mask: Self.MaskType
+
+    @staticmethod
+    def known_range[BM: Int, BN: Int]() -> Bool:
+        return (
+            Self.MaskType.nonfull_sets[BM, BN]()[0]
+            != TileMaskStatus.UNKNOWN_MASK
+        )
+
+    def oversubscribe(self) -> Bool:
+        return Self.MaskType.sliding_window_size() == 0
+
+    def visible_keys[
+        BM_mask: Int, BN: Int, page_size: Int
+    ](self, num_keys: UInt32) -> UInt32:
+        return _visible_keys[BM_mask, BN, page_size](self.mask, num_keys)
+
+    def ws_g_by_cache[
+        depth: Int, BM_mask: Int, BN: Int, page_size: Int
+    ](self, num_keys: UInt32) -> UInt32:
+        return _ws_g_by_cache[depth, BM_mask, BN, page_size](
+            self.mask, num_keys
+        )
+
+
+@fieldwise_init
+struct WindowKeyBand(FA4KeyBand):
+    """The key band of a causal mask, windowed (`SlidingWindowCausalMask`)
+    or not (`CausalMask`), whose window is known only at run time."""
+
+    var window: UInt32
+    """Keys the window holds; 0 for no window."""
+
+    @staticmethod
+    def known_range[BM: Int, BN: Int]() -> Bool:
+        return True
+
+    def oversubscribe(self) -> Bool:
+        return self.window == 0
+
+    def visible_keys[
+        BM_mask: Int, BN: Int, page_size: Int
+    ](self, num_keys: UInt32) -> UInt32:
+        if num_keys == 0 or self.window == 0:
+            return num_keys
+        return num_keys - sliding_window_causal_start_column[BN, page_size](
+            num_keys - 1, self.window
+        )
+
+    def ws_g_by_cache[
+        depth: Int, BM_mask: Int, BN: Int, page_size: Int
+    ](self, num_keys: UInt32) -> UInt32:
+        # Neither mask carries a row bias, so the band sizes the split.
+        return self.visible_keys[BM_mask, BN, page_size](num_keys) // UInt32(
+            512 * depth // 128
+        )
+
+
+@inline(.always)
+def _ws_p_ceiling_for[
+    sm_count: Int
+](oversubscribe: Bool, raw_grid: UInt32) -> UInt32:
+    if oversubscribe:
+        return ws_p_ceiling[sm_count, True](raw_grid)
+    return ws_p_ceiling[sm_count, False](raw_grid)
+
+
+@inline(.always)
+def _ws_g_p_ceiling_for[
+    sm_count: Int
+](oversubscribe: Bool, raw_grid: UInt32) -> UInt32:
+    if oversubscribe:
+        return _ws_g_p_ceiling[sm_count, True](raw_grid)
+    return _ws_g_p_ceiling[sm_count, False](raw_grid)
+
+
+@inline(.always)
+def _is_cluster_candidate[gpu: GPUInfo](p: UInt32) -> Bool:
+    comptime for C in _cluster_splitk_candidates[gpu]():
+        if p == UInt32(C):
+            return True
+    return False
+
+
+struct FA4DecodeRoutes[
+    dtype: DType,
+    *,
+    num_q_heads: Int,
+    group: Int,
+    depth: Int,
+    swizzle_mode: TensorMapSwizzle,
+    page_size: Int,
+    gpu: GPUInfo,
+]:
+    """The FA4 configurations `mha_sm100_dispatch` launches over a dense cache
+    whose key and value share `depth`, and the choice among them.
+
+    The launch and the attention dispatch policy both call `plan`, so a
+    capture keyed on the plan replays the launch eager execution makes.
+    `num_q_heads` sizes only the launched grid; `plan` takes the head count
+    (`q_heads`) as an argument, so a caller that knows it only at run time may
+    instantiate any multiple of `group`.
+
+    Parameters:
+        dtype: The query and cache element type.
+        num_q_heads: Query heads the launch configs carry.
+        group: Query heads per KV head.
+        depth: The key and value head width.
+        swizzle_mode: The TMA swizzle of the configs.
+        page_size: KV cache page size in keys.
+        gpu: The target GPU, whose SM count and GPC layout size the
+            split.
+    """
+
+    comptime cfg_2q = FA4Config[Self.dtype](
+        num_q_heads=Self.num_q_heads,
+        group=Self.group,
+        qk_depth=Self.depth,
+        ov_depth=Self.depth,
+        swizzle_mode=Self.swizzle_mode,
+        page_size=Self.page_size,
+        is_mla=False,
+    )
+    comptime cfg_1q = Self.cfg_2q.with_num_q(1)
+    # A non-dividing group (9, 6) is instantiated twice: fused (one CTA per KV
+    # head, `BM_eff = 32 // group`, wins at tiny prompts) and unfused (one CTA
+    # per q-head, `BM_eff = 32`).
+    comptime cfg_ws_unfused = Self.cfg_2q.with_bm(32)
+    comptime cfg_ws_fused = Self.cfg_2q.with_bm(32, fuse_nondividing=True)
+    # Past the fused BM=32 bound, the same groups fuse into the 1Q BM=128
+    # tile.
+    comptime cfg_1q_fused = Self.cfg_2q.with_bm(128, fuse_nondividing=True)
+    # Layout-E (BM=64, m_pack=2): one rung down the tile ladder from
+    # Layout-G.
+    comptime cfg_ws_e = Self.cfg_2q.with_bm(64)
+    comptime ws_depth = Self.depth == 64 or Self.depth == 128
+
+    @staticmethod
+    def fused_1q_ok[KB: FA4KeyBand]() -> Bool:
+        """Whether the fused 1Q BM=128 route serves the configs and mask."""
+        comptime if not Self.ws_depth:
+            return False
+        else:
+            return (
+                (Self.dtype.is_half_float() or Self.dtype == .float8_e4m3fn)
+                and Self.cfg_ws_fused.fuse_nondividing
+                and Self.cfg_1q_fused.fuse_nondividing
+                and Self.cfg_1q_fused.supported()
+                and KB.known_range[
+                    Self.cfg_1q_fused.PairBM_eff(), Self.cfg_1q_fused.BN
+                ]()
+            )
+
+    @staticmethod
+    def ws_g_ok[fused: Bool, KB: FA4KeyBand]() -> Bool:
+        """Whether a WS-G BM=32 route serves the configs and mask."""
+        comptime if not Self.ws_depth:
+            return False
+        else:
+            comptime cfg = Self.cfg_ws_fused if fused else Self.cfg_ws_unfused
+            return (
+                cfg.supported()
+                and KB.known_range[cfg.PairBM_eff(), cfg.BN]()
+                and (not fused or cfg.fuse_nondividing)
+            )
+
+    @staticmethod
+    def ws_e_ok[KB: FA4KeyBand]() -> Bool:
+        """Whether the Layout-E route serves the configs and mask."""
+        comptime if not Self.ws_depth:
+            return False
+        else:
+            return (
+                Self.cfg_ws_e.supported()
+                and KB.known_range[
+                    Self.cfg_ws_e.PairBM_eff(), Self.cfg_ws_e.BN
+                ]()
+            )
+
+    @staticmethod
+    def _grid[
+        cfg: FA4Config
+    ](max_prompt_len: UInt32, batch_size: UInt32, q_heads: UInt32) -> UInt32:
+        """`_raw_grid` over `q_heads` query heads."""
+        var heads = q_heads
+        comptime if cfg.fuse_gqa:
+            heads = q_heads // UInt32(Self.group)
+        return (
+            ceildiv(max_prompt_len, UInt32(cfg.PairBM_eff()))
+            * heads
+            * batch_size
+        )
+
+    @staticmethod
+    def plan[
+        KB: FA4KeyBand
+    ](
+        band: KB,
+        max_prompt_len: UInt32,
+        batch_size: UInt32,
+        max_cache_valid_length: UInt32,
+        q_heads: UInt32,
+        num_rows_q: UInt32,
+        num_partitions_override: Int = 0,
+    ) -> FA4DecodePlan:
+        """Returns the route and the split the launch takes.
+
+        Args:
+            band: The keys the mask leaves a row.
+            max_prompt_len: The batch's widest query.
+            batch_size: Requests in the batch.
+            max_cache_valid_length: The batch's largest cache length.
+            q_heads: Query heads on the device.
+            num_rows_q: Query rows over the whole batch.
+            num_partitions_override: An exact partition count, or 0 to let
+                the ladder pick.
+
+        Returns:
+            The plan.
+        """
+        comptime sm = Self.gpu.sm_count
+        var override = num_partitions_override > 0
+        var oversub = band.oversubscribe()
+        var raw_grid_2q = Self._grid[Self.cfg_2q](
+            max_prompt_len, batch_size, q_heads
+        )
+        comptime if Self.ws_depth:
+            comptime if Self.fused_1q_ok[KB]():
+                if (
+                    _ws_g_route(
+                        True,
+                        Self.cfg_ws_fused.BM_eff(),
+                        Self.cfg_ws_unfused.BM_eff(),
+                        Int(max_prompt_len),
+                        Self.cfg_1q_fused.BM_eff(),
+                    )
+                    == WS_G_FUSED_1Q
+                ):
+                    var p: UInt32
+                    if override:
+                        p = UInt32(num_partitions_override)
+                    else:
+                        var raw = Self._grid[Self.cfg_1q_fused](
+                            max_prompt_len, batch_size, q_heads
+                        )
+                        p = UInt32(
+                            _bucket_ws[sm](
+                                Int(
+                                    band.visible_keys[
+                                        Self.cfg_1q_fused.PairBM_eff(),
+                                        Self.cfg_1q_fused.BN,
+                                        Self.page_size,
+                                    ](max_cache_valid_length)
+                                    // 512
+                                ),
+                                Int(_ws_p_ceiling_for[sm](oversub, raw)),
+                                Int(raw),
+                            )
+                        )
+                    return FA4DecodePlan(FA4_ROUTE_FUSED_1Q, max(p, 1))
+            comptime for fused in [True, False]:
+                comptime cfg = (
+                    Self.cfg_ws_fused if fused else Self.cfg_ws_unfused
+                )
+                comptime if Self.ws_g_ok[fused, KB]():
+                    # Route WS iff the whole prompt fits one WS tile.
+                    if _ws_g_route(
+                        Self.cfg_ws_fused.fuse_nondividing,
+                        Self.cfg_ws_fused.BM_eff(),
+                        Self.cfg_ws_unfused.BM_eff(),
+                        Int(max_prompt_len),
+                    ) == (WS_G_FUSED if fused else WS_G_UNFUSED):
+                        var p: UInt32
+                        if override:
+                            p = UInt32(num_partitions_override)
+                        else:
+                            var raw = Self._grid[cfg](
+                                max_prompt_len, batch_size, q_heads
+                            )
+                            # `_bucket_ws` buckets UP then caps at the
+                            # ceiling, so handing it `by_cache` directly is
+                            # identical to pre-clamping it.
+                            p = UInt32(
+                                _bucket_ws[sm](
+                                    Int(
+                                        band.ws_g_by_cache[
+                                            Self.depth,
+                                            cfg.PairBM_eff(),
+                                            cfg.BN,
+                                            Self.page_size,
+                                        ](max_cache_valid_length)
+                                    ),
+                                    Int(_ws_g_p_ceiling_for[sm](oversub, raw)),
+                                    Int(raw),
+                                )
+                            )
+                        return FA4DecodePlan(
+                            FA4_ROUTE_WS_G_FUSED if fused else FA4_ROUTE_WS_G_UNFUSED,
+                            max(p, 1),
+                        )
+            comptime if Self.ws_e_ok[KB]():
+                if UInt32(Self.cfg_ws_e.BM_eff()) >= max_prompt_len:
+                    var raw_e = Self._grid[Self.cfg_ws_e](
+                        max_prompt_len, batch_size, q_heads
+                    )
+                    # Three measured guards on the shared formula:
+                    #  (1) `ws_e_min_keys`: workspace's fixed combine cost is
+                    #      not amortized below a depth-keyed cache floor
+                    #      (8192 @ d128, 65536 @ d64).
+                    #  (2) d64 workspace is unproven beyond raw_grid <= 2.
+                    #  (3) `ws_e_p_cap`: past ~64 partitions the combine
+                    #      overhead dominates.
+                    comptime ws_e_min_keys = UInt32(
+                        8192 if Self.depth >= 128 else 65536
+                    )
+                    comptime ws_e_p_cap = UInt32(64)
+                    comptime ws_e_max_raw_grid_d64 = UInt32(2)
+                    var p: UInt32
+                    if override:
+                        p = UInt32(num_partitions_override)
+                    else:
+                        var by_cache = band.visible_keys[
+                            Self.cfg_ws_e.PairBM_eff(),
+                            Self.cfg_ws_e.BN,
+                            Self.page_size,
+                        ](max_cache_valid_length) // UInt32(
+                            512 * Self.depth // 128
+                        )
+                        var ceiling = min(
+                            _ws_p_ceiling_for[sm](oversub, raw_e), ws_e_p_cap
+                        )
+                        p = UInt32(
+                            _bucket_ws[sm](
+                                Int(by_cache), Int(ceiling), Int(raw_e)
+                            )
+                        )
+                    if p > 1 and (
+                        _is_cluster_candidate[Self.gpu](p)
+                        # An explicit override bypasses the guards: they
+                        # say when workspace split-K pays. `ws_e_min_keys`
+                        # reads the RAW cache length on purpose.
+                        or override
+                        or (
+                            max_cache_valid_length >= ws_e_min_keys
+                            and (
+                                Self.depth >= 128
+                                or raw_e <= ws_e_max_raw_grid_d64
+                            )
+                        )
+                    ):
+                        return FA4DecodePlan(FA4_ROUTE_WS_E, p)
+                    return FA4DecodePlan(FA4_ROUTE_WS_E, 1)
+        # The last-wave rule's 1Q/2Q ratio is measured at d64 on B200 only.
+        comptime one_q_tail_measured = (
+            Self.gpu.compute == B200.gpu_info().compute
+            and Self.depth == 64
+            and KB.known_range[Self.cfg_1q.PairBM_eff(), Self.cfg_1q.BN]()
+        )
+        # An explicit `num_partitions` forces BM < 256: 2Q has no split-K.
+        if not FA4_FORCE_2Q and (
+            override
+            or max_prompt_len <= UInt32(Self.cfg_1q.BM_eff())
+            or raw_grid_2q <= UInt32(sm // 2)
+        ):
+            # A d64 partition amortizes the combine at half the keys of a
+            # d128 one; other depths keep 512 pending their own sweep.
+            comptime one_q_min_kpp = 256 if Self.depth == 64 else 512
+            comptime if KB.known_range[
+                Self.cfg_1q.PairBM_eff(), Self.cfg_1q.BN
+            ]():
+                var p: UInt32
+                if override:
+                    p = UInt32(num_partitions_override)
+                else:
+                    var raw_1q = Self._grid[Self.cfg_1q](
+                        max_prompt_len, batch_size, q_heads
+                    )
+                    var by_cache = band.visible_keys[
+                        Self.cfg_1q.PairBM_eff(),
+                        Self.cfg_1q.BN,
+                        Self.page_size,
+                    ](max_cache_valid_length) // UInt32(one_q_min_kpp)
+                    p = UInt32(
+                        _bucket_ws[sm](
+                            Int(by_cache),
+                            Int(_ws_p_ceiling_for[sm](oversub, raw_1q)),
+                            Int(raw_1q),
+                        )
+                    )
+                # Workspace split-K is verified only at depths 64 to 128.
+                if p > 1 and (
+                    _is_cluster_candidate[Self.gpu](p)
+                    or (Self.depth >= 64 and Self.depth <= 128)
+                ):
+                    return FA4DecodePlan(FA4_ROUTE_1Q, p)
+            return FA4DecodePlan(FA4_ROUTE_1Q, 1)
+        comptime if one_q_tail_measured:
+            # Only when every row is a full prompt, so the grid is the work.
+            if (
+                not FA4_FORCE_2Q
+                and num_rows_q == max_prompt_len * batch_size
+                and _1q_fills_waves_better[UInt32(sm)](
+                    raw_grid_2q,
+                    Self._grid[Self.cfg_1q](
+                        max_prompt_len, batch_size, q_heads
+                    ),
+                    band.visible_keys[
+                        Self.cfg_1q.PairBM_eff(),
+                        Self.cfg_1q.BN,
+                        Self.page_size,
+                    ](max_cache_valid_length),
+                )
+            ):
+                return FA4DecodePlan(FA4_ROUTE_1Q_TAIL, 1)
+        return FA4DecodePlan(FA4_ROUTE_2Q, 1)
 
 
 @inline(.always)
@@ -497,12 +1002,6 @@ def mha_sm100_dispatch[
     ragged: Bool,
     sink: Bool,
     _is_cache_length_accurate: Bool,
-    # Cross-stage P for every FA4Config this dispatch builds, defaulting
-    # to the measured choice. Threaded as a parameter so a benchmark can
-    # elaborate both arms of one executable; the routes cross-stage P
-    # cannot apply to (1Q, WS, pair-CTA, MLA) fold `crossp_on()` to False
-    # unchanged.
-    cross_p: Bool = True,
 ](
     output: DeviceBuffer[output_type],
     q_arg: Pointer[Scalar[q_type], _],
@@ -514,12 +1013,12 @@ def mha_sm100_dispatch[
     max_prompt_len_arg: MaxPromptLenType,
     max_cache_valid_length_arg: Int,
     scale: Float32,
-    kv_input_row_offsets: OptionalReg[
+    kv_input_row_offsets: Optional[
         ImmutTileTensor1D[.uint32, Engine=KVRowOffsetsEngine]
     ],
     batch_size_arg: Int,
     ctx: DeviceContext,
-    sink_weights: OptionalReg[ImmutTileTensor1D[q_type, Engine=SinkEngine]],
+    sink_weights: Optional[ImmutTileTensor1D[q_type, Engine=SinkEngine]],
     # Caller-supplied EXACT split-K partition count (`mha.mojo`'s
     # `num_partitions`). `0` => auto (the `ws_p_ceiling` / `_bucket_ws` ladder
     # picks `P`); non-zero is honored verbatim rather than bucketed -- pinning
@@ -558,10 +1057,6 @@ def mha_sm100_dispatch[
         sink: Whether to thread sink-attention weights into the kernel.
         _is_cache_length_accurate: Whether the supplied cache length is
             accurate, threaded to the compiled kernel.
-        cross_p: Cross-stage P for every FA4Config this dispatch builds,
-            defaulting to the measured choice, so a benchmark can
-            elaborate both arms of one executable; routes cross-stage P
-            cannot apply to fold `crossp_on()` to False unchanged.
 
     Args:
         output: Device buffer that receives the attention output rows.
@@ -598,7 +1093,7 @@ def mha_sm100_dispatch[
     # descriptor. `kernel.mojo`'s `_is_decoding(...) == False` assert is the
     # fail-loud backstop -- don't reinstate a guard here, it would re-block the
     # runtime-1 decode route.
-    comptime fa4_config_2q = FA4Config[KVType.dtype, cross_p=cross_p](
+    comptime fa4_config_2q = FA4Config[KVType.dtype](
         num_q_heads=config.num_heads,
         group=group,
         qk_depth=config.depth,
@@ -647,7 +1142,7 @@ def mha_sm100_dispatch[
         PartitionType: MHAPartitionScheme,
         OWorkspaceType: OptionalPointer,
         //,
-        fa4_config: FA4Config[KVType.dtype, cross_p=cross_p],
+        fa4_config: FA4Config[KVType.dtype],
     ](
         num_partitions: NumPartitionsType,
         partition: PartitionType,
@@ -856,18 +1351,11 @@ def mha_sm100_dispatch[
             fold_chunks=v_fold_chunks,
             row_major=v_row_major,
         ](ctx)
-        comptime if fuse_gqa:
-            var q_tma_op = q_tma_fused[
-                swizzle_mode,
-                BM=BM_per_mma,
-                depth=fa4_config.qk_depth,
-                q_num_heads=fa4_config.num_q_heads,
-                group=fa4_config.group,
-                decoding=False,
-                fuse_gqa=True,
-                num_qk_stages=fa4_config.num_qk_stages,
-            ](ctx, q, num_rows_q)
 
+        @inline(.always)
+        def launch_with_q_tma(
+            q_tma_op: TMATensorTile[...],
+        ) raises {imm}:
             @inline(.always)
             def with_sink[
                 SinkType: OptionalPointer
@@ -1060,223 +1548,40 @@ def mha_sm100_dispatch[
                 with_sink[NonNullPointer[KVType.dtype]](
                     {
                         rebind[ImmPointer[Scalar[KVType.dtype], ImmAnyOrigin]](
-                            sink_weights.value().unsafe_ptr()
+                            sink_weights.unsafe_value().unsafe_ptr()
                         )
                     }
                 )
             else:
                 with_sink[NullPointer[KVType.dtype]]({})
+
+        comptime if fuse_gqa:
+            launch_with_q_tma(
+                q_tma_fused[
+                    swizzle_mode,
+                    BM=BM_per_mma,
+                    depth=fa4_config.qk_depth,
+                    q_num_heads=fa4_config.num_q_heads,
+                    group=fa4_config.group,
+                    decoding=False,
+                    fuse_gqa=True,
+                    num_qk_stages=fa4_config.num_qk_stages,
+                ](ctx, q, num_rows_q)
+            )
         else:
-            var q_tma_op = q_tma_prefill[
-                swizzle_mode,
-                BM=BM_per_mma,
-                depth=fa4_config.qk_depth,
-                q_num_heads=fa4_config.num_q_heads,
-                num_qk_stages=fa4_config.num_qk_stages,
-            ](ctx, q, num_rows_q)
-
-            @inline(.always)
-            def with_sink_q[
-                SinkType: OptionalPointer
-            ](sink_ptr: SinkType) raises {imm}:
-                @inline(.always)
-                def with_kv_offsets[
-                    KVRowOffsetsType: OptionalPointer
-                ](kv_row_offsets: KVRowOffsetsType) raises {imm}:
-                    @inline(.always)
-                    def with_valid_length[
-                        ValidLengthType: OptionalPointer
-                    ](valid_len: ValidLengthType) raises {imm}:
-                        # the pack contains all possibly 0-sized objects
-                        comptime PackType = Pack[
-                            MaskType,
-                            SchedulerType,
-                            ValidLengthType,
-                            SinkType,
-                            KVRowOffsetsType,
-                            MaxPromptLenType,
-                            PartitionType,
-                        ]
-                        var pack: PackType = {
-                            mask,
-                            scheduler,
-                            valid_len,
-                            sink_ptr,
-                            kv_row_offsets,
-                            max_prompt_len_arg,
-                            partition,
-                        }
-
-                        var max_num_prompt_tiles: UInt32 = ceildiv(
-                            max_prompt_len_arg.as_uint32(), UInt32(PairBM_eff)
-                        )
-                        # Over-launch the prompt-tile (x) axis by the partition count
-                        # for the traditional (workspace) split-K scheme. For
-                        # `NoPartition` this is `*1` (byte-identical to the non-split
-                        # launch); for `SplitKPartition` it widens x by `P` so the grid
-                        # has one CTA per (tile, partition). This matches `get_seq_info`,
-                        # which inflates the scheduler tile space by the runtime
-                        # `partition.num_partitions()` (see `common.mojo`). No cluster is
-                        # formed (workspace split-K keeps `splitk_partitions == 1`, so
-                        # `cluster_size()==1` and `cluster_dim=None`); over-launched CTAs
-                        # that map past the real prompt are marked invalid by
-                        # `SeqInfo.is_valid` and early-return.
-                        var block_x: UInt32 = (
-                            max_num_prompt_tiles
-                            * partition.max_num_partitions()
-                        )
-                        logger.info(
-                            "------ Dispatching to SM100 FMHA-",
-                            fa4_config.num_q,
-                            "Q ------",
-                        )
-                        logger.info(
-                            "QKV Type:",
-                            KVType.dtype,
-                            "Depth:",
-                            fa4_config.qk_depth,
-                            "Number of Q // KV Heads:",
-                            fa4_config.num_q_heads,
-                            "//",
-                            fa4_config.num_kv_heads,
-                            "Batch Size:",
-                            batch_size,
-                            "Max Num Prompt Tiles:",
-                            max_num_prompt_tiles,
-                        )
-
-                        # Covers the in-kernel 1Q/2Q switch: when
-                        # `can_switch_to_1q()` the kernel constructs the 1Q smem
-                        # layout over the same dynamic smem region, so this is the
-                        # max of both footprints (see `FA4Config.launch_smem_used`).
-                        comptime smem_use = fa4_config.launch_smem_used()
-
-                        comptime KernelStruct = SM100MHA2Q[
-                            q_tma_op.tile_shape,
-                            q_tma_op.desc_shape,
-                            KVType,
-                            output_type,
-                            MaskType,
-                            SchedulerType,
-                            fa4_config,
-                            ValidLengthType,
-                            SinkType,
-                            KVRowOffsetsType,
-                            _is_cache_length_accurate,
-                            MaxPromptLenType,
-                            PartitionType,
-                        ]
-                        # Every config uses the static `kernel` entry; the cluster
-                        # size is baked into its `nvvm.cluster_dim` metadata.
-                        comptime kernel = KernelStruct.kernel
-
-                        comptime name = String(
-                            "nq",
-                            fa4_config.num_q,
-                            "d",
-                            fa4_config.qk_depth,
-                            "qh",
-                            fa4_config.num_q_heads,
-                            "kvh",
-                            fa4_config.num_kv_heads,
-                            ".",
-                        )
-                        var grid_dim = Dim(
-                            SchedulerType.grid_dim(
-                                batch_size,
-                                block_x,
-                                num_partitions.as_uint32(),
-                            )
-                        )
-                        # Unifies pair-CTA (cluster_size==2) and num_q==1 split-K
-                        # (cluster_size==P): both are the comptime `cluster_size()`,
-                        # matching the static `nvvm.cluster_dim` metadata on the
-                        # `kernel` entry (split-K is compiled once per static P).
-                        comptime if fa4_config.cluster_size() > 1:
-                            ctx.enqueue_function[kernel](
-                                q_tma_op,
-                                k_tma_op,
-                                v_tma_op,
-                                ragged_tma_store,
-                                k,
-                                scale,
-                                batch_size,
-                                max_cache_valid_length,
-                                pack,
-                                # Total query-row count, used only by the workspace
-                                # (traditional/unfused) split-K egress as the per-partition
-                                # `o_partial`/`lse_partial` row stride; harmless (unused)
-                                # for every other config.
-                                UInt32(num_rows_q),
-                                execution_config=ClusterAttributeLaunchConfig(
-                                    grid_dim=grid_dim,
-                                    block_dim=(num_threads, 1, 1),
-                                    cluster_dim=Dim(
-                                        fa4_config.cluster_size(), 1, 1
-                                    ),
-                                    shared_mem_bytes=smem_use,
-                                    attributes=pdl_launch_attributes(
-                                        MHA_PDL_LEVEL
-                                    ),
-                                ),
-                            )
-                        else:
-                            ctx.enqueue_function[kernel](
-                                q_tma_op,
-                                k_tma_op,
-                                v_tma_op,
-                                ragged_tma_store,
-                                k,
-                                scale,
-                                batch_size,
-                                max_cache_valid_length,
-                                pack,
-                                # Total query-row count, used only by the workspace
-                                # (traditional/unfused) split-K egress as the per-partition
-                                # `o_partial`/`lse_partial` row stride; harmless (unused)
-                                # for every other config.
-                                UInt32(num_rows_q),
-                                execution_config=GridBlockAttributeLaunchConfig(
-                                    grid_dim=grid_dim,
-                                    block_dim=(num_threads, 1, 1),
-                                    shared_mem_bytes=smem_use,
-                                    attributes=pdl_launch_attributes(
-                                        MHA_PDL_LEVEL
-                                    ),
-                                ),
-                            )
-
-                    # --- ragged dispatch ---
-                    comptime if ragged:
-                        with_valid_length[NonNullPointer[.uint32]](
-                            {valid_length.as_imm().as_unsafe_any_origin()}
-                        )
-                    else:
-                        with_valid_length[NullPointer[.uint32]]({})
-
-                # --- kv_input_row_offsets dispatch ---
-                if case .some(kv_input_row_offsets) = kv_input_row_offsets:
-                    with_kv_offsets[NonNullPointer[.uint32]](
-                        {kv_input_row_offsets.unsafe_ptr()}
-                    )
-                else:
-                    with_kv_offsets[NullPointer[.uint32]]({})
-
-            # --- sink dispatch ---
-            comptime if sink:
-                with_sink_q[NonNullPointer[KVType.dtype]](
-                    {
-                        rebind[ImmPointer[Scalar[KVType.dtype], ImmAnyOrigin]](
-                            sink_weights.value().unsafe_ptr()
-                        )
-                    }
-                )
-            else:
-                with_sink_q[NullPointer[KVType.dtype]]({})
+            launch_with_q_tma(
+                q_tma_prefill[
+                    swizzle_mode,
+                    BM=BM_per_mma,
+                    depth=fa4_config.qk_depth,
+                    q_num_heads=fa4_config.num_q_heads,
+                    num_qk_stages=fa4_config.num_qk_stages,
+                ](ctx, q, num_rows_q)
+            )
 
     @inline(.always)
     def launch_workspace[
-        fa4_config: FA4Config[KVType.dtype, cross_p=cross_p],
+        fa4_config: FA4Config[KVType.dtype],
         f32_partials: Bool = False,
     ](p: UInt32) raises {imm}:
         """Traditional (unfused / workspace) split-K launch: run the plain 1Q
@@ -1455,7 +1760,7 @@ def mha_sm100_dispatch[
         if split1q_p > 1:
             comptime if split1q_mask_ok:
                 comptime for C in _cluster_splitk_candidates[
-                    ctx.default_device_info.sm_count
+                    ctx.default_device_info
                 ]():
                     comptime splitk_cfg = fa4_config_1q.with_splitk(C)
                     comptime assert (
@@ -1527,16 +1832,24 @@ def mha_sm100_dispatch[
             # `P` still computes the right answer and no oracle can see it. A
             # `P` outside this range is the one auto-selection failure that is
             # NOT invisible -- `0` would silently demote to the single-CTA
-            # launch, and anything above `P_MAX` overruns
-            # `fa4_splitk_combine`'s per-lane LSE array. Both are bounded by
-            # construction today (`_sk_ws_partitions` floors at 1 and its top
-            # rung is `sm_count`), which is exactly why the bound wants an
-            # assertion rather than a sentence in a docstring.
+            # launch, and an off-ladder count above `P_MAX` overruns the
+            # per-lane LSE array of `fa4_splitk_combine`'s runtime-`P`
+            # fallback. Both are bounded by construction today
+            # (`_sk_ws_partitions` floors at 1 and its top rung is
+            # `sm_count`), which is exactly why the bound wants an assertion
+            # rather than a sentence in a docstring.
+            #
+            # The top rung has its own unrolled combine, so it is in range on
+            # a device with more than `P_MAX` SMs.
             debug_assert[assert_mode="safe"](
-                sk_p >= UInt32(1) and sk_p <= UInt32(P_MAX),
+                sk_p >= UInt32(1)
+                and (
+                    sk_p <= UInt32(P_MAX)
+                    or sk_p == UInt32(ctx.default_device_info.sm_count)
+                ),
                 (
                     "shared-key auto-selected a partition count outside"
-                    " [1, FA4_COMBINE_P_MAX]"
+                    " [1, FA4_COMBINE_P_MAX] that is not the top rung"
                 ),
             )
         if sk_p > UInt32(1):
@@ -1563,545 +1876,97 @@ def mha_sm100_dispatch[
                 StaticInt[1](), NoPartition[DType.float32]()
             )
     else:
-        # Static per-C split-K: the num_q==1 split-K kernel is compiled ONCE per
-        # candidate partition count `P` (== cluster size) in
-        # `CLUSTER_SPLITK_CANDIDATES` (defined below, shared by all three
-        # split-K routes -- see `_cluster_splitk_candidates`); the dispatch
-        # picks which `P` to LAUNCH from occupancy + KV length.
-        # `num_partitions` is an `OptionallyStaticInt` carrying a static `P` (or
-        # a static `1` for the 2Q config and its in-kernel 1Q switch), so the
-        # cluster size / grid / combine are all comptime constants -- there is no
-        # runtime cluster dimension.
-        comptime fa4_config_1q = fa4_config_2q.with_num_q(1)
-
-        # The GPC fragmentation model (`clusters_per_wave`) covers B200 (148 SMs)
-        # and B300 (160 SMs); its LUT folds at comptime keyed on
-        # `ctx.default_device_info.sm_count` (a comptime value). The helper's own
-        # `else` branch is the single source of truth for an unsupported chip, so
-        # no standalone assert is needed here.
-
-        # 1Q-vs-2Q gate (unchanged): pick 1Q when (a) max_prompt_len fits one 1Q
-        # tile (2Q's BM=256 would waste >= 50% of Q rows) or (b) the unclamped 2Q
-        # grid only fills <= half the SMs, so halving BM doubles the grid without
-        # oversubscribing.
-        var max_prompt_len_u32: UInt32 = max_prompt_len_arg.as_uint32()
-        var raw_grid_2q: UInt32 = _raw_grid[fa4_config_2q](
-            max_prompt_len_u32, batch_size
+        # The route and its split come from `FA4DecodeRoutes.plan`, which the
+        # attention dispatch policy (`attn_dispatch.mojo`) also calls, so an
+        # engine keys its graph captures on the launch made here.
+        #
+        # Each split-K `P` is compiled once (`StaticInt[P]`, cluster size
+        # `P`): cluster/DSMEM when `P` is one of the zero-SM-waste
+        # `_cluster_splitk_candidates`, else the workspace route, which admits
+        # any `P`.
+        comptime R = FA4DecodeRoutes[
+            KVType.dtype,
+            num_q_heads=config.num_heads,
+            group=group,
+            depth=config.depth,
+            swizzle_mode=config.swizzle_mode,
+            page_size=KVType.page_size,
+            gpu=ctx.default_device_info,
+        ]
+        comptime Band = MaskKeyBand[MaskType]
+        var plan = R.plan(
+            Band(mask),
+            max_prompt_len_arg.as_uint32(),
+            batch_size,
+            max_cache_valid_length,
+            UInt32(config.num_heads),
+            UInt32(num_rows_q),
+            num_partitions_override,
         )
-        # SM count is the comptime compile-target value (same source the
-        # `clusters_per_wave` wave-fit uses below via `default_device_info`),
-        # not a runtime `get_attribute` query -- keeps the 1Q/2Q grid gate and
-        # the split-K wave-fit reasoning off one consistent occupancy model.
-        comptime sm_count: UInt32 = UInt32(ctx.default_device_info.sm_count)
-        comptime grid_threshold: UInt32 = sm_count // 2
-        # `BM_eff`/`PairBM_eff` are P-independent (split-K forces cta_group==1),
-        # so the 1Q geometry uses `fa4_config_1q` directly.
-        comptime bm_eff_1q = UInt32(fa4_config_1q.BM_eff())
-        # Shared cluster/DSMEM split-K candidate set (M4): only the
-        # partition counts that fill every SM with zero GPC fragmentation
-        # (see `_cluster_splitk_candidates`). Computed once and shared by the
-        # 1Q, WS-G, and WS-E crossovers below -- with this restriction, the
-        # per-route "predict what cluster would pick" scans and their
-        # `clusters_per_wave`/`fits_wave` wave-fit gates are no longer
-        # needed: a bucketed `P` either IS one of these (use cluster/DSMEM,
-        # cheaper) or it ISN'T (use workspace, which has no such
-        # restriction).
-        comptime CLUSTER_SPLITK_CANDIDATES = _cluster_splitk_candidates[
-            ctx.default_device_info.sm_count
-        ]()
-        # Warp-specialized BM=32 packed-TMEM datapath for very short prompts. The
-        # BM=32 tile holds `group` q-heads x BM_eff seq positions under fuse_gqa
-        # (BM_eff = 32 // group; 8 at group=4), and the 8-way intra-CTA split-K
-        # (2 softmax WGs x 4 packed-TMEM quarters) extracts the parallelism from
-        # the KV reduction.
-        # Scoped to `depth in {64, 128}` ONLY: the WS per-warp band-packing
-        # combine helpers impose `ov_depth % depth_tile == 0` where
-        # `depth_tile = 256 // m_pack` = 64 for Layout-G (m_pack=4), so only
-        # 64/128 qualify; depths 72/80/96 fail this and route to the 1Q carve
-        # (whose `fa4_splitk_combine` handles them via its scalar lane-strided
-        # fallback). Sinks ARE supported: the intra-CTA fold is confined to WG0
-        # quarter 0 (`fold_sink and warp_idx == 0` in softmax_warp.mojo), so the
-        # 8-way split adds the sink mass exactly once. `supported()` prunes
-        # rope/KV-scale/non-uniform-sub-tile shapes. Routed BEFORE the 1Q
-        # split-K carve so WS-eligible shapes take WS first.
-        comptime if config.depth == 128 or config.depth == 64:
-            # The shared-key deep decode intercept used to live here, gated by
-            # this same `depth in {64,128}` block -- permanently dead, since
-            # `ws_shared_key_vehicle()` needs depth 256/512. It moved to the
-            # reachable `deep_ws_shared_key` arm at the top of the num_q
-            # dispatch, so there is now exactly one.
-            # A non-dividing group (9, 6) is instantiated twice: fused (one CTA
-            # per KV head, `BM_eff = 32 // group`, wins at tiny prompts) and
-            # unfused (one CTA per q-head, `BM_eff = 32`). Fusing shrinks the
-            # single-tile bound, so a prompt past it must stay on the unfused
-            # Layout-G config instead of falling through to Layout-E.
-            comptime fa4_config_ws_unfused = fa4_config_2q.with_bm(32)
-            comptime fa4_config_ws_fused = fa4_config_2q.with_bm(
-                32, fuse_nondividing=True
-            )
-            # Past the fused BM=32 bound (a speculative verify step, a short
-            # prefill), the same groups fuse into the 1Q BM=128 tile, which
-            # holds 14 (group 9) or 21 (group 6) positions: one CTA per KV head
-            # rather than one per q-head on the unfused BM=32 tile. Split-K is
-            # sized as on the 1Q carve below. Only 16-bit and e4m3 Q/KV are
-            # validated on this tile.
-            comptime fa4_config_1q_fused = fa4_config_2q.with_bm(
-                128, fuse_nondividing=True
-            )
-            comptime if (
-                (KVType.dtype.is_half_float() or KVType.dtype == .float8_e4m3fn)
-                and fa4_config_ws_fused.fuse_nondividing
-                and fa4_config_1q_fused.fuse_nondividing
-                and fa4_config_1q_fused.supported()
-                and MaskType.nonfull_sets[
-                    fa4_config_1q_fused.PairBM_eff(), fa4_config_1q_fused.BN
-                ]()[0]
-                != TileMaskStatus.UNKNOWN_MASK
-            ):
-                if (
-                    _ws_g_route(
-                        True,
-                        fa4_config_ws_fused.BM_eff(),
-                        fa4_config_ws_unfused.BM_eff(),
-                        Int(max_prompt_len_u32),
-                        fa4_config_1q_fused.BM_eff(),
-                    )
-                    == WS_G_FUSED_1Q
-                ):
-                    var p_fused_1q: UInt32
-                    if num_partitions_override > 0:
-                        p_fused_1q = UInt32(num_partitions_override)
-                    else:
-                        var raw_grid_fused_1q: UInt32 = _raw_grid[
-                            fa4_config_1q_fused
-                        ](max_prompt_len_u32, batch_size)
-                        p_fused_1q = UInt32(
-                            _bucket_ws[ctx.default_device_info.sm_count](
-                                Int(
-                                    _visible_keys[
-                                        fa4_config_1q_fused.PairBM_eff(),
-                                        fa4_config_1q_fused.BN,
-                                        KVType.page_size,
-                                    ](mask, max_cache_valid_length)
-                                    // 512
-                                ),
-                                Int(
-                                    ws_p_ceiling[
-                                        ctx.default_device_info.sm_count,
-                                        splitk_oversubscribe,
-                                    ](raw_grid_fused_1q)
-                                ),
-                                Int(raw_grid_fused_1q),
-                            )
-                        )
-                    if p_fused_1q > UInt32(1):
-                        comptime for C in CLUSTER_SPLITK_CANDIDATES:
-                            comptime fused_1q_splitk_cfg = (
-                                fa4_config_1q_fused.with_splitk(C)
-                            )
-                            comptime assert (
-                                fused_1q_splitk_cfg.supported()
-                            ), fused_1q_splitk_cfg.description()
-                            if p_fused_1q == UInt32(C):
-                                with_fa4_config[fused_1q_splitk_cfg](
-                                    StaticInt[C](), NoPartition[.float32]()
-                                )
-                                return
-                        launch_workspace[fa4_config_1q_fused](p_fused_1q)
-                        return
-                    with_fa4_config[fa4_config_1q_fused](
-                        StaticInt[1](), NoPartition[.float32]()
-                    )
-                    return
-            comptime for ws_g_fused in [True, False]:
-                comptime fa4_config_ws = (
-                    fa4_config_ws_fused if ws_g_fused else fa4_config_ws_unfused
-                )
-                # Cross-CTA cluster split-K over the WS BM=32 config: each P groups
-                # P single-CTA WS kernels in a launch cluster that partition the KV
-                # and DSMEM-combine (a third level on top of the 8-way intra-CTA
-                # split). Each P compiles its own static kernel (`StaticInt[P]`,
-                # `cluster_size() == P`); production auto-sizes P from the single-tile
-                # scan below. Reuses `CLUSTER_SPLITK_CANDIDATES`: for P > m_pack (==4)
-                # only `m_pack` partitions own a depth band, but all P partition the
-                # KV and are reduced into them, so wider P raises SM utilization like
-                # the 1Q path.
-                comptime ws_mask_ok = MaskType.nonfull_sets[
-                    fa4_config_ws.PairBM_eff(), fa4_config_ws.BN
-                ]()[0] != TileMaskStatus.UNKNOWN_MASK
-                # WS is validated only for masks whose visible range is statically
-                # known and contiguous (`nonfull_sets[0] != UNKNOWN_MASK`: Null,
-                # Causal, Chunked, SlidingWindow). Materialized/And/Or masks report
-                # `UNKNOWN_MASK`; their WS softmax `mask.status(...)` over the
-                # 256-wide tile window is unverified on WS, so route them to the
-                # proven non-WS path. (Belt-and-suspenders: the 1Q split-K
-                # `UNKNOWN_MASK` comptime assert in `fa4_softmax` already blocks
-                # them from this dispatch; this keeps them off WS if that's ever
-                # lifted.)
-                # No cache-length gate. The WS 1Q shared-ring main loop
-                # (`main_iters >= 1`) is correct for short T: the correction-SMEM
-                # region is sized by the softmax-thread count `2*WARPGROUP_SIZE`,
-                # not `BM` (smem.mojo), so a short prompt + long cache routes to
-                # single-CTA WS here. The perf guard that keeps a huge-cache /
-                # short-prompt shape off single-CTA WS is the `ws_grid < sm_count`
-                # occupancy rule below.
-                comptime if (
-                    fa4_config_ws.supported()
-                    and ws_mask_ok
-                    and (not ws_g_fused or fa4_config_ws.fuse_nondividing)
-                ):
-                    # Production auto: route WS iff the whole prompt fits ONE WS
-                    # tile -- `BM_eff >= max_prompt_len`, where fuse_gqa packs
-                    # `group` q-heads into the BM=32 tile so one tile spans
-                    # `BM_eff = BM // group` SEQ positions (8 for group=4), not
-                    # 32. A non-dividing group (9, 6) has two BM=32 configs,
-                    # tried fused then unfused (see `_ws_g_route`). Beyond one
-                    # tile the prompt shatters into
-                    # `ceildiv(seq, BM_eff)` WS tiles vs baseline's 1-2 BM=32
-                    # tiles; at long cache those extra KV passes lose to baseline
-                    # even when the grid is small, so an occupancy-only check
-                    # over-routed the mid-seq / small-batch corner. Single-tile
-                    # WS avoids that shatter tax and still fills the SMs via the
-                    # cross-CTA split-K scan below.
-                    var raw_grid_ws: UInt32 = _raw_grid[fa4_config_ws](
-                        max_prompt_len_u32, batch_size
-                    )
-                    if _ws_g_route(
-                        fa4_config_ws_fused.fuse_nondividing,
-                        fa4_config_ws_fused.BM_eff(),
-                        fa4_config_ws_unfused.BM_eff(),
-                        Int(max_prompt_len_u32),
-                    ) == (WS_G_FUSED if ws_g_fused else WS_G_UNFUSED):
-                        # Sink is NOT a gate on either mechanism here: cluster/DSMEM
-                        # always supported it, and the workspace fallback gained it
-                        # via the `fold_sink` partition-0 gate (see the Layout-E
-                        # note at the matching site). So an explicit
-                        # `num_partitions` may force workspace on a sink shape.
-                        var p_bucket_ws: UInt32
-                        if num_partitions_override > 0:
-                            p_bucket_ws = UInt32(num_partitions_override)
-                        else:
-                            # Size the ladder against the keys the mask leaves
-                            # VISIBLE, not the raw cache length: a windowed mask
-                            # over a long cache would otherwise be split into
-                            # partitions that see nothing (correctness-safe --
-                            # they egress `-inf` and the combine folds them --
-                            # but pure waste). Inert for non-windowing masks;
-                            # see `_visible_keys`.
-                            var by_cache_ws: UInt32 = _visible_keys[
-                                fa4_config_ws.PairBM_eff(),
-                                fa4_config_ws.BN,
-                                KVType.page_size,
-                            ](mask, max_cache_valid_length) // UInt32(
-                                512 * config.depth // 128
-                            )
-                            var p_ceiling_ws: UInt32 = _ws_g_p_ceiling[
-                                ctx.default_device_info.sm_count,
-                                splitk_oversubscribe,
-                            ](raw_grid_ws)
-                            # `_bucket_ws` buckets UP then caps at the ceiling,
-                            # so handing it `by_cache` directly is identical to
-                            # pre-clamping against the ceiling first.
-                            p_bucket_ws = UInt32(
-                                _bucket_ws[ctx.default_device_info.sm_count](
-                                    Int(by_cache_ws),
-                                    Int(p_ceiling_ws),
-                                    Int(raw_grid_ws),
-                                )
-                            )
-                        if p_bucket_ws > UInt32(1):
-                            comptime for C in CLUSTER_SPLITK_CANDIDATES:
-                                comptime ws_splitk_cfg = fa4_config_ws.with_splitk(
-                                    C
-                                )
-                                comptime assert (
-                                    ws_splitk_cfg.supported()
-                                ), ws_splitk_cfg.description()
-                                if p_bucket_ws == UInt32(C):
-                                    with_fa4_config[ws_splitk_cfg](
-                                        StaticInt[C](),
-                                        NoPartition[.float32](),
-                                    )
-                                    return
-                            launch_workspace[fa4_config_ws](p_bucket_ws)
-                            return
-                        with_fa4_config[fa4_config_ws](
-                            StaticInt[1](), NoPartition[.float32]()
-                        )
-                        return
-            # Layout-E (BM=64, m_pack=2) production route: one rung down the
-            # tile ladder from Layout-G, reached when the prompt did NOT
-            # single-tile into BM=32. Routes BM=64 iff the prompt single-tiles
-            # into it (`BM_eff_e >= max_prompt_len`, i.e. 32 < group*seq <= 64),
-            # then fills the SMs via the shared `CLUSTER_SPLITK_CANDIDATES` /
-            # workspace crossover. Falls through (no return) to the 1Q/2Q carve
-            # when a bigger tile is needed.
-            comptime fa4_config_ws_e = fa4_config_2q.with_bm(64)
-            comptime ws_e_mask_ok = MaskType.nonfull_sets[
-                fa4_config_ws_e.PairBM_eff(), fa4_config_ws_e.BN
-            ]()[0] != TileMaskStatus.UNKNOWN_MASK
-            comptime if (fa4_config_ws_e.supported() and ws_e_mask_ok):
-                var raw_grid_ws_e: UInt32 = _raw_grid[fa4_config_ws_e](
-                    max_prompt_len_u32, batch_size
-                )
-                if UInt32(fa4_config_ws_e.BM_eff()) >= max_prompt_len_u32:
-                    # Unified split-K choice (mirrors WS-G / 1Q), with three
-                    # WS-E-specific measured guards on top of the shared formula:
-                    #  (1) `ws_e_min_keys`: workspace's fixed combine + round-trip
-                    #      cost isn't amortized below a depth-keyed cache floor
-                    #      (8192 @ d128, 65536 @ d64 -- d64's half-FLOP/key makes
-                    #      that fixed cost a bigger fraction); below it, skip to
-                    #      cluster/plain.
-                    #  (2) d64 workspace is unproven beyond raw_grid<=2 (it goes
-                    #      non-monotonic and regresses there on the same one-wave
-                    #      computation); d128 has no such evidence. So d64 stays
-                    #      restricted to raw_grid<=2 regardless of bucketed `P`.
-                    #  (3) `ws_e_p_cap=64`: past ~64 partitions the per-partition
-                    #      combine overhead dominates; cap the ceiling there.
-                    # `sink` isn't a gate -- workspace supports it via the
-                    # `fold_sink` partition-0 gate.
-                    comptime ws_e_min_keys = UInt32(
-                        8192 if config.depth >= 128 else 65536
-                    )
-                    comptime ws_e_p_cap = UInt32(64)
-                    comptime ws_e_max_raw_grid_d64 = UInt32(2)
-                    var p_bucket_ws_e: UInt32
-                    if num_partitions_override > 0:
-                        p_bucket_ws_e = UInt32(num_partitions_override)
-                    else:
-                        # Visible-key sizing, as in the Layout-G route above.
-                        var by_cache_ws_e: UInt32 = _visible_keys[
-                            fa4_config_ws_e.PairBM_eff(),
-                            fa4_config_ws_e.BN,
-                            KVType.page_size,
-                        ](mask, max_cache_valid_length) // UInt32(
-                            512 * config.depth // 128
-                        )
-                        var p_ceiling_ws_e: UInt32 = min(
-                            ws_p_ceiling[
-                                ctx.default_device_info.sm_count,
-                                splitk_oversubscribe,
-                            ](raw_grid_ws_e),
-                            ws_e_p_cap,
-                        )
-                        p_bucket_ws_e = UInt32(
-                            _bucket_ws[ctx.default_device_info.sm_count](
-                                Int(by_cache_ws_e),
-                                Int(p_ceiling_ws_e),
-                                Int(raw_grid_ws_e),
-                            )
-                        )
-                    if p_bucket_ws_e > UInt32(1):
-                        comptime for C in CLUSTER_SPLITK_CANDIDATES:
-                            comptime ws_e_splitk_cfg = fa4_config_ws_e.with_splitk(
-                                C
-                            )
-                            comptime assert (
-                                ws_e_splitk_cfg.supported()
-                            ), ws_e_splitk_cfg.description()
-                            if p_bucket_ws_e == UInt32(C):
-                                with_fa4_config[ws_e_splitk_cfg](
-                                    StaticInt[C](),
-                                    NoPartition[.float32](),
-                                )
-                                return
-                        # An explicit override bypasses both measured perf
-                        # guards: they are heuristics about when workspace
-                        # split-K PAYS, and a caller naming `P` has already
-                        # decided. `ws_e_min_keys` deliberately keeps reading
-                        # the RAW cache length -- it is a fixed-cost
-                        # amortization threshold, not a P-sizing input.
-                        if num_partitions_override > 0 or (
-                            max_cache_valid_length >= ws_e_min_keys
-                            and (
-                                config.depth >= 128
-                                or raw_grid_ws_e <= ws_e_max_raw_grid_d64
-                            )
-                        ):
-                            launch_workspace[fa4_config_ws_e](p_bucket_ws_e)
-                            return
-                    # Unreachable with an override >= 2: workspace split-K is
-                    # unconditionally available on this route, so such an
-                    # override always returns above (cluster when `P` is a
-                    # candidate, workspace otherwise). Kept as a forward guard --
-                    # any future comptime gate on the workspace fallback would
-                    # silently serve `P == 1` and let a caller believe it pinned
-                    # a partition count it never got.
-                    debug_assert[assert_mode="safe"](
-                        num_partitions_override <= 1,
-                        (
-                            "num_partitions override could not be honored on"
-                            " the Layout-E route: workspace split-K is"
-                            " unavailable"
-                        ),
-                    )
-                    with_fa4_config[fa4_config_ws_e](
-                        StaticInt[1](), NoPartition[.float32]()
-                    )
-                    return
-        # The last-wave rule's 1Q/2Q ratio is measured at d64 on B200 only,
-        # and `_visible_keys` is host-safe only for a mask with a known range.
-        comptime one_q_tail_measured = (
-            ctx.default_device_info.compute == B200.compute
-            and config.depth == 64
-            and (
-                MaskType.nonfull_sets[
-                    fa4_config_1q.PairBM_eff(), fa4_config_1q.BN
-                ]()[0]
-                != TileMaskStatus.UNKNOWN_MASK
-            )
-        )
-        # An explicit `num_partitions` forces BM < 256. The 2Q arms below launch
-        # `StaticInt[1]()` / `NoPartition` unconditionally -- 2Q has NO split-K
-        # mechanism at all -- so letting an override fall through there would
-        # silently pin `P == 1`. Taking the 1Q carve instead is correctness-safe
-        # at any prompt length (the 1Q `_raw_grid` below shatters a long
-        # prompt across BM=128 tiles); the 2Q preference is purely a
-        # large-tile perf heuristic. Both configs are already compiled, so this
-        # adds no instantiation.
-        if not FA4_FORCE_2Q and (
-            num_partitions_override > 0
-            or max_prompt_len_u32 <= bm_eff_1q
-            or raw_grid_2q <= grid_threshold
-        ):
-            # One split-K CLUSTER per work item; each is a size-`P` cluster
-            # occupying `P` SMs within a single GPC.
-            var raw_grid_1q: UInt32 = _raw_grid[fa4_config_1q](
-                max_prompt_len_u32, batch_size
-            )
-            # Don't split a short KV into more partitions than there is K/V to
-            # go around (min keys / partition); avoids mostly-empty clusters. A
-            # d64 partition does half the per-partition depth work of a d128 one,
-            # so it amortizes the cross-partition combine at half the keys (256
-            # vs 512) and can split 2x further -- the flat-512 floor
-            # under-parallelized d64 prefill. Scoped to d64
-            # (`256 if depth==64 else 512`, NOT a general `512*depth//128`) so
-            # only the measured depth changes; the other 1Q-legal depths in
-            # [64, 256] keep 512 pending their own sweep.
-            comptime one_q_min_kpp = 256 if config.depth == 64 else 512
 
-            # Unified split-K partition-count + mechanism choice: pick one `P`
-            # from the shared `ws_p_ceiling` / `_bucket_ws` formula, then launch
-            # cluster/DSMEM iff `P` is in `CLUSTER_SPLITK_CANDIDATES` (the
-            # zero-SM-waste sizes -- cheaper, no combine kernel / round-trip),
-            # else workspace, which admits ANY `P`. Once cluster/DSMEM is
-            # restricted to zero-GPC-fragmentation sizes, oversubscribing it
-            # past one wave is as cheap as workspace, so one shared `P` + a
-            # mechanism check replaces the old two-scan design.
-            #
-            # Gated on `ws1q_mask_ok`: UNKNOWN_MASK masks trip the 1Q split-K
-            # `fa4_softmax` comptime assert for either mechanism. Sink IS
-            # supported on the workspace route -- the `fold_sink` partition-0
-            # gate (softmax_warp.mojo) folds the sink mass into partition 0's
-            # `lse_partial` once and `fa4_splitk_combine` rescales it; a sink
-            # shape whose bucketed `P` isn't cluster-compatible falls back to
-            # `P==1` (accepted; the cluster path is the preferred sink vehicle).
-            #
-            # Workspace is restricted to `depth in [64, 128]` (the
-            # `launch_workspace` call below). Outside that the 1Q workspace
-            # split-K combine is unverified: the vectorized combine path's
-            # `vec_size = depth // ...` misaligns at non-power-of-2 widths --
-            # depth=96's `vec_size=3` lowers a 3-wide bf16 load to a 4-byte op at
-            # a 2-byte-aligned address (`CUDA_ERROR_MISALIGNED_ADDRESS`). The
-            # fix gates the vectorized path on a power-of-2 `vec_size` (depths
-            # 96/160/192/224 take the scalar lane-strided fallback); cluster
-            # split-K and the `P==1` fallback are unaffected.
-            comptime ws1q_mask_ok = (
-                MaskType.nonfull_sets[
-                    fa4_config_1q.PairBM_eff(), fa4_config_1q.BN
-                ]()[0]
-                != TileMaskStatus.UNKNOWN_MASK
-            )
-            comptime if ws1q_mask_ok:
-                var p_bucket: UInt32
-                if num_partitions_override > 0:
-                    p_bucket = UInt32(num_partitions_override)
-                else:
-                    # Visible-key sizing (see `_visible_keys`). Computed INSIDE
-                    # the `ws1q_mask_ok` gate on purpose: for an `UNKNOWN_MASK`
-                    # mask `start_column` falls back to
-                    # `naively_get_first_nonempty_mask_col`, which steps
-                    # `status()` -- and `status()` is exactly the method that
-                    # reads DEVICE memory for a padding mask, so calling it from
-                    # this host-side dispatch would segfault. Split-K is
-                    # comptime-pruned for those masks right here, so the value
-                    # would be unused anyway; not computing it is what keeps
-                    # this host-safe. `MaterializedMask` and `AndMask` are the
-                    # only two masks that still scan, and both are exactly the
-                    # `UNKNOWN_MASK` set this gate excludes, so every mask that
-                    # does reach `_visible_keys` resolves in O(1).
-                    var by_cache: UInt32 = _visible_keys[
-                        fa4_config_1q.PairBM_eff(),
-                        fa4_config_1q.BN,
-                        KVType.page_size,
-                    ](mask, max_cache_valid_length) // UInt32(one_q_min_kpp)
-                    var p_ceiling: UInt32 = ws_p_ceiling[
-                        ctx.default_device_info.sm_count,
-                        splitk_oversubscribe,
-                    ](raw_grid_1q)
-                    p_bucket = UInt32(
-                        _bucket_ws[ctx.default_device_info.sm_count](
-                            Int(by_cache),
-                            Int(p_ceiling),
-                            Int(raw_grid_1q),
-                        )
-                    )
-                if p_bucket > UInt32(1):
-                    comptime for C in CLUSTER_SPLITK_CANDIDATES:
-                        comptime splitk_cfg = fa4_config_1q.with_splitk(C)
+        @inline(.always)
+        def launch_split[
+            cfg: FA4Config[KVType.dtype],
+            *,
+            split: Bool = True,
+            workspace: Bool = True,
+        ](p: UInt32) raises {imm}:
+            # A mask whose visible range is not static has no split-K
+            # kernel: `plan` never splits it, and none is instantiated.
+            comptime if split:
+                if p > UInt32(1):
+                    comptime for C in _cluster_splitk_candidates[
+                        ctx.default_device_info
+                    ]():
+                        comptime splitk_cfg = cfg.with_splitk(C)
                         comptime assert (
                             splitk_cfg.supported()
                         ), splitk_cfg.description()
-                        if p_bucket == UInt32(C):
+                        if p == UInt32(C):
                             with_fa4_config[splitk_cfg](
                                 StaticInt[C](), NoPartition[.float32]()
                             )
                             return
-                    comptime if config.depth >= 64 and config.depth <= 128:
-                        launch_workspace[fa4_config_1q](p_bucket)
+                    comptime if workspace:
+                        launch_workspace[cfg](p)
                         return
-            # P==1 (nothing to combine, or mask/depth excluded split-K):
-            # launch the 1Q single-partition config -- no cluster, no DSMEM,
-            # no combine.
-            #
-            # An override lands here when split-K is comptime-unavailable: the
-            # mask reports `UNKNOWN_MASK` (`ws1q_mask_ok`), or `P` missed every
-            # cluster candidate at a depth outside the workspace range
-            # [64, 128]. Silently serving `P == 1` would let a test believe it
-            # pinned a partition count it never got.
+            # An override lands here only when split-K is unavailable;
+            # silently serving `P == 1` would let a test believe it pinned a
+            # partition count it never got.
             debug_assert[assert_mode="safe"](
                 num_partitions_override <= 1,
                 (
-                    "num_partitions override could not be honored on the 1Q"
-                    " route: split-K unavailable (UNKNOWN_MASK, or depth"
-                    " outside [64, 128])"
+                    "num_partitions override could not be honored: split-K"
+                    " unavailable"
                 ),
             )
-            with_fa4_config[fa4_config_1q](
-                StaticInt[1](), NoPartition[.float32]()
-            )
-        elif (
-            not FA4_FORCE_2Q
-            and one_q_tail_measured
-            # Only when every row is a full prompt, so the grid is the work;
-            # a ragged grid's empty CTAs would double under 1Q.
-            and UInt32(num_rows_q) == max_prompt_len_u32 * batch_size
-            and _1q_fills_waves_better[sm_count](
-                raw_grid_2q,
-                _raw_grid[fa4_config_1q](max_prompt_len_u32, batch_size),
-                _visible_keys[
-                    fa4_config_1q.PairBM_eff(),
-                    fa4_config_1q.BN,
-                    KVType.page_size,
-                ](mask, max_cache_valid_length),
-            )
-        ):
-            with_fa4_config[fa4_config_1q](
-                StaticInt[1](), NoPartition[.float32]()
-            )
-        else:
-            # Not reachable with an override unless `FA4_FORCE_2Q`: the gate
-            # above forces the 1Q carve whenever `num_partitions_override > 0`.
-            with_fa4_config[fa4_config_2q](
-                StaticInt[1](), NoPartition[.float32]()
-            )
+            with_fa4_config[cfg](StaticInt[1](), NoPartition[.float32]())
+
+        comptime if R.fused_1q_ok[Band]():
+            if plan.route == FA4_ROUTE_FUSED_1Q:
+                launch_split[R.cfg_1q_fused](plan.partitions)
+                return
+        comptime if R.ws_g_ok[True, Band]():
+            if plan.route == FA4_ROUTE_WS_G_FUSED:
+                launch_split[R.cfg_ws_fused](plan.partitions)
+                return
+        comptime if R.ws_g_ok[False, Band]():
+            if plan.route == FA4_ROUTE_WS_G_UNFUSED:
+                launch_split[R.cfg_ws_unfused](plan.partitions)
+                return
+        comptime if R.ws_e_ok[Band]():
+            if plan.route == FA4_ROUTE_WS_E:
+                launch_split[R.cfg_ws_e](plan.partitions)
+                return
+        if plan.route == FA4_ROUTE_1Q:
+            # Workspace split-K is verified only at depths 64 to 128.
+            launch_split[
+                R.cfg_1q,
+                split=Band.known_range[R.cfg_1q.PairBM_eff(), R.cfg_1q.BN](),
+                workspace=config.depth >= 64 and config.depth <= 128,
+            ](plan.partitions)
+            return
+        if plan.route == FA4_ROUTE_1Q_TAIL:
+            with_fa4_config[R.cfg_1q](StaticInt[1](), NoPartition[.float32]())
+            return
+        with_fa4_config[R.cfg_2q](StaticInt[1](), NoPartition[.float32]())

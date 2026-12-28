@@ -37,6 +37,7 @@ static_assert(
 #include "CUDA/CUDACompilationDevice.h"
 #include "CUDA/CUDADeviceContext.h"
 #include "DeviceAllocator.h"
+#include "DeviceContextInternal.h"
 #include "HIP/HIPCompilationDevice.h"
 #include "HIP/HIPDeviceContext.h"
 #include "MLRT/Driver/DeviceContext/CPU/CpuDeviceContext.h"
@@ -543,7 +544,7 @@ MODULAR_CXX_EXPORT DeviceBuffer::~DeviceBuffer() {
   // \DEBUGGING AID
   RECORD_PENDING_ERROR(ctx, ctx.pollPendingEvents());
   if (!isHost()) {
-    RECORD_PENDING_ERROR(ctx, ctx.freeList().free(ptr_));
+    RECORD_PENDING_ERROR(ctx, ctx.freeList_->free(ptr_));
   } else {
     // Host memory can only be released once every stream that DMA'd into or
     // out of it has finished, not just the owning stream: a pinned staging
@@ -569,7 +570,7 @@ MODULAR_CXX_EXPORT DeviceBuffer::~DeviceBuffer() {
         RECORD_PENDING_ERROR(*contextRef, contextRef->memFree(ptr, kind));
         return;
       }
-      RECORD_PENDING_ERROR(*contextRef, contextRef->hostFreeList().free(ptr));
+      RECORD_PENDING_ERROR(*contextRef, contextRef->hostFreeList_->free(ptr));
     });
     // Refcount is zero here, so no thread can record a new used context
     // concurrently; the lock only publishes `recordUsedOnContext`'s writes.
@@ -1130,7 +1131,8 @@ beginCaptureAndExecute(ArrayRef<DeviceStreamRef> streams,
   // slack is reclaimed on demand by later eager allocations.
   for (const DeviceStreamRef &stream : streams) {
     if (ErrorOrSuccess err =
-            stream->device().memoryManager().preBackForCapture())
+            DeviceContextInternal::memoryManager(stream->device())
+                .preBackForCapture())
       return err.takeError();
   }
 
@@ -1395,9 +1397,10 @@ ErrorOrSuccess DeviceStream::releaseFreedMemory() {
   if (ctx.isGraphCapturing())
     return success();
   const bool flushed = ctx.flushIdleStreamViews();
-  if (ctx.freeList().deferCachedToParent() || flushed)
+  if (DeviceContextInternal::releaseCachedFrees(ctx) || flushed)
     RETURN_IF_ERROR(ctx.synchronize());
-  return ctx.device().memoryManager().drainCompletedFrees();
+  return DeviceContextInternal::memoryManager(ctx.device())
+      .drainCompletedFrees();
 }
 
 void DeviceStream::beginLaunchTrace() const {}
@@ -1749,7 +1752,8 @@ DeviceContext::createHostBuffer(size_t byteSize) {
 }
 
 MODULAR_CXX_EXPORT ErrorOr<DeviceBufferRef>
-DeviceContext::wrapHostMemory(void *ptr, size_t byteSize) {
+DeviceContext::wrapHostMemory(void *ptr, size_t byteSize,
+                              HostRegisterFlags flags) {
   if (ptr == nullptr)
     RETURN_ERROR("wrapHostMemory: pointer is null");
   // Unlike `memAlloc`, not a no-op: a zero length means a miscomputed range.
@@ -1757,7 +1761,7 @@ DeviceContext::wrapHostMemory(void *ptr, size_t byteSize) {
     RETURN_ERROR("wrapHostMemory: byteSize is zero");
 
   void *devPtr = nullptr;
-  RETURN_IF_ERROR(memWrap(&devPtr, ptr, byteSize));
+  RETURN_IF_ERROR(memWrap(&devPtr, ptr, byteSize, flags));
   // `isHost` stays true: the deferred release and `recordUsedOnContext`
   // ordering both key off it. Only the address differs.
   return DeviceBufferRef::take(
@@ -1784,16 +1788,15 @@ ErrorOr<DeviceBufferRef> DeviceContext::allocBuffer(size_t byteSize,
     mode = Device::AllocMode::SYNC;
 
   // Select the free list to allocate from:
-  //  - graph capture + device: graphFreeList() avoids capturing stream ops as
+  //  - graph capture + device: graphFreeList_ avoids capturing stream ops as
   //                            graph nodes; allocatedBy_ tracking routes the
-  //                            free back to graphFreeList_ via the default
-  //                            destructor.
-  //  - non-capture + device:   freeList()
-  //  - host:                   hostFreeList() (capture-safe: no GPU stream ops)
+  //                            free back to it via the default destructor.
+  //  - non-capture + device:   freeList_
+  //  - host:                   hostFreeList_ (capture-safe: no GPU stream ops)
   MemoryManagerFreeList &allocator = (mode == Device::AllocMode::HOST)
-                                         ? hostFreeList()
-                                     : isGraphCapturing() ? graphFreeList()
-                                                          : freeList();
+                                         ? *hostFreeList_
+                                     : isGraphCapturing() ? *graphFreeList_
+                                                          : *freeList_;
 
   ErrorOr<void *> errPtr =
       allocator.allocate(byteSize, toAllocatorAllocMode(mode));
@@ -2041,12 +2044,22 @@ ErrorOr<DeviceEventRef> DeviceContext::enqueueBaseStreamEvent() {
 
 bool DeviceContext::isBaseStreamCapturing() const { return false; }
 
-MemoryManagerFreeList &DeviceContext::freeList() const { return *freeList_; }
-MemoryManagerFreeList &DeviceContext::hostFreeList() const {
-  return *hostFreeList_;
+MemoryManager &DeviceContextInternal::memoryManager(const Device &device) {
+  return device.memoryManager();
 }
-MemoryManagerFreeList &DeviceContext::graphFreeList() const {
-  return *graphFreeList_;
+
+bool DeviceContextInternal::releaseCachedFrees(DeviceContext &ctx) {
+  return ctx.freeList_->deferCachedToParent();
+}
+
+MemoryManagerFreeList &
+DeviceContextInternal::freeList(const DeviceContext &ctx) {
+  return *ctx.freeList_;
+}
+
+MemoryManagerFreeList &
+DeviceContextInternal::hostFreeList(const DeviceContext &ctx) {
+  return *ctx.hostFreeList_;
 }
 
 //

@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import H100
 from max.gpu.host.compile import _compile_code
 from layout import ComptimeInt, RowMajorLayout, TileTensor
 from std.python import Python, PythonObject
@@ -63,33 +63,41 @@ def fast_div_kernel[
 
 def main() raises:
     # Test uint32 FastDiv.
-    comptime kernel_u32_pow2 = fast_div_kernel[.uint32, 4, MutUntrackedOrigin]
-    comptime kernel_u32_div = fast_div_kernel[.uint32, 3, MutUntrackedOrigin]
+    comptime kernel_u32_pow2 = fast_div_kernel[
+        .uint32, 4, MutUnsafeUntrackedOrigin
+    ]
+    comptime kernel_u32_div = fast_div_kernel[
+        .uint32, 3, MutUnsafeUntrackedOrigin
+    ]
 
     var asm = _compile_code[
         kernel_u32_pow2,
-        target=get_gpu_target["sm_90"](),
+        target=H100,
     ]().asm
     assert_true(contains_power_of_2_sequence(asm))
 
     asm = _compile_code[
         kernel_u32_div,
-        target=get_gpu_target["sm_90"](),
+        target=H100,
     ]().asm
     assert_true(contains_fastdiv_div_sequence(asm))
 
     # Test uint64 FastDiv.
-    comptime kernel_u64_pow2 = fast_div_kernel[.uint64, 4, MutUntrackedOrigin]
-    comptime kernel_u64_div = fast_div_kernel[.uint64, 3, MutUntrackedOrigin]
+    comptime kernel_u64_pow2 = fast_div_kernel[
+        .uint64, 4, MutUnsafeUntrackedOrigin
+    ]
+    comptime kernel_u64_div = fast_div_kernel[
+        .uint64, 3, MutUnsafeUntrackedOrigin
+    ]
 
     asm = _compile_code[
         kernel_u64_pow2,
-        target=get_gpu_target["sm_90"](),
+        target=H100,
     ]().asm
     assert_true(contains_power_of_2_sequence(asm, width=64))
 
     asm = _compile_code[
         kernel_u64_div,
-        target=get_gpu_target["sm_90"](),
+        target=H100,
     ]().asm
     assert_true(contains_fastdiv_div_sequence(asm, width=64))

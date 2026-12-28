@@ -428,7 +428,9 @@ class NvMxf4f8Strategy:
         ``max_padded_M`` is accepted for ``QuantStrategy`` conformance; it only
         applies to the MX EP paths and is ignored here.
         """
-        _, _, expert_start_indices, scales_offsets, _, _ = expert_inputs
+        _, _, expert_start_indices, scales_offsets, expert_ids, _ = (
+            expert_inputs
+        )
         return fused_silu_quantized(
             gate_up_projs,
             expert_start_indices,
@@ -437,6 +439,7 @@ class NvMxf4f8Strategy:
             input_scales,
             scales_offsets,
             activation=activation,
+            expert_ids=expert_ids,
         )
 
     def prepare_swiglu_operands(

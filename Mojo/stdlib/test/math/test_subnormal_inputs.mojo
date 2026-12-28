@@ -221,15 +221,15 @@ def _check_log_helpers[
 
 @inline(.never)
 def _runtime_y0[
-    dtype: DType, width: SIMDLength, //
-](x: SIMD[dtype, width]) -> type_of(x) where dtype.is_floating_point():
+    dtype: DType, //
+](x: SIMD[dtype, _]) -> type_of(x) where dtype.is_floating_point():
     return y0(x)
 
 
 @inline(.never)
 def _runtime_y1[
-    dtype: DType, width: SIMDLength, //
-](x: SIMD[dtype, width]) -> type_of(x) where dtype.is_floating_point():
+    dtype: DType, //
+](x: SIMD[dtype, _]) -> type_of(x) where dtype.is_floating_point():
     return y1(x)
 
 

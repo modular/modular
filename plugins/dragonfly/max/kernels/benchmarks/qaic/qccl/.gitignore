@@ -1,0 +1,3 @@
+# Sweep outputs (CSV + generated plots) are run artifacts, not source.
+results/
+results_*/

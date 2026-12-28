@@ -161,29 +161,26 @@ def test_acos_edge_domain_values(session: InferenceSession) -> None:
     )
 
 
-def test_acos_clamping(session: InferenceSession) -> None:
-    """Test that acos properly clamps values outside [-1, 1]."""
+def test_acos_out_of_domain(session: InferenceSession) -> None:
+    """Test that acos returns NaN outside [-1, 1] and pi and 0 at -1 and 1."""
     input_type = TensorType(
         DType.float32, [4], device=DeviceRef.from_device(session.devices[0])
     )
 
-    with Graph("acos_clamp", input_types=[input_type]) as graph:
+    with Graph("acos_out_of_domain", input_types=[input_type]) as graph:
         out = ops.acos(graph.inputs[0].tensor)
         graph.output(out)
 
     model = session.load(graph)
 
-    # Values outside the valid domain should be clamped
-    # acos implementation clamps to [-1, 1] internally
     input_data = torch.tensor([-1.5, -1.0, 1.0, 1.5], dtype=torch.float32)
 
     output = model(Buffer.from_dlpack(input_data).to(model.input_devices[0]))[0]
     assert isinstance(output, Buffer)
     max_result = output.to_numpy()
 
-    # Expected: clamped values should give acos(-1) or acos(1)
     expected = torch.tensor(
-        [np.pi, np.pi, 0.0, 0.0], dtype=torch.float32
+        [np.nan, np.pi, 0.0, np.nan], dtype=torch.float32
     ).numpy()
 
     np.testing.assert_allclose(
@@ -191,5 +188,6 @@ def test_acos_clamping(session: InferenceSession) -> None:
         expected,
         rtol=1e-5,
         atol=1e-5,
+        equal_nan=True,
         verbose=True,
     )

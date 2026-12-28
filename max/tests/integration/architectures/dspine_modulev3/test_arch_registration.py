@@ -82,7 +82,7 @@ _UNREGISTERED_CONFIG_JSON = (
 ).read_text()
 _SIBLING_CONFIG_JSON = (
     Path(__file__).parents[1]
-    / "dflash2_qwen3_5/testdata/zlab_dflash2_config.json"
+    / "dflash2_qwen3_5_modulev3/testdata/zlab_dflash2_config.json"
 ).read_text()
 _CONFIG = AutoConfig.for_model(**json.loads(_CONFIG_JSON))
 _DRAFT = _CONFIG.architectures[0]
@@ -658,12 +658,8 @@ def test_registered_draft_requires_a_target_verify_adapter(
         draft = PIPELINE_REGISTRY.retrieve_architecture(
             _DRAFT, prefer_module_v3=True
         )
-        graph_arch = PIPELINE_REGISTRY.retrieve_architecture(
-            "LlamaForCausalLMEagle"
-        )
-        assert draft is not None and graph_arch is not None
-        assert issubclass(graph_arch.modules[GraphRole.DRAFT], GraphApiModule)
-        graph_draft = replace(draft, modules=graph_arch.modules)
+        assert draft is not None
+        graph_draft = replace(draft, modules={GraphRole.DRAFT: GraphApiModule})
         monkeypatch.setitem(
             PIPELINE_REGISTRY.architectures, draft.name, graph_draft
         )
@@ -679,48 +675,8 @@ def test_registered_draft_requires_a_target_verify_adapter(
         _pipeline_with_width(pipeline_args, None)
 
 
-@pytest.mark.parametrize(
-    "names_its_target", [False, True], ids=["legacy_fallback", "named_target"]
-)
-def test_registered_eagle_draft_mismatch_raises_only_for_named_targets(
-    monkeypatch: pytest.MonkeyPatch,
-    names_its_target: bool,
-) -> None:
-    target = PIPELINE_REGISTRY.retrieve_architecture(
-        "Qwen3_5ForCausalLM_ModuleV3"
-    )
-    draft = PIPELINE_REGISTRY.retrieve_architecture("LlamaForCausalLMEagle")
-    assert target is not None and draft is not None
-    assert draft.draft is not None
-    assert _builds_modulev3(target)
-    assert issubclass(draft.modules[GraphRole.DRAFT], GraphApiModule)
-    if names_its_target:
-        named = replace(
-            draft, draft=replace(draft.draft, pairs_with=lambda arch: True)
-        )
-        monkeypatch.setitem(PIPELINE_REGISTRY.architectures, draft.name, named)
-        assert _draft_architecture(target, "eagle", draft.name) is named
-        with pytest.raises(
-            ValueError,
-            match=rf"Draft {draft.name} cannot pair with target variant "
-            rf"{target.name}\. Select a graph-API target\.",
-        ):
-            spec_decode_architecture(
-                target.name, "eagle", draft.name, prefer_module_v3=True
-            )
-    else:
-        # A registration that names no target falls back to the legacy
-        # chain.
-        assert (
-            spec_decode_architecture(
-                target.name, "eagle", draft.name, prefer_module_v3=True
-            )
-            is None
-        )
-
-
 def test_registered_draft_requires_the_serving_variant_to_pair() -> None:
-    target = "LagunaForCausalLM"
+    target = "MambaForCausalLM"
     with pytest.raises(
         ValueError,
         match=rf"Target {target} does not build a fused module for 'dspine'",
@@ -802,4 +758,4 @@ def test_registered_draft_methods_have_draft_registrations() -> None:
 def test_the_dspine_route_verifies_per_row() -> None:
     """The per-row export gate reads the target adapter's declaration."""
     assert route_verifies_per_row(_TARGET, "dspine", prefer_module_v3=True)
-    assert not route_verifies_per_row(_TARGET, "dflash2", prefer_module_v3=True)
+    assert route_verifies_per_row(_TARGET, "dflash2", prefer_module_v3=True)

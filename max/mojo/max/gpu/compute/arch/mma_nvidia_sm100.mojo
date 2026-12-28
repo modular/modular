@@ -18,6 +18,7 @@ from std.sys import size_of
 from std.sys._assembly import inlined_assembly
 from std.sys.info import current_accelerator
 
+from max.gpu.host.info import default_accelerator_or_unknown
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.compute.mma_operand_descriptor import MMAOperandDescriptor
 
@@ -83,7 +84,7 @@ struct UMMAKind(
 
     @inline(.always)
     def _get_enum_discriminant(self) -> Int:
-        """Return the active case index.
+        """Returns the active case index.
 
         The raw backing values are not the case indices (there is no case 1
         between TF32 and F16), so this maps the raw value to its position in
@@ -113,12 +114,12 @@ struct UMMAKind(
     ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
         id
     ]:
-        """Return the payload of case `id`. UMMAKind cases carry no payload."""
+        """Returns the payload of case `id`. UMMAKind cases carry no payload."""
         comptime assert False, "UMMAKind has no payload"
 
     @inline(.nodebug)
     def __int__(self) -> Int:
-        """Convert UMMA kind to an integer value.
+        """Converts UMMA kind to an integer value.
 
         Returns:
             The integer value representing the UMMA instruction type.
@@ -127,7 +128,7 @@ struct UMMAKind(
 
     @inline(.always)
     def __eq__(self, other: Self) -> Bool:
-        """Check if two UMMA kinds are equal.
+        """Checks if two UMMA kinds are equal.
 
         Args:
             other: The other UMMA kind to compare with.
@@ -139,7 +140,7 @@ struct UMMAKind(
 
     @inline(.always)
     def __ne__(self, other: Self) -> Bool:
-        """Check if two UMMA kinds are not equal.
+        """Checks if two UMMA kinds are not equal.
 
         Args:
             other: The other UMMA kind to compare with.
@@ -151,7 +152,7 @@ struct UMMAKind(
 
     @inline(.always)
     def write_to(self, mut writer: Some[Writer]):
-        """Write the UMMA kind to a writer.
+        """Writes the UMMA kind to a writer.
 
         Args:
             writer: The writer to write the UMMA kind to.
@@ -175,9 +176,66 @@ struct UMMAKind(
                 writer.write("kind::unknown")
 
 
+enum UMMABReuse(Equatable, TrivialRegisterPassable, Writable):
+    """B-operand collector buffer usage for `tcgen05.mma` on Rubin (sm_107).
+
+    Two MMAs that read the same B tile can share one shared-memory read: the
+    first loads B into the tensor core's collector buffer and keeps it there
+    (`keep`), and the next reads B from the buffer and then releases it
+    (`reuse`). Only the FP8-class kinds (`KIND_F8F6F4`, `KIND_MXF8F6F4`,
+    `KIND_MXF4NVF4`) accept a collector qualifier.
+    """
+
+    case none
+    """Read B from shared memory and discard it after the MMA."""
+
+    case keep
+    """Read B from shared memory and keep it: `.collector::b::fill`."""
+
+    case reuse
+    """Read the kept B and release it: `.collector::b::lastuse`."""
+
+    def _collector_qualifier(self) -> String:
+        """Returns the PTX qualifier that follows the MMA kind.
+
+        Returns:
+            The `.collector::b::*` qualifier, or an empty string for `none`.
+        """
+        match self:
+            case .none:
+                return ""
+            case .keep:
+                return ".collector::b::fill"
+            case .reuse:
+                return ".collector::b::lastuse"
+
+
+@inline(.always)
+def _check_b_reuse[kind: UMMAKind, b_reuse: UMMABReuse]():
+    """Checks at compile time that `kind` and the target support `b_reuse`.
+
+    Parameters:
+        kind: The MMA kind.
+        b_reuse: The requested B collector buffer usage.
+    """
+    comptime if b_reuse != UMMABReuse.none:
+        comptime assert kind in (
+            UMMAKind.KIND_F8F6F4,
+            UMMAKind.KIND_MXF8F6F4,
+            UMMAKind.KIND_MXF4NVF4,
+        ), String(
+            "B reuse requires an FP8-class MMA kind (F8F6F4, MXF8F6F4 or",
+            " MXF4NVF4), got ",
+            kind,
+        )
+        comptime assert (
+            current_accelerator()._is_sm_107x()
+        ), "B reuse (tcgen05.mma .collector::b) requires Rubin (sm_107/sm_107a)"
+
+
 @inline(.always)
 def _mxf8f6f4_operand_format[dtype: DType]() -> UInt32:
-    """Encode one operand's format for the `kind::mxf8f6f4` descriptor.
+    """Encodes one operand's format for the `kind::mxf8f6f4` descriptor.
 
     The A and B format fields are three bits each and independent, which is
     what makes mixed-precision operands (W4A8: E4M3 activations against E2M1
@@ -248,7 +306,7 @@ struct UMMAInsDescriptor[
     """
 
     def __init__(out self, value: UInt32):
-        """Initialize descriptor with raw 32-bit value.
+        """Initializes descriptor with raw 32-bit value.
 
         This constructor allows creating a descriptor directly from a 32-bit integer
         that already contains the properly formatted bit fields for the descriptor.
@@ -260,7 +318,7 @@ struct UMMAInsDescriptor[
 
     @staticmethod
     def _insert_bit[start_bit: Int](desc: UInt32, val: UInt32) -> UInt32:
-        """Insert bits at specified position in descriptor.
+        """Inserts bits at specified position in descriptor.
 
         Parameters:
             start_bit: Starting bit position.
@@ -279,7 +337,7 @@ struct UMMAInsDescriptor[
     def _create_tf32_desc[
         d_type: DType, a_type: DType, b_type: DType
     ]() -> UInt32:
-        """Create a descriptor for TF32 UMMA instructions.
+        """Creates a descriptor for TF32 UMMA instructions.
 
         This function creates a descriptor for TF32 UMMA instructions based on the provided parameters.
 
@@ -313,7 +371,7 @@ struct UMMAInsDescriptor[
     def _create_f16_desc[
         d_type: DType, a_type: DType, b_type: DType
     ]() -> UInt32:
-        """Create a descriptor for F16 UMMA instructions.
+        """Creates a descriptor for F16 UMMA instructions.
 
         This function creates a descriptor for F16 UMMA instructions based on the provided parameters.
 
@@ -359,7 +417,7 @@ struct UMMAInsDescriptor[
     def _create_f8f6f4_desc[
         d_type: DType, a_type: DType, b_type: DType
     ]() -> UInt32:
-        """Create a descriptor for F8F6F4 UMMA instructions.
+        """Creates a descriptor for F8F6F4 UMMA instructions.
 
         This function creates a descriptor for F8F6F4 UMMA instructions based on the provided parameters.
 
@@ -407,7 +465,7 @@ struct UMMAInsDescriptor[
     def _create_mxf8f6f4_desc[
         d_type: DType, a_type: DType, b_type: DType, scale_type: DType
     ]() -> UInt32:
-        """Create a descriptor for MXF8F6F4 UMMA instructions.
+        """Creates a descriptor for MXF8F6F4 UMMA instructions.
 
         This function creates a descriptor for MXF8F6F4 UMMA instructions based on the provided parameters.
 
@@ -448,7 +506,7 @@ struct UMMAInsDescriptor[
     def _create_mxf4_mxf4nvf4_desc[
         d_type: DType, a_type: DType, b_type: DType, scale_type: DType
     ]() -> UInt32:
-        """Create a descriptor for MXF4/MXF4NVF4 UMMA instructions.
+        """Creates a descriptor for MXF4/MXF4NVF4 UMMA instructions.
 
         This function creates a descriptor for MXF4/MXF4NVF4 UMMA instructions based on the provided parameters.
 
@@ -506,7 +564,7 @@ struct UMMAInsDescriptor[
         transpose_a: Bool = False,
         transpose_b: Bool = True,
     ]() -> Self:
-        """Create a descriptor for UMMA instructions.
+        """Creates a descriptor for UMMA instructions.
 
         This function creates a descriptor for UMMA instructions based on the provided parameters.
 
@@ -572,7 +630,7 @@ struct UMMAInsDescriptor[
         transpose_a: Bool = False,
         transpose_b: Bool = True,
     ]() -> Self:
-        """Create a descriptor for UMMA MXF8F6F4 instructions.
+        """Creates a descriptor for UMMA MXF8F6F4 instructions.
 
         This function creates a descriptor for UMMA MXF8F6F4 instructions based on the provided parameters.
 
@@ -627,7 +685,7 @@ struct UMMAInsDescriptor[
     def update_desc_with_sf_id[
         sf_id: UInt32
     ](inst_desc: UMMAInsDescriptor[Self.mma_kind],) -> Self:
-        """Update the descriptor with the scale factor ID.
+        """Updates the descriptor with the scale factor ID.
 
         Parameters:
             sf_id: The scale factor ID.
@@ -643,6 +701,37 @@ struct UMMAInsDescriptor[
         comptime sfb_bit = Self._insert_bit[29](sfa_bit, sf_id)
 
         return Self(inst_desc.desc | sfb_bit)
+
+    def with_sparsity(
+        self, selector: UInt32 = 0, *, sparse: Bool = True
+    ) -> Self:
+        """Returns this descriptor configured for structured sparsity.
+
+        Args:
+            selector: The two-bit sparsity selector written to bits 0-1.
+            sparse: Whether to enable the sparsity bit.
+
+        Returns:
+            The updated descriptor. For `mxf4` and `mxf4nvf4` on Rubin this
+            also sets the v1 sparsity-version bit required by SM107A.
+        """
+        comptime sparse_bit = UInt32(1) << UInt32(2)
+        comptime selector_mask = UInt32(3)
+        comptime version_bit = UInt32(1) << UInt32(12)
+        var value = (self.desc & ~selector_mask) | (selector & selector_mask)
+        if sparse:
+            value |= sparse_bit
+            comptime if Self.mma_kind in (
+                UMMAKind.KIND_MXF4,
+                UMMAKind.KIND_MXF4NVF4,
+            ):
+                comptime if default_accelerator_or_unknown()._is_sm_107x():
+                    value |= version_bit
+                else:
+                    value &= ~version_bit
+        else:
+            value &= ~(sparse_bit | version_bit)
+        return Self(value)
 
     def with_n(self, n: UInt32) -> Self:
         """Returns this descriptor with its N dimension set to `n`.
@@ -703,7 +792,7 @@ struct MMASmemDescriptor(MMAOperandDescriptor, TrivialRegisterPassable):
 
     @inline(.always)
     def __init__(out self, val: UInt64):
-        """Initialize descriptor with raw 64-bit value.
+        """Initializes descriptor with raw 64-bit value.
 
         This constructor allows creating a descriptor directly from a 64-bit integer
         that already contains the properly formatted bit fields for the descriptor.
@@ -717,7 +806,7 @@ struct MMASmemDescriptor(MMAOperandDescriptor, TrivialRegisterPassable):
 
     @inline(.always)
     def _insert_bit[start_bit: Int](self, val: UInt64) -> Self:
-        """Insert bits at specified position in descriptor.
+        """Inserts bits at specified position in descriptor.
 
         Parameters:
             start_bit: Starting bit position.
@@ -737,7 +826,7 @@ struct MMASmemDescriptor(MMAOperandDescriptor, TrivialRegisterPassable):
         leading_byte_offset: Int,
         swizzle_mode: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_NONE,
     ](smem_ptr: Pointer[_, _, address_space=.shared]) -> Self:
-        """Create a descriptor for shared memory operand.
+        """Creates a descriptor for shared memory operand.
 
         Parameters:
             stride_byte_offset: Stride dimension offset in bytes.
@@ -800,7 +889,7 @@ struct MMASmemDescriptor(MMAOperandDescriptor, TrivialRegisterPassable):
 
     @inline(.always)
     def __iadd__(mut self, offset: Int):
-        """Add offset to descriptor's base address in-place.
+        """Adds offset to descriptor's base address in-place.
 
         Args:
             offset: Byte offset to add to base address.
@@ -809,7 +898,7 @@ struct MMASmemDescriptor(MMAOperandDescriptor, TrivialRegisterPassable):
 
     @inline(.always)
     def __add__(self, offset: Int) -> Self:
-        """Add offset to descriptor's base address.
+        """Adds offset to descriptor's base address.
 
         Args:
             offset: Byte offset to add to base address.
@@ -857,7 +946,7 @@ struct MMASmemDescriptorPair(TrivialRegisterPassable):
 
     @inline(.always)
     def __init__(out self, hi: UInt32, lo: UInt32):
-        """Initialize descriptor with raw 64-bit value.
+        """Initializes descriptor with raw 64-bit value.
 
         This constructor allows creating a descriptor directly from a 64-bit integer
         that already contains the properly formatted bit fields for the descriptor.
@@ -873,7 +962,7 @@ struct MMASmemDescriptorPair(TrivialRegisterPassable):
 
     @inline(.always)
     def _insert_bit[start_bit: Int](self, val: UInt32) -> Self:
-        """Insert bits at specified position in descriptor.
+        """Inserts bits at specified position in descriptor.
 
         Parameters:
             start_bit: Starting bit position.
@@ -897,7 +986,7 @@ struct MMASmemDescriptorPair(TrivialRegisterPassable):
         leading_byte_offset: Int,
         swizzle_mode: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_NONE,
     ](smem_ptr: Pointer[_, _, address_space=.shared],) -> Self:
-        """Create a descriptor for shared memory operand.
+        """Creates a descriptor for shared memory operand.
 
         Parameters:
             stride_byte_offset: Stride dimension offset in bytes.
@@ -960,7 +1049,7 @@ struct MMASmemDescriptorPair(TrivialRegisterPassable):
 
     @inline(.always)
     def __iadd__(mut self, offset: UInt32):
-        """Add offset to descriptor's base address in-place.
+        """Adds offset to descriptor's base address in-place.
 
         Args:
             offset: Byte offset to add to base address.
@@ -969,7 +1058,7 @@ struct MMASmemDescriptorPair(TrivialRegisterPassable):
 
     @inline(.always)
     def __add__(self, offset: UInt32) -> Self:
-        """Add offset to descriptor's base address.
+        """Adds offset to descriptor's base address.
 
         Args:
             offset: Byte offset to add to base address.
@@ -981,7 +1070,7 @@ struct MMASmemDescriptorPair(TrivialRegisterPassable):
 
     @inline(.always)
     def descriptor(self) -> MMASmemDescriptor:
-        """Get the descriptor for the shared memory operand.
+        """Gets the descriptor for the shared memory operand.
 
         Returns:
             The descriptor for the shared memory operand as a `MMASmemDescriptor`.
@@ -1002,18 +1091,21 @@ def mma[
     /,
     *,
     c_scale: UInt32 = 1,
+    b_reuse: UMMABReuse = UMMABReuse.none,
 ](
     a_desc: MMASmemDescriptor,
     b_desc: MMASmemDescriptor,
     c_tmem: UInt32,
     inst_desc: UMMAInsDescriptor[kind],
 ):
-    """Perform a matrix multiply-accumulate operation using the tcgen05.mma instruction.
+    """Performs a matrix multiply-accumulate operation using the tcgen05.mma instruction.
 
     Parameters:
         kind: Data type of the matrices.
         cta_group: Number of ctas used by MMA.
         c_scale: Scale factor for the C matrix, 0 or 1.
+        b_reuse: B collector buffer usage. Anything but `none` requires an
+            FP8-class kind and a Rubin (sm_107) target.
 
     Args:
         a_desc: The descriptor for the A matrix.
@@ -1028,6 +1120,8 @@ def mma[
     comptime assert c_scale == 0 or c_scale == 1, String(
         "Invalid c_scale: ", c_scale
     )
+    _check_b_reuse[kind, b_reuse]()
+    comptime collector = b_reuse._collector_qualifier()
 
     comptime match cta_group:
         case 1:
@@ -1039,6 +1133,7 @@ def mma[
                     setp.ne.b32 p, $4, 0;
                     tcgen05.mma.cta_group::1."""
                 + String(kind)
+                + collector
                 + """ [$0], $1, $2, $3, {$5, $6, $7, $8}, p;
                 }""",
                 NoneType,
@@ -1063,6 +1158,7 @@ def mma[
                     setp.ne.b32 p, $4, 0;
                     tcgen05.mma.cta_group::2."""
                 + String(kind)
+                + collector
                 + """ [$0], $1, $2, $3, {$5, $6, $7, $8, $9, $10, $11, $12}, p;
                 }""",
                 NoneType,
@@ -1087,11 +1183,22 @@ def mma[
 
 
 @inline(.always)
+def _get_scale_vector_size[kind: UMMAKind]() -> String:
+    """Returns the block-scale qualifier for `kind`."""
+    var value = String(".block_scale")
+    comptime if kind == UMMAKind.KIND_MXF4NVF4:
+        value = value + String(".block16")
+    return value
+
+
+@inline(.always)
 def mma[
     kind: UMMAKind,
     //,
     cta_group: Int = 1,
     /,
+    *,
+    b_reuse: UMMABReuse = UMMABReuse.none,
 ](
     a_desc: MMASmemDescriptor,
     b_desc: MMASmemDescriptor,
@@ -1101,11 +1208,13 @@ def mma[
     sfb_tmem: UInt32,
     c_scale: UInt32,
 ):
-    """Perform a matrix multiply-accumulate operation using the tcgen05.mma instruction.
+    """Performs a matrix multiply-accumulate operation using the tcgen05.mma instruction.
 
     Parameters:
         kind: Data type of the matrices.
         cta_group: Number of ctas used by MMA.
+        b_reuse: B collector buffer usage. Anything but `none` requires an
+            FP8-class kind and a Rubin (sm_107) target.
 
     Args:
         a_desc: The descriptor for the A matrix.
@@ -1126,15 +1235,9 @@ def mma[
         UMMAKind.KIND_MXF4NVF4,
     ), "Only MXF8F6F4, MXF4, or MXF4NVF4 MMA kind supports block scale factors"
 
-    @inline(.always)
-    def _get_scale_vector_size[kind: UMMAKind]() -> String:
-        var scale_vector_size = String(".block_scale")
-
-        comptime if kind == UMMAKind.KIND_MXF4NVF4:
-            scale_vector_size = scale_vector_size + String(".block16")
-        return scale_vector_size
-
     comptime scale_vector_size = _get_scale_vector_size[kind]()
+    _check_b_reuse[kind, b_reuse]()
+    comptime collector = b_reuse._collector_qualifier()
 
     comptime match cta_group:
         case 1:
@@ -1145,6 +1248,7 @@ def mma[
                     tcgen05.mma.cta_group::1."""
                 + String(kind)
                 + scale_vector_size
+                + collector
                 + """ [$0], $1, $2, $3, [$5], [$6], p;
                 }""",
                 NoneType,
@@ -1166,6 +1270,7 @@ def mma[
                     tcgen05.mma.cta_group::2."""
                 + String(kind)
                 + scale_vector_size
+                + collector
                 + """ [$0], $1, $2, $3, [$5], [$6], p;
                 }""",
                 NoneType,
@@ -1190,6 +1295,7 @@ def mma[
     cta_group: Int = 1,
     /,
     *,
+    b_reuse: UMMABReuse = UMMABReuse.none,
 ](
     a_desc: MMASmemDescriptor,
     b_desc: MMASmemDescriptor,
@@ -1197,11 +1303,13 @@ def mma[
     inst_desc: UMMAInsDescriptor[kind],
     c_scale: UInt32,
 ):
-    """Perform a matrix multiply-accumulate operation using the tcgen05.mma instruction.
+    """Performs a matrix multiply-accumulate operation using the tcgen05.mma instruction.
 
     Parameters:
         kind: Data type of the matrices.
         cta_group: Number of ctas used by MMA.
+        b_reuse: B collector buffer usage. Anything but `none` requires an
+            FP8-class kind and a Rubin (sm_107) target.
 
     Args:
         a_desc: The descriptor for the A matrix.
@@ -1213,6 +1321,8 @@ def mma[
     comptime assert (
         current_accelerator()._has_blackwell_tcgen05()
     ), "tcgen05.mma not supported on this GPU"
+    _check_b_reuse[kind, b_reuse]()
+    comptime collector = b_reuse._collector_qualifier()
 
     comptime match cta_group:
         case 1:
@@ -1224,6 +1334,7 @@ def mma[
                     setp.ne.b32 p, $4, 0;
                     tcgen05.mma.cta_group::1."""
                 + String(kind)
+                + collector
                 + """ [$0], $1, $2, $3, {$5, $6, $7, $8}, p;
                 }""",
                 NoneType,
@@ -1248,6 +1359,7 @@ def mma[
                     setp.ne.b32 p, $4, 0;
                     tcgen05.mma.cta_group::2."""
                 + String(kind)
+                + collector
                 + """ [$0], $1, $2, $3, {$5, $6, $7, $8, $9, $10, $11, $12}, p;
                 }""",
                 NoneType,
@@ -1284,7 +1396,7 @@ def mma[
     inst_desc: UMMAInsDescriptor[kind],
     c_scale: UInt32,
 ):
-    """Perform a matrix multiply-accumulate operation using the tcgen05.mma instruction.
+    """Performs a matrix multiply-accumulate operation using the tcgen05.mma instruction.
 
     Parameters:
         kind: Data type of the matrices.
@@ -1372,7 +1484,7 @@ def mma[
     c_tmem: UInt32,
     inst_desc: UMMAInsDescriptor[kind],
 ):
-    """Perform a matrix multiply-accumulate operation using the tcgen05.mma instruction.
+    """Performs a matrix multiply-accumulate operation using the tcgen05.mma instruction.
 
     Parameters:
         kind: Data type of the matrices.
@@ -1456,13 +1568,207 @@ def mma[
 
 
 @inline(.always)
+def mma_sp[
+    kind: UMMAKind,
+    //,
+    cta_group: Int = 1,
+    /,
+    *,
+    c_scale: UInt32 = 1,
+](
+    a_desc: MMASmemDescriptor,
+    b_desc: MMASmemDescriptor,
+    c_tmem: UInt32,
+    sp_meta_tmem: UInt32,
+    inst_desc: UMMAInsDescriptor[kind],
+):
+    """Performs a sparse-A `tcgen05.mma.sp` operation.
+
+    Parameters:
+        kind: Data type of the matrices.
+        cta_group: Number of CTAs used by MMA.
+        c_scale: Scale factor for the C matrix, 0 or 1.
+
+    Args:
+        a_desc: The descriptor for the A matrix.
+        b_desc: The descriptor for the B matrix.
+        c_tmem: The address of the C matrix in the tensor memory.
+        sp_meta_tmem: The address of the sparsity metadata in tensor memory.
+        inst_desc: The descriptor for the MMA instruction.
+    """
+    comptime assert (
+        current_accelerator()._has_blackwell_tcgen05()
+    ), "tcgen05.mma.sp not supported on this GPU"
+    comptime assert c_scale == 0 or c_scale == 1, "c_scale must be 0 or 1"
+    comptime assert kind not in (
+        UMMAKind.KIND_MXF4,
+        UMMAKind.KIND_MXF4NVF4,
+        UMMAKind.KIND_MXF8F6F4,
+    ), "block-scaled kinds require the sparse block-scaled mma_sp overload"
+    comptime match cta_group:
+        case 1:
+            var masks = DynamicCoord[.uint32, 4]()
+            inlined_assembly[
+                """{
+                    .reg .pred p;
+                    setp.ne.b32 p, $5, 0;
+                    tcgen05.mma.sp.cta_group::1."""
+                + String(kind)
+                + """ [$0], $1, $2, [$3], $4, {$6, $7, $8, $9}, p;
+                }""",
+                NoneType,
+                constraints="r,l,l,r,r,r,r,r,r,r",
+            ](
+                c_tmem,
+                a_desc,
+                b_desc,
+                sp_meta_tmem,
+                inst_desc,
+                c_scale,
+                masks[0],
+                masks[1],
+                masks[2],
+                masks[3],
+            )
+        case 2:
+            var masks = DynamicCoord[.uint32, 8]()
+            inlined_assembly[
+                """{
+                    .reg .pred p;
+                    setp.ne.b32 p, $5, 0;
+                    tcgen05.mma.sp.cta_group::2."""
+                + String(kind)
+                + """ [$0], $1, $2, [$3], $4, {$6, $7, $8, $9, $10, $11, $12, $13}, p;
+                }""",
+                NoneType,
+                constraints="r,l,l,r,r,r,r,r,r,r,r,r,r,r",
+            ](
+                c_tmem,
+                a_desc,
+                b_desc,
+                sp_meta_tmem,
+                inst_desc,
+                c_scale,
+                masks[0],
+                masks[1],
+                masks[2],
+                masks[3],
+                masks[4],
+                masks[5],
+                masks[6],
+                masks[7],
+            )
+        case _:
+            comptime assert False, String("Unsupported cta group: ", cta_group)
+
+
+@inline(.always)
+def mma_sp[
+    kind: UMMAKind,
+    //,
+    cta_group: Int = 1,
+    /,
+](
+    a_desc: MMASmemDescriptor,
+    b_desc: MMASmemDescriptor,
+    c_tmem: UInt32,
+    sp_meta_tmem: UInt32,
+    inst_desc: UMMAInsDescriptor[kind],
+    sfa_tmem: UInt32,
+    sfb_tmem: UInt32,
+    c_scale: UInt32,
+):
+    """Performs a block-scaled sparse-A `tcgen05.mma.sp` operation.
+
+    Parameters:
+        kind: Data type of the matrices (MXF8F6F4, MXF4, or MXF4NVF4).
+        cta_group: Number of CTAs used by MMA.
+
+    Args:
+        a_desc: The descriptor for the A matrix.
+        b_desc: The descriptor for the B matrix.
+        c_tmem: The address of the C matrix in the tensor memory.
+        sp_meta_tmem: The address of the sparsity metadata in tensor memory.
+        inst_desc: The descriptor for the MMA instruction.
+        sfa_tmem: The address of the block scale factor A in the tensor memory.
+        sfb_tmem: The address of the block scale factor B in the tensor memory.
+        c_scale: Scale factor for the C matrix, 0 or 1.
+    """
+    comptime assert (
+        current_accelerator()._has_blackwell_tcgen05()
+    ), "tcgen05.mma.sp not supported on this GPU"
+    comptime assert kind in (
+        UMMAKind.KIND_MXF8F6F4,
+        UMMAKind.KIND_MXF4,
+        UMMAKind.KIND_MXF4NVF4,
+    ), "Only MXF8F6F4, MXF4, or MXF4NVF4 supports sparse block scaling"
+    comptime assert (
+        current_accelerator()._is_sm_107x()
+    ), "sparse block-scaled tcgen05.mma.sp requires Rubin (sm_107/sm_107a)"
+
+    comptime scale_vector_size = _get_scale_vector_size[kind]()
+    comptime match cta_group:
+        case 1:
+            inlined_assembly[
+                """{
+                    .reg .pred p;
+                    setp.ne.b32 p, $7, 0;
+                    tcgen05.mma.sp.cta_group::1."""
+                + String(kind)
+                + scale_vector_size
+                + """ [$0], $1, $2, [$3], $4, [$5], [$6], p;
+                }""",
+                NoneType,
+                constraints="r,l,l,r,r,r,r,r",
+            ](
+                c_tmem,
+                a_desc,
+                b_desc,
+                sp_meta_tmem,
+                inst_desc,
+                sfa_tmem,
+                sfb_tmem,
+                c_scale,
+            )
+        case 2:
+            inlined_assembly[
+                """{
+                    .reg .pred p;
+                    setp.ne.b32 p, $7, 0;
+                    tcgen05.mma.sp.cta_group::2."""
+                + String(kind)
+                + scale_vector_size
+                + """ [$0], $1, $2, [$3], $4, [$5], [$6], p;
+                }""",
+                NoneType,
+                constraints="r,l,l,r,r,r,r,r",
+            ](
+                c_tmem,
+                a_desc,
+                b_desc,
+                sp_meta_tmem,
+                inst_desc,
+                sfa_tmem,
+                sfb_tmem,
+                c_scale,
+            )
+        case _:
+            comptime assert False, String("Unsupported cta group: ", cta_group)
+
+
+@inline(.always)
 def mma_arrive[
     cta_group: Int = 1,
+    *,
+    sync_restrict: Bool = False,
 ](mbar_ptr: Pointer[_, _, address_space=.shared]):
-    """Arrive at the mbar pointer for the MMA instruction.
+    """Arrives at the mbar pointer for the MMA instruction.
 
     Parameters:
         cta_group: Number of ctas used by MMA.
+        sync_restrict: Whether to restrict the commit to the A operand's
+            shared-memory reads. Requires Rubin and is combined into the
+            instruction.
 
     Args:
         mbar_ptr: Pointer to the mbar.
@@ -1471,16 +1777,26 @@ def mma_arrive[
     comptime assert cta_group in (1, 2), String(
         "Unsupported cta group: ", cta_group
     )
+    comptime if sync_restrict:
+        comptime assert (
+            current_accelerator()._is_sm_107x()
+        ), "tcgen05.commit sync_restrict requires Rubin (sm_107/sm_107a)"
 
     comptime type = mbar_ptr.T
     comptime assert size_of[type]() == 8, "mbar_ptr must be 8 bytes"
 
+    comptime restrict_suffix = (
+        ".sync_restrict::shared::read::mma::a" if sync_restrict else ""
+    )
     inlined_assembly[
         "tcgen05.commit.cta_group::"
         + String(cta_group)
-        + ".mbarrier::arrive::one.shared::cluster.b64 [$0];",
+        + ".mbarrier::arrive::one"
+        + restrict_suffix
+        + ".shared::cluster.b64 [$0];",
         NoneType,
         constraints="r",
+        has_side_effect=True,
     ](Int32(Int(mbar_ptr)))
 
 
@@ -1488,7 +1804,7 @@ def mma_arrive[
 def mma_arrive_multicast[
     cta_group: Int = 1,
 ](mbar_ptr: Pointer[_, _, address_space=.shared], cta_mask: UInt16,):
-    """Arrive at the mbar pointer for the MMA instruction for multiple ctas.
+    """Arrives at the mbar pointer for the MMA instruction for multiple ctas.
 
     Parameters:
         cta_group: Number of ctas used by MMA.
@@ -1512,4 +1828,43 @@ def mma_arrive_multicast[
         " [$0], $1;",
         NoneType,
         constraints="r,h",
+    ](Int32(Int(mbar_ptr)), cta_mask)
+
+
+@inline(.always)
+def mma_arrive_multicast[
+    cta_group: Int = 1,
+    *,
+    sync_restrict: Bool = False,
+](mbar_ptr: Pointer[_, _, address_space=.shared], cta_mask: UInt32):
+    """Multicasts a tcgen05.commit arrival with a 32-bit CTA mask.
+
+    Parameters:
+        cta_group: Number of CTAs used by MMA.
+        sync_restrict: Whether to restrict the commit to the A operand's
+            shared-memory reads.
+
+    Args:
+        mbar_ptr: Pointer to the mbarrier.
+        cta_mask: 32-bit mask of destination CTAs in the cluster.
+    """
+    comptime assert cta_group in (1, 2), String(
+        "Unsupported cta group: ", cta_group
+    )
+    comptime assert (
+        current_accelerator()._is_sm_107x()
+    ), "tcgen05.commit multicast::cluster::32b requires Rubin (sm_107/sm_107a)"
+    comptime assert size_of[mbar_ptr.T]() == 8, "mbar_ptr must be 8 bytes"
+    comptime restrict_suffix = (
+        ".sync_restrict::shared::read::mma::a" if sync_restrict else ""
+    )
+    inlined_assembly[
+        "tcgen05.commit.cta_group::"
+        + String(cta_group)
+        + ".mbarrier::arrive::one"
+        + restrict_suffix
+        + ".shared::cluster.multicast::cluster::32b.b64 [$0], $1;",
+        NoneType,
+        constraints="r,r",
+        has_side_effect=True,
     ](Int32(Int(mbar_ptr)), cta_mask)

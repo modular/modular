@@ -18,6 +18,12 @@ lit_tests(
         ],
         exclude = _INTERPRETER_LIB_TESTS,
     ),
+    # The NVIDIA tests here run on every host. The toolchain provides the
+    # plugin only to NVIDIA builds.
+    data = ["//Mojo:mojo-compiler-nvptx-plugin"],
+    env = {
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //Mojo:mojo-compiler-nvptx-plugin)",
+    },
     tools = [
         "//Mojo/tools/hash-mlir",
         "//Mojo/tools/kgen",

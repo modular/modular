@@ -1,0 +1,1130 @@
+{
+  "repo": "nvidia/GLM-5.3-NVFP4",
+  "sources": {
+    "vllm": "ddd6fbca148a867aad1fcab7ec72f582b9977db4",
+    "sglang": "0e2aac500bbd7010503bff67bd221bfbd7f04389"
+  },
+  "tools": {
+    "weather": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        }
+      }
+    ],
+    "search": [
+      {
+        "type": "function",
+        "function": {
+          "name": "search",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "exact": {
+                "type": "boolean"
+              },
+              "version": {
+                "const": "2.0"
+              },
+              "nested": {
+                "type": "object",
+                "properties": {
+                  "deep-key": {
+                    "type": "string"
+                  },
+                  "a.dot": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "hyphen-key": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        }
+      }
+    ],
+    "mixed": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "search",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "exact": {
+                "type": "boolean"
+              },
+              "version": {
+                "const": "2.0"
+              },
+              "nested": {
+                "type": "object",
+                "properties": {
+                  "deep-key": {
+                    "type": "string"
+                  },
+                  "a.dot": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "hyphen-key": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        }
+      }
+    ],
+    "ping": [
+      {
+        "type": "function",
+        "function": {
+          "name": "ping"
+        }
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "reasoning_then_content",
+      "output": "Need the sum.</think>2 + 2 = 4.",
+      "tools": null,
+      "pieces": [
+        "Need",
+        " the",
+        " sum",
+        ".",
+        "</think>",
+        "2",
+        " +",
+        " ",
+        "2",
+        " =",
+        " ",
+        "4",
+        "."
+      ],
+      "vllm": {
+        "reasoning": "Need the sum.",
+        "content": "2 + 2 = 4.",
+        "calls": []
+      },
+      "vllm_stream": {
+        "reasoning": "Need the sum.",
+        "content": "2 + 2 = 4.",
+        "calls": []
+      },
+      "sglang": {
+        "reasoning": "Need the sum.",
+        "content": "2 + 2 = 4.",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": "Need the sum.",
+        "content": "2 + 2 = 4.",
+        "calls": []
+      }
+    },
+    {
+      "name": "multiline_reasoning",
+      "output": "\nStep one.\nStep two.\n</think>\n\nThe answer is 4.",
+      "tools": null,
+      "pieces": [
+        "\n",
+        "Step",
+        " one",
+        ".\n",
+        "Step",
+        " two",
+        ".\n",
+        "</think>",
+        "\n\n",
+        "The",
+        " answer",
+        " is",
+        " ",
+        "4",
+        "."
+      ],
+      "vllm": {
+        "reasoning": "\nStep one.\nStep two.",
+        "content": "\n\nThe answer is 4.",
+        "calls": []
+      },
+      "vllm_stream": {
+        "reasoning": "\nStep one.\nStep two.",
+        "content": "\n\nThe answer is 4.",
+        "calls": []
+      },
+      "sglang": {
+        "reasoning": "\nStep one.\nStep two.\n",
+        "content": "\n\nThe answer is 4.",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": "\nStep one.\nStep two.\n",
+        "content": "\n\nThe answer is 4.",
+        "calls": []
+      }
+    },
+    {
+      "name": "no_reasoning_close",
+      "output": "Everything I write is reasoning.",
+      "tools": null,
+      "pieces": [
+        "Everything",
+        " I",
+        " write",
+        " is",
+        " reasoning",
+        "."
+      ],
+      "vllm": {
+        "reasoning": "Everything I write is reasoning.",
+        "content": "",
+        "calls": []
+      },
+      "vllm_stream": {
+        "reasoning": "Everything I write is reasoning.",
+        "content": "",
+        "calls": []
+      },
+      "sglang": {
+        "reasoning": "Everything I write is reasoning.",
+        "content": "",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": "Everything I write is reasoning.",
+        "content": "",
+        "calls": []
+      }
+    },
+    {
+      "name": "single_call",
+      "output": "Need the weather.</think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call>",
+      "tools": "weather",
+      "pieces": [
+        "Need",
+        " the",
+        " weather",
+        ".",
+        "</think>",
+        "<tool_call>",
+        "get",
+        "_weather",
+        "<arg_key>",
+        "city",
+        "</arg_key>",
+        "<arg_value>",
+        "Paris",
+        "</arg_value>",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "Need the weather.",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "Need the weather.",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "Need the weather.",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "Need the weather.",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "call_without_reasoning",
+      "output": "<tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call>",
+      "tools": "weather",
+      "pieces": [
+        "<tool_call>",
+        "get",
+        "_weather",
+        "<arg_key>",
+        "city",
+        "</arg_key>",
+        "<arg_value>",
+        "Paris",
+        "</arg_value>",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "content_around_a_call",
+      "output": "Let me check.</think>Sure thing.<tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call>Done.",
+      "tools": "weather",
+      "pieces": [
+        "Let",
+        " me",
+        " check",
+        ".",
+        "</think>",
+        "Sure",
+        " thing",
+        ".",
+        "<tool_call>",
+        "get",
+        "_weather",
+        "<arg_key>",
+        "city",
+        "</arg_key>",
+        "<arg_value>",
+        "Paris",
+        "</arg_value>",
+        "</tool_call>",
+        "Done",
+        "."
+      ],
+      "vllm": {
+        "reasoning": "Let me check.",
+        "content": "Sure thing.",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "Let me check.",
+        "content": "Sure thing.Done.",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "Let me check.",
+        "content": "Sure thing.Done.",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "Let me check.",
+        "content": "Sure thing.Done.",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "zero_arg_call",
+      "output": "R.</think><tool_call>ping</tool_call>",
+      "tools": "ping",
+      "pieces": [
+        "R",
+        ".",
+        "</think>",
+        "<tool_call>",
+        "ping",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": [
+          {
+            "name": "ping",
+            "arguments": {}
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": [
+          {
+            "name": "ping",
+            "arguments": {}
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": [
+          {
+            "name": "ping",
+            "arguments": {}
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": [
+          {
+            "name": "ping",
+            "arguments": {}
+          }
+        ]
+      }
+    },
+    {
+      "name": "typed_and_awkward_keys",
+      "output": "R.</think><tool_call>search<arg_key>query</arg_key><arg_value>rust closures</arg_value><arg_key>limit</arg_key><arg_value>5</arg_value><arg_key>exact</arg_key><arg_value>true</arg_value><arg_key>version</arg_key><arg_value>2.0</arg_value><arg_key>nested</arg_key><arg_value>{\"deep-key\":\"42\",\"a.dot\":7}</arg_value><arg_key>hyphen-key</arg_key><arg_value>x-y</arg_value></tool_call>",
+      "tools": "search",
+      "pieces": [
+        "R",
+        ".",
+        "</think>",
+        "<tool_call>",
+        "search",
+        "<arg_key>",
+        "query",
+        "</arg_key>",
+        "<arg_value>",
+        "rust",
+        " closures",
+        "</arg_value>",
+        "<arg_key>",
+        "limit",
+        "</arg_key>",
+        "<arg_value>",
+        "5",
+        "</arg_value>",
+        "<arg_key>",
+        "exact",
+        "</arg_key>",
+        "<arg_value>",
+        "true",
+        "</arg_value>",
+        "<arg_key>",
+        "version",
+        "</arg_key>",
+        "<arg_value>",
+        "2",
+        ".",
+        "0",
+        "</arg_value>",
+        "<arg_key>",
+        "nested",
+        "</arg_key>",
+        "<arg_value>",
+        "{\"",
+        "deep",
+        "-key",
+        "\":\"",
+        "42",
+        "\",\"",
+        "a",
+        ".dot",
+        "\":",
+        "7",
+        "}",
+        "</arg_value>",
+        "<arg_key>",
+        "hy",
+        "phen",
+        "-key",
+        "</arg_key>",
+        "<arg_value>",
+        "x",
+        "-y",
+        "</arg_value>",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "rust closures",
+              "limit": 5,
+              "exact": true,
+              "version": "2.0",
+              "nested": {
+                "deep-key": "42",
+                "a.dot": 7
+              },
+              "hyphen-key": "x-y"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "rust closures",
+              "limit": 5,
+              "exact": true,
+              "version": "2.0",
+              "nested": {
+                "deep-key": "42",
+                "a.dot": 7
+              },
+              "hyphen-key": "x-y"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "rust closures",
+              "limit": 5,
+              "exact": true,
+              "version": "2.0",
+              "nested": {
+                "deep-key": "42",
+                "a.dot": 7
+              },
+              "hyphen-key": "x-y"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "rust closures",
+              "limit": 5,
+              "exact": true,
+              "version": "2.0",
+              "nested": {
+                "deep-key": "42",
+                "a.dot": 7
+              },
+              "hyphen-key": "x-y"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "parallel_calls",
+      "output": "R.</think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call><tool_call>get_weather<arg_key>city</arg_key><arg_value>Rome</arg_value></tool_call>",
+      "tools": "mixed",
+      "pieces": [
+        "R",
+        ".",
+        "</think>",
+        "<tool_call>",
+        "get",
+        "_weather",
+        "<arg_key>",
+        "city",
+        "</arg_key>",
+        "<arg_value>",
+        "Paris",
+        "</arg_value>",
+        "</tool_call>",
+        "<tool_call>",
+        "get",
+        "_weather",
+        "<arg_key>",
+        "city",
+        "</arg_key>",
+        "<arg_value>",
+        "R",
+        "ome",
+        "</arg_value>",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          },
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Rome"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          },
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Rome"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          },
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Rome"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          },
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Rome"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "call_opens_inside_reasoning",
+      "output": "Need it now.<tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call>",
+      "tools": "weather",
+      "pieces": [
+        "Need",
+        " it",
+        " now",
+        ".",
+        "<tool_call>",
+        "get",
+        "_weather",
+        "<arg_key>",
+        "city",
+        "</arg_key>",
+        "<arg_value>",
+        "Paris",
+        "</arg_value>",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "Need it now.",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "Need it now.",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "Need it now.",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "Need it now.",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "value_holding_marker_look_alike",
+      "output": "R.</think><tool_call>search<arg_key>query</arg_key><arg_value>use </think> tag-ish </arg_key> freely</arg_value></tool_call>",
+      "tools": "search",
+      "pieces": [
+        "R",
+        ".",
+        "</think>",
+        "<tool_call>",
+        "search",
+        "<arg_key>",
+        "query",
+        "</arg_key>",
+        "<arg_value>",
+        "use",
+        " ",
+        "</think>",
+        " tag",
+        "-ish",
+        " ",
+        "</arg_key>",
+        " freely",
+        "</arg_value>",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "use  tag-ish </arg_key> freely"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "use </think> tag-ish </arg_key> freely"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "use </think> tag-ish </arg_key> freely"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": [
+          {
+            "name": "search",
+            "arguments": {
+              "query": "use </think> tag-ish </arg_key> freely"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "truncated_mid_value",
+      "output": "R.</think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value><arg_key>units</arg_key><arg_value>c",
+      "tools": "weather",
+      "pieces": [
+        "R",
+        ".",
+        "</think>",
+        "<tool_call>",
+        "get",
+        "_weather",
+        "<arg_key>",
+        "city",
+        "</arg_key>",
+        "<arg_value>",
+        "Paris",
+        "</arg_value>",
+        "<arg_key>",
+        "units",
+        "</arg_key>",
+        "<arg_value>",
+        "c"
+      ],
+      "vllm": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "__unparsed__": "{\"city\": \"Paris\", \"units\": "
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "R.",
+        "content": "<tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value><arg_key>units</arg_key><arg_value>c",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "__unparsed__": "{\"city\": \"Paris\", \"units\": "
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "truncated_mid_name",
+      "output": "R.</think><tool_call>get_wea",
+      "tools": "weather",
+      "pieces": [
+        "R",
+        ".",
+        "</think>",
+        "<tool_call>",
+        "get",
+        "_we",
+        "a"
+      ],
+      "vllm": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": []
+      },
+      "vllm_stream": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": []
+      },
+      "sglang": {
+        "reasoning": "R.",
+        "content": "<tool_call>get_wea",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": []
+      }
+    },
+    {
+      "name": "call_close_inside_a_value",
+      "output": "R.</think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value><arg_value>stray </tool_call> text</arg_value></tool_call>",
+      "tools": "weather",
+      "pieces": [
+        "R",
+        ".",
+        "</think>",
+        "<tool_call>",
+        "get",
+        "_weather",
+        "<arg_key>",
+        "city",
+        "</arg_key>",
+        "<arg_value>",
+        "Paris",
+        "</arg_value>",
+        "<arg_value>",
+        "str",
+        "ay",
+        " ",
+        "</tool_call>",
+        " text",
+        "</arg_value>",
+        "</tool_call>"
+      ],
+      "vllm": {
+        "reasoning": "R.",
+        "content": "",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "vllm_stream": {
+        "reasoning": "R.",
+        "content": " text</arg_value></tool_call>",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang": {
+        "reasoning": "R.",
+        "content": "text</arg_value></tool_call>",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      "sglang_stream": {
+        "reasoning": "R.",
+        "content": " text</arg_value>",
+        "calls": [
+          {
+            "name": "get_weather",
+            "arguments": {
+              "city": "Paris"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "marker_look_alike_in_content",
+      "output": "R.</think>Use <tool_call -ish and arg_key> brackets freely.",
+      "tools": null,
+      "pieces": [
+        "R",
+        ".",
+        "</think>",
+        "Use",
+        " <",
+        "tool",
+        "_call",
+        " -",
+        "ish",
+        " and",
+        " arg",
+        "_key",
+        ">",
+        " brackets",
+        " freely",
+        "."
+      ],
+      "vllm": {
+        "reasoning": "R.",
+        "content": "Use <tool_call -ish and arg_key> brackets freely.",
+        "calls": []
+      },
+      "vllm_stream": {
+        "reasoning": "R.",
+        "content": "Use <tool_call -ish and arg_key> brackets freely.",
+        "calls": []
+      },
+      "sglang": {
+        "reasoning": "R.",
+        "content": "Use <tool_call -ish and arg_key> brackets freely.",
+        "calls": []
+      },
+      "sglang_stream": {
+        "reasoning": "R.",
+        "content": "Use <tool_call -ish and arg_key> brackets freely.",
+        "calls": []
+      }
+    }
+  ],
+  "pending": {
+    "sglang_live_server": "not yet recorded: run the CG3 golden battery against a live SGLang server",
+    "vllm_live_server": "not yet recorded: run the CG3 golden battery against a live vLLM server",
+    "max": "not yet recorded: run the CG3 golden battery against MAX's glm45 parser"
+  }
+}

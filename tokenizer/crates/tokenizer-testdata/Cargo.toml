@@ -1,0 +1,15 @@
+[package]
+name = "tokenizer-testdata"
+version.workspace = true
+edition.workspace = true
+repository = "https://github.com/modular/modular"
+license-file = "../../../Licenses/MAX_LICENSE"
+description = "Shared test fixtures (HF-parity corpus + bench workloads) for the tokenizer crates."
+publish = false
+
+[dependencies]
+# For `compile_test_tables`, which compiles the vendored vocabularies.
+bpe = { version = "0.1.0", path = "../bpe", features = ["artifact"] }
+flate2 = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order"] }

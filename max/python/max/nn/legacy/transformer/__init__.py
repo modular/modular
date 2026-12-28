@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """The transformer mechanism used within the model."""
 
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import ReturnHiddenStates, ReturnLogits
 
 from .distributed_transformer import (
     DistributedLogitsPostprocessMixin,

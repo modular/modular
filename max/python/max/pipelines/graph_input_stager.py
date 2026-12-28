@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
@@ -264,7 +264,7 @@ class GraphInputStager:
             )
 
     @contextmanager
-    def stage(self) -> Iterator[GraphInputStaging]:
+    def stage(self) -> Generator[GraphInputStaging]:
         """Opens one forward's staging scope and sends it on the way out.
 
         A body that raises sends nothing, since its host writes may be

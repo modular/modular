@@ -10,7 +10,6 @@ modular_py_library(
         requirement("typing-extensions"),
         "//max/python/max:tensor",
         "//max/python/max/dtype",
-        "//max/python/max/experimental/cascade/pipelines",
         "//max/python/max/graph",
         "//max/python/max/nn/kv_cache",
         # The drafter's module, geometry and cache leaf are the target
@@ -19,7 +18,5 @@ modular_py_library(
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
-        # The export record the draft's graph sidecar is built from.
-        "//max/python/max/pipelines/speculative",
     ],
 )

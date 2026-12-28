@@ -101,6 +101,7 @@ from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
     pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 from max.gpu.sync import (
@@ -232,8 +233,8 @@ struct Conv2dPatchFprop[
         out_desc: TMADescriptor,
         out_h: Int32,
         out_channels: Int32,
-        out_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
-        src_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
+        out_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
+        src_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
         beta: Float32,
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,
@@ -280,8 +281,8 @@ struct Conv2dPatchFprop[
         out_desc: TMADescriptor,
         out_h: Int,
         out_channels: Int,
-        out_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
-        src_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
+        out_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
+        src_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
         beta: Float32,
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,
@@ -533,8 +534,8 @@ struct Conv2dPatchFprop[
         n0: Int,
         out_h: Int,
         out_channels: Int,
-        out_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
-        src_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
+        out_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
+        src_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
         beta: Float32,
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,
@@ -676,7 +677,7 @@ def _pack_patch_filter[
     pdl_level: PDLLevel,
 ](
     src: TileTensor[dtype, SrcLayoutType, src_origin, Engine=SrcEngine],
-    dst_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    dst_ptr: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     F: Int32,
 ):
     """Packs an FCRS filter `[F, C, R, S]` into the two `[F, R * krow]`
@@ -852,9 +853,9 @@ def conv2d_patch_fprop[
         __desc_shape=coord[K.OROWS, K.PAIRS, K.CHUNK],
     ](ctx, out_view).descriptor
 
-    var out_ptr = rebind[MutPointer[Scalar[.float32], MutUntrackedOrigin]](
-        output.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    )
+    var out_ptr = rebind[
+        MutPointer[Scalar[.float32], MutUnsafeUntrackedOrigin]
+    ](output.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]())
     comptime kernel = K.run[EpilogueFnType, ComputeFnType]
     ctx.enqueue_function[kernel](
         act_desc,
@@ -930,7 +931,7 @@ def conv2d_patch_dispatch[
     comptime assert filter.flat_rank == 4, "filter must be rank 4 (FCRS)"
     comptime assert output.flat_rank == 4, "output must be rank 4 (NHWC)"
     comptime if (
-        not (ctx.default_device_info == B200)
+        not (ctx.default_device_info == B200.gpu_info())
         or input.dtype != .float32
         or filter.dtype != .float32
         or output.dtype != .float32
@@ -985,9 +986,11 @@ def conv2d_patch_dispatch[
             filter.as_imm(),
             packed.unsafe_ptr(),
             Int32(fout),
-            grid_dim=ceildiv(packed_elems // _PACK_VEC, pack_block),
-            block_dim=pack_block,
-            attributes=pdl_launch_attributes(PDLLevel.OVERLAP_AT_BEGINNING),
+            execution_config=pdl_launch_config(
+                grid_dim=ceildiv(packed_elems // _PACK_VEC, pack_block),
+                block_dim=pack_block,
+                pdl_level=PDLLevel.OVERLAP_AT_BEGINNING,
+            ),
         )
         var packed_tt = TileTensor(packed, row_major(2 * fout, K.K))
         conv2d_patch_fprop[OW, CIN, FH, FW, has_epilogue_fn, has_compute_fn](

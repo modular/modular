@@ -1202,15 +1202,15 @@ TEST_F(MetalDeviceContextTestBase, WrapHostMemoryFeedsDeviceCopy) {
     ASSERT_EQ(observed[i], src[i]) << "mismatch at index " << i;
 }
 
-// Test: chunkAlloc rejects a request exactly equal to maxBufferLength.
-// allocateNewBuffer uses `byteSize >= maxBufferLength`, so the boundary value
-// must fail even though it is only one byte over the usable limit.
-TEST_F(MetalDeviceContextTestBase, ChunkAlloc_AtMaxBufferLength_ReturnsError) {
+// Test: chunkAlloc rejects a request one byte over maxBufferLength. Metal
+// accepts a buffer of exactly maxBufferLength.
+TEST_F(MetalDeviceContextTestBase,
+       ChunkAlloc_OverMaxBufferLength_ReturnsError) {
   MetalDevice &metalDev = MetalDevice::cast(*device_);
   size_t maxLen = metalDev.metalDevice()->maxBufferLength();
 
   void *ptr = nullptr;
-  EXPECT_ERR_MSG(metalDev.chunkAlloc(&ptr, maxLen, /*isHost=*/false),
+  EXPECT_ERR_MSG(metalDev.chunkAlloc(&ptr, maxLen + 1, /*isHost=*/false),
                  "larger than allowed");
   EXPECT_EQ(ptr, nullptr);
 }

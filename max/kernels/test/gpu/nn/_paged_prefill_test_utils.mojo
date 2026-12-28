@@ -155,7 +155,7 @@ def fill_paged_blocks_uniform[
         standard_deviation=standard_deviation,
     )
     for i in range(block_elems):
-        blocks_host[i] = blocks_bf16[i].cast[kv_type]()
+        blocks_host.unsafe_offset(i)[] = blocks_bf16[i].cast[kv_type]()
 
     # Tail zero-fill in last page of each batch.
     var pstride = page_stride(page_size, head_size)
@@ -169,7 +169,7 @@ def fill_paged_blocks_uniform[
         var base = last_page * pstride + valid_in_last * tstride
         var zero_count = (page_size - valid_in_last) * tstride
         for z in range(zero_count):
-            blocks_host[base + z] = 0
+            blocks_host.unsafe_offset(base + z)[] = 0
 
 
 # ===-----------------------------------------------------------------------===#
@@ -193,12 +193,12 @@ def fill_uniform_lookup_table(
     """
     var num_pages_per_batch = ceildiv(num_keys, page_size)
     for i in range(batch_size * max_pages_per_batch):
-        lookup_table_host[i] = UInt32(0)
+        lookup_table_host.unsafe_offset(i)[] = UInt32(0)
     for b in range(batch_size):
         for p in range(num_pages_per_batch):
-            lookup_table_host[b * max_pages_per_batch + p] = UInt32(
-                b * num_pages_per_batch + p
-            )
+            lookup_table_host.unsafe_offset(
+                b * max_pages_per_batch + p
+            )[] = UInt32(b * num_pages_per_batch + p)
 
 
 # ===-----------------------------------------------------------------------===#
@@ -245,7 +245,9 @@ def extract_k_rope_for_batch[
         )
         var dst_offset = tok * ROPE_DEPTH
         for d in range(ROPE_DEPTH):
-            out_host[dst_offset + d] = blocks_host[src_offset + d]
+            out_host.unsafe_offset(
+                dst_offset + d
+            )[] = blocks_host.unsafe_offset(src_offset + d)[]
 
 
 # ===-----------------------------------------------------------------------===#
@@ -326,12 +328,18 @@ def fill_scattered_paged_blocks_and_lut[
         var base = phys * pstride
         for tok in range(page_size):
             for d in range(head_size):
-                blocks_host[base + tok * tstride + d] = real_page_bf16[
-                    tok * head_size + d
-                ].cast[kv_type]() if tok < valid_in_page else Scalar[kv_type](0)
-        lookup_table_host[p] = UInt32(phys)
+                blocks_host.unsafe_offset(
+                    base + tok * tstride + d
+                )[] = real_page_bf16[tok * head_size + d].cast[
+                    kv_type
+                ]() if tok < valid_in_page else Scalar[
+                    kv_type
+                ](
+                    0
+                )
+        lookup_table_host.unsafe_offset(p)[] = UInt32(phys)
     for p in range(num_pages_per_batch, max_pages_per_batch):
-        lookup_table_host[p] = UInt32(0)
+        lookup_table_host.unsafe_offset(p)[] = UInt32(0)
 
 
 def extract_k_rope_for_batch_via_lut[
@@ -359,7 +367,9 @@ def extract_k_rope_for_batch_via_lut[
         var page_idx = tok // page_size
         var tok_in_page = tok % page_size
         var physical_page = Int(
-            lookup_table_host[batch_idx * max_pages_per_batch + page_idx]
+            lookup_table_host.unsafe_offset(
+                batch_idx * max_pages_per_batch + page_idx
+            )[]
         )
 
         var src_offset = (
@@ -369,7 +379,9 @@ def extract_k_rope_for_batch_via_lut[
         )
         var dst_offset = tok * ROPE_DEPTH
         for d in range(ROPE_DEPTH):
-            out_host[dst_offset + d] = blocks_host[src_offset + d]
+            out_host.unsafe_offset(
+                dst_offset + d
+            )[] = blocks_host.unsafe_offset(src_offset + d)[]
 
 
 # ===-----------------------------------------------------------------------===#
@@ -1033,9 +1045,11 @@ def fill_paged_block_scales(
                         # Coprime stride 7 vs palette length 8 so all
                         # entries are exercised even for small token
                         # counts. Vary by both token and block index.
-                        scales_host[off] = _palette_scale(tok_global * 7 + blk)
+                        scales_host.unsafe_offset(off)[] = _palette_scale(
+                            tok_global * 7 + blk
+                        )
                     else:
-                        scales_host[off] = 1.0
+                        scales_host.unsafe_offset(off)[] = 1.0
 
 
 def extract_dequantized_k_rope_for_batch[
@@ -1088,12 +1102,16 @@ def extract_dequantized_k_rope_for_batch[
             + tok_in_page * ststride
             + ROPE_SCALE_BLOCK_IDX
         )
-        var scale_val = scales_host[scale_offset]
+        var scale_val = scales_host.unsafe_offset(scale_offset)[]
 
         var dst_offset = tok * ROPE_DEPTH
         for d in range(ROPE_DEPTH):
-            var fp8_val = blocks_host[src_offset + d].cast[.float32]()
-            out_host[dst_offset + d] = (fp8_val * scale_val).cast[out_type]()
+            var fp8_val = blocks_host.unsafe_offset(src_offset + d)[].cast[
+                .float32
+            ]()
+            out_host.unsafe_offset(dst_offset + d)[] = (
+                fp8_val * scale_val
+            ).cast[out_type]()
 
 
 # ===-----------------------------------------------------------------------===#

@@ -579,6 +579,36 @@ LogicalResult AllReduceSumOp::replaceWithBundledOps(IRRewriter &rewriter) {
   return success();
 }
 
+//===----------------------------------------------------------------------===//
+// PureAllReduceSumOp
+//===----------------------------------------------------------------------===//
+
+unsigned PureAllReduceSumOp::getNumSignalBuffers() {
+  return getInputs().size();
+}
+
+Operation *PureAllReduceSumOp::buildWithSignalBuffers(OpBuilder &builder,
+                                                      ValueRange buffers,
+                                                      ChainValue inChain) {
+  return AllReduceSumOp::create(builder, getLoc(), getOutputs().getTypes(),
+                                ChainType::get(getContext()), getInputs(),
+                                buffers, inChain, getGroupSizeAttr());
+}
+
+//===----------------------------------------------------------------------===//
+// PureAllGatherOp
+//===----------------------------------------------------------------------===//
+
+unsigned PureAllGatherOp::getNumSignalBuffers() { return getInputs().size(); }
+
+Operation *PureAllGatherOp::buildWithSignalBuffers(OpBuilder &builder,
+                                                   ValueRange buffers,
+                                                   ChainValue inChain) {
+  return AllGatherOp::create(builder, getLoc(), getOutputs().getTypes(),
+                             ChainType::get(getContext()), getInputs(), buffers,
+                             inChain, getGroupSizeAttr());
+}
+
 void BundledAllReduceSumOp::getEffects(
     SmallVectorImpl<mlir::MemoryEffects::EffectInstance> &effects) {
   for (auto &sig : getSignalBuffersMutable())
@@ -716,10 +746,6 @@ LogicalResult AllGatherOp::replaceWithBundledOps(IRRewriter &rewriter) {
            << numDevices << "), but group_size is " << groupSize
            << ": a grouped allgather routes part of a shard through a paired "
               "group's buffers, which a device graph cannot express";
-  if (getSliceRows())
-    return emitOpError()
-           << "a device graph has no per-device form of a row-sliced "
-              "allgather (slice_rows)";
 
   Location loc = getLoc();
   Value inChain = getInChain();
@@ -791,6 +817,31 @@ void Composite::AllReduceAddRMSNormQuantFP8Op::getEffects(
 
   for (auto &sig : signalBuffers)
     effects.emplace_back(mlir::MemoryEffects::Write::get(), &sig);
+}
+
+LogicalResult Composite::AllReduceAddRMSNormQuantFP8Op::replaceWithBundledOps(
+    IRRewriter &rewriter) {
+  Location loc = getLoc();
+  Value inChain = getInChain();
+
+  SmallVector<Value> outputs, outScales, outResiduals, outChains;
+  for (auto [rank, origOutput] : llvm::enumerate(getOutput())) {
+    auto bundled = BundledAllReduceAddRMSNormQuantFP8Op::create(
+        rewriter, loc, origOutput.getType(), getOutScale()[rank].getType(),
+        getOutResidual()[rank].getType(), inChain.getType(), getInputs(),
+        getSignalBuffers(), getResidual()[rank], getGamma()[rank],
+        getScaleUb()[rank], inChain, getEpsilonAttr(), getWeightOffsetAttr(),
+        getMultiplyBeforeCastAttr(), rewriter.getI64IntegerAttr(rank));
+    outputs.push_back(bundled.getOutput());
+    outScales.push_back(bundled.getOutScale());
+    outResiduals.push_back(bundled.getOutResidual());
+    outChains.push_back(bundled.getOutChain());
+  }
+  rewriter.replaceAllUsesWith(getOutScale(), outScales);
+  rewriter.replaceAllUsesWith(getOutResidual(), outResiduals);
+  ::Impl::replaceDistributedOp(rewriter, getOperation(), getOutput(),
+                               getOutChain(), outputs, outChains);
+  return success();
 }
 
 //===----------------------------------------------------------------------===//

@@ -14,7 +14,7 @@
 from std.atomic import Atomic
 from std.time import time_function
 
-from std.runtime._asyncrt import TaskGroup
+from std.runtime._asyncrt import ForkJoin
 from std.testing import assert_equal, TestSuite
 
 from std.utils.lock import BlockingScopedLock, BlockingSpinLock
@@ -27,8 +27,8 @@ def test_basic_lock() raises:
     comptime maxI = 100
     comptime maxJ = 100
 
-    __async def inc(mut blockingLock: BlockingSpinLock) {mut}:
-        with BlockingScopedLock(blockingLock):
+    def inc(_i: Int) {mut}:
+        with BlockingScopedLock(lock):
             rawCounter += 1
             _ = counter.fetch_add(1)
 
@@ -41,11 +41,10 @@ def test_basic_lock() raises:
     )
 
     def test_atomic() {mut} -> None:
-        var tg = TaskGroup()
-        for _ in range(0, maxI):
-            for _ in range(0, maxJ):
-                tg.create_task(inc(lock))
-        tg.wait[origin_of(lock)._mlir_origin]()
+        var group = ForkJoin(maxI * maxJ, inc)
+        for i in range(maxI * maxJ):
+            group.start(i)
+        group.wait()
 
     _ = time_function(test_atomic)
     _ = lock^

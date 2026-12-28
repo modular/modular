@@ -150,6 +150,24 @@ class Device:
         """
 
     @property
+    def budgets_from_free_memory(self) -> bool:
+        """
+        Whether to budget long-lived memory from what is free after load.
+
+        The device's driver declares it: long-lived memory, such as a KV
+        cache, takes a share of what is free once a model has loaded, instead
+        of a budget measured over warmup runs. It is ``False`` when the
+        driver does not declare it.
+
+        .. code-block:: python
+
+            from max import driver
+
+            device = driver.Accelerator() if driver.accelerator_count() else driver.CPU()
+            device.budgets_from_free_memory
+        """
+
+    @property
     def stats(self) -> Mapping[str, Any]:
         """
         Returns utilization data for the device.
@@ -1664,11 +1682,15 @@ def _batch_copy_rows(
     src_rows: Sequence[int],
 ) -> None:
     """
-    Batched copy of ``srcs[i][src_rows[i]]`` into ``dsts[i][dst_rows[i]]``.
+    Copies one row of each source buffer into its destination buffer.
 
-    Same as :func:`_batch_inplace_copy` over those row views, without
-    building a buffer per row. A row is one index of the leading axis.
-    Buffers must be contiguous and not host-hazard tracked.
+    Pair ``i`` copies row ``src_rows[i]`` of ``srcs[i]`` into row
+    ``dst_rows[i]`` of ``dsts[i]``. The four sequences must have the same
+    length. Every buffer must be contiguous, untracked and of rank at least
+    one. Row indices must be in bounds for the leading axis. Each pair's rows
+    must have the same byte size. Zero-byte rows and pairs naming the same
+    memory are skipped. Destinations are grouped by device and submitted one
+    batch per device.
     """
 
 class _ChunkedStagingRegion:

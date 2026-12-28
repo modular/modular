@@ -167,16 +167,12 @@ def _bench(
         for b in range(rows):
             h[b] = Int32(bound_words[b]) if bounds_path != "" else Int32(N)
 
-    var sp = rebind[ImmPointer[Float32, ImmAnyOrigin]](scores.unsafe_ptr())
-    var rb = RowBoundsPtr(
-        rebind[ImmPointer[Int32, ImmAnyOrigin]](bounds.unsafe_ptr())
-    )
-    var op = rebind[MutPointer[Int32, MutAnyOrigin]](old_out.unsafe_ptr())
-    var np = rebind[MutPointer[Int32, MutAnyOrigin]](new_out.unsafe_ptr())
-    var cp = rebind[MutPointer[Int32, MutAnyOrigin]](cand_cols.unsafe_ptr())
-    var csp = rebind[MutPointer[Float32, MutAnyOrigin]](
-        cand_scores.unsafe_ptr()
-    )
+    var sp = scores.unsafe_ptr()
+    var rb = RowBoundsPtr(bounds.unsafe_ptr())
+    var op = old_out.unsafe_ptr()
+    var np = new_out.unsafe_ptr()
+    var cp = cand_cols.unsafe_ptr()
+    var csp = cand_scores.unsafe_ptr()
     comptime old_kernel = _histsel_topk_bounded_kernel[
         NullTrace,
         RB=RowBoundsPtr,
@@ -193,8 +189,8 @@ def _bench(
     @__allow_legacy_any_origin_fields
     def run_old(c: DeviceContext) raises {imm}:
         c.enqueue_function[old_kernel](
-            sp,
-            op,
+            sp.as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+            op.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             Int32(N),
             Int32(K),
             rb,

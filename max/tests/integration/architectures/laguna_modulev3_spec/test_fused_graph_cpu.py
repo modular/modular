@@ -38,7 +38,7 @@ from max import tree
 from max.driver import CPU
 from max.dtype import DType
 from max.nn import _graph_ops as kernels
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.laguna_modulev3.dflash_config import (
     DFlashLagunaDraftConfig,
 )
@@ -47,7 +47,6 @@ from max.pipelines.architectures.laguna_modulev3.spec_adapters import (
     LagunaBlockTarget,
     verify,
 )
-from max.pipelines.lib import ServeEngine
 from max.pipelines.lib.arch_lookup import find_architecture
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _SpecDecodeModuleV3PipelineModel,
@@ -73,7 +72,7 @@ def test_the_pairing_resolves_to_the_fused_modulev3_model() -> None:
     assert arch.pipeline_model is _SpecDecodeModuleV3PipelineModel
     assert arch.spec_decode_graph_names["dflash"] == GRAPH_NAME
     assert arch.supports_spec_decode_mixed_batches
-    assert arch.engine is ServeEngine.MACH_ONLY
+    assert arch.mach_only
     assert spec_adapters.has_adapter("LagunaForCausalLM_ModuleV3")
     # A served config checks the draft by its checkpoint's own name.
     draft = find_architecture("DFlashLagunaForCausalLM")
@@ -185,10 +184,14 @@ def test_the_adapters_refuse_a_target_they_cannot_read() -> None:
     draft_config = DFlashLagunaDraftConfig(
         module=cast(Any, SimpleNamespace(num_target_layers=5)),
         sampleable_vocab_size=SAMPLEABLE,
-        drafter_export=cast(Any, None),
     )
     with pytest.raises(ValueError, match="trained against 5 target layers"):
-        verify(target, None, ReturnHiddenStates.SELECTED_LAYERS, draft_config)
+        verify(
+            target,
+            None,
+            TapSpec((1,), rows=LogitRows.ALL, per_device=True),
+            draft_config,
+        )
     text = target.language_model
     text.lm_head = None
     with pytest.raises(ValueError, match="untied lm_head"):

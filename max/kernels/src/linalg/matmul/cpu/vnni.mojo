@@ -147,7 +147,9 @@ struct Inner_matmul_vnni[saturated_vnni: Bool](InnerMatmulKernel, Movable):
         comptime if is_tail and not CompilationTarget.has_avx512f():
             for idx0 in range(kernel_rows):
                 for idx_k in range(tail_length):
-                    a_local[4 * idx0 + idx_k] = a_base_ptr[idx0 * K + idx_k]
+                    a_local[4 * idx0 + idx_k] = a_base_ptr.unsafe_offset(
+                        idx0 * K + idx_k
+                    )[]
 
         # Loop over local accumulator tiles.
         comptime for idx0 in range(kernel_rows):

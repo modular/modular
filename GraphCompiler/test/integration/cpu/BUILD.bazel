@@ -41,6 +41,7 @@ _COMMON_TOOLS = [
     "//GraphCompiler/tools/mo-opt",
     "//GraphCompiler/tools/mt",
     "//Mojo:mojo-lldb",
+    "//Mojo/tools/kgen",
     "//Mojo/tools/mojo",
 ]
 

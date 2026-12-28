@@ -93,7 +93,7 @@ def _hash(i: Int, stream: UInt32) -> UInt32:
 
 
 def fill_bytes_kernel(
-    ptr: MutPointer[UInt8, MutUntrackedOrigin],
+    ptr: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
     n: Int64,
     stream: UInt32,
     e4m3: UInt8,
@@ -110,13 +110,13 @@ def fill_bytes_kernel(
     while i < Int(n):
         var x = _hash(i, stream)
         if e4m3 != 0:
-            ptr[i] = (
+            ptr.unsafe_offset(i)[] = (
                 UInt8((x >> 31) & 1) << 7
                 | UInt8(4 + ((x >> 8) % 4)) << 3
                 | UInt8((x >> 16) & 7)
             )
         else:
-            ptr[i] = UInt8(x >> 24)
+            ptr.unsafe_offset(i)[] = UInt8(x >> 24)
         i += stride
 
 

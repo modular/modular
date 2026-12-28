@@ -29,7 +29,7 @@ from max.graph import (
 )
 from max.nn.kv_cache import KVCacheParams, PagedCacheValues
 from max.nn.legacy.comm.allreduce import Allreduce
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import ReturnHiddenStates, ReturnLogits
 from max.tree import Tree
 
 from ..embedding import VocabParallelEmbedding
@@ -112,10 +112,7 @@ def distributed_logits_postprocess(
         ops.gather(h_device, indices, axis=0)
         for h_device, indices in zip(h, last_token_indices, strict=True)
     ]
-    last_logits = ops.cast(
-        lm_head(_maybe_norm(last_token_h), signal_buffers)[0],
-        DType.float32,
-    )
+    last_logits = lm_head(_maybe_norm(last_token_h), signal_buffers)[0]
 
     logits = None
     offsets = None
@@ -143,9 +140,7 @@ def distributed_logits_postprocess(
                 for h_device, indices in zip(h, last_indices, strict=True)
             ]
         )
-        logits = ops.cast(
-            lm_head(variable_tokens, signal_buffers)[0], DType.float32
-        )
+        logits = lm_head(variable_tokens, signal_buffers)[0]
         offsets = ops.range(
             0,
             TensorValue(last_indices[0].shape[0]) + return_n_logits[0],
@@ -155,10 +150,15 @@ def distributed_logits_postprocess(
             device=device,
         )
     elif return_logits == ReturnLogits.ALL and h:
-        logits = ops.cast(
-            lm_head(_maybe_norm(h), signal_buffers)[0], DType.float32
-        )
+        logits = lm_head(_maybe_norm(h), signal_buffers)[0]
         offsets = input_row_offsets[0]
+
+    if logits_scaling != 1.0 or logit_softcapping is not None:
+        # Scaling and softcapping run in float32; otherwise the logits keep
+        # the head's dtype.
+        last_logits = ops.cast(last_logits, DType.float32)
+        if logits is not None:
+            logits = ops.cast(logits, DType.float32)
 
     if logits_scaling != 1.0:
         last_logits = last_logits / logits_scaling

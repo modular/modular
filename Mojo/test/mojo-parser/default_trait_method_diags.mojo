@@ -64,12 +64,6 @@ struct Bar(AA1, AA2, Movable where False):
     comptime X: ImplicitlyCopyable = Int
 
 
-trait WithAsyncMethod:
-    # expected-error @+1 {{async defaulted trait methods are not supported; remove the method or remove '__async'}}
-    __async def async_default_method(self) -> Int:
-        return 42
-
-
 # TODO: Should the 'original' implementation not be FooC here? It's ordering
 # alphabetically.
 @fieldwise_init

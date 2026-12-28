@@ -1,4 +1,4 @@
-load("//bazel:api.bzl", "requirement")
+load("//bazel:api.bzl", "modular_py_test", "requirement")
 load("//max/tests/integration/xarch_warm:eager_py_test.bzl", "modular_eager_py_test")
 
 package(default_visibility = [
@@ -27,5 +27,18 @@ modular_eager_py_test(
         "//max/python/max/pipelines/architectures/gpt_oss_modulev3",
         "//max/python/max/pipelines/lib",
         requirement("numpy"),
+    ],
+)
+
+modular_py_test(
+    name = "test_logits_head_conversion",
+    srcs = ["test_logits_head_conversion.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/architectures/gpt_oss_modulev3",
+        "//max/python/max/pipelines/lib",
     ],
 )

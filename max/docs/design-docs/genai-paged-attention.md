@@ -85,9 +85,8 @@ lengths, the batch's maximum prompt and cache lengths, and the page stride
 (`KVCacheInputsPerDevice` in `max/python/max/nn/kv_cache/input_types.py`).
 Each kernel builds a `PagedKVCacheCollection` from these tensors with
 `generic_get_paged_cache`, and reads a `PagedKVCache` for each layer from that
-collection. `PagedKVCache` adheres to the same `KVCacheT` interface as
-`ContinuousBatchingKVCache`, which enables each KVCache implementation to
-leverage the same MHA and Matmul kernel implementations.
+collection. The MHA and Matmul kernels take any `KVCacheT`, the interface
+`PagedKVCache` implements.
 
 The `PagedKVCache` implementation includes a pointer to the buffer containing
 all KVCache pages, and a page table which is responsible for translating logical

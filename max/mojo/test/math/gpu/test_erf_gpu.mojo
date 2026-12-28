@@ -48,8 +48,8 @@ def _ulp_diff[
 
 
 def _apply[
-    dtype: DType, width: SIMDLength, //, name: StaticString
-](x: SIMD[dtype, width]) -> type_of(x) where dtype.is_floating_point():
+    dtype: DType, //, name: StaticString
+](x: SIMD[dtype, _]) -> type_of(x) where dtype.is_floating_point():
     comptime assert name == "erf"
     return erf(x)
 

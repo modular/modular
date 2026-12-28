@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.collections import Set
+from std.math import ceildiv
 from std.random import random_ui64, seed
 from std.sys import get_defined_dtype, get_defined_int
 
@@ -25,10 +26,7 @@ from std.benchmark import (
 )
 from max.gpu.host import DeviceContext
 from internal_utils import arg_parse
-from kv_cache.types import (
-    ContinuousBatchingKVCacheCollection,
-    KVCacheStaticParams,
-)
+from kv_cache.types import KVCacheStaticParams, PagedKVCacheCollection
 from layout import (
     Coord,
     Idx,
@@ -37,8 +35,6 @@ from layout import (
 )
 from layout._fillers import random
 from nn.kv_cache_ragged import _fused_qkv_matmul_kv_cache_ragged_impl
-from std.utils import IndexList
-from std.utils.index import Index
 
 
 def _get_run_name[
@@ -74,8 +70,7 @@ def execute_kv_cache_ragged_matmul[
 ) raises:
     comptime hidden_size = num_q_heads * head_dim
     comptime combined_hidden_size = (num_q_heads + 2 * num_kv_heads) * head_dim
-    var num_blocks = batch_size + 1
-    comptime max_seq_length_cache = 1024
+    comptime page_size = 128
     comptime num_layers = 1
     comptime cache_size = 10
     comptime is_context_encoding = True  # value is ignored for matmul kernel
@@ -146,52 +141,45 @@ def execute_kv_cache_ragged_matmul[
     )
 
     # KV block tensor layout and buffer
-    var kv_block_dynamic_shape = Index(
-        num_blocks,
-        2,
-        num_layers,
-        max_seq_length_cache,
-        num_kv_heads,
-        head_dim,
-    )
+    var pages_per_seq = ceildiv(max_context_length, page_size)
+    var num_blocks = batch_size * pages_per_seq + 1
     var kv_block_buffer = ctx.enqueue_create_buffer[dtype](
-        kv_block_dynamic_shape.flattened_length()
+        num_blocks * 2 * num_layers * page_size * num_kv_heads * head_dim
     )
-    comptime Collection = ContinuousBatchingKVCacheCollection[
+    comptime Collection = PagedKVCacheCollection[
         dtype,
         KVCacheStaticParams(num_heads=num_kv_heads, head_size=head_dim),
+        page_size,
         MutAnyOrigin,
         ImmAnyOrigin,
         ImmAnyOrigin,
+        MutAnyOrigin,
     ]
     comptime BlocksLayout = Collection.blocks_tt_layout
     var blocks_shape = Coord[*BlocksLayout.shape_types]()
     blocks_shape[0] = Int64(num_blocks)
-    blocks_shape[1] = Int64(2)
     blocks_shape[2] = Int64(num_layers)
-    blocks_shape[3] = Int64(max_seq_length_cache)
     var blocks_strides = Coord[*BlocksLayout.stride_types]()
     blocks_strides[0] = Int64(
-        2 * num_layers * max_seq_length_cache * num_kv_heads * head_dim
+        2 * num_layers * page_size * num_kv_heads * head_dim
     )
-    blocks_strides[1] = Int64(
-        num_layers * max_seq_length_cache * num_kv_heads * head_dim
-    )
-    blocks_strides[2] = Int64(max_seq_length_cache * num_kv_heads * head_dim)
+    blocks_strides[1] = Int64(num_layers * page_size * num_kv_heads * head_dim)
     var kv_block_device = TileTensor(
         kv_block_buffer, BlocksLayout(blocks_shape, blocks_strides)
     )
 
-    var lookup_table_buffer = ctx.enqueue_create_buffer[.uint32](batch_size)
+    var lookup_table_buffer = ctx.enqueue_create_buffer[.uint32](
+        batch_size * pages_per_seq
+    )
     var lookup_table_device = TileTensor(
-        lookup_table_buffer, row_major(Int64(batch_size))
+        lookup_table_buffer, row_major(Int64(batch_size), Int64(pages_per_seq))
     )
 
     # Sample distinct physical blocks so sequences do not alias KV storage.
     with lookup_table_buffer.map_to_host() as lookup_table_host:
         var block_idx_set = Set[Int]()
         var idx = 0
-        while idx < batch_size:
+        while idx < batch_size * pages_per_seq:
             var randval = Int(random_ui64(0, UInt64(num_blocks - 1)))
             if randval in block_idx_set:
                 continue

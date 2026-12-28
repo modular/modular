@@ -25,7 +25,7 @@ comptime OpTrace = Trace[TraceLevel.OP]
 # Safety: can't have inferred parameters with exported C ABI functions
 # so we set AnyOrigin here, which will still extend the lifetime of
 # any structs that pass their pointers to the below functions. Don't
-# use UntrackedOrigin here or it will turn off extending the lifetime
+# use UnsafeUntrackedOrigin here or it will turn off extending the lifetime
 # of Mojo structs that are responsible for deallocating the pointer.
 comptime TracePointer = Optional[Pointer[NoneType, AnyOrigin[mut=True]]]
 comptime NestedTracePointer = Optional[
@@ -63,7 +63,7 @@ def destroy_trace(trace: TracePointer) abi(.c):
     if case .some(trace) = trace:
         _ = OwnedPointer[OpTrace](
             unsafe_from_opaque_pointer=trace.unsafe_origin_cast[
-                UntrackedOrigin[mut=True]
+                UnsafeUntrackedOrigin[mut=True]
             ]()
         )
 

@@ -23,7 +23,7 @@ from std.sys.info import size_of
 
 @fieldwise_init
 struct Handle(Defaultable, Equatable, TrivialRegisterPassable):
-    var _value: OptionalReg[OpaquePointer[MutUntrackedOrigin]]
+    var _value: OptionalReg[OpaquePointer[MutUnsafeUntrackedOrigin]]
 
     def __init__(out self):
         self._value = None
@@ -31,7 +31,7 @@ struct Handle(Defaultable, Equatable, TrivialRegisterPassable):
 
 @fieldwise_init
 struct TensorDescriptor(Defaultable, Equatable, TrivialRegisterPassable):
-    var _value: OptionalReg[OpaquePointer[MutUntrackedOrigin]]
+    var _value: OptionalReg[OpaquePointer[MutUnsafeUntrackedOrigin]]
 
     def __init__(out self):
         self._value = None
@@ -39,7 +39,7 @@ struct TensorDescriptor(Defaultable, Equatable, TrivialRegisterPassable):
 
 @fieldwise_init
 struct ConvolutionDescriptor(Defaultable, Equatable, TrivialRegisterPassable):
-    var _value: OptionalReg[OpaquePointer[MutUntrackedOrigin]]
+    var _value: OptionalReg[OpaquePointer[MutUnsafeUntrackedOrigin]]
 
     def __init__(out self):
         self._value = None

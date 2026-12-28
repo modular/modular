@@ -32,6 +32,8 @@ from std.utils.coord import (
     _Multiply,
     _MultiplyByScalar,
     _NestedDynamicCoord,
+    _unflatten,
+    _MapLeaves,
 )
 
 comptime UNKNOWN_VALUE = -1

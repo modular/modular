@@ -29,7 +29,7 @@ from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.registration_draft import DraftRegistration
 from max.pipelines.lib.weight_transform import WeightTransform
 from max.tensor import default_dtype, defaults
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 from ..deepseekV41.dspark_drafter import DSparkDrafter
@@ -78,7 +78,7 @@ class DSparkDeepseekV41DraftArchConfigBase(ArchConfigWithBoundedMaxSeqLen):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -161,7 +161,7 @@ def configure_dspark_draft(
 
 def convert_dspark_safetensor_state_dict(
     state_dict: dict[str, Weights],
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     pipeline_config: PipelineConfig,
     **unused_kwargs: object,
 ) -> dict[str, WeightData]:

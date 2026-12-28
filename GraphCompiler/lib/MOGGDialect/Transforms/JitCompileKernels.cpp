@@ -162,7 +162,7 @@ struct JitCompileKernels
   }
 
   // Rename region functions with semantic naming
-  DenseMap<StringAttr, KGEN::GeneratorOp>
+  llvm::MapVector<StringAttr, KGEN::GeneratorOp>
   renameGenerators(ModuleOp kgenModuleOp,
                    const llvm::SetVector<StringAttr> &uniqueSymbols) {
     auto phase = timePhase("jit.SemanticNaming");
@@ -176,7 +176,7 @@ struct JitCompileKernels
   // Update call sites and remove old CompiledLoadOp
   void updateMGPCallSites(
       ModuleOp mgpModuleOp,
-      const DenseMap<StringAttr, KGEN::GeneratorOp> &renamedRegions) {
+      const llvm::MapVector<StringAttr, KGEN::GeneratorOp> &renamedRegions) {
     for (auto &&modelOp : mgpModuleOp.getOps<MGP::ModelOp>()) {
       DenseSet<StringAttr> kernelsToLoadInThisModel;
       MOGG::CompiledLoadOp loadKernelsOp = nullptr;
@@ -244,7 +244,7 @@ struct JitCompileKernels
   // Check cache for each generator operation
   CompileDiagnosticOr<KGENCachingResult>
   checkCache(const CompilationState &state,
-             const DenseMap<StringAttr, KGEN::GeneratorOp> &renaming,
+             const llvm::MapVector<StringAttr, KGEN::GeneratorOp> &renaming,
              const std::string &keyHash) {
     auto phase = timePhase("jit.CacheLookup");
     MODULAR_CACHE_LOG("mogg") << "checkCache: keyHash=" << keyHash
@@ -628,6 +628,11 @@ struct JitCompileKernels
       return module->emitError("The graph compiler could not create an "
                                "object compiler for KGEN to LLVM lowering");
     }
+    if (auto bitcodeLibs =
+            (*parsedMojoModule)
+                ->getAttrOfType<KGEN::LLVMBitcodeLibArrayAttr>(
+                    KGEN::LLVMBitcodeLibArrayAttr::getBitcodeLibsAttrName()))
+      bitcodeLibs.externalize((*objectCompiler)->getBitcodeLibs());
 
     CompilationState state(ctx, module, std::move(parsedMojoModule),
                            (*objectCompiler).get(), &compiler, targetInfo,

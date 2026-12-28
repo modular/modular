@@ -67,6 +67,7 @@ from max.benchmark.benchmark_shared.datasets.chat_judge import (
 )
 from max.benchmark.benchmark_shared.datasets.image_augmentation import (
     augment_samples_with_images,
+    check_image_reuse,
 )
 from max.benchmark.benchmark_shared.datasets.registry import (
     ResolvedDataset,
@@ -133,6 +134,7 @@ from max.benchmark.benchmark_shared.serving_metrics import (
     build_text_generation_result,
     compute_output_len,
     run_cache_hit_rate,
+    run_token_rates,
 )
 from max.benchmark.benchmark_shared.serving_result_output import (
     BenchmarkRunResultLabels,
@@ -140,6 +142,7 @@ from max.benchmark.benchmark_shared.serving_result_output import (
     print_workload_stats,
 )
 from max.benchmark.benchmark_shared.single_turn import (
+    prime_image_pool,
     prime_shared_contexts,
     run_single_test_prompt,
     run_single_turn_benchmark,
@@ -170,6 +173,10 @@ from max.benchmark.benchmark_shared.warmup import (
 from max.benchmark.benchmark_shared.workload import (
     apply_workload,
     load_workload_file,
+)
+from max.benchmark.benchmark_shared.workload_sessions import (
+    build_workload_sessions,
+    write_workload_sessions,
 )
 from max.benchmark.benchmark_shared.workload_stats import (
     EngineState,
@@ -338,6 +345,35 @@ def _warmup_plan(
     )
 
 
+def _pick_warmup(
+    args: ServingBenchmarkConfig,
+    sessions: Sequence[IndexedChatSession],
+    plan: WarmupPlan,
+    seeds: Seeds,
+) -> tuple[list[IndexedChatSession], int]:
+    """Returns the sessions with the warm-up picks first, and their count.
+
+    A run and its ``--workload-sessions-json`` dump share this pick, so the
+    dump names the sessions the run warms.
+    """
+    picked, report = pick_warmup_population(
+        sessions,
+        plan.count,
+        warmup_multiturn=True,
+        warmup_oversample_factor=plan.oversample_factor,
+        main_pool_target=plan.main_pool_target,
+        seeds=seeds,
+        delay_biased=args.warmup_delay_biased,
+        est_ttft_ms=args.warmup_delay_estimated_ttft_ms,
+        est_tpot_ms=args.warmup_delay_estimated_tpot_ms,
+    )
+    if report is None:
+        return picked, plan.count
+    log_warmup_sampling_report(report)
+    # A short dataset shrinks the pick; report what it warmed.
+    return picked, report.warmup_count
+
+
 async def benchmark(
     args: ServingBenchmarkConfig,
     session: BenchmarkSession,
@@ -462,6 +498,18 @@ async def _benchmark_with_client(
             disable_tqdm=args.disable_tqdm,
         )
 
+    if args.image_reuse_fraction > 0:
+        await prime_image_pool(
+            model_id=session.model_id,
+            api_url=session.api_url,
+            samples=session.samples,
+            request_driver=test_request_driver,
+            sampling=args.sampling,
+            max_concurrency=args.warmup_concurrency,
+            run_prefix=run_prefix,
+            disable_tqdm=args.disable_tqdm,
+        )
+
     if not args.skip_test_prompt:
         logger.info("Starting initial single prompt test run...")
         test_output = await run_single_test_prompt(
@@ -511,22 +559,9 @@ async def _benchmark_with_client(
         assert session.tokenizer is not None
         chat_sessions = session.samples.indexed_sessions()
         if plan is not None and plan.count:
-            warmup_count = plan.count
-            chat_sessions, report = pick_warmup_population(
-                chat_sessions,
-                plan.count,
-                warmup_multiturn=True,
-                warmup_oversample_factor=plan.oversample_factor,
-                main_pool_target=plan.main_pool_target,
-                seeds=session.seeds,
-                delay_biased=args.warmup_delay_biased,
-                est_ttft_ms=args.warmup_delay_estimated_ttft_ms,
-                est_tpot_ms=args.warmup_delay_estimated_tpot_ms,
+            chat_sessions, warmup_count = _pick_warmup(
+                args, chat_sessions, plan, session.seeds
             )
-            if report is not None:
-                log_warmup_sampling_report(report)
-                # A short dataset shrinks the pick; report what it warmed.
-                warmup_count = report.warmup_count
             if (
                 args.openai_response_format is not None
                 and args.response_format_turn == "first"
@@ -656,6 +691,8 @@ async def _benchmark_with_client(
 
         all_outputs: Sequence[BaseRequestFuncOutput]
         outputs_by_session: dict[str, list[RequestFuncOutput]] | None = None
+        # Only the kv-cache stress and multi-turn drivers drop first turns.
+        first_turns_dropped = False
         if isinstance(session.samples, RequestSamples):
             if args.max_concurrent_conversations is not None:
                 raise ValueError(
@@ -726,6 +763,7 @@ async def _benchmark_with_client(
                 disable_ignore_eos=args.disable_ignore_eos,
                 strip_harmony_wire_tags=args.strip_harmony_wire_tags,
             )
+            first_turns_dropped = args.ignore_first_turn_stats
             all_outputs = [
                 out for outs in outputs_by_session.values() for out in outs
             ]
@@ -780,6 +818,7 @@ async def _benchmark_with_client(
                 max_output_len=args.max_output_len,
                 strip_harmony_wire_tags=args.strip_harmony_wire_tags,
             )
+            first_turns_dropped = args.ignore_first_turn_stats
             all_outputs = [
                 out for outs in outputs_by_session.values() for out in outs
             ]
@@ -907,6 +946,12 @@ async def _benchmark_with_client(
             disable_tqdm=args.disable_tqdm,
         )
     result.record_run_cache_hit_rate(run_cache_hit_rate(all_outputs))
+    # Dropped first turns were served within the run's duration, so rates
+    # without them would read low rather than unknown.
+    if not first_turns_dropped:
+        result.record_run_token_rates(
+            run_token_rates(all_outputs, benchmark_duration)
+        )
     if session.lora_manager is not None:
         result.lora_metrics = session.lora_manager.metrics
 
@@ -1235,6 +1280,8 @@ def _sample_for_seed(
                 tokenizer.model_max_length if tokenizer is not None else None
             ),
             run_prefix_len=_run_prefix_len(args, benchmark_task, tokenizer),
+            reuse_fraction=args.image_reuse_fraction,
+            reuse_pool_size=args.image_reuse_pool_size,
             seeds=seeds,
         )
 
@@ -1440,6 +1487,90 @@ def _emit_workload_stats(
         print_workload_stats(session.samples, stats)
 
 
+def _check_workload_sessions_args(args: ServingBenchmarkConfig) -> None:
+    """Refuses, before the workload is built, a run the dump cannot match."""
+    if not args.dry_run:
+        raise ValueError(
+            "--workload-sessions-json needs --dry-run: a real run sends"
+            " replies back that a dump made before it cannot know"
+        )
+    if not _single_load_point(args):
+        raise ValueError(
+            "--workload-sessions-json needs a single --max-concurrency and"
+            " --request-rate: the warm-up pick depends on the load"
+        )
+    if args.tools_count is not None:
+        raise ValueError(
+            "--workload-sessions-json needs one tool block for every session,"
+            " which --tools-count varies"
+        )
+    # Each changes the requests or reply lengths in a way the dump does not
+    # record.
+    unmatched = [
+        flag
+        for flag, on in (
+            ("--force-unique-runs", args.force_unique_runs),
+            (
+                "--use-session-id-as-cache-salt",
+                args.use_session_id_as_cache_salt,
+            ),
+            ("--image-fraction", args.image_fraction > 0),
+            ("--response-format", args.response_format is not None),
+            ("--disable-ignore-eos", args.disable_ignore_eos),
+        )
+        if on
+    ]
+    if unmatched:
+        raise ValueError(
+            f"--workload-sessions-json cannot record {', '.join(unmatched)}"
+        )
+
+
+def _emit_workload_sessions(
+    args: ServingBenchmarkConfig, session: BenchmarkSession
+) -> None:
+    """Writes the sessions the client would start, in launch order."""
+    if args.workload_sessions_json is None:
+        return
+    samples = session.samples
+    if not isinstance(samples, ChatSamples) or isinstance(
+        samples, ChatJudgeChatSamples
+    ):
+        raise ValueError(
+            "--workload-sessions-json needs a multi-turn chat workload"
+        )
+    assert session.tokenizer is not None
+    max_concurrency = args.max_concurrency[0]
+    ordered = samples.indexed_sessions()
+    warmup_ids: set[int | None] = set()
+    plan = _warmup_plan(args, samples, args.request_rate[0], max_concurrency)
+    if plan is not None and plan.count:
+        ordered, count = _pick_warmup(args, ordered, plan, session.seeds)
+        warmup_ids = {s.session.id for s in ordered[:count]}
+    if args.max_concurrent_conversations is not None:
+        # run_kv_cache_stress_benchmark queues pre-warmed sessions first.
+        ordered.sort(key=lambda s: 0 if s.session.prefix_turns > 0 else 1)
+    dump = build_workload_sessions(
+        samples,
+        [s.session for s in ordered],
+        warmup_ids,
+        tokenizer=session.tokenizer,
+        tools=args.tools,
+        warm_shared_prefix=args.warm_shared_prefix,
+        max_concurrency=max_concurrency,
+        max_concurrent_conversations=args.max_concurrent_conversations,
+        max_output_len=args.max_output_len,
+        est_ttft_ms=args.warmup_delay_estimated_ttft_ms,
+        est_tpot_ms=args.warmup_delay_estimated_tpot_ms,
+    )
+    write_workload_sessions(dump, args.workload_sessions_json)
+    logger.info(
+        "Wrote %d sessions to %s",
+        len(dump.sessions),
+        args.workload_sessions_json,
+    )
+
+
 def _settle_server_metrics(
     args: ServingBenchmarkConfig, backend: Backend, base_url: str
 ) -> None:
@@ -1494,9 +1625,14 @@ def _engine_state_or_reason(
     if rate is not None and rate > 1.0:
         # The server reported more cached tokens than prompt tokens.
         return f"the server reported a cache hit rate of {rate:.2f}"
+    rates = result.run_token_rates
     return EngineState(
         cache_hit_rate=result.run_cache_hit_rate,
         decode_batch_size_mean=result.mean_decode_batch_size,
+        uncached_input_tokens_per_minute=(
+            rates.uncached_input if rates is not None else None
+        ),
+        output_tokens_per_minute=rates.output if rates is not None else None,
         max_concurrency=max_concurrency,
         engine=_serving_engine(backend),
         failed_requests=failed,
@@ -1512,7 +1648,7 @@ def _emit_engine_state(
 ) -> None:
     # The stats file is first written before any request is sent. Once a run
     # has measured the engine, it is rewritten with that state, so a real
-    # run no longer leaves the same file as a dry run. Both figures depend on
+    # run no longer leaves the same file as a dry run. The figures depend on
     # the load, so a sweep over several load points has no single state.
     into_stats = args.workload_stats_json is not None and _single_load_point(
         args
@@ -1712,6 +1848,9 @@ def main_with_parsed_args(
         raise ValueError("--model is required when running benchmark")
 
     _load_workload_yaml(args)
+    check_image_reuse(
+        fraction=args.image_fraction, reuse_fraction=args.image_reuse_fraction
+    )
     resolve_seed(args)
 
     if args.engine_state_json is not None and not _single_load_point(args):
@@ -1724,6 +1863,8 @@ def main_with_parsed_args(
             "--engine-state-json needs a real run: a dry run sends no"
             " requests, so it measures no engine state"
         )
+    if args.workload_sessions_json is not None:
+        _check_workload_sessions_args(args)
 
     end_condition = _resolve_end_condition(
         args=args, concurrency_range=args.max_concurrency
@@ -1747,6 +1888,7 @@ def main_with_parsed_args(
     if args.dry_run:
         stats = _compute_session_stats(args, session)
         _emit_workload_stats(args, session, stats)
+        _emit_workload_sessions(args, session)
         if args.print_inputs_and_outputs:
             print_input_prompts(session.samples)
         yield from _run_dry_run_sweep(

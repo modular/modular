@@ -13,7 +13,6 @@
 
 """Provides a persistent tile scheduler for grouped matmul GPU kernels."""
 
-from std.builtin._enum import EnumLike
 from std.bit import count_trailing_zeros
 from std.math import ceildiv
 
@@ -26,43 +25,11 @@ from std.utils.index import Index
 from layout import ImmTileTensor, TensorLayout
 
 
-@fieldwise_init
-struct RasterOrder(EnumLike, TrivialRegisterPassable):
+enum RasterOrder(Equatable, TrivialRegisterPassable):
     """Represents the rasterization order used when traversing output tiles."""
 
-    var _value: Int32
-
-    comptime AlongN = Self(0)
-    comptime AlongM = Self(1)
-
-    comptime _enum_case_names = ParameterList.Of[
-        "AlongN".value,
-        "AlongM".value,
-    ].values
-
-    comptime _enum_case_types = TypeList.Splat[
-        ParameterList[Self._enum_case_names].length, Tuple[]
-    ].values
-
-    @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        return Int(self._value)
-
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "RasterOrder has no payload"
-
-    @inline(.always)
-    def __eq__(self, other: Self) -> Bool:
-        return self._value == other._value
-
-    @inline(.always)
-    def __ne__(self, other: Self) -> Bool:
-        return self._value != other._value
+    case AlongN
+    case AlongM
 
 
 @fieldwise_init
@@ -132,7 +99,7 @@ struct TileScheduler[
     swapAB: Bool = True,
     invariant_offsets: Bool = True,
     warp_scan: Bool = False,
-](TrivialRegisterPassable):
+](ImplicitlyCopyable, RegisterPassable):
     """Schedules output tiles across CTAs for a persistent grouped matmul kernel.
 
     With `warp_scan` enabled, `fetch_next_work` is warp-collective. Every
@@ -403,3 +370,21 @@ struct TileScheduler[
         n_block_idx = UInt32(in_group_idx / div_num_blocks_in_group)
 
         return (m_block_idx, n_block_idx)
+
+
+def warp_scan_pays(rows: Int, num_groups: Int) -> Bool:
+    """Returns whether `TileScheduler`'s warp scan finds tiles faster than its
+    scalar walk.
+
+    One scan step skips a warp of empty groups, but costs more than one step
+    of the scalar walk. With at most half as many rows as groups, at least
+    half of the groups are empty, and skipping them pays for the scan.
+
+    Args:
+        rows: Total rows over all groups.
+        num_groups: Group count.
+
+    Returns:
+        True to launch the warp scan, False for the scalar walk.
+    """
+    return 2 * rows <= num_groups

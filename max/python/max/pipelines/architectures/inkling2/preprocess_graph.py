@@ -87,7 +87,7 @@ class Inkling2ImagePreprocess(
     """Turns one RGBA8 image into the vision tower's inputs.
 
     The graph takes
-    :func:`~max.nn.legacy.image_preprocess.image_preprocess_input_types` and
+    :func:`~max.nn.image_preprocess.image_preprocess_input_types` and
     returns the tower's input tree for the image, on the CPU. The tree is the
     one :meth:`Inkling2Vision.input_types` declares, as one image's share of a
     packed launch: its segment bounds start at 0, and its row index counts the

@@ -440,7 +440,7 @@ def main() raises:
             )
 
             # FP64 M=16 MMA requires SM90; the M=8 case also supports SM80.
-            comptime if ctx.default_device_info.compute >= H100.compute:
+            comptime if ctx.default_device_info.compute >= H100.gpu_info().compute:
                 test_layout_mma[.float64, DType.float64, shape_1684, 16, 8, 4](
                     ctx, rtol=1e-01
                 )
@@ -476,8 +476,8 @@ def main() raises:
             test_input_fragments[.bfloat16, shape_32x32x8](ctx)
             test_input_fragments[.bfloat16, shape_32x32x8, 2](ctx)
             test_input_fragments[.bfloat16, shape_32x32x16](ctx)
-            comptime fp8 = DType.float8_e4m3fnuz if ctx.default_device_info.compute <= MI300X.compute else DType.float8_e4m3fn
-            comptime bf8 = DType.float8_e5m2fnuz if ctx.default_device_info.compute <= MI300X.compute else DType.float8_e5m2
+            comptime fp8 = DType.float8_e4m3fnuz if ctx.default_device_info.compute <= MI300X.gpu_info().compute else DType.float8_e4m3fn
+            comptime bf8 = DType.float8_e5m2fnuz if ctx.default_device_info.compute <= MI300X.gpu_info().compute else DType.float8_e5m2
             test_input_fragments[fp8, shape_16x16x32](ctx)
             test_input_fragments[fp8, shape_16x16x32, 2](ctx)
             test_input_fragments[bf8, shape_16x16x32](ctx)

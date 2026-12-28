@@ -18,7 +18,7 @@ from std.os import abort
 
 @fieldwise_init
 struct Handle(Defaultable, Equatable, TrivialRegisterPassable):
-    var _value: OptionalReg[OpaquePointer[MutUntrackedOrigin]]
+    var _value: OptionalReg[OpaquePointer[MutUnsafeUntrackedOrigin]]
 
     def __init__(out self):
         self._value = None

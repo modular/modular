@@ -24,6 +24,9 @@ from max._driver.max_license.device_context_dispatch.device_context import (
 from max._driver.max_license.device_context_dispatch.device_buffer import (
     DeviceBuffer,
 )
+from max._driver.max_license.device_context_dispatch.dma_buf import (
+    export_dma_buf,
+)
 from max._driver.max_license.device_context_dispatch.host_buffer import (
     HostBuffer,
 )
@@ -52,7 +55,7 @@ from max.gpu.host._driver_handles import (
     _DeviceContextPtr,
     _DeviceFunctionPtr,
 )
-from max.gpu.host._driver_common import _checked
+from max.gpu.host._driver_common import HostRegisterFlags, _checked
 from max.gpu.host._vendor_handles import (
     CUcontext,
     CUmodule,
@@ -62,7 +65,6 @@ from max.gpu.host._vendor_handles import (
     hipStream_t,
 )
 from max.gpu.host._driver_common import (
-    _DumpPath,
     _check_dim_in_range,
 )
 from std.builtin.device_passable import DeviceTypeEncoder
@@ -81,6 +83,7 @@ from ._legacy.launch_attribute import (
     LaunchAttribute,
     LaunchAttributeID,
     LaunchAttributeValue,
+    SharedMemoryMode,
 )
 from max._driver.max_license.device_context_dispatch.graph_names import (
     DeviceGraph,

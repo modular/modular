@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.collections import Set
+from std.math import ceildiv
 from std.random import random_ui64, seed
 from std.sys import get_defined_dtype, get_defined_int
 
@@ -25,10 +26,7 @@ from std.benchmark import (
 )
 from max.gpu.host import DeviceContext
 from internal_utils import arg_parse
-from kv_cache.types import (
-    ContinuousBatchingKVCacheCollection,
-    KVCacheStaticParams,
-)
+from kv_cache.types import KVCacheStaticParams, PagedKVCacheCollection
 from layout import (
     Coord,
     Idx,
@@ -37,8 +35,6 @@ from layout import (
 )
 from layout._fillers import random
 from nn.fused_qk_rope import fused_qk_rope_ragged
-
-from std.utils.index import IndexList
 
 
 def _get_run_name[
@@ -73,15 +69,17 @@ def execute_kv_cache_ragged_rope[
     use_random_seq_lengths: Bool,
 ) raises:
     comptime max_seq_len = 2048
-    var num_blocks = batch_size * 2
+    comptime page_size = 128
     var num_layers = 1
 
-    comptime CollectionType = ContinuousBatchingKVCacheCollection[
+    comptime CollectionType = PagedKVCacheCollection[
         dtype,
         KVCacheStaticParams(num_heads=num_kv_heads, head_size=head_dim),
+        page_size,
         MutAnyOrigin,
         ImmAnyOrigin,
         ImmAnyOrigin,
+        MutAnyOrigin,
     ]
     var input_row_offsets_device = ctx.enqueue_create_buffer[dtype.uint32](
         batch_size + 1
@@ -128,25 +126,21 @@ def execute_kv_cache_ragged_rope[
         row_major(total_seq_len, Idx[num_q_heads], Idx[head_dim]),
     )
 
-    var kv_block_shape = IndexList[6](
-        num_blocks,
-        2,
-        num_layers,
-        Int(UInt32(max_prompt_length) + cache_len),
-        num_kv_heads,
-        head_dim,
-    )
+    var pages_per_seq = ceildiv(Int(max_context_length), page_size)
+    var num_blocks = batch_size * pages_per_seq * 2
     var kv_block_device = ctx.enqueue_create_buffer[dtype](
-        kv_block_shape.flattened_length()
+        num_blocks * 2 * num_layers * page_size * num_kv_heads * head_dim
     )
 
-    var lookup_table_device = ctx.enqueue_create_buffer[.uint32](batch_size)
+    var lookup_table_device = ctx.enqueue_create_buffer[.uint32](
+        batch_size * pages_per_seq
+    )
 
     # Sample distinct physical blocks so sequences do not alias KV storage.
     var block_idx_set = Set[Int]()
     with lookup_table_device.map_to_host() as lookup_table_host:
         var idx = 0
-        while idx < batch_size:
+        while idx < batch_size * pages_per_seq:
             var randval = Int(random_ui64(0, UInt64(num_blocks - 1)))
             if randval in block_idx_set:
                 continue
@@ -157,14 +151,11 @@ def execute_kv_cache_ragged_rope[
 
     comptime BlocksLayout = CollectionType.blocks_tt_layout
     var blocks_shape = Coord[*BlocksLayout.shape_types]()
-    blocks_shape[0] = Int64(kv_block_shape[0])
-    blocks_shape[1] = Int64(kv_block_shape[1])
-    blocks_shape[2] = Int64(kv_block_shape[2])
-    blocks_shape[3] = Int64(kv_block_shape[3])
+    blocks_shape[0] = Int64(num_blocks)
+    blocks_shape[2] = Int64(num_layers)
     var blocks_strides = Coord[*BlocksLayout.stride_types]()
-    blocks_strides[2] = blocks_shape[3] * Int64(blocks_strides[3].value())
-    blocks_strides[1] = blocks_shape[2] * blocks_strides[2]
-    blocks_strides[0] = blocks_shape[1] * blocks_strides[1]
+    blocks_strides[1] = blocks_shape[2] * Int64(blocks_strides[2].value())
+    blocks_strides[0] = Int64(blocks_shape[1].value()) * blocks_strides[1]
     var blocks = TileTensor(
         kv_block_device, BlocksLayout(blocks_shape, blocks_strides)
     ).as_unsafe_any_origin()
@@ -174,7 +165,10 @@ def execute_kv_cache_ragged_rope[
         .as_unsafe_any_origin()
     )
     var lookup_table = (
-        TileTensor(lookup_table_device, row_major(Int64(batch_size)))
+        TileTensor(
+            lookup_table_device,
+            row_major(Int64(batch_size), Int64(pages_per_seq)),
+        )
         .as_imm()
         .as_unsafe_any_origin()
     )

@@ -303,7 +303,7 @@ def build_ep_config(
     returns bf16, as vLLM's does.
 
     Raises:
-        ValueError: If DSpark is on without ``max_batch_size``, which
+        ValueError: If a block draft is on without ``max_batch_size``, which
             bounds the draft rows the dispatch buffers must also hold
             (:func:`..model_config.draft_rows` refuses it on every path).
     """
@@ -518,11 +518,6 @@ class DeepseekV41Model(
     _engram_tables: list[EngramTable]
     _token_map: np.ndarray
 
-    # gen_mef's EP backend check: with DP attention each rank's dispatch
-    # tokens are its own rows, which only the P2P backend serves. Irrelevant
-    # at ep_size == 1 (the check returns before reading it).
-    ep_dispatch_token_layout: ClassVar[str] = "tp_sharded"
-
     model_config_cls: ClassVar[type[Any]] = DeepseekV41Config
     batch_processor_cls: ClassVar[type[DeepseekV41BatchProcessor]] = (
         DeepseekV41BatchProcessor
@@ -669,8 +664,8 @@ class DeepseekV41Model(
         config = DeepseekV41Config.initialize(
             self.pipeline_config, max_seq_len=self.max_seq_len
         )
-        config.return_logits = self.return_logits
-        config.return_hidden_states = self.return_hidden_states
+        config.logit_row_kind = self.logit_row_kind
+        config.taps = self.taps
         validate_engram_tables(self._engram_tables, config)
         self._token_map = serving_token_map(self.pipeline_config, config)
         return config

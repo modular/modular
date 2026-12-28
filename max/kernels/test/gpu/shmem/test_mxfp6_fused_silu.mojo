@@ -72,7 +72,7 @@ def _run_case[
     comptime out_bytes = (hidden_size * 6) // 8
     comptime scale_k = hidden_size // MXFP6_SF_VECTOR_SIZE
     comptime input_dim = hidden_size * 2
-    comptime hw = MI355X.gpu_info
+    comptime hw = MI355X.gpu_info()
 
     comptime n_experts = NUM_EXPERTS
     comptime n_off = NUM_EXPERTS + 1
@@ -220,7 +220,7 @@ def main() raises:
     seed(0)
     var ctx = DeviceContext()
     comptime assert (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
     ), "test_mxfp6_fused_silu requires MI355X (CDNA4)"
 
     print("===> fused_silu_mxfp6: dequant vs host SwiGLU reference")

@@ -201,7 +201,7 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
     """The owned descriptor."""
 
     def __init__(out self, path: StringSpan, mode: StringSpan) raises IOError:
-        """Construct the FileHandle using the file path and mode.
+        """Constructs the FileHandle using the file path and mode.
 
         Args:
             path: The file path.
@@ -293,7 +293,7 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
     def read[
         dtype: DType, origin: MutOrigin
     ](self, buffer: Span[Scalar[dtype], origin]) raises IOError -> Int:
-        """Read data from the file into the Span.
+        """Reads data from the file into the Span.
 
         This will read n bytes from the file into the input Span where
         `0 <= n <= len(buffer)`.
@@ -484,7 +484,7 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
         return UInt64(pos)
 
     def write_once(mut self, bytes: Span[Byte, _]) raises IOError -> Int:
-        """Attempt to write bytes to the file, returning the number of bytes written.
+        """Attempts to write bytes to the file, returning the number of bytes written.
 
         This is a low-level method that performs a single write syscall. It may
         write fewer bytes than requested (partial write), which is not an error.
@@ -526,7 +526,7 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
         return bytes_written
 
     def write_all(mut self, bytes: Span[Byte, _]) raises IOError:
-        """Write all bytes to the file, handling partial writes automatically.
+        """Writes all bytes to the file, handling partial writes automatically.
 
         This method guarantees that all bytes are written by looping until
         complete or an error occurs. This is equivalent to Rust's `write_all()`.
@@ -569,7 +569,7 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
 
     @inline(.always)
     def write_bytes(mut self, bytes: Span[Byte, _]):
-        """Write a span of bytes to the file.
+        """Writes a span of bytes to the file.
 
         This method is required by the Writer trait and handles partial writes
         automatically by looping until all bytes are written. On write failure,
@@ -615,7 +615,7 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
 
     def write_string(mut self, string: StringSpan):
         """
-        Write a `StringSpan` to this `FileHandle`.
+        Writes a `StringSpan` to this `FileHandle`.
 
         This method is required by the `Writer` trait.
 
@@ -625,7 +625,7 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
         self.write_bytes(string.as_bytes())
 
     def write[*Ts: Writable](mut self, *args: *Ts):
-        """Write a sequence of Writable arguments to the provided Writer.
+        """Writes a sequence of Writable arguments to the provided Writer.
 
         Parameters:
             Ts: Types of the provided argument sequence.
@@ -647,7 +647,7 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
         ptr: ImmPointer[UInt8, _, address_space=_],
         len: Int,
     ) raises IOError:
-        """Write the data to the file, handling partial writes automatically.
+        """Writes the data to the file, handling partial writes automatically.
 
         Args:
           ptr: The pointer to the data to write.
@@ -688,7 +688,7 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
         return self^
 
     def _get_raw_fd(self) -> RawFileDescriptor:
-        """Get the raw Unix file descriptor.
+        """Gets the raw Unix file descriptor.
 
         Returns:
             The file descriptor as an Int.

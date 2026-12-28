@@ -15,13 +15,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import tempfile
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields
 from pathlib import Path, PurePosixPath
-from typing import Protocol, TypeAlias, TypeVar, runtime_checkable
+from typing import Literal, Protocol, TypeAlias, TypeVar, runtime_checkable
 
 from max.tree import TreeDef, kind_of, node_of_kind
 from typing_extensions import Self
@@ -31,8 +32,22 @@ _T = TypeVar("_T")
 METADATA_FILE_NAME = "metadata.json"
 ARTIFACT_FILE_NAME = "artifact.json"
 ARTIFACT_SUFFIX = ".m"
+LICENSE_FILE_NAME = "LICENSE"
+README_FILE_NAME = "README.md"
 
-_RESERVED_FILE_NAMES = frozenset({METADATA_FILE_NAME, ARTIFACT_FILE_NAME})
+FileLicense: TypeAlias = Literal["max", "checkpoint"]
+"""The license a file in an artifact is under: the MAX License, for what MAX
+produced, or the checkpoint's own, for what was copied from the model."""
+
+_RESERVED_FILE_NAMES = frozenset(
+    name.casefold()
+    for name in (
+        METADATA_FILE_NAME,
+        ARTIFACT_FILE_NAME,
+        LICENSE_FILE_NAME,
+        README_FILE_NAME,
+    )
+)
 _CHUNK_SIZE = 1 << 20
 
 FileWriter: TypeAlias = Callable[[Path], None]
@@ -67,10 +82,14 @@ class ArtifactFile:
         name: Relative POSIX path of the file inside the artifact directory.
         content: The file contents, the path of a file to copy, or a function
             that writes the file.
+        license: The license the file is under, which the artifact's
+            ``README.md`` lists it with. A deserialized file reads as
+            ``"max"``: the license is recorded only in the README.
     """
 
     name: str
     content: str | bytes | Path | FileWriter
+    license: FileLicense = "max"
 
     def __post_init__(self) -> None:
         path = PurePosixPath(self.name)
@@ -164,6 +183,48 @@ JsonValue: TypeAlias = (
     bool | int | float | str | list["JsonValue"] | dict[str, "JsonValue"] | None
 )
 """A value as :func:`json.load` returns it."""
+
+
+def _flatten_json(value: JsonValue, prefix: str = "") -> dict[str, JsonValue]:
+    """Flattens nested objects into one level of dotted keys.
+
+    Args:
+        value: A JSON value. Non-objects and empty objects are leaves.
+        prefix: The dotted path of *value*, empty at the root.
+
+    Returns:
+        The leaves keyed by their dotted path.
+    """
+    if not isinstance(value, dict) or not value:
+        return {prefix: value} if prefix else {}
+    flat: dict[str, JsonValue] = {}
+    for key, child in value.items():
+        flat.update(_flatten_json(child, f"{prefix}.{key}" if prefix else key))
+    return flat
+
+
+def json_changes(old: JsonValue, new: JsonValue) -> list[str]:
+    """Lists the leaves that differ between two JSON values.
+
+    Args:
+        old: The earlier value.
+        new: The later value.
+
+    Returns:
+        One ``"path: old -> new"`` line per differing dotted path of a
+        leaf, sorted by path. Non-objects and empty objects are leaves. A
+        missing or null leaf shows as ``unset``.
+    """
+    before, after = _flatten_json(old), _flatten_json(new)
+    return [
+        f"{path}: {_show(before.get(path))} -> {_show(after.get(path))}"
+        for path in sorted(before.keys() | after.keys())
+        if before.get(path) != after.get(path)
+    ]
+
+
+def _show(value: JsonValue) -> str:
+    return "unset" if value is None else json.dumps(value)
 
 
 @runtime_checkable

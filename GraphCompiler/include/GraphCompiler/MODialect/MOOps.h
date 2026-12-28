@@ -112,10 +112,8 @@ ParseResult parseMatmulAttrs(OpAsmParser &p, BoolAttr &transposeB,
 void printMatmulAttrs(OpAsmPrinter &p, Operation *, BoolAttr transposeB,
                       BoolAttr packedB);
 
-ParseResult parseAllGatherAttrs(OpAsmParser &p, IntegerAttr &groupSize,
-                                BoolAttr &sliceRows);
-void printAllGatherAttrs(OpAsmPrinter &p, Operation *, IntegerAttr groupSize,
-                         BoolAttr sliceRows);
+ParseResult parseAllGatherAttrs(OpAsmParser &p, IntegerAttr &groupSize);
+void printAllGatherAttrs(OpAsmPrinter &p, Operation *, IntegerAttr groupSize);
 
 ParseResult parseAllGatherConcatAttrs(OpAsmParser &p, IntegerAttr &axis,
                                       IntegerAttr &groupSize);

@@ -170,15 +170,14 @@ def custom_ops_path() -> Path:
     return Path(os.environ["CUSTOM_OPS_PATH"])
 
 
-@pytest.mark.skip(
-    reason="Buffer operations are currently not supported in while loops"
-)
 def test_while_loop_inplace_user_supplied(
     custom_ops_path: Path, session: InferenceSession
 ) -> None:
     bt = BufferType(DType.float32, [2, 2], DeviceRef.CPU())
 
-    with Graph("basic", input_types=[bt]) as graph:
+    with Graph(
+        "basic", input_types=[bt], custom_extensions=[custom_ops_path]
+    ) as graph:
         buffer: BufferValue = graph.inputs[0].buffer
 
         def pred_fn(_x: TensorValue) -> TensorValue:
@@ -193,7 +192,7 @@ def test_while_loop_inplace_user_supplied(
         _ = ops.while_loop(buffer[0, 0], pred_fn, body_fn)
         graph.output()
 
-    compiled = session.load(graph, custom_extensions=[custom_ops_path])
+    compiled = session.load(graph)
     rawbuffer = np.ones((2, 2), dtype=np.float32)
     compiled.execute(Buffer.from_dlpack(rawbuffer))
     actual = np.array([[10, 1], [1, 1]], dtype=np.float32)

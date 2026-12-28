@@ -119,9 +119,42 @@ ErrorOrSuccess InterpreterState::MemoryBlob::setMarkedRegion(
   return success();
 }
 
+/// Return true if a mark vector sets any offset.
+static bool hasMarks(const std::optional<llvm::BitVector> &marks) {
+  return marks && marks->any();
+}
+
+/// Return true if two mark vectors set the same offsets, treating an absent
+/// vector as one with no marks.
+static bool haveSameMarks(const std::optional<llvm::BitVector> &lhs,
+                          const std::optional<llvm::BitVector> &rhs) {
+  if (!hasMarks(lhs) || !hasMarks(rhs))
+    return hasMarks(lhs) == hasMarks(rhs);
+  return *lhs == *rhs;
+}
+
 ErrorOr<InterpreterState::MemoryBlob &> InterpreterState::MemoryTable::addBlob(
     llvm::BumpPtrAllocator &allocator, size_t size, size_t align,
     unsigned addressSpace, MemoryHandleAttr hdl, bool resetRefCount) {
+  // A handle-backed blob is immutable, so a handle that is already in the
+  // table reuses its blob. The new blob has no pointer or symbol marks, so
+  // only an indexed blob without marks matches. Only indexed blobs are
+  // inspected: writing an aggregate to constant-global memory can re-enter
+  // here while its own blob is still owned and not indexed.
+  if (hdl) {
+    if (auto it = handleToIndices.find(hdl); it != handleToIndices.end()) {
+      for (size_t index : it->second) {
+        MemoryBlob &existing = blobs[index];
+        if (hasMarks(existing.pointerRegions) ||
+            hasMarks(existing.symbolRegions))
+          continue;
+        assert(existing.addressSpace == addressSpace &&
+               "constant-global handle mapped in two address spaces");
+        return existing;
+      }
+    }
+  }
+
   // Pick the base address of the new blob.
   int64_t baseAddr = minAddr;
   if (!blobs.empty()) {
@@ -136,13 +169,11 @@ ErrorOr<InterpreterState::MemoryBlob &> InterpreterState::MemoryTable::addBlob(
   if (LLVM_UNLIKELY(baseAddr + static_cast<int64_t>(size) >= maxAddr))
     return Error("interpreter is out of memory!");
 
-  // Create the blob with aligned memory. Index handle-backed blobs by their
-  // handle; if the same handle is added twice, the first blob keeps the
-  // mapping.
+  // Create the blob with aligned memory.
   blobs.emplace_back(allocator, baseAddr, size, align, addressSpace, hdl,
                      (resetRefCount ? 0 : 1));
   if (hdl)
-    handleToAddr.try_emplace(hdl, baseAddr);
+    handleToIndices[hdl].push_back(blobs.size() - 1);
   return blobs.back();
 }
 
@@ -214,7 +245,7 @@ ErrorOr<int64_t> InterpreterState::writeAttributeToConstantGlobalMemory(
   if (newBlob.isError())
     return newBlob.takeError();
   int64_t baseAddr = newBlob->baseAddr;
-  size_t blobIndex = table.blobs.size() - 1;
+  size_t blobIndex = table.getIndex(*newBlob);
 
   // Flatten the content of attr to the memory.
   // This has to happen before creating the MemoryHandleAttr so that
@@ -234,8 +265,28 @@ ErrorOr<int64_t> InterpreterState::writeAttributeToConstantGlobalMemory(
       attr.getContext(), align,
       ArrayRef<char>(reinterpret_cast<char *>(blob.getMemory()), size));
   blob.memory = hdl;
-  table.handleToAddr.try_emplace(hdl, baseAddr);
 
+  // Equal bytes can hold different types, so reuse a mapped constant only when
+  // its pointer and symbol marks match too.
+  SmallVector<size_t, 1> &indices = table.handleToIndices[hdl];
+  for (size_t index : indices) {
+    MemoryBlob &existing = table.blobs[index];
+    if (!haveSameMarks(existing.pointerRegions, blob.pointerRegions) ||
+        !haveSameMarks(existing.symbolRegions, blob.symbolRegions))
+      continue;
+
+    // Nothing refers to the new blob yet. Remove it, or mark it freed when
+    // writing the attribute mapped other blobs after it, so it is not
+    // externalized.
+    int64_t existingAddr = existing.baseAddr;
+    if (blobIndex == table.blobs.size() - 1)
+      table.blobs.pop_back();
+    else
+      blob.memory = nullptr;
+    return existingAddr;
+  }
+
+  indices.push_back(blobIndex);
   return baseAddr;
 }
 
@@ -266,14 +317,7 @@ ErrorOrSuccess InterpreterState::freeHeapMemory(int64_t addr) {
 }
 
 ErrorOr<int64_t> InterpreterState::mapConstGlobalMemory(MemoryHandleAttr hdl) {
-  // Look for an existing mapped blob for the handle. This must not inspect
-  // the blobs themselves: writing an aggregate to constant-global memory can
-  // re-enter here while its still-handle-less blob is in the table.
   MemoryTable &table = getTable(MemoryKind::ConstGlobal);
-  if (auto it = table.handleToAddr.find(hdl); it != table.handleToAddr.end())
-    return it->second;
-
-  // Otherwise, try to map it in.
   ErrorOr<MemoryBlob &> blob = table.addBlob(
       allocator, hdl.getSize(), hdl.getAlign(), /*addressSpace=*/0, hdl);
   if (blob.isError())
@@ -831,12 +875,12 @@ InterpreterState::internalizeMemory(MutableArrayRef<Attribute> args) {
 
       // Initialize the memory.
       MemoryHandleAttr asmBlob = blob.getHandle();
-      map.blobs.emplace_back(&table, table.blobs.size());
       ErrorOr<MemoryBlob &> mem =
           table.addBlob(allocator, asmBlob.getSize(), asmBlob.getAlign(),
                         blob.getAddressSpace(), hdl, /*resetRefCount=*/true);
       if (mem.isError())
         return mem.takeError();
+      map.blobs.emplace_back(&table, table.getIndex(*mem));
       if (!hdl)
         memcpy(mem->getOwned(), asmBlob.getData(), asmBlob.getSize());
     }

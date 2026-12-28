@@ -181,8 +181,9 @@ public:
   /// alignment.
   ErrorOr<int64_t> allocateHeapMemory(size_t size, size_t align);
 
-  /// Allocate internal const global memoryof the request size and alignment,
-  /// and write the attr.
+  /// Allocate internal const global memory of the requested size and
+  /// alignment, and write the attr. If an identical constant is already
+  /// mapped, return its address instead.
   ErrorOr<int64_t> writeAttributeToConstantGlobalMemory(TypedAttr attr,
                                                         size_t size,
                                                         size_t align);
@@ -433,7 +434,13 @@ protected:
     /// Get the memory blob corresponding to the address.
     ErrorOr<MemoryBlob &> getBlob(int64_t addr);
 
-    /// Allocate a new memory blob .
+    /// Return the index in `blobs` of a blob in this table.
+    size_t getIndex(const MemoryBlob &blob) const {
+      return &blob - blobs.data();
+    }
+
+    /// Allocate a new memory blob, or return the existing blob without
+    /// pointer or symbol marks for a handle that the table already holds.
     ErrorOr<MemoryBlob &> addBlob(llvm::BumpPtrAllocator &allocator,
                                   size_t size, size_t align,
                                   unsigned addressSpace = 0,
@@ -446,7 +453,7 @@ protected:
     /// Reset the table.
     void reset() {
       blobs.clear();
-      handleToAddr.clear();
+      handleToIndices.clear();
     }
 
     /// The kind of contained memory.
@@ -457,10 +464,12 @@ protected:
     int64_t maxAddr;
     /// The memory blobs in the table.
     std::vector<MemoryBlob> blobs;
-    /// The base address of each handle-backed blob, keyed by its handle.
-    /// Handle-backed blobs are never freed individually, so entries stay
-    /// valid until reset().
-    DenseMap<MemoryHandleAttr, int64_t> handleToAddr;
+    /// The indices in `blobs` of the handle-backed blobs, keyed by handle.
+    /// Blobs with equal bytes but different pointer or symbol marks share a
+    /// handle, so a handle can index several blobs. Handle-backed blobs live
+    /// only in the constant-global table, which never removes an indexed blob,
+    /// so entries stay valid until reset().
+    DenseMap<MemoryHandleAttr, SmallVector<size_t, 1>> handleToIndices;
   };
 
 private:

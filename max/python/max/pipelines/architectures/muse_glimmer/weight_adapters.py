@@ -17,11 +17,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from max.pipelines.lib import WeightRenaming, WeightRule
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 def muse_glimmer_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that map a Muse Glimmer checkpoint onto its modules.
 

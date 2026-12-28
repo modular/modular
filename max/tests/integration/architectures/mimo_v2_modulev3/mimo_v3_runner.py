@@ -49,7 +49,7 @@ from max.nn.legacy.graph_groups import (
     DecoderOutputs,
     Logits,
 )
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures.mimo_v2_modulev3.mimo_v2 import MiMoV2Decoder
 from max.pipelines.architectures.mimo_v2_modulev3.model_config import (
     MiMoV2Config,
@@ -71,11 +71,12 @@ from max.pipelines.lib.module_registration import (
     _DecoderGraph,
     decoder_input_types,
 )
+from max.pipelines.lib.output_tail import build_logit_rows
 from max.pipelines.modeling.types import RequestID
 from max.pipelines.speculative import SpeculativeConfig
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 SCHEDULES = {"chunked": (96, 4), "long_chunk": (160, 4), "verify": (8, 0)}
 """The tests' teacher-forced schedules, each a :meth:`Runner.teacher_forced`
@@ -101,7 +102,7 @@ def pipeline_config(
 
 
 def kv_params(
-    hf: PretrainedConfig, devices: list[DeviceRef], page_size: int
+    hf: PreTrainedConfig, devices: list[DeviceRef], page_size: int
 ) -> MultiKVCacheParams:
     """Returns the ``{sliding_attention, full_attention}`` KV tree.
 
@@ -149,7 +150,7 @@ class Runner:
                 preparation.
             fused_full_qkv: Whether full layers use fused QKV preparation.
         """
-        self.hf = PretrainedConfig(
+        self.hf = PreTrainedConfig(
             **json.loads((checkpoint / "config.json").read_text())
         )
         self.devices = [Accelerator(i) for i in range(num_devices)]
@@ -161,7 +162,7 @@ class Runner:
             kv_params=self.kv_params,
             max_seq_len=max_seq_len,
         )
-        config.return_logits = ReturnLogits.ALL
+        config.logit_row_kind = LogitRows.ALL
         config.fused_sliding_qkv = fused_sliding_qkv
         config.fused_full_qkv = fused_full_qkv
 
@@ -188,6 +189,7 @@ class Runner:
         inputs = decoder_input_types(
             self.kv_params,
             refs[0],
+            logit_rows=True,
             input_layout=MiMoV2Decoder.input_layout,
         )
         t0 = time.time()
@@ -225,20 +227,20 @@ class Runner:
             (tuple(leaf.kv_blocks.shape), leaf.split_head_dims is not None)
             for leaf in tree.leaves(kv_inputs, leaf=KVCacheInputsPerDevice)
         ]
-        offsets = Buffer.from_numpy(
-            np.cumsum([0] + sizes).astype(np.uint32)
-        ).to(self.devices[0])
+        host_offsets = np.cumsum([0] + sizes).astype(np.uint32)
+        offsets = Buffer.from_numpy(host_offsets).to(self.devices[0])
         tokens = Buffer.from_numpy(
             np.concatenate(
                 [np.asarray(c.tokens.active, np.int64) for c in batch]
             )
         ).to(self.devices[0])
-        # The graph deletes this input; ALL logits are always returned.
-        return_n_logits = Buffer.from_numpy(np.array([1], dtype=np.int64))
+        logit_rows = Buffer.from_numpy(
+            build_logit_rows(host_offsets, LogitRows.ALL)
+        ).to(self.devices[0])
         outputs = self.model(
             DecoderGraphInputs(
                 tokens=tokens,
-                return_n_logits=return_n_logits,
+                logit_rows=logit_rows,
                 input_row_offsets=offsets,
                 kv=kv_inputs,
             )

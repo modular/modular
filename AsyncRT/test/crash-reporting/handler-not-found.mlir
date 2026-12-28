@@ -4,5 +4,6 @@
 // RUN: rm -rf %t
 // RUN: mkdir -p %t
 // RUN: ln -s %crash-report-path-info %t/crash-report-path-info
-// RUN: (env -i %t/crash-report-path-info -get crashpad-handler 2>&1; true) | FileCheck %s
+// RUN: env -i %t/crash-report-path-info -get crashpad-handler > %t/out.txt 2>&1 || true
+// RUN: FileCheck %s < %t/out.txt
 // CHECK: could not determine crashpad handler path: {{.*}}

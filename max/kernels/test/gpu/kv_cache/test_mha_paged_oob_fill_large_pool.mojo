@@ -183,8 +183,12 @@ def check_against_host[
         var kb = (((b * 2 + 0) * layers + layer) * page_size + off) * head_dim
         var vb = (((b * 2 + 1) * layers + layer) * page_size + off) * head_dim
         for d in range(head_dim):
-            kf[k * head_dim + d] = kvh[kb + d].cast[DType.float32]()
-            vf[k * head_dim + d] = kvh[vb + d].cast[DType.float32]()
+            kf[k * head_dim + d] = kvh.unsafe_offset(kb + d)[].cast[
+                DType.float32
+            ]()
+            vf[k * head_dim + d] = kvh.unsafe_offset(vb + d)[].cast[
+                DType.float32
+            ]()
     var qf = List[Float32](length=head_dim, fill=0)
     var s = List[Float32](length=seq_len, fill=0)
     var o = List[Float32](length=head_dim, fill=0)
@@ -194,7 +198,7 @@ def check_against_host[
         for h in range(num_q_heads):
             var qbase = (r * num_q_heads + h) * head_dim
             for d in range(head_dim):
-                qf[d] = qh[qbase + d].cast[DType.float32]()
+                qf[d] = qh.unsafe_offset(qbase + d)[].cast[DType.float32]()
             var m = Float32(-1e30)
             for k in range(visible):
                 var acc = SIMD[DType.float32, 8](0)
@@ -222,7 +226,7 @@ def check_against_host[
                     )
             for d in range(head_dim):
                 var want = o[d] / l
-                var got = oh[qbase + d].cast[DType.float32]()
+                var got = oh.unsafe_offset(qbase + d)[].cast[DType.float32]()
                 # Negated so a NaN counts as a mismatch.
                 if not (abs(got - want) <= 2e-2):
                     raise Error(

@@ -74,11 +74,19 @@ class EngineSamplingConfig:
             of logits per request.
         enable_penalties: Whether the sampler takes frequency, presence and
             repetition penalties.
+        enable_min_tokens: Whether the sampler takes the ``min_tokens_mask``
+            that keeps EOS out of a request's first ``min_new_tokens``.
+        label_scores: Whether the sampler graph returns each row's
+            candidate-label log-probabilities instead of a token: it takes
+            the logits and the ``[rows, labels]`` candidate ids, and none of
+            the inputs above.
     """
 
     needs_bitmask_constraints: bool
     enable_variable_logits: bool
     enable_penalties: bool
+    enable_min_tokens: bool = False
+    label_scores: bool = False
 
 
 @dataclass(frozen=True)
@@ -178,12 +186,11 @@ class CapturedHostInput:
 class EngineCaptureConfig:
     """The device-graph capture the graphs support.
 
+    Graphs without step limits capture every decode batch size from 1 to
+    the engine's ``max_batch_size`` per replica, at every verify width.
+    Graphs with step limits run every step eagerly.
+
     Args:
-        max_batch_size: The most rows per replica a captured decode step
-            holds. Every size from 1 to it is captured at every verify
-            width. 0 records no capture shapes, and an engine serving the
-            artifact runs every step eagerly; which steps it can capture it
-            reads off the graphs' inputs, not from this record.
         prefill_max_tokens: The most tokens per replica a captured prefill
             step holds, or 0 for no prefill capture. The engine derives the
             token grid and row buckets from it.
@@ -193,18 +200,12 @@ class EngineCaptureConfig:
             under no mode.
     """
 
-    max_batch_size: int
     prefill_max_tokens: int
     host_inputs: Mapping[str, CapturedHostInput] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if self.max_batch_size < 0 or self.prefill_max_tokens < 0:
+        if self.prefill_max_tokens < 0:
             raise ArtifactError(f"capture limits must not be negative: {self}")
-        if self.prefill_max_tokens and not self.max_batch_size:
-            raise ArtifactError(
-                "prefill capture needs an architecture that captures its"
-                " steps, but max_batch_size is 0"
-            )
         for name in self.host_inputs:
             kind, _, leaf = name.partition(".")
             if not kind or not leaf or "." in leaf:
@@ -433,6 +434,8 @@ class SpecGraphFacts:
             checkpoint, which an engine must be pointed at to boot.
         synthetic_acceptance_length: The mean accepted length the graph's
             synthetic verdict targets, or ``None`` when it verifies for real.
+        watermark_profile: The text watermark profile the graph applies, or
+            ``None``.
     """
 
     verify_takes_prefill_rows: bool
@@ -441,6 +444,7 @@ class SpecGraphFacts:
     draft_query_len: int | None = None
     drafter_checkpoint: bool = False
     synthetic_acceptance_length: float | None = None
+    watermark_profile: str | None = None
 
 
 @dataclass(frozen=True)
@@ -464,6 +468,18 @@ class EngineStepLimits:
     rows_by_row_tokens: Mapping[int, int]
     max_batch_size: int
     max_batch_input_tokens: int
+
+
+@dataclass(frozen=True)
+class EngineWatermarkConfig:
+    """The text watermark the graphs apply.
+
+    Args:
+        profile: The watermark profile's name. An engine serving the artifact
+            runs that profile.
+    """
+
+    profile: str
 
 
 @dataclass(frozen=True)
@@ -508,11 +524,13 @@ class EngineConfig:
         step_limits: The steps the graphs run, or ``None`` for graphs that
             run any step within the batch limits. The artifact records it
             only when set.
+        watermark: The text watermark the graphs apply, or ``None``. The
+            artifact records it only when set.
 
     Raises:
-        ArtifactError: If the devices are not ``dp * tp``, the capture
-            exceeds the batch size, the prefill budget or prefill capture
-            exceeds what a step can take, the PCP record and
+        ArtifactError: If the devices are not ``dp * tp``, the prefill
+            budget or prefill capture exceeds what a step can take, prefill
+            capture comes with step limits, the PCP record and
             ``parallel.pcp`` disagree, or the partition has fewer than two
             stages or a stage with no layer.
     """
@@ -531,6 +549,7 @@ class EngineConfig:
     prefill_context_parallel: EnginePrefillContextParallel | None = None
     pipeline_partition: tuple[int, ...] | None = None
     step_limits: EngineStepLimits | None = None
+    watermark: EngineWatermarkConfig | None = None
 
     def __post_init__(self) -> None:
         if len(self.devices) != self.parallel.num_devices:
@@ -545,15 +564,15 @@ class EngineConfig:
                 " larger than the compiled input capacity"
                 f" {self.max_batch_input_tokens}"
             )
-        if self.capture.max_batch_size > self.max_batch_size:
-            raise ArtifactError(
-                f"capture of {self.capture.max_batch_size} rows exceeds the"
-                f" batch size {self.max_batch_size}"
-            )
         if self.capture.prefill_max_tokens > self.prefill_tokens:
             raise ArtifactError(
                 f"prefill capture of {self.capture.prefill_max_tokens} tokens"
                 f" exceeds the prefill token budget {self.prefill_tokens}"
+            )
+        if self.capture.prefill_max_tokens and self.step_limits is not None:
+            raise ArtifactError(
+                "prefill capture needs graphs that capture their steps, but"
+                " the graphs declare step limits"
             )
         if (self.prefill_context_parallel is not None) != (
             self.parallel.pcp > 1
@@ -605,7 +624,6 @@ class EngineConfig:
                 "dcp_interleave": parallel.dcp_interleave,
             },
             "capture": {
-                "max_batch_size": self.capture.max_batch_size,
                 "prefill_max_tokens": self.capture.prefill_max_tokens,
                 "host_inputs": {
                     name: {"mode": how.mode, "value": how.value}
@@ -618,6 +636,8 @@ class EngineConfig:
                 ),
                 "enable_variable_logits": self.sampling.enable_variable_logits,
                 "enable_penalties": self.sampling.enable_penalties,
+                "enable_min_tokens": self.sampling.enable_min_tokens,
+                "label_scores": self.sampling.label_scores,
             },
             "speculative": None
             if speculative is None
@@ -688,6 +708,8 @@ class EngineConfig:
         }
         if self.step_limits is not None:
             serialized["step_limits"] = _serialize_step_limits(self.step_limits)
+        if self.watermark is not None:
+            serialized["watermark"] = {"profile": self.watermark.profile}
         return serialized
 
     @classmethod
@@ -733,6 +755,9 @@ class EngineConfig:
                 value, "step_limits", decode_optional(_step_limits)
             )
             if "step_limits" in value
+            else None,
+            watermark=decode_field(value, "watermark", _watermark)
+            if "watermark" in value
             else None,
         )
 
@@ -796,7 +821,6 @@ def _parallel(value: ArtifactType) -> EngineParallelConfig:
 def _capture(value: ArtifactType) -> EngineCaptureConfig:
     obj = decode_object(value, EngineCaptureConfig)
     return EngineCaptureConfig(
-        max_batch_size=_int(obj["max_batch_size"]),
         prefill_max_tokens=_int(obj["prefill_max_tokens"]),
         host_inputs={
             name: _host_input(how)
@@ -824,6 +848,8 @@ def _sampling(value: ArtifactType) -> EngineSamplingConfig:
         needs_bitmask_constraints=_bool(obj["needs_bitmask_constraints"]),
         enable_variable_logits=_bool(obj["enable_variable_logits"]),
         enable_penalties=_bool(obj["enable_penalties"]),
+        enable_min_tokens=_bool(obj.get("enable_min_tokens", False)),
+        label_scores=_bool(obj["label_scores"]),
     )
 
 
@@ -897,6 +923,11 @@ def _prefill_context_parallel(
         min_rows_per_request=expect(obj["min_rows_per_request"], int),
         max_batch_context=expect(obj["max_batch_context"], int),
     )
+
+
+def _watermark(value: ArtifactType) -> EngineWatermarkConfig:
+    obj = decode_object(value, EngineWatermarkConfig)
+    return EngineWatermarkConfig(profile=expect(obj["profile"], str))
 
 
 def _partition(value: ArtifactType) -> tuple[int, ...]:

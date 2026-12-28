@@ -44,7 +44,7 @@ from max import tree
 from max.driver import Buffer, Device
 from max.graph import BufferType, SymbolicDim, TensorType
 from max.nn.legacy.graph_groups import GraphGroup
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import TapSpec
 from max.pipelines.context import TextContext
 from max.pipelines.modeling.types import RequestID
 
@@ -191,21 +191,17 @@ def build_state_store(
 
 def split_state_outputs(
     outputs: Sequence[Any],
-    return_logits: ReturnLogits,
-    return_hidden_states: ReturnHiddenStates,
+    taps: Sequence[TapSpec],
 ) -> tuple[Sequence[Any], Sequence[Any]]:
     """Splits a decoder graph's flat outputs into the role's and the state.
 
-    The role's outputs are the next-token logits, then the logits and their
-    offsets when variable or full logits are returned, then the hidden states
-    when they are.
+    The role's outputs come first in their fixed order: the logits, then one
+    hidden-states tensor per tap. The per-request state follows them.
 
     Returns:
         The role's outputs and the state outputs that follow them.
     """
-    has_offsets = return_logits in (ReturnLogits.VARIABLE, ReturnLogits.ALL)
-    has_hidden_states = return_hidden_states != ReturnHiddenStates.NONE
-    count = 1 + 2 * int(has_offsets) + int(has_hidden_states)
+    count = 1 + len(taps)
     return outputs[:count], outputs[count:]
 
 

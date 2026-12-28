@@ -49,8 +49,8 @@ def test_null_into_origin_inferring_params() raises:
 
 
 def test_null_with_explicit_origin() raises:
-    assert_false(take_imm(_null[Int, ImmUntrackedOrigin]))
-    assert_false(take_unbound(_null[Int, ImmUntrackedOrigin]))
+    assert_false(take_imm(_null[Int, ImmUnsafeUntrackedOrigin]))
+    assert_false(take_unbound(_null[Int, ImmUnsafeUntrackedOrigin]))
 
 
 def test_null_with_dependent_pointee_type() raises:

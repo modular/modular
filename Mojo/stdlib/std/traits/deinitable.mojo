@@ -156,9 +156,3 @@ Evaluates to `False` for non-`Deinitable` types.
 Parameters:
     T: The type to check.
 """
-
-
-@doc_hidden
-@deprecated(use=is_trivially_deinitable)
-comptime IsTriviallyDeinitable[T: AnyType] = is_trivially_deinitable[T]
-"""Alias for `is_trivially_deinitable`."""

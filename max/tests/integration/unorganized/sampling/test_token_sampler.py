@@ -34,11 +34,10 @@ from max.pipelines.sampling.sampling_logits_processor import (
 def basic_token_sampler(session: InferenceSession) -> Model:
     """Compile token_sampler once for the module (no structured output)."""
     device_ref = DeviceRef.from_device(session.devices[0])
-    sampling_config = SamplingConfig(
-        in_dtype=DType.float32,
-        out_dtype=DType.float32,
+    sampling_config = SamplingConfig()
+    graph = token_sampler(
+        sampling_config, device=device_ref, logits_dtype=DType.float32
     )
-    graph = token_sampler(sampling_config, device=device_ref)
     return session.load(graph)
 
 
@@ -401,13 +400,11 @@ UNPADDED_VOCAB_SIZE = 24
 def padded_vocab_token_sampler(session: InferenceSession) -> Model:
     """token_sampler for an lm_head padded past the tokenizer vocab."""
     device_ref = DeviceRef.from_device(session.devices[0])
-    sampling_config = SamplingConfig(
-        in_dtype=DType.float32,
-        out_dtype=DType.float32,
-    )
+    sampling_config = SamplingConfig()
     graph = token_sampler(
         sampling_config,
         device=device_ref,
+        logits_dtype=DType.float32,
         unpadded_vocab_size=UNPADDED_VOCAB_SIZE,
     )
     return session.load(graph)
@@ -451,11 +448,12 @@ _UNRESTRICTED_K = {"gpu": DEFAULT_K_VOCAB_SIZE, "cpu": 255}
 
 @pytest.fixture(scope="module")
 def cpu_token_sampler(session: InferenceSession) -> Model:
-    sampling_config = SamplingConfig(
-        in_dtype=DType.float32,
-        out_dtype=DType.float32,
+    sampling_config = SamplingConfig()
+    return session.load(
+        token_sampler(
+            sampling_config, device=DeviceRef.CPU(), logits_dtype=DType.float32
+        )
     )
-    return session.load(token_sampler(sampling_config, device=DeviceRef.CPU()))
 
 
 def _contexts(top_ks: list[int], seed: int) -> list[TextContext]:

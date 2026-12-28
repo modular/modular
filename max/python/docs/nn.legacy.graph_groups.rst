@@ -23,12 +23,14 @@ Graph groups
    ConvStates
    DecoderOutputs
    HiddenStates
+   HiSparseTables
    ItemPositions
    Logits
    LogitsName
    MRoPEPositions
    RaggedBatch
    SparseIndices
+   StageBoundary
    StaticBuffers
    TPSignals
    VisionEmbeddings

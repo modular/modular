@@ -69,13 +69,9 @@ class _CandidateIds(Module[..., Tensor]):
         return candidate_ids(logits, self.k)
 
 
-def _ids(logits: np.ndarray, device: DeviceRef) -> np.ndarray:
-    run = _TopkRowIds(K).compile(
-        TensorType(DType.float32, ["rows", VOCAB], device)
-    )
-    out = run(
-        Tensor.from_dlpack(torch.from_numpy(logits)).to(device.to_device())
-    )
+def _ids(logits: torch.Tensor, dtype: DType, device: DeviceRef) -> np.ndarray:
+    run = _TopkRowIds(K).compile(TensorType(dtype, ["rows", VOCAB], device))
+    out = run(Tensor.from_dlpack(logits).to(device.to_device()))
     return np.from_dlpack(out.to(CPU()))
 
 
@@ -94,17 +90,25 @@ def test_topk_row_ids_pick_planted_ties_on_gpu() -> None:
     """The GPU kernel picks the planted ties with the staged order.
 
     The 256-row case fills the GPU, so the served dispatch instantiation
-    runs, not just the under-filled branch.
+    runs, not just the under-filled branch. Bfloat16 scores rank as their
+    float32 copies, and their rounding adds ties among the normal scores.
     """
     device = DeviceRef.from_device(Accelerator())
-    for rows in (ROWS, ROWS_SERVED):
-        logits = _logits_with_planted_ties(np.random.default_rng(3), rows)
-        ids = _ids(logits, device)
-        for row in range(rows):
-            np.testing.assert_array_equal(
-                ids[row], _expected_descending(logits[row])
-            )
-            assert 5 in ids[row] and 1945 in ids[row]
+    for dtype, torch_dtype in (
+        (DType.float32, torch.float32),
+        (DType.bfloat16, torch.bfloat16),
+    ):
+        for rows in (ROWS, ROWS_SERVED):
+            logits = torch.from_numpy(
+                _logits_with_planted_ties(np.random.default_rng(3), rows)
+            ).to(torch_dtype)
+            ids = _ids(logits, dtype, device)
+            scores = logits.float().numpy()
+            for row in range(rows):
+                np.testing.assert_array_equal(
+                    ids[row], _expected_descending(scores[row])
+                )
+                assert 5 in ids[row] and 1945 in ids[row]
 
 
 def test_candidate_ids_serve_a_rank3_head_on_gpu() -> None:

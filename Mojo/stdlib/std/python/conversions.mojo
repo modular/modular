@@ -32,7 +32,7 @@ trait ConvertibleToPython(Deinitable):
     def to_python_object(
         var self,
     ) raises (Self.ConversionToPythonErrorType) -> PythonObject:
-        """Convert a value to a PythonObject.
+        """Converts a value to a PythonObject.
 
         Returns:
             A PythonObject representing the value.
@@ -49,7 +49,7 @@ trait ConvertibleFromPython(Copyable, Deinitable):
     """
 
     def __init__(out self, *, py: PythonObject) raises:
-        """Attempt to construct an instance of this object from a read-only
+        """Attempts to construct an instance of this object from a read-only
         Python value.
 
         Args:

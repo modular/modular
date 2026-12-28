@@ -15,7 +15,7 @@
 from max.gpu.host import DeviceContext
 
 
-def scale(x: Float32, result: MutPointer[Float32, MutUntrackedOrigin]):
+def scale(x: Float32, result: MutPointer[Float32, MutUnsafeUntrackedOrigin]):
     result[] = 2 * x
 
 

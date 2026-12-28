@@ -142,10 +142,11 @@ from structured_kernels.pipeline import (
     ProducerConsumerPipeline,
     SM100_PIPELINE_WAIT_TICKS,
 )
+from structured_kernels.pipeline_backend import MbarPtr
 from .tmem import TmemAllocation, TmemStage
 
-# SMemArray for barriers (non-tile arrays), SMemPtr for pointers
-from linalg.structuring import SMemPtr, SMemArray
+# SMemArray for barriers (non-tile arrays)
+from structured_kernels.smem_types import SMemArray
 
 # TileTensor-based tile arrays for most tile storage (A, B)
 from structured_kernels.tile_types import (
@@ -155,8 +156,6 @@ from structured_kernels.tile_types import (
     TilePayload,
     internal_sf_k_major,
 )
-
-comptime MbarPtr = SMemPtr[SharedMemBarrier]
 
 
 # ============================================================================
@@ -868,7 +867,7 @@ struct InputProducerStage[
             num_bytes: Number of bytes the TMA load writes before signaling
                 the barrier.
         """
-        self._barrier[0].expect_bytes(Int32(num_bytes))
+        self._barrier[].expect_bytes(Int32(num_bytes))
 
     @inline(.always)
     def barrier(self) -> MbarPtr:
@@ -947,7 +946,7 @@ struct ProducerTiles[
             num_bytes: Number of bytes the TMA load writes before signaling
                 the barrier.
         """
-        self._barrier[0].expect_bytes(Int32(num_bytes))
+        self._barrier[].expect_bytes(Int32(num_bytes))
 
     @inline(.always)
     def barrier(self) -> MbarPtr:
@@ -2085,9 +2084,7 @@ struct EpilogueKStage[
             if lane_id() < cluster_size:
                 epi_stage.arrive_input()
         """
-        _ = self.input_pipeline.consumer_mbar(self.input_stage_index)[
-            0
-        ].arrive()
+        _ = self.input_pipeline.consumer_mbar(self.input_stage_index)[].arrive()
 
 
 # =============================================================================

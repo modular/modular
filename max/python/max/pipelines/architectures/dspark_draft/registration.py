@@ -21,9 +21,11 @@ from max.nn.kv_cache import KVCacheParams
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.registration_draft import DraftRegistration
 
+from ..speculators_common.draft_config import DSparkSpeculatorsDraftConfig
+from ..speculators_common.weight_adapters import (
+    validate_draft_checkpoint_weights,
+)
 from .draft import DSparkDrafter, DSparkDrafterConfig
-from .model_config import DSparkSpeculatorsDraftConfig
-from .weight_adapters import validate_draft_checkpoint_weights
 
 __all__ = ["configure_dspark_draft", "dspark_draft_registration"]
 

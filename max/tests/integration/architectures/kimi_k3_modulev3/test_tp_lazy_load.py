@@ -39,7 +39,7 @@ from _tp_model_test_utils import (
     tiny_model_config,
 )
 from max import functional as F
-from max.driver import CPU, Accelerator
+from max.driver import Accelerator
 from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef
@@ -156,7 +156,7 @@ def _compile_serve(
         module,
         type(module).__qualname__,
         modulev3_ragged_kv_symbolic_inputs(
-            kv_params=kv_params, device_refs=device_refs
+            kv_params=kv_params, device_refs=device_refs, logit_rows=True
         ),
         weights=_cast_to_parameter_dtypes(module, state_dict),
     )
@@ -180,11 +180,15 @@ def _serve_logits(
     kv_inputs = kv_cache_inputs(config, kv_params, devices, prompt_lens)
     outputs = run(
         Tensor(input_ids, dtype=DType.int64, device=devices[0]),
-        Tensor(np.array([1], dtype=np.int64), dtype=DType.int64, device=CPU()),
+        Tensor(
+            (input_row_offsets[1:] - 1).astype(np.int32),
+            dtype=DType.int32,
+            device=devices[0],
+        ),
         Tensor(input_row_offsets, dtype=DType.uint32, device=devices[0]),
         *kv_inputs,
     )
-    return outputs.next_token_logits.to_numpy()
+    return outputs.logits.to_numpy()
 
 
 def test_lazy_loaded_tp2_matches_tp1(tmp_path: Path) -> None:

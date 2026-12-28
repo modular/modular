@@ -66,7 +66,7 @@ def kernel_bulk_g2s[
         mbar[].wait()
 
     barrier()
-    dst[tid] = smem[tid]
+    dst.unsafe_offset(tid)[] = smem.unsafe_offset(tid)[]
 
 
 def test_bulk_g2s[NUM_ELEMS: Int](ctx: DeviceContext) raises:
@@ -117,7 +117,7 @@ def kernel_bulk_s2g[
     var smem = smem_storage.unsafe_ptr()
 
     var tid = thread_idx.x
-    smem[tid] = Float32(tid + 1)
+    smem.unsafe_offset(tid)[] = Float32(tid + 1)
     barrier()
 
     if warp_id() == 0 and elect_one_sync():
@@ -161,7 +161,7 @@ def kernel_bulk_reduce_s2g[
     var smem = smem_storage.unsafe_ptr()
 
     var tid = thread_idx.x
-    smem[tid] = Float32(tid + 1)
+    smem.unsafe_offset(tid)[] = Float32(tid + 1)
     barrier()
 
     if warp_id() == 0 and elect_one_sync():

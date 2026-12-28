@@ -14,6 +14,7 @@
 from max.gpu import block_idx, thread_idx, block_dim, WARP_SIZE
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
+from std.memory import unsafe_stack_allocation
 from max.gpu.primitives.warp import shuffle_down
 from max.gpu.primitives.id import (
     lane_id,
@@ -51,8 +52,8 @@ def warp_reduce(val: Float32) -> Float32:
 
 
 def reduce_kernel(
-    input: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    input: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     N: UInt32,
 ):
     """Multi-block sum reduction kernel using atomics.
@@ -66,25 +67,27 @@ def reduce_kernel(
     var i = segment + thread_idx.x
 
     # Each thread loads and does initial reduction
-    var partial_sum = input[i] + input[i + BLOCK_DIM]
+    var partial_sum = (
+        input.unsafe_offset(i)[] + input.unsafe_offset(i + BLOCK_DIM)[]
+    )
     partial_sum = warp_reduce(partial_sum)
 
     # Allocate shared memory for partial sums from each warp
-    @__address_space(.shared)
-    var partial_sums_s_storage = Array[Float32, BLOCK_DIM // WARP_SIZE](
-        uninitialized=True
-    )
-    var partial_sums_s = partial_sums_s_storage.unsafe_ptr()
+    var partial_sums_s = unsafe_stack_allocation[
+        BLOCK_DIM // WARP_SIZE,
+        Float32,
+        address_space=.shared,
+    ]()
 
     # Store warp results to shared memory
     if lane_id() == 0:
-        partial_sums_s[warp_id()] = partial_sum
+        partial_sums_s.unsafe_offset(warp_id())[] = partial_sum
 
     barrier()
 
     # First warp reduces and atomically adds to output
     if thread_idx.x < WARP_SIZE:
-        partial_sum = partial_sums_s[thread_idx.x]
+        partial_sum = partial_sums_s.unsafe_offset(thread_idx.x)[]
         partial_sum = warp_reduce(partial_sum)
         if thread_idx.x == 0:
             _ = Atomic.fetch_add(output, partial_sum)
@@ -105,8 +108,8 @@ def cpu_sum(
     """
     var sum = Float32(0.0)
     for i in range(N):
-        sum += input[i]
-    output[0] = sum
+        sum += input.unsafe_offset(i)[]
+    output[] = sum
 
 
 def main() raises:

@@ -475,7 +475,7 @@ __extension SM100MLA:
 
         barrier()
 
-        var tmem_addr = ptr_tmem_addr[0]
+        var tmem_addr = ptr_tmem_addr[]
         var role = warp_idx_to_role(warp_idx)
 
         match role:
@@ -1427,7 +1427,7 @@ __extension SM100MLA:
                         ).unsafe_bitcast[Scalar[Self.qkv_dtype]](),
                         tt_row_major[q_nope_elems](),
                     ),
-                    q1_mbar[0],
+                    q1_mbar[],
                     q_coord[
                         depth=Self.config.nope_depth,
                         decoding=False,
@@ -1444,7 +1444,7 @@ __extension SM100MLA:
                         ).unsafe_bitcast[Scalar[config.rope_gmem_dtype]](),
                         tt_row_major[q_rope_elems](),
                     ),
-                    q1_mbar[0],
+                    q1_mbar[],
                     q_coord[
                         depth=Self.config.rope_depth,
                         decoding=False,
@@ -1460,7 +1460,7 @@ __extension SM100MLA:
                         q_scale_smem.unsafe_offset(Self.config.BM // 2),
                         tt_row_major[q_scale_elems_tma](),
                     ),
-                    q1_mbar[0],
+                    q1_mbar[],
                     (Int(q_gmem_row), 0),
                     e,
                 )
@@ -1777,7 +1777,7 @@ __extension SM100MLA:
                         ).unsafe_bitcast[Scalar[Self.qkv_dtype]](),
                         tt_row_major[q_nope_elems](),
                     ),
-                    q1_mbar[0],
+                    q1_mbar[],
                     q_coord[
                         depth=Self.config.nope_depth,
                         decoding=False,
@@ -1794,7 +1794,7 @@ __extension SM100MLA:
                         ).unsafe_bitcast[Scalar[config.rope_gmem_dtype]](),
                         tt_row_major[q_rope_elems](),
                     ),
-                    q1_mbar[0],
+                    q1_mbar[],
                     q_coord[
                         depth=Self.config.rope_depth,
                         decoding=False,
@@ -1808,7 +1808,7 @@ __extension SM100MLA:
                         q_scale_smem.unsafe_offset(Self.config.BM // 2),
                         tt_row_major[q_scale_elems_tma](),
                     ),
-                    q1_mbar[0],
+                    q1_mbar[],
                     (Int(q_gmem_row), 0),
                     e,
                 )

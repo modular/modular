@@ -24,8 +24,9 @@
 #
 # --per-process runs each test in its own process, as cargo-nextest does. Some
 # tests set process environment variables and rely on no other test sharing
-# their process. The libtest args (e.g. `--skip <name>`) filter the listing and
-# are passed to every run. It honors Bazel test sharding, and
+# their process. RUST_TEST_PER_PROCESS_PREFIX and
+# RUST_TEST_PER_PROCESS_EXCLUDE_PREFIX narrow libtest's filtered listing
+# by literal name prefix before Bazel sharding.
 # RUST_TEST_PER_PROCESS_REQUIRE_TESTS=1 fails an empty listing. test.xml has a
 # <testcase> per test, with the test's log as a failure's text.
 
@@ -100,7 +101,7 @@ run_one() {
     shift
     local base rc=0
     base="$logs/$(printf '%s' "$name" | tr '/: ' '___')"
-    "$bin" --exact "$name" "$@" >"$base.log" 2>&1 || rc=$?
+    "$bin" "$name" "$@" >"$base.log" 2>&1 || rc=$?
     if ((rc != 0)); then
         printf '%s\n' "$name" >>"$logs/failed"
         cat "$base.log"
@@ -119,14 +120,20 @@ run_per_process() {
         exit "$rc"
     fi
 
-    local tests=() line
+    # libtest ORs positional filters. A module passed as another argument
+    # would widen a developer's --test_arg instead of restricting it.
+    local tests=() line prefix="${RUST_TEST_PER_PROCESS_PREFIX:-}"
+    local exclude="${RUST_TEST_PER_PROCESS_EXCLUDE_PREFIX:-}"
     while IFS= read -r line; do
-        tests+=("${line%: test}")
+        line="${line%: test}"
+        if [[ "$line" == "$prefix"* && ( -z "$exclude" || "$line" != "$exclude"* ) ]]; then
+            tests+=("$line")
+        fi
     done < <(printf '%s\n' "$listing" | grep ': test$')
 
     # Otherwise a filter left stale by a renamed module passes silently.
     if [[ "${RUST_TEST_PER_PROCESS_REQUIRE_TESTS:-0}" == 1 && ${#tests[@]} -eq 0 ]]; then
-        echo "no test matches: $*"
+        echo "no test matches: ${prefix:+$prefix }$*"
         exit 1
     fi
 
@@ -146,12 +153,28 @@ run_per_process() {
         fi
     done
 
+    # Replaying positional filters alongside --exact "$name" would run
+    # every fully qualified name in every process, even across shards.
+    local run_args=(--exact)
+    while (($#)); do
+        case "$1" in
+            --) break ;;
+            --exact) ;;
+            --skip|--color|--format|--logfile|--test-threads|--shuffle-seed|-Z)
+                run_args+=("$1" "$2")
+                shift
+                ;;
+            -*) run_args+=("$1") ;;
+        esac
+        shift
+    done
+
     local jobs
     jobs="$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
     export bin logs
     export -f xml_escape testcase_xml run_one
     # shellcheck disable=SC2016
-    xargs -0 -P "$jobs" -I{} bash -c 'set -euo pipefail; run_one "$@"' _ {} "$@" <"$selected"
+    xargs -0 -P "$jobs" -I{} bash -c 'set -euo pipefail; run_one "$@"' _ {} "${run_args[@]}" <"$selected"
 
     local count failed=0 fragment
     count="$(tr -cd '\0' <"$selected" | wc -c | tr -d ' ')"

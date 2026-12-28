@@ -23,7 +23,7 @@
 # CHECK: note: trait 'EnumLike' declared here
 # CHECK-NOT: error:
 # CHECK: error: failed to parse the provided Mojo source module
-__union Mistyped(ImplicitlyCopyable, Writable):
+union Mistyped(ImplicitlyCopyable, Writable):
     case a()
     case b(Int)
 

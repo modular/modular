@@ -287,24 +287,11 @@ OverloadFitness OverloadFitness::evaluateDirectCall(
   SMLoc callLoc = callable.getExpr()->getLoc();
   SharedState &shared = callable.getShared();
 
-  // An implicit conversion can only be performed by a constructor marked
-  // @implicit, so reject other candidates before running parameter inference.
-  // Types with large __init__ overload sets (e.g. SIMD) make the inference
-  // cost significant when converting many values, as in collection literals.
-  if (callable.syntax == CallSyntax::kImplicitConvert &&
-      candidate->getDeclImplicitConversionKind() ==
-          ImplicitConversionKind::None) {
-    // Name the target with the concrete Self type rather than the signature's
-    // result type, which is still unsubstituted this early.
-    assert(callable.selfResultType &&
-           "implicit conversion without a self result type?");
-    MojoInflightDiag diag = shared.emitError(callLoc);
-    diag << "cannot implicitly convert";
-    if (ASTType fromType = operands[0].ir.getRValueTypeIfResolvable())
-      diag << " " << fromType;
-    diag << " to " << callable.selfResultType << ": add an explicit cast";
-    return std::move(diag);
-  }
+  assert((callable.syntax != CallSyntax::kImplicitConvert ||
+          candidate->getDeclImplicitConversionKind() !=
+              ImplicitConversionKind::None) &&
+         "OverloadSet::lookup keeps only @implicit initializers for an "
+         "implicit conversion");
 
   FnTypeGeneratorType signature =
       candidate->getDeclFullSignature(callable.getContextualType(candidate));

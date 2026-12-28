@@ -588,7 +588,7 @@ struct MLAPrefillSparseCommon[
                 Self.SMemType.FULL_Q_SIZE,
                 Self.config.num_threads,
             ):
-                full_q_ptr[i] = Scalar[Self.config.qkv_dtype](0)
+                full_q_ptr.unsafe_offset(i)[] = Scalar[Self.config.qkv_dtype](0)
             barrier()
             fence_async_view_proxy()
 
@@ -710,19 +710,19 @@ struct MLAPrefillSparseCommon[
             var prev_buf = (k - 1) % UInt32(Self.SMemType.num_mbars)
             var prev_phase = (k - 1) / UInt32(Self.SMemType.num_mbars) & 1
 
-            k_p0_ready[cur_buf].expect_bytes(
+            k_p0_ready.unsafe_offset(cur_buf)[].expect_bytes(
                 Int32(
                     Self.config.B_TOPK
                     * Self.config.q_smem_depth
                     * Self.qkv_dtype_size
                 )
             )
-            k_p0_ready[cur_buf].wait(cur_phase)
+            k_p0_ready.unsafe_offset(cur_buf)[].wait(cur_phase)
             if k > 0:
                 # Wait for WG0 (the consumer of P) to release the prev P
                 # buffer before letting the MMA overwrite it via the next
                 # QK GEMM.
-                p_free[prev_buf].wait(prev_phase)
+                p_free.unsafe_offset(prev_buf)[].wait(prev_phase)
 
             tcgen05_fence_after()
             var q_smem_desc = Self.QKMMAOpType.smem_descriptor_q(q_smem_ptr)
@@ -738,19 +738,19 @@ struct MLAPrefillSparseCommon[
                 elect=e,
             )
             mma_arrive_multicast[cta_group=Self.config.cta_group](
-                qk_ss_done[cur_buf].unsafe_ptr(),
+                qk_ss_done.unsafe_offset(cur_buf)[].unsafe_ptr(),
                 Self.CTA_MASK,
             )
 
             # wait for k load p1
-            k_p1_ready[cur_buf].expect_bytes(
+            k_p1_ready.unsafe_offset(cur_buf)[].expect_bytes(
                 Int32(
                     Self.config.B_TOPK
                     * (Self.config.input_qk_depth - Self.config.q_smem_depth)
                     * Self.qkv_dtype_size
                 )
             )
-            k_p1_ready[cur_buf].wait(cur_phase)
+            k_p1_ready.unsafe_offset(cur_buf)[].wait(cur_phase)
             tcgen05_fence_after()
 
             var k_p1_smem_desc = Self.QKMMAOpType.descriptor_k_p1(
@@ -771,7 +771,7 @@ struct MLAPrefillSparseCommon[
                     elect=e,
                 )
             mma_arrive_multicast[cta_group=Self.config.cta_group](
-                qk_ts_done[cur_buf].unsafe_ptr(),
+                qk_ts_done.unsafe_offset(cur_buf)[].unsafe_ptr(),
                 Self.CTA_MASK,
             )
         if k > 0:
@@ -811,7 +811,7 @@ struct MLAPrefillSparseCommon[
                 )
             )
 
-            so_ready[curr_buf].wait(cur_phase)
+            so_ready.unsafe_offset(curr_buf)[].wait(cur_phase)
 
             # Cluster total bytes = cta_group * per-CTA bytes for ONE
             # key-half = cta_group * (B_TOPK/2 * V_SMEM_COLS_PER_CTA *
@@ -819,7 +819,7 @@ struct MLAPrefillSparseCommon[
             # sizeof = (B_TOPK/2) * v_depth * sizeof.  V_SMEM_COLS_PER_CTA
             # now holds both atoms' cols, so the cluster bytes correspond
             # to one key-half of *both* atoms together.
-            v_p0_ready[curr_buf].expect_bytes(
+            v_p0_ready.unsafe_offset(curr_buf)[].expect_bytes(
                 Int32(
                     Self.config.B_TOPK
                     // 2
@@ -827,7 +827,7 @@ struct MLAPrefillSparseCommon[
                     * Self.qkv_dtype_size
                 )
             )
-            v_p0_ready[curr_buf].wait(cur_phase)
+            v_p0_ready.unsafe_offset(curr_buf)[].wait(cur_phase)
             # Mirrors phase1.cuh:565 — TMEM fence after the v_part0 wait
             # ensures the SV P0 MMA's read of O_TMEM (under c_scale=1 for
             # k>1) sees the rescaled O written by the softmax warpgroup,
@@ -855,11 +855,11 @@ struct MLAPrefillSparseCommon[
                 elect=e,
             )
             mma_arrive_multicast[cta_group=Self.config.cta_group](
-                sv_p0_done[curr_buf].unsafe_ptr(),
+                sv_p0_done.unsafe_offset(curr_buf)[].unsafe_ptr(),
                 Self.CTA_MASK,
             )
 
-            v_p1_ready[curr_buf].expect_bytes(
+            v_p1_ready.unsafe_offset(curr_buf)[].expect_bytes(
                 Int32(
                     Self.config.B_TOPK
                     // 2
@@ -867,7 +867,7 @@ struct MLAPrefillSparseCommon[
                     * Self.qkv_dtype_size
                 )
             )
-            v_p1_ready[curr_buf].wait(cur_phase)
+            v_p1_ready.unsafe_offset(curr_buf)[].wait(cur_phase)
             tcgen05_fence_after()
 
             # SV P1 always accumulates onto O (phase1.cuh:574,
@@ -887,7 +887,7 @@ struct MLAPrefillSparseCommon[
                 elect=e,
             )
             mma_arrive_multicast[cta_group=Self.config.cta_group](
-                sv_p1_done[curr_buf].unsafe_ptr(),
+                sv_p1_done.unsafe_offset(curr_buf)[].unsafe_ptr(),
                 Self.CTA_MASK,
             )
 
@@ -1058,8 +1058,8 @@ struct MLAPrefillSparseCommon[
                 ):
                     mask = mask | (UInt8(1) << UInt8(i))
 
-            k_valid_free_ptr[Int(cur_buf)].wait(free_phase)
-            is_k_valid_ptr[
+            k_valid_free_ptr.unsafe_offset(Int(cur_buf))[].wait(free_phase)
+            is_k_valid_ptr.unsafe_offset(
                 Int(cur_buf) * MASK_BYTES_PER_BUF + Int(lane_idx)
-            ] = mask
-            _ = k_valid_ready_ptr[Int(cur_buf)].arrive()
+            )[] = mask
+            _ = k_valid_ready_ptr.unsafe_offset(Int(cur_buf))[].arrive()

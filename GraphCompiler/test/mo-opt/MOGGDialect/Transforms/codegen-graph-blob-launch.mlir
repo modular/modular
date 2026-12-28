@@ -27,15 +27,15 @@
 // CHECK-NEXT:   comptime [[ACT1_T:[A-Za-z0-9_]+]] = type_of([[ACT1]])
 // CHECK-NEXT:   def [[KERNEL:execute_device_[_0-9]+]]([[X:[A-Za-z0-9_]+]]: [[A_T]].device_type, [[Y:[A-Za-z0-9_]+]]: [[B_T]].device_type, [[Z:[A-Za-z0-9_]+]]: [[C_T]].device_type, [[A0:[A-Za-z0-9_]+]]: [[ACT0_T]].device_type, [[A1:[A-Za-z0-9_]+]]: [[ACT1_T]].device_type):
 // CHECK-NEXT:     if {{\(?}}builtin_primitives.primitives._graph_blob_is_thread_active([[A0]]){{\)?}}:
-// CHECK:            mogg_tensor_init[{{.*}}IO.Input{{.*}}]([[X]].unsafe_bitcast
-// CHECK:            mogg_tensor_init[{{.*}}IO.Output{{.*}}]([[Y]].unsafe_bitcast
+// CHECK:            mogg_tensor_init[{{.*}}]([[X]],
+// CHECK:            mogg_tensor_init[{{.*}}]([[Y]],
 // CHECK:            var [[IN0:[A-Za-z0-9_]+]] = _MoggDenseTensorArg[{{.*}}_MoggTensorIO.INPUT
 // CHECK:            var [[OUT0:[A-Za-z0-9_]+]] = _MoggDenseTensorArg[{{.*}}_MoggTensorIO.OUTPUT
 // CHECK-NEXT:       {{.*}}.MapLowerDeclarative.execute_device([[OUT0]], [[IN0]])
 // CHECK:          builtin_primitives.primitives._graph_blob_barrier()
 // CHECK-NEXT:     if {{\(?}}builtin_primitives.primitives._graph_blob_is_thread_active([[A1]]){{\)?}}:
-// CHECK:            mogg_tensor_init[{{.*}}IO.Input{{.*}}]([[Y]].unsafe_bitcast
-// CHECK:            mogg_tensor_init[{{.*}}IO.Output{{.*}}]([[Z]].unsafe_bitcast
+// CHECK:            mogg_tensor_init[{{.*}}]([[Y]],
+// CHECK:            mogg_tensor_init[{{.*}}]([[Z]],
 // CHECK:            var [[IN1:[A-Za-z0-9_]+]] = _MoggDenseTensorArg[{{.*}}_MoggTensorIO.INPUT
 // CHECK:            var [[OUT1:[A-Za-z0-9_]+]] = _MoggDenseTensorArg[{{.*}}_MoggTensorIO.OUTPUT
 // CHECK-NEXT:       {{.*}}.MapLowerDeclarative.execute_device([[OUT1]], [[IN1]])
@@ -128,8 +128,8 @@ mo.graph @blob_dim<batch>(%arg0: !mo.tensor<[batch, 2], f32>) -> !mo.tensor<[bat
 // CHECK:          var [[SHAPE0:[A-Za-z0-9_]+]] = layout.Coord(
 // CHECK:          var [[LIMIT:[A-Za-z0-9_]+]] = layout.Coord(layout.Idx[8],
 // CHECK:          def [[LAMBDA0:lambda_[_0-9]+]][width : Int, element_alignment : Int = 1](idx: layout.Coord) {var}:
-// CHECK:            simd_load_from_tensor_pointer
-// CHECK:            simd_store_into_tensor_pointer
+// CHECK:            simd_load_from_tile
+// CHECK:            simd_store_into_tile
 // CHECK:          var [[DIV:[A-Za-z0-9_]+]] = builtin_primitives.primitives.pow2_divisor_of_dims([[LIMIT]])
 // CHECK-NEXT:     builtin_primitives.primitives._graph_blob_foreach[dtypes = std.utils.StaticTuple[DType, 1](DType.float32)]([[SHAPE0]], [[LAMBDA0]], max_simd_width = Scalar[DType.int]([[DIV]]))
 // CHECK:          builtin_primitives.primitives._graph_blob_barrier()

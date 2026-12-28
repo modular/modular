@@ -48,8 +48,8 @@ scope using its capture list (`{imm multiplier}`). When you call
 `scale(5)`, the closure multiplies `5` by the captured value of
 `multiplier` and returns `15`.
 
-Without a capture list, the inner function can't see anything outside its
-own arguments.
+Without a capture list, the inner function can't use the enclosing
+function's variables.
 
 ## Why closures matter
 
@@ -157,7 +157,7 @@ def main():
     record("alpha")
     record("beta")
     print(count)  # 2
-    print(items)  # ['alpha', 'beta']
+    print(items)  # [alpha, beta]
 ```
 
 ## Capture by copy: `var`
@@ -198,9 +198,11 @@ def main():
 
 :::note
 Copy captures call the value's copy initializer at the point
-where the closure is defined. For types with expensive copies
-(large lists, strings with allocations), prefer `imm` or `mut`
-when you don't need an independent copy.
+where the closure is defined, so the value's type must be
+`ImplicitlyCopyable`. A `List` isn't: capture it with `imm` or
+`mut`, or transfer it with `var name^`. For types whose copies
+allocate, such as `String`, prefer `imm` or `mut` when you don't
+need an independent copy.
 :::
 
 ## Transfer capture: `var name^`
@@ -230,14 +232,15 @@ capture lists. `{mut name^}`, `{ref name^}`, and `{imm name^}` are
 compiler errors.
 :::
 
-## Copyable closures: `var^`
+## Transfer every capture: `var^`
 
 The `{var^}` capture list transfers all referenced outer values into the
-closure. When the captured types are `Copyable`, the closure value also
-becomes copyable.
+closure. Like any closure, the closure value is copyable when every
+captured value is.
 
-This allows the closure itself to be assigned to new variables or
-passed by value.
+In the following example, the captured `label` is a `String`, which is
+copyable, so the closure `tag` is copyable too and you can assign it to
+a new variable:
 
 ```mojo
 def main():
@@ -257,8 +260,9 @@ is copied again through its copy initializer. For closures that
 capture large or expensive values, be aware of the cost.
 :::
 
-Without `{var^}`, closures can't be assigned to new variables or
-copied.
+Copying doesn't depend on `{var^}`. A closure with `imm`, `mut`, or
+`var` captures copies the same way when its captured values are
+copyable.
 
 ## Caller-determined mutability: `ref`
 

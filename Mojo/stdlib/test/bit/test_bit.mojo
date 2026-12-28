@@ -28,6 +28,7 @@ from std.bit import (
     rotate_bits_left,
     rotate_bits_right,
 )
+from std.sys import bit_width_of
 from std.testing import assert_equal
 from std.testing import TestSuite
 
@@ -337,6 +338,7 @@ def test_bit_width_simd() raises:
 
 def test_next_power_of_two() raises:
     # test for Int
+    assert_equal(next_power_of_two(Int.min), 1)
     assert_equal(next_power_of_two(Int(-(2**59))), 1)
     assert_equal(next_power_of_two(Int(-2)), 1)
     assert_equal(next_power_of_two(Int(-1)), 1)
@@ -346,6 +348,10 @@ def test_next_power_of_two() raises:
     assert_equal(next_power_of_two(Int(4)), 4)
     assert_equal(next_power_of_two(Int(5)), 8)
     assert_equal(next_power_of_two(Int(2**59 - 3)), 2**59)
+    assert_equal(next_power_of_two(Int8.min), 1)
+    assert_equal(next_power_of_two(Int8(64)), 64)
+    assert_equal(next_power_of_two(Int8(65)), 0)
+    assert_equal(next_power_of_two(Int.max), 0)
 
     # test for UInt
     assert_equal(next_power_of_two(UInt(0)), 1)
@@ -357,21 +363,61 @@ def test_next_power_of_two() raises:
         next_power_of_two(UInt(2**59 - 3)),
         UInt(2) ** 59,
     )
+    assert_equal(next_power_of_two(UInt8(128)), 128)
+    assert_equal(next_power_of_two(UInt8(129)), 0)
+    assert_equal(next_power_of_two(UInt8.max), 0)
+    assert_equal(next_power_of_two(UInt.max), 0)
+
+    comptime for dtype in [
+        DType.int8,
+        DType.uint8,
+        DType.int16,
+        DType.uint16,
+        DType.int32,
+        DType.uint32,
+        DType.int64,
+        DType.uint64,
+        DType.int128,
+        DType.uint128,
+        DType.int256,
+        DType.uint256,
+    ]:
+        comptime max_power_exponent = (
+            bit_width_of[dtype]() - 1 - Int(dtype.is_signed())
+        )
+        var max_power = SIMD[dtype, 1](1) << SIMD[dtype, 1](max_power_exponent)
+        assert_equal(next_power_of_two(max_power), max_power)
+        assert_equal(
+            next_power_of_two(max_power + SIMD[dtype, 1](1)),
+            SIMD[dtype, 1](0),
+        )
+        comptime if dtype.is_signed():
+            var min_value = SIMD[dtype, 1](1) << SIMD[dtype, 1](
+                bit_width_of[dtype]() - 1
+            )
+            assert_equal(next_power_of_two(min_value), SIMD[dtype, 1](1))
 
 
 def test_next_power_of_two_simd() raises:
     comptime simd_width = 4
     comptime int8_t = DType.int8
+    comptime uint8_t = DType.uint8
     comptime int16_t = DType.int16
     comptime int32_t = DType.int32
     comptime int64_t = DType.int64
 
     comptime var1 = SIMD[int8_t, simd_width](
-        -114, 0, Int8(2**7 - 3), Int8(2**6)
+        Int8.min, 0, Int8(2**7 - 3), Int8(2**6)
     )
     assert_equal(
         next_power_of_two(var1),
-        SIMD[int8_t, simd_width](1, 1, Int8(2**7), Int8(2**6)),
+        SIMD[int8_t, simd_width](1, 1, 0, Int8(2**6)),
+    )
+
+    comptime unsigned = SIMD[uint8_t, simd_width](127, 128, 129, 0)
+    assert_equal(
+        next_power_of_two(unsigned),
+        SIMD[uint8_t, simd_width](128, 128, 0, 1),
     )
 
     comptime var2 = SIMD[int16_t, simd_width](
@@ -459,12 +505,18 @@ def test_rotate_bits_int() raises:
     assert_equal(rotate_bits_left[-2](104), 26)
     assert_equal(rotate_bits_left[8](104), 26624)
     assert_equal(rotate_bits_left[-8](104), 7493989779944505344)
+    assert_equal(rotate_bits_left[66](104), 416)
+    assert_equal(rotate_bits_left[Int.min](104), 104)
+    assert_equal(rotate_bits_left[Int.min + 1](104), 208)
 
     assert_equal(rotate_bits_right[0](104), 104)
     assert_equal(rotate_bits_right[2](104), 26)
     assert_equal(rotate_bits_right[-2](104), 416)
     assert_equal(rotate_bits_right[8](104), 7493989779944505344)
     assert_equal(rotate_bits_right[-8](104), 26624)
+    assert_equal(rotate_bits_right[66](104), 26)
+    assert_equal(rotate_bits_right[Int.min](104), 104)
+    assert_equal(rotate_bits_right[Int.min + 1](104), 52)
 
 
 def test_rotate_bits_simd() raises:
@@ -485,6 +537,14 @@ def test_rotate_bits_simd() raises:
     assert_equal(rotate_bits_left[3](Scalar[dtype](96)), 3)
     assert_equal(rotate_bits_left[4](Scalar[dtype](96)), 6)
     assert_equal(rotate_bits_left[5](Scalar[dtype](96)), 12)
+    assert_equal(rotate_bits_left[-3](Scalar[dtype](96)), 12)
+    assert_equal(rotate_bits_left[Int.max](Scalar[dtype](96)), 48)
+    assert_equal(rotate_bits_left[Int.min](Scalar[dtype](96)), 96)
+    assert_equal(rotate_bits_left[Int.min + 3](Scalar[dtype](96)), 3)
+    assert_equal(
+        rotate_bits_left[Int.min + 2](SIMD[dtype, 2](104)),
+        SIMD[dtype, 2](161, 161),
+    )
 
     assert_equal(rotate_bits_right[0](UInt64(104)), 104)
     assert_equal(rotate_bits_right[0](SIMD[dtype, simd_width](104)), 104)
@@ -501,6 +561,14 @@ def test_rotate_bits_simd() raises:
     assert_equal(rotate_bits_right[4](Scalar[dtype](96)), 6)
     assert_equal(rotate_bits_right[5](Scalar[dtype](96)), 3)
     assert_equal(rotate_bits_right[6](Scalar[dtype](96)), 129)
+    assert_equal(rotate_bits_right[-3](Scalar[dtype](96)), 3)
+    assert_equal(rotate_bits_right[Int.max](Scalar[dtype](96)), 192)
+    assert_equal(rotate_bits_right[Int.min](Scalar[dtype](96)), 96)
+    assert_equal(rotate_bits_right[Int.min + 3](Scalar[dtype](96)), 12)
+    assert_equal(
+        rotate_bits_right[Int.min + 2](SIMD[dtype, 2](104)),
+        SIMD[dtype, 2](26, 26),
+    )
 
 
 def _log2_floor(n: Int) -> Int:

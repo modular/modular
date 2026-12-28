@@ -25,7 +25,7 @@ from max.dtype import DType
 from max.nn.kv_cache import KVCacheParams
 from max.pipelines.lib.config import SpeculativeConfig
 from max.pipelines.speculative.unified_graph_ops import TOPK_CANDIDATES_MAX
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from ..speculators_common.draft_config import config_get
 
@@ -478,8 +478,8 @@ def require_full_width_for_artifact(width: int, block_size: int) -> None:
 
 def dspine_draft_width(
     speculative: SpeculativeConfig,
-    target_huggingface_config: AutoConfig,
-    draft_huggingface_config: AutoConfig | None,
+    target_huggingface_config: PreTrainedConfig,
+    draft_huggingface_config: PreTrainedConfig | None,
 ) -> int:
     """Resolves the requested draft width within the checkpoint's block.
 

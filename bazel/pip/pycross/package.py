@@ -147,7 +147,7 @@ class Package:
         sdist = ":{self.sdist_target_name}",
         target_environment = _target,
         {build_deps_line},{testonly_line}
-        **extra_build_args
+        **extra_build_args,
     )
 
 """

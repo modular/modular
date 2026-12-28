@@ -84,7 +84,7 @@ from std.memory.unsafe import bitcast
 from std.math import ceildiv, min
 from std.math.uutils import udivmod, umod, ufloordiv
 from std.sys._assembly import inlined_assembly
-from layout import Coord, Idx, TileTensor, TensorLayout
+from layout import Coord, Idx, MutTileTensor, TileTensor, TensorLayout
 from layout.coord import crd2idx
 from layout._utils import make_amd_buffer_resource
 from layout.layout import Layout, row_major, col_major
@@ -103,6 +103,18 @@ comptime ElementwiseEpilogueFn = (
 )
 """Local re-declaration of `linalg.utils.ElementwiseEpilogueFn`;
 `structured_kernels` is a dependency of `linalg`, so it cannot import it."""
+
+comptime _elementwise_output_epilogue_fn_signature = def[
+    dtype: DType, width: SIMDLength, *, alignment: Int
+](MutTileTensor[dtype, ...], Coord, SIMD[dtype, width]) -> None
+
+comptime ElementwiseOutputEpilogueFn = (
+    ImplicitlyCopyable
+    & RegisterPassable
+    & _elementwise_output_epilogue_fn_signature
+)
+"""Local re-declaration of `linalg.utils.ElementwiseOutputEpilogueFn`, for the
+same reason as `ElementwiseEpilogueFn`."""
 
 comptime _elementwise_compute_fn_signature = def[
     dtype: DType, width: SIMDLength, *, alignment: Int
@@ -177,9 +189,9 @@ def _load_to_lds[
     ].unsafe_dangling()
     var ptr_to_ptr = Pointer(to=desc_ptr)
     var ptr_to_simd = Pointer(to=bc.desc)
-    ptr_to_ptr[0] = ptr_to_simd.unsafe_bitcast[
+    ptr_to_ptr[] = ptr_to_simd.unsafe_bitcast[
         MutPointer[BFloat16, MutAnyOrigin, address_space=.buffer_resource]
-    ]()[0]
+    ]()[]
     var desc_ptr_llvm = __mlir_op.`builtin.unrealized_conversion_cast`[
         _type=__mlir_type.`!llvm.ptr<8>`
     ](desc_ptr)
@@ -1857,9 +1869,9 @@ def _buffer_resource_ptr[
     ].unsafe_dangling()
     var ptr_to_ptr = Pointer(to=desc_ptr)
     var ptr_to_simd = Pointer(to=bc.desc)
-    ptr_to_ptr[0] = ptr_to_simd.unsafe_bitcast[
+    ptr_to_ptr[] = ptr_to_simd.unsafe_bitcast[
         MutPointer[BFloat16, MutAnyOrigin, address_space=.buffer_resource]
-    ]()[0]
+    ]()[]
     return __mlir_op.`builtin.unrealized_conversion_cast`[
         _type=__mlir_type.`!llvm.ptr<8>`
     ](desc_ptr)
@@ -2464,11 +2476,11 @@ struct SubTileLoaderLDS_st_8x32[
             ].unsafe_dangling()
             var ptr_to_ptr = Pointer(to=desc_ptr_)
             var ptr_to_simd = Pointer(to=self.bc.desc)
-            ptr_to_ptr[0] = ptr_to_simd.unsafe_bitcast[
+            ptr_to_ptr[] = ptr_to_simd.unsafe_bitcast[
                 MutPointer[
                     BFloat16, MutAnyOrigin, address_space=.buffer_resource
                 ]
-            ]()[0]
+            ]()[]
             var desc_ptr_llvm = __mlir_op.`builtin.unrealized_conversion_cast`[
                 _type=__mlir_type.`!llvm.ptr<8>`
             ](desc_ptr_)
@@ -2892,7 +2904,9 @@ struct RegTileEpilogue[
             for e in range(Self.chunk_width):
                 var col = n + e
                 if col < self.n_total:
-                    self._ptr()[m * self.row_stride + col] = v[e]
+                    self._ptr().unsafe_offset(m * self.row_stride + col)[] = v[
+                        e
+                    ]
 
     @inline(.always)
     def store_with_epilogue_fn[
@@ -2936,6 +2950,50 @@ struct RegTileEpilogue[
                     ](Coord(m, col), v[e])
 
     @inline(.always)
+    def store_with_output_epilogue_fn[
+        EpilogueFnType: ElementwiseOutputEpilogueFn
+    ](
+        self,
+        epilogue_fn: EpilogueFnType,
+        output: TileTensor[mut=True, Self.c_type, ...],
+        v: SIMD[Self.c_type, Self.chunk_width],
+        *,
+        m: Int,
+        n: Int,
+    ):
+        """Hand a SIMD chunk at `(m, n)` and `output` to `epilogue_fn`
+        instead of dst.
+
+        Same bound handling as `store`. `m` must be the logical output
+        row.
+
+        Parameters:
+            EpilogueFnType: Type of `epilogue_fn`.
+
+        Args:
+            epilogue_fn: Stores each output chunk into `output`.
+            output: The rank-2 output the epilogue stores into.
+            v: SIMD value to write (already cast to `Self.c_type`).
+            m: Logical output row.
+            n: Starting output column.
+        """
+        if n + Self.chunk_width <= self.n_total:
+            epilogue_fn[
+                Self.c_type,
+                Self.chunk_width,
+                alignment=align_of[SIMD[Self.c_type, Self.chunk_width]](),
+            ](output, Coord(m, n), v)
+        elif n < self.n_total:
+            for e in range(Self.chunk_width):
+                var col = n + e
+                if col < self.n_total:
+                    epilogue_fn[
+                        Self.c_type,
+                        1,
+                        alignment=align_of[Scalar[Self.c_type]](),
+                    ](output, Coord(m, col), v[e])
+
+    @inline(.always)
     def store_with_compute_fn[
         ComputeFnType: ElementwiseComputeFn
     ](
@@ -2977,9 +3035,13 @@ struct RegTileEpilogue[
             for e in range(Self.chunk_width):
                 var col = n + e
                 if col < self.n_total:
-                    self._ptr()[m * self.row_stride + col] = compute_fn[
-                        Self.c_type, 1, alignment=1
-                    ]((m, col), SIMD[Self.c_type, 1](v[e]))[0]
+                    self._ptr().unsafe_offset(
+                        m * self.row_stride + col
+                    )[] = compute_fn[Self.c_type, 1, alignment=1](
+                        (m, col), SIMD[Self.c_type, 1](v[e])
+                    )[
+                        0
+                    ]
 
 
 @inline(.always)
@@ -3300,7 +3362,7 @@ comptime RegTile[
 # ===----------------------------------------------------------------------=== #
 # Stack allocators — thin specializations of layout.tile_tensor's
 # stack_allocation with address_space pre-set. The returned origin is
-# always MutUntrackedOrigin (the only origin tt_stack_allocation can
+# always MutUnsafeUntrackedOrigin (the only origin tt_stack_allocation can
 # produce), so callers don't need to spell it.
 # ===----------------------------------------------------------------------=== #
 
@@ -3312,7 +3374,7 @@ def reg_alloc[
     dtype: DType,
     alignment: Int = align_of[dtype](),
 ](var layout: LayoutType) -> RegTile[
-    dtype, LayoutType, MutUntrackedOrigin
+    dtype, LayoutType, MutUnsafeUntrackedOrigin
 ] where LayoutType.all_dims_known:
     """Stack-allocate a register tile (LOCAL address space) with the given layout.
     """
@@ -3330,7 +3392,7 @@ def smem_alloc[
 ](var layout: LayoutType) -> SMemTile[
     dtype,
     LayoutType,
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
     DefaultEngine[element_width=1],
 ] where LayoutType.all_dims_known:
     """Stack-allocate a shared memory tile (SHARED address space) with the given layout.

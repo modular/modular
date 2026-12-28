@@ -122,7 +122,7 @@ def test_grouped_blockwise_fp8_matmul_amd[
     var a_bytes = a_host.unsafe_ptr().unsafe_bitcast[UInt8]()
     for r in range(sum_rows, total_tokens):
         for kk in range(K):
-            a_bytes[r * K + kk] = UInt8(0x7F)
+            a_bytes.unsafe_offset(r * K + kk)[] = UInt8(0x7F)
 
     var c_my_host = ctx.enqueue_create_host_buffer[c_type](c_size)
     var c_my_f32 = ctx.enqueue_create_host_buffer[.float32](c_size)
@@ -784,7 +784,7 @@ def test_grouped_grid_y_decode_bounded_bitidentity[
     var a_bytes = a_host.unsafe_ptr().unsafe_bitcast[UInt8]()
     for r in range(sum_rows, pad_rows):
         for kk in range(K):
-            a_bytes[r * K + kk] = UInt8(0x7F)
+            a_bytes.unsafe_offset(r * K + kk)[] = UInt8(0x7F)
 
     var a_dev_buf = ctx.enqueue_create_buffer[input_type](a_size)
     var b_dev_buf = ctx.enqueue_create_buffer[input_type](b_size)

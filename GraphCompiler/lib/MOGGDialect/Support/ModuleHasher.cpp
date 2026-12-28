@@ -294,14 +294,14 @@ void M::MOGG::hashModuleContents(mlir::ModuleOp module,
   graph.run(cpuDevice);
 }
 
-llvm::DenseMap<StringAttr, KGEN::GeneratorOp>
+llvm::MapVector<StringAttr, KGEN::GeneratorOp>
 M::MOGG::applySemanticNaming(ModuleOp module,
                              ArrayRef<StringAttr> symbolsToRename,
                              const SymbolTable &symtab, StringRef namePrefix) {
   // Mapping from old (public) names to the renamed generators.  The keys are
   // the names that callers in the MGP module use (i.e. the linkage name when
   // present, otherwise the sym_name).
-  llvm::DenseMap<StringAttr, KGEN::GeneratorOp> renaming;
+  llvm::MapVector<StringAttr, KGEN::GeneratorOp> renaming;
   renaming.reserve(symbolsToRename.size());
 
   if (symbolsToRename.empty())

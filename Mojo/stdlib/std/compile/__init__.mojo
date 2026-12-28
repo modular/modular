@@ -39,4 +39,4 @@ print(info.asm)
 ```
 """
 
-from .compile import CompiledFunctionInfo, compile_info
+from .compile import CompiledFunctionInfo, EmissionKind, compile_info

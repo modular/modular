@@ -27,7 +27,7 @@ from max.pipelines.lib.tokenizer import (
     resolve_eos_token_ids,
 )
 from max.pipelines.modeling.types import RequestID, TextGenerationRequest
-from transformers import GenerationConfig, PretrainedConfig
+from transformers import GenerationConfig, PreTrainedConfig
 
 TOKENIZER_EOS = 151645
 # MiMo-V2.6-Flash: ``config.json`` and the tokenizer name only
@@ -41,7 +41,7 @@ def _pipeline_config(
     draft_eos: int | list[int] | None = None,
 ) -> MagicMock:
     pipeline_config = MagicMock()
-    pipeline_config.model.huggingface_config = PretrainedConfig(
+    pipeline_config.model.huggingface_config = PreTrainedConfig(
         eos_token_id=hf_eos
     )
     pipeline_config.model.generation_config = GenerationConfig(
@@ -50,7 +50,7 @@ def _pipeline_config(
     if draft_eos is None:
         pipeline_config.draft_model = None
     else:
-        pipeline_config.draft_model.huggingface_config = PretrainedConfig(
+        pipeline_config.draft_model.huggingface_config = PreTrainedConfig(
             eos_token_id=draft_eos
         )
     return pipeline_config

@@ -245,7 +245,7 @@ def ignore_kwargs(var **kwargs: PythonObject):
 
 def fastcall_concat(
     py_self: PyObjectPtr,
-    args: Pointer[PyObjectPtr, MutUntrackedOrigin],
+    args: Pointer[PyObjectPtr, MutUnsafeUntrackedOrigin],
     nargs: Py_ssize_t,
 ) abi(.c) -> PyObjectPtr:
     """Hand-written METH_FASTCALL wrapper that concatenates `nargs` strings.
@@ -259,7 +259,9 @@ def fastcall_concat(
         # `args` is non-null per the vectorcall protocol (PEP 590), even when
         # `nargs == 0`; read each argument straight out of the borrowed array.
         for i in range(Int(nargs)):
-            result = result + PythonObject(from_borrowed=args[unsafe_offset=i])
+            result = result + PythonObject(
+                from_borrowed=args.unsafe_offset(i)[]
+            )
         return result.steal_data()
     except e:
         return raise_python_exception(e)

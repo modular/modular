@@ -69,7 +69,7 @@ comptime _ReduceGeneratorPluginHookFnType = (
 """Plugin-hook signature for `PluginHooks.reduce_generator_fn`; keep in sync with `_reduce_generator`."""
 
 
-__union TargetDeviceKind(ImplicitlyCopyable):
+union TargetDeviceKind(ImplicitlyCopyable):
     """The kind of device a compilation target is.
 
     `CompilationTarget.is_gpu()` and `is_accelerator()` are derived from it.
@@ -118,16 +118,6 @@ trait PluginHooks:
     kind would otherwise make their targets silently count as host CPUs. It is
     a hook rather than a property of the plugin, so one plugin can serve
     targets of different kinds.
-    """
-
-    # TODO(DRIV-154): Remove once such a target has a `DeviceTypeEncoder` for
-    # its own layout.
-    comptime encode_device_types_with_host_layout: Bool = False
-    """Whether a `DeviceTypeEncoder` encodes this target's arguments with the
-    host's data layout instead of the target's own.
-
-    A stopgap for a target whose layout differs from the host's, such as a
-    device with narrower pointers, that has no encoder for its own layout yet.
     """
 
     # ===------------------------------------------------------------------=== #

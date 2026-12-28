@@ -23,8 +23,8 @@ from std.itertools import product
 
 
 def blur_kernel(
-    input: MutPointer[UInt8, MutUntrackedOrigin],
-    output: MutPointer[UInt8, MutUntrackedOrigin],
+    input: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+    output: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
     m_dev: Int32,
     n_dev: Int32,
 ):
@@ -60,10 +60,12 @@ def blur_kernel(
                     and 0 <= curr_col
                     and curr_col < n
                 ):
-                    pixval += Int(input[cur_row * n + curr_col])
+                    pixval += Int(input.unsafe_offset(cur_row * n + curr_col)[])
                     total_pixels += 1
 
-        output[idx] = UInt8(Float32(pixval) / Float32(total_pixels))
+        output.unsafe_offset(idx)[] = UInt8(
+            Float32(pixval) / Float32(total_pixels)
+        )
 
 
 # ========================== TEST CODE ==========================
@@ -101,11 +103,11 @@ def cpu_blur(
 
             # Check this is in range
             if 0 <= n_row and n_row < m and 0 <= n_col and n_col < n:
-                pixval += Int(h_in[n_row * n + n_col])
+                pixval += Int(h_in.unsafe_offset(n_row * n + n_col)[])
                 total_pixels += 1
 
         var avg = UInt8(Float32(pixval) / Float32(total_pixels))
-        h_ref[curr_idx] = avg
+        h_ref.unsafe_offset(curr_idx)[] = avg
 
 
 def initialize(h_in: MutPointer[UInt8, _], size: Int):
@@ -116,7 +118,7 @@ def initialize(h_in: MutPointer[UInt8, _], size: Int):
         size: Size of the array.
     """
     for i in range(size):
-        h_in[i] = UInt8(i % 256)
+        h_in.unsafe_offset(i)[] = UInt8(i % 256)
 
 
 def main() raises:

@@ -22,6 +22,7 @@ from max.algorithm import elementwise
 from max._plugin import MaxPluginForTarget
 from std.collections.string.string_span import get_static_string
 from max.gpu.host import DeviceContext
+from max.gpu.primitives.grid_controls import PDLLevel
 from max.runtime.tracing import Trace, TraceLevel, get_safe_task_id, trace_arg
 from std.sys.info import CompilationTarget, _accelerator_arch
 
@@ -240,6 +241,7 @@ def elementwise[
     simd_width: Int,
     *,
     _trace_description: StaticString = "elementwise",
+    pdl_level: PDLLevel = PDLLevel.ON,
 ](func: FuncType, shape: Coord, context: DeviceContext) raises:
     """Unified-closure entry point for `elementwise` (DeviceContext).
 
@@ -255,6 +257,10 @@ def elementwise[
             parameters `width` and `alignment`.
         simd_width: The SIMD vector width to use.
         _trace_description: Description of the trace.
+        pdl_level: Programmatic dependent launch level of the GPU kernel.
+            `OVERLAP_AT_BEGINNING` releases the dependent grids at entry,
+            `OFF` launches without PDL, and every other level behaves like
+            `ON`. The CPU and accelerator plugin paths ignore it.
 
     Args:
         func: The body closure value.
@@ -267,6 +273,7 @@ def elementwise[
     _elementwise_impl[
         simd_width,
         trace_description=_trace_description,
+        pdl_level=pdl_level,
     ](func, shape, context)
 
 
@@ -279,6 +286,7 @@ def _elementwise_impl[
     /,
     *,
     trace_description: StaticString,
+    pdl_level: PDLLevel = PDLLevel.ON,
 ](func: FuncType, shape: Coord, context: DeviceContext) raises:
     @inline(.always)
     def description_fn() {imm} -> String:
@@ -334,6 +342,7 @@ def _elementwise_impl[
             _elementwise_impl_gpu[
                 simd_width=simd_width,
                 trace_description=trace_description,
+                pdl_level=pdl_level,
             ](
                 func,
                 shape=shape,

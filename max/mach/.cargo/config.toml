@@ -1,0 +1,7 @@
+# Workspace-wide cargo config for mach.
+#
+# rpath baking lives in each crate's `build.rs` via the
+# `engine-build-helper` crate (`emit_max_rpath()`) so the absolute path
+# survives a non-default `CARGO_TARGET_DIR`.  This file used to bake
+# `@executable_path`-relative rpath through workspace-wide `rustflags`,
+# but that approach broke under custom target dirs.

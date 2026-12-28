@@ -14,6 +14,7 @@
 from max.gpu import block_idx, thread_idx, WARP_SIZE
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
+from std.memory import unsafe_stack_allocation
 from max.gpu.primitives.id import lane_id, warp_id
 from max.gpu.primitives.warp import shuffle_up
 
@@ -60,13 +61,15 @@ def block_scan(val: Float32) -> Float32:
     var result = warp_scan(val)
 
     # Allocate shared memory for warp sums
-    @__address_space(.shared)
-    var warp_sums_s_storage = Array[Float32, NUM_WARPS](uninitialized=True)
-    var warp_sums_s = warp_sums_s_storage.unsafe_ptr()
+    var warp_sums_s = unsafe_stack_allocation[
+        NUM_WARPS,
+        Float32,
+        address_space=.shared,
+    ]()
 
     # Step 2: Collect warp sums
     if lane_id() == WARP_SIZE - 1:
-        warp_sums_s[warp_id()] = result
+        warp_sums_s.unsafe_offset(warp_id())[] = result
 
     barrier()
 
@@ -74,24 +77,24 @@ def block_scan(val: Float32) -> Float32:
     if warp_id() == 0:
         var warp_sum = Float32(0.0)
         if thread_idx.x < NUM_WARPS:
-            warp_sum = warp_sums_s[thread_idx.x]
+            warp_sum = warp_sums_s.unsafe_offset(thread_idx.x)[]
         warp_sum = warp_scan(warp_sum)
         if thread_idx.x < NUM_WARPS:
-            warp_sums_s[thread_idx.x] = warp_sum
+            warp_sums_s.unsafe_offset(thread_idx.x)[] = warp_sum
 
     barrier()
 
     # Step 4: Add previous warp's scanned sum
     if warp_id() > 0:
-        result += warp_sums_s[warp_id() - 1]
+        result += warp_sums_s.unsafe_offset(warp_id() - 1)[]
 
     return result
 
 
 # ========================== TEST CODE ==========================
 def test_block_scan(
-    input: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    input: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     N: UInt32,
 ):
     """Test kernel for block-level scan.
@@ -102,10 +105,10 @@ def test_block_scan(
         N: Number of elements.
     """
     var i = block_idx.x * BLOCK_DIM + thread_idx.x
-    var val = Float32(0.0) if i >= Int(N) else input[i]
+    var val = Float32(0.0) if i >= Int(N) else input.unsafe_offset(i)[]
     val = block_scan(val)
     if i < Int(N):
-        output[i] = val
+        output.unsafe_offset(i)[] = val
 
 
 def cpu_scan(
@@ -120,9 +123,11 @@ def cpu_scan(
         output: Output array for scan result.
         N: Number of elements.
     """
-    output[0] = input[0]
+    output[] = input[]
     for i in range(1, Int(N)):
-        output[i] = output[i - 1] + input[i]
+        output.unsafe_offset(i)[] = (
+            output.unsafe_offset(i - 1)[] + input.unsafe_offset(i)[]
+        )
 
 
 def main() raises:

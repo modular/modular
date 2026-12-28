@@ -129,7 +129,7 @@ struct ProducerConsumerPipeline[
         out self,
         ptr: MutPointer[
             Self.Backend.BarrierStorage,
-            MutUntrackedOrigin,
+            MutUnsafeUntrackedOrigin,
             address_space=.shared,
         ],
     ):

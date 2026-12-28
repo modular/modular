@@ -761,6 +761,12 @@ def test_windowed_lut_staging_can_exceed_physical_page_count() -> None:
         available_bytes=8 * page_bytes,
         max_batch_size=1,
         max_seq_len=4096,
+        # The prefill chunks below are 256 tokens, so say so: the create
+        # guard counts the running chunk's pages on top of the window
+        # (3 window pages + 2 chunk pages, well under the pool), which
+        # still leaves the 32-column LUT staging far past the pool's 8
+        # pages.
+        max_num_input_tokens=256,
     )
     ctx = make_ctx(4096)
     manager.claim(ctx)

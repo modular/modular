@@ -566,7 +566,7 @@ struct MLA_SM100_Decode_KV_FP8[
         if warp_idx < 4:  # softmax warpgroup
             warpgroup_reg_alloc[num_reg_softmax]()
             Self.Common_MLA_Op.Softmax(
-                ptr_tmem_addr[0],
+                ptr_tmem_addr[],
                 s_bars,
                 p_bars,
                 kv_smem_bf16.as_unsafe_any_origin(),
@@ -586,7 +586,7 @@ struct MLA_SM100_Decode_KV_FP8[
         elif warp_idx >= 4 and warp_idx < 8:  # correction warpgroup
             warpgroup_reg_dealloc[num_reg_correction]()
             Self.Common_MLA_Op.Correction(
-                ptr_tmem_addr[0],
+                ptr_tmem_addr[],
                 o_bars,
                 c_bars,
                 corr_done_bars,
@@ -609,7 +609,7 @@ struct MLA_SM100_Decode_KV_FP8[
                 )
             elif warp_idx == 9:
                 Self.mmaQK(
-                    ptr_tmem_addr[0],
+                    ptr_tmem_addr[],
                     q_smem.as_unsafe_any_origin(),
                     kv_smem_bf16.as_unsafe_any_origin(),
                     mbar_q,
@@ -620,7 +620,7 @@ struct MLA_SM100_Decode_KV_FP8[
                 )
             elif warp_idx == 10:
                 Self.mmaPV(
-                    ptr_tmem_addr[0],
+                    ptr_tmem_addr[],
                     kv_smem_bf16.as_unsafe_any_origin(),
                     p_bars,
                     o_bars,
@@ -659,7 +659,7 @@ struct MLA_SM100_Decode_KV_FP8[
         if warp_idx == 9:
             tcgen05_release_allocation_lock[Int32(Self.config.cta_group)]()
             tcgen05_dealloc[Int32(Self.config.cta_group)](
-                ptr_tmem_addr[0], Self.config.sm100_tmem_cols
+                ptr_tmem_addr[], Self.config.sm100_tmem_cols
             )
 
     @staticmethod
@@ -877,10 +877,10 @@ struct MLA_SM100_Decode_KV_FP8[
             # The compiler may still emit the 2x instruction
             # if it sees the opportunity.
             comptime for s in range(scales_per_token):
-                var fp32_val = row_base[s]
-                scale_smem_stage[smem_off + s] = bitcast[.uint8](
-                    fp32_val.cast[.float8_e8m0fnu]()
-                )
+                var fp32_val = row_base.unsafe_offset(s)[]
+                scale_smem_stage.unsafe_offset(smem_off + s)[] = bitcast[
+                    .uint8
+                ](fp32_val.cast[.float8_e8m0fnu]())
 
     @staticmethod
     @inline(.always)
@@ -1015,9 +1015,9 @@ struct MLA_SM100_Decode_KV_FP8[
                     var scale_idx = (
                         b * BN_QK + col0
                     ) // Self.config.scale_block_size
-                    var scale_byte = scale_smem_stage[
+                    var scale_byte = scale_smem_stage.unsafe_offset(
                         row * Self.config.scales_per_token + scale_idx
-                    ]
+                    )[]
                     var scale_bf16 = e8m0_to_bf16_broadcast(scale_byte)
                     p0a = hmul2_bf16x8_by_scalar[Self.q_type](p0a, scale_bf16)
                     p0b = hmul2_bf16x8_by_scalar[Self.q_type](p0b, scale_bf16)

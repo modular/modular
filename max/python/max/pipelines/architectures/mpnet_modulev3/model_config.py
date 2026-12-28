@@ -23,7 +23,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithBoundedMaxSeqLen,
 )
 from max.pipelines.modeling.config_enums import SupportedEncoding
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 
@@ -38,7 +38,7 @@ class MPNetConfig(ArchConfigWithBoundedMaxSeqLen, ArchConfig):
     }
 
     pool_embeddings: bool
-    huggingface_config: AutoConfig
+    huggingface_config: PreTrainedConfig
     max_seq_len: int
     quantization_encoding: SupportedEncoding | None = None
 

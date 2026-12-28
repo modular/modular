@@ -31,13 +31,72 @@ use std::sync::{
 use kv_core::pool::block_pool::{JengaBlockPool, PoolOptions};
 
 use crate::{
-    copy_engine::CopyEngine,
+    copy_engine::{BlockRun, CopyEngine},
     disk_tier::DiskTier,
     lane::{AlreadyComplete, Pollable, TransferLane},
     trace,
     transfer::Counter,
     utils::{BlockHash, LeafHash},
 };
+
+/// The fields of a load hit the run builder reads.
+#[derive(Clone, Copy, Debug)]
+struct HitSpec {
+    leaf: usize,
+    host_bid: usize,
+    dst_bid: usize,
+    disk: bool,
+}
+
+/// One copy: the run's first hit and how many blocks it moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Run {
+    first: usize,
+    blocks: usize,
+}
+
+/// Groups a load's hits into runs that one device copy can move.
+///
+/// A hit joins the run before it while: both are host hits (a disk hit's host
+/// block is filled by the disk lane, and disk pins are consumed in hit order),
+/// the leaf is the same, `host_bid` and `dst_bid` each step by one, the host
+/// side stays inside one staging chunk (`host_room`), and the run stays under
+/// its leaf's cap (`run_caps`).
+///
+/// Only the host side bounds a run: the driver refuses a copy whose host span
+/// crosses two pinned chunks. The device side needs no bound: every byte a run
+/// writes belongs to one of its allocated blocks, and the driver copies across
+/// the separate mappings of a VMM arena.
+fn coalesce_runs(
+    hits: &[HitSpec],
+    coalescable: &[bool],
+    run_caps: &[usize],
+    host_room: impl Fn(usize, usize) -> usize,
+) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
+    for (i, hit) in hits.iter().enumerate() {
+        let joins = i > 0 && {
+            let prev = &hits[i - 1];
+            let run = runs.last().expect("the first hit makes a run");
+            !hit.disk
+                && !prev.disk
+                && coalescable[hit.leaf]
+                && prev.leaf == hit.leaf
+                && hit.host_bid == prev.host_bid + 1
+                && hit.dst_bid == prev.dst_bid + 1
+                && run.blocks < host_room(hit.leaf, hits[run.first].host_bid)
+                && run.blocks < run_caps[hit.leaf]
+        };
+        match runs.last_mut() {
+            Some(run) if joins => run.blocks += 1,
+            _ => runs.push(Run {
+                first: i,
+                blocks: 1,
+            }),
+        }
+    }
+    runs
+}
 
 /// Result of a `load`/`offload`: the device (G0) blocks the manager pins until
 /// completion, and the completion the scheduler polls.
@@ -315,6 +374,14 @@ fn touch_host(pool: &mut JengaBlockPool<BlockHash>, leaf_idx: usize, block_hash:
     }
 }
 
+/// Refreshes `leaf_idx`'s host-tier recency for `ordered`, each block in turn
+/// becoming the most recently used.
+fn touch_host_run(pool: &mut JengaBlockPool<BlockHash>, leaf_idx: usize, ordered: &[BlockHash]) {
+    for &block_hash in ordered {
+        touch_host(pool, leaf_idx, block_hash);
+    }
+}
+
 /// Refreshes `leaf_idx`'s recency for `ordered` in both tiers, each block in
 /// turn becoming the most recently used.
 fn touch_run(
@@ -323,13 +390,78 @@ fn touch_run(
     leaf_idx: usize,
     ordered: &[BlockHash],
 ) {
-    for &block_hash in ordered {
-        touch_host(pool, leaf_idx, block_hash);
-    }
+    touch_host_run(pool, leaf_idx, ordered);
     disk.touch(ordered.iter().map(|&block_hash| LeafHash {
         leaf_idx,
         block_hash,
     }));
+}
+
+/// Disk-tier touches waiting for the disk-write lane, in the order they were
+/// made. `None` when no touch job is queued.
+type PendingDiskTouch = Arc<Mutex<Option<Vec<LeafHash>>>>;
+
+/// Refreshes recency for every entry of `plan` (see
+/// [`TieredConnector::touch_plan`]): the host tier before it returns, the disk
+/// tier on `disk_lane`.
+///
+/// The disk index is shared with the disk-write lane, which evicts under its
+/// lock, and a whole-sequence touch of a large index takes milliseconds, so
+/// the caller does not wait for it. On the lane it still lands before any
+/// write-through submitted after it, so no eviction the caller asks for later
+/// sees the old recency. At most one touch job is queued: a touch made while
+/// one waits joins it, so touches cannot pile up ahead of later writes. A
+/// joined touch is applied at the queue position of the touch it joined, so
+/// it can land before a write-through submitted between the two. Once the
+/// lane has shut down, the disk tier is not touched.
+fn touch_tiers(
+    pool: &mut JengaBlockPool<BlockHash>,
+    disk: &Arc<DiskTier>,
+    disk_lane: &TransferLane,
+    pending: &PendingDiskTouch,
+    plan: Vec<(usize, Vec<BlockHash>)>,
+) {
+    for (leaf_idx, ordered) in &plan {
+        touch_host_run(pool, *leaf_idx, ordered);
+    }
+    if !disk.enabled {
+        return;
+    }
+    let leaf_hashes = plan.into_iter().flat_map(|(leaf_idx, ordered)| {
+        ordered.into_iter().map(move |block_hash| LeafHash {
+            leaf_idx,
+            block_hash,
+        })
+    });
+    let mut queued = pending.lock().unwrap();
+    if let Some(waiting) = queued.as_mut() {
+        waiting.extend(leaf_hashes);
+        return;
+    }
+    *queued = Some(leaf_hashes.collect());
+    drop(queued);
+    let disk = Arc::clone(disk);
+    let job_pending = Arc::clone(pending);
+    let submitted = disk_lane.submit(
+        Box::new(move || -> Box<dyn Pollable> {
+            let leaf_hashes = job_pending.lock().unwrap().take().unwrap_or_default();
+            // A panic here would stop the lane thread, and every later
+            // write-through and `wait_until_idle` with it. The reachable panic
+            // is a disk index lock poisoned by another thread, which the
+            // scheduler thread then hits on its own next disk lookup.
+            let touched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                disk.touch(leaf_hashes);
+            }));
+            if touched.is_err() {
+                tracing::warn!("kv disk tier touch panicked; recency not refreshed");
+            }
+            Box::new(AlreadyComplete)
+        }),
+        Box::new(|| {}),
+    );
+    if !submitted {
+        pending.lock().unwrap().take();
+    }
 }
 
 /// The tiered KV connector: host tier plus an optional disk last level.
@@ -346,6 +478,7 @@ pub struct TieredConnector {
     offload_lane: Arc<TransferLane>,
     disk_read_lane: Arc<TransferLane>,
     disk_write_lane: Arc<TransferLane>,
+    pending_disk_touch: PendingDiskTouch,
 
     // Host block events the lanes hand back, applied by `reclaim` on the
     // scheduler thread -- so the pool itself stays lock-free.
@@ -414,6 +547,7 @@ impl TieredConnector {
             offload_lane: Arc::new(TransferLane::new("kv-offload")),
             disk_read_lane: Arc::new(TransferLane::new("kv-disk-read")),
             disk_write_lane: Arc::new(TransferLane::new("kv-disk-write")),
+            pending_disk_touch: Arc::new(Mutex::new(None)),
             host_block_events: Arc::new(Mutex::new(Vec::new())),
             metrics: Arc::new(Metrics::default()),
         })
@@ -476,10 +610,21 @@ impl TieredConnector {
     /// `hashes` is the whole sequence, in order. A host block goes to the
     /// most-recently-used end of its free queue; one a transfer still pins goes
     /// there when the pin drops. Hashes neither tier holds are skipped.
+    ///
+    /// The host tier is refreshed before this returns. The disk tier is
+    /// refreshed on the disk-write lane, ahead of any later write-through, so
+    /// until the lane reaches it an eviction queued earlier can still take a
+    /// block this touch would have kept. A touch made while an earlier one
+    /// still waits joins it and is applied at that touch's queue position.
     pub fn touch(&mut self, hashes: &[BlockHash]) {
-        for (leaf_idx, ordered) in self.touch_plan(hashes) {
-            self.touch_leaf(leaf_idx, &ordered);
-        }
+        let plan = self.touch_plan(hashes);
+        touch_tiers(
+            &mut self.pool,
+            &self.disk,
+            &self.disk_write_lane,
+            &self.pending_disk_touch,
+            plan,
+        );
     }
 
     /// [`Self::touch`] as data: each leaf and the hashes it refreshes, in the
@@ -611,7 +756,36 @@ impl TieredConnector {
         let counter = Counter::new(hits.len());
         let gate = Arc::new(self.engine.snapshot_compute(replica_idx));
 
-        for hit in &hits {
+        // A leaf's consecutive blocks are one copy when the host row is
+        // unpadded (`CopyEngine::run_coalesces`), so group the hits into runs
+        // per leaf and submit one lane item a run. A run holding a disk hit
+        // stays per block: its host block is filled by the disk lane, and the
+        // disk pins are consumed one per hit in hit order.
+        let specs = hits
+            .iter()
+            .map(|hit| HitSpec {
+                leaf: hit.hash.leaf_idx,
+                host_bid: hit.host_bid,
+                dst_bid: hit.device_bid,
+                disk: hit.is_disk,
+            })
+            .collect::<Vec<_>>();
+        let coalescable = (0..self.bytes_per_leaf.len())
+            .map(|leaf| {
+                self.engine
+                    .run_coalesces(replica_idx, leaf, self.bytes_per_leaf[leaf])
+            })
+            .collect::<Vec<_>>();
+        let run_caps = (0..self.bytes_per_leaf.len())
+            .map(|leaf| self.engine.run_blocks_capped(replica_idx, leaf))
+            .collect::<Vec<_>>();
+        let host_room =
+            |leaf: usize, host_bid: usize| self.engine.run_blocks_that_fit(leaf, host_bid);
+        let runs = coalesce_runs(&specs, &coalescable, &run_caps, host_room);
+
+        for run in runs {
+            let (first, count) = (run.first, run.blocks);
+            let hit = &hits[first];
             let engine = Arc::clone(&self.engine);
             let gate = Arc::clone(&gate);
             let counter = counter.clone();
@@ -626,38 +800,54 @@ impl TieredConnector {
             let (lane_idx, onload_lane) = self.pick_onload_lane();
 
             // The H2D work item (onload lane): copy host -> device, mark done,
-            // then release the host source. The H2D is that block's last reader,
+            // then release the host source. The H2D is that run's last reader,
             // so its pin (the `touch` on a host hit, the alloc on a disk
             // promotion) has to outlive the copy, not just its submission --
             // releasing earlier would let another transfer reallocate the block
-            // and overwrite it before this copy read it.
+            // and overwrite it before this copy read it. A run of `count` blocks
+            // is one copy (`h2d_batch_sync`), so it marks and releases `count`.
             let make_h2d = move || {
                 let engine = Arc::clone(&engine);
                 let gate = Arc::clone(&gate);
                 let counter = counter.clone();
                 let events = Arc::clone(&events);
+                let (run_dst, run_host) = (device_bid, host_bid);
                 (
                     Box::new(move || -> Box<dyn Pollable> {
                         let _r = trace::Range::new("kv-onload h2d", trace::color::ONLOAD);
-                        // Blocks this onload lane until the H2D lands (one
+                        // Blocks this onload lane until the copies land (one
                         // in-flight on this stream); already complete on
-                        // return. A failed copy aborts inside `h2d_sync`.
-                        engine.h2d_sync(
-                            replica_idx,
-                            leaf_idx,
-                            device_bid,
-                            host_bid,
-                            lane_idx,
-                            &gate,
-                        );
+                        // return. A failed copy aborts inside the copy call.
+                        if count == 1 {
+                            engine.h2d_sync(
+                                replica_idx,
+                                leaf_idx,
+                                run_dst,
+                                run_host,
+                                lane_idx,
+                                &gate,
+                            );
+                        } else {
+                            engine.h2d_batch_sync(
+                                replica_idx,
+                                leaf_idx,
+                                BlockRun {
+                                    host_bid: run_host,
+                                    dst_bid: run_dst,
+                                    count,
+                                },
+                                lane_idx,
+                                &gate,
+                            );
+                        }
                         Box::new(AlreadyComplete)
                     }) as Box<dyn FnOnce() -> Box<dyn Pollable> + Send>,
                     Box::new(move || {
-                        counter.mark_one();
-                        events
-                            .lock()
-                            .unwrap()
-                            .push(HostBlockEvent::Release(leaf_idx, host_bid));
+                        counter.mark(count);
+                        let mut ev = events.lock().unwrap();
+                        for i in 0..count {
+                            ev.push(HostBlockEvent::Release(leaf_idx, run_host + i));
+                        }
                     }) as Box<dyn FnOnce() + Send>,
                 )
             };
@@ -711,9 +901,16 @@ impl TieredConnector {
         hashes_per_leaf: &[Vec<BlockHash>],
         replica_idx: usize,
     ) -> crate::error::Result<TransferResult> {
+        /// An offload this slow logs where its time went (`slow kv offload`).
+        const SLOW_OFFLOAD: std::time::Duration = std::time::Duration::from_millis(5);
+        let started = std::time::Instant::now();
+        let blocks: usize = block_ids.iter().map(Vec::len).sum();
         self.reclaim();
+        let reclaimed = started.elapsed();
+        let planned_at = std::time::Instant::now();
         let (plan, already_held) =
             plan_offload(&mut self.pool, self.num_leaves, block_ids, hashes_per_leaf)?;
+        let planned = planned_at.elapsed();
 
         if plan.is_empty() {
             return Ok(TransferResult {
@@ -734,7 +931,10 @@ impl TieredConnector {
         for hit in &plan {
             g0_blocks_per_leaf[hit.hash.leaf_idx].push(hit.device_bid);
         }
+        let gate_at = std::time::Instant::now();
         let gate = Arc::new(self.engine.snapshot_compute(replica_idx));
+        let gated = gate_at.elapsed();
+        let submit_at = std::time::Instant::now();
 
         for hit in &plan {
             let engine = Arc::clone(&self.engine);
@@ -796,6 +996,24 @@ impl TieredConnector {
                         }),
                     );
                 }),
+            );
+        }
+
+        let submitted = submit_at.elapsed();
+        let total = started.elapsed();
+        if total >= SLOW_OFFLOAD {
+            let ms = |d: std::time::Duration| format!("{:.1}", d.as_secs_f64() * 1e3);
+            tracing::info!(
+                target: "engine::kv_poll",
+                total_ms = %ms(total),
+                reclaim_ms = %ms(reclaimed),
+                plan_ms = %ms(planned),
+                gate_ms = %ms(gated),
+                submit_ms = %ms(submitted),
+                blocks,
+                planned_blocks = plan.len(),
+                already_held,
+                "slow kv offload"
             );
         }
 
@@ -931,15 +1149,126 @@ impl TieredConnector {
 
 #[cfg(test)]
 mod tests {
+
+    use super::{HitSpec, Run, coalesce_runs};
+
+    /// `count` hits of one leaf, `host_bid` and `dst_bid` both stepping by one.
+    fn run_of(leaf: usize, host0: usize, dst0: usize, count: usize) -> Vec<HitSpec> {
+        (0..count)
+            .map(|i| HitSpec {
+                leaf,
+                host_bid: host0 + i,
+                dst_bid: dst0 + i,
+                disk: false,
+            })
+            .collect()
+    }
+
+    /// The device side never ends a run: a run that starts five blocks into a
+    /// seven-block device huge page carries on into the next one.
+    #[test]
+    fn a_run_crosses_device_huge_pages() {
+        let hits = run_of(0, 100, 5, 9);
+        assert_eq!(
+            coalesce_runs(&hits, &[true], &[usize::MAX], |_, _| usize::MAX),
+            vec![Run {
+                first: 0,
+                blocks: 9
+            }]
+        );
+    }
+
+    #[test]
+    fn a_run_splits_at_a_host_chunk_boundary() {
+        let hits = run_of(0, 10, 0, 6);
+        // Four blocks fit the chunk the run starts in.
+        let runs = coalesce_runs(&hits, &[true], &[usize::MAX], |_, _| 4);
+        assert_eq!(
+            runs,
+            vec![
+                Run {
+                    first: 0,
+                    blocks: 4
+                },
+                Run {
+                    first: 4,
+                    blocks: 2
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_run_does_not_cross_a_leaf_or_a_disk_hit() {
+        let mut hits = run_of(0, 0, 0, 2);
+        hits.extend(run_of(1, 100, 100, 2));
+        assert_eq!(
+            coalesce_runs(&hits, &[true, true], &[usize::MAX, usize::MAX], |_, _| {
+                usize::MAX
+            }),
+            vec![
+                Run {
+                    first: 0,
+                    blocks: 2
+                },
+                Run {
+                    first: 2,
+                    blocks: 2
+                },
+            ]
+        );
+
+        let mut with_disk = run_of(0, 0, 0, 3);
+        with_disk[1].disk = true;
+        assert_eq!(
+            coalesce_runs(&with_disk, &[true], &[usize::MAX], |_, _| usize::MAX),
+            vec![
+                Run {
+                    first: 0,
+                    blocks: 1
+                },
+                Run {
+                    first: 1,
+                    blocks: 1
+                },
+                Run {
+                    first: 2,
+                    blocks: 1
+                },
+            ],
+            "a disk hit is filled by the disk lane and keeps its own item"
+        );
+    }
+
+    #[test]
+    fn a_run_stops_at_its_leaf_cap() {
+        let mut hits = run_of(0, 0, 0, 9);
+        hits.extend(run_of(1, 100, 100, 3));
+        let runs = coalesce_runs(&hits, &[true, true], &[4, 2], |_, _| usize::MAX);
+        assert_eq!(
+            runs.iter().map(|r| r.blocks).collect::<Vec<_>>(),
+            vec![4, 4, 1, 2, 1]
+        );
+    }
+
+    #[test]
+    fn a_padded_leaf_keeps_one_block_a_copy() {
+        let hits = run_of(0, 0, 0, 3);
+        let runs = coalesce_runs(&hits, &[false], &[usize::MAX], |_, _| usize::MAX);
+        assert_eq!(
+            runs.iter().map(|r| r.blocks).collect::<Vec<_>>(),
+            vec![1, 1, 1]
+        );
+    }
     use std::{
         collections::HashSet,
         sync::atomic::{AtomicUsize, Ordering},
     };
 
     use super::{
-        BlockHash, DiskTier, Hit, JengaBlockPool, LeafHash, LeafRecency, PoolOptions,
-        next_onload_lane, plan_load, plan_offload, reserve_disk_promotions, touch_host,
-        touch_order, touch_run,
+        AlreadyComplete, Arc, BlockHash, DiskTier, Hit, JengaBlockPool, LeafHash, LeafRecency,
+        Mutex, PendingDiskTouch, Pollable, PoolOptions, TransferLane, next_onload_lane, plan_load,
+        plan_offload, reserve_disk_promotions, touch_host, touch_order, touch_run, touch_tiers,
     };
 
     fn hashes(count: u128) -> Vec<BlockHash> {
@@ -1049,6 +1378,231 @@ mod tests {
         let mut pool = holding(&run);
         touch_run(&mut pool, &DiskTier::disabled(), 0, &ordered[..3]);
         assert_eq!(eviction_order(pool, &run)[0], run[0]);
+    }
+
+    /// Leaf 0's `block_hash` on disk.
+    fn on_leaf_0(block_hash: BlockHash) -> LeafHash {
+        LeafHash {
+            leaf_idx: 0,
+            block_hash,
+        }
+    }
+
+    /// Writes `block_hash` to `disk` and waits for it, evicting the coldest
+    /// block if the tier is full.
+    fn save(disk: &DiskTier, block_hash: BlockHash) {
+        let src = [0u8; 8];
+        disk.write_block_async(on_leaf_0(block_hash), src.as_ptr() as usize)
+            .expect("room for the block");
+        disk.wait_for_writes();
+    }
+
+    /// A fresh one-leaf disk tier of 8-byte blocks holding exactly `run`,
+    /// saved in order so its first block is the coldest, and its directory.
+    fn full_disk(tag: &str, run: &[BlockHash]) -> (Arc<DiskTier>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "kvtier-connector-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("a clock after the epoch")
+                .as_nanos()
+        ));
+        let disk = Arc::new(
+            DiskTier::new(&dir.to_string_lossy(), &[8], 8 * run.len(), 1, false)
+                .expect("a disk tier"),
+        );
+        for &block_hash in run {
+            save(&disk, block_hash);
+        }
+        (disk, dir)
+    }
+
+    fn no_pending_touch() -> PendingDiskTouch {
+        Arc::new(Mutex::new(None))
+    }
+
+    #[test]
+    fn touches_made_while_one_waits_join_it_and_land_in_order() {
+        let run = hashes(3);
+        let [coldest, middle, warmest] = [run[0], run[1], run[2]];
+        let (disk, dir) = full_disk("touch-coalesced", &run);
+        let lane = TransferLane::new("test-disk-touch");
+        let (release_lane, lane_blocked) = std::sync::mpsc::channel::<()>();
+        lane.submit(
+            Box::new(move || -> Box<dyn Pollable> {
+                lane_blocked.recv().expect("the test releases the lane");
+                Box::new(AlreadyComplete)
+            }),
+            Box::new(|| {}),
+        );
+        let mut pool = holding(&run);
+        let pending = no_pending_touch();
+
+        touch_tiers(&mut pool, &disk, &lane, &pending, vec![(0, vec![coldest])]);
+        touch_tiers(&mut pool, &disk, &lane, &pending, vec![(0, vec![middle])]);
+
+        assert_eq!(
+            *pending.lock().unwrap(),
+            Some(vec![on_leaf_0(coldest), on_leaf_0(middle)])
+        );
+        release_lane.send(()).expect("the lane is waiting");
+        lane.wait_until_idle();
+        assert_eq!(*pending.lock().unwrap(), None);
+        save(&disk, BlockHash(99, 99));
+        assert!(!disk.contains(&on_leaf_0(warmest)));
+        assert!(disk.contains(&on_leaf_0(coldest)));
+        assert!(disk.contains(&on_leaf_0(middle)));
+
+        lane.shutdown();
+        disk.shutdown();
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn a_touch_refreshes_the_host_tier_now_and_the_disk_tier_on_its_lane() {
+        let run = hashes(2);
+        let [coldest, warmest] = [run[0], run[1]];
+        let (disk, dir) = full_disk("touch-deferred", &run);
+        let lane = TransferLane::new("test-disk-touch");
+        let (release_lane, lane_blocked) = std::sync::mpsc::channel::<()>();
+        lane.submit(
+            Box::new(move || -> Box<dyn Pollable> {
+                lane_blocked.recv().expect("the test releases the lane");
+                Box::new(AlreadyComplete)
+            }),
+            Box::new(|| {}),
+        );
+        let mut pool = holding(&run);
+
+        touch_tiers(
+            &mut pool,
+            &disk,
+            &lane,
+            &no_pending_touch(),
+            vec![(0, vec![coldest])],
+        );
+
+        assert_eq!(eviction_order(pool, &run)[0], warmest);
+        save(&disk, BlockHash(99, 99));
+        assert!(!disk.contains(&on_leaf_0(coldest)));
+        assert!(disk.contains(&on_leaf_0(warmest)));
+
+        release_lane.send(()).expect("the lane is waiting");
+        lane.shutdown();
+        disk.shutdown();
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn a_disk_touch_lands_before_lane_work_submitted_after_it() {
+        let run = hashes(2);
+        let [coldest, warmest] = [run[0], run[1]];
+        let (disk, dir) = full_disk("touch-ordered", &run);
+        let lane = TransferLane::new("test-disk-touch");
+        let mut pool = holding(&run);
+
+        touch_tiers(
+            &mut pool,
+            &disk,
+            &lane,
+            &no_pending_touch(),
+            vec![(0, vec![coldest])],
+        );
+        let writer = Arc::clone(&disk);
+        lane.submit(
+            Box::new(move || -> Box<dyn Pollable> {
+                save(&writer, BlockHash(99, 99));
+                Box::new(AlreadyComplete)
+            }),
+            Box::new(|| {}),
+        );
+        lane.wait_until_idle();
+
+        assert!(disk.contains(&on_leaf_0(coldest)));
+        assert!(!disk.contains(&on_leaf_0(warmest)));
+
+        lane.shutdown();
+        disk.shutdown();
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn a_touch_with_the_disk_tier_disabled_queues_nothing() {
+        let run = hashes(2);
+        let lane = TransferLane::new("test-disk-touch");
+        let (release_lane, lane_blocked) = std::sync::mpsc::channel::<()>();
+        lane.submit(
+            Box::new(move || -> Box<dyn Pollable> {
+                lane_blocked.recv().expect("the test releases the lane");
+                Box::new(AlreadyComplete)
+            }),
+            Box::new(|| {}),
+        );
+        let mut pool = holding(&run);
+        let pending = no_pending_touch();
+
+        touch_tiers(
+            &mut pool,
+            &Arc::new(DiskTier::disabled()),
+            &lane,
+            &pending,
+            vec![(0, vec![run[0]])],
+        );
+
+        assert_eq!(*pending.lock().unwrap(), None);
+        assert_eq!(eviction_order(pool, &run)[0], run[1]);
+        release_lane.send(()).expect("the lane is waiting");
+        lane.shutdown();
+    }
+
+    #[test]
+    fn a_touch_after_the_lane_shuts_down_leaves_nothing_queued() {
+        let run = hashes(2);
+        let (disk, dir) = full_disk("touch-after-shutdown", &run);
+        let lane = TransferLane::new("test-disk-touch");
+        lane.shutdown();
+        let mut pool = holding(&run);
+        let pending = no_pending_touch();
+
+        touch_tiers(&mut pool, &disk, &lane, &pending, vec![(0, vec![run[0]])]);
+        touch_tiers(&mut pool, &disk, &lane, &pending, vec![(0, vec![run[1]])]);
+
+        assert_eq!(*pending.lock().unwrap(), None);
+        disk.shutdown();
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn a_panicking_disk_touch_leaves_the_lane_running() {
+        let run = hashes(1);
+        let (disk, dir) = full_disk("touch-panic", &run);
+        let poisoner = Arc::clone(&disk);
+        drop(std::thread::spawn(move || poisoner.poison_index_for_test()).join());
+        let lane = TransferLane::new("test-disk-touch");
+        let mut pool = holding(&run);
+
+        touch_tiers(
+            &mut pool,
+            &disk,
+            &lane,
+            &no_pending_touch(),
+            vec![(0, vec![run[0]])],
+        );
+        let (ran, ran_rx) = std::sync::mpsc::channel();
+        lane.submit(
+            Box::new(move || -> Box<dyn Pollable> {
+                ran.send(()).expect("the test waits");
+                Box::new(AlreadyComplete)
+            }),
+            Box::new(|| {}),
+        );
+
+        ran_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the lane still runs work after the touch panicked");
+        lane.shutdown();
+        drop(std::fs::remove_dir_all(&dir));
     }
 
     /// A disk promotion awaiting its host block.

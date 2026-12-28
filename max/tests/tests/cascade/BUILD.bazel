@@ -98,6 +98,9 @@ modular_py_test(
     deps = [
         "//max/python/max/experimental/cascade/interfaces",
         "//max/python/max/experimental/cascade/pipelines",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/modeling",
     ],
 )
 
@@ -113,8 +116,8 @@ modular_py_test(
     deps = [
         "//max/python/max/experimental/cascade/interfaces",
         "//max/python/max/experimental/cascade/pipelines",
-        "//max/python/max/pipelines/architectures/kimik2_5",
-        "//max/python/max/pipelines/architectures/laguna",
+        "//max/python/max/pipelines/architectures/kimik2_5_modulev3",
+        "//max/python/max/pipelines/architectures/laguna_modulev3",
         "//max/python/max/pipelines/architectures/minimax_m2",
     ],
 )
@@ -156,62 +159,11 @@ modular_py_test(
 )
 
 modular_py_test(
-    name = "test_http_framing",
-    size = "small",
-    srcs = ["test_http_framing.py"],
-    deps = [
-        "//max/python/max/experimental/cascade/http_runtime",
-        requirement("aiohttp"),
-        requirement("pytest-asyncio"),
-    ],
-)
-
-modular_py_test(
-    name = "test_runtimes",
-    # Spins up ~40 parametrized cases, each booting gRPC/HTTP worker
-    # subprocesses; ~48s in isolation blows the 60s "small" budget under
-    # parallel contention.
-    size = "medium",
-    srcs = ["test_runtimes.py"],
-    deps = [
-        "//max/python/max/experimental/cascade",
-        "//max/python/max/experimental/cascade/core",
-        "//max/python/max/experimental/cascade/grpc_runtime",
-        "//max/python/max/experimental/cascade/http_runtime",
-        "//max/python/max/experimental/cascade/pipelines",
-        "//max/python/max/serve:process_control",
-        requirement("pydantic"),
-        requirement("pytest-asyncio"),
-    ],
-)
-
-modular_py_test(
-    name = "test_context_config",
-    size = "small",
-    srcs = ["test_context_config.py"],
-    # Import-bound; see test_cascade_tool_calling above. This one also pulls
-    # both runtime backends (gRPC and HTTP), so its collection is the slowest
-    # of the three.
-    tags = ["skip-ci-macos"],
-    deps = [
-        "//max/python/max/experimental/cascade",
-        "//max/python/max/experimental/cascade/core",
-        "//max/python/max/experimental/cascade/deployment:context_config",
-        "//max/python/max/experimental/cascade/deployment:routing",
-        "//max/python/max/experimental/cascade/grpc_runtime",
-        "//max/python/max/experimental/cascade/http_runtime",
-        "//max/python/max/experimental/cascade/pipelines",
-        requirement("pytest-asyncio"),
-    ],
-)
-
-modular_py_test(
     name = "test_serve_main",
     size = "medium",
     srcs = ["test_serve_main.py"],
     deps = [
         "//max/python/max/experimental/cascade",
-        "//max/python/max/experimental/cascade/deployment:context_config",
         "//max/python/max/experimental/cascade/deployment:routing",
         "//max/python/max/experimental/cascade/interfaces",
         "//max/python/max/experimental/cascade/pipelines:all_pipelines",
@@ -241,7 +193,6 @@ modular_py_test(
     srcs = ["test_routing.py"],
     deps = [
         "//max/python/max/experimental/cascade",
-        "//max/python/max/experimental/cascade/core",
         "//max/python/max/experimental/cascade/deployment:routing",
         requirement("pytest-asyncio"),
     ],
@@ -274,6 +225,7 @@ modular_py_test(
         "//max/python/max/experimental/cascade/interfaces",
         "//max/python/max/experimental/cascade/workers",
         requirement("numpy"),
+        requirement("pydantic"),
         requirement("pytest-asyncio"),
         requirement("transformers"),
     ],
@@ -305,8 +257,9 @@ modular_py_test(
         "//max/python/max/experimental/cascade/serve",
         "//max/python/max/experimental/cascade/workers",
         "//max/python/max/pipelines/architectures",
-        "//max/python/max/pipelines/architectures/gemma4",
-        "//max/python/max/pipelines/architectures/laguna",
+        "//max/python/max/pipelines/architectures/gemma4_modulev3",
+        "//max/python/max/pipelines/architectures/inkling2",
+        "//max/python/max/pipelines/architectures/laguna_modulev3",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
@@ -358,18 +311,19 @@ modular_py_test(
     name = "test_max_model_worker_integration",
     size = "large",
     srcs = ["test_max_model_worker_integration.py"],
+    # register_all_models imports each architecture lazily; llama3 resolves
+    # SmolLM at runtime.
+    ignore_extra_deps = ALL_ARCHITECTURES,
     tags = [
         "no-sandbox",
         "requires-network",
     ],
-    deps = [
+    deps = ALL_ARCHITECTURES + [
         "//max/python/max/driver",
         "//max/python/max/experimental/cascade",
         "//max/python/max/experimental/cascade/core",
-        # all_pipelines brings every architecture (llama3 resolves SmolLM at
-        # runtime); pipelines provides the CommonTextGenPipeline class.
         "//max/python/max/experimental/cascade/pipelines",
-        "//max/python/max/experimental/cascade/pipelines:all_pipelines",
+        "//max/python/max/experimental/cascade/workers",
         "//max/python/max/pipelines/architectures",
         "//max/python/max/pipelines/lib",
         requirement("numpy"),

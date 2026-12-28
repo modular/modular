@@ -56,7 +56,7 @@ trait Copyable(Movable):
 
     @stable(since="1.0")
     def __init__(out self, *, copy: Self):
-        """Create a new instance of the value by copying an existing one.
+        """Creates a new instance of the value by copying an existing one.
 
         Args:
             copy: The value to copy.
@@ -110,12 +110,6 @@ Evaluates to `False` for non-`Copyable` types.
 Parameters:
     T: The type to check.
 """
-
-
-@doc_hidden
-@deprecated(use=is_trivially_copyable)
-comptime IsTriviallyCopyable[T: AnyType] = is_trivially_copyable[T]
-"""Alias for `is_trivially_copyable`."""
 
 
 @stable(since="1.0")

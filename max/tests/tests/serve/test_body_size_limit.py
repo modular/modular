@@ -25,7 +25,7 @@ from max.pipelines.lib import PIPELINE_REGISTRY, PipelineConfig
 from max.pipelines.modeling.types import PipelineTask
 from max.serve._body_size_limit import RequestBodySizeLimitMiddleware
 from max.serve.api_server import ServingTokenGeneratorSettings, fastapi_app
-from max.serve.config import APIType, Settings
+from max.serve.config import Settings
 from max.serve.pipelines.echo_gen import (
     EchoPipelineTokenizer,
     EchoTokenGenerator,
@@ -194,7 +194,6 @@ def test_server_app_returns_openai_error_envelope(
 ) -> None:
     """The real server app maps an oversized body to the OpenAI 413 envelope."""
     settings = Settings(
-        api_types=[APIType.KSERVE],
         use_heartbeat=False,
         max_request_bytes=_LIMIT,
     )
@@ -208,9 +207,7 @@ def test_server_app_returns_openai_error_envelope(
     # No lifespan needed: the limiter rejects before the route touches the
     # model worker, so requests are issued without entering the app context.
     client = TestClient(app)
-    response = client.post(
-        "/v2/models/echo/versions/1/infer", content=b"x" * (_LIMIT + 1)
-    )
+    response = client.post("/v1/chat/completions", content=b"x" * (_LIMIT + 1))
     assert response.status_code == 413
     error = response.json()["error"]
     assert error["code"] == "413"

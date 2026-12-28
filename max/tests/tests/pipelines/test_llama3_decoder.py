@@ -28,7 +28,7 @@ from max.pipelines.architectures.llama3.decoder import (
     Llama3DecoderConfig,
     Llama3TargetDecoder,
 )
-from max.pipelines.architectures.qwen2 import qwen2_arch
+from max.pipelines.architectures.olmo_modulev3 import olmo_modulev3_arch
 from max.pipelines.lib import GraphRole
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _builds_module,
@@ -139,5 +139,5 @@ def test_llama3_registers_the_decoder_that_builds_a_spec_target() -> None:
     assert graph_name(Llama3TargetDecoder) == "llama3"
     # Speculative decoding builds Llama 3's target through the hook.
     assert _builds_module(llama_arch)
-    # Another architecture that registers the plain decoder gets no hook.
-    assert not _builds_module(qwen2_arch)
+    # Another architecture that registers a ModuleV3 decoder gets no hook.
+    assert not _builds_module(olmo_modulev3_arch)

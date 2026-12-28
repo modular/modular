@@ -10,7 +10,7 @@ mo.graph @max_pool_filter_rank(%arg0: !mo.tensor<[20, 10, 10, 32], f32>) -> !mo.
   %fs = mo.constant <#M.dense_array<2, 2> : tensor<2xsi64>> : !mo.tensor<[2], si64>
   %st = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
   %pa = mo.constant <#M.dense_array<0, 0, 0, 0> : tensor<4xsi64>> : !mo.tensor<[4], si64>
-  // expected-error @below {{input and output ranks must be all dynamic, or all static and match}}
+  // expected-error @below {{input and output ranks must match}}
   %0 = mo.max_pool(%arg0) [filter_shape = %fs, strides = %st, dilations = %st, paddings = %pa] : (
     !mo.tensor<[20, 10, 10, 32], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[4], si64>) -> !mo.tensor<[5, 5, 3], f32>
   mo.output %0 : !mo.tensor<[5, 5, 3], f32>
@@ -22,7 +22,7 @@ mo.graph @max_pool_filter_rank(%arg0: !mo.tensor<[20, 10, 10, 32], f32>) -> !mo.
   %fs = mo.constant <#M.dense_array<2, 2> : tensor<2x1xsi64>> : !mo.tensor<[2, 1], si64>
   %st = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
   %pa = mo.constant <#M.dense_array<0, 0, 0, 0> : tensor<4xsi64>> : !mo.tensor<[4], si64>
-  // expected-error@+1 {{'mo.max_pool' op operand #1 must be rank 1 or unranked with signed 64 or signed 32 integer elements}}
+  // expected-error@+1 {{'mo.max_pool' op operand #1 must be rank 1 and signed 64 or signed 32 integer elements}}
   %0 = mo.max_pool(%arg0) [filter_shape = %fs, strides = %st, dilations = %st, paddings = %pa] : (
     !mo.tensor<[20, 10, 10, 32], f32>, !mo.tensor<[2, 1], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[4], si64>) -> !mo.tensor<[5, 5], f32>
   mo.output %0 : !mo.tensor<[5, 5], f32>

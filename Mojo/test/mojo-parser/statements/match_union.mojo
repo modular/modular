@@ -20,7 +20,7 @@
 def case_callee[p: Int](): pass
 
 
-__union Tok(ImplicitlyCopyable):
+union Tok(ImplicitlyCopyable):
     case eof()
     case word(String)
     case span(Int, Int)

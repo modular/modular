@@ -14,6 +14,7 @@
 #include "Mojo/TransformUtils/SplitPlanner.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/IntEqClasses.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
@@ -336,84 +337,59 @@ SplitPlan M::planSplitPerExported(ArrayRef<SplitSymbol> symbols,
 }
 
 SplitPlan M::planSplitPerFunction(ArrayRef<SplitSymbol> symbols) {
+  constexpr unsigned kNone = ~0u;
   unsigned numSymbols = symbols.size();
   std::vector<SmallVector<unsigned, 4>> users = collectUsers(symbols);
 
-  // `deps` collects what the slice of each symbol holds. A symbol that ties
-  // its users cannot be split, and neither can a symbol that reaches one.
-  // Such a symbol holds its users and what its dependencies hold. A function
-  // that can be split stays out of its users' slices, which declare it.
-  llvm::BitVector canBeSplit(numSymbols, true);
-  std::vector<llvm::BitVector> deps(numSymbols, llvm::BitVector(numSymbols));
+  // A copy of data that references a symbol with `tiesUsers` would declare that
+  // symbol, so such data ties its users too. A function never ties its
+  // callers, because they declare it.
+  llvm::IntEqClasses groups(numSymbols);
+  llvm::BitVector ties(numSymbols);
   SmallVector<unsigned> worklist;
   for (unsigned idx = 0; idx != numSymbols; ++idx) {
-    const SplitSymbol &symbol = symbols[idx];
-    if (symbol.tiesUsers)
-      canBeSplit.reset(idx);
-    if (symbol.isFunction && symbol.isDeclaration)
-      continue;
-    deps[idx].set(idx);
-    worklist.push_back(idx);
+    if (symbols[idx].tiesUsers) {
+      ties.set(idx);
+      worklist.push_back(idx);
+    }
   }
-
-  auto unite = [&](unsigned to, unsigned from) {
-    if (to == from || deps[to] == deps[from])
-      return false;
-    deps[to] |= deps[from];
-    return true;
-  };
   while (!worklist.empty()) {
     unsigned idx = worklist.pop_back_val();
-    bool mergeIntoUsers = !symbols[idx].isFunction || !canBeSplit.test(idx);
     for (unsigned user : users[idx]) {
-      if (user == idx)
-        continue;
-      bool changed = mergeIntoUsers && unite(user, idx);
-      if (!canBeSplit.test(idx) && canBeSplit.test(user)) {
-        canBeSplit.reset(user);
-        changed = true;
-        for (unsigned userOfUser : users[user])
-          deps[user].set(userOfUser);
-      }
-      if (changed)
+      groups.join(idx, user);
+      if (!symbols[user].isFunction && !ties.test(user)) {
+        ties.set(user);
         worklist.push_back(user);
+      }
     }
-
-    if (canBeSplit.test(idx))
-      continue;
-    // `unite` grows `deps[idx]`, and the walk visits the bits it adds.
-    for (unsigned dep : deps[idx].set_bits())
-      unite(idx, dep);
   }
-
+  groups.compress();
+  std::vector<SmallVector<unsigned>> members(groups.getNumClasses());
   for (unsigned idx = 0; idx != numSymbols; ++idx)
-    if (symbols[idx].tiesUsers)
-      for (unsigned user : users[idx])
-        deps[idx].set(user);
+    members[groups[idx]].push_back(idx);
 
-  // A function with no users but itself roots a slice even when it cannot be
-  // split, because no other slice would hold it.
-  auto hasOwnSlice = [&](unsigned idx) {
-    ArrayRef<unsigned> usersOf = users[idx];
-    bool hasOtherUsers =
-        !usersOf.empty() && !(usersOf.size() == 1 && usersOf.front() == idx);
-    return symbols[idx].isFunction && (canBeSplit.test(idx) || !hasOtherUsers);
-  };
-
+  // A function is held only by the slice of its group, because slices copy
+  // only data. So a held function anchor already has its slice.
   SplitPlan plan;
-  llvm::BitVector inSlice(numSymbols);
+  std::vector<unsigned> heldBy(numSymbols, kNone);
   for (unsigned root = 0; root != numSymbols; ++root) {
-    const SplitSymbol &symbol = symbols[root];
-    if (!symbol.isAnchor || inSlice.test(root) ||
-        (symbol.isFunction && !hasOwnSlice(root)))
+    if (!symbols[root].isAnchor || heldBy[root] != kNone)
       continue;
+    unsigned sliceIdx = static_cast<unsigned>(plan.slices.size());
     std::vector<unsigned> &slice = plan.slices.emplace_back();
-    for (unsigned dep : deps[root].set_bits()) {
-      if (dep != root && hasOwnSlice(dep))
+    worklist.assign(members[groups[root]].begin(), members[groups[root]].end());
+    while (!worklist.empty()) {
+      unsigned idx = worklist.pop_back_val();
+      if (heldBy[idx] == sliceIdx)
         continue;
-      slice.push_back(dep);
-      inSlice.set(dep);
+      heldBy[idx] = sliceIdx;
+      slice.push_back(idx);
+      for (unsigned dep : symbols[idx].dependencies) {
+        if (!symbols[dep].isFunction)
+          worklist.push_back(dep);
+      }
     }
+    llvm::sort(slice);
   }
 
   LLVM_DEBUG(llvm::dbgs() << "split " << numSymbols << " symbols into "

@@ -14,9 +14,6 @@
 
 import re
 
-from max.experimental.cascade.pipelines.common_textgen import (
-    CommonTextGenPipeline,
-)
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import TextContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture, TextTokenizer
@@ -76,10 +73,5 @@ llama_arch = SupportedArchitecture(
     },
     task=PipelineTask.TEXT_GENERATION,
     config=Llama3DecoderConfig,
-    cascade_pipeline_factory=CommonTextGenPipeline,
-    # An EAGLE checkpoint names the Llama architecture of its one decoder layer.
-    draft_architectures={
-        "eagle": {"LlamaForCausalLM": "LlamaForCausalLMEagle"}
-    },
     supports_spec_decode_mixed_batches=True,
 )

@@ -11,83 +11,10 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.builtin.rebind import downcast
 from std.collections import BitSet
 from max.gpu.host import ConstantMemoryMapping, Dim
-from max.gpu.host import _DumpPath
 from max.gpu.host import ExecutionConfig
-from max.gpu.host._dump import _KernelDumps
 from .gpu_execution_config import GPUExecutionConfiguration
-
-
-trait AsmDumpableExecutionConfig(ExecutionConfig):
-    """An `ExecutionConfig` that can dump the kernel's assembly."""
-
-    comptime asm_dump_path: _DumpPath = False
-    """Where to write the assembly when a launch compiles the kernel. The value
-    can be `True` for a console print. In the case of a path, all `%` are
-    replaced by the module name."""
-
-
-trait LlvmDumpableExecutionConfig(ExecutionConfig):
-    """An `ExecutionConfig` that can dump the kernel's optimized LLVM IR."""
-
-    comptime llvm_dump_path: _DumpPath = False
-    """Where to dump the LLVM IR, as for `asm_dump_path`."""
-
-
-trait VendorIRDumpableExecutionConfig(ExecutionConfig):
-    """An `ExecutionConfig` that can dump the kernel's vendor IR."""
-
-    comptime vendor_ir_dump_path: _DumpPath = False
-    """Where to dump the vendor IR, as for `asm_dump_path`."""
-
-
-trait PtxasInfoExecutionConfig(ExecutionConfig):
-    """An `ExecutionConfig` that can print `ptxas -v` resource usage for the
-    kernel, such as its register and shared memory counts.
-
-    Only NVIDIA GPUs have it, and it needs the CUDA toolkit.
-    """
-
-    comptime ptxas_info_verbose: Bool = False
-    """Whether to print the `ptxas -v` output when the kernel compiles."""
-
-
-def _ptxas_info_verbose[ConfigType: ExecutionConfig]() -> Bool:
-    comptime if conforms_to(ConfigType, PtxasInfoExecutionConfig):
-        return downcast[ConfigType, PtxasInfoExecutionConfig].ptxas_info_verbose
-    return False
-
-
-def _asm_dump_path[ConfigType: ExecutionConfig]() -> _DumpPath:
-    comptime if conforms_to(ConfigType, AsmDumpableExecutionConfig):
-        return downcast[ConfigType, AsmDumpableExecutionConfig].asm_dump_path
-    return False
-
-
-def _llvm_dump_path[ConfigType: ExecutionConfig]() -> _DumpPath:
-    comptime if conforms_to(ConfigType, LlvmDumpableExecutionConfig):
-        return downcast[ConfigType, LlvmDumpableExecutionConfig].llvm_dump_path
-    return False
-
-
-def _vendor_ir_dump_path[ConfigType: ExecutionConfig]() -> _DumpPath:
-    comptime if conforms_to(ConfigType, VendorIRDumpableExecutionConfig):
-        return downcast[
-            ConfigType, VendorIRDumpableExecutionConfig
-        ].vendor_ir_dump_path
-    return False
-
-
-def _config_dumps[ConfigType: ExecutionConfig]() -> _KernelDumps:
-    """Returns the dumps that the dump traits of `ConfigType` ask for."""
-    return _KernelDumps(
-        asm=_asm_dump_path[ConfigType](),
-        vendor_ir=_vendor_ir_dump_path[ConfigType](),
-        llvm=_llvm_dump_path[ConfigType](),
-        ptxas_info_verbose=_ptxas_info_verbose[ConfigType](),
-    )
 
 
 trait ConstantMemoryMappingExecutionConfig(ExecutionConfig):
@@ -350,25 +277,3 @@ trait ThreadMaskExecutionConfig(
         var thread_mask = BitSet[Int(Self.MAX_THREAD_COUNT)]()
         thread_mask.set_all()
         self.set_thread_mask(thread_mask^)
-
-
-trait OptionalMatrixUnitExecutionConfig(ExecutionConfig):
-    """An `ExecutionConfig` which has the ability to specify whether enable
-    matrix units (e.g. Intel AMX) before or during kernel launch.
-    """
-
-    def get_matrix_unit_usage(self) -> Bool:
-        """Gets the matrix unit usage configuration.
-
-        Returns:
-            Whether to use matrix units.
-        """
-        ...
-
-    def set_matrix_unit_usage(mut self, var usage: Bool):
-        """Sets the matrix unit usage configuration.
-
-        Args:
-            usage: Whether to use matrix units.
-        """
-        ...

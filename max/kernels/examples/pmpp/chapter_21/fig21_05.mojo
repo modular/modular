@@ -30,8 +30,8 @@ from dcs_utils import GridDim, init_atoms, verify_grid
 
 
 def cenergy_scatter_kernel(
-    energygrid: MutPointer[Float32, MutUntrackedOrigin],
-    atoms: ImmPointer[Float32, ImmUntrackedOrigin],
+    energygrid: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    atoms: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
     grid_x_dev: Int32,
     grid_y_dev: Int32,
     gridspacing: Float32,
@@ -61,25 +61,25 @@ def cenergy_scatter_kernel(
 
     # Bounds check for atom array
     if n < numatoms * 4:
-        var dz = z - atoms[n + 2]
+        var dz = z - atoms.unsafe_offset(n + 2)[]
         var dz2 = dz * dz
 
         # Calculate slice offset in energy grid
         var k = Int(z / gridspacing + 0.5)
         var grid_slice_offset = grid_x * grid_y * k
 
-        var charge = atoms[n + 3]
+        var charge = atoms.unsafe_offset(n + 3)[]
 
         for j in range(grid_y):
             var y = gridspacing * Float32(j)
-            var dy = y - atoms[n + 1]
+            var dy = y - atoms.unsafe_offset(n + 1)[]
             var dy2 = dy * dy
 
             var grid_row_offset = grid_slice_offset + grid_x * j
 
             for i in range(grid_x):
                 var x = gridspacing * Float32(i)
-                var dx = x - atoms[n]
+                var dx = x - atoms.unsafe_offset(n)[]
 
                 # Scatter add with atomic operation
                 var energy_contrib = charge / sqrt(dx * dx + dy2 + dz2)
@@ -102,22 +102,22 @@ def cenergy_cpu_reference(
     var k = Int(z / gridspacing + 0.5)
 
     for n in range(0, atomarrdim, 4):
-        var dz = z - atoms[n + 2]
+        var dz = z - atoms.unsafe_offset(n + 2)[]
         var dz2 = dz * dz
-        var charge = atoms[n + 3]
+        var charge = atoms.unsafe_offset(n + 3)[]
 
         for j in range(grid.y):
             var y = gridspacing * Float32(j)
-            var dy = y - atoms[n + 1]
+            var dy = y - atoms.unsafe_offset(n + 1)[]
             var dy2 = dy * dy
 
             for i in range(grid.x):
                 var x = gridspacing * Float32(i)
-                var dx = x - atoms[n]
+                var dx = x - atoms.unsafe_offset(n)[]
 
-                energygrid[
+                energygrid.unsafe_offset(
                     grid.x * grid.y * k + grid.x * j + i
-                ] += charge / sqrt(dx * dx + dy2 + dz2)
+                )[] += charge / sqrt(dx * dx + dy2 + dz2)
 
 
 def main() raises:

@@ -30,7 +30,12 @@ lit_tests(
     name = "gpu-integration-test",
     srcs = glob(["**/*.mlir"]),
     custom_substitutions = _COMMON_CUSTOM_SUBSTITUTIONS,
-    data = _COMMON_DATA,
+    # The NVIDIA tests here also run on AMD hosts. The toolchain provides the
+    # plugin only to NVIDIA builds.
+    data = _COMMON_DATA + ["//Mojo:mojo-compiler-nvptx-plugin"],
+    env = {
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //Mojo:mojo-compiler-nvptx-plugin)",
+    },
     gpu_constraints = ["//:has_gpu"] + select({
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],

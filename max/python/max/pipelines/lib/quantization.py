@@ -42,7 +42,10 @@ from max.nn.common_layers.quant_linear import (
     QuantizedQKVLinear,
 )
 from max.nn.common_layers.quant_moe import ExpertParallelMoE, QuantizedMoE
-from max.nn.common_layers.quant_ops import quantize_on_load
+from max.nn.common_layers.quant_ops import (
+    pin_shared_quantizer_amax,
+    quantize_on_load,
+)
 from max.nn.common_layers.quant_tensor import (
     FP8BlockTensor,
     MXFP4Quantizer,
@@ -237,6 +240,50 @@ def _can_swap_fused_module(
         return False
     _require_full_group(names, child_paths, hits)
     return True
+
+
+def fused_quantizer_groups(paths: Iterable[str]) -> list[list[str]]:
+    """Groups the quantizer paths that one fused matmul reads together.
+
+    The members of a :data:`_FUSED_GROUPS` group are siblings under one
+    parent, as the quant containers that concatenate them hold them. That
+    covers each routed expert's gate and up as well. A group is returned
+    only when ``paths`` holds every member, ordered as the group names them.
+
+    Args:
+        paths: Quantizer paths, with or without a trailing ``.weight``.
+
+    Returns:
+        One list of paths per fused group, as given in ``paths``.
+    """
+    member_names = list(dict.fromkeys(names for _, names in _FUSED_GROUPS))
+    by_parent: dict[str, dict[str, str]] = {}
+    for path in paths:
+        parent, _, name = path.removesuffix(".weight").rpartition(".")
+        by_parent.setdefault(parent, {})[name] = path
+    groups: list[list[str]] = []
+    for children in by_parent.values():
+        for names in member_names:
+            if all(name in children for name in names):
+                groups.append([children[name] for name in names])
+    return groups
+
+
+def pin_fused_global_amax(module: Module[..., Any]) -> None:
+    """Pins one global amax on each fused group of NVFP4 quantizers.
+
+    The forward pins it in :func:`~max.nn.common_layers.quant_ops.concat_nvfp4`.
+    Checkpoint export reads each quantizer without the forward, so it pins
+    here first. Then gate and up, and q, k and v, keep the equal
+    ``weight_scale_2`` that a loader fusing them needs.
+
+    Args:
+        module: A module that holds the quantizers. Pin before any of them
+            is quantized.
+    """
+    quantizers = tree.nodes(module, NVFP4TensorQuantizer)
+    for group in fused_quantizer_groups(quantizers):
+        pin_shared_quantizer_amax([quantizers[path] for path in group])
 
 
 _EXPERT_PROJECTIONS = ("gate_proj", "up_proj", "down_proj")
@@ -623,7 +670,9 @@ def insert_quantized_linears(
             count += 1
             continue
         weight = getattr(node, "weight", None)
-        if type(weight) is not Tensor or weight.rank != 2:
+        # A model built under declaring_parameters holds a Tensor subclass
+        # that declares the weight rather than a valued Tensor.
+        if not isinstance(weight, Tensor) or weight.rank != 2:
             continue
         if not any(pattern.search(path) for pattern in patterns):
             continue

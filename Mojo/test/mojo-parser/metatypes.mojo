@@ -75,11 +75,8 @@ def metatypes():
 
     # COM: Test inferring from a nonmaterializable type.
     comptime nm_alias = NMType()
-    # CHECK: [[DNMVAL:%.*]] = lit.var.decl "anonymous*"
-    # CHECK-NEXT: [[NMVAL:%.*]] = kgen.param.materialize: !NMType = <#alias_nm_alias>
-    # CHECK-NEXT: lit.ref.store [[NMVAL]], [[DNMVAL]]
-    # CHECK-NEXT: [[IMMUT:%.*]] = lit.ref.immut [[DNMVAL]]
-    # CHECK-NEXT: [[MVAL:%.*]] = lit.call {{.*}}@Thing::@"__init__{{.*}}([[IMMUT]])
+    # CHECK: [[NMVAL:%.*]] = kgen.param.materialize: !NMType = <#alias_nm_alias>
+    # CHECK-NEXT: [[MVAL:%.*]] = lit.call {{.*}}@Thing::@"__init__{{.*}}([[NMVAL]])
     # CHECK-NEXT: call {{.*}}@"anytype_arg[::AnyType & ::Copyable & ::Deinitable & ::ImplicitlyCopyable & ::Movable & ::RegisterPassable & ::TrivialRegisterPassable]($0)"<:{{.*}} !Thing>([[MVAL]])
     anytype_arg(nm_alias)
 

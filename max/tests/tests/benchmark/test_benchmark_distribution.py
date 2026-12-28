@@ -268,18 +268,20 @@ def test_nb_samples_near_expected_mean(rng: Stream) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_non_positive_shape_raises() -> None:
-    with pytest.raises(ValueError, match="Shape must be positive"):
-        GammaDistribution(shape=0.0, scale=1.0)
-    with pytest.raises(ValueError, match="Shape must be positive"):
-        GammaDistribution(shape=-1.0, scale=1.0)
-
-
-def test_non_positive_scale_raises() -> None:
-    with pytest.raises(ValueError, match="Scale must be positive"):
-        GammaDistribution(shape=1.0, scale=0.0)
-    with pytest.raises(ValueError, match="Scale must be positive"):
-        GammaDistribution(shape=1.0, scale=-1.0)
+@pytest.mark.parametrize(
+    ("shape", "scale", "message"),
+    [
+        pytest.param(0.0, 1.0, "Shape must be positive", id="zero-shape"),
+        pytest.param(-1.0, 1.0, "Shape must be positive", id="negative-shape"),
+        pytest.param(1.0, 0.0, "Scale must be positive", id="zero-scale"),
+        pytest.param(1.0, -1.0, "Scale must be positive", id="negative-scale"),
+    ],
+)
+def test_gamma_non_positive_parameter_raises(
+    shape: float, scale: float, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        GammaDistribution(shape=shape, scale=scale)
 
 
 def test_gamma_string() -> None:

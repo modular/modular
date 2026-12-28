@@ -34,12 +34,12 @@ struct _AsyncValueCpp:
 
 # Typed, nullable C pointer to the C++ `AsyncValue`. A null handle is the empty /
 # non-tracked reference, so `Optional[Pointer]` (nullable) is required rather than a bare
-# `Pointer`; the default `UntrackedOrigin` marks the pointee as living
+# `Pointer`; the default `UnsafeUntrackedOrigin` marks the pointee as living
 # outside the Mojo program, mirroring `_DeviceBufferPtr`.
 comptime _AsyncValuePtr[
     mut: Bool,
     //,
-    origin: Origin[mut=mut] = UntrackedOrigin[mut=mut],
+    origin: Origin[mut=mut] = UnsafeUntrackedOrigin[mut=mut],
 ] = Optional[Pointer[_AsyncValueCpp, origin]]
 
 

@@ -45,7 +45,12 @@ from extensibility.stable_addr_engine import (
     stable_tile_tensor,
 )
 from layout import Coord, TileTensor, row_major
-from max.gpu.host import DeviceBuffer, DeviceContext, StableAddr, get_gpu_target
+from max.gpu.host import (
+    DeviceBuffer,
+    DeviceContext,
+    StableAddr,
+    default_accelerator,
+)
 from max.gpu.primitives.grid_controls import PDLLevel
 from std.testing import assert_almost_equal, assert_true
 from std.utils import StaticTuple
@@ -68,8 +73,8 @@ comptime test_gpu_counts = (2, 4)
 def _slot_over(mut slot: DeviceBuffer[.uint64]) -> StableAddr:
     return StableAddr(
         slot.unsafe_ptr()
-        .unsafe_bitcast[Pointer[NoneType, MutUntrackedOrigin]]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_bitcast[Pointer[NoneType, MutUnsafeUntrackedOrigin]]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
 
 
@@ -138,11 +143,11 @@ def stable_allreduce_test[
     # Built over the slots before either slot holds a pointer; no data
     # address is involved until a kernel dereferences the tile.
     comptime InType = StableTileTensor[dtype, type_of(row_major(length))]
-    var in_tensors = Array[InType, ngpus](uninitialized=True)
-    for i in range(ngpus):
-        in_tensors[i] = stable_tile_tensor[dtype](
+    var in_tensors = Array[InType, ngpus](
+        fill_with=lambda i {ref slots, imm}: stable_tile_tensor[dtype](
             _slot_over(slots[i]), row_major(length)
         )
+    )
 
     comptime OutType = TileTensor[
         dtype, type_of(row_major(length)), MutAnyOrigin
@@ -245,7 +250,7 @@ def main() raises:
     )
     assert_true(enable_p2p(), "failed to enable P2P access between GPUs")
 
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
 
     comptime for gpu_idx in range(len(test_gpu_counts)):
         comptime ngpus = rebind[Int](test_gpu_counts[gpu_idx])

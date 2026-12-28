@@ -1,0 +1,41 @@
+##===----------------------------------------------------------------------===##
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions:
+# https://llvm.org/LICENSE.txt
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+##===----------------------------------------------------------------------===##
+
+# Filing without the web form (gh CLI, API, or an agent)? Copy the questions
+# from `value` below into the issue body and answer each one briefly.
+#
+# GitHub lists templates by filename; this name keeps the form second, after
+# the documentation one.
+
+name: Modular Cloud bug or feature request
+description: Report a bug or suggest a feature for Modular Cloud
+title: "[MCloud] "
+labels:
+  - mcloud
+  - "needs: triage"
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: >-
+        Answer each question briefly. If an AI tool helped, keep to what
+        you've checked yourself.
+      value: |
+        - Is this a bug or a feature request?
+
+        - What happened and what did you expect, or what would you like?
+
+        - For a bug, what steps reproduce it, and in which browser?
+    validations:
+      required: true

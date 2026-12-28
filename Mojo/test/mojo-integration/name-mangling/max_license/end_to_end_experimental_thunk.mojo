@@ -58,7 +58,7 @@ from std.utils.static_tuple import StaticTuple
 def mangled_name_kernel[x: Int](data: Pointer[Float32, MutAnyOrigin], n: Int32):
     var idx = global_idx.x
     if idx < Int(n):
-        data[unsafe_offset=idx] = data[unsafe_offset=idx] + Float32(x)
+        data.unsafe_offset(idx)[] = data.unsafe_offset(idx)[] + Float32(x)
 
 
 # Parametric @__name and parametric @__llvm_metadata: the
@@ -73,7 +73,7 @@ def parametric_mangled_kernel[
 ](data: Pointer[Float32, MutAnyOrigin], n: Int32):
     var idx = global_idx.x
     if idx < Int(n):
-        data[unsafe_offset=idx] = data[unsafe_offset=idx] + 1.0
+        data.unsafe_offset(idx)[] = data.unsafe_offset(idx)[] + 1.0
 
 
 def main() raises:

@@ -11,10 +11,10 @@ import %workspace%/build/wrapper.bazelrc
 
 build --remote_instance_name=modular-public
 
-# The Mach engine crates are not yet exported, so the open-source
-# `max serve --cascade` keeps the Python engine. Flip this default when
-# the export carries them.
-build --//max/python/max/experimental/cascade:with_mach=false
+# Hardware plugins, each enabled by its own --config.
+import %workspace%/plugins/dragonfly/bazel/dragonfly.bazelrc
+import %workspace%/plugins/example/bazel/example.bazelrc
+import %workspace%/plugins/opencl/bazel/opencl.bazelrc
 
 build:ci --mojoprecompilecopt=-Werror
 # Match internal CI, which tests optimized builds.
@@ -25,18 +25,6 @@ build:public-cache --bes_results_url=https://modular-public.buildbuddy.io/invoca
 build:public-cache --build_metadata=VISIBILITY=PUBLIC
 build:public-cache --remote_downloader=grpcs://modular-public.buildbuddy.io
 build:public-cache --remote_cache=grpcs://modular-public.buildbuddy.io
-
-# Read-only access to the same cache, for anyone without a key of their own.
-# The key is already published in .github/workflows/build_and_test.yml, so it
-# discloses nothing to put it here. It sits on its own config rather than on
-# `public-cache` because --remote_header accumulates: a trusted CI run passes
-# its own read-write key, and must not end up sending two.
-build:public-cache-readonly --config=public-cache
-build:public-cache-readonly --remote_header=x-buildbuddy-api-key=gJPttl2LQEONgD2aKziQ
-# BES needs its own header: --remote_header does not reach the build event
-# stream, so without this the upload authenticates anonymously and fails.
-build:public-cache-readonly --bes_header=x-buildbuddy-api-key=gJPttl2LQEONgD2aKziQ
-build:public-cache-readonly --remote_upload_local_results=false
 
 # Check for a local gitignored bazel config.
 # NOTE: Import this last so that local configs can override.

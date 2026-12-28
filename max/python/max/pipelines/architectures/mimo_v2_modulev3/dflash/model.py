@@ -81,7 +81,7 @@ class DFlashMiMoV2ModuleV3DraftArchConfig(DFlashMiMoV2DraftArchConfigBase):
         """
         draft_model = context.pipeline_config.draft_model
         assert draft_model is not None
-        state, _, _ = load_drafter(
+        state, _ = load_drafter(
             draft_model.huggingface_weight_repo, config.module
         )
         return dict(state)

@@ -1,0 +1,49 @@
+[package]
+name = "tokenizer-core"
+version.workspace = true
+edition.workspace = true
+description = "Fast-path byte-pair encoding tokenizer for every family Mammoth serves."
+repository = "https://github.com/modular/modular"
+license-file = "../../../Licenses/MAX_LICENSE"
+keywords = ["tokenizer", "algorithm", "encoding", "bpe"]
+categories = ["algorithms", "data-structures", "encoding", "science"]
+
+[[bench]]
+name = "optimization_audit"
+harness = false
+
+
+[dependencies]
+# `artifact`: the checkpoint readers `tables::compile` runs at export and on a
+# cache miss.
+bpe = { version = "0.1.0", path = "../bpe", features = ["artifact"] }
+aneubeck-daachorse = { workspace = true }
+either = { workspace = true }
+fnv = { workspace = true }
+memchr = { workspace = true }
+regex-automata = { workspace = true }
+regex-syntax = { workspace = true }
+rayon = { workspace = true }
+# preserve_order: keep JSON object keys in insertion order (IndexMap) to match
+# Python json.dumps / dict ordering, so `tojson` in chat templates (tool defs)
+# tokenizes identically to the HF transformers reference.
+# float_roundtrip: parse a float to the nearest f64, as Python does. Without it
+# about one shortest-repr double in eight lands an ULP off, so a tool argument
+# like 12.088995980580641 renders unlike HF and unlike an `arbitrary_precision`
+# build, which parses the literal exactly. Every tokenizer crate enables both.
+serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order"] }
+# A built-in chat template is recognised by its SHA-256, and a descriptor's
+# template has its SHA-256 computed when the family registers.
+sha2 = { workspace = true }
+unicode-normalization-alignments = { workspace = true }
+xxhash-rust = { workspace = true }
+
+[dev-dependencies]
+bpe = { version = "0.1.0", path = "../bpe", features = ["rand"] }
+criterion = { version = "0.5", features = ["html_reports"] }
+# Only the tests read a raw checkpoint: a served model's tables come from its
+# artifact or the compile cache, compiled already.
+flate2 = { workspace = true }
+# Only for the `piece_hash` bench arm that justifies the crate's own hash.
+foldhash = { workspace = true }
+tokenizer-testdata = { path = "../tokenizer-testdata" }

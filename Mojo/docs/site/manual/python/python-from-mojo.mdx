@@ -1,148 +1,310 @@
 ---
 title: Calling Python from Mojo
-sidebar_position: 2
-description: How to import and use Python modules in Mojo code.
-show_languages: true
+description: >
+  Import Python modules, work with Python objects, and share NumPy memory
+  from a Mojo program.
 ---
 
-The Python ecosystem is full of useful libraries, so you shouldn't have to
-rewrite them in Mojo. Instead, you can simply import Python packages and call
-Python APIs from Mojo. The Python code runs in a standard Python interpreter
-(CPython), so your existing Python code doesn't need to change.
+{/* Compiler verified: 2026-12-11, Mojo 1.3.0.dev2026121017 (07012fe3) with
+     Python 3.12, NumPy 2.5, and Matplotlib 3.11 on macOS arm64.
+     Last updated: 2026-12-11 (copy, search path, and add_to_path fixes).
+     Code: code/manual/python/python-from-mojo/ (tests.mojo,
+     test_python_from_mojo.sh).
 
-## Specify your Python version
+     VERIFIED: std/python/python.mojo, std/python/python_object.mojo,
+     std/python/numpy.mojo, std/python/conversions.mojo,
+     std/python/_cpython.mojo (sys.path setup, MOJO_PYTHON_LIBRARY),
+     Mojo/lib/CompilerRT/Python.cpp (MOJO_PYTHON and PATH discovery).
 
-Mojo doesn't include a CPython interpreter—it uses the CPython interpreter
-provided by your environment's default Python version. So be sure you know
-which Python version you're using in each environment where your Mojo code will
-run.
+     UNVERIFIED (not yet probed; check before relying on these):
+     - Interpreter discovery on Linux. The PATH order and `MOJO_PYTHON` come
+       from Python.cpp, and the out-of-environment crash was seen on macOS
+       only.
+     - Threads and the GIL: not covered on this page. */}
 
-To ensure you get consistent results, we recommend you
-[use Pixi](https://pixi.prefix.dev/latest/installation/) to manage your package
-dependency and virtual environment. In a Pixi project, you can specify the
-Python version like this:
+Mojo lets you use existing Python libraries without rewriting them.
+You can import Python packages and call Python APIs directly from Mojo.
+The Python code runs in a standard Python interpreter (CPython), so your
+existing Python code doesn't need to change.
 
-```sh
-pixi add "python==3.11"
-```
+Mojo also works directly with data in Python's memory. With NumPy, Mojo
+reads and modifies arrays in place, without copying data back and forth
+across the language boundary.
 
-Now, even if your operating system's default Python version is something else,
-your Pixi project (and the Mojo code inside) always uses Python 3.11.
+:::note
 
-```sh
-pixi run python --version
-```
-
-```output
-Python 3.11.0
-```
-
-## Import a Python module in Mojo
-
-To import a Python module in Mojo, just call
-[`Python.import_module()`](/docs/std/python/python/Python/#import_module)
-with the module name. The following shows an example of importing the standard
-Python [NumPy](https://numpy.org/) package:
-
-```mojo
-from std.python import Python
-
-def main() raises:
-    # This is equivalent to Python's `import numpy as np`
-    var np = Python.import_module("numpy")
-
-    # Now use numpy as if writing in Python
-    var array = np.array(Python.list(1, 2, 3))
-    print(array)  # [1 2 3]
-```
-
-Assuming that you have the NumPy package installed in your environment, this
-imports NumPy and you can use any of its features.
-
-If you want to use Python builtin APIs, you just need to import the `builtins`
-module the same way. For example:
-
-```mojo
-from std.python import Python
-
-def main() raises:
-    var np = Python.import_module("numpy")
-    var array = np.array(Python.list(1, 2, 3))
-
-    var builtins = Python.import_module("builtins")
-    print(builtins.type(array))  # <class 'numpy.ndarray'>
-```
-
-A few things to note:
-
-- The `import_module()` method returns a reference to the module in the form of
-  a [`PythonObject`](/docs/std/python/python_object/PythonObject/) wrapper. You
-  must store the reference in a variable and then use it as shown in the example
-  above to access functions, classes, and other objects defined by the module.
-  See [Mojo wrapper objects](/docs/manual/python/types/#mojo-wrapper-objects)
-  for more information about the `PythonObject` type.
-
-- Currently, you cannot import individual members (such as a single Python class
-  or function). You must import the whole Python module and then access members
-  through the module name.
-
-- Mojo doesn't yet support top-level code, so the `import_module()` call must
-  be inside another method. This means you may need to import a module multiple
-  times or pass around a reference to the module. This works the same way as
-  Python: importing the module multiple times won't run the initialization
-  logic more than once, so you don't pay any performance penalty.
-
-- `import_module()` may raise an exception. Raising exceptions is much
-more common in Python code than in the Mojo standard library, which
-[limits their use for performance
-reasons](/project/roadmap/#the-standard-library-has-limited-exceptions-use).
-
-- We recommend using a package manager such as pixi, uv, or conda to manage your
-  environment.
-
-:::caution
-
-[`mojo build`](/docs/cli/build/) doesn't include the Python packages used by
-your Mojo project. Instead, Mojo loads the Python interpreter and Python
-packages at runtime, so they must be provided in the environment where you run
-the Mojo program (such as inside the pixi environment where you built the
-executable).
+Mojo doesn't include a CPython interpreter. It uses the CPython interpreter
+provided by your environment's default Python version.
 
 :::
 
-### Import a local Python module
+## Run Matplotlib from Mojo
 
-If you have some local Python code you want to use in Mojo, just add
-the directory to the Python path and then import the module.
+Python libraries provide capabilities you don't need to reimplement.
+Install a library, import it, and use it. The following example
+computes two cycles of a sine wave in Mojo and plots them with Matplotlib.
+Make sure you've installed Matplotlib in your working environment along
+with Mojo, and then build and run the example:
 
-For example, suppose you have a Python file named `mypython.py`:
+```mojo title="sine.mojo"
+from std.math import pi, sin
+from std.python import Python
+from std.python.numpy import copy_to_numpy_array
 
-```python title="mypython.py"
-import numpy as np
+def main() raises:
+    # Mojo computes two cycles of a sine wave.
+    comptime count = 200
+    var samples = List[Float64](capacity=count)
+    for i in range(count):
+        samples.append(sin(4 * pi * Float64(i) / Float64(count - 1)))
 
-def gen_random_values(size, base):
-    # generate a size x size array of random numbers between base and base+1
-    random_array = np.random.rand(size, size)
-    return random_array + base
+    # Python plots it.
+    var plt = Python.import_module("matplotlib.pyplot")
+    var y = copy_to_numpy_array(samples)
+    plt.plot(y)
+    plt.title("Two cycles of a sine wave")
+    plt.savefig("sine.png")
+    print("Saved sine.png")
 ```
 
-Here's how you can import it and use it in a Mojo file:
+{/* markdownlint-disable MD013 MD033 */}
 
-```mojo title="main.mojo"
+<figure>
+  <img src={require('../images/python/sine.png').default}
+       className="light" alt="A sine wave plot from 0 to 4π." />
+  <img src={require('../images/python/sine.png').default}
+       className="dark" alt="A sine wave plot from 0 to 4π." />
+</figure>
+
+{/* markdownlint-enable MD013 MD033 */}
+
+Mojo computes the samples in a `List` and `copy_to_numpy_array()`
+copies them into a NumPy array (`ndarray`). The array stores its values
+in a contiguous block of memory, along with metadata describing the
+data, such as its dtype (`float64`).
+
+Copying data into a new NumPy array has a cost, especially for large
+arrays. Here, with only 200 samples, the overhead is negligible.
+
+Matplotlib plots the samples and saves the result to `sine.png`,
+without opening a window or requiring a display.
+
+The `std.python.numpy` module provides two key functions for moving
+data across the boundary:
+
+- `copy_to_numpy_array()` copies Mojo data into a new NumPy array,
+  as shown above.
+- `from_numpy_array()` gives Mojo a view of an existing NumPy array's
+  memory, without copying the data.
+
+## What belongs to Mojo and Python
+
+When you call Python from Mojo code:
+
+- **The Mojo side** contains your Mojo code and the `std.python` package.
+- **The Python side** contains the CPython interpreter and the packages
+  you import, such as NumPy and Matplotlib. These come from your Python
+  environment.
+
+Some cautions:
+
+- The Mojo compiler doesn't check your Python code. A misspelled attribute
+  compiles successfully and fails at runtime.
+
+- Building your program with `mojo build` doesn't bundle Python or its
+  packages into the executable.
+
+## Import Python modules
+
+Use `Python.import_module()` to import a Python module by name. It returns
+a `PythonObject` through which you access the module's functions,
+attributes, and other members.
+
+A few rules to keep in mind:
+
+- Import modules inside functions and keep the returned `PythonObject`
+  wherever you need access to that module.
+- Python caches imported modules. Importing a second time returns
+  the same module object without rerunning its initialization code.
+- Python's built-in functions live in the `builtins` module. Access them
+  through `Python.import_module("builtins")`.
+
+### Import a local Python module
+
+You can run your program from source with `mojo run`, or build an
+executable with `mojo build` and run that. Mojo adds the directory from the
+program's invocation path to the front of Python's module search path:
+
+- With `mojo run`, this is the directory containing the source file.
+- With a built executable invoked as `./bin/display`, this is `./bin`.
+  Put the Python file in that directory.
+
+If you invoke a built executable by a bare name found through `PATH`, Mojo
+adds the current working directory instead. Set `PYTHONPATH` to the directory
+containing your Python modules in that case.
+
+Python:
+
+```python title="ratios.py"
+from fractions import Fraction
+
+def aspect_ratio(width, height):
+    return str(Fraction(width, height))
+```
+
+Mojo:
+
+```mojo title="display.mojo"
 from std.python import Python
 
 def main() raises:
-    Python.add_to_path("path/to/module")
-    var mypython = Python.import_module("mypython")
-
-    var values = mypython.gen_random_values(2, 3)
-    print(values)
+    var ratios = Python.import_module("ratios")
+    print(ratios.aspect_ratio(1920, 1080))  # 16/9
 ```
 
-Both absolute and relative paths work with
-[`add_to_path()`](/docs/std/python/python/Python/#add_to_path). For example,
-you can import from the local directory like this:
+For a module in another directory, add that directory first with
+`Python.add_to_path()`. It accepts absolute paths, and paths relative to
+the current working directory:
 
 ```mojo
-Python.add_to_path(".")
+Python.add_to_path("tools/python")
 ```
+
+## Run Python source
+
+`Python.evaluate()` runs Python source supplied as a string. By default,
+it evaluates a single expression and returns its value. With `file=True`,
+it runs the source as a module and returns the module object, giving you
+access to functions defined in that source.
+
+For example, use Python's `difflib` module to suggest a spelling correction:
+
+<!--
+# spellchecker:off
+-->
+
+```mojo
+from std.python import Python
+
+comptime py_spell = (
+    "import difflib\n"
+    "\n"
+    "def suggest(word, choices):\n"
+    "    matches = difflib.get_close_matches(word, choices, n=1)\n"
+    "    return matches[0] if matches else None\n"
+)
+
+def main() raises:
+    var spelling = Python.evaluate(py_spell, file=True, name="spelling")
+    print(
+        spelling.suggest(
+            "optimze", ["optimal", "optimize", "optimization", "optimum"]
+        )
+    )  # optimize
+```
+
+<!--
+# spellchecker:on
+-->
+
+## Work with Python objects
+
+A [`PythonObject`](/docs/std/python/python_object/PythonObject/) holds a
+reference to a Python object, such as a module, function, number, or list.
+Attribute access, operators, and function calls go through CPython and
+follow Python's behavior.
+
+Mojo `Bool`, integer, floating-point, and string values convert
+implicitly to `PythonObject`. To create Python collections, assign list,
+dictionary, or set literals to a binding of type `PythonObject`. Use
+`Python.tuple()` to create a Python tuple:
+
+```mojo
+from std.python import Python, PythonObject
+
+def main() raises:
+    var sizes: PythonObject = [256, 1024, 4096]
+    var options: PythonObject = {"axis": 0, "dtype": "float32"}
+    var shape = Python.tuple(2, 3)
+    print(sizes, options, shape)
+    # [256, 1024, 4096] {'axis': 0, 'dtype': 'float32'} (2, 3)
+```
+
+Both a default-constructed `PythonObject` and `Python.none()` represent
+Python's `None`.
+
+Copying a `PythonObject` creates another reference to the same Python
+object. Changes made through either reference are visible through both.
+
+To create a separate list, pass it to Python's `list()`, with
+`builtins.list(sizes)`. This creates a shallow copy, so its elements may
+still be shared. Don't call `sizes.copy()` for this. On a `PythonObject`,
+`copy()` is Mojo's method, and it returns another reference to the same
+list.
+
+## Share memory with NumPy
+
+`copy_to_numpy_array()` creates an independent NumPy array by copying
+Mojo data. In contrast, `from_numpy_array()` returns a Mojo `Span`
+that shares the NumPy array's memory. Changes made through the span
+appear in the original array:
+
+```mojo
+from std.python import Python
+from std.python.numpy import from_numpy_array
+
+def double(start: Int64) -> Int64:
+    return start * 2
+
+def main() raises:
+    var np = Python.import_module("numpy")
+    var values = np.arange(1, 11, dtype="int64")
+
+    var view = from_numpy_array[.int64](values)
+    for ref value in view:
+        value = double(value)
+
+    print(values)  # [ 2  4  6  8 10 12 14 16 18 20]
+```
+
+`from_numpy_array()` requires a one-dimensional, C-contiguous NumPy
+array with a fixed-width numeric type. The Mojo `DType` parameter must
+match the NumPy array's dtype. For example, use `.int64` for a NumPy
+array with dtype `int64`. A mutable borrow also requires a writable array;
+pass an immutable reference to obtain a read-only span.
+
+Keep the NumPy array alive while using the span. Resizing the array
+can invalidate the span by relocating or freeing its underlying memory.
+
+## Overhead
+
+Every operation on a `PythonObject` calls into the Python interpreter. That
+overhead adds up. Copying thousands of elements into a NumPy array with a
+single `copy_to_numpy_array()` call is much faster than setting each
+element individually from Mojo.
+
+Cross the boundary between the languages in bulk. Copy or share whole
+arrays, then do the work on each side. Run loops in Mojo and use array
+operations in NumPy.
+
+## Handle Python errors
+
+Python operations can raise exceptions. When they do, Mojo receives an
+`Error` containing the Python exception's message. You can handle it
+with `try` and `except`:
+
+```mojo
+from std.python import Python
+
+def main() raises:
+    var json = Python.import_module("json")
+    try:
+        _ = json.loads("{retries: 3}")
+    except e:
+        print("bad config:", e)
+        # bad config: Expecting property name enclosed in double quotes: ...
+```
+
+The `Error` preserves the exception's message, but not its Python type.
+Some messages provide little context. For example, a `KeyError` for a
+missing key may arrive as `'retries'`.

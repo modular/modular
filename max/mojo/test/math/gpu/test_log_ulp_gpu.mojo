@@ -95,8 +95,8 @@ def test_log_ulp_comparator() raises:
 
 
 def _apply[
-    dtype: DType, width: SIMDLength, //, name: StaticString
-](x: SIMD[dtype, width]) -> type_of(x) where dtype.is_floating_point():
+    dtype: DType, //, name: StaticString
+](x: SIMD[dtype, _]) -> type_of(x) where dtype.is_floating_point():
     comptime if name == "log_accurate":
         return _log_accurate(x)
     else:

@@ -42,7 +42,7 @@ from max.pipelines.weights.quant import (
     parse_quant_config,
     resolve_hf_quant_config,
 )
-from transformers import AutoConfig
+from transformers import AutoConfig, PreTrainedConfig
 
 # Define a base path for test data.
 # Note: Bazel runs tests from the workspace root, but puts datafiles
@@ -53,14 +53,14 @@ TEST_DATA_PATH = Path(__file__).parent / "testdata"
 
 
 @pytest.fixture
-def hf_config_instruct_fbgemm() -> AutoConfig:
+def hf_config_instruct_fbgemm() -> PreTrainedConfig:
     """Loads the Llama-3.1-405B-Instruct-FP8 HuggingFace config."""
     config_path = TEST_DATA_PATH / "llama_3_1_405b_instruct_fp8.json"
     return AutoConfig.from_pretrained(str(config_path), trust_remote_code=True)
 
 
 @pytest.fixture
-def hf_config_base_fbgemm() -> AutoConfig:
+def hf_config_base_fbgemm() -> PreTrainedConfig:
     """Loads the Llama-3.1-405B-FP8 (base) HuggingFace config."""
     config_path = TEST_DATA_PATH / "llama_3_1_405b_fp8.json"
     return AutoConfig.from_pretrained(str(config_path), trust_remote_code=True)
@@ -110,7 +110,7 @@ def state_dict_fbgemm_scales_only() -> dict[str, WeightData]:
 
 
 def test_parse_fbgemm_instruct_config(
-    hf_config_instruct_fbgemm: AutoConfig,
+    hf_config_instruct_fbgemm: PreTrainedConfig,
     state_dict_with_lm_head_and_fbgemm_scales: dict[str, WeightData],
 ) -> None:
     """Tests parsing Llama-3.1-405B-Instruct-FP8 (fbgemm).
@@ -146,7 +146,7 @@ def test_parse_fbgemm_instruct_config(
 
 
 def test_parse_fbgemm_base_config(
-    hf_config_base_fbgemm: AutoConfig,
+    hf_config_base_fbgemm: PreTrainedConfig,
     state_dict_with_lm_head_and_fbgemm_scales: dict[str, WeightData],
 ) -> None:
     """Tests parsing Llama-3.1-405B-FP8 (base, fbgemm).
@@ -175,7 +175,7 @@ def test_parse_fbgemm_base_config(
 # --- Error Cases --- #
 
 
-def test_error_wrong_dtype(hf_config_instruct_fbgemm: AutoConfig) -> None:
+def test_error_wrong_dtype(hf_config_instruct_fbgemm: PreTrainedConfig) -> None:
     """Tests parse_quant_config returns None if dtype is not float8_e4m3fn."""
     assert (
         parse_quant_config(hf_config_instruct_fbgemm, {}, DType.float16) is None
@@ -183,7 +183,7 @@ def test_error_wrong_dtype(hf_config_instruct_fbgemm: AutoConfig) -> None:
 
 
 def test_error_missing_quantization_config(
-    hf_config_instruct_fbgemm: AutoConfig,
+    hf_config_instruct_fbgemm: PreTrainedConfig,
 ) -> None:
     """Tests error if quantization_config is missing."""
     hf_config_no_quant = deepcopy(hf_config_instruct_fbgemm)
@@ -195,7 +195,7 @@ def test_error_missing_quantization_config(
 
 
 def test_error_unsupported_quant_method(
-    hf_config_instruct_fbgemm: AutoConfig,
+    hf_config_instruct_fbgemm: PreTrainedConfig,
     state_dict_with_lm_head_and_fbgemm_scales: dict[str, WeightData],
 ) -> None:
     """Tests error if quant_method is unsupported."""
@@ -212,7 +212,7 @@ def test_error_unsupported_quant_method(
 
 
 def test_error_fbgemm_missing_weight_scale(
-    hf_config_instruct_fbgemm: AutoConfig,
+    hf_config_instruct_fbgemm: PreTrainedConfig,
 ) -> None:
     """Tests _weight_scale_dtype error: missing weight_scale for fbgemm."""
     # State dict with lm_head but no weight_scales for fbgemm path
@@ -231,7 +231,7 @@ def test_error_fbgemm_missing_weight_scale(
 
 
 def test_error_fbgemm_inconsistent_weight_scale_dtype(
-    hf_config_instruct_fbgemm: AutoConfig,
+    hf_config_instruct_fbgemm: PreTrainedConfig,
 ) -> None:
     """Tests _weight_scale_dtype error: inconsistent weight_scale dtypes for fbgemm."""
     state_dict_inconsistent_ws_dtype = {
@@ -270,7 +270,7 @@ def test_error_fbgemm_inconsistent_weight_scale_dtype(
 
 
 def test_error_fbgemm_bad_weight_scale_shape(
-    hf_config_instruct_fbgemm: AutoConfig,
+    hf_config_instruct_fbgemm: PreTrainedConfig,
 ) -> None:
     """Tests _weight_scale_dtype error: bad weight_scale shape for fbgemm."""
     state_dict_bad_ws_shape = {
@@ -299,7 +299,7 @@ def test_error_fbgemm_bad_weight_scale_shape(
 
 
 def test_error_partial_mlp_quantization(
-    hf_config_instruct_fbgemm: AutoConfig,
+    hf_config_instruct_fbgemm: PreTrainedConfig,
     state_dict_with_lm_head_and_fbgemm_scales: dict[str, WeightData],
 ) -> None:
     """Tests _quantized_layers_and_embedding_dtype error: partial MLP quantization."""
@@ -323,7 +323,7 @@ def test_error_partial_mlp_quantization(
 
 
 def test_error_partial_attn_qkv_quantization(
-    hf_config_instruct_fbgemm: AutoConfig,
+    hf_config_instruct_fbgemm: PreTrainedConfig,
     state_dict_with_lm_head_and_fbgemm_scales: dict[str, WeightData],
 ) -> None:
     """Tests _quantized_layers_and_embedding_dtype error: partial Attention QKV quantization."""
@@ -349,7 +349,7 @@ def test_error_partial_attn_qkv_quantization(
 
 
 def test_error_lm_head_ignored_no_weights(
-    hf_config_base_fbgemm: AutoConfig,  # This config has lm_head in modules_to_not_convert
+    hf_config_base_fbgemm: PreTrainedConfig,  # This config has lm_head in modules_to_not_convert
     state_dict_fbgemm_scales_only: dict[
         str, WeightData
     ],  # No lm_head or embed_tokens
@@ -367,8 +367,8 @@ def test_error_lm_head_ignored_no_weights(
 
 @pytest.fixture
 def hf_config_compressed_tensors(
-    hf_config_instruct_fbgemm: AutoConfig,
-) -> AutoConfig:
+    hf_config_instruct_fbgemm: PreTrainedConfig,
+) -> PreTrainedConfig:
     """Creates a base compressed-tensors config from an fbgemm config."""
     config = deepcopy(hf_config_instruct_fbgemm)
     config.quantization_config["quant_method"] = "compressed-tensors"
@@ -387,7 +387,7 @@ def hf_config_compressed_tensors(
 
 
 def test_error_ct_unsupported_input_strategy(
-    hf_config_compressed_tensors: AutoConfig,
+    hf_config_compressed_tensors: PreTrainedConfig,
     state_dict_with_lm_head_and_fbgemm_scales: dict[str, WeightData],
 ) -> None:
     """Tests compressed-tensors error: unsupported input activation strategy."""
@@ -406,7 +406,7 @@ def test_error_ct_unsupported_input_strategy(
 
 
 def test_error_ct_unsupported_weight_strategy(
-    hf_config_compressed_tensors: AutoConfig,
+    hf_config_compressed_tensors: PreTrainedConfig,
     state_dict_with_lm_head_and_fbgemm_scales: dict[str, WeightData],
 ) -> None:
     """Tests compressed-tensors error: unsupported weight strategy."""
@@ -423,7 +423,7 @@ def test_error_ct_unsupported_weight_strategy(
 
 
 def test_error_ct_dynamic_weight_scaling(
-    hf_config_compressed_tensors: AutoConfig,
+    hf_config_compressed_tensors: PreTrainedConfig,
     state_dict_with_lm_head_and_fbgemm_scales: dict[str, WeightData],
 ) -> None:
     """Tests compressed-tensors error: dynamic weight scaling not supported."""
@@ -485,7 +485,7 @@ def test_parse_compressed_tensors_block_fp8() -> None:
 
 
 @pytest.fixture
-def hf_config_gemma3_compressed_tensors() -> AutoConfig:
+def hf_config_gemma3_compressed_tensors() -> PreTrainedConfig:
     """Loads the Gemma3 FP8 compressed-tensors HuggingFace config."""
     config_path = TEST_DATA_PATH / "gemma-3-4b-it-FP8-dynamic.json"
     huggingface_config = AutoConfig.from_pretrained(
@@ -534,7 +534,7 @@ def state_dict_gemma3_with_language_model_prefix() -> dict[str, WeightData]:
 
 
 def test_parse_gemma3_compressed_tensors(
-    hf_config_gemma3_compressed_tensors: AutoConfig,
+    hf_config_gemma3_compressed_tensors: PreTrainedConfig,
     state_dict_gemma3_with_language_model_prefix: dict[str, WeightData],
 ) -> None:
     """Tests parsing Gemma3 FP8 compressed-tensors config with language_model prefix.
@@ -576,7 +576,7 @@ def test_parse_gemma3_compressed_tensors(
 
 
 def test_gemma3_layer_prefix_handling(
-    hf_config_gemma3_compressed_tensors: AutoConfig,
+    hf_config_gemma3_compressed_tensors: PreTrainedConfig,
 ) -> None:
     """Tests that Gemma3 prefix handling works correctly for both standard and prefixed modules."""
     # Test with just lm_head.weight (no embed_tokens)
@@ -617,7 +617,7 @@ def test_gemma3_layer_prefix_handling(
 
 
 def test_gemma3_vs_llama3_prefix_difference(
-    hf_config_gemma3_compressed_tensors: AutoConfig,
+    hf_config_gemma3_compressed_tensors: PreTrainedConfig,
 ) -> None:
     """Tests that Gemma3 and Llama3 handle prefixes differently."""
     # Create state dict with both prefixes for comparison
@@ -670,7 +670,7 @@ def test_gemma3_vs_llama3_prefix_difference(
 
 
 def test_parse_fbgemm_bias_dtype(
-    hf_config_instruct_fbgemm: AutoConfig,
+    hf_config_instruct_fbgemm: PreTrainedConfig,
     state_dict_with_lm_head_and_fbgemm_scales: dict[str, WeightData],
 ) -> None:
     """Tests that parse_quant_config correctly extracts bias_dtype from state dict."""
@@ -699,7 +699,7 @@ def test_parse_fbgemm_bias_dtype(
 
 
 def test_parse_fbgemm_bias_dtype_none(
-    hf_config_instruct_fbgemm: AutoConfig,
+    hf_config_instruct_fbgemm: PreTrainedConfig,
     state_dict_with_lm_head_and_fbgemm_scales: dict[str, WeightData],
 ) -> None:
     """Tests that parse_quant_config returns None for bias_dtype when no bias weights exist."""
@@ -714,7 +714,7 @@ def test_parse_fbgemm_bias_dtype_none(
 
 
 def test_parse_fbgemm_bias_dtype_inconsistent(
-    hf_config_instruct_fbgemm: AutoConfig,
+    hf_config_instruct_fbgemm: PreTrainedConfig,
     state_dict_with_lm_head_and_fbgemm_scales: dict[str, WeightData],
 ) -> None:
     """Tests that parse_quant_config raises error for inconsistent bias dtypes."""
@@ -741,7 +741,7 @@ def test_parse_fbgemm_bias_dtype_inconsistent(
 
 
 def test_parse_compressed_tensors_bias_dtype(
-    hf_config_compressed_tensors: AutoConfig,
+    hf_config_compressed_tensors: PreTrainedConfig,
     state_dict_with_lm_head_and_fbgemm_scales: dict[str, WeightData],
 ) -> None:
     """Tests that parse_quant_config correctly extracts bias_dtype for compressed-tensors."""
@@ -778,7 +778,9 @@ def test_parse_compressed_tensors_bias_dtype(
 
 
 @pytest.fixture
-def hf_config_fp8(hf_config_instruct_fbgemm: AutoConfig) -> AutoConfig:
+def hf_config_fp8(
+    hf_config_instruct_fbgemm: PreTrainedConfig,
+) -> PreTrainedConfig:
     """Creates a base fp8 config from an fbgemm config."""
     config = deepcopy(hf_config_instruct_fbgemm)
     config.quantization_config["quant_method"] = "fp8"
@@ -788,7 +790,7 @@ def hf_config_fp8(hf_config_instruct_fbgemm: AutoConfig) -> AutoConfig:
 
 
 def test_parse_fp8_bias_dtype(
-    hf_config_fp8: AutoConfig,
+    hf_config_fp8: PreTrainedConfig,
     state_dict_with_lm_head_and_fbgemm_scales: dict[str, WeightData],
 ) -> None:
     """Tests that parse_quant_config correctly extracts bias_dtype for fp8 method."""
@@ -820,7 +822,7 @@ def test_parse_fp8_bias_dtype(
 
 
 def test_parse_float4_from_standalone_hf_quant_config(
-    hf_config_instruct_fbgemm: AutoConfig,
+    hf_config_instruct_fbgemm: PreTrainedConfig,
     tmp_path: Path,
 ) -> None:
     """Tests parsing FP4 config from standalone hf_quant_config.json.
@@ -861,7 +863,7 @@ def test_parse_float4_from_standalone_hf_quant_config(
 
 
 def test_resolve_hf_quant_config_prefers_embedded_config(
-    hf_config_instruct_fbgemm: AutoConfig, tmp_path: Path
+    hf_config_instruct_fbgemm: PreTrainedConfig, tmp_path: Path
 ) -> None:
     embedded = {"quant_method": "modelopt", "quant_algo": "NVFP4"}
     hf_config_instruct_fbgemm.quantization_config = embedded
@@ -882,7 +884,7 @@ def test_resolve_hf_quant_config_prefers_embedded_config(
 
 
 def test_resolve_hf_quant_config_reads_standalone_file(
-    hf_config_instruct_fbgemm: AutoConfig, tmp_path: Path
+    hf_config_instruct_fbgemm: PreTrainedConfig, tmp_path: Path
 ) -> None:
     (tmp_path / "hf_quant_config.json").write_text(
         json.dumps(
@@ -903,7 +905,7 @@ def test_resolve_hf_quant_config_reads_standalone_file(
 
 
 def test_resolve_hf_quant_config_nvfp4_fallback_uses_names_only(
-    hf_config_instruct_fbgemm: AutoConfig,
+    hf_config_instruct_fbgemm: PreTrainedConfig,
 ) -> None:
     if hasattr(hf_config_instruct_fbgemm, "quantization_config"):
         del hf_config_instruct_fbgemm.quantization_config
@@ -915,7 +917,7 @@ def test_resolve_hf_quant_config_nvfp4_fallback_uses_names_only(
 
 
 def test_standalone_hf_quant_config_reads_config_snapshot(
-    hf_config_instruct_fbgemm: AutoConfig,
+    hf_config_instruct_fbgemm: PreTrainedConfig,
     tmp_path: Path,
 ) -> None:
     """The hub lookup for hf_quant_config.json must pass the commit sha that
@@ -947,14 +949,14 @@ def test_standalone_hf_quant_config_reads_config_snapshot(
 
 
 @pytest.fixture
-def hf_config_glm_5_1_nvfp4() -> AutoConfig:
+def hf_config_glm_5_1_nvfp4() -> PreTrainedConfig:
     """Modelopt NVFP4 config with selective ``ignore`` (GLM-5.1-style)."""
     config_path = TEST_DATA_PATH / "lukealonso_glm_5_1_nvfp4_quant.json"
     return AutoConfig.from_pretrained(str(config_path), trust_remote_code=True)
 
 
 def test_parse_modelopt_nvfp4_respects_ignore_patterns(
-    hf_config_glm_5_1_nvfp4: AutoConfig,
+    hf_config_glm_5_1_nvfp4: PreTrainedConfig,
 ) -> None:
     """Parses modelopt ``ignore`` globs like lukealonso/GLM-5.1-NVFP4.
 
@@ -1008,7 +1010,7 @@ def test_modelopt_ignore_normalizes_block_sparse_moe_shared_experts() -> None:
 
 
 @pytest.fixture
-def hf_config_qwen3_8_flash_next_nvfp4() -> AutoConfig:
+def hf_config_qwen3_8_flash_next_nvfp4() -> PreTrainedConfig:
     """Modelopt NVFP4 config with Qwen3.8-Flash-Next's real ``ignore`` list."""
     config_path = (
         TEST_DATA_PATH / "radixark__qwen3_8_flash_next_nvfp4_quant.json"
@@ -1030,7 +1032,7 @@ def state_dict_bf16_embed_tokens() -> dict[str, WeightData]:
 
 
 def test_parse_modelopt_nvfp4_qwen3_8_flash_next_ignore_list(
-    hf_config_qwen3_8_flash_next_nvfp4: AutoConfig,
+    hf_config_qwen3_8_flash_next_nvfp4: PreTrainedConfig,
     state_dict_bf16_embed_tokens: dict[str, WeightData],
 ) -> None:
     """Reads RadixArk/Qwen3.8-Flash-Next-NVFP4's ``ignore`` list verbatim.
@@ -1064,7 +1066,7 @@ def test_parse_modelopt_nvfp4_qwen3_8_flash_next_ignore_list(
 
 
 def test_modelopt_nvfp4_flash_next_ignore_list_is_prefix_independent(
-    hf_config_qwen3_8_flash_next_nvfp4: AutoConfig,
+    hf_config_qwen3_8_flash_next_nvfp4: PreTrainedConfig,
     state_dict_bf16_embed_tokens: dict[str, WeightData],
 ) -> None:
     """The leading-``*`` globs hold whichever prefix the arch passes.
@@ -1227,7 +1229,7 @@ def test_modelopt_shared_expert_gate_is_not_the_shared_expert() -> None:
 
 
 def test_parse_float4_skips_gptq_quant_method(
-    hf_config_instruct_fbgemm: AutoConfig,
+    hf_config_instruct_fbgemm: PreTrainedConfig,
 ) -> None:
     """Tests FP4 parsing ignores GPTQ quantization configs."""
     hf_config = deepcopy(hf_config_instruct_fbgemm)
@@ -1239,7 +1241,7 @@ def test_parse_float4_skips_gptq_quant_method(
 
 
 def test_parse_mxfp4_quark_quant_method(
-    hf_config_instruct_fbgemm: AutoConfig,
+    hf_config_instruct_fbgemm: PreTrainedConfig,
     hf_quant_config_kimi_k2_5_mxfp4: dict[str, object],
 ) -> None:
     """Tests quark config is recognized as MXFP4.
@@ -1282,7 +1284,7 @@ def _minimal_nvfp4_quant_config() -> QuantConfig:
 
 def test_infer_kimi_nvfp4_weight_flags_k25_style() -> None:
     """Kimi K2.5 NVFP4: dense layer 0 and shared experts carry FP4 scales."""
-    from max.pipelines.architectures.kimik2_5.kimi_nvfp4_policy import (
+    from max.pipelines.architectures.kimik2_5_modulev3.kimi_nvfp4_policy import (
         infer_kimi_nvfp4_weight_flags,
     )
 
@@ -1311,7 +1313,7 @@ def test_infer_kimi_nvfp4_weight_flags_k25_style() -> None:
 
 def test_infer_kimi_nvfp4_weight_flags_k26_style() -> None:
     """Kimi K2.6 NVFP4: layer 0 dense + shared experts omit ModelOpt scales."""
-    from max.pipelines.architectures.kimik2_5.kimi_nvfp4_policy import (
+    from max.pipelines.architectures.kimik2_5_modulev3.kimi_nvfp4_policy import (
         infer_kimi_nvfp4_weight_flags,
     )
 
@@ -1334,7 +1336,7 @@ def test_infer_kimi_nvfp4_weight_flags_k26_style() -> None:
 
 def test_infer_kimi_nvfp4_weight_flags_non_fp4() -> None:
     """Without NVFP4 quant config, inference returns defaults."""
-    from max.pipelines.architectures.kimik2_5.kimi_nvfp4_policy import (
+    from max.pipelines.architectures.kimik2_5_modulev3.kimi_nvfp4_policy import (
         infer_kimi_nvfp4_weight_flags,
     )
 

@@ -73,6 +73,10 @@ public:
   ErrorOr<DeviceGraphNode>
   addEmpty(llvm::ArrayRef<DeviceGraphNode> dependencies) override;
 
+  bool supportsSMPartitions() const override;
+  ErrorOr<SMPartitionSplit> splitSMs(uint32_t smCount) override;
+  ErrorOrSuccess setPartition(SMPartitionRef partition) override;
+
   ErrorOr<DeviceGraphRef> instantiate() override;
 
   ErrorOr<DeviceStreamRef> recordingStream() override;
@@ -97,15 +101,21 @@ private:
   // dependents early, through a programmatic edge.
   llvm::DenseSet<DeviceGraphNodeId> kernelNodes_;
 
-  // Dedicated builder-owned stream backing recordingStream(). Created armed
-  // (in capture mode) on first request and kept armed for the builder's
-  // lifetime — finalizeRecordingStream harvests-and-re-arms — so handed-out
-  // stream objects never observe a non-recording stream. A dedicated stream
-  // (not pooled, never handed to other users) is required because capture
-  // folds everything enqueued on the stream into the graph. Destroyed in the
-  // destructor.
-  DeviceStreamRef captureStream_;
-  CUstream rawCaptureStream_ = nullptr;
+  CUcontext nodeContext() const;
+
+  // One capture stream per partition, because captured work runs in its
+  // stream's context. Each stays armed for the builder's lifetime.
+  struct RecordingStream {
+    SMPartitionRef partition;
+    DeviceStreamRef stream;
+    CUstream raw = nullptr;
+  };
+  RecordingStream *currentRecordingStream();
+  llvm::SmallVector<RecordingStream, 1> recordingStreams_;
+
+  // Null means the whole device. The graph keeps every partition used alive.
+  SMPartitionRef partition_;
+  llvm::SmallVector<SMPartitionRef> partitions_;
 };
 
 } // namespace M::Driver

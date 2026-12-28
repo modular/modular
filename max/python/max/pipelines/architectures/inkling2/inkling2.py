@@ -35,10 +35,20 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
     RecurrentStateInputsPerDevice,
 )
-from max.nn.outputs import ReturnLogits
 from max.nn.sequential import ModuleList
-from max.pipelines.lib.role_contracts import DecoderOutputs, VisionInputs
+from max.pipelines.lib.output_tail import (
+    AllRows,
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    gather_vocabulary,
+    resolve_logit_rows,
+    unified_tail,
+)
+from max.pipelines.lib.role_contracts import VisionInputs
 from max.pipelines.lib.vlm_utils import merge_multimodal_embeddings
+from max.pipelines.speculative.draft_prefix import verify_rows
 from max.tensor import Tensor
 from max.tensor.sharding import (
     DeviceMapping,
@@ -114,14 +124,13 @@ def log_scaling_tau(positions: Tensor, *, alpha: float, n_floor: int) -> Tensor:
     return 1.0 + alpha * F.log(F.elementwise_max(ratio, 1.0))
 
 
-class Inkling2(Module[..., DecoderOutputs]):
+class Inkling2(Module[..., TailOutputs]):
     """The Inkling 2 text model: embedding, decoder layers, LM head."""
 
     def __init__(self, config: Inkling2Config) -> None:
         text_config = config.text_config
         self.text_config = text_config
         self.num_devices = len(config.devices)
-        self.return_logits = config.outputs.return_logits
         # Only used to address leaves and rows; the kernels take the ring
         # length from the pool's shape.
         self.conv_layout = ConvStateLayout.from_config(
@@ -222,10 +231,10 @@ class Inkling2(Module[..., DecoderOutputs]):
         self,
         tokens: Tensor,
         input_row_offsets: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         vision: VisionInputs[Tensor] | None,
         kv: Any,
-    ) -> DecoderOutputs:
+    ) -> TailOutputs:
         """Runs the whole text model over one ragged batch.
 
         ``vision`` carries the image embeddings and the token rows they
@@ -233,11 +242,7 @@ class Inkling2(Module[..., DecoderOutputs]):
         """
         out = self.run_layers(tokens, input_row_offsets, vision, kv)
         return self._logits(
-            out.blocks,
-            out.h,
-            out.input_row_offsets,
-            input_row_offsets,
-            return_n_logits,
+            out.blocks, out.h, logit_rows, out.input_row_offsets
         )
 
     def run_layers(
@@ -323,7 +328,9 @@ class Inkling2(Module[..., DecoderOutputs]):
             next(iter(kv_collections.values())).cache_lengths,
             tokens.shape[0],
         )
-        pools, slot_rows = self._conv_state(list(conv_state), mesh, replicated)
+        pools, slot_rows, checkpoint_tokens, checkpoint_rows = self._conv_state(
+            list(conv_state), mesh, replicated
+        )
         tau = as_replicated(
             log_scaling_tau(
                 positions,
@@ -388,6 +395,10 @@ class Inkling2(Module[..., DecoderOutputs]):
                         ring=pools[leaf],
                         rows=slot_rows[leaf],
                         layer_row=F.constant(row, DType.uint32, device=CPU()),
+                        checkpoint_tokens=checkpoint_tokens,
+                        checkpoint_rows=None
+                        if checkpoint_rows is None
+                        else checkpoint_rows[leaf],
                     )
                     for leaf, row in sites
                 )
@@ -428,7 +439,12 @@ class Inkling2(Module[..., DecoderOutputs]):
 
     @staticmethod
     def _broadcast(t: Tensor, mesh: DeviceMesh) -> Tensor:
-        """Replicates a single-device input across the mesh."""
+        """Replicates a single-device input across the mesh.
+
+        An input the driver already placed passes through.
+        """
+        if t.is_distributed:
+            return t
         if mesh.num_devices > 1:
             # Device graph capture records each device's stream on its own,
             # and a peer copy makes one stream wait on another, which
@@ -441,16 +457,19 @@ class Inkling2(Module[..., DecoderOutputs]):
         per_device: list[RecurrentStateInputsPerDevice[TensorValue, Any]],
         mesh: DeviceMesh,
         replicated: DeviceMapping,
-    ) -> tuple[list[Tensor], list[Tensor]]:
+    ) -> tuple[list[Tensor], list[Tensor], Tensor | None, list[Tensor] | None]:
         """Builds one pool tensor and one slot table per conv-state leaf.
 
         The K and V pools hold each device's channels. The residual pools are
         full width on every device and hold that device's partial sums. The
-        slot tables are the same on every device.
+        slot tables are the same on every device, as are the in-forward
+        checkpoint tokens and each leaf's ``[num_layers, batch, C]``
+        checkpoint slots, returned when the cache declares them.
         """
         k_and_v = {ConvSite.K, ConvSite.V}
         pools = []
         rows = []
+        checkpoint_rows: list[Tensor] = []
         for index in range(len(per_device[0].leaves)):
             site = ConvSite(index % len(ConvSite))
             mapping = (
@@ -475,7 +494,33 @@ class Inkling2(Module[..., DecoderOutputs]):
                     replicated,
                 )
             )
-        return pools, rows
+            leaf_checkpoints = [
+                ids
+                for device in per_device
+                if (ids := device.leaves[index].checkpoint_row_ids) is not None
+            ]
+            if leaf_checkpoints:
+                assert len(leaf_checkpoints) == len(per_device)
+                checkpoint_rows.append(
+                    Tensor.from_shard_values(leaf_checkpoints, replicated)
+                )
+        if per_device[0].checkpoint_tokens is None:
+            assert not checkpoint_rows, (
+                "a leaf has checkpoint rows but the cache has no checkpoint tokens"
+            )
+            return pools, rows, None, None
+        assert len(checkpoint_rows) == len(pools), (
+            "every conv leaf checkpoints in the forward, or none does"
+        )
+        tokens = Tensor.from_shard_values(
+            [
+                device_tokens
+                for device in per_device
+                if (device_tokens := device.checkpoint_tokens) is not None
+            ],
+            replicated,
+        )
+        return pools, rows, tokens, checkpoint_rows
 
     def final_hidden(self, blocks: list[Tensor], h: Tensor) -> Tensor:
         """Returns the hidden state the LM head reads.
@@ -490,14 +535,15 @@ class Inkling2(Module[..., DecoderOutputs]):
         return self.norm(mixed)
 
     def _lm_head(self, blocks: list[Tensor], h: Tensor) -> Tensor:
-        """Mixes the blocks, then returns softcapped float32 logits."""
+        """Mixes the blocks, then returns the gathered logits."""
         return self._head_logits(self.final_hidden(blocks, h))
 
     def _head_logits(self, hidden: Tensor) -> Tensor:
-        """Returns the softcapped float32 logits of final hidden states."""
-        logits = self.unembed(hidden)
-        if logits.is_distributed:
-            logits = F.allgather(logits, tensor_axis=-1).local_shards[0]
+        """Returns the vocabulary-gathered logits of final hidden states."""
+        return gather_vocabulary(self.unembed(hidden))
+
+    def _convert_logits(self, logits: Tensor) -> Tensor:
+        """Returns the softcapped float32 logits, padding masked."""
         cap = self.text_config.final_logit_softcapping
         logits = cap * F.tanh(logits.cast(DType.float32) / cap)
         if self._padded_tail_mask is not None:
@@ -532,75 +578,59 @@ class Inkling2(Module[..., DecoderOutputs]):
                 its rows gives the same values as mixing the gathered rows,
                 without a second mixture and a gather per block.
         """
-        count = return_n_logits[0]
-        distance = F.range(
-            count,
-            0,
-            -1,
-            out_dim="return_n_logits_range",
-            dtype=DType.int64,
-            device=h.mesh,
-        )
-        indices = (input_row_offsets[1:].unsqueeze(-1) - distance).reshape(
-            (-1,)
-        )
-        if final_hidden is not None:
-            return self._head_logits(F.gather(final_hidden, indices, axis=0))
-        return self._lm_head(
-            [F.gather(b, indices, axis=0) for b in blocks],
-            F.gather(h, indices, axis=0),
+        rows = verify_rows(input_row_offsets, return_n_logits)
+        if final_hidden is None:
+            source = h
+            head = self._block_head(blocks, rows)
+        else:
+            source = final_hidden
+            head = LogitsHead(
+                norm=None,
+                project=self._head_logits,
+                convert=self._convert_logits,
+            )
+        return unified_tail(source, rows, TapRecorder(()), head).logits
+
+    def _block_head(
+        self, blocks: list[Tensor], indices: Tensor | None
+    ) -> LogitsHead:
+        """Returns the head over ``h`` and the blocks at ``indices``.
+
+        ``indices`` is ``None`` for every row. The head reads the blocks at
+        the same rows as ``h``, which a one-tensor projection cannot carry.
+        """
+
+        def project(rows: Tensor) -> Tensor:
+            selected = (
+                blocks
+                if indices is None
+                else [F.gather(b, indices, axis=0) for b in blocks]
+            )
+            return self._lm_head(selected, rows)
+
+        return LogitsHead(
+            norm=None, project=project, convert=self._convert_logits
         )
 
     def _logits(
         self,
         blocks: list[Tensor],
         h: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
-        first_row_offsets: Tensor,
-        return_n_logits: Tensor,
-    ) -> DecoderOutputs:
-        """Computes the logits the pipeline asked for.
-
-        The mixture is local to each token, so it runs only on the rows that
-        get logits.
-        """
-
-        def rows_of(indices: Tensor) -> tuple[list[Tensor], Tensor]:
-            return [F.gather(b, indices, axis=0) for b in blocks], F.gather(
-                h, indices, axis=0
-            )
-
-        last = input_row_offsets[1:] - 1
-        last_logits = self._lm_head(*rows_of(last))
-        logits: Tensor | None = None
-        offsets: Tensor | None = None
-        if self.return_logits == ReturnLogits.VARIABLE:
-            count = return_n_logits[0]
-            distance = F.range(
-                count,
-                0,
-                -1,
-                out_dim="return_n_logits_range",
-                dtype=DType.int64,
-                device=h.mesh,
-            )
-            indices = (input_row_offsets[1:].unsqueeze(-1) - distance).reshape(
-                (-1,)
-            )
-            logits = self._lm_head(*rows_of(indices))
-            offsets = F.range(
-                0,
-                indices.shape[0] + count,
-                count,
-                out_dim="logit_offsets",
-                dtype=DType.int64,
-                device=h.mesh,
-            ).local_shards[0]
-        elif self.return_logits == ReturnLogits.ALL:
-            logits = self._lm_head(blocks, h)
-            offsets = first_row_offsets
-        return DecoderOutputs(
-            next_token_logits=last_logits,
-            logits=logits,
-            logit_offsets=offsets,
+    ) -> TailOutputs:
+        """Computes the logits of the staged rows."""
+        indices: Tensor | None = None
+        rows: LogitRowsArg = logit_rows
+        if not isinstance(logit_rows, AllRows):
+            # The blocks live on the layers' mesh, so the rows come from the
+            # offsets the stack spread, once for the head and every block.
+            indices = resolve_logit_rows(h, logit_rows, input_row_offsets)
+            rows = indices
+        return unified_tail(
+            h,
+            rows,
+            TapRecorder(()),
+            self._block_head(blocks, indices),
+            input_row_offsets=input_row_offsets,
         )

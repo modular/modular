@@ -121,7 +121,9 @@ case "$TOOL" in
   # finding. NaN-filling the workspace both silences that (the memory IS
   # initialized) and GRADES the no-initialization contract: a dropped select or
   # a missing `-inf` LSE write now propagates NaN into the output and trips the
-  # test's own assert. See KERN-3535.
+  # test's own assert. See KERN-3535. The same flag NaN-fills `raw_output` in
+  # `mla_graph.mojo`, which the SM100 MLA decode writes with TMA stores that
+  # initcheck does not track. See KERN-4148.
   # `VENDOR_BLAS_ZERO_WORKSPACE` hands cuBLAS a zeroed workspace: its split-K
   # reduction reads workspace bytes it never wrote. Other builds skip the
   # zeroing, which costs a 32 MiB memset a call.
@@ -132,7 +134,7 @@ case "$TOOL" in
   # every byte of it as uninitialized. The zeroing starts the shadow
   # initialized; the lane still gates on the reads MAX performs.
   #
-  # The PDL tests below assert that a dependent kernel starts before its
+  # The PDL tests below need a dependent kernel to start before its
   # producer ends. The sanitizer serializes launches, so they raise under every
   # tool, and initcheck is the lane that gates on a raise (see below).
   initcheck) EXTRA=""; POOL="--//:gpu_disable_memory_manager"
@@ -142,6 +144,7 @@ case "$TOOL" in
                         --mojocopt=-D --mojocopt=VENDOR_CUDNN_ZERO_OUTPUT=true)
              set -- "$@" \
                -//max/kernels/test/gpu/nn:attention/test_fa4_splitk_combine_pdl.mojo.test \
+               -//max/kernels/test/gpu/nn:attention/test_mha_sm100_pdl_row_offsets.mojo.test \
                -//max/kernels/test/gpu/nn:test_mha_fallback_pdl_wait.mojo.test \
                -//max/kernels/test/gpu/nn:test_mla_decode_combine_pdl.mojo.test \
                -//max/kernels/test/gpu/nn:test_moe_routing_pdl.mojo.test ;;

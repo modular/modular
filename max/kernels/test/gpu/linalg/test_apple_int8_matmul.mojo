@@ -56,8 +56,8 @@ from linalg.matmul.gpu.apple.int8_matmul import (
 
 def _host_quant_rows(
     fp: HostBuffer[.float32],
-    q: HostBuffer[.int8],
-    scale: HostBuffer[.float32],
+    mut q: HostBuffer[.int8],
+    mut scale: HostBuffer[.float32],
     rows: Int,
     cols: Int,
 ):
@@ -73,7 +73,9 @@ def _host_quant_rows(
             q[i * cols + j] = Int8(qi)
 
 
-def _fill_fp32(buf: HostBuffer[.float32], count: Int, lo: Float64, hi: Float64):
+def _fill_fp32(
+    mut buf: HostBuffer[.float32], count: Int, lo: Float64, hi: Float64
+):
     for i in range(count):
         buf[i] = random_float64(lo, hi).cast[.float32]()
 

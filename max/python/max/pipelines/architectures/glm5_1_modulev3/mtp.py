@@ -44,7 +44,7 @@ from max.pipelines.lib.registration_draft import DraftRegistration
 from max.pipelines.lib.registration_runtime import ModuleRuntime
 from max.pipelines.lib.utils import parse_state_dict_from_weights
 from max.tensor import default_dtype
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from .model_config import Glm5_1Config
 from .nextn import Glm5_1NextN
@@ -98,7 +98,7 @@ class Glm5_1MTPArchConfig(ArchConfigWithBoundedMaxSeqLen):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

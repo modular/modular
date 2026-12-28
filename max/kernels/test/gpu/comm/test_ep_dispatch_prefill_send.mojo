@@ -91,13 +91,15 @@ comptime INDEX_WORDS = EP_TOKEN_INDEX_BYTES // 4
 
 def _mut[
     dtype: DType
-](buf: DeviceBuffer[dtype]) -> MutPointer[Scalar[dtype], MutUntrackedOrigin]:
+](buf: DeviceBuffer[dtype]) -> MutPointer[
+    Scalar[dtype], MutUnsafeUntrackedOrigin
+]:
     """Returns the buffer's address as a mutable pointer; the caller keeps the
     buffer alive."""
     return (
         buf.unsafe_ptr()
         .unsafe_mut_cast[True]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
 
 
@@ -117,7 +119,7 @@ def legalize_topk_ids(ids: MutPointer[Int32, _], n_tokens: Int, n_experts: Int):
             while dup:
                 dup = False
                 for j in range(i):
-                    if row[i] == row[j]:
+                    if row.unsafe_offset(i)[] == row.unsafe_offset(j)[]:
                         dup = True
                 if dup:
                     randint(row.unsafe_offset(i), 1, 0, n_experts - 1)

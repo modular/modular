@@ -112,7 +112,7 @@ public:
   struct InitState {
     InitState(MLIRContext *ctx) : builder(ctx) {}
 
-    Value chain;
+    TypedValue<MLRT::MEF::ChainType> chain;
 
     MGP::ContextCreateOp mgpContext;
 
@@ -201,9 +201,11 @@ public:
 
   TypeConverter &getTypeConverter() { return typeConverter; }
 
-  Value getInitChain() { return init.chain; }
+  TypedValue<MLRT::MEF::ChainType> getInitChain() { return init.chain; }
 
-  void setInitChain(Value chain) { init.chain = chain; }
+  void setInitChain(Value chain) {
+    init.chain = cast<TypedValue<MLRT::MEF::ChainType>>(chain);
+  }
 
   TypedValue<DeviceContextType> getInitDevice(DeviceRefAttr dev) {
     return initDevices[dev];
@@ -221,8 +223,8 @@ public:
 
   MGP::ContextCreateOp &getInitMgpContext() { return init.mgpContext; }
 
-  TypedValue<MGP::OpaqueType> getInitWeightsRegistry() {
-    return cast<TypedValue<MGP::OpaqueType>>(
+  TypedValue<MGP::WeightsRegistryType> getInitWeightsRegistry() {
+    return cast<TypedValue<MGP::WeightsRegistryType>>(
         common.modelOp.getInitWeightsRegistry());
   }
 
@@ -264,8 +266,8 @@ public:
 
   void clearExecuteDeviceOverride(DeviceRefAttr dev) { execDevices.erase(dev); }
 
-  TypedValue<MGP::OpaqueType> getExecuteWeightsRegistry() {
-    return cast<TypedValue<MGP::OpaqueType>>(
+  TypedValue<MGP::WeightsRegistryType> getExecuteWeightsRegistry() {
+    return cast<TypedValue<MGP::WeightsRegistryType>>(
         common.modelOp.getExecuteWeightsRegistry());
   }
 
@@ -344,11 +346,6 @@ public:
 
   size_t getExecuteNextConstId() { return execute.nextConstId++; }
 
-  /// Returns the shape of a lowered tensor which is on the given device.
-  TypedValue<MGP::TensorSpecType> getShape(Location loc, Value loweredTensor,
-                                           DeviceRefAttr device);
-
-  /// Assumes the rank is known.
   SmallVector<Value> getDynamicDims(Location loc, Value loweredTensor,
                                     DeviceRefAttr device);
 
@@ -492,7 +489,7 @@ struct MOOpLoweringState {
   mlir::Operation *opBeingLowered;
   mlir::Location loc;
   TypedValue<MGP::ContextType> context;
-  TypedValue<MGP::OpaqueType> weightsRegistry;
+  TypedValue<MGP::WeightsRegistryType> weightsRegistry;
   uint64_t minimumCpuAlignment;
 
   MOOpLoweringState(MGP::MOGraphLoweringState &loweringState,
@@ -604,7 +601,7 @@ struct MOOpLoweringState {
   }
 
   Value hostBufferConstantExternal(TypedValue<MLRT::MEF::ChainType> inChain,
-                                   TypedValue<MGP::OpaqueType> name,
+                                   TypedValue<MGP::StringType> name,
                                    uint64_t size, uint64_t align, bool hasAlias,
                                    bool isPlaceholder) {
     return loweringState.getHostBufferBuilder().bufferConstantExternal(
@@ -614,7 +611,7 @@ struct MOOpLoweringState {
 
   Value deviceBufferConstantExternal(DeviceRefAttr device,
                                      TypedValue<MLRT::MEF::ChainType> inChain,
-                                     TypedValue<MGP::OpaqueType> name,
+                                     TypedValue<MGP::StringType> name,
                                      uint64_t size, uint64_t align,
                                      bool hasAlias, bool isPlaceholder) {
     return loweringState.getBufferBuilder(device).bufferConstantExternal(

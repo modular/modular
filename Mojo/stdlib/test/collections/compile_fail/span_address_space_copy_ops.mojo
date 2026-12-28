@@ -26,7 +26,7 @@ def _shared_tile() -> (
     Span[
         mut=True,
         Float32,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.shared,
     ]
 ):
@@ -40,7 +40,7 @@ def _shared_aggregate_tile() -> (
     Span[
         mut=True,
         Array[Int, 4],
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.shared,
     ]
 ):

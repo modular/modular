@@ -15,10 +15,10 @@ from std.random import random_ui64, seed
 from std.math.uutils import udivmod
 
 from max.gpu.host import DeviceContext
-from kv_cache_test_utils import random_distinct
+from kv_cache_test_utils import padded_lut_cols, random_distinct
 from kv_cache.types import (
-    ContinuousBatchingKVCacheCollection,
     KVCacheStaticParams,
+    PagedKVCacheCollection,
 )
 from layout import (
     TileTensor,
@@ -45,7 +45,6 @@ def execute_fused_qkv_matmul[
 ](
     batch_size: Int,
     prompt_len: Int,
-    max_seq_len: Int,
     cache_sizes: List[Int],
     num_layers: Int,
     layer_idx: Int,
@@ -55,8 +54,16 @@ def execute_fused_qkv_matmul[
     comptime kv_hidden_size = kv_params.num_heads * kv_params.head_size
     comptime fused_hidden_size = (2 * kv_hidden_size) + hidden_size
     comptime num_blocks = 32
-    comptime CollectionType = ContinuousBatchingKVCacheCollection[
-        dtype, kv_params, MutAnyOrigin, ImmAnyOrigin, ImmAnyOrigin
+    # One page per sequence that holds its whole context.
+    comptime max_seq_len = 1024
+    comptime CollectionType = PagedKVCacheCollection[
+        dtype,
+        kv_params,
+        max_seq_len,
+        MutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
+        MutAnyOrigin,
     ]
 
     debug_assert(
@@ -108,30 +115,23 @@ def execute_fused_qkv_matmul[
     comptime BlocksLayout = CollectionType.blocks_tt_layout
     var blocks_shape = Coord[*BlocksLayout.shape_types]()
     blocks_shape[0] = Int64(num_blocks)
-    blocks_shape[1] = Int64(2)
     blocks_shape[2] = Int64(num_layers)
-    blocks_shape[3] = Int64(max_seq_len)
     var blocks_strides = Coord[*BlocksLayout.stride_types]()
     blocks_strides[0] = Int64(2 * num_layers * max_seq_len * kv_hidden_size)
     blocks_strides[1] = Int64(num_layers * max_seq_len * kv_hidden_size)
-    blocks_strides[2] = Int64(max_seq_len * kv_hidden_size)
     var kv_block = HostDeviceTileTensor[dtype](
         BlocksLayout(blocks_shape, blocks_strides), ctx
     )
     kv_block.to_device()
     var lookup_table = HostDeviceTileTensor[.uint32](
-        row_major(Int64(batch_size)), ctx
+        row_major(Int64(batch_size), Int64(padded_lut_cols(1))), ctx
     )
     var lookup_table_host = lookup_table.host_tensor().as_unsafe_any_origin()
 
-    # Assign each batch entry a distinct block. `random_ui64` is inclusive, so
-    # the original draw range `[0, num_blocks - 1]` is a population of
-    # `num_blocks` blocks.
+    # Assign each batch entry a distinct block.
     var lut_blocks = random_distinct(num_blocks, batch_size)
     for idx in range(batch_size):
-        lookup_table_host[idx] = UInt32(lut_blocks[idx])
-    lookup_table.to_device()
-
+        lookup_table_host[idx, 0] = UInt32(lut_blocks[idx])
     lookup_table.to_device()
     var kv_collection_device = CollectionType(
         kv_block.device_tensor().as_unsafe_any_origin(),
@@ -243,20 +243,20 @@ def execute_fused_matmul_suite(ctx: DeviceContext) raises:
             # llama3 context encoding
             execute_fused_qkv_matmul[
                 llama_num_q_heads, dtype, kv_params_llama3
-            ](bs, 128, 1024, ce_cache_sizes, 4, 1, ctx)
+            ](bs, 128, ce_cache_sizes, 4, 1, ctx)
 
             execute_fused_qkv_matmul[
                 llama_num_q_heads, dtype, kv_params_llama3
-            ](bs, 512, 1024, ce_cache_sizes, 4, 0, ctx)
+            ](bs, 512, ce_cache_sizes, 4, 0, ctx)
 
             # llama3 token gen
             execute_fused_qkv_matmul[
                 llama_num_q_heads, dtype, kv_params_llama3
-            ](bs, 1, 1024, tg_cache_sizes, 4, 3, ctx)
+            ](bs, 1, tg_cache_sizes, 4, 3, ctx)
 
             execute_fused_qkv_matmul[
                 llama_num_q_heads, dtype, kv_params_llama3
-            ](bs, 1, 1024, tg_cache_sizes, 4, 0, ctx)
+            ](bs, 1, tg_cache_sizes, 4, 0, ctx)
 
 
 def main() raises:

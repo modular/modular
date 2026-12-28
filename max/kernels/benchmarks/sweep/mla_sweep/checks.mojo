@@ -45,8 +45,8 @@ def _agreement_kernel(
     var nonfinite = Float64(0)
     var i = tid
     while i < Int(n):
-        var r = reference[unsafe_offset=i].cast[DType.float64]()
-        var g = candidate[unsafe_offset=i].cast[DType.float64]()
+        var r = reference.unsafe_offset(i)[].cast[DType.float64]()
+        var g = candidate.unsafe_offset(i)[].cast[DType.float64]()
         if isfinite(g):
             dot += r * g
             norm_ref += r * r
@@ -57,12 +57,12 @@ def _agreement_kernel(
             nonfinite += 1
         i += stride
     var base = tid * _SUMS
-    partials[unsafe_offset=base] = dot
-    partials[unsafe_offset=base + 1] = norm_ref
-    partials[unsafe_offset=base + 2] = norm_got
-    partials[unsafe_offset=base + 3] = sum_abs_ref
-    partials[unsafe_offset=base + 4] = sum_abs_error
-    partials[unsafe_offset=base + 5] = nonfinite
+    partials.unsafe_offset(base)[] = dot
+    partials.unsafe_offset(base + 1)[] = norm_ref
+    partials.unsafe_offset(base + 2)[] = norm_got
+    partials.unsafe_offset(base + 3)[] = sum_abs_ref
+    partials.unsafe_offset(base + 4)[] = sum_abs_error
+    partials.unsafe_offset(base + 5)[] = nonfinite
 
 
 @fieldwise_init

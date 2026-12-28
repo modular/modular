@@ -33,10 +33,10 @@ mo.graph @scale(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 128], f32> {
       %v = map.load %x[%i] : !mo.tensor<[8, 128], f32>
       map.yield %v : f32
     }
-    %s = map.call.elementwise @builtin_kernels.elementwise.Mul(%row, %acc, %acc) : !map.index<2>, f32, f32 -> f32
+    %s = map.call.elementwise @builtin_kernels.elementwise.Mul(%acc, %acc) : f32, f32 -> f32
     map.iter.map index (%j: !map.index<2>) {
       %v = map.load %x[%j] : !mo.tensor<[8, 128], f32>
-      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %v, %s) : !map.index<2>, f32, f32 -> f32
+      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%v, %s) : f32, f32 -> f32
       map.store %out[%j] = %y : !mo.tensor<[8, 128], f32>
     }
   }

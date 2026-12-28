@@ -20,9 +20,11 @@ that plumbing, so a decoder need not write its own.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from max import functional as F
+from max.driver import CPU
 from max.nn.common_layers.mesh_axis import DP
 from max.nn.ep_config import EPConfig
 from max.tensor import Tensor
@@ -40,8 +42,8 @@ __all__ = [
     "DataParallelBatch",
     "check_data_parallel_experts",
     "gather_last_tokens",
-    "gather_replica_rows",
     "is_data_parallel",
+    "replica_context_lengths",
     "replica_mapping",
     "replica_rows_mapping",
     "split_replicas",
@@ -79,6 +81,36 @@ def check_data_parallel_experts(
 def is_data_parallel(mesh: DeviceMesh) -> bool:
     """Returns whether ``mesh`` runs one attention replica per device."""
     return DP in mesh.axis_names
+
+
+def replica_context_lengths(
+    batch_context_lengths: Sequence[Tensor], mesh: DeviceMesh
+) -> Tensor:
+    """Places the host context lengths on a host mirror of ``mesh``.
+
+    The lengths come one per replica, or, on a ``(dp, tp)`` mesh, one per
+    device, each holding its replica's (as the decoder's
+    ``batch_context_lengths`` input types declare them). Of ``count``
+    lengths, device ``i`` reads entry ``i // (mesh.num_devices // count)``.
+    The host mesh has ``mesh``'s shape and axis names, so the attention
+    layers address it like their device mesh.
+    """
+    count = len(batch_context_lengths)
+    if mesh.num_devices % count:
+        raise ValueError(
+            f"{count} context lengths do not split the "
+            f"{mesh.num_devices} devices of {mesh}"
+        )
+    group = mesh.num_devices // count
+    cpu_mesh = DeviceMesh(
+        tuple(CPU() for _ in range(mesh.num_devices)),
+        mesh.mesh_shape,
+        mesh.axis_names,
+    )
+    return Tensor.from_shard_values(
+        [batch_context_lengths[i // group] for i in range(mesh.num_devices)],
+        DeviceMapping(cpu_mesh, (Replicated(),) * mesh.ndim),
+    )
 
 
 def replica_mapping(mesh: DeviceMesh) -> DeviceMapping:
@@ -187,18 +219,3 @@ def gather_last_tokens(
     return F.call_on_mesh(_last_tokens, h.mesh, out_specs=h.mapping)(
         h, input_row_offsets, live_ends
     )
-
-
-def gather_replica_rows(rows: Tensor) -> Tensor:
-    """Gathers every replica's rows onto every device, in replica order.
-
-    A vocabulary-sharded head needs every replica's rows on every device.
-    The replicas may hold different row counts.
-
-    Args:
-        rows: Each replica's own rows.
-
-    Returns:
-        The rows of the whole batch, replicated over the replicas.
-    """
-    return F.allgather(rows, mesh_axis=DP)

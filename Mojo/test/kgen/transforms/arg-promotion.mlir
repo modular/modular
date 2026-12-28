@@ -1,4 +1,4 @@
-// RUN: kgen-opt %s -arg-promotion | FileCheck %s
+// RUN: kgen-opt %s -split-input-file -arg-promotion | FileCheck %s
 
 module attributes {M.target_info = #M.target<triple="", arch="", features="", data_layout="", simd_bit_width=128>} {
 
@@ -287,6 +287,29 @@ kgen.func @arg_metadata_follows_promoted_args(
   pop.store %0, %arg2 : !kgen.pointer<index>
   %1 = pop.stack_allocation 1 x pointer<index>
   pop.store %arg1, %1 : !kgen.pointer<pointer<index>>
+  hlcf.return
+}
+
+}
+
+// -----
+
+// A symbol reference to a struct instance, as in debug info, does not stop
+// promotion. The module has a single function, so that a write past the end
+// of the function nodes leaves their allocation.
+
+#subprogram = #debuginfo.subprogram<sourceName = <"f">> : !debuginfo.subroutine<() -> (): DW_CC_normal>
+#di_struct = #debuginfo.local_variable<scope = #subprogram, name = "s"> : !debuginfo.unresolved<!kgen.typevalue<[typevalue<#kgen.instref<@Struct>>, struct<(index)>]>>
+
+module attributes {M.target_info = #M.target<triple="", arch="", features="", data_layout="", simd_bit_width=128>} {
+
+kgen.struct.instance @Struct = struct_inst<"Struct"(value: index)>
+
+// CHECK-LABEL: kgen.func @references_struct_instance
+// CHECK-SAME: %arg0: index
+kgen.func @references_struct_instance(%arg0: !kgen.pointer<index> imm_mem) {
+  %0 = pop.load %arg0 : !kgen.pointer<index>
+  debuginfo.value #di_struct = %0 : index
   hlcf.return
 }
 

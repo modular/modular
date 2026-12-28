@@ -133,8 +133,7 @@ def test_compile_config_dump_asm(
     )
 
     temp_dir = tempfile.TemporaryDirectory()
-    output_path = Path(temp_dir.name) / "kernel.ptx"
-    session._dump_gpu_asm(output_path)
+    session._dump_accel("vendor_ir", Path(temp_dir.name) / "%")
 
     model = session.load(graph, custom_extensions=compile_config_ops_path)
 
@@ -145,7 +144,8 @@ def test_compile_config_dump_asm(
     result = model.execute(x)[0]
     assert isinstance(result, Buffer)
     assert (result.to_numpy() == x_values + np.ones_like(x_values)).all()
-    assert output_path.exists()
-    assert "algorithm_functional" in output_path.read_text()
+    # Each launched kernel dumps to `<kernel>.<hash>.ptx`.
+    ptx = [path.read_text() for path in Path(temp_dir.name).glob("*.ptx")]
+    assert any("algorithm_functional" in text for text in ptx)
 
     temp_dir.cleanup()

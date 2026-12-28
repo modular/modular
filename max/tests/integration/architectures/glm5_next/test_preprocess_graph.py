@@ -34,7 +34,7 @@ import pytest
 from max import tree
 from max.driver import CPU, Buffer
 from max.engine import InferenceSession
-from max.nn.legacy.image_preprocess import image_preprocess_input_types
+from max.nn.image_preprocess import image_preprocess_input_types
 from max.pipelines.architectures.glm5_next.arch import glm5_next_arch
 from max.pipelines.architectures.glm5_next.vision.geometry import (
     vision_cu_seqlens,

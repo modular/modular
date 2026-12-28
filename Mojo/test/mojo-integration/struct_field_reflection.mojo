@@ -69,6 +69,39 @@ def closure_fields():
     print("closure_fields: ", test())
 
 
+@fieldwise_init
+struct Tag(not Movable):
+    var code: Int
+
+
+struct Defaults[n: Int](Defaultable, not Movable):
+    var count = Self.n + 1
+    var fallback: Int
+    var tag = Tag(7)
+
+
+def check_field_defaults():
+    comptime r = reflect[Defaults[41]]
+    comptime if case .some(count) = r.field_default[0]:
+        comptime assert count == 42
+    else:
+        comptime assert False, "count has a declared default"
+    comptime if case .some(_) = r.field_default[1]:
+        comptime assert False, "fallback has no declared default"
+
+    var defaults = Defaults[41]()
+    print(defaults.count, defaults.fallback, defaults.tag.code)
+
+
+struct Options(Defaultable):
+    var retries = 3
+    var name: String = "default profile"
+
+
+def default_init[T: Defaultable]() -> T:
+    return T()
+
+
 def main():
     var my_struct = WrapperStruct(Overriding(), Overriding2())
     call_do_something(my_struct)
@@ -78,3 +111,10 @@ def main():
     closure_fields()
     # CHECK: closure_fields: 73
     # CHECK: closure_fields: 142
+
+    # CHECK: 42 0 7
+    check_field_defaults()
+
+    var options = default_init[Options]()
+    # CHECK: custom defaults: 3 default profile
+    print("custom defaults:", options.retries, options.name)

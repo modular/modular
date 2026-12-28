@@ -21,11 +21,11 @@
 // Plain output: static shape -> compile-time `Idx[N]` Coord, a raw-pointer
 // `mogg_tensor_init` per tensor wrapped in a `_MoggDenseTensorArg`, and a DPS
 // execute call (output, input, ctx).
-// CHECK: def {{__[A-Za-z0-9_]+}}({{.*}}: std.memory.OpaquePointer[MutAnyOrigin], {{.*}}: std.memory.OpaquePointer[MutAnyOrigin], [[PC:.*]]: {{.*}}DeviceContext) raises:
+// CHECK: def {{__[A-Za-z0-9_]+}}({{.*}}: builtin_primitives.primitives.MutByteBuffer, {{.*}}: builtin_primitives.primitives.MutByteBuffer, [[PC:.*]]: {{.*}}DeviceContext) raises:
 // CHECK:   var [[PSHAPE:.*]] = layout.Coord(layout.Idx[2], layout.Idx[2])
 // CHECK:   var [[PLAYOUT:.*]] = layout.row_major([[PSHAPE]])
-// CHECK:   var [[PIN:.*]] = {{.*}}mogg_tensor_init[DType.float32, 2, False, extensibility.IO.Input, {{[0-9]+}}]({{.*}}.unsafe_bitcast[NoneType](), [[PLAYOUT]])
-// CHECK:   var [[POUT:.*]] = {{.*}}mogg_tensor_init[DType.float32, 2, True, extensibility.IO.Output, {{[0-9]+}}]({{.*}}.unsafe_bitcast[NoneType](), {{.*}})
+// CHECK:   var [[PIN:.*]] = {{.*}}mogg_tensor_init[DType.float32]({{.*}}, [[PLAYOUT]])
+// CHECK:   var [[POUT:.*]] = {{.*}}mogg_tensor_init[DType.float32]({{.*}}, {{.*}})
 // CHECK:   var [[PINARG:.*]] = _MoggDenseTensorArg[type_of([[PIN]]).dtype, {{.*}}, _MoggTensorIO.INPUT, False]({{.*}})
 // CHECK:   var [[POUTARG:.*]] = _MoggDenseTensorArg[type_of([[POUT]]).dtype, {{.*}}, _MoggTensorIO.OUTPUT, False]({{.*}})
 // CHECK:   {{.*}}.MapLowerOnePlainOutput.execute([[POUTARG]], [[PINARG]], [[PC]])
@@ -37,7 +37,7 @@ mo.graph @plain(%a: !mo.tensor<[2, 2], f32>) -> !mo.tensor<[2, 2], f32> {
 
 // Dynamic dim: the `!mogg.dim` handle arrives as a trailing `Int` argument and
 // feeds a runtime `Scalar[DType.int]` Coord component.
-// CHECK: def {{__[A-Za-z0-9_]+}}({{.*}}: std.memory.OpaquePointer[MutAnyOrigin], {{.*}}: std.memory.OpaquePointer[MutAnyOrigin], [[DIM:.*]]: Int, {{.*}}: {{.*}}DeviceContext) raises:
+// CHECK: def {{__[A-Za-z0-9_]+}}({{.*}}: builtin_primitives.primitives.MutByteBuffer, {{.*}}: builtin_primitives.primitives.MutByteBuffer, [[DIM:.*]]: Int, {{.*}}: {{.*}}DeviceContext) raises:
 // CHECK:   var {{.*}} = layout.Coord(Scalar[DType.int]([[DIM]]), layout.Idx[4])
 
 mo.graph @dyn(%a: !mo.tensor<[batch, 4], f32>) -> !mo.tensor<[batch, 4], f32> {

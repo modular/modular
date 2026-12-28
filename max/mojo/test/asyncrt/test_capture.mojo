@@ -33,8 +33,8 @@ def vec_func[
     var tid = global_idx.x
     if tid >= len:
         return
-    output[unsafe_offset=tid] = op(
-        in0[unsafe_offset=tid], in1[unsafe_offset=tid]
+    output.unsafe_offset(tid)[] = op(
+        in0.unsafe_offset(tid)[], in1.unsafe_offset(tid)[]
     )
 
 
@@ -69,9 +69,9 @@ def vec_func5[
     var tid = global_idx.x
     if tid >= len:
         return
-    var a = in0[unsafe_offset=tid]
-    var b = in1[unsafe_offset=tid]
-    output[unsafe_offset=tid] = (
+    var a = in0.unsafe_offset(tid)[]
+    var b = in1.unsafe_offset(tid)[]
+    output.unsafe_offset(tid)[] = (
         op0(a, b) + op1(a, b) + op2(a, b) + op3(a, b) + op4(a, b)
     )
 

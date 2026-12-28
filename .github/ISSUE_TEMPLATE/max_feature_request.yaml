@@ -11,39 +11,29 @@
 # limitations under the License.
 ##===----------------------------------------------------------------------===##
 
+# Filing without the web form (gh CLI, API, or an agent)? Copy the questions
+# from `value` below into the issue body and answer each one briefly.
+
 name: MAX feature request
-description: Suggest an enhancement for MAX
-title: "[Feature Request]"
+description: Suggest an improvement to MAX, or request a model
+title: "[Feature Request] "
 labels:
-  - "enhancement,max,needs: triage"
+  - enhancement
+  - max
+  - "needs: triage"
 body:
-  - type: markdown
+  - type: textarea
+    id: description
     attributes:
+      label: Description
+      description: >-
+        Answer each question briefly. If an AI tool helped, make sure it says
+        what you mean.
       value: |
-        Thanks for taking the time to suggest a MAX enhancement!
+        - What is your request?
 
-        Please enter a concise title above and fill out the following fields.
+        - What is your motivation for this change?
 
-  - type: textarea
-    id: Request
-    attributes:
-      label: What is your request?
-      description: Describe how you'd like us to improve MAX.
+        - How do you work around it today?
     validations:
       required: true
-
-  - type: textarea
-    id: Motivation
-    attributes:
-      label: What is your motivation for this change?
-      description: Describe the problem that your feature seeks to address (what is the value to the product/user?).
-    validations:
-      required: true
-
-  - type: textarea
-    id: Description
-    attributes:
-      label: Any other details?
-      description: Perhaps some minimum functional attributes the implementation should include, or other context about your feature.
-    validations:
-      required: false

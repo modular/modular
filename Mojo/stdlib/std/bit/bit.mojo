@@ -321,7 +321,8 @@ def next_power_of_two[
 ](val: SIMD[dtype, width]) -> SIMD[dtype, width]:
     """Computes the smallest power of 2 that is greater than or equal to the
     input value for each element of a SIMD vector. Any integral value less than
-    or equal to 1 will be ceiled to 1.
+    or equal to 1 will be ceiled to 1. Returns 0 for elements whose result
+    cannot be represented by the element type.
 
     This operation is called `bit_ceil()` in C++.
 
@@ -338,10 +339,20 @@ def next_power_of_two[
     Returns:
         A SIMD value where the element at position `i` is the smallest power of 2
         that is greater than or equal to the integer at position `i` of the input
-        value.
+        value, or 0 if that power cannot be represented by the element type.
     """
     comptime assert dtype.is_integral(), "must be integral"
-    return val.gt(1).select(SIMD[dtype, width](1 << bit_width(val - 1)), 1)
+    comptime max_power_exponent = (
+        bit_width_of[dtype]() - 1 - Int(dtype.is_signed())
+    )
+    var max_power = SIMD[dtype, width](1) << SIMD[dtype, width](
+        max_power_exponent
+    )
+    var overflow = val.gt(max_power)
+    var safe_val = overflow.select(max_power, val)
+    safe_val = val.gt(1).select(safe_val, SIMD[dtype, width](1))
+    var result = SIMD[dtype, width](1) << bit_width(safe_val - 1)
+    return overflow.select(SIMD[dtype, width](0), result)
 
 
 # ===-----------------------------------------------------------------------===#
@@ -398,7 +409,9 @@ def rotate_bits_left[
     Parameters:
         dtype: The `dtype` of the input and output SIMD vector. Must be integral.
         width: The width of the SIMD vector.
-        shift: The number of positions to rotate left.
+        shift: The number of positions to rotate left. The rotation uses
+            `shift` modulo the bit width of `dtype`, so a negative value
+            rotates right.
 
     Args:
         x: SIMD vector input.
@@ -407,14 +420,12 @@ def rotate_bits_left[
         SIMD vector with each element rotated left by `shift` bits.
     """
 
-    comptime if shift == 0:
-        return x
-    elif shift < 0:
-        return rotate_bits_right[-shift](x)
-    else:
-        return llvm_intrinsic["llvm.fshl", type_of(x), has_side_effect=False](
-            x, x, type_of(x)(shift)
-        )
+    # Floored modulo maps every `shift`, negative ones included, to the
+    # equivalent rotation in `[0, bit_width)`.
+    comptime normalized_shift = shift % bit_width_of[dtype]()
+    return llvm_intrinsic["llvm.fshl", type_of(x), has_side_effect=False](
+        x, x, type_of(x)(normalized_shift)
+    )
 
 
 # ===-----------------------------------------------------------------------===#
@@ -434,7 +445,9 @@ def rotate_bits_right[
     Parameters:
         dtype: The `dtype` of the input and output SIMD vector. Must be integral.
         width: The width of the SIMD vector.
-        shift: The number of positions to rotate right.
+        shift: The number of positions to rotate right. The rotation uses
+            `shift` modulo the bit width of `dtype`, so a negative value
+            rotates left.
 
     Args:
         x: SIMD vector input.
@@ -443,11 +456,9 @@ def rotate_bits_right[
         SIMD vector with each element rotated right by `shift` bits.
     """
 
-    comptime if shift == 0:
-        return x
-    elif shift < 0:
-        return rotate_bits_left[-shift](x)
-    else:
-        return llvm_intrinsic["llvm.fshr", type_of(x), has_side_effect=False](
-            x, x, type_of(x)(shift)
-        )
+    # Floored modulo maps every `shift`, negative ones included, to the
+    # equivalent rotation in `[0, bit_width)`.
+    comptime normalized_shift = shift % bit_width_of[dtype]()
+    return llvm_intrinsic["llvm.fshr", type_of(x), has_side_effect=False](
+        x, x, type_of(x)(normalized_shift)
+    )

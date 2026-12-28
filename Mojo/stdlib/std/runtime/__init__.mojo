@@ -55,7 +55,7 @@ def initialize_runtime():
 
     @export("fill_squares")
     def fill_squares(
-        data: Pointer[Int64, MutUntrackedOrigin], len: Int
+        data: Pointer[Int64, MutUnsafeUntrackedOrigin], len: Int
     ) abi(.c):
         initialize_runtime()
 

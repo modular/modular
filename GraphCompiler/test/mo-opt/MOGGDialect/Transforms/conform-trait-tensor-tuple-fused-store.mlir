@@ -1,6 +1,6 @@
 // A fused-output tuple only lowers with its epilogues fused, so both RUN lines
 // run `--map-fuse-kernels`.
-// RUN: MAX_GC_USE_ADV_FUSION=1 mo-opt %s \
+// RUN: env MAX_GC_USE_ADV_FUSION=1 mo-opt %s \
 // RUN:   --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" \
 // RUN:   --mo-to-map --map-fuse-kernels \
 // RUN:   --map-outline-structured-kernel-bodies \

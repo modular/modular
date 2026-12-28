@@ -546,6 +546,17 @@ kgen.func @cmp_le_self(%simd: !kgen.simd<2, si8>) -> !kgen.simd<2, bool> {
   hlcf.return %0 : !kgen.simd<2, bool>
 }
 
+// Invalid SIMD lengths are not folded.
+// CHECK-LABEL: @cmp_self_invalid_length
+kgen.func @cmp_self_invalid_length(%a: !kgen.simd<0, si8>, %b: !kgen.simd<-1, si8>) -> (!kgen.simd<0, bool>, !kgen.simd<-1, bool>) {
+  // CHECK-NEXT: %[[A:.*]] = pop.cmp eq(%arg0, %arg0)
+  // CHECK-NEXT: %[[B:.*]] = pop.cmp eq(%arg1, %arg1)
+  // CHECK-NEXT: hlcf.return %[[A]], %[[B]]
+  %0 = pop.cmp eq(%a, %a) : !kgen.simd<0, si8>
+  %1 = pop.cmp eq(%b, %b) : !kgen.simd<-1, si8>
+  hlcf.return %0, %1 : !kgen.simd<0, bool>, !kgen.simd<-1, bool>
+}
+
 // CHECK-LABEL: @cmp_true_false
 kgen.func @cmp_true_false(%simd: !kgen.simd<2, bool>) -> (!kgen.simd<2, bool>, !kgen.simd<2, bool>, !kgen.simd<2, bool>, !kgen.simd<2, bool>) {
   %true = kgen.param.constant: simd<2, bool> = <<true, true>>
@@ -1380,6 +1391,40 @@ kgen.func @unsupported_intcast_and_intcast(%v0 : !kgen.simd<2, ui8>) -> !kgen.si
   // CHECK-NEXT: pop.cast %2 : !kgen.simd<2, ui64> to !kgen.simd<2, si64>
   %v4 = pop.cast %v3 : !kgen.simd<2, ui64> to !kgen.simd<2, si64>
   hlcf.return %v4 : !kgen.simd<2, si64>
+}
+
+// A cast to bool keeps only whether the si8 is nonzero, so the chain does not
+// fold.
+// CHECK-LABEL: @intcast_through_bool
+kgen.func @intcast_through_bool(%v0 : !kgen.scalar<si8>) -> !kgen.scalar<si8> {
+  // CHECK-NEXT: pop.cast %arg0 : !kgen.scalar<si8> to !kgen.scalar<bool>
+  %v1 = pop.cast %v0 : !kgen.scalar<si8> to !kgen.scalar<bool>
+  // CHECK-NEXT: pop.cast %0 : !kgen.scalar<bool> to !kgen.scalar<si8>
+  %v2 = pop.cast %v1 : !kgen.scalar<bool> to !kgen.scalar<si8>
+  hlcf.return %v2 : !kgen.scalar<si8>
+}
+
+// The cast to si8 can make a nonzero si32 zero, so the chain does not fold.
+// CHECK-LABEL: @narrowing_intcast_to_bool
+kgen.func @narrowing_intcast_to_bool(%v0 : !kgen.scalar<si32>) -> !kgen.scalar<bool> {
+  // CHECK-NEXT: pop.cast %arg0 : !kgen.scalar<si32> to !kgen.scalar<si8>
+  %v1 = pop.cast %v0 : !kgen.scalar<si32> to !kgen.scalar<si8>
+  // CHECK-NEXT: pop.cast %0 : !kgen.scalar<si8> to !kgen.scalar<bool>
+  %v2 = pop.cast %v1 : !kgen.scalar<si8> to !kgen.scalar<bool>
+  hlcf.return %v2 : !kgen.scalar<bool>
+}
+
+// The casts to si16 and to ui8 keep the value of the si8, so the chains fold.
+// CHECK-LABEL: @value_preserving_intcast_to_bool
+kgen.func @value_preserving_intcast_to_bool(%v0 : !kgen.scalar<si8>) -> (!kgen.scalar<bool>, !kgen.scalar<bool>) {
+  // CHECK-DAG: %[[WIDE:.*]] = pop.cast %arg0 : !kgen.scalar<si8> to !kgen.scalar<bool>
+  // CHECK-DAG: %[[SAME:.*]] = pop.cast %arg0 : !kgen.scalar<si8> to !kgen.scalar<bool>
+  // CHECK-NOT: pop.cast
+  %v1 = pop.cast %v0 : !kgen.scalar<si8> to !kgen.scalar<si16>
+  %v2 = pop.cast %v1 : !kgen.scalar<si16> to !kgen.scalar<bool>
+  %v3 = pop.cast %v0 : !kgen.scalar<si8> to !kgen.scalar<ui8>
+  %v4 = pop.cast %v3 : !kgen.scalar<ui8> to !kgen.scalar<bool>
+  hlcf.return %v2, %v4 : !kgen.scalar<bool>, !kgen.scalar<bool>
 }
 
 // CHECK-LABEL: @fpext_and_fpext

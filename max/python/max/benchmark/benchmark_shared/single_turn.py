@@ -65,6 +65,8 @@ from max.benchmark.benchmark_shared.utils import (
 
 logger = logging.getLogger(__name__)
 
+_IMAGE_PRIMING_TEXT = "Describe the image."
+
 
 def _prepend_run_prefix_to_formatted_prompt(
     prompt: str | list[ChatMessage], run_prefix: str
@@ -380,6 +382,38 @@ def _warmup_tool_variants(
     return list(variants.values()) or [None]
 
 
+async def _send_warmup_requests(
+    request_driver: RequestDriver,
+    inputs: Sequence[RequestFuncInput],
+    max_concurrency: int,
+    *,
+    disable_tqdm: bool,
+    desc: str,
+) -> list[BaseRequestFuncOutput]:
+    """Sends warmup requests concurrently and returns their outputs in order."""
+    results: list[BaseRequestFuncOutput | None] = [None] * len(inputs)
+    semaphore = asyncio.Semaphore(max_concurrency)
+    with progressbar_request_driver(
+        request_driver, len(inputs), disable_tqdm=disable_tqdm, desc=desc
+    ) as driver:
+
+        async def _run_index(idx: int, inp: RequestFuncInput) -> None:
+            async with semaphore:
+                results[idx] = await driver.request(inp)
+
+        async with TaskGroup() as tg:
+            for idx, inp in enumerate(inputs):
+                tg.create_task(_run_index(idx, inp))
+    outputs: list[BaseRequestFuncOutput] = []
+    for idx, result in enumerate(results):
+        if result is None:
+            raise RuntimeError(
+                f"Warmup task {idx} did not produce a result (this is a bug)"
+            )
+        outputs.append(result)
+    return outputs
+
+
 async def prime_shared_contexts(
     model_id: str,
     api_url: str,
@@ -459,34 +493,18 @@ async def prime_shared_contexts(
                 )
             )
 
-    warmup_results: list[BaseRequestFuncOutput | None] = [None] * len(
-        warmup_inputs
-    )
-
-    semaphore = asyncio.Semaphore(max_concurrency)
-
     warmup_start = time.perf_counter()
-    with progressbar_request_driver(
+    warmup_results = await _send_warmup_requests(
         request_driver,
-        len(warmup_inputs),
+        warmup_inputs,
+        max_concurrency,
         disable_tqdm=disable_tqdm,
         desc="prefix-cache warmup",
-    ) as driver:
-
-        async def _run_warmup_index(idx: int, inp: RequestFuncInput) -> None:
-            async with semaphore:
-                warmup_results[idx] = await driver.request(inp)
-
-        async with TaskGroup() as tg:
-            for idx, inp in enumerate(warmup_inputs):
-                tg.create_task(_run_warmup_index(idx, inp))
+    )
     warmup_elapsed_s = time.perf_counter() - warmup_start
-    for sys_idx, inp in enumerate(warmup_inputs):
-        result = warmup_results[sys_idx]
-        if result is None:
-            raise RuntimeError(
-                f"Warmup task {sys_idx} did not produce a result (this is a bug)"
-            )
+    for sys_idx, (inp, result) in enumerate(
+        zip(warmup_inputs, warmup_results, strict=True)
+    ):
         if not result.success:
             entry_idx, variant_idx = warmup_labels[sys_idx]
             num_tools = len(inp.tools) if inp.tools else 0
@@ -500,6 +518,73 @@ async def prime_shared_contexts(
     logger.info(
         "Prefix cache warmup completed and took %.2f seconds.",
         warmup_elapsed_s,
+    )
+
+
+async def prime_image_pool(
+    model_id: str,
+    api_url: str,
+    samples: Samples,
+    request_driver: RequestDriver,
+    sampling: SamplingConfig,
+    max_concurrency: int,
+    run_prefix: str | None = None,
+    disable_tqdm: bool = False,
+) -> None:
+    """Sends each shared-pool image once, so the measured run reuses it warm.
+
+    A production server has already seen the images its clients resend.
+    One image per request keeps each request within the image-count and
+    context limits that the run's own image requests already meet.
+    """
+    images = samples.shared_images
+    if not images:
+        logger.warning(
+            "Image reuse is on, but no request carries a pooled image; the"
+            " image pool was not primed."
+        )
+        return
+
+    prompt: str | list[ChatMessage] = [
+        ChatMessage(
+            role="user", content=[TextContentBlock(text=_IMAGE_PRIMING_TEXT)]
+        )
+    ]
+    if run_prefix:
+        prompt = _prepend_run_prefix_to_formatted_prompt(prompt, run_prefix)
+    inputs = [
+        RequestFuncInput(
+            model=model_id,
+            session_id=None,
+            sampling=sampling,
+            prompt=prompt,
+            images=[image],
+            api_url=api_url,
+            prompt_len=0,
+            max_tokens=1,
+            ignore_eos=True,
+            is_cache_warmup=True,
+        )
+        for image in images
+    ]
+
+    start = time.perf_counter()
+    results = await _send_warmup_requests(
+        request_driver,
+        inputs,
+        max_concurrency,
+        disable_tqdm=disable_tqdm,
+        desc="image-pool warmup",
+    )
+    for idx, result in enumerate(results):
+        if not result.success:
+            raise ValueError(
+                f"Image-pool warmup request {idx} failed: {result.error}"
+            )
+    logger.info(
+        "Primed %d pool image(s) in %.2f seconds",
+        len(images),
+        time.perf_counter() - start,
     )
 
 

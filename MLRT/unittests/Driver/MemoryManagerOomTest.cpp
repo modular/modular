@@ -46,6 +46,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "MLRT/lib/Driver/DeviceContext/DeviceContextInternal.h"
 #include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "TestUtils.h"
 
@@ -74,7 +75,9 @@ constexpr size_t kBudget = 256 * kMiB;
 constexpr size_t kPage = 32 * kMiB;
 
 // The device's memory manager (the one enqueueCreateBuffer allocates from).
-MemoryManager &mm(DeviceContext &ctx) { return ctx.device().memoryManager(); }
+MemoryManager &mm(DeviceContext &ctx) {
+  return DeviceContextInternal::memoryManager(ctx.device());
+}
 
 class MemoryManagerOomTest : public ::testing::Test {
 protected:

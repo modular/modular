@@ -24,60 +24,13 @@ from ..plugins import (
 from ..status import HALError
 
 
-trait TensorMapV1(TrivialRegisterPassable):
-    """Encodes the 128-byte descriptors a TMA engine copies through.
+struct RawPluginTensorMap(HALSymbolGroup):
+    """The `tensor_map` group of `M_driver_tma.h` (CUDA).
 
-    The integer enum arguments use the encodings of the `max.gpu.host` TMA
-    enums, which the plugin maps to its vendor's.
+    Encodes the 128-byte descriptors a TMA engine copies through. The integer
+    enum arguments use the encodings of the `max.gpu.host` TMA enums, which
+    the plugin maps to its vendor's.
     """
-
-    # Status messages are driver-scoped, hence the `RawDriver` argument.
-    def encode_tiled(
-        self,
-        driver: RawDriver,
-        context: ContextHandle,
-        tensor_map: MutOpaquePointer[_],
-        data_type: Int32,
-        rank: Int32,
-        global_device_address: UInt64,
-        global_dim: Pointer[mut=False, UInt64, _],
-        global_strides: Pointer[mut=False, UInt64, _],
-        box_dim: Pointer[mut=False, UInt32, _],
-        element_strides: Pointer[mut=False, UInt32, _],
-        interleave: Int32,
-        swizzle: Int32,
-        l2_promotion: Int32,
-        oob_fill: Int32,
-    ) raises HALError:
-        """Encodes a tiled descriptor into `tensor_map` (128 host bytes)."""
-        ...
-
-    def encode_im2col(
-        self,
-        driver: RawDriver,
-        context: ContextHandle,
-        tensor_map: MutOpaquePointer[_],
-        data_type: Int32,
-        rank: Int32,
-        global_device_address: UInt64,
-        global_dim: Pointer[mut=False, UInt64, _],
-        global_strides: Pointer[mut=False, UInt64, _],
-        pixel_box_lower_corner: Pointer[mut=False, Int32, _],
-        pixel_box_upper_corner: Pointer[mut=False, Int32, _],
-        channels_per_pixel: Int32,
-        pixels_per_column: Int32,
-        element_strides: Pointer[mut=False, UInt32, _],
-        interleave: Int32,
-        swizzle: Int32,
-        l2_promotion: Int32,
-        oob_fill: Int32,
-    ) raises HALError:
-        """Encodes an im2col descriptor into `tensor_map` (128 host bytes)."""
-        ...
-
-
-struct RawPluginTensorMap(HALSymbolGroup, TensorMapV1):
-    """The `tensor_map` group of `M_driver_tma.h` (CUDA)."""
 
     comptime manifest_group = "tensor_map"
     comptime manifest_required = False
@@ -138,10 +91,12 @@ struct RawPluginTensorMap(HALSymbolGroup, TensorMapV1):
         ) thin abi("C") -> PluginResultCode,
     ]
 
-    def encode_tiled(
+    def encode_tiled[
+        context_origin: ImmOrigin, //
+    ](
         self,
         driver: RawDriver,
-        context: ContextHandle,
+        context: Pointer[ContextHandle.T, context_origin],
         tensor_map: MutOpaquePointer[_],
         data_type: Int32,
         rank: Int32,
@@ -155,10 +110,11 @@ struct RawPluginTensorMap(HALSymbolGroup, TensorMapV1):
         l2_promotion: Int32,
         oob_fill: Int32,
     ) raises HALError:
+        """Encodes a tiled descriptor into `tensor_map` (128 host bytes)."""
         raise_on_error(
             driver,
             self.tensor_map_encode_tiled.get()(
-                context,
+                rebind[ContextHandle](context),
                 tensor_map,
                 data_type,
                 rank,
@@ -175,10 +131,12 @@ struct RawPluginTensorMap(HALSymbolGroup, TensorMapV1):
             "encode tiled tensor map",
         )
 
-    def encode_im2col(
+    def encode_im2col[
+        context_origin: ImmOrigin, //
+    ](
         self,
         driver: RawDriver,
-        context: ContextHandle,
+        context: Pointer[ContextHandle.T, context_origin],
         tensor_map: MutOpaquePointer[_],
         data_type: Int32,
         rank: Int32,
@@ -195,10 +153,11 @@ struct RawPluginTensorMap(HALSymbolGroup, TensorMapV1):
         l2_promotion: Int32,
         oob_fill: Int32,
     ) raises HALError:
+        """Encodes an im2col descriptor into `tensor_map` (128 host bytes)."""
         raise_on_error(
             driver,
             self.tensor_map_encode_im2col.get()(
-                context,
+                rebind[ContextHandle](context),
                 tensor_map,
                 data_type,
                 rank,

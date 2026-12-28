@@ -1,0 +1,343 @@
+diff --git a/lldb/source/Host/common/PythonRuntimeLoader.cpp b/lldb/source/Host/common/PythonRuntimeLoader.cpp
+index 2971732..7efdc8c 100644
+--- a/lldb/source/Host/common/PythonRuntimeLoader.cpp
++++ b/lldb/source/Host/common/PythonRuntimeLoader.cpp
+@@ -12,14 +12,18 @@
+ #include "PythonRuntimeLoaderInternal.h"
+ #include "lldb/Utility/LLDBLog.h"
+ #include "lldb/Utility/Log.h"
++#include "llvm/ADT/STLExtras.h"
+ #include "llvm/ADT/SmallString.h"
+ #include "llvm/Support/DynamicLibrary.h"
+ #include "llvm/Support/ErrorExtras.h"
++#include "llvm/Support/FileSystem.h"
+ #include "llvm/Support/Path.h"
+ #include "llvm/Support/Threading.h"
+ 
+ #include <cstdlib>
+ #include <string>
++#include <utility>
++#include <vector>
+ 
+ #if defined(_WIN32)
+ #include "lldb/Host/windows/LazyImport.h"
+@@ -102,6 +106,23 @@ llvm::Error TryLoad(const char *path) {
+   return llvm::Error::success();
+ }
+ 
++#if !defined(_WIN32)
++/// Calls `callback` with each Python runtime in the directory of the image
++/// that holds this code, normally liblldb's.
++void ForEachPythonRuntimeBesideLLDB(
++    llvm::function_ref<bool(const char *)> callback) {
++  Dl_info info;
++  if (!::dladdr(reinterpret_cast<const void *>(&ForEachPythonRuntimeBesideLLDB),
++                &info) ||
++      !info.dli_fname)
++    return;
++  for (const std::string &path : FindPythonRuntimesInDirectory(
++           llvm::sys::path::parent_path(info.dli_fname)))
++    if (callback(path.c_str()))
++      return;
++}
++#endif // !_WIN32
++
+ llvm::Expected<std::string> LoadPythonRuntime() {
+   if (IsPythonAlreadyLoaded())
+     return std::string();
+@@ -138,8 +159,17 @@ llvm::Expected<std::string> LoadPythonRuntime() {
+ #endif
+ 
+   bool found = false;
+-  ForEachPythonRuntimeCandidate(
+-      [&](const char *candidate) { return found = try_path(candidate); });
++  auto try_candidate = [&](const char *candidate) {
++    return found = try_path(candidate);
++  };
++#if !defined(_WIN32)
++  // An environment that installs liblldb beside its Python, as conda does,
++  // should embed that Python rather than one the platform search finds
++  // outside the environment.
++  ForEachPythonRuntimeBesideLLDB(try_candidate);
++#endif
++  if (!found)
++    ForEachPythonRuntimeCandidate(try_candidate);
+ 
+   if (found) {
+     consumeError(std::move(failures));
+@@ -203,6 +233,28 @@ private:
+ 
+ } // namespace
+ 
++std::vector<std::string> FindPythonRuntimesInDirectory(llvm::StringRef dir) {
++  std::vector<std::pair<unsigned, std::string>> runtimes;
++  std::error_code ec;
++  for (llvm::sys::fs::directory_iterator it(dir, ec), end; !ec && it != end;
++       it.increment(ec)) {
++    // The plugin uses the limited API, which free-threaded builds such as
++    // libpython3.13t don't support, so their names don't match.
++    llvm::StringRef name = llvm::sys::path::filename(it->path());
++    unsigned minor;
++    if (name.consume_front("libpython3.") && !name.consumeInteger(10, minor) &&
++        (name == ".dylib" || name == ".so.1.0"))
++      runtimes.emplace_back(minor, it->path());
++  }
++  llvm::sort(runtimes,
++             [](const auto &lhs, const auto &rhs) { return lhs > rhs; });
++
++  std::vector<std::string> paths;
++  for (auto &[minor, path] : runtimes)
++    paths.push_back(std::move(path));
++  return paths;
++}
++
+ llvm::Expected<ScriptInterpreterRuntimeLoader &>
+ ScriptInterpreterRuntimeLoader::Get(lldb::ScriptLanguage language) {
+   switch (language) {
+diff --git a/lldb/source/Host/common/PythonRuntimeLoaderInternal.h b/lldb/source/Host/common/PythonRuntimeLoaderInternal.h
+index 9b14596..36bee8f 100644
+--- a/lldb/source/Host/common/PythonRuntimeLoaderInternal.h
++++ b/lldb/source/Host/common/PythonRuntimeLoaderInternal.h
+@@ -10,6 +10,10 @@
+ #define LLDB_SOURCE_HOST_COMMON_PYTHONRUNTIMELOADERINTERNAL_H
+ 
+ #include "llvm/ADT/STLFunctionalExtras.h"
++#include "llvm/ADT/StringRef.h"
++
++#include <string>
++#include <vector>
+ 
+ namespace lldb_private {
+ 
+@@ -20,6 +24,10 @@ namespace lldb_private {
+ void ForEachPythonRuntimeCandidate(
+     llvm::function_ref<bool(const char *)> callback);
+ 
++/// Returns the versioned Python runtimes in `dir`, such as
++/// libpython3.12.so.1.0 or libpython3.12.dylib, newest version first.
++std::vector<std::string> FindPythonRuntimesInDirectory(llvm::StringRef dir);
++
+ } // namespace lldb_private
+ 
+ #endif // LLDB_SOURCE_HOST_COMMON_PYTHONRUNTIMELOADERINTERNAL_H
+diff --git a/lldb/source/Plugins/ScriptInterpreter/Python/PythonReadline.h b/lldb/source/Plugins/ScriptInterpreter/Python/PythonReadline.h
+index ac95a4a..9bc554f 100644
+--- a/lldb/source/Plugins/ScriptInterpreter/Python/PythonReadline.h
++++ b/lldb/source/Plugins/ScriptInterpreter/Python/PythonReadline.h
+@@ -11,7 +11,10 @@
+ 
+ #include "lldb/Host/Config.h"
+ 
+-#if LLDB_ENABLE_LIBEDIT && (defined(__linux__) || defined(__OpenBSD__))
++// LLDB_NO_LIBEDIT_READLINE_COMPAT_MODULE is for builds that link libedit
++// without its readline emulation, so nothing clashes with Python's readline.
++#if LLDB_ENABLE_LIBEDIT && (defined(__linux__) || defined(__OpenBSD__)) &&    \
++    !defined(LLDB_NO_LIBEDIT_READLINE_COMPAT_MODULE)
+ // NOTE: Since Python may define some pre-processor definitions which affect the
+ // standard headers on some systems, you must include Python.h before any
+ // standard headers are included.
+diff --git a/lldb/unittests/Host/PythonRuntimeSearchTest.cpp b/lldb/unittests/Host/PythonRuntimeSearchTest.cpp
+new file mode 100644
+index 0000000..7d337f3
+--- /dev/null
++++ b/lldb/unittests/Host/PythonRuntimeSearchTest.cpp
+@@ -0,0 +1,70 @@
++//===-- PythonRuntimeSearchTest.cpp ---------------------------------------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#include "lldb/source/Host/common/PythonRuntimeLoaderInternal.h"
++
++#include "llvm/ADT/SmallString.h"
++#include "llvm/Support/FileSystem.h"
++#include "llvm/Support/Path.h"
++#include "llvm/Support/raw_ostream.h"
++#include "gtest/gtest.h"
++
++#include <string>
++#include <vector>
++
++using namespace lldb_private;
++
++namespace {
++
++class PythonRuntimeSearchTest : public ::testing::Test {
++protected:
++  void SetUp() override {
++    ASSERT_FALSE(
++        llvm::sys::fs::createUniqueDirectory("python-runtimes", m_dir));
++  }
++
++  void TearDown() override { llvm::sys::fs::remove_directories(m_dir); }
++
++  std::string Touch(llvm::StringRef name) {
++    llvm::SmallString<128> path(m_dir);
++    llvm::sys::path::append(path, name);
++    std::error_code ec;
++    llvm::raw_fd_ostream os(path, ec);
++    EXPECT_FALSE(ec) << ec.message();
++    return std::string(path);
++  }
++
++  llvm::SmallString<128> m_dir;
++};
++
++} // namespace
++
++TEST_F(PythonRuntimeSearchTest, NewestVersionFirst) {
++  std::string py39 = Touch("libpython3.9.so.1.0");
++  std::string py312 = Touch("libpython3.12.so.1.0");
++  std::string py313 = Touch("libpython3.13.dylib");
++
++  std::vector<std::string> expected = {py313, py312, py39};
++  EXPECT_EQ(FindPythonRuntimesInDirectory(m_dir), expected);
++}
++
++TEST_F(PythonRuntimeSearchTest, SkipsOtherFiles) {
++  for (llvm::StringRef name :
++       {"libpython3.13t.so.1.0", "libpython3.13t.dylib", "libpython3.so",
++        "libpython3.12.so", "libpython3.12.a", "libpython2.7.so.1.0",
++        "libpython3.x.so.1.0", "python3.12"})
++    Touch(name);
++
++  EXPECT_TRUE(FindPythonRuntimesInDirectory(m_dir).empty());
++}
++
++TEST_F(PythonRuntimeSearchTest, MissingDirectory) {
++  llvm::SmallString<128> missing(m_dir);
++  llvm::sys::path::append(missing, "missing");
++  EXPECT_TRUE(FindPythonRuntimesInDirectory(missing).empty());
++}
+diff --git a/utils/bazel/llvm-project-overlay/lldb/BUILD.bazel b/utils/bazel/llvm-project-overlay/lldb/BUILD.bazel
+index cc52e86..a34abe1 100644
+--- a/utils/bazel/llvm-project-overlay/lldb/BUILD.bazel
++++ b/utils/bazel/llvm-project-overlay/lldb/BUILD.bazel
+@@ -33,6 +33,7 @@ exports_files([
+     "scripts/framework-header-fix.py",
+     "scripts/version-header-fix.py",
+     "source/API/liblldb-private.exports",
++    "source/Host/common/PythonRuntimeLoaderInternal.h",
+     "source/API/liblldb.exports",
+     "test/lldbflakes.py",
+ ])
+@@ -98,7 +99,7 @@ config_setting(
+ # swig module.
+ bool_flag(
+     name = "enable_python",
+-    build_setting_default = False,
++    build_setting_default = True,
+ )
+ 
+ config_setting(
+@@ -106,10 +107,8 @@ config_setting(
+     flag_values = {":enable_python": "true"},
+ )
+ 
+-# Where PythonReadline.h builds the readline module that the plugin gives
+-# Python, on libedit's readline emulation.
+ selects.config_setting_group(
+-    name = "python_libedit_readline",
++    name = "linux_libedit",
+     match_all = [
+         ":libedit_enabled_setting",
+         "@platforms//os:linux",
+@@ -1083,6 +1082,13 @@ cc_shared_library(
+         "//third-party:llvm_libxml2_auto_macos": ["-lxml2"],
+         "//third-party:llvm_libxml2_system": ["-lxml2"],
+         "//conditions:default": [],
++    }) + select({
++        # The version script lists no `local:` names, so it keeps the
++        # default-visibility symbols of the static libedit global. A process
++        # that also loads a shared libedit, as Python's readline module does
++        # in conda, would then bind that libedit's calls to liblldb's copy.
++        ":linux_libedit": ["-Wl,--exclude-libs,libedit.a"],
++        "//conditions:default": [],
+     }),
+     deps = [
+         ":API",
+@@ -1200,10 +1206,7 @@ cc_binary(
+         no_match_error = "--@llvm-project//lldb:enable_python is not " +
+                          "supported on Windows, as in CMake's " +
+                          "LLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS",
+-    ) + select({
+-        ":python_libedit_readline": ["-ledit"],
+-        "//conditions:default": [],
+-    }),
++    ),
+     dynamic_deps = liblldb_dynamic_deps() + llvm_dylib_deps() + select({
+         "//llvm:link_llvm_dylib_enabled": ["//clang:clangBasic"],
+         "//conditions:default": [],
+@@ -1264,7 +1267,13 @@ py_test(
+     # Remote executors stage runfiles as copies, which leaves liblldb in a
+     # directory without the plugin.
+     tags = ["no-remote-exec"],
+-    target_compatible_with = [":python_enabled"],
++    # Under a sanitizer, LeakSanitizer reports the Python interpreter that lldb
++    # never finalizes, and a Python built without ASan can't import lldb.
++    target_compatible_with = [":python_enabled"] + select({
++        "@@//:asan": ["@platforms//:incompatible"],
++        "@@//:ubsan": ["@platforms//:incompatible"],
++        "//conditions:default": [],
++    }),
+ )
+ 
+ cc_library(
+diff --git a/utils/bazel/llvm-project-overlay/lldb/source/Plugins/BUILD.bazel b/utils/bazel/llvm-project-overlay/lldb/source/Plugins/BUILD.bazel
+index 1d3ebe0..fff0aa9 100644
+--- a/utils/bazel/llvm-project-overlay/lldb/source/Plugins/BUILD.bazel
++++ b/utils/bazel/llvm-project-overlay/lldb/source/Plugins/BUILD.bazel
+@@ -1901,6 +1901,12 @@ cc_library(
+     srcs = glob(["ScriptInterpreter/Python/**/*.cpp"]),
+     hdrs = glob(["ScriptInterpreter/Python/**/*.h"]),
+     local_defines = [
++        # Python keeps its own readline module. LLDB replaces it on Linux
++        # because a shared libedit exports readline symbols that clash with
++        # it, but liblldb links libedit statically and exports none of them.
++        # The sysroot's libedit.a isn't PIC either, so the plugin couldn't
++        # link the replacement.
++        "LLDB_NO_LIBEDIT_READLINE_COMPAT_MODULE",
+         'LLDB_PYTHON_EXE_RELATIVE_PATH=\\"bin/python3\\"',
+         # Relative to the parent of the directory that holds liblldb. Bazel
+         # puts the lldb Python package in the lldb package, next to liblldb.
+diff --git a/utils/bazel/llvm-project-overlay/lldb/unittests/BUILD.bazel b/utils/bazel/llvm-project-overlay/lldb/unittests/BUILD.bazel
+index 03d22ad..e42ab0f 100644
+--- a/utils/bazel/llvm-project-overlay/lldb/unittests/BUILD.bazel
++++ b/utils/bazel/llvm-project-overlay/lldb/unittests/BUILD.bazel
+@@ -358,8 +358,12 @@ cc_test(
+     name = "HostTests",
+     srcs = glob(
+         ["Host/*.cpp"],
+-        # Only built when LLDB_ENABLE_PYTHON, which this build does not set.
+-        exclude = ["Host/PythonRuntimeLoaderTest.cpp"],
++        exclude = [
++            # Only built when LLDB_ENABLE_PYTHON, which this build does not set.
++            "Host/PythonRuntimeLoaderTest.cpp",
++            # Built as PythonRuntimeSearchTests.
++            "Host/PythonRuntimeSearchTest.cpp",
++        ],
+     ) + select({
+         "@platforms//os:windows": glob(["Host/windows/*.cpp"]),
+         "//conditions:default": glob(["Host/posix/*.cpp"]),
+@@ -1314,3 +1318,18 @@ cc_test(
+         "//third-party/unittest:gtest_main",
+     ],
+ )
++
++cc_test(
++    name = "PythonRuntimeSearchTests",
++    srcs = [
++        "Host/PythonRuntimeSearchTest.cpp",
++        "//lldb:source/Host/common/PythonRuntimeLoaderInternal.h",
++    ],
++    target_compatible_with = ["//lldb:python_enabled"],
++    deps = [
++        "//lldb:Host",
++        "//llvm:Support",
++        "//third-party/unittest:gtest",
++        "//third-party/unittest:gtest_main",
++    ],
++)

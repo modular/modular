@@ -388,42 +388,6 @@ struct FastMathFlag(
     comptime fast = Self(8)
     """Enable all fast-math optimizations."""
 
-    @deprecated(use=none)
-    comptime NONE = Self.none
-    """Deprecated: The former name of `none`."""
-
-    @deprecated(use=nnan)
-    comptime NNAN = Self.nnan
-    """Deprecated: The former name of `nnan`."""
-
-    @deprecated(use=ninf)
-    comptime NINF = Self.ninf
-    """Deprecated: The former name of `ninf`."""
-
-    @deprecated(use=nsz)
-    comptime NSZ = Self.nsz
-    """Deprecated: The former name of `nsz`."""
-
-    @deprecated(use=arcp)
-    comptime ARCP = Self.arcp
-    """Deprecated: The former name of `arcp`."""
-
-    @deprecated(use=contract)
-    comptime CONTRACT = Self.contract
-    """Deprecated: The former name of `contract`."""
-
-    @deprecated(use=afn)
-    comptime AFN = Self.afn
-    """Deprecated: The former name of `afn`."""
-
-    @deprecated(use=reassoc)
-    comptime REASSOC = Self.reassoc
-    """Deprecated: The former name of `reassoc`."""
-
-    @deprecated(use=fast)
-    comptime FAST = Self.fast
-    """Deprecated: The former name of `fast`."""
-
     comptime _enum_case_names = ParameterList.Of[
         "none".value,
         "nnan".value,
@@ -742,22 +706,6 @@ struct SIMD[dtype: DType, length: SIMDLength](
     comptime min_finite = Self(_min_finite[Self.dtype]())
     """Returns the minimum (lowest) finite value of SIMD value."""
 
-    @deprecated(use=max)
-    comptime MAX = Self.max
-    """Alias for `max`."""
-
-    @deprecated(use=min)
-    comptime MIN = Self.min
-    """Alias for `min`."""
-
-    @deprecated(use=max_finite)
-    comptime MAX_FINITE = Self.max_finite
-    """Alias for `max_finite`."""
-
-    @deprecated(use=min_finite)
-    comptime MIN_FINITE = Self.min_finite
-    """Alias for `min_finite`."""
-
     comptime _Mask = SIMD[.bool, Self.length]
 
     comptime device_type: AnyType = Self
@@ -811,7 +759,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
     def __init__[
         T: Intable, target_dtype: DType = DType.int
     ](out self: Scalar[target_dtype], value: T):
-        """Initialize an integer scalar from an intable value.
+        """Initializes an integer scalar from an intable value.
 
         Parameters:
             T: The Intable type.
@@ -838,7 +786,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.nodebug)
     def __init__[T: IntableRaising](out self: Int, value: T) raises:
-        """Initialize from a raising intable value.
+        """Initializes from a raising intable value.
 
         Parameters:
             T: The IntableRaising type.
@@ -855,7 +803,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
     def __init__[
         other_dtype: DType, //
     ](out self, value: SIMD[other_dtype, Self.length], /):
-        """Initialize from another SIMD of the same size. If the value
+        """Initializes from another SIMD of the same size. If the value
         passed is a scalar, you can initialize a SIMD vector with more elements.
 
         Parameters:
@@ -931,7 +879,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.always)
     def __init__[T: Floatable, //](out self: Float64, value: T, /):
-        """Initialize a Float64 from a type conforming to Floatable.
+        """Initializes a Float64 from a type conforming to Floatable.
 
         Parameters:
             T: The Floatable type.
@@ -945,7 +893,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
     def __init__[
         T: FloatableRaising, //
     ](out self: Float64, value: T, /) raises:
-        """Initialize a Float64 from a type conforming to FloatableRaising.
+        """Initializes a Float64 from a type conforming to FloatableRaising.
 
         Parameters:
             T: The FloatableRaising type.
@@ -1163,7 +1111,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.always)
     def __init__(out self: Self, *, py: PythonObject) raises:
-        """Initialize a SIMD value from a PythonObject.
+        """Initializes a SIMD value from a PythonObject.
 
         Args:
             py: The PythonObject to convert.
@@ -1995,86 +1943,86 @@ struct SIMD[dtype: DType, length: SIMDLength](
     # ===------------------------------------------------------------------=== #
 
     @always_inline("builtin")
-    def __radd__(self, value: Self) -> Self:
-        """Returns `value + self`.
+    def __radd__(self, lhs: Self) -> Self:
+        """Returns `lhs + self`.
 
         Args:
-            value: The other value.
+            lhs: The other value.
 
         Returns:
-            `value + self`.
+            `lhs + self`.
         """
         comptime assert Self.dtype.is_numeric(), "the SIMD type must be numeric"
-        return value + self
+        return lhs + self
 
     @always_inline("builtin")
-    def __rsub__(self, value: Self) -> Self:
-        """Returns `value - self`.
+    def __rsub__(self, lhs: Self) -> Self:
+        """Returns `lhs - self`.
 
         Args:
-            value: The other value.
+            lhs: The other value.
 
         Returns:
-            `value - self`.
+            `lhs - self`.
         """
         comptime assert Self.dtype.is_numeric(), "the SIMD type must be numeric"
-        return value - self
+        return lhs - self
 
     @always_inline("builtin")
-    def __rmul__(self, value: Self) -> Self:
-        """Returns `value * self`.
+    def __rmul__(self, lhs: Self) -> Self:
+        """Returns `lhs * self`.
 
         Args:
-            value: The other value.
+            lhs: The other value.
 
         Returns:
-            `value * self`.
+            `lhs * self`.
         """
         comptime assert Self.dtype.is_numeric(), "the SIMD type must be numeric"
-        return value * self
+        return lhs * self
 
     @inline(.nodebug)
-    def __rfloordiv__(self, rhs: Self) -> Self:
-        """Returns the division of rhs and self rounded down to the nearest
+    def __rfloordiv__(self, lhs: Self) -> Self:
+        """Returns the division of lhs and self rounded down to the nearest
         integer.
 
         Constraints:
             The element type of the SIMD vector must be numeric.
 
         Args:
-            rhs: The value to divide by self.
+            lhs: The value to divide by self.
 
         Returns:
-            `floor(rhs / self)` value.
+            `floor(lhs / self)` value.
         """
         comptime assert Self.dtype.is_numeric(), "the type must be numeric"
-        return rhs // self
+        return lhs // self
 
     @inline(.nodebug)
-    def __rtruediv__(self, value: Self) -> Self:
-        """Returns `value / self`.
+    def __rtruediv__(self, lhs: Self) -> Self:
+        """Returns `lhs / self`.
 
         Args:
-            value: The other value.
+            lhs: The other value.
 
         Returns:
-            `value / self`.
+            `lhs / self`.
         """
         comptime assert Self.dtype.is_numeric(), "the SIMD type must be numeric"
-        return value / self
+        return lhs / self
 
     @inline(.nodebug)
-    def __rmod__(self, value: Self) -> Self:
-        """Returns `value mod self`.
+    def __rmod__(self, lhs: Self) -> Self:
+        """Returns `lhs % self`.
 
         Args:
-            value: The other value.
+            lhs: The other value.
 
         Returns:
-            `value mod self`.
+            `lhs % self`.
         """
         comptime assert Self.dtype.is_numeric(), "the type must be numeric"
-        return value % self
+        return lhs % self
 
     @inline(.nodebug)
     def __rpow__(self, base: Self) -> Self:
@@ -2090,90 +2038,90 @@ struct SIMD[dtype: DType, length: SIMDLength](
         return base**self
 
     @always_inline("builtin")
-    def __rand__(self, value: Self) -> Self:
-        """Returns `value & self`.
+    def __rand__(self, lhs: Self) -> Self:
+        """Returns `lhs & self`.
 
         Constraints:
             The element type of the SIMD vector must be bool or integral.
 
         Args:
-            value: The other value.
+            lhs: The other value.
 
         Returns:
-            `value & self`.
+            `lhs & self`.
         """
         comptime assert (
             Self.dtype.is_integral() or Self.dtype == DType.bool
         ), "must be an integral or bool type"
-        return value & self
+        return lhs & self
 
     @always_inline("builtin")
-    def __rxor__(self, value: Self) -> Self:
-        """Returns `value ^ self`.
+    def __rxor__(self, lhs: Self) -> Self:
+        """Returns `lhs ^ self`.
 
         Constraints:
             The element type of the SIMD vector must be bool or integral.
 
         Args:
-            value: The other value.
+            lhs: The other value.
 
         Returns:
-            `value ^ self`.
+            `lhs ^ self`.
         """
         comptime assert (
             Self.dtype.is_integral() or Self.dtype == DType.bool
         ), "must be an integral or bool type"
-        return value ^ self
+        return lhs ^ self
 
     @always_inline("builtin")
-    def __ror__(self, value: Self) -> Self:
-        """Returns `value | self`.
+    def __ror__(self, lhs: Self) -> Self:
+        """Returns `lhs | self`.
 
         Constraints:
             The element type of the SIMD vector must be bool or integral.
 
         Args:
-            value: The other value.
+            lhs: The other value.
 
         Returns:
-            `value | self`.
+            `lhs | self`.
         """
         comptime assert (
             Self.dtype.is_integral() or Self.dtype == DType.bool
         ), "must be an integral or bool type"
-        return value | self
+        return lhs | self
 
     @always_inline("builtin")
-    def __rlshift__(self, value: Self) -> Self:
-        """Returns `value << self`.
+    def __rlshift__(self, lhs: Self) -> Self:
+        """Returns `lhs << self`.
 
         Constraints:
             The element type of the SIMD vector must be integral.
 
         Args:
-            value: The other value.
+            lhs: The other value.
 
         Returns:
-            `value << self`.
+            `lhs << self`.
         """
         comptime assert Self.dtype.is_integral(), "must be an integral type"
-        return value << self
+        return lhs << self
 
     @always_inline("builtin")
-    def __rrshift__(self, value: Self) -> Self:
-        """Returns `value >> self`.
+    def __rrshift__(self, lhs: Self) -> Self:
+        """Returns `lhs >> self`.
 
         Constraints:
             The element type of the SIMD vector must be integral.
 
         Args:
-            value: The other value.
+            lhs: The other value.
 
         Returns:
-            `value >> self`.
+            `lhs >> self`.
         """
         comptime assert Self.dtype.is_integral(), "must be an integral type"
-        return value >> self
+        return lhs >> self
 
     def to_python_object(var self) -> PythonObject:
         """Converts this value to a `PythonObject`. If the scalar
@@ -2254,7 +2202,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
     @doc_hidden
     @always_inline("builtin")
     def __mlir_index__(self) -> __mlir_type.index:
-        """Convert to index.
+        """Converts to index.
 
         Returns:
             The corresponding __mlir_type.index value.
@@ -2262,8 +2210,8 @@ struct SIMD[dtype: DType, length: SIMDLength](
         comptime assert (
             Self.dtype.is_integral()
         ), "cannot index using a floating point type"
-        comptime assert Self.length == SIMDLength(
-            1
+        comptime assert (
+            Int(Self.length) == 1
         ), "cannot index using a non-scalar SIMD"
 
         return __mlir_op.`pop.cast_to_builtin`[_type=__mlir_type.index](
@@ -2412,7 +2360,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.always)
     def __ceildiv__(self, denominator: Self) -> Self:
-        """Return the rounded-up result of dividing self by denominator.
+        """Returns the rounded-up result of dividing self by denominator.
 
 
         Args:
@@ -2467,7 +2415,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.nodebug)
     def _refine[
-        new_dtype: DType = Self.dtype, new_size: SIMDLength = Self.length
+        new_dtype: DType = Self.dtype, new_size: Int = Self.length
     ](self) -> SIMD[new_dtype, new_size]:
         """Manually refines the SIMD vector to a specific element type and size.
 
@@ -2584,11 +2532,6 @@ struct SIMD[dtype: DType, length: SIMDLength](
             return _convert_float8_ue8m0_to_f32[DType.float32](self).cast[
                 target
             ]()
-
-        comptime if Self.dtype == DType.bool:
-            return self.select[target](1, 0)
-        elif target == DType.bool:
-            return self.ne(0)._refine[target]()
 
         comptime if Self.dtype in (DType._uint1, DType._uint2, DType._uint4):
             # `pop.cast` doesn't support some conversions from `ui1`, `ui2`, or `ui4`
@@ -2710,7 +2653,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the string representation of the SIMD value.
+        """Writes the string representation of the SIMD value.
 
         Args:
             writer: The value to write to.
@@ -2739,7 +2682,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
     def write_padded[
         W: Writer
     ](self, mut writer: W, width: Int) where self.dtype.is_integral():
-        """Write the integral SIMD with each element right-aligned to a set
+        """Writes the integral SIMD with each element right-aligned to a set
         padding. No additional space between elements is inserted.
 
         Parameters:
@@ -2834,7 +2777,39 @@ struct SIMD[dtype: DType, length: SIMDLength](
         """
         comptime assert bytes.length == size_of[Self]()
 
-        var value = Pointer(to=bytes).unsafe_bitcast[Self]()[]
+        comptime if Self.dtype == DType.bool:
+            # SAFETY: A bool vector packs its elements as bits, so a load of
+            # `Self.length` scalar bools would read past the end of `bytes`.
+            # The assert above ensures `bytes` and `bits` are the same size.
+            var bits = Self()
+            comptime if Int(Self.length) < 8:
+                # SAFETY: A load of a bool vector smaller than a byte gives
+                # poison if a padding bit in the byte is set, so clear the
+                # padding bits before the copy.
+                var byte = bytes[0] & Byte((1 << Int(Self.length)) - 1)
+                unsafe_memcpy(
+                    dest=Pointer(to=bits).unsafe_bitcast[Byte](),
+                    src=Pointer(to=byte),
+                    count=1,
+                )
+            else:
+                unsafe_memcpy(
+                    dest=Pointer(to=bits).unsafe_bitcast[Byte](),
+                    src=Pointer(to=bytes).unsafe_bitcast[Byte](),
+                    count=size_of[Self](),
+                )
+            # A bool element is one bit, so `endian` does not apply.
+            return bits
+
+        # SAFETY: An unsafe_bitcast on the pointer directly would take on the
+        # alignment assumptions of the vector type, which are higher than we
+        # know the byte array to be. Bitcast to the scalar type and use an
+        # explicitly under-aligned load to the final type.
+        var value = (
+            Pointer(to=bytes)
+            .unsafe_bitcast[Scalar[Self.dtype]]()
+            .unsafe_load[width=Self.length, alignment=1]()
+        )
 
         comptime if endian != .native():
             return byte_swap(value)
@@ -2851,7 +2826,9 @@ struct SIMD[dtype: DType, length: SIMDLength](
             endian: The byte order of the returned bytes.
 
         Returns:
-            The vector's bytes, in `endian` byte order.
+            The vector's bytes, in `endian` byte order. A bool vector with
+            fewer than 8 elements gives one byte whose unused high bits are
+            zero.
 
         Example:
 
@@ -2861,7 +2838,8 @@ struct SIMD[dtype: DType, length: SIMDLength](
         """
         var value = self
 
-        comptime if endian != .native():
+        # A bool element is one bit, so it has no byte order.
+        comptime if endian != .native() and Self.dtype != DType.bool:
             value = byte_swap(value)
 
         result = (
@@ -2869,6 +2847,11 @@ struct SIMD[dtype: DType, length: SIMDLength](
             .unsafe_bitcast[type_of(result)]()
             .unsafe_take_pointee()
         )
+
+        comptime if Self.dtype == DType.bool and Int(Self.length) < 8:
+            # A store of a bool vector smaller than a byte leaves the padding
+            # bits of the byte unspecified, so clear them.
+            result[0] &= Byte((1 << Int(Self.length)) - 1)
 
     def to_endian[endian: Endian](self) -> Self:
         """Returns the value whose in-memory bytes are `self` encoded in
@@ -2976,7 +2959,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.nodebug)
     def _shuffle_variadic[
-        *mask: SIMDLength, output_size: Int = Self.length
+        *mask: Int, output_size: Int = Self.length
     ](self, other: Self) -> SIMD[Self.dtype, output_size]:
         """Shuffles (also called blend) the values of the current vector with
         the `other` value using the specified mask (permutation). The mask
@@ -3005,7 +2988,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.nodebug)
     def _shuffle_list[
-        output_size: SIMDLength, mask: Array[SIMDLength, output_size]
+        output_size: Int, mask: Array[SIMDLength, output_size]
     ](self, other: Self) -> SIMD[Self.dtype, output_size]:
         """Shuffles (also called blend) the values of the current vector with
         the `other` value using the specified mask (permutation). The mask
@@ -3035,7 +3018,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         return SIMD[Self.dtype, output_size](mlir_value=res)
 
     @inline(.nodebug)
-    def shuffle[*mask: SIMDLength](self) -> Self:
+    def shuffle[*mask: Int](self) -> Self:
         """Shuffles (also called blend) the values of the current vector with
         the `other` value using the specified mask (permutation). The mask
         values must be within `2 * len(self)`.
@@ -3050,7 +3033,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         return self._shuffle_variadic[*mask](self)
 
     @inline(.nodebug)
-    def shuffle[*mask: SIMDLength](self, other: Self) -> Self:
+    def shuffle[*mask: Int](self, other: Self) -> Self:
         """Shuffles (also called blend) the values of the current vector with
         the `other` value using the specified mask (permutation). The mask
         values must be within `2 * len(self)`.
@@ -3463,7 +3446,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
         Constraints:
             `size_out` must not exceed width of the vector.
-            The element type of the vector must be integer or FP.
+            The element type of the vector must be integer, boolean, or FP.
 
         Returns:
             The maximum element of the vector.
@@ -3481,7 +3464,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
             return self.reduce[size_out](max_fn)
 
-        comptime if Self.dtype.is_unsigned():
+        comptime if Self.dtype.is_unsigned() or Self.dtype == DType.bool:
             return llvm_intrinsic[
                 "llvm.vector.reduce.umax",
                 Scalar[Self.dtype],
@@ -3509,7 +3492,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
         Constraints:
             `size_out` must not exceed width of the vector.
-            The element type of the vector must be integer or FP.
+            The element type of the vector must be integer, boolean, or FP.
 
         Returns:
             The minimum element of the vector.
@@ -3527,7 +3510,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
             return self.reduce[size_out](min_fn)
 
-        comptime if Self.dtype.is_unsigned():
+        comptime if Self.dtype.is_unsigned() or Self.dtype == DType.bool:
             return llvm_intrinsic[
                 "llvm.vector.reduce.umin",
                 Scalar[Self.dtype],
@@ -3913,7 +3896,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
     @staticmethod
     @inline(.nodebug)
     def __len__() -> Int:
-        """Get the length (always 1 for scalar types).
+        """Gets the length (always 1 for scalar types).
 
         Returns:
             Always returns 1.
@@ -3926,7 +3909,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.nodebug)
     def product(self) -> Scalar[Self.dtype]:
-        """Calculate the product (returns the value for scalar types).
+        """Calculates the product (returns the value for scalar types).
 
         Returns:
             The integer value.
@@ -3939,7 +3922,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.nodebug)
     def sum(self) -> Scalar[Self.dtype]:
-        """Calculate the sum (returns the value for scalar types).
+        """Calculates the sum (returns the value for scalar types).
 
         Returns:
             The integer value.
@@ -3952,7 +3935,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.nodebug)
     def value(self) -> Scalar[Self.dtype]:
-        """Get the scalar value.
+        """Gets the scalar value.
 
         Returns:
             The runtime integer value.
@@ -3966,7 +3949,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.nodebug)
     def tuple(var self) -> Coord[*Self.ParamListType]:
-        """Get as a tuple (not valid for `Scalar` CoordLike).
+        """Returns this value as a tuple (not valid for `Scalar` CoordLike).
 
         Returns:
             Never returns; aborts at compile time.
@@ -4155,7 +4138,7 @@ def _convert_f32_to_float8_ue8m0[
     //,
     target: DType,
 ](val: SIMD[dtype, size],) -> SIMD[target, size]:
-    """Convert float32 to float8_e8m0fnu (UE8M0).
+    """Converts float32 to float8_e8m0fnu (UE8M0).
 
     Rounds toward +infinity, matching CUTLASS.
     """
@@ -4184,7 +4167,7 @@ def _convert_float8_ue8m0_to_f32[
     //,
     target: DType,
 ](val: SIMD[dtype, size]) -> SIMD[target, size]:
-    """Convert float8_e8m0fnu to float32.
+    """Converts float8_e8m0fnu to float32.
 
     float8_e8m0fnu stores an 8-bit biased exponent (bias=127). For values
     0x01..0xFE, the float32 representation is `exp << 23` (sign=0, mantissa=0).

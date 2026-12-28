@@ -110,7 +110,7 @@ def random_normal[
         _random_normal_gpu(shape, numel, mean, stddev, seed_ptr, ctx, output_fn)
     else:
         _random_normal_cpu(
-            shape, numel, mean, stddev, seed_ptr[0], ctx, output_fn
+            shape, numel, mean, stddev, seed_ptr[], ctx, output_fn
         )
 
 
@@ -210,7 +210,7 @@ def _random_normal_gpu[
         var thread_id = UInt64(i % grid_block)
         var within_thread = i // grid_block
 
-        var rng = NormalRandom(seed=seed_ptr[0], subsequence=thread_id)
+        var rng = NormalRandom(seed=seed_ptr[], subsequence=thread_id)
         var four = rng.step_normal_4(mean=mean, stddev=stddev)
         var value = four[within_thread].cast[dtype]()
         output_fn[width=1](idx, SIMD[dtype, 1](value))

@@ -267,12 +267,14 @@ def bench_bitonic(
     _fill_normal(ctx, in_buf, rows * N, 1)
     ctx.synchronize()
 
+    var idxs_ptr = idxs_buf.unsafe_ptr()
+
     @inline(.always)
     def launch(c: DeviceContext[]) raises {imm}:
         persistent_topk_block_split[ordered=False, deterministic=False](
             c,
-            rebind[ImmPointer[Float32, ImmAnyOrigin]](in_buf.unsafe_ptr()),
-            rebind[MutPointer[Int32, MutAnyOrigin]](idxs_buf.unsafe_ptr()),
+            in_buf.unsafe_ptr(),
+            idxs_ptr,
             N,
             K,
             rows,

@@ -23,7 +23,7 @@ def modular_multi_py_version_test(name, tags = [], **kwargs):
             name = target_name,
             python_version = python_version,
             tags = tags + pydeps_tag + python_version_tags(python_version),
-            **kwargs
+            **kwargs,
         )
 
     native.test_suite(

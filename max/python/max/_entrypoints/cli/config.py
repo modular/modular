@@ -35,6 +35,7 @@ from typing import (
     get_args,
     get_origin,
     get_type_hints,
+    overload,
 )
 
 import click
@@ -250,6 +251,7 @@ def create_click_option(
     field_type: Any,
     *,
     callback: Callable[..., object] | None = None,
+    hidden: bool = False,
 ) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
     # Get Help text.
     help_text = help_for_fields.get(dataclass_field.name)
@@ -264,6 +266,7 @@ def create_click_option(
         multiple=is_multiple(field_type),
         type=get_field_type(field_type),
         callback=callback,
+        hidden=hidden,
     )
 
 
@@ -319,8 +322,6 @@ def get_config_skip_fields(cls: type[BaseModel]) -> set[str]:
     """Return config fields that should not be exposed as CLI flags."""
     skip_fields = {
         "device_specs",
-        "in_dtype",
-        "out_dtype",
     }
     if cls is PipelineConfig:
         skip_fields.update(
@@ -375,7 +376,11 @@ def get_config_skip_fields(cls: type[BaseModel]) -> set[str]:
 
 
 def config_to_flag(
-    cls: type[BaseModel], prefix: str | None = None
+    cls: type[BaseModel],
+    prefix: str | None = None,
+    *,
+    hidden: frozenset[str] = frozenset(),
+    omitted: frozenset[str] = frozenset(),
 ) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
     options: list[tuple[str, Callable[..., Any]]] = []
     param_names: set[str] = set()
@@ -412,6 +417,9 @@ def config_to_flag(
             # Create a copy of the help text with the prefixed name
             new_name = f"{prefix}_{original_name}"
 
+            if new_name in omitted:
+                continue
+
             if original_name in help_text:
                 help_text[new_name] = help_text[original_name]
 
@@ -421,13 +429,23 @@ def config_to_flag(
             modified_field = copy(_field)
             modified_field.name = new_name
             new_option = create_click_option(
-                help_text, modified_field, field_type, callback=callback
+                help_text,
+                modified_field,
+                field_type,
+                callback=callback,
+                hidden=new_name in hidden,
             )
             param_names.add(new_name)
         else:
             new_name = original_name
+            if new_name in omitted:
+                continue
             new_option = create_click_option(
-                help_text, _field, field_type, callback=callback
+                help_text,
+                _field,
+                field_type,
+                callback=callback,
+                hidden=new_name in hidden,
             )
             param_names.add(original_name)
         options.append((new_name, new_option))
@@ -493,45 +511,325 @@ _QUANTIZATION_PARAM_NAMES = frozenset(
 )
 
 
-def pipeline_config_options(func: Callable[_P, _R]) -> Callable[_P, _R]:
+def _exposed_config_names(
+    cls: type[BaseModel], prefix: str = ""
+) -> frozenset[str]:
+    skip_fields = get_config_skip_fields(cls)
+    return frozenset(
+        f"{prefix}{field.alias or name}"
+        for name, field in cls.model_fields.items()
+        if name not in skip_fields
+    )
+
+
+def _prefixed(prefix: str, names: frozenset[str]) -> frozenset[str]:
+    return frozenset(f"{prefix}{name}" for name in names)
+
+
+_PIPELINE_CONFIG_OPTION_NAMES = _exposed_config_names(PipelineConfig)
+_RUNTIME_OPTION_NAMES = _exposed_config_names(PipelineRuntimeConfig)
+_MODEL_OPTION_NAMES = _exposed_config_names(MAXModelConfig)
+_DRAFT_MODEL_OPTION_NAMES = _exposed_config_names(MAXModelConfig, "draft_")
+_KV_CACHE_OPTION_NAMES = _exposed_config_names(KVCacheConfig)
+_DENOISING_OPTION_NAMES = _exposed_config_names(DenoisingCacheSettings)
+_LORA_OPTION_NAMES = _exposed_config_names(LoRAConfig)
+_PROFILING_OPTION_NAMES = _exposed_config_names(ProfilingConfig)
+_SAMPLING_CONFIG_OPTION_NAMES = _exposed_config_names(SamplingConfig)
+_SPECULATIVE_OPTION_NAMES = _exposed_config_names(SpeculativeConfig)
+_DEVICE_OPTION_NAMES = frozenset({"devices", "draft_devices"})
+_ALL_SHARED_OPTION_NAMES = (
+    _PIPELINE_CONFIG_OPTION_NAMES
+    | _RUNTIME_OPTION_NAMES
+    | _MODEL_OPTION_NAMES
+    | _DRAFT_MODEL_OPTION_NAMES
+    | _KV_CACHE_OPTION_NAMES
+    | _DENOISING_OPTION_NAMES
+    | _LORA_OPTION_NAMES
+    | _PROFILING_OPTION_NAMES
+    | _SAMPLING_CONFIG_OPTION_NAMES
+    | _SPECULATIVE_OPTION_NAMES
+    | _QUANTIZATION_PARAM_NAMES
+    | _DEVICE_OPTION_NAMES
+)
+
+# Request-server options stay accepted by other commands, but hidden.
+_REQUEST_SERVER_OPTION_NAMES = frozenset(
+    {
+        "allow_extra_request_fields",
+        "allow_unsupported_logprobs",
+        "ce_delay_ms",
+        "dp_ce_balance_enable_dynamic_chunk_size",
+        "dp_ce_balance_threshold",
+        "dp_ce_balance_timeout_ms",
+        "emit_reasoning_content",
+        "enable_prioritize_first_decode",
+        "max_queue_size_tg",
+        "max_request_input_tokens",
+        "min_batch_size_tg",
+        "prefill_coalesce_max_held_steps",
+        "prefill_coalesce_min_pending",
+        "prefill_schedule_interval",
+        "thinking_temperature",
+    }
+)
+_CONTEXT_PARALLEL_OPTION_NAMES = frozenset(
+    {
+        "decode_context_parallel_degree",
+        "decode_context_parallel_interleave",
+        "prefill_context_parallel",
+    }
+)
+_TARGET_ONLY_OPTION_NAMES = frozenset(
+    {"header_only_weights", "draft_header_only_weights"}
+)
+_SERVE_ONLY_OPTION_NAMES = _LORA_OPTION_NAMES | {
+    "hisparse_host_gb",
+    "response_format_policy",
+    "served_model_name",
+}
+
+# Draft model options that configure serving, media, or parallelism.
+_UNPUBLISHED_DRAFT_OPTION_NAMES = _prefixed(
+    "draft_",
+    frozenset(
+        {
+            "chat_template",
+            "decode_context_parallel_degree",
+            "decode_context_parallel_interleave",
+            "deterministic",
+            "enable_echo",
+            "max_diffusion_steps",
+            "max_image_dimension",
+            "pool_embeddings",
+            "prefill_context_parallel",
+            "rope_type",
+            "served_model_name",
+            "use_subgraphs",
+            "vision_config_overrides",
+        }
+    ),
+)
+_COMMON_HIDDEN_OPTION_NAMES = frozenset({"models"})
+
+# Encode is an embeddings-only path, so it publishes an allowlist.
+_ENCODE_VISIBLE_OPTION_NAMES = frozenset(
+    {
+        "config_file",
+        "custom_architectures",
+        "devices",
+        "disable_vendor_blas_fallback",
+        "force",
+        "force_download",
+        "gpu_profiling",
+        "huggingface_model_revision",
+        "huggingface_weight_revision",
+        "max_batch_input_tokens",
+        "max_batch_size",
+        "max_length",
+        "model_override",
+        "model_path",
+        "pool_embeddings",
+        "prefer_module_v3",
+        "quantization_encoding",
+        "section_name",
+        "subfolder",
+        "trust_remote_code",
+        "use_experimental_kernels",
+        "use_vendor_blas",
+        "use_vendor_ccl",
+        "weight_path",
+    }
+)
+
+# Quantize compiles the export graph and publishes model and quantizer options.
+_QUANTIZE_VISIBLE_OPTION_NAMES = (
+    frozenset(
+        {
+            "config_file",
+            "custom_architectures",
+            "devices",
+            "eager",
+            "force",
+            "force_download",
+            "huggingface_model_revision",
+            "huggingface_weight_revision",
+            "model_override",
+            "model_path",
+            "prefer_module_v3",
+            "quantization_encoding",
+            "section_name",
+            "subfolder",
+            "task",
+            "trust_remote_code",
+            "weight_path",
+        }
+    )
+    | _QUANTIZATION_PARAM_NAMES
+)
+
+_ON_THE_FLY_QUANTIZATION_OPTION_NAMES = frozenset(
+    {"quantization_format", "targets"}
+)
+_HIDDEN_QUANTIZATION_OPTION_NAMES = (
+    _QUANTIZATION_PARAM_NAMES - _ON_THE_FLY_QUANTIZATION_OPTION_NAMES
+)
+
+_GENERATE_HIDDEN_OPTION_NAMES = (
+    _COMMON_HIDDEN_OPTION_NAMES
+    | _HIDDEN_QUANTIZATION_OPTION_NAMES
+    | _REQUEST_SERVER_OPTION_NAMES
+    | _SERVE_ONLY_OPTION_NAMES
+    | _TARGET_ONLY_OPTION_NAMES
+    | _UNPUBLISHED_DRAFT_OPTION_NAMES
+    | _CONTEXT_PARALLEL_OPTION_NAMES
+    | {"hisparse_offload", "pool_embeddings"}
+)
+
+_WARM_CACHE_HIDDEN_OPTION_NAMES = (
+    _COMMON_HIDDEN_OPTION_NAMES
+    | _HIDDEN_QUANTIZATION_OPTION_NAMES
+    | _REQUEST_SERVER_OPTION_NAMES
+    | _SERVE_ONLY_OPTION_NAMES
+    | _UNPUBLISHED_DRAFT_OPTION_NAMES
+    | {
+        "chat_template",
+        "debug_verify_replay",
+        "eager",
+        "eager_usage_validator",
+        "temperature",
+        "top_k",
+    }
+)
+_EXPORT_HIDDEN_OPTION_NAMES = (
+    _COMMON_HIDDEN_OPTION_NAMES
+    | _REQUEST_SERVER_OPTION_NAMES
+    | (_SERVE_ONLY_OPTION_NAMES - {"hisparse_host_gb"})
+    | _UNPUBLISHED_DRAFT_OPTION_NAMES
+    | {
+        "debug_verify_replay",
+        "eager",
+        "eager_usage_validator",
+        "pool_embeddings",
+    }
+)
+_SERVE_HIDDEN_OPTION_NAMES = (
+    _COMMON_HIDDEN_OPTION_NAMES
+    | _HIDDEN_QUANTIZATION_OPTION_NAMES
+    | _TARGET_ONLY_OPTION_NAMES
+    | _UNPUBLISHED_DRAFT_OPTION_NAMES
+    | {"eager"}
+)
+
+_PIPELINE_OPTION_PROFILES: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "encode": (
+        _ALL_SHARED_OPTION_NAMES - _ENCODE_VISIBLE_OPTION_NAMES,
+        frozenset(),
+    ),
+    "export": (_EXPORT_HIDDEN_OPTION_NAMES, frozenset()),
+    # Generate registers temperature and top_k through sampling_params_options.
+    "generate": (
+        _GENERATE_HIDDEN_OPTION_NAMES,
+        frozenset({"temperature", "top_k"}),
+    ),
+    "quantize": (
+        _ALL_SHARED_OPTION_NAMES - _QUANTIZE_VISIBLE_OPTION_NAMES,
+        frozenset(),
+    ),
+    "serve": (_SERVE_HIDDEN_OPTION_NAMES, frozenset()),
+    "warm-cache": (_WARM_CACHE_HIDDEN_OPTION_NAMES, frozenset()),
+}
+
+
+@overload
+def pipeline_config_options(
+    func: Callable[_P, _R], *, command: str | None = None
+) -> Callable[_P, _R]: ...
+
+
+@overload
+def pipeline_config_options(
+    func: None = None, *, command: str | None = None
+) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]: ...
+
+
+def pipeline_config_options(
+    func: Callable[_P, _R] | None = None, *, command: str | None = None
+) -> Callable[..., Any]:
+    hidden, omitted = (
+        _PIPELINE_OPTION_PROFILES[command]
+        if command is not None
+        else (frozenset(), frozenset())
+    )
+    if func is None:
+        return lambda f: pipeline_config_options(f, command=command)
+
+    quantization_format_help = (
+        "On-the-fly quantization format: ``nvfp4``, ``mxfp8``, or ``mxfp4``."
+        " With ``--targets``, the matching linear layers quantize inside the"
+        " graph."
+    )
+    targets_help = (
+        "Regular expression that matches each linear layer's module path, such"
+        " as ``language_model.layers.0.mlp.down_proj``. The module path can"
+        " differ from the checkpoint's tensor name. The matching linear layers"
+        " quantize. Repeatable. Required with ``--quantization-format``."
+    )
+    if command == "quantize":
+        quantization_format_help = (
+            "On-the-fly quantization format: ``nvfp4``, ``mxfp8``, or"
+            " ``mxfp4``. Defaults to ``nvfp4`` when unset. With ``--targets``,"
+            " the matching linear layers quantize inside the graph."
+        )
+        targets_help = (
+            "Regular expression that matches each linear layer's module path,"
+            " such as ``language_model.layers.0.mlp.down_proj``. The module"
+            " path can differ from the checkpoint's tensor name. The matching"
+            " linear layers quantize. Repeatable. Required for ``max quantize``,"
+            " with or without ``--quantization-format``, and can come from"
+            " ``targets`` in the config file."
+        )
+    if command == "serve":
+        artifact_note = (
+            " An exported ``max export`` artifact fixes its quantization"
+            " settings, so passing either flag with an artifact is an error."
+        )
+        quantization_format_help += artifact_note
+        targets_help += artifact_note
+
     # The order of these decorators must be preserved - ie. PipelineConfig
     # must be applied only after KVCacheConfig, ProfilingConfig etc.
-    @config_to_flag(PipelineConfig)
-    @config_to_flag(PipelineRuntimeConfig)
-    @config_to_flag(MAXModelConfig)
-    @config_to_flag(MAXModelConfig, prefix="draft")
-    @config_to_flag(KVCacheConfig)
-    @config_to_flag(DenoisingCacheSettings)
-    @config_to_flag(LoRAConfig)
-    @config_to_flag(ProfilingConfig)
-    @config_to_flag(SamplingConfig)
-    @config_to_flag(SpeculativeConfig)
+    @config_to_flag(PipelineConfig, hidden=hidden, omitted=omitted)
+    @config_to_flag(PipelineRuntimeConfig, hidden=hidden, omitted=omitted)
+    @config_to_flag(MAXModelConfig, hidden=hidden, omitted=omitted)
+    @config_to_flag(
+        MAXModelConfig, prefix="draft", hidden=hidden, omitted=omitted
+    )
+    @config_to_flag(KVCacheConfig, hidden=hidden, omitted=omitted)
+    @config_to_flag(DenoisingCacheSettings, hidden=hidden, omitted=omitted)
+    @config_to_flag(LoRAConfig, hidden=hidden, omitted=omitted)
+    @config_to_flag(ProfilingConfig, hidden=hidden, omitted=omitted)
+    @config_to_flag(SamplingConfig, hidden=hidden, omitted=omitted)
+    @config_to_flag(SpeculativeConfig, hidden=hidden, omitted=omitted)
     @click.option(
         "--quantization-format",
         type=str,
         default=None,
-        help=(
-            "On-the-fly quantizer format: ``nvfp4``, ``mxfp8``, or ``mxfp4``."
-            " With ``--targets``, the matching linear layers quantize inside"
-            " the graph."
-        ),
+        hidden="quantization_format" in hidden,
+        help=quantization_format_help,
     )
     @click.option(
         "--targets",
         type=str,
         multiple=True,
         default=(),
-        help=(
-            "Regex searched for in each linear layer's module path, such as"
-            " ``language_model.layers.0.mlp.down_proj``, which can differ from"
-            " the checkpoint's tensor name. Matching layers are quantized."
-            " Repeatable. Required with ``--quantization-format``."
-        ),
+        hidden="targets" in hidden,
+        help=targets_help,
     )
     @click.option(
         "--error-report-dir",
         type=click.Path(file_okay=False, path_type=pathlib.Path),
         default=None,
+        hidden="error_report_dir" in hidden,
         help=(
             "Directory for per-weight quantization error dumps from "
             "on-the-fly quantizers. Sets QuantConfig.report_error."
@@ -540,12 +838,14 @@ def pipeline_config_options(func: Callable[_P, _R]) -> Callable[_P, _R]:
     @click.option(
         "--verbose/--no-verbose",
         default=False,
+        hidden="verbose" in hidden,
         help="Print the patched module before the on-the-fly quantizer count.",
     )
     @click.option(
         "--mse-sweep-scales/--no-mse-sweep-scales",
         default=False,
         show_default=True,
+        hidden="mse_sweep_scales" in hidden,
         help=(
             "For NVFP4, search multipliers of each block's abs-max, from 0.25 to"
             " 4.0 in steps of 0.1 and always including 1.0, and keep the scale"
@@ -557,6 +857,7 @@ def pipeline_config_options(func: Callable[_P, _R]) -> Callable[_P, _R]:
         "--source-format",
         type=click.Choice(["bf16", "fp8"]),
         default=None,
+        hidden="source_format" in hidden,
         help=(
             "Check that every targeted weight is stored as this: bf16 (native"
             " precision) or fp8 (block-scaled float8_e4m3fn with"
@@ -585,6 +886,7 @@ def pipeline_config_options(func: Callable[_P, _R]) -> Callable[_P, _R]:
         type=DevicesOptionType(),
         show_default=False,
         default=None,
+        hidden="draft_devices" in hidden,
         help=(
             "Devices for the draft model in speculative decoding. "
             "If not provided, inherits from ``--devices``. "

@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 # RUN: %mojo-build %s -o %t.bin
-# RUN: not %t.bin --arg1 1> %t.out.txt 2> %t.err.txt
+# RUN: not %t.bin --arg1 > %t.out.txt 2> %t.err.txt
 # RUN cat %t.out.txt | FileCheck %s --check-prefix OUT
 # RUN cat %t.err.txt | FileCheck %s --check-prefix ERR
 

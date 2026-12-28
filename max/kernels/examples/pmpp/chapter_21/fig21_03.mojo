@@ -59,13 +59,17 @@ def cenergy_cpu_unoptimized(
             var energy: Float32 = 0.0
 
             for n in range(0, atomarrdim, 4):
-                var dx = x - atoms[n]
-                var dy = y - atoms[n + 1]
-                var dz = z - atoms[n + 2]
-                energy += atoms[n + 3] / sqrt(dx * dx + dy * dy + dz * dz)
+                var dx = x - atoms.unsafe_offset(n)[]
+                var dy = y - atoms.unsafe_offset(n + 1)[]
+                var dz = z - atoms.unsafe_offset(n + 2)[]
+                energy += atoms.unsafe_offset(n + 3)[] / sqrt(
+                    dx * dx + dy * dy + dz * dz
+                )
 
             # Store result
-            energygrid[grid.x * grid.y * k + grid.x * j + i] = energy
+            energygrid.unsafe_offset(
+                grid.x * grid.y * k + grid.x * j + i
+            )[] = energy
 
 
 def main() raises:

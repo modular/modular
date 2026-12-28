@@ -1,0 +1,20 @@
+load("//bazel:api.bzl", "mojo_library")
+
+package(default_visibility = ["//visibility:private"])
+
+mojo_library(
+    name = "qaic_test_utils",
+    testonly = True,
+    srcs = glob(["**/*.mojo"]),
+    target_compatible_with = ["//plugins/dragonfly:has_dragonfly"],
+    validate_missing_docs = False,
+    visibility = ["//plugins/dragonfly/qaic_plugin/test:__subpackages__"],
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
+        "@mojo//:std",
+    ],
+)

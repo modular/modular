@@ -302,7 +302,7 @@ def grouped_matmul_mma_kernel[
     var a_mat = TileTensor[linear_idx_type=MM.linear_idx_type](
         a.tile[1, K](a_start, 0)
         .unsafe_ptr()
-        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         Layout(Coord(m, k), Coord(Idx[K], Idx[1])),
     )
     var a_slab = a_mat.tile(Coord(Idx[MM.SG_M], k), Coord(Int(sg_row_idx), 0))

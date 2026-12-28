@@ -47,6 +47,15 @@ def infers_pack[*Ts: AnyType](f: def(*args: *Ts, tag: Int) thin):
     print("inferred")
 
 
+def bumps_two(mut a: Int, mut b: Int):
+    a += 1
+    b += 10
+
+
+def forwards_mut_pack(mut *args: *TypeList.Splat[2, Int]()):
+    bumps_two(args[0], args[1])
+
+
 def main():
     var f1: def(Memory) thin = takes_one
     var f2: def(*args: *TypeList.Splat[1, Memory]()) thin = takes_one
@@ -80,3 +89,16 @@ def main():
 
     # CHECK: inferred
     infers_pack(takes_two_then_tag)
+
+    # The elements of a `mut` pack go to different `mut` arguments, so the
+    # writes must reach the arguments of the caller.
+    var f6: def(mut *args: *TypeList.Splat[2, Int]()) thin = bumps_two
+    var x = 1
+    var y = 2
+    f6(x, y)
+    # CHECK: 2 12
+    print(x, y)
+
+    forwards_mut_pack(x, y)
+    # CHECK: 3 22
+    print(x, y)

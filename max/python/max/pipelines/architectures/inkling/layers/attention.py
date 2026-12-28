@@ -99,6 +99,9 @@ def _attention_on_device(
     k_layer_row: TensorValue,
     v_layer_row: TensorValue,
     cache_layer_idx: TensorValue,
+    checkpoint_tokens: TensorValue | None = None,
+    k_checkpoint_rows: TensorValue | None = None,
+    v_checkpoint_rows: TensorValue | None = None,
     *,
     block: _DeviceAttention,
 ) -> TensorValue:
@@ -131,6 +134,9 @@ def _attention_on_device(
         q_num_heads=block.num_heads,
         apply_log_scaling=block.applies_log_scaling,
         commit=block.commit,
+        checkpoint_tokens=checkpoint_tokens,
+        k_checkpoint_rows=k_checkpoint_rows,
+        v_checkpoint_rows=v_checkpoint_rows,
     )
     rows = r.reshape([total_tokens * block.num_heads, block.d_rel])
     bias = (rows @ rel_logits_proj).reshape(
@@ -296,12 +302,16 @@ class InklingAttention(Module[..., Tensor]):
         v_conv_rows: Tensor,
         v_layer_row: Tensor,
         cache_layer_idx: Tensor,
+        checkpoint_tokens: Tensor | None = None,
+        k_checkpoint_rows: Tensor | None = None,
+        v_checkpoint_rows: Tensor | None = None,
     ) -> Tensor:
         """Runs the block over one ragged batch.
 
         Returns each device's partial sum of the output. ``cache_layer_idx``
         is an operand, not a folded constant, so every layer of one attention
-        flavor can share a compiled subgraph.
+        flavor can share a compiled subgraph. With the in-forward checkpoint
+        operands, the prologue also writes the K and V rings' checkpoints.
         """
         attn_out = _attention(
             self._qkvr(x),
@@ -321,6 +331,9 @@ class InklingAttention(Module[..., Tensor]):
             k_layer_row,
             v_layer_row,
             cache_layer_idx,
+            checkpoint_tokens,
+            k_checkpoint_rows,
+            v_checkpoint_rows,
             block=self.block,
         )
         return self.wo_ud(as_sharded(attn_out, x.mesh, axis=1))

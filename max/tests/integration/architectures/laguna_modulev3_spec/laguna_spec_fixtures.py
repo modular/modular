@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from laguna_parity import CASES, MAX_LENGTH, _checkpoint, _hf_config, _weights
 from max import functional as F
 from max.driver import CPU, Buffer, DeviceSpec
 from max.graph import DeviceRef
@@ -47,6 +46,7 @@ from max.pipelines.lib.module_registration import (
 from max.pipelines.lib.weight_transform import WeightTransform
 from max.tensor import default_device, default_dtype
 from test_common.mocks import DummyPipelineConfig
+from tiny_laguna import CASES, MAX_LENGTH, _checkpoint, _hf_config, _weights
 
 CASE = CASES["s21_like_nvfp4"]
 
@@ -111,7 +111,9 @@ def stage_decoder(decoder: Laguna) -> str:
         # The stage only emits ops, so pin the SM100 paths the GPU build takes.
         mp.setattr(kernels, "_is_sm10x_gpu", lambda: True)
         staged, _ = graph.stage(
-            decoder_input_types(decoder.kv_params, DeviceRef.CPU()),
+            decoder_input_types(
+                decoder.kv_params, DeviceRef.CPU(), logit_rows=True
+            ),
             weights=fake_weights(graph),
         )
     return str(staged)

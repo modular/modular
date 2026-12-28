@@ -21,8 +21,10 @@ from __future__ import annotations
 
 import numpy as np
 import numpy.typing as npt
+from max import functional as F
+from max.driver import CPU
 from max.dtype import DType
-from max.graph import DeviceRef, Dim, TensorValue, ops
+from max.graph import Dim
 from max.pipelines.architectures.muse_glimmer.image_processor import (
     MuseGlimmerImageProcessor,
 )
@@ -32,6 +34,7 @@ from max.pipelines.architectures.muse_glimmer.model_config import (
 from max.pipelines.architectures.muse_glimmer.preprocess_graph import (
     MuseGlimmerImagePreprocess,
 )
+from max.tensor import Tensor
 
 from .vision.data_processing import inverse_frequencies
 
@@ -54,11 +57,11 @@ class MuseSparkImagePreprocess(MuseGlimmerImagePreprocess):
         self,
         height: Dim,
         width: Dim,
-        h: TensorValue,
-        w: TensorValue,
-        rows: TensorValue,
-        cols: TensorValue,
-    ) -> tuple[TensorValue, TensorValue]:
+        h: Tensor,
+        w: Tensor,
+        rows: Tensor,
+        cols: Tensor,
+    ) -> tuple[Tensor, Tensor]:
         """Reads the position table on the transposed grid.
 
         The reference resamples at ``(w, h)``: patch ``(h, w)`` reads the
@@ -67,18 +70,18 @@ class MuseSparkImagePreprocess(MuseGlimmerImagePreprocess):
         return super().taps_stage(width, height, w, h, cols, rows)
 
     def rotary_stage(
-        self, row: TensorValue, col: TensorValue, seq: Dim
-    ) -> tuple[TensorValue, TensorValue]:
+        self, row: Tensor, col: Tensor, seq: Dim
+    ) -> tuple[Tensor, Tensor]:
         """Computes the rotary angles in float32, as the reference does."""
-        cpu = DeviceRef.CPU()
+        cpu = CPU()
         f32 = DType.float32
 
-        positions = ops.stack([col + 1, row + 1], axis=1).cast(f32)
-        inv_freq = ops.constant(self.inv_freq, f32, cpu)
+        positions = F.stack([col + 1, row + 1], axis=1).cast(f32)
+        inv_freq = F.constant(self.inv_freq, f32, cpu)
         angles = (
             positions.reshape([seq, 2, 1]) * inv_freq.reshape([1, 1, -1])
         ).reshape([seq, -1])
-        angles = ops.concat([angles, angles], axis=1).cast(DType.float64)
-        rot_cos = ops.cos(angles).cast(f32)
-        rot_sin = ops.sin(angles).cast(f32)
+        angles = F.concat([angles, angles], axis=1).cast(DType.float64)
+        rot_cos = F.cos(angles).cast(f32)
+        rot_sin = F.sin(angles).cast(f32)
         return rot_cos, rot_sin

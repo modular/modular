@@ -10,7 +10,7 @@ description: >
 Compiler verified: 2026-11-18, Mojo 1.3.0.dev2026111705 (298d4f45) and repo
 compiler at fd65d7cfe7e, with -Werror -D ASSERT=all.
 Last updated: 2026-12-08 (editorial review; verification pending).
-Code: none yet. Probes in ~/here/studio-claude/tour-ownership/ (o*.mojo).
+Code: no test suite yet; examples checked by compiler probes.
 Links: checked against repo source, not yet against mojolang.org.
 */}
 
@@ -164,10 +164,10 @@ ownership.
 
 :::note Takeaways
 
-- A [`var`](/docs/reference/function-declarations/#var) argument owns its
-  value, and the caller decides where that value comes from: `new_jobs^`
-  transfers ownership of the original, and `new_jobs.copy()` provides a
-  copy while the caller retains ownership of the original.
+- A [`var`](/docs/reference/function-declarations/#argument-conventions)
+  argument owns its value, and the caller decides where that value comes from:
+  `new_jobs^` transfers ownership of the original, and `new_jobs.copy()`
+  provides a copy while the caller retains ownership of the original.
 - Values of `ImplicitlyCopyable` types copy into `var` arguments
   automatically when you don't transfer ownership.
 
@@ -203,7 +203,7 @@ didn't call `.copy()`.
 - Use `^` to transfer ownership of an existing value into a `var`
   argument, out of a function, or into a collection with `append()`.
 - Returning an `Int` or another `ImplicitlyCopyable` value needs no `^`.
-- For more, read about [ownership](/docs/manual/values/ownership/).
+- For more, read about [ownership](/docs/manual/values/).
 
 :::
 

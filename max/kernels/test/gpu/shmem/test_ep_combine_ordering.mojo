@@ -62,7 +62,7 @@ def ordering_guard_kernel[
         for c in range(N_CONSUMERS):
             var base = c * MSG_ELEMS
             for e in range(tid, MSG_ELEMS, nthreads):
-                payload[base + e] = Float32(c)
+                payload.unsafe_offset(base + e)[] = Float32(c)
             barrier()
             if tid == 0:
                 _flag_atomic.store[ordering=.release](
@@ -77,9 +77,9 @@ def ordering_guard_kernel[
         # Sink to scratch so the stale-L1 pre-touch isn't DCE'd.
         var seed = Float32(0)
         for e in range(tid, MSG_ELEMS, nthreads):
-            seed += payload[base + e]
+            seed += payload.unsafe_offset(base + e)[]
         if tid == 0:
-            scratch[c] = seed
+            scratch.unsafe_offset(c)[] = seed
 
         if tid == 0:
             while flags.unsafe_load[volatile=True](c) != DATA_READY:
@@ -88,7 +88,7 @@ def ordering_guard_kernel[
         barrier()
 
         for e in range(tid, MSG_ELEMS, nthreads):
-            output[base + e] = payload[base + e]
+            output.unsafe_offset(base + e)[] = payload.unsafe_offset(base + e)[]
 
 
 def main() raises:

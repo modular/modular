@@ -30,6 +30,7 @@ Attention
    fused_rope_qkv_store_ragged
    rms_norm_key_cache
    rope_ragged
+   rope_ragged_with_position_ids
    rope_split_store_ragged
    store_k_cache_ragged
    store_k_scale_cache_ragged
@@ -115,11 +116,13 @@ Mixture of experts
    mixed_gemv_epilogue
    moe_create_indices
    moe_create_indices_packed
+   moe_expert_ffn
    moe_finalize
    moe_router_group_limited
    moe_sigmoid_gemv_group_limited_router_packed
    moe_sigmoid_gemv_router
    moe_single_group_router_packed
+   moe_topk_router
    router_gate_mixed_gemv
 
 Normalization

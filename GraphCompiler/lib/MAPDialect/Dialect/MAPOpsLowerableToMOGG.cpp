@@ -321,8 +321,8 @@ LogicalResult StoreOp::lowerToMOGGTile(MAPToMOGGState &state) {
 }
 
 // map.index.slice.select -> mogg.index.slice.select, lowered in place inside
-// the epilogue like a store-side `map.index.reshape`, and wired the same way to
-// the runtime shapes the epilogue threaded in when either shape is dynamic.
+// the kernel body and wired to the runtime shapes it built in kernel scope
+// when either shape is dynamic.
 // Starts stay as written, negative ones included. The body lowers into the new
 // op's own, its index argument mapped across.
 LogicalResult SliceSelectOp::lowerToMOGG(MAPToMOGGState &state) {
@@ -405,9 +405,6 @@ namespace {
 struct ElementwiseCallOperands {
   MOGG::KernelDeclAdaptor adaptor;
   SmallVector<Value> inputs;
-  // Set only if the `elementwise` function declares a trailing index-list
-  // parameter.
-  Value index;
 };
 } // namespace
 
@@ -418,12 +415,9 @@ static ElementwiseCallOperands resolveElementwiseCall(CallElementwiseOp op,
   ElementwiseCallOperands call{
       MOGG::KernelDeclAdaptor(
           state.registry.lookupKernelBySymName(op.getCallee())),
-      {},
-      Value()};
+      {}};
   for (Value arg : op.getArgs())
     call.inputs.push_back(state.mapping.lookup(arg));
-  if (call.adaptor.elementwiseFunction->takesIndex())
-    call.index = state.mapping.lookup(op.getIndex());
   return call;
 }
 
@@ -434,8 +428,7 @@ static void createElementwiseCall(CallElementwiseOp op, MAPToMOGGState &state,
   // `$callee` `FlatSymbolRefAttr`.
   auto moggCall = MOGG::CallElementwiseOp::create(
       state.builder, op.getLoc(), resultType, op.getCallee(),
-      call.adaptor.registeredOpName.strref(), call.inputs, call.index,
-      op.getParamsAttr());
+      call.adaptor.registeredOpName.strref(), call.inputs, op.getParamsAttr());
   state.mapping.map(op.getResult(), moggCall.getOutputs()[0]);
 }
 
@@ -452,9 +445,6 @@ LogicalResult CallElementwiseOp::lowerToMOGGTile(MAPToMOGGState &state) {
   ElementwiseCallOperands call = resolveElementwiseCall(*this, state);
   if (!call.adaptor.isTileElementwise())
     return emitOpError("the kernel has no TileTensor elementwise overload");
-  if (call.index)
-    return emitOpError("a tile fusion cannot call an elementwise kernel "
-                       "that takes an index");
   createElementwiseCall(*this, state, call,
                         MOGG::TileType::get(getResult().getType()));
   return success();
@@ -552,12 +542,6 @@ classifyEpilogueLambdaKind(IterEpilogueOp epilogueOp, MAPToMOGGState &state) {
   if (!isComputeOutputSlot)
     return Kind::Output;
 
-  // A compute lambda returns one value the kernel stores at one destination,
-  // so an epilogue writing several has to own its stores. The kernel operand
-  // stays a compute output either way.
-  if (getOutputStores(epilogueOp.getBody().front()).size() > 1)
-    return Kind::OutputLegacyForCompute;
-
   // A store-index transform (a fused reshape) needs a store lambda: a compute
   // lambda's value is stored at the kernel's own index, dropping the
   // transform.
@@ -648,9 +632,8 @@ struct IndexShapeCaptures {
 // every load-side transform, so what is left transforms a store index, which a
 // tile body cannot do: it stores at the kernel's own tile coordinates.
 static bool transformsStoreIndex(Block &body) {
-  return llvm::any_of(body, [](Operation &op) {
-    return isa<IndexTransformOpInterface, SliceSelectOp>(op);
-  });
+  return llvm::any_of(
+      body, [](Operation &op) { return isa<IndexTransformOpInterface>(op); });
 }
 
 // The tile half of `lowerToMOGG`.
@@ -743,8 +726,8 @@ LogicalResult IterEpilogueOp::lowerToMOGG(MAPToMOGGState &state) {
     moggCaptures.push_back(state.mapping.lookup(cap));
   }
 
-  // A dynamic index op (a store-index reshape, a select) needs its runtime
-  // shapes, threaded in as shape captures; the block args are added below.
+  // A dynamic store-index reshape needs its runtime shapes, threaded in as
+  // shape captures; the block args are added below.
   IndexShapeCaptures shapeCaptures =
       IndexShapeCaptures::build(getBody(), loc, state);
 
@@ -764,9 +747,6 @@ LogicalResult IterEpilogueOp::lowerToMOGG(MAPToMOGGState &state) {
                          "store index");
     if (epiBody.getArgument(0).getType() != outElemType)
       return emitOpError("a tile fused-output epilogue cannot change dtype");
-    if (kind == MOGG::KernelOutputFusionLambdaType::ComputeTile &&
-        getOutputStores(epiBody).size() != 1)
-      return emitOpError("a compute tile epilogue must store exactly once");
   }
 
   // The consuming kernel argument's trait contract.
@@ -995,6 +975,25 @@ static LogicalResult lowerShapedView(StrideOpT op, MAPToMOGGState &state) {
       state.builder.getBoolAttr(viewsMutableStorage(op.getInput())),
       state.mapping.lookup(op.getInput()), shape);
   state.mapping.map(op.getResult(), create.getResult());
+  return success();
+}
+
+// map.index.static.slice.stride -> mogg.tensor.create.static_slice. A
+// negative start stays as written, for the primitive to resolve against its
+// dim.
+LogicalResult StaticSliceStrideOp::lowerToMOGG(MAPToMOGGState &state) {
+  SliceSpecAttr spec = getSpec();
+  MAP::ViewSignatureAttr signature = spec.getSignature();
+  Type elementType =
+      MO::castFromTensorLike(getInput().getType()).getElementType();
+  Value shape = buildShape(getLoc(), signature.getOut(), state);
+  auto createSlice = MOGG::TensorCreateStaticSliceOp::create(
+      state.builder, getLoc(), MOGG::TensorType::get(getContext()),
+      signature.getOut(), spec.getStarts(), spec.getSteps(),
+      TypeAttr::get(elementType),
+      state.builder.getBoolAttr(viewsMutableStorage(getInput())),
+      state.mapping.lookup(getInput()), shape);
+  state.mapping.map(getResult(), createSlice.getResult());
   return success();
 }
 

@@ -67,7 +67,7 @@ struct StagingSlot(ImplicitlyCopyable):
 def staging_workspace[
     dtype: DType
 ](ctx: DeviceContext, elements: Int) raises -> MutPointer[
-    Scalar[dtype], MutUntrackedOrigin
+    Scalar[dtype], MutUnsafeUntrackedOrigin
 ]:
     """Returns this device's staging workspace, holding at least `elements`.
 
@@ -95,12 +95,12 @@ def staging_workspace[
     var needed = elements * size_of[dtype]()
     var name = String(t"COMM_STAGING_WORKSPACE_", ctx.device().id)
 
-    var slot: Optional[Pointer[StagingSlot, MutUntrackedOrigin]]
+    var slot: Optional[Pointer[StagingSlot, MutUnsafeUntrackedOrigin]]
     var grown = needed
     if case .some(cached) = _get_global_or_null(name):
         var published = cached.unsafe_bitcast[StagingSlot]()
         if Int(published[].bytes) >= needed:
-            return MutPointer[Scalar[dtype], MutUntrackedOrigin](
+            return MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(published[].address)
             )
         grown = max(needed, 2 * Int(published[].bytes))
@@ -126,6 +126,6 @@ def staging_workspace[
     if case .some(published) = slot:
         published[].address = address
         published[].bytes = grown_elements * size_of[dtype]()
-    return MutPointer[Scalar[dtype], MutUntrackedOrigin](
+    return MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin](
         unsafe_from_address=address
     )

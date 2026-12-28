@@ -19,9 +19,10 @@ from max.graph import TensorType
 from max.nn import Module
 from max.nn.common_layers.kv_cache import kv_input_values
 from max.pipelines.lib.module_registration import decoder_vision_input_types
+from max.pipelines.lib.output_tail import TailOutputs
 from max.pipelines.lib.role_contracts import (
-    DecoderInputs,
-    DecoderOutputs,
+    BroadcastsVerifyRange,
+    RowDecoderInputs,
     VisionInputs,
 )
 from max.tensor import Tensor, default_dtype
@@ -34,7 +35,9 @@ from .vision import MistralLarge4Vision, vision_input_types
 __all__ = ["MistralLarge4Decoder", "MistralLarge4VisionTower"]
 
 
-class MistralLarge4Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
+class MistralLarge4Decoder(
+    Module[[RowDecoderInputs[Tensor]], TailOutputs], BroadcastsVerifyRange
+):
     """Runs the language model on the registered decoder inputs.
 
     The graph keeps its name and its input order: the batch, the host
@@ -47,6 +50,7 @@ class MistralLarge4Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
     input_layout = (
         "tokens",
         "return_n_logits",
+        "logit_rows",
         "input_row_offsets",
         "batch_context_lengths",
         "kv",
@@ -63,10 +67,6 @@ class MistralLarge4Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
                 config, config.kv_params, config.ep_config
             )
         self.model.name_transparent = True
-        language_model = self.model.language_model
-        language_model.return_logits = config.return_logits
-        language_model.return_hidden_states = config.return_hidden_states
-        language_model.emit_last_token_logits = config.emit_last_token_logits
 
     @classmethod
     def vision_input_types(
@@ -80,7 +80,7 @@ class MistralLarge4Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
             mesh, config.vision.dtype, config.hidden_size
         )
 
-    def forward(self, inputs: DecoderInputs[Tensor]) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs[Tensor]) -> TailOutputs:
         """Runs one step, merging the batch's image rows when declared."""
         assert inputs.batch_context_lengths is not None
         kv_tree = self.model.kv_params.unflatten_kv_inputs(
@@ -90,8 +90,8 @@ class MistralLarge4Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
         vision = inputs.vision
         return self.model(
             inputs.tokens,
-            inputs.return_n_logits,
             inputs.input_row_offsets,
+            inputs.logit_rows,
             inputs.batch_context_lengths[0],
             kv_tree,
             inputs.ep,

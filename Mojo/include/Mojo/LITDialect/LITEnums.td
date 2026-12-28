@@ -39,14 +39,16 @@ def LIT_ImplicitConversionKind : I32EnumAttr<
 // NestedOriginAccess
 //===----------------------------------------------------------------------===//
 
-// The values are ordered from the broadest access to the narrowest promise.
-// Function subtyping and overlapping annotations rely on this ordering.
+// The checked modes are ordered from broadest to narrowest. Normalize an
+// unchecked mode before comparing access permissions.
 def LIT_NestedOriginAccess : I32EnumAttr<
   "NestedOriginAccess", "access permitted through origins nested in values",
 [
   I32EnumAttrCase<"Unrestricted", 0, "unrestricted">,
   I32EnumAttrCase<"ReadOnly", 1, "read_only">,
-  I32EnumAttrCase<"ReadNone", 2, "read_none">
+  I32EnumAttrCase<"ReadNone", 2, "read_none">,
+  I32EnumAttrCase<"UncheckedReadOnly", 3, "unchecked_read_only">,
+  I32EnumAttrCase<"UncheckedReadNone", 4, "unchecked_read_none">
 ]> {
   let cppNamespace = "::M::KGEN::LIT";
   let genSpecializedAttr = 0;
@@ -97,6 +99,16 @@ def LIT_VarDeclKind : I32EnumAttr<"VarDeclKind",
   /// Value is a shadow of an 'out' argument for a register passable
   /// initializer.
   I32EnumAttrCase<"InitOutArg", 7, "initoutarg">,
+]> {
+  let cppNamespace = "M::KGEN::LIT";
+  let genSpecializedAttr = 0;
+}
+
+def LIT_ReferentLifetimeMode : I32EnumAttr<"ReferentLifetimeMode",
+    "Ownership contract for storage under a fresh origin", [
+  I32EnumAttrCase<"Initialize", 0, "initialize">,
+  I32EnumAttrCase<"InitializeOnSuccess", 1, "initialize_on_success">,
+  I32EnumAttrCase<"TakeOwnership", 2, "take_ownership">
 ]> {
   let cppNamespace = "M::KGEN::LIT";
   let genSpecializedAttr = 0;

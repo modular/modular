@@ -107,7 +107,9 @@ def _add_residual_and_assert[
         for j in range(N):
             var ref_idx = i * N + j
             var resid_idx = j if epilogue_is_1d else (i * N + j)
-            c_ref_host_ptr[ref_idx] += resid_host_ptr[resid_idx]
+            c_ref_host_ptr.unsafe_offset(
+                ref_idx
+            )[] += resid_host_ptr.unsafe_offset(resid_idx)[]
 
     assert_almost_equal(
         c_host_ptr,
@@ -300,8 +302,8 @@ def _pdl_val(idx: Int, salt: Int, seed: Int) -> Float32:
 def _pdl_producer_kernel[
     dtype: DType
 ](
-    a: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    resid: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    a: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    resid: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     a_len: Int32,
     resid_len: Int32,
     seed: Int32,
@@ -324,9 +326,11 @@ def _pdl_producer_kernel[
         remaining -= 1000
 
     if i < Int(a_len):
-        a[i] = _pdl_val(i, 0, Int(seed)).cast[dtype]()
+        a.unsafe_offset(i)[] = _pdl_val(i, 0, Int(seed)).cast[dtype]()
     if i < Int(resid_len):
-        resid[i] = (2.0 * _pdl_val(i, 1, Int(seed))).cast[dtype]()
+        resid.unsafe_offset(i)[] = (2.0 * _pdl_val(i, 1, Int(seed))).cast[
+            dtype
+        ]()
 
 
 def _run_fused[

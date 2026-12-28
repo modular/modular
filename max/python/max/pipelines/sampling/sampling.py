@@ -63,25 +63,19 @@ from .sampling_logits_processor import (
 
 def _sampling_input_types(
     sampling_config: SamplingConfig,
+    logits_dtype: DType,
     return_logits: bool,
     device: DeviceRef,
     needs_bitmask_input: bool,
 ) -> dict[str, TensorType | BufferType]:
     inputs: dict[str, TensorType | BufferType] = {}
 
-    # Logits are always provided
-    if sampling_config.enable_variable_logits:
-        logits_in_type = BufferType(
-            sampling_config.in_dtype,
-            ["total_output_len", "vocab_size"],
-            device=device,
-        )
-        inputs["logits"] = logits_in_type
-    else:
-        logits_in_type = BufferType(
-            sampling_config.in_dtype, ["batch", "vocab_size"], device=device
-        )
-        inputs["logits"] = logits_in_type
+    # The host selects each request's rows, so the sampler reads one logits
+    # row per request however many rows the decoder projected.
+    logits_in_type = BufferType(
+        logits_dtype, ["batch", "vocab_size"], device=device
+    )
+    inputs["logits"] = logits_in_type
 
     # We are currently, always passing tokens through
     prev_tokens_type = TensorType(
@@ -116,13 +110,6 @@ def _sampling_input_types(
             DType.float32, ["batch", "num_prev_steps"], device=device
         )
         inputs["existing_logits"] = logits_type
-
-    # If we have variable token logits enabled
-    if sampling_config.enable_variable_logits:
-        logit_offset_type = TensorType(
-            DType.uint32, ["logit_offsets_len"], device=device
-        )
-        inputs["logit_offsets"] = logit_offset_type
 
     # If constrained decoding can fire, wire in the bitmask input.
     if needs_bitmask_input:
@@ -182,6 +169,8 @@ class TopKSampler(Module):
     Args:
         sampling_config: Sampling configuration (top-k, temperature and so on).
         device: Device for the graph inputs and ops.
+        logits_dtype: The dtype of the logits the decoder hands the sampler.
+            The sampling kernels compute in float32 whatever it is.
         return_logits: Whether the graph should expose logits as an output.
         needs_bitmask_input: Whether to wire a ``bitmask`` input into the
             graph. When ``None``, falls back to
@@ -192,6 +181,8 @@ class TopKSampler(Module):
             or past it are masked to -inf before sampling, so a padded
             ``lm_head`` can never produce an id the tokenizer cannot decode.
             ``None`` disables the mask.
+        deterministic: Whether the fused sampler takes its deterministic
+            path. See :func:`~max.nn._graph_ops.topk_fused_sampling`.
     """
 
     GRAPH_NAME = "top_k_sampler"
@@ -200,9 +191,12 @@ class TopKSampler(Module):
         self,
         sampling_config: SamplingConfig,
         device: DeviceRef,
+        *,
+        logits_dtype: DType,
         return_logits: bool = False,
         needs_bitmask_input: bool | None = None,
         unpadded_vocab_size: int | None = None,
+        deterministic: bool = True,
     ) -> None:
         super().__init__()
         if needs_bitmask_input is None:
@@ -210,8 +204,10 @@ class TopKSampler(Module):
         self._sampling_config = sampling_config
         self._device = device
         self._unpadded_vocab_size = unpadded_vocab_size
+        self._deterministic = deterministic
         input_dict = _sampling_input_types(
             sampling_config,
+            logits_dtype=logits_dtype,
             return_logits=return_logits,
             device=device,
             needs_bitmask_input=needs_bitmask_input,
@@ -285,17 +281,11 @@ class TopKSampler(Module):
 
         # freeze the logits buffer (no more writes)
         logits = ops.buffer_load(logits_buffer)
-        logits = ops.cast(logits, sampling_config.out_dtype)
 
         prev_tokens = inputs[names.index("prev_tokens")].tensor
 
         if "existing_logits" in names:
             existing_logits = inputs[names.index("existing_logits")].tensor
-
-        if "logit_offsets" in names:
-            logit_offsets = inputs[names.index("logit_offsets")].tensor
-            logits = ops.gather(logits, logit_offsets[1:] - 1, axis=0)
-            logits = ops.rebind(logits, shape=("batch", "vocab_size"))
 
         if unpadded_vocab_size is not None:
             # Not a slice: slicing past a narrower lm_head reads out of
@@ -338,6 +328,7 @@ class TopKSampler(Module):
             min_top_p=min_top_p,
             min_p=min_p,
             seed=seed,
+            deterministic=self._deterministic,
         )
 
         # Update frequency data for penalties that are actually enabled
@@ -379,21 +370,27 @@ class TopKSampler(Module):
                 ],
                 axis=1,
             )
-            new_logits = ops.reshape(
-                ops.gather_nd(logits, token_indices), shape=tokens.shape
+            # Widening is exact, so the returned logits keep their values.
+            new_logits = ops.cast(
+                ops.reshape(
+                    ops.gather_nd(logits, token_indices), shape=tokens.shape
+                ),
+                DType.float32,
             )
 
             all_logits = ops.concat([existing_logits, new_logits], -1)
-            tokens = ops.squeeze(tokens, -1)
+            tokens = ops.squeeze(tokens, -1).cast(DType.int32)
             return tokens, all_tokens, all_logits, seed
         else:
-            tokens = ops.squeeze(tokens, -1)
+            tokens = ops.squeeze(tokens, -1).cast(DType.int32)
             return tokens, all_tokens, seed
 
 
 def token_sampler(
     sampling_config: SamplingConfig,
     device: DeviceRef,
+    *,
+    logits_dtype: DType,
     return_logits: bool = False,
     needs_bitmask_input: bool | None = None,
     custom_extensions: Iterable[Path] = (),
@@ -404,6 +401,7 @@ def token_sampler(
     Args:
         sampling_config: Sampling configuration (top-k, temperature and so on).
         device: Device for the graph inputs and ops.
+        logits_dtype: The dtype of the logits to sample from.
         return_logits: Whether the graph should expose logits as an output.
         needs_bitmask_input: Whether to wire a ``bitmask`` input into the
             graph. See :class:`TopKSampler`.
@@ -418,6 +416,7 @@ def token_sampler(
     sampler = TopKSampler(
         sampling_config,
         device,
+        logits_dtype=logits_dtype,
         return_logits=return_logits,
         needs_bitmask_input=needs_bitmask_input,
         unpadded_vocab_size=unpadded_vocab_size,
@@ -437,12 +436,15 @@ class TokenSampler:
         session: InferenceSession,
         sampling_config: SamplingConfig,
         device: DeviceRef,
+        *,
+        logits_dtype: DType,
         return_logits: bool = False,
     ) -> None:
         self._model = session.load(
             token_sampler(
                 sampling_config=sampling_config,
                 device=device,
+                logits_dtype=logits_dtype,
                 return_logits=return_logits,
             )
         )

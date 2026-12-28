@@ -40,7 +40,7 @@ def _fill_small_int[
         state ^= state >> UInt64(7)
         state ^= state << UInt64(17)
         var v = Int(state % UInt64(5)) - 2
-        buf[i] = Scalar[dtype](v)
+        buf.unsafe_offset(i)[] = Scalar[dtype](v)
 
 
 def _verify[
@@ -83,16 +83,16 @@ def _verify[
                 break
             var expected: Float32 = 0.0
             for kk in range(k):
-                var a_val = Float32(a_host[i * k + kk])
+                var a_val = Float32(a_host.unsafe_offset(i * k + kk)[])
                 var b_val: Float32 = 0.0
                 comptime if transpose_b:
                     # B stored as (N, K), row-major: B[j, kk].
-                    b_val = Float32(b_host[j * k + kk])
+                    b_val = Float32(b_host.unsafe_offset(j * k + kk)[])
                 else:
                     # B stored as (K, N), row-major: B[kk, j].
-                    b_val = Float32(b_host[kk * n + j])
+                    b_val = Float32(b_host.unsafe_offset(kk * n + j)[])
                 expected += a_val * b_val
-            var got = d_host[i * n + j]
+            var got = d_host.unsafe_offset(i * n + j)[]
             var diff = expected - got
             var err = -diff if diff < Float32(0.0) else diff
             if err > max_abs_err:

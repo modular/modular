@@ -76,31 +76,31 @@ def yy(x: Float64) raises -> Float64:
 @no_inline
 @export
 def zebra_entry() abi(.mojo) raises:
-    print(compile_info[zebra_kern, emission_kind="llvm", target=A100.target]())
+    print(compile_info[zebra_kern, emission_kind=.llvm, target=A100]())
 
 
 @no_inline
 @export
 def middle_entry() abi(.mojo) raises:
-    print(compile_info[middle_kern, emission_kind="llvm", target=A100.target]())
+    print(compile_info[middle_kern, emission_kind=.llvm, target=A100]())
 
 
 @no_inline
 @export
 def alpha_entry() abi(.mojo) raises:
-    print(compile_info[alpha_kern, emission_kind="llvm", target=A100.target]())
+    print(compile_info[alpha_kern, emission_kind=.llvm, target=A100]())
 
 
 @no_inline
 @export
 def bb_entry() abi(.mojo) raises:
-    print(compile_info[bb, emission_kind="llvm", target=A100.target]())
+    print(compile_info[bb, emission_kind=.llvm, target=A100]())
 
 
 @no_inline
 @export
 def yy_entry() abi(.mojo) raises:
-    print(compile_info[yy, emission_kind="llvm", target=A100.target]())
+    print(compile_info[yy, emission_kind=.llvm, target=A100]())
 
 
 def main() raises:

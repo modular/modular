@@ -24,7 +24,7 @@ from std.math import align_up, align_down
 
 @inline(.always)
 def ufloordiv(a: Int, b: Int) -> Int:
-    """Perform unsigned floor division (`//`) on Int arguments.
+    """Performs unsigned floor division (`//`) on Int arguments.
 
     This function treats both arguments as unsigned values and performs
     unsigned division, which is faster than signed division on NVIDIA GPUs.
@@ -45,7 +45,7 @@ def ufloordiv(a: Int, b: Int) -> Int:
 def umod[
     dtype: DType, width: SIMDLength, //
 ](a: SIMD[dtype, width], b: SIMD[dtype, width]) -> SIMD[dtype, width]:
-    """Perform unsigned modulo (`%`) on `SIMD` arguments.
+    """Performs unsigned modulo (`%`) on `SIMD` arguments.
 
     This function reinterprets both arguments as unsigned values of the same
     bit width and performs unsigned modulo, which is faster than signed modulo
@@ -74,7 +74,7 @@ def umod[
 
 @inline(.always)
 def udivmod(a: Int, b: Int) -> Tuple[Int, Int]:
-    """Perform unsigned divmod on Int arguments.
+    """Performs unsigned divmod on Int arguments.
 
     Computes the quotient and remainder in a single unsigned division,
     which is faster than signed divmod on NVIDIA GPUs.
@@ -153,7 +153,7 @@ def ualign_down(value: Int, alignment: Int) -> Int:
 
 @inline(.always)
 def uceildiv(numerator: Int, denominator: Int) -> Int:
-    """Return the rounded-up result of dividing numerator by denominator.
+    """Returns the rounded-up result of dividing numerator by denominator.
 
     Args:
         numerator: The numerator.

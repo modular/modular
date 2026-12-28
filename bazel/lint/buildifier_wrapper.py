@@ -86,10 +86,13 @@ def main(buildifier: str) -> None:
 if __name__ == "__main__":
     buildifier = (
         Path(os.environ.get("RUNFILES_DIR") or Path.cwd().parent)
-        / "buildifier_prebuilt+/buildifier/buildifier"
+        / "buildifier_prebuilt+/buildifier/buildifier.bash"
     )
 
     if path := os.getenv("BUILD_WORKSPACE_DIRECTORY"):
         os.chdir(path)
+        # The launcher script would otherwise cd back to the invocation
+        # directory, but the file list is relative to the workspace root.
+        os.environ.pop("BUILD_WORKING_DIRECTORY", None)
 
     main(str(buildifier))

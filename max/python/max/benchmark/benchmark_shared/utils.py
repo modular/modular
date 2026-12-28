@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import http.client
 import json
@@ -24,7 +25,7 @@ import resource
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from typing import Any, TypeVar
 
 import numpy as np
@@ -49,7 +50,7 @@ _reported_autoconfig_failures: set[str] = set()
 
 
 @contextlib.contextmanager
-def _quiet_hf_hub_retries() -> Iterator[None]:
+def _quiet_hf_hub_retries() -> Generator[None]:
     """Silence ``huggingface_hub``'s HTTP-retry warnings for a block.
 
     The best-effort Hub lookups here (revision resolution, the architecture
@@ -83,6 +84,13 @@ def exceeds_deadline(seconds: float, deadline_ns: int | None) -> bool:
     if deadline_ns is None:
         return False
     return time.perf_counter_ns() + int(seconds * 1e9) > deadline_ns
+
+
+async def hold_until_deadline(end_time_ns: int | None) -> None:
+    """Sleep until a ``perf_counter_ns`` deadline; return at once if unbounded."""
+    remaining_s = deadline_remaining_s(end_time_ns)
+    if remaining_s:
+        await asyncio.sleep(remaining_s)
 
 
 def deadline_passed(end_time_ns: int | None) -> bool:

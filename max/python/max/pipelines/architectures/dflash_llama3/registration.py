@@ -33,7 +33,7 @@ from max.pipelines.lib.interfaces.arch_config import (
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.registration_draft import DraftRegistration
 from max.pipelines.modeling.config_enums import supported_encoding_dtype
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 from .draft import DFlashLlama3Draft, DFlashLlama3DraftConfig, draft_head_dim
@@ -66,7 +66,7 @@ class DFlashLlama3DraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -101,9 +101,7 @@ def configure_dflash_draft(
     The draft computes in its checkpoint's precision.
 
     Raises:
-        ValueError: If the draft would span more than one device, or its
-            target ties its head to its embedding, which leaves no head
-            module to share.
+        ValueError: If the draft would span more than one device.
     """
     del state_dict
     draft_model = context.pipeline_config.draft_model
@@ -114,12 +112,6 @@ def configure_dflash_draft(
         raise ValueError(
             "The ModuleV3 DFlash draft runs on one device; its target spans"
             f" {len(kv_params.devices)}."
-        )
-    target = context.huggingface_config.get_text_config()
-    if getattr(target, "tie_word_embeddings", False):
-        raise ValueError(
-            "The ModuleV3 DFlash draft scores through its target's lm_head,"
-            " which a target with tied word embeddings does not have."
         )
     return DFlashLlama3DraftConfig.from_huggingface_config(
         draft_model.huggingface_config,
@@ -136,5 +128,4 @@ dflash_draft_registration = DraftRegistration[
 ](
     method="dflash",
     configure=configure_dflash_draft,
-    shared_modules=("embed_tokens", "lm_head"),
 )

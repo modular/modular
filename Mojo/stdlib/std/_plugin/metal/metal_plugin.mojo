@@ -49,7 +49,11 @@ def _print_emit[
 @inline(.always)
 def _drop_prefetch[
     address_space: AddressSpace
-](addr: Pointer[NoneType, ImmUntrackedOrigin, address_space=address_space]):
+](
+    addr: Pointer[
+        NoneType, ImmUnsafeUntrackedOrigin, address_space=address_space
+    ]
+):
     # Metal has no prefetch instruction, and dropping a hint keeps the program
     # correct.
     pass

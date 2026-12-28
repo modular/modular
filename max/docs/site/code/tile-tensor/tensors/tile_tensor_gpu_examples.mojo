@@ -38,7 +38,9 @@ def shared_memory_alloc_example() raises:
     comptime input_layout = row_major[in_size, in_size]()
 
     def kernel(
-        tensor: MutTileTensor[dtype, type_of(input_layout), MutUntrackedOrigin],
+        tensor: MutTileTensor[
+            dtype, type_of(input_layout), MutUnsafeUntrackedOrigin
+        ],
     ):
         # extract a tile from the input tensor.
         var global_tile = tensor.tile[block_size, block_size](
@@ -124,7 +126,7 @@ def tile_tensor_distribute_example() raises:
     comptime dtype = DType.int32
 
     def kernel(
-        tensor: MutTileTensor[dtype, type_of(layout), MutUntrackedOrigin]
+        tensor: MutTileTensor[dtype, type_of(layout), MutUnsafeUntrackedOrigin]
     ):
         # start-vectorize-distribute-example
         comptime simd_size = 4
@@ -167,7 +169,9 @@ def simple_copy_example():
     comptime input_layout = row_major[rows, cols]()
 
     def kernel(
-        tensor: MutTileTensor[dtype, type_of(input_layout), MutUntrackedOrigin],
+        tensor: MutTileTensor[
+            dtype, type_of(input_layout), MutUnsafeUntrackedOrigin
+        ],
     ):
         # extract a tile from the input tensor.
         var global_tile = tensor.tile[block_size, block_size](

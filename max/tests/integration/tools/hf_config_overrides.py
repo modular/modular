@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, cast
 
-from transformers import AutoConfig, PretrainedConfig
+from transformers import AutoConfig, PreTrainedConfig
 
 # Common keys used in HuggingFace configs to specify number of hidden layers
 COMMON_LAYER_KEYS = [
@@ -81,7 +81,7 @@ def _set_nested_value(obj: Any, key: str, value: Any) -> None:
 
 
 def set_config_overrides(
-    config: PretrainedConfig,
+    config: PreTrainedConfig,
     overrides: dict[str, Any],
     config_type: str = "config",
 ) -> None:
@@ -115,7 +115,7 @@ def set_config_overrides(
         _set_nested_value(config, key, value)
 
 
-def detect_layer_keys_in_config(config: PretrainedConfig) -> list[str]:
+def detect_layer_keys_in_config(config: PreTrainedConfig) -> list[str]:
     """Detect which common layer keys exist in a HuggingFace config.
 
     Args:

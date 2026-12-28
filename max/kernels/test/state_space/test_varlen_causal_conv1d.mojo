@@ -243,8 +243,8 @@ def run_varlen_causal_conv1d_fwd[
     var flattened_size = dim * total_seqlen
     for i in range(flattened_size):
         assert_almost_equal(
-            output_tt._storage[i],
-            output_ref_tt._storage[i],
+            output_tt._storage.unsafe_offset(i)[],
+            output_ref_tt._storage.unsafe_offset(i)[],
             rtol=rtol,
         )
 
@@ -524,7 +524,7 @@ def run_conv_row_rule[
         length=batch * dim * state_len, fill=Scalar[dtype](0)
     )
     for i in range(batch * dim * state_len):
-        conv_states_seed_heap[i] = conv_states_h._storage[i]
+        conv_states_seed_heap[i] = conv_states_h._storage.unsafe_offset(i)[]
 
     var output_heap = List(length=dim * total_seqlen, fill=Scalar[dtype](0))
     var output_h = TileTensor(output_heap, row_major(dim, total_seqlen))
@@ -572,7 +572,7 @@ def run_conv_row_rule[
         conv_states_ref_heap, row_major(batch, dim, state_len)
     )
     for i in range(batch * dim * state_len):
-        conv_states_ref_h._storage[i] = conv_states_seed_heap[i]
+        conv_states_ref_h._storage.unsafe_offset(i)[] = conv_states_seed_heap[i]
     var output_ref_heap = List(length=dim * real_total, fill=Scalar[dtype](0))
     var output_ref_h = TileTensor(output_ref_heap, row_major(dim, real_total))
     _conv_cpu[False,](
@@ -602,7 +602,9 @@ def run_conv_row_rule[
         conv_states_main_heap, row_major(batch, dim, state_len)
     )
     for i in range(batch * dim * state_len):
-        conv_states_main_h._storage[i] = conv_states_seed_heap[i]
+        conv_states_main_h._storage.unsafe_offset(i)[] = conv_states_seed_heap[
+            i
+        ]
     _conv_cpu[False,](
         x_h,
         weight_h,
@@ -616,7 +618,10 @@ def run_conv_row_rule[
         output_main_h,
     )
     for i in range(dim * total_seqlen):
-        assert_equal(output_h._storage[i], output_main_h._storage[i])
+        assert_equal(
+            output_h._storage.unsafe_offset(i)[],
+            output_main_h._storage.unsafe_offset(i)[],
+        )
 
     for b in range(batch):
         var seqlen = seq_lengths[b]

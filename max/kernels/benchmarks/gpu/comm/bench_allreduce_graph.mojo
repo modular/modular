@@ -59,7 +59,7 @@ from max.gpu.host import (
     DeviceContext,
     DeviceGraph,
     DeviceGraphBuilder,
-    get_gpu_target,
+    default_accelerator,
 )
 from max.gpu.primitives.grid_controls import PDLLevel
 from std.testing import assert_equal, assert_true
@@ -92,7 +92,7 @@ def fill_kernel[
 def bench_graph[
     dtype: DType, ngpus: Int
 ](mut b: Bench, ctxs: Array[DeviceContext[], ngpus], num_bytes: Int) raises:
-    comptime width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime width = simd_width_of[dtype, target=default_accelerator()]()
     comptime pdl_level = (
         PDLLevel.ON if get_defined_bool[
             "ALLREDUCE_PDL", False

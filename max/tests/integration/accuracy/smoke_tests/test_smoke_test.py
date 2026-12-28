@@ -11,10 +11,13 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+import logging
 from pathlib import Path
 
+import click
 import pytest
 import reasoning_parser_selection
+from click.testing import CliRunner
 from pytest import MonkeyPatch
 from smoke_tests import smoke_test
 from smoke_tests.smoke_test import MODEL_RECIPES
@@ -57,10 +60,10 @@ def test_all_model_recipes_load() -> None:
 def test_hf_repos_for_model_includes_draft_model() -> None:
     """Recipes with draft_model expose both base and draft repos."""
     repos = smoke_test.hf_repos_for_model(
-        "meta-llama/Llama-3.1-8B-Instruct__eagle"
+        "meta-llama/Llama-3.1-8B-Instruct__dflash"
     )
     assert "meta-llama/Llama-3.1-8B-Instruct" in repos
-    assert "atomicapple0/EAGLE-LLaMA3.1-Instruct-8B" in repos
+    assert "z-lab/LLaMA3.1-8B-Instruct-DFlash-UltraChat" in repos
 
 
 def test_hf_repos_for_model_includes_variant_repos() -> None:
@@ -77,7 +80,7 @@ def test_hf_repos_for_model_prefers_recipe_casing() -> None:
     prefix so the casefold dedup keeps the canonical casing.
     """
     repos = smoke_test.hf_repos_for_model(
-        "meta-llama/llama-3.1-8b-instruct__eagle"
+        "meta-llama/llama-3.1-8b-instruct__dflash"
     )
     assert repos[0] == "meta-llama/Llama-3.1-8B-Instruct"
 
@@ -111,7 +114,7 @@ def test_recipe_gpu_overrides_preserve_intentional_fixed_parallelism() -> None:
 
 def test_recipe_gpu_overrides_preserve_single_gpu_recipes() -> None:
     recipe = smoke_test._load_recipe(
-        "max/pipelines/architectures/llama3/recipes/llama31_8b_eagle.yaml"
+        "max/pipelines/architectures/llama3_modulev3/recipes/llama31_8b_dflash.yaml"
     )
 
     args = smoke_test._recipe_gpu_overrides(recipe, gpu_count=4)
@@ -201,6 +204,176 @@ def test_container_args_per_vendor(monkeypatch: MonkeyPatch) -> None:
         assert unwanted not in cmd
         assert "hf_secret" not in " ".join(cmd)
         assert any(a.endswith("/root/.cache/huggingface/hub:ro") for a in cmd)
+
+
+def test_container_mounts_the_hub_cache_the_runner_names(
+    monkeypatch: MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+    cmd, _ = smoke_test.get_server_cmd(
+        "vllm",
+        "meta-llama/Llama-3.2-1B-Instruct",
+        serve_image="vllm/vllm-openai-cpu:v0.35.0",
+        gpu_spec=("N/A", 0),
+    )
+    assert f"{tmp_path / 'hub'}:/root/.cache/huggingface/hub:ro" in cmd
+
+
+def test_a_host_without_gpus_serves_on_the_cpu(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
+    model = "meta-llama/Llama-3.2-1B-Instruct"
+    gpu_spec = ("N/A", 0)
+
+    max_cmd, _ = smoke_test.get_server_cmd("max", model, gpu_spec=gpu_spec)
+    assert max_cmd[max_cmd.index("--devices") + 1] == "cpu"
+    # MAX picks its own batch size on the host.
+    assert "--max-batch-size" not in max_cmd
+
+    for framework, image in (
+        ("vllm", "vllm/vllm-openai-cpu:v0.35.0"),
+        ("sglang", "lmsysorg/sglang:v1.0.0-xeon"),
+    ):
+        cmd, _ = smoke_test.get_server_cmd(
+            framework, model, serve_image=image, gpu_spec=gpu_spec
+        )
+        assert "nvidia.com/gpu=all" not in cmd, framework
+        assert "/dev/kfd" not in cmd, framework
+        assert "--ipc=host" not in cmd, framework
+        assert cmd[cmd.index("--shm-size") + 1] == "8g", framework
+    sglang_cmd, _ = smoke_test.get_server_cmd(
+        "sglang",
+        model,
+        serve_image="lmsysorg/sglang:v1.0.0-xeon",
+        gpu_spec=gpu_spec,
+    )
+    assert sglang_cmd[sglang_cmd.index("--device") + 1] == "cpu"
+
+
+def test_serve_extra_args_reach_reference_servers(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
+
+    for framework, image in (
+        ("vllm", "vllm/vllm-openai:v0.27.1"),
+        ("sglang", "lmsysorg/sglang:v1.0.0"),
+    ):
+        cmd, _ = smoke_test.get_server_cmd(
+            framework,
+            "meta-llama/Llama-3.1-8B-Instruct",
+            serve_image=image,
+            serve_extra_args="--kv-cache-dtype fp8 --attention-config '{\"a\": 1}'",
+            gpu_spec=("NVIDIA B200", 8),
+        )
+
+        assert cmd[-4:] == [
+            "--kv-cache-dtype",
+            "fp8",
+            "--attention-config",
+            '{"a": 1}',
+        ]
+
+
+def test_serve_env_reaches_the_container(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
+
+    cmd, env = smoke_test.get_server_cmd(
+        "vllm",
+        "meta-llama/Llama-3.1-8B-Instruct",
+        serve_image="vllm/vllm-openai:v0.27.1",
+        serve_env=smoke_test._parse_serve_env(("VLLM_A=1", "VLLM_B=x=y")),
+        gpu_spec=("NVIDIA B200", 8),
+    )
+
+    image = cmd.index("vllm/vllm-openai:v0.27.1")
+    assert "VLLM_A=1" in cmd[:image]
+    assert "VLLM_B=x=y" in cmd[:image]
+    assert env == {}
+
+
+def test_serve_env_values_stay_out_of_the_log(
+    monkeypatch: MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    started: list[str] = []
+
+    def start_server(cmd: list[str], *args: object, **kwargs: object) -> None:
+        started.extend(cmd)
+        raise RuntimeError("stop before serving")
+
+    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
+    monkeypatch.setattr(smoke_test, "resolve_canonical_repo_id", str)
+    monkeypatch.setattr(
+        smoke_test, "get_gpu_name_and_count", lambda: ("NVIDIA B200", 1)
+    )
+    monkeypatch.setattr(smoke_test, "start_server", start_server)
+
+    with caplog.at_level(logging.INFO):
+        CliRunner().invoke(
+            smoke_test.smoke_test,
+            [
+                "meta-llama/Llama-3.1-8B-Instruct",
+                "--framework",
+                "vllm",
+                "--serve-image",
+                "vllm/vllm-openai:v0.27.1",
+                "--serve-env",
+                "HF_TOKEN=hf_secret",
+            ],
+        )
+
+    assert "HF_TOKEN=hf_secret" in started
+    assert "HF_TOKEN=***" in caplog.text
+    assert "hf_secret" not in caplog.text
+
+
+@pytest.mark.parametrize("pair", ["FOO", "=bar", ""])
+def test_serve_env_rejects_a_value_without_a_key(pair: str) -> None:
+    with pytest.raises(click.BadParameter, match="is not KEY=VALUE"):
+        smoke_test._parse_serve_env(("VALID=1", pair))
+
+
+def test_serve_env_reaches_max_and_overrides_its_defaults(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
+
+    _, env = smoke_test.get_server_cmd(
+        "max",
+        "Qwen/Qwen3.5-9B",
+        serve_env=smoke_test._parse_serve_env(
+            ("MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_VMM=0", "MAX_A=1")
+        ),
+        gpu_spec=("AMD MI355X", 1),
+    )
+
+    assert env["MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_VMM"] == "0"
+    assert env["MAX_A"] == "1"
+
+
+def test_serve_env_is_rejected_for_a_server_with_its_own_config(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(smoke_test, "resolve_canonical_repo_id", str)
+    monkeypatch.setitem(
+        smoke_test.SERVERS, "mach-ci", lambda model, timeout, vision: None
+    )
+
+    result = CliRunner().invoke(
+        smoke_test.smoke_test,
+        [
+            "meta-llama/Llama-3.1-8B-Instruct",
+            "--framework",
+            "mach-ci",
+            "--serve-env",
+            "FOO=1",
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "--serve-env applies to MAX, vLLM and SGLang" in result.output
 
 
 def test_vllm_uses_tp_for_recipe_default_data_parallel_degree(
@@ -317,60 +490,22 @@ def test_max_get_server_cmd_variant_resolves_yaml(
     assert "--trust-remote-code" not in cmd
 
 
-@pytest.mark.parametrize(
-    ("variant", "pinned"),
-    [
-        ("meta-llama/Llama-3.1-8B-Instruct__modulev3", True),
-        ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4__modulev3", True),
-        ("google/gemma-4-31B-it__cascade", False),
-    ],
-)
-def test_max_rows_pin_the_server_their_recipe_names(
-    monkeypatch: MonkeyPatch, variant: str, pinned: bool
+@pytest.mark.parametrize("framework", ["max-ci", "max"])
+def test_max_rows_serve_on_max_serves_default(
+    monkeypatch: MonkeyPatch, framework: str
 ) -> None:
-    # max serve would pick Mach for the ModuleV3 Llama and Nemotron rows; they
-    # stay on the standard server unless the recipe asks for Cascade.
-    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
-    cmd, _ = smoke_test.get_server_cmd(
-        "max", variant, gpu_spec=("NVIDIA B200", 1)
+    # Smoke tests what max serve picks with no flag; --legacy comes only
+    # from --serve-extra-args.
+    monkeypatch.setattr(
+        smoke_test, "_inside_bazel", lambda: framework == "max-ci"
     )
-    assert ("--no-cascade" in cmd) is pinned
-
-
-@pytest.mark.parametrize(
-    ("variant", "server", "flag"),
-    [
-        ("meta-llama/Llama-3.1-8B-Instruct__modulev3", "cascade", "--cascade"),
-        ("google/gemma-4-31B-it__cascade", "legacy", "--no-cascade"),
-        ("google/gemma-4-31B-it__cascade", "cascade", "--cascade"),
-    ],
-)
-def test_server_option_overrides_the_recipe(
-    monkeypatch: MonkeyPatch, variant: str, server: str, flag: str
-) -> None:
-    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
     cmd, _ = smoke_test.get_server_cmd(
-        "max", variant, gpu_spec=("NVIDIA B200", 1), server=server
+        framework,
+        "meta-llama/Llama-3.1-8B-Instruct__modulev3",
+        gpu_spec=("NVIDIA B200", 1),
     )
-    assert flag in cmd
-    other = "--no-cascade" if flag == "--cascade" else "--cascade"
-    assert other not in cmd
-
-
-@pytest.mark.parametrize(
-    ("variant", "server", "cascade"),
-    [
-        ("google/gemma-4-31B-it__cascade", None, True),
-        ("google/gemma-4-31B-it__cascade", "legacy", False),
-        ("meta-llama/Llama-3.1-8B-Instruct__modulev3", "cascade", True),
-        ("meta-llama/Llama-3.1-8B-Instruct__modulev3", None, False),
-    ],
-)
-def test_server_option_picks_the_tasks_server(
-    variant: str, server: str | None, cascade: bool
-) -> None:
-    recipe_path = smoke_test.MODEL_RECIPES[variant]
-    assert smoke_test.serves_on_cascade(recipe_path, server) is cascade
+    assert not {"--legacy", "--no-cascade"} & set(cmd)
+    assert not any(arg.startswith("--cascade") for arg in cmd)
 
 
 def test_merge_serve_extra_args_appends_when_absent() -> None:

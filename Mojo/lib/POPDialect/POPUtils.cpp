@@ -427,6 +427,8 @@ bool POP::isVolatileAccess(Operation *op) {
     return load.mightBeVolatile();
   if (auto store = dyn_cast<POP::StoreOp>(op))
     return store.mightBeVolatile();
+  if (auto copy = dyn_cast<POP::MemcpyOp>(op))
+    return copy.mightBeVolatile();
   return false;
 }
 

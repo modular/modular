@@ -23,13 +23,14 @@ moderate range so no product overflows or goes subnormal.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Literal
 
 import numpy as np
 from max.driver import Buffer, Device
 from max.dtype import DType
-from max.engine import InferenceSession
-from max.graph import Graph, TensorType
+from max.engine import InferenceSession, Model
+from max.graph import DimLike, Graph, TensorType
 from max.nn._graph_ops import mxfp4_dequant, mxfp8_dequant
 from shared_nvfp4_dequant_impl import (
     E2M1_TABLE,
@@ -124,26 +125,99 @@ def _data_buffer(data: np.ndarray, device: Device, fmt: Format) -> Buffer:
     )
 
 
+_SESSIONS: dict[tuple[str, int], InferenceSession] = {}
+_MODELS: dict[tuple[str, int, Format, int, int, DType], Model] = {}
+
+
+def _session_for(device: Device) -> InferenceSession:
+    dev_key = (device.label, device.id)
+    session = _SESSIONS.get(dev_key)
+    if session is None:
+        session = InferenceSession(devices=[device])
+        _SESSIONS[dev_key] = session
+    return session
+
+
+def _load_model(
+    device: Device,
+    fmt: Format,
+    name: str,
+    data_shape: Sequence[DimLike],
+    scales_shape: Sequence[DimLike],
+    out_dtype: DType,
+) -> Model:
+    ref = device_ref(device)
+    op = mxfp4_dequant if fmt == "mxfp4" else mxfp8_dequant
+    with Graph(
+        name,
+        input_types=[
+            TensorType(data_type(fmt), data_shape, device=ref),
+            TensorType(DType.float8_e8m0fnu, scales_shape, device=ref),
+        ],
+    ) as graph:
+        d, s = (value.tensor for value in graph.inputs)
+        graph.output(op(d, s, out_type=out_dtype))
+    return _session_for(device).load(graph)
+
+
+def _get_model(
+    device: Device,
+    fmt: Format,
+    data_rank: int,
+    scales_rank: int,
+    out_dtype: DType,
+) -> Model:
+    key = (device.label, device.id, fmt, data_rank, scales_rank, out_dtype)
+    model = _MODELS.get(key)
+    if model is not None:
+        return model
+    data_shape: list[DimLike] = (
+        ["rows", "k_stored"]
+        if data_rank == 2
+        else ["experts", "rows", "k_stored"]
+    )
+    scales_shape: list[DimLike] = (
+        ["n_tiles", "k_tiles", 32, 4, 4]
+        if scales_rank == 5
+        else (
+            ["rows", "k_scales"]
+            if scales_rank == 2
+            else ["experts", "rows", "k_scales"]
+        )
+    )
+    model = _load_model(
+        device,
+        fmt,
+        f"{fmt}_dequant_r{data_rank}_s{scales_rank}_{out_dtype.name}",
+        data_shape,
+        scales_shape,
+        out_dtype,
+    )
+    _MODELS[key] = model
+    return model
+
+
 def run_dequant(
     device: Device,
     fmt: Format,
     data: np.ndarray,
     scales: np.ndarray,
     out_dtype: DType,
+    *,
+    static_shape: bool = False,
 ) -> np.ndarray:
     """Executes the dequant op for ``fmt`` on ``device``; returns float32."""
-    ref = device_ref(device)
-    op = mxfp4_dequant if fmt == "mxfp4" else mxfp8_dequant
-    with Graph(
-        f"{fmt}_dequant",
-        input_types=[
-            TensorType(data_type(fmt), data.shape, device=ref),
-            TensorType(DType.float8_e8m0fnu, scales.shape, device=ref),
-        ],
-    ) as graph:
-        d, s = (value.tensor for value in graph.inputs)
-        graph.output(op(d, s, out_type=out_dtype))
-    model = InferenceSession(devices=[device]).load(graph)
+    if static_shape:
+        model = _load_model(
+            device,
+            fmt,
+            f"{fmt}_dequant_static_r{data.ndim}_s{scales.ndim}_{out_dtype.name}",
+            data.shape,
+            scales.shape,
+            out_dtype,
+        )
+    else:
+        model = _get_model(device, fmt, data.ndim, scales.ndim, out_dtype)
     (result,) = model.execute(
         _data_buffer(data, device, fmt),
         to_buffer(scales, device, DType.float8_e8m0fnu),
@@ -161,6 +235,7 @@ def check_dequant(
     out_dtype: DType,
     *,
     interleaved: bool = False,
+    static_shape: bool = False,
     seed: int = 0,
 ) -> None:
     """The op matches the reference exactly, for rank-2 or rank-3 weights."""
@@ -171,9 +246,15 @@ def check_dequant(
         expected = round_to_bfloat16(expected)
 
     op_scales = interleave_scales(scales) if interleaved else scales
-    got = run_dequant(device, fmt, data, op_scales, out_dtype)
+    got = run_dequant(
+        device, fmt, data, op_scales, out_dtype, static_shape=static_shape
+    )
 
-    assert got.shape == expected.shape
+    label = (
+        f"fmt={fmt}, shape={shape}, out_dtype={out_dtype},"
+        f" interleaved={interleaved}, static_shape={static_shape}"
+    )
+    assert got.shape == expected.shape, label
     # Exact: the product with a power of two is exact in float32, and the
     # bfloat16 cast is the same round-to-nearest-even on both sides.
-    np.testing.assert_array_equal(got, expected)
+    np.testing.assert_array_equal(got, expected, err_msg=label)

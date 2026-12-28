@@ -263,7 +263,7 @@ def test_grpc_spans_reach_a_receiver(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.parametrize(
     "attrs",
-    [common._LOGS_RESOURCE_ATTRS, common._METRICS_RESOURCE_ATTRS],
+    [common._LOGS_RESOURCE_ATTRS, common.METRICS_RESOURCE_ATTRS],
     ids=["logs", "metrics"],
 )
 def test_resource_leaves_service_name_to_the_sdk(

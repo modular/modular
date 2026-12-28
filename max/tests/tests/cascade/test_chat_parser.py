@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from typing import cast
 
 import pytest
@@ -40,6 +40,15 @@ from max.experimental.cascade.pipelines.chat_parser import (
     ChatParserWorker,
     _StopStrings,
 )
+from max.pipelines.architectures.kimi_k3_modulev3.reasoning import (
+    KimiK3ReasoningParser,
+)
+from max.pipelines.lib import tool_parsing
+from max.pipelines.lib.tool_parsing import partial_tag_overlap
+from max.pipelines.modeling.types import (
+    ParsedToolCallDelta,
+    ParsedToolResponse,
+)
 
 REASONING_CONFIG = ChatParserConfig(
     reasoning_start="<think>", reasoning_end="</think>"
@@ -56,10 +65,13 @@ CHUNK_SIZES = [1000, 7, 5, 3, 2, 1]
 
 
 def _parse(
-    text: str, config: ChatParserConfig, chunk_size: int = 1000
+    text: str,
+    config: ChatParserConfig,
+    chunk_size: int = 1000,
+    tool_schemas: Mapping[str, dict[str, object]] | None = None,
 ) -> list[GenAIChunk]:
     """Feed ``text`` through the parser in ``chunk_size`` slices."""
-    parser = ChatChunkParser(config)
+    parser = ChatChunkParser(config, tool_schemas)
     chunks: list[GenAIChunk] = []
     for i in range(0, len(text), chunk_size):
         chunks.extend(parser.feed(text[i : i + chunk_size]))
@@ -415,3 +427,202 @@ def test_parse_stream_passes_the_metadata_packet_through() -> None:
     assert [c for c in chunks if isinstance(c, GenAIStreamMetadata)] == [
         metadata
     ]
+
+
+# --------------------------------------------------------------------------- #
+# Kimi K3 frames
+# --------------------------------------------------------------------------- #
+
+K3_CONFIG = ChatParserConfig(
+    reasoning_start=KimiK3ReasoningParser.REASONING_START_PATTERN,
+    reasoning_end=KimiK3ReasoningParser.REASONING_END_PATTERN,
+    drop=KimiK3ReasoningParser.DROP_PATTERN,
+    # The prompt opens the first think frame.
+    starts_in_reasoning=True,
+)
+
+
+@pytest.mark.parametrize("chunk_size", CHUNK_SIZES)
+def test_kimi_k3_frames_stay_out_of_reasoning_and_content(
+    chunk_size: int,
+) -> None:
+    """K3 frames are text, and a think tag can carry attributes. Every frame
+    is dropped, and only a think frame moves text between reasoning and
+    content, so the frame name alone in prose is not a marker."""
+    reply = (
+        "Plan it.<|close|>think<|sep|><|open|>response<|sep|>"
+        "I think so. <|close|>response<|sep|>"
+        '<|open|>think effort="high" budget="8"<|sep|>Check.'
+        "<|close|>think<|sep|><|open|>response<|sep|>Done."
+        "<|close|>response<|sep|><|end_of_msg|>"
+    )
+    ordered: list[tuple[type, str]] = []
+    for chunk in _parse(reply, K3_CONFIG, chunk_size):
+        assert isinstance(chunk, (GenAITextChunk, GenAIReasoningChunk))
+        if ordered and ordered[-1][0] is type(chunk):
+            ordered[-1] = (type(chunk), ordered[-1][1] + chunk.text)
+        elif chunk.text:
+            ordered.append((type(chunk), chunk.text))
+    assert ordered == [
+        (GenAIReasoningChunk, "Plan it."),
+        (GenAITextChunk, "I think so. "),
+        (GenAIReasoningChunk, "Check."),
+        (GenAITextChunk, "Done."),
+    ]
+
+
+def test_a_malformed_kimi_k3_frame_is_held_back_only_so_far() -> None:
+    """A partial frame holds text back, but a bounded amount: past the
+    grammar's bounds it is text again."""
+    parser = ChatChunkParser(
+        K3_CONFIG.model_copy(update={"starts_in_reasoning": False})
+    )
+    assert parser.feed('a<|open|>think k="') == [GenAITextChunk(text="a")]
+    assert _text(parser.feed("v" * 300)) == '<|open|>think k="' + "v" * 300
+
+
+# --------------------------------------------------------------------------- #
+# Reasoning that interrupts tool calls
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("chunk_size", CHUNK_SIZES)
+def test_reasoning_ends_an_open_tool_region(chunk_size: int) -> None:
+    """A flat grammar's region runs to the end of the turn, but reasoning
+    still interrupts it, and the call it cut off does not swallow the next."""
+    text = "<tool_call>a\n{}<think>x</think>Back. <tool_call>b\n{}</tool_call>"
+    chunks = _parse(text, FULL_CONFIG, chunk_size)
+    assert _reasoning(chunks) == "x"
+    assert _text(chunks) == "Back. "
+    assert _tool_calls(chunks) == {
+        0: {"name": "a", "arguments": "{}"},
+        1: {"name": "b", "arguments": "{}"},
+    }
+
+
+class _SchemaReportingToolParser:
+    """Reports in each call whether it has its tool's schema, which a reset
+    clears."""
+
+    CALL_BEGIN = "<tool_call>"
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._schemas: dict[str, dict[str, object]] = {}
+        self._buffer = ""
+        self._index = 0
+
+    def set_streaming_tool_schemas(
+        self, schemas: Mapping[str, dict[str, object]]
+    ) -> None:
+        self._schemas = dict(schemas)
+
+    def parse_complete(self, response: str) -> ParsedToolResponse:
+        return ParsedToolResponse(content=response, tool_calls=[])
+
+    def parse_delta(self, delta: str) -> list[ParsedToolCallDelta] | None:
+        self._buffer += delta
+        if "</tool_call>" not in self._buffer:
+            return []
+        body, _, self._buffer = self._buffer.partition("</tool_call>")
+        name = body.removeprefix(self.CALL_BEGIN)
+        self._index += 1
+        return [
+            ParsedToolCallDelta(
+                index=self._index - 1,
+                name=name,
+                arguments=json.dumps({"schema": name in self._schemas}),
+            )
+        ]
+
+
+@pytest.mark.parametrize("chunk_size", CHUNK_SIZES)
+def test_tool_schemas_survive_a_reasoning_reset(
+    monkeypatch: pytest.MonkeyPatch, chunk_size: int
+) -> None:
+    """Reasoning resets the tool parser, which then needs the request's
+    schemas again, and numbers its calls after the earlier ones."""
+    monkeypatch.setitem(
+        tool_parsing._TOOL_PARSERS, "schema_report", _SchemaReportingToolParser
+    )
+    config = FULL_CONFIG.model_copy(update={"tool_parser": "schema_report"})
+    text = "<tool_call>a</tool_call><think>x</think><tool_call>b</tool_call>"
+    schemas: dict[str, dict[str, object]] = {
+        "a": {"type": "object"},
+        "b": {"type": "object"},
+    }
+    chunks = _parse(text, config, chunk_size, schemas)
+    assert _reasoning(chunks) == "x"
+    assert _tool_calls(chunks) == {
+        0: {"name": "a", "arguments": '{"schema": true}'},
+        1: {"name": "b", "arguments": '{"schema": true}'},
+    }
+
+
+class _RegionlessToolParser:
+    """Declares no region markers, so it reads all of the content."""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._buffer = ""
+        self._index = 0
+        self._seen_tool_call = False
+
+    def set_streaming_tool_schemas(
+        self, schemas: Mapping[str, dict[str, object]]
+    ) -> None:
+        pass
+
+    def parse_complete(self, response: str) -> ParsedToolResponse:
+        return ParsedToolResponse(content=response, tool_calls=[])
+
+    def parse_delta(self, delta: str) -> list[ParsedToolCallDelta] | None:
+        self._buffer += delta
+        deltas: list[ParsedToolCallDelta] = []
+        while True:
+            start = self._buffer.find("<call>")
+            if start == -1:
+                hold = partial_tag_overlap(self._buffer, "<call>")
+                emit = self._buffer[: len(self._buffer) - hold]
+                self._buffer = self._buffer[len(self._buffer) - hold :]
+                if emit and not self._seen_tool_call:
+                    deltas.append(ParsedToolCallDelta(index=0, content=emit))
+                break
+            if start > 0 and not self._seen_tool_call:
+                deltas.append(
+                    ParsedToolCallDelta(index=0, content=self._buffer[:start])
+                )
+            self._buffer = self._buffer[start:]
+            end = self._buffer.find("</call>")
+            if end == -1:
+                break
+            name = self._buffer[len("<call>") : end]
+            self._buffer = self._buffer[end + len("</call>") :]
+            self._seen_tool_call = True
+            self._index += 1
+            deltas.append(
+                ParsedToolCallDelta(
+                    index=self._index - 1, name=name, arguments="{}"
+                )
+            )
+        if deltas:
+            return deltas
+        return [] if self._seen_tool_call or self._buffer else None
+
+
+@pytest.mark.parametrize("chunk_size", CHUNK_SIZES)
+def test_reasoning_keeps_content_a_regionless_tool_parser_holds(
+    monkeypatch: pytest.MonkeyPatch, chunk_size: int
+) -> None:
+    monkeypatch.setitem(
+        tool_parsing._TOOL_PARSERS, "regionless", _RegionlessToolParser
+    )
+    config = FULL_CONFIG.model_copy(update={"tool_parser": "regionless"})
+    chunks = _parse("see <ca<think>x</think>ll it", config, chunk_size)
+    assert _reasoning(chunks) == "x"
+    assert _text(chunks) == "see <call it"
+    assert not _tool_calls(chunks)

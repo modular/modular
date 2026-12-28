@@ -24,15 +24,10 @@ from max.gpu import (
     thread_idx,
 )
 from max.gpu.primitives.warp import shuffle_xor
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceBuffer, DeviceContext
 from max.gpu.host.info import is_cpu, is_gpu
-from std.collections import OptionalReg
 from kv_cache.types import (
     KVCacheStaticParams,
     KVCacheT,
@@ -64,7 +59,7 @@ from nn.attention.cpu.mha import (
 )
 from nn.fused_qk_rope import get_safetensors_idx, rope_value
 from nn.attention.gpu.mha import flash_attention as gpu_flash_attention
-from nn.attention.gpu.nvidia.common import ImmutTileTensor1D
+from nn.attention.mha_utils import ImmutTileTensor1D
 from nn.attention.mha_mask import MHAMask
 from nn.attention.mha_utils import (
     dispatch_mask,
@@ -76,13 +71,9 @@ from std.utils.static_tuple import StaticTuple
 
 from extensibility import (
     Input,
-    InputTensor,
     MutableInput,
     Tensor,
     TileTensorable,
-)
-from extensibility import (
-    _MutableInputTensor as MutableInputTensor,
 )
 
 # ===-----------------------------------------------------------------------===#
@@ -385,7 +376,7 @@ def generic_flash_attention_kv_cache_padded[
     scale: Float32,
     output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     context: DeviceContext,
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
 ) raises:
     @inline(.always)
     def description_fn() {imm} -> String:
@@ -445,7 +436,7 @@ def _flash_attention_dispatch[
     scale: Float32,
     output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     context: DeviceContext,
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
 ) raises:
     var k = kv_cache.get_key_cache(Int(layer_idx))
     var v = kv_cache.get_value_cache(Int(layer_idx))
@@ -742,9 +733,11 @@ def fused_qk_rms_norm_ragged_paged[
             input_row_offsets,
             Int32(q_num_heads),
             Int32(cols),
-            grid_dim=rows,
-            block_dim=block_dim_value,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=rows,
+                block_dim=block_dim_value,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -1269,10 +1262,12 @@ def fused_qk_rms_norm_rope_ragged_paged[
             input_row_offsets,
             Int32(q_num_heads),
             Int32(cols),
+            execution_config=pdl_launch_config(
+                grid_dim=rows,
+                block_dim=block_dim_value,
+                pdl_level=PDLLevel.ON,
+            ),
             host_args=(q_input_fn,),
-            grid_dim=rows,
-            block_dim=block_dim_value,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
 
 
@@ -1722,10 +1717,12 @@ def fused_dual_qk_rms_norm_rope_ragged_paged[
             Int32(q_main_num_heads),
             Int32(q_index_num_heads),
             Int32(cols),
+            execution_config=pdl_launch_config(
+                grid_dim=rows,
+                block_dim=block_dim_value,
+                pdl_level=PDLLevel.ON,
+            ),
             host_args=(main_q_input_fn, index_q_input_fn),
-            grid_dim=rows,
-            block_dim=block_dim_value,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
 
 
@@ -3008,6 +3005,11 @@ def fused_dual_qk_rms_norm_rope_nvfp4_ragged_paged[
                     Int32(q_index_num_heads),
                     Int32(q_pairs_per_task),
                     Int32(q_tasks),
+                    execution_config=pdl_launch_config(
+                        grid_dim=ceildiv(tasks, _NVFP4_QK_WARP_WARPS),
+                        block_dim=warp_size * _NVFP4_QK_WARP_WARPS,
+                        pdl_level=PDLLevel.ON,
+                    ),
                     host_args=(
                         q_main_input_fn,
                         k_main_input_fn,
@@ -3015,9 +3017,6 @@ def fused_dual_qk_rms_norm_rope_nvfp4_ragged_paged[
                         q_index_input_fn,
                         k_index_input_fn,
                     ),
-                    grid_dim=ceildiv(tasks, _NVFP4_QK_WARP_WARPS),
-                    block_dim=warp_size * _NVFP4_QK_WARP_WARPS,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
                 )
                 return
 
@@ -3084,6 +3083,11 @@ def fused_dual_qk_rms_norm_rope_nvfp4_ragged_paged[
             input_row_offsets,
             Int32(q_main_num_heads),
             Int32(q_index_num_heads),
+            execution_config=pdl_launch_config(
+                grid_dim=rows,
+                block_dim=warp_size * warps_per_block,
+                pdl_level=PDLLevel.ON,
+            ),
             host_args=(
                 q_main_input_fn,
                 k_main_input_fn,
@@ -3091,9 +3095,6 @@ def fused_dual_qk_rms_norm_rope_nvfp4_ragged_paged[
                 q_index_input_fn,
                 k_index_input_fn,
             ),
-            grid_dim=rows,
-            block_dim=warp_size * warps_per_block,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
 
 
@@ -3423,61 +3424,6 @@ def _paged_cache_static_params(
 
 
 def generic_get_paged_cache[
-    dtype: DType,
-    v_head_size: Int = -1,
-](
-    blocks: MutableInputTensor[dtype=dtype, rank=6, ...],
-    page_stride: InputTensor[dtype=.int64, rank=1, ...],
-    cache_lengths: InputTensor[dtype=.uint32, rank=1, ...],
-    lookup_table: InputTensor[dtype=.uint32, rank=2, ...],
-    max_prompt_length: InputTensor[dtype=.uint32, rank=1, ...],
-    max_cache_length: InputTensor[dtype=.uint32, rank=1, ...],
-    out result: PagedKVCacheCollection[
-        dtype,
-        _paged_cache_static_params(
-            Int(blocks.static_spec.shape_tuple[4]),
-            Int(blocks.static_spec.shape_tuple[5]),
-            Int(blocks.static_spec.shape_tuple[1]),
-            v_head_size,
-        ),
-        Int(blocks.static_spec.shape_tuple[3]),
-        # MOGG boundary: the device buffers are owned by the graph runtime
-        # (kept alive externally), so `to_tile_tensor()` views them untracked.
-        MutUntrackedOrigin,
-        ImmUntrackedOrigin,
-        ImmUntrackedOrigin,
-        MutUntrackedOrigin,
-    ],
-):
-    comptime assert dtype != DType.uint8, (
-        "a uint8 KV cache is packed NVFP4 and needs its scales: build it with"
-        " generic_get_paged_cache_with_scales, from an op that reads NVFP4"
-    )
-    comptime num_planes = Int(blocks.static_spec.shape_tuple[1])
-    comptime assert (
-        v_head_size <= 0 or num_planes == 1
-    ), "a split KV cache packs its key and value into one plane"
-    comptime page_size = Int(blocks.static_spec.shape_tuple[3])
-    return generic_get_paged_cache[
-        dtype,
-        _paged_cache_static_params(
-            Int(blocks.static_spec.shape_tuple[4]),
-            Int(blocks.static_spec.shape_tuple[5]),
-            num_planes,
-            v_head_size,
-        ),
-        page_size,
-    ](
-        blocks.to_tile_tensor(),
-        page_stride.to_tile_tensor().as_imm(),
-        cache_lengths.to_tile_tensor().as_imm(),
-        lookup_table.to_tile_tensor().as_imm(),
-        max_prompt_length.to_tile_tensor().as_imm(),
-        max_cache_length.to_tile_tensor().as_imm(),
-    )
-
-
-def generic_get_paged_cache[
     v_head_size: Int = -1,
 ](
     blocks: TileTensor[mut=True, address_space=.generic, ...],
@@ -3508,7 +3454,7 @@ def generic_get_paged_cache[
         blocks.origin,
         cache_lengths.origin,
         lookup_table.origin,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ],
 ):
     """Builds a paged KV cache collection from projected tiles of any
@@ -3622,99 +3568,6 @@ def _scaled_cache_granularity[
     comptime if dtype == DType.uint8 and scale_dtype == DType.float8_e4m3fn:
         return _NVFP4_SCALE_GROUP_BYTES
     return head_size // scales_per_row
-
-
-def generic_get_paged_cache_with_scales[
-    dtype: DType,
-    scale_dtype: DType,
-](
-    blocks: MutableInputTensor[dtype=dtype, rank=6, ...],
-    page_stride: InputTensor[dtype=.int64, rank=1, ...],
-    cache_lengths: InputTensor[dtype=.uint32, rank=1, ...],
-    lookup_table: InputTensor[dtype=.uint32, rank=2, ...],
-    max_prompt_length: InputTensor[dtype=.uint32, rank=1, ...],
-    max_cache_length: InputTensor[dtype=.uint32, rank=1, ...],
-    scales: MutableInputTensor[dtype=scale_dtype, rank=6, ...],
-    scales_page_stride: InputTensor[dtype=.int64, rank=1, ...],
-    scales_lookup_table: InputTensor[dtype=.uint32, rank=2, ...],
-    out result: PagedKVCacheCollection[
-        dtype,
-        KVCacheStaticParams(
-            Int(blocks.static_spec.shape_tuple[4]),
-            Int(blocks.static_spec.shape_tuple[5]),
-            Int(blocks.static_spec.shape_tuple[1]) == 1,
-            _scaled_cache_fp8_tail_size[dtype, scale_dtype](
-                Int(blocks.static_spec.shape_tuple[5]),
-                Int(scales.static_spec.shape_tuple[5]),
-            ),
-        ),
-        Int(blocks.static_spec.shape_tuple[3]),
-        MutUntrackedOrigin,
-        ImmUntrackedOrigin,
-        ImmUntrackedOrigin,
-        MutUntrackedOrigin,
-        scale_dtype_=scale_dtype,
-        quantization_granularity_=_scaled_cache_granularity[dtype, scale_dtype](
-            Int(blocks.static_spec.shape_tuple[5]),
-            Int(scales.static_spec.shape_tuple[5]),
-        ),
-    ],
-):
-    """Builds a scaled paged KV cache collection from graph operands.
-
-    The operands come in the order `flatten_without_attention_dispatch_metadata`
-    emits for quantized cache params. The quantization granularity is the
-    values' row width over the scales' row width, in value elements. A packed
-    NVFP4 row may end in FP8 bytes that carry no scales.
-
-    Args:
-        blocks: KV values `[num_blocks, kv_dim, num_layers, page_size,
-            num_heads, head_size]`.
-        page_stride: Page-to-page distance for `blocks`, in elements.
-        cache_lengths: Cache lengths per request.
-        lookup_table: Page lookup table `[batch_size, max_pages]`.
-        max_prompt_length: Max prompt length, `[1]`.
-        max_cache_length: Max cache length, `[1]`.
-        scales: Scales, the shape of `blocks` with the last dimension
-            `head_size / granularity`.
-        scales_page_stride: Page-to-page distance for `scales`.
-        scales_lookup_table: Page lookup table of the scales.
-
-    Returns:
-        The collection over the values and their scales.
-    """
-    comptime kv_params = KVCacheStaticParams(
-        Int(blocks.static_spec.shape_tuple[4]),
-        Int(blocks.static_spec.shape_tuple[5]),
-        Int(blocks.static_spec.shape_tuple[1]) == 1,
-        _scaled_cache_fp8_tail_size[dtype, scale_dtype](
-            Int(blocks.static_spec.shape_tuple[5]),
-            Int(scales.static_spec.shape_tuple[5]),
-        ),
-    )
-    comptime page_size = Int(blocks.static_spec.shape_tuple[3])
-    comptime granularity = _scaled_cache_granularity[dtype, scale_dtype](
-        Int(blocks.static_spec.shape_tuple[5]),
-        Int(scales.static_spec.shape_tuple[5]),
-    )
-    comptime assert granularity * Int(
-        scales.static_spec.shape_tuple[5]
-    ) + kv_params.fp8_tail_size == Int(
-        blocks.static_spec.shape_tuple[5]
-    ), "the scales row must evenly divide the values row"
-    return generic_get_paged_cache_with_scales[
-        dtype, scale_dtype, kv_params, page_size, granularity
-    ](
-        blocks.to_tile_tensor(),
-        page_stride.to_tile_tensor().as_imm(),
-        cache_lengths.to_tile_tensor().as_imm(),
-        lookup_table.to_tile_tensor().as_imm(),
-        max_prompt_length.to_tile_tensor().as_imm(),
-        max_cache_length.to_tile_tensor().as_imm(),
-        scales.to_tile_tensor(),
-        scales_page_stride.to_tile_tensor().as_imm(),
-        scales_lookup_table.to_tile_tensor().as_imm(),
-    )
 
 
 def generic_get_paged_cache_with_scales(
@@ -3910,7 +3763,7 @@ def paged_cache_rows[
         MutAnyOrigin,
         ImmAnyOrigin,
         ImmAnyOrigin,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ],
 ):
     """Builds the paged cache over batch rows `[first_row, first_row +
@@ -3977,8 +3830,9 @@ def generic_get_paged_cache[
         cache_lengths.origin,
         lookup_table.origin,
         # No scales on this (non-quantized) path: matches the constructor's
-        # default `scales=None`, whose untracked origin is MutUntrackedOrigin.
-        MutUntrackedOrigin,
+        # default `scales=None`, whose untracked origin is
+        # MutUnsafeUntrackedOrigin.
+        MutUnsafeUntrackedOrigin,
     ],
 ):
     # Thread the input tensors' origins into the collection so the borrow

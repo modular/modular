@@ -901,7 +901,11 @@ def prefix_sum[
 @inline(.nodebug)
 def _has_redux_f32_support[dtype: DType, simd_width: Int]() -> Bool:
     return (
-        (is_nvidia_gpu["sm_100a"]() or is_nvidia_gpu["sm_101a"]())
+        (
+            is_nvidia_gpu["sm_100a"]()
+            or is_nvidia_gpu["sm_101a"]()
+            or is_nvidia_gpu["sm_107a"]()
+        )
         and dtype == .float32
         and simd_width == 1
     )

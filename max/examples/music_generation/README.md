@@ -49,9 +49,8 @@ python generate_song.py --out song.wav --server http://localhost:8000
 Both paths send the same request. In process it goes through the audio
 generation pipeline directly; over HTTP it goes to `/v1/audio/speech`, whose
 OpenAI schema puts the lyrics in `input` and the caption in `instructions`. A
-server started this way also answers `/v1/responses` if you set
-`MAX_SERVE_API_TYPES='["openai","responses"]'`, which returns a URL for the
-audio rather than the bytes.
+server started this way also answers `/v1/responses`, which returns a URL for
+the audio rather than the bytes.
 
 A server holds its memory between requests — around 18 GiB on a 22 GiB card —
 so give it the GPU to itself. A second server, or an in-process render

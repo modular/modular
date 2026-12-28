@@ -181,7 +181,7 @@ def _fill_uniform_kernel[
 ):
     var i = _thread_start()
     while i < Int(n):
-        ptr[unsafe_offset=i] = uniform_at[dtype](seed, i, lo, hi)
+        ptr.unsafe_offset(i)[] = uniform_at[dtype](seed, i, lo, hi)
         i += _thread_stride()
 
 
@@ -266,7 +266,7 @@ def _fill_affine_kernel[
 ):
     var i = _thread_start()
     while i < Int(n):
-        ptr[unsafe_offset=i] = affine_at[dtype](i, Int(scale), Int(offset))
+        ptr.unsafe_offset(i)[] = affine_at[dtype](i, Int(scale), Int(offset))
         i += _thread_stride()
 
 
@@ -425,7 +425,7 @@ def _fill_page_table_kernel(
     var perm = PagePermutation(Int(n), Int(run), Int(mult), Int(offset))
     var i = _thread_start()
     while i < Int(n):
-        ptr[unsafe_offset=i] = UInt32(perm(i) + Int(first_block))
+        ptr.unsafe_offset(i)[] = UInt32(perm(i) + Int(first_block))
         i += _thread_stride()
 
 
@@ -545,7 +545,7 @@ def sparse_slot(
         index_stride, window, valid
     ) if index_stride > 0 else sparse_stride(window, valid)
     var t = (i * stride + s) % window
-    var block = Int(lut[unsafe_offset=batch * lut_cols + t // page_size])
+    var block = Int(lut.unsafe_offset(batch * lut_cols + t // page_size)[])
     return Int32(block * page_size + t % page_size)
 
 
@@ -567,7 +567,7 @@ def _sparse_indices_kernel(
     var idx = _thread_start()
     while idx < n:
         var row = idx // top_k
-        dst[unsafe_offset=idx] = sparse_slot(
+        dst.unsafe_offset(idx)[] = sparse_slot(
             lut,
             Int(lut_cols),
             Int(page_size),
@@ -695,7 +695,7 @@ def _fill_linear_grade_kernel(
 ):
     var i = _thread_start()
     while i < Int(n):
-        ptr[unsafe_offset=i] = linear_grade_at(i, Int(n), Int(lo), Int(hi))
+        ptr.unsafe_offset(i)[] = linear_grade_at(i, Int(n), Int(lo), Int(hi))
         i += _thread_stride()
 
 
@@ -757,7 +757,7 @@ def lut_view_at(
     var c = j % cols
     if c >= used_cols:
         return 0
-    return src[unsafe_offset=r * src_cols + c]
+    return src.unsafe_offset(r * src_cols + c)[]
 
 
 def _fill_lut_view_kernel(
@@ -770,7 +770,7 @@ def _fill_lut_view_kernel(
 ):
     var j = _thread_start()
     while j < Int(n):
-        dst[unsafe_offset=j] = lut_view_at(
+        dst.unsafe_offset(j)[] = lut_view_at(
             src, Int(src_cols), Int(cols), Int(used_cols), j
         )
         j += _thread_stride()

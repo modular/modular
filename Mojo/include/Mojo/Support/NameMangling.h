@@ -14,6 +14,8 @@
 #ifndef KGEN_NAMEMANGLING_H
 #define KGEN_NAMEMANGLING_H
 
+#include "Support/SymbolExport.h"
+
 #include "Support/LLVMCompilerForwardDecls.h"
 
 namespace M::KGEN {
@@ -28,14 +30,16 @@ namespace M::KGEN {
 /// and then append characters to the end of the symbol to keep it unique, if
 /// name length is longer than charToKeep it truncates the sanitized name and
 /// append _hash_hex(name) to the end making it at most 64 character long.
-StringAttr sanitizeSymbolToAlnum(StringAttr name, size_t charToKeep = 32);
+MODULAR_CXX_EXPORT StringAttr sanitizeSymbolToAlnum(StringAttr name,
+                                                    size_t charToKeep = 32);
 
 /// Like sanitizeSymbolToAlnum but replaces every run of invalid characters with
 /// a single '_' without appending their encoded forms. This produces cleaner
 /// PTX names when the source string uses separator characters (e.g. dots) that
 /// are meaningful to humans but irrelevant after sanitisation. Long-name
 /// hashing and digit-start fixup behave identically to sanitizeSymbolToAlnum.
-StringAttr sanitizeSymbolToUnderscores(StringAttr name, size_t charToKeep = 32);
+MODULAR_CXX_EXPORT StringAttr
+sanitizeSymbolToUnderscores(StringAttr name, size_t charToKeep = 32);
 
 /// Append a uniqueness suffix "_XXXXXXXX" (8 hex chars of xxh3_64) to
 /// @p userName, hashing @p symName and @p funcTypeStr together.
@@ -46,8 +50,9 @@ StringAttr sanitizeSymbolToUnderscores(StringAttr name, size_t charToKeep = 32);
 ///                     prefix.
 /// \param funcTypeStr  The printed MLIR function type, used as a hash input to
 ///                     disambiguate closures capturing different types.
-StringAttr appendAutoMangledSuffix(StringAttr userName, StringRef symName,
-                                   StringRef funcTypeStr);
+MODULAR_CXX_EXPORT StringAttr appendAutoMangledSuffix(StringAttr userName,
+                                                      StringRef symName,
+                                                      StringRef funcTypeStr);
 
 } // namespace M::KGEN
 

@@ -16,12 +16,14 @@ description: >
   POSIX and C man pages: frexp, div, clock_gettime, fopen, fgets, fclose,
     malloc, free, getentropy, strdup, putenv, getenv, gethostname, getcwd,
     bsearch, errno
-  Probes: ~/here/studio-claude/share-data/ (FINDINGS.md, inject/)
+  Compiler probes of each claim, including injected faults
   Tests: Mojo/docs/site/code/manual/interop/passing-data-to-c/tests.mojo */}
-{/* Compiler verified: 2026-11-30, repo build at f07606080eb (bazel tests
-    on macOS ARM64; Linux last checked 2026-11-17 at b8bcc16b3cc). */}
-{/* Last updated: 2026-11-30 (DOCS-3083: guard replaces if-not and
-    if-case early exits) */}
+{/* Compiler verified: 2026-12-16, Mojo 1.3.0.dev2026121017 (07012fe3) on macOS
+    ARM64 and Linux ARM64.
+    `Array.ptr()` is 1.3 API pending its cherry-pick to max/v26.8 (#118215);
+    re-verify those lines when it lands. */}
+{/* Last updated: 2026-12-16 (DOCS-3173: 1.3 sweep; with-block copy rule,
+    declare-once rule) */}
 
 These examples call functions from the C standard library, so they run without
 any extra build steps. A function in your own library follows the same rules.
@@ -121,8 +123,8 @@ def main() raises:
     # char *fgets(char *buf, int size, FILE *stream);
     _ = external_call[
         "fgets", Optional[Pointer[c_char, MutUnsafeUntrackedOrigin]]
-    ](line.unsafe_ptr(), c_int(len(line)), file)
-    var text = CStringSpan(unsafe_from_ptr=line.unsafe_ptr())
+    ](line.ptr(), c_int(len(line)), file)
+    var text = CStringSpan(unsafe_from_ptr=line.ptr())
     print(String(from_utf8=text.as_bytes()), end="")
     # int fclose(FILE *stream);
     _ = external_call["fclose", c_int](file)
@@ -133,10 +135,10 @@ function, and don't use it afterward. Mojo doesn't track it, so Mojo can't
 close it for you.
 
 The standard library also calls `fclose()`, and it declares the handle
-the same way `FILE` does here. A program can declare each C function only
-one way. When you call a C function that the standard library also uses,
-match the standard library's Mojo types. A different declaration fails to
-build with a conflicting-signature error. Matching doesn't work for
+the same way `FILE` does here. Declare each C function one way in a
+program. When you call a C function that the standard library also uses,
+match the standard library's Mojo types. Some conflicting declarations fail
+to build with a conflicting-signature error. Matching doesn't work for
 `free()`, as [C memory](#c-memory) explains.
 
 ## C memory
@@ -204,9 +206,9 @@ def main() raises:
         print(buf[0])  # 42
 ```
 
-The same pattern can close a `FILE*` handle with `fclose()`. Don't use `buf`
-after the block ends: the span still exists, but the memory behind it is
-gone.
+The same pattern can close a `FILE*` handle with `fclose()`. Don't keep a
+copy of `buf` after the block ends: the copy is still a valid `Span`, but
+the memory behind it is gone.
 
 ## Buffers
 
@@ -220,7 +222,7 @@ def main():
     var key = Array[UInt8, 16](fill=0)
     # int getentropy(void *buf, size_t len);
     var status = external_call["getentropy", c_int](
-        key.unsafe_ptr(), c_size_t(len(key))
+        key.ptr(), c_size_t(len(key))
     )
     print(status, key[0], key[15])  # 0, then two random bytes
 ```
@@ -279,10 +281,10 @@ def main() raises:
     var name = Array[c_char, 256](fill=0)
     # int gethostname(char *name, size_t len);
     var status = external_call["gethostname", c_int](
-        name.unsafe_ptr(), c_size_t(len(name) - 1)
+        name.ptr(), c_size_t(len(name) - 1)
     )
     if status == 0:
-        var text = CStringSpan(unsafe_from_ptr=name.unsafe_ptr())
+        var text = CStringSpan(unsafe_from_ptr=name.ptr())
         print(String(from_utf8=text.as_bytes()))
 ```
 

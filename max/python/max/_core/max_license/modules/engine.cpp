@@ -856,10 +856,11 @@ void M::Graph::Python::bindEngineModule(nb::module_ m) {
       .def("compile",
            nb::overload_cast<const nb::capsule &,
                              std::vector<std::filesystem::path> &&,
-                             std::string &&, bool>(
+                             std::string &&, bool, bool>(
                &M::Core::InferenceSession::compile),
            nb::keep_alive<0, 1>(), "model"_a, "custom_extensions"_a,
            "pipeline_name"_a, "tile_based_fusion"_a = false,
+           "k_major_matmul_weights"_a = true,
            R"nbdoc(
       Compiles a model from an in-memory capsule object.
 
@@ -869,6 +870,9 @@ void M::Graph::Python::bindEngineModule(nb::module_ m) {
           pipeline_name: The name identifier for the compiled pipeline.
           tile_based_fusion: When ``True``, compiles the graph under the
               tile-based programming model. Defaults to ``False``.
+          k_major_matmul_weights: When ``False``, fusion keeps constant matmul
+              weights on accelerators in the graph's ``[K, N]`` layout
+              instead of storing them as ``[N, K]``. Defaults to ``True``.
 
       Returns:
           A handle to the compiled artifact, ready to be initialized with
@@ -893,11 +897,13 @@ void M::Graph::Python::bindEngineModule(nb::module_ m) {
           "content_digest",
           [](M::Core::InferenceSession &session, const nb::capsule &model,
              std::vector<std::filesystem::path> &&customExtensions,
-             bool tileBasedFusion) {
+             bool tileBasedFusion, bool kMajorMatmulWeights) {
             return session.computeContentDigest(
-                model, std::move(customExtensions), tileBasedFusion);
+                model, std::move(customExtensions), tileBasedFusion,
+                kMajorMatmulWeights);
           },
           "model"_a, "custom_extensions"_a, "tile_based_fusion"_a = false,
+          "k_major_matmul_weights"_a = true,
           R"nbdoc(
       Returns the portable digest of what a model would compile to.
 
@@ -912,6 +918,8 @@ void M::Graph::Python::bindEngineModule(nb::module_ m) {
           custom_extensions: The paths to custom Mojo extension libraries.
           tile_based_fusion: Whether the graph compiles under the tile-based
               programming model.
+          k_major_matmul_weights: Whether fusion may store constant matmul
+              weights on accelerators as ``[N, K]``.
 
       Returns:
           The digest, as base64 text.

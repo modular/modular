@@ -27,15 +27,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 logger = logging.getLogger("max.serve")
 
 
-class APIType(Enum):
-    """The API dialect a server exposes."""
-
-    KSERVE = "kserve"
-    OPENAI = "openai"
-    SAGEMAKER = "sagemaker"
-    OPENRESPONSES = "responses"
-
-
 class MetricRecordingMethod(Enum):
     """How should metrics be recorded?"""
 
@@ -113,11 +104,6 @@ class Settings(BaseSettings):
     )
 
     # Server configuration
-    api_types: list[APIType] = Field(
-        description="List of exposed API types.",
-        default=[APIType.OPENAI, APIType.SAGEMAKER],
-        alias="MAX_SERVE_API_TYPES",
-    )
     offline_inference: bool = Field(
         description="If True, the server is run in offline inference mode. While it will still spin up workers, it will not spin up the API endpoint or use an HTTP port.",
         default=False,
@@ -479,9 +465,6 @@ class Settings(BaseSettings):
         Displays all server settings in a consistent visual format similar to
         pipeline configuration logging.
         """
-        # Build API types string
-        api_types_str = ", ".join(api_type.value for api_type in self.api_types)
-
         # Build operation mode string
         mode_flags = []
         if self.offline_inference:
@@ -502,7 +485,6 @@ class Settings(BaseSettings):
         logger.info(f"    host                   : {self.host}")
         logger.info(f"    port                   : {self.port}")
         logger.info(f"    metrics_port           : {self.metrics_port}")
-        logger.info(f"    api_types              : {api_types_str}")
         logger.info(f"    operation_mode         : {mode_str}")
         logger.info(
             f"    max_queue_size         : "

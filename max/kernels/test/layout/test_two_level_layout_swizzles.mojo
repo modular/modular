@@ -15,7 +15,7 @@
 Two sources of swizzle cases:
 
 1. The swizzled box `Term`s of the committed Moka dumps under
-   `Kernels/test/gpu/Moka/tools/`. Each is a `rows x cols` tile of `eb`-byte
+   `Kernels/moka/tools/`. Each is a `rows x cols` tile of `eb`-byte
    elements whose columns are cut into `swz`-byte chunks, each chunk swizzled
    on its own. The dump tuple is `(rows, cols, eb, swz)`.
 2. The TMA swizzle modes of the SM100 matmuls in `max/kernels`, which load a
@@ -40,7 +40,7 @@ from std.testing import TestSuite, assert_equal
 
 
 # The distinct swizzled box terms of the committed Moka dumps
-# (`Kernels/test/gpu/Moka/tools/**`), with `swz > 0`. Duplicates across dumps
+# (`Kernels/moka/tools/**`), with `swz > 0`. Duplicates across dumps
 # are listed once.
 def test_moka_dump_buf_terms() raises:
     _check_moka_case[1, 64, 2, 128]()

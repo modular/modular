@@ -164,7 +164,8 @@ int M::printSupportedAccelerators() {
 
   // Print one section per target, name-sorted.
   llvm::SmallVector<const TargetTraits *> targets;
-  for (const TargetTraits *traits : TargetTraitsRegistry::get().targets()) {
+  for (const TargetTraits *traits :
+       TargetTraitsRegistry::get().resolvedTargets()) {
     if (!traits->acceleratorSectionTitle().empty())
       targets.push_back(traits);
   }

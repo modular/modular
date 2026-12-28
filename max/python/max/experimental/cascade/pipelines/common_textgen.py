@@ -22,24 +22,17 @@ model is loaded.
 
 from __future__ import annotations
 
-from collections.abc import (
-    AsyncGenerator,
-    AsyncIterable,
-    AsyncIterator,
-    Awaitable,
-    Callable,
-    Sequence,
-)
+from collections.abc import AsyncIterable, Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
+import regex
 from max.experimental.cascade.core import InvalidRequestError, Runtime
 from max.experimental.cascade.interfaces.gen_ai import (
     GenAIChunk,
     GenAIImageChunk,
     GenAIRequest,
-    GenAIStreamMetadata,
     Modality,
 )
 from max.experimental.cascade.interfaces.pipeline import GenAIPipeline
@@ -51,10 +44,7 @@ from max.experimental.cascade.workers.format_spec_parser import (
     FormatSpecParser,
     carries_format_spec,
 )
-from max.experimental.cascade.workers.max_model_worker import (
-    MAXModelWorker,
-    make_model_worker,
-)
+from max.experimental.cascade.workers.max_model_worker import make_model_worker
 from max.experimental.cascade.workers.max_tokenizer import (
     HFTokenizerOptions,
     make_tokenizer_worker,
@@ -93,7 +83,8 @@ def chat_parser_config(config: PipelineConfig) -> ChatParserConfig:
 
     MAX Serve splits reasoning in the token domain; the cascade parser worker
     runs after detokenization and needs the same region as text, which it takes
-    from the delimiters the named :class:`ReasoningParser` declares.
+    from the delimiters the named :class:`ReasoningParser` declares, or from
+    its patterns for a delimiter that is not one fixed string.
 
     A parser that declares neither delimiter has no text form, so reasoning
     stays in the assistant's content -- the same output MAX Serve produces for
@@ -106,6 +97,7 @@ def chat_parser_config(config: PipelineConfig) -> ChatParserConfig:
     """
     reasoning_start: str | None = None
     reasoning_end: str | None = None
+    drop: str | None = None
     parser_name = config.runtime.reasoning_parser
     if parser_name and (parser_cls := reasoning_parser_cls(parser_name)):
         reasoning_start = parser_cls.REASONING_START
@@ -113,7 +105,18 @@ def chat_parser_config(config: PipelineConfig) -> ChatParserConfig:
         # Gemma 4 opens its block with ``<|channel>thought\n``, and its
         # parser drops the text after the token as part of the opener.
         if reasoning_start is not None:
-            reasoning_start += getattr(parser_cls, "reasoning_prefix", "")
+            reasoning_start = (
+                parser_cls.REASONING_START_PATTERN
+                or regex.escape(
+                    reasoning_start
+                    + getattr(parser_cls, "reasoning_prefix", "")
+                )
+            )
+        if reasoning_end is not None:
+            reasoning_end = parser_cls.REASONING_END_PATTERN or regex.escape(
+                reasoning_end
+            )
+        drop = parser_cls.DROP_PATTERN
         if (reasoning_start is None) != (reasoning_end is None):
             raise ValueError(
                 f"Reasoning parser {parser_name!r} declares "
@@ -127,33 +130,9 @@ def chat_parser_config(config: PipelineConfig) -> ChatParserConfig:
     return ChatParserConfig(
         reasoning_start=reasoning_start,
         reasoning_end=reasoning_end,
+        drop=drop,
         tool_parser=config.runtime.tool_parser,
     )
-
-
-async def _through_stop_token(
-    tokens: AsyncIterable[TokenStreamItem], stop_token_ids: Sequence[int]
-) -> AsyncIterator[TokenStreamItem]:
-    """Ends *tokens* with the first stop token, as MAX Serve ends at an EOS.
-
-    The stop token itself is kept, so the detokenizer drops it only when it
-    is a special token. Closing *tokens* on a match stops the model worker
-    now rather than when the request ends.
-    """
-    chunks = aiter(tokens)
-    try:
-        async for chunk in chunks:
-            if isinstance(chunk, GenAIStreamMetadata):
-                yield chunk
-                continue
-            hits = np.flatnonzero(np.isin(chunk, stop_token_ids))
-            if hits.size:
-                yield chunk[: hits[0] + 1]
-                return
-            yield chunk
-    finally:
-        if isinstance(chunks, AsyncGenerator):
-            await chunks.aclose()
 
 
 def _image_bytes(req: GenAIRequest) -> list[bytes]:
@@ -223,10 +202,6 @@ class CommonTextGenPipeline(GenAIPipeline):
         self.model = make_model_worker(
             config, model_worker_impl, settings, mach_artifact
         )
-        # Read before deploy replaces the worker with a proxy.
-        self._model_stops_at_stop_tokens = isinstance(
-            self.model, MAXModelWorker
-        )
         self._takes_images = takes_images(mach_artifact)
         self._config = config
         self._parser_config = chat_parser_config(config)
@@ -259,14 +234,15 @@ class CommonTextGenPipeline(GenAIPipeline):
 
         The parser decides from the prompt whether a reply starts in
         reasoning, as it does on the standard server, from the model's own
-        tokenizer. The FormatSpec document decides that on its own path.
+        tokenizer. The FormatSpec document decides that on its own path, but
+        a raw completion takes the text parsers on every pipeline.
         """
         await super().deploy(runtime)
         name = self._config.runtime.reasoning_parser
         parser_cls = reasoning_parser_cls(name) if name else None
         start = parser_cls.REASONING_START if parser_cls else None
         end = parser_cls.REASONING_END if parser_cls else None
-        if name and start and end and self.format_parser is None:
+        if name and start and end:
             tokenizer = PIPELINE_REGISTRY.retrieve_tokenizer(self._config)
             self._reasoning = (
                 await create_reasoning_parser(name, tokenizer),
@@ -353,6 +329,9 @@ class CommonTextGenPipeline(GenAIPipeline):
             options = options.model_copy(
                 update={"response_format": None, "grammar": plan["grammar"]}
             )
+        # The model worker ends the response at the request's stop tokens, so
+        # its stream goes to the detokenizer or parser as it is: on the Rust
+        # runtime, as a handle that never passes through Python.
         gen_tokens: AsyncIterable[TokenStreamItem]
         if images:
             # Only the Mach model worker takes images, as a third argument.
@@ -362,17 +341,6 @@ class CommonTextGenPipeline(GenAIPipeline):
             gen_tokens = await decode(options, token_array, images)
         else:
             gen_tokens = await self.model.decode(options, token_array)
-        # A MAX model worker stops at them itself, after ``min_new_tokens``.
-        # Any other, such as Mach, may not, so the pipeline ends the response
-        # at the first one. As for an EOS token, ``ignore_eos`` ignores them.
-        if (
-            req.text.stop_token_ids
-            and not req.text.ignore_eos
-            and not self._model_stops_at_stop_tokens
-        ):
-            gen_tokens = _through_stop_token(
-                gen_tokens, req.text.stop_token_ids
-            )
         if self.format_parser is not None and plan is not None:
             return await self.format_parser.parse_stream(
                 gen_tokens, token_array, plan["parser"]
@@ -397,18 +365,21 @@ class CommonTextGenPipeline(GenAIPipeline):
         The model's reasoning parser decides, but a parser may also predict
         reasoning the model has yet to open, as Gemma 4 does from its
         ``<|think|>`` hint. The text parser finds an opener the model writes,
-        so only one the prompt leaves open starts the reply in reasoning. A
-        raw completion prompt is not a rendered template, so it never does.
+        so when the delimiters are single tokens, only one the prompt leaves
+        open starts the reply in reasoning. Kimi K3's are several tokens, and
+        its parser reads them itself. A raw completion prompt is not a
+        rendered template, so it never does.
         """
         if req.prompt is not None or self._reasoning is None:
             return False
         parser, opener, closer = self._reasoning
         ids = prompt.tolist()
-        last = next((i for i in reversed(ids) if i in (opener, closer)), None)
+        if opener is not None and closer is not None:
+            last = next(
+                (i for i in reversed(ids) if i in (opener, closer)), None
+            )
+            if last != opener:
+                return False
         # Every request shares the parser, so clear what the last one left.
         parser.reset()
-        return (
-            last is not None
-            and last == opener
-            and parser.will_reason_after_prompt(ids)
-        )
+        return parser.will_reason_after_prompt(ids)

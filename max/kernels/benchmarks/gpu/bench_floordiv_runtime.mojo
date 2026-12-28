@@ -42,8 +42,8 @@ comptime ROUNDS = 5
 def floordiv_kernel[
     dtype: DType
 ](
-    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    src: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
+    dst: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    src: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
     divisor: Scalar[dtype],
 ):
     var offset = global_idx.x * CHAINS

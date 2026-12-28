@@ -907,6 +907,200 @@ def test_mxfp4_grouped_matmul_on_amd_refuses_dispatched_rows(
             )
 
 
+_TOP_K = 2
+
+
+def _routed_inputs(device: Device) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+    """Returns bf16 token rows, a slot order, group starts and expert ids."""
+    return (
+        Tensor.zeros(
+            (_TOKENS, _HIDDEN_DIM), dtype=DType.bfloat16, device=device
+        ),
+        Tensor.zeros((_TOKENS * _TOP_K,), dtype=DType.uint32, device=device),
+        Tensor.zeros((_NUM_EXPERTS + 1,), dtype=DType.uint32, device=device),
+        Tensor.zeros((_NUM_EXPERTS,), dtype=DType.int32, device=device),
+    )
+
+
+@pytest.mark.parametrize("container", [MXFP4Tensor, MXFP8Tensor, NVFP4Tensor])
+def test_block_scaled_grouped_matmul_quantizes_through_the_indices(
+    container: type[MXFP4Tensor | MXFP8Tensor | NVFP4Tensor],
+    sm100_arch: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The grouped quantize reads each routed row through ``indices``.
+
+    No bf16 copy of the routed rows is gathered first.
+    """
+    del sm100_arch
+    seen: dict[str, Tensor] = {}
+
+    def spy(*args: Tensor, **_: object) -> Tensor:
+        seen["tokens"] = args[0]
+        return Tensor.zeros((_TOKENS * _TOP_K, _MOE_DIM), dtype=DType.bfloat16)
+
+    quantize = MagicMock(wraps=quant_ops.grouped_quantize_dynamic_block_scaled)
+    monkeypatch.setattr(
+        quant_ops, "grouped_quantize_dynamic_block_scaled", quantize
+    )
+    gather = MagicMock(wraps=F.gather)
+    monkeypatch.setattr(F, "gather", gather)
+    monkeypatch.setattr(quant_ops, "grouped_matmul_block_scaled", spy)
+    monkeypatch.setattr(
+        quant_ops, "interleave_grouped_scales", lambda s, **_: s
+    )
+    with F.lazy():
+        device = CPU()
+        x, order, starts, expert_ids = _routed_inputs(device)
+        weight = (
+            _stacked_nvfp4(_MOE_DIM, _HIDDEN_DIM, device)
+            if issubclass(container, NVFP4Tensor)
+            else _stacked_mx(container, _MOE_DIM, _HIDDEN_DIM, device)
+        )
+        quant_ops.grouped_matmul(
+            x,
+            weight,
+            starts,
+            expert_ids,
+            None,
+            scales_offset=Tensor.zeros(
+                (_NUM_EXPERTS,), dtype=DType.uint32, device=device
+            ),
+            indices=order,
+            indices_divisor=_TOP_K,
+        )
+
+    quantize.assert_called_once()
+    assert quantize.call_args.args[0] is x
+    assert quantize.call_args.kwargs["indices"] is order
+    assert quantize.call_args.kwargs["indices_divisor"] == _TOP_K
+    gather.assert_not_called()
+    assert int(seen["tokens"].shape[0]) == _TOKENS * _TOP_K
+
+
+def test_mxfp4_grouped_matmul_on_amd_gathers_the_indexed_rows(
+    amd_arch: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On AMD, the routed rows are gathered from ``x`` before the quantize."""
+    del amd_arch
+    spy = MagicMock(wraps=quant_ops.grouped_dynamic_block_scaled_matmul_amd)
+    monkeypatch.setattr(
+        quant_ops, "grouped_dynamic_block_scaled_matmul_amd", spy
+    )
+    gather = MagicMock(wraps=F.gather)
+    monkeypatch.setattr(F, "gather", gather)
+    divisors: list[object] = []
+    floordiv = Tensor.__floordiv__
+
+    def record_floordiv(t: Tensor, rhs: int) -> Tensor:
+        divisors.append(rhs)
+        return floordiv(t, rhs)
+
+    monkeypatch.setattr(Tensor, "__floordiv__", record_floordiv)
+    with F.lazy():
+        device = CPU()
+        x, order, starts, expert_ids = _routed_inputs(device)
+        out = quant_ops.grouped_matmul(
+            x,
+            _stacked_mx(MXFP4Tensor, _MOE_DIM, _HIDDEN_DIM, device),
+            starts,
+            expert_ids,
+            None,
+            indices=order,
+            indices_divisor=_TOP_K,
+        )
+        assert list(out.shape) == [_TOKENS * _TOP_K, _MOE_DIM]
+
+    gather.assert_called_once()
+    rows, slot_rows = gather.call_args.args
+    assert rows is x
+    assert divisors == [_TOP_K]
+    assert slot_rows.dtype == DType.int32
+    assert list(slot_rows.shape) == [_TOKENS * _TOP_K]
+    assert gather.call_args.kwargs["axis"] == 0
+    tokens = spy.call_args.args[0]
+    assert list(tokens.shape) == [_TOKENS * _TOP_K, _HIDDEN_DIM]
+
+
+@pytest.mark.parametrize("weight_kind", ["bf16", "fp8_block"])
+def test_unquantized_grouped_matmul_gathers_the_indexed_rows(
+    weight_kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Paths with no indexed quantize gather the routed rows from ``x``."""
+    seen: dict[str, Tensor] = {}
+
+    def ragged(rows: Tensor, *_: object, **__: object) -> Tensor:
+        seen["rows"] = rows
+        return rows
+
+    def quantize_fp8(rows: Tensor, *_: object) -> tuple[Tensor, Tensor]:
+        seen["rows"] = rows
+        return rows, rows
+
+    monkeypatch.setattr(quant_ops, "grouped_matmul_ragged", ragged)
+    monkeypatch.setattr(quant_ops, "_quantize_activation_fp8", quantize_fp8)
+    monkeypatch.setattr(
+        quant_ops, "_grouped_fp8_matmul", lambda rows, *_, **__: rows
+    )
+    gather = MagicMock(wraps=F.gather)
+    monkeypatch.setattr(F, "gather", gather)
+    with F.lazy():
+        device = CPU()
+        x, order, starts, expert_ids = _routed_inputs(device)
+        weight: QuantAwareTensor = (
+            _stacked_fp8(_MOE_DIM, _HIDDEN_DIM, device)
+            if weight_kind == "fp8_block"
+            else Tensor.zeros(
+                (_NUM_EXPERTS, _MOE_DIM, _HIDDEN_DIM),
+                dtype=DType.bfloat16,
+                device=device,
+            )
+        )
+        quant_ops.grouped_matmul(
+            x,
+            weight,
+            starts,
+            expert_ids,
+            Tensor.zeros((2,), dtype=DType.uint32, device=device),
+            indices=order,
+            indices_divisor=_TOP_K,
+        )
+
+    gather.assert_called_once()
+    assert gather.call_args.args[0] is x
+    assert list(seen["rows"].shape) == [_TOKENS * _TOP_K, _HIDDEN_DIM]
+
+
+def test_grouped_matmul_refuses_indices_with_quantized_rows() -> None:
+    """Quantized rows are already routed, so ``indices`` cannot reorder them."""
+    with F.lazy():
+        device = CPU()
+        _, order, starts, expert_ids = _routed_inputs(device)
+        tokens = MXFP8Activation(
+            data=Tensor.zeros(
+                (_TOKENS, _HIDDEN_DIM), dtype=DType.float8_e4m3fn, device=device
+            ),
+            scales=Tensor.zeros(
+                (_NUM_EXPERTS + 1, _HIDDEN_DIM // 128, 32, 4, 4),
+                dtype=DType.float8_e8m0fnu,
+                device=device,
+            ),
+            scales_offset=Tensor.zeros(
+                (_NUM_EXPERTS,), dtype=DType.uint32, device=device
+            ),
+        )
+        with pytest.raises(TypeError, match=r"only from bf16"):
+            quant_ops.grouped_matmul(
+                tokens,
+                _stacked_mx(MXFP8Tensor, _MOE_DIM, _HIDDEN_DIM, device),
+                starts,
+                expert_ids,
+                None,
+                indices=order,
+                indices_divisor=_TOP_K,
+            )
+
+
 # --------------------------------------------------------------------------- #
 # SwiGLU route
 # --------------------------------------------------------------------------- #

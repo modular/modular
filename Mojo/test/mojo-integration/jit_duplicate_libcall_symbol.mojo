@@ -37,8 +37,10 @@ def zero_range_b(p: MutPointer[Byte, ...], count: Int):
 def main():
     var buf_storage = Array[Byte, 64](uninitialized=True)
     var buf = buf_storage.unsafe_ptr()
-    buf[unsafe_offset=0] = 1
-    buf[unsafe_offset=63] = 1
+    buf.unsafe_offset(0)[] = 1
+    buf.unsafe_offset(63)[] = 1
     zero_range_a(buf, 64)
     zero_range_b(buf, 64)
-    print("zeroed:", buf[unsafe_offset=0] == 0 and buf[unsafe_offset=63] == 0)
+    print(
+        "zeroed:", buf.unsafe_offset(0)[] == 0 and buf.unsafe_offset(63)[] == 0
+    )

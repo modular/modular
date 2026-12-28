@@ -1096,16 +1096,16 @@ def _threadgroup_max[nthreads: Int](val: Float32) -> Float32:
     var s_storage = Array[Float32, nthreads](uninitialized=True)
     var s = s_storage.unsafe_ptr()
     var tid = thread_idx.x
-    s[tid] = val
+    s.unsafe_offset(tid)[] = val
     barrier()
     if tid == 0:
-        var m = s[0]
+        var m = s[]
         for i in range(1, nthreads):
-            if s[i] > m:
-                m = s[i]
-        s[0] = m
+            if s.unsafe_offset(i)[] > m:
+                m = s.unsafe_offset(i)[]
+        s[] = m
     barrier()
-    return s[0]
+    return s[]
 
 
 @inline(.always)

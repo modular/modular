@@ -116,30 +116,6 @@ work with ``--eager``.
 For NVFP4, ``--mse-sweep-scales`` picks each block's scale to minimize the
 quantization error.
 
-.. raw:: markdown
-
-    ## Quantization options
-
-Choose the model to quantize with ``--model``, as for ``max serve``. These
-options control the quantization:
-
-- ``--output``: The directory that receives the checkpoint. Required.
-- ``--quantization-format``: The format, one of ``nvfp4``, ``mxfp8``, or
-  ``mxfp4``. Defaults to ``nvfp4``.
-- ``--targets``: A regular expression that matches the module paths of the
-  linear layers to quantize. Required. Repeat it to add patterns.
-- ``--source-format``: ``bf16`` or ``fp8``. When set, the command checks that
-  every targeted weight has that format in the source checkpoint.
-- ``--error-report-dir``: The directory that receives the per-weight error
-  report.
-- ``--mse-sweep-scales``: When set, the command searches each NVFP4 block's
-  scale for the smallest error.
-- ``--verbose``: When set, the command prints the model's module tree with the
-  quantized layers in place.
-
-``max quantize`` builds the model's pipeline to load the model, so the full
-option list also includes every model and pipeline option:
-
 .. click:: max._entrypoints.pipelines:quantize
   :prog: max quantize
   :hide-description:

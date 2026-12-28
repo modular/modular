@@ -25,6 +25,7 @@ from linalg.matmul.cpu import matmul as _matmul_cpu
 from linalg.packing import (
     pack_b_ndbuffer,
     pack_matmul_b_shape_func,
+    pack_transposed_b_ndbuffer,
 )
 from std.testing import assert_almost_equal, assert_equal
 
@@ -265,6 +266,56 @@ def test_types[b_packed: Bool, saturated: Bool, mixed_kernels: Bool]() raises:
         ]()
 
 
+def test_packed_b_for_bf16_output() raises:
+    """Packs a transposed B for a bf16 C, which the kernel accumulates in fp32.
+    """
+    comptime dtype = DType.bfloat16
+    comptime m = 9
+    comptime n = 64
+    comptime k = 128
+    # SAFETY: The elements are scalars, which need no destructor, and each list
+    # is non-empty, so it hands over real storage.
+    var a_list = List(length=m * k, fill=Scalar[dtype](0))
+    var a_buf = a_list.unsafe_take_allocation().into_managed()
+    var b_list = List(length=n * k, fill=Scalar[dtype](0))
+    var b_buf = b_list.unsafe_take_allocation().into_managed()
+    var c_list = List(length=m * n, fill=Scalar[dtype](0))
+    var c_buf = c_list.unsafe_take_allocation().into_managed()
+    var a = TileTensor(a_buf.unsafe_ptr(), row_major(m, k))
+    var b = TileTensor(b_buf.unsafe_ptr(), row_major(n, k))
+    var c = TileTensor(c_buf.unsafe_ptr(), row_major(m, n))
+    # A[i, p] is p + 1 and B is the [N, K] identity, so C[i, j] is exactly
+    # j + 1 in bf16.
+    for i in range(m):
+        for p in range(k):
+            a[i, p] = Scalar[dtype](p + 1)
+    for j in range(n):
+        b[j, j] = 1
+
+    var padded_k_n = pack_matmul_b_shape_func[dtype, dtype, True](b.as_imm())
+    var padded_k = Int(padded_k_n[0])
+    var padded_n = Int(padded_k_n[1])
+    var bp_alloc = alloc(
+        Layout[Scalar[dtype], alignment=.of_bytes[alignment]()](
+            length=padded_k * padded_n
+        )
+    )
+    # SAFETY: The storage is fresh from `alloc`, so no element holds a value to
+    # leak.
+    _ = bp_alloc.storage().unsafe_init_with(lambda _i: 0)
+    var bp_buf = bp_alloc^.into_managed()
+    var bp = TileTensor(bp_buf.unsafe_ptr(), row_major(padded_k, padded_n))
+    pack_transposed_b_ndbuffer[dtype, dtype](b.as_imm(), bp)
+
+    matmul[transpose_b=False, b_packed=True, saturated_vnni=False](
+        c, a.as_imm(), bp.as_imm()
+    )
+
+    for i in range(m):
+        for j in range(n):
+            assert_equal(c[i, j], Scalar[dtype](j + 1))
+
+
 def main() raises:
     test_types[b_packed=False, saturated=False, mixed_kernels=False]()
     test_types[b_packed=True, saturated=False, mixed_kernels=False]()
@@ -293,3 +344,5 @@ def main() raises:
         mixed_kernels=True,
         with_compute_fn=True,
     ]()
+
+    test_packed_b_for_bf16_output()

@@ -84,7 +84,7 @@ struct SoftmaxRDNA[
     comptime RowMaxTensorType = TileTensor[
         Self.dtype,
         type_of(Self.row_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     comptime RowSumTensorType = Self.RowMaxTensorType
@@ -98,7 +98,7 @@ struct SoftmaxRDNA[
     comptime ScoreFragTensorType = TileTensor[
         Self.dtype,
         type_of(Self.score_frag_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
 

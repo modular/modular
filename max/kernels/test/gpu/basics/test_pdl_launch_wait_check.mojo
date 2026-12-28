@@ -34,27 +34,27 @@ from std.sys import get_defined_bool
 from std.testing import assert_equal, assert_true
 
 
-def waiting_kernel(dst: MutPointer[Int32, MutUntrackedOrigin]):
+def waiting_kernel(dst: MutPointer[Int32, MutUnsafeUntrackedOrigin]):
     wait_on_dependent_grids()
-    dst[0] = 1
+    dst[] = 1
 
 
-def non_waiting_kernel(dst: MutPointer[Int32, MutUntrackedOrigin]):
-    dst[0] = 1
+def non_waiting_kernel(dst: MutPointer[Int32, MutUnsafeUntrackedOrigin]):
+    dst[] = 1
 
 
 def level_gated_kernel[
     pdl_level: PDLLevel
-](dst: MutPointer[Int32, MutUntrackedOrigin]):
+](dst: MutPointer[Int32, MutUnsafeUntrackedOrigin]):
     # The shape of the kernels this check exists for: the wait is gated on a
     # `pdl_level` parameter, instantiated here with the default level.
     comptime if pdl_level > PDLLevel.OFF:
         wait_on_dependent_grids()
-    dst[0] = 1
+    dst[] = 1
 
 
 def _launch_rejected[
-    kernel: def(MutPointer[Int32, MutUntrackedOrigin]) thin -> None
+    kernel: def(MutPointer[Int32, MutUnsafeUntrackedOrigin]) thin -> None
 ](ctx: DeviceContext, dst: DeviceBuffer[DType.int32]) raises -> Bool:
     try:
         ctx.enqueue_function[kernel](
@@ -70,7 +70,7 @@ def _launch_rejected[
 
 
 def _config_launch_rejected[
-    kernel: def(MutPointer[Int32, MutUntrackedOrigin]) thin -> None
+    kernel: def(MutPointer[Int32, MutUnsafeUntrackedOrigin]) thin -> None
 ](ctx: DeviceContext, dst: DeviceBuffer[DType.int32]) raises -> Bool:
     try:
         ctx.enqueue_function[kernel](

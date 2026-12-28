@@ -180,6 +180,20 @@ def test_shape_bucketing_accepts_irregular_buckets() -> None:
     assert config.decode_batch_buckets == [1, 4, 64, 128]
 
 
+def test_only_decode_buckets_need_not_cover_the_batch() -> None:
+    config = PipelineRuntimeConfig(
+        enable_shape_bucketing=True,
+        decode_batch_buckets=[1, 2],
+        max_batch_size=4,
+    )
+    assert config.prefill_seq_len_buckets == []
+
+
+def test_decode_buckets_may_be_left_to_the_model() -> None:
+    config = PipelineRuntimeConfig(enable_shape_bucketing=True)
+    assert config.decode_batch_buckets == []
+
+
 def test_shape_buckets_are_unchecked_when_bucketing_is_off() -> None:
     config = PipelineRuntimeConfig(
         prefill_seq_len_buckets=[64], decode_batch_buckets=[2, 1]
@@ -190,7 +204,6 @@ def test_shape_buckets_are_unchecked_when_bucketing_is_off() -> None:
 @pytest.mark.parametrize(
     ("prefill", "decode", "match"),
     [
-        ([], [1, 2], "prefill_seq_len_buckets must list at least one"),
         ([128], [], "decode_batch_buckets must list at least one"),
         ([128, 64], [1], "prefill_seq_len_buckets must be strictly increasing"),
         ([128], [2, 2], "decode_batch_buckets must be strictly increasing"),

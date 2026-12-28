@@ -58,10 +58,10 @@ def test_ldmatrix_fp8[
     ]()
 
     for i in range(lane_id(), M * K, WARP_SIZE):
-        a_shared[i] = a_ptr[i]
+        a_shared.unsafe_offset(i)[] = a_ptr.unsafe_offset(i)[]
 
     for i in range(lane_id(), N * K, WARP_SIZE):
-        b_shared[i] = b_ptr[i]
+        b_shared.unsafe_offset(i)[] = b_ptr.unsafe_offset(i)[]
 
     barrier()
 

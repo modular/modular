@@ -26,7 +26,7 @@ from max.gpu.host import DeviceContext
 from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
-    pdl_launch_attributes,
+    pdl_launch_config,
 )
 from layout import TensorEngine, TensorLayout, TileTensor
 from std.math import ceil, ceildiv
@@ -276,9 +276,11 @@ def _roi_align_impl[
         sampling_ratio.cast[.float32](),
         Int32(rows_per_block),
         Int32(total_rows),
-        grid_dim=(linear_block_count),
-        block_dim=(threads_per_row, block_rows),
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=(linear_block_count),
+            block_dim=(threads_per_row, block_rows),
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 

@@ -48,7 +48,10 @@ def legalize_topk_ids[
         def is_duplicate() {imm} -> Int:
             for i in range(top_k):
                 for j in range(i + 1, top_k):
-                    if topk_ids_for_token[i] == topk_ids_for_token[j]:
+                    if (
+                        topk_ids_for_token.unsafe_offset(i)[]
+                        == topk_ids_for_token.unsafe_offset(j)[]
+                    ):
                         return i
             return -1
 
@@ -271,10 +274,10 @@ def test_expert_load[
         var ctx = list_of_ctx[dev_idx]
         var format_handler = formats.handler(dev_idx)
         var expert_load = ExpertLoadTally(
-            MutPointer[UInt64, MutUntrackedOrigin](
+            MutPointer[UInt64, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(tally_bufs[dev_idx].unsafe_ptr())
             ),
-            ImmPointer[Int32, ImmUntrackedOrigin](
+            ImmPointer[Int32, ImmUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(layer_idx_bufs[dev_idx].unsafe_ptr())
             ),
         )

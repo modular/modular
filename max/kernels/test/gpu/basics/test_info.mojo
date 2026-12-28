@@ -16,7 +16,15 @@ from std.testing import *
 
 
 def main() raises:
-    assert_true(materialize[H100.compute > A100.compute]())
-    assert_false(materialize[H100.compute < A100.compute]())
-    assert_true(materialize[A100.compute < H100.compute]())
-    assert_false(materialize[A100.compute > MI300X.compute]())
+    assert_true(
+        materialize[H100.gpu_info().compute > A100.gpu_info().compute]()
+    )
+    assert_false(
+        materialize[H100.gpu_info().compute < A100.gpu_info().compute]()
+    )
+    assert_true(
+        materialize[A100.gpu_info().compute < H100.gpu_info().compute]()
+    )
+    assert_false(
+        materialize[A100.gpu_info().compute > MI300X.gpu_info().compute]()
+    )

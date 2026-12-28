@@ -62,6 +62,7 @@ from max.nn.legacy.moe import (
     forward_moe_sharded_layers,
 )
 from max.nn.legacy.norm import RMSNorm
+from max.nn.legacy.outputs import ReturnHiddenStates
 from max.nn.legacy.rotary_embedding import RotaryEmbedding
 from max.nn.legacy.transformer import (
     DecoderOutputs,
@@ -72,11 +73,7 @@ from max.nn.legacy.transformer.distributed_transformer import (
     DistributedLogitsPostprocessMixin,
     forward_sharded_layers,
 )
-from max.nn.outputs import ReturnHiddenStates
 from max.nn.parallelism import ParallelismMode
-from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
-    ProportionalScalingParams,
-)
 from max.tree import Tree
 
 from .layers.attention import MiniMaxM2Attention
@@ -442,9 +439,7 @@ class MiniMaxM2(DistributedLogitsPostprocessMixin, Module):
             max_seq_len=config.max_seq_len,
             head_dim=config.kv_params.head_dim,
             interleaved=False,
-            scaling_params=ProportionalScalingParams(
-                partial_rotary_factor=config.partial_rotary_factor,
-            ),
+            partial_rotary_factor=config.partial_rotary_factor,
         )
         self.rope = rope
 
@@ -606,10 +601,7 @@ class MiniMaxM2(DistributedLogitsPostprocessMixin, Module):
             norm_last_token = forward_sharded_layers(
                 self.norm_shards, last_token_per_dev
             )
-        last_logits = ops.cast(
-            self.lm_head(norm_last_token, signal_buffers)[0],
-            DType.float32,
-        )
+        last_logits = self.lm_head(norm_last_token, signal_buffers)[0]
         return logits_outputs(
             last_logits, None, None, ReturnHiddenStates.NONE, []
         )

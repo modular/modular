@@ -19,7 +19,7 @@ from layout.coord import Coord, DynamicCoord
 @inline(.always)
 def _unsafe_str_to_coord[
     str_slice: StaticString
-]() -> DynamicCoord[.int64, len(str_slice.split("_"))]:
+]() -> DynamicCoord[.int64, len(List(str_slice.split("_")))]:
     """
     Convert a string of integers separated by "_" to a coordinate.
 
@@ -29,11 +29,11 @@ def _unsafe_str_to_coord[
     Returns:
         The coordinate.
     """
-    comptime size = len(str_slice.split("_"))
+    comptime size = len(List(str_slice.split("_")))
     var coord = DynamicCoord[.int64, size]()
 
     comptime for i in range(size):
-        comptime sub_string = str_slice.split("_")[i]
+        comptime sub_string = List(str_slice.split("_"))[i]
         comptime str_len = sub_string.byte_length()
         var result = 0
 

@@ -28,7 +28,7 @@ from unittest.mock import Mock
 
 import pytest
 from max.pipelines.context.exceptions import InputError
-from max.serve.config import APIType, Settings
+from max.serve.config import Settings
 from max.serve.router import _image_resolution
 from max.serve.router._image_resolution import fetch_media_data_uri
 from PIL import Image
@@ -47,9 +47,7 @@ def _image_bytes(image_format: str) -> bytes:
 
 
 def _settings(**overrides: Any) -> Settings:
-    kwargs: dict[str, Any] = dict(
-        api_types=[APIType.OPENAI], use_heartbeat=False
-    )
+    kwargs: dict[str, Any] = dict(use_heartbeat=False)
     kwargs.update(overrides)
     return Settings(**kwargs)
 

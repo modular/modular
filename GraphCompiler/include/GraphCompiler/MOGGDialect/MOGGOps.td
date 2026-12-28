@@ -133,19 +133,24 @@ def MOGG_SplitOp : MOGG_LowerableOp<"split", [Pure]> {
 
 def MOGG_SliceOp : MOGG_Op<"slice", [
   MO_HasDeviceInterface,
-  MO_SingleDeviceWithHostOperands<["start", "stop"]>,
+  MO_SingleDeviceWithHostOperands<["starts", "stops", "steps"]>,
   Pure,
 ]> {
-  let summary = "Contiguous zero-copy slice op lowerable to mgp.tensor.slice";
+  let summary = "Contiguous slice that the kernels reading it read in place";
   let description = [{
-    Unlike mo.slice, not lowered to a kernel by MOToMOGG. FuseViews lowers it
-    to a mogg.routine temporarily and raises it back if unfused.
+    A contiguous slice with `mo.slice`'s bounds: the first dimension whose
+    extent isn't 1 has step 1, and every other dimension starts at 0 with step
+    1 and is whole unless its extent is 1. `RaiseBackContiguousViews` creates
+    it only when every reader is a kernel, and `FuseContiguousViews` replaces
+    each read with a stride view of `input` that reads every bound at runtime.
+    It has no lowering of its own.
   }];
 
   let arguments = (ins
     MO_Tensor:$input,
-    MO_IndexScalarIfRanked:$start,
-    MO_IndexScalarIfRanked:$stop
+    MO_Rank1IndexTensor:$starts,
+    MO_Rank1IndexTensor:$stops,
+    MO_Rank1IndexTensor:$steps
   );
   let results = (outs MO_Tensor:$result);
 
@@ -210,7 +215,7 @@ def MOGG_CallAsyncOp : MOGG_Op<"call.async", [
 ]> {
   let summary = "Calls into an outlined stub asynchronously";
   let description = [{
-    Dispatches via Mojo `create_task`. `affinity_device_id` pins the task to a
+    Dispatches via a Mojo `Fork`. `affinity_device_id` pins the task to a
     CPU core with NUMA affinity for that GPU. It is a plain integer because
     kernel-layer device refs are label-only.
   }];
@@ -484,8 +489,8 @@ def MOGG_TensorInitOp : MOGG_Op<"tensor.__init__", [
 ]> {
   let summary = "Represents the construction of a tensor";
   let description = [{
-    Lowers to a ManagedTensorSlice constructor call from a data pointer and
-    dimensions.
+    Lowers to a `TileTensor` over the buffer's bytes with a row-major layout
+    of the dimensions.
   }];
 
   let arguments = (ins
@@ -1320,9 +1325,9 @@ def MOGG_TensorGetPtrOp : MOGG_Op<"tensor.get_ptr", [
   DeclareOpInterfaceMethods<EmitsMojoInterface>,
   DeclareOpInterfaceMethods<MOGG_LaunchOperandInterface>,
 ]> {
-  let summary = "Extract the raw `!mogg.pointer` backing a codegen tensor.";
+  let summary = "Extract the `!mogg.pointer` storage backing a codegen tensor.";
   let description = [{
-    Gives a `mogg.tensor.create.epilogue` the pointer of its store target (or
+    Gives a `mogg.tensor.create.epilogue` the storage of its store target (or
     of the pre-cast accumulation buffer for a mixed-precision accumulating
     kernel), so the fused output is built over real storage that an
     accumulating kernel can accumulate through.
@@ -1688,7 +1693,7 @@ def MOGG_TraitCreateOp : MOGG_Op<"trait.create", [
   let description = [{
     Inserted by `ConformCallOperands` for an operand the callee declares
     against a trait bound (`Tensor` / `TileTensorable`), which
-    a `ManagedTensorSlice` does not satisfy. Emit wraps it in
+    the codegen `TileTensor` does not satisfy. Emit wraps it in
     `_MoggDenseTensorArg` (execute) or `_MoggShapeTensorArg` (shape,
     `role = none`) per `$contract`. The result keeps the operand's
     tensor/buffer kind, so the call's emit is unchanged. Works over any
@@ -1736,8 +1741,8 @@ def MOGG_RebindOp : MOGG_Op<"rebind", [Pure,
     DeclareOpInterfaceMethods<EmitsMojoInterface>]> {
   let summary = "A cast between an unpacked async handle and a codegen handle.";
   let description = [{
-    E.g. `!mgp.buffer` -> `!mogg.pointer`, which emits Mojo extracting the raw
-    data pointer from the `OwnedByteBuffer`; `!mogg.context` / `!mogg.dim`
+    E.g. `!mgp.buffer` -> `!mogg.pointer`, which emits Mojo taking the byte
+    view of the `OwnedByteBuffer`; `!mogg.context` / `!mogg.dim`
     casts emit nothing.
 
     TODO: remove once `mogg.async.unpack` folds directly to the typed handle.
@@ -1934,6 +1939,7 @@ def MOGG_CallForeachTileOp : MOGG_Op<"call.foreach.tile", [
 }
 
 def MOGG_CallViewCopyOp : MOGG_Op<"call.view_copy", [
+  DeclareOpInterfaceMethods<EmitsMojoInterface, ["isThrows"]>,
   MOGG_CallLike,
 ]> {
   let summary = "Copy a view into a tensor through the registered view-copy primitive.";
@@ -1988,7 +1994,10 @@ def MOGG_CallRowwiseOp : MOGG_Op<"call.rowwise", [
     the value every phase reads of the row, and sets the rest, which the Row
     API needs:
 
-    - `$accum`: the type the folds' contributions are computed in.
+    - `$accum`: the type the folds' contributions are computed in: the
+      narrowest of the contribution types, f32 and f64 that holds every
+      contribution exactly. A fold whose contribution is narrower converts it
+      to `$accum`.
     - `$keep_tile`: whether more than one phase reads the tile, or the body
       has a cache, so the Row may keep the tile instead of loading it again.
     - `$cols`: the static size of `$axis`.
@@ -2290,7 +2299,6 @@ def MOGG_CallWorkspaceSizeOp : MOGG_Op<"call.workspace_size", [
 
 def MOGG_CallElementwiseOp : MOGG_Op<"call.elementwise", [
   MOGG_CallLike,
-  AttrSizedOperandSegments,
   DeclareOpInterfaceMethods<EmitsMojoInterface>,
   DeclareOpInterfaceMethods<MOGG_KernelCallInterface>,
   DeclareOpInterfaceMethods<SymbolUserOpInterface>,
@@ -2298,8 +2306,7 @@ def MOGG_CallElementwiseOp : MOGG_Op<"call.elementwise", [
 ]> {
   let summary = "Call the registered `::elementwise` function for a particular kernel";
   let description = [{
-    Calls the `::elementwise` function of the kernel named by `$callee`,
-    taking the iteration index as an explicit operand.
+    Calls the `::elementwise` function of the kernel named by `$callee`.
 
     Example:
     ```mlir
@@ -2310,7 +2317,6 @@ def MOGG_CallElementwiseOp : MOGG_Op<"call.elementwise", [
     FlatSymbolRefAttr:$callee,
     StrAttr:$moOpName,
     Variadic<AnyType>:$inputs,
-    Optional<AnyType>:$index,
     OptionalAttr<DictionaryAttr>:$kernel_param
   );
   let results = (outs Variadic<AnyType>:$outputs);
@@ -2318,8 +2324,8 @@ def MOGG_CallElementwiseOp : MOGG_Op<"call.elementwise", [
 
   let assemblyFormat = [{
     $callee `` custom<OptionalKernelParams>($kernel_param) ``
-    `(` $inputs (`,` $index^)? `)` `moOpName` `=` $moOpName
-    attr-dict `:` type($inputs) (`,` type($index)^)? `->` type($outputs)
+    `(` $inputs `)` `moOpName` `=` $moOpName
+    attr-dict `:` type($inputs) `->` type($outputs)
   }];
 }
 
@@ -2351,6 +2357,42 @@ def MOGG_TensorCreateSliceOp : MOGG_Op<"tensor.create.slice", [
     `(` $input `,` $starts `,` $stops `,` $steps `)`
     `<` `elementType` `=` $elementType `,` `mut` `=` $mut `,`
         `outShape` `=` qualified($outShape) `,`
+        `staticStart` `=` qualified($staticStart) `,`
+        `staticStep` `=` qualified($staticStep) `>`
+    attr-dict `:` qualified(type($input))
+  }];
+}
+
+def MOGG_TensorCreateStaticSliceOp : MOGG_Op<"tensor.create.static_slice", [
+  Pure,
+  DeclareOpInterfaceMethods<EmitsMojoInterface>,
+  DeclareOpInterfaceMethods<MOGG_LaunchOperandInterface>,
+  DeclareOpInterfaceMethods<MOGG_TensorCreateInterface>,
+]> {
+  let summary = "Build a codegen tensor that is a slice view of another, with static starts and steps.";
+  let description = [{
+    A zero-copy view indexed by the consuming loop's index, as
+    `mogg.tensor.create.slice` builds, with every start and step static in
+    `$staticStart` and `$staticStep`. A negative start counts from the end of
+    its dimension. `$staticOutShape` is the output shape with `dyn` where a dim
+    is known only at runtime, and `$runtimeOutShape` the same shape built at
+    runtime with `mogg.shape.create`, so identical shapes CSE.
+  }];
+  let arguments = (ins
+    MOSH_ShapeAttr:$staticOutShape,
+    DenseI64ArrayAttr:$staticStart,
+    DenseI64ArrayAttr:$staticStep,
+    TypeAttr:$elementType,
+    BoolAttr:$mut,
+    MOGG_TensorLike:$input,
+    MOGG_Shape:$runtimeOutShape
+  );
+  let results = (outs MOGG_Tensor:$result);
+  let hasVerifier = 1;
+  let assemblyFormat = [{
+    `(` $input `,` $runtimeOutShape `)`
+    `<` `elementType` `=` $elementType `,` `mut` `=` $mut `,`
+        `staticOutShape` `=` qualified($staticOutShape) `,`
         `staticStart` `=` qualified($staticStart) `,`
         `staticStep` `=` qualified($staticStep) `>`
     attr-dict `:` qualified(type($input))
@@ -2457,6 +2499,7 @@ def MOGG_TensorCreateReshapeOp : MOGG_Op<"tensor.create.reshape", [
 def MOGG_TensorCreateCollapseOp : MOGG_Op<"tensor.create.collapse", [
   Pure,
   DeclareOpInterfaceMethods<EmitsMojoInterface>,
+  DeclareOpInterfaceMethods<MOGG_LaunchOperandInterface>,
   DeclareOpInterfaceMethods<MOGG_TensorCreateInterface>,
 ]> {
   let summary = "Build a codegen tensor that merges groups of adjacent dims of another.";
@@ -2522,11 +2565,11 @@ def MOGG_IndexSliceSelectOp : MOGG_Op<"index.slice.select", [
 ]> {
   let summary = "Run a body at a slice's output index, where the slice selects an index.";
   let description = [{
-    Lowering of `map.index.slice.select`, in place inside an epilogue functor
-    body like a store-side `mogg.index.reshape`: the body runs only where the
-    slice selects `$index`, with its one block argument bound to the matching
-    index in the slice's output. `$inShape`/`$outShape` are the slice's static
-    shapes (`dyn` where unknown) and `$staticStart`/`$staticStep` its bounds.
+    Lowering of `map.index.slice.select`, in place inside a kernel body: the
+    body runs only where the slice selects `$index`, with its one block
+    argument bound to the matching index in the slice's output.
+    `$inShape`/`$outShape` are the slice's static shapes (`dyn` where unknown)
+    and `$staticStart`/`$staticStep` its bounds.
     `$dynamicShapes` is the runtime [in-shape, out-shape] pair when either
     shape has a dynamic dim, and empty otherwise.
 

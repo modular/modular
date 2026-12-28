@@ -59,7 +59,7 @@ from max.gpu.memory import cp_async_bulk_prefetch
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 
@@ -76,7 +76,7 @@ from std.utils.numerics import get_accum_type
 from std.utils.static_tuple import StaticTuple
 
 from linalg.matmul.gpu import _matmul_gpu
-from shmem.ep_comm import DEVICE_SCOPE
+from max.gpu.sync import DEVICE_SCOPE
 from structured_kernels.trace_buf import GmemTrace, NullTrace, TraceBuf
 
 from .normalization import rms_norm_gpu
@@ -570,9 +570,11 @@ def _gemv_partial_norm_fused[
         Int32(k),
         Int32(n_normed),
         Int32(num_normed_blocks),
-        grid_dim=(1, num_blocks),
-        block_dim=num_threads,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=(1, num_blocks),
+            block_dim=num_threads,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 

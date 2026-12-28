@@ -96,19 +96,3 @@ mo.graph @slot_mutable_load_input(%buf: !mo.buffer<[4], f32>, %y: !mo.tensor<[4]
   %out = mo.add(%z, %y) : !mo.tensor<[4], f32>
   mo.output %out : !mo.tensor<[4], f32>
 }
-
-// An epilogue writing two outputs is downgraded: a compute lambda returns one
-// value for one destination.
-// CHECK-LABEL: mo.graph @slot_two_outputs
-// CHECK:       mogg.tensor.create.epilogue {{.*}}access = legacy_compute
-// CHECK:         mogg.tensor.store
-// CHECK:         mogg.tensor.store
-// CHECK-NOT:     mogg.yield
-// CHECK:       mogg.primitive.decl
-mo.graph @slot_two_outputs(%x: !mo.tensor<[4], f32>, %y: !mo.tensor<[4], f32>) -> (!mo.tensor<[4], f32>, !mo.tensor<[4], f32>) {
-  %z = mo.custom [symbol = "trait_fused_legacy_compute_bias", device = #M.device_ref<"cpu", 0>] (%x) : (!mo.tensor<[4], f32>) -> !mo.tensor<[4], f32>
-  %a = mo.add(%z, %y) : !mo.tensor<[4], f32>
-  %b = mo.mul(%z, %y) : !mo.tensor<[4], f32>
-  mo.output %a, %b : !mo.tensor<[4], f32>, !mo.tensor<[4], f32>
-}
-

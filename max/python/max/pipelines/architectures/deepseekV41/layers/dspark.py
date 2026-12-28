@@ -72,12 +72,6 @@ class _DenseLinear(Module[[Tensor], Tensor]):
         return x @ self.weight.T
 
 
-# The Markov bias GEMM: the head's bf16 weights are widened in the graph
-# and the whole bias is computed in float32 (``bias_float32``), half a
-# bf16 ulp from the float64 oracle where a bf16 GEMM sits 2.5e-3 of max
-# |bias| off -- a near-tie there can move a draft step's argmax across a
-# gap the oracle puts at <= 1.1e-3: the DRAFTED token changes (never a
-# verified output -- the target re-checks every draft).
 class DSparkMarkovHead(Module[..., tuple[Tensor, Tensor]]):
     """The sequential bias DSpark adds between draft positions.
 
@@ -111,18 +105,6 @@ class DSparkMarkovHead(Module[..., tuple[Tensor, Tensor]]):
             )
         markov_embed = self.embed(prev_tokens)
         return markov_embed, self.head(markov_embed)
-
-    def bias_float32(self, prev_tokens: Tensor) -> Tensor:
-        """Compute the draft bias in float32 to preserve near-tie argmaxes."""
-        if prev_tokens.dtype != DType.int32:
-            raise ValueError(
-                "DSparkMarkovHead expects int32 token ids, got "
-                f"{prev_tokens.dtype}"
-            )
-        return (
-            self.embed(prev_tokens).cast(DType.float32)
-            @ self.head.weight.cast(DType.float32).T
-        )
 
 
 class DSparkConfidenceHead(Module[[Tensor, Tensor], Tensor]):

@@ -58,6 +58,7 @@ from linalg.arch.amd.block_scaled_mma import (
     cdna4_block_scaled_mfma,
 )
 
+from .amd_4wave_matmul import _xcd_wgm_swizzle
 from .block_scaled_preshuffle_loaders import (
     PreshuffledBLoader,
     PreshuffledScaleLoader,
@@ -94,41 +95,6 @@ struct InputRowMode(TrivialRegisterPassable):
     var _value: Int8
     comptime TOKEN_ID = Self(0)  # A_row = t (stage1 / up)
     comptime TOKEN_SLOT = Self(1)  # A_row = t*topk + s (stage2 / down)
-
-
-@inline(.always)
-def _xcd_wgm_swizzle(
-    wgid_raw: Int, num_pid_m: Int, num_pid_n: Int
-) -> Tuple[Int, Int]:
-    """HipKittens chiplet + L2 swizzle for MI355X (CDNA4).
-
-    Mirrors `amd_4wave_matmul._xcd_wgm_swizzle`. Stage 1 spreads adjacent
-    raw wgids across 8 XCDs (each with its own L2 slice); stage 2 walks
-    WGM=4 row-blocks together to improve L2 reuse on the shared operand.
-
-    Skipped when the WG count is below `4 * num_CUs`: the swizzle math
-    only pays off when each CU runs multiple WGs in one launch.
-    """
-    comptime NUM_XCDS = 8
-    comptime WGM = 4
-    comptime NUM_CUS = 304  # MI355X
-    comptime SWIZZLE_THRESHOLD = 4 * NUM_CUS
-
-    var num_wgs = num_pid_m * num_pid_n
-
-    if num_wgs <= SWIZZLE_THRESHOLD or num_wgs % NUM_XCDS != 0:
-        var pid_m, pid_n = divmod(wgid_raw, num_pid_n)
-        return (pid_m, pid_n)
-
-    var intra_xcd, xcd = divmod(wgid_raw, NUM_XCDS)
-    var wgid = xcd * (num_wgs // NUM_XCDS) + intra_xcd
-    var num_wgid_in_group = WGM * num_pid_n
-    var group_id, intra_group = divmod(wgid, num_wgid_in_group)
-    var first_pid_m = group_id * WGM
-    var group_size_m = min(num_pid_m - first_pid_m, WGM)
-    var pid_n, intra_group_m = divmod(intra_group, group_size_m)
-    var pid_m = first_pid_m + intra_group_m
-    return (pid_m, pid_n)
 
 
 struct MXFP4MoERoutedMatmul[

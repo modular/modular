@@ -254,6 +254,8 @@ transformNonResultValue(Transform *transform, unsigned operandIndex,
 
   Type type = transform->typeOfValueAt(operandIndex);
   ArgConvention convention = conventions[argConventionIndex];
+  if (convention == ArgConvention::DeinitReg)
+    conventions[argConventionIndex] = convention = ArgConvention::OwnedReg;
   const TargetLowering *lowering = nullptr;
   if (transform->target) {
     ErrorOr<const TargetLowering *> loweringOr =
@@ -549,6 +551,23 @@ Type SignatureTransform::typeOfValueAt(unsigned operandIndex) {
   return newInputs[operandIndex];
 }
 
+/// Return true if `type` has no values: `!kgen.never`, an untagged union
+/// without members, or a struct with an element that has no values. A Mojo
+/// `enum` or `union` without cases, such as `Never`, lowers to one of these.
+static bool hasNoValues(Type type) {
+  if (isa<NeverType>(type))
+    return true;
+  if (auto unionType = dyn_cast<UntaggedUnionType>(type)) {
+    auto members = dyn_cast<ParamListAttr>(unionType.getVariadic());
+    return members && members.getValues().empty();
+  }
+  if (auto structType = dyn_cast<StructType>(type)) {
+    std::optional<SmallVector<Type>> elements = structType.getElementTypes();
+    return elements && llvm::any_of(*elements, hasNoValues);
+  }
+  return false;
+}
+
 static TransformResult lowerSignature(FuncType oldSig, size_t operandOffset,
                                       Transform *transform) {
   TransformResult result;
@@ -574,12 +593,12 @@ static TransformResult lowerSignature(FuncType oldSig, size_t operandOffset,
 
     Type valueType = transform->typeOfValueAt(idx + operandOffset);
 
-    // Preserve throw-never elimination independent of size-capped register
-    // passing. `!kgen.pointer<!kgen.never>` may not produce a concrete size,
-    // but we should still remove the error slot entirely.
+    // Remove the error slot of a function that raises a type with no values,
+    // such as `Never`: it can't raise. Do this before register promotion,
+    // which skips an error type without a concrete size.
     if (convention == ArgConvention::ByRefError) {
       if (auto ptrTy = dyn_cast<PointerType>(valueType);
-          ptrTy && isa<NeverType>(ptrTy.getElementType())) {
+          ptrTy && hasNoValues(ptrTy.getElementType())) {
         argConventions.erase(argConventions.begin() + idx);
         result.abiLowering |= ABI::RemoveError;
         transform->performThrowNeverElimination(idx + operandOffset);

@@ -14,7 +14,7 @@
 """GPU regression test for `rope_ragged` with explicit `position_ids`.
 
 Guards against the Metal closure-capture bug where the `position_ids`
-`OptionalReg[TileTensor]` was not `@__copy_capture`'d into the device kernel.
+`Optional[TileTensor]` was not `@__copy_capture`'d into the device kernel.
 The kernel then read a stale pointer -> every token resolved freqs row 0 ->
 RoPE collapsed to the identity (output == input), scrambling FLUX latents into
 noise. We run the GPU kernel with non-zero `position_ids` and an explicitly

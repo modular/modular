@@ -28,13 +28,20 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 from max.graph import BufferType, TensorType, TensorValue
-from max.nn._graph_group import EPPayload, GraphGroup
+from max.nn._graph_group import (
+    CollectiveRegions,
+    DebugOutputs,
+    EPPayload,
+    GraphGroup,
+)
 from typing_extensions import TypeVar
 
 __all__ = [
     "BatchContext",
     "BlockDiffusionGraphInputs",
+    "CollectiveRegions",
     "ConvStates",
+    "DebugOutputs",
     "DecoderGraphInputs",
     "DecoderGraphScratch",
     "DecoderOutputs",
@@ -61,6 +68,7 @@ __all__ = [
     "VisionRows",
     "VisionSegments",
     "VisionSelfIndex",
+    "Watermark",
     "group_fields",
     "vision_outputs",
 ]
@@ -77,7 +85,7 @@ _SignalsT = TypeVar("_SignalsT", default=tuple[BufferType, ...])
 _ScratchT = TypeVar("_ScratchT", default=tuple[BufferType, ...])
 _ContextT = TypeVar("_ContextT", default=tuple[TensorType, ...])
 _SpecT = TypeVar("_SpecT", default=TensorType | tuple[TensorType, ...])
-_BitmaskT = TypeVar("_BitmaskT", default=TensorType | BufferType)
+_InputLeafT = TypeVar("_InputLeafT", default=TensorType | BufferType)
 
 
 class RaggedBatch(GraphGroup[str, TensorType | tuple[TensorType, ...]]):
@@ -404,12 +412,13 @@ class Logits(GraphGroup[LogitsName, _TensorT]):
 
 
 class HiddenStates(GraphGroup[str, tuple[_TensorT, ...]]):
-    """Hidden states a decoder returns, keyed by the mode that selected them.
+    """Hidden states a decoder returns.
 
-    The group holds one entry. Its key is the decoder's
-    :class:`~max.nn.legacy.ReturnHiddenStates` value, such as ``"last"`` or
-    ``"all"``, and its value is a tuple of tensors, such as one per device
-    under ``"last_per_device"``. On a pipeline stage before the last,
+    A unified tail keys each entry by its tap's declaration, such as
+    ``"tap:layers=31:final_norm=1:rows=last:per_device=1"``, so a serving
+    engine reads a tap by what it carries rather than by a mode. A legacy
+    decoder keys its one entry by the mode's value, such as ``"last"`` or
+    ``"all"``. On a pipeline stage before the last,
     :func:`~max.pipelines.lib.pipeline_parallel.stage_outputs` keys the
     entry ``"stage_boundary"``, with the leaves of what the stage's decoder
     returned as its value.
@@ -418,7 +427,7 @@ class HiddenStates(GraphGroup[str, tuple[_TensorT, ...]]):
     kind = "hidden_states"
 
     def tensors(self) -> tuple[_TensorT, ...]:
-        """Returns the hidden states, whichever mode key they sit under.
+        """Returns the hidden states of a group with one entry.
 
         Returns:
             The tuple of tensors stored under the group's one key.
@@ -468,7 +477,7 @@ class SpecDecode(GraphGroup[str, _SpecT]):
     kind = "spec_decode"
 
 
-class TokenBitmask(GraphGroup[str, _BitmaskT]):
+class TokenBitmask(GraphGroup[str, _InputLeafT]):
     """The structured-output token bitmask and the handshake it arrives by.
 
     The host writes each row's allowed tokens to ``pinned_bitmask`` and sets
@@ -479,13 +488,32 @@ class TokenBitmask(GraphGroup[str, _BitmaskT]):
     kind = "token_bitmask"
 
 
+class Watermark(GraphGroup[str, tuple[_InputLeafT, ...]]):
+    """A text watermark's inputs, which a serving engine feeds every step.
+
+    Each field holds one entry per data-parallel replica, on the replica's
+    first device, over the replica's rows; a graph without data parallelism
+    holds one, over every row.
+
+    The profile declares its own field names, shapes and dtypes, and the
+    export records which profile it is. A request's state goes from step to
+    step as the draft distributions do: the graph returns it as
+    ``next_watermark_state``, and the engine feeds each request's row back on
+    the request's next step. On a restart the engine restores the state from
+    the committed tokens instead.
+    """
+
+    kind = "watermark"
+
+
 class SpecDecodeOutputs(GraphGroup[str, _TensorT | tuple[_TensorT, ...]]):
     """A speculative-decoding step's verdicts and the next step's drafts.
 
     How many drafts each row accepted, the token that follows them, the next
     step's drafts, any distributions the draft sampled those from, and under
     a per-row verify the next step's draft scores (`next_draft_scores`) and
-    each row's verified draft count (`verify_lengths`).
+    each row's verified draft count (`verify_lengths`). A watermarked graph
+    also returns each replica's watermark state (`next_watermark_state`).
     """
 
     kind = "spec_decode_outputs"

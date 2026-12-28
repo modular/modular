@@ -102,6 +102,30 @@ def test_comparison() raises:
     assert_true(e1 >= e2)
 
 
+@fieldwise_init
+struct Rank(Comparable, ImplicitlyCopyable, RegisterPassable):
+    """A register-passable element type that is not `TrivialRegisterPassable`.
+    """
+
+    var value: Int
+
+    def __lt__(self, rhs: Self) -> Bool:
+        return self.value < rhs.value
+
+
+def test_comparison_register_passable_element() raises:
+    var a = StaticTuple[Rank, 2](Rank(1), Rank(2))
+    var b = StaticTuple[Rank, 2](Rank(1), Rank(3))
+
+    assert_true(a == a)
+    assert_true(a != b)
+    assert_true(a < b)
+    assert_true(a <= b)
+    assert_true(b > a)
+    assert_true(b >= a)
+    assert_false(b < a)
+
+
 def test_write_to() raises:
     check_write_to(
         StaticTuple[Int, 3](1, 2, 3), expected="(1, 2, 3)", is_repr=False

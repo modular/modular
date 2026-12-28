@@ -182,6 +182,7 @@ class HYV4FlashIndexer(Module[..., Tensor]):
         self.kpool = config.index_kpool
         self.pools_selected = config.index_topk // config.index_kpool - 1
         self.eps = config.rms_norm_eps
+        self.deterministic = config.deterministic
 
         self.query_projection = Linear(
             config.q_lora_rank, self.n_heads * self.head_dim, bias=False
@@ -308,9 +309,7 @@ class HYV4FlashIndexer(Module[..., Tensor]):
             self.head_dim,
             MHAMaskVariant.CAUSAL_MASK,
             kpool=self.kpool,
-            # The sparse attention reduces over a row's columns in order, so
-            # the column order has to repeat from one launch to the next.
-            deterministic=True,
+            deterministic=self.deterministic,
             own_group=True,
         )
         return mla_kpool_expand_topk(

@@ -264,7 +264,7 @@ struct KVMmaOp[
     var reg_tile: TileTensor[
         Self.in_type,
         type_of(Self._reg_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
 
@@ -402,7 +402,7 @@ struct KVMmaOp[
     ](self) -> TileTensor[
         Self.in_type,
         type_of(row_major[Self.num_mmas, Self.input_frag_size]()),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]:
         """Sub-view of the reg tile for a given (bk_tile, k-group) pair.

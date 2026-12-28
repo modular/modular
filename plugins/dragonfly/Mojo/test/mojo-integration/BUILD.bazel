@@ -1,0 +1,28 @@
+load("//bazel:api.bzl", "lit_tests")
+
+package(default_visibility = ["//visibility:private"])
+
+lit_tests(
+    name = "kgen",
+    srcs = glob([
+        "**/*.mojo",
+    ]),
+    env = {
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //plugins/dragonfly/Mojo:mojo-compiler-plugin)",
+    },
+    mojo_deps = [
+        "//max:layout",
+        "@mojo//:std",
+    ],
+    tools = [
+        "//Mojo/tools/kgen",
+        "//Mojo/tools/mojo",
+        "//plugins/dragonfly/Mojo:mojo-compiler-plugin",
+        "@llvm-project//llvm:llvm-readobj",
+    ],
+)
+
+test_suite(
+    name = "suite",
+    visibility = ["//plugins/dragonfly/Mojo/test:__pkg__"],
+)

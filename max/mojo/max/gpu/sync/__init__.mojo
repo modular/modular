@@ -33,6 +33,8 @@ from .semaphore import NamedBarrierSemaphore, Semaphore
 # Synchronization operations
 from .sync import (
     AMDScheduleBarrierMask,
+    BLOCK_SCOPE,
+    DEVICE_SCOPE,
     async_copy_arrive,
     async_mark,
     barrier,

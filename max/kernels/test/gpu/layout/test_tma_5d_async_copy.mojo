@@ -97,11 +97,11 @@ def test_tma_5d_load_kernel[
     var idx4 = block_idx.x
 
     if thread_idx.x == 0:
-        mbar[0].init()
-        mbar[0].expect_bytes(Int32(expected_bytes))
+        mbar[].init()
+        mbar[].expect_bytes(Int32(expected_bytes))
         tma_tile.async_copy_5d(
             smem_tile,
-            mbar[0],
+            mbar[],
             (
                 idx4 * cta_tile_dim4,
                 idx3 * cta_tile_dim3,
@@ -112,7 +112,7 @@ def test_tma_5d_load_kernel[
         )
     # Ensure all threads see initialized mbarrier
     barrier()
-    mbar[0].wait()
+    mbar[].wait()
 
     var idx = (
         block_idx.z * grid_dim.y + block_idx.y
@@ -289,7 +289,7 @@ def test_tma_5d_load_row_major[
                                                 var desc_idx = swizzle(i)
                                                 assert_equal(
                                                     desc_flat[desc_idx],
-                                                    dest_ptr[i],
+                                                    dest_ptr.unsafe_offset(i)[],
                                                 )
 
                                             dest_ptr = dest_ptr.unsafe_offset(

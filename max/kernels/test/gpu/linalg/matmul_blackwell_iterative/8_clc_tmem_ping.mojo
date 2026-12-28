@@ -168,7 +168,7 @@ def load_AB[
 
     var stage = producer_phase.index()
     var phase = producer_phase.phase()
-    mma_mbar[stage].wait(phase)
+    mma_mbar.unsafe_offset(stage)[].wait(phase)
 
     var a_gmem_slice_coord = (
         peer_cta_coord[2] * a_tma_rows + work_tile_coord[0] * BM
@@ -197,18 +197,18 @@ def load_AB[
 
     if elect_one_sync():
         if elect_one_cta:
-            tma_mbar[stage].expect_bytes(Int32(expected_bytes))
+            tma_mbar.unsafe_offset(stage)[].expect_bytes(Int32(expected_bytes))
 
         a_tma_op.async_multicast_load[cta_group](
             a_smem_slice,
-            tma_mbar[stage],
+            tma_mbar.unsafe_offset(stage)[],
             (iter_idx * BK, a_gmem_slice_coord),
             a_multicast_mask,
         )
 
         b_tma_op.async_multicast_load[cta_group](
             b_smem_slice,
-            tma_mbar[stage],
+            tma_mbar.unsafe_offset(stage)[],
             (iter_idx * BK, b_gmem_slice_coord),
             b_multicast_mask,
         )
@@ -256,7 +256,7 @@ def consumer_main_loop[
     var stage = consumer_phase.index()
     var phase = consumer_phase.phase()
 
-    tma_mbar[stage].wait(phase)
+    tma_mbar.unsafe_offset(stage)[].wait(phase)
 
     var a_smem_tile = a_smem_iter[stage]
     var b_smem_tile = b_smem_iter[stage]
@@ -379,7 +379,7 @@ def multi_stage_store_C[
     # on the accum_full_mbar barrier
     var index = accum_pipeline_consumer_state.index()
     var phase = accum_pipeline_consumer_state.phase()
-    accum_full_mbar[index].wait(phase)
+    accum_full_mbar.unsafe_offset(index)[].wait(phase)
     # this is the column offset for all the stages of THIS load, where one load takes (num_stages iterations)
     var tmem_offset = index * UInt32(stage_stride_cols) + tmem_addr
 
@@ -658,23 +658,31 @@ def kernel_8[
         c_tma_op.prefetch_descriptor()
 
         comptime for i in range(num_pipeline_stages):
-            tma_mbar[i].init()
+            tma_mbar.unsafe_offset(i)[].init()
             # we need to have 5 arrivals, 2 M, 4 N, top left M/N is shared
-            mma_mbar[i].init(
+            mma_mbar.unsafe_offset(i)[].init(
                 Int32(cluster_shape[0] // cta_group + cluster_shape[1] - 1)
             )
 
         comptime for i in range(num_accum_pipeline_stages):
-            accum_full_mbar[i].init(accum_pipeline_producer_arv_count)
-            accum_empty_mbar[i].init(Int32(accum_pipeline_consumer_arv_count))
+            accum_full_mbar.unsafe_offset(i)[].init(
+                accum_pipeline_producer_arv_count
+            )
+            accum_empty_mbar.unsafe_offset(i)[].init(
+                Int32(accum_pipeline_consumer_arv_count)
+            )
 
         tmem_dealloc_mbar[].init(Int32(EPILOGUE_THREADS * cta_group))
 
     comptime for i in range(num_clc_pipeline_stages):
-        clc_full_mbar[i].init(clc_producer_arv_count)
-        clc_empty_mbar[i].init(clc_consumer_arv_count)
-        clc_throttle_full_mbar[i].init(Int32(clc_throttle_producer_arv_count))
-        clc_throttle_empty_mbar[i].init(Int32(clc_throttle_consumer_arv_count))
+        clc_full_mbar.unsafe_offset(i)[].init(clc_producer_arv_count)
+        clc_empty_mbar.unsafe_offset(i)[].init(clc_consumer_arv_count)
+        clc_throttle_full_mbar.unsafe_offset(i)[].init(
+            Int32(clc_throttle_producer_arv_count)
+        )
+        clc_throttle_empty_mbar.unsafe_offset(i)[].init(
+            Int32(clc_throttle_consumer_arv_count)
+        )
 
     fence_mbarrier_init()
     cluster_sync()
@@ -767,8 +775,8 @@ def kernel_8[
             if is_first_cta_in_cluster and required_clc_query:
                 var index = clc_throttle_producer_state.index()
                 var phase = clc_throttle_producer_state.phase()
-                clc_throttle_empty_mbar[index].wait(phase)
-                _ = clc_throttle_full_mbar[index].arrive()
+                clc_throttle_empty_mbar.unsafe_offset(index)[].wait(phase)
+                _ = clc_throttle_full_mbar.unsafe_offset(index)[].arrive()
 
                 clc_throttle_producer_state.step()
 
@@ -804,7 +812,9 @@ def kernel_8[
             clc_pipe_consumer_state.step()
 
         comptime for i in range(num_pipeline_stages):
-            mma_mbar[producer_phase.index()].wait(producer_phase.phase())
+            mma_mbar.unsafe_offset(producer_phase.index())[].wait(
+                producer_phase.phase()
+            )
             producer_phase.step()
 
     if WarpRole.is_scheduler() and is_first_cta_in_cluster:
@@ -814,8 +824,8 @@ def kernel_8[
             if required_clc_query:
                 var index = clc_throttle_consumer_state.index()
                 var phase = clc_throttle_consumer_state.phase()
-                clc_throttle_full_mbar[index].wait(phase)
-                _ = clc_throttle_empty_mbar[index].arrive()
+                clc_throttle_full_mbar.unsafe_offset(index)[].wait(phase)
+                _ = clc_throttle_empty_mbar.unsafe_offset(index)[].arrive()
 
                 clc_throttle_consumer_state.step()
 
@@ -834,9 +844,9 @@ def kernel_8[
 
         # make sure all pipes are empty before kernel exit
         comptime for i in range(num_clc_pipeline_stages):
-            clc_empty_mbar[clc_pipe_producer_state.index()].wait(
-                clc_pipe_producer_state.phase()
-            )
+            clc_empty_mbar.unsafe_offset(
+                clc_pipe_producer_state.index()
+            )[].wait(clc_pipe_producer_state.phase())
             clc_pipe_producer_state.step()
 
     if WarpRole.is_mma():
@@ -845,7 +855,7 @@ def kernel_8[
         # non blocking, arrives and proceeds
         named_barrier_arrive[Int32(MMA_THREADS + EPILOGUE_THREADS)](1)
 
-        var tmem_addr = ptr_tmem_addr[0]
+        var tmem_addr = ptr_tmem_addr[]
 
         while work_info.is_valid():
             # scheduler fetch next work
@@ -857,7 +867,7 @@ def kernel_8[
             if elect_one_cta:
                 var accum_index = accum_pipeline_producer_state.index()
                 var accum_phase = accum_pipeline_producer_state.phase()
-                accum_empty_mbar[accum_index].wait(accum_phase)
+                accum_empty_mbar.unsafe_offset(accum_index)[].wait(accum_phase)
 
                 var tmem_offset = tmem_addr + (
                     accum_index * UInt32(stage_stride_cols)
@@ -903,7 +913,7 @@ def kernel_8[
 
     if WarpRole.is_epilogue():
         named_barrier[Int32(MMA_THREADS + EPILOGUE_THREADS)](1)
-        var tmem_addr = ptr_tmem_addr[0]
+        var tmem_addr = ptr_tmem_addr[]
 
         while work_info.is_valid():
             # WAIT FOR MMA TO FINISH AND STORE RESULT
@@ -988,7 +998,7 @@ def blackwell_kernel_8[
     ](ctx, c)
 
     # ctx.default_device_info.shared_memory_per_multiprocessor gives this magic number on B200
-    comptime b200_smem = B200.shared_memory_per_multiprocessor - 1024
+    comptime b200_smem = B200.gpu_info().shared_memory_per_multiprocessor - 1024
     comptime a_smem_bytes_per_stage = BM * BK * size_of[a_type]()
     comptime b_smem_bytes_per_stage = BN * BK * size_of[b_type]()
     # A and B per pipeline stage

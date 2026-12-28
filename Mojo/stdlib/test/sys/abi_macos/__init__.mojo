@@ -46,8 +46,9 @@ from std.sys._kqueue.macos import (
     NOTE_USECONDS,
     kevent_s,
 )
+from std.sys._libc_errno import ErrNo
 
-comptime CABI_INCLUDES: List[StaticString] = ["<sys/event.h>"]
+comptime CABI_INCLUDES: List[StaticString] = ["<errno.h>", "<sys/event.h>"]
 """The headers that declare the C side."""
 
 comptime CABI_STRUCTS = TypeList.Of[Trait=AnyType, kevent_s]()
@@ -86,5 +87,24 @@ comptime CABI_CONSTANTS = [
     AbiConstant("NOTE_USECONDS", NOTE_USECONDS),
     AbiConstant("NOTE_NSECONDS", NOTE_NSECONDS),
     AbiConstant("NOTE_ABSOLUTE", NOTE_ABSOLUTE),
+    AbiConstant("ENOTSUP", ErrNo.ENOTSUP.value),
+    AbiConstant("EPROCLIM", ErrNo.EPROCLIM.value),
+    AbiConstant("EBADRPC", ErrNo.EBADRPC.value),
+    AbiConstant("ERPCMISMATCH", ErrNo.ERPCMISMATCH.value),
+    AbiConstant("EPROGUNAVAIL", ErrNo.EPROGUNAVAIL.value),
+    AbiConstant("EPROGMISMATCH", ErrNo.EPROGMISMATCH.value),
+    AbiConstant("EPROCUNAVAIL", ErrNo.EPROCUNAVAIL.value),
+    AbiConstant("EFTYPE", ErrNo.EFTYPE.value),
+    AbiConstant("EAUTH", ErrNo.EAUTH.value),
+    AbiConstant("ENEEDAUTH", ErrNo.ENEEDAUTH.value),
+    AbiConstant("EPWROFF", ErrNo.EPWROFF.value),
+    AbiConstant("EDEVERR", ErrNo.EDEVERR.value),
+    AbiConstant("EBADEXEC", ErrNo.EBADEXEC.value),
+    AbiConstant("EBADARCH", ErrNo.EBADARCH.value),
+    AbiConstant("ESHLIBVERS", ErrNo.ESHLIBVERS.value),
+    AbiConstant("EBADMACHO", ErrNo.EBADMACHO.value),
+    AbiConstant("ENOATTR", ErrNo.ENOATTR.value),
+    AbiConstant("ENOPOLICY", ErrNo.ENOPOLICY.value),
+    AbiConstant("EQFULL", ErrNo.EQFULL.value),
 ]
 """The constants to check."""

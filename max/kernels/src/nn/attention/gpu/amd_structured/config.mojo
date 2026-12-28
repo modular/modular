@@ -65,7 +65,7 @@ def mla_decode_dma_warp[
     Returns:
         True when the launch adds the producer warp.
     """
-    comptime lds_bytes_per_cu = MI355X.shared_memory_per_multiprocessor
+    comptime lds_bytes_per_cu = MI355X.gpu_info().shared_memory_per_multiprocessor
     comptime lds_bytes = (
         2 * BN * align_up(depth, 64) * size_of[k_t.dtype]()
         + BM * BN * size_of[q_type]()

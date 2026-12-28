@@ -16,6 +16,34 @@ modular_py_test(
     ],
 )
 
+# Guards spec_adapters.py's bridge from the DSpark chain to the driver's draft
+# sampler on a tensor-parallel mesh: one draw, a replicated pick. A
+# graph-shape check: nothing compiles.
+modular_py_test(
+    name = "test_sampled_draft_mesh",
+    srcs = ["test_sampled_draft_mesh.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/architectures/inkling2",
+    ],
+)
+
+# Guards speculative/block_driver.py's widening of sampled draft distributions
+# to the target's padded vocabulary, which Inkling 2 Small's drafter needs. A
+# graph-shape check: nothing compiles.
+modular_py_test(
+    name = "test_draft_vocab_padding",
+    srcs = ["test_draft_vocab_padding.py"],
+    deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/speculative",
+    ],
+)
+
 # Guards architectures/inkling2/dspark_config.py's read of the checkpoint's
 # mtp_config: max.dtype's width table through kv_bytes_per_token, and the
 # target_layer_ids the drafter's graph reads as taps, which Inkling2.run_layers
@@ -25,6 +53,7 @@ modular_py_test(
     srcs = ["test_dspark_config.py"],
     deps = [
         "//max/python/max/dtype",
+        "//max/python/max/nn/kv_cache",
         "//max/python/max/pipelines/architectures/inkling2",
     ],
 )
@@ -41,6 +70,24 @@ modular_py_test(
     deps = [
         "//max/python/max/dtype",
         "//max/python/max/pipelines/architectures",
+        "//max/python/max/pipelines/architectures/inkling2",
+    ],
+)
+
+# Guards architectures/inkling2/layers/moe.py's router call: a gate widened
+# to float32 still routes correctly but leaves the op's tensor-core GEMV for
+# the slower CUDA-core one, which no numeric test notices. Records the call's
+# dtypes; compiles no graph.
+modular_py_test(
+    name = "test_gate_router_dtypes",
+    size = "small",
+    srcs = ["test_gate_router_dtypes.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
         "//max/python/max/pipelines/architectures/inkling2",
     ],
 )
@@ -195,6 +242,8 @@ modular_py_library(
         "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
         "//max/python/max/pipelines/architectures/inkling2",
         requirement("numpy"),
     ],
@@ -204,44 +253,45 @@ modular_py_library(
 # shapes that reach every axis; test_mix_norm_gpu_sweep runs the rest.
 modular_py_test(
     name = "test_mix_norm_gpu",
-    size = "enormous",
+    size = "large",
     srcs = ["test_mix_norm_gpu.py"],
-    env = {"MAX_EAGER_EXECUTOR": "fallback-internal"},
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },
+    gpu_constraints = ["//:b200_gpu"],
+    precompile_mefs = True,
     tags = ["gpu"],
-    target_compatible_with = ["//:b200_gpu"],
     deps = [
         ":mix_norm_check",
+        "//max/python/max:tensor",
         "//max/python/max/dtype",
     ],
 )
 
-# The full shape sweep of inkling2_mix_norm, postsubmit only: every shape
-# compiles the op on the GPU.
+# The full shape sweep of inkling2_mix_norm, postsubmit only.
 modular_py_test(
     name = "test_mix_norm_gpu_sweep",
-    size = "enormous",
+    size = "large",
     srcs = ["test_mix_norm_gpu_sweep.py"],
-    env = {"MAX_EAGER_EXECUTOR": "fallback-internal"},
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },
+    gpu_constraints = ["//:b200_gpu"],
+    precompile_mefs = True,
     tags = [
         "gpu",
         "postsubmit",
     ],
-    target_compatible_with = ["//:b200_gpu"],
     deps = [
         ":mix_norm_check",
+        "//max/python/max:tensor",
         "//max/python/max/dtype",
     ],
 )
 
-# Guards layers/kv_prologue.py's gate by tracing one attention block on the
-# host: with INKLING2_FUSED_KV_PROLOGUE unset the graph is the composed K/V
-# path, node for node; with it set every local layer takes the fused op.
+# Traces one attention block on the host: a local layer takes the fused K/V
+# op when it supports the config, otherwise the composed path, as does every
+# global layer.
 modular_py_test(
     name = "test_kv_prologue_graph",
     srcs = ["test_kv_prologue_graph.py"],
@@ -260,8 +310,10 @@ modular_py_test(
 )
 
 # The fused K/V prologue against MAX's composed ops on a real paged cache:
-# decode at batch 1 and 8, and a ragged batch of prefill chunks and decode rows
-# at two ring lengths. One compiled graph per ring length.
+# decode at batch 1 and 8, a ragged batch of prefill chunks and decode rows
+# at two ring lengths, long prefill, and shapes past the old launch limits.
+# A session fixture compiles every graph before any test touches the
+# device, so the compiles are recorded on a CPU worker.
 modular_py_test(
     name = "test_kv_prologue_gpu",
     size = "enormous",
@@ -269,8 +321,18 @@ modular_py_test(
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },
-    tags = ["gpu"],
-    target_compatible_with = ["//:b200_gpu"],
+    # NVIDIA and AMD GPUs. No Apple GPU has run the op, so it is not a target.
+    gpu_constraints = ["//:has_gpu"] + select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    precompile_mefs = True,
+    tags = [
+        "gpu",
+        "skip-external-ci",
+    ],
+    # Needs inkling2.kv_prologue, registered only by the closed-source kernels.
+    target_compatible_with = REQUIRES_INTERNAL_KERNELS,
     deps = [
         "//max/python/max:tensor",
         "//max/python/max:tree",
@@ -282,5 +344,18 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/inkling2",
         "//max/tests/integration/test_common:simple_kv_cache",
         requirement("numpy"),
+    ],
+)
+
+modular_py_test(
+    name = "test_window_logits",
+    srcs = ["test_window_logits.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/architectures/inkling2",
+        "//max/python/max/pipelines/lib",
     ],
 )

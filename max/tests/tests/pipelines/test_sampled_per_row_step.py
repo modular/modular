@@ -41,7 +41,7 @@ from max.nn._graph_ops import (
     topk_topp_masked_probs,
 )
 from max.nn._graph_ops.sampling import _SEED_DOMAIN_RECOVERY
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.speculative.driver import (
     CarryDimNames,
     DecodeKVSwap,
@@ -95,7 +95,7 @@ class _StubProposer:
     draft_cache: DraftCache = DraftCache.OWN
     split_prefix: str = "stub"
     carry_dim_names: CarryDimNames = CarryDimNames()
-    step_hidden_mode: ReturnHiddenStates = ReturnHiddenStates.ALL
+    step_hidden_tap: TapSpec = TapSpec((-1,), rows=LogitRows.ALL)
     uses_thinking_phase: bool = False
     supports_zero_draft_rows: bool = False
 

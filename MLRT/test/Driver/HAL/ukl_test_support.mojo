@@ -76,12 +76,12 @@ comptime _PluginConfig[target: CompilationTarget]: ExecutionConfig = (
 )
 
 comptime LaunchConfig[target: CompilationTarget]: ExecutionConfig = (
-    GridBlockLaunchConfig if conforms_to(
-        _PluginConfig[target], GridBlockExecutionConfig
-    ) else _PluginConfig[target]
+    _PluginConfig[target] if conforms_to(
+        _PluginConfig[target], CoresExecutionConfig
+    ) else GridBlockLaunchConfig
 )
-"""The plugin's own config when it isn't grid/block shaped, and a portable
-grid/block config otherwise."""
+"""The plugin's own config when it counts cores, and a portable grid/block
+config otherwise."""
 
 
 def launch_config[
@@ -92,18 +92,18 @@ def launch_config[
     """Returns the config that runs `items` work items on the device."""
     comptime Config = LaunchConfig[target]
     comptime Result = downcast[Config, ExecutionConfig & Deinitable & Movable]
-    comptime if conforms_to(Config, GridBlockExecutionConfig):
+    comptime if conforms_to(Config, CoresExecutionConfig):
+        return rebind_var[Result](
+            downcast[Config, CoresExecutionConfig & Deinitable](num_cores=CORES)
+        )
+    else:
+        comptime assert conforms_to(
+            Config, GridBlockExecutionConfig
+        ), "the device takes neither cores nor grid/block"
         return rebind_var[Result](
             GridBlockLaunchConfig(
                 grid_dim=ceildiv(items, BLOCK), block_dim=BLOCK
             )
-        )
-    else:
-        comptime assert conforms_to(
-            Config, CoresExecutionConfig
-        ), "the device takes neither grid/block nor cores"
-        return rebind_var[Result](
-            downcast[Config, CoresExecutionConfig & Deinitable](num_cores=CORES)
         )
 
 
@@ -142,11 +142,11 @@ def driver_plugins() raises -> String:
 def device_ptr[
     dtype: DType, target: CompilationTarget, *, mut: Bool = False
 ](ctx: Context[target], buf: Buffer[target]) raises -> Pointer[
-    Scalar[dtype], UntrackedOrigin[mut=mut]
+    Scalar[dtype], UnsafeUntrackedOrigin[mut=mut]
 ]:
     """Returns `buf`'s device address as a kernel's pointer argument, an
     output when `mut` is true."""
-    return Pointer[Scalar[dtype], UntrackedOrigin[mut=mut]](
+    return Pointer[Scalar[dtype], UnsafeUntrackedOrigin[mut=mut]](
         unsafe_from_address=Int(ctx.memory_get_address(buf))
     )
 

@@ -211,6 +211,33 @@ TEST_F(MEFCacheKeyTest, ContentDigestIgnoresWhichDevicesWerePresent) {
   EXPECT_EQ(cpuDigest.takeValue(), gpuDigest.takeValue());
 }
 
+TEST_F(MEFCacheKeyTest, ContentDigestCoversKMajorMatmulWeights) {
+  // Turning `k_major_matmul_weights` off changes how fusion stores constant
+  // matmul weights, so it is part of the program.
+  auto kMajor = parse(R"mlir(
+    module attributes {mo.device_info_mapping = {gpu = #M.device_info<"gpu", "cuda", "sm_90a", "">}} {
+      func.func private @foo(%a: i32) -> i32
+    }
+  )mlir");
+  auto notKMajor = parse(R"mlir(
+    module attributes {mo.device_info_mapping = {gpu = #M.device_info<"gpu", "cuda", "sm_90a", "", k_major_matmul_weights = false>}} {
+      func.func private @foo(%a: i32) -> i32
+    }
+  )mlir");
+  if (!kMajor || !notKMajor)
+    GTEST_SKIP() << "unable to build the graph fixture";
+
+  auto kMajorDigest =
+      computeMefContentDigest(*kMajor, MO::GCPipelineOptions{}, maxContext);
+  auto notKMajorDigest =
+      computeMefContentDigest(*notKMajor, MO::GCPipelineOptions{}, maxContext);
+  if (kMajorDigest.isError())
+    GTEST_SKIP() << "kernel packages unavailable; skip "
+                 << kMajorDigest.takeError().get();
+  ASSERT_FALSE(notKMajorDigest.isError()) << notKMajorDigest.takeError().get();
+  EXPECT_NE(kMajorDigest.takeValue(), notKMajorDigest.takeValue());
+}
+
 TEST_F(MEFCacheKeyTest, ContentDigestIgnoresTheTreeTheGraphWasBuiltIn) {
   // The kernel-library paths record where the building tree put its kernels.
   // A split records in one tree and initializes in another, so they cannot be

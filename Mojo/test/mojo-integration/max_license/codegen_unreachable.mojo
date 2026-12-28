@@ -22,7 +22,7 @@ from std.sys import (
     get_defined_bool,
 )
 from std.sys.info import CompilationTarget
-from max.gpu.host.info import _a100_target
+from max.gpu.host.info import A100
 
 
 def foo[T: Bool]() -> Int:
@@ -52,8 +52,8 @@ def test_malloc(i: Int):
 def test_gpu_malloc():
     _ = compile_info[
         test_malloc_no_recursing_parent,
-        emission_kind="llvm",
-        target=_a100_target,
+        emission_kind=.llvm,
+        target=A100,
     ]()
 
 

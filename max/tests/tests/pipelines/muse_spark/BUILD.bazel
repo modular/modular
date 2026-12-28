@@ -27,6 +27,7 @@ modular_py_test(
         "//max/python/max/pipelines/architectures",
         "//max/python/max/pipelines/architectures/dspark_muse_spark",
         "//max/python/max/pipelines/architectures/muse_spark",
+        "//max/python/max/pipelines/architectures/speculators_common",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/speculative",
         requirement("transformers"),

@@ -63,6 +63,7 @@ from max.benchmark.benchmark_shared.utils import (
     deadline_passed,
     deadline_remaining_s,
     exceeds_deadline,
+    hold_until_deadline,
 )
 from transformers import PreTrainedTokenizerBase
 
@@ -396,6 +397,7 @@ async def chat_session_driver(
                         sleep_s = max(0.0, u * window_ms - runtime_ms) / 1000
                     if sleep_s > 0:
                         if exceeds_deadline(sleep_s, benchmark_should_end_time):
+                            await hold_until_deadline(benchmark_should_end_time)
                             return session_outputs
                         await asyncio.sleep(sleep_s)
 
@@ -466,6 +468,10 @@ async def chat_session_driver(
         if next_delay_ms := messages[content_idx + 1].delay_until_next_message:
             sleep_s = next_delay_ms / 1000
             if exceeds_deadline(sleep_s, benchmark_should_end_time):
+                # Hold the slot: in a closed loop, returning now would start a
+                # fresh session's first turn that a run continuing past the
+                # deadline would never send.
+                await hold_until_deadline(benchmark_should_end_time)
                 return session_outputs
             await asyncio.sleep(sleep_s)
 
@@ -1094,6 +1100,7 @@ async def chat_judge_session_driver(
         if next_delay_ms := message.delay_until_next_message:
             sleep_s = next_delay_ms / 1000
             if exceeds_deadline(sleep_s, benchmark_should_end_time):
+                await hold_until_deadline(benchmark_should_end_time)
                 return session_outputs
             await asyncio.sleep(sleep_s)
 

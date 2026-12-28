@@ -73,6 +73,9 @@ The following pages describe each built-in decorator with examples.
   <ListingCard title="@staticmethod"
     url="/docs/reference/decorators/staticmethod"
     description="Declares a struct method as static." />
+  <ListingCard title="@unavailable"
+    url="/docs/reference/decorators/unavailable"
+    description="Declares a function or method that's intentionally not available, so any use is a compile error that points to the right API." />
 </ListingCards>
 
 ## Decorator targets
@@ -94,6 +97,7 @@ which decorators are valid on which targets.
 | `@inline`                     |          | yes             | yes    |         |            |       |       |
 | `@no_inline` <sup>1</sup>     |          | yes             | yes    |         |            |       |       |
 | `@staticmethod`               |          |                 | yes    |         |            |       |       |
+| `@unavailable`                |          | yes             | yes    |         |            |       |       |
 
 <sup>1</sup>Prefer `@inline` for new code.
 

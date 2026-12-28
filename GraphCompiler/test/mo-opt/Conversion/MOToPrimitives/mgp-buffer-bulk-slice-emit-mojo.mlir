@@ -6,11 +6,11 @@
 // the output buffers (resultsToPack returns all-false).
 
 // CHECK-LABEL: mgp.model @bulk_slice_basic
-mgp.model @bulk_slice_basic devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @bulk_slice_basic devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
-  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>, %base: !mgp.buffer<<"gpu", 0>>, %off0: index, %off1: index, %sz0: index, %sz1: index) -> (!mef.chain, !mgp.buffer<<"gpu", 0>>, !mgp.buffer<<"gpu", 0>>) {
+  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>, %base: !mgp.buffer<<"gpu", 0>>, %off0: index, %off1: index, %sz0: index, %sz1: index) -> (!mef.chain, !mgp.buffer<<"gpu", 0>>, !mgp.buffer<<"gpu", 0>>) {
   // The operation is lowered to mogg.routine.async
   // CHECK: mogg.routine.async
   // CHECK: mogg.async.unpack

@@ -247,12 +247,9 @@ kgen.func @n_stack_arrays(%val: !pop.array<3, index>, %output : !kgen.pointer<in
   %1 = kgen.param.constant: scalar<index> = <1>
   %offidx1 = kgen.param.constant: scalar<index> = <1>
 
-  // CHECK: pop.stack_allocation 1 x index
-  // CHECK-NEXT: pop.stack_allocation 1 x index
-  // CHECK-NEXT: pop.stack_allocation 1 x index
-  // CHECK-NEXT: pop.stack_allocation 1 x index
-  // CHECK-NEXT: pop.stack_allocation 1 x index
-  // CHECK-NEXT: pop.stack_allocation 1 x index
+  // No copy reaches the stack, so every element gets its own allocation.
+  // CHECK-COUNT-15: pop.stack_allocation 1 x index
+  // CHECK-NOT: pop.stack_allocation
 
   // Mem2reg should have enough information to realize they are aliases of the
   // same value.
@@ -262,6 +259,7 @@ kgen.func @n_stack_arrays(%val: !pop.array<3, index>, %output : !kgen.pointer<in
   // MEM2REG-NEXT: pop.array.get %[[ARG0]][0] : !pop.array<3, index>
   // MEM2REG-NEXT: pop.array.get %[[ARG0]][1] : !pop.array<3, index>
   // MEM2REG-NEXT: pop.array.get %[[ARG0]][2] : !pop.array<3, index>
+  // MEM2REG-NOT: pop.stack_allocation
 
   %alloc = pop.stack_allocation 5 x !pop.array<3, index>
   pop.store %val, %alloc : !kgen.pointer<array<3, index>>
@@ -503,6 +501,9 @@ kgen.func @whole_array_copy(%arg0: !pop.array<4, index>) -> !pop.array<4, index>
 
 // CHECK-LABEL: kgen.func @non_integer_index_array
 kgen.func @non_integer_index_array_get() {
+  // No module attribute supplies a data layout, so nothing was lowered and
+  // there is no alignment for the scalars to carry.
+  // `sroa-preserved-attributes.mlir` holds the cases that have one.
   // CHECK: %[[ARRAY_0:.*]] = pop.stack_allocation 1 x scalar<si64> marked
   // CHECK: %[[ARRAY_1:.*]] = pop.stack_allocation 1 x scalar<si64> marked
   %0 = pop.stack_allocation 1 x array<2, scalar<si64>> marked

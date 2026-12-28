@@ -31,7 +31,7 @@ struct RuntimeLayout(ImplicitlyCopyable, TrivialRegisterPassable):
 struct DeviceTensorSlice(
     DevicePassable, ImplicitlyCopyable, TrivialRegisterPassable
 ):
-    var ptr: MutPointer[Int32, MutUntrackedOrigin]
+    var ptr: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     var layout: RuntimeLayout
 
     comptime device_type: AnyType = Self
@@ -46,7 +46,7 @@ struct DeviceTensorSlice(
 struct HostTensorSlice(
     DevicePassable, ImplicitlyCopyable, TrivialRegisterPassable
 ):
-    var ptr: MutPointer[Int32, MutUntrackedOrigin]
+    var ptr: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     var layout: RuntimeLayout
 
     comptime device_type: AnyType = DeviceTensorSlice
@@ -138,7 +138,7 @@ def main() raises:
 
     assert_host_slice_distinct_and_encodable()
     var slice = HostTensorSlice(
-        MutPointer[Int32, MutUntrackedOrigin](unsafe_from_address=1),
+        MutPointer[Int32, MutUnsafeUntrackedOrigin](unsafe_from_address=1),
         RuntimeLayout(0),
     )
 

@@ -42,11 +42,11 @@ def check_bf16_matmul[
     comptime if nonuniform:
         # Signed multiples of 1/16 distinguish rows/columns and are exact in BF16.
         for i in range(batch * m * k):
-            a_alloc.unsafe_ptr()[unsafe_offset=i] = (
+            a_alloc.unsafe_ptr().unsafe_offset(i)[] = (
                 Float32((i * 11 + 17) % 29 - 14) / 16
             ).cast[dtype]()
         for i in range(batch * k * n):
-            b_alloc.unsafe_ptr()[unsafe_offset=i] = (
+            b_alloc.unsafe_ptr().unsafe_offset(i)[] = (
                 Float32((i * 13 + 23) % 31 - 15) / 16
             ).cast[dtype]()
     else:
@@ -63,20 +63,24 @@ def check_bf16_matmul[
             var col = i % n
             reference = 0
             for p in range(k):
-                var av = a_alloc.unsafe_ptr()[
-                    unsafe_offset=(batch_idx * m + row) * k + p
-                ].cast[.float32]()
+                var av = (
+                    a_alloc.unsafe_ptr()
+                    .unsafe_offset((batch_idx * m + row) * k + p)[]
+                    .cast[.float32]()
+                )
                 var b_offset = (batch_idx * k + p) * n + col
                 comptime if transpose_b:
                     b_offset = (batch_idx * n + col) * k + p
-                var bv = b_alloc.unsafe_ptr()[unsafe_offset=b_offset].cast[
-                    .float32
-                ]()
+                var bv = (
+                    b_alloc.unsafe_ptr()
+                    .unsafe_offset(b_offset)[]
+                    .cast[.float32]()
+                )
                 reference += av * bv
             # At K=513, partial sums are multiples of 1/256 with numerator
             # bounded by 513*14*15 < 2**24: FP32 accumulation is exact.
         assert_equal(
-            c_alloc.unsafe_ptr()[unsafe_offset=i], reference.cast[dtype]()
+            c_alloc.unsafe_ptr().unsafe_offset(i)[], reference.cast[dtype]()
         )
 
 
@@ -162,11 +166,13 @@ def check_callbacks[
         var batch0 = i // (b1 * m * n)
         var expected = Scalar[dtype](batch0 * 96 + batch1 * 24 + row * 8 + col)
         comptime if use_compute:
-            assert_equal(c_alloc.unsafe_ptr()[unsafe_offset=i], expected)
+            assert_equal(c_alloc.unsafe_ptr().unsafe_offset(i)[], expected)
         else:
-            assert_equal(external_alloc.unsafe_ptr()[unsafe_offset=i], expected)
             assert_equal(
-                c_alloc.unsafe_ptr()[unsafe_offset=i], Scalar[dtype](-1)
+                external_alloc.unsafe_ptr().unsafe_offset(i)[], expected
+            )
+            assert_equal(
+                c_alloc.unsafe_ptr().unsafe_offset(i)[], Scalar[dtype](-1)
             )
 
 

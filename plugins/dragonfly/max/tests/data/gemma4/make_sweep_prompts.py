@@ -1,0 +1,130 @@
+# ===----------------------------------------------------------------------=== #
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the MAX License:
+# https://modular.com/legal/max-license
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ===----------------------------------------------------------------------=== #
+
+"""Regenerate `_SWEEP_PROMPT_IDS` for the accuracy sweep.
+
+The sweep exists because the canned single prompt cannot gate a quantization
+change: 9 positions with zero divergence bounds the per-position flip rate at
+only 28% (95%, rule of three), which excludes essentially nothing. 20 prompts
+x ~40 tokens bounds it at ~0.4%.
+
+The prompts have to be OPEN-ENDED. `_greedy_generate` breaks on a stop id, so
+raising `GEMMA4_A4B_GENERATE_N` on a prompt whose answer is a few words buys
+no extra positions at all -- the canned "capital of France" prompt stops at
+token 9 no matter what N says. Each prompt here asks for an explanation or a
+list, so greedy decoding produces a paragraph.
+
+Chat scaffolding is taken from the canned prompt rather than from the Jinja
+template: the canned 20 ids split cleanly into a 4-id prefix, the tokenized
+question, and a 9-id suffix, and this script ASSERTS that
+`prefix + encode(text) + suffix` reproduces the canned ids exactly before
+emitting anything. That keeps the only dependency at `tokenizers` (no
+`transformers`/Jinja) while still being checked against known-good output.
+
+    python3 make_sweep_prompts.py --tokenizer <ckpt>/tokenizer.json
+
+Paste the output over `_SWEEP_PROMPT_IDS` in
+`max/tests/qaic/test_gemma4_moe_mxfp6_full_model_generate.py`. The ids are
+committed rather than tokenized at test time so the control and treatment
+arms are provably running the same prompts, and so the gate does not depend
+on a tokenizer file outside the repo.
+"""
+
+from __future__ import annotations
+
+import argparse
+
+from tokenizers import Tokenizer
+
+# The canned chat-templated "What is the capital of France?" prompt, copied
+# from the test. Splits as prefix / question / suffix at 4 and 11.
+_CANNED = [
+    2, 105, 2364, 107, 3689, 563, 506, 5279, 529, 7001,
+    236881, 106, 107, 105, 4368, 107, 100, 45518, 107, 101,
+]  # fmt: skip
+_CANNED_TEXT = "What is the capital of France?"
+_PREFIX, _SUFFIX = _CANNED[:4], _CANNED[11:]
+
+_PROMPTS = [
+    "Explain why the sky appears blue during the day.",
+    "Describe how a bicycle transfers pedal motion to the rear wheel.",
+    "List four practical uses for a paperclip and explain each one.",
+    "Explain the difference between weather and climate.",
+    "Describe the steps involved in making bread from flour and water.",
+    "Explain how a refrigerator keeps food cold.",
+    "Why do leaves change colour in autumn? Explain the process.",
+    "Describe three ways to reduce household water use and why each helps.",
+    "Explain what causes ocean tides.",
+    "Describe how vaccines train the immune system.",
+    "Explain why metal feels colder than wood at the same temperature.",
+    "Describe the water cycle from evaporation to rainfall.",
+    "Explain how noise-cancelling headphones work.",
+    "Why does bread rise when yeast is added? Explain in detail.",
+    "Describe how a suspension bridge carries its own weight.",
+    "Explain the role of chlorophyll in photosynthesis.",
+    "Describe what happens inside a battery as it discharges.",
+    "Explain why aeroplanes are able to generate lift.",
+    "Describe how sound travels from a guitar string to your ear.",
+    "Explain the difference between mass and weight, with examples.",
+]
+
+
+def _wrap(ids: list[int], indent: str = "    ") -> str:
+    """Emits `[...]` wrapped to the repo's 80-column limit."""
+    lines: list[str] = []
+    cur = indent + "["
+    for tok in ids:
+        piece = f"{tok}, "
+        if len(cur) + len(piece) > 78:
+            lines.append(cur.rstrip())
+            cur = indent + " " + piece
+        else:
+            cur += piece
+    lines.append(cur.rstrip().rstrip(",") + "],")
+    return "\n".join(lines)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--tokenizer", required=True, help="path to tokenizer.json")
+    args = ap.parse_args()
+    tok = Tokenizer.from_file(args.tokenizer)
+
+    question = tok.encode(_CANNED_TEXT, add_special_tokens=False).ids
+    if _PREFIX + question + _SUFFIX != _CANNED:
+        raise SystemExit(
+            "scaffolding check FAILED: prefix + encode(canned) + suffix does "
+            f"not reproduce the canned ids.\n  got:      {question}\n"
+            f"  expected: {_CANNED[4:11]}\n"
+            "Refusing to emit prompts built on a wrong template."
+        )
+    print(
+        f"# Generated by max/tests/data/gemma4/make_sweep_prompts.py.\n"
+        f"# {len(_PROMPTS)} open-ended prompts, chat-scaffolded exactly like\n"
+        f"# `_CANNED_PROMPT_IDS` (that split is asserted by the generator)."
+    )
+    print("_SWEEP_PROMPT_IDS: list[list[int]] = [")
+    for text in _PROMPTS:
+        print(f"    # {text}")
+        print(
+            _wrap(
+                _PREFIX
+                + tok.encode(text, add_special_tokens=False).ids
+                + _SUFFIX
+            )
+        )
+    print("]  # fmt: skip")
+
+
+if __name__ == "__main__":
+    main()

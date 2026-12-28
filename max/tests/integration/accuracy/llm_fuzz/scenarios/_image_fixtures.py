@@ -41,7 +41,7 @@ import struct
 import zlib
 from typing import Any
 
-# --- MiniMax-M3 vendor limits (max_private/minimax_m3/vision/video_validation.py) ---
+# --- MiniMax-M3 vendor limits (max_private/minimax_m3/video_validation.py) ---
 
 IMAGE_MAX_COUNT = 200
 IMAGE_MAX_TOTAL_PIXELS = 12_845_056
@@ -67,7 +67,7 @@ MAX_IMAGE_SIDE = 3584
 MAX_IMAGE_TOKENS = (MAX_IMAGE_SIDE // MERGED_PATCH) ** 2
 
 # The vision encoder batches images up to this many tokens per call before
-# splitting into chunks (max_private/minimax_m3/model.py, via
+# splitting into chunks (max_private/minimax_m3/vision_batching.py, via
 # ``_vision_encoder_token_budget``). Straddling it exercises the chunk loop.
 #
 # The budget is the LM-side ``max_batch_input_tokens``, which defaults to 8192

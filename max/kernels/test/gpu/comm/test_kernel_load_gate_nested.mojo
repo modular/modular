@@ -13,7 +13,7 @@
 """Regression test for nesting under the kernel-load gate's collective side.
 
 The thread that opens a collective waits for its fan-out with
-`TaskGroup.wait()`, which on an AsyncRT worker runs other tasks nested on the
+`StaticForkJoin.wait()`, which on an AsyncRT worker runs other tasks nested on the
 same stack. The opener must hold nothing while it waits, or a nested task that
 needs the gate would wait for a release only the buried opener can perform.
 Nothing spins on a GPU here.
@@ -28,7 +28,7 @@ collective, which must queue behind the first rather than wait on it.
 
 from std.os import abort
 from std.runtime import parallelism_level
-from std.runtime._asyncrt import TaskGroup, _async_wait_timeout
+from std.runtime._asyncrt import StaticForkJoin, _async_wait_timeout
 from std.testing import assert_true
 from std.time import monotonic, sleep
 
@@ -116,26 +116,19 @@ def _run_scenario[
     var start_ns = monotonic()
     var collective_error = Optional[Error]()
 
+    # Lane 0 opens the collective; lane 1 intrudes on it.
     @inline(.always)
-    __async def opener() {mut collective_error, var} -> None:
-        _mark(start_ns, "opener: opening collective")
-        try:
-            _open_collective[hold_window=True](
-                ctx0, ctx1, start_ns, "collective"
-            )
-        except e:
-            collective_error = e^
-        _mark(start_ns, "opener: collective closed")
-
-    # TODO(MOCO-5158): an async closure whose captures are all
-    # register-passable is invoked with a pointer to a by-value context.
-    # Capturing a String makes the context memory-only; drop it with the fix.
-    var memory_only = String()
-
-    @inline(.always)
-    __async def loader() {var} -> None:
-        _ = memory_only
-        comptime if inner_collective:
+    def task[index: Int]() {mut collective_error, var}:
+        comptime if index == 0:
+            _mark(start_ns, "opener: opening collective")
+            try:
+                _open_collective[hold_window=True](
+                    ctx0, ctx1, start_ns, "collective"
+                )
+            except e:
+                collective_error = e^
+            _mark(start_ns, "opener: collective closed")
+        elif inner_collective:
             _mark(start_ns, "loader: opening inner collective")
             try:
                 _open_collective[hold_window=False](
@@ -152,25 +145,21 @@ def _run_scenario[
                 print("loader: cold load raised: ", e)
             _mark(start_ns, "loader: cold load returned")
 
-    var tg = TaskGroup()
-    tg._create_task(opener(), desired_worker_id=opener_worker)
+    var group = StaticForkJoin[2](task)
+    group.start[0](desired_worker_id=opener_worker)
     sleep(LOADER_DELAY_SEC)
-    tg._create_task(loader(), desired_worker_id=loader_worker)
+    group.start[1](desired_worker_id=loader_worker)
 
-    # TaskGroup.wait() without the unbounded wait.
-    tg._task_complete()
-    var finished = _async_wait_timeout(Pointer(to=tg.chain), TIMEOUT_NS)
+    # `group.wait()` without the unbounded wait.
+    var finished = _async_wait_timeout(
+        Pointer(to=group._latch.chain), TIMEOUT_NS
+    )
     if not finished:
         _abort_hung(name)
-    # Keeps `tg` alive through the branch above. Mojo destroys a value after
-    # its last use, and destroying a group whose tasks are still pending
+    # Keeps `group` alive through the branch above. Mojo destroys a value
+    # after its last use, and destroying a group whose lanes are still pending
     # aborts with a runtime error that buries the hang report.
-    _ = tg.chain
-    # The coroutines read their closures' captures, but `TaskGroup` drops
-    # their origins (MOCO-771), so nothing else keeps the closures alive
-    # until the tasks finish.
-    _ = opener
-    _ = loader
+    _ = group._latch.chain
     _mark(start_ns, "scenario finished")
     if collective_error:
         raise collective_error.take()

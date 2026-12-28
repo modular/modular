@@ -23,6 +23,11 @@ load("@module_versions//:config.bzl", "PYTHON_VERSIONS_DOTTED")
 load("@platforms//host:constraints.bzl", "HOST_CONSTRAINTS")
 load("@@rules_pycross+//pycross:defs.bzl", "pycross_wheel_build", "pycross_wheel_library")
 
+# Each Linux platform and the GPU vendors it installs wheels for.
+_GPU_PLATFORMS = [
+{gpu_platforms}
+]
+
 _TESTONLY_DEPS = [
     "hypothesis",
     "lm-eval",
@@ -595,15 +600,12 @@ def targets():
     )
 
     native.alias(
-        name = "aiperf@multiple",
-        actual = ":aiperf@0.12.0",
+        name = "agentx-harness@multiple",
+        actual = ":agentx-harness@1.0.15",
         # aiperf's natively supported matrix: every dependency has a wheel
         # only on these platforms/Python versions (crick has no Linux
         # aarch64 wheel; pyzmq 26.4.0 has no 3.14 wheel).
-        target_compatible_with = select({{
-            "@@//:use_aiperf_setting": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }}) + select({{
+        target_compatible_with = ["@@//:use_aiperf_setting"] + select({{
             ":_env_python_3.11_x86_64-unknown-linux-gnu": [],
             ":_env_python_3.12_x86_64-unknown-linux-gnu": [],
             ":_env_python_3.13_x86_64-unknown-linux-gnu": [],
@@ -712,14 +714,15 @@ def targets():
                 actual = "@@rules_pycross++environments+rules_pycross_all_environments//:python_{{}}_{{}}_config".format(version, platform),
             )
 
-        for gpu in ["nvidia", "amd"]:
-            selects.config_setting_group(
-                name = "_env_python_{{}}_x86_64-unknown-linux-gnu_{{}}_gpu".format(version, gpu),
-                match_all = [
-                    "@@//:{{}}_gpu".format(gpu),
-                    "_env_python_{{}}_x86_64-unknown-linux-gnu".format(version),
-                ],
-            )
+        for platform, gpus in _GPU_PLATFORMS:
+            for gpu in gpus:
+                selects.config_setting_group(
+                    name = "_env_python_{{}}_{{}}_{{}}_gpu".format(version, platform, gpu),
+                    match_all = [
+                        "@@//:{{}}_gpu".format(gpu),
+                        "_env_python_{{}}_{{}}".format(version, platform),
+                    ],
+                )
 
     for version in [v for v in PYTHON_VERSIONS_DOTTED if v >= "3.14"]:
         for platform in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]:
@@ -730,14 +733,15 @@ def targets():
                 actual = "@@rules_pycross++environments+rules_pycross_all_environments//:python_{{}}_{{}}-freethreaded_config".format(version, platform),
             )
 
-        for gpu in ["nvidia", "amd"]:
-            selects.config_setting_group(
-                name = "_env_python_{{}}_x86_64-unknown-linux-gnu-freethreaded_{{}}_gpu".format(version, gpu),
-                match_all = [
-                    "@@//:{{}}_gpu".format(gpu),
-                    "_env_python_{{}}_x86_64-unknown-linux-gnu-freethreaded".format(version),
-                ],
-            )
+        for platform, gpus in _GPU_PLATFORMS:
+            for gpu in gpus:
+                selects.config_setting_group(
+                    name = "_env_python_{{}}_{{}}-freethreaded_{{}}_gpu".format(version, platform, gpu),
+                    match_all = [
+                        "@@//:{{}}_gpu".format(gpu),
+                        "_env_python_{{}}_{{}}-freethreaded".format(version, platform),
+                    ],
+                )
 
     # buildifier: disable=unused-variable
     _target = select(build_targets)

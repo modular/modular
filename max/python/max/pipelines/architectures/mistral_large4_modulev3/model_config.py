@@ -113,8 +113,19 @@ the verify's order and a solo request's greedy output does not depend on
 whether speculation is on.
 """
 
+# TODO(HWABS-543): Read this from the stdlib's `_has_blackwell_tcgen05`
+# instead of copying its architecture list by hand.
 SM100_ARCHS = frozenset(
-    ("sm_100", "sm_100a", "sm_101", "sm_101a", "sm_103", "sm_103a")
+    (
+        "sm_100",
+        "sm_100a",
+        "sm_101",
+        "sm_101a",
+        "sm_103",
+        "sm_103a",
+        "sm_107",
+        "sm_107a",
+    )
 )
 """The targets the SM100 matmul dispatch serves, as the stdlib's
 ``_has_blackwell_tcgen05`` names them."""

@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 
@@ -45,7 +45,7 @@ _oom_pattern = re.compile(".*OUT_OF_MEMORY.*")
 
 
 @contextmanager
-def detect_and_wrap_ooms() -> Iterator[None]:
+def detect_and_wrap_ooms() -> Generator[None]:
     """Detect  OOM errors and wrap them in a more helpful exception.
 
     This function checks if the given exception is a out-of-memory error

@@ -470,9 +470,20 @@ def M_DeviceInfoAttr : MAttr<"DeviceInfo", "device_info"> {
     (e.g. `"NVIDIA B200"`). This is used to drive per-kernel device
     registration and specialization.
 
+    It also carries compile options that apply per device:
+
+    - `tile_based_fusion` compiles the graph under the tile-based programming
+      model.
+    - `k_major_matmul_weights` lets fusion store a constant matmul weight on
+      an accelerator as `[N, K]`, transposed from the graph's `[K, N]`. It is
+      on by default. A device whose matmul kernels read the `[K, N]` layout
+      better turns it off.
+
     Example:
     ```mlir
       #M.device_info<"gpu", "cuda", "sm_100a", "NVIDIA B200">
+      #M.device_info<"gpu", "cuda", "sm_100a", "NVIDIA B200",
+                     tile_based_fusion = true, k_major_matmul_weights = false>
     ```
   }];
 
@@ -481,12 +492,13 @@ def M_DeviceInfoAttr : MAttr<"DeviceInfo", "device_info"> {
     StringRefParameter<>:$api,
     StringRefParameter<>:$arch,
     StringRefParameter<>:$model,
-    DefaultValuedParameter<"bool", "false">:$tile_based_fusion
+    DefaultValuedParameter<"bool", "false">:$tile_based_fusion,
+    DefaultValuedParameter<"bool", "true">:$k_major_matmul_weights
   );
 
   let assemblyFormat = [{
     `<` $label `,` $api `,` $arch `,` $model
-    (`,` `tile_based_fusion` `=` $tile_based_fusion^)? `>`
+    (`,` struct($tile_based_fusion, $k_major_matmul_weights)^)? `>`
   }];
 }
 

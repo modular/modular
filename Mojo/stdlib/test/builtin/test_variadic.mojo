@@ -35,14 +35,14 @@ def test_variadic_iterator() raises:
 
 def test_variadic_reverse_empty() raises:
     var _tup = ()
-    comptime ReversedVariadic = type_of(_tup).Ts.reverse()
+    comptime ReversedVariadic = type_of(_tup).Ts.Reverse()
     assert_equal(_tup.Ts.length, 0)
     assert_equal(ReversedVariadic.length, 0)
 
 
 def test_variadic_reverse_odd() raises:
     var _tup = (String("hi"), Int(42), Float32(3.14))
-    comptime ReversedVariadic = type_of(_tup).Ts.reverse()
+    comptime ReversedVariadic = type_of(_tup).Ts.Reverse()
     assert_equal(_tup.Ts.length, 3)
     assert_equal(ReversedVariadic.length, 3)
     assert_true(ReversedVariadic[0] == Float32)
@@ -52,7 +52,7 @@ def test_variadic_reverse_odd() raises:
 
 def test_variadic_reverse_even() raises:
     var _tup = (Int(1), String("a"))
-    comptime ReversedVariadic3 = type_of(_tup).Ts.reverse()
+    comptime ReversedVariadic3 = type_of(_tup).Ts.Reverse()
     assert_equal(_tup.Ts.length, 2)
     assert_equal(ReversedVariadic3.length, 2)
     assert_true(ReversedVariadic3[0] == String)
@@ -541,7 +541,7 @@ def test_typelist_getitem() raises:
 
 
 def test_typelist_reversed() raises:
-    comptime rev = TypeList.Of[Trait=AnyType, Int, String, Float64]().reverse()
+    comptime rev = TypeList.Of[Trait=AnyType, Int, String, Float64]().Reverse()
     assert_equal(rev.length, 3)
     assert_true(rev[0] == Float64)
     assert_true(rev[1] == String)

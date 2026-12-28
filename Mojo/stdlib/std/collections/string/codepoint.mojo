@@ -105,7 +105,7 @@ struct Codepoint(Comparable, ImplicitlyCopyable, Intable, Movable, Writable):
 
     @inline(.always)
     def __init__(out self, *, unsafe_unchecked_codepoint: UInt32):
-        """Construct a `Codepoint` from a code point value without checking that it
+        """Constructs a `Codepoint` from a code point value without checking that it
         falls in the valid range.
 
         Safety:
@@ -125,7 +125,7 @@ struct Codepoint(Comparable, ImplicitlyCopyable, Intable, Movable, Writable):
 
     @inline(.always)
     def __init__(out self, codepoint: UInt8):
-        """Construct a `Codepoint` from a single byte value.
+        """Constructs a `Codepoint` from a single byte value.
 
         This constructor cannot fail because non-negative 8-bit integers are
         valid Unicode scalar values.
@@ -137,7 +137,7 @@ struct Codepoint(Comparable, ImplicitlyCopyable, Intable, Movable, Writable):
 
     @inline(.nodebug)
     def __init__(out self, lit: StringLiteral):
-        """Construct a `Codepoint` from a single-codepoint `StringLiteral`.
+        """Constructs a `Codepoint` from a single-codepoint `StringLiteral`.
 
         This constructor validates at compile-time that the literal contains
         exactly one Unicode codepoint, and computes the codepoint value as a
@@ -193,7 +193,7 @@ struct Codepoint(Comparable, ImplicitlyCopyable, Intable, Movable, Writable):
             comptime assert False, "Cannot construct an empty codepoint"
 
     def __init__(out self, string: StringSpan) raises:
-        """Construct a `Codepoint` from a single-codepoint string.
+        """Constructs a `Codepoint` from a single-codepoint string.
 
         Args:
             string: The input string, which must contain exactly one codepoint.
@@ -237,7 +237,7 @@ struct Codepoint(Comparable, ImplicitlyCopyable, Intable, Movable, Writable):
 
     @staticmethod
     def from_u32(codepoint: UInt32) -> Optional[Self]:
-        """Construct a `Codepoint` from a code point value. Returns None if the
+        """Constructs a `Codepoint` from a code point value. Returns None if the
         provided `codepoint` is not in the valid range.
 
         Args:
@@ -252,66 +252,6 @@ struct Codepoint(Comparable, ImplicitlyCopyable, Intable, Movable, Writable):
             return Codepoint(unsafe_unchecked_codepoint=codepoint)
         else:
             return None
-
-    @deprecated("Use the Codepoint(string) constructor instead.")
-    @staticmethod
-    def ord(string: StringSpan[_]) raises -> Codepoint:
-        """Returns the `Codepoint` that represents the given single-character
-        string.
-
-        Given a string containing one character, return a `Codepoint`
-        representing the codepoint of that character. For example,
-        `Codepoint.ord("a")` returns the codepoint `97`. This is the inverse of
-        the `chr()` function.
-
-        This function is similar to the `ord()` free function, except that it
-        returns a `Codepoint` instead of an `Int`.
-
-        Args:
-            string: The input string, which must contain exactly one codepoint.
-
-        Returns:
-            A `Codepoint` representing the codepoint of the given character.
-
-        Raises:
-            Error: If `string` is empty or contains more than one codepoint.
-        """
-        return Codepoint(string)
-
-    @deprecated("Use the Codepoint(string) constructor instead.")
-    @staticmethod
-    def ord(string: StringLiteral[_]) -> Codepoint:
-        """Returns the `Codepoint` that represents the given single-character
-        string literal.
-
-        Given a string containing one character, return a `Codepoint`
-        representing the codepoint of that character. For example,
-        `Codepoint.ord("a")` returns the codepoint `97`. This is the inverse of
-        the `chr()` function.
-
-        This function is similar to the `ord()` free function, except that it
-        returns a `Codepoint` instead of an `Int`.
-
-        Args:
-            string: The input string, which must contain exactly one codepoint.
-
-        Returns:
-            A `Codepoint` representing the codepoint of the given character.
-
-        Constraints:
-            The literal must contain exactly one codepoint.
-            `Codepoint.ord("")` and `Codepoint.ord("ab")` fail to compile.
-        """
-        comptime literal = type_of(string)()
-        # TODO(MOCO-5221): Use a plain `comptime assert` once it is checked
-        # before the fold below. Until then the fold sits in a branch so bad
-        # input never reaches it.
-        comptime if literal.count_codepoints() == 1:
-            return comptime (Codepoint(literal))
-        else:
-            comptime assert (
-                False
-            ), "ord() expects a string literal containing exactly one character"
 
     # TODO: add optimize_ascii and branchless optimization options like unsafe_write_utf8
     @staticmethod
@@ -385,7 +325,7 @@ struct Codepoint(Comparable, ImplicitlyCopyable, Intable, Movable, Writable):
     # ===-------------------------------------------------------------------===#
 
     def __lt__(self, other: Self) -> Bool:
-        """Return True if this character is less than a different codepoint value from
+        """Returns True if this character is less than a different codepoint value from
         `other`.
 
         Args:
@@ -412,7 +352,7 @@ struct Codepoint(Comparable, ImplicitlyCopyable, Intable, Movable, Writable):
 
     def write_to(self, mut w: Some[Writer]):
         """
-        Write a string representation of this `Codepoint` to the given writer.
+        Writes a string representation of this `Codepoint` to the given writer.
 
         Args:
             w: The object to write to.
@@ -424,7 +364,7 @@ struct Codepoint(Comparable, ImplicitlyCopyable, Intable, Movable, Writable):
 
     @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the repr of this `Codepoint` to a writer.
+        """Writes the repr of this `Codepoint` to a writer.
 
         Writes the codepoint in the format `Codepoint(N)` where N is the
         Unicode scalar value.
@@ -613,7 +553,7 @@ struct Codepoint(Comparable, ImplicitlyCopyable, Intable, Movable, Writable):
     def unsafe_write_utf8[
         optimize_ascii: Bool = True, branchless: Bool = False
     ](self, ptr: MutPointer[Byte, ...]) -> Int:
-        """Shift unicode to utf8 representation.
+        """Shifts unicode to utf8 representation.
 
         Parameters:
             optimize_ascii: Optimize for languages with mostly ASCII characters.

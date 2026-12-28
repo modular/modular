@@ -19,7 +19,7 @@
 
 
 from std.sys.info import CompilationTarget
-from max.gpu.host import get_gpu_target
+from max.gpu.host import default_accelerator
 from std.collections.string.string_span import StaticString, _get_kgen_string
 from std.compile.compile import _OffloadResult
 
@@ -37,7 +37,7 @@ def _compile_info[
     func: func_type,
     /,
     emission_kind: Int = 0,
-    target: CompilationTarget = get_gpu_target(),
+    target: CompilationTarget = default_accelerator(),
     compile_options: StaticString = target.default_compile_options(),
 ]() -> Info:
     var info = __mlir_op.`kgen.compile_offload`[

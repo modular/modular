@@ -1,8 +1,8 @@
 :title: max export
 
 Compiles a model's pipeline and writes the compiled graphs to a pipeline
-artifact directory. ``max export`` takes the same model and pipeline options as
-``max serve`` and builds the pipeline the same way.
+artifact directory. The command publishes the model and pipeline options that
+shape the exported graphs.
 
 For example, export the pipeline for a Qwen3.8 model:
 
@@ -19,22 +19,42 @@ graphs for each pipeline role, such as ``decoder`` and ``sampler``, along with
 files such as ``artifact.json`` and ``metadata.json`` and the tokenizer. The
 model weights stay in the checkpoint.
 
+To start a server from the artifact, pass its path to ``max serve --model``.
+For details, see `Serve a pipeline artifact
+</cli/serve#serve-a-pipeline-artifact>`_.
+
 .. raw:: markdown
 
-    ## Export again
+    ## Artifact contents
 
-``metadata.json`` records the settings the artifact was exported with. When
-you run ``max export`` again with the same ``--output``, the command compares
-them with the new ones:
+Besides the compiled graphs, every artifact holds these files:
 
-- If the settings and the MAX version match, the command skips the build and
-  keeps the artifact.
-- If anything differs, the command stops and lists each changed setting. If
-  the change is intentional, run the command again with ``--overwrite`` to
-  rebuild the artifact and replace it.
+- ``tokenizer/tables.blob``: the fast tokenizer's tables, compiled from the
+  checkpoint's tokenizer files. The server loads them instead of compiling
+  them again. The export leaves this file out when the build has no fast
+  tokenizer, or when no tokenizer family matches the model.
+- ``tokenizer/family.json``: the descriptor of a tokenizer family that a model
+  package registers at run time rather than the fast tokenizer library
+  building it in. The server registers it before it builds the tokenizer, so
+  serving the artifact does not need the package. The export leaves this file
+  out for a built-in family. The chat templates it writes already carry the
+  family's template patches.
+- ``LICENSE``: the MAX License, which covers the files that MAX generates.
+- ``README.md``: the list of files under the MAX License and of files under
+  the checkpoint's own license, such as the chat templates.
 
-``--overwrite`` only replaces a pipeline artifact. Any other directory at the
-path stops the command.
+``metadata.json`` records the sha256 of every file. Before the server reads
+any file, it compares each file with its hash. It refuses an artifact whose
+``LICENSE`` is missing, changed or moved, and an artifact whose
+``metadata.json`` doesn't list ``LICENSE`` or ``README.md``. Don't change,
+remove or move ``LICENSE``, and keep it at the top of the artifact directory
+with the other files.
+
+``metadata.json`` also records the artifact format version. A server reads
+only the format version of its own MAX release. For an artifact in an older
+format, it stops with an error that lists what changed and tells you to export
+again with the current MAX. For an artifact in a newer format, it tells you to
+upgrade MAX.
 
 .. raw:: markdown
 

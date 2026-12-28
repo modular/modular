@@ -306,7 +306,11 @@ struct s9_MiniTuple[*element_types: Movable & Deinitable](Movable):
         EltHandler: def[idx: Int](var elt: Self.element_types[idx])
     ](deinit self, elt_handler: EltHandler, /):
         var ptr = Pointer(to=self[0])
-        elt_handler[0](__get_address_as_owned_value(ptr._get_kgen_pointer()))
+        elt_handler[0](
+            __unsafe_assume_referent_lifetime[
+                __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+            ](ptr._mlir_value)
+        )
 
 
 def s9(var t: s9_MiniTuple[String, Int]):

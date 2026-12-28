@@ -1,0 +1,61 @@
+load("@rules_mojo//mojo:toolchain.bzl", "mojo_copts_toolchain")
+load("//bazel:api.bzl", "DEFAULT_MOJO_COPTS", "DEFAULT_MOJO_PRECOMPILE_COPTS", "mojo_toolchain")
+load("//plugins/dragonfly/bazel/toolchain:gpu_toolchain_stub.bzl", "no_gpu_toolchain")
+
+package(default_visibility = ["//visibility:public"])
+
+no_gpu_toolchain(
+    name = "current_gpu_toolchain",
+)
+
+mojo_toolchain(
+    name = "dragonfly_toolchain_impl",
+    build_env = {
+        "QAIC_LIB_PATH": "/opt/qti-aic/dev/lib/x86_64/libQAic.so",
+    },
+    compiler_plugin = "//plugins/dragonfly/Mojo:mojo-compiler-plugin",
+    # The legacy plugin would pull the DeviceContext runtime back into the
+    # stdlib's toolchain under --config=hal-device-context.
+    driver_plugins = select({
+        "//plugins/dragonfly:hal_device_context_dragonfly": {
+            "//plugins/dragonfly/Target:DragonflyPlugin.so": "qaic",
+            "//Target:CPUPlugin.so": "CPU",
+        },
+        "//conditions:default": {"//plugins/dragonfly:dragonfly_plugin": ""},
+    }),
+    lld = "@llvm-project//lld",
+    mojo = "//Mojo/tools/mojo",
+)
+
+mojo_copts_toolchain(
+    name = "dragonfly_copts_toolchain_impl",
+    copts = DEFAULT_MOJO_COPTS + select({
+        "//plugins/dragonfly:qaic_arch_aic080": ["--target-accelerator=qaic:aic080"],
+        "//plugins/dragonfly:qaic_arch_aic200": ["--target-accelerator=qaic:aic200"],
+        "//conditions:default": ["--target-accelerator=qaic:aic100"],
+    }),
+    precompile_copts = DEFAULT_MOJO_PRECOMPILE_COPTS,
+)
+
+toolchain(
+    name = "dragonfly_toolchain",
+    # We rely on vendor libs that are only available for Linux x86_64
+    exec_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+    target_compatible_with = ["//plugins/dragonfly:has_dragonfly"],
+    toolchain = ":dragonfly_toolchain_impl",
+    toolchain_type = "@rules_mojo//:toolchain_type",
+)
+
+toolchain(
+    name = "dragonfly_copts_toolchain",
+    exec_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+    target_compatible_with = ["//plugins/dragonfly:has_dragonfly"],
+    toolchain = ":dragonfly_copts_toolchain_impl",
+    toolchain_type = "@rules_mojo//:copts_toolchain_type",
+)

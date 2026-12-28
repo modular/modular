@@ -37,7 +37,7 @@ from comm.reducescatter import reducescatter, ReduceScatterConfig
 from comm.reducescatter_quant import reducescatter_quant, rs_quant_scratch_bytes
 from layout import TileTensor, row_major
 from comm import Signal
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 from internal_utils import (
     CacheBustingBuffer,
     arg_parse,
@@ -97,7 +97,7 @@ def bench_reducescatter_2d[
     comptime assert quant_bits == 0 or (
         axis == 0 and not use_multimem
     ), "the quantized reduce-scatter scatters rows of per-GPU inputs"
-    comptime simd_size = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_size = simd_width_of[dtype, target=default_accelerator()]()
 
     var multimem_tag = "-multimem" if use_multimem else ""
     var cache_tag = "-cachebust" if cache_busting else ""
@@ -204,25 +204,29 @@ def bench_reducescatter_2d[
     comptime InputTileType = TileTensor[
         dtype, type_of(row_major(M, D)), ImmAnyOrigin
     ]
-    var in_bufs = Array[InputTileType, num_buffers](uninitialized=True)
-    var out_bufs = Array[OutputTileType, ngpus](uninitialized=True)
-
-    comptime for i in range(ngpus):
-        in_bufs[i if not use_multimem else 0] = InputTileType(
-            cb_inputs[i].device_buffer(), row_major(M, D)
+    var in_bufs = Array[InputTileType, num_buffers](
+        fill_with_unrolled=lambda [i](): InputTileType(
+            cb_inputs[i].unsafe_ptr().as_unsafe_any_origin(), row_major(M, D)
         )
+    )
+
+    def make_out_buf[i: Int]() {ref out_bufs_list, imm} -> OutputTileType:
         if axis == 0:
             var my_rows = rs_config.rank_units(i)
-            out_bufs[i] = OutputTileType(
-                out_bufs_list[i],
-                row_major(my_rows, D),
+            return OutputTileType(
+                ptr=out_bufs_list[i].unsafe_ptr().as_unsafe_any_origin(),
+                layout=row_major(my_rows, D),
             )
         else:
             var my_cols = rs_config.rank_units(i) * simd_size
-            out_bufs[i] = OutputTileType(
-                out_bufs_list[i],
-                row_major(M, my_cols),
+            return OutputTileType(
+                ptr=out_bufs_list[i].unsafe_ptr().as_unsafe_any_origin(),
+                layout=row_major(M, my_cols),
             )
+
+    var out_bufs = Array[OutputTileType, ngpus](fill_with_unrolled=make_out_buf)
+
+    comptime for i in range(ngpus):
         list_of_ctx[i].synchronize()
 
     @inline(.always)
@@ -449,16 +453,20 @@ def bench_reducescatter[
     comptime InputTileType = TileTensor[
         dtype, type_of(row_major(output_lengths[0])), ImmAnyOrigin
     ]
-    var in_bufs = Array[InputTileType, num_buffers](uninitialized=True)
-    var out_bufs = Array[OutputTileType, ngpus](uninitialized=True)
+    var in_bufs = Array[InputTileType, num_buffers](
+        fill_with=lambda i: InputTileType(
+            cb_inputs[i].unsafe_ptr().as_unsafe_any_origin(),
+            row_major(input_length),
+        )
+    )
+    var out_bufs = Array[OutputTileType, ngpus](
+        fill_with=lambda i {ref}: OutputTileType(
+            ptr=out_bufs_list[i].unsafe_ptr().as_unsafe_any_origin(),
+            layout=row_major(output_lengths[i]),
+        )
+    )
 
     for i in range(ngpus):
-        in_bufs[i if not use_multimem else 0] = InputTileType(
-            cb_inputs[i].device_buffer(), row_major(input_length)
-        )
-        out_bufs[i] = OutputTileType(
-            out_bufs_list[i], row_major(output_lengths[i])
-        )
         list_of_ctx[i].synchronize()
 
     @inline(.always)
@@ -567,7 +575,9 @@ def main() raises:
         var num_bytes = arg_parse("num_bytes", 16 * 1024)
         comptime rank = get_defined_int["rank", 1]()
         comptime ragged = get_defined_bool["ragged", False]()
-        comptime simd_size = simd_width_of[dtype, target=get_gpu_target()]()
+        comptime simd_size = simd_width_of[
+            dtype, target=default_accelerator()
+        ]()
 
         comptime if ragged:
             num_bytes += (num_gpus // 2) * simd_size * size_of[dtype]()

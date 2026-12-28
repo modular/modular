@@ -77,7 +77,7 @@ def _elementwise_grid(num_elems: Int) -> Int:
 
 def _fill_kernel[
     dtype: DType
-](buf: MutPointer[Scalar[dtype], MutUntrackedOrigin], num_elems: Int64,):
+](buf: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin], num_elems: Int64,):
     """Fills `buf` with `_fill_value`, cast from its fp32 value."""
     var i = Int64(global_idx.x)
     var stride = Int64(grid_dim.x) * Int64(block_dim.x)
@@ -91,10 +91,10 @@ def _fill_kernel[
 def _compare_pool_kernel[
     state_dtype: DType
 ](
-    pool_ref: ImmPointer[Scalar[state_dtype], ImmUntrackedOrigin],
-    pool_new: ImmPointer[Scalar[state_dtype], ImmUntrackedOrigin],
+    pool_ref: ImmPointer[Scalar[state_dtype], ImmUnsafeUntrackedOrigin],
+    pool_new: ImmPointer[Scalar[state_dtype], ImmUnsafeUntrackedOrigin],
     state_elems: Int64,
-    stats: MutPointer[Int64, MutUntrackedOrigin],
+    stats: MutPointer[Int64, MutUnsafeUntrackedOrigin],
 ):
     """Bit-compares the two folded pools into `stats`.
 

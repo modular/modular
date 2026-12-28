@@ -196,3 +196,51 @@ mo.graph @allgather_peer_rank_out_of_range(
      -> (!mo.tensor<[3], f32, gpu:0>, !mo.tensor<[3], f32, gpu:0>, !mo.chain)
   mo.output %o0, %o1, %och : !mo.tensor<[3], f32, gpu:0>, !mo.tensor<[3], f32, gpu:0>, !mo.chain
 }
+
+// -----
+
+// The fused allreduce-norm composite checks its rank like the bundled
+// collectives do.
+mo.graph @fused_norm_peer_rank_out_of_range(
+    %a: !mo.tensor<[4, 8], bf16, gpu:0>, %b: !mo.tensor<[4, 8], bf16, gpu:1>,
+    %sig0: !mo.buffer<[1], ui8, gpu:0>, %sig1: !mo.buffer<[1], ui8, gpu:1>,
+    %res: !mo.tensor<[4, 8], bf16, gpu:0>, %gamma: !mo.tensor<[8], bf16, gpu:0>,
+    %ub: !mo.tensor<[], f32>
+) -> (!mo.tensor<[4, 8], f8e4m3fn, gpu:0>, !mo.chain)
+    attributes {isDeviceGraph} {
+  %ch = mo.chain.create()
+  // expected-error @below {{peer_rank 2 out of range for 2 devices}}
+  %q, %s, %r, %och = mo.composite.bundled.allreduce_add_rms_norm_quant_fp8(
+      %a, %b, %sig0, %sig1, %res, %gamma, %ub, %ch)
+    {epsilon = #M.dense_array<1.0e-06> : tensor<f32>, weight_offset = #M.dense_array<0.0> : tensor<f32>, multiply_before_cast = true, peer_rank = 2}
+    : (!mo.tensor<[4, 8], bf16, gpu:0>, !mo.tensor<[4, 8], bf16, gpu:1>,
+       !mo.buffer<[1], ui8, gpu:0>, !mo.buffer<[1], ui8, gpu:1>,
+       !mo.tensor<[4, 8], bf16, gpu:0>, !mo.tensor<[8], bf16, gpu:0>,
+       !mo.tensor<[], f32>, !mo.chain)
+    -> (!mo.tensor<[4, 8], f8e4m3fn, gpu:0>, !mo.tensor<[1, 4], f32, gpu:0>,
+        !mo.tensor<[4, 8], bf16, gpu:0>, !mo.chain)
+  mo.output %q, %och : !mo.tensor<[4, 8], f8e4m3fn, gpu:0>, !mo.chain
+}
+
+// -----
+
+mo.graph @fused_norm_peer_rank_wrong_device(
+    %a: !mo.tensor<[4, 8], bf16, gpu:0>, %b: !mo.tensor<[4, 8], bf16, gpu:1>,
+    %sig0: !mo.buffer<[1], ui8, gpu:0>, %sig1: !mo.buffer<[1], ui8, gpu:1>,
+    %res: !mo.tensor<[4, 8], bf16, gpu:0>, %gamma: !mo.tensor<[8], bf16, gpu:0>,
+    %ub: !mo.tensor<[], f32>
+) -> (!mo.tensor<[4, 8], f8e4m3fn, gpu:0>, !mo.chain)
+    attributes {isDeviceGraph} {
+  %ch = mo.chain.create()
+  // expected-error @below {{peer_rank 1 names the signal buffer on #M.device_ref<"gpu", 1>, but the op runs on #M.device_ref<"gpu", 0>}}
+  %q, %s, %r, %och = mo.composite.bundled.allreduce_add_rms_norm_quant_fp8(
+      %a, %b, %sig0, %sig1, %res, %gamma, %ub, %ch)
+    {epsilon = #M.dense_array<1.0e-06> : tensor<f32>, weight_offset = #M.dense_array<0.0> : tensor<f32>, multiply_before_cast = true, peer_rank = 1}
+    : (!mo.tensor<[4, 8], bf16, gpu:0>, !mo.tensor<[4, 8], bf16, gpu:1>,
+       !mo.buffer<[1], ui8, gpu:0>, !mo.buffer<[1], ui8, gpu:1>,
+       !mo.tensor<[4, 8], bf16, gpu:0>, !mo.tensor<[8], bf16, gpu:0>,
+       !mo.tensor<[], f32>, !mo.chain)
+    -> (!mo.tensor<[4, 8], f8e4m3fn, gpu:0>, !mo.tensor<[1, 4], f32, gpu:0>,
+        !mo.tensor<[4, 8], bf16, gpu:0>, !mo.chain)
+  mo.output %q, %och : !mo.tensor<[4, 8], f8e4m3fn, gpu:0>, !mo.chain
+}

@@ -34,6 +34,7 @@ from max.nn.legacy.comm.allreduce import Allreduce
 from max.nn.legacy.graph_groups import HiddenStates
 from max.nn.legacy.layer import LayerList, Module, Shardable
 from max.nn.legacy.linear import MLP, ColumnParallelLinear, Linear
+from max.nn.legacy.outputs import ReturnHiddenStates
 from max.nn.legacy.rotary_embedding import (
     Llama3RotaryEmbedding,
     RotaryEmbedding,
@@ -44,7 +45,6 @@ from max.nn.legacy.transformer.distributed_transformer import (
     forward_sharded_layers,
 )
 from max.nn.legacy.transformer.transformer import extract_hs
-from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.architectures.gemma4.layers.rms_norm import Gemma4RMSNorm
 from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
     ProportionalRotaryEmbedding,
@@ -107,7 +107,7 @@ class Gemma4AssistantAttention(Module, Shardable):
             device=devices[0],
         )
 
-        self.q_norm = Gemma4RMSNorm(head_dim, DType.bfloat16, qk_norm_eps)
+        self.q_norm = Gemma4RMSNorm(head_dim, dtype, qk_norm_eps)
 
         self.o_proj = Linear(
             in_dim=self.q_weight_dim,
@@ -181,7 +181,8 @@ class Gemma4AssistantAttention(Module, Shardable):
             q_max_seq_len=q_max_seq_len,
             scale=self.scale,
             local_window_size=self.local_window_size if self.is_sliding else -1,
-            output_dtype=DType.bfloat16,
+            # The queries take the KV cache dtype, which may be fp8.
+            output_dtype=x.dtype,
         )
 
         # The width is spelled out because a skippable draft step sizes the

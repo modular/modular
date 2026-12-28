@@ -1,0 +1,67 @@
+##===----------------------------------------------------------------------===##
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the MAX License:
+# https://modular.com/legal/max-license
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+##===----------------------------------------------------------------------===##
+
+# Matmul shapes for gemma4-31b, in the QAIC/Dragonfly kbench schema (mirrors
+# bench_matmul_qwen3.yaml). Decode size is M=8 (the smallest M); M>8 are the
+# prefill batch sizes.
+#
+# `$`-prefixed keys become runtime args (--M=…); bare keys become Mojo
+# compile-time defines (-DN=…). The benchmark reads N, K, num_cores,
+# b_transposed via `get_defined_*`; M and verify via `arg_parse`.
+
+name: bench_qaic_matmul_gemma4
+file: $DRAGONFLY_BENCHMARKS_ROOT/qaic/linalg/bench_matmul.mojo
+
+params:
+
+  # Text sliding attn, o_proj
+  - $M: [8, 12, 16, 24, 32, 48, 128, 512, 2048, 8192]
+    N: 5376
+    K: 8192
+    b_transposed: False
+
+  # Text full attn, o_proj
+  - $M: [8, 12, 16, 24, 32, 48, 128, 512, 2048, 8192]
+    N: 5376
+    K: 16384
+    b_transposed: False
+
+  # Text MLP, down_proj
+  - $M: [8, 12, 16, 24, 32, 48, 128, 512, 2048, 8192]
+    N: 5376
+    K: 21504
+    b_transposed: False
+
+  # Text full attn q_proj / fused sliding attn q+k+v
+  - $M: [8, 12, 16, 24, 32, 48, 128, 512, 2048, 8192]
+    N: 16384
+    K: 5376
+    b_transposed: False
+
+  # Text full attn, fused q_proj + k_proj
+  - $M: [8, 12, 16, 24, 32, 48, 128, 512, 2048, 8192]
+    N: 18432
+    K: 5376
+    b_transposed: False
+
+  # Text MLP, fused gate_proj + up_proj
+  - $M: [8, 12, 16, 24, 32, 48, 128, 512, 2048, 8192]
+    N: 43008
+    K: 5376
+    b_transposed: False
+
+  # Embedding (decode-size M only)
+  - $M: [8, 12, 16, 24, 32, 48]
+    N: 262144
+    K: 5376
+    b_transposed: False

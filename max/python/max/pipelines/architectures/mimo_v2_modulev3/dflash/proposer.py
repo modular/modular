@@ -18,8 +18,12 @@ its proposer reads a live target's module. Both run on ``Tensor`` values.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from max import functional as F
 from max.graph import TensorValue, ops
+from max.nn._graph_ops.sampling import mask_padded_tail
+from max.nn.common_layers.lm_head import replica_logits
 from max.nn.common_layers.mesh_axis import DP
 from max.nn.kv_cache import KVCacheInputsPerDevice
 from max.pipelines.speculative._tensor_compat import as_graph_values
@@ -27,11 +31,15 @@ from max.pipelines.speculative.block_driver import (
     Accepted,
     BlockBatch,
     DraftSampler,
+    SampledDraftSampler,
     block_kv_with_dispatch,
     local_row_offsets,
+    replica_samplers,
 )
+from max.pipelines.speculative.draft_scores import draft_head_outputs
 from max.pipelines.speculative.driver import TensorAdapter
-from max.pipelines.speculative.unified_graph_ops import mask_padded_tail
+from max.pipelines.speculative.spec_input_types import draft_probs_rows_name
+from max.pipelines.speculative.unified_graph_ops import join_replica_rows
 from max.tensor import Tensor
 from max.tensor.realization_context import ensure_context
 from max.tensor.sharding import (
@@ -65,6 +73,9 @@ class DFlashMiMoV2Proposer(TensorAdapter):
 
     samples_from_anchor = False
     supports_zero_draft_rows = False
+    confidence_outputs = False
+    """Set by the factory under a per-row verify, so head() returns the
+    drafts beside their head-free scores."""
     # The drafter's own lengths place its context, as they do in an engine
     # that sizes each group's claim separately.
     ctx_at_draft_cache_length = True
@@ -146,8 +157,13 @@ class DFlashMiMoV2Proposer(TensorAdapter):
         block_hs: list[Tensor],
         accepted: Accepted,
         sampler: DraftSampler,
-    ) -> Tensor:
-        """Samples each block's drafts from the drafter's hidden states."""
+    ) -> Tensor | tuple[Tensor, Tensor]:
+        """Samples each block's drafts from the drafter's hidden states.
+
+        With scores declared, the drafts come back beside one head-free
+        score per drafted slot, the top-token log-odds of the same masked
+        logits the drafts were sampled from.
+        """
         del accepted
         block, drafts = self.block_size, self.num_speculative_tokens
         hidden_size = self.drafter.config.hidden_size
@@ -166,14 +182,8 @@ class DFlashMiMoV2Proposer(TensorAdapter):
                 for h in block_hs
             ]
         if batch.data_parallel_degree > 1:
-            # Each replica's drafted rows gather onto the whole batch, as
-            # the verify logits do, so the head scores every row once.
-            whole = F.allgather(
-                Tensor.from_shard_values(shards, self._batch_mapping())
-            )
-        else:
-            whole = self._replicated(shards)
-        logits = self.target.draft_logits(whole)
+            return self._replica_head(batch, shards, sampler)
+        logits = self.target.draft_logits(self._replicated(shards))
         vocab = int(logits.shape[-1])
         # A padding id could never be accepted, so it would waste a slot.
         base = mask_padded_tail(
@@ -181,12 +191,84 @@ class DFlashMiMoV2Proposer(TensorAdapter):
             vocab,
             self.sampleable_vocab_size,
         )
-        tokens = sampler.sample_all(
-            base.reshape([-1, drafts, vocab]).rebind(
-                ["batch_size", drafts, vocab]
-            )
+        # The [batch, drafts, vocab] view the sampler reads is the same
+        # tensor the scores read, so both see the masked tail.
+        view = base.reshape([-1, drafts, vocab]).rebind(
+            ["batch_size", drafts, vocab]
         )
-        return Tensor.from_graph_value(tokens)
+        tokens = sampler.sample_all(view)
+        return draft_head_outputs(
+            Tensor.from_graph_value(tokens), view, self.confidence_outputs
+        )
+
+    def _replica_head(
+        self, batch: _Batch, shards: list[Tensor], sampler: DraftSampler
+    ) -> Tensor | tuple[Tensor, Tensor]:
+        """Samples each replica's drafted rows on its own device.
+
+        The head split over every device hands each replica only its own
+        rows' logits, so each replica draws its own drafts. The drafts, and
+        their scores when declared, gather on device 0; a sampled draft's
+        distributions stay where they were drawn.
+        """
+        drafts = self.num_speculative_tokens
+        rows = [
+            draft_probs_rows_name(replica)
+            for replica in range(batch.data_parallel_degree)
+        ]
+        # A padding id could never be accepted, so it would waste a slot.
+        logits = replica_logits(
+            Tensor.from_shard_values(shards, self._batch_mapping()),
+            self.target.lm_head.weight,
+            self.sampleable_vocab_size,
+        )
+        _, samplers = replica_samplers(
+            sampler, [], batch, "dflash_head_split", rows
+        )
+
+        def joined(values: Sequence[Tensor]) -> Tensor:
+            # Every replica's rows on device 0, in replica order.
+            return Tensor.from_graph_value(
+                join_replica_rows(
+                    as_graph_values(list(values)),
+                    batch.devices,
+                    as_graph_values(batch.signal_buffers),
+                )
+            )
+
+        vocab = int(logits[0].shape[-1])
+        tokens: list[Tensor] = []
+        scores: list[Tensor] = []
+        for replica, (local_logits, local) in enumerate(
+            zip(logits, samplers, strict=True)
+        ):
+            view = (
+                TensorValue(local_logits)
+                .reshape([-1, drafts, vocab])
+                .rebind([rows[replica], drafts, vocab])
+            )
+            drawn = draft_head_outputs(
+                Tensor.from_graph_value(local.sample_all(view)),
+                view,
+                self.confidence_outputs,
+            )
+            if isinstance(drawn, tuple):
+                tokens.append(drawn[0])
+                scores.append(drawn[1])
+            else:
+                tokens.append(drawn)
+        if isinstance(sampler, SampledDraftSampler):
+            sampler.adopt_replica_distributions(
+                [
+                    local.distributions()
+                    for local in samplers
+                    if isinstance(local, SampledDraftSampler)
+                ]
+            )
+        drafted = F.rebind(joined(tokens), ["batch_size", drafts])
+        if not scores:
+            return drafted
+        return drafted, F.rebind(joined(scores), ["batch_size", drafts])
 
     def _batch_mapping(self) -> DeviceMapping:
         """The placement of a batch-sharded tensor on the drafter's mesh."""

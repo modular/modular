@@ -248,7 +248,7 @@ def _validate_utf8_comptime(span: ImmSpan[Byte, _]) raises UTF8Error:
 
 @inline(.nodebug)
 def _is_valid_utf8(span: ImmSpan[Byte, _]) -> Bool:
-    """Verify that the bytes are valid UTF-8.
+    """Verifies that the bytes are valid UTF-8.
 
     Args:
         span: The Span of bytes.
@@ -281,7 +281,7 @@ def _is_valid_utf8(span: ImmSpan[Byte, _]) -> Bool:
 
 @inline(.nodebug)
 def _validate_utf8(span: ImmSpan[Byte, _]) raises UTF8Error:
-    """Verify that the bytes are valid UTF-8.
+    """Verifies that the bytes are valid UTF-8.
 
     Args:
         span: The Span of bytes.
@@ -310,7 +310,7 @@ def _is_utf8_continuation_byte[
 
 @inline(.always)
 def _is_utf8_start_byte(w: Byte) -> Bool:
-    """Determine if `w` is either an ASCII character or the start
+    """Determines if `w` is either an ASCII character or the start
     of a UTF-8 multibyte character. This does _not_ validate `w` in
     any other way, for example `_is_utf8_start_byte(0b1111_1000)`
     will return True.
@@ -325,7 +325,7 @@ def _count_utf8_continuation_bytes(span: Span[Byte, _]) -> Int:
 
 @inline(.always)
 def _utf8_first_byte_sequence_length(b: Byte) -> Int:
-    """Get the length of the sequence starting with given byte. Do note that
+    """Gets the length of the sequence starting with given byte. Do note that
     this does not work correctly if given a continuation byte."""
 
     assert b <= biggest_utf8_first_byte, "first byte is out of range for utf-8"
@@ -413,12 +413,15 @@ struct UTF8Chunk[origin: ImmOrigin](ImplicitlyCopyable):
 
 # This is an implementation of Rust's `UTF8Chunk` iterator.
 # https://doc.rust-lang.org/src/core/str/lossy.rs.html#194
-struct UTF8Chunks[origin: ImmOrigin](ImplicitlyCopyable, Iterable, Iterator):
+struct UTF8Chunks[origin: ImmOrigin](
+    ImplicitlyCopyable, Iterable, IterableOwned, Iterator
+):
     """An iterator over valid and invalid UTF-8 chunks."""
 
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
+    comptime IteratorOwnedType: Iterator = Self
 
     comptime Element = UTF8Chunk[Self.origin]
 
@@ -429,6 +432,9 @@ struct UTF8Chunks[origin: ImmOrigin](ImplicitlyCopyable, Iterable, Iterator):
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         return self
+
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        return self^
 
     def __next__(mut self) raises StopIteration -> UTF8Chunk[Self.origin]:
         if len(self._bytes) == 0:

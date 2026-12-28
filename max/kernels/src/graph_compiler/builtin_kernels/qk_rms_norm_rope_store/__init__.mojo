@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Muse Spark's attention prologue and epilogue norms as graph ops.
+"""Muse Spark's attention prologue norm as graph ops.
 
 `kv_cache.qk_rms_norm_rope_split_store.ragged.paged`: of the `[q | k | v | ...]`
 projection, a weightless per-head qk-norm, a Q pre-scale, RoPE and the KV
@@ -20,11 +20,8 @@ store in one launch:
     k = rope(rms_norm(k))               -> key cache
     v                                   -> value cache
 
-`norm.head_rms_norm_sigmoid_gate`: `rms_norm(x) * sigmoid(gate)` per head,
-with the gate the projection's last columns.
-
-Both run `nn.head_rms_norm_rope` (the prologue below SM-count tokens runs a
-`rowwise` kernel) and match the unfused ops bit for bit.
+It runs `nn.head_rms_norm_rope` (below SM-count tokens, a `rowwise` kernel)
+and matches the unfused ops bit for bit.
 """
 
 from std.math import rsqrt
@@ -52,39 +49,12 @@ from nn._ragged_utils import get_batch_and_token_idx_from_row_offsets
 from nn.fused_qk_rope import rope_value
 from nn.head_rms_norm_rope import (
     HEAD_DIM,
-    GateArgs,
-    In,
-    Out,
     QkArgs,
-    head_norm_gate,
     qk_norm_rope_store,
 )
 from nn.kv_cache import generic_get_paged_cache
 
 from builtin_kernels.monoids import ReduceSum
-
-
-@always_inline
-def _in[T: DType, U: DType](t: Some[Input & Tensor]) -> In[U]:
-    comptime assert conforms_to(type_of(t), TileTensorable)
-    return (
-        t.to_tile_tensor[T]()
-        .unsafe_ptr()
-        .unsafe_mut_cast[False]()
-        .unsafe_origin_cast[ImmUntrackedOrigin]()
-        .unsafe_bitcast[Scalar[U]]()
-    )
-
-
-@always_inline
-def _out[T: DType](t: Some[Output & Tensor]) -> Out[DType.bfloat16]:
-    comptime assert conforms_to(type_of(t), TileTensorable)
-    return (
-        t.to_tile_tensor[T]()
-        .unsafe_ptr()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
-        .unsafe_bitcast[BFloat16]()
-    )
 
 
 @extensibility.register("kv_cache.qk_rms_norm_rope_split_store.ragged.paged")
@@ -222,18 +192,16 @@ struct QKRMSNormRopeSplitStore:
             return
         qk_norm_rope_store[n_q_heads, n_kv, type_of(k_cache).page_size](
             QkArgs[cache_dtype, freq_dtype](
-                _in[dtype, DType.bfloat16](qkv),
-                _out[dtype](output),
-                _in[freq_dtype, freq_dtype](freqs_cis),
-                _in[DType.uint32, DType.uint32](input_row_offsets),
-                _in[DType.uint32, DType.uint32](cache_lengths),
-                _in[DType.uint32, DType.uint32](kv_lookup_table),
-                k_cache.blocks.unsafe_ptr().unsafe_origin_cast[
-                    MutUntrackedOrigin
-                ](),
-                v_cache.blocks.unsafe_ptr().unsafe_origin_cast[
-                    MutUntrackedOrigin
-                ](),
+                qkv_tt.unsafe_ptr().unsafe_bitcast[BFloat16](),
+                output.to_tile_tensor[dtype]()
+                .unsafe_ptr()
+                .unsafe_bitcast[BFloat16](),
+                freqs_cis.to_tile_tensor[freq_dtype]().unsafe_ptr(),
+                input_row_offsets.to_tile_tensor[.uint32]().unsafe_ptr(),
+                cache_lengths.to_tile_tensor[.uint32]().unsafe_ptr(),
+                kv_lookup_table.to_tile_tensor[.uint32]().unsafe_ptr(),
+                k_cache.blocks.unsafe_ptr(),
+                v_cache.blocks.unsafe_ptr(),
                 Int64(Int(qkv_tt.layout.stride_coord()[0])),
                 Int64(tokens),
                 Int64(input_row_offsets.shape()[0].value() - 1),
@@ -241,66 +209,6 @@ struct QKRMSNormRopeSplitStore:
                 Int64(k_cache._stride()),
                 epsilon,
                 q_scale.cast[dtype]().cast[DType.float32](),
-            ),
-            ctx,
-        )
-
-
-@extensibility.register("norm.head_rms_norm_sigmoid_gate")
-struct HeadRMSNormSigmoidGate:
-    """Registers the `norm.head_rms_norm_sigmoid_gate` graph op."""
-
-    @staticmethod
-    def execute[
-        n_heads: Int,
-    ](
-        output: Some[Output & Tensor],
-        x: Some[Input & Tensor],
-        qkvg: Some[Input & Tensor],
-        epsilon: Float32,
-        ctx: DeviceContext,
-    ) raises:
-        """Writes `rms_norm(x) * sigmoid(gate)` per 64-channel head, with the
-        gate the last `n_heads * 64` columns of `qkvg`.
-
-        Parameters:
-            n_heads: Heads in `x` (this device's).
-
-        Args:
-            output: `[tokens, n_heads * 64]`.
-            x: The attention output `[tokens, n_heads * 64]`.
-            qkvg: The `[q | k | v | gate]` projection.
-            epsilon: The norm's epsilon.
-            ctx: Device context.
-
-        Raises:
-            Error: If the launch fails.
-        """
-        comptime assert (
-            ctx.target.is_gpu()
-        ), "norm.head_rms_norm_sigmoid_gate is GPU only"
-        comptime width = n_heads * HEAD_DIM
-        comptime assert conforms_to(type_of(qkvg), TileTensorable)
-        comptime assert type_of(output).rank == 2
-        comptime assert type_of(x).rank == 2
-        comptime assert type_of(qkvg).rank == 2
-        comptime dtype = type_of(output).dtype
-        comptime assert type_of(x).dtype == dtype
-        comptime assert type_of(qkvg).dtype == dtype
-        comptime qkvg_width = type_of(qkvg)._shape_types[1].static_value
-        comptime assert qkvg_width >= width, "qkvg has no gate"
-        comptime assert dtype == DType.bfloat16
-        var qkvg_tt = qkvg.to_tile_tensor[dtype]()
-        head_norm_gate[n_heads](
-            GateArgs(
-                _in[dtype, DType.bfloat16](x),
-                _in[dtype, DType.bfloat16](qkvg).unsafe_offset(
-                    qkvg_width - width
-                ),
-                _out[dtype](output),
-                Int64(Int(qkvg_tt.layout.stride_coord()[0])),
-                Int64(x.shape()[0].value()),
-                epsilon,
             ),
             ctx,
         )

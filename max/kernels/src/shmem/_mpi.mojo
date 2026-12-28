@@ -76,7 +76,7 @@ def _get_mpi_function[
 # ===-----------------------------------------------------------------------===#
 
 comptime MPIComm = MutPointer[
-    OpaquePointer[MutUntrackedOrigin], MutUntrackedOrigin
+    OpaquePointer[MutUnsafeUntrackedOrigin], MutUnsafeUntrackedOrigin
 ]
 
 comptime MPI_THREAD_SINGLE = 0
@@ -124,7 +124,7 @@ def MPI_Init_thread(
         raise Error("failed to MPI_Init_thread with error code:", result)
 
 
-def MPI_Initialized(flag: MutPointer[c_int, MutUntrackedOrigin]) raises:
+def MPI_Initialized(flag: MutPointer[c_int, MutUnsafeUntrackedOrigin]) raises:
     """Check if MPI has been initialized.
 
     Raises:
@@ -132,7 +132,7 @@ def MPI_Initialized(flag: MutPointer[c_int, MutUntrackedOrigin]) raises:
     """
     var result = _get_mpi_function[
         "MPI_Initialized",
-        def(MutPointer[c_int, MutUntrackedOrigin]) thin -> c_int,
+        def(MutPointer[c_int, MutUnsafeUntrackedOrigin]) thin -> c_int,
     ]()(flag)
     if result != 0:
         raise Error("failed to check MPI_Initialized with error code:", result)
@@ -196,9 +196,9 @@ def get_mpi_comm_world() raises -> MPIComm:
         If the MPI library is not available or the symbol cannot be found.
     """
     var handle = MPI_LIBRARY.get_or_create_ptr()[].borrow()
-    var comm_world_ptr = handle.get_symbol[OpaquePointer[MutUntrackedOrigin]](
-        cstr_name="ompi_mpi_comm_world".as_c_string_span()
-    )
+    var comm_world_ptr = handle.get_symbol[
+        OpaquePointer[MutUnsafeUntrackedOrigin]
+    ](cstr_name="ompi_mpi_comm_world".as_c_string_span())
     guard case .some(comm_world) = comm_world_ptr else:
         raise Error("symbol ompi_mpi_comm_world not found in MPI library")
     return comm_world

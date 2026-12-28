@@ -44,7 +44,7 @@ from max.nn.linear import Linear
 from max.nn.norm import RMSNorm
 from max.nn.sequential import ModuleList
 from max.tensor import Tensor
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 _VISION_DTYPE = DType.bfloat16
@@ -90,7 +90,7 @@ class MistralLarge4VisionConfig:
         return self.image_size // self.patch_size
 
     @classmethod
-    def from_hf_config(cls, huggingface_config: PretrainedConfig) -> Self:
+    def from_hf_config(cls, huggingface_config: PreTrainedConfig) -> Self:
         """Reads the vision geometry off the generated ``config.json``.
 
         Args:
@@ -125,26 +125,26 @@ class MistralLarge4VisionConfig:
         )
 
 
-def _int_field(config: PretrainedConfig, name: str) -> int:
+def _int_field(config: PreTrainedConfig, name: str) -> int:
     value = getattr(config, name, None)
     if value is None:
         raise ValueError(f"{type(config).__name__} has no {name}")
     return int(value)
 
 
-def _float_field(config: PretrainedConfig, name: str) -> float:
+def _float_field(config: PreTrainedConfig, name: str) -> float:
     value = getattr(config, name, None)
     if value is None:
         raise ValueError(f"{type(config).__name__} has no {name}")
     return float(value)
 
 
-def _rope_theta(vision: PretrainedConfig) -> float:
+def _rope_theta(vision: PreTrainedConfig) -> float:
     """The tower's rope theta, from the axial ``rope_parameters`` block."""
     rope = getattr(vision, "rope_parameters", None)
     if rope is None:
         raise ValueError("vision_config has no rope_parameters")
-    if isinstance(rope, PretrainedConfig):
+    if isinstance(rope, PreTrainedConfig):
         return _float_field(rope, "rope_theta")
     return float(rope["rope_theta"])
 

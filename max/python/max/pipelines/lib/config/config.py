@@ -16,7 +16,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, get_args
 
@@ -48,7 +47,6 @@ from max.pipelines.lib.pipeline_runtime_config import (
     PipelineRuntimeConfig,
 )
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
-    legacy_spec_pair,
     spec_decode_architecture,
 )
 from max.pipelines.lora import LoRAConfig
@@ -375,7 +373,8 @@ def _check_eager(
             f"{arch.name} is a graph API architecture, so it can't run with"
             " eager=True (--eager). MAX picks the graph API version when"
             " prefer_module_v3 is off, or when the ModuleV3 version doesn't"
-            " support the checkpoint's encoding."
+            " support the checkpoint's encoding or can't pair with its"
+            " speculative draft."
         )
     conflicts = [
         name
@@ -508,32 +507,6 @@ def _resolve_overlap_and_device_graph_capture(
     return device_graph_capture, enable_overlap_scheduler
 
 
-def _resolve_spec_decode_mixed_batches(
-    runtime: PipelineRuntimeConfig, arch: Any
-) -> tuple[bool, bool]:
-    """Returns the effective (mixed-batch verify, in-flight batching) pair.
-
-    Keeping draft verification alive across a mixed prefill+decode batch
-    needs a unified speculative graph that commits per row
-    (``supports_spec_decode_mixed_batches``). An architecture that does not
-    declare it keeps the documented fallback: plain in-flight batching, with
-    mixed batches advancing draft-less.
-    """
-    requested = runtime.enable_spec_decode_mixed_batches
-    if not requested:
-        return False, runtime.enable_in_flight_batching
-    if arch is None or not arch.supports_spec_decode_mixed_batches:
-        logger.warning(
-            "enable_spec_decode_mixed_batches is set but architecture '%s' "
-            "does not support per-row mixed-batch commits; falling back to "
-            "in-flight batching without draft verification for mixed "
-            "batches.",
-            arch.name if arch is not None else "<unresolved>",
-        )
-        return False, True
-    return True, True
-
-
 def _resolve_preprocess_cache_budgets(
     runtime: PipelineRuntimeConfig, model: MAXModelConfig, arch: Any
 ) -> tuple[int, int]:
@@ -664,13 +637,8 @@ def _resolved_runtime_and_sampling(
     capped_image_bytes, capped_video_bytes = _resolve_preprocess_cache_budgets(
         runtime, model, arch
     )
-    mixed_batches, in_flight_batching = _resolve_spec_decode_mixed_batches(
-        runtime, arch
-    )
     runtime_changes = _resolved_field_changes(
         runtime,
-        enable_spec_decode_mixed_batches=mixed_batches,
-        enable_in_flight_batching=in_flight_batching,
         reasoning_parser=_resolve_default_reasoning_parser(runtime, arch),
         tool_parser=_resolve_default_tool_parser(runtime, model, arch),
         device_graph_capture=device_graph_capture,
@@ -691,6 +659,7 @@ def _resolve_prefer_module_v3(
     models: Mapping[str, MAXModelConfig],
     arch_name: str | None,
     task: PipelineTask | None,
+    speculative: SpeculativeConfig | None = None,
 ) -> bool:
     """Returns the ModuleV3 preference a checkpoint can actually be served on.
 
@@ -699,8 +668,10 @@ def _resolve_prefer_module_v3(
     *registered*. A registered variant that does not list the checkpoint's
     encoding -- a ModuleV3 architecture is often brought up on bfloat16 before
     its quantized encodings -- would otherwise fail resolution outright rather
-    than fall back. Clearing the preference here keeps every later lookup, the
-    registry's included, on the variant that can serve the checkpoint.
+    than fall back. A ModuleV3 target that cannot pair with the speculative
+    draft would otherwise resolve with no pairing. Clearing the preference here
+    keeps every later lookup, the registry's included, on the variant that can
+    serve the checkpoint.
     """
     if not prefer_module_v3 or arch_name is None or "main" not in models:
         return prefer_module_v3
@@ -719,7 +690,16 @@ def _resolve_prefer_module_v3(
         )
         return prefer_module_v3
     if encoding in v3_arch.supported_encodings:
-        return prefer_module_v3
+        pairing = _graph_api_only_pairing(speculative, models)
+        if pairing is None or encoding not in pairing.supported_encodings:
+            return prefer_module_v3
+        logger.warning(
+            "'%s' cannot pair with the draft. Falling back to the graph API"
+            " architecture '%s'.",
+            v3_arch.name,
+            pairing.name,
+        )
+        return False
     graph_arch = find_architecture(arch_name, prefer_module_v3=False, task=task)
     if graph_arch is None or encoding not in graph_arch.supported_encodings:
         # Neither variant serves the encoding. Keep the preference so the
@@ -794,6 +774,27 @@ def _select_spec_decode_architecture(
     )
 
 
+def _graph_api_only_pairing(
+    speculative: SpeculativeConfig | None,
+    models: Mapping[str, MAXModelConfig],
+) -> SupportedArchitecture | None:
+    """Returns the target's graph API pairing if its ModuleV3 variant has none.
+
+    A ModuleV3 target and its draft compile into one module, so the target
+    pairs only with a draft that has a ModuleV3 module.
+    """
+    if (
+        _select_spec_decode_architecture(
+            speculative, models, prefer_module_v3=True
+        )
+        is not None
+    ):
+        return None
+    return _select_spec_decode_architecture(
+        speculative, models, prefer_module_v3=False
+    )
+
+
 def _is_nemotron_h_dspark_pair(models: Mapping[str, MAXModelConfig]) -> bool:
     """Whether the target is Nemotron-H and the draft its DSpark drafter.
 
@@ -865,35 +866,9 @@ def _apply_speculative_target_architecture(
         _require_dspark(speculative, "Qwen3DSparkModel")
     if _is_glm_without_nextn(models):
         return None
-    spec_arch = _select_spec_decode_architecture(
+    return _select_spec_decode_architecture(
         speculative, models, prefer_module_v3=prefer_module_v3
     )
-    if spec_arch is not None:
-        return spec_arch
-
-    draft_model = models.get("draft")
-    target_archs = models["main"].huggingface_config.architectures
-    if not target_archs:
-        # Nothing to rewrite; the lookup below reports the real problem.
-        return None
-    draft_archs = (
-        draft_model.huggingface_config.architectures
-        if draft_model is not None
-        else None
-    )
-    draft_arch = draft_archs[0] if draft_archs else None
-    if draft_arch is not None or draft_model is None:
-        pair_arch, required_method = legacy_spec_pair(
-            target_archs[0], speculative.speculative_method, draft_arch
-        )
-        if required_method == "dspark":
-            assert draft_arch is not None
-            _require_dspark(speculative, draft_arch)
-        if pair_arch is not None:
-            target_archs[0] = pair_arch
-    # The legacy branches above rewrote the name in place; there is no
-    # unified architecture to hand back.
-    return None
 
 
 def _required_argument_changes(
@@ -1314,16 +1289,6 @@ class PipelineConfig(ConfigFileModel):
         session._use_experimental_kernels(self.runtime.use_experimental_kernels)
         session._use_vendor_blas(self.runtime.use_vendor_blas)
         session._use_vendor_ccl(self.runtime.use_vendor_ccl)
-        # BLASST prefill sparsity sweep hook (off unless ENABLE_BLASST is set in
-        # the env). Injects the comptime defines the SM100 2Q attention kernel
-        # reads via get_defined_{bool,int}. Values must be str/int, never Python
-        # True (a UnitAttr fails KGEN's string coercion). No effect when unset.
-        if os.environ.get("ENABLE_BLASST"):
-            session._set_mojo_define("ENABLE_BLASST", "true")
-            session._set_mojo_define(
-                "BLASST_LOG_THRESHOLD_MAG",
-                int(os.environ.get("BLASST_LOG_THRESHOLD_MAG", "13000")),
-            )
         if self._disable_vendor_blas_fallback():
             session._set_mojo_define("MODULAR_DISABLE_VENDOR_FALLBACK", "true")
 
@@ -1622,16 +1587,23 @@ class PipelineConfig(ConfigFileModel):
         resolved_task = args.task
         if resolved_task == PipelineTask.UNDEFINED:
             resolved_task = (
-                find_architecture_task(denoising_arch_name)
+                find_architecture_task(
+                    denoising_arch_name,
+                    prefer_module_v3=args.runtime.prefer_module_v3,
+                )
                 or PipelineTask.TEXT_GENERATION
             )
         # Resolve the preference before the first lookup, so the denoising
         # arch, the arch below, and the registry all select the same variant.
+        # The draft's architecture is rewritten first, as the pairing it forms
+        # decides the preference.
+        _apply_speculative_draft_architecture(args.speculative, models)
         prefer_module_v3 = _resolve_prefer_module_v3(
             args.runtime.prefer_module_v3,
             models,
             denoising_arch_name,
             resolved_task,
+            args.speculative,
         )
         denoising_arch = find_architecture(
             denoising_arch_name,
@@ -1668,7 +1640,6 @@ class PipelineConfig(ConfigFileModel):
                 source_format=args.source_format,
             )
 
-        _apply_speculative_draft_architecture(args.speculative, models)
         # Must precede the arch lookups so every consumer resolves the
         # overridden arch (#88511).
         spec_arch: SupportedArchitecture | None = None

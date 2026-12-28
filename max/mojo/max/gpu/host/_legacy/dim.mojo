@@ -16,7 +16,7 @@ from std.utils.coord import DynamicCoord
 
 
 @fieldwise_init("implicit")
-struct Dim(TrivialRegisterPassable, Writable):
+struct Dim(ImplicitlyCopyable, RegisterPassable, Writable):
     """Represents a dimension with up to three components (x, y, z).
 
     This struct is commonly used to represent grid and block dimensions

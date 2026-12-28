@@ -33,10 +33,13 @@ def test_external_shared_mem(ctx: DeviceContext) raises:
             address_space=.shared,
             alignment=align_of[Float32](),
         ]()
-        dynamic_sram[thread_idx.x] = Float32(thread_idx.x)
-        sram[thread_idx.x] = Float32(thread_idx.x)
+        dynamic_sram.unsafe_offset(thread_idx.x)[] = Float32(thread_idx.x)
+        sram.unsafe_offset(thread_idx.x)[] = Float32(thread_idx.x)
         barrier()
-        data[thread_idx.x] = dynamic_sram[thread_idx.x] + sram[thread_idx.x]
+        data.unsafe_offset(thread_idx.x)[] = (
+            dynamic_sram.unsafe_offset(thread_idx.x)[]
+            + sram.unsafe_offset(thread_idx.x)[]
+        )
 
     var res_host_ptr = List(length=16, fill=Float32(0))
     var res_device = ctx.enqueue_create_buffer[.float32](16)
@@ -64,18 +67,21 @@ def test_external_shared_mem(ctx: DeviceContext) raises:
 comptime LARGE_SMEM_BYTES = 64 * 1024
 
 
-def large_dynamic_smem_kernel(data: MutPointer[Float32, MutUntrackedOrigin]):
+def large_dynamic_smem_kernel(
+    data: MutPointer[Float32, MutUnsafeUntrackedOrigin]
+):
     comptime last = LARGE_SMEM_BYTES // size_of[Float32]() - 16
     var dynamic_sram = external_memory[
         Float32,
         address_space=.shared,
         alignment=align_of[Float32](),
     ]()
-    dynamic_sram[thread_idx.x] = Float32(thread_idx.x)
-    dynamic_sram[last + thread_idx.x] = Float32(thread_idx.x)
+    dynamic_sram.unsafe_offset(thread_idx.x)[] = Float32(thread_idx.x)
+    dynamic_sram.unsafe_offset(last + thread_idx.x)[] = Float32(thread_idx.x)
     barrier()
-    data[thread_idx.x] = (
-        dynamic_sram[thread_idx.x] + dynamic_sram[last + thread_idx.x]
+    data.unsafe_offset(thread_idx.x)[] = (
+        dynamic_sram.unsafe_offset(thread_idx.x)[]
+        + dynamic_sram.unsafe_offset(last + thread_idx.x)[]
     )
 
 

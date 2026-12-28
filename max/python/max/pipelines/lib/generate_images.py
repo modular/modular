@@ -216,10 +216,6 @@ def _check_image_model(pipeline_config: PipelineConfig, caller: str) -> None:
             f"The model uses {context_type.__name__}, which holds video "
             f"frames, and {caller} returns images",
             caller=caller,
-            note=(
-                "Set MAX_SERVE_API_TYPES='[\"responses\"]' first, which "
-                "turns on the /v1/responses route."
-            ),
         )
 
 

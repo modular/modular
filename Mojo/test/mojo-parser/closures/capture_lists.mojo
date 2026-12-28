@@ -11,6 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 # RUN: %parse-mojo-isolated %s --kgen-print-inline-type-values -split-input-file| FileCheck %s
+# RUN: %parse-mojo-isolated %s --kgen-print-inline-type-values -split-input-file --emit-closure-struct | FileCheck %s --check-prefix=STRUCT
 
 def takeIt[T: def (prefix: String) -> String, //](state: T, prefix:String):
     _ = state(prefix)
@@ -33,6 +34,16 @@ def moveMeUser(byCopy:String, prefix:String, var byMove: MoveMe):
     # CHECK: lit.call {{.*}}myclosure::__storage"::@"__init__
     # CHECK-SAME: %byMove,
     # CHECK-SAME: "byMove": !lit.ref<!MoveMe, {{[^>]*}}> owned_in_mem
+    # COM: With --emit-closure-struct the body is parsed as the `__call__`
+    # COM: method, starting with a header that binds each capture to its field.
+    # COM: The calls are tail calls because the captures are not in the frame.
+    # STRUCT-LABEL: lit.fn @"myclosure(::String)`"
+    # STRUCT-SAME: (%[[SELF:.*]][*""]: !lit.ref<!storage, mut __self_origin> imm_mem
+    # STRUCT-NEXT: %[[COPY:.*]] = lit.ref.struct.ger %[[SELF]][byCopy]
+    # STRUCT-NEXT: %[[MOVE:.*]] = lit.ref.struct.ger %[[SELF]][byMove]
+    # STRUCT-NEXT: %[[COPY_IMM:.*]] = lit.ref.immut %[[COPY]]
+    # STRUCT-NEXT: %[[MOVE_IMM:.*]] = lit.ref.immut %[[MOVE]]
+    # STRUCT-NEXT: lit.call tail @capture_lists::@"use({{.*}}(%[[COPY_IMM]], %[[MOVE_IMM]])
     def myclosure(prefix: String) {var byCopy, var byMove^} -> String:
         use(byCopy, byMove)
         return prefix
@@ -49,6 +60,12 @@ def make_closure(x: Int):
     # COM: closure storage initializer.
     # CHECK: lit.call {{.*}}my_closure::__storage"::@"__init__
     # CHECK-SAME: "x": !lit.ref<!Int, {{[^>]*}}> imm_mem
+    # COM: A trivial copy is read from its field.
+    # STRUCT-LABEL: lit.struct.decl @"closure$make_closure
+    # STRUCT: lit.fn @"my_closure(::SIMD[DType.int, 1])`"
+    # STRUCT-SAME: (%[[SELF:.*]][*""]: !lit.ref<{{.*}}, mut __self_origin> imm_mem
+    # STRUCT-NEXT: %[[X:.*]] = lit.ref.struct.ger %[[SELF]][x]
+    # STRUCT-NEXT: lit.ref.load %[[X]]
     def my_closure(y: Int) {var x} -> Int:
         return x + y
 
@@ -137,6 +154,14 @@ def takesMut(mut str: String):
 def no_castsImmut(byRef:String):
     # COM: An imm capture of an immutable ref needs no mutability cast.
     # CHECK: "byRef": !lit.ref<!String, imm *"byRef`"> ref
+    # COM: A by-reference capture loads the reference stored in its field.
+    # STRUCT-LABEL: lit.struct.decl @"closure$no_castsImmut
+    # STRUCT: lit.fn @"myclosure()`"
+    # STRUCT-SAME: (%[[SELF:.*]][*""]: !lit.ref<{{.*}}, mut __self_origin> imm_mem
+    # STRUCT-NEXT: %[[FIELD:.*]] = lit.ref.struct.ger %[[SELF]][byRef]
+    # STRUCT-SAME: -> !lit.ref<!String, imm *"byRef`">
+    # STRUCT-NEXT: %[[REF:.*]] = lit.ref.load %[[FIELD]]
+    # STRUCT-NEXT: lit.call tail @capture_lists::@"takesImmut({{.*}}(%[[REF]])
     def myclosure() {imm byRef}:
         takesImmut(byRef)
 

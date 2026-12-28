@@ -98,8 +98,8 @@ def block_scaled_matmul_ref[
     var accum = SIMD[.float32, 2](0)
 
     for ko in range(k_groups):
-        var a_scale = am_scales_ptr[ko].cast[.float32]()
-        var b_scale = bn_scales_ptr[ko].cast[.float32]()
+        var a_scale = am_scales_ptr.unsafe_offset(ko)[].cast[.float32]()
+        var b_scale = bn_scales_ptr.unsafe_offset(ko)[].cast[.float32]()
 
         for ki in range(0, MXFP4_SF_VECTOR_SIZE // 2, 4):
             var a_data = bitcast[.int32, 1](am_ptr.unsafe_load[width=4](ki))
@@ -113,7 +113,7 @@ def block_scaled_matmul_ref[
         am_ptr = am_ptr.unsafe_offset(MXFP4_SF_VECTOR_SIZE // 2)
         bn_ptr = bn_ptr.unsafe_offset(MXFP4_SF_VECTOR_SIZE // 2)
 
-    c_ptr[m * N + n] = accum.reduce_add()
+    c_ptr.unsafe_offset(m * N + n)[] = accum.reduce_add()
 
 
 # ===----------------------------------------------------------------------=== #
@@ -214,7 +214,6 @@ def _test_case[
     b_cache_policy: CacheOperation = CacheOperation.ALWAYS,
     cluster_drain_sched: Bool = False,
     mfma_cluster: Int = 4,
-    DUMP_ASM: Bool = False,
 ](name: String, ctx: DeviceContext) raises:
     """One direct-launch correctness case for the preb kernel."""
     comptime assert K_static % 128 == 0, "K must be a multiple of 128"
@@ -372,7 +371,7 @@ def _test_case[
         sfa_tt.origin,
         sfb_tt.origin,
     ]
-    dump_kernel[kernel, asm=DUMP_ASM]()
+    dump_kernel[kernel]()
     ctx.enqueue_function[kernel](
         c_tt,
         a_tt,
@@ -422,15 +421,15 @@ def main() raises:
     seed(0)
     var ctx = DeviceContext()
     comptime assert (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
     ), "test_mxfp4_matmul_amd_preb requires MI355X"
 
     print("===> BlockScaledMatmulAMD_PreB — direct kernel correctness")
 
     # flydsl stage1 champion config: tile_m=32/n=128/k=256, 4 waves (WN=32),
-    # b_nt=2 (STREAMING), 2-stage pipeline, K=7168 (28 K-steps). Set
-    # DUMP_ASM=True here to dump the kernel ISA for comparison vs
-    # stage1_champion.s.
+    # b_nt=2 (STREAMING), 2-stage pipeline, K=7168 (28 K-steps). Build with
+    # `-D DUMP_ACCEL=TRUE -D DUMP_ACCEL_FORMS=asm` to print the kernel ISA
+    # for comparison vs stage1_champion.s.
     _test_case[
         8,
         128,

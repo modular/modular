@@ -608,7 +608,7 @@ struct MLA_SM100_Decode_QKV_FP8_PerTokenScale_RopeAware[
                 fp8_p_stage_stride=p_stage_stride_fp8_elems,
                 has_per_token_scales=Self.has_per_token_scales,
             ](
-                ptr_tmem_addr[0],
+                ptr_tmem_addr[],
                 s_bars,
                 p_bars,
                 p_smem.unsafe_bitcast[
@@ -632,7 +632,7 @@ struct MLA_SM100_Decode_QKV_FP8_PerTokenScale_RopeAware[
         elif warp_idx >= 4 and warp_idx < 8:  # correction warpgroup
             warpgroup_reg_dealloc[num_reg_correction]()
             Self.Common_MLA_Op.Correction(
-                ptr_tmem_addr[0],
+                ptr_tmem_addr[],
                 o_bars,
                 c_bars,
                 corr_done_bars,
@@ -659,7 +659,7 @@ struct MLA_SM100_Decode_QKV_FP8_PerTokenScale_RopeAware[
                 )
             elif warp_idx == 9:
                 Self.mmaQK(
-                    ptr_tmem_addr[0],
+                    ptr_tmem_addr[],
                     q_nope_smem.as_unsafe_any_origin(),
                     q_rope_smem.as_unsafe_any_origin(),
                     kv_content_smem.as_unsafe_any_origin(),
@@ -671,7 +671,7 @@ struct MLA_SM100_Decode_QKV_FP8_PerTokenScale_RopeAware[
                 )
             elif warp_idx == 10:
                 Self.mmaPV(
-                    ptr_tmem_addr[0],
+                    ptr_tmem_addr[],
                     kv_content_smem.as_unsafe_any_origin(),
                     p_smem.as_unsafe_any_origin(),
                     p_bars,
@@ -694,7 +694,7 @@ struct MLA_SM100_Decode_QKV_FP8_PerTokenScale_RopeAware[
         if warp_idx == 9:
             tcgen05_release_allocation_lock[Int32(Self.config.cta_group)]()
             tcgen05_dealloc[Int32(Self.config.cta_group)](
-                ptr_tmem_addr[0], Self.config.sm100_tmem_cols
+                ptr_tmem_addr[], Self.config.sm100_tmem_cols
             )
 
     # --------------------------------------------------------------------------

@@ -19,6 +19,11 @@
   State resets at each ``query_start_loc`` boundary, and final states are
   written back into a slot-indexed SSM state pool in place, unless the
   per-sequence ``update_state`` flag is false.
+
+With the in-forward checkpoint operands (:mod:`.checkpoints`), either op also
+writes the state each requested row would have left after its first ``t``
+tokens into its checkpoint row, bit for bit, in the same launch, and changes
+no output and no final state.
 """
 
 from __future__ import annotations
@@ -27,7 +32,9 @@ from typing import cast
 
 import numpy as np
 from max.dtype import DType
-from max.graph import BufferValue, TensorType, TensorValue, ops
+from max.graph import BufferValue, Dim, TensorType, TensorValue, ops
+
+from .checkpoints import layer_checkpoint_operands
 
 
 def mamba2_ssd_chunk_scan_varlen_fwd_inplace(
@@ -44,6 +51,9 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace(
     cache_indices: TensorValue,
     update_state: TensorValue | None = None,
     xbc: TensorValue | None = None,
+    checkpoint_tokens: TensorValue | None = None,
+    checkpoint_rows: TensorValue | None = None,
+    layer: TensorValue | None = None,
 ) -> TensorValue:
     """Performs the Mamba-2 SSD chunked-scan forward.
 
@@ -94,6 +104,16 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace(
             conv output that ``x``, ``B`` and ``C`` are column slices of, in
             that order, or ``None``. With it, long prefills on B200 read
             those rows directly with TMA.
+        checkpoint_tokens: The int32 ``[batch, C]`` in-forward checkpoint
+            offsets, ``-1`` for none (:mod:`.checkpoints`). Comes with
+            ``checkpoint_rows`` and ``layer``. A launch with no prefill row
+            runs the plain scan and does not check them: it relies on the
+            same layer's :func:`.causal_conv1d_varlen_fwd`, given the same
+            tables, to trap on a bad request. Pass them to both ops.
+        checkpoint_rows: The uint32 ``[num_layers, batch, C]`` rows of
+            ``ssm_pool`` that take the checkpoints, read at ``layer``.
+        layer: The uint32 CPU scalar selecting the row of
+            ``checkpoint_rows``.
 
     Returns:
         ``y``, the ``[total_len, nheads, head_dim]`` output (model
@@ -105,6 +125,13 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace(
     head_dim = x.shape[2]
 
     y_type = TensorType(x.dtype, [total_len, nheads, head_dim], device)
+    checkpoints = layer_checkpoint_operands(
+        "mamba2_ssd_chunk_scan_varlen_fwd_inplace",
+        checkpoint_tokens,
+        checkpoint_rows,
+        layer,
+        Dim(0) if checkpoint_tokens is None else checkpoint_tokens.shape[0],
+    )
     if update_state is None:
         # An empty flag tensor means every sequence writes.
         update_state = ops.constant(
@@ -118,7 +145,9 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace(
             np.zeros((0, 0), dtype=np.float32), DType.float32, device=device
         )
     results = ops.inplace_custom(
-        "mamba2_ssd_chunk_scan_varlen_fwd_inplace",
+        "mamba2_ssd_chunk_scan_varlen_fwd_inplace_checkpoint"
+        if checkpoints
+        else "mamba2_ssd_chunk_scan_varlen_fwd_inplace",
         device,
         [
             x,
@@ -134,6 +163,7 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace(
             cache_indices,
             update_state,
             xbc,
+            *checkpoints,
         ],
         [y_type],
         parameters={"dt_softplus": True},
@@ -156,6 +186,9 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace_rows(
     update_state: TensorValue,
     xbc: TensorValue,
     verify_width: TensorValue,
+    checkpoint_tokens: TensorValue | None = None,
+    checkpoint_rows: TensorValue | None = None,
+    layer: TensorValue | None = None,
 ) -> TensorValue:
     """Performs the Mamba-2 SSD chunked scan for a mixed verify graph.
 
@@ -180,6 +213,12 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace_rows(
         xbc: The conv output; always present here.
         verify_width: The ``[K]`` int64 operand
             :func:`verify_width_operand` returns; read for its length only.
+        checkpoint_tokens: As in
+            :func:`mamba2_ssd_chunk_scan_varlen_fwd_inplace`; only a prefill
+            row takes checkpoints, inside its real tokens.
+        checkpoint_rows: As in
+            :func:`mamba2_ssd_chunk_scan_varlen_fwd_inplace`.
+        layer: As in :func:`mamba2_ssd_chunk_scan_varlen_fwd_inplace`.
 
     Returns:
         ``y``, the ``[total_len, nheads, head_dim]`` output (model
@@ -187,8 +226,17 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace_rows(
     """
     device = x.device
     y_type = TensorType(x.dtype, [x.shape[0], x.shape[1], x.shape[2]], device)
-    results = ops.inplace_custom(
+    checkpoints = layer_checkpoint_operands(
         "mamba2_ssd_chunk_scan_varlen_fwd_inplace_rows",
+        checkpoint_tokens,
+        checkpoint_rows,
+        layer,
+        Dim(0) if checkpoint_tokens is None else checkpoint_tokens.shape[0],
+    )
+    results = ops.inplace_custom(
+        "mamba2_ssd_chunk_scan_varlen_fwd_inplace_rows_checkpoint"
+        if checkpoints
+        else "mamba2_ssd_chunk_scan_varlen_fwd_inplace_rows",
         device,
         [
             x,
@@ -205,6 +253,7 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace_rows(
             update_state,
             xbc,
             verify_width,
+            *checkpoints,
         ],
         [y_type],
         parameters={"dt_softplus": True},

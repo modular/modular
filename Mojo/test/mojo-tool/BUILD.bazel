@@ -21,7 +21,10 @@ lit_tests(
             "package/test_package_werror/**/*.mojo",
         ],
     ),
+    # The NVIDIA tests here run on every host. The toolchain provides the
+    # plugin only to NVIDIA builds.
     data = [
+        "//Mojo:mojo-compiler-nvptx-plugin",
         "//Mojo/tools/mblack",
     ] + glob([
         "**/inputs/**",
@@ -33,6 +36,7 @@ lit_tests(
         "build/inputs/**/*.mojo",
     ]),
     env = {
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //Mojo:mojo-compiler-nvptx-plugin)",
         "MODULAR_MOJO_MAX_MBLACK_PATH": "$(rootpath //Mojo/tools/mblack)",
     },
     force_strip = True,  # TODO(MOTO-1190): Debug and fix this duplicate symbol issue

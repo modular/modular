@@ -37,8 +37,12 @@ comptime sums_layout = row_major[COLS]()
 
 
 def column_sums(
-    input: ImmTileTensor[dtype, type_of(matrix_layout), ImmUntrackedOrigin],
-    output: MutTileTensor[dtype, type_of(sums_layout), MutUntrackedOrigin],
+    input: ImmTileTensor[
+        dtype, type_of(matrix_layout), ImmUnsafeUntrackedOrigin
+    ],
+    output: MutTileTensor[
+        dtype, type_of(sums_layout), MutUnsafeUntrackedOrigin
+    ],
 ):
     comptime assert input.flat_rank == 2 and output.flat_rank == 1
     var acc = stack_allocation[dtype, address_space=.local](

@@ -53,7 +53,7 @@ from max.pipelines.modeling.types import (
 from max.profiler import Tracer
 from max.serve._body_size_limit import RequestBodySizeLimitMiddleware
 from max.serve._error_envelope import openai_error_body
-from max.serve.config import APIType, MetricRecordingMethod, Settings
+from max.serve.config import MetricRecordingMethod, Settings
 from max.serve.media import GeneratedMediaStore
 from max.serve.pipelines.echo_gen import EchoTokenGenerator
 from max.serve.pipelines.general_handler import GeneralPipelineHandler
@@ -68,7 +68,6 @@ from max.serve.request import register_request
 from max.serve.router import (
     _decisions_routes,
     _systemone_routes,
-    kserve_routes,
     openai_routes,
     openresponses_routes,
     sagemaker_routes,
@@ -87,15 +86,6 @@ from max.serve.worker_interface.zmq_interface import ZmqModelWorkerInterface
 from sse_starlette.sse import unpatch_uvicorn_signal_handler
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from uvicorn import Config
-
-# /v1/decisions and /v1/systemone are OpenAI-style extensions served beside
-# /v1/chat/*.
-ROUTES = {
-    APIType.KSERVE: (kserve_routes,),
-    APIType.OPENAI: (openai_routes, _decisions_routes, _systemone_routes),
-    APIType.SAGEMAKER: (sagemaker_routes,),
-    APIType.OPENRESPONSES: (openresponses_routes,),
-}
 
 logger = logging.getLogger("max.serve")
 
@@ -201,6 +191,19 @@ def build_serving_settings(
     )
 
 
+def log_server_ready(settings: Settings) -> None:
+    """Logs the banner that tells the user the server is ready.
+
+    Every ``max serve`` path logs this same banner. Readiness scripts and log
+    parsers wait for its ``Server ready on`` text.
+    """
+    message = (
+        f"🚀 Server ready on http://{settings.host}:{settings.port} "
+        "(Press CTRL+C to quit)"
+    )
+    logger.info(f"\n\n{'*' * 80}\n\n{message.center(80)}\n\n{'*' * 80}\n")
+
+
 @asynccontextmanager
 async def lifespan(
     app: FastAPI,
@@ -262,11 +265,7 @@ async def lifespan(
                 zmq_endpoint_base,
             )
 
-        logger.info(
-            f"\n\n{'*' * 80}\n\n"
-            f"{f'🚀 Server ready on http://{settings.host}:{settings.port} (Press CTRL+C to quit)'.center(80)}\n\n"
-            f"{'*' * 80}\n"
-        )
+        log_server_ready(settings)
 
         yield
 
@@ -357,7 +356,7 @@ async def _start_local_pipeline(
     }[serving_settings.task]()
 
     # Store pipeline (may be GeneralPipelineHandler or modality-specific wrapper)
-    # Legacy API routes (OpenAI, KServe, SageMaker) use modality-specific wrappers
+    # Legacy API routes (OpenAI, SageMaker) use modality-specific wrappers
     # OpenResponses API uses GeneralPipelineHandler
     app.state.pipeline = pipeline
     app.state.pipeline_config = serving_settings.pipeline_config
@@ -379,9 +378,7 @@ async def _start_local_pipeline(
     ):
         tokenizer: Any = serving_settings.tokenizer
         tokenizer.max_length = served_length
-    # The served task, for routes that only mean something for one of them:
-    # every API type is mounted regardless, so a route with no counterpart
-    # in the served model has to refuse the request itself.
+    # Record the served task for routes that check it at request time.
     app.state.task = serving_settings.task
     if serving_settings.task == PipelineTask.TEXT_GENERATION:
         # Probes the checkpoint (a Hub request for a repo id), so keep it
@@ -391,21 +388,13 @@ async def _start_local_pipeline(
             serving_settings.pipeline_config.models["main"].model_path,
         )
 
-    # Also store as handler for OpenResponses API route compatibility
-    # For the media tasks, this is the same as pipeline
-    # For other tasks, we also create a separate handler instance
+    # OpenResponses and audio routes read the GeneralPipelineHandler from
+    # app.state.handler.
     if serving_settings.task in (
         PipelineTask.PIXEL_GENERATION,
         PipelineTask.AUDIO_GENERATION,
     ):
         app.state.handler = pipeline
-    else:
-        app.state.handler = GeneralPipelineHandler(
-            model_name=serving_settings.pipeline_config.models.model_name,
-            tokenizer=serving_settings.tokenizer,
-            model_worker=model_worker,
-            lora_queue=lora_queue,
-        )
 
 
 def version() -> JSONResponse:
@@ -593,8 +582,22 @@ def configure_app(
             "/reset_prefix_cache", reset_prefix_cache, methods=["POST"]
         )
 
-        for api_type in settings.api_types:
-            for route_module in ROUTES[api_type]:
+        app.include_router(openai_routes.common_router)
+        app.include_router(sagemaker_routes.health_router)
+        if serving_settings.task == PipelineTask.PIXEL_GENERATION:
+            app.include_router(openresponses_routes.router)
+        elif serving_settings.task == PipelineTask.AUDIO_GENERATION:
+            app.include_router(openresponses_routes.router)
+            app.include_router(openai_routes.audio_router)
+        else:
+            # /v1/decisions and /v1/systemone are OpenAI-style extensions
+            # served beside /v1/chat/*.
+            for route_module in (
+                openai_routes,
+                _decisions_routes,
+                _systemone_routes,
+                sagemaker_routes,
+            ):
                 app.include_router(route_module.router)
 
     app.state.settings = settings

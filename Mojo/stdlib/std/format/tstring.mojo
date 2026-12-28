@@ -110,7 +110,7 @@ struct TString[origins: ImmOrigin, array_origin: ImmOrigin](
         self._encoded = encoded
 
     def _write_to_impl(self, var writer: _ErasedWriter[_]):
-        """Render the template into an already type-erased writer.
+        """Renders the template into an already type-erased writer.
 
         `write_to` specializes per writer type; this does not, so the walk
         over the encoded template can be shared. Marking it `@inline(.never)`
@@ -142,7 +142,7 @@ struct TString[origins: ImmOrigin, array_origin: ImmOrigin](
         _ = write_string()
 
     def write_to(self, mut writer: Some[Writer]):
-        """Write the formatted string to a writer.
+        """Writes the formatted string to a writer.
 
         This method implements the `Writable` trait by formatting the TString's
         template with its interpolated values and writing the result to the
@@ -156,7 +156,7 @@ struct TString[origins: ImmOrigin, array_origin: ImmOrigin](
 
     @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write a debug representation of the TString to a writer.
+        """Writes a debug representation of the TString to a writer.
 
         The interpolated values are type-erased, so neither their types nor
         their values are recoverable here; use `write_to` to render them.
@@ -301,7 +301,7 @@ def _literal_segment(
 def _encode_format_string(
     format: StaticString, f: Some[def(Byte)]
 ) -> Optional[StaticString]:
-    """Encode a format string into a flat byte sequence.
+    """Encodes a format string into a flat byte sequence.
 
     The output is a sequence of length-prefixed literal segments: one byte
     holding the segment's length, followed by that many bytes of literal

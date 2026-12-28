@@ -514,6 +514,10 @@ def MO_MultiDevice : MO_MultiDeviceFrom<"inputs">;
 // Marks an op whose execution device is its deviceRef attribute.
 def MO_ExplicitDevice : MO_OpTrait<"MOExplicitDevice">;
 
+// Marks a collective that takes its signal buffers as operands, rather than
+// having the compiler supply them.
+def MO_TakesSignalBuffers : MO_OpTrait<"MOTakesSignalBuffers">;
+
 // Single device (inferred from the first result) whose inputs may be on peer
 // devices with the same label. hostOperandNames must be on the host instead.
 class MO_SingleDeviceWithPeerInputs<list<string> hostOperandNames = []>
@@ -653,6 +657,31 @@ def MO_DistributedExpansionInterface
 def MO_DistributedExpansion : TraitList<[
   DeclareOpInterfaceMethods<MO_DistributedExpansionInterface>,
 ]>;
+
+def MO_SignalBufferOpInterface : OpInterface<"MOSignalBufferOpInterface"> {
+  let description = [{
+    Implemented by collectives that take only tensors and leave their signal
+    buffers and ordering chain to the compiler. A pass supplies them by
+    replacing each op with the equivalent op that takes them explicitly.
+  }];
+  let cppNamespace = "::M::MO";
+
+  let methods = [
+    InterfaceMethod<"Returns the number of signal buffers, one per device.",
+      "unsigned", "getNumSignalBuffers">,
+
+    InterfaceMethod<[{
+        Builds the equivalent op that takes `buffers` and `inChain`, at the
+        builder's insertion point, and returns it. This op is left unchanged;
+        the caller replaces it. The new op's results are this op's results
+        followed by its out chain.
+      }],
+      "::mlir::Operation *", "buildWithSignalBuffers",
+      (ins "::mlir::OpBuilder &":$builder,
+           "::mlir::ValueRange":$buffers,
+           "::M::MO::ChainValue":$inChain)>,
+  ];
+}
 
 def MO_ViewLike : OpInterface<"ViewLike"> {
   let description = [{

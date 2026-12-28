@@ -44,7 +44,9 @@ def tile_copier_example() raises:
     comptime simd_width = 4
 
     def kernel(
-        tensor: MutTileTensor[dtype, type_of(input_layout), MutUntrackedOrigin],
+        tensor: MutTileTensor[
+            dtype, type_of(input_layout), MutUnsafeUntrackedOrigin
+        ],
     ):
         comptime assert tensor.flat_rank == 2
         var global_tile = tensor.tile[block_size, block_size](

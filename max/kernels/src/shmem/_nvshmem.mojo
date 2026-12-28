@@ -172,7 +172,7 @@ struct NVSHMEMXInitArgs:
 struct NVSHMEMXUniqueIDArgs:
     var version: c_int
 
-    var id: Optional[MutPointer[NVSHMEMXUniqueID, MutUntrackedOrigin]]
+    var id: Optional[MutPointer[NVSHMEMXUniqueID, MutUnsafeUntrackedOrigin]]
     var myrank: c_int
     var nranks: c_int
 
@@ -412,29 +412,31 @@ def nvshmem_n_pes() -> c_int:
 
 def nvshmem_malloc[
     dtype: DType
-](size: c_size_t) -> MutPointer[Scalar[dtype], MutUntrackedOrigin]:
+](size: c_size_t) -> MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]:
     return _get_nvshmem_function[
         "nvshmem_malloc",
-        def(c_size_t) thin -> MutPointer[Scalar[dtype], MutUntrackedOrigin],
+        def(
+            c_size_t,
+        ) thin -> MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     ]()(size)
 
 
 def nvshmem_calloc[
     dtype: DType
 ](count: c_size_t, size: c_size_t) -> MutPointer[
-    Scalar[dtype], MutUntrackedOrigin
+    Scalar[dtype], MutUnsafeUntrackedOrigin
 ]:
     return _get_nvshmem_function[
         "nvshmem_calloc",
         def(
             c_size_t, c_size_t
-        ) thin -> MutPointer[Scalar[dtype], MutUntrackedOrigin],
+        ) thin -> MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     ]()(count, size)
 
 
 def nvshmem_free[
     dtype: DType, //
-](ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin]):
+](ptr: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]):
     _get_nvshmem_function[
         "nvshmem_free",
         def(type_of(ptr)) thin -> NoneType,

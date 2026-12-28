@@ -32,7 +32,9 @@ Int32Array = npt.NDArray[np.int32]
 
 # pydantic has no schema for a numpy array, so a batch validates by
 # isinstance. That lets a ResultIter rebuild the metadata packet from a dict.
-TokenStreamItem: TypeAlias = InstanceOf[Int32Array] | GenAIStreamMetadata
+# The class is the bare ``np.ndarray`` because pydantic_core 2.50 rejects a
+# parameterized alias such as ``NDArray[np.int32]`` as an isinstance target.
+TokenStreamItem: TypeAlias = InstanceOf[np.ndarray] | GenAIStreamMetadata
 """One item of a model worker's stream: a batch of generated token ids, or
 the request's :class:`GenAIStreamMetadata`."""
 
@@ -40,7 +42,7 @@ the request's :class:`GenAIStreamMetadata`."""
 class ModelWorker(Worker, ABC):
     """Base class and call contract shared by the model workers.
 
-    Subclasses named by ``--model-worker-impl`` are constructed as
+    The common text-generation pipeline constructs a subclass as
     ``cls(config)`` with the :class:`~max.pipelines.lib.PipelineConfig`.
     """
 
@@ -56,6 +58,7 @@ class ModelWorker(Worker, ABC):
         A worker that measures facts about the request, such as the prompt
         tokens the prefix cache served, sends them in one
         :class:`GenAIStreamMetadata` ahead of its tokens, so a consumer that
-        stops early still gets them.
+        stops early still gets them. The token ids end with the first of
+        *options*' ``stop_token_ids``, kept, unless ``ignore_eos`` is set.
         """
         ...

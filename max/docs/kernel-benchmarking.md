@@ -68,7 +68,7 @@ with `kbench`.
     exits 0. Check `nvidia-smi --query-gpu=clocks_event_reasons.sw_power_cap`,
     and if the cap is active, pin below the sustainable clock instead
     (`sudo nvidia-smi -lgc <mhz>,<mhz>`, released afterwards with `-rgc`). See
-    [Pinning GPU clocks](/docs/internal/GpuClockPinning.md) for why, and for
+    `docs/internal/GpuClockPinning.md` for why, and for
     what the difference does to the noise floor.
 
 1. Verify your environment is set up correctly by running the following command

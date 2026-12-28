@@ -14,17 +14,15 @@
 
 ``register_all_models()`` imports each architecture module, and an
 architecture may declare a ``cascade_pipeline_factory`` that references a
-cascade pipeline class (e.g. ``llama3`` -> ``CommonTextGenPipeline``, which
-imports ``MAXModelWorker``). Those references are fine, but the import chain
-must *dead-end* before ``max.serve``. When ``MAXModelWorker`` imported
+cascade pipeline class, which may import ``MAXModelWorker``. Those references
+are fine, but the import chain must *dead-end* before ``max.serve``. When ``MAXModelWorker`` imported
 ``max.serve.pipelines.model_worker`` at module scope, importing an architecture
 dragged in the serve stack, so resolving an architecture while ``model_worker``
 was still initializing failed with a partially-initialized-module
 ``ImportError`` that broke serving.
 
-This test imports the Llama architecture -- the one that carries a
-``cascade_pipeline_factory`` -- and asserts no ``max.serve.*`` module was
-pulled in. It is deliberately broad: it catches *any* architecture whose import
+This test imports the Llama architecture and asserts no ``max.serve.*``
+module was pulled in. It is deliberately broad: it catches *any* architecture whose import
 reaches the serve layer, not just the one symbol from the original bug.
 """
 
@@ -34,8 +32,7 @@ import importlib
 import sys
 
 # The module register_all_models() loads when the Llama architecture is
-# resolved; it pulls in the architecture's cascade_pipeline_factory
-# (CommonTextGenPipeline). Importing it is the behavior under test.
+# resolved. Importing it is the behavior under test.
 _ARCH_MODULE = "max.pipelines.architectures.llama3.arch"
 
 # The serving layer sits above the architecture registry; importing an

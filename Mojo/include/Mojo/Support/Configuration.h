@@ -56,9 +56,12 @@ public:
   // Plugin Configurations
   //===--------------------------------------------------------------------===//
 
-  /// Return the list of plugin file paths to load, parsed from a
-  /// semicolon-separated config value.
-  SmallVector<std::string> getPluginPaths();
+  /// Return the compiler plugins to load, in load order. The plugins that
+  /// MODULAR_COMPILER_PLUGINS names come first. When it is unset or empty, the
+  /// plugins that `mojo_plugin_paths` names come first, or `defaultPaths` when
+  /// it names none. Every plugin in the compiler plugin directory comes after
+  /// them.
+  SmallVector<std::string> getPluginPaths(StringRef defaultPaths = "");
 
   //===--------------------------------------------------------------------===//
   // LLDB Configurations

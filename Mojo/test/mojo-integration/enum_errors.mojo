@@ -30,7 +30,7 @@ struct Opaque(Copyable, Movable):
         self.x = x
 
 
-__union Compared(Equatable, Hashable):
+union Compared(Equatable, Hashable):
     case a()
     case b(Opaque)
 

@@ -16,7 +16,7 @@
 def _select_register_value[
     T: TrivialRegisterPassable
 ](condition: Bool, lhs: T, rhs: T) -> T:
-    """Choose one value based on a condition, without IR-level branching.
+    """Chooses one value based on a condition, without IR-level branching.
     Use this over normal `if` branches to reduce the size of the generated IR.
 
     Parameters:

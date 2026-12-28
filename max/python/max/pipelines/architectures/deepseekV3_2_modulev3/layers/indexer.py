@@ -228,6 +228,7 @@ class Indexer(
         dcp_size: int = 1,
         dcp_interleave: int = 1,
         index_weights_in_projection_dtype: bool = False,
+        deterministic: bool = True,
     ) -> None:
         """Builds the indexer.
 
@@ -258,6 +259,11 @@ class Indexer(
                 selection wherever two candidates sit within a bf16 ulp of
                 each other; DeepSeek-V3.2's and GLM-5.x's references keep the
                 whole product in float32, which is the default here.
+            deterministic: Whether the selection returns the same rows in the
+                same columns on every launch. The sparse MLA sums over the
+                selection in its column order, so ``False`` lets greedy
+                decode vary run to run. The decode context-parallel selection
+                has no deterministic form and ignores it.
         """
         super().__init__()
         self.dcp_size = dcp_size
@@ -282,6 +288,7 @@ class Indexer(
             index_weights_in_projection_dtype
         )
         self.quant_config = indexer_act_quant_config(quant_config)
+        self.deterministic = deterministic
 
         indexer_weights_fp8 = (
             quant_config is not None
@@ -667,6 +674,7 @@ class Indexer(
                 self.index_topk,
                 self.quant_config.scales_granularity_mnk[2],
                 mask_variant,
+                deterministic=self.deterministic,
             )
             return (
                 rows.rebind_mapping(q_fp8.mapping),
@@ -683,6 +691,7 @@ class Indexer(
                 self.index_topk,
                 self.quant_config.scales_granularity_mnk[2],
                 mask_variant,
+                deterministic=self.deterministic,
             ).rebind_mapping(q_fp8.mapping)
 
         # HiSparse rewrites the selections on host-only pages in place, so it
@@ -700,6 +709,7 @@ class Indexer(
             self.index_topk,
             self.quant_config.scales_granularity_mnk[2],
             mask_variant,
+            deterministic=self.deterministic,
         )
         return hisparse_resolve(
             physical,
@@ -827,4 +837,5 @@ class Indexer(
             self.index_topk,
             granularity,
             MHAMaskVariant.CAUSAL_MASK,
+            deterministic=self.deterministic,
         ).rebind_mapping(q_fp8.mapping)

@@ -33,7 +33,7 @@ from std.math.uutils import ualign_down
 from std.math import ceildiv
 from std.sys import simd_width_of, align_of, size_of
 
-from layout import DefaultEngine, TensorEngine, TileTensor, row_major
+from layout import DefaultEngine, TensorEngine, TileTensor
 from layout.layout import TensorLayout
 from layout.tma_async import SharedMemBarrier
 from max.gpu import (
@@ -53,17 +53,13 @@ from max.gpu.memory import (
     fence_mbarrier_init,
 )
 from max.gpu.primitives.cluster import elect_one_sync
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from max.gpu.sync import cp_async_bulk_commit_group, cp_async_bulk_wait_group
 from max.gpu.host import (
     DeviceBuffer,
     DeviceContext,
     GridBlockLaunchConfig,
-    get_gpu_target,
+    default_accelerator,
 )
 from max.gpu.host.info import _is_sm10x_gpu
 
@@ -286,7 +282,7 @@ def _allgather_p2p_kernel[
     Each GPU directly reads from all other GPUs and writes to its output buffers.
     Uses round-robin access pattern to balance NVLink traffic.
     """
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
     comptime alignment = align_of[SIMD[dtype, simd_width]]()
 
     var global_tid = global_idx.x
@@ -363,9 +359,9 @@ def _allgather_p2p_kernel[
                 if global_tid < WARP_SIZE:
                     for i in range(global_tid, remainder, WARP_SIZE):
                         var elem_idx = tail_start + i
-                        out_ptrs_rr[gpu_idx][elem_idx] = src_ptrs_rr[gpu_idx][
+                        out_ptrs_rr[gpu_idx].unsafe_offset(
                             elem_idx
-                        ]
+                        )[] = src_ptrs_rr[gpu_idx].unsafe_offset(elem_idx)[]
 
         # Synchronize after writing.
         _multi_gpu_barrier[
@@ -421,7 +417,7 @@ def _allgather_tma_kernel[
     var is_leader = elect_one_sync()
 
     if is_leader:
-        mbar_base[warp].init()
+        mbar_base.unsafe_offset(warp)[].init()
     fence_mbarrier_init()
     barrier()
 
@@ -545,10 +541,12 @@ def _allgather_p2p_tma[
         rank_sigs,
         lengths,
         Int32(my_rank),
-        grid_dim=tma_grid,
-        block_dim=TMA_BLOCK_SIZE,
-        shared_mem_bytes=tma_smem,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=tma_grid,
+            block_dim=TMA_BLOCK_SIZE,
+            shared_mem_bytes=tma_smem,
+            pdl_level=PDLLevel.ON,
+        ),
     )
     return
 
@@ -592,7 +590,7 @@ def _allgather_relay_kernel[
     by id across GPUs and an early return would hang the node.
     """
     comptime world_size = 2 * ngpus
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
     comptime alignment = align_of[SIMD[dtype, simd_width]]()
 
     var _my_rank = Int(my_rank)
@@ -657,7 +655,7 @@ def _allgather_relay_kernel[
             for i in range(
                 num_simd_vectors * simd_width + tid, length, WARP_SIZE
             ):
-                out_ptr[i] = src.raw_load(i)
+                out_ptr.unsafe_offset(i)[] = src.raw_load(i)
     else:
         # Relay role: forward the trailing slices of the *other* group's
         # shards over links that a grouped collective leaves idle. This GPU
@@ -1076,9 +1074,11 @@ def _allgather_p2p[
         lengths_i32,
         Int32(max_num_blocks),
         Int32(loc_rank),
-        grid_dim=grid_size,
-        block_dim=BLOCK_SIZE,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=grid_size,
+            block_dim=BLOCK_SIZE,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 
@@ -1235,131 +1235,4 @@ def allgather[
         _max_num_blocks,
         ctx,
         my_rank,
-    )
-
-
-@inline(.always)
-def allgather_rows_slice[
-    dtype: DType,
-    ngpus: Int,
-    in_layout: TensorLayout,
-    in_origin: Origin,
-    out_layout: TensorLayout,
-    out_origin: MutOrigin,
-    in_engine: TensorEngine,
-    out_engine: TensorEngine,
-](
-    input_buffers: Array[
-        TileTensor[dtype, in_layout, in_origin, Engine=in_engine], ngpus
-    ],
-    output_buffers: Array[
-        TileTensor[mut=True, dtype, out_layout, out_origin, Engine=out_engine],
-        ngpus * ngpus,
-    ],
-    rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
-    row_elems: Int,
-    ctx: DeviceContext,
-    my_rank: Int,
-    _max_num_blocks: Optional[Int] = None,
-) raises:
-    """Per-device all-gather in which each device keeps only its own row block.
-
-    Every device holds a row-major `[rows, row_elems]` shard of one tensor
-    (typically a column-sharded GEMM output). Device `d` receives rows
-    `[d * rows / ngpus, (d + 1) * rows / ngpus)` of EVERY peer's shard, so
-    `output_buffers[d * ngpus + j]` holds that row block of shard `j`.
-    Concatenating those blocks along the column axis gives the same bytes as
-    `allgather` + concat + a row slice, with `ngpus` times fewer bytes moved.
-
-    A row block is contiguous in a row-major shard, so this is `allgather`
-    over per-reader windows: the pointer each reader pulls from peer `j` is
-    offset by `my_rank` row blocks. Barriers, P2P/TMA paths and the signal
-    protocol are `allgather`'s own.
-
-    Data movement only; no arithmetic touches the elements, so the result is
-    bit-identical to the reference composition for every dtype.
-
-    Parameters:
-        dtype: Data type of the tensor elements.
-        ngpus: Number of devices; one full-world group.
-        in_layout: Layout of the input TileTensors.
-        in_origin: Origin of the input TileTensors.
-        out_layout: Layout of the output TileTensors.
-        out_origin: Origin of the output TileTensors.
-        in_engine: Engine of the input TileTensors.
-        out_engine: Engine of the output TileTensors.
-
-    Args:
-        input_buffers: Every device's flat `[rows * row_elems]` shard, indexed
-            by GLOBAL device rank. All shards must be the same size.
-        output_buffers: Every device's `ngpus` outputs, laid out
-            `[device * ngpus + source]`, each `rows / ngpus * row_elems`
-            elements.
-        rank_sigs: All `ngpus` devices' Signal pointers.
-        row_elems: Elements per row (the product of all dimensions after the
-            first).
-        ctx: Device context for THIS GPU.
-        my_rank: GLOBAL rank of this GPU in `[0, ngpus)`.
-        _max_num_blocks: Maximum number of blocks for kernel launch (optional).
-
-    Raises:
-        Error: The shards differ in size, `rows` is not a multiple of `ngpus`,
-            a row block is not a multiple of 16 bytes (the window offset must
-            stay vector-aligned), or an output buffer is not one row block.
-    """
-    comptime assert ngpus >= 2, "allgather_rows_slice requires at least 2 GPUs"
-
-    var total = input_buffers[0].num_elements()
-    comptime for i in range(1, ngpus):
-        if input_buffers[i].num_elements() != total:
-            raise Error(
-                "allgather_rows_slice requires the same shard size on every"
-                " device"
-            )
-    if row_elems <= 0 or total % row_elems != 0:
-        raise Error(
-            "allgather_rows_slice: shard size is not a whole number of rows"
-        )
-    var rows = total // row_elems
-    if rows % ngpus != 0:
-        raise Error(
-            String(
-                (
-                    "allgather_rows_slice requires the row count to be a"
-                    " multiple of the device count: "
-                ),
-                rows,
-                " rows over ",
-                ngpus,
-                " devices",
-            )
-        )
-    var slice_elems = (rows // ngpus) * row_elems
-    if (slice_elems * size_of[dtype]()) % 16 != 0:
-        raise Error(
-            "allgather_rows_slice requires each device's row block to be a"
-            " multiple of 16 bytes"
-        )
-    # A rejected peer must not leave other ranks spinning at the barrier.
-    comptime for j in range(ngpus * ngpus):
-        if output_buffers[j].num_elements() != slice_elems:
-            raise Error(
-                "allgather_rows_slice: an output buffer is not one row block"
-            )
-
-    # Reader-specific windows: this device pulls its own row block from every
-    # peer. The windows keep the input type so `allgather` is reused as is.
-    comptime InTileType = type_of(input_buffers[0])
-    var windows = Array[InTileType, ngpus](
-        fill_with_unrolled=lambda [j](): rebind[InTileType](
-            TileTensor(
-                input_buffers[j]
-                .unsafe_ptr()
-                .unsafe_offset(my_rank * slice_elems),
-                row_major(slice_elems),
-            )
-        )
-    )
-    return allgather(
-        windows, output_buffers, rank_sigs, ctx, my_rank, _max_num_blocks
     )

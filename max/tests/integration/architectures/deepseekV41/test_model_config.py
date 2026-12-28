@@ -29,7 +29,7 @@ from max.pipelines.architectures.deepseekV41.interface import (
 from max.pipelines.architectures.deepseekV41.model_config import (
     DeepseekV41Config,
     RoutedExpertFormat,
-    replicates_spec_head,
+    draft_rows,
 )
 from max.pipelines.lib import KVCacheConfig
 from max.pipelines.speculative.config import (
@@ -167,6 +167,31 @@ def test_construct_kv_params_sizes_the_pool_for_a_speculative_method() -> None:
     assert state.slots_per_page == 8
 
 
+def test_construct_kv_params_sizes_the_pool_for_the_dfly_pairing() -> None:
+    """The dfly pairing's verify rows size the pool like DSpark's."""
+    params = _construct_kv_params(
+        SpeculativeConfig(speculative_method="dfly", num_speculative_tokens=5)
+    )
+    for child in params.children.values():
+        assert child.num_draft_tokens == 5
+        assert child.speculative_method == "dfly"
+    state = params.children["c2a_state"]
+    assert isinstance(state, MLAKVCacheParams)
+    assert state.slots_per_page == 8
+
+
+def test_draft_rows_sizes_the_dfly_pairing() -> None:
+    """A dfly verify step adds one row per draft token and request; the
+    dspark case is main's existing behaviour, pinned by the served-set
+    refusal test."""
+    pipeline_config = Mock()
+    pipeline_config.speculative = SpeculativeConfig(
+        speculative_method="dfly", num_speculative_tokens=5
+    )
+    pipeline_config.runtime = SimpleNamespace(max_batch_size=16)
+    assert draft_rows(pipeline_config) == 80
+
+
 def test_construct_kv_params_needs_a_resolved_draft_width() -> None:
     """A named method without a resolved width cannot size the pool.
 
@@ -183,50 +208,21 @@ def test_construct_kv_params_needs_a_resolved_draft_width() -> None:
 
 
 @pytest.mark.parametrize("method", ["mtp", "eagle", "dflash"])
-def test_construct_kv_params_refuses_non_dspark_methods(
+def test_construct_kv_params_refuses_unserved_methods(
     method: SpeculativeMethod,
 ) -> None:
-    """DSpark is the trunk's only draft pairing, so every other method
-    fails at startup rather than booting a plain trunk with draft-sized
-    pages."""
+    """The trunk serves only the DSpark and DFly2 pairings, so a method
+    outside that set fails at startup rather than booting a plain trunk
+    with draft-sized pages."""
     speculative = SpeculativeConfig(
         speculative_method=method, num_speculative_tokens=3
     )
-    with pytest.raises(ValueError, match="speculates only with dspark"):
+    with pytest.raises(
+        ValueError,
+        match=rf"^DeepSeek-V4\.1 \(ModuleV3\) speculates only with"
+        rf" dfly or dspark, not {method}\.$",
+    ):
         _construct_kv_params(speculative)
-
-
-def _dspark(**layout: Any) -> SpeculativeConfig:
-    """A DSpark speculative config with the given draft layout fields."""
-    return SpeculativeConfig(
-        speculative_method="dspark", num_speculative_tokens=5, **layout
-    )
-
-
-_REPLICA_PROBS = dict(
-    draft_proposal="sampled",
-    draft_head_parallelism="replica",
-    draft_probs_layout="replica",
-)
-
-
-@pytest.mark.parametrize(
-    ("speculative", "expected"),
-    [
-        (None, False),
-        (_dspark(), False),
-        (_dspark(draft_head_parallelism="replica"), True),
-        (_dspark(**_REPLICA_PROBS), True),
-        (_dspark(**_REPLICA_PROBS, logits_delivery="replica"), False),
-    ],
-)
-def test_only_an_allgathered_replica_draft_head_replicates_the_lm_head(
-    speculative: SpeculativeConfig | None, expected: bool
-) -> None:
-    """Each DP rank loads the whole LM head only under a per-replica draft
-    head that allgathers its logits: the replica delivery reads a vocabulary
-    shard, as the device-0 head does."""
-    assert replicates_spec_head(speculative) is expected
 
 
 def test_v41_config_from_hf_reads_the_nested_text_config() -> None:

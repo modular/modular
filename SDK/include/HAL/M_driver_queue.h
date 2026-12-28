@@ -355,6 +355,53 @@ M_driver_status_t M_driver_queue_launch_host_func(M_driver_queue_t queue,
 typedef M_driver_status_t (*M_driver_queue_launch_host_func_func_ptr_t)(
     M_driver_queue_t queue, void (*fn)(void *), void *user_data);
 
+/**
+ * Query the numerical range of stream priorities supported by @p context.
+ *
+ * Lower numbers represent higher priorities on CUDA and HIP; @p least_priority
+ * receives the lowest priority and @p greatest_priority receives the highest.
+ * Optional: the `queue_priority` group. A plugin without stream priorities
+ * does not export it.
+ *
+ * @param[in] context The context to query.
+ * @param[out] least_priority Receives the least (lowest) supported priority.
+ * @param[out] greatest_priority Receives the greatest (highest) supported
+ *             priority.
+ * @return Standard Status Protocol or M_DRIVER_STATUS_BAD_CONTEXT if the
+ *         context is not valid.
+ */
+M_DRIVER_API_EXPORT
+M_driver_status_t
+M_driver_context_queue_priority_range(M_driver_context_t context,
+                                      int32_t *least_priority,
+                                      int32_t *greatest_priority);
+
+typedef M_driver_status_t (*M_driver_context_queue_priority_range_func_ptr_t)(
+    M_driver_context_t context, int32_t *least_priority,
+    int32_t *greatest_priority);
+
+/**
+ * Create a queue for @p context with an explicit backend priority value.
+ *
+ * @p priority should lie within the range returned by
+ * M_driver_context_queue_priority_range; 0 is the default priority.
+ * Optional: the `queue_priority` group. A plugin without stream priorities
+ * does not export it.
+ *
+ * @param[in] context The context to create the queue for.
+ * @param[in] priority Backend-specific priority value.
+ * @param[out] queue Pointer to store the newly created queue.
+ * @return Standard Status Protocol or M_DRIVER_STATUS_BAD_CONTEXT if the
+ *         context is not valid.
+ */
+M_DRIVER_API_EXPORT
+M_driver_status_t
+M_driver_queue_create_with_priority(M_driver_context_t context,
+                                    int32_t priority, M_driver_queue_t *queue);
+
+typedef M_driver_status_t (*M_driver_queue_create_with_priority_func_ptr_t)(
+    M_driver_context_t context, int32_t priority, M_driver_queue_t *queue);
+
 #ifdef __cplusplus
 }
 #endif

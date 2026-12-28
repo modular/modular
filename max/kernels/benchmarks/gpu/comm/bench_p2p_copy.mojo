@@ -55,7 +55,7 @@ from max.gpu import (
     grid_dim,
     MAX_THREADS_PER_BLOCK_METADATA,
 )
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import DeviceContext, default_accelerator
 from internal_utils import arg_parse, human_readable_size
 from std.memory import alloc, dealloc
 from std.utils import StaticTuple
@@ -361,7 +361,7 @@ def main() raises:
     var num_bytes = arg_parse("num_bytes", 64 * 1024 * 1024)
     comptime dtype = get_defined_dtype["dtype", .bfloat16]()
     comptime simd_width = (
-        simd_width_of[dtype, target=get_gpu_target()]() if store_width
+        simd_width_of[dtype, target=default_accelerator()]() if store_width
         == 0 else store_width
     )
 

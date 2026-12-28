@@ -32,29 +32,14 @@ from max.tensor.sharding import (
 from max.tensor.sharding.action import PerShard
 
 
-def _masked_gather(
-    weight: Tensor,
-    indices: Tensor,
-    vocab_start: int,
-    vocab_end: int,
-) -> Tensor:
-    """Gathers the rows of ``indices`` from one vocabulary shard of ``weight``.
-
-    Indices outside ``[vocab_start, vocab_end)`` read rows of zeros.
-    """
-    in_range = (indices >= vocab_start) & (indices < vocab_end)
-    gathered = F.gather(weight, (indices - vocab_start) * in_range, axis=0)
-    return gathered * in_range.unsqueeze(-1).cast(gathered.dtype)
-
-
 class VocabParallelEmbedding(Embedding):
     """An embedding whose vocabulary is sharded across devices.
 
     On a single device this behaves identically to
     :class:`~max.nn.embedding.Embedding`.  On a multi-device
     mesh the vocabulary dimension (axis 0) is split so each device holds
-    a contiguous range of rows.  A lookup gathers from the local shard,
-    masks out-of-range indices, and all-reduces the results.
+    a contiguous range of rows.  A lookup reads each device's rows with
+    :func:`~max.functional.vocab_shard_lookup` and all-reduces the results.
     """
 
     def __init__(
@@ -74,7 +59,7 @@ class VocabParallelEmbedding(Embedding):
         return self._vocab_parallel_gather(indices)
 
     def _vocab_parallel_gather(self, indices: Tensor) -> Tensor:
-        """Per-shard gather with masking and all-reduce.
+        """Per-shard lookup and all-reduce.
 
         The vocabulary splits over one mesh axis; on a mesh of several axes,
         the devices along the others hold the same rows, so the all-reduce
@@ -110,7 +95,7 @@ class VocabParallelEmbedding(Embedding):
         placements = list(indices.placements)
         placements[axis] = Partial()
         partial = F.call_on_mesh(
-            _masked_gather,
+            F.vocab_shard_lookup,
             mesh,
             out_specs=DeviceMapping(mesh, tuple(placements)),
         )(

@@ -1,0 +1,70 @@
+load(
+    "//bazel:api.bzl",
+    "modular_py_test",
+    "requirement",
+)
+
+package(default_visibility = [
+    "//:__pkg__",
+    "//max/tests:__subpackages__",
+    "//oss/modular/max/tests:__subpackages__",
+])
+
+_DEPS = [
+    "//max/python/max/driver",
+    "//max/python/max/dtype",
+    "//max/python/max/graph",
+    "//max/python/max/pipelines/architectures/idefics3_modulev3",
+    "//max/python/max:tensor",
+    requirement("torch"),
+    requirement("transformers"),
+]
+
+# Guards max/python/max/pipelines/architectures/idefics3_modulev3/
+# vision_model/attention.py -- the flash-attention call and the Q/K/V/out
+# projections -- against the HuggingFace reference. precompile_mefs keeps
+# the GPU cost to execution only.
+modular_py_test(
+    name = "test_vision_attention",
+    srcs = ["test_vision_attention.py"],
+    env = {
+        "MODULAR_TORCH_MEMORY_PERCENT": "0.5",
+    },
+    exec_properties = {
+        "test.resources:gpu-memory": "4",
+    },
+    gpu_constraints = ["//:has_gpu"],
+    precompile_mefs = True,
+    tags = [
+        "gpu",
+    ],
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = _DEPS,
+)
+
+# Guards max/python/max/pipelines/architectures/idefics3_modulev3/
+# vision_model/connector.py -- the pixel-shuffle reshape sequence and the
+# modality projection -- against the HuggingFace reference.
+modular_py_test(
+    name = "test_connector",
+    srcs = ["test_connector.py"],
+    env = {
+        "MODULAR_TORCH_MEMORY_PERCENT": "0.5",
+    },
+    exec_properties = {
+        "test.resources:gpu-memory": "4",
+    },
+    gpu_constraints = ["//:has_gpu"],
+    precompile_mefs = True,
+    tags = [
+        "gpu",
+    ],
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = _DEPS,
+)

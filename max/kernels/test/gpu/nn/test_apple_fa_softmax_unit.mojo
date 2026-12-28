@@ -80,7 +80,7 @@ def _softmax_unit_kernel(
             comptime for el in range(8):
                 var row = rb + (8 if el > 3 else 0)
                 var col = ni * 16 + cb + (el & 3)
-                frag[el] = src[row * SK + col]
+                frag[el] = src.unsafe_offset(row * SK + col)[]
             acc[ni] = frag
         return acc.copy()
 
@@ -93,7 +93,7 @@ def _softmax_unit_kernel(
             comptime for el in range(8):
                 var row = rb + (8 if el > 3 else 0)
                 var col = ni * 16 + cb + (el & 3)
-                frag[el] = frag[el] + src[row * OUT_N + col]
+                frag[el] = frag[el] + src.unsafe_offset(row * OUT_N + col)[]
             acc[ni] = frag
 
     # Add each tile's PV contribution AFTER the update's rescale, mirroring the
@@ -114,7 +114,7 @@ def _softmax_unit_kernel(
         comptime for el in range(8):
             var row = rb + (8 if el > 3 else 0)
             var col = ni * 16 + cb + (el & 3)
-            out_ptr[row * OUT_N + col] = frag[el]
+            out_ptr.unsafe_offset(row * OUT_N + col)[] = frag[el]
 
 
 def test_apple_fa_softmax_unit(ctx: DeviceContext) raises:

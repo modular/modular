@@ -274,7 +274,7 @@ def _tmem_base(
     ptr_tmem_addr: Pointer[mut=True, UInt32, _, address_space=.shared],
 ) -> UInt32:
     """Returns the TMEM base the roles address."""
-    return ptr_tmem_addr[0]
+    return ptr_tmem_addr[]
 
 
 comptime _MLA_NVFP4_BREAK = get_defined_int["MLA_NVFP4_BREAK", 0]()
@@ -777,13 +777,13 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
 
         var tid = thread_idx.x
         for i in range(tid, q_tail_elems, Self.config.num_threads):
-            q_smem[q_tail_off + i] = zero
+            q_smem.unsafe_offset(q_tail_off + i)[] = zero
         comptime for stage in range(Self.num_mma_stages):
             var base = kv_smem.unsafe_offset(
                 stage * Self.KVStageElems + kv_tail_off
             )
             for i in range(tid, kv_tail_elems, Self.config.num_threads):
-                base[i] = zero
+                base.unsafe_offset(i)[] = zero
 
     @staticmethod
     @inline(.always)
@@ -1036,7 +1036,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         comptime if Self.has_extra_kv:
             comptime if Self.has_variable_topk:
                 extra_topk = Int(
-                    extra_topk_lengths.value()[Int(offset_position.batch_idx)]
+                    extra_topk_lengths.value().unsafe_offset(
+                        Int(offset_position.batch_idx)
+                    )[]
                 )
             else:
                 extra_topk = extra_indices_stride
@@ -1278,25 +1280,25 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 comptime for i in range(Self.z_stages):
                     # This CTA's own gather completion: four warps'
                     # expect-arrives plus their TMA bytes.
-                    z_tx[i].init(
+                    z_tx.unsafe_offset(i)[].init(
                         Int32(4 + (WARPGROUP_SIZE if Self.is_nvfp4_kv else 0))
                     )
                     # Freed by the leader's PV multicast commit.
-                    z_empty[i].init(1)
+                    z_empty.unsafe_offset(i)[].init(1)
                     # One arrival per CTA once its Z landed: warp 8
                     # forwards it (`forward_pair_landings`), or WG3 under
                     # NVFP4 after its dequant.
-                    z_full[i].init(2)
+                    z_full.unsafe_offset(i)[].init(2)
                 comptime for i in range(Self.num_stages):
                     # This CTA's V gather completion, like z_tx.
-                    v_tx[i].init(
+                    v_tx.unsafe_offset(i)[].init(
                         Int32(4 + (WARPGROUP_SIZE if Self.is_nvfp4_kv else 0))
                     )
                     # One arrival per CTA once its V landed, like
                     # z_full; the leader's PV waits it.
-                    v_full[i].init(2)
+                    v_full.unsafe_offset(i)[].init(2)
                     # Freed by the leader's PV multicast commit.
-                    v_free[i].init(1)
+                    v_free.unsafe_offset(i)[].init(1)
                 s_bars.init()
                 p_bars.init()
                 idx_bars.init()
@@ -1357,9 +1359,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                     decode_head_tile[Self.config]() * Self.config.BM + row
                 )
                 if head_idx_local < Self.config.num_q_heads:
-                    attn_sink_log2 = attn_sink_ptr.value()[head_idx_local].cast[
-                        DType.float32
-                    ]() * Float32(log2e)
+                    attn_sink_log2 = attn_sink_ptr.value().unsafe_offset(
+                        head_idx_local
+                    )[].cast[DType.float32]() * Float32(log2e)
 
             comptime if Self.MaskType == CausalMask and not Self.fold_shared_index:
                 if not logical_indices:
@@ -1381,7 +1383,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 q_len_fold=Self.q_len_fold,
                 sparse_row=Self.sparse_row,
             ](
-                ptr_tmem_addr[0],
+                ptr_tmem_addr[],
                 s_bars,
                 p_bars,
                 p_smem.unsafe_bitcast[
@@ -1412,7 +1414,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
             else:
                 warpgroup_reg_alloc[num_reg_correction]()
             Self.Common_MLA_Op.Correction[num_o_warps=2 * 4](
-                ptr_tmem_addr[0],
+                ptr_tmem_addr[],
                 o_bars,
                 c_bars,
                 corr_done_bars,
@@ -1435,7 +1437,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
             elif warp_idx_c2 == 9:
                 if rank == 0:
                     Self.mmaQK_pair(
-                        ptr_tmem_addr[0],
+                        ptr_tmem_addr[],
                         q_smem.as_unsafe_any_origin(),
                         kv_smem.as_unsafe_any_origin(),
                         mbar_q,
@@ -1447,7 +1449,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
             elif warp_idx_c2 == 10:
                 if rank == 0:
                     Self.mmaPV_pair(
-                        ptr_tmem_addr[0],
+                        ptr_tmem_addr[],
                         e_smem.as_unsafe_any_origin(),
                         p_smem.as_unsafe_any_origin(),
                         p_bars,
@@ -1554,7 +1556,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                     offset_position.num_keys_this_split,
                 )
             )
-            tail_tmem = opaque_u32(ptr_tmem_addr[0])
+            tail_tmem = opaque_u32(ptr_tmem_addr[])
         barrier()
         stamp_cta_event(CTA_ROLES_DONE)
 
@@ -1799,7 +1801,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         comptime if Self.has_extra_kv:
             comptime if Self.has_variable_topk:
                 extra_topk = Int(
-                    extra_topk_lengths.value()[Int(offset_position.batch_idx)]
+                    extra_topk_lengths.value().unsafe_offset(
+                        Int(offset_position.batch_idx)
+                    )[]
                 )
             else:
                 extra_topk = extra_indices_stride
@@ -2114,9 +2118,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 out_pipeline.init()
                 idx_bars.init()
                 comptime for i in range(Self.cvt_blk_only_mbars):
-                    cvt_blk_bars[i].init(Int32(WARPGROUP_SIZE))
+                    cvt_blk_bars.unsafe_offset(i)[].init(Int32(WARPGROUP_SIZE))
                 comptime if Self.q_in_tmem:
-                    cvt_blk_bars[Self.q_cp_mbar_idx].init(1)
+                    cvt_blk_bars.unsafe_offset(Self.q_cp_mbar_idx)[].init(1)
                 q_tma.prefetch_descriptor()
                 k_tma.prefetch_descriptor()
                 o_tma.prefetch_descriptor()
@@ -2141,8 +2145,8 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                     offset_position.q_token_idx - offset_position.seq_idx
                 )
                 comptime for wg in range(4):
-                    role_metadata[wg * 2] = token_base
-                    role_metadata[wg * 2 + 1] = Int64(
+                    role_metadata.unsafe_offset(wg * 2)[] = token_base
+                    role_metadata.unsafe_offset(wg * 2 + 1)[] = Int64(
                         offset_position.num_keys_this_split
                     )
         stamp_cta_event(CTA_ZEROED)
@@ -2174,9 +2178,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                     decode_head_tile[Self.config]() * Self.config.BM + row
                 )
                 if head_idx_local < Self.config.num_q_heads:
-                    attn_sink_log2 = attn_sink_ptr.value()[head_idx_local].cast[
-                        DType.float32
-                    ]() * Float32(log2e)
+                    attn_sink_log2 = attn_sink_ptr.value().unsafe_offset(
+                        head_idx_local
+                    )[].cast[DType.float32]() * Float32(log2e)
 
             comptime if Self.MaskType == CausalMask and not Self.fold_shared_index:
                 if not logical_indices:
@@ -2529,7 +2533,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         if dealloc_warp_idx == 9:
             tcgen05_release_allocation_lock[Int32(Self.config.cta_group)]()
             tcgen05_dealloc[Int32(Self.config.cta_group)](
-                ptr_tmem_addr[0], Self.config.sm100_tmem_cols
+                ptr_tmem_addr[], Self.config.sm100_tmem_cols
             )
             stamp_cta_late(CTA_LATE_DEALLOC)
 
@@ -2553,7 +2557,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         comptime for row_pass in range(Self.config.BN_QK // 32):
             var idx_pos = UInt32(indices_base + lane + row_pass * 32)
             var clamped_pos = min(idx_pos, max_idx)
-            raw[row_pass] = d_indices.unsafe_value()[Int(clamped_pos)]
+            raw[row_pass] = d_indices.unsafe_value().unsafe_offset(
+                Int(clamped_pos)
+            )[]
         return raw
 
     @staticmethod
@@ -2571,7 +2577,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         else:
             lane = thread_idx.x & 31
         comptime for row_pass in range(Self.config.BN_QK // 32):
-            idx_smem[lane + row_pass * 32] = sparse_kv_row[
+            idx_smem.unsafe_offset(lane + row_pass * 32)[] = sparse_kv_row[
                 Self.physical_indices
             ](kv_lut, batch_idx, raw[row_pass])
 
@@ -2597,18 +2603,20 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
             var row_in_tile = lane + row_pass * 32
             var idx_pos = UInt32(indices_base + row_in_tile)
             var clamped_pos = min(idx_pos, max_idx)
-            var raw_index = d_indices.unsafe_value()[Int(clamped_pos)]
-            idx_smem[row_in_tile] = sparse_kv_row[Self.physical_indices](
-                kv_lut, batch_idx, raw_index
-            )
+            var raw_index = d_indices.unsafe_value().unsafe_offset(
+                Int(clamped_pos)
+            )[]
+            idx_smem.unsafe_offset(row_in_tile)[] = sparse_kv_row[
+                Self.physical_indices
+            ](kv_lut, batch_idx, raw_index)
             comptime if Self.is_nvfp4_kv:
                 # Already the scale pool's row (`-1` for an unused slot), see
                 # `PagedKVScaleRemap`.
-                idx_smem[
+                idx_smem.unsafe_offset(
                     Self.config.BN_QK + row_in_tile
-                ] = d_indices.unsafe_value()[
+                )[] = d_indices.unsafe_value().unsafe_offset(
                     scale_rows_offset + Int(clamped_pos)
-                ]
+                )[]
 
     @staticmethod
     @inline(.always)
@@ -2891,11 +2899,13 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         )
         var vals = StaticTuple[Scalar[staged_dtype], 2 * scales_per_token]()
         comptime for row_pass in range(2):
-            var gmem_row = Int(idx_smem[lane + row_pass * 32])
+            var gmem_row = Int(idx_smem.unsafe_offset(lane + row_pass * 32)[])
             comptime for s in range(scales_per_token):
                 var fp32_val = Float32(1.0)
                 if gmem_row >= 0:
-                    fp32_val = scales_ptr[gmem_row * scales_per_token + s]
+                    fp32_val = scales_ptr.unsafe_offset(
+                        gmem_row * scales_per_token + s
+                    )[]
                 comptime if Self.config.fp8_scale_bf16:
                     vals[row_pass * scales_per_token + s] = bitcast[.uint16](
                         fp32_val.cast[.bfloat16]()
@@ -2913,7 +2923,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         comptime for row_pass in range(2):
             var smem_off = (lane + row_pass * 32) * scales_per_token
             comptime for s in range(scales_per_token):
-                stage_values[smem_off + s] = vals[
+                stage_values.unsafe_offset(smem_off + s)[] = vals[
                     row_pass * scales_per_token + s
                 ]
         _ = scale_prod.producer_mbar()[].arrive()
@@ -3313,7 +3323,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 var s = t % DZ
                 var n = t // DZ
                 if t >= DZ:
-                    z_empty[s].wait(UInt32((n - 1) & 1))
+                    z_empty.unsafe_offset(s)[].wait(UInt32((n - 1) & 1))
                 idx_head.wait()
                 stamp_tile[6](_sb, t, 0)
                 var idx_u8 = (
@@ -3345,7 +3355,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 var s = u % D
                 var n = u // D
                 if u >= D:
-                    v_free[s].wait(UInt32((n - 1) & 1))
+                    v_free.unsafe_offset(s)[].wait(UInt32((n - 1) & 1))
                 stamp_tile[6](_sb, u, 2)
                 var idx_u8 = (
                     idx_smem_base.unsafe_offset(
@@ -3439,7 +3449,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
             if t < tiles:
                 var slot = t % Self.z_stages
                 if t >= Self.z_stages:
-                    z_empty[slot].wait(UInt32((t // Self.z_stages - 1) & 1))
+                    z_empty.unsafe_offset(slot)[].wait(
+                        UInt32((t // Self.z_stages - 1) & 1)
+                    )
                 head.wait()
                 var indices = idx_smem.unsafe_offset(
                     head.state.index() * UInt32(Self.idx_stage_slots)
@@ -3447,7 +3459,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 var dst = z_smem.unsafe_offset(slot * Self.KVStageElems)
                 var src = dst.unsafe_bitcast[UInt8]().unsafe_offset(Z_OVERLAY)
                 if leader:
-                    z_tx[slot].expect_bytes(Int32(16 * Self.nvfp4_row_bytes))
+                    z_tx.unsafe_offset(slot)[].expect_bytes(
+                        Int32(16 * Self.nvfp4_row_bytes)
+                    )
                     comptime for chunk in range(4):
                         var rows = ld_shared_v4_u32[ordered=True](
                             indices.unsafe_bitcast[UInt8](),
@@ -3464,7 +3478,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                                 ),
                                 tt_row_major[4, Self.kv_row_words](),
                             ),
-                            z_tx[slot],
+                            z_tx.unsafe_offset(slot)[],
                             Int32(0),
                             Int32(rows[0]),
                             Int32(rows[1]),
@@ -3472,7 +3486,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                             Int32(rows[3]),
                         )
                 var row = tid // 2
-                var sf_row = indices[Self.config.BN_QK + k_rank * 64 + row]
+                var sf_row = indices.unsafe_offset(
+                    Self.config.BN_QK + k_rank * 64 + row
+                )[]
                 comptime if (_MLA_NVFP4_BREAK & 2) != 0:
                     sf_row = 0
                 var live = sf_row != -1
@@ -3487,7 +3503,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 )
                 async_copy_arrive[noinc=True](z_tx.unsafe_offset(slot))
                 head.state.step()
-                z_tx[slot].wait(UInt32((t // Self.z_stages) & 1))
+                z_tx.unsafe_offset(slot)[].wait(
+                    UInt32((t // Self.z_stages) & 1)
+                )
                 var cp = tid % 2
                 var held = StaticTuple[SIMD[DType.uint32, 4], 18]()
                 var sf_a = ld_shared_v4_u32(src, Z_PACKED + row * 32)
@@ -3526,19 +3544,23 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 fence_async_view_proxy()
                 named_barrier[Int32(WARPGROUP_SIZE)](3)
                 if tid == 0:
-                    z_full[slot].arrive_cluster(UInt32(0), UInt32(1))
+                    z_full.unsafe_offset(slot)[].arrive_cluster(
+                        UInt32(0), UInt32(1)
+                    )
             if t > 0:
                 var u = t - 1
                 var slot = u % Self.num_stages
                 if u >= Self.num_stages:
-                    v_free[slot].wait(UInt32((u // Self.num_stages - 1) & 1))
+                    v_free.unsafe_offset(slot)[].wait(
+                        UInt32((u // Self.num_stages - 1) & 1)
+                    )
                 var indices = idx_smem.unsafe_offset(
                     tail.state.index() * UInt32(Self.idx_stage_slots)
                 )
                 var dst = e_smem.unsafe_offset(slot * Self.EStageElems)
                 var src = dst.unsafe_bitcast[UInt8]().unsafe_offset(V_OVERLAY)
                 if leader:
-                    v_tx[slot].expect_bytes(Int32(32 * 128))
+                    v_tx.unsafe_offset(slot)[].expect_bytes(Int32(32 * 128))
                     comptime for atom in range(2):
                         comptime for chunk in range(8):
                             var rows = ld_shared_v4_u32[ordered=True](
@@ -3557,14 +3579,14 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                                     ),
                                     tt_row_major[4, 8](),
                                 ),
-                                v_tx[slot],
+                                v_tx.unsafe_offset(slot)[],
                                 Int32(atom * 16 + v_rank * 8),
                                 Int32(rows[0]),
                                 Int32(rows[1]),
                                 Int32(rows[2]),
                                 Int32(rows[3]),
                             )
-                var sf_row = indices[Self.config.BN_QK + tid]
+                var sf_row = indices.unsafe_offset(Self.config.BN_QK + tid)[]
                 comptime if (_MLA_NVFP4_BREAK & 2) != 0:
                     sf_row = 0
                 var live = sf_row != -1
@@ -3591,7 +3613,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                     tail.state.step()
                 # All row and scale indices have been consumed before reuse.
                 named_barrier[Int32(WARPGROUP_SIZE)](3)
-                v_tx[slot].wait(UInt32((u // Self.num_stages) & 1))
+                v_tx.unsafe_offset(slot)[].wait(
+                    UInt32((u // Self.num_stages) & 1)
+                )
                 var held = StaticTuple[SIMD[DType.uint32, 4], 16]()
                 comptime for atom in range(2):
                     var sf = (
@@ -3626,7 +3650,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 fence_async_view_proxy()
                 named_barrier[Int32(WARPGROUP_SIZE)](3)
                 if tid == 0:
-                    v_full[slot].arrive_cluster(UInt32(0), UInt32(1))
+                    v_full.unsafe_offset(slot)[].arrive_cluster(
+                        UInt32(0), UInt32(1)
+                    )
 
     @staticmethod
     @inline(.always)
@@ -3666,12 +3692,16 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         var t: Int = 0
         while t <= num_k_tiles:
             if t < num_k_tiles:
-                z_tx[t % DZ].wait(UInt32((t // DZ) & 1))
-                z_full[t % DZ].arrive_cluster(UInt32(0), UInt32(1))
+                z_tx.unsafe_offset(t % DZ)[].wait(UInt32((t // DZ) & 1))
+                z_full.unsafe_offset(t % DZ)[].arrive_cluster(
+                    UInt32(0), UInt32(1)
+                )
             if t > 0:
                 var u = t - 1
-                v_tx[u % D].wait(UInt32((u // D) & 1))
-                v_full[u % D].arrive_cluster(UInt32(0), UInt32(1))
+                v_tx.unsafe_offset(u % D)[].wait(UInt32((u // D) & 1))
+                v_full.unsafe_offset(u % D)[].arrive_cluster(
+                    UInt32(0), UInt32(1)
+                )
             t += 1
 
     @staticmethod
@@ -3816,7 +3846,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
             var slot_idx: UInt32 = s_prod.slot_index()
             var z_slot = t % DZ
             # Both CTAs' Z is gathered.
-            z_full[z_slot].wait(UInt32((t // DZ) & 1))
+            z_full.unsafe_offset(z_slot)[].wait(UInt32((t // DZ) & 1))
             stamp_tile[3](_sb, t, 1)
             Self.UMMAQKTSS.mma[stage_idx=0](
                 a=q_descriptor,
@@ -3834,7 +3864,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 # reader: free the slot here and the K ring cycles at the
                 # QK pace, not the PV pace.
                 mma_arrive_multicast[cta_group=2](
-                    z_empty[z_slot].unsafe_ptr(), 0b11
+                    z_empty.unsafe_offset(z_slot)[].unsafe_ptr(), 0b11
                 )
             s_prod.pipe.step()
             stamp_tile[3](_sb, t, 2)
@@ -3911,7 +3941,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
             var s = t % D
             var n = t // D
             # Both CTAs' V gathers landed (count 2, one arrival per CTA).
-            v_full[s].wait(UInt32(n & 1))
+            v_full.unsafe_offset(s)[].wait(UInt32(n & 1))
             var p_slot_index = p_cons.wait()
             stamp_tile[4](_sb, t, 1)
             comptime for a in range(num_atoms):
@@ -3949,7 +3979,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 mma_arrive_multicast[cta_group=2](
                     p_cons.pipe.consumer_mbar()[].unsafe_ptr(), 0b11
                 )
-                mma_arrive_multicast[cta_group=2](v_free[s].unsafe_ptr(), 0b11)
+                mma_arrive_multicast[cta_group=2](
+                    v_free.unsafe_offset(s)[].unsafe_ptr(), 0b11
+                )
             p_cons.pipe.step()
             stamp_tile[4](_sb, t, 3)
             if t == 0:
@@ -4199,7 +4231,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
             comptime if Self.q_in_tmem:
                 # The last MMA stage holds Q until the TMEM copy reads it.
                 if tile_idx == Self.num_mma_stages - 1:
-                    aux_bars[Self.q_cp_mbar_idx].wait(0)
+                    aux_bars.unsafe_offset(Self.q_cp_mbar_idx)[].wait(0)
             stamp_tile[6](_sb, tile_idx, 1)
 
             var src_u8 = kv_gather_cons.stage_base_ptr().unsafe_bitcast[UInt8]()
@@ -4260,7 +4292,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
             var r = rp * 16 + lane // 2
             # Unsigned scale-pool row, -1 for an unused slot; see
             # `_remap_scale_one`.
-            var row = idx_smem[Self.config.BN_QK + r]
+            var row = idx_smem.unsafe_offset(Self.config.BN_QK + r)[]
             comptime if (_MLA_NVFP4_BREAK & 2) != 0:
                 row = 0
             var live = row != -1
@@ -4434,7 +4466,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
             comptime if Self.q_in_tmem:
                 # The last MMA stage holds Q until the TMEM copy reads it.
                 if tile_idx == Self.num_mma_stages - 1:
-                    aux_bars[Self.q_cp_mbar_idx].wait(0)
+                    aux_bars.unsafe_offset(Self.q_cp_mbar_idx)[].wait(0)
             stamp_tile[6](_sb, tile_idx, 1)
 
             var src_u8 = kv_gather_cons.stage_base_ptr().unsafe_bitcast[UInt8]()
@@ -4633,10 +4665,10 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                                 ],
                             )
                 fence_async_view_proxy()
-                _ = cvt_blk_bars[
+                _ = cvt_blk_bars.unsafe_offset(
                     output.stage_index() * UInt32(Self.NumKVBlocks)
                     + UInt32(block)
-                ].arrive()
+                )[].arrive()
             output.commit_all()
 
     @staticmethod
@@ -4766,10 +4798,10 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                         # Each arrival follows this thread's stores for
                         # both 64-row bands of the complete block.
                         fence_async_view_proxy()
-                        _ = cvt_blk_bars[
+                        _ = cvt_blk_bars.unsafe_offset(
                             output.stage_index() * UInt32(Self.NumKVBlocks)
                             + UInt32(i // 2)
-                        ].arrive()
+                        )[].arrive()
                 else:
                     held[band * HELD_PER_BAND + 2 * (i - FREE_CHUNKS)] = out[0]
                     held[
@@ -4831,10 +4863,10 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                                 ],
                             )
                 fence_async_view_proxy()
-                _ = cvt_blk_bars[
+                _ = cvt_blk_bars.unsafe_offset(
                     output.stage_index() * UInt32(Self.NumKVBlocks)
                     + UInt32(block)
-                ].arrive()
+                )[].arrive()
             output.commit_all()
 
     @staticmethod
@@ -4993,7 +5025,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                     )
                     comptime if i % 2 == 1:
                         fence_async_view_proxy()
-                        _ = blk_bar0[i // 2].arrive()
+                        _ = blk_bar0.unsafe_offset(i // 2)[].arrive()
                 else:
                     held[2 * (i - free_items)] = out[0]
                     held[2 * (i - free_items) + 1] = out[1]
@@ -5019,7 +5051,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 )
                 comptime if i % 2 == 1:
                     fence_async_view_proxy()
-                    _ = blk_bar0[i // 2].arrive()
+                    _ = blk_bar0.unsafe_offset(i // 2)[].arrive()
             var rope_block = dst.unsafe_offset(
                 LATENT_BLOCKS * Self.KVBlockElems
             )
@@ -5030,7 +5062,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 rope_block, rope_dst1, held[num_held + 1]
             )
             fence_async_view_proxy()
-            _ = blk_bar0[LATENT_BLOCKS].arrive()
+            _ = blk_bar0.unsafe_offset(LATENT_BLOCKS)[].arrive()
 
             kv_mma_prod.commit_all()
             stamp_tile[6](_sb, tile_idx, 2)
@@ -5059,11 +5091,15 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
             var sc: UInt32
             comptime if Self.config.fp8_scale_bf16:
                 var bits = UInt32(
-                    scale_stage.unsafe_bitcast[UInt16]()[scale_idx]
+                    scale_stage.unsafe_bitcast[UInt16]().unsafe_offset(
+                        scale_idx
+                    )[]
                 )
                 sc = bits | (bits << 16)
             else:
-                sc = e8m0_to_bf16_broadcast(scale_stage[scale_idx])
+                sc = e8m0_to_bf16_broadcast(
+                    scale_stage.unsafe_offset(scale_idx)[]
+                )
             p[0] = hmul2_bf16x8_by_scalar[Self.mma_type](p[0], sc)
             p[1] = hmul2_bf16x8_by_scalar[Self.mma_type](p[1], sc)
         return p
@@ -5199,7 +5235,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                     dst_block, sw_1b, p1[1]
                 )
                 fence_async_view_proxy()
-                _ = blk_bar0[c].arrive()
+                _ = blk_bar0.unsafe_offset(c)[].arrive()
 
             var held = StaticTuple[SIMD[DType.uint32, 4], 4 * num_held_blocks]()
             comptime for h in range(num_held_blocks):
@@ -5243,7 +5279,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                     dst_block, sw_1b, held[4 * h + 3]
                 )
                 fence_async_view_proxy()
-                _ = blk_bar0[num_free_blocks + h].arrive()
+                _ = blk_bar0.unsafe_offset(num_free_blocks + h)[].arrive()
             # A NoPE row leaves tail blocks the FP8 rows overlap, so the
             # once-per-CTA zeroing does not survive the next gather.
             comptime for c in range(num_blocks, Self.NumKVBlocks):
@@ -5262,7 +5298,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                     dst_block, sw_1b, zero
                 )
                 fence_async_view_proxy()
-                _ = blk_bar0[c].arrive()
+                _ = blk_bar0.unsafe_offset(c)[].arrive()
 
             kv_mma_prod.commit_all()
             stamp_tile[6](_sb, tile_idx, 2)
@@ -5442,7 +5478,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 # The last MMA stage holds Q until the TMEM copy reads it; a
                 # later wait on the completed phase returns at once.
                 if kv_prod.stage_index() == UInt32(Self.num_mma_stages - 1):
-                    aux_bars[Self.q_cp_mbar_idx].wait(0)
+                    aux_bars.unsafe_offset(Self.q_cp_mbar_idx)[].wait(0)
             stamp_tile[6](_sb, t, 0)
             idx_cons.wait()
             stamp_tile[6](_sb, t, 1)
@@ -5752,7 +5788,7 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                 )
                 var blk_parity = UInt32((tile_idx // Self.num_stages) & 1)
                 comptime for blk in range(Self.NumKVBlocks):
-                    blk_bar0[blk].wait(blk_parity)
+                    blk_bar0.unsafe_offset(blk)[].wait(blk_parity)
                     comptime if Self.nvfp4_ring:
                         # The FP8 contraction's 18 k-mmas do not split
                         # evenly over 5 SW128 blocks; the last block holds

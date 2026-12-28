@@ -56,10 +56,10 @@ using namespace LIT;
 // differences and extracting the pointee types to compare.
 bool checkConventionsConvertible(ArgConvention expectedConv,
                                  ArgConvention actualConv) {
-  // DeinitMem is the same as OwnedMem, so we can convert between them.
-  if (expectedConv == ArgConvention::DeinitMem)
+  // The owned conventions differ in representation, not ownership.
+  if (isDeinitArgument(expectedConv) || expectedConv == ArgConvention::OwnedReg)
     expectedConv = ArgConvention::OwnedMem;
-  if (actualConv == ArgConvention::DeinitMem)
+  if (isDeinitArgument(actualConv) || actualConv == ArgConvention::OwnedReg)
     actualConv = ArgConvention::OwnedMem;
 
   // Check the argument convention, reconciling allowed differences and
@@ -105,6 +105,7 @@ bool checkConventionsConvertible(ArgConvention expectedConv,
       return false;
     break;
 
+  case ArgConvention::DeinitReg:
   case ArgConvention::DeinitMem:
   case ArgConvention::ByRefResult:
     llvm_unreachable("`byref_result` was already handled");
@@ -227,7 +228,7 @@ static FnMetadataAttr withoutCaptureOrigins(FnMetadataAttr metadata) {
   return metadata.getWithMetadata(FnOriginMetadataAttr::get(
       metadata.getContext(), originData.getNumImplicitOriginDecls(),
       /*captureOrigins=*/{}, originData.getDefinesInteriorOrigins(),
-      originData.getNestedOriginAccess(), originData.getAccessSets()));
+      originData.getNestedOriginAccessExpr(), originData.getAccessSets()));
 }
 
 /// Return metadata with origin information that does not affect the runtime
@@ -241,7 +242,7 @@ withoutRepresentationOnlyOriginMetadata(FnMetadataAttr metadata) {
   return metadata.getWithMetadata(FnOriginMetadataAttr::get(
       metadata.getContext(), originData.getNumImplicitOriginDecls(),
       /*captureOrigins=*/{}, originData.getDefinesInteriorOrigins(),
-      originData.getNestedOriginAccess(),
+      originData.getNestedOriginAccessExpr(),
       /*accessSets=*/{}));
 }
 
@@ -477,7 +478,10 @@ static FnOp generateConversionThunk(Attribute key, ASTDecl &moduleDecl,
       if (!getItemResult)
         return {};
       argForActual = getItemResult.getMlirValue();
-      convForActual = ArgConvention::ImmMem;
+      convForActual = thunkSignature.getVariadicConvention(*thunkPackIndex) ==
+                              ArgConvention::Mut
+                          ? ArgConvention::Mut
+                          : ArgConvention::ImmMem;
     } else {
       argForActual = thunk.getArgument(thunkArgIndex);
       convForActual = thunkSignature.getArgConvention(thunkArgIndex);
@@ -487,8 +491,10 @@ static FnOp generateConversionThunk(Attribute key, ASTDecl &moduleDecl,
     switch (convForActual) {
     case ArgConvention::Unresolved:
       llvm_unreachable("unresolved convention in a resolved signature");
+    case ArgConvention::DeinitReg:
     case ArgConvention::OwnedReg:
-      llvm_unreachable("not used by the mojo parser");
+      value = SRValue(argForActual);
+      break;
     case ArgConvention::ByRefResult:
     case ArgConvention::ByRefError:
       continue; // Ignore this, it will be assigned to later.
@@ -503,7 +509,7 @@ static FnOp generateConversionThunk(Attribute key, ASTDecl &moduleDecl,
       value = MRValue(argForActual);
       break;
     case ArgConvention::ImmReg:
-      value = SRValue(argForActual);
+      value = SBValue(argForActual);
       break;
     case ArgConvention::ImmMem:
     case ArgConvention::PackImmMem:
@@ -538,9 +544,7 @@ static FnOp generateConversionThunk(Attribute key, ASTDecl &moduleDecl,
   // slot, if there is one, otherwise provide the expected rvalue type.
   ExprDest dest(EC_ConversionThunk);
   bool hasRegisterResult = false;
-  if (thunkSignature.isAsync()) {
-    // An async call returns a coroutine we have to await.
-  } else if (thunkSignature.hasMemoryOnlyResult()) {
+  if (thunkSignature.hasMemoryOnlyResult()) {
     dest = ExprDest(MLValue(thunk.getArguments().back()), EC_ConversionThunk);
   } else {
     hasRegisterResult = true;
@@ -603,15 +607,6 @@ static FnOp generateConversionThunk(Attribute key, ASTDecl &moduleDecl,
                  {callResult, &node}, ArgUnpackStyle::kKeyword);
     callResult = emitter.emitConstructorCall(callResult.getRValueType(),
                                              std::move(operands));
-  }
-
-  // If the callee is async, we got a coroutine. Now await it into the result.
-  if (thunkSignature.isAsync()) {
-    ExprDest dest(MLValue(thunk.getArguments().back()), EC_ConversionThunk);
-    if (!emitter.emitNamedMethodCall(
-            "__await__", CallOperands(CallSyntax::kMethodCall, &node,
-                                      std::move(dest), {{callResult, &node}})))
-      return {};
   }
 
   // Emit the function return. It's just a none return if the function has a
@@ -700,17 +695,18 @@ static CValue convertFunctionGeneratorValue(CValue value, const ExprNode *expr,
   // See TAPCPTTT for more.
 
   SmallVector<Type> thunkParamTypes;
-  // `mentionedParamRefs` contains all of `actual`'s mentions of parameters from
-  // the containing scope, like the `Z` in the above `read_ship[Z]`.
-  // This *only* refers to parameters declared in/by `foo`.
+  // Both signatures can refer to parameters from the enclosing scope. For
+  // example, a nested-origin access mode can appear only in the target type.
   llvm::SmallSetVector<ParamDeclRefAttr, 4> mentionedParamRefs;
   // NOTE: The walk here to determine the parameter mentions only works if the
   // walk visits types in the same order as lexical parsing. This is because the
   // mentioned parameters can depend on each other, so the list has to have them
   // in an order that keeps the dependencies valid.
-  // I *think* we don't need to walk `expected` too... I could be wrong though.
-  getCanonicalType(actual).walk(
-      [&](ParamDeclRefAttr ref) { mentionedParamRefs.insert(ref); });
+  auto recordParamRef = [&](ParamDeclRefAttr ref) {
+    mentionedParamRefs.insert(ref);
+  };
+  getCanonicalType(actual).walk(recordParamRef);
+  getCanonicalType(expected).walk(recordParamRef);
   // This replacer will help us figure out the thunk's param types, so the thunk
   // signature has a correct:
   //     mut s: Ship[ship_func_thunk's Z]
@@ -745,12 +741,9 @@ static CValue convertFunctionGeneratorValue(CValue value, const ExprNode *expr,
   // The thunk metadata and function type will mostly look like `expected`,
   // except for the thunk param types (which also includes clarifying
   // parameters, see TAPCPTTT).
-  auto thunkMetadata = FnOriginMetadataAttr::get(
-      ctx, reducedExpected.getNumImplicitOriginDecls(),
-      reducedExpected.getCaptureOrigins(),
-      reducedExpected.getDefinesInteriorOrigins(),
-      reducedExpected.getFnOriginMetadata().getNestedOriginAccess(),
-      reducedExpected.getFnOriginMetadata().getAccessSets());
+  auto thunkMetadata =
+      cast<FnOriginMetadataAttr>(paramRefsReplacer.getReboundAttribute(
+          reducedExpected.getFnOriginMetadata()));
   auto thunkFuncType = sugarCast<FunctionType>(
       paramRefsReplacer.getReboundType(reducedExpected.getValues()));
   SmallVector<ConstraintAttr> thunkBodyConstraints;
@@ -1301,6 +1294,11 @@ canZeroCostConvertImpl(ASTType sugaredFromType, ASTType sugaredToType,
       sugarIsa<NonStructTypeType>(toType))
     return TriBool::yes();
 
+  // Any thin function, parametric or not, upcasts to `!kgen.any_fn_ptr`.
+  if (sugarIsa<AnyFnPtrType>(toType) &&
+      FnOrFnLiteralTypeGeneratorType::tryGet(fromType))
+    return TriBool::yes();
+
   // Check for param type conversions.
   if (auto fromParamType = sugarDynCast<ParamType>(fromType))
     if (auto toParamType = sugarDynCast<ParamType>(toType))
@@ -1797,8 +1795,12 @@ PValue IREmitter::emitZeroCostConvert(PValue value, ASTType toType,
     return TypeParamAttr::get(ASTType(value), toType);
 
   if (auto actual = sugarDynCast<FnLiteralTypeGeneratorType>(value.getType()))
-    if (auto expected = sugarDynCast<FnTypeGeneratorType>(toType))
-      return ParamOperatorAttr::getRebind(actual.getFuncSymbolAttr(), expected);
+    if (sugarIsa<FnTypeGeneratorType, AnyFnPtrType>(toType))
+      return ParamOperatorAttr::getRebind(actual.getFuncSymbolAttr(), toType);
+
+  if (auto actual = sugarDynCast<FnTypeGeneratorType>(value.getType()))
+    if (sugarIsa<AnyFnPtrType>(toType))
+      return ParamOperatorAttr::getRebind(value, toType);
 
   // Shedding a generator body constraint requires BindParams discharge so the
   // value's own type drops the obligation. Instead of figuring out which subset

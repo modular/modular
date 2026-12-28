@@ -32,7 +32,9 @@ def unsafe_stack_allocation[
     /,
     alignment: Int = align_of[dtype](),
     address_space: AddressSpace = .generic,
-]() -> Pointer[Scalar[dtype], MutUntrackedOrigin, address_space=address_space]:
+]() -> Pointer[
+    Scalar[dtype], MutUnsafeUntrackedOrigin, address_space=address_space
+]:
     """Allocates data buffer space on the stack given a data type and number of
     elements.
 
@@ -57,7 +59,7 @@ comptime _StackAllocationPluginHookFnType[address_space: AddressSpace] = def[
     /,
     name: Optional[StaticString],
     alignment: Int,
-]() thin -> Pointer[T, MutUntrackedOrigin, address_space=address_space]
+]() thin -> Pointer[T, MutUnsafeUntrackedOrigin, address_space=address_space]
 """Plugin-hook signature for `PluginHooks.stack_allocation_fn`; keep in sync with `unsafe_stack_allocation`."""
 
 
@@ -69,7 +71,7 @@ def unsafe_stack_allocation[
     name: Optional[StaticString] = None,
     alignment: Int = align_of[T](),
     address_space: AddressSpace = .generic,
-]() -> Pointer[T, MutUntrackedOrigin, address_space=address_space]:
+]() -> Pointer[T, MutUnsafeUntrackedOrigin, address_space=address_space]:
     """Allocates data buffer space on the stack given a data type and number of
     elements.
 
@@ -98,7 +100,7 @@ def unsafe_stack_allocation[
                         memoryType=__mlir_attr.`#pop.global_alloc_addr_space<gpu_shared>`,
                         _type=Pointer[
                             T,
-                            MutUntrackedOrigin,
+                            MutUnsafeUntrackedOrigin,
                             address_space=address_space,
                         ]._mlir_kgen_pointer_type,
                         alignment=alignment.__mlir_index__(),
@@ -114,7 +116,7 @@ def unsafe_stack_allocation[
                         count=count.__mlir_index__(),
                         _type=Pointer[
                             T,
-                            MutUntrackedOrigin,
+                            MutUnsafeUntrackedOrigin,
                             address_space=address_space,
                         ]._mlir_kgen_pointer_type,
                         alignment=alignment.__mlir_index__(),
@@ -128,11 +130,11 @@ def unsafe_stack_allocation[
                 var generic_ptr = __mlir_op.`pop.stack_allocation`[
                     count=count.__mlir_index__(),
                     _type=Pointer[
-                        T, MutUntrackedOrigin
+                        T, MutUnsafeUntrackedOrigin
                     ]._mlir_kgen_pointer_type,
                     alignment=alignment.__mlir_index__(),
                 ]()
-                return Pointer[T, MutUntrackedOrigin](
+                return Pointer[T, MutUnsafeUntrackedOrigin](
                     kgen_pointer=generic_ptr
                 ).unsafe_address_space_cast[address_space]()
             case _:
@@ -146,7 +148,7 @@ def unsafe_stack_allocation[
         kgen_pointer = __mlir_op.`pop.stack_allocation`[
             count=count.__mlir_index__(),
             _type=Pointer[
-                T, MutUntrackedOrigin, address_space=address_space
+                T, MutUnsafeUntrackedOrigin, address_space=address_space
             ]._mlir_kgen_pointer_type,
             alignment=alignment.__mlir_index__(),
         ]()
@@ -160,7 +162,9 @@ def stack_allocation[
     /,
     alignment: Int = align_of[dtype](),
     address_space: AddressSpace = .generic,
-]() -> Pointer[Scalar[dtype], MutUntrackedOrigin, address_space=address_space]:
+]() -> Pointer[
+    Scalar[dtype], MutUnsafeUntrackedOrigin, address_space=address_space
+]:
     """Allocates data buffer space on the stack given a data type and number of
     elements.
 
@@ -190,7 +194,7 @@ def stack_allocation[
     name: Optional[StaticString] = None,
     alignment: Int = align_of[T](),
     address_space: AddressSpace = .generic,
-]() -> Pointer[T, MutUntrackedOrigin, address_space=address_space]:
+]() -> Pointer[T, MutUnsafeUntrackedOrigin, address_space=address_space]:
     """Allocates data buffer space on the stack given a data type and number of
     elements.
 

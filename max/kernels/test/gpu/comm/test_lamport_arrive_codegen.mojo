@@ -12,12 +12,12 @@
 # ===----------------------------------------------------------------------=== #
 """Which add `lamport_arrive` lowers to, for each world size and architecture.
 
-The arrival add that ends a Lamport call is the one place the 4-GPU `sm_100a`
-configuration differs from the rest. The 4-GPU kernel must lower to a relaxed
-`gpu` scope atom with no `fence.sc.sys` around it; every other cell must keep
-the sequentially consistent system scope add. A GPU test cannot see this: both
-adds are correct, and only the time of a call differs. The compile is for the
-named target, so the test runs on any host.
+The arrival add that ends a Lamport call is the one place the 4- and 8-GPU
+`sm_100a` configurations differ from the rest in memory ordering. Those
+configurations must lower to a relaxed `gpu` scope atom with no fence around
+it; every other cell must keep the sequentially consistent system scope add.
+A GPU test cannot see this: both adds are correct, and only the time of a call
+differs. The compile is for the named target, so the test runs on any host.
 """
 
 from std.testing import assert_equal, assert_false, assert_true
@@ -25,7 +25,7 @@ from std.testing import assert_equal, assert_false, assert_true
 from comm.lamport import lamport_arrive, lamport_arrive_is_relaxed
 from max.gpu.host.compile import _compile_code, get_gpu_target
 
-comptime Counter = MutPointer[Scalar[DType.uint32], MutUntrackedOrigin]
+comptime Counter = MutPointer[Scalar[DType.uint32], MutUnsafeUntrackedOrigin]
 
 
 def arrive_kernel[
@@ -46,7 +46,7 @@ def _check_relaxed[ngpus: Int, sm_version: StaticString]() raises:
     var msg = String("ngpus=", ngpus, " ", sm_version, ":\n", asm)
     assert_true(lamport_arrive_is_relaxed[ngpus, sm_version](), msg)
     assert_true("atom.relaxed.gpu" in asm, msg)
-    assert_false("fence.sc.sys" in asm, msg)
+    assert_false("fence." in asm, msg)
     assert_false("atom.acquire.sys" in asm, msg)
 
 
@@ -61,10 +61,11 @@ def _check_default[ngpus: Int, sm_version: StaticString]() raises:
 
 def main() raises:
     _check_relaxed[4, "sm_100a"]()
+    _check_relaxed[8, "sm_100a"]()
     _check_default[1, "sm_100a"]()
     _check_default[2, "sm_100a"]()
-    _check_default[8, "sm_100a"]()
     _check_default[4, "sm_90a"]()
     _check_default[8, "sm_90a"]()
     assert_equal(lamport_arrive_is_relaxed[4, "CDNA4"](), False)
     assert_equal(lamport_arrive_is_relaxed[4, "sm_103a"](), False)
+    assert_equal(lamport_arrive_is_relaxed[8, "sm_103a"](), False)

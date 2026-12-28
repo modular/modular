@@ -13,8 +13,6 @@
 
 """The paged-ragged MHA entry point shared by the attention registrations."""
 
-from std.collections import OptionalReg
-
 from extensibility import Fused, Input, LoadAccess, TensorTuple
 from layout import (
     Coord,
@@ -44,10 +42,10 @@ def _unmarshal_mha_decode_dispatch_metadata(
     # policy aborts here at run time.
     var metadata_ptr = mha_decode_dispatch_metadata.unsafe_ptr()
     return MHADecodeDispatchMetadata(
-        Int(metadata_ptr[0]),
-        Int(metadata_ptr[1]),
-        Int(metadata_ptr[2]),
-        Int(metadata_ptr[3]),
+        Int(metadata_ptr[]),
+        Int(metadata_ptr.unsafe_offset(1)[]),
+        Int(metadata_ptr.unsafe_offset(2)[]),
+        Int(metadata_ptr.unsafe_offset(3)[]),
     )
 
 
@@ -91,9 +89,9 @@ def _execute_mha_ragged_paged_scalar_args[
     ],
     mask_operands: TensorTuple[*MaskIns],
     context: DeviceContext,
-    sink_weights: OptionalReg[
+    sink_weights: Optional[
         TileTensor[
-            q_dtype, SinkLayoutType, ImmUntrackedOrigin, Engine=SinkEngine
+            q_dtype, SinkLayoutType, ImmUnsafeUntrackedOrigin, Engine=SinkEngine
         ]
     ] = None,
 ) raises:
@@ -128,7 +126,7 @@ def _execute_mha_ragged_paged_scalar_args[
             scale,
             output,
             context,
-            sink_weights.value(),
+            sink_weights.unsafe_value(),
             decode_dispatch_metadata,
         )
     else:

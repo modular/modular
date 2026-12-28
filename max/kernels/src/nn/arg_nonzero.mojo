@@ -30,11 +30,7 @@ from max.gpu import (
 from max.gpu.host import DeviceContext
 from max.gpu.host.info import is_cpu
 from max.gpu.primitives import block
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from max.runtime.tracing import Trace, TraceLevel
 from std.math import ceildiv
 from std.utils import StaticTuple
@@ -345,9 +341,11 @@ def _arg_nonzero_gpu[
         counts,
         Int64(tile_len),
         Int64(num_elements),
-        grid_dim=num_tiles,
-        block_dim=BLOCK_SIZE,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=num_tiles,
+            block_dim=BLOCK_SIZE,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
     comptime offsets_kernel = _arg_nonzero_offsets_kernel[
@@ -358,9 +356,11 @@ def _arg_nonzero_gpu[
     ctx.enqueue_function[offsets_kernel](
         counts,
         Int64(num_tiles),
-        grid_dim=1,
-        block_dim=BLOCK_SIZE,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=1,
+            block_dim=BLOCK_SIZE,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
     comptime emit_kernel = _arg_nonzero_emit_kernel[
@@ -383,9 +383,11 @@ def _arg_nonzero_gpu[
         Int64(num_elements),
         dims_tuple,
         strides_tuple,
-        grid_dim=num_tiles,
-        block_dim=BLOCK_SIZE,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=num_tiles,
+            block_dim=BLOCK_SIZE,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 

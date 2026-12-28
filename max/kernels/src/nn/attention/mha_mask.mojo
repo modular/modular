@@ -13,7 +13,8 @@
 """Mask types and the `MHAMask` trait for multi-head attention kernels.
 
 Defines the `MHAMask` trait and concrete implementations including
-`CausalMask`, `NullMask`, `SlidingWindowCausalMask`, and `MaterializedMask`.
+`CausalMask`, `NullMask`, `SlidingWindowCausalMask`, `SlidingWindowBandMask`,
+and `MaterializedMask`.
 Masks encode which query-key pairs are visible and determine per-tile
 iteration strategies used by prefill and decode kernels.
 """
@@ -28,7 +29,6 @@ from layout import (
     TensorLayout,
     row_major,
 )
-from std.collections import OptionalReg
 from std.builtin._enum import EnumLike
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.rebind import downcast
@@ -69,6 +69,7 @@ struct MaskName(EnumLike, Equatable, Writable):
     comptime SEGMENT = Self("segment")
     comptime ADDITIVE = Self("additive")
     comptime RELATIVE_LOGITS = Self("relative_logits")
+    comptime SLIDING_WINDOW_BAND = Self("sliding_window_band")
 
     # `MaskName` accepts arbitrary strings, so the enum is not exhaustive.
     comptime _enum_is_exhaustive = False
@@ -85,6 +86,7 @@ struct MaskName(EnumLike, Equatable, Writable):
         "SEGMENT".value,
         "ADDITIVE".value,
         "RELATIVE_LOGITS".value,
+        "SLIDING_WINDOW_BAND".value,
     ].values
 
     comptime _enum_case_types = TypeList.Splat[
@@ -244,7 +246,9 @@ struct MaskStrategy(Equatable, TrivialRegisterPassable):
 # ===-----------------------------------------------------------------------===#
 
 
-trait MHAMask(Copyable, DevicePassable, TrivialRegisterPassable):
+trait MHAMask(
+    Copyable, Deinitable, DevicePassable, ImplicitlyCopyable, RegisterPassable
+):
     """The MHAMask trait describes masks for MHA kernels, such as the causal mask.
     """
 
@@ -636,7 +640,7 @@ trait MHAMask(Copyable, DevicePassable, TrivialRegisterPassable):
 
 comptime LoadView[T: LoadAccess] = downcast[
     downcast[T, UnsafeFusedView].FusedViewType,
-    Loadable & Tensor & TrivialRegisterPassable,
+    Loadable & Tensor & Deinitable & ImplicitlyCopyable & RegisterPassable,
 ]
 """The device view a mask stores for a graph operand of type `T`."""
 
@@ -1334,6 +1338,50 @@ struct ChunkedMask[local_window_size: Int](
 # ===-----------------------------------------------------------------------===#
 
 
+@inline(.always)
+def sliding_window_causal_alignment[BN: Int, page_size: Int]() -> Int:
+    """Returns the column alignment of `SlidingWindowCausalMask.start_column`.
+
+    Parameters:
+        BN: Key tile width in columns.
+        page_size: KV cache page size in key columns (0 or 1 if unpaged).
+
+    Returns:
+        The alignment, in columns, that `start_column` rounds down to.
+    """
+    return BN if page_size <= 1 else min(page_size, BN)
+
+
+@inline(.always)
+def sliding_window_causal_start_column[
+    BN: Int, page_size: Int
+](row: UInt32, window_size: UInt32) -> UInt32:
+    """Returns the first column a causal window of `window_size` keys shows
+    `row`, aligned down to a tile boundary.
+
+    `SlidingWindowCausalMask` reads its window from a parameter; a host-side
+    caller that knows the window only at run time (the attention dispatch
+    policy) calls this with the same result.
+
+    Parameters:
+        BN: Key tile width in columns.
+        page_size: KV cache page size in key columns (0 or 1 if unpaged).
+
+    Args:
+        row: The query row's position.
+        window_size: Keys the window holds.
+
+    Returns:
+        The aligned first visible column, at most `row`.
+    """
+    var col: UInt32 = UInt32(max(Int32(row) - Int32(window_size) + 1, 0))
+    # Align down to a tile boundary so that iterators stepping by BN or
+    # page_size land on multiples and never overshoot num_keys.
+    return align_down(
+        col, UInt32(sliding_window_causal_alignment[BN, page_size]())
+    )
+
+
 @fieldwise_init
 struct SlidingWindowCausalMask[window_size: Int](
     Defaultable, MHAMask, TrivialRegisterPassable
@@ -1482,20 +1530,13 @@ struct SlidingWindowCausalMask[window_size: Int](
     def start_column[
         BM: Int, BN: Int, page_size: Int
     ](self, seq_id: UInt32, row: UInt32) -> UInt32:
-        var col: UInt32 = UInt32(
-            max(Int32(row) - Int32(Self.window_size) + 1, 0)
+        return sliding_window_causal_start_column[BN, page_size](
+            row, UInt32(Self.window_size)
         )
-
-        # Align down to a tile boundary so that iterators stepping
-        # by BN or page_size land on multiples and never overshoot
-        # num_keys.
-        comptime align_to = BN if page_size <= 1 else min(page_size, BN)
-        return align_down(col, UInt32(align_to))
 
     @staticmethod
     def start_column_alignment[BM: Int, BN: Int, page_size: Int]() -> Int:
-        # Matches `align_to` in `start_column`.
-        return BN if page_size <= 1 else min(page_size, BN)
+        return sliding_window_causal_alignment[BN, page_size]()
 
     @inline(.always)
     def total_iters[
@@ -1845,12 +1886,218 @@ struct SlidingWindowNonCausalMask[window_size: Int](
 
 
 # ===-----------------------------------------------------------------------===#
+# SlidingWindowBandMask
+# ===-----------------------------------------------------------------------===#
+
+
+@fieldwise_init
+struct SlidingWindowBandMask[window_size: Int](
+    Defaultable, MHAMask, TrivialRegisterPassable
+):
+    """Two-sided sliding-window attention mask.
+
+    A `(q, k)` pair is visible iff `|q - k| < window_size`: each query sees
+    itself, the previous `window_size - 1` keys, and the next `window_size - 1`
+    keys. Sequences are separate (ragged) batch entries, so a window never
+    crosses a sequence boundary.
+
+    Example with Q_len = K_len = 7, window_size = 3:
+        K > 0 1 2 3 4 5 6
+        Q v x------------x
+        0 | 1 1 1 0 0 0 0
+        1 | 1 1 1 1 0 0 0
+        2 | 1 1 1 1 1 0 0
+        3 | 0 1 1 1 1 1 0
+        4 | 0 0 1 1 1 1 1
+        5 | 0 0 0 1 1 1 1
+        6 | 0 0 0 0 1 1 1
+
+    Parameters:
+        window_size: The window half-width plus one, in tokens; a query at
+            position `q` attends only to keys in
+            `[q - window_size + 1, q + window_size - 1]`.
+    """
+
+    comptime apply_log2e_after_mask: Bool = False
+    comptime mask_out_of_bound: Bool = True
+    comptime mask_safe_out_of_bounds: Bool = True
+    comptime check_mask_during_decoding: Bool = True
+
+    comptime MaskType[*Ts: Input & Fused & LoadAccess]: MHAMask = Self
+
+    comptime device_type: AnyType = Self
+
+    def _to_device_type(
+        self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
+    ):
+        encoder.encode_fields[Self](self, target)
+
+    @staticmethod
+    def name() -> String:
+        return String(t"SlidingWindowBandMask[{Self.window_size}]")
+
+    @inline(.always)
+    def mask[
+        dtype: DType,
+        width: SIMDLength,
+    ](
+        self,
+        coord: Coord[Int, Int, Int, Int],
+        score_vec: SIMD[dtype, width],
+    ) -> SIMD[dtype, width]:
+        comptime index_type = DType.uint32
+
+        comptime assert (
+            width <= Self.window_size
+        ), "SIMD width of sliding window mask must be <= window size"
+
+        var q_idx = SIMD[index_type, width](coord[2])
+        var k_idx = iota[index_type, width](Scalar[index_type](coord[3]))
+        var window = Scalar[index_type](Self.window_size)
+
+        # Visible iff `k + window > q` and `q + window > k` (addition form is
+        # underflow-safe).
+        return (
+            ((k_idx + window).gt(q_idx)) & ((q_idx + window).gt(k_idx))
+        ).select(score_vec, SIMD[dtype, width](MASK_VALUE))
+
+    @inline(.always)
+    def status(
+        self,
+        seq_id: UInt32,
+        tile_offset: Coord[Int, Int],
+        tile_size: Coord[Int, Int],
+    ) -> TileMaskStatus:
+        var q0 = tile_offset[0]
+        var k0 = tile_offset[1]
+        var window = Scalar[.int](Self.window_size)
+
+        # FULL_MASK iff the least-masked corner is masked, on either side. Left
+        # of the band: `(q0, k0+k_size-1)`. Right of it: `(q0+q_size-1, k0)`.
+        var keys_left_of_band = q0 + 1 >= k0 + tile_size[1] + window
+        var keys_right_of_band = q0 + tile_size[0] - 1 + window <= k0
+        if keys_left_of_band or keys_right_of_band:
+            return TileMaskStatus.FULL_MASK
+
+        # NO_MASK iff both most-masked corners are visible: `(q0+q_size-1, k0)`
+        # against the left edge and `(q0, k0+k_size-1)` against the right edge.
+        if (
+            k0 + window > q0 + tile_size[0] - 1
+            and q0 + window > k0 + tile_size[1] - 1
+        ):
+            return TileMaskStatus.NO_MASK
+
+        return TileMaskStatus.PARTIAL_MASK
+
+    @inline(.always)
+    def start_column[
+        BM: Int, BN: Int, page_size: Int
+    ](self, seq_id: UInt32, row: UInt32) -> UInt32:
+        # Window lower bound `row - window_size + 1`, aligned down so iterators
+        # stepping by BN/page_size never overshoot num_keys.
+        var col: UInt32 = UInt32(
+            max(Int32(row) - Int32(Self.window_size) + 1, 0)
+        )
+        comptime align_to = BN if page_size <= 1 else min(page_size, BN)
+        return align_down(col, UInt32(align_to))
+
+    @staticmethod
+    def start_column_alignment[BM: Int, BN: Int, page_size: Int]() -> Int:
+        # Matches `align_to` in `start_column`.
+        return BN if page_size <= 1 else min(page_size, BN)
+
+    @inline(.always)
+    def total_iters[
+        BM: Int, BN: Int, page_size: Int
+    ](self, seq_id: UInt32, row: UInt32, num_cols: UInt32) -> UInt32:
+        # Tiles run from the window start of the first row to one past the
+        # last key the last row of the block sees, `row + BM - 1 + window - 1`.
+        var start_col = self.start_column[BM, BN, page_size](seq_id, row)
+        var end_col = min(row + UInt32(BM + Self.window_size - 1), num_cols)
+        if end_col <= start_col:
+            return 0
+        return ceildiv(end_col - start_col, UInt32(BN))
+
+    @staticmethod
+    def count_nonfull_sets(BM: Int, BN: Int) -> Int:
+        return 1
+
+    @inline(.always)
+    def last_masked_set_end[
+        BM: Int, BN: Int, page_size: Int
+    ](self, seq_id: UInt32, row: UInt32, num_cols: UInt32) -> UInt32:
+        return self.total_iters[BM, BN, page_size](seq_id, row, num_cols)
+
+    @inline(.always)
+    def masked_set_ends[
+        BM: Int, BN: Int, page_size: Int
+    ](self, seq_id: UInt32, row: UInt32, num_cols: UInt32) -> StaticTuple[
+        UInt32, Self.count_nonfull_sets(BM, BN)
+    ]:
+        return {self.total_iters[BM, BN, page_size](seq_id, row, num_cols)}
+
+    @staticmethod
+    def nonfull_sets[
+        BM: Int, BN: Int
+    ]() -> StaticTuple[TileMaskStatus, Self.count_nonfull_sets(BM, BN)]:
+        # One PARTIAL_MASK set is exact only while `2 * window_size < BM + BN`.
+        # A BM x BN tile lies wholly inside the band only when the band is at
+        # least `BM + BN` wide, so narrower windows have no NO_MASK tile.
+        # Wider windows (for example 1024 with 128 x 128 tiles) have interior
+        # tiles that `status()` reports as NO_MASK, but they still run in this
+        # set with BITMASK. That is correct, since `mask_bits()` returns all
+        # ones for them, but each one pays for computing the mask bits.
+        # Known perf follow-up: split wide windows into PARTIAL, NO_MASK and
+        # PARTIAL sets, as `SlidingWindowCausalMask` does.
+        return {TileMaskStatus.PARTIAL_MASK}
+
+    @staticmethod
+    def mask_strategies[
+        BM: Int, BN: Int
+    ]() -> StaticTuple[MaskStrategy, Self.count_nonfull_sets(BM, BN)]:
+        # BITMASK folds both band edges and the `col < num_keys` clip into one
+        # visibility mask, so the last tile of a sequence needs no separate
+        # out-of-bounds pass.
+        return {MaskStrategy.BITMASK}
+
+    @inline(.always)
+    def mask_bits(
+        self,
+        seq_id: UInt32,
+        score_row: Int32,
+        col_start: Int32,
+        num_keys: Int32,
+    ) -> UInt32:
+        # Visible iff `score_row - window < col < score_row + window` AND
+        # `col < num_keys`. Clear the low `n_below` bits under the window and
+        # keep only the low `n_valid` bits under the upper bound.
+        var window = Int32(Self.window_size)
+        var n_below: Int32 = max(score_row - window + 1 - col_start, 0)
+        var low_mask: UInt32 = (
+            UInt32(0xFFFF_FFFF) << UInt32(n_below)
+        ) if n_below < 32 else UInt32(0)
+
+        var n_valid: Int32 = max(
+            min(score_row + window - col_start, num_keys - col_start), 0
+        )
+        var high_mask: UInt32 = (
+            (UInt32(1) << UInt32(n_valid)) - UInt32(1)
+        ) if n_valid < 32 else UInt32(0xFFFF_FFFF)
+
+        return low_mask & high_mask
+
+    @staticmethod
+    def sliding_window_size() -> Int:
+        return Self.window_size
+
+
+# ===-----------------------------------------------------------------------===#
 # CausalPaddingMask
 # ===-----------------------------------------------------------------------===#
 
 
 struct CausalPaddingMask[LayoutType: TensorLayout, origin_: ImmOrigin](
-    MHAMask, TrivialRegisterPassable
+    ImplicitlyCopyable, MHAMask, RegisterPassable
 ):
     """Causal mask combined with padding: a position (seq_id, head, q, k) is
     visible only when q >= k (causal) AND k < valid_lengths[seq_id] (padding).
@@ -2043,7 +2290,7 @@ struct CausalPaddingMask[LayoutType: TensorLayout, origin_: ImmOrigin](
 
 
 struct PaddingMask[LayoutType: TensorLayout, origin_: ImmOrigin](
-    MHAMask, TrivialRegisterPassable
+    ImplicitlyCopyable, MHAMask, RegisterPassable
 ):
     """Padding-only mask: a position (seq_id, head, q, k) is visible iff
     `k < valid_lengths[seq_id]`. No causal (q >= k) restriction is applied.
@@ -2201,7 +2448,7 @@ struct PaddingMask[LayoutType: TensorLayout, origin_: ImmOrigin](
 
 
 struct SparseRowsDecodeMask[base_t: MHAOperand, //, row_width: Int](
-    MHAMask, TrivialRegisterPassable
+    ImplicitlyCopyable, MHAMask, RegisterPassable
 ):
     """Padding mask for in-place sparse decode, plus a key-count bound.
 
@@ -2458,7 +2705,7 @@ def naively_get_first_nonempty_mask_col[
 
 struct MaterializedMask[
     dtype_: DType, layout_: TensorLayout, origin_: ImmOrigin
-](MHAMask, TrivialRegisterPassable):
+](ImplicitlyCopyable, MHAMask, RegisterPassable):
     """Mask that's backed by a materialized tensor.
 
     Parameters:
@@ -2476,7 +2723,7 @@ struct MaterializedMask[
     var mask_tensor: ImmTileTensor[Self.dtype_, Self.layout_, Self.origin_]
 
     @__allow_legacy_any_origin_fields
-    var start_pos: OptionalReg[
+    var start_pos: Optional[
         ImmTileTensor[.uint32, RowMajorLayout[Int64], ImmAnyOrigin]
     ]
     var is_multiple_of_2: Bool
@@ -2497,7 +2744,7 @@ struct MaterializedMask[
     def __init__(
         out self,
         mask_tensor: ImmTileTensor[Self.dtype_, Self.layout_, Self.origin_],
-        start_pos: OptionalReg[
+        start_pos: Optional[
             ImmTileTensor[.uint32, RowMajorLayout[Int64], ImmAnyOrigin]
         ] = None,
     ):

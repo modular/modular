@@ -25,7 +25,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from max.pipelines.lib.weight_transform import WeightRule
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 from .dspark_qwen3 import DSparkQwen3DraftConfig, draft_nvfp4_modules
 
@@ -35,7 +35,7 @@ _QUANT_SUFFIXES = ("weight", "weight_scale", "weight_scale_2")
 
 
 def dspark_qwen3_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns no rules: the module takes the checkpoint's names as stored.
 

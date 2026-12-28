@@ -22,9 +22,9 @@ from max.gpu.host import DeviceContext
 
 
 def vec_add_kernel(
-    a_d: MutPointer[Float32, MutUntrackedOrigin],
-    b_d: MutPointer[Float32, MutUntrackedOrigin],
-    c_d: MutPointer[Float32, MutUntrackedOrigin],
+    a_d: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    b_d: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    c_d: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     n_dev: Int32,
 ):
     """GPU kernel for vector addition.
@@ -39,7 +39,7 @@ def vec_add_kernel(
     var n = Int(n_dev)
     var i = global_idx.x
     if i < n:
-        c_d[i] = a_d[i] + b_d[i]
+        c_d.unsafe_offset(i)[] = a_d.unsafe_offset(i)[] + b_d.unsafe_offset(i)[]
 
 
 def vec_add(

@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-# RUN: NO_COLOR=1 %repl <%s 2>&1 | FileCheck %s
+# RUN: env NO_COLOR=1 %repl <%s 2>&1 | FileCheck %s
 
 # Note: in REPL mode, expressions are delimited by empty lines.
 

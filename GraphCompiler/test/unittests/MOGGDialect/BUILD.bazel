@@ -51,6 +51,7 @@ modular_cc_test(
 modular_cc_test(
     name = "DeviceTargetTest",
     srcs = ["DeviceTargetTest.cpp"],
+    data = ["//Mojo:mojo-compiler-nvptx-plugin"],
     dynamic_deps = [
         "@llvm-project//clang:clangBasic",
         "@llvm-project//llvm:LLVM",
@@ -59,6 +60,11 @@ modular_cc_test(
         "//Support:Globals",
         "//bazel/internal:MLIR",
     ],
+    env = {
+        # The test resolves CUDA device targets on every host. The toolchain
+        # provides the NVPTX compiler plugin only to NVIDIA builds.
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //Mojo:mojo-compiler-nvptx-plugin)",
+    },
     deps = [
         "//GraphCompiler",
         "//GraphCompiler:MOGGDialect",

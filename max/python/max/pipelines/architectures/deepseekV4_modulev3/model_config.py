@@ -16,24 +16,29 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 from max.dtype import DType
 from max.graph import DeviceRef
+from max.graph.weights import WeightData
 from max.nn.kv_cache import (
     KVCacheParamInterface,
     KVCacheParams,
     MultiKVCacheParams,
     spec_decode_cache_slack,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows
 from max.nn.quant_config import QuantConfig
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
-from max.pipelines.lib.interfaces.arch_config import ArchConfigWithKVCache
+from max.pipelines.lib.interfaces.arch_config import (
+    ArchConfigWithKVCache,
+    ModelOutputConfig,
+    TapLayers,
+)
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.lib.utils import upper_bounded_default
 from max.pipelines.modeling.config_enums import (
@@ -41,7 +46,7 @@ from max.pipelines.modeling.config_enums import (
     supported_encoding_dtype,
 )
 from max.pipelines.speculative.config import SpeculativeMethod
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 
@@ -218,6 +223,7 @@ class DeepseekV4Config(ArchConfigWithKVCache):
     subclass of :class:`DeepseekV3_2Config`.
     """
 
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "float8_e4m3fn"
     # The routed experts run only on the W4A8 grouped kernel, which needs the
     # fp8 checkpoint's quantization config and fp4 experts.
@@ -309,8 +315,6 @@ class DeepseekV4Config(ArchConfigWithKVCache):
     quant_config: QuantConfig | None = None
 
     graph_mode: str = "auto"  # "auto" | "prefill" | "decode"
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
 
     def __post_init__(self) -> None:
         if self.hidden_act != "silu":
@@ -362,12 +366,6 @@ class DeepseekV4Config(ArchConfigWithKVCache):
                 "DeepSeek-V4 on ModuleV3 runs tensor parallel only, so "
                 "data_parallel_degree must be 1, got "
                 f"{self.data_parallel_degree}"
-            )
-        if self.return_logits is not ReturnLogits.LAST_TOKEN:
-            raise ValueError(
-                "DeepSeek-V4 on ModuleV3 returns last-token logits only, got "
-                f"return_logits={self.return_logits}; enable_echo is not "
-                "supported"
             )
 
     def get_kv_params(self) -> KVCacheParamInterface:
@@ -424,7 +422,7 @@ class DeepseekV4Config(ArchConfigWithKVCache):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The longest sequence that fits the KV cache."""
@@ -434,13 +432,13 @@ class DeepseekV4Config(ArchConfigWithKVCache):
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """The number of hidden layers in the checkpoint."""
         return huggingface_config.num_hidden_layers
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -569,7 +567,25 @@ class DeepseekV4Config(ArchConfigWithKVCache):
             rope_theta=get_rope_theta(config),
             rope_scaling=config.rope_scaling,
             rope_interleave=getattr(config, "rope_interleave", True),
-            return_logits=ReturnLogits.ALL
-            if model_config.enable_echo
-            else ReturnLogits.LAST_TOKEN,
         )
+
+    def finalize(
+        self,
+        huggingface_config: PreTrainedConfig,
+        state_dict: Mapping[str, WeightData],
+        outputs: ModelOutputConfig,
+    ) -> Self:
+        """Returns the config, refusing the outputs this trunk does not build.
+
+        Raises:
+            ValueError: If the deployment asks for other than last-token
+                logits, echo included.
+        """
+        del huggingface_config, state_dict
+        if outputs.logit_row_kind is not LogitRows.LAST:
+            raise ValueError(
+                "DeepSeek-V4 on ModuleV3 returns last-token logits only; got "
+                f"logit_row_kind={outputs.logit_row_kind}; enable_echo is "
+                "not supported"
+            )
+        return self

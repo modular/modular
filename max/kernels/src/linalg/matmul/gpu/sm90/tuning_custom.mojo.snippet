@@ -14,5 +14,5 @@ TuningConfigSM90(
     raster_order=OptionalReg[RasterOrder](
         RasterOrder.AlongM
     ) if [@TUNE_IS_SPLITK] else None,
-    dispatch_group=TuningGroup([@DISPATCH_GROUP]),
+    dispatch_group=.[@DISPATCH_GROUP],
 )

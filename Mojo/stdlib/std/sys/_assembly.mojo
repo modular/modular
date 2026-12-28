@@ -25,7 +25,7 @@ from std.collections.string.string_span import _get_kgen_string
 @inline(.nodebug)
 def inlined_assembly[
     asm: StaticString,
-    ResultType: TrivialRegisterPassable,
+    ResultType: RegisterPassable,
     *Ts: AnyType,
     constraints: StaticString,
     has_side_effect: Bool = True,
@@ -100,7 +100,7 @@ def inlined_assembly[
             isStackAligned=False.__mlir_i1__(),
             expandPackOperandIdx=__mlir_attr.`0 : index`,
         ](loaded_pack)
-        return rebind[ResultType](None)
+        return rebind_var[ResultType](None)
     else:
         return __mlir_op.`pop.inline_asm`[
             _type=ResultType,

@@ -123,7 +123,9 @@ def kernel_4[
     ]
 
     var a_smem = rebind[
-        MutPointer[Scalar[a_type], address_space=.shared, MutUntrackedOrigin]
+        MutPointer[
+            Scalar[a_type], address_space=.shared, MutUnsafeUntrackedOrigin
+        ]
     ](
         external_memory[
             Scalar[a_type],
@@ -171,8 +173,8 @@ def kernel_4[
     var ptr_tmem_addr = mma_mbar.unsafe_offset(1).unsafe_bitcast[UInt32]()
 
     if thread_idx.x == 0:
-        tma_mbar[0].init()
-        mma_mbar[0].init()
+        tma_mbar[].init()
+        mma_mbar[].init()
 
     var tma_phase: UInt32 = 0
     var mma_phase: UInt32 = 0
@@ -188,7 +190,7 @@ def kernel_4[
     # tensor memory allocation
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     # The K-major smem layout is ((8, BM/8), (sw_K, BK/sw_K)): the descriptor
     # SBO is the stride between 8-row core-matrix groups and the LBO is the
@@ -217,7 +219,7 @@ def kernel_4[
     for i in range(num_iters):
         # load A and B from global memory to shared memory
         if elect_one_thread:
-            tma_mbar[0].expect_bytes(Int32(expected_bytes))
+            tma_mbar[].expect_bytes(Int32(expected_bytes))
 
             comptime for j in range(BK // 64):
                 comptime k = 64 * j
@@ -230,7 +232,7 @@ def kernel_4[
                 )
                 a_tma_op.async_copy(
                     sub_a_smem_tile,
-                    tma_mbar[0],
+                    tma_mbar[],
                     (i * BK + k, block_idx.y * BM),
                 )
                 var sub_b_smem_tile = TileTensor(
@@ -238,7 +240,7 @@ def kernel_4[
                 )
                 b_tma_op.async_copy(
                     sub_b_smem_tile,
-                    tma_mbar[0],
+                    tma_mbar[],
                     (
                         i * BK + k,
                         block_idx.x * BN,
@@ -248,7 +250,7 @@ def kernel_4[
                     ),
                 )
 
-        tma_mbar[0].wait(tma_phase)
+        tma_mbar[].wait(tma_phase)
         tma_phase ^= 1
 
         if elect_one_thread:
@@ -271,7 +273,7 @@ def kernel_4[
 
             mma_arrive(mma_mbar)
 
-        mma_mbar[0].wait(mma_phase)
+        mma_mbar[].wait(mma_phase)
         mma_phase ^= 1
 
     # load result from tensor memory to registers

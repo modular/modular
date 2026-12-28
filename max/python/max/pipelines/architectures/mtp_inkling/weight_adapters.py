@@ -19,11 +19,11 @@ from max.pipelines.lib.weight_transform import (
     WeightRenaming,
     WeightRule,
 )
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 def inkling_mtp_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules for the checkpoint's MTP depths."""
     del huggingface_config

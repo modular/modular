@@ -1,0 +1,46 @@
+[package]
+name = "av-mux"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+description = "In-process H.264 + AAC-LC encode and MP4 mux: decoded RGB8 frames plus interleaved stereo f32 PCM in, finished mp4 bytes out (the MiniMax-H3 audio-video output container). Behind the `ffmpeg` feature, which links the system LGPL FFmpeg (libavcodec, libavformat, libavutil); without it the crate only carries the FFmpeg-free 16-bit PCM WAV encoder."
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"
+
+[features]
+default = []
+# openh264 encodes the video; FFmpeg's native `aac` encoder and `mp4` muxer
+# (built by max/mach/docker/build-ffmpeg.sh) do the audio and the container.
+# Off by default so a build without FFMPEG_DIR keeps working, like
+# vision-preprocess's `hevc`.
+ffmpeg = [
+    "dep:ffmpeg-sys-next",
+    "dep:openh264",
+    "dep:thiserror",
+    "dep:tracing",
+]
+
+[dependencies]
+ffmpeg-sys-next = { version = "9", default-features = false, features = [
+    "avcodec",
+    "avformat",
+], optional = true }
+# H.264 encode. `source` compiles Cisco's C in-tree (BSD-2), as in
+# vision-preprocess; no libx264 (GPL).
+openh264 = { version = "0.9", default-features = false, features = ["source"], optional = true }
+thiserror = { version = "2", optional = true }
+tracing = { workspace = true, optional = true }
+
+[dev-dependencies]
+re_mp4 = "0.5"

@@ -16,9 +16,6 @@ import dataclasses
 import re
 from pathlib import Path
 
-from max.experimental.cascade.pipelines.common_textgen import (
-    CommonTextGenPipeline,
-)
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import TextContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture, WeightTransform
@@ -74,7 +71,6 @@ gemma4_modulev3_arch = SupportedArchitecture(
     supports_device_graph_capture=False,
     # The repo ids this architecture claims are the ones Cascade serves, so it
     # needs the same factory the graph architecture carries.
-    cascade_pipeline_factory=CommonTextGenPipeline,
 )
 
 # Text-only model_type "gemma4_unified" line (e.g. google/gemma-4-12B-it):

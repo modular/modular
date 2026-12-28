@@ -23,11 +23,7 @@ from max.gpu import (
 from max.gpu.host import DeviceContext
 from max.gpu.host.info import is_cpu
 from max.gpu.primitives import block
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from layout import (
     Coord,
     TensorEngine,
@@ -393,9 +389,11 @@ def _repeat_interleave_gpu[
         repeats_imm,
         map_mut,
         Int64(in_axis),
-        grid_dim=1,
-        block_dim=map_block_size,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=1,
+            block_dim=map_block_size,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
     var map_imm = offset_map.as_imm().as_unsafe_any_origin()
@@ -430,9 +428,11 @@ def _repeat_interleave_gpu[
         Int64(out_axis),
         Int64(collapsed_input_shape[0]),
         Int64(collapsed_input_shape[2]),
-        grid_dim=num_emit_blocks,
-        block_dim=emit_block_size,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=num_emit_blocks,
+            block_dim=emit_block_size,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 

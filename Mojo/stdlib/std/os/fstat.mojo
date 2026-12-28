@@ -110,7 +110,7 @@ struct stat_result(Copyable, Writable):
         st_rdev: Int,
         st_flags: Int,
     ):
-        """Initialize the stat_result structure.
+        """Initializes the stat_result structure.
 
         Args:
           st_mode: File mode: file type and file mode bits (permissions).
@@ -178,7 +178,7 @@ struct stat_result(Copyable, Writable):
 
 
 def stat[PathLike: stdPathLike](path: PathLike) raises IOError -> stat_result:
-    """Get the status of a file or a file descriptor.
+    """Gets the status of a file or a file descriptor.
 
     Parameters:
       PathLike: The a type conforming to the os.PathLike trait.
@@ -206,7 +206,7 @@ def stat[PathLike: stdPathLike](path: PathLike) raises IOError -> stat_result:
 # lstat
 # ===----------------------------------------------------------------------=== #
 def lstat[PathLike: stdPathLike](path: PathLike) raises IOError -> stat_result:
-    """Get the status of a file or a file descriptor (similar to stat, but does
+    """Gets the status of a file or a file descriptor (similar to stat, but does
     not follow symlinks).
 
     Parameters:

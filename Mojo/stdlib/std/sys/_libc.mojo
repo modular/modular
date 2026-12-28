@@ -63,7 +63,7 @@ def free(ptr: Optional[MutPointer[NoneType, _]]):
     """
     free(
         Pointer(to=ptr).unsafe_bitcast[
-            Pointer[NoneType, UntrackedOrigin[mut=True]]
+            Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]
         ]()[]
     )
 
@@ -77,7 +77,7 @@ def exit(status: c_int) -> Never:
 # stdio.h — input/output operations
 # ===-----------------------------------------------------------------------===#
 
-comptime FilePtr = Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
+comptime FilePtr = Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]]
 
 
 @inline(.always)
@@ -111,7 +111,7 @@ def pclose(stream: FilePtr) -> c_int:
 @inline(.always)
 def setvbuf(
     stream: FilePtr,
-    buffer: Optional[Pointer[c_char, MutUntrackedOrigin]],
+    buffer: Optional[Pointer[c_char, MutUnsafeUntrackedOrigin]],
     mode: c_int,
     size: c_size_t,
 ) -> c_int:
@@ -160,8 +160,8 @@ def posix_spawnp[
     return external_call["posix_spawnp", c_int](
         pid,
         file,
-        Optional[Pointer[NoneType, ImmUntrackedOrigin]](),
-        Optional[Pointer[NoneType, ImmUntrackedOrigin]](),
+        Optional[Pointer[NoneType, ImmUnsafeUntrackedOrigin]](),
+        Optional[Pointer[NoneType, ImmUnsafeUntrackedOrigin]](),
         argv,
         envp,
     )
@@ -185,13 +185,13 @@ def _get_environ() -> (
         # a pointer to the `environ` variable.
         return external_call[
             "_NSGetEnviron",
-            Optional[Pointer[_EnvpType, ImmUntrackedOrigin]],
+            Optional[Pointer[_EnvpType, ImmUnsafeUntrackedOrigin]],
         ]().value()[]
     elif CompilationTarget.is_linux():
         # On Linux, look up `environ` via dlsym(RTLD_DEFAULT, "environ").
         # RTLD_DEFAULT is ((void *)0) on Linux.
         return dlsym[_EnvpType](
-            Optional[Pointer[NoneType, MutUntrackedOrigin]](),
+            Optional[Pointer[NoneType, MutUnsafeUntrackedOrigin]](),
             "environ".as_c_string_span().ptr(),
         ).value()[]
     else:
@@ -420,17 +420,17 @@ comptime AT_EMPTY_PATH: c_int = platform_map[
 
 
 @inline(.always)
-def dlerror(out result: Optional[Pointer[c_char, MutUntrackedOrigin]]):
+def dlerror(out result: Optional[Pointer[c_char, MutUnsafeUntrackedOrigin]]):
     result = external_call["dlerror", type_of(result)]()
 
 
 @inline(.always)
 def dlopen(
-    filename: Optional[ImmPointer[c_char, ImmUntrackedOrigin]],
+    filename: Optional[ImmPointer[c_char, ImmUnsafeUntrackedOrigin]],
     flags: c_int,
-) -> Optional[Pointer[NoneType, MutUntrackedOrigin]]:
+) -> Optional[Pointer[NoneType, MutUnsafeUntrackedOrigin]]:
     return external_call[
-        "dlopen", Optional[Pointer[NoneType, MutUntrackedOrigin]]
+        "dlopen", Optional[Pointer[NoneType, MutUnsafeUntrackedOrigin]]
     ](filename, flags)
 
 
@@ -446,7 +446,7 @@ def dlsym[
 ](
     handle: Optional[Pointer[NoneType, _]],
     name: ImmPointer[c_char, _],
-    out result: Optional[Pointer[T, MutUntrackedOrigin]],
+    out result: Optional[Pointer[T, MutUnsafeUntrackedOrigin]],
 ):
     result = external_call["dlsym", type_of(result)](handle, name)
 
@@ -454,7 +454,7 @@ def dlsym[
 def realpath(
     path: CStringSpan[_],
     resolved_path: MutPointer[c_char, _],
-    out result: Optional[Pointer[c_char, MutUntrackedOrigin]],
+    out result: Optional[Pointer[c_char, MutUnsafeUntrackedOrigin]],
 ):
     """Expands all symbolic links and resolves references to /./, /../ and extra
     '/' characters in the null-terminated string named by path to produce a
@@ -727,11 +727,11 @@ def mmap(
     flags: c_int,
     fd: c_int,
     offset: off_t,
-) -> MutOpaquePointer[MutUntrackedOrigin]:
+) -> MutOpaquePointer[MutUnsafeUntrackedOrigin]:
     """[`mmap()`](https://pubs.opengroup.org/onlinepubs/9799919799/functions/mmap.html)
     — map pages of memory.
     """
-    return external_call["mmap", MutOpaquePointer[MutUntrackedOrigin]](
+    return external_call["mmap", MutOpaquePointer[MutUnsafeUntrackedOrigin]](
         addr, length, prot, flags, fd, offset
     )
 

@@ -1,0 +1,85 @@
+load("//bazel:api.bzl", "modular_py_binary", "modular_py_test")
+
+package(default_visibility = ["//Mojo:consumers"])
+
+modular_py_binary(
+    name = "build_ir_reference",
+    srcs = ["build_ir_reference.py"],
+)
+
+modular_py_test(
+    name = "build_ir_reference_test",
+    srcs = ["test_build_ir_reference.py"],
+    ignore_extra_deps = [":build_ir_reference"],
+    # Loaded with importlib, which pydeps does not see.
+    deps = [":build_ir_reference"],
+)
+
+# Each dialect's key, the directory of its C++ sources (preferred when two
+# dialects define a parse or print function with the same name), and its
+# -gen-dialect-doc output, in page order; then the interface docs that belong
+# to each dialect.
+_DIALECT_DOCS = [
+    ("lit", "LITDialect", "//Mojo:LITDialect.doc"),
+    ("kgen", "KGENDialect", "//Mojo:KGENDialect.doc"),
+    ("pop", "POPDialect", "//Mojo:POPDialect.doc"),
+    ("hlcf", "HLCFDialect", "//Mojo:HLCFDialect.doc"),
+    ("co", "CODialect", "//Mojo:CODialect.doc"),
+    ("depgraph", "DepGraphDialect", "//Mojo:DEPGRAPHDialect.doc"),
+    ("interp", "Interpreter", "//Mojo:INTERPDialect.doc"),
+    ("debuginfo", "DebugInfoDialect", "//Support:DEBUGINFODialect.doc"),
+]
+
+_INTERFACE_DOCS = [
+    ("lit", "//Mojo:LITInterfaces.doc"),
+    ("kgen", "//Mojo:KGENInterfaces.doc"),
+    ("kgen", "//Mojo:KGENAttrInterfaces.doc"),
+    ("kgen", "//Mojo:KGENTypeInterfaces.doc"),
+    ("pop", "//Mojo:POPInterfaces.doc"),
+    ("hlcf", "//Mojo:HLCFInterfaces.doc"),
+    ("interp", "//Mojo:InterpreterDelegateInterfaces.doc"),
+    ("interp", "//Mojo:InterpreterOpInterface.doc"),
+    ("interp", "//Mojo:InterpreterTypeInterface.doc"),
+    ("debuginfo", "//Support:DebugInfoInterfaces.doc"),
+    ("debuginfo", "//Support:DebugInfoExprAttrInterfaces.doc"),
+]
+
+# The Mojo IR reference: one HTML page with every op, attribute, type, enum and
+# interface of the Mojo dialects, written to
+# bazel-bin/Mojo/docs/compiler/ir_reference/index.html.
+genrule(
+    name = "ir_reference_html",
+    srcs = [
+        "template.html",
+        "//Mojo:DialectAsmSources",
+        "//Support:DialectAsmSources",
+        "//Mojo:DialectTdFiles",
+        "//Support:DialectTdFiles",
+    ] + [doc for _, _, doc in _DIALECT_DOCS] + [doc for _, doc in _INTERFACE_DOCS],
+    outs = ["index.html"],
+    cmd = " ".join([
+        "$(execpath :build_ir_reference)",
+        "--template $(execpath template.html)",
+        "--out $@",
+        "--sources $(execpaths //Mojo:DialectAsmSources) $(execpaths //Support:DialectAsmSources)",
+        "--td-files $(execpaths //Mojo:DialectTdFiles) $(execpaths //Support:DialectTdFiles)",
+    ] + [
+        "--dialect %s=%s=$(execpath %s)" % (key, src_dir, doc)
+        for key, src_dir, doc in _DIALECT_DOCS
+    ] + [
+        "--interfaces %s=$(execpath %s)" % (key, doc)
+        for key, doc in _INTERFACE_DOCS
+    ]),
+    tools = [":build_ir_reference"],
+    visibility = ["//visibility:public"],
+)
+
+# `./bazelw run //Mojo/docs/compiler/ir_reference` builds the page and opens it
+# in the default browser; `./bazelw build` only builds it.
+modular_py_binary(
+    name = "ir_reference",
+    srcs = ["open_ir_reference.py"],
+    args = ["$(rootpath :ir_reference_html)"],
+    data = [":ir_reference_html"],
+    main = "open_ir_reference.py",
+)

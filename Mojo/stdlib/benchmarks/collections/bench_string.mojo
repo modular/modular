@@ -12,7 +12,6 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.collections.string._utf8 import _is_valid_utf8
-from std.collections.string.string_span import _split
 from std.os import abort
 from std.pathlib import _dir_of_current_file
 from std.random import seed
@@ -25,7 +24,7 @@ from std.benchmark import Bench, BenchConfig, Bencher, BenchId, black_box, keep
 # Benchmark Data
 # ===-----------------------------------------------------------------------===#
 def make_string(length: Int, filename: String) -> String:
-    """Make a `String` made of items in the `./data` directory.
+    """Makes a `String` made of items in the `./data` directory.
 
     Args:
         length: The length in bytes of the resulting `String`. If == 0 -> the
@@ -100,9 +99,7 @@ def bench_string_split(mut b: Bencher, input: BenchInput) raises:
 
     @inline(.always)
     def call_fn() {imm}:
-        var res = _split[has_maxsplit=False](
-            black_box(items), black_box(input.old), black_box(-1)
-        )
+        var res = List(black_box(items).split(black_box(input.old)))
         keep(res)
 
     b.iter(call_fn)
@@ -115,9 +112,7 @@ def bench_string_split_none(mut b: Bencher, input: BenchInput) raises:
 
     @inline(.always)
     def call_fn() {imm}:
-        var res = _split[has_maxsplit=False](
-            black_box(items), None, black_box(-1)
-        )
+        var res = List(black_box(items).split())
         keep(res)
 
     b.iter(call_fn)
@@ -149,15 +144,15 @@ def bench_string_join[short: Bool](mut b: Bencher) raises:
 
 
 # ===-----------------------------------------------------------------------===#
-# Benchmark string splitlines
+# Benchmark string split_lines
 # ===-----------------------------------------------------------------------===#
-def bench_string_splitlines(mut b: Bencher, input: BenchInput) raises:
+def bench_string_split_lines(mut b: Bencher, input: BenchInput) raises:
     var items = StringSpan(make_string(input.length, input.filename + ".txt"))
 
     @inline(.always)
     def call_fn() {imm}:
         for _ in range(1_000_000 // input.length):
-            var res = black_box(items).splitlines()
+            var res = List(black_box(items).split_lines())
             keep(res)
 
     b.iter(call_fn)
@@ -350,7 +345,7 @@ def bench_write_utf8(mut b: Bencher, input: BenchInput) raises:
         for _ in range(10**6 // input.length):
             for i in range(len(codepoints)):
                 var res = black_box(codepoints.unsafe_get(i)).unsafe_write_utf8(
-                    black_box(data).unsafe_ptr()
+                    black_box(data).ptr()
                 )
                 keep(res)
 
@@ -480,7 +475,7 @@ def main() raises:
                 m, bench_string_split_none, "bench_string_split_none", input
             )
             _add_bench(
-                m, bench_string_splitlines, "bench_string_splitlines", input
+                m, bench_string_split_lines, "bench_string_split_lines", input
             )
             _add_bench(m, bench_string_lower, "bench_string_lower", input)
             _add_bench(m, bench_string_upper, "bench_string_upper", input)

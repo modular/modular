@@ -12,8 +12,9 @@
 # ===----------------------------------------------------------------------=== #
 """DeepSeek-V4-Flash on ModuleV3.
 
-Selected over the graph-API architecture by ``prefer_module_v3``; both read
-the same checkpoint and the same cache tree.
+The only ``DeepseekV4ForCausalLM`` architecture in the tree. The checkpoint
+name reaches this architecture through the registry's ``_ModuleV3``
+fallback.
 """
 
 from __future__ import annotations

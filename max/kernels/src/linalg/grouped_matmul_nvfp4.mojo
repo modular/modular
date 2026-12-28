@@ -109,20 +109,20 @@ def nvfp4_grouped_prefill_kernel[
     ExpertIdsLayout: TensorLayout,
     ExpertScalesLayout: TensorLayout,
 ](
-    c: TileTensor[mut=True, c_type, CLayout, MutUntrackedOrigin],
-    a: TileTensor[mut=False, a_type, ALayout, ImmUntrackedOrigin],
-    b: TileTensor[mut=False, .uint8, BLayout, ImmUntrackedOrigin],
+    c: TileTensor[mut=True, c_type, CLayout, MutUnsafeUntrackedOrigin],
+    a: TileTensor[mut=False, a_type, ALayout, ImmUnsafeUntrackedOrigin],
+    b: TileTensor[mut=False, .uint8, BLayout, ImmUnsafeUntrackedOrigin],
     b_scales: TileTensor[
-        mut=False, .float8_e4m3fn, BScalesLayout, ImmUntrackedOrigin
+        mut=False, .float8_e4m3fn, BScalesLayout, ImmUnsafeUntrackedOrigin
     ],
     a_offsets: TileTensor[
-        mut=False, .uint32, AOffsetsLayout, ImmUntrackedOrigin
+        mut=False, .uint32, AOffsetsLayout, ImmUnsafeUntrackedOrigin
     ],
     expert_ids: TileTensor[
-        mut=False, .int32, ExpertIdsLayout, ImmUntrackedOrigin
+        mut=False, .int32, ExpertIdsLayout, ImmUnsafeUntrackedOrigin
     ],
     expert_scales: TileTensor[
-        mut=False, .float32, ExpertScalesLayout, ImmUntrackedOrigin
+        mut=False, .float32, ExpertScalesLayout, ImmUnsafeUntrackedOrigin
     ],
 ):
     """Computes one `tile_n`-wide block of one active expert's rows in row blocks.
@@ -258,20 +258,20 @@ def nvfp4_gemv_decode_kernel[
     ExpertIdsLayout: TensorLayout,
     ExpertScalesLayout: TensorLayout,
 ](
-    c: TileTensor[mut=True, c_type, CLayout, MutUntrackedOrigin],
-    a: TileTensor[mut=False, a_type, ALayout, ImmUntrackedOrigin],
-    b: TileTensor[mut=False, .uint8, BLayout, ImmUntrackedOrigin],
+    c: TileTensor[mut=True, c_type, CLayout, MutUnsafeUntrackedOrigin],
+    a: TileTensor[mut=False, a_type, ALayout, ImmUnsafeUntrackedOrigin],
+    b: TileTensor[mut=False, .uint8, BLayout, ImmUnsafeUntrackedOrigin],
     b_scales: TileTensor[
-        mut=False, .float8_e4m3fn, BScalesLayout, ImmUntrackedOrigin
+        mut=False, .float8_e4m3fn, BScalesLayout, ImmUnsafeUntrackedOrigin
     ],
     a_offsets: TileTensor[
-        mut=False, .uint32, AOffsetsLayout, ImmUntrackedOrigin
+        mut=False, .uint32, AOffsetsLayout, ImmUnsafeUntrackedOrigin
     ],
     expert_ids: TileTensor[
-        mut=False, .int32, ExpertIdsLayout, ImmUntrackedOrigin
+        mut=False, .int32, ExpertIdsLayout, ImmUnsafeUntrackedOrigin
     ],
     expert_scales: TileTensor[
-        mut=False, .float32, ExpertScalesLayout, ImmUntrackedOrigin
+        mut=False, .float32, ExpertScalesLayout, ImmUnsafeUntrackedOrigin
     ],
 ):
     """Computes one `tile_n`-wide block of one active expert's output rows.

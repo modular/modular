@@ -220,7 +220,7 @@ the pieces using a separator:
 ```mojo
 def main():
     var line = "  one, two, three\n"
-    var words = line.strip().split(",")
+    var words = List(line.strip().split(","))
     print(len(words))
     for word in words:
         print(t"[{word}] [{word.strip()}]")
@@ -242,8 +242,9 @@ one; two; three
 :::note Takeaways
 
 - [`split(",")`](/docs/std/collections/string/string/String/#split) returns
-  a [`List`](/docs/std/collections/list/List/) of the pieces separated
-  by commas.
+  an iterator over the pieces separated by commas. You can loop over it
+  directly. To count, index, or join the pieces, collect them into a
+  [`List`](/docs/std/collections/list/List/) with `List(...)`.
 - [`len()`](/docs/std/collections/list/List/#len) returns the number of
   elements because `List` conforms to
   [`Sized`](/docs/std/builtin/len/Sized/).
@@ -260,14 +261,14 @@ one; two; three
 ## Copy a string span into a `String`
 
 A `StringSpan` is an immutable *view* of existing text, not an independent
-string. For example, each element returned by `split()` is a `StringSpan`.
+string. For example, each piece that `split()` yields is a `StringSpan`.
 If the original string changes, its spans are invalidated. To retain the
 text independently of the original string, copy the span into a `String`:
 
 ```mojo
 def main():
     var line = "hello, world"
-    var span: StringSpan = line.split(",")[0]
+    var span: StringSpan = List(line.split(","))[0]
     var word = String(span)
     line = "goodbye"  # the span `slice` is now invalidated
     print(word)  # unaffected
@@ -285,7 +286,7 @@ goodbye
 
 - A [`StringSpan`](/docs/std/collections/string/string_span/StringSpan/)
   is a view of text owned by another string. Indexing, slicing, and
-  `strip()` return spans. `split()` returns a list of spans.
+  `strip()` return spans. `split()` returns an iterator over spans.
 - `String(span)` copies the text into a new `String` that owns it.
 - A span can't outlive the text it reads. Trying to use `span` after
   reassigning `line` causes a compilation error.
@@ -305,7 +306,7 @@ def half(field: StringSpan) raises -> Float64:
 
 def main() raises:
     var line = "  3.5, 8\n"
-    var fields = line.strip().split(",")
+    var fields = List(line.strip().split(","))
     var x = Float64(fields[0])
     var y = half(fields[1])
     print(x)
@@ -330,7 +331,7 @@ program prints an error message and exits with status `1`.
   isn't a valid number for the target type.
 - `half()` accepts a `StringSpan`, so it reads the field without
   copying its text.
-- [`raises`](/docs/reference/function-declarations/#raises) marks a
+- [`raises`](/docs/reference/function-declarations/#effects) marks a
   function that can raise an error. A caller must either handle the
   error with `try`/`except` or declare `raises` to let the error
   propagate. Here, `half()` calls `Float64()`, and `main()` calls
@@ -389,7 +390,7 @@ def half(field: StringSpan) raises -> Float64:
 
 def main():
     var line = "3.5,8"
-    var fields = line.split(",")
+    var fields = List(line.split(","))
     print(half(fields[1]))
 ```
 
@@ -451,7 +452,7 @@ What does this print? How would you fix the comparison?
 ```mojo
 def main():
     var line = "red, green, blue"
-    var colors = line.split(",")
+    var colors = List(line.split(","))
     if colors[1] == "green":
         print("green is second")
     else:
@@ -516,7 +517,7 @@ Why doesn't this code compile, and how would you fix it?
 ```mojo
 def main():
     var line = "red,green,blue"
-    var color = line.split(",")[0]
+    var color = List(line.split(","))[0]
     line = "yellow"
     print(color)
 ```
@@ -530,7 +531,7 @@ def main():
 Copy the field into an independent `String` before reassigning `line`:
 
 ```mojo
-    var color = String(line.split(",")[0])
+    var color = String(List(line.split(","))[0])
 ```
 
 This prints `red`.

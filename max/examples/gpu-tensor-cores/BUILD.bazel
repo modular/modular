@@ -3,10 +3,7 @@ load("//bazel:api.bzl", "modular_run_binary_test", "mojo_binary")
 package(default_visibility = ["//visibility:private"])
 
 # The int4 loader needs NVIDIA bfloat16 tensor cores (sm_80 or later).
-NVIDIA_SM80_OR_LATER = select({
-    "//:nvidia_gpu": [],
-    "//conditions:default": ["@platforms//:incompatible"],
-}) + select({
+NVIDIA_SM80_OR_LATER = ["//:nvidia_gpu"] + select({
     "//:t4_gpu": ["@platforms//:incompatible"],
     "//conditions:default": [],
 })

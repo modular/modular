@@ -1,0 +1,39 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# `dlopen`/`dlsym` wrapper over the QAIC SDK's libQAic.so, shared by the two
+# plugins that talk to it: the driver runtime
+# (`//plugins/dragonfly:runtime_impl`) and the Target-side driver
+# (`//plugins/dragonfly/Target:DragonflyPlugin.so`).
+cc_library(
+    name = "QAICDriver",
+    srcs = [
+        "QAICDriver.cpp",
+        "QAicSdkAbiChecks.cpp",
+    ],
+    hdrs = [
+        "QAICDriver.h",
+        "QAICDriver.inc",
+    ],
+    defines = [
+        "MODULAR_ASYNCRT_MAX_PROFILING_LEVEL=0000000",
+    ],
+    includes = ["."],
+    deps = [
+        "//Support:Base",
+        "//Support:Profiling",
+        "//plugins/dragonfly/qaic_sdk:headers",
+        "@llvm-project//llvm:Support",
+    ],
+    alwayslink = True,
+)
+
+# Hardware decoding and limits both plugins report, kept dependency-free so the
+# Dragonfly plugin's conformance test can check against the same values.
+cc_library(
+    name = "QAICHardware",
+    hdrs = ["QAICHardware.h"],
+    includes = ["."],
+    deps = ["//plugins/dragonfly/qaic_sdk:headers"],
+)

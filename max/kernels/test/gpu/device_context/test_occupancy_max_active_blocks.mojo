@@ -48,23 +48,23 @@ def shared_memory_kernel[
 
     # Load data into shared memory
     if tid < len:
-        shared_data[thread_id] = input[tid]
+        shared_data.unsafe_offset(thread_id)[] = input.unsafe_offset(tid)[]
     else:
-        shared_data[thread_id] = 0.0
+        shared_data.unsafe_offset(thread_id)[] = 0.0
 
     # Synchronize threads in the block
     barrier()
 
     # Simple processing: add neighboring elements
-    var result = shared_data[thread_id]
+    var result = shared_data.unsafe_offset(thread_id)[]
     if thread_id > 0:
-        result += shared_data[thread_id - 1]
+        result += shared_data.unsafe_offset(thread_id - 1)[]
     if thread_id < block_size - 1:
-        result += shared_data[thread_id + 1]
+        result += shared_data.unsafe_offset(thread_id + 1)[]
 
     # Write result back
     if tid < len:
-        output[tid] = result
+        output.unsafe_offset(tid)[] = result
 
 
 # Simple kernel for testing occupancy calculations
@@ -81,7 +81,7 @@ def occupancy_test_kernel[
     var tid = global_idx.x
     if tid >= len:
         return
-    output[tid] = input[tid] * 2.0
+    output.unsafe_offset(tid)[] = input.unsafe_offset(tid)[] * 2.0
 
 
 def test_occupancy_max_active_blocks(ctx: DeviceContext) raises:
@@ -92,7 +92,9 @@ def test_occupancy_max_active_blocks(ctx: DeviceContext) raises:
 
     # Compile the simple kernel for occupancy testing
     var simple_func = ctx.compile_function[
-        occupancy_test_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+        occupancy_test_kernel[
+            ImmUnsafeUntrackedOrigin, MutUnsafeUntrackedOrigin
+        ]
     ]()
 
     # Test with different block sizes
@@ -124,7 +126,7 @@ def test_occupancy_max_active_blocks(ctx: DeviceContext) raises:
 
     # Test with shared memory usage
     var shared_func = ctx.compile_function[
-        shared_memory_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+        shared_memory_kernel[ImmUnsafeUntrackedOrigin, MutUnsafeUntrackedOrigin]
     ]()
 
     print("\nTesting occupancy with different shared memory sizes:")

@@ -549,7 +549,7 @@ struct BitSet[size: Int](Boolable, Copyable, Defaultable, Sized, Writable):
 
         return res^
 
-    def union(self, other: Self) -> Self:
+    def union(self, other: Self, /) -> Self:
         """Returns a new bitset that is the union of `self` and `other`.
 
         Args:
@@ -570,7 +570,7 @@ struct BitSet[size: Int](Boolable, Copyable, Defaultable, Sized, Writable):
 
         return Self._vectorize_apply(self, other, _union)
 
-    def intersection(self, other: Self) -> Self:
+    def intersection(self, other: Self, /) -> Self:
         """Returns a new bitset that is the intersection of `self` and `other`.
 
         Args:
@@ -591,7 +591,7 @@ struct BitSet[size: Int](Boolable, Copyable, Defaultable, Sized, Writable):
 
         return Self._vectorize_apply(self, other, _intersection)
 
-    def difference(self, other: Self) -> Self:
+    def difference(self, other: Self, /) -> Self:
         """Returns a new bitset that is the difference of `self` and `other`.
 
         Args:
@@ -668,7 +668,7 @@ struct BitSet[size: Int](Boolable, Copyable, Defaultable, Sized, Writable):
 
     @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the string representation of the `BitSet` to the writer.
+        """Writes the string representation of the `BitSet` to the writer.
 
         Args:
             writer: The value to write to.

@@ -28,7 +28,7 @@ import re
 from collections.abc import Sequence
 
 from max.pipelines.lib import Ignore, WeightRenaming, WeightRule
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 from .dspark import DSPARK_MODULE_PREFIX
 
@@ -45,7 +45,7 @@ _TARGET_PREFIXES = (
 
 
 def mistral_large4_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that map the checkpoint onto the text and vision modules.
 
@@ -89,7 +89,7 @@ def mistral_large4_weight_rules(
 
 
 def dspark_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that map the checkpoint's ``mtp_dspark.*`` block.
 

@@ -24,13 +24,16 @@ from std.sys import is_gpu, size_of
 from std.utils import Variant
 
 from max._driver.max_license.hal import Buffer
+from max._driver.max_license.hal.extensions.host_register import (
+    HostRegistration,
+)
 from max._driver.max_license.hal.extensions.tensor_map import (
     RawPluginTensorMap,
 )
 from max._driver.max_license.hal.extensions.traits import (
     buffer_unsafe_host_ptr,
 )
-from max._driver.max_license.hal.plugins import ContextHandle, load_optional
+from max._driver.max_license.hal.plugins import load_optional
 from max.gpu.host._driver_handles import (
     _DeviceBufferPtr as _HALDeviceBufferPtr,
 )
@@ -50,6 +53,7 @@ from max._driver.max_license.device_context_dispatch.device_context import (
 from max._driver.max_license.device_context_dispatch.host_buffer import (
     HostBuffer,
     _HostBufferInner,
+    _write_elements,
 )
 
 
@@ -79,16 +83,41 @@ def _sub_buffer_byte_range(
 
 
 @fieldwise_init
+struct _HostRegisterHold(Movable):
+    """Keeps a host registration while any view of the range lives. The last
+    drop waits for the owning context's queued work, which a value dropped
+    right after its last enqueue may still have in flight, then unregisters.
+    A failed wait only prints a warning, consumes the context's pending
+    error, and still unregisters.
+    """
+
+    var _registration: HostRegistration
+    var _ctx: DeviceContext.Unknown
+
+    def __deinit__(deinit self):
+        try:
+            self._ctx.synchronize()
+        except e:
+            print("warning: failed to synchronize before unregistering:", e)
+        _ = self._registration^
+
+
+@fieldwise_init
 struct _HALBufferInner(Movable):
     """Owning wrapper around a non-owning HAL Buffers.
 
     Owns the `Buffer`, and frees it through the `Context` the `Buffer` holds.
     """
 
-    comptime Parent = Variant[ArcPointer[Self], ArcPointer[_HostBufferInner]]
-    """The allocation a sub-buffer view keeps alive: a `DeviceBuffer`'s, or a
-    `HostBuffer`'s pinned allocation, which the HAL C exports view as a
-    `DeviceBuffer` for the C++ `DeviceContext`."""
+    comptime Parent = Variant[
+        ArcPointer[Self],
+        ArcPointer[_HostBufferInner],
+        ArcPointer[_HostRegisterHold],
+    ]
+    """What a buffer keeps alive: for a sub-buffer view, a `DeviceBuffer`'s
+    allocation or a `HostBuffer`'s pinned allocation, which the HAL C exports
+    view as a `DeviceBuffer` for the C++ `DeviceContext`; for a wrapped host
+    range, its registration."""
 
     var _buffer: Buffer.Unknown
     var _device_addr: UInt64
@@ -110,7 +139,7 @@ struct _HALBufferInner(Movable):
 struct _HALDeviceBuffer[dtype: DType](ImplicitlyCopyable, Movable):
     """The state of a `DeviceBuffer` on the HAL backend."""
 
-    comptime _DevicePtr = Pointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    comptime _DevicePtr = Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
 
     # `_device_ptr` must be the first member in the struct. Kernel dispatch code
     # `rebind`s a `DeviceBuffer` directly to its `device_type` (an `Pointer`),
@@ -159,7 +188,7 @@ struct DeviceBuffer[dtype: DType](
     # Aliases
     # ===-------------------------------------------------------------------===#
 
-    comptime _DevicePtr = Pointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    comptime _DevicePtr = Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
@@ -233,22 +262,28 @@ struct DeviceBuffer[dtype: DType](
         var byte_size = UInt64(size * size_of[Self.dtype]())
         var addr = UInt64(Int(ptr))
         try:
-            # The plugin rejects wrapping a null address; give the empty buffer
-            # the null memory handle that a zero-byte allocation has.
-            var buffer = ctx._impl._context[].alloc_sync(
-                0
-            ) if addr == 0 else ctx._impl._context[].wrap_memory(
+            # Plugins reject wrapping a null address, and some (Metal) wrap
+            # only memory they allocated, so an empty or null buffer takes the
+            # null memory handle of a zero-byte allocation instead.
+            var wraps = addr != 0 and byte_size != 0
+            ref hal = ctx._impl._context[]
+            var buffer = hal.wrap_memory(
                 addr, byte_size, owning=owning
-            )
-            # The plugin may give the wrapped region an address of its own.
-            # If it can't report one, keep the address we were given.
-            if addr != 0:
+            ) if wraps else hal.alloc_sync(0)
+            # As in legacy, the pointer of an empty or null buffer (an absent
+            # tensor's) stays as given: TMA descriptors and kernels take its
+            # address as is.
+            var device_ptr = rebind[Self._DevicePtr](ptr)
+            if wraps:
+                # The plugin may give the wrapped region an address of its
+                # own. If it can't report one, keep the address we were given.
                 try:
-                    addr = ctx._impl._context[].memory_get_address(buffer)
+                    addr = hal.memory_get_address(buffer)
                 except:
                     pass
+                device_ptr = Self._DevicePtr(unsafe_from_address=Int(addr))
             self._impl = Self._HAL(
-                Self._DevicePtr(unsafe_from_address=Int(addr)),
+                device_ptr,
                 ctx.copy().into_unknown_target(),
                 ArcPointer(
                     _HALBufferInner(buffer^.into_unknown_target(), addr, None)
@@ -275,8 +310,8 @@ struct DeviceBuffer[dtype: DType](
         comptime guard not use_legacy_backend() else:
             return Self(_impl=Self._Legacy.empty(context._impl))
 
-        # `empty` has no error channel, and only a broken plugin refuses to
-        # wrap zero bytes.
+        # `empty` has no error channel, and only a broken plugin refuses a
+        # zero-byte allocation.
         try:
             return Self(
                 context, Self._DevicePtr.unsafe_dangling(), 0, owning=False
@@ -437,13 +472,13 @@ struct DeviceBuffer[dtype: DType](
             size_of[view_type](),
             self._impl._inner[]._buffer._core.byte_size,
         )
+        # Offset the parent's pointer rather than rebuild one from its
+        # address, which is 0 for a wrapped null pointer.
         var view = DeviceBuffer[view_type](
             self.context_unknown(),
-            Pointer[Scalar[view_type], MutUntrackedOrigin](
-                unsafe_from_address=Int(
-                    self._impl._inner[]._device_addr + UInt64(byte_range[0])
-                )
-            ),
+            self._impl._device_ptr.unsafe_bitcast[UInt8]()
+            .unsafe_offset(byte_range[0])
+            .unsafe_bitcast[Scalar[view_type]](),
             size,
             owning=False,
         )
@@ -472,11 +507,13 @@ struct DeviceBuffer[dtype: DType](
                 self._impl.unsafe_ptr()
             )
 
-        # The HAL reports an untracked origin; rebuild it against the caller's
-        # borrow so the result behaves like the legacy pointer.
-        return Pointer[Scalar[Self.dtype], origin](
-            unsafe_from_address=Int(self._impl._device_ptr)
-        )
+        # The HAL reports an untracked origin; rebind it to the caller's
+        # borrow so the result behaves like the legacy pointer. A cast, not a
+        # rebuild from the address, so a wrapped null pointer is returned as
+        # legacy returns it.
+        return self._impl._device_ptr.unsafe_mut_cast[mut]().unsafe_origin_cast[
+            origin
+        ]()
 
     def unsafe_host_ptr[
         mut: Bool, //, origin: Origin[mut=mut]
@@ -547,18 +584,18 @@ struct DeviceBuffer[dtype: DType](
 
         # Ownership of the underlying allocation transfers to the caller: the
         # wrapper handle (freed when the last reference drops) no longer frees
-        # the memory.
-        try:
-            _ = (
-                self._impl._inner[]
-                ._buffer._context[]
-                .unwrap_memory(self._impl._inner[]._buffer)
-            )
-        except e:
-            abort("DeviceBuffer.take_ptr: failed to release ownership")
-        return Self._DevicePtr(
-            unsafe_from_address=Int(self._impl._inner[]._device_addr)
-        )
+        # the memory. Every empty buffer holds the null handle of a zero-byte
+        # allocation, which owns nothing and which plugins refuse to unwrap.
+        if self._impl._inner[]._buffer._core.byte_size != 0:
+            try:
+                _ = (
+                    self._impl._inner[]
+                    ._buffer._context[]
+                    .unwrap_memory(self._impl._inner[]._buffer)
+                )
+            except e:
+                abort("DeviceBuffer.take_ptr: failed to release ownership")
+        return self._impl._device_ptr
 
     def enqueue_copy_to(self, dst: DeviceBuffer[Self.dtype]) raises:
         """Enqueues an asynchronous copy from this buffer to another device
@@ -797,7 +834,7 @@ struct DeviceBuffer[dtype: DType](
         # unsigned element types.
         self._tensor_map_group().encode_tiled(
             raw_driver[],
-            rebind[ContextHandle](ctx.handle()),
+            ctx.handle(),
             tensor_map,
             data_type,
             rank,
@@ -856,7 +893,7 @@ struct DeviceBuffer[dtype: DType](
         var raw_driver = ctx.raw_driver()
         self._tensor_map_group().encode_im2col(
             raw_driver[],
-            rebind[ContextHandle](ctx.handle()),
+            ctx.handle(),
             tensor_map,
             data_type,
             rank,
@@ -938,15 +975,31 @@ struct DeviceBuffer[dtype: DType](
     def write_to(self, mut writer: Some[Writer]):
         """Writes a string representation of this buffer to the provided writer.
 
-        Only the legacy backend prints buffer contents.
+        A large buffer is written in a compact form: its first and last
+        three elements around an ellipsis.
 
         Args:
             writer: The writer to output the formatted string to.
         """
-        comptime assert (
-            use_legacy_backend()
-        ), "write_to is only available on the legacy DeviceContext"
-        self._impl.write_to(writer)
+        comptime guard not use_legacy_backend() else:
+            self._impl.write_to(writer)
+            return
+
+        comptime assert not is_gpu(), "DeviceBuffer is not supported on GPUs"
+        try:
+            # Printing only reads, so copy one way. `map_to_host` would also
+            # copy the snapshot back over the device memory.
+            var ctx = self.context_unknown()
+            var host_buffer = ctx.enqueue_create_host_buffer[Self.dtype](
+                len(self)
+            )
+            self.enqueue_copy_to(host_buffer)
+            ctx.synchronize()
+            writer.write("DeviceBuffer(")
+            _write_elements(host_buffer, writer)
+            writer.write(")")
+        except e:
+            abort(t"failed to write DeviceBuffer:{e}")
 
 
 struct _HostMappedBuffer[dtype: DType]:

@@ -38,7 +38,7 @@ def test_kernel_with_list(ctx: DeviceContext) raises:
     # CHECK: param0
     # CHECK: );
     comptime kernel = kernel_with_list[origin_of(res_device)]
-    dump_kernel[kernel, asm=True]()
+    dump_kernel[kernel]()
     ctx.enqueue_function[kernel](res_device, block_dim=(1), grid_dim=(1))
     with res_device.map_to_host() as res_host:
         # CHECK: 16.0

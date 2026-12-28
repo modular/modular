@@ -38,9 +38,9 @@ comptime Y_VALUE: Scalar[dtype] = 1.5
 
 
 def axpy(
-    x: ImmTileTensor[dtype, type_of(layout), ImmUntrackedOrigin],
-    y: ImmTileTensor[dtype, type_of(layout), ImmUntrackedOrigin],
-    output: MutTileTensor[dtype, type_of(layout), MutUntrackedOrigin],
+    x: ImmTileTensor[dtype, type_of(layout), ImmUnsafeUntrackedOrigin],
+    y: ImmTileTensor[dtype, type_of(layout), ImmUnsafeUntrackedOrigin],
+    output: MutTileTensor[dtype, type_of(layout), MutUnsafeUntrackedOrigin],
 ):
     comptime assert (
         x.flat_rank == 1 and y.flat_rank == 1 and output.flat_rank == 1

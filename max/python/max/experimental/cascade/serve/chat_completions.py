@@ -32,6 +32,7 @@ from max.experimental.cascade.serve.openai_chat_pipeline import (
     OpenAIChatCompletionPipeline,
 )
 from max.serve.config import Settings
+from max.serve.router._cache_salt import get_cache_salt
 from max.serve.schemas.openai import (
     CreateChatCompletionRequest,
     Error,
@@ -136,6 +137,7 @@ async def build_router(
         pipeline.plans_constraints,
     )
     await chat.deploy(runtime)
+    honors_cache_salt = settings is not None and settings.use_client_cache_salt
 
     router = APIRouter()
 
@@ -158,6 +160,9 @@ async def build_router(
                     f"'{pipeline.model_name}'."
                 ),
             )
+        request.cache_salt = get_cache_salt(
+            http_request, request.cache_salt, honors_cache_salt
+        )
         # Awaiting before building the response is what keeps a rejected
         # request a 400 (or 429 at admission): a StreamingResponse commits the
         # status line as soon as it starts.

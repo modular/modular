@@ -67,7 +67,7 @@ class ResultDelegate : public Materializer::PersistentVariableDelegate {
 public:
   ResultDelegate(lldb::TargetSP target) : target(std::move(target)) {}
 
-  ConstString GetName() override {
+  std::string GetName() override {
     return persistentState->GetNextPersistentVariableName();
   }
 
@@ -96,7 +96,7 @@ class PersistentVariableDelegate
     : public Materializer::PersistentVariableDelegate {
 public:
   PersistentVariableDelegate() = default;
-  ConstString GetName() override { return ConstString(); }
+  std::string GetName() override { return ""; }
   void DidDematerialize(lldb::ExpressionVariableSP &variable) override {}
 };
 } // namespace

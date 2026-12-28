@@ -85,10 +85,10 @@ def main() raises:
 
 def color_to_grayscale(
     rgb_tensor: ImmTileTensor[
-        int_dtype, type_of(rgb_layout), ImmUntrackedOrigin
+        int_dtype, type_of(rgb_layout), ImmUnsafeUntrackedOrigin
     ],
     gray_tensor: MutTileTensor[
-        int_dtype, type_of(gray_layout), MutUntrackedOrigin
+        int_dtype, type_of(gray_layout), MutUnsafeUntrackedOrigin
     ],
 ):
     """Converting each RGB pixel to grayscale, parallelized across the output tensor on the GPU.

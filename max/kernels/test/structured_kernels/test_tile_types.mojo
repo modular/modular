@@ -28,7 +28,9 @@ comptime _BASE_ADDRESS = 4096
 
 def _smem_ptr[
     dtype: DType
-]() -> MutPointer[Scalar[dtype], MutUntrackedOrigin, address_space=.shared]:
+]() -> MutPointer[
+    Scalar[dtype], MutUnsafeUntrackedOrigin, address_space=.shared
+]:
     return {unsafe_from_address = _BASE_ADDRESS}
 
 

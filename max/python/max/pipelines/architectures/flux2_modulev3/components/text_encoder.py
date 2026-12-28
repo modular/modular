@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Mistral3 text encoder sub-``Module`` for the FLUX.2 ModuleV3 executor."""
+"""Mistral3 text encoder sub-``Module`` for the FLUX.2 executor."""
 
 from __future__ import annotations
 
@@ -19,26 +19,22 @@ from typing import Any
 from max.driver import DeviceSpec, load_devices
 from max.graph import TensorType
 from max.nn import Module
-from max.pipelines.architectures.flux2.arch import FLUX2_TEXT_SEQ_LEN
-from max.pipelines.architectures.mistral3_modulev3.text_encoder.mistral3 import (
-    Mistral3TextEncoderTransformer,
-)
-from max.pipelines.architectures.mistral3_modulev3.text_encoder.model_config import (
-    Mistral3TextEncoderConfig,
-)
 from max.pipelines.lib.weight_loader import WeightLoader, rename
 from max.pipelines.modeling.config_enums import SupportedEncoding
 from max.tensor import Tensor
 
+from ..model_config import FLUX2_TEXT_SEQ_LEN
+from ..text_encoder.mistral3.mistral3 import Mistral3TextEncoderTransformer
+from ..text_encoder.mistral3.model_config import Mistral3TextEncoderConfig
+
 
 class TextEncoder(Module[[Tensor], Tensor]):
-    """ModuleV3 text encoder: Mistral3 ``tokens`` -> fused prompt embeddings.
+    """Text encoder: Mistral3 ``tokens`` -> fused prompt embeddings.
 
     Built directly from a HuggingFace config dict, quantization encoding,
     and device specs.  Constructs the underlying
     :class:`Mistral3TextEncoderTransformer` and places itself on
-    ``device_specs``, tensor parallel over them when there are several,
-    so the caller only needs to wrap construction
+    ``device_specs[0]`` so the caller only needs to wrap construction
     in :func:`max.functional.lazy` and drive compilation.
 
     Weight loading is decoupled from construction.  :meth:`adapt_loader`
@@ -70,6 +66,7 @@ class TextEncoder(Module[[Tensor], Tensor]):
         mistral_config.output_seq_len = FLUX2_TEXT_SEQ_LEN
 
         self.encoder = Mistral3TextEncoderTransformer(mistral_config)
+        self.to(devices[0])
 
     def forward(self, tokens: Tensor) -> Tensor:
         """Encode token IDs into fused prompt embeddings.

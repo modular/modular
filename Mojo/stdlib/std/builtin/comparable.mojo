@@ -54,7 +54,7 @@ trait Equatable:
 
     @inline(.always)
     def __eq__(self, other: Self, /) -> Bool:
-        """Define whether two instances of the object are equal to each other.
+        """Defines whether two instances of the object are equal to each other.
 
         The default implementation uses reflection to compare all fields for
         equality. All fields must conform to `Equatable`.
@@ -68,7 +68,7 @@ trait Equatable:
         """
 
         # An `EnumLike` type compares its active case and that case's payload.
-        # Its fields are storage: an `__enum` has one field that holds the
+        # Its fields are storage: an `enum` has one field that holds the
         # payload of whichever case is active.
         comptime if conforms_to(Self, EnumLike):
             return _enum_reflection_eq(self, other)
@@ -77,7 +77,7 @@ trait Equatable:
 
     @inline(.always)
     def __ne__(self, other: Self, /) -> Bool:
-        """Define whether two instances of the object are not equal to each
+        """Defines whether two instances of the object are not equal to each
         other.
 
         Args:
@@ -165,7 +165,7 @@ trait Comparable(Equatable):
     """
 
     def __lt__(self, rhs: Self) -> Bool:
-        """Define whether `self` is less than `rhs`.
+        """Defines whether `self` is less than `rhs`.
 
         Args:
             rhs: The value to compare with.
@@ -177,7 +177,7 @@ trait Comparable(Equatable):
 
     @inline(.always)
     def __gt__(self, rhs: Self) -> Bool:
-        """Define whether `self` is greater than `rhs`.
+        """Defines whether `self` is greater than `rhs`.
 
         Args:
             rhs: The value to compare with.
@@ -189,7 +189,7 @@ trait Comparable(Equatable):
 
     @inline(.always)
     def __le__(self, rhs: Self) -> Bool:
-        """Define whether `self` is less than or equal to `rhs`.
+        """Defines whether `self` is less than or equal to `rhs`.
 
         Args:
             rhs: The value to compare with.
@@ -201,7 +201,7 @@ trait Comparable(Equatable):
 
     @inline(.always)
     def __ge__(self, rhs: Self) -> Bool:
-        """Define whether `self` is greater than or equal to `rhs`.
+        """Defines whether `self` is greater than or equal to `rhs`.
 
         Args:
             rhs: The value to compare with.

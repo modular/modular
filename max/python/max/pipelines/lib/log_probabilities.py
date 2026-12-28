@@ -22,10 +22,14 @@ import numpy as np
 import numpy.typing as npt
 from max.driver import Buffer, Device
 from max.dtype import DType
-from max.engine import CompilationStopped, InferenceSession, Model
+from max.engine import InferenceSession, Model
 from max.graph import DeviceRef, Graph, TensorType, ops
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.context import LogProbabilities
+from max.pipelines.sampling.sampling_logits_processor import (
+    last_logit_rows,
+    sample_logits_rows,
+)
 
 from .utils import CompilationTimer
 
@@ -56,7 +60,13 @@ it.
 """
 
 
-def log_probabilities_ragged_graph(device: DeviceRef, *, levels: int) -> Graph:
+def log_probabilities_ragged_graph(
+    device: DeviceRef,
+    *,
+    logits_dtype: DType,
+    levels: int,
+    static_shape: tuple[int, int] | None = None,
+) -> Graph:
     """Create a graph to compute log probabilities over ragged inputs.
 
     A model obtained by this graph is a required input to
@@ -64,21 +74,35 @@ def log_probabilities_ragged_graph(device: DeviceRef, *, levels: int) -> Graph:
 
     Args:
         device: The type of device this graph will need to run on.
+        logits_dtype: The dtype of the logits the graph reads. The kernel
+            computes in float32 and returns float32 log probabilities.
         levels: log2(max_k+1) for the desired maximum top-k you'd like to
             support.  To support the OpenAI API maximum of 5 logprobs, use
             levels=3.  Higher levels can be used to support higher k.
+        static_shape: The batch and vocabulary sizes to compile for, on a
+            device that compiles only static shapes. The graph then scores
+            one logits row per batch item and cannot echo. ``None`` keeps
+            both symbolic.
     """
     out_per_token = 2**levels if levels > 0 else 1
-    logit_dtype = DType.float32
+    batch, vocab = static_shape or (None, "vocab")
+
+    def batch_dim(name: str) -> int | str:
+        return name if batch is None else batch
+
     token_dtype = DType.uint32
     offset_dtype = DType.uint32
     host_device = DeviceRef.CPU()
     with Graph(
         "ragged_logprobs",
         input_types=[
-            TensorType(logit_dtype, ("bseq_or_b", "vocab"), device),  # logits
+            TensorType(
+                logits_dtype, (batch_dim("bseq_or_b"), vocab), device
+            ),  # logits
             TensorType(token_dtype, ("batch_seq",), device),  # tokens
-            TensorType(token_dtype, ("batch",), device),  # sampled_tokens
+            TensorType(
+                token_dtype, (batch_dim("batch"),), device
+            ),  # sampled_tokens
             TensorType(offset_dtype, ("batchp1",), device),  # logit_row_offsets
             TensorType(offset_dtype, ("batchp1",), device),  # token_row_offsets
             TensorType(offset_dtype, ("batchp1",), device),  # lp_output_offsets
@@ -92,13 +116,15 @@ def log_probabilities_ragged_graph(device: DeviceRef, *, levels: int) -> Graph:
                 list(g.inputs),
                 [
                     TensorType(  # lp_logits
-                        logit_dtype, ("out_batch_seq", out_per_token), device
+                        DType.float32,
+                        (batch_dim("out_batch_seq"), out_per_token),
+                        device,
                     ),
                     TensorType(  # lp_tokens
                         # TODO(GEX-2198): out_batch_seq2 should be the same as
                         # out_batch_seq, but doing so causes a failure in KGEN.
                         token_dtype,
-                        ("out_batch_seq2", out_per_token),
+                        (batch_dim("out_batch_seq2"), out_per_token),
                         device,
                     ),
                 ],
@@ -134,8 +160,8 @@ def compute_log_probabilities_ragged(
         logits: (tokens, vocab_dim) tensor full of tensor logits.  Token
             dimension mapped to batches using input_row_offsets.  May be
             omitted only if all 'batch_echo' values are False.
-        next_token_logits: (batch_dim, vocab_dim) tensor full of tensor logits
-            for the next token in each batch item.
+        next_token_logits: (batch_dim, vocab_dim) tensor of each request's
+            last row, gathered on the device from the step's logits.
         tokens: (total_tokens,) flat token array for the batch; indices
             per batch given by input_row_offsets.
         sampled_tokens: (batch_dim,) tensor of sampled token per batch
@@ -166,16 +192,41 @@ def compute_log_probabilities_ragged(
         assert logits.shape[0] == tokens.shape[0]
         assert logits.shape[1] == next_token_logits.shape[1]
     vocab_size = next_token_logits.shape[1]
+    logits_dtype = model.input_metadata[0].dtype
     if logits is not None:
         assert logits.device == device
-        assert logits.dtype == DType.float32
+        assert logits.dtype == logits_dtype
     assert next_token_logits.device == device
-    assert next_token_logits.dtype == DType.float32
+    assert next_token_logits.dtype == logits_dtype
     logit_row_offsets: npt.NDArray[np.integer[Any]]
-    if logits is None:
+    logits_shape = model.input_metadata[0].shape
+    assert logits_shape is not None
+    static_rows = logits_shape[0]
+    if static_rows is not None:
+        if any(batch_echo):
+            raise ValueError(
+                "Echo is not supported with a static log probabilities shape."
+                " Send the request without echo."
+            )
+        if batch_size > static_rows:
+            raise ValueError(
+                f"The batch of {batch_size} exceeds the static log"
+                f" probabilities batch of {static_rows}. Reduce the batch size."
+            )
+    if logits is None or static_rows is not None:
         assert not any(batch_echo)
         kernel_logits = next_token_logits
         logit_row_offsets = np.arange(batch_size + 1, dtype=np.uint32)
+        if static_rows is not None and batch_size < static_rows:
+            # The pad rows hold undefined values. They are scored, but no
+            # output reads them.
+            kernel_logits = Buffer(
+                logits_dtype, [static_rows, vocab_size], device
+            )
+            kernel_logits[:batch_size, :].inplace_copy_from(next_token_logits)
+            sampled_tokens = np.pad(
+                sampled_tokens, (0, static_rows - batch_size)
+            )
     else:
         kernel_logits = logits
         logit_row_offsets = input_row_offsets
@@ -190,7 +241,6 @@ def compute_log_probabilities_ragged(
         [np.zeros(1, dtype=output_counts.dtype), np.cumsum(output_counts)]
     )
     token_row_offsets = input_row_offsets
-    assert kernel_logits.dtype == DType.float32
     model_outputs = model.execute(
         kernel_logits,
         Buffer.from_numpy(tokens.astype(np.uint32)).to(device),
@@ -279,20 +329,44 @@ class LogProbabilitiesMixin(_MixinBase):
         **kwargs: Any,
     ) -> None:
         super().__init__(pipeline_config, session, *args, **kwargs)
+        static_shape = self.logprobs_static_shape()
+        if static_shape is not None and pipeline_config.model.enable_echo:
+            raise ValueError(
+                "enable_echo is not supported with a static log probabilities"
+                " shape. Serve this model without enable_echo."
+            )
         self._logprobs_device = self.devices[0]
+        self._logprobs_model = None
+
+    def load_log_probabilities(self, session: InferenceSession) -> None:
+        """Compiles the log-probability graph.
+
+        The graph reads the decoder's logits, so it compiles once the decoder
+        has: a pipeline that computes log probabilities calls this beside its
+        samplers, and :meth:`compute_log_probabilities` calls it when nothing
+        did.
+
+        Args:
+            session: The session the graph loads under.
+        """
         with CompilationTimer("log probabilities") as timer:
             graph = log_probabilities_ragged_graph(
                 DeviceRef.from_device(self._logprobs_device),
+                logits_dtype=self.logits_dtype,
                 levels=_LOGPROBS_HEAP_LEVELS,
+                static_shape=self.logprobs_static_shape(),
             )
             timer.mark_build_complete()
-            try:
-                self._logprobs_model = session.load(graph)
-            except CompilationStopped:
-                # `pre-jit` stops the first compile, and this graph is built
-                # before the host's own: propagating would leave that
-                # uncompiled.
-                self._logprobs_model = None
+            self._logprobs_model = session.load(graph)
+
+    def logprobs_static_shape(self) -> tuple[int, int] | None:
+        """Returns the static batch and vocabulary sizes for log probabilities.
+
+        A model whose device compiles only static shapes overrides this. Its
+        steps may then hold up to that many rows and cannot echo. ``None``
+        keeps both sizes symbolic.
+        """
+        return None
 
     def compute_log_probabilities(
         self,
@@ -303,10 +377,19 @@ class LogProbabilitiesMixin(_MixinBase):
         batch_top_n: list[int],
         batch_echo: list[bool],
     ) -> list[LogProbabilities | None]:
-        """Computes log probabilities for the generated tokens."""
+        """Computes log probabilities for the generated tokens.
+
+        Args:
+            session: The session the log-probability graph loaded under.
+            model_inputs: The step's inputs, holding the ragged offsets.
+            model_outputs: Outputs of the step the tokens were sampled in.
+            next_tokens: The sampled tokens, shape ``[batch]``.
+            batch_top_n: How many top log probabilities each request wants.
+            batch_echo: Whether each request echoes its input tokens.
+        """
+        if self._logprobs_model is None:
+            self.load_log_probabilities(session)
         assert self._logprobs_model is not None
-        assert model_outputs.next_token_logits is not None
-        next_token_logits = model_outputs.next_token_logits
 
         sampled_tokens = next_tokens.to_numpy()
         ragged_inputs = cast(_RaggedModelInputs, model_inputs)
@@ -316,10 +399,7 @@ class LogProbabilitiesMixin(_MixinBase):
             row_offsets = row_offsets[0]
         input_row_offsets = row_offsets.to_numpy()
 
-        has_full_logits = self.return_logits in (
-            ReturnLogits.ALL,
-            ReturnLogits.VARIABLE,
-        )
+        has_full_logits = self.logit_row_kind is LogitRows.ALL
 
         if any(batch_echo) and not has_full_logits:
             raise ValueError(
@@ -327,8 +407,20 @@ class LogProbabilitiesMixin(_MixinBase):
                 "in the pipeline configuration to return logits for all tokens."
             )
 
-        logits = model_outputs.logits if has_full_logits else None
+        # The sampler derives its rows the same way, from the same offsets.
+        last_row_indices = last_logit_rows(
+            self.logit_row_kind,
+            int(model_outputs.logits.shape[0]),
+            int(input_row_offsets.shape[0]) - 1,
+            input_row_offsets[1:].astype(np.int64),
+        )
+        next_token_logits = sample_logits_rows(
+            model_outputs.logits,
+            model_outputs.next_token_logits,
+            last_row_indices,
+        )
 
+        logits = model_outputs.logits if has_full_logits else None
         return compute_log_probabilities_ragged(
             self._logprobs_device,
             self._logprobs_model,

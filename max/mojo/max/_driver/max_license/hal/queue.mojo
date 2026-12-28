@@ -13,7 +13,6 @@
 from std.sys.info import CompilationTarget
 from .plugin import (
     RawDriver,
-    OutParam,
     EventHandle,
     QueueHandle,
     FunctionHandle,
@@ -25,29 +24,24 @@ from .buffer import Buffer, BufferView
 from .context import Context
 from .memory import _enqueue_copy
 from .event import Event, EventFlags, EVENT_FLAG_NONE, Waitable, _EventInner
-from max._driver.max_license.device_context_dispatch.device_function import (
-    _check_exec_config_launch_support,
-)
-from .status import (
-    STATUS_SUCCESS,
-    STATUS_UNKNOWN_ERROR,
-    HALError,
-)
+from .status import HALError
 from std.collections import Array, OptionalReg
 from std.memory import (
     ArcPointer,
     OpaquePointer,
     Pointer,
-    MaybeUninit,
 )
 from std.reflection import SourceLocation, call_location, reflect
 from max.gpu.host import (
     ExecutionConfig,
 )
 from max.gpu.host import LaunchAttribute
+from max.gpu.host._dump import _dump_launch
 from max.gpu.host._launch_args import DeviceFunctionWrapper
-from .execution_config import _config_dumps
 from .execution_config.gpu_execution_config import GPUExecutionConfiguration
+from max._driver.max_license.device_context_dispatch.device_function import (
+    _convert_to_driver_config,
+)
 from .kernel_args import _is_kernel_arg, UntypedKernelArgsSpan
 
 
@@ -82,26 +76,14 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
     def __init__(
         out self: Queue[Self.target],
         ref context: Context[Self.target],
+        *,
+        priority_hint: Int32 = 0,
     ) raises HALError:
         self._context = context
         self._raw = context._core[]._raw
-
-        ref raw = context._core[]._raw[]
-
-        var queue_handle_uninit = MaybeUninit[QueueHandle]()
-        var status = raw._raw.base.queue_create.get()(
-            context._core[]._handle,
-            OutParam[QueueHandle](to=queue_handle_uninit),
+        self._handle = self._raw[].create_queue(
+            context._core[]._handle, priority_hint=priority_hint
         )
-
-        if status != STATUS_SUCCESS:
-            var err = raw.get_status_message(status)
-            raise HALError(
-                err.status,
-                message=String(t"failed to create queue: {err.message}"),
-            )
-
-        self._handle = queue_handle_uninit.unsafe_assume_init()
 
     def __deinit__(deinit self):
         try:
@@ -153,8 +135,9 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         host and device.
 
         The MAX plugin's `ArgPacker` packs the arguments and its `enqueue`
-        launches them. The default `enqueue` takes grid/block configs whose
-        dimensions are all in `[1, Int32.max]`; a plugin's own `enqueue`
+        launches them. Converting the config for the plugin raises for a grid
+        or block dimension outside `[1, Int32.max]` or a near-compute
+        scratchpad usage outside `[0, UInt32.max]`; a plugin's `enqueue`
         decides what else it takes, and a config it can't launch fails to
         compile. A grid/block config that can hold constant memory mappings
         is a compile-time error too, since they don't reach the launch, and
@@ -178,7 +161,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                 caller's location by default.
 
         Raises:
-            If an argument can't be packed or the launch fails.
+            If a launch dimension or the scratchpad usage is out of range, an
+            argument can't be packed, or the launch fails.
         """
         comptime assert Ts.length == declared_arg_types.length, String(
             "the kernel takes ",
@@ -204,16 +188,10 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                 ),
             )
 
-        _check_exec_config_launch_support[
-            Caller=ExecutionConfigType,
-            Supported=Self.MaxPlugin.ExecutionConfigType,
-            api_name="HAL `Queue.execute`",
-        ]()
-
         try:
-            var config = Self.MaxPlugin._normalize_config(
-                execution_config, Span(List[LaunchAttribute]())
-            )
+            var config = execution_config.normalize_to[
+                Self.MaxPlugin.ExecutionConfigType
+            ]()
             self._pack_and_launch[
                 Self.MaxPlugin.FunctionWrapper, declared_arg_types
             ](function, config, *args)
@@ -315,20 +293,13 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             ]()
         except e:
             raise HALError(e.status, message=loc.prefix(e.message))
-        try:
-            # Dump the caller's kernel, not the plugin's entry wrapper, as
-            # `DeviceFunction` does.
-            self._context[]._dump_once[
-                kernel,
-                compile_options=Self.target.default_compile_options(),
-                link_options="",
-                dumps=_config_dumps[ExecutionConfigType](),
-            ]()
-        except e:
-            raise HALError(
-                STATUS_UNKNOWN_ERROR,
-                message=loc.prefix(String(t"failed to dump the kernel: {e}")),
-            )
+        _dump_launch[
+            kernel,
+            Self.MaxPlugin.FunctionWrapper,
+            target=Self.target,
+            compile_options=Self.target.default_compile_options(),
+            link_options="",
+        ]()
         self.execute[kernel](
             *args,
             function=func,
@@ -337,36 +308,19 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         )
 
     # TODO: revisit all of these when we get to queue dependency ordering
-    def execute_raw_grid_block[
-        attributes_origin: ImmOrigin
-    ](
+    def execute_raw_grid_block(
         self,
         func: FunctionHandle,
-        grid: Tuple[UInt32, UInt32, UInt32],
-        block: Tuple[UInt32, UInt32, UInt32],
+        config: M_driver_queue_execute_config_gpu[_],
         args: UntypedKernelArgsSpan,
-        shared_mem_bytes: UInt32 = 0,
-        attributes: Optional[
-            ImmSpan[LaunchAttribute, attributes_origin]
-        ] = Optional[ImmSpan[LaunchAttribute, ImmUntrackedOrigin]](),
     ) raises HALError:
         """
-        Enqueue an execution of the passed function as a kernel on this queue.
+        Enqueues an execution of the passed function as a kernel on this queue.
 
         Totally ordered with respect to other operations within this queue
         if backed by a stream.
         """
-        self._raw[].execute_function(
-            self._handle,
-            func,
-            M_driver_queue_execute_config_gpu(
-                grid=grid,
-                block=block,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes,
-            ),
-            args,
-        )
+        self._raw[].execute_function(self._handle, func, config, args)
 
     def execute_grid_block(
         self,
@@ -375,58 +329,18 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             has_cluster_dim=_,
             has_launch_attributes=_,
             has_constant_memory=_,
-            has_asm=_,
-            has_vendor_ir=_,
-            has_ptxas_info=_,
-            dumps=_,
+            has_shared_memory=_,
         ],
         args: UntypedKernelArgsSpan,
     ) raises HALError:
         """
-        Enqueue an execution of the passed function as a kernel on this queue.
+        Enqueues an execution of the passed function as a kernel on this queue.
 
         Totally ordered with respect to other operations within this queue
         if backed by a stream.
         """
-        var grid_dim = execution_config.get_grid_dim()
-        var block_dim = execution_config.get_block_dim()
-
-        var attribute_span = Optional[
-            ImmSpan[LaunchAttribute, origin_of(execution_config)]
-        ]()
-        comptime if execution_config.has_launch_attributes:
-            if execution_config.attributes:
-                attribute_span = Optional(
-                    execution_config.get_launch_attributes()
-                )
-        comptime if execution_config.has_cluster_dim:
-            var cluster_dim = execution_config.get_cluster_dim()
-            debug_assert(
-                cluster_dim.x() == 1
-                and cluster_dim.y() == 1
-                and cluster_dim.z() == 1,
-                "a cluster dimension must be a launch attribute",
-            )
-        comptime if execution_config.has_constant_memory:
-            debug_assert(
-                len(execution_config.constant_memory) == 0,
-                "constant memory mappings don't reach the launch",
-            )
-
-        var gpu_config = M_driver_queue_execute_config_gpu(
-            grid=Tuple(
-                UInt32(grid_dim.x()), UInt32(grid_dim.y()), UInt32(grid_dim.z())
-            ),
-            block=Tuple(
-                UInt32(block_dim.x()),
-                UInt32(block_dim.y()),
-                UInt32(block_dim.z()),
-            ),
-            shared_mem_bytes=UInt32(
-                execution_config.get_near_compute_scratchpad_usage()
-            ),
-            attributes=attribute_span,
-        )
+        var attributes = List[LaunchAttribute]()
+        var gpu_config = _convert_to_driver_config(execution_config, attributes)
         self._raw[].execute_function(self._handle, func, gpu_config, args)
 
     # Direction-specific transports. Callable directly for fine-grained
@@ -442,6 +356,11 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         Enqueues on this queue. Totally ordered with respect to other
         operations within this queue if backed by a stream.
         """
+        # As in `copy`: an empty buffer's view may hold the null memory
+        # handle of a zero-byte allocation, and plugins that predate the
+        # size-zero contract may reject it.
+        if dst.byte_size() == 0:
+            return
         self._raw[].copy_to_device(self._handle, dst._view, src)
 
     def copy_from_device(
@@ -454,6 +373,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         Enqueues on this queue. Totally ordered with respect to other
         operations within this queue if backed by a stream.
         """
+        if src.byte_size() == 0:
+            return
         self._raw[].copy_from_device(self._handle, dst, src._view)
 
     def copy_intra_device(
@@ -470,6 +391,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             src.byte_size() >= dst.byte_size(),
             "copy_intra_device source view smaller than destination",
         )
+        if dst.byte_size() == 0:
+            return
         self._raw[].copy_intra_device(self._handle, dst._view, src._view)
 
     def copy_inter_device(
@@ -486,6 +409,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             src.byte_size() >= dst.byte_size(),
             "copy_inter_device source view smaller than destination",
         )
+        if dst.byte_size() == 0:
+            return
         self._raw[].copy_inter_device(
             self._handle, dst._view, src._view, src_context
         )
@@ -506,9 +431,11 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         value: UInt8,
     ) raises HALError:
         """
-        Set every byte of `dst` to `value`. Enqueues on this queue. Sets
+        Sets every byte of `dst` to `value`. Enqueues on this queue. Sets
         `dst.byte_size` bytes.
         """
+        if dst.byte_size() == 0:
+            return
         self._raw[].set_memory(self._handle, dst._view, value)
 
     def fill(
@@ -518,10 +445,12 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         value_size: UInt64,
     ) raises HALError:
         """
-        Fill `dst` with a repeated `value_size`-byte `value`. Enqueues on this
+        Fills `dst` with a repeated `value_size`-byte `value`. Enqueues on this
         queue. Fills `dst.byte_size` bytes. `value_size` must be one of 1, 2, 4,
         or 8; a `value_size` of 1 is equivalent to `set_memory`.
         """
+        if dst.byte_size() == 0:
+            return
         self._raw[].fill(self._handle, dst._view, value, value_size)
 
     # ===-------------------------------------------------------------------===#

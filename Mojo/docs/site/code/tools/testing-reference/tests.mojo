@@ -236,7 +236,7 @@ def test_span_and_string_overloads() raises:
     assert_equal(host[byte=0:9], "localhost")
     var configured = "alpha beta"
     var discovered = String("alpha beta")
-    assert_equal(configured.split(" "), discovered.split(" "))
+    assert_equal(List(configured.split(" ")), List(discovered.split(" ")))
 
 
 def test_almost_equal_formula() raises:

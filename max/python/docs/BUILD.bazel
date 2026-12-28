@@ -34,8 +34,8 @@ modular_versioned_expand_template(
         "@python-objects-inv",
     ],
     substitutions = {
-        "PYTHON_OBJECTS_INV": "$(location @python-objects-inv)",
-        "NUMPY_OBJECTS_INV": "$(location @numpy-objects-inv)",
+        "PYTHON_OBJECTS_INV": "$(execpath @python-objects-inv)",
+        "NUMPY_OBJECTS_INV": "$(execpath @numpy-objects-inv)",
     },
     template = ":conf.py.in",
 )

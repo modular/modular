@@ -37,7 +37,7 @@ def producer_consumer_kernel[NUM_THREADS: Int]():
     ]()
 
     if thread_idx.x == 0:
-        mbar[0].init(Int32(NUM_THREADS))
+        mbar[].init(Int32(NUM_THREADS))
 
     barrier()
 
@@ -45,9 +45,9 @@ def producer_consumer_kernel[NUM_THREADS: Int]():
         if thread_idx.x == 0:
             print("Producer thread_idx: ", thread_idx.x, "warp_idx: ", warp_id)
 
-        _ = mbar[0].arrive()
+        _ = mbar[].arrive()
     else:
-        mbar[0].wait(UInt32(mbar[0].arrive()))
+        mbar[].wait(UInt32(mbar[].arrive()))
         if umod(thread_idx.x, 8) == 0:
             print("Consumer thread_idx:", thread_idx.x, "warp_idx: ", warp_id)
 
@@ -84,8 +84,8 @@ def producer_consumer_pipeline_kernel[Q_SIZE: Int](num_iters: Int):
 
     comptime for i in range(Q_SIZE):
         if thread_idx.x == 0:
-            producer_mbar[i].init(1)
-            consumer_mbar[i].init(128)
+            producer_mbar.unsafe_offset(i)[].init(1)
+            consumer_mbar.unsafe_offset(i)[].init(128)
 
     barrier()
 
@@ -95,7 +95,7 @@ def producer_consumer_pipeline_kernel[Q_SIZE: Int](num_iters: Int):
         if thread_idx.x == 0:
             # pretend to load into smem tile
             print("prefetch: ", i)
-            _ = producer_mbar[i].arrive()
+            _ = producer_mbar.unsafe_offset(i)[].arrive()
         k_tile += 1
         k_tile_iters -= 1
 
@@ -105,20 +105,20 @@ def producer_consumer_pipeline_kernel[Q_SIZE: Int](num_iters: Int):
     # producer-consumer loop
     while k_tile_iters > -Q_SIZE:
         var read_idx = read_state.index()
-        producer_mbar[read_idx].wait(read_state.phase())
+        producer_mbar.unsafe_offset(read_idx)[].wait(read_state.phase())
 
         if thread_idx.x == 0:
             print("consuming: ", read_idx)
         # pretend to do wgmma
-        _ = consumer_mbar[read_idx].arrive()
+        _ = consumer_mbar.unsafe_offset(read_idx)[].arrive()
         read_state.step()
 
         if thread_idx.x == 0:
             var write_idx = write_state.index()
-            consumer_mbar[write_idx].wait(write_state.phase())
+            consumer_mbar.unsafe_offset(write_idx)[].wait(write_state.phase())
             print("producing: ", write_idx)
             # pretend to copy into smem tile
-            _ = producer_mbar[write_idx].arrive()
+            _ = producer_mbar.unsafe_offset(write_idx)[].arrive()
             write_state.step()
         k_tile += 1
         k_tile_iters -= 1
@@ -169,7 +169,7 @@ def cpaysnc_producer_consumer_pipeline_kernel[
             var offset = i * size_per_stage + thread_idx.x * size_per_copy
 
             comptime for j in range(size_per_copy):
-                smem[offset + j] = -1000.0
+                smem.unsafe_offset(offset + j)[] = -1000.0
 
     barrier()
 
@@ -188,8 +188,8 @@ def cpaysnc_producer_consumer_pipeline_kernel[
 
     comptime for i in range(num_stages):
         if thread_idx.x == 0:
-            produced_mbar[i].init(128)
-            consumed_mbar[i].init(128)
+            produced_mbar.unsafe_offset(i)[].init(128)
+            consumed_mbar.unsafe_offset(i)[].init(128)
 
     # Ensure all threads see initialized barriers.
     barrier()
@@ -204,20 +204,20 @@ def cpaysnc_producer_consumer_pipeline_kernel[
                 .unsafe_address_space_cast[.global](),
                 smem.unsafe_offset(offset),
             )
-            async_copy_arrive(produced_mbar[i].unsafe_ptr())
-            _ = produced_mbar[i].arrive()
+            async_copy_arrive(produced_mbar.unsafe_offset(i)[].unsafe_ptr())
+            _ = produced_mbar.unsafe_offset(i)[].arrive()
 
     # consumer group, add stage index to buffer and write back.
     else:
         var read_pipeline_states = PipelineState[num_stages]()
 
         for i in range(num_stages):
-            produced_mbar[i].wait(read_pipeline_states.phase())
+            produced_mbar.unsafe_offset(i)[].wait(read_pipeline_states.phase())
 
             var offset = i * size_per_stage + warpgroup_tid * size_per_copy
 
             comptime for j in range(size_per_copy):
-                smem[offset + j] += Float32(i)
+                smem.unsafe_offset(offset + j)[] += Float32(i)
 
             read_pipeline_states.step()
 
@@ -226,7 +226,7 @@ def cpaysnc_producer_consumer_pipeline_kernel[
             var offset = i * size_per_stage + warpgroup_tid * size_per_copy
 
             comptime for j in range(size_per_copy):
-                dst[offset + j] = smem[offset + j]
+                dst[offset + j] = smem.unsafe_offset(offset + j)[]
 
 
 def test_cpasync_producer_consumer_pipeline[

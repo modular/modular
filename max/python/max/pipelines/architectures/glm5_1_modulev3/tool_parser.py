@@ -37,8 +37,8 @@ provided tools, and constrains each call's arguments to that tool's
 ``parameters`` schema — string values bare, every other type as JSON.
 ``response_format`` schemas are accepted as a JSON alternative to a tool call.
 
-Reference: ``architectures/gemma4/tool_parser.py`` (flat-mode base + xgrammar
-grammar).
+Reference: ``architectures/gemma4_modulev3/tool_parser.py`` (flat-mode base +
+xgrammar grammar).
 """
 
 from __future__ import annotations

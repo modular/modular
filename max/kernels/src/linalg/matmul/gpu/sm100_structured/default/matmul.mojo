@@ -45,7 +45,6 @@ from structured_kernels.tile_types import create_tma_tile
 from structured_kernels.kernel_common import _to_batched_3d
 
 from std.utils.coord import Coord, DynamicCoord
-from std.collections import OptionalReg
 from std.utils.static_tuple import StaticTuple
 
 from linalg.utils import (
@@ -82,13 +81,13 @@ def _blackwell_matmul_tma_umma_warp_specialized[
     max_profiled_tiles_per_SM: Optional[UInt32] = None,
     EpilogueLayoutType: TensorLayout = RowMajorLayout[Int64],
     EpilogueEngine: TensorEngine = DefaultEngine[element_width=1],
-    epilogue_origin: ImmOrigin = ImmUntrackedOrigin,
+    epilogue_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
 ](
     c_device: TileTensor,
     a_device: TileTensor,
     b_device: TileTensor,
     ctx: DeviceContext,
-    epilogue_tensor: OptionalReg[
+    epilogue_tensor: Optional[
         TileTensor[
             config.c_type,
             EpilogueLayoutType,
@@ -146,7 +145,7 @@ def _blackwell_matmul_tma_umma_warp_specialized_impl[
     max_profiled_tiles_per_SM: Optional[UInt32] = None,
     EpilogueLayoutType: TensorLayout = RowMajorLayout[Int64],
     EpilogueEngine: TensorEngine = DefaultEngine[element_width=1],
-    epilogue_origin: ImmOrigin = ImmUntrackedOrigin,
+    epilogue_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
     has_epilogue_fn: Bool,
     has_compute_fn: Bool,
     compute_fn_reads_c: Bool,
@@ -157,7 +156,7 @@ def _blackwell_matmul_tma_umma_warp_specialized_impl[
     ctx: DeviceContext,
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
-    epilogue_tensor: OptionalReg[
+    epilogue_tensor: Optional[
         TileTensor[
             config.c_type,
             EpilogueLayoutType,
@@ -377,12 +376,12 @@ def _blackwell_matmul_tma_umma_warp_specialized_impl[
     comptime epi_load_tma_tile_shape = coord[
         epi_load_tma_tile_rows, epi_load_tma_tile_cols
     ]
-    comptime MutPtr = MutPointer[Scalar[c_type], MutUntrackedOrigin]
+    comptime MutPtr = MutPointer[Scalar[c_type], MutUnsafeUntrackedOrigin]
     var epi_load_tma_ptr: MutPtr
     var epi_load_tma_rows: Int
     var epi_load_tma_cols: Int
     comptime if config.use_tma_epilogue_load and not epilogue_is_1d:
-        var epi_tt = epilogue_tensor.value()
+        var epi_tt = epilogue_tensor.unsafe_value()
         epi_load_tma_ptr = rebind[MutPtr](epi_tt.unsafe_ptr())
         epi_load_tma_rows = Int(epi_tt.dim(0))
         epi_load_tma_cols = Int(epi_tt.dim(1))
@@ -404,10 +403,12 @@ def _blackwell_matmul_tma_umma_warp_specialized_impl[
 
     # 1D bias: pass raw TileTensor to kernel (cp.async.bulk, no TMA descriptor).
     # For non-1D, a placeholder dangling pointer is used (never accessed).
-    comptime ImmutPtr = ImmPointer[Scalar[c_type], ImmUntrackedOrigin]
+    comptime ImmutPtr = ImmPointer[Scalar[c_type], ImmUnsafeUntrackedOrigin]
     var bias_1d_ptr: ImmutPtr
     comptime if epilogue_is_1d:
-        bias_1d_ptr = rebind[ImmutPtr](epilogue_tensor.value().unsafe_ptr())
+        bias_1d_ptr = rebind[ImmutPtr](
+            epilogue_tensor.unsafe_value().unsafe_ptr()
+        )
     else:
         bias_1d_ptr = rebind[ImmutPtr](c_device.unsafe_ptr())
     var bias_1d_tile = KernelType.Bias1DTile(
@@ -429,7 +430,7 @@ def _blackwell_matmul_tma_umma_warp_specialized_impl[
 
     var mnk = StaticTuple[UInt32, 3](UInt32(M), UInt32(N), UInt32(K))
 
-    var workspace: Span[UInt64, MutUntrackedOrigin]
+    var workspace: Span[UInt64, MutUnsafeUntrackedOrigin]
 
     comptime if enable_profiling:
         workspace = MatmulWarpSpecializationWorkSpaceManager[
@@ -545,13 +546,13 @@ def blackwell_matmul_tma_umma_warp_specialized[
     max_profiled_tiles_per_SM: Optional[UInt32] = None,
     EpilogueLayoutType: TensorLayout = RowMajorLayout[Int64, Int64],
     EpilogueEngine: TensorEngine = DefaultEngine[element_width=1],
-    epilogue_origin: ImmOrigin = ImmUntrackedOrigin,
+    epilogue_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
 ](
     c_device: TileTensor,
     a_device: TileTensor,
     b_device: TileTensor,
     ctx: DeviceContext,
-    epilogue_tensor: OptionalReg[
+    epilogue_tensor: Optional[
         TileTensor[
             config.c_type,
             EpilogueLayoutType,
@@ -644,7 +645,7 @@ def blackwell_matmul_tma_umma_warp_specialized[
     max_profiled_tiles_per_SM: Optional[UInt32] = None,
     EpilogueLayoutType: TensorLayout = RowMajorLayout[Int64, Int64],
     EpilogueEngine: TensorEngine = DefaultEngine[element_width=1],
-    epilogue_origin: ImmOrigin = ImmUntrackedOrigin,
+    epilogue_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
     has_compute_fn: Bool = True,
 ](
     c_device: TileTensor,
@@ -652,7 +653,7 @@ def blackwell_matmul_tma_umma_warp_specialized[
     b_device: TileTensor,
     compute_fn: ComputeFnType,
     ctx: DeviceContext,
-    epilogue_tensor: OptionalReg[
+    epilogue_tensor: Optional[
         TileTensor[
             config.c_type,
             EpilogueLayoutType,
@@ -731,7 +732,7 @@ def blackwell_matmul_tma_umma_warp_specialized[
 
         comptime if config.AB_swapped:
             comptime new_config = config.swap_AB_type()
-            comptime SwappedEpilogue = OptionalReg[
+            comptime SwappedEpilogue = Optional[
                 TileTensor[
                     new_config.c_type,
                     EpilogueLayoutType,
@@ -976,7 +977,7 @@ def blackwell_matmul_tma_umma_warp_specialized[
     # TMA descriptor; it is encoded over a null address. A pointer derived
     # from `a_device` or `b_device` would alias them in the launch call.
     var c_ptr: Optional[
-        MutPointer[Scalar[config.c_type], MutUntrackedOrigin]
+        MutPointer[Scalar[config.c_type], MutUnsafeUntrackedOrigin]
     ] = None
     var c_shape_only = TileTensor(
         c_ptr._unsafe_nullable(),
@@ -1082,13 +1083,15 @@ comptime _SPLITK_SLOT_COUNTS = _Global[
 struct _SplitKContext(ImplicitlyCopyable, Movable):
     """A device context's parallel split-K state."""
 
-    var workspace: Optional[Pointer[UInt8, MutUntrackedOrigin]]
+    var workspace: Optional[Pointer[UInt8, MutUnsafeUntrackedOrigin]]
     """The context's persistent fp32 partials; none without a slot."""
     var slot: Int
     """The context's slot in each kernel's counter global, or -1."""
 
 
-def _splitk_context(ctx: DeviceContext) raises -> _SplitKContext:
+def _splitk_context(
+    ctx: DeviceContext, with_workspace: Bool = True
+) raises -> _SplitKContext:
     """Returns the context's parallel split-K state, creating it on first use.
 
     Each device context launches on its own stream, so each takes its own
@@ -1101,6 +1104,8 @@ def _splitk_context(ctx: DeviceContext) raises -> _SplitKContext:
 
     Args:
         ctx: The device context.
+        with_workspace: Whether to create the persistent workspace. A caller
+            that keeps its partials in a kernel global needs only the slot.
 
     Returns:
         The state; it lives as long as the process.
@@ -1109,24 +1114,28 @@ def _splitk_context(ctx: DeviceContext) raises -> _SplitKContext:
         "LINALG_SM100_SPLITK_",
         ctx.device().id,
         "_",
-        Int(ctx._handle_ptr().value()),
+        ctx._identity(),
     )
     var cached = _get_global_or_null(key)
     if case .some(ptr) = cached:
-        return ptr.unsafe_bitcast[_SplitKContext]()[]
+        var state = ptr.unsafe_bitcast[_SplitKContext]()
+        if with_workspace and state[].slot >= 0 and not state[].workspace:
+            var buf = ctx.enqueue_create_buffer[DType.uint8](
+                _SPLITK_WORKSPACE_BYTES
+            )
+            state[].workspace = buf.take_ptr()
+        return state[]
     var slot = -1
     var device = ctx.device().id
     if device < _SPLITK_MAX_DEVICES:
         var counts = _SPLITK_SLOT_COUNTS.get_or_create_ptr()
         var taken = Int(
-            Atomic[Int64].fetch_add(
-                counts[].unsafe_ptr().unsafe_offset(device), 1
-            )
+            Atomic[Int64].fetch_add(counts[].ptr().unsafe_offset(device), 1)
         )
         if taken < SPLITK_COUNTER_SLOTS:
             slot = taken
-    var workspace = Optional[Pointer[UInt8, MutUntrackedOrigin]]()
-    if slot >= 0:
+    var workspace = Optional[Pointer[UInt8, MutUnsafeUntrackedOrigin]]()
+    if slot >= 0 and with_workspace:
         var buf = ctx.enqueue_create_buffer[DType.uint8](
             _SPLITK_WORKSPACE_BYTES
         )
@@ -1339,7 +1348,7 @@ def _blackwell_matmul_tma_umma_warp_specialized_split_k[
 
     var mnk = StaticTuple[UInt32, 3](UInt32(M), UInt32(N), UInt32(K))
 
-    var workspace: Span[UInt64, MutUntrackedOrigin]
+    var workspace: Span[UInt64, MutUnsafeUntrackedOrigin]
 
     # The kernel indexes the workspace and locks over the launch grid, which
     # is built from the swapped dims when AB_swapped; size them the same way.
@@ -1453,7 +1462,7 @@ def _blackwell_matmul_tma_umma_warp_specialized_split_k[
             max_profiled_tiles
         ].get_workspace(ctx)
     else:
-        workspace = Span[UInt64, MutUntrackedOrigin]()
+        workspace = Span[UInt64, MutUnsafeUntrackedOrigin]()
 
     ctx.enqueue_function[kernel](
         a_tma_op,
@@ -1501,13 +1510,13 @@ def blackwell_batched_matmul_tma_umma_warp_specialized[
     max_profiled_tiles_per_SM: Optional[UInt32] = None,
     EpilogueLayoutType: TensorLayout = RowMajorLayout[Int64, Int64],
     EpilogueEngine: TensorEngine = DefaultEngine[element_width=1],
-    epilogue_origin: ImmOrigin = ImmUntrackedOrigin,
+    epilogue_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
 ](
     c_device: TileTensor,
     a_device: TileTensor,
     b_device: TileTensor,
     ctx: DeviceContext,
-    epilogue_tensor: OptionalReg[
+    epilogue_tensor: Optional[
         TileTensor[
             config.c_type,
             EpilogueLayoutType,
@@ -1548,7 +1557,7 @@ def blackwell_batched_matmul_tma_umma_warp_specialized[
     comptime if type_of(c_device).rank == 2:
         comptime if config.AB_swapped:
             comptime new_config = config.swap_AB_type()
-            comptime SwappedEpilogue = OptionalReg[
+            comptime SwappedEpilogue = Optional[
                 TileTensor[
                     new_config.c_type,
                     EpilogueLayoutType,
@@ -1584,7 +1593,7 @@ def blackwell_batched_matmul_tma_umma_warp_specialized[
     else:
         comptime if config.AB_swapped:
             comptime new_config = config.swap_AB_type()
-            comptime SwappedEpilogue = OptionalReg[
+            comptime SwappedEpilogue = Optional[
                 TileTensor[
                     new_config.c_type,
                     EpilogueLayoutType,

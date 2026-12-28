@@ -24,8 +24,8 @@ def test_partial_load_store() raises:
     var read_data = Array[Int, total_buffer_size](fill_with=lambda idx: idx)
     var write_data = Array[Int, total_buffer_size](fill=0)
 
-    var read_ptr = read_data.unsafe_ptr()
-    var write_ptr = write_data.unsafe_ptr()
+    var read_ptr = read_data.ptr()
+    var write_ptr = write_data.ptr()
 
     # Test partial load:
     var partial_load_data = partial_simd_load[4](

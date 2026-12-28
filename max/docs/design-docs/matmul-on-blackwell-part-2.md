@@ -431,7 +431,7 @@ perform:
     # tensor memory allocation
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[unsafe_offset=0]
+    var tmem_addr = ptr_tmem_addr.unsafe_offset(0)[]
 ```
 
 This allocation turns out to be quite non-trivial. First the allocation needs

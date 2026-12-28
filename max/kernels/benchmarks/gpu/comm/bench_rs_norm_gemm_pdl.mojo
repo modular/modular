@@ -57,7 +57,7 @@ from std.benchmark import (
 from std.random import rand
 
 from max.benchmark import bench_multicontext, bencher_iter_custom
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.primitives.grid_controls import PDLLevel
 
@@ -107,7 +107,7 @@ def bench_rs_norm_gemm_pdl[
         in_dtype == .bfloat16
     ), "the fused RS+RMSNorm producer is bf16-only"
 
-    comptime simd_size = simd_width_of[in_dtype, target=get_gpu_target()]()
+    comptime simd_size = simd_width_of[in_dtype, target=default_accelerator()]()
     var config = ReduceScatterConfig[in_dtype, ngpus](
         axis_size=num_rows, unit_numel=num_cols, threads_per_gpu=0
     )
@@ -255,7 +255,14 @@ def bench_rs_norm_gemm_pdl[
         type_of(row_major(Idx[gemm_n], Idx[num_cols])),
         ImmAnyOrigin,
     ]
-    var in_bufs = Array[InTensorType, ngpus](uninitialized=True)
+    var in_bufs = Array[InTensorType, ngpus](
+        fill_with=lambda i: InTensorType(
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
+                cb_inputs[i].offset_ptr(0)
+            ),
+            row_major(Coord(num_rows, num_cols)),
+        )
+    )
     var normed_shards = Array[OutShardType, ngpus](
         fill_with=lambda i {ref normed, imm config}: OutShardType(
             normed[i].unsafe_ptr().as_unsafe_any_origin(),
@@ -314,13 +321,6 @@ def bench_rs_norm_gemm_pdl[
         # value check.
         group_start()
         for i in range(ngpus):
-            comptime for _j in range(ngpus):
-                in_bufs[_j] = InTensorType(
-                    rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-                        cb_inputs[_j].offset_ptr(0)
-                    ),
-                    row_major(Coord(num_rows, num_cols)),
-                )
             reducescatter_rmsnorm[pdl_level=v_pdl](
                 in_bufs,
                 normed_shards[i],
@@ -411,23 +411,26 @@ def bench_rs_norm_gemm_pdl[
         @__allow_legacy_any_origin_fields
         def bench_pair_iter(
             mut bench: Bencher, ctx: DeviceContext[], ctx_idx: Int
-        ) raises {mut in_bufs, imm}:
+        ) raises {imm}:
             var local_rows = config.rank_units(ctx_idx)
 
             @inline(.always)
             def call_fn(
                 ctx_inner: DeviceContext[], cache_iter: Int
-            ) raises {mut in_bufs, imm}:
+            ) raises {imm}:
                 comptime if not consumer_only:
-                    comptime for _j in range(ngpus):
-                        in_bufs[_j] = InTensorType(
+                    # Each rank runs on its own host thread, so each call
+                    # builds its own views instead of sharing one array.
+                    var iter_in_bufs = Array[InTensorType, ngpus](
+                        fill_with_unrolled=lambda [j](): InTensorType(
                             rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-                                cb_inputs[_j].offset_ptr(cache_iter)
+                                cb_inputs[j].offset_ptr(cache_iter)
                             ),
                             row_major(Coord(num_rows, num_cols)),
                         )
+                    )
                     reducescatter_rmsnorm[pdl_level=prod_pdl](
-                        in_bufs,
+                        iter_in_bufs,
                         normed_shards[ctx_idx],
                         sum_shards[ctx_idx],
                         gamma_shards[ctx_idx],

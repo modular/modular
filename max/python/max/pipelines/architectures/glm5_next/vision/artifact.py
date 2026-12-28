@@ -34,7 +34,7 @@ from max._artifact.vision import (
     VideoLayout,
     VisionMetadata,
 )
-from max.nn.legacy.image_preprocess import video_preprocess_input_types
+from max.nn.image_preprocess import video_preprocess_input_types
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.graph_specs import GraphSpec
 

@@ -1,0 +1,21 @@
+load("//plugins/dragonfly/bazel:mojo_dragonfly_binary.bzl", "mojo_dragonfly_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+# Latency + durability harness for the multi-device reduction paths: the qshmem
+# butterfly allreduce, a raw qshmem full-mesh gather (the comms floor under it),
+# QCCL's all_reduce (the number to beat), and a launch-only variant that prices
+# the blocking JIT dispatch on its own. One variant per process invocation, so a
+# wedge in the butterfly implicates the butterfly rather than preceding
+# vendor-collective activity in the same process. See the .mojo docstring.
+mojo_dragonfly_binary(
+    name = "bench_qshmem_allreduce",
+    srcs = ["bench_qshmem_allreduce.mojo"],
+    # Drives JIT buffers and QCCL through the legacy host API, which the HAL
+    # DeviceContext doesn't serve.
+    legacy_only = True,
+    deps = [
+        "//max:internal_utils",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)

@@ -75,7 +75,7 @@ def matmul[
 
         # Load the B matrix into shared memory.
         var b_val = Int(b[tile_idx * TILE_SZ_RATIO + i, col + j])
-        b_shared[i * TILE_SZ_B + j] = Int(b_val)
+        b_shared.unsafe_offset(i * TILE_SZ_B + j)[] = Int(b_val)
 
         barrier()
 
@@ -90,8 +90,9 @@ def matmul[
 
             # Compute the output element for each thread.
             for out_idx in range(TILE_SZ_B):
-                c_reg[out_idx] += (
-                    Int(a_reg) * b_shared[idx * TILE_SZ_RATIO + out_idx]
+                c_reg.unsafe_offset(out_idx)[] += (
+                    Int(a_reg)
+                    * b_shared.unsafe_offset(idx * TILE_SZ_RATIO + out_idx)[]
                 )
         barrier()
 

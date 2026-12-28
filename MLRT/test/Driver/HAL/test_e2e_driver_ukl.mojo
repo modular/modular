@@ -54,25 +54,27 @@ comptime N = 7
 def vec_add[
     dtype: DType
 ](
-    a: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    b: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    a: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    b: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     n: Int32,
 ):
     for i in range(first_item(), Int(n), item_stride()):
-        output[unsafe_offset=i] = a[unsafe_offset=i] + b[unsafe_offset=i]
+        output.unsafe_offset(i)[] = a.unsafe_offset(i)[] + b.unsafe_offset(i)[]
 
 
 def axpy[
     dtype: DType, n: Int
 ](
     a: Scalar[dtype],
-    x: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    y: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    x: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    y: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
 ):
     for i in range(first_item(), n, item_stride()):
-        output[unsafe_offset=i] = a * x[unsafe_offset=i] + y[unsafe_offset=i]
+        output.unsafe_offset(i)[] = (
+            a * x.unsafe_offset(i)[] + y.unsafe_offset(i)[]
+        )
 
 
 def add[
@@ -80,7 +82,7 @@ def add[
 ](
     a: Scalar[dtype],
     b: Scalar[dtype],
-    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
 ):
     if first_item() == 0:
         output[] = a + b
@@ -93,9 +95,9 @@ def no_args():
 def matmul[
     dtype: DType, LayoutA: TensorLayout, LayoutB: TensorLayout
 ](
-    a: TileTensor[dtype, LayoutA, ImmUntrackedOrigin],
-    b: TileTensor[dtype, LayoutB, ImmUntrackedOrigin],
-    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    a: TileTensor[dtype, LayoutA, ImmUnsafeUntrackedOrigin],
+    b: TileTensor[dtype, LayoutB, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
 ):
     """Writes the row-major product of `a` (`m x k`) and `b` (`k x n`)."""
     var k = Int(a.dim[1]())
@@ -108,15 +110,15 @@ def matmul[
             acc += rebind[Scalar[dtype]](a[row, step]) * rebind[Scalar[dtype]](
                 b[step, col]
             )
-        output[unsafe_offset=i] = acc
+        output.unsafe_offset(i)[] = acc
 
 
 def matmul_buffers[
     dtype: DType
 ](
-    a: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    b: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    a: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    b: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     m: Int32,
     k: Int32,
     n: Int32,
@@ -131,10 +133,10 @@ def matmul_buffers[
         var acc = Scalar[dtype](0)
         for step in range(depth):
             acc += (
-                a[unsafe_offset=row * depth + step]
-                * b[unsafe_offset=step * cols + col]
+                a.unsafe_offset(row * depth + step)[]
+                * b.unsafe_offset(step * cols + col)[]
             )
-        output[unsafe_offset=i] = acc
+        output.unsafe_offset(i)[] = acc
 
 
 # ===-----------------------------------------------------------------------===#

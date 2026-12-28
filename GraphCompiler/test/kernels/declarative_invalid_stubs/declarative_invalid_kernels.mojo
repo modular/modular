@@ -21,9 +21,7 @@ from max.gpu.host import DeviceContext
 import extensibility
 from extensibility import (
     Input,
-    InputTensor,
     Output,
-    OutputTensor,
     Tensor,
     TileTensorable,
 )
@@ -73,17 +71,6 @@ struct ExecuteDeviceReturns:
         res: Some[Output & TileTensorable], a: Some[Input & TileTensorable]
     ) -> Int:
         return 0
-
-
-@extensibility.register("declarative_legacy_tensor")
-struct LegacyTensorOperand:
-    @staticmethod
-    def execute_configuration(res: Some[Tensor], a: Some[Tensor]) -> Int:
-        return 0
-
-    @staticmethod
-    def execute_device(res: OutputTensor, a: InputTensor):
-        pass
 
 
 @extensibility.register("declarative_operand_kinds")

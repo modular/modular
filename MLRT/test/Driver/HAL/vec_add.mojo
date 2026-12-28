@@ -30,7 +30,9 @@ def vec_add_kernel(
     var tid = global_idx.x
     if tid >= n:
         return
-    result[unsafe_offset=tid] = a[unsafe_offset=tid] + b[unsafe_offset=tid]
+    result.unsafe_offset(tid)[] = (
+        a.unsafe_offset(tid)[] + b.unsafe_offset(tid)[]
+    )
 
 
 def vec_add_compiled(ctx_obj: PythonObject) raises -> PythonObject:
@@ -45,7 +47,7 @@ def PyInit_vec_add() abi(.c) -> PythonObject:
         var b = PythonModuleBuilder("vec_add")
         b.def_function[vec_add_compiled](
             "vec_add",
-            docstring="Compile the built-in vec_add test kernel.",
+            docstring=StaticString("Compile the built-in vec_add test kernel."),
         )
         return b.finalize()
     except e:

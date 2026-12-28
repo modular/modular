@@ -193,7 +193,7 @@ def test_format_runtime_does_allocate() raises:
 
     var info = compile_info[
         runtime_format[Int, String, List[Float32]],
-        emission_kind="llvm-opt",
+        emission_kind=.llvm_opt,
     ]()
     assert_true(ALLOC_FUNC in info, info.asm)
 
@@ -206,7 +206,7 @@ def test_format_comptime_does_not_allocate() raises:
 
     var info = compile_info[
         comptime_format[Int, String, List[Float32]],
-        emission_kind="llvm-opt",
+        emission_kind=.llvm_opt,
     ]()
     assert_false(ALLOC_FUNC in info)
 

@@ -809,8 +809,8 @@ def test_required_grammar_forbids_ending_the_turn_after_a_preamble() -> None:
 def test_args_accept_the_sorted_key_order_the_template_emits() -> None:
     """The template renders args with ``sort_keys=true``, so keys arrive sorted.
 
-    Sorting the schema must not degrade into ``any_order``, which only counts
-    keys: a required property still cannot be dropped.
+    Sorting the schema must not turn on ``any_order``: the keys arrive in one
+    known order, and a required property still cannot be dropped.
     """
     schema = obj(
         {"location": {"type": "string"}, "days": {"type": "integer"}},

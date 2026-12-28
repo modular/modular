@@ -50,6 +50,7 @@ from eval_common import (
     GenParams,
     append_github_env,
     chat_completion,
+    count_retried,
     dump_config,
     dump_jsonl,
     dump_score,
@@ -165,7 +166,10 @@ def score(results: list[dict[str, Any]], total: int) -> dict[str, Any]:
     """Computes accuracy + token stats over the full dataset.
 
     Scored over ``total`` (the full dataset) so errors/timeouts count as
-    incorrect.
+    incorrect. ``errors`` counts the rows that still errored after
+    :func:`eval_common.run_parallel`'s retry rounds, which
+    :func:`eval_common.dump_score` holds to the error budget; ``retried``
+    counts the rows that took more than one attempt.
     """
     correct = sum(1 for r in results if r.get("correct"))
     accuracy = correct / total if total else 0.0
@@ -175,6 +179,8 @@ def score(results: list[dict[str, Any]], total: int) -> dict[str, Any]:
         "accuracy": accuracy,
         "correct": correct,
         "total": total,
+        "errors": sum(1 for r in results if "error" in r),
+        "retried": count_retried(results),
         "mean_output_tokens": mean_output_tokens,
         "p50_output_tokens": p50_output_tokens,
         "truncated": truncated,
@@ -337,7 +343,8 @@ def main(
     dump_score(out_dir, summary)
     print(
         f"HLE: {summary['accuracy']:.4f} "
-        f"({summary['correct']}/{summary['total']}) "
+        f"({summary['correct']}/{summary['total']}, {summary['errors']} "
+        f"errors, {summary['retried']} retried) "
         f"mean_output_tokens={summary['mean_output_tokens']} "
         f"p50_output_tokens={summary['p50_output_tokens']}"
     )

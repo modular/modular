@@ -253,8 +253,8 @@ def _validate_encodable_arguments[
     ActualArgTypes: TypeList[Trait=DevicePassable, ...],
     host_args_count: Int = 0,
 ]() -> Tuple[Int, Array[Int, ActualArgTypes.length]]:
-    """Validate that the passed (actual) argument types are encodable to the
-    declared types in the user kernel function, and handle skipping zero-sized
+    """Validates that the passed (actual) argument types are encodable to the
+    declared types in the user kernel function, and handles skipping zero-sized
     argument types.
 
     Any zero-sized types (ZSTs) present in `ActualArgTypes` are skipped: they
@@ -268,6 +268,8 @@ def _validate_encodable_arguments[
     # calculate the offset into a contiguous memory area which will
     # be used to remap the passed arguments into the device dtypes.
     var tmp_arg_offset = 0
+    # The loop below writes every element.
+    # TODO: Replace this with type-safe uninitialized memory handling.
     var translated_arg_offsets = Array[Int, ActualArgTypes.length](
         uninitialized=True
     )

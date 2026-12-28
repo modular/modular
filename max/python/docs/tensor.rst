@@ -47,6 +47,16 @@ Tensor
 
    Tensor
 
+Compilation
+-----------
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/class.rst
+
+   Signature
+
 Defaults
 --------
 

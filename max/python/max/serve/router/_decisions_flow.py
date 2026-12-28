@@ -23,7 +23,7 @@ else a logged 500.
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -55,7 +55,7 @@ class RenderedRequest:
 
 
 @asynccontextmanager
-async def decision_errors(request: Request, route: str) -> AsyncIterator[None]:
+async def decision_errors(request: Request, route: str) -> AsyncGenerator[None]:
     """Maps failures inside the block to HTTP errors.
 
     Args:

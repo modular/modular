@@ -70,7 +70,7 @@ struct RewriteParamExprTypes : public RewritePattern {
 
   /// Declares a new parameter for each parameter expression in `ty`'s shape
   /// not yet in `regionToExprToParam`, and records it there. Returns true if
-  /// `ty` contains any parameter expression (unknown `?` dims are ignored).
+  /// `ty` contains any parameter expression.
   bool collectComplexParams(DeviceAwareRewriter &rewriter, Operation *op,
                             Type ty) const {
     // Bundle element shapes can carry param-expression dims too.

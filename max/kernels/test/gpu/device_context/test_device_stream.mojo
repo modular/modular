@@ -32,7 +32,7 @@ def simple_kernel[
     var tid = global_idx.x
     if tid >= len:
         return
-    output[tid] = input[tid] * multiplier
+    output.unsafe_offset(tid)[] = input.unsafe_offset(tid)[] * multiplier
 
 
 def test_stream_priority_range(ctx: DeviceContext) raises:
@@ -82,7 +82,7 @@ def test_create_stream_with_priority(ctx: DeviceContext) raises:
     # Test with lowest priority stream
     var low_priority_stream = ctx.create_stream(priority=priority_range.least)
     var func = ctx.compile_function[
-        simple_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+        simple_kernel[ImmUnsafeUntrackedOrigin, MutUnsafeUntrackedOrigin]
     ]()
     low_priority_stream.enqueue_function(
         func,
@@ -186,7 +186,7 @@ def test_multiple_priority_streams(ctx: DeviceContext) raises:
             multiplier_val += Float32(0.5)
 
     var func = ctx.compile_function[
-        simple_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+        simple_kernel[ImmUnsafeUntrackedOrigin, MutUnsafeUntrackedOrigin]
     ]()
 
     # Launch kernels concurrently on all streams
@@ -250,7 +250,7 @@ def test_concurrent_priority_streams(ctx: DeviceContext) raises:
     var low_output_device = ctx.enqueue_create_buffer[.float32](length)
 
     var func = ctx.compile_function[
-        simple_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+        simple_kernel[ImmUnsafeUntrackedOrigin, MutUnsafeUntrackedOrigin]
     ]()
     # Launch multiple kernels on both streams to test priority behavior
     for i in range(iterations):

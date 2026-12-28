@@ -50,17 +50,13 @@ bool isRowValue(IterMapOp phase, Value value) {
 }
 
 // The extents of `shape` off the reduced axis `axis`, where `dims` is the loop
-// dimension of each coordinate, or nullopt when one is unknown: two unknown
-// extents may differ at run time.
-std::optional<SmallVector<TypedAttr>>
-getExtentsOffAxis(ArrayRef<int64_t> dims, MOSH::ShapeAttr shape, int64_t axis) {
+// dimension of each coordinate.
+SmallVector<TypedAttr> getExtentsOffAxis(ArrayRef<int64_t> dims,
+                                         MOSH::ShapeAttr shape, int64_t axis) {
   SmallVector<TypedAttr> extents;
   for (auto [dim, extent] : llvm::zip_equal(dims, shape.getValues())) {
-    if (dim == axis)
-      continue;
-    if (isa<KGEN::UnknownAttr>(extent))
-      return std::nullopt;
-    extents.push_back(extent);
+    if (dim != axis)
+      extents.push_back(extent);
   }
   return extents;
 }
@@ -109,10 +105,9 @@ void hoistLoad(IterRowwiseOp dst, IterMapOp phase, LoadOp load,
   toRow.map(root, dst.getRowArg());
   auto loopDims = llvm::to_vector(
       llvm::seq<int64_t>(0, cast<IndexType>(root.getType()).getRank()));
-  SmallVector<HoistedIndex> hoistedIndices;
-  if (std::optional<SmallVector<TypedAttr>> extents =
-          getExtentsOffAxis(loopDims, dst.getShape(), dst.getAxis()))
-    hoistedIndices.push_back({loopDims, *extents, dst.getRowArg()});
+  SmallVector<HoistedIndex> hoistedIndices = {
+      {loopDims, getExtentsOffAxis(loopDims, dst.getShape(), dst.getAxis()),
+       dst.getRowArg()}};
   // Maps a select region's argument to the row index its select reads at,
   // through every select in between: a select's index may be another
   // select's region argument.
@@ -134,22 +129,19 @@ void hoistLoad(IterRowwiseOp dst, IterMapOp phase, LoadOp load,
         transform.mapLoopDims(loopDims, dst.getAxis());
     ASSERT_STREAM(next, << "traceLoopDims mapped the whole chain");
     loopDims = std::move(*next);
-    std::optional<SmallVector<TypedAttr>> extents = getExtentsOffAxis(
+    SmallVector<TypedAttr> extents = getExtentsOffAxis(
         loopDims, transform.getSignature().getIn(), dst.getAxis());
     auto *hoisted =
-        extents ? llvm::find_if(hoistedIndices,
-                                [&](const HoistedIndex &candidate) {
-                                  return candidate.loopDims == loopDims &&
-                                         candidate.extentsOffAxis == *extents;
-                                })
-                : hoistedIndices.end();
+        llvm::find_if(hoistedIndices, [&](const HoistedIndex &candidate) {
+          return candidate.loopDims == loopDims &&
+                 candidate.extentsOffAxis == extents;
+        });
     Value index;
     if (hoisted != hoistedIndices.end()) {
       index = hoisted->index;
     } else {
       index = rewriter.clone(*def, toRow)->getResult(0);
-      if (extents)
-        hoistedIndices.push_back({loopDims, *extents, index});
+      hoistedIndices.push_back({loopDims, std::move(extents), index});
     }
     toRow.map(def->getResult(0), index);
   }
@@ -157,13 +149,11 @@ void hoistLoad(IterRowwiseOp dst, IterMapOp phase, LoadOp load,
 }
 
 // Moves `call` before `phase` when every operand is a row value.
-void hoistCall(IterRowwiseOp dst, IterMapOp phase, CallElementwiseOp call) {
-  if (call.readsIndex() || !llvm::all_of(call.getArgs(), [&](Value arg) {
-        return isRowValue(phase, arg);
-      }))
+void hoistCall(IterMapOp phase, CallElementwiseOp call) {
+  if (!llvm::all_of(call.getArgs(),
+                    [&](Value arg) { return isRowValue(phase, arg); }))
     return;
   call->moveBefore(phase);
-  call.getIndexMutable().assign(dst.getRowArg());
 }
 
 // Erases the ops of `region` and its nested regions that nothing reads.
@@ -192,7 +182,7 @@ void hoistRowInvariant(IterRowwiseOp dst, IterMapOp phase,
     else if (auto load = dyn_cast<LoadOp>(op))
       hoistLoad(dst, phase, load, rewriter);
     else if (auto call = dyn_cast<CallElementwiseOp>(op))
-      hoistCall(dst, phase, call);
+      hoistCall(phase, call);
   }
   eraseDeadOps(phase.getBody(), rewriter);
 }

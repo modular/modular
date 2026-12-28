@@ -21,7 +21,7 @@
 #
 # C reference: c_narrow_int.c
 # RUN: mkdir -p %t.dir
-# RUN: mojo build -Xlinker $(dirname %s)/libc_narrow_int_reference.lo %s -o %t.dir/test_narrow_int_extension
+# RUN: mojo build -Xlinker %S/libc_narrow_int_reference.lo %s -o %t.dir/test_narrow_int_extension
 # RUN: %t.dir/test_narrow_int_extension | FileCheck %s
 
 from std.ffi import external_call

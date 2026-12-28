@@ -42,6 +42,9 @@ VISION_CONFIG_FILE_NAME = "vision_config.json"
 # Mach's `multimodal::layout::MAX_IMAGE_PIXELS`: the most pixels an image may
 # decode to.
 _MAX_IMAGE_PIXELS = 64 * 1024 * 1024
+# Mirrors `MAX_LFM2_VL_TILES` in
+# `max/mach/crates/multimodal/src/vision_config.rs`.
+_MAX_LFM2_VL_TILES = 64
 
 # TODO(DISTINF-523): The resize rules are a closed set, mirrored in
 # Mach's `multimodal::ResizeStrategy`; a model that sizes media by another rule
@@ -276,6 +279,100 @@ class Inkling2Blocks:
     rule: ClassVar[str] = "inkling2_blocks"
 
 
+@dataclass(frozen=True)
+class Lfm2VlTiles:
+    """Splits a large image into square tiles plus a thumbnail (LFM2-VL).
+
+    The thumbnail, or a small image's single run, rounds each side to
+    ``patch_size * merge_size`` and clamps its area between
+    ``min_image_tokens`` and ``max_image_tokens`` merged tokens. An image is
+    split when its rounded area passes ``split_pixels`` and ``max_tiles`` is
+    over one; the grid is the ``min_tiles..=max_tiles`` aspect ratio nearest
+    the image's. A split image's span puts a marker token before each tile's
+    run and before the thumbnail's.
+
+    Args:
+        min_image_tokens: The fewest merged tokens of the thumbnail or
+            single run.
+        max_image_tokens: The most merged tokens of the thumbnail or single
+            run.
+        split_pixels: The rounded area above which an image is split.
+        min_tiles: The fewest tiles of a split image's grid.
+        max_tiles: The most tiles of a split image's grid.
+        tile_size: A tile's side in pixels.
+        tile_marker_base: The marker before the tile in row 1, column 1.
+            Row ``r``, column ``c`` (both from 1) takes
+            ``tile_marker_base + (r - 1) * tile_marker_stride + (c - 1)``.
+        tile_marker_stride: How many columns the marker table holds per row.
+        thumbnail_marker: The marker before the thumbnail's run.
+
+    Raises:
+        ValueError: If a field is not an integer in the width Mach reads it
+            as (``split_pixels`` u64, the markers i32, the rest u32), the
+            token or tile range is empty, the tile range allows a 1x1 split,
+            ``max_tiles`` is over 64, or the marker table is narrower than
+            ``max_tiles`` columns or runs past a non-negative i32. Mach
+            refuses a ``vision_config.json`` with any of these.
+    """
+
+    rule: ClassVar[str] = "lfm2_vl_tiles"
+    min_image_tokens: int
+    max_image_tokens: int
+    split_pixels: int
+    min_tiles: int
+    max_tiles: int
+    tile_size: int
+    tile_marker_base: int
+    tile_marker_stride: int
+    thumbnail_marker: int
+
+    def __post_init__(self) -> None:
+        widths = {
+            "min_image_tokens": (0, 2**32 - 1),
+            "max_image_tokens": (1, 2**32 - 1),
+            "split_pixels": (0, 2**64 - 1),
+            "min_tiles": (1, 2**32 - 1),
+            "max_tiles": (1, _MAX_LFM2_VL_TILES),
+            "tile_size": (1, 2**32 - 1),
+            "tile_marker_base": (0, 2**31 - 1),
+            "tile_marker_stride": (0, 2**32 - 1),
+            "thumbnail_marker": (0, 2**31 - 1),
+        }
+        for name, (low, high) in widths.items():
+            value = getattr(self, name)
+            if not _is_int_in(value, low, high):
+                raise ValueError(
+                    f"{name} {value!r} is not an integer from {low} to {high}"
+                )
+        if self.min_image_tokens > self.max_image_tokens:
+            raise ValueError(
+                f"image token range {self.min_image_tokens}.."
+                f"{self.max_image_tokens} is empty"
+            )
+        if self.min_tiles > self.max_tiles:
+            raise ValueError(
+                f"tile range {self.min_tiles}..{self.max_tiles} is empty"
+            )
+        # The reference sizes a 1x1 split's span from the thumbnail but fills
+        # it with a whole tile, so Mach has no layout for it.
+        if self.min_tiles == 1 and self.max_tiles > 1:
+            raise ValueError(
+                f"tile range {self.min_tiles}..{self.max_tiles} allows a 1x1 "
+                "split"
+            )
+        if self.tile_marker_stride < self.max_tiles:
+            raise ValueError(
+                f"tile_marker_stride {self.tile_marker_stride} is narrower "
+                f"than {self.max_tiles} columns"
+            )
+        last = self.max_tiles - 1
+        last_marker = self.tile_marker_base + last * self.tile_marker_stride
+        if last_marker + last >= 2**31:
+            raise ValueError(
+                f"tile markers from {self.tile_marker_base} run past i32"
+            )
+
+
 ResizeStrategy: TypeAlias = (
     SmartResize
     | AspectRatioPreserving
@@ -286,6 +383,7 @@ ResizeStrategy: TypeAlias = (
     | Glm5NextSmartResize
     | DeepseekV41Letterbox
     | Inkling2Blocks
+    | Lfm2VlTiles
 )
 
 

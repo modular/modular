@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.memory import bitcast, pack_bits
+from std.sys.info import Endian
 from std.testing import TestSuite
 from std.testing import assert_equal
 
@@ -50,6 +51,26 @@ def test_pack_bits() raises:
         pack_bits[.uint8, 2](b16),
         SIMD[.uint8, 2](0b0101_0111, 0b1000_1010),
     )
+
+
+def test_bitcast_bool_vector() raises:
+    var b8 = SIMD[.bool, 8](True, True, True, False, True, False, True, False)
+    var u8 = bitcast[.uint8, 1](b8)
+    assert_equal(bitcast[.bool, 8](u8), b8)
+
+    # The expected values put element 0 in the lowest bit, which is the order
+    # on a little-endian target. Mojo supports no big-endian target, so the
+    # test has no big-endian values to check.
+    comptime if Endian.native() == .little:
+        assert_equal(u8, UInt8(0b0101_0111))
+        assert_equal(bitcast[.bool, 8](UInt8(0b0101_0111)), b8)
+
+        comptime folded_u8 = bitcast[.uint8, 1](
+            SIMD[.bool, 8](True, True, True, False, True, False, True, False)
+        )
+        assert_equal(folded_u8, UInt8(0b0101_0111))
+        comptime folded_b8 = bitcast[.bool, 8](UInt8(0b0101_0111))
+        assert_equal(folded_b8, b8)
 
 
 def main() raises:

@@ -351,8 +351,8 @@ class TextGenOptions(BaseModel):
     model workers never see them."""
 
     stop_token_ids: list[int] | None = None
-    """Token ids that end the response after the first one produced. The
-    pipeline matches them for a model worker that cannot."""
+    """Token ids that end the response after the first one produced, which
+    the model worker matches."""
 
     response_format: dict[str, Any] | None = None
     """Constrained-decoding schema, normalized by the route.
@@ -375,6 +375,11 @@ class TextGenOptions(BaseModel):
     Opaque to cascade. The model worker re-serializes it to the bytes the dKV
     connector parses.
     """
+
+    cache_salt: str | None = None
+    """The client's prefix-cache salt, which the route reads only when the
+    server honors salts. Requests share cached prefixes only with requests
+    that carry the same salt."""
 
 
 class ImageGenOptions(BaseModel):

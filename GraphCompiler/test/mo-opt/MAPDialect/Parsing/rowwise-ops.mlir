@@ -28,10 +28,10 @@ mogg.kernel.decl @builtin_kernels.elementwise.Mul registration = "mo.mul" elemen
 // CHECK-NEXT:    row     ([[ROW:%[^ :,]+]]: !map.index<2>) -> !mo.tensor<[8, 1], f32> {
 // CHECK-NEXT:   %acc = map.iter.reduce @builtin_kernels.monoids.ReduceSum index ([[I:%[^ :,]+]]: !map.index<2>) -> f32 {
 // CHECK-NEXT:     [[XV:%[^ ]+]] = map.load [[X]][[[I]]] : !mo.tensor<[8, 128], f32>
-// CHECK-NEXT:     [[SQ:%[^ ]+]] = map.call.elementwise @builtin_kernels.elementwise.Mul([[I]], [[XV]], [[XV]]) : !map.index<2>, f32, f32 -> f32
+// CHECK-NEXT:     [[SQ:%[^ ]+]] = map.call.elementwise @builtin_kernels.elementwise.Mul([[XV]], [[XV]]) : f32, f32 -> f32
 // CHECK-NEXT:     map.yield [[SQ]] : f32
 // CHECK-NEXT:   }
-// CHECK-NEXT:   [[ACC2:%[^ ]+]] = map.call.elementwise @builtin_kernels.elementwise.Mul([[ROW]], %acc, %acc) : !map.index<2>, f32, f32 -> f32
+// CHECK-NEXT:   [[ACC2:%[^ ]+]] = map.call.elementwise @builtin_kernels.elementwise.Mul(%acc, %acc) : f32, f32 -> f32
 // CHECK-NEXT:   map.store [[OUT]][[[ROW]]] = [[ACC2]] : !mo.tensor<[8, 1], f32>
 // CHECK-NEXT: }
 // CHECK-NEXT:   mo.output [[RESULT]] : !mo.tensor<[8, 1], f32>
@@ -46,12 +46,12 @@ mo.graph @sumOfSquares(%x: !mo.tensor<[8, 128], f32>)
     %acc = map.iter.reduce @builtin_kernels.monoids.ReduceSum
         index (%i: !map.index<2>) -> f32 {
       %xv = map.load %x[%i] : !mo.tensor<[8, 128], f32>
-      %sq = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %xv, %xv)
-                : !map.index<2>, f32, f32 -> f32
+      %sq = map.call.elementwise @builtin_kernels.elementwise.Mul(%xv, %xv)
+                : f32, f32 -> f32
       map.yield %sq : f32
     }
-    %acc2 = map.call.elementwise @builtin_kernels.elementwise.Mul(%row, %acc, %acc)
-                : !map.index<2>, f32, f32 -> f32
+    %acc2 = map.call.elementwise @builtin_kernels.elementwise.Mul(%acc, %acc)
+                : f32, f32 -> f32
     map.store %out[%row] = %acc2 : !mo.tensor<[8, 1], f32>
   }
   mo.output %r : !mo.tensor<[8, 1], f32>
@@ -180,13 +180,13 @@ mo.graph @rowwiseChain(%x: !mo.tensor<[8, 128], f32>, %buf: !mo.buffer<[8, 1], f
 // CHECK-NEXT:    row     ([[ROW5:%[^ :,]+]]: !map.index<2>) -> !mo.tensor<[8, 128], f32> {
 // CHECK-NEXT:   %acc = map.iter.reduce @builtin_kernels.monoids.ReduceSum index ([[I5:%[^ :,]+]]: !map.index<2>) -> f32 {
 // CHECK:        }
-// CHECK-NEXT:   [[S5:%[^ ]+]] = map.call.elementwise @builtin_kernels.elementwise.Mul([[ROW5]], %acc, %acc) : !map.index<2>, f32, f32 -> f32
+// CHECK-NEXT:   [[S5:%[^ ]+]] = map.call.elementwise @builtin_kernels.elementwise.Mul(%acc, %acc) : f32, f32 -> f32
 // CHECK-NEXT:   map.iter.map index ([[J5:%[^ :,]+]]: !map.index<2>) {
 // CHECK-NEXT:     [[XV5:%[^ ]+]] = map.load [[X5]][[[J5]]] : !mo.tensor<[8, 128], f32>
 // CHECK-NEXT:     [[GI5:%[^ ]+]] = map.index.broadcast<#map.index.broadcast.spec<[128] -> [8, 128]>> ([[J5]]) : !map.index<2> -> !map.index<1>
 // CHECK-NEXT:     [[GV5:%[^ ]+]] = map.load [[G5]][[[GI5]]] : !mo.tensor<[128], f32>
-// CHECK-NEXT:     [[N5:%[^ ]+]] = map.call.elementwise @builtin_kernels.elementwise.Mul([[J5]], [[XV5]], [[S5]]) : !map.index<2>, f32, f32 -> f32
-// CHECK-NEXT:     [[Y5:%[^ ]+]] = map.call.elementwise @builtin_kernels.elementwise.Mul([[J5]], [[N5]], [[GV5]]) : !map.index<2>, f32, f32 -> f32
+// CHECK-NEXT:     [[N5:%[^ ]+]] = map.call.elementwise @builtin_kernels.elementwise.Mul([[XV5]], [[S5]]) : f32, f32 -> f32
+// CHECK-NEXT:     [[Y5:%[^ ]+]] = map.call.elementwise @builtin_kernels.elementwise.Mul([[N5]], [[GV5]]) : f32, f32 -> f32
 // CHECK-NEXT:     map.store [[OUT5]][[[J5]]] = [[Y5]] : !mo.tensor<[8, 128], f32>
 // CHECK-NEXT:   }
 // CHECK-NEXT: }
@@ -202,21 +202,21 @@ mo.graph @mapPhase(%x: !mo.tensor<[8, 128], f32>, %gamma: !mo.tensor<[128], f32>
     %acc = map.iter.reduce @builtin_kernels.monoids.ReduceSum
         index (%i: !map.index<2>) -> f32 {
       %xv = map.load %x[%i] : !mo.tensor<[8, 128], f32>
-      %sq = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %xv, %xv)
-                : !map.index<2>, f32, f32 -> f32
+      %sq = map.call.elementwise @builtin_kernels.elementwise.Mul(%xv, %xv)
+                : f32, f32 -> f32
       map.yield %sq : f32
     }
-    %s = map.call.elementwise @builtin_kernels.elementwise.Mul(%row, %acc, %acc)
-             : !map.index<2>, f32, f32 -> f32
+    %s = map.call.elementwise @builtin_kernels.elementwise.Mul(%acc, %acc)
+             : f32, f32 -> f32
     map.iter.map index (%i: !map.index<2>) {
       %xv = map.load %x[%i] : !mo.tensor<[8, 128], f32>
       %gi = map.index.broadcast<#map.index.broadcast.spec<[128] -> [8, 128]>> (%i)
                 : !map.index<2> -> !map.index<1>
       %gv = map.load %gamma[%gi] : !mo.tensor<[128], f32>
-      %n = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %xv, %s)
-               : !map.index<2>, f32, f32 -> f32
-      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %n, %gv)
-               : !map.index<2>, f32, f32 -> f32
+      %n = map.call.elementwise @builtin_kernels.elementwise.Mul(%xv, %s)
+               : f32, f32 -> f32
+      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%n, %gv)
+               : f32, f32 -> f32
       map.store %out[%i] = %y : !mo.tensor<[8, 128], f32>
     }
   }
@@ -233,7 +233,7 @@ mo.graph @mapPhase(%x: !mo.tensor<[8, 128], f32>, %gamma: !mo.tensor<[128], f32>
 // CHECK:           map.store [[SUM60]][[[ROW6]]] = [[ACC6]] : !mo.tensor<[1, N], f32>
 // CHECK-NEXT:      map.iter.map index ([[J6:%[^ :,]+]]: !map.index<2>) {
 // CHECK-NEXT:        [[XV6:%[^ ]+]] = map.load [[X60]][[[J6]]] : !mo.tensor<[M, N], f32>
-// CHECK-NEXT:        [[Y6:%[^ ]+]] = map.call.elementwise @builtin_kernels.elementwise.Mul([[J6]], [[XV6]], [[ACC6]]) : !map.index<2>, f32, f32 -> f32
+// CHECK-NEXT:        [[Y6:%[^ ]+]] = map.call.elementwise @builtin_kernels.elementwise.Mul([[XV6]], [[ACC6]]) : f32, f32 -> f32
 // CHECK-NEXT:        map.store [[OUT60]][[[J6]]] = [[Y6]] : !mo.tensor<[M, N], f32>
 // CHECK-NEXT:      }
 // CHECK-NEXT:    }
@@ -256,8 +256,8 @@ mo.graph @mapPhaseBody<M, N>(%x: !mo.tensor<[M, N], f32>)
       map.store %sum0[%row] = %acc : !mo.tensor<[1, N], f32>
       map.iter.map index (%i: !map.index<2>) {
         %xv = map.load %x0[%i] : !mo.tensor<[M, N], f32>
-        %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %xv, %acc)
-                 : !map.index<2>, f32, f32 -> f32
+        %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%xv, %acc)
+                 : f32, f32 -> f32
         map.store %out0[%i] = %y : !mo.tensor<[M, N], f32>
       }
     }

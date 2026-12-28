@@ -1,0 +1,61 @@
+##===----------------------------------------------------------------------===##
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the MAX License:
+# https://modular.com/legal/max-license
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+##===----------------------------------------------------------------------===##
+
+name: bench_qaic_crouton_convert
+file: $DRAGONFLY_BENCHMARKS_ROOT/qaic/tile/bench_crouton_convert.mojo
+
+# Every key is a compile-time define. Each entry reports a `to_crouton` and a
+# `from_crouton` row.
+params:
+
+  # fp16 spatial-major, row grid, then the tail-column width the device test
+  # covers.
+  - dtype: DType.float16
+    spatial_major: True
+    column_grid: False
+    rows: [32, 128, 256, 512]
+    columns: [32, 64, 256]
+
+  - dtype: DType.float16
+    spatial_major: True
+    column_grid: False
+    rows: [32, 128]
+    columns: [96]
+
+  # fp16 spatial-major, column grid, one Crouton wide and wider.
+  - dtype: DType.float16
+    spatial_major: True
+    column_grid: True
+    rows: [64, 256]
+    columns: [32, 256]
+
+  # int8 spatial-major, row grid, including the test's tail-column width.
+  - dtype: DType.int8
+    spatial_major: True
+    column_grid: False
+    rows: [64, 256]
+    columns: [32, 128, 160, 256]
+
+  # Channel-major rows use a separate path from spatial-major, so they
+  # change only when that path changes.
+  - dtype: DType.float16
+    spatial_major: False
+    column_grid: True
+    rows: [64, 256]
+    columns: [64, 256]
+
+  - dtype: DType.int8
+    spatial_major: False
+    column_grid: True
+    rows: [64, 256]
+    columns: [128, 256]

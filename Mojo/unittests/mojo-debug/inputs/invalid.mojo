@@ -24,7 +24,7 @@ comptime _invalid_dtype = DType(
 
 @fieldwise_init
 struct A(ImplicitlyCopyable):
-    var x: Pointer[Scalar[_invalid_dtype], MutUntrackedOrigin]
+    var x: Pointer[Scalar[_invalid_dtype], MutUnsafeUntrackedOrigin]
 
     def __init__(out self):
         var y = alloc[Int8]({length = 1}).unsafe_leak()

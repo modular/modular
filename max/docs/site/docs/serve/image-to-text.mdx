@@ -1,0 +1,473 @@
+---
+title: Image and video to text
+sidebar_label: Image to text
+description: Use the MAX chat completions endpoint with image or video input to generate descriptions and answer questions about visual content
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+import SmallCards from '@site/src/components/SmallCards';
+import InstallMAX from '../_includes/install-modular.mdx';
+import InstallOpenAI from '../_includes/install-openai.mdx';
+import Requirements from '@site/src/components/Requirements';
+import { requirementsWithGPU } from '../requirements';
+
+Multimodal large language models are capable of processing images, video, and
+text together in a single request. They can describe visual content, answer
+questions about images or video, and support tasks such as image captioning,
+document analysis, chart interpretation, optical character recognition (OCR),
+video summarization, and content moderation.
+
+Explore our [supported models](/models/) to select the best model for your
+use case.
+
+## Endpoint
+
+You can interact with a multimodal LLM through the
+[`v1/chat/completions`](/rest-api/create-chat-completion/) endpoint
+by including image or video inputs alongside text in the request. This allows
+you to provide an image URL, video URL, or base64-encoded data as part of the
+conversation.
+
+### URL input
+
+Within the `v1/chat/completions` request body, the `"messages"` array accepts
+inline image or video URLs.
+
+<Tabs>
+<TabItem value="image" label="Image input">
+
+Use `image_url` to pass an image:
+
+```json
+"messages": [
+  {
+    "role": "user",
+    "content": [
+      {
+        "type": "text",
+        "text": "What is in this image?"
+      },
+      {
+        "type": "image_url",
+        "image_url": {
+          "url": "https://example.com/path/to/image.jpg"
+        }
+      }
+    ]
+  }
+]
+```
+
+</TabItem>
+<TabItem value="video" label="Video input">
+
+Use `video_url` to pass a video:
+
+```json
+"messages": [
+  {
+    "role": "user",
+    "content": [
+      {
+        "type": "text",
+        "text": "What is happening in this video?"
+      },
+      {
+        "type": "video_url",
+        "video_url": {
+          "url": "https://example.com/path/to/video.mp4"
+        }
+      }
+    ]
+  }
+]
+```
+
+</TabItem>
+</Tabs>
+
+Both `image_url` and `video_url` also accept base64-encoded data URIs
+(such as `data:image/jpeg;base64,...` or `data:video/mp4;base64,...`).
+
+### Local file input
+
+To use local images or videos, you must configure allowed directories before
+starting the server. This prevents unauthorized file access by restricting
+which paths the server can read from.
+
+Set the `MAX_SERVE_ALLOWED_IMAGE_ROOTS` environment variable to a JSON-formatted
+list of allowed directories:
+
+```bash
+export MAX_SERVE_ALLOWED_IMAGE_ROOTS='["/path/to/files"]'
+```
+
+Then reference files with an absolute `file://` path:
+
+<Tabs>
+<TabItem value="image" label="Image input">
+
+```json
+"messages": [
+  {
+    "role": "user",
+    "content": [
+      {
+        "type": "text",
+        "text": "What is in this image?"
+      },
+      {
+        "type": "image_url",
+        "image_url": {
+          "url": "file:///path/to/files/image.jpg"
+        }
+      }
+    ]
+  }
+]
+```
+
+</TabItem>
+<TabItem value="video" label="Video input">
+
+```json
+"messages": [
+  {
+    "role": "user",
+    "content": [
+      {
+        "type": "text",
+        "text": "What is happening in this video?"
+      },
+      {
+        "type": "video_url",
+        "video_url": {
+          "url": "file:///path/to/files/video.mp4"
+        }
+      }
+    ]
+  }
+]
+```
+
+</TabItem>
+</Tabs>
+
+The file path must be within a directory listed in
+`MAX_SERVE_ALLOWED_IMAGE_ROOTS`. If no allowed roots are configured, all
+`file:///` requests return a 400 error.
+
+The maximum file size is 20 MiB by default, which you can adjust by setting the
+`MAX_SERVE_MAX_LOCAL_IMAGE_BYTES` environment variable to a value in bytes.
+
+## Quickstart
+
+In this quickstart, learn how to set up and run
+[Qwen3.8 27B](https://huggingface.co/Qwen/Qwen3.8-27B), which accepts image and
+video input for tasks such as image captioning, visual question answering, and
+video summarization.
+
+:::caution GPU required
+
+To run Qwen3.8 27B, your system must have a [compatible
+GPU](/system-requirements/#gpu-compatibility) with more than 80 GB of memory,
+such as an NVIDIA B200.
+
+:::
+
+System requirements:
+
+<Requirements requirementsData={requirementsWithGPU}
+url="/system-requirements/" />
+
+### Set up your environment
+
+Create a Python project to install our APIs and CLI tools:
+
+<InstallMAX folder="vision-quickstart" />
+
+### Serve your model
+
+Use the [`max serve`](/cli/serve) command to start a local model server with
+the Qwen3.8 27B model:
+
+```bash
+max serve \
+  --model Qwen/Qwen3.8-27B \
+  --legacy
+```
+
+Serving image and video inputs currently requires the `--legacy` flag.
+
+:::note
+
+You might need to tune the `--max-length` and `--max-batch-size` parameters
+depending on the amount of memory you have access to.
+
+:::
+
+This creates a server running the `Qwen/Qwen3.8-27B`
+multimodal model on `http://localhost:8000/v1/chat/completions`, an [OpenAI
+compatible endpoint](https://platform.openai.com/docs/guides/images-vision).
+
+While this example uses the Qwen3.8 27B model, you can replace it with
+any image-to-text or video-to-text model listed in our
+[supported models](/models/).
+
+The endpoint is ready when you see this message printed in your terminal:
+
+```output
+🚀 Server ready on http://0.0.0.0:8000 (Press CTRL+C to quit)
+```
+
+For a complete list of `max` CLI commands and options, refer to the
+[MAX CLI reference](/cli).
+
+### Describe an image
+
+Open a new terminal window, navigate to your project directory, and activate
+your virtual environment.
+
+MAX supports OpenAI's REST APIs and you can interact
+with the model using either the OpenAI Python SDK or curl.
+
+Qwen3.8 reasons before it answers unless the request turns reasoning off, as
+the following examples do. To read the model's reasoning, see
+[Reasoning](/serve/reasoning).
+
+<Tabs>
+<TabItem value="python" label="Python">
+
+You can use OpenAI's Python client to interact with the vision model.
+First, install the OpenAI API:
+
+<InstallOpenAI />
+
+Then, create a client and make a request to the model:
+
+```python title="generate-image-description.py"
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="EMPTY")
+
+response = client.chat.completions.create(
+    model="Qwen/Qwen3.8-27B",
+    messages=[
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "text",
+                    "text": "What is in this image?"
+                },
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": "https://huggingface.co/datasets/huggingface/documentation-images/resolve/0052a70beed5bf71b92610a43a52df6d286cd5f3/diffusers/rabbit.jpg"
+                    }
+                }
+            ]
+        }
+    ],
+    max_completion_tokens=300,
+    extra_body={"reasoning": {"enabled": False}},
+)
+
+print(response.choices[0].message.content)
+```
+
+In this example, you're using the OpenAI Python client to interact with the MAX
+endpoint running on local host `8000`. The `client` object is initialized with
+the base URL `http://localhost:8000/v1` and the API key is ignored.
+
+When you run this code, the model should respond with information about the
+image:
+
+```sh
+python generate-image-description.py
+```
+
+```output
+This image features a highly detailed, photorealistic depiction of **Peter
+Rabbit**, the beloved character from Beatrix Potter's classic children's book
+*The Tale of Peter Rabbit*.
+
+Here's a breakdown of what's in the image:
+...
+```
+
+</TabItem>
+<TabItem value="curl" label="curl">
+
+You can send requests to the local endpoint using `curl`.
+The following request includes an image URL and a question to answer about the
+provided image:
+
+```bash
+curl -s http://localhost:8000/v1/chat/completions \
+-H "Content-Type: application/json" \
+-d '{
+  "model": "Qwen/Qwen3.8-27B",
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "What is in this image?"
+        },
+        {
+          "type": "image_url",
+          "image_url": {
+            "url": "https://huggingface.co/datasets/huggingface/documentation-images/resolve/0052a70beed5bf71b92610a43a52df6d286cd5f3/diffusers/rabbit.jpg"
+          }
+        }
+      ]
+    }
+  ],
+  "max_completion_tokens": 300,
+  "reasoning": {"enabled": false}
+}' | jq -r '.choices[0].message.content'
+```
+
+You should receive a response similar to this:
+
+```output
+This image depicts a charming, anthropomorphic rabbit character standing on a
+dirt path in a picturesque, pastoral countryside setting. The scene is rendered
+with high detail and soft lighting, giving it a cinematic or storybook quality.
+...
+```
+
+</TabItem>
+</Tabs>
+
+### Describe a video
+
+<Tabs>
+<TabItem value="python" label="Python">
+
+Create a new file and make a request to the model with a video URL:
+
+```python title="generate-video-description.py"
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="EMPTY")
+
+completion = client.chat.completions.create(
+    model="Qwen/Qwen3.8-27B",
+    messages=[
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "text",
+                    "text": "Describe what is happening in this video"
+                },
+                {
+                    "type": "video_url",
+                    "video_url": {
+                        "url": "https://avtshare01.rz.tu-ilmenau.de/avt-vqdb-uhd-1/test_1/segments/bigbuck_bunny_8bit_15000kbps_1080p_60.0fps_h264.mp4"
+                    }
+                }
+            ]
+        }
+    ],
+    max_completion_tokens=300,
+    extra_body={"reasoning": {"enabled": False}},
+)
+
+print(completion.choices[0].message.content)
+```
+
+Run the script to get a description of the video:
+
+```sh
+python generate-video-description.py
+```
+
+```output
+This is a scene from a 3D animated movie. The video shows a chubby white rabbit
+standing in a field in front of a large tree, looking very surprised. A brown
+squirrel and a red bat are looking down at it from the tree. A purple butterfly
+flies around. After that, the squirrel falls from the tree, and the rabbit
+disappears.
+```
+
+</TabItem>
+<TabItem value="curl" label="curl">
+
+You can send requests to the local endpoint using `curl`.
+The following request includes a video URL and a prompt to describe it:
+
+```bash
+curl -s http://localhost:8000/v1/chat/completions \
+-H "Content-Type: application/json" \
+-d '{
+  "model": "Qwen/Qwen3.8-27B",
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Describe what is happening in this video"
+        },
+        {
+          "type": "video_url",
+          "video_url": {
+            "url": "https://avtshare01.rz.tu-ilmenau.de/avt-vqdb-uhd-1/test_1/segments/bigbuck_bunny_8bit_15000kbps_1080p_60.0fps_h264.mp4"
+          }
+        }
+      ]
+    }
+  ],
+  "max_completion_tokens": 300,
+  "reasoning": {"enabled": false}
+}' | jq -r '.choices[0].message.content'
+```
+
+You should receive a response similar to this:
+
+```output
+This is a sequence of frames from an animated, 3D cartoon-style video. Here is
+a description of what is happening:
+
+**Characters:**
+*   **A large, white rabbit:** He is the central focus of the scene. He has a
+    surprised, wide-eyed, and slightly worried or curious expression.
+...
+```
+
+</TabItem>
+</Tabs>
+
+## Limits and security
+
+MAX enforces limits on request size, media size, and (for some models) media
+count. It also validates remote media URLs to prevent server-side request
+forgery (SSRF).
+
+Default limits are 100 MiB per HTTP request, 100 MiB of total media per
+request, and 20 MiB per local image file. Media limits include decoded images,
+which can be significantly larger than their source files. Some models also
+restrict the number of images or videos per request.
+
+MAX blocks remote media URLs that resolve to private, loopback, link-local,
+reserved, or cloud metadata addresses, including across redirects. Internal
+media sources can be explicitly allowlisted. Disabling SSRF protection is
+possible but not recommended, as it allows clients to make the server fetch
+from otherwise restricted addresses. Local file access is controlled separately
+through an allowed-roots configuration.
+
+## Next steps
+
+Now that you can analyze images and video, explore these related features:
+
+- [Structured output](/serve/structured-output): Enable structured output
+  with your GenAI deployments for predictable responses.
+- [Embeddings](/serve/embeddings): Learn how to use the MAX embeddings
+  endpoint to create embeddings for input text.
+- [Tool calling](/serve/tool-calling/): Learn how to integrate tool
+  calls into agentic workflows.

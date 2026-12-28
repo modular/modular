@@ -1228,7 +1228,7 @@ def destroy_via_comptime_if[T: Movable](var x: T):
         use_refined_dtor(x)
     else:
         # Keep both branches consuming `x` symmetrically.
-        std.memory.forget_deinit(x^)
+        std.memory.unsafe_forget_deinit(x^)
 
 
 def destroy_via_chained_refinement[

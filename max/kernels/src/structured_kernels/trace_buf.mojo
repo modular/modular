@@ -62,7 +62,7 @@ trait TraceBuf(DevicePassable, TrivialRegisterPassable):
         """
         ...
 
-    def base_ptr(self) -> MutPointer[UInt64, MutUntrackedOrigin]:
+    def base_ptr(self) -> MutPointer[UInt64, MutUnsafeUntrackedOrigin]:
         """Base pointer of the underlying slot buffer.
 
         For handing the buffer to code that cannot accept a `TraceBuf` --
@@ -98,9 +98,9 @@ struct NullTrace(TraceBuf):
     """Device-side type alias. `NullTrace` is trivially device-passable."""
 
     @inline(.always)
-    def base_ptr(self) -> MutPointer[UInt64, MutUntrackedOrigin]:
+    def base_ptr(self) -> MutPointer[UInt64, MutUnsafeUntrackedOrigin]:
         """Returns a dangling pointer; there is no buffer."""
-        return MutPointer[UInt64, MutUntrackedOrigin].unsafe_dangling()
+        return MutPointer[UInt64, MutUnsafeUntrackedOrigin].unsafe_dangling()
 
     @inline(.always)
     def __init__(out self):
@@ -145,18 +145,18 @@ struct GmemTrace(TraceBuf):
     comptime device_type: AnyType = Self
     """Device-side type alias. `GmemTrace` is trivially device-passable."""
 
-    var ptr: MutPointer[UInt64, MutUntrackedOrigin]
+    var ptr: MutPointer[UInt64, MutUnsafeUntrackedOrigin]
     """Device pointer to a `u64` buffer sized for the caller's
     `num_blocks * events_per_block` slot count, zero-initialized on
     first use."""
 
     @inline(.always)
-    def base_ptr(self) -> MutPointer[UInt64, MutUntrackedOrigin]:
+    def base_ptr(self) -> MutPointer[UInt64, MutUnsafeUntrackedOrigin]:
         """Returns the device buffer's base pointer."""
         return self.ptr
 
     @inline(.always)
-    def __init__(out self, ptr: MutPointer[UInt64, MutUntrackedOrigin]):
+    def __init__(out self, ptr: MutPointer[UInt64, MutUnsafeUntrackedOrigin]):
         """Wraps a device pointer as a trace buffer.
 
         Args:

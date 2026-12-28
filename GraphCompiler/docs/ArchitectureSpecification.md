@@ -126,8 +126,11 @@ resolve it or make the trade-off explicit.
    and pipeline structure are device-agnostic. All device-specific logic
    lives in kernels or in the runtime/driver layer.
 
-   Status: Existing exception (do not expand). Compiler fusion patterns still
-   select NVIDIA `sm_100a` implementations. See [QA-P3](#qa-p3).
+   Status: Existing exception (do not expand). Composite fusion patterns gate
+   on kernel registration, not on architecture. Two device checks remain:
+   the legacy tile trait registrations select NVIDIA `sm_100a` kernels (see
+   the [removal checklist](LegacyTileTraitsRemoval.md)), and the packing
+   shape functions check for Neoverse N1. See [QA-P3](#qa-p3).
 
 4. **A new backend must not require architectural compiler changes.** A new
    backend within an existing device class integrates through kernels,
@@ -260,9 +263,10 @@ one is not defined, so a bring-up diff needs that judgment made case by case.
 compiler's perspective, kernels are portable by signature. The graph compiler
 does not depend on kernel implementation details that are device-specific.
 
-Status: Existing exception (do not expand). `MatmulAddPattern` and
-`MegaFFNNvfp4Pattern` check `sm_100a` inside the compiler. See [the device
-gates][device-gates].
+Status: Existing exception (do not expand). The legacy tile trait
+registrations in `LegacyTileTraits.cpp` select kernels by the NVIDIA
+`sm_100a` architecture inside the compiler. See the
+[removal checklist](LegacyTileTraitsRemoval.md).
 
 - *Stimulus*: a kernel with a given signature is used in a graph compiled for
   two different device types.
@@ -1219,7 +1223,6 @@ and lowering ownership still need the contract described here.
 >
 > Requires alignment with MAX on input types.
 
-[device-gates]: https://github.com/modularml/modular/blob/ceaf9aea9ed803119df09686e567a9edf3cb9f05/GraphCompiler/lib/MODialect/Patterns/Fusion.cpp#L4425
 [pattern-fusion]: https://github.com/modularml/modular/blob/ceaf9aea9ed803119df09686e567a9edf3cb9f05/GraphCompiler/lib/MODialect/Transforms/PatternFusion.cpp#L49
 [analysis-preservation]: https://github.com/modularml/modular/blob/ceaf9aea9ed803119df09686e567a9edf3cb9f05/GraphCompiler/lib/MGPDialect/Transforms/SimpleBufferReusePass.cpp#L101
 [memory-planning]: https://github.com/modularml/modular/blob/ceaf9aea9ed803119df09686e567a9edf3cb9f05/GraphCompiler/lib/MGPDialect/Transforms/DynamicMemoryPlanningPass.cpp#L172

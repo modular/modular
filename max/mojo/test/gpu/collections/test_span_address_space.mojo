@@ -59,11 +59,11 @@ def _kernel(out_ptr: Pointer[Float32, MutAnyOrigin]):
     barrier()
 
     if thread_idx.x == 0:
-        out_ptr[unsafe_offset=0] = _tile_sum(tile)
+        out_ptr.unsafe_offset(0)[] = _tile_sum(tile)
         # Slicing preserves the address space.
-        out_ptr[unsafe_offset=1] = _tile_sum(tile[0 : TILE_SIZE // 2])
+        out_ptr.unsafe_offset(1)[] = _tile_sum(tile[0 : TILE_SIZE // 2])
         # `as_imm` preserves the address space.
-        out_ptr[unsafe_offset=2] = tile.as_imm()[5]
+        out_ptr.unsafe_offset(2)[] = tile.as_imm()[5]
 
 
 def _fill_kernel(out_ptr: Pointer[Float32, MutAnyOrigin]):
@@ -101,11 +101,11 @@ def _fill_kernel(out_ptr: Pointer[Float32, MutAnyOrigin]):
     barrier()
 
     if thread_idx.x == 0:
-        out_ptr[unsafe_offset=0] = _tile_sum(f_tile)
-        out_ptr[unsafe_offset=1] = Float32(
+        out_ptr.unsafe_offset(0)[] = _tile_sum(f_tile)
+        out_ptr.unsafe_offset(1)[] = Float32(
             Int(b_tile[0]) + Int(b_tile[TILE_SIZE - 1])
         )
-        out_ptr[unsafe_offset=2] = v_tile[TILE_SIZE - 1].x + v_tile[0].y
+        out_ptr.unsafe_offset(2)[] = v_tile[TILE_SIZE - 1].x + v_tile[0].y
 
 
 def _local_fill_kernel(out_ptr: Pointer[Float32, MutAnyOrigin]):
@@ -123,9 +123,9 @@ def _local_fill_kernel(out_ptr: Pointer[Float32, MutAnyOrigin]):
     l_tile.fill(Float32(thread_idx.x) + 0.5)
 
     if thread_idx.x == 0:
-        out_ptr[unsafe_offset=0] = _tile_sum(l_tile)
+        out_ptr.unsafe_offset(0)[] = _tile_sum(l_tile)
     elif thread_idx.x == TILE_SIZE - 1:
-        out_ptr[unsafe_offset=1] = _tile_sum(l_tile)
+        out_ptr.unsafe_offset(1)[] = _tile_sum(l_tile)
 
 
 def main() raises:

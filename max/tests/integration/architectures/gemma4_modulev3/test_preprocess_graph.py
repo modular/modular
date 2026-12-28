@@ -35,8 +35,8 @@ from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef, TensorType
 from max.nn import Module
+from max.nn.image_preprocess import image_preprocess_input_types
 from max.nn.legacy.graph_groups import GraphGroup
-from max.nn.legacy.image_preprocess import image_preprocess_input_types
 from max.pipelines.architectures.gemma4_modulev3 import gemma4_modulev3_arch
 from max.pipelines.architectures.gemma4_modulev3.batch_vision_inputs import (
     pack_vision_buffers,

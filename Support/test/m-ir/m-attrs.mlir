@@ -75,6 +75,18 @@
 // CHECK: #M.device_ref<"foo", 3>
 "some.op"() {a = #M.device_ref<"foo", 3>} : () -> ()
 
+// CHECK: #M.device_info<"gpu", "cuda", "sm_90a", "">
+"some.op"() {a = #M.device_info<"gpu", "cuda", "sm_90a", "", tile_based_fusion = false, k_major_matmul_weights = true>} : () -> ()
+
+// CHECK: #M.device_info<"gpu", "cuda", "sm_90a", "", tile_based_fusion = true>
+"some.op"() {a = #M.device_info<"gpu", "cuda", "sm_90a", "", tile_based_fusion = true>} : () -> ()
+
+// CHECK: #M.device_info<"gpu", "cuda", "sm_90a", "", k_major_matmul_weights = false>
+"some.op"() {a = #M.device_info<"gpu", "cuda", "sm_90a", "", k_major_matmul_weights = false>} : () -> ()
+
+// CHECK: #M.device_info<"gpu", "cuda", "sm_90a", "", tile_based_fusion = true, k_major_matmul_weights = false>
+"some.op"() {a = #M.device_info<"gpu", "cuda", "sm_90a", "", k_major_matmul_weights = false, tile_based_fusion = true>} : () -> ()
+
 // CHECK: #M.device_spec<ref = <"gpu", 1>, target = <triple = "nvptx64-nvidia-cuda", arch = "sm_80">>
 "some.op"() {a = #M.device_spec<ref = <"gpu", 1>, target = <triple="nvptx64-nvidia-cuda", arch = "sm_80">>} : () -> ()
 

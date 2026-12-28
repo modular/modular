@@ -11,9 +11,8 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
-/// Exports one of the two symbols of the optional `peer_access` group, so a
-/// test can check that the host refuses part of a group. It is not a working
-/// plugin.
+/// Exports one symbol of the optional `peer_access` group, so a test can check
+/// that the host refuses part of a group. It is not a working plugin.
 
 #include "HAL/M_driver_api.h"
 

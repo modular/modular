@@ -106,7 +106,9 @@ def publish_smoke_kernel[
     # Each CTA writes its own rank-distinct pattern.
     if tid == 0:
         comptime for i in range(W):
-            smem[i] = UInt32(BASE) + me * UInt32(RANK_STRIDE) + UInt32(i)
+            smem.unsafe_offset(i)[] = (
+                UInt32(BASE) + me * UInt32(RANK_STRIDE) + UInt32(i)
+            )
 
     cluster_sync()
 
@@ -132,7 +134,7 @@ def publish_smoke_kernel[
             comptime for r in range(P):
                 var v = load_cluster_smem[.uint32, W](smem, UInt32(r))
                 comptime for w in range(W):
-                    output[(me_i * P + r) * W + w] = v[w]
+                    output.unsafe_offset((me_i * P + r) * W + w)[] = v[w]
 
     # ALL warps (0-15) reach the terminal keep-alive sync. Warps 8-15 arrive
     # here without having touched the publish mbarrier; a deadlock would mean

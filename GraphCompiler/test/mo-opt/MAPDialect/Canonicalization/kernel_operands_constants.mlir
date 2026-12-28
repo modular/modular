@@ -39,7 +39,7 @@ mo.graph @folds_constant_into_opaque_call(
 // CHECK-NEXT:      capturing {[[ACAP:%[^ ]+]] = [[A]] : !mo.tensor<[2, 2], f32>, [[BCAP:%[^ ]+]] = [[B]] : !mo.tensor<[2, 2], f32>, [[OCAP:%[^ ]+]] = [[OUT]] : !mo.tensor<[2, 2], f32>} {
 // CHECK-NEXT:      [[AV:%[^ ]+]] = map.load [[ACAP]][[[IDX]]]
 // CHECK-NEXT:      [[BV:%[^ ]+]] = map.load [[BCAP]][[[IDX]]]
-// CHECK-NEXT:      [[SUM:%[^ ]+]] = map.call.elementwise @my_add([[IDX]], [[AV]], [[BV]])
+// CHECK-NEXT:      [[SUM:%[^ ]+]] = map.call.elementwise @my_add([[AV]], [[BV]])
 // CHECK-NEXT:      map.store [[OCAP]][[[IDX]]] = [[SUM]]
 mo.graph @folds_constant_into_foreach(
   %a: !mo.tensor<[2, 2], f32>
@@ -55,8 +55,8 @@ mo.graph @folds_constant_into_foreach(
                    %out0 = %out : !mo.tensor<[2, 2], f32>} {
       %av = map.load %a0[%idx] : !mo.tensor<[2, 2], f32>
       %bv = map.load %b0[%idx] : !mo.tensor<[2, 2], f32>
-      %sum = map.call.elementwise @my_add(%idx, %av, %bv)
-                : !map.index<2>, f32, f32 -> f32
+      %sum = map.call.elementwise @my_add(%av, %bv)
+                : f32, f32 -> f32
       map.store %out0[%idx] = %sum : !mo.tensor<[2, 2], f32>
     }
   } {device = #M.device_ref<"cpu", 0>}
@@ -93,8 +93,8 @@ mo.graph @folds_constant_through_rebind<D0>(
                    %out0 = %out : !mo.tensor<[D0], f32>} {
       %av = map.load %a0[%idx] : !mo.tensor<[D0], f32>
       %bv = map.load %b0[%idx] : !mo.tensor<[D0], f32>
-      %sum = map.call.elementwise @my_add(%idx, %av, %bv)
-                : !map.index<1>, f32, f32 -> f32
+      %sum = map.call.elementwise @my_add(%av, %bv)
+                : f32, f32 -> f32
       map.store %out0[%idx] = %sum : !mo.tensor<[D0], f32>
     }
   } {device = #M.device_ref<"cpu", 0>}
@@ -123,8 +123,8 @@ mo.graph @keeps_non_constant_through_rebind<D0>(
                    %out0 = %out : !mo.tensor<[D0], f32>} {
       %av = map.load %a0[%idx] : !mo.tensor<[D0], f32>
       %bv = map.load %b0[%idx] : !mo.tensor<[D0], f32>
-      %sum = map.call.elementwise @my_add(%idx, %av, %bv)
-                : !map.index<1>, f32, f32 -> f32
+      %sum = map.call.elementwise @my_add(%av, %bv)
+                : f32, f32 -> f32
       map.store %out0[%idx] = %sum : !mo.tensor<[D0], f32>
     }
   } {device = #M.device_ref<"cpu", 0>}

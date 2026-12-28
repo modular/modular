@@ -44,7 +44,7 @@ public:
                          lldb::ByteOrder byteOrder, uint32_t addrByteSize);
   MojoExpressionVariable(const lldb::ValueObjectSP &valobj);
   MojoExpressionVariable(lldb_private::ExecutionContextScope *exeScope,
-                         lldb_private::ConstString name,
+                         std::string name,
                          const lldb_private::TypeFromUser &userType,
                          lldb::ByteOrder byteOrder, uint32_t addrByteSize);
 
@@ -107,7 +107,7 @@ public:
   getVar(StringRef name) const {
     if (!expressionInstances.empty()) {
       for (auto var : expressionInstances.back()->persistentVariables)
-        if (var->GetName().GetStringRef() == name)
+        if (var->GetName() == name)
           return var;
     }
     return nullptr;
@@ -144,12 +144,10 @@ public:
   lldb::ExpressionVariableSP
   CreatePersistentVariable(const lldb::ValueObjectSP &valobj) override;
 
-  lldb::ExpressionVariableSP
-  CreatePersistentVariable(lldb_private::ExecutionContextScope *exeScope,
-                           lldb_private::ConstString name,
-                           const lldb_private::CompilerType &compilerType,
-                           lldb::ByteOrder byteOrder,
-                           uint32_t addrByteSize) override;
+  lldb::ExpressionVariableSP CreatePersistentVariable(
+      lldb_private::ExecutionContextScope *exeScope, std::string name,
+      const lldb_private::CompilerType &compilerType, lldb::ByteOrder byteOrder,
+      uint32_t addrByteSize) override;
 
   llvm::StringRef GetPersistentVariablePrefix(bool isError) const override {
     // TODO: This is a placeholder, and should be replaced when we actually
@@ -161,18 +159,17 @@ public:
     RemoveVariable(variable);
   }
 
-  lldb_private::ConstString
-  GetNextPersistentVariableName(bool isError = false) override {
-    return lldb_private::ConstString("");
+  std::string GetNextPersistentVariableName(bool isError = false) override {
+    return "";
   }
 
-  std::optional<lldb_private::CompilerType> GetCompilerTypeFromPersistentDecl(
-      lldb_private::ConstString typeName) override {
+  std::optional<lldb_private::CompilerType>
+  GetCompilerTypeFromPersistentDecl(llvm::StringRef typeName) override {
     return std::nullopt;
   }
 
   /// Lookup a symbol with the provided name.
-  lldb::addr_t LookupSymbol(lldb_private::ConstString name) override;
+  lldb::addr_t LookupSymbol(llvm::StringRef name) override;
 
   /// Return the expression instances as a list.
   ArrayRef<std::unique_ptr<ExpressionInstanceState>> getExpressionInstances() {

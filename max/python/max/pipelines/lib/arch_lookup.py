@@ -27,10 +27,10 @@ import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, TypeAlias
 
+from max.graph.weights import WeightsFormat
 from max.nn import Module
 from max.nn.legacy.layer import Module as GraphApiModule
 from max.pipelines.modeling.types import InputModality, PipelineTask
@@ -43,7 +43,7 @@ from .tokenizer import TextTokenizer
 from .weight_transform import WeightRule, WeightTransform
 
 if TYPE_CHECKING:
-    from max.graph.weights import WeightsAdapter, WeightsFormat
+    from max.graph.weights import WeightsAdapter
     from max.pipelines.context import (
         AudioContext,
         PixelContext,
@@ -58,7 +58,7 @@ if TYPE_CHECKING:
     )
     from max.pipelines.speculative import SpeculativeConfig
     from max.pipelines.weights.hf_utils import HuggingFaceRepo
-    from transformers import PretrainedConfig
+    from transformers import PreTrainedConfig
 
     from .config import PipelineConfig
     from .interfaces import ArchConfig
@@ -95,19 +95,6 @@ class TokenizerModelConfig(Protocol):
     @property
     def huggingface_model_revision(self) -> str:
         """The revision the checkpoint was requested at."""
-
-
-class ServeEngine(str, Enum):
-    """Which engine ``max serve`` uses for an architecture by default."""
-
-    PYTHON = "python"
-    """The Python engine on the legacy server. Never picked for Mach."""
-
-    MACH = "mach"
-    """Mach on cascade when the config fits it, the Python engine otherwise."""
-
-    MACH_ONLY = "mach_only"
-    """Mach on cascade, or a startup error that names what doesn't fit."""
 
 
 _TOKENIZER_FILE_NAMES = ("tokenizer.json", "tokenizer_config.json")
@@ -318,7 +305,7 @@ class SupportedArchitecture:
     )
     """A dictionary of weight format adapters for converting checkpoints from different formats to the default format."""
 
-    weight_rules: Callable[[PretrainedConfig], Sequence[WeightRule]] | None = (
+    weight_rules: Callable[[PreTrainedConfig], Sequence[WeightRule]] | None = (
         None
     )
     """Returns the rules that map a checkpoint in :attr:`default_weights_format`
@@ -404,6 +391,11 @@ class SupportedArchitecture:
     architecture whose request-private window caches
     (:attr:`~max.nn.kv_cache.KVCacheParams.request_private`) only the
     artifact's engine rebuilds on a prefix hit."""
+
+    prefill_chunks_start_on_pages: bool = False
+    """Whether every prefill chunk must start on a KV page. A pipeline
+    artifact export then rounds the prefill tokens a step takes down to a
+    whole number of pages."""
 
     multi_gpu_supported: bool = False
     """Whether the architecture supports multi-GPU execution."""
@@ -519,14 +511,13 @@ class SupportedArchitecture:
     unconstrained.
     """
 
-    engine: ServeEngine = ServeEngine.PYTHON
-    """Which engine ``max serve`` uses for this architecture by default.
+    mach_only: bool = False
+    """Whether only Mach serves this architecture: the Python engine can't.
 
-    ``PYTHON`` keeps it on the Python engine. ``MACH`` serves it on Mach
-    through cascade when the config fits the Mach worker, and on the Python
-    engine otherwise. ``MACH_ONLY`` serves it only on Mach: ``max export``
-    builds its pipeline artifact for Mach, ``max serve --no-cascade`` refuses
-    it, and a config Mach can't serve fails at startup. See
+    ``max serve`` serves every text-generation architecture on Mach unless
+    the config hits a gap the Mach worker can't serve, which falls back to
+    the Python engine. A Mach-only architecture has no fallback: a gap fails
+    startup, and ``max serve --legacy`` refuses it. See
     :func:`max.pipelines.lib.serve_engine.select_engine`.
     """
 
@@ -691,33 +682,25 @@ class SupportedArchitecture:
     """Whether this architecture's speculative graph is per-row correct on
     mixed prefill+decode verify batches.
 
-    When ``False``, ``--enable-spec-decode-mixed-batches`` falls back to
-    plain in-flight batching for this architecture.
-    """
-
-    per_row_sampling_acceptance: bool = False
-    """Whether the speculative graph accepts each row's sampled draws.
-
-    Acceptance keys every row's draws off that row's own seed and applies
-    its top-k/top-p at each verify position. The engine serves sampled rows
-    on a spec graph only when the sidecar claims this, so an architecture
-    missing here fails every sampled request (fail-closed).
+    When ``False``, the Python engine refuses speculative decoding with
+    ``--enable-in-flight-batching`` on this architecture.
     """
 
     cascade_pipeline_factory: Callable[[PipelineConfig], object] | None = None
-    """Optional cascade pipeline factory for this architecture.
+    """Optional cascade pipeline factory for a task other than text generation.
 
     A ``CascadePipeline`` subclass (from ``max.experimental.cascade``) that
-    accepts a :class:`PipelineConfig` in its constructor. The experimental
-    cascade server resolves the architecture and constructs
-    ``cascade_pipeline_factory(config)``, so cascade pipeline selection is
-    driven entirely by the architecture rather than by :class:`PipelineTask`.
+    accepts a :class:`PipelineConfig` in its constructor. The cascade server
+    constructs ``cascade_pipeline_factory(config)`` for the architecture, such
+    as an image-generation pipeline. Text generation needs none: cascade
+    serves it through its common text-generation pipeline.
 
     The return is annotated ``object`` rather than ``CascadePipeline`` because
     the cascade layer sits *above* :mod:`max.pipelines`; importing the base
     class here to tighten the annotation would invert that dependency (the
     cascade server narrows the constructed value back to ``CascadePipeline``).
-    ``None`` means the architecture has no cascade pipeline yet.
+    ``None`` serves the architecture through the standard server's request
+    handling, or the common text-generation pipeline on Mach.
     """
 
     pipeline_cls: type | None = None
@@ -741,16 +724,6 @@ class SupportedArchitecture:
             raise ValueError(
                 "DRAFT modules and draft registration must be declared together"
             )
-        if (
-            self.draft is not None
-            and self.draft.export_requires_checkpoint_width
-            and self.checkpoint_draft_width is None
-        ):
-            raise ValueError(
-                f"{self.name} sets export_requires_checkpoint_width "
-                "without checkpoint_draft_width; set checkpoint_draft_width"
-                " or drop the flag"
-            )
         if draft_cls is not None and not issubclass(
             draft_cls, (Module, GraphApiModule)
         ):
@@ -771,7 +744,7 @@ class SupportedArchitecture:
             )
 
     def checkpoint_adapters(
-        self, huggingface_config: PretrainedConfig, *, artifact_export: bool
+        self, huggingface_config: PreTrainedConfig, *, artifact_export: bool
     ) -> dict[WeightsFormat, WeightsAdapter]:
         """Returns the adapters a pipeline loads the checkpoint through.
 
@@ -798,6 +771,21 @@ class SupportedArchitecture:
         # Checkpoints in other formats, such as GGUF, keep their adapters.
         return {**self.weight_adapters, self.default_weights_format: transform}
 
+    def artifact_adapter(
+        self, huggingface_config: PreTrainedConfig
+    ) -> WeightsAdapter | None:
+        """Returns the adapter a pipeline artifact loads its checkpoint through.
+
+        An engine that boots the artifact loads safetensors checkpoints only.
+
+        Args:
+            huggingface_config: The checkpoint's config, which
+                :attr:`weight_rules` reads.
+        """
+        return self.checkpoint_adapters(
+            huggingface_config, artifact_export=True
+        ).get(WeightsFormat.safetensors)
+
     def draft_architecture(self, method: str, checkpoint_name: str) -> str:
         """Returns the registered draft architecture of a draft checkpoint.
 
@@ -816,6 +804,25 @@ class SupportedArchitecture:
             return self.tokenizer
         # Otherwise fall back to PipelineTokenizer.
         return TextTokenizer
+
+
+def checkpoint_format_spec(
+    arch: SupportedArchitecture | None, repo: HuggingFaceRepo
+) -> Path | None:
+    """Returns the FormatSpec document the architecture names for a checkpoint.
+
+    Args:
+        arch: The pipeline's architecture.
+        repo: The checkpoint.
+
+    Returns:
+        The document's path, or ``None`` when the architecture names none.
+    """
+    if arch is None or arch.format_spec is None:
+        return None
+    if callable(arch.format_spec):
+        return arch.format_spec(repo)
+    return arch.format_spec
 
 
 def _other_variant(name: str) -> str:
@@ -1113,16 +1120,21 @@ class ArchLookup:
             community_extra=extra,
         )
 
-    def find_architecture_task(self, name: str | None) -> PipelineTask | None:
+    def find_architecture_task(
+        self, name: str | None, *, prefer_module_v3: bool = False
+    ) -> PipelineTask | None:
         """Returns the task an architecture name registers, and ``None`` if none.
 
         Used when a caller did not state a task, such as ``--task`` left unset,
         so architecture lookups constrain by the task the checkpoint actually
         serves instead of guessing text generation. Reads ``name`` first and
-        then its other ``_ModuleV3`` variant.
+        then its other ``_ModuleV3`` variant. With ``prefer_module_v3``, reads
+        the ``_ModuleV3`` variant first.
 
         Args:
             name: The architecture name to look up.
+            prefer_module_v3: Read the ``_ModuleV3`` variant of ``name``
+                before ``name``.
 
         Returns:
             The task registered under ``name``, text generation when several
@@ -1135,7 +1147,13 @@ class ArchLookup:
         """
         if name is None:
             return None
-        tasks = self.tasks_for(name, other_variant=True)
+        tasks: list[PipelineTask] = []
+        if prefer_module_v3:
+            tasks = self._tasks_registered_as(
+                name if name.endswith("_ModuleV3") else name + "_ModuleV3"
+            )
+        if not tasks:
+            tasks = self.tasks_for(name, other_variant=True)
         self.check_community_text_task(name, tasks)
         if len(tasks) == 1:
             return tasks[0]
@@ -1330,16 +1348,21 @@ def find_architecture(
     return ARCH_LOOKUP.find(name, prefer_module_v3=prefer_module_v3, task=task)
 
 
-def find_architecture_task(name: str | None) -> PipelineTask | None:
+def find_architecture_task(
+    name: str | None, *, prefer_module_v3: bool = False
+) -> PipelineTask | None:
     """Returns the task an architecture name registers, and ``None`` if none.
 
     Used when a caller did not state a task, such as ``--task`` left unset, so
     architecture lookups constrain by the task the checkpoint actually serves
     instead of guessing text generation. Reads ``name`` first and then its
-    other ``_ModuleV3`` variant.
+    other ``_ModuleV3`` variant. With ``prefer_module_v3``, reads the
+    ``_ModuleV3`` variant first.
 
     Args:
         name: The architecture name to look up.
+        prefer_module_v3: Read the ``_ModuleV3`` variant of ``name`` before
+            ``name``.
 
     Returns:
         The task registered under ``name``, text generation when several
@@ -1350,7 +1373,9 @@ def find_architecture_task(name: str | None) -> PipelineTask | None:
             needs an extra that is not installed, and only another task's
             declaration is registered.
     """
-    return ARCH_LOOKUP.find_architecture_task(name)
+    return ARCH_LOOKUP.find_architecture_task(
+        name, prefer_module_v3=prefer_module_v3
+    )
 
 
 def import_custom_architectures(custom_architectures: list[str]) -> None:

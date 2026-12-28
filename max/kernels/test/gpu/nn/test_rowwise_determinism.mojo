@@ -61,7 +61,7 @@ from std.utils.index import Index
 comptime _NUM_RUNS = 8
 
 
-def _fill_pseudorandom[dtype: DType](buf: HostBuffer[dtype], n: Int):
+def _fill_pseudorandom[dtype: DType](mut buf: HostBuffer[dtype], n: Int):
     """Fills with a deterministic LCG stream in [-1, 1)."""
     var state = UInt64(0x9E3779B97F4A7C15)
     for i in range(n):
@@ -75,7 +75,7 @@ def _fnv1a64[dtype: DType](buf: HostBuffer[dtype], n: Int) -> UInt64:
     var ptr = buf.unsafe_ptr().unsafe_bitcast[UInt8]()
     var h = UInt64(0xCBF29CE484222325)
     for i in range(n * size_of[dtype]()):
-        h = (h ^ UInt64(Int(ptr[i]))) * UInt64(0x100000001B3)
+        h = (h ^ UInt64(Int(ptr.unsafe_offset(i)[]))) * UInt64(0x100000001B3)
     return h
 
 

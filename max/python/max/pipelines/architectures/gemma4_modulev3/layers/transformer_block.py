@@ -15,21 +15,13 @@
 
 from __future__ import annotations
 
-from max import functional as F
 from max.nn import Module
+from max.nn._graph_group import CollectiveRegions
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMapping, Replicated
 
+from .device_allreduce import replicated
 from .rms_norm import Gemma4RMSNorm
-
-
-def _replicated(x: Tensor) -> Tensor:
-    # The row-parallel output projections leave a Partial sum under TP, and
-    # RMSNorm is not linear, so reduce before the post-norms.
-    return F.transfer_to(
-        x, DeviceMapping(x.mesh, (Replicated(),) * x.mesh.ndim)
-    )
 
 
 class Gemma4TransformerBlock(Module[..., Tensor]):
@@ -84,21 +76,32 @@ class Gemma4TransformerBlock(Module[..., Tensor]):
         x: Tensor,
         kv_collection: PagedCacheValues,
         input_row_offsets: Tensor,
+        collective_regions: CollectiveRegions[Tensor] | None = None,
     ) -> Tensor:
-        """Runs the block's attention, then its MLP and any routed experts."""
+        """Runs the block's attention, then its MLP and any routed experts.
+
+        With ``collective_regions``, an all-reduce whose shape allows it runs
+        as one op per device.
+        """
         residual = x
         attn_out = self.self_attn(
             self.input_layernorm(x),
             kv_collection,
             input_row_offsets=input_row_offsets,
         )
-        h = residual + self.post_attention_layernorm(_replicated(attn_out))
+        # The row-parallel output projections leave a Partial sum under TP,
+        # and RMSNorm is not linear, so reduce before the post-norms.
+        h = residual + self.post_attention_layernorm(
+            replicated(attn_out, collective_regions)
+        )
 
         residual = h
-        ff_out = _replicated(self.mlp(self.pre_feedforward_layernorm(h)))
+        ff_out = replicated(
+            self.mlp(self.pre_feedforward_layernorm(h)), collective_regions
+        )
         if self.moe_block is not None:
             dense = self.post_feedforward_layernorm_1(ff_out)
-            routed = _replicated(self.moe_block(h))
+            routed = replicated(self.moe_block(h), collective_regions)
             ff_out = dense + self.post_feedforward_layernorm_2(routed)
         h = residual + self.post_feedforward_layernorm(ff_out)
         return h * self.layer_scalar

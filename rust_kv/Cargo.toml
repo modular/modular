@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "kv-core",
     "kv-core-pyo3",
+    "max-driver",
     "max-profiler",
     "kv-tier-connector",
     "kv-tier-connector-pyo3",

@@ -30,7 +30,7 @@ from max.graph import DeviceRef
 from max.graph.quantization import QuantizationConfig, QuantizationEncoding
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.quant_config import QuantConfig
 from max.nn.rope_scaling import (
     Llama3RopeScalingParams,
@@ -64,7 +64,7 @@ from max.pipelines.modeling.config_enums import (
     supported_encoding_quantization,
 )
 from max.pipelines.weights import gptq_quant_config
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 
@@ -103,7 +103,7 @@ class _Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     model_quantization_encoding: QuantizationEncoding | None
     quantization_config: QuantizationConfig | None
     kv_params: KVCacheParams
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
+    logit_row_kind: LogitRows = LogitRows.LAST
     norm_method: Literal["rms_norm", "layer_norm"] = "rms_norm"
     norm_dtype: DType | None = None
     attention_bias: bool = False
@@ -119,8 +119,7 @@ class _Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     quant_config: QuantConfig | None = None
     longrope_scaling_params: LongRoPEScalingParams | None = None
     logits_scaling: float = 1.0
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
-    target_layer_ids: list[int] | None = None
+    taps: tuple[TapSpec, ...] = ()
     use_subgraphs: bool = True
     data_parallel_degree: int = 1
     sliding_window: int | None = None
@@ -128,7 +127,7 @@ class _Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
     @staticmethod
     def calculate_attention_multiplier(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
     ) -> float:
         """The attention multiplier is a scalar that scales the attention scores.
 
@@ -153,7 +152,7 @@ class _Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -186,7 +185,7 @@ class _Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """The checkpoint's hidden layer count."""
         return huggingface_config.num_hidden_layers
 
@@ -218,7 +217,7 @@ class _Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig | None = None,
         *,
         max_seq_len: int,
@@ -361,7 +360,7 @@ class _Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
     def _parse_quant_config(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
     ) -> QuantConfig | None:
         """Parses the checkpoint's quantization config during ``finalize``.
@@ -376,10 +375,9 @@ class _Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: dict[str, WeightData],
-        return_logits: ReturnLogits,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        outputs: ModelOutputConfig,
         norm_method: Literal["rms_norm", "layer_norm"] = "rms_norm",
         attention_bias: bool = False,
     ) -> None:
@@ -450,8 +448,8 @@ class _Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         )
 
         self.attention_bias = attention_bias
-        self.return_logits = return_logits
-        self.return_hidden_states = return_hidden_states
+        self.logit_row_kind = outputs.logit_row_kind
+        self.taps = tuple(outputs.taps)
 
 
 @dataclass(kw_only=True)
@@ -496,7 +494,9 @@ class Qwen3Config(_Llama3Config, DeploymentConfig):
     """The decoder shards its experts tensor-parallel and takes no exchange."""
 
     @staticmethod
-    def calculate_attention_multiplier(huggingface_config: AutoConfig) -> float:
+    def calculate_attention_multiplier(
+        huggingface_config: PreTrainedConfig,
+    ) -> float:
         """The attention multiplier for Qwen3 models.
 
         Uses the explicit head_dim from the config instead of calculating it.
@@ -550,7 +550,7 @@ class Qwen3Config(_Llama3Config, DeploymentConfig):
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig | None = None,
         *,
         max_seq_len: int,
@@ -661,25 +661,20 @@ class Qwen3Config(_Llama3Config, DeploymentConfig):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
-        return_logits: ReturnLogits | ModelOutputConfig,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        outputs: ModelOutputConfig,
         norm_method: Literal["rms_norm", "layer_norm"] = "rms_norm",
         attention_bias: bool = False,
     ) -> None:
         """Completes the config in place with checkpoint-dependent fields."""
-        if isinstance(return_logits, ModelOutputConfig):
-            return_hidden_states = return_logits.return_hidden_states
-            return_logits = return_logits.return_logits
         self.huggingface_model_type = getattr(
             huggingface_config, "model_type", "qwen3"
         )
         super().finalize(
             huggingface_config=huggingface_config,
             state_dict=dict(state_dict),
-            return_logits=return_logits,
-            return_hidden_states=return_hidden_states,
+            outputs=outputs,
             norm_method=norm_method,
             attention_bias=attention_bias,
         )

@@ -514,7 +514,7 @@ def run_one_case(
         origin_of(main_blocks_device),
         ImmOrigin(origin_of(cache_lengths_device)),
         ImmOrigin(origin_of(lookup_table_device)),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ]
     comptime MainCollectionLayout = MainCollection.blocks_tt_layout
     var main_blocks_shape = Coord[*MainCollectionLayout.shape_types]()
@@ -545,7 +545,7 @@ def run_one_case(
         origin_of(index_blocks_device),
         ImmOrigin(origin_of(cache_lengths_device)),
         ImmOrigin(origin_of(lookup_table_device)),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ]
     comptime IndexCollectionLayout = IndexCollection.blocks_tt_layout
     var index_blocks_shape = Coord[*IndexCollectionLayout.shape_types]()

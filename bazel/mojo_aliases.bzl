@@ -42,6 +42,7 @@ _BUILTIN_KERNEL_MODULES = [
     "monoids",
     "mtp",
     "nan_check",
+    "post_norm_gated_residual_rms_norm",
     "qk_rms_norm_rope_store",
     "quantization_ops",
     "reductions",

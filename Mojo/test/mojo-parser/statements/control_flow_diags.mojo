@@ -133,6 +133,12 @@ struct ListValueStringRef(Movable where False):
     def __iter__(self) -> ListValueStringRef: return ListValueStringRef()
     def __next__(mut self) raises StopIteration -> ref [self] String: pass
 
+# MOCO-5445
+def nested_for_var_patterns(pairs: List[Tuple[Int, Int]]):
+    # expected-warning @+1 {{nested 'var' or 'ref' patterns are redundant, remove the outer pattern}}
+    for var first, var second in pairs:
+        first = 1
+        second = 2
 
 def loop_variable_scoped() raises:
   for i in ListValueInt():
@@ -206,6 +212,23 @@ def testBadCM():
   # expected-error @+1 {{context manager of type 'BadCM' defines a consuming __enter__ method as well as an __exit__ method; either remove 'var' from its '__enter__' method or remove the '__exit__' method}}
   with BadCM():
     pass
+
+
+struct BadRegCM(RegisterPassable):  # expected-note {{'BadRegCM' declared here}}
+    def __init__(out self):
+        pass
+
+    def __enter__(var self) -> Int:
+        return 42
+
+    def __exit__(self):
+        pass
+
+
+def testBadRegCM():
+    # expected-error @below {{context manager of type 'BadRegCM' defines a consuming __enter__ method as well as an __exit__ method}}
+    with BadRegCM():
+        pass
 
 
 struct MyBool(TrivialRegisterPassable):

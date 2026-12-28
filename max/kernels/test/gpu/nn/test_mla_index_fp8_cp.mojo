@@ -186,7 +186,7 @@ def _score_reference_amd[
     iro_layout: TensorLayout,
     //,
 ](
-    ref_scores: HostBuffer[DType.bfloat16],
+    mut ref_scores: HostBuffer[DType.bfloat16],
     q: ImmTileTensor[DType.float8_e4m3fn, q_layout, _],
     q_s: ImmTileTensor[DType.float32, qs_layout, _],
     input_row_offsets: ImmTileTensor[DType.uint32, iro_layout, _],

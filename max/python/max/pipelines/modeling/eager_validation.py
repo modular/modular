@@ -26,7 +26,7 @@ The eager usage validator protects against unsafe eager usages.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Iterator
+from collections.abc import Generator
 from typing import Any, Literal
 
 from max.tensor.validation import EagerUsageValidator, active_validator
@@ -61,7 +61,7 @@ class _EagerValidatorEscapeHatches:
     """The escape hatches for :class:`EagerUsageValidator`."""
 
     @contextlib.contextmanager
-    def allow_eager(self, *, reason: str) -> Iterator[None]:
+    def allow_eager(self, *, reason: str) -> Generator[None]:
         """Opts in to eager execution for the duration of the block."""
         if validator := active_validator():
             with validator.allow_eager(reason=reason):
@@ -70,7 +70,7 @@ class _EagerValidatorEscapeHatches:
             yield
 
     @contextlib.contextmanager
-    def graph_break(self, *, reason: str) -> Iterator[None]:
+    def graph_break(self, *, reason: str) -> Generator[None]:
         """Marks the block as an expected boundary between compiled graphs."""
         if validator := active_validator():
             with validator.graph_break(reason=reason):
@@ -79,7 +79,7 @@ class _EagerValidatorEscapeHatches:
             yield
 
     @contextlib.contextmanager
-    def allow_device_transfer(self, *, reason: str) -> Iterator[None]:
+    def allow_device_transfer(self, *, reason: str) -> Generator[None]:
         """Opts in to device-to-host transfers for the duration of the block."""
         if validator := active_validator():
             with validator.allow_device_transfer(reason=reason):

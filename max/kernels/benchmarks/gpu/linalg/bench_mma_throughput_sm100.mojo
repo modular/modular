@@ -271,7 +271,9 @@ def mma_throughput_kernel[
 
     var a_smem = rebind[
         MutPointer[
-            Scalar[a_type], address_space=.shared, UntrackedOrigin[mut=True]
+            Scalar[a_type],
+            address_space=.shared,
+            UnsafeUntrackedOrigin[mut=True],
         ]
     ](
         external_memory[
@@ -310,8 +312,8 @@ def mma_throughput_kernel[
     var mma_mbar = tma_mbar.unsafe_offset(1)
 
     if thread_idx.x == 0:
-        tma_mbar[0].init()
-        mma_mbar[0].init()
+        tma_mbar[].init()
+        mma_mbar[].init()
 
     var elect_one_warp = get_warp_id() == 0
     var elect_one_thread = thread_idx.x == 0
@@ -322,7 +324,7 @@ def mma_throughput_kernel[
     # Ensure all threads see initialized mbarrier and tensor memory allocation.
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     # MMA descriptors. Both tiles are k-major; transpose_b=True is the standard
     # B-as-N-major-transposed case for canonical matmul. The K-major layout is
@@ -358,10 +360,10 @@ def mma_throughput_kernel[
     # with BN linearly, but the TMA is a tiny fraction of total time at
     # K_LOGICAL = 131072).
     if elect_one_thread:
-        tma_mbar[0].expect_bytes(Int32(expected_bytes))
-        a_tma_op.async_copy(a_smem_tile, tma_mbar[0], (0, 0))
-        b_tma_op.async_copy(b_smem_tile, tma_mbar[0], (0, 0))
-    tma_mbar[0].wait(0)
+        tma_mbar[].expect_bytes(Int32(expected_bytes))
+        a_tma_op.async_copy(a_smem_tile, tma_mbar[], (0, 0))
+        b_tma_op.async_copy(b_smem_tile, tma_mbar[], (0, 0))
+    tma_mbar[].wait(0)
 
     # ---- Tight MMA loop. All MMAs reuse the same A/B descriptors; only the
     # destination TMEM region rotates across the
@@ -439,7 +441,7 @@ def mma_throughput_kernel[
     if elect_one_thread:
         mma_arrive(mma_mbar)
 
-    mma_mbar[0].wait(0)
+    mma_mbar[].wait(0)
 
     # ---- Sink epilogue: read 4 FP32 elements per thread (independent of BN)
     # via tcgen05_ld so the compiler cannot DCE the MMA stream. We only read

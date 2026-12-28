@@ -103,10 +103,10 @@ def test_fused_qk_rope[
         dtype,
         kv_params,
         page_size,
-        MutUntrackedOrigin,
-        ImmUntrackedOrigin,
-        ImmUntrackedOrigin,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ].blocks_tt_layout
     var blocks_shape = Coord[*BlocksLayout.shape_types]()
     blocks_shape[0] = Int64(num_paged_blocks)
@@ -169,7 +169,7 @@ def test_fused_qk_rope[
         dtype,
         kv_params,
         page_size,
-        scales_origin=MutUntrackedOrigin,
+        scales_origin=MutUnsafeUntrackedOrigin,
     ](
         blocks=kv_cache_block,
         cache_lengths=cache_lengths.as_imm(),

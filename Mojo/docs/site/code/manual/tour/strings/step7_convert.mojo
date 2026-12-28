@@ -18,7 +18,7 @@ def half(field: StringSpan) raises -> Float64:
 
 def main() raises:
     var line = "  3.5, 8\n"
-    var fields = line.strip().split(",")
+    var fields = List(line.strip().split(","))
     var x = Float64(fields[0])
     var y = half(fields[1])
     print(x)

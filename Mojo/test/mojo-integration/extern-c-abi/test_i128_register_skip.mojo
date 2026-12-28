@@ -14,9 +14,9 @@
 # RUN: FileCheck %s --check-prefixes=COMMON,LINUX --input-file=%t.ll
 # RUN: mojo build --emit llvm --target-triple arm64-apple-macosx --target-cpu apple-m1 %s -o %t.ll
 # RUN: FileCheck %s --check-prefixes=COMMON,DARWIN --input-file=%t.ll
-# RUN: mojo build -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t
+# RUN: mojo build -Xlinker %S/libc_abi_reference.lo %s -o %t
 # RUN: %t | FileCheck %s --check-prefix=RUNTIME --match-full-lines
-# RUN: mojo build -O3 -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t
+# RUN: mojo build -O3 -Xlinker %S/libc_abi_reference.lo %s -o %t
 # RUN: %t | FileCheck %s --check-prefix=RUNTIME --match-full-lines
 
 from std.ffi import external_call

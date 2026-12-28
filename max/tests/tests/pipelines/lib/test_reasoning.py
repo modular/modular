@@ -18,7 +18,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from max.pipelines.architectures.kimik2_5.reasoning import (
+from max.pipelines.architectures.kimik2_5_modulev3.reasoning import (
     KimiK2_5ReasoningParser,
 )
 from max.pipelines.architectures.minimax_m2.reasoning import (

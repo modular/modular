@@ -34,7 +34,10 @@ def _find_batch_for_row_ref(
     """Matches production ``_find_batch_for_row`` (test golden only)."""
     var ru = UInt32(r)
     for b in range(num_batches):
-        if ru >= row_offsets[b] and ru < row_offsets[b + 1]:
+        if (
+            ru >= row_offsets.unsafe_offset(b)[]
+            and ru < row_offsets.unsafe_offset(b + 1)[]
+        ):
             return UInt32(b)
     return UInt32(0)
 
@@ -60,7 +63,7 @@ def _remap_one_ref(
     if page_idx >= lut_cols:
         return Int32(-1)
     var tok_in_page = t % page_size
-    var block_id = lut[bi * lut_cols + page_idx]
+    var block_id = lut.unsafe_offset(bi * lut_cols + page_idx)[]
     if block_id >= invalid_block_id:
         return Int32(-1)
     return Int32(Int(block_id) * page_size + tok_in_page)
@@ -88,8 +91,8 @@ def _reference_row_offsets_remap(
         var c = i - r * indices_stride
         var loff = r * logical_stride0 + c * logical_stride1
         var batch_u32 = _find_batch_for_row_ref(r, row_offsets, num_batches)
-        physical_out[i] = _remap_one_ref(
-            logical[loff],
+        physical_out.unsafe_offset(i)[] = _remap_one_ref(
+            logical.unsafe_offset(loff)[],
             batch_u32,
             lut,
             lut_cols,

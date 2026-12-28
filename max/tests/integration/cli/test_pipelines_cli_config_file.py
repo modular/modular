@@ -10,17 +10,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Tests that ``max export`` and ``max quantize`` read ``--config-file``."""
+"""Tests that the pipeline CLI commands read ``--config-file``."""
 
 import os
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from click.testing import CliRunner
 from max import driver
 from max._artifact import export as export_module
 from max._entrypoints import pipelines
+from max._entrypoints.cli import generate as generate_module
 from max._entrypoints.cli import quantize as quantize_module
 from max.pipelines.lib import PipelineArgs
 
@@ -186,3 +188,54 @@ def test_quantize_reads_config_file(
     [pipeline_args] = calls
     assert pipeline_args.quantization_format == expected_format
     assert pipeline_args.targets == ["mlp"]
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "expected_temperature", "expected_top_k"),
+    [
+        ([], 0.3, 7),
+        (["--temperature", "0.9", "--top-k", "3"], 0.9, 3),
+    ],
+)
+def test_generate_reads_runtime_sampling_from_config_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    extra_args: list[str],
+    expected_temperature: float,
+    expected_top_k: int,
+) -> None:
+    calls: list[tuple[PipelineArgs, Any]] = []
+
+    def record(
+        pipeline_args: PipelineArgs,
+        *,
+        sampling_params: Any,
+        **kwargs: object,
+    ) -> None:
+        calls.append((pipeline_args, sampling_params))
+
+    monkeypatch.setattr(generate_module, "generate_text_for_pipeline", record)
+    result = CliRunner().invoke(
+        pipelines.main,
+        [
+            "generate",
+            *_model_args(),
+            "--devices=cpu",
+            "--prompt",
+            "hello",
+            "--max-new-tokens",
+            "4",
+            "--config-file",
+            _config_file(
+                tmp_path, "runtime:\n  temperature: 0.3\n  top_k: 7\n"
+            ),
+            *extra_args,
+        ],
+        catch_exceptions=False,
+    )
+    assert result.exit_code == 0, result.output
+    [(pipeline_args, sampling_params)] = calls
+    assert pipeline_args.runtime.temperature == 0.3
+    assert pipeline_args.runtime.top_k == 7
+    assert sampling_params.temperature == expected_temperature
+    assert sampling_params.top_k == expected_top_k

@@ -21,7 +21,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfig,
 )
 from max.pipelines.modeling.config_enums import SupportedEncoding
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 
@@ -40,7 +40,7 @@ class Qwen3EmbeddingConfig(ArchConfig):
     quantization_encoding: SupportedEncoding | None = None
 
     @property
-    def huggingface_config(self) -> AutoConfig:
+    def huggingface_config(self) -> PreTrainedConfig:
         """The checkpoint's config."""
         config = self.pipeline_config.model.huggingface_config
         assert config is not None
@@ -66,7 +66,7 @@ class Qwen3EmbeddingConfig(ArchConfig):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The configured ``max_length``, bounded by the checkpoint's."""

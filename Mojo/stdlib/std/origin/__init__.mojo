@@ -28,6 +28,31 @@ For the full picture, see the
 [lifetimes guide](https://mojolang.org/docs/manual/values/lifetimes/).
 """
 
+
+enum NestedOriginAccess(TrivialRegisterPassable):
+    """Describes how a function may access origins embedded in its arguments."""
+
+    # Case indices match the access modes in function origin metadata.
+    case unrestricted
+    """Allows reads and writes through embedded origins, subject to mutability."""
+
+    case read_only
+    """Allows reads but not writes through embedded origins."""
+
+    case read_none
+    """Disallows reads and writes through embedded origins."""
+
+    @always_inline("builtin")
+    def _mlir_access_mode(self) -> __mlir_type.i32:
+        # Project the tag directly so this also works for symbolic modes.
+        return __mlir_op.`pop.cast_to_builtin`[_type=__mlir_type.i32](
+            __mlir_op.`pop.cast`[
+                _type=Int32._mlir_type,
+                fastmathFlags=__mlir_attr.`#pop.fmf<fast>`,
+            ](self.__enum_storage._mlir_value)
+        )
+
+
 comptime ImmOrigin = Origin[mut=False]
 """Immutable origin reference type."""
 
@@ -48,10 +73,6 @@ Parameters:
 comptime ImmAnyOrigin = AnyOrigin[mut=False]
 """The immutable origin that might access any memory value."""
 
-
-@doc_hidden
-@deprecated(use=ImmAnyOrigin)
-comptime ImmutAnyOrigin = ImmAnyOrigin
 
 comptime MutAnyOrigin = AnyOrigin[mut=True]
 """The mutable origin that might access any memory value."""
@@ -143,18 +164,32 @@ comptime MutUnsafeUntrackedOrigin = UnsafeUntrackedOrigin[mut=True]
 See `UnsafeUntrackedOrigin` for why this origin is unsafe.
 """
 
+
+@deprecated(use=UnsafeUntrackedOrigin)
 comptime UntrackedOrigin[*, mut: Bool] = UnsafeUntrackedOrigin[mut=mut]
-"""The previous name of `UnsafeUntrackedOrigin`. Prefer the new name.
+"""Deprecated: The former name of `UnsafeUntrackedOrigin`.
+
+Use `UnsafeUntrackedOrigin` instead.
 
 Parameters:
     mut: Whether the origin is mutable.
 """
 
-comptime ImmUntrackedOrigin = ImmUnsafeUntrackedOrigin
-"""The previous name of `ImmUnsafeUntrackedOrigin`. Prefer the new name."""
 
+@deprecated(use=ImmUnsafeUntrackedOrigin)
+comptime ImmUntrackedOrigin = ImmUnsafeUntrackedOrigin
+"""Deprecated: The former name of `ImmUnsafeUntrackedOrigin`.
+
+Use `ImmUnsafeUntrackedOrigin` instead.
+"""
+
+
+@deprecated(use=MutUnsafeUntrackedOrigin)
 comptime MutUntrackedOrigin = MutUnsafeUntrackedOrigin
-"""The previous name of `MutUnsafeUntrackedOrigin`. Prefer the new name."""
+"""Deprecated: The former name of `MutUnsafeUntrackedOrigin`.
+
+Use `MutUnsafeUntrackedOrigin` instead.
+"""
 
 # Static constants are a named subset of the global origin.
 comptime ImmStaticOrigin = Origin[
@@ -191,7 +226,7 @@ struct Origin[mut: Bool, _mlir_origin: _LitOriginTypeOfMut[mut], //](
 
     @always_inline("builtin")
     def __init__(out self):
-        """Construct an Origin."""
+        """Constructs an Origin."""
         pass
 
     @always_inline("builtin")
@@ -217,7 +252,7 @@ struct Origin[mut: Bool, _mlir_origin: _LitOriginTypeOfMut[mut], //](
             `>`,
         ]
     ]:
-        """Cast this origin to a different mutability, potentially introducing
+        """Casts this origin to a different mutability, potentially introducing
         more mutability, which is an unsafe operation.
 
         Parameters:

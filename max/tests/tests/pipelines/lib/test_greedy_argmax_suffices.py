@@ -10,14 +10,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""A model may skip the sampler only when argmax is what the sampler picks."""
+"""A model may skip the sampler only when it samples as the sampler would:
+by argmax, or from each row's largest logits."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
 from max.pipelines.context import SamplingParams, TextContext, TokenBuffer
-from max.pipelines.sampling import SamplingConfig, greedy_argmax_suffices
+from max.pipelines.sampling import (
+    SamplingConfig,
+    greedy_argmax_suffices,
+    top_k_sampling_suffices,
+)
 
 
 def _context(
@@ -91,3 +96,42 @@ def test_min_tokens_need_sampler_only_when_enabled() -> None:
     ctx = _context(SamplingParams(top_k=1, min_new_tokens=4))
     assert _suffices(ctx)
     assert not _suffices(ctx, config=SamplingConfig(enable_min_tokens=True))
+
+
+def _top_k_suffices(*contexts: TextContext, max_top_k: int = 64) -> bool:
+    return top_k_sampling_suffices(
+        list(contexts),
+        SamplingConfig(),
+        constrained_decoding=False,
+        max_top_k=max_top_k,
+    )
+
+
+def test_top_k_batch_within_bound_suffices() -> None:
+    assert _top_k_suffices(
+        _context(),
+        _context(SamplingParams(top_k=64, top_p=0.95, temperature=1.0)),
+        _context(SamplingParams(top_k=20, min_p=0.05)),
+    )
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        _context(SamplingParams()),
+        _context(SamplingParams(top_k=65)),
+        _context(log_probabilities=3),
+    ],
+    ids=["full-distribution", "top-k-past-bound", "log-probabilities"],
+)
+def test_top_k_context_past_bound_needs_sampler(context: TextContext) -> None:
+    assert not _top_k_suffices(_context(), context)
+
+
+def test_top_k_constrained_decoding_needs_sampler() -> None:
+    assert not top_k_sampling_suffices(
+        [_context()],
+        SamplingConfig(),
+        constrained_decoding=True,
+        max_top_k=64,
+    )

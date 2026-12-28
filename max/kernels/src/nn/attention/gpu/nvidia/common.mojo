@@ -68,6 +68,7 @@ from nn.attention.gpu.nvidia.mha_tile_scheduler import (
 # existing consumers (including the `sm90/attention` re-export layer) keep
 # resolving them through this module.
 from nn.attention.mha_utils import (
+    ImmutTileTensor1D,
     MHAPartitionScheme,
     NonNullPointer,
     NullPointer,
@@ -75,6 +76,7 @@ from nn.attention.mha_utils import (
     OptionallyStaticInt,
     _is_decoding,
     get_start_and_end_for_partitions,
+    immut_tile_tensor_1d,
 )
 
 from std.utils.static_tuple import StaticTuple
@@ -130,58 +132,6 @@ comptime _SharedMemTT[
     address_space=.shared,
 ]
 
-# TileTensor type alias for 1D row-major tensors with dynamic size, used for
-# kv_input_row_offsets and sink_weights dispatch params.
-comptime _1d_row_major_tt_layout = InternalLayout[
-    shape_types=Coord[Int64].Ts,
-    stride_types=Coord[ComptimeInt[1]].Ts,
-]
-comptime ImmutTileTensor1D[
-    dtype: DType, *, Engine: TensorEngine = DefaultEngine[element_width=1]
-] = TileTensor[dtype, _1d_row_major_tt_layout, ImmAnyOrigin, Engine=Engine]
-
-
-def immut_tile_tensor_1d[
-    mut: Bool, dtype: DType, origin: Origin[mut=mut], //
-](ptr: Pointer[Scalar[dtype], origin], size: Int) -> ImmutTileTensor1D[dtype]:
-    """Views `size` contiguous elements at `ptr` as an `ImmutTileTensor1D`.
-
-    Parameters:
-        mut: Mutability of `ptr`'s origin (inferred).
-        dtype: Element type of the viewed memory (inferred).
-        origin: Origin of `ptr` (inferred).
-
-    Args:
-        ptr: Pointer to the first element.
-        size: Number of elements.
-
-    Returns:
-        An immutable, untracked-origin 1-D view over the elements.
-    """
-    return ImmutTileTensor1D[dtype](
-        ptr.as_imm().unsafe_origin_cast[ImmAnyOrigin](),
-        _1d_row_major_tt_layout(Coord(Int64(size)), Coord(ComptimeInt[1]())),
-    )
-
-
-def immut_tile_tensor_1d[
-    dtype: DType, //
-](tensor: TileTensor[dtype, address_space=.generic, ...]) -> ImmutTileTensor1D[
-    dtype
-]:
-    """Views the contiguous elements of `tensor` as an `ImmutTileTensor1D`.
-
-    Parameters:
-        dtype: Element type of the tensor (inferred).
-
-    Args:
-        tensor: Tensor whose elements are viewed as one flat dimension.
-
-    Returns:
-        An immutable, untracked-origin 1-D view over the elements.
-    """
-    return immut_tile_tensor_1d(tensor.unsafe_ptr(), tensor.num_elements())
-
 
 struct Pack[
     MaskType: MHAMask,
@@ -191,7 +141,7 @@ struct Pack[
     KVRowOffsetsType: OptionalPointer,
     MaxSeqLenType: OptionallyStaticInt,
     PartitionType: MHAPartitionScheme,
-](Copyable, DevicePassable, TrivialRegisterPassable):
+](Copyable, DevicePassable, ImplicitlyCopyable, RegisterPassable):
     """Bundles MHA kernel parameters into a single device-passable struct.
 
     Parameters:
@@ -648,10 +598,10 @@ struct PositionSummary(TrivialRegisterPassable):
             else:
                 var kv_row_offsets = kv_input_row_offsets.value()
                 var kv_seq_start = warp.broadcast(
-                    UInt32(kv_row_offsets[Int(batch_idx)])
+                    UInt32(kv_row_offsets.unsafe_offset(Int(batch_idx))[])
                 )
                 var kv_seq_end = warp.broadcast(
-                    UInt32(kv_row_offsets[Int(batch_idx) + 1])
+                    UInt32(kv_row_offsets.unsafe_offset(Int(batch_idx) + 1)[])
                 )
                 var cur_kv_len = kv_seq_end - kv_seq_start
                 return cur_kv_len + start_pos

@@ -8,8 +8,14 @@ description: >
   examples.
 ---
 
-<!-- VERIFIED: Lexer.cpp lexInteger(), lexFloat(), lexString(), lexTString(),
-     processEscapeSequences(), ExprNode.h, TokenKinds.def -->
+{/* Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
+     Last updated: 2026-12-15 (DOCS-3191: 1.3 accuracy pass)
+     VERIFIED: Mojo/lib/MojoParser/Lexer.cpp (lexInteger, lexFloat,
+     lexString, lexTString, processEscapeSequences),
+     Mojo/include/Mojo/MojoParser/TokenKinds.def,
+     Mojo/stdlib/std/builtin/int_literal.mojo, float_literal.mojo, and
+     string_literal.mojo (materialization types), and compiler probes of
+     each claim; Mojo/docs/site/code/reference/literals/tests.mojo. */}
 
 A *literal* is a value written directly in source code: `42`, `"hello"`,
 `True`. Literals produce values without reading variables or calling
@@ -19,7 +25,7 @@ any rules the lexer enforces.
 :::note
 Materialization makes a compile-time value available at runtime.
 Integer, floating-point, and string literals are implicitly materialized
-to their respective runtime types (Int, Float and String).
+to their respective runtime types (`Int`, `Float64`, and `String`).
 :::
 
 ## Integer literals
@@ -167,11 +173,14 @@ Mojo recognizes these escape sequences in non-raw string literals:
 | `\"`     | Double quote                      | `\b`         | Backspace                         |
 | `\'`     | Single quote                      | `\f`         | Form feed                         |
 | `\n`     | Newline                           | `\v`         | Vertical tab                      |
-| `\r`     | Carriage return                   | `\xHH`       | Hex value (exactly 2 hex digits)  |
-| `\t`     | Tab                               | `\0`–`\377`  | Octal value (1–3 octal digits)    |
+| `\r`     | Carriage return                   | `\xHH`       | Code point (exactly 2 hex digits) |
+| `\t`     | Tab                               | `\0`–`\777`  | Code point (1–3 octal digits)     |
 | `\uHHHH` | Unicode code point (4 hex digits) | `\UHHHHHHHH` | Unicode code point (8 hex digits) |
 
 <!-- markdownlint-enable MD013 -->
+
+Numeric escapes produce code points, not bytes. `\xff` and `\377` are both
+U+00FF, which takes two bytes in UTF-8.
 
 Mojo source files are UTF-8. String literals may contain non-ASCII
 characters directly.
@@ -205,8 +214,8 @@ var result_template = t"1 + 1 = {1 + 1}"    # "1 + 1 = 2"
 ```
 
 Expressions inside `{}` are evaluated at runtime. Adjacent t-string literals
-are joined, just like regular string literals. To use them as strings
-except in print statements, cast them to `String`:
+are joined, but a t-string can't be joined to a regular string literal. To
+use them as strings except in print statements, cast them to `String`:
 
 ```mojo
 var name = "Alice"
@@ -232,8 +241,12 @@ Use `{{` and `}}` to include literal braces in a t-string:
 t"Use {{braces}} in t-strings"  # "Use {braces} in t-strings"
 ```
 
+An interpolation holds only an expression. Format specifiers and
+conversions, such as `{count:>4}` and `{count!r}`, are errors. Format the
+value before you interpolate it.
+
 T-strings can be nested. An interpolation expression can itself contain
-t-strings, up to 20 levels deep.
+t-strings.
 
 ```mojo
 var name = "world"
@@ -304,7 +317,7 @@ _, var y = get_pair()  # Ignore the first element
 ## Ellipsis literal
 
 `...` marks a trait method as required. Conforming types must provide their
-own implementation. It's only valid inside trait definitions:
+own implementation. Use it only in trait definitions:
 
 ```mojo
 trait Drawable:

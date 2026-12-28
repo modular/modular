@@ -25,10 +25,10 @@ def use_any[*Ts: AnyType](*args: *Ts): pass
 # ===----------------------------------------------------------------------=== #
 
 struct MyList[T: AnyType](Movable where False):
-    var data: Pointer[Self.T, UntrackedOrigin[mut=True]]
+    var data: Pointer[Self.T, UnsafeUntrackedOrigin[mut=True]]
 
     def __init__(out self):
-        self.data = Pointer[Self.T, UntrackedOrigin[mut=True]].unsafe_dangling()
+        self.data = Pointer[Self.T, UnsafeUntrackedOrigin[mut=True]].unsafe_dangling()
 
     def __deinit__(deinit self):
         pass # Explicit deinit so it isn't considered trivial and elided.
@@ -284,6 +284,18 @@ def test_store_through_invalidated_ref():
     # Storing through 'r' does not make it valid again.
     # expected-error @+1 {{use of invalidated interior reference 'list["element"]'}}
     r = 5
+
+def mutate_and_return_value(mut list: MyList[Int]) -> Int:
+    list.mutate()
+    return 5
+
+def test_store_through_ref_invalidated_by_rhs():
+    var list = MyList[Int]()
+
+    # The RHS invalidates the reference already returned by the subscript.
+    # expected-note @below {{origin was invalidated here}}
+    # expected-error @below {{use of invalidated interior reference 'list["element"]'}}
+    list[] = mutate_and_return_value(list)
 
 def test_store_pointer_through_invalidated_ref():
     var other = MyList[Int]()
@@ -629,7 +641,7 @@ trait SubtreeAccessor:
 
 @fieldwise_init
 struct Narrow(SubtreeAccessor, Movable):
-    var data: Pointer[Int, MutUntrackedOrigin]
+    var data: Pointer[Int, MutUnsafeUntrackedOrigin]
 
     def project(
         ref self,

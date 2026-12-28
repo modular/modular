@@ -1806,11 +1806,10 @@ static uint64_t getOptimizationFlags(const Value *V) {
   } else if (const auto *NNI = dyn_cast<PossiblyNonNegInst>(V)) {
     if (NNI->hasNonNeg())
       Flags |= 1 << bitc::PNNI_NON_NEG;
-  } else if (const auto *TI = dyn_cast<TruncInst>(V)) {
-    if (TI->hasNoSignedWrap())
-      Flags |= 1 << bitc::TIO_NO_SIGNED_WRAP;
-    if (TI->hasNoUnsignedWrap())
-      Flags |= 1 << bitc::TIO_NO_UNSIGNED_WRAP;
+  } else if (isa<TruncInst>(V)) {
+    // LLVM 19 added the nuw and nsw flags of trunc, and Metal's reader does
+    // not accept them. Dropping them keeps the semantics.
+    return Flags;
   } else if (const auto *GEP = dyn_cast<GEPOperator>(V)) {
     if (GEP->isInBounds())
       Flags |= 1 << bitc::GEP_INBOUNDS;

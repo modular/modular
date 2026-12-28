@@ -2,759 +2,710 @@
 title: Mojo function declarations reference
 sidebar_label: Function declarations
 description: >
-  Reference for Mojo function declaration syntax. Covers
-  signatures, argument conventions, markers, variadic
-  arguments, effects, return types, and special methods.
+  Reference for Mojo function declaration syntax. Covers signatures,
+  parameters, markers, default values, argument conventions, variadic
+  arguments, effects, return types, constraints, function types, callable
+  structs, and special methods.
 ---
 
-{/* VERIFIED: TokenKinds.def, Signatures.h, Signatures.cpp,
-     ParserStmts.cpp, ParserBase.h, ParserBase.cpp, ASTDecl.h,
-     ASTDecl.cpp, ExprNode.h, ParamInf.h, ParamInf.cpp,
-     DeclResolution.cpp (return-type-only redefinition diagnostic).
-     Consulted: ExprNodes.h, ExprNodes.cpp, ParserExprs.cpp,
-     ASTType.h, MojoDiags.h */}
+{/*
+Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
+Last updated: 2026-12-15 (DOCS-3159: added Passing functions)
 
-{/* NOT VERIFIED:
-"Copy initializers can't raise" — likely enforced via trait/IR; no specific
-error string surfaced.
-"out arguments can't have defaults" — doc claim at line 365; no specific
-compiler error found, but plausible.
-"Copy ctor copy argument must use the default convention" — specific
-convention claim; didn't trace.
-"Import + local def with the same name" — verified by experiment to
-produce `invalid redefinition of '<name>': cannot overload with this
-non-function definition`, not silent shadowing as the existing manual
-claims. Reference text was corrected accordingly. The aliased-import
-workaround was also confirmed to compile.
+VERIFIED: compiler probes and a run of every code block on the build above;
+Mojo/docs/site/code/reference/function-declarations/tests.mojo.
+Leads only: Mojo/docs/site/releases/v1.3.0.md, Mojo/docs/site/releases/v1.2.0.md.
 */}
 
-A *function declaration* introduces a named, callable unit
-of code. Every function in Mojo starts with the `def`
-keyword:
+A *function declaration* introduces a named, callable unit of code. It starts
+with `def`:
 
 ```mojo
 def greet(name: String) -> String:
-    return "Hello, " + name
+    return "Welcome, " + name
 ```
 
-The simplest function has a name, empty parentheses, and
-a body:
+Closures (`def` nested in a function, with a capture list) and lambda
+expressions share this page's signature grammar, conventions, and effects.
+
+## Syntax
+
+```text
+def name[parameter-list](argument-list) effects -> ReturnType where constraint:
+    body
+```
+
+Only `def`, the name, the parentheses, and the colon are required:
 
 ```mojo
-def do_nothing():
+def reset_counters():
     pass
 ```
 
-## Function names
-
-Function names must be valid identifiers. Backtick-escaped
-identifiers allow keywords as function names:
+*Parameters* are compile-time values in square brackets. *Arguments* are
+runtime values in parentheses. Effects go after the argument list and before
+`->`. A `where` clause goes last:
 
 ```mojo
-def `import`():
-    print("In `import`")
+def clamp[T: Comparable & ImplicitlyCopyable](
+    value: T, lower: T, upper: T
+) -> T:
+    if value < lower:
+        return lower
+    if value > upper:
+        return upper
+    return value
+```
+
+`->` before an effect is a parse error:
+
+```mojo
+def parse_port(text: String) -> Int raises:  # Error because effects precede ->
+    ...
+```
+
+## Names
+
+A function name is an identifier. Backticks let a keyword serve as a name:
+
+```mojo
+def `import`(path: String) -> String:
+    return "loading " + path
 
 def main():
-    `import`() # In `import`
+    print(`import`("config.toml"))  # loading config.toml
 ```
 
-## Function signatures
+## Parameters
 
-{/* VERIFIED: From ParserStmts.cpp, Signatures.h */}
-
-```text
-def name(argument-list) -> ReturnType:
-    body
-
-def name[parameter-list](argument-list) -> ReturnType:
-    body
-
-def name(argument-list) raises -> ReturnType:
-    body
-
-def name[parameter-list](argument-list)
-    -> ReturnType where constraint:
-    body
-
-def name[parameter-list](argument-list) raises
-    -> ReturnType where constraint:
-    body
-```
-
-A signature can include a name, a parameter list, an
-argument list, effects, a return type, and a `where` clause.
-Only the parentheses and the colon are required.
-
-*Arguments* are runtime values in parentheses. *Parameters*
-are compile-time values in square brackets. In other
-languages these are both called "parameters". Mojo
-distinguishes them to avoid confusion:
+Parameters follow the same rules as arguments for markers, defaults, and
+keywords. A caller can bind a parameter by position or by name:
 
 ```mojo
-# T must be both `Comparable` (to test with `<` and `>`) and
-# `ImplicitlyCopyable` or you won't be able to return
-def clamp[T: Comparable & ImplicitlyCopyable](
-    val: T, lo: T, hi: T,
-) -> T:
-    if val < lo:
-        return lo
-    if val > hi:
-        return hi
-    return val
+def repeat[count: Int = 2](text: String) -> String:
+    var result = ""
+    for _ in range(count):
+        result += text
+    return result
+
+def pad_code[width: Int, fill: Int = 0]() -> Int:
+    return width * 10 + fill
+
+def main():
+    print(repeat("ab"), repeat[3]("ab"))      # abab ababab
+    print(pad_code[fill=7, width=4]())        # 47
+```
+
+The compiler infers a parameter from the arguments when the call doesn't
+bind it:
+
+```mojo
+def sum_as_int[T: Intable](lhs: T, rhs: T) -> Int:
+    return Int(lhs) + Int(rhs)
+
+def main():
+    print(sum_as_int(1, 2))                # 3 (T inferred as Int)
+    print(sum_as_int[Float64](4.5, 1.2))   # 5
+```
+
+An argument type can leave a parameter unbound with `Some[Trait]` or a `_`
+hole. Each unbound parameter becomes an implicit parameter of the function:
+
+```mojo
+def describe(value: Some[Writable]):
+    print(value)
+
+def count_items(items: List[_]) -> Int:
+    return len(items)
+
+def main():
+    describe(5500)                          # 5500
+    print(count_items(["shoulder", "elbow"]))  # 2
 ```
 
 ## Markers
 
-Three markers divide parameter and argument lists into
-zones that control how callers pass values:
+Markers divide a parameter or argument list into zones:
 
-| Marker | Arguments       | Parameters      |
-|--------|-----------------|-----------------|
-| `//`   | No              | Infer-only      |
-| `/`    | Positional-only | Positional-only |
-| `*`    | Keyword-only    | Keyword-only    |
+| Marker | In argument lists | In parameter lists |
+|--------|-------------------|--------------------|
+| `//`   | Not allowed       | Infer-only         |
+| `/`    | Positional-only   | Positional-only    |
+| `*`    | Keyword-only      | Keyword-only       |
 
-Markers must appear in this order: `//`, then `/`, then `*`.
-Each can appear once. `/` can't be first in the list, and
-`*` can't be last.
+Rules:
 
-:::note
-Mojo markers follow Python's convention from PEP 570 and
-PEP 3102.
-:::
+- Markers appear in the order `//`, `/`, `*`. A `/` after a `*` is an error.
+- `/` can't start a list.
+- `*` can't end a list.
+- A list can hold one `*`, whether as a bare marker or a `*args` variadic.
 
-### Infer-only marker (`//`, parameters only)
+### Infer-only parameters (`//`)
 
-`//` separates infer-only parameters from named parameters. The
-compiler deduces infer-only parameters from call-site arguments:
+Parameters before `//` come from the call's arguments. A caller can't pass
+them by position, only by keyword:
 
 ```mojo
-def inferred_type[T: Writable, //](value: T):
-    print(t"Value is {value}. Type is {reflect[T].name()}.")
+def log_value[T: Writable, //](value: T):
+    print("value:", value)
 
 def main():
-    inferred_type(5)       # Value is 5. Type is SIMD[DType.int, 1].
-    inferred_type("Hello") # Value is Hello. Type is String.
+    log_value(5500)          # value: 5500
+    log_value[T=Int](5500)   # value: 5500
+    # log_value[Int](5500)   # Error because T is infer-only
 ```
 
-Infer-only parameters can't be specified positionally:
+### Positional-only (`/`)
+
+Arguments and parameters before `/` can't be passed by name:
 
 ```mojo
-# Error because 'inferred_type' got 1 positional parameter
-# but expected none.
-inferred_type[Int](5)
-```
-
-Keyword syntax bypasses this restriction:
-
-```mojo
-inferred_type[T=Int](5) # OK: Value is 5. Type is Int.
-
-# Error because value passed to 'value' cannot be converted from
-# 'StringLiteral["Hello"]' to 'Int'
-inferred_type[T=Int]("Hello")
-```
-
-Inference isn't limited to infer-only parameters. With enough
-context, the compiler can infer named parameters too:
-
-```mojo
-def add[T: Intable](a: T, b: T) -> Int:
-    return Int(a) + Int(b)
+def ratio(numerator: Int, denominator: Int, /) -> Int:
+    return numerator // denominator
 
 def main():
-    print(t"Sum is {add[Int](1, 2)}.")         # Explicit T
-    print(t"Sum is {add(1, 2)}.")              # Inferred T
-    print(t"Sum is {add[Float64](4.5, 1.2)}.") # Explicit
-    print(t"Sum is {add(4.5, 1.2)}.")          # Inferred
+    print(ratio(10, 3))                          # 3
+    # print(ratio(numerator=10, denominator=3))  # Error: no keywords
 ```
 
-### Positional-only marker (`/`)
+### Keyword-only (`*`)
 
-Everything before `/` is positional-only. Callers must pass
-these values by position, not by name:
-
-```mojo
-def div(a: Int, b: Int, /):
-    return a // b
-
-div(10, 3)       # OK
-div(a=10, b=3)   # Error
-```
-
-### Keyword-only marker (`*`)
-
-Everything after `*` is keyword-only. Callers must pass
-values by name, whether parameters or arguments:
+Arguments and parameters after `*`, or after a `*args` variadic, must be
+passed by name:
 
 ```mojo
-def configure(*, verbose: Bool, retries: Int):
-    # ...
-
-configure(verbose=True, retries=3)  # OK
-configure(True, 3)                  # Error
-```
-
-A `*args` variadic argument has the same effect on arguments
-that follow it:
-
-```mojo
-def sum(*values: Int, name: String) -> Int:
-    print(name, end=": ")
-    var total = 0
-    for value in values:
-        total += value
-    return total
+def connect(host: String, *, retries: Int, verbose: Bool):
+    print(host, retries, verbose)
 
 def main():
-    print(sum(1, 2, 3, name="total"))  # total: 6
-    # print(sum(1, 2, 3, "subtotal"))
-        # Error because missing required keyword argument
+    connect("db.internal", retries=3, verbose=False)
+    # connect("db.internal", 3, False)  # Error because retries is keyword-only
 ```
 
 ## Default values
 
-Arguments can have default values. Once a default appears,
-every following positional argument must also have one:
+After the first positional argument or parameter with a default, every
+positional one needs a default. Keyword-only arguments can mix required and
+optional freely:
 
 ```mojo
-def connect(
-    host: String = "www.modular.com", port: Int = 80,
-):
-    print(t"Connecting to {host}:{port}")
+def open_port(host: String, port: Int = 80, *, timeout: Int = 30, tls: Bool):
+    print(host, port, timeout, tls)
 
 def main():
-    connect()             # Connecting to www.modular.com:80
-    connect(port=8080)    # Connecting to www.modular.com:8080
+    open_port("modular.com", tls=True)  # modular.com 80 30 True
 ```
 
 ```mojo
-def my_function(x: Int, y: Int = 0, z: Int = 0) -> Int:
-    return x + y + z
-
-# Error because required positional argument follows optional
-# positional argument
-# def wrong(x: Int, y: Int = 0, z: Int):
-#     return x + y + z
-```
-
-Keyword-only arguments are exempt from the ordering rule.
-They can mix required and optional freely:
-
-```mojo
-def configure(*, retries: Int = 3, verbose: Bool):
+def open_port(port: Int = 80, host: String):  # Error: required follows optional
     pass
 ```
 
-Parameters also support defaults.
-
-## Function constraints
-
-A `where` clause constrains compile-time parameters. It
-appears at the end of the declaration, after the return type
-(or after the argument list if there's no return type):
-
-```mojo
-comptime LESS_THAN: Int32 = -1
-comptime EQUAL: Int32 = 0
-comptime GREATER_THAN: Int32 = 1
-
-def compare[T: AnyType](
-    x: T, y: T,
-) -> Int32 where conforms_to(T, Comparable):
-    if x < y:
-        return LESS_THAN
-    elif x > y:
-        return GREATER_THAN
-    else:
-        return EQUAL
-
-def main():
-    print(compare(5, 10))  # -1 (LESS_THAN)
-    print(compare(7, 7))   # 0 (EQUAL)
-    print(compare("Z", "A")) # 1 (GREATER_THAN)
-```
-
-`where` clauses can express complex constraints, such as limiting
-SIMD vector sizes to certain powers of 2:
-
-```mojo
-def process[
-    n: Int,
-](data: SIMD[.float32, n]) -> Float32 where (
-    n == 1 or n == 2 or n == 4 or n == 8 or n == 16 or n == 32
-):
-    var sum: Float32 = 0.0
-    for i in range(n):
-        sum += data[i]
-    return sum
-
-
-def main():
-    var data = SIMD[.float32, 16](255.0)
-    var sum = process[n=16](data)
-    print(t"Sum: {sum}")  # Sum: 4080.0
-```
-
-`where` clauses belong at the end of a declaration:
-
-```mojo
-# Correct: the `where` clause follows the signature.
-def correct[n: Int]() where n > 0:
-    pass
-```
-
-A `where` clause inside a parameter list is invalid. Add it to the end of
-the declaration:
-
-```mojo
-# Wrong: `where` is not allowed inside a parameter list.
-def wrong[n: Int where n > 0]():
-    pass
-```
-
-A `where` clause in an argument list is invalid:
-
-```mojo
-# Wrong: `where` clauses can only be used with compile-time parameters.
-def wrong(x: Int where x > 0):
-    pass
-```
-
-A [`thin`](#thin) function *type* can carry its own trailing `where` clauses,
-constraining the parameters that type declares. See
-[Constrained function types](#constrained-function-types).
-
-## Argument conventions
-
-An *argument convention* controls how an argument value passes to a function. It
-appears before the argument name.
-
-### `mut`
-
-The function receives a mutable reference to the caller's value. Changes
-to that value inside the function are visible to the caller:
-
-```mojo
-def double_it(mut x: Int):
-    x *= 2
-
-def main():
-    var x = 5
-    double_it(x)
-    print(x)  # 10
-```
-
-`mut` arguments can't have default values:
-
-```mojo
-# Error because 'mut' arguments may not have defaults
-def wrong(mut x: Int = 0):
-    pass
-```
-
-### `var`
-
-The function receives an owned copy. If the caller transfers
-ownership with `^`, the original becomes inaccessible.
-Otherwise the value is copied and the caller keeps access:
-
-```mojo
-def consume(var s: String):
-    s += "!"
-    print(s)
-
-def main():
-    var greeting = "Hello"
-    consume(greeting)   # Hello! (copied)
-    print(greeting)     # Hello
-
-    consume(greeting^)  # Hello!
-    # print(greeting)   # Error because uninitialized after transfer
-```
-
-### `out`
-
-The argument is the function's result. The caller doesn't pass a value for the
-argument; the function must initialize it. The caller receives it as the
-return value.
-
-A function can have only one `out` argument. It's primarily used in type
-initializers.
-
-```mojo
-def make_int(out result: Int):
-    result = 42
-
-def main():
-    var x = make_int()
-    print(x)  # 42
-```
-
-A function can't use both `out` and `-> Type`:
-
-```mojo
-# Error because function cannot have both an 'out' argument
-#        and an explicit result type
-def wrong(out result: Int) -> Int:
-    result = 0
-```
-
-### `deinit`
-
-The function takes ownership and destroys the value. Required
-for `self` in `__deinit__()` and the argument in move initializers:
-
-```mojo
-struct Resource:
-    var handle: Int
-
-    def __deinit__(deinit self):
-        _release(self.handle)
-```
-
-### `ref`
-
-The function receives a non-owning reference to the caller's value. The
-function can only read through the argument, but the reference's origin has
-parametric mutability: its mutability matches the value passed by the caller.
-This allows the function to return a mutable reference when the caller passes
-a mutable value, as shown in the following example.
-
-By default, Mojo infers the reference's origin. You can use `ref[origin]`
-instead of `ref` to specify the origin explicitly, such as to require a mutable
-origin or share the origin with another argument.
-
-```mojo
-def get_first[T: Copyable](ref data: List[T]) -> ref[data[0]] T:
-    return data[0]
-
-def main():
-    var data: List[String] = ["one", "two", "three"]
-    ref first = get_first(data)  # mutable because `data` is mutable
-    print(first)  # one
-    first = "Первый"
-    print(data)  # ['Первый', 'two', 'three']
-```
-
-### `imm` (default convention)
-
-The function receives a non-owning, immutable reference. The caller keeps
-ownership, and the function can't modify the value through the argument.
-
-`imm` is the default convention, so it's usually omitted.
-
-These two functions have the same behavior:
-
-```mojo
-def length[T: Copyable](imm s: List[T]) -> Int:
-    return len(s)
-
-def length[T: Copyable](s: List[T]) -> Int:
-    return len(s)
-```
+`mut`, `out`, and variadic arguments can't have defaults.
 
 ## Variadic arguments
 
-Variadic arguments accept a varying number of values ("indefinite
-arity"). Functions like print use variadic arguments to accept any
-number of values.
+{/* markdownlint-disable MD013 */}
 
-### Homogeneous variadics
+| Form            | Accepts                              | Element access               |
+|-----------------|--------------------------------------|------------------------------|
+| `*name: T`      | Any number of positional `T` values  | `for` loop or `len()`        |
+| `*name: *Ts`    | Positional values of different types | `comptime for` over the pack |
+| `var **name: T` | Any number of keyword `T` values     | Dictionary of keyword values |
 
-`*` before the argument name accepts any number of positional
-arguments of the same type (homogeneous arguments):
-
-```mojo
-def sum_all(*values: Int) -> Int:
-    var total = 0
-    for v in values:
-        total += v
-    return total
-```
-
-### Variadic packs
-
-`*` before both the name *and* the type annotation creates a
-*variadic pack* that accepts arguments of different types (heterogeneous
-arguments):
+{/* markdownlint-enable MD013 */}
 
 ```mojo
-def print_all[*Ts: Writable](*args: *Ts):
-    comptime for idx in range(args.__len__()):
-        print(args[idx], end=" ")
+def total(*amounts: Int) -> Int:
+    var sum = 0
+    for amount in amounts:
+        sum += amount
+    return sum
+
+def show_all[*Ts: Writable](*fields: *Ts):
+    comptime for index in range(fields.__len__()):
+        print(fields[index], end=" ")
     print()
 
-def main():
-    print_all("Hello", 42, 3.14)  # Hello 42 3.14
-```
-
-:::note Why not `len(args)`?
-`args` has a `VariadicPack` type, and `VariadicPack.__len__()` is a
-`@staticmethod`, so `args.__len__()` is the same as
-`type_of(args).__len__()`. The compiler can evaluate it at compile time.
-
-`len(args)` doesn't work because `args` is a dynamic value, so
-`len(args)` is a dynamic expression. You can't use a dynamic value
-to drive a `comptime for`.
-:::
-
-### Variadic restrictions
-
-A function can have at most one `*args`. Variadic arguments
-can't have default values:
-
-```mojo
-# Error because variadic arguments may not have defaults
-def wrong(*args: Int = 0):
-    pass
-```
-
-`out` arguments can't be variadic:
-
-```mojo
-def wrong(out *results: Int):
-    pass
-```
-
-## Function effects
-
-Effects appear after the closing parenthesis and before `->`.
-
-### `raises` {#raises}
-
-Declares that the function can raise an error. An optional
-error type can follow `raises`:
-
-```mojo
-def parse(text: String) raises -> Int:
-    # ...
-
-def parse_strict(text: String) raises SomeError -> Int:
-    # ...
-```
-
-A function can specify at most one error type after `raises`.
-
-### `thin` {#thin}
-
-Used only in function *types*, `thin` indicates a function pointer type
-(not a closure) and ensures the function value doesn't capture values from
-its defining scope. Don't use `thin` in function declarations.
-
-```mojo
-def map[
-    T: Copyable, U: Copyable
-](f: def(T) thin -> U, input: List[T]) -> List[U]:  # Used as type
-    var result: List[U] = []
-    for item in input:
-        result.append(f(item))
-    return result^
-
-# `square` doesn't capture values. It can be passed to a thin type
-def square(x: Int) -> Int:
-    return x * x
+def count_options(var **options: Int) -> Int:
+    return len(options)
 
 def main():
-    var nums: List[Int] = [1, 2, 3]
-    var squares = map(square, nums)
-    print(squares)  # Output: [1, 4, 9]
+    print(total(120, 45, 300))                   # 465
+    show_all("shoulder", 1.57, 5500)             # shoulder 1.57 5500
+    print(count_options(retries=3, timeout=30))  # 2
 ```
 
-#### Constrained function types {#constrained-function-types}
-
-A `thin` function type that declares parameters can constrain them with
-trailing `where` clauses, written after the result type. The constraint is part
-of the type: callers must prove it holds for the parameters they bind.
+A call can unpack a pack argument with `*`, mixed with other arguments:
 
 ```mojo
-comptime Kernel = def[w: Int](Int) thin -> None where (
-    w > 0, "width must be positive"
-)
+def show_all[*Ts: Writable](*fields: *Ts):
+    comptime for index in range(fields.__len__()):
+        print(fields[index], end=" ")
+    print()
 
-def apply[F: Kernel](x: Int):
-    F[4](x)     # ok
-    F[0](x)     # error: violated constraint
-```
-
-Constraints are contravariant. A function satisfies the type when its own
-`where` clause is implied by the type's, or when it has none — the type
-promises its callers more than the function demands. A function that demands
-more than the type promises is rejected.
-
-Only `thin` function types accept a `where` clause. The clause binds to the
-innermost function type, so a declaration-level `where` that follows a
-function-type result needs that result parenthesized:
-
-```mojo
-# The `where` clause constrains the returned function type.
-def inner_constraint[n: Int]() -> def() thin -> None where n > 0: ...
-
-# The `where` clause constrains `outer_constraint` itself.
-def outer_constraint[n: Int]() -> (def() thin -> None) where n > 0: ...
-```
-
-### `abi(.c)` {#abi-c}
-
-Declares that a function uses the C calling convention. Because C has no
-closure mechanism, `abi(.c)` normally appears together with `thin` in
-function types:
-
-```mojo
-# `add` is compiled with the C calling convention, so it can be called
-# from C or stored in a C-ABI function pointer.
-def add(a: Int32, b: Int32) abi(.c) -> Int32:
-    return a + b
+def bracket[*Ts: Writable](*fields: *Ts):
+    show_all("[", *fields, "]")
 
 def main():
-    var fp: def(Int32, Int32) thin abi(.c) -> Int32 = add
-    print(fp(1, 2))  # 3
+    bracket("shoulder", 1.57)  # [ shoulder 1.57 ]
 ```
 
-:::caution
-Don't combine non-Mojo `abi()` effects with raising functions.
-Raising functions change calling conventions in non-obvious ways.
+Rules:
 
-The Mojo compiler:
+- A function can have one `*args` and one `**kwargs`.
+- `**kwargs` comes last in the argument list and requires the `var`
+  convention.
+- A pack's length comes from `fields.__len__()`, a static method the compiler
+  evaluates at compile time. `len(fields)` is a runtime value, so it can't
+  drive a `comptime for`.
+- Variadic arguments can't have defaults.
+- An `out` argument can't be variadic.
+- A `List` doesn't unpack into a homogeneous variadic. `total(*amounts)` with
+  a `List[Int]` is an error.
 
-- accepts `def (String) abi(.mojo) raises`
-- rejects `def (String) abi(.c) raises`
+## Argument conventions
 
-`abi(.mojo)` is already the default. You don't need to specify it.
+A convention before an argument name controls how the value passes:
 
-:::
+{/* markdownlint-disable MD013 */}
+
+| Convention      | Callee receives                        | Caller's value afterward                               |
+|-----------------|----------------------------------------|--------------------------------------------------------|
+| `imm` (default) | Immutable reference                    | Unchanged                                              |
+| `mut`           | Mutable reference                      | Holds the callee's changes                             |
+| `ref`           | Reference with the caller's mutability | Holds any changes the callee makes through it          |
+| `var`           | Owned value                            | A copy stays usable; a transfer (`^`) uninitializes it |
+| `out`           | Uninitialized result slot              | The caller receives the slot as the call's result      |
+| `deinit`        | Owned value that the callee destroys   | Consumed                                               |
+
+{/* markdownlint-enable MD013 */}
+
+`imm` is the default, so `def size(imm items: List[Int])` and
+`def size(items: List[Int])` declare the same function.
+
+```mojo
+def double_in_place(mut reading: Int):
+    reading *= 2
+
+def shout(var message: String):
+    message += "!"
+    print(message)
+
+def make_default_port(out port: Int):
+    port = 8080
+
+def main():
+    var reading = 21
+    double_in_place(reading)
+    print(reading)              # 42
+
+    var greeting = "ready"
+    shout(greeting)             # ready! (the callee gets a copy)
+    print(greeting)             # ready
+    shout(greeting^)            # ready! (ownership transfers)
+
+    print(make_default_port())  # 8080
+```
+
+`ref` binds an origin, which lets a result reference share the caller's
+mutability. `ref[origin]` names the origin explicitly:
+
+```mojo
+def first[T: Copyable](ref items: List[T]) -> ref[items[0]] T:
+    return items[0]
+
+def main():
+    var joints: List[String] = ["shoulder", "elbow"]
+    ref joint = first(joints)  # mutable, because joints is mutable
+    joint = "wrist"
+    print(joints)              # [wrist, elbow]
+```
+
+`out` rules:
+
+- A function can have one `out` argument.
+- A function can't have both an `out` argument and `-> ReturnType`.
+
+`deinit` appears as `deinit self` in `__deinit__()` and as `deinit move` in
+move initializers. See [Special methods](#special-methods).
+
+## Effects
+
+{/* markdownlint-disable MD013 */}
+
+| Effect             | Meaning                                                    |
+|--------------------|------------------------------------------------------------|
+| `raises`           | The function can raise an `Error`                          |
+| `raises ErrorType` | The function can raise an `ErrorType` value                |
+| `abi(.c)`          | The function uses the C calling convention                 |
+| `abi(.mojo)`       | The function uses the Mojo calling convention (default)    |
+| `thin`             | Function types only. See [Function types](#function-types) |
+
+{/* markdownlint-enable MD013 */}
+
+```mojo
+@fieldwise_init
+struct ParseError(Copyable, Writable):
+    var position: Int
+
+def parse_port(text: String) raises ParseError -> Int:
+    raise ParseError(position=0)
+
+def add_c(lhs: Int32, rhs: Int32) abi(.c) -> Int32:
+    return lhs + rhs
+
+def main():
+    try:
+        _ = parse_port("eighty")
+    except e:
+        print("bad character at", e.position)  # bad character at 0
+    print(add_c(40, 2))                        # 42
+```
+
+Rules:
+
+- `raises` takes at most one error type.
+- A `raises ErrorType` function can't raise a value of another type. Raising
+  an `Error` from a `raises ParseError` function is an error.
+- `abi(.c)` and `raises` can't combine, in declarations or in function types.
+  `abi(.mojo)` and `raises` can.
+- `abi()` takes a `CallingConvention`. String literals convert, so
+  `abi("C")` is the same as `abi(.c)`.
+- `thin` in a declaration is an error.
 
 ## Return type
 
-`->` introduces the return type. It appears after any
-effects:
+`->` names the return type. Without `->`, the function returns `None`, and
+returning a value is an error:
 
 ```mojo
-def square(x: Int) -> Int:
-    return x * x
+def tick():
+    return 1  # Error because tick returns None
 ```
 
-Without `->`, the function returns `None`.
+## `where` clauses
 
-## Special methods
-
-Certain method names have enforced signatures. The compiler
-checks argument count, conventions, and return types.
-
-### Initializers
-
-An initializer must have an `out self` result:
+A `where` clause constrains compile-time parameters. It goes at the end of the
+declaration. `else` adds a message that the compiler reports when a call
+violates the constraint:
 
 ```mojo
-struct Point:
-    var x: Int
-    var y: Int
+def batch_size[size: Int]() -> Int where size > 0 else "size must be positive":
+    return size
 
-    def __init__(out self, x: Int, y: Int):
-        self.x = x
-        self.y = y
+def main():
+    print(batch_size[32]())  # 32
+    # batch_size[0]()        # Error: violated constraint, size must be positive
 ```
 
-Without `out self`, the compiler rejects the method:
+`where (size > 0, "size must be positive")` is an equivalent form.
+
+A `where` clause inside a parameter list or an argument list is an error:
 
 ```mojo
-# Error because __init__ method must return Self type
-#        with 'out' argument
-def __init__(self):
+def batch_size[size: Int where size > 0]():  # Error: inside parameter list
+    pass
+
+def scale(factor: Int where factor > 0):  # Error: arguments aren't parameters
     pass
 ```
 
-### Copy initializers
+## Function types
 
-A copy initializer uses a single keyword-only argument named `copy`:
+A function type describes a callable's signature. It uses the declaration
+grammar without names:
 
-```mojo
-def __init__(out self, *, copy: Self):
-    self.x = copy.x
-    self.y = copy.y
+```text
+def[parameter-list](argument-types) effects -> ReturnType
 ```
 
-Copy a value with `Type.__init__(copy=value)`, `Type(copy=value)`, or
-`value.copy()`:
+The `thin` effect splits function types into two kinds:
 
-- The `copy` argument must use the default convention of a readable
-  immutable reference.
-- Copy initializers can't raise.
-- Trivial types can't define a copy initializer.
-- Conforming to `Copyable` or `ImplicitlyCopyable` automatically generates
-  a copy initializer if one isn't already defined.
-- If the type isn't compatible with copying, the compiler rejects the
-  conformance.
+{/* markdownlint-disable MD013 */}
 
-Don't confuse copying with casting. `Type(value)` casts in Mojo.
-`Type(copy=value)` and `value.copy()` copy.
+| Type                   | Kind                           | Accepts                                                  | Where it can appear                             |
+|------------------------|--------------------------------|----------------------------------------------------------|-------------------------------------------------|
+| `def(Int) thin -> Int` | Concrete function-pointer type | Functions, and closures and lambdas that capture nothing | Any type position                               |
+| `def(Int) -> Int`      | Bound on a callable type       | Functions, closures, and lambdas with the signature      | `Some[...]` arguments and type-parameter bounds |
 
-Prefer the explicit `.copy()` call over the `copy` keyword argument form
-for idiomatic Mojo style.
-
-### Move initializers
-
-A move initializer uses a single keyword-only argument named `move`:
+{/* markdownlint-enable MD013 */}
 
 ```mojo
-def __init__(out self, *, deinit move: Self):
-    self.x = move.x
-    self.y = move.y
+def apply_twice(step: Some[def(Int) -> Int], start: Int) -> Int:
+    return step(step(start))
+
+def scale_all[F: def(Int) -> Int, //](scale: F, value: Int) -> Int:
+    return scale(value)
+
+def square(value: Int) -> Int:
+    return value * value
+
+def main():
+    var factor = 3
+    def triple(value: Int) {var factor} -> Int:
+        return value * factor
+
+    var op: def(Int) thin -> Int = square
+    print(op(7))                    # 49
+    print(apply_twice(triple, 2))   # 18
+    print(scale_all(triple, 5))     # 15
 ```
 
-Call `Type.__init__(move=value)` or `Type(move=value)`:
+Rules:
 
-- The `move` argument must use the `deinit` convention.
-- Move initializers can't raise.
-- `RegisterPassable` types can't define a move initializer.
-  They're always movable by copying a register.
+- A non-`thin` function type can't annotate a variable, field, or result. Use
+  `Some[...]` for an argument or a type parameter bounded by the function
+  type.
+- `Some[...]` isn't accepted as a return type.
+- A capturing closure or lambda doesn't convert to a `thin` type.
+- Argument count, argument conventions, and effects must match. A function
+  that takes `mut value: Int` doesn't convert to `def(Int) thin -> None`,
+  which expects `imm`.
 
-### Deinitializers
+### Passing functions
 
-A deinitializer takes `deinit self`:
+A function takes another function in one of four forms:
+
+{/* markdownlint-disable MD013 */}
+
+| Form                                   | What the callee gets                     | Accepts                                                  |
+|----------------------------------------|------------------------------------------|----------------------------------------------------------|
+| `step: Some[def(Int) -> Int]`          | A runtime argument of any matching type  | Functions, closures, and lambdas, capturing or not       |
+| `[F: def(Int) -> Int, //](step: F)`    | A runtime argument of type parameter `F` | Functions, closures, and lambdas, capturing or not       |
+| `step: def(Int) thin -> Int`           | A runtime function pointer               | Functions, and closures and lambdas that capture nothing |
+| `[step: def(Int) thin -> Int]`         | A compile-time function value            | Functions, and closures and lambdas that capture nothing |
+
+{/* markdownlint-enable MD013 */}
 
 ```mojo
-def __deinit__(deinit self):
-    _release(self.handle)
+def apply_any(step: Some[def(Int) -> Int], cents: Int) -> Int:
+    return step(cents)
+
+def apply_generic[F: def(Int) -> Int, //](step: F, cents: Int) -> Int:
+    return step(cents)
+
+def apply_pointer(step: def(Int) thin -> Int, cents: Int) -> Int:
+    return step(cents)
+
+def apply_fixed[step: def(Int) thin -> Int](cents: Int) -> Int:
+    return step(cents)
+
+def add_shipping(cents: Int) -> Int:
+    return cents + 499
+
+def main():
+    var coupon = 1000
+    def apply_coupon(cents: Int) {var coupon} -> Int:
+        return cents - coupon
+
+    print(apply_any(apply_coupon, 5000))                 # 4000
+    print(apply_generic(apply_coupon, 5000))             # 4000
+    print(apply_pointer(add_shipping, 5000))             # 5499
+    print(apply_fixed[add_shipping](5000))               # 5499
+    print(apply_fixed[lambda cents: cents + 250](5000))  # 5250
 ```
 
-- Deinitializers can't raise.
-- Trivial types can't define a deinitializer.
+A function passed as a compile-time parameter must use the `thin` form. A
+non-`thin` function type acts as a trait: it constrains a type, and no value
+has it. In `apply_bound`, `step` is a type parameter. It accepts a type such
+as `type_of(add_shipping)`, and `step(cents)` is a call to that type's
+initializer, not to a function:
 
-You can call `value.__deinit__()` explicitly but the compiler calls it
-automatically at the value's last use, via ASAP destruction. Prefer
-custom deinitializers for [explicit
-destruction](/docs/manual/lifecycle/explicit-destroy/).
+```mojo
+def apply_bound[step: def(Int) -> Int](cents: Int) -> Int:
+    return step(cents)  # Error: initializer is missing its `move` argument
+
+def main():
+    print(apply_bound[add_shipping](5000))  # Error: a `thin` function isn't
+                                            # a `def(Int) -> Int` value
+```
+
+A capturing closure can't be a compile-time parameter, because its captures
+are runtime values. `apply_fixed[apply_coupon](5000)` is an error.
+
+A function stored in a `thin` variable passes only to the `thin` forms. With
+`var shipping: def(Int) thin -> Int = add_shipping`,
+`apply_pointer(shipping, 5000)` works, but `apply_any(shipping, 5000)` and
+`apply_generic(shipping, 5000)` are errors. Pass the function by name, or
+write the lambda inline, instead.
+
+### Constrained function types
+
+A `thin` function type with its own parameters can carry `where` clauses after
+the return type. A function satisfies the type when it demands no more than
+the type promises:
+
+```mojo
+comptime Kernel = def[width: Int](Int) thin -> None where width > 0
+
+def run_kernel[width: Int](row: Int):
+    print(width, row)
+
+def launch[K: Kernel](row: Int):
+    K[4](row)
+    # K[0](row)  # Error because width > 0 is violated
+
+def main():
+    launch[run_kernel](1)  # 4 1
+```
+
+Rules:
+
+- Only `thin` function types accept `where` clauses.
+- A function whose own `where` clause demands more than the type's, such as
+  `where width > 8`, doesn't satisfy the type.
+- A `where` clause binds to the innermost function type. Parenthesize a
+  function-type result to constrain the declaration instead:
+
+```mojo
+# Constrains the returned function type
+def make_inner[n: Int]() -> def() thin -> None where n > 0: ...
+
+# Constrains make_outer itself
+def make_outer[n: Int]() -> (def() thin -> None) where n > 0: ...
+```
+
+## Callable structs
+
+A struct with a `__call__` method supports call syntax. `__call__` takes any
+convention for `self`:
+
+```mojo
+@fieldwise_init
+struct Scale:
+    var factor: Int
+
+    def __call__(self, value: Int) -> Int:
+        return value * self.factor
+
+@fieldwise_init
+struct Counter:
+    var count: Int
+
+    def __call__(mut self) -> Int:
+        self.count += 1
+        return self.count
+
+def main():
+    var triple = Scale(3)
+    print(triple(14))  # 42
+
+    var next_ticket = Counter(0)
+    _ = next_ticket()
+    print(next_ticket())  # 2
+```
+
+A callable struct doesn't satisfy a function type. Passing `Scale(3)` to a
+`Some[def(Int) -> Int]` argument or a `def(Int) thin -> Int` variable is an
+error.
+
+## Special methods
+
+The compiler checks the signatures of lifecycle methods:
+
+{/* markdownlint-disable MD013 */}
+
+| Method           | Required signature                             | Can raise |
+|------------------|------------------------------------------------|-----------|
+| Initializer      | `def __init__(out self, ...)`                  | Yes       |
+| Copy initializer | `def __init__(out self, *, copy: Self)`        | No        |
+| Move initializer | `def __init__(out self, *, deinit move: Self)` | No        |
+| Deinitializer    | `def __deinit__(deinit self)`                  | No        |
+
+{/* markdownlint-enable MD013 */}
+
+Rules:
+
+- An `__init__` without `out self` is an error.
+- The `copy` argument uses the default `imm` convention. `mut copy` is an
+  error.
+- A `RegisterPassable` type can't declare a move initializer. The compiler
+  moves its values between registers.
+- Conforming to `Copyable` synthesizes a copy initializer when the type
+  doesn't declare one.
+
+`Type(copy=value)` and `value.copy()` copy. `Type(value)` converts:
+
+```mojo
+@fieldwise_init
+struct Reading(Copyable):
+    var samples: List[Int]
+
+def main():
+    var reading = Reading([5500, 5480])
+    var backup = reading.copy()           # synthesized copy initializer
+    var spare = Reading(copy=reading)
+    print(len(backup.samples), len(spare.samples))  # 2 2
+
+    var ratio = 2.75
+    print(Int(ratio))                     # 2 (conversion, not a copy)
+```
+
+`@staticmethod` declares a method that takes no `self`. A caller reaches it
+through the type:
+
+```mojo
+struct Geometry:
+    @staticmethod
+    def area(width: Int, height: Int) -> Int:
+        return width * height
+
+def main():
+    print(Geometry.area(4, 5))  # 20
+```
 
 ## Nested functions
 
-Functions can be defined inside other functions. Nested
-functions can capture values from the enclosing scope as *closures*:
+A `def` inside a function is a closure. It reaches enclosing-scope values only
+through a capture list. With no capture list, it can still call module-level
+functions and use `comptime` values and the enclosing function's parameters:
 
 ```mojo
-def outer(x: Int) -> Int:
-    def inner() {imm} -> Int:  # Read-only references (`imm`) to outer scope
-        return x + 1
-    return inner()
-```
+comptime SCALE = 3
 
-The compiler resolves nested function bodies immediately so captures bind
-correctly.
-
-## Static methods
-
-`@staticmethod` makes a struct method callable without an
-instance. Static methods don't take `self`:
-
-```mojo
-struct MathUtils:
-    comptime pi: Float64 = 3.141592653589793
-
-    @staticmethod
-    def square(x: Int) -> Int:
-        return x * x
+def scaled(reading: Int) -> Int:
+    def apply(value: Int) -> Int:
+        return value * SCALE
+    return apply(reading)
 
 def main():
-    print(MathUtils.square(5))  # 25
-    print(MathUtils.pi)         # 3.141592653589793
+    print(scaled(14))  # 42
 ```
+
+See [Closure declarations](/docs/reference/closure-declarations/) for capture
+lists.
+
+## Errors
+
+{/* markdownlint-disable MD013 */}
+
+| Complaint                        | Trigger                                                                          |
+|----------------------------------|----------------------------------------------------------------------------------|
+| Unexpected parameter             | Passing an infer-only or keyword-only parameter by position                      |
+| Unexpected keyword parameter     | Passing a positional-only parameter by name                                      |
+| Missing required argument        | Passing a positional-only argument by name, or a keyword-only one by position    |
+| Required follows optional        | A required positional argument or parameter after one with a default             |
+| Marker placement                 | `/` first, `*` last, `/` after `*`, `//` in an argument list, or two `*` markers |
+| `**` must be last                | An argument after `**kwargs`                                                     |
+| Default not allowed              | A default on a `mut`, `out`, or variadic argument                                |
+| `out` with return type           | An `out` argument and `-> ReturnType` on one function                            |
+| Multiple `out` arguments         | Two `out` arguments                                                              |
+| `**kwargs` needs `var`           | `**name` without `var`                                                           |
+| Can't convert to `None`          | A function with no `->` that returns a value                                     |
+| Can't convert error type         | Raising another type from a `raises ErrorType` function                          |
+| `abi("C")` can't raise           | `abi(.c)` with `raises`                                                          |
+| `thin` only on function types    | `thin` in a declaration                                                          |
+| Violated constraint              | A call whose parameters fail a `where` clause                                    |
+| `where` inside a list            | A `where` clause in a parameter or argument list                                 |
+| Trailing constraints need `thin` | A `where` clause on a non-`thin` function type                                   |
+| Missing `move` argument          | Calling a compile-time parameter declared with a non-`thin` function type        |
+| Function isn't parameter type    | Passing a function as a compile-time parameter declared with a non-`thin` type   |
+| Dynamic value in parameter list  | Passing a capturing closure as a compile-time parameter                          |
+| Can't convert `thin` value       | Passing a `thin` variable to a `Some[...]` argument or a bound type parameter    |
+| Can't convert function           | A function whose arguments, conventions, or effects don't match the type         |
+| `__init__` needs `out self`      | An initializer without an `out self` argument                                    |
+| Lifecycle method can't raise     | `raises` on a copy initializer, move initializer, or deinitializer               |
+| No explicit move initializer     | A move initializer on a `RegisterPassable` type                                  |
+
+{/* markdownlint-enable MD013 */}

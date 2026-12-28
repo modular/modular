@@ -499,11 +499,15 @@ IREvaluatorContext::resolveTransparentThunkCallee(GeneratorOp generator,
     ParameterEvaluator evaluator(generator.getInputParams(),
                                  symbol.getParamValues());
     evaluator.setEvaluationContext(this);
-    FuncSymbolGenerator rebound =
-        extractFuncSymbolGenerator(evaluator.getReboundAttribute(calleeExpr));
+    TypedAttr reboundExpr = evaluator.getReboundAttribute(calleeExpr);
 
     if (error)
       return ErrorTreeOr<FuncSymbolGenerator>(std::move(*error));
+    // A null rebind means a dependency of the callee expression, such as a
+    // comptime call in a parameter value, is still being elaborated.
+    if (!reboundExpr)
+      return ErrorTreeOr<FuncSymbolGenerator>(FuncSymbolGenerator());
+    FuncSymbolGenerator rebound = extractFuncSymbolGenerator(reboundExpr);
     if (!rebound)
       return ErrorTreeOr<FuncSymbolGenerator>(FuncSymbolGenerator());
 

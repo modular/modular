@@ -141,13 +141,9 @@ def _run[
     with bounds_dev.map_to_host() as buf:
         for b in range(B):
             buf[b] = Int32(bounds[b])
-    var rb = RowBoundsPtr(
-        rebind[ImmPointer[Int32, ImmAnyOrigin]](bounds_dev.unsafe_ptr())
-    )
-    var in_ptr = rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
-        scores_dev.unsafe_ptr()
-    )
-    var out_ptr = rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr())
+    var rb = RowBoundsPtr(bounds_dev.unsafe_ptr())
+    var in_ptr = scores_dev.unsafe_ptr()
+    var out_ptr = idxs_dev.unsafe_ptr()
     if split:
         filtered_topk_block_split(ctx, in_ptr, out_ptr, N, K, B, rb)
     else:
@@ -159,7 +155,7 @@ def _run[
             K,
             B,
             rb,
-            rebind[MutPointer[UInt8, MutAnyOrigin]](flags_dev.unsafe_ptr()),
+            flags_dev.unsafe_ptr(),
         )
     var idxs = ctx.enqueue_create_host_buffer[.int32]((B + 1) * K)
     var flags = ctx.enqueue_create_host_buffer[.uint8](B)
@@ -324,14 +320,12 @@ def test_largest_and_empty(ctx: DeviceContext) raises:
     idxs.enqueue_fill(Int32(-7))
     filtered_topk_block_split(
         ctx,
-        rebind[ImmPointer[BFloat16, ImmAnyOrigin]](dummy.unsafe_ptr()),
-        rebind[MutPointer[Int32, MutAnyOrigin]](idxs.unsafe_ptr()),
+        dummy.unsafe_ptr(),
+        idxs.unsafe_ptr(),
         N,
         K,
         0,
-        RowBoundsPtr(
-            rebind[ImmPointer[Int32, ImmAnyOrigin]](rows.unsafe_ptr())
-        ),
+        RowBoundsPtr(rows.unsafe_ptr()),
     )
     with idxs.map_to_host() as h:
         assert_equal(h[0], Int32(-7), "an empty launch wrote")

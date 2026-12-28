@@ -41,7 +41,6 @@ from std.utils.index import Index
 from max.gpu.host import (
     DeviceBuffer,
     DeviceContext,
-    get_gpu_target,
     default_accelerator,
 )
 from layout import Coord, TileTensor, row_major
@@ -83,7 +82,9 @@ def _run_case[
     Arm B always enters through `_dispatch_ag_norm_quant`; `route_two_launch`
     moves the runtime `threshold` so both branches run at the SAME row count.
     """
-    comptime simd_width = simd_width_of[in_dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[
+        in_dtype, target=default_accelerator()
+    ]()
     comptime assert (
         MXFP8_SF_VECTOR_SIZE % simd_width == 0
     ), "the MX block must be a whole number of per-thread slices"

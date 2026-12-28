@@ -474,7 +474,7 @@ def select_config[
         256,
         2 * _bk_base[a_type](),
         3,
-    ) if gpu_info == A100 else (1024, 1024, 1024, 1024)
+    ) if gpu_info == A100.gpu_info() else (1024, 1024, 1024, 1024)
 
     comptime opt_list = [_128x128_4, _256x64_4, _256x128_3]
 
@@ -484,7 +484,7 @@ def select_config[
         var bk = bmnk_stage[2]
         var num_stages = bmnk_stage[3]
         var num_blocks = ceildiv(M, bm) * ceildiv(N, bn)
-        var num_waves_base = ceildiv(num_blocks, A100.sm_count)
+        var num_waves_base = ceildiv(num_blocks, A100.gpu_info().sm_count)
 
         # Skip if it requires more shared memory than the GPU supports.
         if (
@@ -517,7 +517,7 @@ def select_config[
                 continue
 
             var num_waves = ceildiv(
-                num_k_partitions * num_blocks, A100.sm_count
+                num_k_partitions * num_blocks, A100.gpu_info().sm_count
             )
             var work_per_SM = bm * bn * k_partition * num_waves
 

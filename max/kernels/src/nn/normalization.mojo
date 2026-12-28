@@ -42,6 +42,7 @@ from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
     pdl_launch_attributes,
+    pdl_launch_config,
 )
 from layout import (
     Coord,
@@ -96,7 +97,7 @@ def block_reduce[
     var lane_idx = lane_id()
 
     if lane_idx == 0:
-        m2_shared[warp_id] = warp_m2
+        m2_shared.unsafe_offset(warp_id)[] = warp_m2
     barrier()
 
     if warp_id == 0:
@@ -105,16 +106,16 @@ def block_reduce[
         # Only read lanes corresponding to active warps to avoid
         # reading uninitialized shared memory.
         if lane_idx < ufloordiv(block_dim.x, WARP_SIZE):
-            block_m2 = m2_shared[lane_idx]
+            block_m2 = m2_shared.unsafe_offset(lane_idx)[]
 
         # On some GPUs, the warp-level reduction implicitly requires all lanes
         # to participate in the reduction. Otherwise, we would get deadlocks.
         block_m2 = warp.lane_group_sum[num_lanes=max_warps_per_block](block_m2)
 
         if lane_idx == 0:
-            m2_broadcast[0] = block_m2
+            m2_broadcast[] = block_m2
     barrier()
-    return m2_broadcast[0]
+    return m2_broadcast[]
 
 
 @inline(.always)
@@ -148,8 +149,8 @@ def block_reduce_dual_sum[
     var lane_idx = lane_id()
 
     if lane_idx == 0:
-        shared0[warp_id] = warp_sum0
-        shared1[warp_id] = warp_sum1
+        shared0.unsafe_offset(warp_id)[] = warp_sum0
+        shared1.unsafe_offset(warp_id)[] = warp_sum1
     barrier()
 
     if warp_id == 0:
@@ -157,8 +158,8 @@ def block_reduce_dual_sum[
         var block_sum1 = Scalar[dtype](0)
 
         if lane_idx < ufloordiv(block_dim.x, WARP_SIZE):
-            block_sum0 = shared0[lane_idx]
-            block_sum1 = shared1[lane_idx]
+            block_sum0 = shared0.unsafe_offset(lane_idx)[]
+            block_sum1 = shared1.unsafe_offset(lane_idx)[]
 
         block_sum0 = warp.lane_group_sum[num_lanes=max_warps_per_block](
             block_sum0
@@ -168,10 +169,10 @@ def block_reduce_dual_sum[
         )
 
         if lane_idx == 0:
-            broadcast0[0] = block_sum0
-            broadcast1[0] = block_sum1
+            broadcast0[] = block_sum0
+            broadcast1[] = block_sum1
     barrier()
-    return (broadcast0[0], broadcast1[0])
+    return (broadcast0[], broadcast1[])
 
 
 # using numerically stable Welford online algorithm to compute single pass mean and variance
@@ -277,16 +278,16 @@ def welford_block_all_reduce[
     barrier()
 
     if lane_idx == 0:
-        mean_shared[warp_idx] = warp_mean
-        m2_shared[warp_idx] = warp_m2
-        count_shared[warp_idx] = warp_count
+        mean_shared.unsafe_offset(warp_idx)[] = warp_mean
+        m2_shared.unsafe_offset(warp_idx)[] = warp_m2
+        count_shared.unsafe_offset(warp_idx)[] = warp_count
     barrier()
 
     if warp_idx == 0:
         if thread_idx.x < ufloordiv(block_dim.x, WARP_SIZE):
-            warp_mean = mean_shared[lane_idx]
-            warp_m2 = m2_shared[lane_idx]
-            warp_count = count_shared[lane_idx]
+            warp_mean = mean_shared.unsafe_offset(lane_idx)[]
+            warp_m2 = m2_shared.unsafe_offset(lane_idx)[]
+            warp_count = count_shared.unsafe_offset(lane_idx)[]
         else:
             warp_mean = Scalar[dtype](0)
             warp_m2 = Scalar[dtype](0)
@@ -299,16 +300,16 @@ def welford_block_all_reduce[
             warp_mean, warp_m2, warp_count, block_mean, block_m2, block_count
         )
         if lane_idx == 0:
-            mean_broadcast[0] = block_mean
-            m2_broadcast[0] = block_m2
-            count_broadcast[0] = block_count
+            mean_broadcast[] = block_mean
+            m2_broadcast[] = block_m2
+            count_broadcast[] = block_count
 
     barrier()
 
     welford_combine(
-        mean_broadcast[0],
-        m2_broadcast[0],
-        count_broadcast[0],
+        mean_broadcast[],
+        m2_broadcast[],
+        count_broadcast[],
         res_mean,
         res_m2,
         res_count,
@@ -1030,10 +1031,12 @@ def rms_norm_gpu[
                 shape,
                 Int32(cols),
                 gamma,
+                execution_config=pdl_launch_config(
+                    grid_dim=rows,
+                    block_dim=threads_per_block,
+                    pdl_level=pdl_level,
+                ),
                 host_args=(input_fn, output_fn),
-                grid_dim=rows,
-                block_dim=threads_per_block,
-                attributes=pdl_launch_attributes(pdl_level),
             )
 
         if exact:
@@ -1072,10 +1075,12 @@ def rms_norm_gpu[
                 gamma,
                 Int32(rows),
                 Int32(cols),
+                execution_config=pdl_launch_config(
+                    grid_dim=grid_dim,
+                    block_dim=block_dim,
+                    pdl_level=pdl_level,
+                ),
                 host_args=(input_fn_2d, output_fn_2d),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                attributes=pdl_launch_attributes(pdl_level),
             )
         elif (
             cols >= 128
@@ -1122,10 +1127,12 @@ def rms_norm_gpu[
                             gamma,
                             Int32(rows),
                             Int32(cols),
+                            execution_config=pdl_launch_config(
+                                grid_dim=grid_dim,
+                                block_dim=block_dim,
+                                pdl_level=pdl_level,
+                            ),
                             host_args=(input_fn_2d, output_fn_2d),
-                            grid_dim=grid_dim,
-                            block_dim=block_dim,
-                            attributes=pdl_launch_attributes(pdl_level),
                         )
             else:
                 comptime kernel = rms_norm_gpu_warp_per_row[
@@ -1148,10 +1155,12 @@ def rms_norm_gpu[
                     gamma,
                     Int32(rows),
                     Int32(cols),
+                    execution_config=pdl_launch_config(
+                        grid_dim=grid_dim,
+                        block_dim=block_dim,
+                        pdl_level=pdl_level,
+                    ),
                     host_args=(input_fn_2d, output_fn_2d),
-                    grid_dim=grid_dim,
-                    block_dim=block_dim,
-                    attributes=pdl_launch_attributes(pdl_level),
                 )
         elif cols <= (warp_size * simd_width * max_warps_per_block):
             # CDNA4 (MI355X): when there are enough rows to keep the GPU busy,
@@ -1164,7 +1173,18 @@ def rms_norm_gpu[
             comptime sw_wide = simd_width * 2
             comptime widen_ok = sm_version == "CDNA4"
             var enough_rows = select_rows >= 8 * sm_count
-            if widen_ok and enough_rows and cols % sw_wide == 0:
+            if (
+                sm_version == "sm_107a"
+                and enough_rows
+                and _wt_exact[simd_width, 4]()
+                and _wt_exact[simd_width, 5]()
+            ):
+                # Where both four- and five-chunk exact tilings fit (e.g.
+                # hidden 5120), five chunks put the row in four warps instead
+                # of five, reducing the block barrier's participants and
+                # allowing more resident blocks per SM.
+                _launch_warp_tiling[simd_width, 5]()
+            elif widen_ok and enough_rows and cols % sw_wide == 0:
                 _launch_warp_tiling[sw_wide, 1]()
             elif not enough_rows_to_chunk:
                 _launch_warp_tiling[simd_width, 1]()
@@ -1208,10 +1228,12 @@ def rms_norm_gpu[
             ctx.enqueue_function[kernel](
                 gamma,
                 Int32(cols),
+                execution_config=pdl_launch_config(
+                    grid_dim=grid_dim,
+                    block_dim=block_dim,
+                    pdl_level=pdl_level,
+                ),
                 host_args=(input_fn_2d, output_fn_2d),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                attributes=pdl_launch_attributes(pdl_level),
             )
     else:
         comptime kernel = rms_norm_gpu_block[
@@ -1231,10 +1253,12 @@ def rms_norm_gpu[
         ctx.enqueue_function[kernel](
             gamma,
             Int32(cols),
+            execution_config=pdl_launch_config(
+                grid_dim=grid_dim,
+                block_dim=block_dim,
+                pdl_level=pdl_level,
+            ),
             host_args=(input_fn_2d, output_fn_2d),
-            grid_dim=grid_dim,
-            block_dim=block_dim,
-            attributes=pdl_launch_attributes(pdl_level),
         )
 
 
@@ -1698,9 +1722,11 @@ def apply_qk_rms_norm_gpu[
             epsilon,
             Int32(q_cols),
             Int32(k_cols),
-            grid_dim=grid_dim,
-            block_dim=block_dim,
-            attributes=pdl_launch_attributes(pdl_level),
+            execution_config=pdl_launch_config(
+                grid_dim=grid_dim,
+                block_dim=block_dim,
+                pdl_level=pdl_level,
+            ),
         )
     else:
         # General N (incl. non-multiple of vector width): scalar loads/stores.
@@ -1750,9 +1776,11 @@ def apply_qk_rms_norm_gpu[
             epsilon,
             Int32(q_cols),
             Int32(k_cols),
-            grid_dim=grid_dim,
-            block_dim=block_dim,
-            attributes=pdl_launch_attributes(pdl_level),
+            execution_config=pdl_launch_config(
+                grid_dim=grid_dim,
+                block_dim=block_dim,
+                pdl_level=pdl_level,
+            ),
         )
 
 
@@ -2517,10 +2545,12 @@ def group_norm_gpu[
                 Int32(num_groups),
                 Int32(channels_per_group),
                 Int32(spatial),
+                execution_config=pdl_launch_config(
+                    grid_dim=grid_dim,
+                    block_dim=block_dim,
+                    pdl_level=PDLLevel.ON,
+                ),
                 host_args=(input_fn_2d, gamma_fn, beta_fn),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
             )
         else:
             # Use multi-block reduction when the grid is too small for
@@ -2584,10 +2614,12 @@ def group_norm_gpu[
                     stats,
                     Int32(num_splits),
                     Int32(group_size),
+                    execution_config=pdl_launch_config(
+                        grid_dim=mb_grid_dim,
+                        block_dim=mb_block_dim,
+                        pdl_level=PDLLevel.ON,
+                    ),
                     host_args=(input_fn_2d,),
-                    grid_dim=mb_grid_dim,
-                    block_dim=mb_block_dim,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
                 )
 
                 # Kernel 2: reduce stats and normalize each chunk.
@@ -2611,10 +2643,12 @@ def group_norm_gpu[
                     Int32(spatial),
                     Int32(num_splits),
                     Int32(group_size),
+                    execution_config=pdl_launch_config(
+                        grid_dim=mb_grid_dim,
+                        block_dim=mb_block_dim,
+                        pdl_level=PDLLevel.ON,
+                    ),
                     host_args=(input_fn_2d, gamma_fn, beta_fn),
-                    grid_dim=mb_grid_dim,
-                    block_dim=mb_block_dim,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
                 )
 
                 _ = stats_buf^
@@ -2634,10 +2668,12 @@ def group_norm_gpu[
                     Int32(num_groups),
                     Int32(channels_per_group),
                     Int32(spatial),
+                    execution_config=pdl_launch_config(
+                        grid_dim=grid_dim,
+                        block_dim=block_dim,
+                        pdl_level=PDLLevel.ON,
+                    ),
                     host_args=(input_fn_2d, gamma_fn, beta_fn),
-                    grid_dim=grid_dim,
-                    block_dim=block_dim,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
                 )
     else:
         comptime kernel = group_norm_gpu_block[
@@ -2655,10 +2691,12 @@ def group_norm_gpu[
             Int32(num_groups),
             Int32(channels_per_group),
             Int32(spatial),
+            execution_config=pdl_launch_config(
+                grid_dim=grid_dim,
+                block_dim=block_dim,
+                pdl_level=PDLLevel.ON,
+            ),
             host_args=(input_fn_2d, gamma_fn, beta_fn),
-            grid_dim=grid_dim,
-            block_dim=block_dim,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
 
 

@@ -78,11 +78,11 @@ def poison_smem_kernel(sink: MutPointer[Float32, MutAnyOrigin]):
     ]()
     var poison = nan[dtype]()
     for i in range(thread_idx.x, poison_elems, block_dim.x):
-        smem[i] = poison
+        smem.unsafe_offset(i)[] = poison
     # Read one element back so the stores are not optimized away.
     barrier()
     if thread_idx.x == 0:
-        sink[0] = smem[poison_elems - 1].cast[.float32]()
+        sink[] = smem.unsafe_offset(poison_elems - 1)[].cast[.float32]()
 
 
 def main() raises:

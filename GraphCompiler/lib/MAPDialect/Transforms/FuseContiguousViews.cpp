@@ -11,9 +11,9 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Fuses each `mo.static.reshape` and contiguous `mogg.slice` into the
-// `map.iter.opaque` kernels that read it, as a zero-copy stride view in the
-// kernel's body.
+// Fuses each `mo.static.reshape` and `mogg.slice` into the `map.iter.opaque`
+// kernels that read it, as a zero-copy stride view in the kernel's body. Every
+// reader of a `mogg.slice` is such a kernel, so none is left to lower.
 //
 //===----------------------------------------------------------------------===//
 
@@ -22,6 +22,7 @@
 #include "GraphCompiler/MODialect/MODialect.h"
 #include "GraphCompiler/MODialect/MOOps.h"
 #include "GraphCompiler/MOGGDialect/MOGGOps.h"
+#include "Support/AssertStream.h"
 
 #include "mlir/IR/Builders.h"
 #include "llvm/ADT/DenseMap.h"
@@ -36,44 +37,26 @@ namespace M::MAP {
 
 namespace {
 
-// The `map.index.slice.stride` spec of `slice`, or null when its shapes are
-// parametric or its bounds aren't constants. `mogg.slice` cuts the dimension
-// `findContiguousSliceDim` names and keeps the others whole.
+// The `map.index.slice.stride` spec of `slice`. Every bound is read at runtime
+// from `slice`'s operands; the spec only states what the view's layout may
+// assume. The cut dimension's start stays dynamic, so kernels that read
+// different ranges of one tensor compile once.
 SliceSpecAttr getSliceSpec(MOGG::SliceOp slice) {
-  auto inTy = cast<MO::TensorType>(slice.getInput().getType());
-  auto outTy = cast<MO::TensorType>(slice.getResult().getType());
-  if (!inTy.getShape().isStatic() || !outTy.getShape().isStatic())
-    return {};
-  std::optional<int64_t> start =
-      MO::tryGetConstantInt(cast<MO::TensorValue>(slice.getStart()));
-  std::optional<int64_t> stop =
-      MO::tryGetConstantInt(cast<MO::TensorValue>(slice.getStop()));
-  if (!start || !stop)
-    return {};
-
-  SmallVector<int64_t> inDims = inTy.getShape().getIntDims();
+  MOSH::ShapeAttr in =
+      cast<MO::TensorType>(slice.getInput().getType()).getShape();
+  MOSH::ShapeAttr out = slice.getType().getShape();
+  SmallVector<int64_t> inDims = in.getIntDims();
   int64_t rank = inDims.size();
-  int64_t k = findContiguousSliceDim(inDims);
-  SmallVector<int64_t> starts(rank, 0), stops(inDims), steps(rank, 1);
-  starts[k] = *start;
-  stops[k] = *stop;
+  SmallVector<int64_t> starts(rank, 0), stops(rank, ShapedType::kDynamic),
+      steps(rank, 1);
+  if (int64_t k = findContiguousSliceDim(inDims); k < rank)
+    starts[k] = ShapedType::kDynamic;
 
   MLIRContext *ctx = slice.getContext();
-  return SliceSpecAttr::get(
-      ctx, ViewSignatureAttr::get(ctx, inTy.getShape(), outTy.getShape()),
-      DenseI64ArrayAttr::get(ctx, starts), DenseI64ArrayAttr::get(ctx, stops),
-      DenseI64ArrayAttr::get(ctx, steps));
-}
-
-// Return `spec`, forcing the sliced dimension to be read at runtime.
-SliceSpecAttr withDynamicStart(SliceSpecAttr spec) {
-  SmallVector<int64_t> starts(spec.getStarts().asArrayRef());
-  int64_t k = findContiguousSliceDim(spec.getSignature().getIn().getIntDims());
-  starts[k] = ShapedType::kDynamic;
-  MLIRContext *ctx = spec.getContext();
-  return SliceSpecAttr::get(ctx, spec.getSignature(),
+  return SliceSpecAttr::get(ctx, ViewSignatureAttr::get(ctx, in, out),
                             DenseI64ArrayAttr::get(ctx, starts),
-                            spec.getStops(), spec.getSteps());
+                            DenseI64ArrayAttr::get(ctx, stops),
+                            DenseI64ArrayAttr::get(ctx, steps));
 }
 
 // Rewrites each input of `kernel` that a reshape or contiguous slice produces
@@ -112,23 +95,12 @@ unsigned fuseViewsInto(IterOpaqueOp kernel) {
                                        kernel.getInputBlockArgs()[first]);
       } else {
         auto slice = cast<MOGG::SliceOp>(viewOp);
-        SliceSpecAttr spec = getSliceSpec(slice);
-        if (!spec)
-          continue;
-        // The bounds live on the host, like the slice's own start and stop.
-        OpBuilder outer(slice);
-        auto host =
-            cast<MO::TensorType>(slice.getStart().getType()).getDeviceRef();
-        SmallVector<Value> operands{input};
-        for (DenseI64ArrayAttr bound :
-             {spec.getStarts(), spec.getStops(), spec.getSteps()})
-          operands.push_back(MO::ConstantOp::create(outer, slice.getLoc(),
-                                                    bound.asArrayRef(), host));
-        kernel.insertInputsAt(first, operands);
+        kernel.insertInputsAt(first, {input, slice.getStarts(),
+                                      slice.getStops(), slice.getSteps()});
         Block::BlockArgListType args =
-            kernel.getInputBlockArgs().slice(first, operands.size());
+            kernel.getInputBlockArgs().slice(first, 4);
         view = SliceStrideOp::create(builder, slice.getLoc(), viewTy,
-                                     withDynamicStart(spec), args[0], args[1],
+                                     getSliceSpec(slice), args[0], args[1],
                                      args[2], args[3]);
       }
     }
@@ -145,7 +117,14 @@ struct FuseContiguousViewsPass
   void runOnOperation() override {
     // Walk, since a kernel can sit inside control flow (e.g. mo.while).
     SmallVector<IterOpaqueOp> kernels;
-    getOperation().walk([&](IterOpaqueOp op) { kernels.push_back(op); });
+    getOperation().walk<WalkOrder::PreOrder>([&](Operation *op) {
+      if (!readsViewsInPlace(op))
+        return WalkResult::advance();
+      ASSERT_STREAM(isa<IterOpaqueOp>(op),
+                    "every kernel is outlined before views fuse: " << *op);
+      kernels.push_back(cast<IterOpaqueOp>(op));
+      return WalkResult::skip();
+    });
 
     unsigned fused = 0;
     for (IterOpaqueOp kernel : kernels)

@@ -24,6 +24,9 @@ from std.os import getenv
 from std.reflection import reflect
 from std.testing import TestSuite, assert_equal
 
+from max._driver.max_license.hal.extensions.allocation_range import (
+    RawPluginAllocationRange,
+)
 from max._driver.max_license.hal.extensions.completion_flag import (
     RawPluginCompletionFlag,
     RawPluginCompletionFlagAddress,
@@ -33,6 +36,9 @@ from max._driver.max_license.hal.extensions.cpu import CPUHALExtensions
 from max._driver.max_license.hal.extensions.cuda import CUDAHALExtensions
 from max._driver.max_license.hal.extensions.device_print import (
     RawPluginDevicePrint,
+)
+from max._driver.max_license.hal.extensions.dmabuf_export import (
+    RawPluginDmabufExport,
 )
 from max._driver.max_license.hal.extensions.hip import HIPHALExtensions
 from max._driver.max_license.hal.extensions.host_register import (
@@ -50,11 +56,7 @@ from max._driver.max_license.hal.extensions.tensor_map import RawPluginTensorMap
 from max._driver.max_license.hal.extensions.trace_capture import (
     RawPluginTraceCapture,
 )
-from max._driver.max_license.hal.extensions.traits import (
-    SupportsDevicePrintV1,
-    SupportsOccupancyV1,
-    SupportsTensorMapV1,
-)
+from max._driver.max_license.hal.extensions.vmm import RawPluginVmm
 from max._driver.max_license.hal.plugins import (
     M_DRIVER_INTERFACE_VERSION_MAJOR,
     M_DRIVER_INTERFACE_VERSION_MINOR,
@@ -66,6 +68,7 @@ from max._driver.max_license.hal.plugins.base import (
     RawPluginBase,
     RawPluginCurrentContext,
     RawPluginHostFunc,
+    RawPluginQueuePriority,
 )
 
 
@@ -94,6 +97,7 @@ def _bound_entries() -> Set[String]:
     _add_bindings[RawPluginBase](entries)
     _add_bindings[RawPluginCurrentContext](entries)
     _add_bindings[RawPluginHostFunc](entries)
+    _add_bindings[RawPluginQueuePriority](entries)
     _add_bindings[RawPluginMemoryAsync](entries)
     _add_bindings[RawPluginOccupancy](entries)
     _add_bindings[RawPluginTensorMap](entries)
@@ -104,6 +108,9 @@ def _bound_entries() -> Set[String]:
     _add_bindings[RawPluginTraceCapture](entries)
     _add_bindings[RawPluginHostRegister](entries)
     _add_bindings[RawPluginDevicePrint](entries)
+    _add_bindings[RawPluginVmm](entries)
+    _add_bindings[RawPluginAllocationRange](entries)
+    _add_bindings[RawPluginDmabufExport](entries)
     return entries^
 
 
@@ -127,7 +134,7 @@ def _manifest_entries() raises -> Set[String]:
 
     var groups = Set[String]()
     var entries = Set[String]()
-    for raw_line in text.splitlines():
+    for raw_line in text.split_lines():
         var line = raw_line.strip()
         if line.startswith("M_DRIVER_HAL_GROUP("):
             var args = _macro_args(line, "M_DRIVER_HAL_GROUP")
@@ -162,7 +169,7 @@ def _header_symbols() raises -> Set[String]:
         # return type may sit on a line of its own before the name.
         var exported = False
         var declarator = String()
-        for raw_line in text.splitlines():
+        for raw_line in text.split_lines():
             var line = raw_line.strip()
             if line == "M_DRIVER_API_EXPORT":
                 exported = True
@@ -179,10 +186,10 @@ def _header_symbols() raises -> Set[String]:
                     t"{path}: put M_DRIVER_API_EXPORT on its own line: {line}"
                 )
             elif exported:
-                declarator += String(" ", line.split("(")[0])
+                declarator += String(" ", List(line.split("("))[0])
                 if "(" not in line:
                     continue
-                var words = declarator.split()
+                var words = List(declarator.split())
                 var name = words[len(words) - 1]
                 if not name.startswith("M_driver_"):
                     raise Error(t"{path}: cannot parse export {declarator}")
@@ -197,7 +204,7 @@ def test_headers_match_manifest() raises:
     var manifest = _manifest_entries()
     var listed = Set[String]()
     for entry in manifest:
-        var symbol = entry.split(": ")[1]
+        var symbol = List(entry.split(": "))[1]
         if symbol.startswith("M_driver_"):
             listed.add(String(symbol))
     var declared = _header_symbols()
@@ -241,10 +248,10 @@ def _header_version(name: StringSpan) raises -> UInt32:
         var text: String
         with open(String(path), "r") as f:
             text = f.read()
-        for raw_line in text.splitlines():
+        for raw_line in text.split_lines():
             var line = raw_line.strip()
             if line.startswith("static") and declaration in line:
-                var value = line.split(" = ")[1].removesuffix(";")
+                var value = List(line.split(" = "))[1].removesuffix(";")
                 return UInt32(atol(value.removesuffix("u")))
     raise Error(t"no HAL header defines {name}")
 
@@ -270,15 +277,23 @@ def test_extension_sets_load_their_plugins_optional_groups() raises:
     # Each extension set must load the capability its plugin's optional group
     # provides, and only that one; the C++ `OptionalGroups` tests pin which
     # groups each plugin exports.
-    comptime assert conforms_to(CUDAHALExtensions, SupportsTensorMapV1)
-    comptime assert conforms_to(CUDAHALExtensions, SupportsOccupancyV1)
-    comptime assert not conforms_to(HIPHALExtensions, SupportsTensorMapV1)
-    comptime assert conforms_to(HIPHALExtensions, SupportsOccupancyV1)
-    comptime assert not conforms_to(MetalHALExtensions, SupportsTensorMapV1)
-    comptime assert not conforms_to(MetalHALExtensions, SupportsOccupancyV1)
-    comptime assert conforms_to(MetalHALExtensions, SupportsDevicePrintV1)
-    comptime assert not conforms_to(CPUHALExtensions, SupportsTensorMapV1)
-    comptime assert not conforms_to(CPUHALExtensions, SupportsOccupancyV1)
+    comptime assert CUDAHALExtensions.has[RawPluginTensorMap]()
+    comptime assert CUDAHALExtensions.has[RawPluginOccupancy]()
+    comptime assert not HIPHALExtensions.has[RawPluginTensorMap]()
+    comptime assert HIPHALExtensions.has[RawPluginOccupancy]()
+    comptime assert not MetalHALExtensions.has[RawPluginTensorMap]()
+    comptime assert not MetalHALExtensions.has[RawPluginOccupancy]()
+    comptime assert MetalHALExtensions.has[RawPluginDevicePrint]()
+    comptime assert not CPUHALExtensions.has[RawPluginTensorMap]()
+    comptime assert not CPUHALExtensions.has[RawPluginOccupancy]()
+    comptime assert CUDAHALExtensions.has[RawPluginDmabufExport]()
+    comptime assert HIPHALExtensions.has[RawPluginDmabufExport]()
+    comptime assert not MetalHALExtensions.has[RawPluginDmabufExport]()
+    comptime assert not CPUHALExtensions.has[RawPluginDmabufExport]()
+    comptime IO = RawPluginHostRegister.IO_MEMORY
+    comptime assert CUDAHALExtensions.HostRegisterFlags == IO
+    comptime assert HIPHALExtensions.HostRegisterFlags == IO
+    comptime assert MetalHALExtensions.HostRegisterFlags == 0
 
 
 def main() raises:

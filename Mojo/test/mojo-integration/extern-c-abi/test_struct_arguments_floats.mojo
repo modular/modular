@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 # RUN: mkdir -p %t.dir
-# RUN: mojo build -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t.dir/test_floats
+# RUN: mojo build -Xlinker %S/libc_abi_reference.lo %s -o %t.dir/test_floats
 # RUN: %t.dir/test_floats | FileCheck %s
 
 from std.ffi import external_call

@@ -44,7 +44,7 @@ extension for VS Code, and getting started with Mojo programming, see the
   code, enabling progressive migration of Python hotspots to Mojo.
 
 - `operators/`:
-  [Implementing operators for a custom Mojo type](https://mojolang.org/docs/manual/operators#an-example-of-implementing-operators-for-a-custom-type).
+  [Implementing operators for a custom Mojo type](https://mojolang.org/docs/reference/operators/).
 
 - `testing/`: Writing and running unit tests using the [Mojo testing
   framework](https://mojolang.org/docs/tools/testing).

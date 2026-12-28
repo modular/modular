@@ -32,7 +32,7 @@ from std.collections import Dict
 from std.math import align_up, max, min
 from std.memory.unsafe import bitcast
 from std.random import randn, random_float64, seed
-from std.sys import size_of
+from std.sys import is_nvidia_gpu, size_of
 from std.testing import assert_equal, assert_true
 
 from max.gpu import block_dim, block_idx, thread_idx
@@ -92,9 +92,9 @@ comptime NVFP4_ROWS = 2
 def expert_stand_in[
     dtype: DType
 ](
-    rows: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    scales: MutPointer[Float32, MutUntrackedOrigin],
-    dst: MutPointer[BFloat16, MutUntrackedOrigin],
+    rows: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    scales: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    dst: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
 ):
     """Maps each dispatched row to an expert output that depends only on the
     row's bytes and scales."""
@@ -103,13 +103,15 @@ def expert_stand_in[
         var v: Float32
         comptime if dtype == DType.uint8:
             # Two E2M1 codes a byte; the scales are checked per row instead.
-            var byte = rows[r * (H // 2) + i // 2].cast[DType.uint32]()
+            var byte = rows.unsafe_offset(r * (H // 2) + i // 2)[].cast[
+                DType.uint32
+            ]()
             v = ((byte >> UInt32(4 * (i % 2))) & 0xF).cast[DType.float32]()
         else:
-            v = rows[r * H + i].cast[DType.float32]()
+            v = rows.unsafe_offset(r * H + i)[].cast[DType.float32]()
         comptime if dtype == FP8:
-            v *= scales[(i // GROUP) * MAX_RECV + r]
-        dst[r * H + i] = (v * 0.5 + 0.25).cast[DType.bfloat16]()
+            v *= scales.unsafe_offset((i // GROUP) * MAX_RECV + r)[]
+        dst.unsafe_offset(r * H + i)[] = (v * 0.5 + 0.25).cast[DType.bfloat16]()
 
 
 def make_routing(topk: MutPointer[Int32, _], n: Int, skew: Bool):
@@ -123,9 +125,9 @@ def make_routing(topk: MutPointer[Int32, _], n: Int, skew: Bool):
                 e = Int(u * Float64(N_TOTAL)) % N_TOTAL
             var dup = False
             for j in range(k):
-                dup = dup or Int(topk[t * TOP_K + j]) == e
+                dup = dup or Int(topk.unsafe_offset(t * TOP_K + j)[]) == e
             if not dup:
-                topk[t * TOP_K + k] = Int32(e)
+                topk.unsafe_offset(t * TOP_K + k)[] = Int32(e)
                 k += 1
 
 
@@ -346,7 +348,9 @@ def run_case[
     var combined_tt = TileTensor(combined, row_major((n, Idx[H])))
     var weights_tt = TileTensor(weights, row_major((n, Idx[TOP_K])))
     var topk_p = (
-        topk.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
+        topk.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
     )
 
     @inline(.always)
@@ -524,14 +528,16 @@ def run_case[
         o.expert_ids = _to_list(ctx, expert_ids, N_LOCAL + SE)
         o.src_info = _to_list(ctx, src_info, MAX_RECV * 2)
         var scales_p = scales.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
         var expert_out_p = expert_out.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
         comptime if nvfp4:
             ctx.enqueue_function[expert_stand_in[DType.uint8]](
-                rows_fp4.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+                rows_fp4.unsafe_ptr().unsafe_origin_cast[
+                    MutUnsafeUntrackedOrigin
+                ](),
                 scales_p,
                 expert_out_p,
                 grid_dim=MAX_RECV,
@@ -539,7 +545,9 @@ def run_case[
             )
         elif fp8:
             ctx.enqueue_function[expert_stand_in[FP8]](
-                rows_fp8.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+                rows_fp8.unsafe_ptr().unsafe_origin_cast[
+                    MutUnsafeUntrackedOrigin
+                ](),
                 scales_p,
                 expert_out_p,
                 grid_dim=MAX_RECV,
@@ -547,7 +555,9 @@ def run_case[
             )
         else:
             ctx.enqueue_function[expert_stand_in[DType.bfloat16]](
-                rows_bf16.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+                rows_bf16.unsafe_ptr().unsafe_origin_cast[
+                    MutUnsafeUntrackedOrigin
+                ](),
                 scales_p,
                 expert_out_p,
                 grid_dim=MAX_RECV,
@@ -660,10 +670,12 @@ def main() raises:
     run_case[FP8_ROWS, False](ctx, 777, False)
     run_case[BF16_ROWS, True](ctx, 96, False)
     run_case[BF16_ROWS, True](ctx, 777, True)
-    # NVFP4 at decode steps (1-32 tokens times the verify rows), a full and
-    # a ragged chunk, a skewed step, and the count launch's sizes.
-    for n in [1, 6, 7, 48, 96, 192, 256, 300, 1000]:
-        run_case[NVFP4_ROWS, False](ctx, n, False)
-    run_case[NVFP4_ROWS, False](ctx, 300, True)
-    run_case[NVFP4_ROWS, True](ctx, 6, False)
-    run_case[NVFP4_ROWS, True](ctx, 777, True)
+    # NVFP4 rows use TMA descriptors, which only NVIDIA GPUs have.
+    comptime if is_nvidia_gpu():
+        # NVFP4 at decode steps (1-32 tokens times the verify rows), a full
+        # and a ragged chunk, a skewed step, and the count launch's sizes.
+        for n in [1, 6, 7, 48, 96, 192, 256, 300, 1000]:
+            run_case[NVFP4_ROWS, False](ctx, n, False)
+        run_case[NVFP4_ROWS, False](ctx, 300, True)
+        run_case[NVFP4_ROWS, True](ctx, 6, False)
+        run_case[NVFP4_ROWS, True](ctx, 777, True)

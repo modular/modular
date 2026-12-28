@@ -486,7 +486,7 @@ struct WGMMADescriptor[dtype: DType](
     """
 
     def __init__(out self, val: Int64):
-        """Initialize descriptor with raw 64-bit value.
+        """Initializes descriptor with raw 64-bit value.
 
         This constructor allows creating a descriptor directly from a 64-bit integer
         that already contains the properly formatted bit fields for the descriptor.
@@ -500,7 +500,7 @@ struct WGMMADescriptor[dtype: DType](
 
     @inline(.always)
     def _insert_bit[start_bit: Int](self, val: Int64) -> Self:
-        """Insert bits at specified position in descriptor.
+        """Inserts bits at specified position in descriptor.
 
         Parameters:
             start_bit: Starting bit position.
@@ -521,7 +521,7 @@ struct WGMMADescriptor[dtype: DType](
     ](
         smem_ptr: Pointer[Scalar[Self.dtype], address_space=.shared, ...],
     ) -> Self:
-        """Create a descriptor for shared memory operand.
+        """Creates a descriptor for shared memory operand.
 
         Parameters:
             stride_byte_offset: Stride dimension offset in bytes.
@@ -573,7 +573,7 @@ struct WGMMADescriptor[dtype: DType](
 
     @inline(.always)
     def __iadd__(mut self, offset: Int):
-        """Add offset to descriptor's base address in-place.
+        """Adds offset to descriptor's base address in-place.
 
         Args:
             offset: Byte offset to add to base address.
@@ -582,7 +582,7 @@ struct WGMMADescriptor[dtype: DType](
 
     @inline(.always)
     def __add__(self, offset: Int) -> Self:
-        """Add offset to descriptor's base address.
+        """Adds offset to descriptor's base address.
 
         Args:
             offset: Byte offset to add to base address.

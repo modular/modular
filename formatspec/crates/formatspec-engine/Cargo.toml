@@ -1,0 +1,25 @@
+[package]
+name = "formatspec-engine"
+edition.workspace = true
+version.workspace = true
+license-file = "../../../Licenses/MAX_LICENSE"
+publish.workspace = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+
+[features]
+test-util = []
+
+[dependencies]
+formatspec-wire = { path = "../formatspec-wire" }
+serde_json = { workspace = true, features = ["arbitrary_precision", "preserve_order", "raw_value"] }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }

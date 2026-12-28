@@ -123,3 +123,21 @@ func.func @transpose_dynamic_without_permutations(%input: !mogg.tensor) {
   %0 = mogg.tensor.create.transpose(%input) <elementType = f32, mut = false, outShape = #mosh<ape[3, 2]> : !mosh.ape, staticPermutations = array<i64: -9223372036854775808, 0>> : !mogg.tensor
   return
 }
+
+// -----
+
+// A static slice has no operand to read a run-time start from.
+func.func @static_slice_dynamic_start(%input: !mogg.tensor, %shape: !mogg.shape) {
+  // expected-error@+1 {{needs a static start and step for each of its 2 dimensions}}
+  %0 = mogg.tensor.create.static_slice(%input, %shape) <elementType = f32, mut = false, staticOutShape = #mosh<ape[3, 32]> : !mosh.ape, staticStart = array<i64: -9223372036854775808, 32>, staticStep = array<i64: 1, 1>> : !mogg.tensor
+  return
+}
+
+// -----
+
+// A static slice has one start and one step per dimension.
+func.func @static_slice_missing_step(%input: !mogg.tensor, %shape: !mogg.shape) {
+  // expected-error@+1 {{needs a static start and step for each of its 2 dimensions}}
+  %0 = mogg.tensor.create.static_slice(%input, %shape) <elementType = f32, mut = false, staticOutShape = #mosh<ape[3, 32]> : !mosh.ape, staticStart = array<i64: 1, 32>, staticStep = array<i64: 1>> : !mogg.tensor
+  return
+}

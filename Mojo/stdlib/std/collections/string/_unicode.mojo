@@ -29,35 +29,35 @@ from std.collections import Span
 
 
 def _uppercase_mapping_index(rune: Codepoint) -> Int:
-    """Return index for upper case mapping or -1 if no mapping is given."""
+    """Returns index for upper case mapping or -1 if no mapping is given."""
     return _to_index(Span(global_constant[has_uppercase_mapping]()), rune)
 
 
 def _uppercase_mapping2_index(rune: Codepoint) -> Int:
-    """Return index for upper case mapping converting the rune to 2 runes, or -1 if no mapping is given.
+    """Returns index for upper case mapping converting the rune to 2 runes, or -1 if no mapping is given.
     """
     return _to_index(Span(global_constant[has_uppercase_mapping2]()), rune)
 
 
 def _uppercase_mapping3_index(rune: Codepoint) -> Int:
-    """Return index for upper case mapping converting the rune to 3 runes, or -1 if no mapping is given.
+    """Returns index for upper case mapping converting the rune to 3 runes, or -1 if no mapping is given.
     """
     return _to_index(Span(global_constant[has_uppercase_mapping3]()), rune)
 
 
 def _lowercase_mapping_index(rune: Codepoint) -> Int:
-    """Return index for lower case mapping or -1 if no mapping is given."""
+    """Returns index for lower case mapping or -1 if no mapping is given."""
     return _to_index(Span(global_constant[has_lowercase_mapping]()), rune)
 
 
 def _lowercase_mapping2_index(rune: Codepoint) -> Int:
-    """Return index for lower case mapping converting the rune to 2 runes, or -1 if no mapping is given.
+    """Returns index for lower case mapping converting the rune to 2 runes, or -1 if no mapping is given.
     """
     return _to_index(Span(global_constant[has_lowercase_mapping2]()), rune)
 
 
 def _to_index(lookup: Span[UInt32, ImmStaticOrigin], rune: Codepoint) -> Int:
-    """Find index of rune in lookup with binary search.
+    """Finds index of rune in lookup with binary search.
     Returns -1 if not found."""
 
     var result = lookup._binary_search_index(rune.to_u32())
@@ -68,7 +68,7 @@ def _to_index(lookup: Span[UInt32, ImmStaticOrigin], rune: Codepoint) -> Int:
         return -1
 
 
-__union _CaseMapping(Copyable, Equatable, Writable):
+union _CaseMapping(Copyable, Equatable, Writable):
     """The full case mapping of a codepoint, which is 1 to 3 codepoints."""
 
     case single(Array[Codepoint, 1])

@@ -18,7 +18,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from max.pipelines.architectures.gpt_oss.tokenizer import (
+from max.pipelines.architectures.gpt_oss_modulev3.tokenizer import (
     GptOssTokenizer,
     normalize_gpt_oss_reasoning_effort,
 )

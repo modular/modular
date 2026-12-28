@@ -42,7 +42,7 @@ from typing import Any
 
 from scenarios._image_fixtures import MERGED_PATCH, png_bytes, resized_dims
 
-# --- MiniMax-M3 vendor limits (max_private/minimax_m3/vision/video_validation.py) ---
+# --- MiniMax-M3 vendor limits (max_private/minimax_m3/video_validation.py) ---
 
 VIDEO_MAX_COUNT = 20
 # w * h * num_frames, checked after the resize rules run.
@@ -65,7 +65,7 @@ VIDEO_MAX_LONG_SIDE = VIDEO_DETAIL_LONG_SIDE["high"]
 
 # The vision encoder groups this many sampled frames into one temporal patch,
 # so the token count is per patch, not per frame
-# (max_private/minimax_m3/vision/config.py).
+# (max_private/minimax_m3/vision_config.py).
 TEMPORAL_PATCH = 2
 
 # Frames within one fixture differ only by a PNG ``tEXt`` chunk. The pixel data

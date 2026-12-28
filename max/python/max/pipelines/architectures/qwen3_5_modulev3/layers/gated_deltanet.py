@@ -38,11 +38,10 @@ from dataclasses import dataclass, field
 import numpy as np
 from max import functional as F
 from max import tree
-from max.driver import CPU, accelerator_api
+from max.driver import CPU
 from max.dtype import DType
-from max.graph import DeviceRef, TensorType
+from max.graph import DeviceRef, Dim, TensorType
 from max.nn import Module
-from max.nn._graph_ops.state_space import has_blackwell_tcgen05
 from max.nn.common_layers.mesh_axis import TP
 from max.nn.kernels import (
     gated_delta_conv1d_fwd,
@@ -53,13 +52,13 @@ from max.nn.kernels import (
     kda_chunk_is_registered,
     kda_chunk_rows,
     kda_chunk_rows_servable,
-    kda_chunk_supports_head_dims,
 )
 from max.nn.quant_config import QuantConfig
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, NamedMapping, Partial
 from max.tensor.sharding.action import PerShard
 
+from ..state_cache import gated_delta_chunk_servable
 from .linear import Projection, ProjectionTensors, matmul, stacked_matmul
 from .norm import rms_norm_scaled
 from .sharding import shard_segments
@@ -95,6 +94,20 @@ class GatedDeltaStateAccess:
     ring_pool: Tensor | None = None
     """The verify ring, set only inside a speculative verify."""
     ring_row_id: Tensor | None = None
+    checkpoint_tokens: Tensor | None = None
+    """int32 ``[batch_size, C]``: the in-forward checkpoints the engine asks
+    for, relative to each row's first token in the forward. Set, with both
+    checkpoint row tables and ``checkpoint_layer``, when the cache
+    checkpoints in the forward."""
+    conv_checkpoint_rows: Tensor | None = None
+    """uint32 ``[num_layers, batch_size, C]``: the conv leaf's whole
+    checkpoint table. A step that can take a checkpoint reads this layer's
+    row of it, so a decode step reads none."""
+    recurrent_checkpoint_rows: Tensor | None = None
+    """uint32 ``[num_layers, batch_size, C]``: the recurrent leaf's whole
+    checkpoint table, read as ``conv_checkpoint_rows`` is."""
+    checkpoint_layer: Tensor | None = None
+    """int32 ``[1]``: this layer's row of the checkpoint tables."""
 
 
 @tree.dataclass(frozen=True)
@@ -238,25 +251,109 @@ def _gated_delta_core(
     rec_slot_uint32 = state.recurrent_row_id.cast(DType.uint32)
     rec_slot_int32 = state.recurrent_row_id.cast(DType.int32)
 
-    qkv_window: Tensor | None = None
+    checkpoint_tokens = state.checkpoint_tokens
+    dev_ref = DeviceRef.from_device(device)
+    total_tokens = F.shape_to_tensor(x.shape)[0]
+    batch_size = F.shape_to_tensor(input_row_offsets.shape)[0] - 1
+    # A decode batch has one token per sequence. `F.cond` branches are
+    # separate regions, so a device graph captured for decode records only
+    # the decode kernels, and not the chunk map's host readback.
+    is_prefill = total_tokens > batch_size
+    # The steps a prompt row can take a checkpoint in: a prefill or mixed
+    # batch, or in a verify graph a draft-free prefill or a verify with
+    # prompt rows. Every checkpoint op, and the read of this layer's rows of
+    # the tables, runs only there, so decode and pure verify steps run
+    # exactly what they ran without checkpoints.
     if verify_width is None:
-        conv_output = gated_delta_conv1d_fwd(
-            qkv_input_ragged=qkv_f32,
-            conv_weight=conv_weight,
-            conv_state=state.conv_pool,
-            slot_idx=conv_slot,
-            input_row_offsets=offsets_uint32,
-        )
+        takes_checkpoints = is_prefill
     else:
-        conv_output, qkv_window = gated_delta_conv1d_verify_fwd(
-            qkv_input_ragged=qkv_f32,
-            conv_weight=conv_weight,
-            conv_state=state.conv_pool,
-            slot_idx=conv_slot,
-            input_row_offsets=offsets_uint32,
-            verify_width=verify_width,
-            rollback=False,
+        prefill_case = _prefill_case(verify_width, is_prefill)
+        takes_checkpoints = F.logical_or(
+            prefill_case,
+            _mixed_case_predicate(
+                verify_width,
+                prefill_case,
+                total_tokens,
+                batch_size,
+                prompt_chunk,
+            ),
         )
+
+    def layer_rows(table: Tensor | None) -> Tensor:
+        """This layer's ``[batch_size, C]`` rows of a checkpoint table."""
+        assert table is not None and state.checkpoint_layer is not None
+        rows = F.gather(table, state.checkpoint_layer, axis=0)
+        return rows.reshape([table.shape[1], table.shape[2]])
+
+    def conv(with_checkpoints: bool) -> list[Tensor]:
+        tokens = checkpoint_tokens if with_checkpoints else None
+        rows = (
+            None if tokens is None else layer_rows(state.conv_checkpoint_rows)
+        )
+        if verify_width is None:
+            # The plain conv op takes a whole `[num_layers, batch, C]` table
+            # and a CPU layer row: this layer's rows, already gathered here
+            # in a prompt step, are a one-layer table read at row 0.
+            return [
+                gated_delta_conv1d_fwd(
+                    qkv_input_ragged=qkv_f32,
+                    conv_weight=conv_weight,
+                    conv_state=state.conv_pool,
+                    slot_idx=conv_slot,
+                    input_row_offsets=offsets_uint32,
+                    checkpoint_tokens=tokens,
+                    checkpoint_rows=None
+                    if rows is None
+                    else rows.reshape([1, rows.shape[0], rows.shape[1]]),
+                    checkpoint_layer=None
+                    if rows is None
+                    else F.constant(0, DType.uint32, device=CPU()),
+                )
+            ]
+        return list(
+            gated_delta_conv1d_verify_fwd(
+                qkv_input_ragged=qkv_f32,
+                conv_weight=conv_weight,
+                conv_state=state.conv_pool,
+                slot_idx=conv_slot,
+                input_row_offsets=offsets_uint32,
+                verify_width=verify_width,
+                rollback=False,
+                checkpoint_tokens=tokens,
+                checkpoint_rows=rows,
+            )
+        )
+
+    qkv_window: Tensor | None = None
+    if checkpoint_tokens is None:
+        conv_results = conv(False)
+    else:
+        conv_types = [
+            TensorType(DType.float32, [x.shape[0], conv_dim], dev_ref)
+        ]
+        if verify_width is not None:
+            conv_types.append(
+                TensorType(
+                    qkv_f32.dtype,
+                    [
+                        Dim(conv_slot.shape[0])
+                        * (Dim(verify_width.shape[0]) + 1),
+                        conv_dim,
+                    ],
+                    dev_ref,
+                )
+            )
+        conv_results = list(
+            F.cond(
+                takes_checkpoints,
+                conv_types,
+                lambda: conv(True),
+                lambda: conv(False),
+            )
+        )
+    conv_output = conv_results[0]
+    if verify_width is not None:
+        qkv_window = conv_results[1]
     conv_output = F.silu(conv_output)
 
     if capture is not None:
@@ -312,6 +409,10 @@ def _gated_delta_core(
             beta_mode="probability",
             state_layout="K_FIRST",
             use_computebound=True,
+            checkpoint_tokens=checkpoint_tokens,
+            checkpoint_rows=None
+            if checkpoint_tokens is None
+            else layer_rows(state.recurrent_checkpoint_rows),
         )
         return out.reshape([-1, value_dim])
 
@@ -335,10 +436,17 @@ def _gated_delta_core(
             gate_mode="original",
             beta_mode="probability",
             state_layout="K_FIRST",
+            checkpoint_tokens=checkpoint_tokens,
+            checkpoint_rows=None
+            if checkpoint_tokens is None
+            else layer_rows(state.recurrent_checkpoint_rows),
         )
         return out.reshape([-1, value_dim])
 
-    def decode_recurrence() -> Tensor:
+    def decode_recurrence(with_checkpoints: bool = False) -> Tensor:
+        # Where the chunk op does not serve, the token-serial recurrence runs
+        # prompt rows too, so it writes their checkpoints there.
+        tokens = checkpoint_tokens if with_checkpoints else None
         return gated_delta_recurrence_fwd(
             qkv_conv_output=conv_output,
             decay_per_token=decay,
@@ -346,6 +454,10 @@ def _gated_delta_core(
             recurrent_state=state.recurrent_pool,
             slot_idx=rec_slot_uint32,
             input_row_offsets=offsets_uint32,
+            checkpoint_tokens=tokens,
+            checkpoint_rows=layer_rows(state.recurrent_checkpoint_rows)
+            if tokens is not None
+            else None,
         )
 
     def verify_recurrence(skip_long_rows: bool = False) -> Tensor:
@@ -365,31 +477,20 @@ def _gated_delta_core(
             ragged_rows=ragged_rows,
         )
 
-    # The chunk op's speed is in its tcgen05 scan and chain bodies, so a part
-    # without tcgen05 keeps the sequential recurrence for prefill. A build
-    # without the closed-source kernels doesn't register the op either.
-    chunk_servable = (
-        accelerator_api() == "cuda"
-        and has_blackwell_tcgen05()
-        and kda_chunk_supports_head_dims(key_head_dim, value_head_dim)
-        and kda_chunk_is_registered()
+    chunk_servable = gated_delta_chunk_servable(
+        key_head_dim, value_head_dim, kda_chunk_is_registered
     )
     rows_servable = chunk_servable and kda_chunk_rows_servable(
         key_head_dim, value_head_dim
     )
-    output_types = [
-        TensorType(
-            DType.float32,
-            [x.shape[0], value_dim],
-            DeviceRef.from_device(device),
-        )
-    ]
-    total_tokens = F.shape_to_tensor(x.shape)[0]
-    batch_size = F.shape_to_tensor(input_row_offsets.shape)[0] - 1
-    # A decode batch has one token per sequence. `F.cond` branches are
-    # separate regions, so a device graph captured for decode records only
-    # the decode kernels, and not the chunk map's host readback.
-    is_prefill = total_tokens > batch_size
+    output_types = [TensorType(DType.float32, [x.shape[0], value_dim], dev_ref)]
+    # The verify ring paths below write no checkpoints, so the cache declares
+    # them only where the chunk op runs a verify's prompt rows
+    # (`gated_delta_in_forward_checkpoints`).
+    assert checkpoint_tokens is None or verify_width is None or rows_servable
+    assert checkpoint_tokens is None or not ragged_rows, (
+        "a per-row verify takes no in-forward checkpoints"
+    )
 
     if verify_width is not None and rows_servable:
         # A draft-free prefill has nothing to roll back, so it lands on the
@@ -429,6 +530,13 @@ def _gated_delta_core(
             is_prefill,
             output_types,
             lambda: [prefill_recurrence()],
+            lambda: [decode_recurrence()],
+        )
+    elif checkpoint_tokens is not None:
+        (recurrence,) = F.cond(
+            is_prefill,
+            output_types,
+            lambda: [decode_recurrence(with_checkpoints=True)],
             lambda: [decode_recurrence()],
         )
     else:

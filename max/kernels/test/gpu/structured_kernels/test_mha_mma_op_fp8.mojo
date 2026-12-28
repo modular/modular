@@ -315,7 +315,7 @@ def kernel_load_K_fp8[
     comptime _total = _K_SLOT_ROWS * _K_SUB_COLS
     var i = tid
     while i < _total:
-        k_smem._storage[i] = src_swz_ptr[i]
+        k_smem._storage.unsafe_offset(i)[] = src_swz_ptr.unsafe_offset(i)[]
         i += 64
     barrier()
 
@@ -339,7 +339,7 @@ def kernel_load_K_fp8[
             var frag = k_reg_v[rr, rc, 0]
             comptime for f in range(_F):
                 var idx = lid * _total_per_lane + (rr * _W + rc) * _F + f
-                dump_ptr[idx] = rebind[Float8_e4m3fn](frag[f])
+                dump_ptr.unsafe_offset(idx)[] = rebind[Float8_e4m3fn](frag[f])
 
 
 def test_load_K_fp8[
@@ -532,7 +532,7 @@ def kernel_load_V_fp8[
     comptime _total = _V_SLOT_ROWS * _V_SUB_COLS
     var i = tid
     while i < _total:
-        v_smem._storage[i] = src_ptr[i]
+        v_smem._storage.unsafe_offset(i)[] = src_ptr.unsafe_offset(i)[]
         i += 64
     barrier()
 
@@ -555,7 +555,7 @@ def kernel_load_V_fp8[
             var frag = v_reg_v[rr, rc, 0]
             comptime for f in range(_F):
                 var idx = lid * _total_per_lane + (rr * _W + rc) * _F + f
-                dump_ptr[idx] = rebind[Float8_e4m3fn](frag[f])
+                dump_ptr.unsafe_offset(idx)[] = rebind[Float8_e4m3fn](frag[f])
 
 
 def test_load_V_fp8[

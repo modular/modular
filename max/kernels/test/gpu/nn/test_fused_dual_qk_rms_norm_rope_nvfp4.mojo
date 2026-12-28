@@ -399,7 +399,7 @@ def run_nvfp4_dual[
         main4_host[i] = value_poison
     var sf_host_bytes = sf_host.unsafe_ptr().unsafe_bitcast[UInt8]()
     for i in range(sf_n):
-        sf_host_bytes[i] = scale_poison
+        sf_host_bytes.unsafe_offset(i)[] = scale_poison
     var main4_dev = ctx.enqueue_create_buffer[.uint8](main4_n)
     var sf_dev = ctx.enqueue_create_buffer[NVFP4_SF_DTYPE](sf_n)
     var index_dev = ctx.enqueue_create_buffer[dtype](index_n)
@@ -622,7 +622,7 @@ def run_nvfp4_dual[
         idx4_host[i] = value_poison
     var idx_sf_host_bytes = idx_sf_host.unsafe_ptr().unsafe_bitcast[UInt8]()
     for i in range(idx_sf_n):
-        idx_sf_host_bytes[i] = scale_poison
+        idx_sf_host_bytes.unsafe_offset(i)[] = scale_poison
     var idx4_dev = ctx.enqueue_create_buffer[.uint8](idx4_n)
     var idx_sf_dev = ctx.enqueue_create_buffer[NVFP4_SF_DTYPE](idx_sf_n)
     ctx.enqueue_copy(idx4_dev, idx4_host)
@@ -714,17 +714,25 @@ def run_nvfp4_dual[
     var q8_ref = q_main_ref_out.unsafe_ptr().unsafe_bitcast[UInt8]()
     var q8_out = q_main_out.unsafe_ptr().unsafe_bitcast[UInt8]()
     for i in range(q_main_n):
-        assert_equal(q8_out[i], q8_ref[i], "main Q byte")
+        assert_equal(
+            q8_out.unsafe_offset(i)[], q8_ref.unsafe_offset(i)[], "main Q byte"
+        )
     var qi_ref = q_index_ref_out.unsafe_ptr().unsafe_bitcast[UInt16]()
     var qi_out = q_index_out.unsafe_ptr().unsafe_bitcast[UInt16]()
     for i in range(q_index_n):
-        assert_equal(qi_out[i], qi_ref[i], "IndexQ bits")
+        assert_equal(
+            qi_out.unsafe_offset(i)[], qi_ref.unsafe_offset(i)[], "IndexQ bits"
+        )
 
     print("comparing IndexK cache")
     var ik_ref = index_ref_out.unsafe_ptr().unsafe_bitcast[UInt16]()
     var ik_out = index_out.unsafe_ptr().unsafe_bitcast[UInt16]()
     for i in range(index_n):
-        assert_equal(ik_out[i], ik_ref[i], "IndexK cache bits")
+        assert_equal(
+            ik_out.unsafe_offset(i)[],
+            ik_ref.unsafe_offset(i)[],
+            "IndexK cache bits",
+        )
 
     print("comparing NVFP4 K/V against the host quantizer")
     var sf_bytes = sf_out.unsafe_ptr().unsafe_bitcast[UInt8]()
@@ -816,7 +824,7 @@ def run_nvfp4_dual[
                             continue
                         if scales[g] != 0x08:
                             nonfloor_scales += 1
-                        if sf_bytes[sdst + g] != scales[g]:
+                        if sf_bytes.unsafe_offset(sdst + g)[] != scales[g]:
                             raise Error(
                                 String(
                                     "NVFP4 ",
@@ -830,7 +838,7 @@ def run_nvfp4_dual[
                                     " group ",
                                     g,
                                     ": got ",
-                                    sf_bytes[sdst + g],
+                                    sf_bytes.unsafe_offset(sdst + g)[],
                                     " want ",
                                     scales[g],
                                 )
@@ -844,14 +852,16 @@ def run_nvfp4_dual[
             assert_equal(main4_out[i], value_poison, "stray value write")
     for i in range(sf_n):
         if not owned_scale[i]:
-            assert_equal(sf_bytes[i], scale_poison, "stray scale write")
+            assert_equal(
+                sf_bytes.unsafe_offset(i)[], scale_poison, "stray scale write"
+            )
 
     print("comparing NVFP4 IndexK against the host quantizer")
     # The fp8 IndexQ is the bf16 IndexQ through a plain cast.
     var qi2 = q_index_out2.unsafe_ptr().unsafe_bitcast[UInt8]()
     for i in range(q_index_n):
         assert_equal(
-            qi2[i],
+            qi2.unsafe_offset(i)[],
             bitcast[DType.uint8, 1](
                 q_index_ref_out[i].cast[q_main_out_dtype]()
             ),
@@ -895,13 +905,21 @@ def run_nvfp4_dual[
             )
             for g in range(sf_cols):
                 idx_owned_scale[sdst + g] = True
-                assert_equal(idx_sf_bytes[sdst + g], scales[g], "IndexK scale")
+                assert_equal(
+                    idx_sf_bytes.unsafe_offset(sdst + g)[],
+                    scales[g],
+                    "IndexK scale",
+                )
     for i in range(idx4_n):
         if not idx_owned_value[i]:
             assert_equal(idx4_out[i], value_poison, "stray IndexK write")
     for i in range(idx_sf_n):
         if not idx_owned_scale[i]:
-            assert_equal(idx_sf_bytes[i], scale_poison, "stray IndexK scale")
+            assert_equal(
+                idx_sf_bytes.unsafe_offset(i)[],
+                scale_poison,
+                "stray IndexK scale",
+            )
 
     _ = row_offsets_dev^
     _ = cache_lengths_dev^

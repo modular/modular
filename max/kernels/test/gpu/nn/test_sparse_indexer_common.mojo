@@ -88,7 +88,7 @@ def _host_topk_set(
         for i in range(num_blocks):
             if i in picked:
                 continue
-            var v = scores[i]
+            var v = scores.unsafe_offset(i)[]
             if best_idx == -1 or v > best_val:
                 best_val = v
                 best_idx = i
@@ -104,20 +104,20 @@ def _fill_row(
 ):
     if mode == MODE_ALL_EQUAL:
         for j in range(num_blocks):
-            row_ptr[j] = Float32(0.5)
+            row_ptr.unsafe_offset(j)[] = Float32(0.5)
     elif mode == MODE_BOUNDARY_TIE:
         # All tied at 50, except the first (k-1) blocks set to distinct highs.
         # Top-k must therefore be {0 .. k-2} plus exactly one tied block.
         for j in range(num_blocks):
-            row_ptr[j] = Float32(50.0)
+            row_ptr.unsafe_offset(j)[] = Float32(50.0)
         for j in range(k - 1):
-            row_ptr[j] = Float32(1000.0 + Float32(k - 1 - j))
+            row_ptr.unsafe_offset(j)[] = Float32(1000.0 + Float32(k - 1 - j))
     elif mode == MODE_ALL_DEAD:
         for j in range(num_blocks):
-            row_ptr[j] = min_or_neg_inf[.float32]()
+            row_ptr.unsafe_offset(j)[] = min_or_neg_inf[.float32]()
     elif mode == MODE_ALL_NAN:
         for j in range(num_blocks):
-            row_ptr[j] = nan[.float32]()
+            row_ptr.unsafe_offset(j)[] = nan[.float32]()
 
 
 def _run_case(
@@ -232,7 +232,7 @@ def _run_case(
         var sel_min = Float32(0)
         var have_sel = False
         for idx in got:
-            var v = host_ptr[base + idx]
+            var v = host_ptr.unsafe_offset(base + idx)[]
             if not have_sel or v < sel_min:
                 sel_min = v
                 have_sel = True
@@ -241,7 +241,7 @@ def _run_case(
         for i in range(num_blocks):
             if i in got:
                 continue
-            var v = host_ptr[base + i]
+            var v = host_ptr.unsafe_offset(base + i)[]
             if not have_non or v > non_max:
                 non_max = v
                 have_non = True
@@ -289,7 +289,7 @@ def _launch_select(
 
     var stage = ctx.enqueue_create_host_buffer[.float32](n_scores)
     for j in range(n_scores):
-        stage[j] = scores_host[j]
+        stage[j] = scores_host.unsafe_offset(j)[]
     var scores_dev = ctx.enqueue_create_buffer[.float32](n_scores)
     ctx.enqueue_copy(dst_buf=scores_dev, src_buf=stage)
 

@@ -42,7 +42,10 @@ def test_values() raises:
     var total = 0
     var it = materialize[D.values()]()
     for value in it:
-        for x in value:
+        # TODO(mojo-compiler): Iterate directly once CheckLifetimes can track
+        # interior origins rooted in a reference yielded by this iterator.
+        var owned_value = value.copy()
+        for x in owned_value:
             total += x
     assert_equal(total, 6)
 
@@ -52,7 +55,9 @@ def test_values_returned_from_function() raises:
     _ = clobber_stack(7)
     var total = 0
     for value in it:
-        for x in value:
+        # Work around the same interior-origin limitation as in test_values.
+        var owned_value = value.copy()
+        for x in owned_value:
             total += x
     assert_equal(total, 6)
 

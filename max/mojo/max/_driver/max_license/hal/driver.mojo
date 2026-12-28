@@ -46,7 +46,7 @@ struct Driver(Deinitable, Movable):
 
     @staticmethod
     def create(plugin_spec: String) raises HALError -> ArcPointer[Self]:
-        """Create a Driver by loading a plugin and initialising the backend.
+        """Creates a Driver by loading a plugin and initialising the backend.
 
         Args:
             plugin_spec: One `MODULAR_DRIVER_PLUGINS` entry:
@@ -56,7 +56,7 @@ struct Driver(Deinitable, Movable):
 
     @staticmethod
     def create(entry: DriverPluginEntry) raises HALError -> ArcPointer[Self]:
-        """Create a Driver by loading a plugin and initialising the backend.
+        """Creates a Driver by loading a plugin and initialising the backend.
 
         Args:
             entry: The plugin, as `MODULAR_DRIVER_PLUGINS` names it.
@@ -92,7 +92,7 @@ struct Driver(Deinitable, Movable):
     def get_device[
         id: Int64, target: CompilationTarget = default_accelerator()
     ](self) raises HALError -> Device[target]:
-        """Retrieve a device by ID."""
+        """Retrieves a device by ID."""
         return self.get_device_dynamic[id, target](id)
 
     def get_device_dynamic[

@@ -22,6 +22,7 @@
 
 #include "GraphCompiler/MAPDialect/Dialect/MAPOps.h"
 #include "GraphCompiler/MAPDialect/Transforms/MAPTransforms.h"
+#include "GraphCompiler/MODialect/MOTypes.h"
 #include "GraphCompiler/Support/DataflowUtils.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/IRMapping.h"
@@ -131,33 +132,58 @@ void hoistChain(LoadOp loadOp, ArrayRef<IndexTransformOpInterface> chain,
   loadOp.getIndexMutable().assign(outermost.getIndex());
 }
 
-// A fused elementwise producer shares its consumer's transformed index like a
-// fused load; rewire it the same way, with nothing to hoist. Rewiring changes
-// the index the kernel sees, which is wrong for an index reader. Input fusion
-// does not fuse an index reader under a view, so this fails only on a fusion
-// bug.
-LogicalResult rewireElementwiseIndices(Region &body) {
-  // Only operands change, so rewiring in-walk is safe.
-  WalkResult result = body.walk([&](CallElementwiseOp call) {
-    SmallVector<IndexTransformOpInterface> chain =
-        collectIndexTransformChain(call.getIndex());
-    size_t prefix = hoistablePrefixLen(chain);
-    if (prefix == 0)
-      return WalkResult::advance();
-    if (call.readsIndex()) {
-      call.emitError() << "kernel '" << call.getCallee()
-                       << "' reads its element index but is fused under a "
-                          "view; input fusion should prevent this";
-      return WalkResult::interrupt();
-    }
-    // The loop index, or the result of the first index-feeding transform.
-    call.getIndexMutable().assign(chain[prefix - 1].getIndex());
-    return WalkResult::advance();
-  });
-  return failure(result.wasInterrupted());
+// Whether `load` reads a tensor of one element, the same value at every index.
+bool readsOneElement(LoadOp load) {
+  auto type = dyn_cast<MO::TensorType>(load.getTensor().getType());
+  return type && type.getNumElements() == 1;
 }
 
-LogicalResult loopInvariantViewMotionInClosure(CapturingFusionClosure closure) {
+// Length of the leading run of `chain` that feeds no index.
+size_t indexFreePrefixLen(ArrayRef<IndexTransformOpInterface> chain) {
+  return llvm::find_if(chain, transitivelyFeedsIndex) - chain.begin();
+}
+
+// Whether a view in `chain` needs a contiguous source over one that isn't.
+bool stacksViewOnNonContiguousView(ArrayRef<IndexTransformOpInterface> chain) {
+  for (size_t n = 0; n < chain.size(); ++n)
+    if (readsNonContiguousSource(chain[n], chain.take_front(n)))
+      return true;
+  return false;
+}
+
+// Hoists the views a one-element tensor is read through as one broadcast to
+// the shape the chain's outermost op addresses. Any chain of views reads that
+// one element, so this replaces a reshape over a broadcast, which would need a
+// contiguous source:
+//
+//   load %t[broadcast(reshape(%i))]  =>  %v = broadcast.stride(%t)
+//                                        load %v[%i]
+//
+// Returns false, hoisting nothing, when `%t` has more dims than that shape.
+bool hoistOneElementChain(LoadOp loadOp,
+                          ArrayRef<IndexTransformOpInterface> chain,
+                          OpBuilder &builder, CapturingFusionClosure closure,
+                          const IRMapping &outerValues) {
+  IndexTransformOpInterface outermost = chain.back();
+  MOSH::ShapeAttr shape = outermost.getSignature().getOut();
+  Value outerTensor = outerValues.lookupOrDefault(loadOp.getTensor());
+  auto inputTy = M::MO::castFromTensorLike(outerTensor.getType());
+  if (inputTy.getShape().getRank() > shape.getRank())
+    return false;
+
+  MLIRContext *ctx = loadOp.getContext();
+  auto spec = BroadcastSpecAttr::get(
+      ctx, ViewSignatureAttr::get(ctx, inputTy.getShape(), shape));
+  Value view = BroadcastStrideOp::create(
+      builder, loadOp.getLoc(),
+      M::MO::TensorType::get(shape, inputTy.getElementType()), spec,
+      outerTensor);
+  loadOp.getTensorMutable().assign(closure.addCapture(view));
+  loadOp.getIndexMutable().assign(outermost.getIndex());
+  return true;
+}
+
+void loopInvariantViewMotionInClosure(CapturingFusionClosure closure) {
   Region &body = closure.getBody();
   OpBuilder builder(closure.getOperation());
   builder.setInsertionPoint(closure.getOperation());
@@ -174,6 +200,11 @@ LogicalResult loopInvariantViewMotionInClosure(CapturingFusionClosure closure) {
   for (LoadOp loadOp : loads) {
     SmallVector<IndexTransformOpInterface> chain =
         collectIndexTransformChain(loadOp.getIndex());
+    ArrayRef<IndexTransformOpInterface> indexFree =
+        ArrayRef(chain).take_front(indexFreePrefixLen(chain));
+    if (readsOneElement(loadOp) && stacksViewOnNonContiguousView(indexFree) &&
+        hoistOneElementChain(loadOp, indexFree, builder, closure, outerValues))
+      continue;
     size_t prefix = hoistablePrefixLen(chain);
     if (prefix == 0)
       continue;
@@ -181,17 +212,12 @@ LogicalResult loopInvariantViewMotionInClosure(CapturingFusionClosure closure) {
     hoistChain(loadOp, chain, builder, closure, outerValues);
   }
 
-  if (failed(rewireElementwiseIndices(body)))
-    return failure();
-
   // Erase closest-to-load first so each outer hop is unused when reached.
   SmallVector<IndexTransformOpInterface> transforms;
   body.walk([&](IndexTransformOpInterface op) { transforms.push_back(op); });
   for (IndexTransformOpInterface transform : llvm::reverse(transforms))
     if (transform->use_empty())
       transform->erase();
-
-  return success();
 }
 
 struct LoopInvariantViewMotionPass
@@ -203,13 +229,7 @@ struct LoopInvariantViewMotionPass
     MO::GraphOp graphOp = getOperation();
 
     // Walk, since a kernel can sit inside control flow (e.g. mo.while).
-    WalkResult liftResult = graphOp.walk([&](CapturingFusionClosure closure) {
-      if (failed(loopInvariantViewMotionInClosure(closure)))
-        return WalkResult::interrupt();
-      return WalkResult::advance();
-    });
-    if (liftResult.wasInterrupted())
-      return signalPassFailure();
+    graphOp.walk(loopInvariantViewMotionInClosure);
 
     // Invariant: only index-transform ops that feed an index or lower inside
     // the closure remain.

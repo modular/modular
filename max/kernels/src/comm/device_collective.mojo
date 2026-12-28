@@ -13,7 +13,7 @@
 """Helpers for dispatching collective operations across devices."""
 
 from std.collections import Array, Optional
-from std.runtime._asyncrt import TaskGroup, create_task
+from std.runtime._asyncrt import StaticForkJoin
 from std.sys.info import CompilationTarget
 
 from max.gpu.host import DeviceContext, DeviceContextArray
@@ -77,9 +77,9 @@ def _launch_device_collective[
     # attributed to it when the graph is replayed.
     var capture_op = _capture_label_current()
 
-    # Wrap the launch function in a Mojo async function which does not raise.
+    # The launch for one device, as a body that does not raise.
     @inline(.always)
-    __async def wrapper[index: Int]() {mut errors, mut gate, imm} -> None:
+    def lane[index: Int]() {mut errors, mut gate, imm}:
         var adopted = capture_op != 0 and _capture_label_adopt(capture_op)
         # Lets this worker's own loads through the gate its collective holds.
         with CollectiveEnqueueScope(dev_ctxs[index]):
@@ -91,32 +91,23 @@ def _launch_device_collective[
             _capture_label_pop()
         gate.enqueue_done()
 
-    # Dispatch to the worker threads that have affinity for each device.
-    @inline(.always)
-    def dispatch(mut group: TaskGroup) {imm}:
+    var group = StaticForkJoin[num_devices](lane)
+
+    def start_lanes() {mut group, imm worker_ids}:
         comptime for i in range(num_devices):
-            group._create_task(wrapper[i](), desired_worker_id=worker_ids[i])
+            group.start[i](desired_worker_id=worker_ids[i])
 
-    @inline(.always)
-    __async def dispatch_when_granted() {imm} -> None:
-        __await gate
-        var group = TaskGroup()
-        dispatch(group)
-        __await group
-
-    # Each wait holds nothing, so a task it runs may take the gate.
+    # Each wait holds nothing, so a lane it runs may take the gate.
     if gate.try_acquire():
-        var group = TaskGroup()
-        dispatch(group)
-        # A group drops its tasks' origins, so the wait names what they borrow
-        # to keep it alive until they finish.
-        # TODO(MOCO-771): Drop the explicit origins once `TaskGroup` tracks its
-        # tasks' origins, which would also spare other callers this step.
-        group.wait[origin_of(gate, dev_ctxs)._mlir_origin]()
+        start_lanes()
     else:
-        # A task keeps its origins, which cover its group's tasks too.
-        var dispatcher = create_task(dispatch_when_granted())
-        dispatcher.wait()
+        CollectiveGate.call_when_granted(gate.grant, start_lanes)
+    group.wait()
+    # AsyncRT reaches these through type-erased handles, which keep nothing
+    # alive.
+    _ = start_lanes
+    _ = gate
+    _ = dev_ctxs
 
     # Re-raise the first error encountered.
     comptime for i in range(num_devices):

@@ -199,12 +199,14 @@ def plan_stages(
                 " --max-length the draft holds"
             )
         earlier = target_config
-    sizes = split_layers(
-        partition_spec(target_arch, pipeline_config.model.huggingface_config),
-        len(partition),
-        list(partition),
+    spec = partition_spec(target_arch, pipeline_config.model.huggingface_config)
+    sizes = split_layers(spec, len(partition), list(partition))
+    # The stages before a speculating last stage build without the
+    # speculative config, so they learn its draft slots from the partition.
+    draft_slots = spec.draft_slots if pipeline_config.speculative else 0
+    return StagePlan(
+        tuple(pipeline_stages(sizes, draft_slots)), earlier, pipeline_config
     )
-    return StagePlan(tuple(pipeline_stages(sizes)), earlier, pipeline_config)
 
 
 def _pipelined_model(

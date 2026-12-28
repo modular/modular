@@ -35,8 +35,14 @@ from typing import Generic, TypeVar
 from max import tree
 from max.dtype import DType
 from max.graph import BufferValue, TensorValue
-from max.nn._graph_ops.state_space.kimi_delta import kda_ring_record_elements
+from max.nn._graph_ops.state_space.kimi_delta import (
+    amd_kda_chunk_eligible,
+    kda_gate_mode,
+    kda_ring_record_elements,
+)
 from max.nn.kv_cache import (
+    CheckpointNone,
+    CheckpointWritten,
     KVCacheParamInterface,
     KVCacheParams,
     KVCacheQuantizationConfig,
@@ -48,7 +54,7 @@ from max.nn.kv_cache import (
 )
 from max.tensor import Tensor
 
-from ..deepseekV3_2.layers.sparse_mla import sparse_selection_width
+from ..deepseekV3_2_modulev3.model_config import sparse_selection_width
 from ..qwen3_5.state_cache import (
     COMPILED_RING_LENS,
     RING_DTYPE,
@@ -60,6 +66,8 @@ __all__ = [
     "COMPILED_RING_LENS",
     "CONV_LEAF_ID",
     "INDEXER_CACHE_KEY",
+    "KDA_CHECKPOINT_GRANULARITY",
+    "KDA_CHECKPOINT_SLOTS",
     "RECURRENT_LEAF_ID",
     "RING_DTYPE",
     "STATE_CACHE_KEY",
@@ -70,6 +78,7 @@ __all__ = [
     "attn_cache",
     "has_verify_ring",
     "indexer_cache_params",
+    "kda_in_forward_checkpoints",
     "kda_state_regions",
     "layer_row",
     "layer_state_access",
@@ -108,6 +117,61 @@ Declared only by a speculative cache, after the live leaves. Each request
 draws one block when it is admitted, holds it until release, and never
 publishes it. See :func:`kda_state_regions`.
 """
+
+KDA_CHECKPOINT_GRANULARITY = 32
+"""Token multiple a recurrent-state checkpoint lands on: the gfx950 chunk
+pipeline's chunk, which ``kda_decode_checkpoint``'s token-serial arm accepts
+too. The conv writes one at any token."""
+
+KDA_CHECKPOINT_SLOTS = 2
+"""Checkpoints the KDA layers write per row inside one forward: the engine
+asks for at most a branch point and the prompt's last page boundary."""
+
+
+def kda_in_forward_checkpoints(
+    *,
+    head_dim: int,
+    gate_lower_bound: float | None,
+    recurrent_dtype: DType,
+    page_size: int,
+    staged: bool,
+    speculative: bool,
+) -> bool:
+    """Returns whether the KDA layers write prompt checkpoints in the forward.
+
+    A plain forward runs the conv as ``gated_delta_conv1d_fwd_checkpoint``,
+    which writes a window at any token, and the recurrence as
+    ``kda_decode_checkpoint``, which writes the state on every arm it routes
+    a batch to, the gfx950 chunk pipeline's 32-token chunks setting the
+    granularity. The prompt rows of a prefill batch take that chunk pipeline
+    only on gfx950, under its contract: the ``"safe"`` gate, a float32 pool
+    and 128-wide heads. A speculative graph's prompt rows run the verify ops,
+    which write none, so only a non-speculative graph checkpoints. The engine
+    lands checkpoints on page boundaries. A pipeline stage takes none, since
+    the engine stamps no in-forward checkpoint across stages.
+
+    Temporary, as the checkpoint declaration is: it exists while the
+    recurrent kernels move to writing checkpoints inside the forward, and
+    goes away with the engine's page-boundary cut.
+
+    Args:
+        head_dim: The KDA key and value head width.
+        gate_lower_bound: ``config.kda_gate_lower_bound``.
+        recurrent_dtype: Storage dtype of the recurrent state pool.
+        page_size: Tokens per KV page.
+        staged: Whether this export is one pipeline stage.
+        speculative: Whether the graph verifies drafts.
+    """
+    # TODO(MXSERV-1194): drop this gate, and the declaration with it, once
+    # the NVIDIA and verify paths write KDA checkpoints in the forward.
+    gate_mode = kda_gate_mode(gate_lower_bound)
+    return (
+        not staged
+        and not speculative
+        and page_size % KDA_CHECKPOINT_GRANULARITY == 0
+        and amd_kda_chunk_eligible(head_dim, gate_mode, recurrent_dtype)
+    )
+
 
 _LEAF_IDS = (CONV_LEAF_ID, RECURRENT_LEAF_ID)
 """Declaration order of the leaves.
@@ -277,6 +341,7 @@ def kda_state_regions(
     recurrent_dtype: DType,
     num_devices: int,
     ring_len: int = 0,
+    in_forward_checkpoints: bool = False,
 ) -> tuple[RecurrentStateRegion, ...]:
     """Returns the pool leaves one request's KDA state occupies, per device.
 
@@ -295,11 +360,18 @@ def kda_state_regions(
         ring_len: Record capacity of the speculative verify's ring, one of
             :data:`COMPILED_RING_LENS`, or zero to declare no ring; see
             :func:`with_verify_ring` for the row layout.
+        in_forward_checkpoints: Whether every path a prompt row takes writes
+            the live leaves' checkpoints inside the forward
+            (:func:`kda_in_forward_checkpoints`): the conv at any token, the
+            recurrence at :data:`KDA_CHECKPOINT_GRANULARITY`. Otherwise the
+            engine cuts the prefill at a page boundary to checkpoint there.
+            Temporary, as :func:`kda_in_forward_checkpoints` says.
 
     Raises:
         ValueError: If the conv width or head count does not divide across the
-            devices, which would leave a rank owning a fraction of a head, or
-            if ``ring_len`` is neither zero nor a compiled ring length.
+            devices, which would leave a rank owning a fraction of a head, if
+            ``ring_len`` is neither zero nor a compiled ring length, or if a
+            cache with a ring asks for in-forward checkpoints.
     """
     if conv_dim % num_devices or num_heads % num_devices:
         raise ValueError(
@@ -307,18 +379,33 @@ def kda_state_regions(
             f" {num_heads} must both divide by the tensor-parallel degree"
             f" {num_devices}"
         )
+    if in_forward_checkpoints and ring_len:
+        raise ValueError(
+            "Kimi K3 state pools: a speculative graph's verify ops write no"
+            " in-forward checkpoints, so a cache with a verify ring declares"
+            " none"
+        )
+    conv_checkpoint: CheckpointNone | CheckpointWritten = CheckpointNone()
+    recurrent_checkpoint: CheckpointNone | CheckpointWritten = CheckpointNone()
+    if in_forward_checkpoints:
+        conv_checkpoint = CheckpointWritten(granularity=1)
+        recurrent_checkpoint = CheckpointWritten(
+            granularity=KDA_CHECKPOINT_GRANULARITY
+        )
     regions = (
         RecurrentStateRegion(
             leaf_id=CONV_LEAF_ID,
             num_layers=num_kda_layers,
             row_shape=(conv_dim // num_devices, conv_kernel_size - 1),
             dtype=conv_dtype,
+            checkpoint=conv_checkpoint,
         ),
         RecurrentStateRegion(
             leaf_id=RECURRENT_LEAF_ID,
             num_layers=num_kda_layers,
             row_shape=(num_heads // num_devices, head_dim, head_dim),
             dtype=recurrent_dtype,
+            checkpoint=recurrent_checkpoint,
         ),
     )
     assert tuple(region.leaf_id for region in regions) == _LEAF_IDS

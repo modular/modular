@@ -54,9 +54,9 @@ from layout import Coord, TensorEngine, TensorLayout, TileTensor, row_major
 
 from linalg.utils import (
     ElementwiseComputeFn,
-    ElementwiseEpilogueFn,
+    ElementwiseOutputEpilogueFn,
     no_compute_fn,
-    no_epilogue_fn,
+    no_output_epilogue_fn,
 )
 
 from nn.conv.gpu.amd.amd_4wave_conv import amd_4wave_conv
@@ -188,7 +188,7 @@ def _launch_amd_4wave_conv2d_runtime[
     input_type: DType,
     filter_type: DType,
     output_type: DType,
-    EpilogueFnType: ElementwiseEpilogueFn,
+    EpilogueFnType: ElementwiseOutputEpilogueFn,
     ComputeFnType: ElementwiseComputeFn,
     //,
     C_in: Int,
@@ -214,7 +214,7 @@ def _launch_amd_4wave_conv2d_runtime[
         Scalar[output_type], ImmAnyOrigin
     ].unsafe_dangling(),
     beta: Float32 = 0.0,
-    epilogue_fn: EpilogueFnType = no_epilogue_fn,
+    epilogue_fn: EpilogueFnType = no_output_epilogue_fn,
     compute_fn: ComputeFnType = no_compute_fn,
 ) raises -> Bool:
     """Runtime-HW launch for the 4-wave conv dispatcher.
@@ -430,7 +430,7 @@ def ring_conv2d_arm(
 
 
 def _dispatch_ring_conv2d[
-    EpilogueFnType: ElementwiseEpilogueFn,
+    EpilogueFnType: ElementwiseOutputEpilogueFn,
     ComputeFnType: ElementwiseComputeFn,
     //,
     input_type: DType,
@@ -440,6 +440,7 @@ def _dispatch_ring_conv2d[
     has_residual: Bool,
     has_epilogue_fn: Bool,
     has_compute_fn: Bool,
+    source_origin: MutOrigin = MutUnsafeUntrackedOrigin,
 ](
     input: TileTensor[input_type, ...],
     filter: TileTensor[filter_type, ...],
@@ -449,7 +450,7 @@ def _dispatch_ring_conv2d[
     symmetric_padding: Coord[Int, Int],
     num_groups: Int,
     ctx: DeviceContext,
-    source_ptr: Optional[MutPointer[Scalar[output_type], MutAnyOrigin]],
+    source_ptr: Optional[MutPointer[Scalar[output_type], source_origin]],
     beta: Float32,
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
@@ -490,11 +491,13 @@ def _dispatch_ring_conv2d[
             return False
         # The kernels read the residual only under `has_residual`.
         var source_base = MutPointer[
-            Scalar[output_type], MutUntrackedOrigin
+            Scalar[output_type], MutUnsafeUntrackedOrigin
         ].unsafe_dangling()
         comptime if has_residual:
             if case .some(residual) = source_ptr:
-                source_base = residual.unsafe_origin_cast[MutUntrackedOrigin]()
+                source_base = residual.unsafe_origin_cast[
+                    MutUnsafeUntrackedOrigin
+                ]()
         comptime if arm == RING_FCRS:
             var output_view = output.reshape(row_major[1, 30, 30, 96]())
             launch_conv2d_fcrs_fprop[
@@ -539,7 +542,9 @@ def _dispatch_ring_conv2d[
 
 
 def dispatch_amd_4wave_conv2d[
-    EpilogueFnType: ElementwiseEpilogueFn = type_of(no_epilogue_fn),
+    EpilogueFnType: ElementwiseOutputEpilogueFn = type_of(
+        no_output_epilogue_fn
+    ),
     ComputeFnType: ElementwiseComputeFn = type_of(no_compute_fn),
     //,
     input_type: DType,
@@ -553,6 +558,7 @@ def dispatch_amd_4wave_conv2d[
     block_n_override: Int = 0,
     block_k_override: Int = 0,
     use_ring_kernels: Bool = True,
+    source_origin: MutOrigin = MutUnsafeUntrackedOrigin,
 ](
     input: TileTensor[input_type, ...],
     filter: TileTensor[filter_type, ...],
@@ -562,9 +568,13 @@ def dispatch_amd_4wave_conv2d[
     symmetric_padding: Coord[Int, Int],
     num_groups: Int,
     ctx: DeviceContext,
-    source_ptr: Optional[MutPointer[Scalar[output_type], MutAnyOrigin]] = None,
+    # A bare `None` default can't convert: the `Optional`'s type depends on
+    # `source_origin`, which the conversion does not resolve to its default.
+    source_ptr: Optional[MutPointer[Scalar[output_type], source_origin]] = (
+        Optional[MutPointer[Scalar[output_type], source_origin]]()
+    ),
     beta: Float32 = 0.0,
-    epilogue_fn: EpilogueFnType = no_epilogue_fn,
+    epilogue_fn: EpilogueFnType = no_output_epilogue_fn,
     compute_fn: ComputeFnType = no_compute_fn,
 ) raises -> Bool:
     """Try to dispatch a Conv2D to `amd_4wave_conv` on MI355X.
@@ -612,6 +622,7 @@ def dispatch_amd_4wave_conv2d[
         use_ring_kernels: Try the wave-specialized kernels for the geometries
             they were measured on (30x30 and 240x416, 96 -> 96) before the
             four-wave conv. Ignored when a tile override is set.
+        source_origin: The origin of the source pointer.
 
     Args:
         input: Input activation `TileTensor`, rank-4 NHWC with static
@@ -633,8 +644,9 @@ def dispatch_amd_4wave_conv2d[
         beta: Scale factor for the residual term in
             `D = Conv + beta * source` (defaults to `0.0`).
         epilogue_fn: Stores each output chunk at a 2D coordinate
-            `(m, n)`, where `m = b*H_out*W_out + h*W_out + w` and `n` is
-            the output channel. Used when `has_epilogue_fn` is set.
+            `(m, n)` of the 2D output view it receives, where
+            `m = b*H_out*W_out + h*W_out + w` and `n` is the output
+            channel. Used when `has_epilogue_fn` is set.
         compute_fn: Transforms each output chunk at the same 2D
             coordinate, before the residual add. Used when
             `has_compute_fn` is set.
@@ -692,6 +704,7 @@ def dispatch_amd_4wave_conv2d[
             has_residual,
             has_epilogue_fn,
             has_compute_fn,
+            source_origin=source_origin,
         ](
             input,
             filter,

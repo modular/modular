@@ -1,0 +1,29 @@
+load("//bazel:api.bzl", "modular_py_test", "requirement")
+
+package(default_visibility = [
+    "//:__pkg__",
+    "//max/tests:__subpackages__",
+    "//oss/modular/max/tests:__subpackages__",
+])
+
+# The exported preprocessing graph against what MAX serve feeds the tower,
+# bit for bit. CPU only. It compiles one graph, which the presubmit test
+# policy allows here: each op passes its own tests while a wrong tile order,
+# fold offset or position tap in the composed graph feeds the tower wrong
+# inputs, and serving then answers image prompts wrongly without an error,
+# which no scheduled job checks.
+modular_py_test(
+    name = "test_vision_preprocess",
+    size = "medium",
+    srcs = ["test_vision_preprocess.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/engine",
+        "//max/python/max/pipelines/architectures/lfm2_vl",
+        "//max/python/max/pipelines/lib",
+        "//max/tests/integration/test_common:vision_preprocess_parity",
+        requirement("numpy"),
+        requirement("pillow"),
+    ],
+)

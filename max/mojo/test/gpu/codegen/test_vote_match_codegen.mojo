@@ -17,7 +17,7 @@ from std.compile import compile_info
 from std.sys.info import CompilationTarget
 from std.testing import TestSuite, assert_equal, assert_false, assert_true
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import A100, MI300X, MetalM4
 from max.gpu.primitives.warp import match_all, match_any, vote
 
 
@@ -26,14 +26,14 @@ def _compile_vote_match_kernel[target: CompilationTarget]() raises -> String:
     # where these are rejected.
     def kernel(data: Pointer[UInt32, MutAnyOrigin]):
         var key = data[]
-        data[unsafe_offset=1] = vote[.uint32](key == 0)
-        data[unsafe_offset=2] = match_any(key).cast[.uint32]()
-        data[unsafe_offset=3] = match_all(key).cast[.uint32]()
+        data.unsafe_offset(1)[] = vote[.uint32](key == 0)
+        data.unsafe_offset(2)[] = match_any(key).cast[.uint32]()
+        data.unsafe_offset(3)[] = match_all(key).cast[.uint32]()
         var wide_key = data.unsafe_bitcast[UInt64]()[]
-        data[unsafe_offset=4] = match_any(wide_key).cast[.uint32]()
-        data[unsafe_offset=5] = match_all(wide_key).cast[.uint32]()
+        data.unsafe_offset(4)[] = match_any(wide_key).cast[.uint32]()
+        data.unsafe_offset(5)[] = match_all(wide_key).cast[.uint32]()
 
-    return String(compile_info[kernel, emission_kind="llvm", target=target]())
+    return String(compile_info[kernel, emission_kind=.llvm, target=target]())
 
 
 def _assert_nvidia_vote_match(llvm: String) raises:
@@ -45,9 +45,7 @@ def _assert_nvidia_vote_match(llvm: String) raises:
 
 
 def test_nvidia() raises:
-    _assert_nvidia_vote_match(
-        _compile_vote_match_kernel[get_gpu_target["sm_80"]()]()
-    )
+    _assert_nvidia_vote_match(_compile_vote_match_kernel[A100]())
 
 
 def test_nvidia_bare_triple() raises:
@@ -68,7 +66,7 @@ def test_nvidia_bare_triple() raises:
 
 
 def test_amd() raises:
-    var llvm = _compile_vote_match_kernel[get_gpu_target["mi300x"]()]()
+    var llvm = _compile_vote_match_kernel[MI300X]()
     assert_true("call i32 @llvm.amdgcn.ballot.i32(i1" in llvm)
     # The 64-lane warp's match mask, from the `readfirstlane` loop rather
     # than the shuffle-based default.
@@ -78,7 +76,7 @@ def test_amd() raises:
 
 
 def test_apple() raises:
-    var llvm = _compile_vote_match_kernel[get_gpu_target["apple-m4"]()]()
+    var llvm = _compile_vote_match_kernel[MetalM4]()
     assert_true("call i32 @air.simd_ballot.i32.i1(i1" in llvm)
     # No match instruction, so both matches use the default, which
     # broadcasts lanes' bits.
@@ -87,12 +85,10 @@ def test_apple() raises:
 
 def test_apple_match_any() raises:
     def kernel(data: Pointer[UInt32, MutAnyOrigin]):
-        data[unsafe_offset=1] = match_any(data[]).cast[.uint32]()
+        data.unsafe_offset(1)[] = match_any(data[]).cast[.uint32]()
 
     var llvm = String(
-        compile_info[
-            kernel, emission_kind="llvm", target=get_gpu_target["apple-m4"]()
-        ]()
+        compile_info[kernel, emission_kind=.llvm, target=MetalM4]()
     )
     # The default loops once per distinct value rather than unrolling a
     # shuffle per lane: one shuffle and one ballot in the loop, and one
@@ -103,12 +99,10 @@ def test_apple_match_any() raises:
 
 def test_apple_match_all() raises:
     def kernel(data: Pointer[UInt32, MutAnyOrigin]):
-        data[unsafe_offset=1] = match_all(data[]).cast[.uint32]()
+        data.unsafe_offset(1)[] = match_all(data[]).cast[.uint32]()
 
     var llvm = String(
-        compile_info[
-            kernel, emission_kind="llvm", target=get_gpu_target["apple-m4"]()
-        ]()
+        compile_info[kernel, emission_kind=.llvm, target=MetalM4]()
     )
     # The default broadcasts lane 0's bits once and ballots the rest.
     assert_equal(llvm.count("call i32 @air.simd_shuffle.i32.i16(i32"), 1)

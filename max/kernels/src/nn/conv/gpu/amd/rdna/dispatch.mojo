@@ -99,7 +99,9 @@ def _im2col_nhwc_kernel[
 
     var val = Scalar[dtype](0)
     if h_in >= 0 and h_in < _H and w_in >= 0 and w_in < _W:
-        val = input_ptr[batch * _H * _W * _C + h_in * _W * _C + w_in * _C + c]
+        val = input_ptr.unsafe_offset(
+            batch * _H * _W * _C + h_in * _W * _C + w_in * _C + c
+        )[]
 
     output_ptr.unsafe_store(tid, val)
 

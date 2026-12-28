@@ -1029,7 +1029,7 @@ def test_variadic_helper_ancestor_implication():
 # ===========================================================================
 # A field whose type is conditionally copyable through all_conforms_to[Copyable]
 # should be accepted by synthesized copy when the enclosing copy constructor
-# assumes conforms_to(T, Copyable). This is the same proof shape as Optional's
+# assumes conforms_to(T, Copyable). This is the proof shape of a
 # Variant[_NoneType, T] field.
 
 

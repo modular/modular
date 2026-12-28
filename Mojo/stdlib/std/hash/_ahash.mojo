@@ -43,7 +43,7 @@ def _folded_multiply(lhs: UInt64, rhs: UInt64) -> UInt64:
 
 @inline(.always)
 def _read_small(data: ImmPointer[UInt8, _], length: Int) -> U128:
-    """Produce a `SIMD[DType.uint64, 2]` value from data which is smaller than or equal to `8` bytes.
+    """Produces a `SIMD[DType.uint64, 2]` value from data which is smaller than or equal to `8` bytes.
 
     Args:
         data: Pointer to the byte array.
@@ -91,7 +91,7 @@ struct AHasher[key: U256](Defaultable, Hasher):
     var extra_keys: U128
 
     def __init__(out self):
-        """Initialize the hasher."""
+        """Initializes the hasher."""
         comptime pi_key = Self.key ^ U256(
             0x243F_6A88_85A3_08D3,
             0x1319_8A2E_0370_7344,
@@ -128,7 +128,7 @@ struct AHasher[key: U256](Defaultable, Hasher):
 
     @inline(.always)
     def _update(mut self, new_data: UInt64):
-        """Update the buffer value with new data.
+        """Updates the buffer value with new data.
 
         Args:
             new_data: Value used for update.
@@ -137,7 +137,7 @@ struct AHasher[key: U256](Defaultable, Hasher):
 
     @inline(.always)
     def _large_update(mut self, new_data: U128):
-        """Update the buffer value with new data.
+        """Updates the buffer value with new data.
 
         Args:
             new_data: Value used for update.
@@ -149,7 +149,7 @@ struct AHasher[key: U256](Defaultable, Hasher):
         )
 
     def update(mut self, data: ImmSpan[Byte, _]):
-        """Consume provided data to update the internal buffer.
+        """Consumes provided data to update the internal buffer.
 
         Args:
             data: Span of bytes to hash.
@@ -187,7 +187,7 @@ struct AHasher[key: U256](Defaultable, Hasher):
             self._large_update(value)
 
     def _update_with_simd(mut self, new_data: SIMD[_, _]):
-        """Update the buffer value with new data.
+        """Updates the buffer value with new data.
 
         Args:
             new_data: Value used for update.

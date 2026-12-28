@@ -21,10 +21,10 @@ import pytest
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import MHAKVCacheParams
-from max.pipelines.architectures.gpt_oss.hybrid_kv_params_util import (
+from max.pipelines.lib import KVCacheConfig
+from max.pipelines.lib.hybrid_kv_params_util import (
     hybrid_swa_full_kv_params,
 )
-from max.pipelines.lib import KVCacheConfig
 
 
 def _pipeline_config() -> Mock:

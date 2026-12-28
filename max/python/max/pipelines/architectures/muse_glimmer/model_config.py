@@ -21,7 +21,6 @@ from typing import ClassVar
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
@@ -30,7 +29,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithBoundedMaxSeqLen,
     ArchConfigWithKVCache,
     ArchConfigWithVisionCache,
-    ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.registration_runtime import (
     DeploymentConfig,
@@ -41,13 +40,13 @@ from max.pipelines.modeling.config_enums import (
     supported_encoding_dtype,
 )
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from .hybrid_kv_params import hybrid_swa_full_kv_params
 
 
-def _rope_theta(hf_config: AutoConfig) -> float:
+def _rope_theta(hf_config: PreTrainedConfig) -> float:
     rope_params = hf_config.rope_parameters
     if rope_params.get("rope_type") != "default":
         raise ValueError(f"Rope parameters {rope_params} not supported")
@@ -84,8 +83,6 @@ class MuseGlimmerTextConfig(ArchConfigWithBoundedMaxSeqLen):
     final_logit_softcapping: float
     tie_word_embeddings: bool = False
     kv_params: MultiKVCacheParams
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
     target_layer_ids: list[int] | None = None
     use_rope: list[bool] = field(init=False)
 
@@ -106,7 +103,7 @@ class MuseGlimmerTextConfig(ArchConfigWithBoundedMaxSeqLen):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -128,7 +125,7 @@ class MuseGlimmerTextConfig(ArchConfigWithBoundedMaxSeqLen):
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         max_seq_len: int,
         dtype: DType,
@@ -221,7 +218,7 @@ class MuseGlimmerVisionConfig:
 
     @classmethod
     def initialize_from_config(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> MuseGlimmerVisionConfig:
         """Initializes from the top-level HuggingFace config.
 
@@ -270,6 +267,7 @@ class MuseGlimmerConfig(
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {"bfloat16"}
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
 
     devices: list[DeviceRef]
     dtype: DType
@@ -301,7 +299,7 @@ class MuseGlimmerConfig(
 
     @classmethod
     def estimate_vision_cache_entry_bytes(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> int:
         """Bytes of one max-resolution image's embeddings.
 
@@ -315,7 +313,7 @@ class MuseGlimmerConfig(
 
     @classmethod
     def get_vision_cache_row_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> tuple[int, DType] | None:
         """One bfloat16 row of the text hidden size per merged image token."""
         if getattr(huggingface_config, "vision_config", None) is None:
@@ -324,7 +322,7 @@ class MuseGlimmerConfig(
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -342,7 +340,7 @@ class MuseGlimmerConfig(
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """Bounds ``max_length`` by the text decoder's context."""
@@ -386,7 +384,7 @@ class MuseGlimmerConfig(
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         max_seq_len: int,
     ) -> Self:
@@ -434,21 +432,4 @@ class MuseGlimmerConfig(
             text_config=text_config,
             vision_config=vision_config,
             quantization_encoding=quantization_encoding,
-        )
-
-    def finalize(
-        self,
-        huggingface_config: AutoConfig,
-        state_dict: Mapping[str, object],
-        outputs: ModelOutputConfig,
-    ) -> Self:
-        """Applies output settings without mutating the reusable text config."""
-        del huggingface_config, state_dict
-        return replace(
-            self,
-            text_config=replace(
-                self.text_config,
-                return_logits=outputs.return_logits,
-                return_hidden_states=outputs.return_hidden_states,
-            ),
         )

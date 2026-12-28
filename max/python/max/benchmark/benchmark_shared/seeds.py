@@ -75,6 +75,9 @@ class Seeds:
         "task_order",
         "image_order",
         "image_pixels",
+        "image_reuse_order",
+        "image_reuse",
+        "image_pool",
     )
     _NUMBERS: ClassVar[Mapping[str, int]] = {
         purpose: number for number, purpose in enumerate(_PURPOSES)
@@ -145,6 +148,18 @@ class Seeds:
     def image_order(self, block: int) -> Seed:
         """Seeds which conversations of one block of consecutive ones carry images."""
         return self._seed("image_order", block)
+
+    def image_reuse_order(self, block: int) -> Seed:
+        """Seeds which image conversations of one block reuse pooled images."""
+        return self._seed("image_reuse_order", block)
+
+    def image_reuse(self, conversation: int) -> Seed:
+        """Seeds which pooled images a conversation reuses."""
+        return self._seed("image_reuse", conversation)
+
+    def image_pool(self, entry: int) -> Seed:
+        """Seeds the size and pixels of one image in the shared pool."""
+        return self._seed("image_pool", entry)
 
 
 def draw_seed() -> int:

@@ -138,8 +138,9 @@ struct InitState {
   }
 
   /// Returns the weights registry argument to the 'init' block.
-  TypedValue<MGP::OpaqueType> getWeightsRegistry() {
-    return cast<TypedValue<MGP::OpaqueType>>(model.getInitWeightsRegistry());
+  TypedValue<MGP::WeightsRegistryType> getWeightsRegistry() {
+    return cast<TypedValue<MGP::WeightsRegistryType>>(
+        model.getInitWeightsRegistry());
   }
 
   Block *init;
@@ -166,8 +167,9 @@ struct ExecuteState {
   }
 
   /// Returns the weights registry argument to the 'execute' block.
-  TypedValue<MGP::OpaqueType> getWeightsRegistry() {
-    return cast<TypedValue<MGP::OpaqueType>>(model.getExecuteWeightsRegistry());
+  TypedValue<MGP::WeightsRegistryType> getWeightsRegistry() {
+    return cast<TypedValue<MGP::WeightsRegistryType>>(
+        model.getExecuteWeightsRegistry());
   }
 
   /// Returns the additional arguments to 'execute' block

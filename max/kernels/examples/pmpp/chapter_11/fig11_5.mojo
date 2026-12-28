@@ -14,6 +14,7 @@
 from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
+from std.memory import unsafe_stack_allocation
 
 from std.math import abs
 
@@ -23,8 +24,8 @@ comptime SEG_SIZE = 256
 
 # ========================== KERNEL CODE ==========================
 def scan_kernel(
-    input: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    input: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     N: UInt32,
 ):
     """Kogge-Stone scan with double-buffering using shared memory.
@@ -34,18 +35,23 @@ def scan_kernel(
         output: Output array for scan result.
         N: Number of elements.
     """
-    # Allocate shared memory for two buffers. One allocation holds both, so
-    # the two pointers have the same origin and can swap.
-    @__address_space(.shared)
-    var buffers_storage = Array[Float32, 2 * SEG_SIZE](uninitialized=True)
-    var bufferA = buffers_storage.unsafe_ptr()
-    var bufferB = bufferA.unsafe_offset(SEG_SIZE)
+    # Allocate shared memory for two buffers
+    var bufferA = unsafe_stack_allocation[
+        SEG_SIZE,
+        Float32,
+        address_space=.shared,
+    ]()
+    var bufferB = unsafe_stack_allocation[
+        SEG_SIZE,
+        Float32,
+        address_space=.shared,
+    ]()
 
     var tx = thread_idx.x
     var idx = block_idx.x * SEG_SIZE + tx
 
     # Read input into first buffer
-    bufferA[tx] = input[idx]
+    bufferA.unsafe_offset(tx)[] = input.unsafe_offset(idx)[]
 
     # Ping-pong between buffers
     var in_buffer = bufferA
@@ -56,9 +62,9 @@ def scan_kernel(
         barrier()
         var addend = Float32(0.0)
         if tx >= stride:
-            addend = in_buffer[tx - stride]
+            addend = in_buffer.unsafe_offset(tx - stride)[]
         # Add it to output buffer position
-        out_buffer[tx] = addend + in_buffer[tx]
+        out_buffer.unsafe_offset(tx)[] = addend + in_buffer.unsafe_offset(tx)[]
 
         # Swap buffers
         var tmp = in_buffer
@@ -66,7 +72,7 @@ def scan_kernel(
         out_buffer = tmp
         stride *= 2
 
-    output[idx] = in_buffer[tx]
+    output.unsafe_offset(idx)[] = in_buffer.unsafe_offset(tx)[]
 
 
 # ========================== TEST CODE ==========================
@@ -82,9 +88,11 @@ def cpu_scan(
         output: Output array for scan result.
         N: Number of elements.
     """
-    output[0] = input[0]
+    output[] = input[]
     for i in range(1, Int(N)):
-        output[i] = output[i - 1] + input[i]
+        output.unsafe_offset(i)[] = (
+            output.unsafe_offset(i - 1)[] + input.unsafe_offset(i)[]
+        )
 
 
 def main() raises:

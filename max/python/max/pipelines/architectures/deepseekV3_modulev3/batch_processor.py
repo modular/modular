@@ -28,8 +28,8 @@ from max.pipelines.lib.interfaces.arch_config import ArchConfig
 from max.pipelines.lib.interfaces.batch_processor import (
     BatchProcessorRuntime,
     build_single_replica_ragged_token_arrays,
-    modulev3_ragged_kv_symbolic_inputs,
 )
+from max.pipelines.lib.output_tail import host_logit_rows
 from max.pipelines.lib.utils import compute_data_parallel_splits
 
 from ..deepseekV2_modulev3.batch_processor import (
@@ -94,10 +94,9 @@ class DeepseekV3ModuleV3BatchProcessor(DeepseekV2ModuleV3BatchProcessor):
         extra_input_types: Sequence[TensorType | BufferType] = (),
     ) -> list[TensorType | BufferType]:
         """Returns ModuleV3 symbolic inputs plus DP splits and EP buffer types."""
-        inputs: list[TensorType | BufferType] = list(
-            modulev3_ragged_kv_symbolic_inputs(
-                kv_params=kv_params,
-                device_refs=device_refs,
+        inputs = list(
+            super().get_symbolic_inputs(
+                kv_params=kv_params, device_refs=device_refs
             )
         )
 
@@ -135,23 +134,6 @@ class DeepseekV3ModuleV3BatchProcessor(DeepseekV2ModuleV3BatchProcessor):
             )
         inputs.extend(extra_input_types)
         return inputs
-
-    def _make_inputs(
-        self,
-        *,
-        tokens: Buffer,
-        input_row_offsets: Buffer,
-        return_n_logits: Buffer,
-        kv_cache_inputs: KVCacheInputs[Buffer, Buffer],
-    ) -> DeepseekV3Inputs:
-        return DeepseekV3Inputs(
-            tokens=tokens,
-            input_row_offsets=input_row_offsets,
-            kv_cache_inputs=kv_cache_inputs,
-            return_n_logits=return_n_logits,
-            batch_context_lengths=self._batch_context_lengths,
-            ep_inputs=self._ep_inputs(),
-        )
 
     def prepare_initial_token_inputs(
         self,
@@ -200,8 +182,11 @@ class DeepseekV3ModuleV3BatchProcessor(DeepseekV2ModuleV3BatchProcessor):
                 offsets_np.astype(np.uint32)
             ).to(device0),
             kv_cache_inputs=kv_cache_inputs,
-            return_n_logits=Buffer.from_numpy(
-                np.array([return_n_logits], dtype=np.int64)
+            logit_rows=host_logit_rows(
+                self.runtime.logit_row_kind,
+                offsets_np,
+                device0,
+                count=return_n_logits,
             ),
             batch_context_lengths=self._update_batch_context_lengths(
                 replica_batches

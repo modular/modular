@@ -109,7 +109,7 @@ def _init_qint4_weights_gpu(
     while i < Int(num_bytes):
         var h = (UInt32(i) * 2654435761) ^ (UInt32(i >> 7) * 40503)
         h = h ^ (h >> 13)
-        buf[i] = UInt8(h & 0xFF)
+        buf.unsafe_offset(i)[] = UInt8(h & 0xFF)
         i += stride
 
 
@@ -129,8 +129,8 @@ def _init_qint4_scales_gpu(
         var scale = Scalar[DType.bfloat16](1.0 + Float32(i % 7) * 0.125)
         var bits = bitcast[DType.uint16](scale)
         var at = Int(scale_byte_offset) + 2 * i
-        buf[at] = UInt8(UInt32(bits) & 0xFF)
-        buf[at + 1] = UInt8((UInt32(bits) >> 8) & 0xFF)
+        buf.unsafe_offset(at)[] = UInt8(UInt32(bits) & 0xFF)
+        buf.unsafe_offset(at + 1)[] = UInt8((UInt32(bits) >> 8) & 0xFF)
         i += stride
 
 

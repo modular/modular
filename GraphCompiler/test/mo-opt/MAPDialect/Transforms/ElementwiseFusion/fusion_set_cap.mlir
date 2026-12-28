@@ -1,5 +1,5 @@
-// RUN: MAX_GC_USE_ADV_FUSION=1 mo-opt %s --mogg-import-packages --mo-to-map --map-fuse-elementwise=max-fusion-set-size=1000 | FileCheck %s --check-prefix=UNCAPPED
-// RUN: MAX_GC_USE_ADV_FUSION=1 mo-opt %s --mogg-import-packages --mo-to-map --map-fuse-elementwise=max-fusion-set-size=3 | FileCheck %s --check-prefix=CAPPED
+// RUN: env MAX_GC_USE_ADV_FUSION=1 mo-opt %s --mogg-import-packages --mo-to-map --map-fuse-elementwise=max-fusion-set-size=1000 | FileCheck %s --check-prefix=UNCAPPED
+// RUN: env MAX_GC_USE_ADV_FUSION=1 mo-opt %s --mogg-import-packages --mo-to-map --map-fuse-elementwise=max-fusion-set-size=3 | FileCheck %s --check-prefix=CAPPED
 
 // A residual chain of cheap (small-tensor) elementwise ops whose result has two
 // readers, `%o1` and `%o2`. Input fusion duplicates a multi-use producer into

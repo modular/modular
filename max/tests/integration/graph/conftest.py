@@ -29,6 +29,15 @@ settings.register_profile("graph_tests", deadline=None)
 settings.load_profile("graph_tests")
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers", "cpu: test targets CPU and runs in CPU test targets"
+    )
+    config.addinivalue_line(
+        "markers", "gpu: test targets GPU and runs in GPU test targets"
+    )
+
+
 @pytest.fixture(autouse=True)
 def clean_up_gpus() -> Generator[None, None, None]:
     """Call synchronize after each test on all accelerators.

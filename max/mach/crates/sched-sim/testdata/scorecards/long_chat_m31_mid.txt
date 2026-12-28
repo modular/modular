@@ -1,0 +1,78 @@
+# long_chat_m31_mid: open-loop long-chat sessions (prefix caching off) at 0.2 a second, 2 s mean think time, 600 s with the first 120 s left out
+# MiniMax-M3.1 EP8/DP2, DSpark K=7, calibrated step times (example/m31-ep8dp2-b200.json)
+#
+# nohold   --dp-prefill-max-hold-us 0
+# hold1.5  --dp-prefill-max-hold-us 1500000
+# fixed2s  --dp-prefill-max-hold-us 2000000
+
+## throughput
+
+deploy arm       sent  tok/s/gpu   hit%  tier%  p2p_gib  pf_stall_s  pf_stall%  dec_stall_s  dec_stall%
+dp2    nohold    1204        184    0.0      -        0         169       34.0         10.9         1.6
+dp2    hold1.5   1209        185    0.0      -        0        29.9        9.6         23.3         2.7
+dp2    fixed2s   1208        186    0.0      -        0        24.7        8.1         23.0         2.6
+
+## queue (ms)
+
+deploy arm          mean     p50     p90     p99     max
+dp2    nohold      43.3    13.2     128     176     295
+dp2    hold1.5      166    40.1     509    1290    1520
+dp2    fixed2s      170    21.0     564    1270    1750
+
+## ttft (ms)
+
+deploy arm          mean     p50     p90     p99     max
+dp2    nohold       286     267     475     671     885
+dp2    hold1.5      622     478    1410    1690    2170
+dp2    fixed2s      694     519    1530    2180    2310
+
+## itl (ms)
+
+deploy arm          mean     p50     p90     p99     max
+dp2    nohold      7.76       0    16.5     176     180
+dp2    hold1.5     6.03       0    16.0    45.1     180
+dp2    fixed2s     5.98       0    16.0    18.0     179
+
+## tpot (ms)
+
+deploy arm          mean     p50     p90     p99     max
+dp2    nohold      7.94    7.75    10.3    14.1    23.2
+dp2    hold1.5     6.06    5.97    7.28    8.87    15.8
+dp2    fixed2s     6.01    5.91    7.19    9.27    17.0
+
+## e2e (ms)
+
+deploy arm          mean     p50     p90     p99     max
+dp2    nohold      4890    3690    9490   24900   39500
+dp2    hold1.5     4200    3280    7800   19800   32200
+dp2    fixed2s     4250    3330    8000   19300   32200
+
+latency (ms; mean and nearest-rank percentiles over the requests sent)
+- queue: from a request's arrival to the first step that carries it; ttft includes it.
+- ttft: from a request's arrival to its first output token.
+- itl: every gap between a request's output tokens, pooled.
+- tpot: each request's mean gap between its output tokens, for one with more than one.
+- e2e: from a request's arrival to its last output token.
+
+throughput and cache
+- tok/s/gpu: output tokens a second a device.
+- hit%: prompt tokens the prefix cache held at first scheduling, a peer replica's copied pages
+  included.
+- tier%: prompt tokens loaded from the host or disk tier at admission; part of hit% (- without a
+  tier).
+- p2p_gib (DP only): GiB of prefix pages copied from a peer replica.
+
+data-parallel stall (DP only)
+- pf_stall_s, dec_stall_s: replica-seconds replicas stalled, idle on the slowest replica to end a
+  step, in steps with prompt tokens / in decode-only steps.
+- pf_stall%, dec_stall%: those stalls over the same steps' replica time (step time times
+  replicas): the share of device time wasted.
+
+tier (runs with a host tier)
+- onload reqs: the requests that waited on a load from the tier.
+- onload mean and percentiles: each such request's wait, from a load's start to the poll that saw
+  it land, its loads summed.
+- onload_gib, offload_gib: GiB moved host to device and device to host over every device.
+- disk_gib: GiB the disk level read.
+
+! lines: lost requests and KV preemptions.

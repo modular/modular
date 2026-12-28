@@ -28,10 +28,10 @@ def _createpolicy[priority: StaticString]() -> UInt64:
 
 
 def kernel_policies[dst_origin: MutOrigin](dst: MutPointer[UInt64, dst_origin]):
-    dst[0] = _createpolicy["evict_normal"]()
-    dst[1] = _createpolicy["evict_first"]()
-    dst[2] = _createpolicy["evict_last"]()
-    dst[3] = _createpolicy["evict_unchanged"]()
+    dst[] = _createpolicy["evict_normal"]()
+    dst.unsafe_offset(1)[] = _createpolicy["evict_first"]()
+    dst.unsafe_offset(2)[] = _createpolicy["evict_last"]()
+    dst.unsafe_offset(3)[] = _createpolicy["evict_unchanged"]()
 
 
 def test_tma_cache_hint_matches_createpolicy(ctx: DeviceContext) raises:

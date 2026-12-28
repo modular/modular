@@ -253,6 +253,11 @@ struct OperandNeedingReEmission {
     /// This is a sentinel representing the the "operand" that needs spilling is
     /// actually the ExprDest of the call, not an actual operand.
     kExprDestOperandIdx = ~1ULL,
+
+    /// This is a sentinel representing the the "operand" that needs spilling is
+    /// actually the default value from the callee signature, not an actual
+    /// operand at callsite.
+    kDefaultIdx = ~0ULL,
   };
   struct NeedingOrigins {
     ASTType expectedArgType; // The expected RValue type of the argument.
@@ -289,6 +294,9 @@ struct OperandNeedingReEmission {
   };
 
   SmartVariant<NeedingOrigins, Lambda> storage;
+  // Set when operandIdx == kDefaultIdx, the pog contains the default pvalue we
+  // need to materialize.
+  std::optional<PogMetadataAttr> defaultToEmit = std::nullopt;
 
   static OperandNeedingReEmission
   getNeedingOrigin(size_t operandIdx, ASTType expectedArgType,
@@ -308,6 +316,10 @@ struct OperandNeedingReEmission {
 
   bool isLambdas() const { return isa<Lambda>(storage); }
   const Lambda &getLambdas() const { return cast<Lambda>(storage); }
+
+  /// Materialize the re-emission to a concrete value.
+  AnyValue reEmit(ASTExprAnd<AnyValue> operand, ExprContext context,
+                  IREmitter &emitter) const;
 };
 
 using OperandsNeedingReEmissionList = std::vector<OperandNeedingReEmission>;

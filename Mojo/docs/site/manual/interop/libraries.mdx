@@ -5,6 +5,13 @@ description: >
   time, or loaded while the program runs.
 ---
 
+{/* Compiler verified: 2026-12-16, Mojo 1.3.0.dev2026121017 (07012fe3) on macOS
+    ARM64 and Linux ARM64.
+    `Array.ptr()` is 1.3 API pending its cherry-pick to max/v26.8 (#118215);
+    re-verify those lines when it lands. */}
+{/* Last updated: 2026-12-16 (DOCS-3173: 1.3 sweep; adds Call a library at
+    compile time) */}
+
 Mojo calls functions exported through the C Application Binary Interface
 (ABI). These functions might come from the C standard library, the math
 library (`libm`), a Rust crate with a C ABI interface, or a vendor SDK.
@@ -19,8 +26,8 @@ For Python interoperability, use Mojo's `std.python` package. See
 
 ## Call a function already available to Mojo
 
-Every Mojo program has access to the C standard library (`libc`) and the
-math library (`libm`). Call their functions with
+At run time, every Mojo program has access to the C standard library
+(`libc`) and the math library (`libm`). Call their functions with
 [`external_call[]()`](/docs/std/ffi/external_call/). Supply the C symbol
 name, return type, and arguments using types from [`std.ffi`](/docs/std/ffi/):
 
@@ -36,7 +43,9 @@ def main():
 ```
 
 `external_call[]()` resolves the named function from libraries available to
-the process. It doesn't load a library.
+the process. It doesn't load a library. These rules describe calls at run
+time. For calls at compile time, see
+[Call a library at compile time](#call-a-library-at-compile-time).
 
 ## How libraries and functions become available
 
@@ -58,7 +67,7 @@ You have two choices:
   look it up by name with `OwnedDLHandle.get_function[]()`.
 
 A *linked library* is available when the program starts. A *dynamically
-loaded library* (DLL) joins the process when the program opens it. Libraries
+loaded library* joins the process when the program opens it. Libraries
 loaded at run time don't need to be linked when building.
 
 {/* markdownlint-disable MD013 MD033 */}
@@ -161,7 +170,9 @@ to the directory containing the executable. `mojo run` also accepts
 `-Xlinker` options before the source filename.
 
 The library must be available when the program starts. A missing library
-prevents the build or launch. A missing symbol used by `external_call[]()`
+prevents the build or launch. Under `mojo run`, a missing library is a
+warning, and a call through `external_call[]()` then fails before the
+program starts. A missing symbol used by `external_call[]()`
 usually stops the build or `mojo run`. See
 [Handle missing functions](#handle-missing-functions)
 for the exceptions.
@@ -176,9 +187,9 @@ error your code can catch, and so does a missing symbol in
 ### Choose a library path
 
 Library filenames differ by platform. Use
-[`platform_map()`](/docs/std/sys/info/#platform_map) to choose the
+[`platform_map()`](/docs/std/sys/info/platform_map/) to choose the
 appropriate filename at compile time. If the target has no matching
-entry, compilation fails.
+entry, using the value fails to compile.
 
 A path containing a slash, such as `./libcustom.so`, opens that file.
 Relative paths start from the working directory, not the executable's
@@ -291,13 +302,13 @@ def main() raises:
     # Three fixed arguments, so num_fixed_args=3.
     var buf = Array[c_char, 64](fill=0)
     var written = external_call["snprintf", c_int, num_fixed_args=3](
-        buf.unsafe_ptr(),
+        buf.ptr(),
         c_size_t(len(buf)),
         "score: %d/%d".as_c_string_span(), # third fixed argument
         c_int(7),                          # first variadic argument
         c_int(10),                         # second variadic argument
     )
-    var text = CStringSpan(unsafe_from_ptr=buf.unsafe_ptr())
+    var text = CStringSpan(unsafe_from_ptr=buf.ptr())
     print(written, String(from_utf8=text.as_bytes()))
     # 11 score: 7/10
 ```
@@ -311,6 +322,63 @@ Functions retrieved through `OwnedDLHandle` don't support
 `num_fixed_args`. Use `external_call[]()` for variadic C functions.
 :::
 
+## Call a library at compile time
+
+Compile-time code can call a function in a prebuilt shared library with
+`external_call[]()`, so expensive compile-time computation runs as compiled
+code instead of in the compile-time interpreter. This feature is
+experimental.
+
+Build the library as usual, with a version in its filename:
+
+```c
+#include <stdint.h>
+
+int64_t fib(int64_t n) {
+    int64_t a = 0, b = 1;
+    for (int64_t i = 0; i < n; i++) {
+        int64_t next = a + b;
+        a = b;
+        b = next;
+    }
+    return a;
+}
+```
+
+```sh
+cc -shared -fPIC -o libsequences_v1.so sequences.c     # Linux
+cc -shared -fPIC -o libsequences_v1.dylib sequences.c  # macOS
+```
+
+Call the function in a `comptime` expression:
+
+```mojo
+from std.ffi import external_call
+
+def main():
+    comptime fib_50 = external_call["fib", Int64](Int64(50))
+    print(fib_50)  # 12586269025
+```
+
+Load the library with the `--interpreter-libs` option. Repeat the option
+to load several libraries:
+
+```sh
+mojo build --interpreter-libs ./libsequences_v1.so fib.mojo
+```
+
+The result is a constant in the program, so the built program doesn't need
+the library. These rules apply:
+
+- A library function can take at most six arguments, each a pointer or a
+  64-bit integer, and return a 64-bit integer or nothing.
+- A compile-time call reaches only the libraries you load with
+  `--interpreter-libs`, even for C standard library functions.
+- A missing library or function fails the build.
+- Compile results are cached by each library's file name and contents. Put
+  a version in the library name, and bump it when the library's
+  dependencies change.
+
 ## Choose an approach
 
 The options differ in when the library becomes available and when Mojo
@@ -318,15 +386,15 @@ resolves the function name:
 
 {/* markdownlint-disable MD013 */}
 
-|                    | Global libraries                       | Build-time libraries                        | File-based libraries                                       | Runtime symbol lookup                       |
-|--------------------|----------------------------------------|---------------------------------------------|------------------------------------------------------------|---------------------------------------------|
-| Call               | `external_call[]()`                    | `external_call[]()`                         | `OwnedDLHandle(path)`, `get_function[]()`                  | `OwnedDLHandle()`, `get_function[]()`       |
-| Setup              | None                                   | `-Xlinker` options                          | A path or library name in your code                        | `-Xlinker` options                          |
-| Missing library    | Doesn't apply                          | The build fails, or the program won't start | An error your code can catch                               | The build fails, or the program won't start |
-| Missing function   | Usually, the build or `mojo run` fails | Usually, the build or `mojo run` fails      | An error your code can catch                               | An error your code can catch                |
-| Function name      | Fixed when you build                   | Fixed when you build                        | Can be chosen while the program runs                       | Can be chosen while the program runs        |
-| Library choice     | Fixed by the platform                  | Fixed when you build                        | Can depend on the platform, a setting, or what's installed | Fixed when you build                        |
-| Variadic functions | Supported                              | Supported                                   | Not supported                                              | Not supported                               |
+|                    | Global libraries                       | Build-time libraries                        | File-based libraries                                       | Runtime symbol lookup                                                               | Compile-time calls                             |
+|--------------------|----------------------------------------|---------------------------------------------|------------------------------------------------------------|-------------------------------------------------------------------------------------|------------------------------------------------|
+| Call               | `external_call[]()`                    | `external_call[]()`                         | `OwnedDLHandle(path)`, `get_function[]()`                  | `OwnedDLHandle()`, `get_function[]()`                                               | `external_call[]()` in a `comptime` expression |
+| Setup              | None                                   | `-Xlinker` options                          | A path or library name in your code                        | `-Xlinker` options                                                                  | `--interpreter-libs` options                   |
+| Missing library    | Doesn't apply                          | The build fails, or the program won't start | An error your code can catch                               | `mojo build` fails, or the program won't start; under `mojo run`, the lookup raises | The build fails                                |
+| Missing function   | Usually, the build or `mojo run` fails | Usually, the build or `mojo run` fails      | An error your code can catch                               | An error your code can catch                                                        | The build fails                                |
+| Function name      | Fixed when you build                   | Fixed when you build                        | Can be chosen while the program runs                       | Can be chosen while the program runs                                                | Fixed when you build                           |
+| Library choice     | Fixed by the platform                  | Fixed when you build                        | Can depend on the platform, a setting, or what's installed | Fixed when you build                                                                | Fixed when you build                           |
+| Variadic functions | Supported                              | Supported                                   | Not supported                                              | Not supported                                                                       | At most six integer or pointer arguments       |
 
 {/* markdownlint-enable MD013 */}
 
@@ -340,7 +408,10 @@ A missing symbol in `get_function[]()` raises an error. Use
   nothing calls can use a missing symbol, and the program still builds and
   runs.
 - On Linux, `mojo build --emit shared-lib` builds a library that uses a
-  missing symbol. Loading that library fails.
+  missing symbol. Linking against that library fails. Loading it with
+  immediate binding, the `OwnedDLHandle` default, fails too. With lazy
+  binding, the library loads, and the program stops when it calls the
+  function.
 
 Neither approach protects against using the name of a different valid
 function.

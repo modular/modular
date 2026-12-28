@@ -115,6 +115,9 @@ class JSONSchemaFormat(BaseModel):
     xml_nullable_members_optional: bool = False
     """Let an object omit a required member whose schema admits ``null``,
     for templates that leave ``null`` arguments out of the call."""
+    xml_value_framing_kept: bool = False
+    """Frame a bounded ``qwen_xml`` value with no whitespace, for templates
+    whose reader keeps every byte between the parameter tags."""
     any_whitespace: bool = True
     """Allow any whitespace between JSON elements."""
     indent: Optional[int] = None

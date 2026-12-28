@@ -27,6 +27,7 @@ import torch
 from max.driver import Accelerator, accelerator_count
 from max.dtype import DType
 from max.engine import InferenceSession, Model
+from max.engine.api import AssertLevel
 from max.graph import (
     BufferType,
     BufferValue,
@@ -512,3 +513,256 @@ def test_mixed_verify_commits_by_row_rule(model: Model, case: str) -> None:
     conv_seed = torch.from_numpy(conv_pool).to(torch.bfloat16).float().numpy()
     np.testing.assert_array_equal(verify_ssm[outside], ssm_pool[outside])
     np.testing.assert_array_equal(verify_conv[outside], conv_seed[outside])
+
+
+def _build_per_row_graph(device: DeviceRef) -> Graph:
+    """The per-row verify arm: ragged rows, a width operand, and the fold."""
+    conv_pool = BufferType(
+        DType.bfloat16, [_SLOTS, _CONV_DIM, _WIDTH - 1], device=device
+    )
+    ssm_pool = BufferType(
+        DType.float32, [_SLOTS, _NHEADS, _HEAD_DIM, _DSTATE], device=device
+    )
+    rows = TensorType(DType.uint32, [1, "batch_size"], device)
+
+    with Graph(
+        "nemotron_h_per_row_verify_state",
+        input_types=[
+            conv_pool,
+            ssm_pool,
+            conv_pool,
+            ssm_pool,
+            rows,
+            rows,
+            TensorType(DType.int64, ["batch_size", "num_steps"], device),
+            TensorType(DType.uint32, ["batch_plus_one"], device),
+            TensorType(DType.uint32, ["batch_size"], device),
+            TensorType(DType.int32, ["batch_size"], device),
+            TensorType(DType.int64, ["verify_width"], device),
+            TensorType(DType.bfloat16, ["rows", _PROJECTED], device),
+            TensorType(DType.int64, ["kept"], device),
+            TensorType(DType.int32, ["batch_plus_one"], device),
+            TensorType(DType.uint32, ["batch_size"], device),
+            TensorType(DType.uint32, ["batch_size"], device),
+            TensorType(DType.bfloat16, [_NHEADS], device),
+            TensorType(DType.bfloat16, [_NHEADS], device),
+            TensorType(DType.bfloat16, [_CONV_DIM], device),
+            TensorType(DType.bfloat16, [_NHEADS], device),
+            TensorType(DType.bfloat16, [_CONV_DIM, _WIDTH], device),
+        ],
+    ) as graph:
+        pools = [v.buffer for v in graph.inputs[:4]]
+        (
+            conv_rows,
+            ssm_rows,
+            draft_tokens,
+            merged_offsets,
+            num_accepted,
+            verify_lengths,
+            verify_width,
+            projected,
+            ref_rows,
+            ref_offsets,
+            ref_conv_rows,
+            ref_ssm_rows,
+        ) = (v.tensor for v in graph.inputs[4:16])
+        A, dt_bias, conv_bias, D, conv_weight = (
+            v.tensor for v in graph.inputs[16:]
+        )
+        k = draft_tokens.shape[1]
+        batch = conv_rows.shape[1]
+        # The batch's verify width: K when the step packs drafts, zero on a
+        # context step, which commits every row in the verify.
+        width = verify_width.shape[0]
+
+        has_initial_state = ops.constant(
+            True, DType.bool, device=device
+        ).broadcast_to([batch])
+        convolved, y = _layer_rows(
+            projected,
+            conv_weight,
+            conv_bias,
+            A,
+            dt_bias,
+            D,
+            pools[0],
+            pools[1],
+            merged_offsets.cast(DType.int32),
+            conv_rows,
+            ssm_rows,
+            has_initial_state,
+            verify_update_state(width, batch, device),
+            verify_width,
+        )
+        window_rows, window_offsets = verify_window(
+            merged_offsets, k, device, verify_lengths
+        )
+        mamba2_replay_fold(
+            conv_pool=pools[0],
+            ssm_pool=pools[1],
+            conv_rows=conv_rows,
+            ssm_rows=ssm_rows,
+            replay_bounds=replay_plan(
+                window_offsets,
+                num_accepted,
+                k,
+                device,
+                merged_offsets=merged_offsets,
+                verify_lengths=verify_lengths,
+                verify_width=verify_width,
+            ),
+            merged_offsets=merged_offsets,
+            verify_width=verify_width,
+            projected=[ops.gather(projected, window_rows, axis=0)],
+            convolved=[ops.gather(convolved, window_rows, axis=0)],
+            A=[A],
+            dt_bias=[dt_bias],
+        )
+        # The reference arm: a forward over the rows the verify committed.
+        always = ops.constant(True, DType.bool, device=device).broadcast_to(
+            [ref_conv_rows.shape[0]]
+        )
+        _, ref_y = _layer_forward(
+            ops.gather(projected, ref_rows, axis=0),
+            conv_weight,
+            conv_bias,
+            A,
+            dt_bias,
+            D,
+            pools[2],
+            pools[3],
+            ref_offsets,
+            ref_conv_rows,
+            ref_ssm_rows,
+            always,
+            always,
+        )
+        # Both arms' outputs are read, so neither is pruned to a no-op.
+        graph.output(y, ref_y)
+    return graph
+
+
+@pytest.fixture(scope="module")
+def per_row_model() -> Model:
+    """The per-row arm loads with every Mojo assert kept."""
+    session = InferenceSession(devices=[Accelerator()])
+    session.set_mojo_assert_level(AssertLevel.ALL)
+    return session.load(_build_per_row_graph(DeviceRef.GPU()))
+
+
+# name: (merged rows per request, merged drafts, accepted drafts)
+_PER_ROW_CASES: dict[str, tuple[list[int], list[int], list[int]]] = {
+    # A narrowed step: one row longer than the scheduled width, uneven rows.
+    "narrowed": ([4, 3, 3, 2], [3, 2, 2, 1], [2, 0, 1, 1]),
+    # A full-width step whose second row merged real drafts but accepted
+    # none: the fold charges it its anchor only.
+    "full_width": ([5, 5], [_WIDTH, _WIDTH], [_WIDTH, 0]),
+    # A per-row context step: no drafts and no filler slots.
+    "context": ([3, 2, 1], [0, 0, 0], [0, 0, 0]),
+    # A live row merging zero drafts at a positive width: the verify
+    # must not commit it and the fold must charge its 1-row window.
+    "zero_draft": ([1, 3], [0, 2], [0, 1]),
+}
+
+
+@pytest.mark.skipif(accelerator_count() == 0, reason="Requires GPU")
+@pytest.mark.parametrize("case", sorted(_PER_ROW_CASES))
+def test_per_row_verify_folds_the_committed_rows(
+    per_row_model: Model, case: str
+) -> None:
+    """The fold lands the state a forward over the committed rows would.
+
+    Guards per-row replay bounds charging the fold the wrong rows (silent
+    state corruption) and the scan assert rejecting a narrowed step.
+    """
+    lengths, drafts, accepted = _PER_ROW_CASES[case]
+    device = per_row_model.input_devices[0]
+    batch = len(lengths)
+    total = sum(lengths)
+    merged = np.cumsum([0, *lengths])
+    # The relaxed assert's case: a narrowed step's rows are shorter than
+    # K + 1 each, so their total cannot reach batch * (K + 1).
+    assert case != "narrowed" or total < batch * (_WIDTH + 1)
+
+    width = 0 if case == "context" else _WIDTH
+    # A context step commits every row; otherwise each request commits its
+    # anchor plus its accepted drafts.
+    committed = lengths if case == "context" else [1 + a for a in accepted]
+    ref_rows = np.concatenate(
+        [merged[b] + np.arange(n) for b, n in enumerate(committed)]
+    ).astype(np.int64)
+    ref_offsets = np.cumsum([0, *committed]).astype(np.int32)
+
+    rng = np.random.default_rng(sum(map(ord, case)))
+    conv_pool = rng.standard_normal((_SLOTS, _CONV_DIM, _WIDTH - 1)).astype(
+        np.float32
+    )
+    ssm_pool = rng.standard_normal(
+        (_SLOTS, _NHEADS, _HEAD_DIM, _DSTATE)
+    ).astype(np.float32)
+    slots = rng.permutation(_SPARE)[: 2 * batch].astype(np.uint32)
+    conv_slots, ssm_slots = slots[:batch], slots[batch:]
+    # The reference resumes the same slots the verify arm read, so the two
+    # arms' states stay comparable.
+    ref_conv_slots, ref_ssm_slots = conv_slots, ssm_slots
+
+    projected = rng.standard_normal((int(merged[-1]), _PROJECTED)).astype(
+        np.float32
+    )
+    draft_tokens = np.asarray(
+        [
+            list(range(100, 100 + _WIDTH))
+            if m
+            else [MAGIC_DRAFT_TOKEN_ID] * _WIDTH
+            for m in drafts
+        ],
+        dtype=np.int64,
+    )
+    verify_conv = _bf16(conv_pool, device)
+    verify_ssm = md.Buffer.from_numpy(ssm_pool.copy()).to(device)
+    ref_conv = _bf16(conv_pool, device)
+    ref_ssm = md.Buffer.from_numpy(ssm_pool.copy()).to(device)
+    per_row_model.execute(
+        verify_conv,
+        verify_ssm,
+        ref_conv,
+        ref_ssm,
+        md.Buffer.from_numpy(conv_slots.reshape(1, batch).copy()).to(device),
+        md.Buffer.from_numpy(ssm_slots.reshape(1, batch).copy()).to(device),
+        md.Buffer.from_numpy(draft_tokens.reshape(batch, _WIDTH)).to(device),
+        md.Buffer.from_numpy(merged.astype(np.uint32)).to(device),
+        md.Buffer.from_numpy(np.asarray(accepted, dtype=np.uint32)).to(device),
+        md.Buffer.from_numpy(np.asarray(drafts, dtype=np.int32)).to(device),
+        md.Buffer.from_numpy(
+            np.arange(width, dtype=np.int64)
+            if width
+            else np.zeros(0, dtype=np.int64)
+        ).to(device),
+        _bf16(projected, device),
+        md.Buffer.from_numpy(ref_rows).to(device),
+        md.Buffer.from_numpy(ref_offsets).to(device),
+        md.Buffer.from_numpy(ref_conv_slots).to(device),
+        md.Buffer.from_numpy(ref_ssm_slots).to(device),
+        _bf16(-(rng.random(_NHEADS, dtype=np.float32) + 0.1), device),
+        _bf16(rng.random(_NHEADS, dtype=np.float32), device),
+        _bf16(rng.random(_CONV_DIM, dtype=np.float32), device),
+        _bf16(rng.random(_NHEADS, dtype=np.float32), device),
+        _bf16(
+            rng.standard_normal((_CONV_DIM, _WIDTH)).astype(np.float32),
+            device,
+        ),
+    )
+    verify_conv_np = torch.from_dlpack(verify_conv).cpu().float().numpy()
+    ref_conv_np = torch.from_dlpack(ref_conv).cpu().float().numpy()
+    verify_ssm_np = torch.from_dlpack(verify_ssm).cpu().float().numpy()
+    ref_ssm_np = torch.from_dlpack(ref_ssm).cpu().float().numpy()
+    # Every request's slot landed the state a forward over the committed
+    # rows would, on both leaves.
+    np.testing.assert_array_equal(
+        verify_conv_np[conv_slots.astype(np.int64)],
+        ref_conv_np[ref_conv_slots.astype(np.int64)],
+    )
+    np.testing.assert_array_equal(
+        verify_ssm_np[ssm_slots.astype(np.int64)],
+        ref_ssm_np[ref_ssm_slots.astype(np.int64)],
+    )

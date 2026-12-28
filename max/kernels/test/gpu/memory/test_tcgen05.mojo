@@ -46,7 +46,7 @@ def tcgen05_st_ld_roundtrip_kernel[
 
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     var data_st = Array[Float32, width](
         fill_with=lambda n: Float32(thread_idx.x * N + n)
@@ -213,7 +213,7 @@ def tcgen05_cp_ld_roundtrip_kernel[
     # For debugging SRAM data layout:
     # print(smem_tile)
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     tcgen05_cp[cta_group=1, datapaths=128, bits=bits](tmem_addr, s_desc)
 

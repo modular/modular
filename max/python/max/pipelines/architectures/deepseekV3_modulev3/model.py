@@ -30,7 +30,7 @@ from max.pipelines.lib.registration_runtime import (
     ModuleRuntime,
 )
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import override
 
 from ..deepseekV2_modulev3.model import DeepseekV2Model
@@ -67,7 +67,7 @@ class DeepseekV3Model(DeepseekV2Model):
     @classmethod
     def get_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: Any,
         devices: list[DeviceRef],
         kv_cache_config: Any,
@@ -99,8 +99,7 @@ class DeepseekV3Model(DeepseekV2Model):
             self.huggingface_config,
             state_dict,
             ModelOutputConfig(
-                return_logits=self.return_logits,
-                return_hidden_states=self.return_hidden_states,
+                logit_row_kind=self.logit_row_kind, taps=self.taps
             ),
         )
         return model_config.apply_runtime(self._module_runtime())

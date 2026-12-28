@@ -64,8 +64,8 @@ comptime _no_cluster_id_note = (
 
 comptime _no_gpu_id_hook_note = (
     "the target's stdlib plugin does not provide `gpu_id_fn`. NVIDIA, AMD, and"
-    " Apple GPU targets get one, whether from `get_gpu_target()` or named only"
-    " by their triple."
+    " Apple GPU targets get one, whether from `default_accelerator()` or named"
+    " only by their triple."
 )
 
 

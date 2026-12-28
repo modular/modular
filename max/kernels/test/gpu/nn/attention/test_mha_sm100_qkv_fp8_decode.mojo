@@ -75,7 +75,7 @@ def host_cast_fp8_to_bf16[
     """Cast fp8 → bf16 element-by-element on the host. Lossless: every
     fp8 e4m3 value is exactly representable in bf16."""
     for i in range(size):
-        dst[i] = src[i].cast[bf16_t]()
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[].cast[bf16_t]()
 
 
 @inline(.always)
@@ -90,7 +90,7 @@ def host_cast_bf16_to_fp8[
     """Cast bf16 → fp8 element-by-element on the host (lossy quantization).
     No per-tensor scale: values that overflow fp8 e4m3 saturate at ±448."""
     for i in range(size):
-        dst[i] = src[i].cast[fp8_t]()
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[].cast[fp8_t]()
 
 
 # ===-----------------------------------------------------------------------===#

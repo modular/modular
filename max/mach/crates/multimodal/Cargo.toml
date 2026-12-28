@@ -1,0 +1,30 @@
+[package]
+name = "multimodal"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+description = "Single source of truth for multimodal media-identity (content_key) and per-model token-layout math (image_layout / routing_span), matching MAX preprocessing so prefix-cache routing hashes agree. Pure rlib, data-driven model registry."
+autotests = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"
+
+[dependencies]
+imagesize = "0.15"
+serde.workspace = true
+serde_json.workspace = true
+xxhash-rust = { version = "0.8.15", features = ["xxh3"] }

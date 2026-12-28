@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Generator, Iterable, Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, NoReturn
 
@@ -169,7 +169,7 @@ def stage_graph(
     name: str,
     input_types: Iterable[Type[Any]],
     **graph_kwargs: Any,
-) -> Iterator[tuple[Graph, Sequence[Value[Any]], Any]]:
+) -> Generator[tuple[Graph, Sequence[Value[Any]], Any]]:
     """Builds a model's graph, or one pipeline stage's part of it.
 
     A stage after the first takes what the previous stage's decoder returned

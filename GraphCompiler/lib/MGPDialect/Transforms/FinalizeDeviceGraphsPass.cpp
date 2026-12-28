@@ -78,7 +78,7 @@ LogicalResult resolveBuilderCasts(Region &region) {
     // device event. Ops that record need a builder-native form or a
     // `mgp.device_graph.recording_context`.
     for (Operation *user : cast->getUsers())
-      if (!isa<BufferSliceOp, BufferBulkSliceOp, TensorSliceOp>(user))
+      if (!isa<BufferSliceOp, BufferBulkSliceOp>(user))
         return cast.emitError()
                << "device-graph finalization: '" << user->getName()
                << "' is not known to be safe against the graph builder's "

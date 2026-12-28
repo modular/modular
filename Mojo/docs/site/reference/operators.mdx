@@ -7,32 +7,19 @@ description: >-
 
 ## Precedence table
 
-<!-- VERIFICATION: This page contains reference claims (precedence,
-     traits, dunders) that can't be auto-tested. Verify against
-     compiler/stdlib source before editing or each release:
-
-     Precedence + associativity:
-       Mojo/lib/MojoParser/ParserBase.h (Precedence enum)
-       Mojo/lib/MojoParser/ParserExprs.cpp (InfixInfo::get)
-
-     Equatable/Comparable defaults:
-       Mojo/stdlib/std/builtin/comparable.mojo
-
-     Identifiable defaults:
-       Mojo/stdlib/std/builtin/identifiable.mojo
-
-     Dunder existence:
-       grep stdlib for "def __<opname>__"
-
-     pow() vs ** (numeric match, PythonObject, three-argument pow):
-       Mojo/stdlib/std/math/math.mojo (pow overloads call __pow__)
-       Mojo/stdlib/std/simd.mojo (SIMD __pow__ overloads)
-       Mojo/stdlib/std/python/python_object.mojo (__pow__, no pow)
-
-     Compiler verified: 2026-11-09, repo build at 0d196cf5
-       (pow() vs ** paragraphs only)
-     Last updated: 2026-11-09 (pow() vs ** wording)
--->
+{/* Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
+     Last updated: 2026-12-15 (DOCS-3192: 1.3 accuracy pass)
+     Tests: Mojo/docs/site/code/reference/operators/tests.mojo (compile-error
+     claims are listed there as not tested). Sources:
+     Precedence and associativity: Mojo/lib/MojoParser/ParserBase.h
+       (Precedence enum), Mojo/lib/MojoParser/ParserExprs.cpp
+       (InfixInfo::get, postfix `^`, augmented assignment).
+     Equatable and Comparable defaults: Mojo/stdlib/std/builtin/comparable.mojo
+     Identifiable defaults: Mojo/stdlib/std/builtin/identifiable.mojo
+     Optional is None / is not None: Mojo/stdlib/std/collections/optional.mojo
+     Division and modulo: Mojo/stdlib/std/simd.mojo (__truediv__, __mod__)
+     pow() vs **: Mojo/stdlib/std/math/math.mojo, Mojo/stdlib/std/simd.mojo,
+       Mojo/stdlib/std/python/python_object.mojo */}
 
 Operator precedence and associativity. Higher-precedence operators bind
 tighter. Unless noted, operators associate left to right.
@@ -57,14 +44,16 @@ tighter. Unless noted, operators associate left to right.
 | 12         | `and`                       | Boolean AND, short-circuits       |
 | 13         | `or`                        | Boolean OR, short-circuits        |
 | 14         | `if`-`else`                 | Ternary, right-associative        |
-| 15         | `:=`                        | Walrus operator                   |
+| 15         | `:=`                        | Walrus, assigns an existing name  |
 
 _Prefix operators_: positive (`+x`), negative (`-x`), bitwise NOT
 complement (`~x`)
 
 _Multiplicative operators_: times (`*`), matrix multiplication (`@`),
-divide (`/`, integer types round towards zero), flooring divide (`//`,
-integer types round towards negative infinity), modulo (`%`).
+divide (`/`, integer types round towards zero, and integer literals give a
+floating-point result, so `7 / 2` is `3.5`), flooring divide (`//`,
+integer types round towards negative infinity), modulo (`%`, the result
+takes the sign of the divisor).
 
 _Comparison operators_: equality (`==`), inequality (`!=`), less-than (`<`),
 less-than-or-equal (`<=`), greater-than (`>`), greater-than-or-equal (`>=`)
@@ -84,13 +73,13 @@ Most operators are left-associative. For example, `a - b + c` groups as
 ### Exponentiation (`**`)
 
 ```mojo
-2 ** 3 ** 4
+2 ** 3 ** 2  # 512
 ```
 
 groups as
 
 ```mojo
-2 ** (3 ** 4)
+2 ** (3 ** 2)  # not (2 ** 3) ** 2, which is 64
 ```
 
 For numeric types (`Int`, `Float64`, and other SIMD types), `pow(a, b)` and
@@ -174,18 +163,20 @@ instance`, `instance OP= instance`.
 | `**`     | Exponentiation        | `__pow__()`    | `__rpow__()`      | `__ipow__()`      |
 | `@`      | Matrix multiplication | `__matmul__()` | `__rmatmul__()`   | `__imatmul__()`   |
 
-In-place operators are syntactic sugar for the operator applied to the
-variable with assignment:
+Each in-place operator calls only its in-place method. `x += y` calls
+`x.__iadd__(y)` and doesn't fall back to `x = x + y`, so a type that
+defines `__add__()` but not `__iadd__()` can't use `+=`. For built-in
+numeric types, the result matches the plain operator:
 
 ```mojo
-x += y     # x = x + y
-x -= y     # x = x - y
-x *= y     # x = x * y
-x /= y     # x = x / y
-x //= y    # x = x // y
-x %= y     # x = x % y
-x **= y    # x = x ** y
-x @= y     # x = x @ y
+x += y     # x.__iadd__(y)
+x -= y     # x.__isub__(y)
+x *= y     # x.__imul__(y)
+x /= y     # x.__itruediv__(y)
+x //= y    # x.__ifloordiv__(y)
+x %= y     # x.__imod__(y)
+x **= y    # x.__ipow__(y)
+x @= y     # x.__imatmul__(y)
 ```
 
 ### Bitwise
@@ -202,15 +193,15 @@ b`, `a OP= b`.
 | `>>`     | Right shift  | `__rshift__()` | `__rrshift__()` | `__irshift__()` |
 
 Bitwise operators are typically implemented on integer and flag types. Like
-arithmetic operators, in-place bitwise operators are syntactic sugar for
-the operator applied to the variable with assignment:
+arithmetic operators, each in-place bitwise operator calls only its
+in-place method:
 
 ```mojo
-x &= y     # x = x & y
-x |= y     # x = x | y
-x ^= y     # x = x ^ y
-x <<= y    # x = x << y
-x >>= y    # x = x >> y
+x &= y     # x.__iand__(y)
+x |= y     # x.__ior__(y)
+x ^= y     # x.__ixor__(y)
+x <<= y    # x.__ilshift__(y)
+x >>= y    # x.__irshift__(y)
 ```
 
 ### Unary operators
@@ -235,7 +226,10 @@ ownership of `a` to the `consume` function.
 
 - If the `consume` argument uses the `var` convention, the transfer takes
   ownership of the value being passed.
-- If not, the value is copied and the original is left intact.
+- If the argument is a read argument, Mojo borrows the value without
+  copying it, and `a` stays initialized. The compiler warns that the `^`
+  has no effect, and `-Werror` makes that warning an error. A `mut`
+  argument rejects `a^`.
 
 After transfer, the `a` variable is uninitialized. You can't re-use the
 name until it's assigned a new value.
@@ -244,8 +238,10 @@ name until it's assigned a new value.
 consume(a^) # transfers ownership of `a`'s value, leaving `a` uninitialized
 ```
 
-**Disambiguation:** `^` means XOR when followed by a value, and transfer
-when used directly after a variable name.
+**Disambiguation:** `^` means XOR when a value follows it, and transfer
+when nothing does. Spacing doesn't matter. Transfer also works on a
+field, as in `p.left^`, if you assign the field a new value before the
+struct is used or destroyed.
 
 ```mojo
 a ^ b   # XOR
@@ -276,9 +272,13 @@ pairwise field comparison. `__ne__()` derives from `__eq__()`.
 `__le__()`, `__gt__()`, and `__ge__()`, all derived from `__lt__()`.
 You implement `__lt__()`.
 
-`Comparable` refines `Equatable`, so conforming to
-`Comparable` requires both traits. If all your fields are
-`Equatable`, you implement `__lt__()` at a minimum.
+`Comparable` refines `Equatable`, so declaring `Comparable` also makes
+the type `Equatable`. If all your fields are `Equatable`, you implement
+`__lt__()` at a minimum.
+
+The defaults come only from declaring the trait. Defining `__eq__()`
+alone doesn't give you `!=`, and defining `__is__()` alone doesn't give
+you `is not`.
 
 ### Identity and membership operators
 
@@ -295,9 +295,13 @@ Implement the methods directly on your struct to use `a OP b`.
 the **container**, not the element. `not in` calls the same method and
 negates the result.
 
-`is` tests object identity, not equality. Stdlib types that implement
-it include `ArcPointer`, `PythonObject`, and `Optional` (for `is None`
-checks).
+`is` tests identity, not equality. `ArcPointer` and `PythonObject`
+conform to `Identifiable`.
+
+`Optional` doesn't conform to `Identifiable`. It defines `__is__()` and
+`__isnot__()` for a `None` operand only, so `opt is None` and
+`opt is not None` test whether the `Optional` holds a value. They don't
+compare identity, and `is` can't compare two `Optional` values.
 
 **Traits:**
 
@@ -314,4 +318,7 @@ reads and `a[key] = b` assigns.
 | `obj[key]` (read)        | Item access | `__getitem__()` |
 | `obj[key] = val` (write) | Item update | `__setitem__()` |
 
-Both accept variadic arguments (for multi-dimensional indexing).
+Both accept more than one index argument, fixed or variadic, so
+`a[i, j]` calls `__getitem__(i, j)`. A `__getitem__()` that returns a
+`ref` also supports assignment through `a[key] = val` without
+`__setitem__()`.

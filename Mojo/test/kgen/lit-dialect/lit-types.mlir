@@ -72,9 +72,13 @@ kgen.generator @return_sig() -> !lit.generator<<index, index = *(0,0)>() -> ()> 
 // CHECK-LABEL: @nested_origin_access
 // CHECK-SAME: !lit.generator<no_nested_origin_exclusivity() -> ()>
 // CHECK-SAME: !lit.generator<no_nested_origin_access() -> ()>
+// CHECK-SAME: !lit.generator<nested_origin_access(3)() -> ()>
+// CHECK-SAME: !lit.generator<nested_origin_access(4)() -> ()>
 kgen.generator @nested_origin_access(
   %read_only: !lit.generator<no_nested_origin_exclusivity() -> ()>,
-  %none: !lit.generator<no_nested_origin_access() -> ()>
+  %none: !lit.generator<no_nested_origin_access() -> ()>,
+  %unchecked_read_only: !lit.generator<nested_origin_access(3)() -> ()>,
+  %unchecked_none: !lit.generator<nested_origin_access(4)() -> ()>
 ) {
   hlcf.return
 }
@@ -162,7 +166,7 @@ kgen.generator @ref_types(%arg0: !lit.ref<index, imm #lit.any.origin, 4>) {
 // FIXME: This isn't valid IR!
 // CHECK-LABEL: kgen.generator @escape_meta_type_param_names<type: meta<!lit.struct<@Trait>>>()
 kgen.generator @escape_meta_type_param_names<type: meta<!lit.struct<@Trait>>>() {
-  // CHECK: kgen.param.declare T: meta<!lit.struct<@Trait>> = <type>
+  // CHECK: kgen.param.declare T: meta<!lit.struct<@Trait>> = <*"type">
   kgen.param.declare T: meta<!lit.struct<@Trait>> = <*"type">
   hlcf.return
 }

@@ -10,28 +10,34 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""C ABI manifest: the `std.ffi` C type aliases.
-
-The checker names each C type in a single identifier, so multi-word types
-such as `unsigned long` aren't listed; they share the size and alignment of
-their signed counterparts.
-"""
+"""C ABI manifest: the `std.ffi` C type aliases and `dlopen` flags."""
 
 from test_utils.cabi_check import AbiConstant, AbiTypedef, AbiTypedefLike
 
 from std.ffi import (
+    RTLD,
     c_char,
     c_double,
     c_float,
     c_int,
     c_long,
+    c_long_long,
     c_pid_t,
     c_short,
     c_size_t,
     c_ssize_t,
+    c_uchar,
+    c_uint,
+    c_ulong,
+    c_ulong_long,
+    c_ushort,
 )
 
-comptime CABI_INCLUDES: List[StaticString] = ["<stddef.h>", "<sys/types.h>"]
+comptime CABI_INCLUDES: List[StaticString] = [
+    "<dlfcn.h>",
+    "<stddef.h>",
+    "<sys/types.h>",
+]
 """The headers that declare the C side."""
 
 comptime CABI_STRUCTS = TypeList.Of[Trait=AnyType]()
@@ -40,9 +46,15 @@ comptime CABI_STRUCTS = TypeList.Of[Trait=AnyType]()
 comptime CABI_TYPEDEFS = TypeList.Of[
     Trait=AbiTypedefLike,
     AbiTypedef["char", c_char],
+    AbiTypedef["unsigned char", c_uchar],
     AbiTypedef["short", c_short],
+    AbiTypedef["unsigned short", c_ushort],
     AbiTypedef["int", c_int],
+    AbiTypedef["unsigned int", c_uint],
     AbiTypedef["long", c_long],
+    AbiTypedef["unsigned long", c_ulong],
+    AbiTypedef["long long", c_long_long],
+    AbiTypedef["unsigned long long", c_ulong_long],
     AbiTypedef["float", c_float],
     AbiTypedef["double", c_double],
     AbiTypedef["size_t", c_size_t],
@@ -51,5 +63,12 @@ comptime CABI_TYPEDEFS = TypeList.Of[
 ]()
 """The type aliases to check."""
 
-comptime CABI_CONSTANTS: List[AbiConstant] = []
+# `dlopen` takes its flags as an `int`.
+comptime CABI_CONSTANTS = [
+    AbiConstant("RTLD_LAZY", c_int(RTLD.LAZY)),
+    AbiConstant("RTLD_NOW", c_int(RTLD.NOW)),
+    AbiConstant("RTLD_LOCAL", c_int(RTLD.LOCAL)),
+    AbiConstant("RTLD_GLOBAL", c_int(RTLD.GLOBAL)),
+    AbiConstant("RTLD_NODELETE", c_int(RTLD.NODELETE)),
+]
 """The constants to check."""

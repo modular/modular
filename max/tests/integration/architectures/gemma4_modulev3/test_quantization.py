@@ -27,12 +27,10 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import SafetensorWeights
 from max.nn.kv_cache import MHAKVCacheParams, MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.nn.quant_config import QuantConfig
+from max.nn.rope_scaling import ProportionalScalingParams
 from max.pipelines.architectures.gemma4_modulev3.gemma4 import Gemma4TextModel
-from max.pipelines.architectures.gemma4_modulev3.layers.rotary_embedding import (
-    ProportionalScalingParams,
-)
 from max.pipelines.architectures.gemma4_modulev3.model_config import (
     Gemma4ForConditionalGenerationConfig,
     Gemma4TextConfig,
@@ -48,7 +46,7 @@ from max.tensor.sharding import (
     Replicated,
     Sharded,
 )
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 # Small dims: TP2-divisible in the shapes that matter for scale sharding
 # (rows of gate/up, columns of down, and their /16 scale columns).
@@ -79,7 +77,7 @@ def _nvfp4_quant_config(num_hidden_layers: int = _N_LAYERS) -> QuantConfig:
     does, so the per-layer classification comes from the production parser
     rather than a hand-built :class:`QuantConfig`.
     """
-    hf_config = PretrainedConfig.from_dict(
+    hf_config = PreTrainedConfig.from_dict(
         {
             "quantization_config": {
                 "quant_method": "modelopt",
@@ -111,7 +109,7 @@ def _nvfp4_quant_config(num_hidden_layers: int = _N_LAYERS) -> QuantConfig:
     )
     # Gemma 4 nests the language tower's depth under text_config, which is
     # what the parser reads to enumerate layers.
-    hf_config.text_config = PretrainedConfig.from_dict(
+    hf_config.text_config = PreTrainedConfig.from_dict(
         {"num_hidden_layers": num_hidden_layers}
     )
     quant_config = parse_quant_config(
@@ -201,7 +199,7 @@ def _make_model_config(
     quant_config: QuantConfig | None,
 ) -> Gemma4ForConditionalGenerationConfig:
     text_config = _make_text_config(devices, quant_config)
-    text_config.return_logits = ReturnLogits.LAST_TOKEN
+    text_config.logit_row_kind = LogitRows.LAST
     return Gemma4ForConditionalGenerationConfig(
         devices=devices,
         # uint8 = packed float4_e2m1fnx2, as the pipeline resolves it.
@@ -212,6 +210,7 @@ def _make_model_config(
         vision_config=None,
         image_token_index=0,
         tie_word_embeddings=True,
+        layer_ids=range(text_config.num_hidden_layers),
     )
 
 

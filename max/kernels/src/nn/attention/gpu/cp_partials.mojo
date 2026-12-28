@@ -77,9 +77,9 @@ a shape past this rather than letting an offset wrap."""
 def _cp_pack_partials_kernel[
     dcp: Int, lanes: Int, dtype: DType
 ](
-    output: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    lse: ImmPointer[Scalar[.float32], ImmUntrackedOrigin],
-    packed: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    output: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    lse: ImmPointer[Scalar[.float32], ImmUnsafeUntrackedOrigin],
+    packed: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     heads: Int32,
     depth: Int32,
     total: Int32,
@@ -107,15 +107,15 @@ def _cp_pack_partials_kernel[
     var w = q % width
     var chunk = q // width
     if w < dep:
-        packed[unsafe_offset=Int(e)] = output[
-            unsafe_offset=Int((chunk * h + j) * dep + w)
-        ]
+        packed.unsafe_offset(Int(e))[] = output.unsafe_offset(
+            Int((chunk * h + j) * dep + w)
+        )[]
     else:
-        var l = max(lse[unsafe_offset=Int(chunk * h + j)], _LSE_FLOOR)
+        var l = max(lse.unsafe_offset(Int(chunk * h + j))[], _LSE_FLOOR)
         comptime for k in range(lanes):
             var lane = l.cast[dtype]()
             if w == dep + Int32(k):
-                packed[unsafe_offset=Int(e)] = lane
+                packed.unsafe_offset(Int(e))[] = lane
             l = l - lane.cast[.float32]()
 
 
@@ -130,9 +130,9 @@ def _cp_merge_partials_kernel[
     gate_layout: TensorLayout,
     has_gate: Bool = False,
 ](
-    received: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    merged: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    gate: ImmTileTensor[dtype, gate_layout, ImmUntrackedOrigin],
+    received: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    merged: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    gate: ImmTileTensor[dtype, gate_layout, ImmUnsafeUntrackedOrigin],
     heads: Int32,
     depth: Int32,
 ):
@@ -188,32 +188,30 @@ def _cp_merge_partials_kernel[
     comptime for s in range(dcp):
         var l = Float32(0)
         comptime for k in range(lanes):
-            l += received[
-                unsafe_offset=Int(
+            l += received.unsafe_offset(
+                Int(
                     ((t * Int32(dcp) + Int32(s)) * width + dep + Int32(k)) * h
                     + j
                 )
-            ].cast[.float32]()
-        lse[unsafe_offset=s] = l
-    var peak = lse[unsafe_offset=0]
+            )[].cast[.float32]()
+        lse.unsafe_offset(s)[] = l
+    var peak = lse.unsafe_offset(0)[]
     comptime for s in range(1, dcp):
-        peak = max(peak, lse[unsafe_offset=s])
+        peak = max(peak, lse.unsafe_offset(s)[])
     var wsum = Float32(0)
     comptime for s in range(dcp):
-        var w = exp((lse[unsafe_offset=s] - peak) * _LN2)
-        weight[unsafe_offset=s] = w
+        var w = exp((lse.unsafe_offset(s)[] - peak) * _LN2)
+        weight.unsafe_offset(s)[] = w
         wsum += w
     comptime for s in range(dcp):
-        weight[unsafe_offset=s] = weight[unsafe_offset=s] / wsum
+        weight.unsafe_offset(s)[] = weight.unsafe_offset(s)[] / wsum
     var acc = Float32(0)
     comptime for s in range(dcp):
         acc += (
-            received[
-                unsafe_offset=Int(
-                    ((t * Int32(dcp) + Int32(s)) * width + d) * h + j
-                )
-            ].cast[.float32]()
-            * weight[unsafe_offset=s]
+            received.unsafe_offset(
+                Int(((t * Int32(dcp) + Int32(s)) * width + d) * h + j)
+            )[].cast[.float32]()
+            * weight.unsafe_offset(s)[]
         )
     var out = Int((t * h + j) * dep + d)
     var value = acc.cast[dtype]()
@@ -222,7 +220,7 @@ def _cp_merge_partials_kernel[
         value = value * sigmoid(
             gate.load[width=1](Coord(Int(t), gate_shift + col))
         )
-    merged[unsafe_offset=out] = value
+    merged.unsafe_offset(out)[] = value
 
 
 def _check_packed_partials[dcp: Int, lanes: Int, dtype: DType]():
@@ -316,9 +314,9 @@ def cp_pack_partials[
         )
     comptime kernel = _cp_pack_partials_kernel[dcp, lanes, dtype]
     ctx.enqueue_function[kernel](
-        output.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
-        lse.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
-        packed.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        output.unsafe_ptr().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        lse.unsafe_ptr().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        packed.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         Int32(per_rank),
         Int32(depth),
         Int32(total),
@@ -412,8 +410,8 @@ def cp_merge_partials[
         dcp, lanes, dtype, gate_layout, has_gate
     ]
     ctx.enqueue_function[kernel](
-        received.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
-        merged.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        received.unsafe_ptr().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        merged.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         gate,
         Int32(heads),
         Int32(depth),

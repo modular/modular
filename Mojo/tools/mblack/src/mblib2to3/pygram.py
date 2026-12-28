@@ -52,6 +52,7 @@ class Symbols:
 
 
 class _python_symbols(Symbols):
+    access_spec: int
     accesses_clause: int
     and_expr: int
     and_test: int
@@ -263,7 +264,9 @@ def initialize(cache_dir: Union[str, "os.PathLike[str]", None] = None) -> None:
         "__mlir_region",
         "struct",
         "trait",
+        "enum",
         "__enum",
+        "union",
         "__union",
     ]
     mojo_grammar.version = (0, 1)

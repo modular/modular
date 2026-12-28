@@ -22,6 +22,7 @@ from max.driver import CPU
 from max.dtype import DType
 from max.graph import Dim
 from max.nn import Module
+from max.nn.common_layers.lm_head import vocab_parallel_logits
 from max.tensor import Tensor
 from max.tensor.realization_context import EagerRealizationContext
 from max.tensor.sharding import (
@@ -88,6 +89,31 @@ def test_all_to_all_exchange_compiles_with_a_symbolic_dim() -> None:
             shard.to_numpy(), a[:, 2 * rank : 2 * (rank + 1)]
         )
     np.testing.assert_allclose(back.to_numpy(), a)
+
+
+def test_vocab_parallel_logits_hands_each_replica_its_rows() -> None:
+    """Two replicas of two devices each, holding 3 and 5 rows: each
+    replica's first device gets its own rows over the whole vocabulary, from
+    a head split over every device, and its other device gets none."""
+    mesh = TestCollectives.MESH_2D
+    rng = np.random.default_rng(0)
+    replica_rows = [
+        rng.standard_normal((n, 4)).astype(np.float32) for n in (3, 5)
+    ]
+    weight_np = rng.standard_normal((8, 4)).astype(np.float32)
+    rows = Tensor._from_shards(
+        tuple(Tensor(r).driver_tensor for r in replica_rows for _ in range(2)),
+        DeviceMapping(mesh, (Sharded(0), Replicated())),
+    )
+    weight = F.transfer_to(
+        Tensor(weight_np), DeviceMapping(mesh, (Sharded(0), Sharded(0)))
+    )
+    logits = vocab_parallel_logits(rows, weight)
+    assert len(logits) == 2
+    for expected, got in zip(replica_rows, logits, strict=True):
+        np.testing.assert_allclose(
+            got.to_numpy(), expected @ weight_np.T, rtol=1e-5, atol=1e-6
+        )
 
 
 def test_groups_on_one_device_allocate_no_signal_buffers() -> None:

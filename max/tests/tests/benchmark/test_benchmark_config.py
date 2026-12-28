@@ -42,7 +42,10 @@ from max.benchmark.benchmark_shared.datasets.all import (
 from max.benchmark.benchmark_shared.datasets.types import RequestSamples
 from max.benchmark.benchmark_shared.goodput import GoodputTargets
 from max.benchmark.benchmark_shared.iteration import resolve_seed
-from max.benchmark.benchmark_shared.metrics import BenchmarkResult
+from max.benchmark.benchmark_shared.metrics import (
+    BenchmarkResult,
+    RunTokenRates,
+)
 from max.benchmark.benchmark_shared.workload import (
     _apply_workload_to_config,
     apply_workload,
@@ -468,11 +471,15 @@ def test_engine_state_json_rejects_a_dry_run() -> None:
         list(main_with_parsed_args(config))
 
 
+_TOKEN_RATES = RunTokenRates(uncached_input=6000.0, output=900.0)
+
+
 def _engine_state_result(
     mocker: MockerFixture,
     *,
     cached_tokens_reported: bool = True,
     cache_hit_rate: float = 0.7,
+    token_rates: RunTokenRates | None = _TOKEN_RATES,
 ) -> BenchmarkResult:
     result = mocker.Mock(spec=BenchmarkResult)
     result.text_data = mocker.Mock(request_records=[])
@@ -480,24 +487,43 @@ def _engine_state_result(
         cache_hit_rate if cached_tokens_reported else None
     )
     result.mean_decode_batch_size = 9.0
+    result.run_token_rates = token_rates
     return result
+
+
+def _emit_engine_state_to_file(
+    tmp_path: Path,
+    mocker: MockerFixture,
+    result: BenchmarkResult,
+    *,
+    backend: Backend = "modular",
+    validation_passed: bool = True,
+) -> Path:
+    """Emits the engine state of ``result`` and returns its target path."""
+    path = tmp_path / "state.json"
+    config = ServingBenchmarkConfig(
+        model="HuggingFaceTB/SmolLM2-135M",
+        backend=backend,
+        engine_state_json=str(path),
+    )
+    benchmark_serving._emit_engine_state(
+        config, mocker.Mock(), result, 32, validation_passed
+    )
+    return path
 
 
 def test_engine_state_is_written_from_the_run(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    path = tmp_path / "state.json"
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-
-    benchmark_serving._emit_engine_state(
-        config, mocker.Mock(), _engine_state_result(mocker), 32, True
+    path = _emit_engine_state_to_file(
+        tmp_path, mocker, _engine_state_result(mocker)
     )
 
     assert EngineState.model_validate_json(path.read_text()) == EngineState(
         cache_hit_rate=0.7,
         decode_batch_size_mean=9.0,
+        uncached_input_tokens_per_minute=6000.0,
+        output_tokens_per_minute=900.0,
         max_concurrency=32,
         engine="max",
     )
@@ -518,15 +544,8 @@ def test_engine_state_names_the_engine_the_backend_drives(
     backend: Backend,
     engine: str | None,
 ) -> None:
-    path = tmp_path / "state.json"
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M",
-        backend=backend,
-        engine_state_json=str(path),
-    )
-
-    benchmark_serving._emit_engine_state(
-        config, mocker.Mock(), _engine_state_result(mocker), 32, True
+    path = _emit_engine_state_to_file(
+        tmp_path, mocker, _engine_state_result(mocker), backend=backend
     )
 
     assert EngineState.model_validate_json(path.read_text()).engine == engine
@@ -535,17 +554,10 @@ def test_engine_state_names_the_engine_the_backend_drives(
 def test_engine_state_has_no_cache_hit_rate_when_the_server_reports_none(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    path = tmp_path / "state.json"
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-
-    benchmark_serving._emit_engine_state(
-        config,
-        mocker.Mock(),
+    path = _emit_engine_state_to_file(
+        tmp_path,
+        mocker,
         _engine_state_result(mocker, cached_tokens_reported=False),
-        32,
-        True,
     )
 
     state = EngineState.model_validate_json(path.read_text())
@@ -553,20 +565,24 @@ def test_engine_state_has_no_cache_hit_rate_when_the_server_reports_none(
     assert state.decode_batch_size_mean == 9.0
 
 
+def test_engine_state_has_no_token_rates_when_the_server_reports_none(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    path = _emit_engine_state_to_file(
+        tmp_path, mocker, _engine_state_result(mocker, token_rates=None)
+    )
+
+    state = EngineState.model_validate_json(path.read_text())
+    assert state.uncached_input_tokens_per_minute is None
+    assert state.output_tokens_per_minute is None
+    assert state.cache_hit_rate == 0.7
+
+
 def test_engine_state_is_not_written_when_the_hit_rate_exceeds_one(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    path = tmp_path / "state.json"
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-
-    benchmark_serving._emit_engine_state(
-        config,
-        mocker.Mock(),
-        _engine_state_result(mocker, cache_hit_rate=1.2),
-        32,
-        True,
+    path = _emit_engine_state_to_file(
+        tmp_path, mocker, _engine_state_result(mocker, cache_hit_rate=1.2)
     )
 
     assert not path.exists()
@@ -575,13 +591,8 @@ def test_engine_state_is_not_written_when_the_hit_rate_exceeds_one(
 def test_engine_state_is_not_written_for_a_failed_run(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    path = tmp_path / "state.json"
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-
-    benchmark_serving._emit_engine_state(
-        config, mocker.Mock(), _engine_state_result(mocker), 32, False
+    path = _emit_engine_state_to_file(
+        tmp_path, mocker, _engine_state_result(mocker), validation_passed=False
     )
 
     assert not path.exists()
@@ -601,7 +612,6 @@ def test_engine_state_is_not_written_when_a_request_failed(
 ) -> None:
     """Validation leaves failed requests out, so a run that lost most of its
     requests still passes it."""
-    path = tmp_path / "state.json"
     result = _engine_state_result(mocker)
     result.text_data = mocker.Mock(
         request_records=[
@@ -609,13 +619,7 @@ def test_engine_state_is_not_written_when_a_request_failed(
             mocker.Mock(success=success, cancelled=cancelled),
         ],
     )
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-
-    benchmark_serving._emit_engine_state(
-        config, mocker.Mock(), result, 32, True
-    )
+    path = _emit_engine_state_to_file(tmp_path, mocker, result)
 
     assert path.exists() == written
 
@@ -623,19 +627,12 @@ def test_engine_state_is_not_written_when_a_request_failed(
 def test_a_few_failed_requests_are_recorded_in_the_engine_state(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    path = tmp_path / "state.json"
     result = _engine_state_result(mocker)
     result.text_data = mocker.Mock(
         request_records=[mocker.Mock(success=True, cancelled=False)] * 199
         + [mocker.Mock(success=False, cancelled=False)]
     )
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-
-    benchmark_serving._emit_engine_state(
-        config, mocker.Mock(), result, 32, True
-    )
+    path = _emit_engine_state_to_file(tmp_path, mocker, result)
 
     assert (
         EngineState.model_validate_json(path.read_text()).failed_requests == 1
@@ -678,16 +675,9 @@ def test_engine_state_comes_from_the_first_iteration(
 def test_engine_state_is_not_written_without_text_results(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    path = tmp_path / "state.json"
     result = _engine_state_result(mocker)
     result.text_data = None
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-
-    benchmark_serving._emit_engine_state(
-        config, mocker.Mock(), result, 32, True
-    )
+    path = _emit_engine_state_to_file(tmp_path, mocker, result)
 
     assert not path.exists()
 
@@ -750,6 +740,8 @@ def test_real_run_rewrites_the_stats_file_with_the_engine_state(
     assert after.engine_state == EngineState(
         cache_hit_rate=0.7,
         decode_batch_size_mean=9.0,
+        uncached_input_tokens_per_minute=6000.0,
+        output_tokens_per_minute=900.0,
         max_concurrency=32,
         engine="max",
     )
@@ -1106,7 +1098,9 @@ def test_at_prefixed_file_path_rejected(tmp_path: Path, field: str) -> None:
     """``@`` is part of the path, not a prefix to strip."""
     payload = tmp_path / "payload.yaml"
     payload.write_text("{}\n")
-    with pytest.raises(ValueError, match=rf"{field} .* not a readable file"):
+    with pytest.raises(
+        ValueError, match=rf"{field} .* not a readable file path"
+    ):
         ServingBenchmarkConfig.model_validate(
             {"model": "m", field: f"@{payload}"}
         )
@@ -1303,16 +1297,6 @@ def test_agentic_tool_profiles_accepts_every_spelling(tmp_path: Path) -> None:
             {"model": "m", "agentic_tool_profiles": value}
         )
         assert args.agentic_tool_profiles == profiles
-
-
-def test_agentic_tool_profiles_missing_file_is_reported() -> None:
-    """A path that does not exist names the field, not a bare parse error."""
-    with pytest.raises(
-        ValueError, match=r"agentic_tool_profiles .* not a readable file path"
-    ):
-        ServingBenchmarkConfig.model_validate(
-            {"model": "m", "agentic_tool_profiles": "/nonexistent/tools.yaml"}
-        )
 
 
 def test_agentic_absent_by_default() -> None:
@@ -1529,6 +1513,40 @@ class TestImageFlags:
         for bad in (-0.1, 1.5, float("nan"), float("inf")):
             with pytest.raises(ValidationError):
                 ServingBenchmarkConfig(image_fraction=bad)
+
+    def test_rejects_out_of_range_reuse_flags(self) -> None:
+        for bad in (-0.1, 1.5, float("nan")):
+            with pytest.raises(ValidationError):
+                ServingBenchmarkConfig(
+                    image_fraction=0.1, image_reuse_fraction=bad
+                )
+        with pytest.raises(ValidationError):
+            ServingBenchmarkConfig(image_fraction=0.1, image_reuse_pool_size=0)
+
+    def test_rejects_zero_warmup_concurrency(self) -> None:
+        """Priming waits on a semaphore of this size, so zero would hang."""
+        with pytest.raises(ValidationError):
+            ServingBenchmarkConfig(warmup_concurrency=0)
+
+    def test_workload_may_set_reuse_before_fraction(self) -> None:
+        """A workload YAML assigns its keys one at a time, in file order."""
+        config = ServingBenchmarkConfig()
+        _apply_workload_to_config(
+            config, {"image-reuse-fraction": 0.5, "image-fraction": 0.1}
+        )
+        assert config.image_reuse_fraction == 0.5
+        assert config.image_fraction == 0.1
+
+    def test_rejects_reuse_without_fraction_before_sampling(
+        self, mocker: MockerFixture
+    ) -> None:
+        sample = mocker.patch.object(benchmark_serving, "sample_requests")
+        config = ServingBenchmarkConfig(
+            model="HuggingFaceTB/SmolLM2-135M", image_reuse_fraction=0.5
+        )
+        with pytest.raises(ValueError, match="set --image-fraction too"):
+            list(main_with_parsed_args(config))
+        sample.assert_not_called()
 
     def test_rejects_pixel_generation_task(self) -> None:
         with pytest.raises(ValueError, match="does not apply"):

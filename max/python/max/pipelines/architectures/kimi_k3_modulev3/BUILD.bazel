@@ -43,7 +43,6 @@ modular_py_library(
         "//max/python/max/nn/legacy",
         # K3.1's gated DSA layer reuses DeepSeek-V3.2's lightning indexer, its
         # sparse MLA route and its selection-width rule.
-        "//max/python/max/pipelines/architectures/deepseekV3_2",
         "//max/python/max/pipelines/architectures/deepseekV3_2_modulev3",
         "//max/python/max/pipelines/architectures/deepseekV3_modulev3",
         "//max/python/max/pipelines/architectures/qwen3_5",

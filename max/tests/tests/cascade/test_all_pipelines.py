@@ -12,22 +12,18 @@
 # ===----------------------------------------------------------------------=== #
 """Tests for cascade pipeline dispatch in ``all_pipelines``.
 
-Covers the two dispatch paths ``build_pipeline`` exposes: exact-match dummy
-fixtures, and architecture-driven selection via
-``SupportedArchitecture.cascade_pipeline_factory``. The architecture-driven
-cases stub ``_resolve_architecture`` so no Hugging Face config is downloaded,
-while a dedicated test exercises the real registry wiring (a text-generation
-architecture declares the common text pipeline class).
+Covers the dispatch ``build_pipeline`` exposes: exact-match dummy fixtures,
+the common text-generation pipeline on the engine ``max serve`` picked, and an
+architecture's own ``SupportedArchitecture.cascade_pipeline_factory``. The
+architecture-driven cases stub the registry lookup so no Hugging Face config
+is downloaded.
 """
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
-import dataclasses
 import importlib.machinery
 import json
-import logging
 import sys
 from collections.abc import AsyncIterable, AsyncIterator, Iterator, Sequence
 from pathlib import Path
@@ -40,6 +36,7 @@ import pytest
 from max.experimental.cascade import LocalRuntime
 from max.experimental.cascade.core import (
     InvalidRequestError,
+    ResultIter,
     Worker,
     worker_method,
 )
@@ -62,7 +59,10 @@ from max.experimental.cascade.pipelines.common_textgen import (
     CommonTextGenPipeline,
     chat_parser_config,
 )
-from max.experimental.cascade.pipelines.dummy_imgen import DummyImageGenPipeline
+from max.experimental.cascade.pipelines.dummy_imgen import (
+    DummyImageGenPipeline,
+    build_dummy_imgen_pipeline,
+)
 from max.experimental.cascade.pipelines.dummy_textgen import (
     DummyTextGenPipeline,
 )
@@ -96,8 +96,15 @@ from max.experimental.cascade.workers.tokenizer_worker import (
     stream_incremental_text,
 )
 from max.pipelines.architectures import register_all_models
-from max.pipelines.architectures.gemma4.reasoning import Gemma4ReasoningParser
-from max.pipelines.architectures.laguna.reasoning import LagunaReasoningParser
+from max.pipelines.architectures.gemma4_modulev3.reasoning import (
+    Gemma4ReasoningParser,
+)
+from max.pipelines.architectures.inkling2.reasoning import (
+    InklingReasoningParser,
+)
+from max.pipelines.architectures.laguna_modulev3.reasoning import (
+    LagunaReasoningParser,
+)
 from max.pipelines.context import (
     SamplingParams,
     SamplingParamsGenerationConfigDefaults,
@@ -110,7 +117,6 @@ from max.pipelines.lib import (
     PipelineRuntimeConfig,
     serve_engine,
 )
-from max.pipelines.lib.arch_lookup import ServeEngine
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.reasoning import get_parser_cls as reasoning_parser_cls
 from max.pipelines.lib.reasoning import register as register_reasoning_parser
@@ -148,7 +154,7 @@ class _HalfDeclaredParser(_StubReasoningParser):
 
 
 class _StubModelWorker(ModelWorker):
-    """Model worker named by ``model_worker_impl`` in these tests."""
+    """Model worker these tests decode with."""
 
     seen: ClassVar[list[TextGenOptions]] = []
 
@@ -169,9 +175,6 @@ class _StubModelWorker(ModelWorker):
     ) -> AsyncIterator[TokenStreamItem]:
         self.seen.append(options)
         yield tokens
-
-
-_STUB_MODEL_WORKER = f"{__name__}:_StubModelWorker"
 
 
 def _rendered_kwargs(chat_template_kwargs: dict[str, object] | None) -> str:
@@ -298,25 +301,24 @@ class _PolicySpyTokenizer(MAXTokenizer):
 def _args(
     model_path: str,
     tokenizer_impl: str | None = None,
-    model_worker_impl: str | None = None,
 ) -> PipelineArgs:
     """Build raw pipeline args for construction-only (no-download) tests."""
-    return PipelineArgs(
-        model_path=model_path,
-        tokenizer_impl=tokenizer_impl,
-        model_worker_impl=model_worker_impl,
-    )
+    return PipelineArgs(model_path=model_path, tokenizer_impl=tokenizer_impl)
 
 
 @pytest.mark.asyncio
 async def test_build_pipeline_dummy_textgen() -> None:
-    pipeline = await all_pipelines.build_pipeline(_args("dummy_textgen"))
+    pipeline = await all_pipelines.build_pipeline(
+        _args("dummy_textgen"), engine="python"
+    )
     assert isinstance(pipeline, DummyTextGenPipeline)
 
 
 @pytest.mark.asyncio
 async def test_build_pipeline_dummy_imgen() -> None:
-    pipeline = await all_pipelines.build_pipeline(_args("dummy_imgen"))
+    pipeline = await all_pipelines.build_pipeline(
+        _args("dummy_imgen"), engine="python"
+    )
     assert isinstance(pipeline, DummyImageGenPipeline)
 
 
@@ -326,7 +328,7 @@ async def test_build_pipeline_echo() -> None:
     # resolution entirely (no network), building an echo pipeline for the
     # remaining tokenizer path.
     pipeline = await all_pipelines.build_pipeline(
-        _args("echo:some-org/some-llm")
+        _args("echo:some-org/some-llm"), engine="python"
     )
     assert isinstance(pipeline, EchoTextGenPipeline)
     assert pipeline.tokenizer.model_path == "some-org/some-llm"
@@ -337,24 +339,22 @@ async def test_build_pipeline_echo() -> None:
 _FAKE_MACH_PACKAGE = "_cascade_test_mach"
 
 
-def _stub_llama_arch(
-    monkeypatch: pytest.MonkeyPatch, mach_only: bool = False
-) -> None:
+def _stub_llama_arch(monkeypatch: pytest.MonkeyPatch) -> None:
     """Route dispatch to the real Llama arch, stubbing arch resolution and
     ``retrieve_factory`` so tests never hit the network.
 
-    The build looks as if it has no Mach until a test calls
+    The Mach model worker is importable once a test calls
     :func:`_install_mach`.
     """
     register_all_models()
     arch = PIPELINE_REGISTRY.retrieve_architecture("LlamaForCausalLM")
     assert arch is not None
-    if mach_only:
-        arch = dataclasses.replace(arch, engine=ServeEngine.MACH_ONLY)
-    monkeypatch.setattr(all_pipelines, "_MACH_PACKAGE", _FAKE_MACH_PACKAGE)
     monkeypatch.setattr(
-        all_pipelines, "_resolve_architecture", lambda config: arch
+        all_pipelines,
+        "_MACH_MODEL_WORKER",
+        f"{_FAKE_MACH_PACKAGE}.mach_model_worker",
     )
+    _stub_architecture(monkeypatch, arch)
     monkeypatch.setattr(
         all_pipelines.PIPELINE_REGISTRY,
         "retrieve_factory",
@@ -363,6 +363,14 @@ def _stub_llama_arch(
             factory=lambda: None,
             memory_plan=None,
         ),
+    )
+
+
+def _stub_architecture(monkeypatch: pytest.MonkeyPatch, arch: object) -> None:
+    monkeypatch.setattr(
+        all_pipelines.PIPELINE_REGISTRY,
+        "architecture_for_config",
+        lambda config, task=None: arch,
     )
 
 
@@ -376,44 +384,32 @@ def _stub_module(
     monkeypatch.setitem(sys.modules, name, module)
 
 
-class _FastCodePointTokenizer(_CodePointTokenizer):
-    """Stands in for the Mach fast tokenizer, with its constructor."""
+class _RustCodePointTokenizer(_CodePointTokenizer):
+    """Stands in for the Rust tokenizer, with its constructor."""
 
     def __init__(
         self,
         model_path: str,
         tool_call_policy: object = None,
         artifact: Path | None = None,
-        hf: max_tokenizer.HFTokenizerOptions | None = None,
     ) -> None:
         super().__init__(model_path, artifact)
-        self.hf = hf
 
 
 _MACH_ARTIFACT = Path("/cache/model.m")
 
 
-def _install_mach(monkeypatch: pytest.MonkeyPatch, reason: str | None) -> None:
-    """Installs a Mach package whose availability check returns *reason*.
+def _install_mach(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Installs a Mach package whose workers are offline stand-ins.
 
-    Its tokenizer and model workers are the offline stand-ins
-    :class:`_CodePointTokenizer` and :class:`_StubModelWorker`.
+    Its tokenizer and model workers are :class:`_CodePointTokenizer` and
+    :class:`_StubModelWorker`.
     """
-    _stub_module(
-        monkeypatch,
-        f"{_FAKE_MACH_PACKAGE}.availability",
-        mach_unavailable_reason=lambda: reason,
-    )
-    fast_tokenizer = ModuleType("fast_tokenizer_worker")
-    fast_tokenizer.FastTokenizer = _FastCodePointTokenizer  # type: ignore[attr-defined]
-    fast_tokenizer.serves = lambda model_path, artifact: True  # type: ignore[attr-defined]
+    rust_tokenizer = ModuleType("tokenizer")
+    rust_tokenizer.RustTokenizer = _RustCodePointTokenizer  # type: ignore[attr-defined]
+    rust_tokenizer.serves = lambda model_path, artifact: True  # type: ignore[attr-defined]
     monkeypatch.setattr(
-        max_tokenizer, "_fast_tokenizer_module", lambda: fast_tokenizer
-    )
-    monkeypatch.setattr(
-        all_pipelines,
-        "_export_mach_artifact",
-        lambda args, config: _MACH_ARTIFACT,
+        max_tokenizer, "_rust_tokenizer_module", lambda: rust_tokenizer
     )
     _stub_module(
         monkeypatch,
@@ -429,58 +425,32 @@ def _install_mach(monkeypatch: pytest.MonkeyPatch, reason: str | None) -> None:
 
 
 @pytest.mark.asyncio
-async def test_build_pipeline_uses_arch_factory(
+async def test_build_pipeline_serves_on_mach(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _stub_llama_arch(monkeypatch)
-    pipeline = await all_pipelines.build_pipeline(_args("some-org/some-llm"))
-    assert isinstance(pipeline, CommonTextGenPipeline)
-    assert isinstance(pipeline.model, MAXModelWorker)
-
-
-@pytest.mark.asyncio
-async def test_build_pipeline_arch_factory_threads_tokenizer_impl(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # An explicit tokenizer_impl must survive the registry-factory path
-    # rather than being lost to the constructor default.
-    _stub_llama_arch(monkeypatch)
+    _install_mach(monkeypatch)
     pipeline = await all_pipelines.build_pipeline(
-        _args(
-            "some-org/some-llm",
-            "max.experimental.cascade.workers.max_tokenizer:MAXTokenizer",
-        )
+        _args("some-org/some-llm"), mach_artifact=_MACH_ARTIFACT, engine="mach"
     )
-    assert isinstance(pipeline, CommonTextGenPipeline)
-    assert isinstance(pipeline.tokenizer, MAXTokenizer)
-
-
-@pytest.mark.asyncio
-async def test_build_pipeline_arch_factory_threads_model_worker_impl(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _stub_llama_arch(monkeypatch)
-    pipeline = await all_pipelines.build_pipeline(
-        _args("some-org/some-llm", model_worker_impl=_STUB_MODEL_WORKER)
-    )
-    assert isinstance(pipeline, CommonTextGenPipeline)
-    assert isinstance(pipeline.model, _StubModelWorker)
-    assert pipeline.model.config.model.model_path == "some-org/some-llm"
-
-
-@pytest.mark.asyncio
-async def test_build_pipeline_serves_on_mach_when_available(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _stub_llama_arch(monkeypatch)
-    _install_mach(monkeypatch, reason=None)
-    pipeline = await all_pipelines.build_pipeline(_args("some-org/some-llm"))
     assert isinstance(pipeline, CommonTextGenPipeline)
     assert isinstance(pipeline.tokenizer, _CodePointTokenizer)
     assert isinstance(pipeline.model, _StubModelWorker)
     assert not pipeline.plans_constraints
     assert pipeline.structured_output_unsupported is not None
     assert "_StubModelWorker" in pipeline.structured_output_unsupported
+
+
+@pytest.mark.asyncio
+async def test_build_pipeline_mach_needs_the_artifact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_llama_arch(monkeypatch)
+    _install_mach(monkeypatch)
+    with pytest.raises(ValueError, match="pass mach_artifact"):
+        await all_pipelines.build_pipeline(
+            _args("some-org/some-llm"), engine="mach"
+        )
 
 
 @pytest.mark.parametrize("capture", [None, True, False])
@@ -491,13 +461,13 @@ async def test_the_mach_worker_gets_the_capture_flag_as_given(
     # Resolution turns an unset flag off here (no GPU), and for any
     # architecture the Python engine can't capture. Mach must not see that.
     _stub_llama_arch(monkeypatch)
-    _install_mach(monkeypatch, reason=None)
+    _install_mach(monkeypatch)
     args = PipelineArgs(
         model_path="some-org/some-llm",
         runtime=PipelineRuntimeConfig(device_graph_capture=capture),
     )
     pipeline = await all_pipelines.build_pipeline(
-        args, mach_artifact=Path("/exported/model.m")
+        args, mach_artifact=Path("/exported/model.m"), engine="mach"
     )
     assert isinstance(pipeline, CommonTextGenPipeline)
     assert isinstance(pipeline.model, _StubModelWorker)
@@ -505,15 +475,36 @@ async def test_the_mach_worker_gets_the_capture_flag_as_given(
 
 
 @pytest.mark.asyncio
+async def test_the_mach_worker_does_not_capture_a_synthesized_graph(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_llama_arch(monkeypatch)
+    _install_mach(monkeypatch)
+    args = PipelineArgs(
+        model_path="some-org/some-llm",
+        runtime=PipelineRuntimeConfig(experimental_device_graph_synthesis=True),
+    )
+    pipeline = await all_pipelines.build_pipeline(
+        args, mach_artifact=Path("/exported/model.m"), engine="mach"
+    )
+    assert isinstance(pipeline, CommonTextGenPipeline)
+    assert isinstance(pipeline.model, _StubModelWorker)
+    assert pipeline.model.config.runtime.device_graph_capture is False
+
+
+@pytest.mark.asyncio
 async def test_build_pipeline_boots_the_artifact_max_serve_exported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _stub_llama_arch(monkeypatch)
-    _install_mach(monkeypatch, reason=None)
+    _install_mach(monkeypatch)
     exported = Path("/exported/model.m")
     settings = Settings(mw_timeout_s=5)
     pipeline = await all_pipelines.build_pipeline(
-        _args("some-org/some-llm"), settings, mach_artifact=exported
+        _args("some-org/some-llm"),
+        settings,
+        mach_artifact=exported,
+        engine="mach",
     )
     assert isinstance(pipeline, CommonTextGenPipeline)
     assert isinstance(pipeline.model, _StubModelWorker)
@@ -523,69 +514,19 @@ async def test_build_pipeline_boots_the_artifact_max_serve_exported(
     assert pipeline.tokenizer.artifact == exported
 
 
-@pytest.mark.asyncio
-async def test_build_pipeline_keeps_max_worker_without_mach_package(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    _stub_llama_arch(monkeypatch)
-    with caplog.at_level(logging.INFO, logger=all_pipelines.__name__):
-        pipeline = await all_pipelines.build_pipeline(
-            _args("some-org/some-llm")
-        )
-    assert isinstance(pipeline, CommonTextGenPipeline)
-    assert isinstance(pipeline.tokenizer, MAXTokenizer)
-    assert isinstance(pipeline.model, MAXModelWorker)
-    assert pipeline.structured_output_unsupported is None
-    assert (
-        "Serving LlamaForCausalLM on the MAX model worker: Mach is not part "
-        "of this build" in caplog.messages
-    )
-
-
-@pytest.mark.asyncio
-async def test_build_pipeline_keeps_max_worker_when_runtime_lacks_mach(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    reason = "the cascade Rust runtime was built without the mach feature"
-    _stub_llama_arch(monkeypatch)
-    _install_mach(monkeypatch, reason=reason)
-    with caplog.at_level(logging.INFO, logger=all_pipelines.__name__):
-        pipeline = await all_pipelines.build_pipeline(
-            _args("some-org/some-llm")
-        )
-    assert isinstance(pipeline, CommonTextGenPipeline)
-    assert isinstance(pipeline.model, MAXModelWorker)
-    assert (
-        f"Serving LlamaForCausalLM on the MAX model worker: {reason}"
-        in caplog.messages
-    )
-
-
 _MAX_TOKENIZER = "max.experimental.cascade.workers.max_tokenizer:MAXTokenizer"
 
 
 @pytest.mark.asyncio
-async def test_build_pipeline_tokenizer_impl_overrides_mach(
+async def test_build_pipeline_mach_keeps_a_named_tokenizer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _stub_llama_arch(monkeypatch)
-    _install_mach(monkeypatch, reason=None)
+    _install_mach(monkeypatch)
     pipeline = await all_pipelines.build_pipeline(
-        _args("some-org/some-llm", _MAX_TOKENIZER)
-    )
-    assert isinstance(pipeline, CommonTextGenPipeline)
-    assert isinstance(pipeline.tokenizer, MAXTokenizer)
-    assert isinstance(pipeline.model, MAXModelWorker)
-
-
-@pytest.mark.asyncio
-async def test_build_pipeline_mach_only_tokenizer_impl_keeps_mach_model(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _stub_llama_arch(monkeypatch, mach_only=True)
-    _install_mach(monkeypatch, reason=None)
-    pipeline = await all_pipelines.build_pipeline(
-        _args("some-org/some-llm", _MAX_TOKENIZER)
+        _args("some-org/some-llm", _MAX_TOKENIZER),
+        mach_artifact=_MACH_ARTIFACT,
+        engine="mach",
     )
     assert isinstance(pipeline, CommonTextGenPipeline)
     assert isinstance(pipeline.tokenizer, MAXTokenizer)
@@ -593,85 +534,44 @@ async def test_build_pipeline_mach_only_tokenizer_impl_keeps_mach_model(
 
 
 @pytest.mark.asyncio
-async def test_build_pipeline_mach_only_tokenizer_impl_needs_mach(
+async def test_build_pipeline_rejects_tokenizer_impl_for_other_pipelines(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _stub_llama_arch(monkeypatch, mach_only=True)
-    with pytest.raises(ValueError, match="runs only on Mach"):
+    """Only the common text-generation pipeline uses ``tokenizer_impl``."""
+    _stub_architecture(
+        monkeypatch,
+        SimpleNamespace(cascade_pipeline_factory=DummyTextGenPipeline),
+    )
+    with pytest.raises(ValueError, match="--tokenizer-impl"):
         await all_pipelines.build_pipeline(
-            _args("some-org/some-llm", _MAX_TOKENIZER)
+            _args("some-org/some-model", _MAX_TOKENIZER), engine="python"
         )
 
 
 @pytest.mark.asyncio
-async def test_build_pipeline_mach_only_model_worker_impl_wins(
+async def test_build_pipeline_builds_an_architectures_own_pipeline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _stub_llama_arch(monkeypatch, mach_only=True)
+    # An architecture for another task, such as image generation, declares
+    # the cascade pipeline that serves it.
+    built = await build_dummy_imgen_pipeline()
+    configs: list[PipelineConfig] = []
+
+    def factory(config: PipelineConfig) -> object:
+        configs.append(config)
+        return built
+
+    _stub_architecture(
+        monkeypatch, SimpleNamespace(cascade_pipeline_factory=factory)
+    )
     pipeline = await all_pipelines.build_pipeline(
-        _args(
-            "some-org/some-llm",
-            model_worker_impl=(
-                "max.experimental.cascade.workers.max_model_worker"
-                ":MAXModelWorker"
-            ),
-        )
+        _args("some-org/some-model"), engine="python"
     )
-    assert isinstance(pipeline, CommonTextGenPipeline)
-    assert isinstance(pipeline.model, MAXModelWorker)
-
-
-@pytest.mark.asyncio
-async def test_build_pipeline_mach_only_arch_serves_on_mach(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _stub_llama_arch(monkeypatch, mach_only=True)
-    _install_mach(monkeypatch, reason=None)
-    pipeline = await all_pipelines.build_pipeline(_args("some-org/some-llm"))
-    assert isinstance(pipeline, CommonTextGenPipeline)
-    assert isinstance(pipeline.model, _StubModelWorker)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("installed_reason", "reason"),
-    [
-        (None, "Mach is not part of this build"),
-        (
-            "the cascade Rust runtime was built without the mach feature",
-            "the cascade Rust runtime was built without the mach feature",
-        ),
-    ],
-)
-async def test_build_pipeline_mach_only_arch_never_falls_back(
-    monkeypatch: pytest.MonkeyPatch, installed_reason: str | None, reason: str
-) -> None:
-    _stub_llama_arch(monkeypatch, mach_only=True)
-    if installed_reason is not None:
-        _install_mach(monkeypatch, reason=installed_reason)
-    with pytest.raises(
-        ValueError,
-        match=f"LlamaForCausalLM runs only on Mach, and Mach is unavailable: "
-        f"{reason}",
-    ):
-        await all_pipelines.build_pipeline(_args("some-org/some-llm"))
-
-
-@pytest.mark.asyncio
-async def test_build_pipeline_rejects_model_worker_impl_for_other_pipelines(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Only the common text-generation pipeline uses ``model_worker_impl``."""
-    stub_arch = SimpleNamespace(
-        name="SomeForCausalLM", cascade_pipeline_factory=DummyTextGenPipeline
-    )
-    monkeypatch.setattr(
-        all_pipelines, "_resolve_architecture", lambda config: stub_arch
-    )
-    with pytest.raises(ValueError, match="--model-worker-impl"):
-        await all_pipelines.build_pipeline(
-            _args("some-org/some-model", model_worker_impl=_STUB_MODEL_WORKER)
-        )
+    assert pipeline is built
+    assert pipeline.model_name == "some-org/some-model"
+    assert [config.model.model_path for config in configs] == [
+        "some-org/some-model"
+    ]
 
 
 @pytest.mark.asyncio
@@ -887,88 +787,35 @@ def _stub_legacy(monkeypatch: pytest.MonkeyPatch) -> list[PipelineArgs]:
 async def test_build_pipeline_arch_without_factory_serves_the_legacy_way(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    stub_arch = SimpleNamespace(
-        name="SomeForCausalLM", cascade_pipeline_factory=None
-    )
-    monkeypatch.setattr(
-        all_pipelines, "_resolve_architecture", lambda config: stub_arch
+    _stub_architecture(
+        monkeypatch, SimpleNamespace(cascade_pipeline_factory=None)
     )
     resolved = _stub_legacy(monkeypatch)
-    pipeline = await all_pipelines.build_pipeline(_args("some-org/some-model"))
+    pipeline = await all_pipelines.build_pipeline(
+        _args("some-org/some-model"), engine="python"
+    )
     assert isinstance(pipeline, LegacyServePipeline)
     assert pipeline.model_name == "some-org/some-model"
     assert len(resolved) == 1
 
 
 @pytest.mark.asyncio
-async def test_build_pipeline_mach_needs_a_cascade_pipeline(
+async def test_build_pipeline_python_engine_ignores_a_named_tokenizer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    stub_arch = SimpleNamespace(
-        name="SomeForCausalLM", cascade_pipeline_factory=None
-    )
-    monkeypatch.setattr(
-        all_pipelines, "_resolve_architecture", lambda config: stub_arch
-    )
-    with pytest.raises(NotImplementedError, match="no cascade"):
-        await all_pipelines.build_pipeline(
-            _args("some-org/some-model"), engine="mach"
-        )
-
-
-@pytest.mark.asyncio
-async def test_build_pipeline_python_engine_serves_the_legacy_way(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # A python pick keeps the standard server's handling even when the build
-    # carries Mach and the architecture declares the common pipeline.
+    # The legacy handling reads tokenizer_impl as its chat encoder.
     _stub_llama_arch(monkeypatch)
-    _install_mach(monkeypatch, reason=None)
-    _stub_legacy(monkeypatch)
-    pipeline = await all_pipelines.build_pipeline(
-        _args("some-org/some-llm"), engine="python"
-    )
-    assert isinstance(pipeline, LegacyServePipeline)
-
-
-@pytest.mark.asyncio
-async def test_build_pipeline_python_engine_keeps_a_named_worker(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _stub_llama_arch(monkeypatch)
-    _install_mach(monkeypatch, reason=None)
     resolved = _stub_legacy(monkeypatch)
-    pipeline = await all_pipelines.build_pipeline(
-        _args(
-            "some-org/some-llm",
-            "max.experimental.cascade.workers.max_tokenizer:MAXTokenizer",
-        ),
-        engine="python",
-    )
-    assert isinstance(pipeline, CommonTextGenPipeline)
-    assert isinstance(pipeline.tokenizer, MAXTokenizer)
-    # The python pick never takes the Mach model worker.
-    assert isinstance(pipeline.model, MAXModelWorker)
-    assert not resolved
-
-
-@pytest.mark.asyncio
-async def test_build_pipeline_mach_engine_serves_on_mach(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _stub_llama_arch(monkeypatch)
-    _install_mach(monkeypatch, reason=None)
-    pipeline = await all_pipelines.build_pipeline(
-        _args("some-org/some-llm"), engine="mach"
-    )
-    assert isinstance(pipeline, CommonTextGenPipeline)
-    assert isinstance(pipeline.model, _StubModelWorker)
+    args = _args("some-org/some-llm", _MAX_TOKENIZER)
+    pipeline = await all_pipelines.build_pipeline(args, engine="python")
+    assert isinstance(pipeline, LegacyServePipeline)
+    assert resolved == [args]
 
 
 @pytest.mark.asyncio
 async def test_build_pipeline_no_models() -> None:
     with pytest.raises(ValueError, match="No models specified"):
-        await all_pipelines.build_pipeline(PipelineArgs())
+        await all_pipelines.build_pipeline(PipelineArgs(), engine="python")
 
 
 @pytest.fixture(autouse=True)
@@ -1051,6 +898,14 @@ class _ReasoningVocabulary:
         "<tool_call|>": 0xE006,
         '<|"|>': 0xE007,
         "<turn|>": 0xE008,
+        InklingReasoningParser.REASONING_START: 0xE009,
+        InklingReasoningParser.REASONING_END: 0xE00A,
+        # Kimi K3's frame tokens, and the word that names its think frame.
+        "<|open|>": 0xE00B,
+        "<|close|>": 0xE00C,
+        "<|sep|>": 0xE00D,
+        "<|end_of_msg|>": 0xE00E,
+        "think": 0xE00F,
     }
 
     async def encode(
@@ -1071,7 +926,27 @@ class _ReasoningVocabulary:
     _TOOL_CALL_END,
     _STRING,
     _TURN_END,
+    _THINKING,
+    _END_MESSAGE,
+    _K3_OPEN,
+    _K3_CLOSE,
+    _K3_SEP,
+    _K3_END,
+    _K3_THINK,
 ) = map(chr, _ReasoningVocabulary.IDS.values())
+
+
+async def _reasoning_and_content(
+    pipeline: CommonTextGenPipeline, request: GenAIRequest
+) -> tuple[str, str]:
+    """Deploys *pipeline* and returns the two texts it splits a reply into."""
+    async with LocalRuntime() as runtime:
+        await pipeline.deploy(runtime)
+        chunks = [chunk async for chunk in pipeline.generate(request)]
+    return (
+        "".join(c.text for c in chunks if isinstance(c, GenAIReasoningChunk)),
+        "".join(c.text for c in chunks if isinstance(c, GenAITextChunk)),
+    )
 
 
 def _thinking_reply(parser: str | None) -> str:
@@ -1147,6 +1022,97 @@ async def test_reasoning_the_prompt_opens_is_kept_out_of_content(
     )
     assert "".join(c.text for c in chunks if isinstance(c, GenAITextChunk)) == (
         "Hello!" if reasoning else _thinking_reply(parser)
+    )
+
+
+class _KimiK3ModelWorker(_FixedReplyModelWorker):
+    """K3 frames are not special tokens, so they reach the parser as text."""
+
+    REPLY: ClassVar[str] = (
+        "Greet back.<|close|>think<|sep|><|open|>response<|sep|>Hello!"
+        "<|close|>response<|sep|><|end_of_msg|>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("prompt", "reasoning", "content"),
+    [
+        (f"hi{_K3_OPEN}{_K3_THINK}{_K3_SEP}", "Greet back.", "Hello!"),
+        (
+            f"{_K3_OPEN}{_K3_THINK}{_K3_SEP}a{_K3_CLOSE}{_K3_THINK}{_K3_SEP}",
+            "",
+            "Greet back.Hello!",
+        ),
+        ("hi", "", "Greet back.Hello!"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_kimi_k3_prompt_that_opens_a_think_frame_starts_in_reasoning(
+    prompt: str,
+    reasoning: str,
+    content: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """K3's think frame is several tokens, so the pipeline asks the model's
+    reasoning parser rather than look for one opener token. Its frames stay
+    out of both texts."""
+    monkeypatch.setattr(
+        PIPELINE_REGISTRY,
+        "retrieve_tokenizer",
+        lambda config: _ReasoningVocabulary(),
+    )
+    pipeline = CommonTextGenPipeline(
+        _config_using_reasoning_parser("kimi_k3"),
+        tokenizer_impl=f"{__name__}:_CodePointTokenizer",
+        model_worker_impl=f"{__name__}:_KimiK3ModelWorker",
+    )
+    request = GenAIRequest(
+        messages=[ChatMessage.text("user", prompt)],
+        text=TextGenOptions(num_tokens=64),
+    )
+    assert await _reasoning_and_content(pipeline, request) == (
+        reasoning,
+        content,
+    )
+
+
+class _SkippingVocabulary(_ReasoningVocabulary):
+    """Names every vocabulary token as one the detokenizer drops, as a
+    tokenizer that keeps only the special tokens its parsers read does."""
+
+    skipped_special_token_ids: ClassVar[set[int]] = set(
+        _ReasoningVocabulary.IDS.values()
+    )
+
+
+class _InklingModelWorker(_FixedReplyModelWorker):
+    REPLY: ClassVar[str] = f"Greet back.{_END_MESSAGE}Hello!{_END_MESSAGE}"
+
+
+@pytest.mark.asyncio
+async def test_a_reasoning_close_token_that_ends_the_reply_is_not_content(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Inkling 2 closes its reasoning and its message with one token, which
+    the detokenizer keeps for the reasoning split. After the reasoning, the
+    parser drops it."""
+    monkeypatch.setattr(
+        PIPELINE_REGISTRY,
+        "retrieve_tokenizer",
+        lambda config: _SkippingVocabulary(),
+    )
+    pipeline = CommonTextGenPipeline(
+        _config_using_reasoning_parser("inkling2"),
+        tokenizer_impl=f"{__name__}:_SpecialTokenTokenizer",
+        model_worker_impl=f"{__name__}:_InklingModelWorker",
+    )
+    request = GenAIRequest(
+        messages=[ChatMessage.text("user", f"hi{_THINKING}")],
+        text=TextGenOptions(num_tokens=64),
+    )
+    assert await _reasoning_and_content(pipeline, request) == (
+        "Greet back.",
+        "Hello!",
     )
 
 
@@ -1242,27 +1208,10 @@ async def test_gemma4_special_tokens_reach_its_parsers(
     assert json.loads("".join(c.arguments or "" for c in calls)) == {"q": "x"}
 
 
-class _EndlessModelWorker(ModelWorker):
-    """Leads with metadata as Mach does, then generates ``Hi!there``
-    forever, recording the options it was sent."""
+class _StreamSpyTokenizer(_CodePointTokenizer):
+    """Records the token stream the pipeline hands its detokenizer."""
 
-    sent: ClassVar[list[TextGenOptions]] = []
-
-    def __init__(self, config: PipelineConfig) -> None:
-        super().__init__(deploy_hints=["gpu"])
-
-    @worker_method()
-    async def decode(
-        self, options: TextGenOptions, tokens: Int32Array
-    ) -> AsyncIterator[TokenStreamItem]:
-        self.sent.append(options)
-        yield GenAIStreamMetadata(cached_prompt_tokens=3)
-        while True:
-            yield np.array([ord(char) for char in "Hi!there"], dtype=np.int32)
-
-
-class _SpecialBangTokenizer(_CodePointTokenizer):
-    """Treats ``!`` as a special token, which a skipping decode drops."""
+    received: ClassVar[list[object]] = []
 
     @worker_method()
     async def decode_stream(
@@ -1270,54 +1219,39 @@ class _SpecialBangTokenizer(_CodePointTokenizer):
         token_iter: AsyncIterable[TokenStreamItem],
         skipped_special_ids: list[int] | None,
     ) -> AsyncIterator[RawTextChunk | GenAIStreamMetadata]:
-        def text(ids: Sequence[int]) -> str:
-            chars = map(chr, ids)
-            return "".join(
-                char
-                for char in chars
-                if char != "!" or skipped_special_ids is not None
-            )
-
-        async for piece in stream_incremental_text(token_iter, text):
+        self.received.append(token_iter)
+        async for piece in stream_incremental_text(
+            token_iter, lambda ids: "".join(map(chr, ids))
+        ):
             yield piece
 
 
-@pytest.mark.parametrize(
-    ("tokenizer", "expected"),
-    [
-        pytest.param("_CodePointTokenizer", "Hi!", id="kept_as_text"),
-        pytest.param("_SpecialBangTokenizer", "Hi", id="special_dropped"),
-    ],
-)
 @pytest.mark.asyncio
-async def test_a_stop_token_ends_the_response_in_cascade(
-    tokenizer: str, expected: str
-) -> None:
-    """The stop token ends the text as MAX Serve's EOS set does: a special
-    token is skipped by the detokenizer, any other is kept. The worker's
-    metadata still arrives, since it leads the tokens."""
+async def test_the_model_stream_reaches_the_detokenizer_as_it_is() -> None:
+    """The model worker ends a response at its stop tokens, so the pipeline
+    hands the model's stream to the detokenizer as it is: on the Rust runtime,
+    a handle that never passes through Python."""
     pipeline = CommonTextGenPipeline(
         PipelineConfig.from_args(_args("some-org/some-llm")),
-        tokenizer_impl=f"{__name__}:{tokenizer}",
-        model_worker_impl=f"{__name__}:_EndlessModelWorker",
+        tokenizer_impl=f"{__name__}:_StreamSpyTokenizer",
+        model_worker_impl=f"{__name__}:_FixedReplyModelWorker",
     )
     request = GenAIRequest(
         messages=[ChatMessage.text("user", "hello")],
-        text=TextGenOptions(stop_token_ids=[ord("!")]),
+        text=TextGenOptions(stop_token_ids=[ord("o")]),
     )
     async with LocalRuntime() as runtime:
         await pipeline.deploy(runtime)
-
-        async def collect() -> list[GenAIChunk]:
-            return [chunk async for chunk in pipeline.generate(request)]
-
-        chunks = await asyncio.wait_for(collect(), timeout=30)
-    text = "".join(c.text for c in chunks if isinstance(c, GenAITextChunk))
-    assert text == expected
-    assert [c for c in chunks if isinstance(c, GenAIStreamMetadata)] == [
-        GenAIStreamMetadata(cached_prompt_tokens=3)
-    ]
-    assert _EndlessModelWorker.sent[-1].stop_token_ids == [ord("!")]
+        text = "".join(
+            [
+                chunk.text
+                async for chunk in pipeline.generate(request)
+                if isinstance(chunk, GenAITextChunk)
+            ]
+        )
+    # The stand-in model ignores the stop tokens, and nothing else cuts.
+    assert text == _FixedReplyModelWorker.REPLY
+    assert isinstance(_StreamSpyTokenizer.received[-1], ResultIter)
 
 
 class _MAXReplyModelWorker(MAXModelWorker):
@@ -1395,15 +1329,6 @@ def test_half_declared_reasoning_delimiters_are_fatal() -> None:
         )
 
 
-def test_llama_arch_declares_cascade_factory() -> None:
-    # End-to-end check of the integration the dispatcher depends on: a real
-    # text-generation architecture declares the common text pipeline class.
-    register_all_models()
-    arch = PIPELINE_REGISTRY.retrieve_architecture("LlamaForCausalLM")
-    assert arch is not None
-    assert arch.cascade_pipeline_factory is CommonTextGenPipeline
-
-
 class _NoExport:
     format_version = "1"
 
@@ -1412,89 +1337,64 @@ class _NoExport:
 
 
 @pytest.mark.parametrize(
-    ("architecture", "engine", "reason"),
+    ("architecture", "reason"),
     [
-        ("LlamaForCausalLM", ServeEngine.MACH, "no Mach here"),
-        ("NemotronHForCausalLM", ServeEngine.MACH, "no Mach here"),
-        ("Qwen2ForCausalLM", ServeEngine.PYTHON, "not migrated to Mach"),
+        ("LlamaForCausalLM", "no Mach here"),
+        ("NemotronHForCausalLM", "no Mach here"),
+        ("Qwen2ForCausalLM", "no Mach here"),
+        ("Gemma4ForConditionalGeneration", "no Mach here"),
     ],
 )
 def test_real_architectures_reach_their_engine(
-    monkeypatch: pytest.MonkeyPatch,
-    architecture: str,
-    engine: ServeEngine,
-    reason: str,
+    monkeypatch: pytest.MonkeyPatch, architecture: str, reason: str
 ) -> None:
-    # Only the Hugging Face config read is stubbed: the registry, the
-    # prefer_module_v3 default and select_engine are real. Llama 3.1 and
-    # Nemotron 3.5 reach Mach through their ModuleV3 architectures.
+    # Only the config read is stubbed, keeping the args' runtime as a
+    # bfloat16 checkpoint does: the registry, the prefer_module_v3 default
+    # and select_engine are real.
     register_all_models()
-    monkeypatch.setattr(
-        PipelineArgs,
-        "main_architecture_name",
-        property(lambda self: architecture),
-    )
     args = PipelineArgs(model_path="some-org/some-llm")
-    arch = serve_engine._resolve_architecture(args)
-    assert arch is not None
-    assert arch.engine is engine
-    # With Mach missing, a migrated model stops at the availability check,
-    # before the config read and the export.
+    model = SimpleNamespace(
+        pipeline_stage=None,
+        decode_context_parallel_degree=1,
+        prefill_context_parallel=None,
+        kv_cache=SimpleNamespace(hisparse_offload=False),
+    )
+    config = SimpleNamespace(
+        models=SimpleNamespace(
+            main_architecture_name=architecture, get={"main": model}.get
+        ),
+        runtime=args.runtime,
+        task=args.task,
+        speculative=None,
+        model=model,
+        draft_model=None,
+    )
+    monkeypatch.setattr(
+        serve_engine,
+        "PipelineConfig",
+        SimpleNamespace(from_args=lambda args: config),
+    )
+    # With Mach missing, a text model stops at the availability check,
+    # before the export.
     monkeypatch.setattr(
         serve_engine, "_mach_unavailable_reason", lambda: "no Mach here"
     )
-    choice = serve_engine.select_engine(
-        args, force_cascade=None, exporter=_NoExport()
-    )
+    choice = serve_engine.select_engine(args, exporter=_NoExport())
     assert (choice.engine, choice.server) == ("python", "cascade")
     assert choice.reason == reason
 
 
-def test_every_mach_only_architecture_declares_cascade_factory() -> None:
-    # Cascade is the only path that serves a Mach-only architecture, so each
-    # one needs the pipeline that runs the Mach worker.
+def test_no_text_generation_architecture_declares_a_cascade_factory() -> None:
+    # Cascade serves text generation through its common pipeline, so the
+    # default lives in one place.
     register_all_models()
-    mach_only = [
-        arch
-        for arch in PIPELINE_REGISTRY.all_architectures()
-        if arch.engine is ServeEngine.MACH_ONLY
-    ]
-    assert mach_only, "no architecture is Mach-only"
-    missing = sorted(
+    declared = sorted(
         arch.name
-        for arch in mach_only
-        if arch.cascade_pipeline_factory is not CommonTextGenPipeline
-    )
-    assert not missing, missing
-
-
-def test_every_modulev3_port_of_a_cascade_architecture_declares_it() -> None:
-    # Cascade looks the architecture up with prefer_module_v3, which defaults
-    # to true, so a ModuleV3 port needs the factory its graph architecture
-    # declares. Derive the list from the registry, so a new port is covered
-    # without editing this test.
-    register_all_models()
-    graphs = {
-        arch.name: arch
         for arch in PIPELINE_REGISTRY.all_architectures()
-        if not arch.name.endswith("_ModuleV3")
+        if arch.task is PipelineTask.TEXT_GENERATION
         and arch.cascade_pipeline_factory is not None
-    }
-    assert graphs, "no graph architecture declares a cascade pipeline"
-
-    checked = []
-    for name, graph in sorted(graphs.items()):
-        resolved = PIPELINE_REGISTRY.retrieve_architecture(
-            name, prefer_module_v3=True
-        )
-        assert resolved is not None, name
-        if resolved.name == graph.name:
-            continue
-        assert (
-            resolved.cascade_pipeline_factory is graph.cascade_pipeline_factory
-        ), resolved.name
-        checked.append(resolved.name)
-    assert checked, "no ModuleV3 port was checked"
+    )
+    assert not declared, declared
 
 
 class _FormatSpecParserStandIn(Worker):
@@ -1543,7 +1443,6 @@ def _artifact(
         sections["format_spec"] = {"document": {"$file": "format_spec.json"}}
     if vision:
         sections["vision"] = {"config": {"$file": "vision_config.json"}}
-        sections["tokenizer"] = {"family": "gemma4"}
     (directory / "artifact.json").write_text(json.dumps(sections))
     return directory
 
@@ -1668,6 +1567,33 @@ async def test_a_completion_prompt_keeps_the_python_parsers(
 
 
 @pytest.mark.asyncio
+async def test_a_completion_prompt_keeps_its_reasoning_split(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A raw completion on a FormatSpec artifact goes to the Python parsers,
+    which need the reasoning delimiters the detokenizer would drop."""
+    monkeypatch.setattr(
+        common_textgen, "FormatSpecParser", _FormatSpecParserStandIn
+    )
+    monkeypatch.setattr(
+        PIPELINE_REGISTRY,
+        "retrieve_tokenizer",
+        lambda config: _SkippingVocabulary(),
+    )
+    pipeline = CommonTextGenPipeline(
+        _config_using_reasoning_parser("laguna"),
+        tokenizer_impl=f"{__name__}:_SpecialTokenTokenizer",
+        model_worker_impl=f"{__name__}:_StubModelWorker",
+        mach_artifact=_artifact(tmp_path, format_spec=True),
+    )
+    # The stub model worker generates the prompt back.
+    request = GenAIRequest(
+        prompt=f"{_OPEN}hmm{_CLOSE}hi", text=TextGenOptions()
+    )
+    assert await _reasoning_and_content(pipeline, request) == ("hmm", "hi")
+
+
+@pytest.mark.asyncio
 async def test_a_mach_pipeline_without_a_format_spec_sends_no_grammar(
     tmp_path: Path,
 ) -> None:
@@ -1786,7 +1712,7 @@ async def _built_mach_pipeline(
     monkeypatch: pytest.MonkeyPatch, *, format_spec: bool
 ) -> CommonTextGenPipeline:
     _stub_llama_arch(monkeypatch)
-    _install_mach(monkeypatch, reason=None)
+    _install_mach(monkeypatch)
     monkeypatch.setattr(
         common_textgen, "carries_format_spec", lambda artifact: format_spec
     )
@@ -1794,7 +1720,9 @@ async def _built_mach_pipeline(
     monkeypatch.setattr(
         common_textgen, "FormatSpecParser", _FormatSpecParserStandIn
     )
-    pipeline = await all_pipelines.build_pipeline(_args("some-org/some-llm"))
+    pipeline = await all_pipelines.build_pipeline(
+        _args("some-org/some-llm"), mach_artifact=_MACH_ARTIFACT, engine="mach"
+    )
     assert isinstance(pipeline, CommonTextGenPipeline)
     # As --enable-structured-output sets it, so only the capability decides.
     pipeline.structured_output_enabled = True

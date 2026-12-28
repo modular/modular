@@ -29,7 +29,7 @@ def id[
     var tid = global_idx.x
     if tid >= len:
         return
-    output[tid] = Float32(BFloat16(input[tid]))
+    output.unsafe_offset(tid)[] = Float32(BFloat16(input.unsafe_offset(tid)[]))
 
 
 @inline(.never)

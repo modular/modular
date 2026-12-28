@@ -1,0 +1,153 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//plugins/dragonfly/bazel:dragonfly_image.bzl", "DRAGONFLY_CONTAINER_IMAGE")
+load("//plugins/dragonfly/bazel:qaic_device.bzl", "qaic_device_exec_properties")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["lib/Dragonfly/M_driver_dragonfly_symbols.inc"])
+
+cc_binary(
+    name = "DragonflyPlugin.so",
+    srcs = glob([
+        "lib/Dragonfly/*.cpp",
+        "lib/Dragonfly/*.h",
+    ]),
+    # Opened at run time next to the plugin; see lib/Dragonfly/Profiling.cpp.
+    data = [":DragonflyProfilerSeam.so"],
+    defines = [
+        "MODULAR_ASYNCRT_MAX_PROFILING_LEVEL=0000000",
+    ],
+    dynamic_deps = ["//bazel/internal:LLVMSupport"],
+    includes = [
+        "Target/lib",
+        "Target/lib/Dragonfly",
+    ],
+    linkshared = True,
+    linkstatic = False,
+    deps = [
+        "//SDK:HAL",
+        "//Support:Base",
+        "//Target:Support",
+        "//plugins/dragonfly/runtime/lib/QAICDriver",
+        "//plugins/dragonfly/runtime/lib/QAICDriver:QAICHardware",
+        "@llvm-project//llvm:Support",
+        "@tl_expected",
+    ],
+)
+
+# The MAX profiler's Dragonfly seam for the plugin, alone in a library the plugin
+# can open RTLD_GLOBAL; see lib/Dragonfly/Profiling.cpp.
+cc_binary(
+    name = "DragonflyProfilerSeam.so",
+    srcs = [
+        "lib/Dragonfly/ProfilerSeam.h",
+        "lib/DragonflyProfilerSeam/ProfilerSeam.cpp",
+    ],
+    linkshared = True,
+)
+
+# Device kernels the plugin tests dispatch, built with the SDK's toolchain.
+# `:increment_kernel_step2` differs only in `KERNEL_STEP`.
+[
+    genrule(
+        name = name,
+        testonly = True,
+        srcs = ["test/IncrementKernel.cpp"],
+        outs = [out],
+        cmd = "SDK=/opt/qti-aic/dev; set -- $$SDK/hexagon_tools*; TOOLS=$$1; " +
+              "$$TOOLS/bin/hexagon-clang++ " +
+              select({
+                  "//plugins/dragonfly:qaic_arch_aic200": "-mv81",
+                  "//conditions:default": "-mv68",
+              }) +
+              " -std=c++17 -O2 -nostdinc++ -ffreestanding -fno-exceptions" +
+              " -fvisibility=default -Wall -Wextra -Werror -nostdlib -nostdlib++" +
+              " -shared -fPIC -B $$TOOLS/target -I$$SDK/inc/jit -I$$SDK/inc" +
+              " -DKERNEL_STEP=" + step + " $< -o $@",
+        exec_properties = {
+            "container-image": DRAGONFLY_CONTAINER_IMAGE,
+        },
+        target_compatible_with = ["//plugins/dragonfly:has_dragonfly"],
+    )
+    for name, out, step in [
+        ("increment_kernel", "IncrementKernel.so", "1"),
+        ("increment_kernel_step2", "IncrementKernelStep2.so", "2"),
+    ]
+]
+
+_DRAGONFLY_PLUGIN_TEST_ENV = {
+    "MODULAR_DRIVER_PLUGINS": "$(rootpath :DragonflyPlugin.so)",
+    # QAIC context creation costs seconds per card, so bound the per-device
+    # tests; two still exercises the cross-device cases. `QAIC_DEVICE_COUNT`
+    # makes `qaic_device_wrapper` claim that many cards.
+    "MODULAR_DRIVER_TEST_MAX_DEVICES": "2",
+    # The shared code-loading cases load the kernel the Dragonfly cases use.
+    "MODULAR_DRIVER_TEST_KERNEL": "$(rootpath :increment_kernel)",
+    "MODULAR_DRIVER_TEST_KERNEL_FILE_TYPE": "elf",
+    "MODULAR_DRIVER_TEST_KERNEL_FUNCTION": "increment",
+    # Context creation is the slow part, so consecutive context-level
+    # tests share their contexts.
+    "MODULAR_DRIVER_TEST_SHARE_CONTEXTS": "1",
+    "QAIC_DEVICE_COUNT": "2",
+    "DRAGONFLY_TEST_KERNEL": "$(rootpath :increment_kernel)",
+    "DRAGONFLY_TEST_KERNEL_STEP2": "$(rootpath :increment_kernel_step2)",
+}
+
+# Runs the shared `//Target` conformance suite plus the Dragonfly-only cases.
+cc_test(
+    name = "DragonflyPluginTest",
+    # Each case's fixture creates and releases a hardware context and JIT
+    # device per device, which takes seconds, so the suite runs for minutes.
+    size = "large",
+    srcs = [
+        "lib/Dragonfly/Error.h",
+        "lib/Dragonfly/M_driver_dragonfly_comm.h",
+        "lib/Dragonfly/M_driver_dragonfly_device.h",
+        "lib/Dragonfly/M_driver_dragonfly_profiling.h",
+        "lib/Dragonfly/M_driver_dragonfly_qshmem.h",
+        "lib/Dragonfly/M_driver_dragonfly_queue.h",
+        "lib/Dragonfly/M_driver_dragonfly_symbols.inc",
+        "test/DragonflyPluginTest.cpp",
+    ],
+    # TODO(DRIV-836): `M_driver_function_load` hands the whole ELF to the QAIC
+    # SDK as one executable and never looks the name up, so it succeeds for a
+    # name the ELF does not define. Remove this exclusion when it rejects a
+    # missing name.
+    #
+    # TODO(DRIV-752): remove the `Contract/` exclusions when the plugin makes
+    # the argument checks `M_driver_common.h` asks for. `M_driver_property`
+    # dereferences a null property name or value. With a null function,
+    # `M_driver_queue_execute` returns EXECUTE_MODE_NOT_SUPPORTED and
+    # `M_driver_function_property` returns UNKNOWN_PROPERTY_NAME, where both
+    # should return BAD_FUNCTION. Remove the `DeviceGetReturnsOneHandlePerId`
+    # exclusion when `M_driver_device_get` stops making a new device on every
+    # call, which leaks it and breaks handle identity.
+    args = ["--gtest_filter=-" + ":".join([
+        "DriverPluginBundleTest.FunctionLoadMissingName",
+        "Contract/DriverPluginArgumentTest.Rejects/property_null_name",
+        "Contract/DriverPluginArgumentTest.Rejects/property_null_value",
+        "Contract/DriverPluginArgumentTest.Rejects/queue_execute_null_function",
+        "Contract/DriverPluginArgumentTest.Rejects/function_property_null_function",
+        "DriverPluginDeviceTest.DeviceGetReturnsOneHandlePerId",
+    ])],
+    copts = [
+        "-Wno-global-constructors",
+    ],
+    data = [
+        ":DragonflyPlugin.so",
+        ":DragonflyProfilerSeam.so",
+        ":increment_kernel",
+        ":increment_kernel_step2",
+    ],
+    env = _DRAGONFLY_PLUGIN_TEST_ENV,
+    exec_properties = qaic_device_exec_properties(_DRAGONFLY_PLUGIN_TEST_ENV),
+    target_compatible_with = ["//plugins/dragonfly:has_dragonfly"],
+    visibility = ["//visibility:private"],
+    deps = [
+        "//Target:DriverPluginTests",
+        "//plugins/dragonfly/runtime/lib/QAICDriver:QAICHardware",
+        "@llvm-project//third-party/unittest:gtest",
+        "@llvm-project//third-party/unittest:gtest_main",
+    ],
+)

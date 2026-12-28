@@ -52,7 +52,7 @@ from max.gpu.host import DeviceContext
 def shared_kernel(data: Pointer[Float32, MutAnyOrigin], n: Int32):
     var idx = global_idx.x
     if idx < Int(n):
-        data[unsafe_offset=idx] = data[unsafe_offset=idx] + 1.0
+        data.unsafe_offset(idx)[] = data.unsafe_offset(idx)[] + 1.0
 
 
 def main() raises:

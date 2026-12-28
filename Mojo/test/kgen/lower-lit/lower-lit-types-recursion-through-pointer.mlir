@@ -245,7 +245,7 @@ lit.struct.decl @Node {
 
 //===----------------------------------------------------------------------===//
 // Tuple stores `!kgen.struct<: <type values>>`. Mojo equivalent:
-// struct Node: var next: Tuple[Pointer[Node, MutUntrackedOrigin]]
+// struct Node: var next: Tuple[Pointer[Node, MutUnsafeUntrackedOrigin]]
 //===----------------------------------------------------------------------===//
 
 lit.trait.decl @AnyType {}

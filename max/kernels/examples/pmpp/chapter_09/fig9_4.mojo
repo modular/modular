@@ -28,8 +28,8 @@ def histogram_sequential(
         h: Height of the data.
     """
     for i in range(w * h):
-        var bin = input[i]
-        output[Int(bin)] += 1
+        var bin = input.unsafe_offset(i)[]
+        output.unsafe_offset(Int(bin))[] += 1
 
 
 # ========================== TEST CODE ==========================

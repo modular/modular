@@ -22,7 +22,7 @@ These are Mojo built-ins, so you don't need to import them.
 
 
 def doc_hidden():
-    """Indicate that the decorated declaration is hidden from documentation
+    """Indicates that the decorated declaration is hidden from documentation
     generation.
 
     This decorator allows for hiding the documentation for a declaration during

@@ -1,5 +1,6 @@
 // 1. Accept unions as bare values, array elements and nested union members.
 // 2. Lower exact-fit global constants and external union symbols.
+// 3. Hold a Bool member as `i8`.
 // RUN: kgen-opt %s -kgen-verifier -lower-to-llvm | kgen-translate -mlir-to-llvmir | FileCheck %s
 
 // CHECK-DAG: @global_constant = internal constant <{ i8 }> <{ i8 1 }>, align 1
@@ -19,6 +20,12 @@ kgen.func @array_storage(%arg: !pop.array<2, untagged_union<i8>>) {
 
 // CHECK-LABEL: define internal void @nested_union_storage({ i8 } %
 kgen.func @nested_union_storage(%arg: !pop.union<untagged_union<i8>>) {
+  hlcf.return
+}
+
+// A Bool member has its memory type, `i8`.
+// CHECK-LABEL: define internal void @bool_storage({ i8 } %
+kgen.func @bool_storage(%arg: !kgen.untagged_union<scalar<bool>>) {
   hlcf.return
 }
 

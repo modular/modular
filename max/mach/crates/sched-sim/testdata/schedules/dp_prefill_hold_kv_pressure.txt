@@ -1,0 +1,58 @@
+# dp_prefill_hold_kv_pressure
+# gemma-4-31B-it dp4: a 6 GiB pool, 32K max length; 4 decoders (2,000 in, 2,000 out) at t=0; 4 prompts of 6,000 at t=0.1 s, which fit whole only once the decoders finish
+
+## (defaults)
+
+   step    t_ms  dur_ms  kind        pf/dec  in_tok hit_tok out_tok queued  run done  bs/replica  in_toks/replica      stall_ms/replica
+      1     0.0   101.8  prefill        4/0    8000       0       4      0    4    0  1/1/1/1     2000/2000/2000/2000  0.0/0.0/0.0/0.0
+ 2-1999   101.8    11.8  decode x1998    0/4       4       0       4      4    4    0  1/1/1/1     1/1/1/1              0.0/0.0/0.0/0.0
+   2000 23620.4    11.8  decode         0/4       4       0       4      4    4    4  1/1/1/1     1/1/1/1              0.0/0.0/0.0/0.0
+   2001 23632.2   300.2  prefill        4/0   24000       0       4      0    4    0  1/1/1/1     6000/6000/6000/6000  0.0/0.0/0.0/0.0
+2002-2007 23932.4    11.8  decode x6      0/4       4       0       4      0    4    0  1/1/1/1     1/1/1/1              0.0/0.0/0.0/0.0
+   2008 24003.2    11.8  decode         0/4       4       0       4      0    4    4  1/1/1/1     1/1/1/1              0.0/0.0/0.0/0.0
+
+## --dp-prefill-max-hold-us 20000
+
+   step    t_ms  dur_ms  kind        pf/dec  in_tok hit_tok out_tok queued  run done  bs/replica  in_toks/replica      stall_ms/replica
+      1     0.0   101.8  prefill        4/0    8000       0       4      0    4    0  1/1/1/1     2000/2000/2000/2000  0.0/0.0/0.0/0.0
+ 2-1999   101.8    11.8  decode x1998    0/4       4       0       4      4    4    0  1/1/1/1     1/1/1/1              0.0/0.0/0.0/0.0
+   2000 23620.4    11.8  decode         0/4       4       0       4      4    4    4  1/1/1/1     1/1/1/1              0.0/0.0/0.0/0.0
+   2001 23632.2   300.2  prefill        4/0   24000       0       4      0    4    0  1/1/1/1     6000/6000/6000/6000  0.0/0.0/0.0/0.0
+2002-2007 23932.4    11.8  decode x6      0/4       4       0       4      0    4    0  1/1/1/1     1/1/1/1              0.0/0.0/0.0/0.0
+   2008 24003.2    11.8  decode         0/4       4       0       4      0    4    4  1/1/1/1     1/1/1/1              0.0/0.0/0.0/0.0
+
+## prefill_token_budget 512 (export)
+
+   step    t_ms  dur_ms  kind        pf/dec  in_tok hit_tok out_tok queued  run done  bs/replica  in_toks/replica  stall_ms/replica
+    1-3     0.0    32.4  prefill x3     4/0    2048       0       0      0    4    0  1/1/1/1     512/512/512/512  0.0/0.0/0.0/0.0
+      4    97.1    30.6  prefill        4/0    1856       0       4      0    4    0  1/1/1/1     464/464/464/464  0.0/0.0/0.0/0.0
+   5-15   127.8    33.4  prefill x11    4/0    2048       0       0      0    8    0  1/1/1/1     512/512/512/512  0.0/0.0/0.0/0.0
+     16   495.5    27.6  prefill        4/0    1472       0       4      0    8    0  1/1/1/1     368/368/368/368  0.0/0.0/0.0/0.0
+  17-22   523.1    12.0  decode x6      0/8       8       0       8      0    8    0  2/2/2/2     2/2/2/2          0.0/0.0/0.0/0.0
+     23   595.4    12.0  decode         0/8       8       0       8      0    8    4  2/2/2/2     2/2/2/2          0.0/0.0/0.0/0.0
+24-2014   607.4    11.8  decode x1991    0/4       4       0       4      0    4    0  1/1/1/1     1/1/1/1          0.0/0.0/0.0/0.0
+   2015 24043.7    11.8  decode         0/4       4       0       4      0    4    4  1/1/1/1     1/1/1/1          0.0/0.0/0.0/0.0
+
+## totals
+
+steps pf_steps  in_tok hit_tok out_tok  queue_mean queue_max  ttft_mean ttft_max  tpot_mean  e2e_mean e2e_max  end_ms  pf_stall_ms pf_stall%  dec_stall_ms dec_stall%  flags
+ 2008        2   40024       0    8032       11800     23500      12000    23800       11.8     23800   23900   24000            0       0.0             0        0.0  (defaults)
+ 2008        2   40024       0    8032       11800     23500      12000    23800       11.8     23800   23900   24000            0       0.0             0        0.0  --dp-prefill-max-hold-us 20000
+ 2015       16   40024       0    8032        13.9      27.8        275      423       12.0     12300   24100   24100            0       0.0             0        0.0  prefill_token_budget 512 (export)
+
+step: the step's number, or a range of consecutive steps that ran the same rows (xN in kind).
+t_ms: when the (first) step started. dur_ms: how long it ran (the mean over a folded range).
+kind: prefill, decode, or mixed (prompt and decode rows in one step). pf/dec: prompt rows /
+decode rows. in_tok: tokens computed, the prompt tokens and one a decode row. hit_tok: prompt
+tokens the prefix cache held for requests scheduled for the first time. out_tok: output tokens
+delivered. queued: requests waiting for their first step. run: requests running. done: requests
+finished.
+bs/replica, in_toks/replica, stall_ms/replica (DP only): each replica's rows, in_tok, and time
+stalled, idle on the slowest replica to end the step, replica 0 first.
+totals: pf_steps are steps with prompt tokens; queue (arrival to first step), ttft, tpot and e2e
+(arrival to last token) in ms over the requests; end_ms is when the last step finished. pf_stall_ms, dec_stall_ms (DP only):
+replica stalls summed over steps with prompt tokens and over decode-only steps; pf_stall%,
+dec_stall%: those over the same steps' replica time (step time times replicas). A `!` line
+reports KV preemptions. peer copies: the batches of prefix pages copied from a peer replica, one
+per destination device a step, the MiB they moved, and the mean time from a batch's submit to
+its completion.

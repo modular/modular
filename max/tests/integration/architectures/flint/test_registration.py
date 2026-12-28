@@ -18,13 +18,17 @@ from types import SimpleNamespace
 from unittest.mock import NonCallableMock
 
 import numpy as np
+import pytest
 from max.dtype import DType
 from max.graph.weights import WeightData
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.flint import Flint, FlintConfig, flint_arch
 from max.pipelines.lib import GraphRole
 from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
-from max.pipelines.lib.module_registration import ModuleV3DecoderPipelineModel
+from max.pipelines.lib.module_registration import (
+    ModuleV3DecoderPipelineModel,
+    finalize_config,
+)
 
 
 def _config() -> FlintConfig:
@@ -68,19 +72,23 @@ def test_finalize_returns_a_finalized_copy() -> None:
     config = _config()
     finalized = config.finalize(
         SimpleNamespace(tie_word_embeddings=True),
-        {"language_model.lm_head.weight": _weight()},
-        ModelOutputConfig(
-            return_logits=ReturnLogits.VARIABLE,
-            return_hidden_states=ReturnHiddenStates.LAST,
-        ),
+        {},
+        ModelOutputConfig(logit_row_kind=LogitRows.VERIFY),
     )
 
     assert finalized is not config
-    assert finalized.return_logits == ReturnLogits.VARIABLE
-    assert finalized.return_hidden_states == ReturnHiddenStates.LAST
-    assert not finalized.tie_word_embeddings
-    assert config.return_logits == ReturnLogits.LAST_TOKEN
-    assert config.return_hidden_states == ReturnHiddenStates.NONE
+    assert finalized.tie_word_embeddings
+    assert not config.tie_word_embeddings
+
+
+def test_finalize_rejects_a_tap_the_decoder_does_not_serve() -> None:
+    with pytest.raises(ValueError, match="serves no hidden-state tap"):
+        finalize_config(
+            _config(),
+            SimpleNamespace(tie_word_embeddings=False),
+            {"language_model.lm_head.weight": _weight()},
+            ModelOutputConfig(taps=(TapSpec((-1,), rows=LogitRows.LAST),)),
+        )
 
 
 def test_finalize_ties_embeddings_without_an_lm_head() -> None:

@@ -129,6 +129,25 @@ def test_context_parallel_flags_survive_flat_kwargs_path() -> None:
     assert config.model.prefill_context_parallel is True
 
 
+def test_no_deterministic_flag_reaches_the_model_config() -> None:
+    """The option defaults on, so its flag is the only way to turn it off."""
+    seen: dict[str, Any] = {}
+
+    @click.command()
+    @pipeline_config_options
+    def cli(**kwargs) -> None:
+        seen.update(kwargs)
+
+    result = click.testing.CliRunner().invoke(cli, ["--no-deterministic"])
+    assert result.exit_code == 0, result.output
+    assert seen["deterministic"] is False
+    config = PipelineConfig.from_args(
+        PipelineArgs.from_flat_kwargs(deterministic=False)
+    )
+    assert config.model.deterministic is False
+    assert PipelineConfig.from_args(PipelineArgs()).model.deterministic is True
+
+
 def test_sampling_flags_survive_flat_kwargs_path() -> None:
     # gen-mef passes enable_structured_output as a flat kwarg at
     # construction; dropping it on this path would silently export a
@@ -139,14 +158,6 @@ def test_sampling_flags_survive_flat_kwargs_path() -> None:
     assert config.sampling.enable_structured_output is True
 
 
-def test_cascade_field_round_trips_through_flat_kwargs() -> None:
-    # ``--cascade`` is a top-level PipelineArgs bool surfaced by the serve
-    # CLI; it must survive the flat-kwargs path so ``cli_serve`` can branch on
-    # ``pipeline_args.cascade``.
-    assert PipelineArgs.from_flat_kwargs(cascade=False).cascade is False
-    assert PipelineArgs.from_flat_kwargs(cascade=True).cascade is True
-
-
 def test_tokenizer_impl_reaches_the_pipeline_config() -> None:
     # Standard serving reads it off the config the tokenizer is built from;
     # dropping it would silently serve the HuggingFace tokenizer.
@@ -155,18 +166,6 @@ def test_tokenizer_impl_reaches_the_pipeline_config() -> None:
     )
     assert config.tokenizer_impl == "pkg.module:Encoder"
     assert PipelineConfig.from_args(PipelineArgs()).tokenizer_impl is None
-
-
-def test_cascade_field_does_not_control_the_probe() -> None:
-    # The probe skip is keyed on the model path, not on ``--cascade``: an
-    # echo fixture needs no network with or without the flag, and a real
-    # model is probed either way.
-    for cascade in (False, True):
-        args = PipelineArgs.from_flat_kwargs(
-            cascade=cascade, model_path="echo:org/some-model"
-        )
-        assert args.cascade is cascade
-        assert args.model_path == "echo:org/some-model"
 
 
 def test_empty_models_kwarg_is_not_a_manifest_override() -> None:
@@ -462,8 +461,8 @@ def test_local_fixtures_skip_huggingface_manifest_probe() -> None:
 def test_real_models_still_probe_the_manifest(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Removing the ``--cascade`` shortcut must not drop the probe for real
-    models: multi-component detection still has to run on both serve paths.
+    """Multi-component detection still has to run for real models on both
+    serve paths.
     """
     calls: list[str] = []
 
@@ -490,7 +489,7 @@ def test_speculative_recipe_rejects_internal_width_key(tmp_path: Path) -> None:
         "speculative:\n  speculative_method: mtp\n  verify_widths: '3,5'\n"
     )
     with pytest.raises(ValidationError, match="verify_widths"):
-        PipelineArgs.from_flat_kwargs(config_file=str(recipe), cascade=True)
+        PipelineArgs.from_flat_kwargs(config_file=str(recipe))
 
 
 @pytest.mark.parametrize("width", ["3,5", "nonsense"])
@@ -500,7 +499,6 @@ def test_explicit_click_width_is_validated_without_speculation(
     @click.command()
     @pipeline_config_options
     def cli(**kwargs) -> None:
-        kwargs["cascade"] = True
         args = PipelineArgs.from_flat_kwargs(**kwargs)
         assert args.speculative is None
 

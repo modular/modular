@@ -33,7 +33,7 @@ from max.pipelines.architectures.laguna_modulev3.model_config import (
     read_layer_schedule,
 )
 
-TESTDATA = Path(__file__).parents[1] / "laguna" / "testdata"
+TESTDATA = Path(__file__).parent / "testdata"
 
 # S-2.1 ships NVFP4 routed experts in layers 1-39 and bfloat16 ones in 40-47.
 _S21_NVFP4_LAYERS = set(range(1, 40))

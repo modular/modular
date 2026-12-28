@@ -17,11 +17,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from max.pipelines.lib import Ignore, WeightRenaming, WeightRule
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 def _layer_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> tuple[WeightRule, ...]:
     """Returns the renames of a decoder layer's weights.
 
@@ -50,7 +50,7 @@ def _layer_rules(
 
 
 def glm5_1_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that map a GLM-5 checkpoint onto the decoder.
 
@@ -73,7 +73,7 @@ def glm5_1_weight_rules(
 
 
 def glm5_1_mtp_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that name the NextN layer as the head's module does.
 

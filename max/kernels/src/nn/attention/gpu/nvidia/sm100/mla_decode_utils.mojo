@@ -125,7 +125,7 @@ def _sparse_physical_sentinel_lane[
     else:
         lane = Int(thread_idx.x) & 31
     if lane < readable:
-        return raw_row[lane]
+        return raw_row.unsafe_offset(lane)[]
     return Int32(-1)
 
 
@@ -141,7 +141,7 @@ def _sparse_physical_sentinel_lane_hi[
     else:
         lane = Int(thread_idx.x) & 31
     if lane + 32 < readable:
-        return raw_row[lane + 32]
+        return raw_row.unsafe_offset(lane + 32)[]
     return Int32(-1)
 
 
@@ -202,7 +202,7 @@ def _sparse_physical_sentinel_bits[
             lane = Int(thread_idx.x) & 31
         var raw: Int32 = -1
         if lane < readable:
-            raw = raw_row[lane]
+            raw = raw_row.unsafe_offset(lane)[]
         return vote[DType.uint32](raw >= 0)
     else:
         comptime batch = 8
@@ -216,7 +216,7 @@ def _sparse_physical_sentinel_bits[
                     valid_bits |= UInt32(1) << UInt32(slot + j)
             slot += batch
         while slot < readable:
-            if raw_row[slot] >= 0:
+            if raw_row.unsafe_offset(slot)[] >= 0:
                 valid_bits |= UInt32(1) << UInt32(slot)
             slot += 1
         return valid_bits
@@ -233,7 +233,7 @@ def _sparse_row_length(
     warp-wide round of 32 probes cuts the span to under one probe step: a
     2176-slot row takes one load when full, three more rounds otherwise.
     """
-    if n <= 0 or row[n - 1] >= 0:
+    if n <= 0 or row.unsafe_offset(n - 1)[] >= 0:
         return max(n, 0)
     # The first `-1` lies in `[lo, hi]`.
     var lo = 0
@@ -242,7 +242,9 @@ def _sparse_row_length(
         var step = ceildiv(hi - lo, WARP_SIZE)
         var q = lo + lane * step
         # Probes below the first `-1` are valid, so they are the k lowest.
-        var k = Int(pop_count(vote[.uint32](q < hi and row[q] >= 0)))
+        var k = Int(
+            pop_count(vote[.uint32](q < hi and row.unsafe_offset(q)[] >= 0))
+        )
         hi = min(hi, lo + k * step)
         if k > 0:
             lo += (k - 1) * step + 1
@@ -448,7 +450,7 @@ struct _MLADecodePackLegacyABI[
     ValidLengthType: OptionalPointer,
     MaskType: MHAMask,
     SplitAccumType: OptionalPointer,
-](Copyable, TrivialRegisterPassable):
+](Copyable, ImplicitlyCopyable, RegisterPassable):
     var mask: Self.MaskType
     var valid_length: Self.ValidLengthType
     var lse_accum_split_ptr: Self.SplitAccumType
@@ -460,7 +462,7 @@ struct MLA_Decode_Pack[
     MaskType: MHAMask,
     SplitAccumType: OptionalPointer,
     prepared_bounds: Bool = False,
-](Copyable, DevicePassable, TrivialRegisterPassable):
+](Copyable, DevicePassable, ImplicitlyCopyable, RegisterPassable):
     """Bundles the mask, valid-length, and split-K accumulator pointers passed to decode kernels.
 
     Parameters:
@@ -866,7 +868,7 @@ def tcgen05_ld_16x32bx2[
         ](tmem_addr)
         var ptr = Pointer(to=r).unsafe_bitcast[S]()
         return Array[S, repeat](
-            fill_with_unrolled=lambda [i](): ptr[unsafe_offset=i]
+            fill_with_unrolled=lambda [i](): ptr.unsafe_offset(i)[]
         )
 
     # fmt: off
@@ -1026,7 +1028,8 @@ struct MLA_SM100_Decode_Config:
     var rope_swizzle_mode: TensorMapSwizzle  # BF16 rope: SWIZZLE_128B
     comptime MMA_K = 16
     comptime sm100_smem_carveout = (
-        B200.shared_memory_per_multiprocessor - SM100_RESERVED_SMEM_BYTES
+        B200.gpu_info().shared_memory_per_multiprocessor
+        - SM100_RESERVED_SMEM_BYTES
     )
     comptime sm100_tmem_cols = 512
     comptime mbar_size = size_of[DType.int64]()  # 8
@@ -1972,8 +1975,6 @@ struct OffsetPosition[
         self.num_keys = 0
         self.q_row_offset = 0
         self.out_row_offset = 0
-        self.split_idx = 0
-        self.batch_idx = 0
         self.kv_start_row = 0
         self.num_keys_this_split = 0
         self.q_token_idx = 0
@@ -2051,8 +2052,10 @@ struct OffsetPosition[
         comptime if Self.ragged:
             # treat valid_lengths as input_row_offsets
             # Use batch_idx (not block_idx.z) to index into valid_length
-            var start_of_seq = Int(valid_length[self.batch_idx])
-            var end_of_seq = Int(valid_length[self.batch_idx + 1])
+            var start_of_seq = Int(valid_length.unsafe_offset(self.batch_idx)[])
+            var end_of_seq = Int(
+                valid_length.unsafe_offset(self.batch_idx + 1)[]
+            )
             self.seq_len = end_of_seq - start_of_seq
 
             # Global Q token index for per-token scale lookup.
@@ -2165,7 +2168,11 @@ struct OffsetPosition[
                 if topk_lengths_per_token:
                     topk = sparse_indices_stride
                 else:
-                    topk = Int(sparse_topk_lengths.value()[Int(self.batch_idx)])
+                    topk = Int(
+                        sparse_topk_lengths.value().unsafe_offset(
+                            Int(self.batch_idx)
+                        )[]
+                    )
             else:
                 topk = sparse_indices_stride
 
@@ -2181,7 +2188,9 @@ struct OffsetPosition[
             comptime if Self.has_extra_kv:
                 comptime if Self.has_variable_topk:
                     extra_topk = Int(
-                        sparse_extra_topk_lengths.value()[Int(self.batch_idx)]
+                        sparse_extra_topk_lengths.value().unsafe_offset(
+                            Int(self.batch_idx)
+                        )[]
                     )
                 else:
                     extra_topk = sparse_extra_indices_stride
@@ -2259,7 +2268,11 @@ struct OffsetPosition[
             visible = max(
                 min(
                     visible,
-                    Int(sparse_topk_lengths.value()[self.q_token_idx]),
+                    Int(
+                        sparse_topk_lengths.value().unsafe_offset(
+                            self.q_token_idx
+                        )[]
+                    ),
                     self.sparse_topk,
                 ),
                 0,
@@ -2843,10 +2856,10 @@ struct KVPipelineGeneric[
     def init(self):
         # Consumer & Producer mbars: arrived by 1 thread performing TMA/mma
         comptime for i in range(Self.num_stages):
-            self.mbar[i].init(Int32(Self.num_producer))
+            self.mbar.unsafe_offset(i)[].init(Int32(Self.num_producer))
 
         comptime for i in range(Self.num_stages, Self.num_stages * 2):
-            self.mbar[i].init(Int32(Self.num_consumer))
+            self.mbar.unsafe_offset(i)[].init(Int32(Self.num_consumer))
 
     @inline(.always)
     def producer_mbar[qk_stage: Int](self) -> MBarType:
@@ -3266,10 +3279,10 @@ struct OutPipeline[
     def init(self):
         # Consumer & Producer mbars: arrived by num_producer and num_consumer threads
         comptime for i in range(Self.num_stages):
-            self.mbar[i].init(Int32(Self.num_producer))
+            self.mbar.unsafe_offset(i)[].init(Int32(Self.num_producer))
 
         comptime for i in range(Self.num_stages):
-            self.mbar.unsafe_offset(Self.num_stages)[i].init(
+            self.mbar.unsafe_offset(Self.num_stages).unsafe_offset(i)[].init(
                 Int32(Self.num_consumer)
             )
 
@@ -3287,12 +3300,12 @@ struct OutPipeline[
         Returns the dynamic pipe idx.
         """
         var idx = self.state.index()
-        self.consumer_mbar()[idx].wait(self.state.phase())
+        self.consumer_mbar().unsafe_offset(idx)[].wait(self.state.phase())
 
     @inline(.nodebug)
     def consumer_wait(self):
         var idx = self.state.index()
-        self.producer_mbar()[idx].wait(self.state.phase())
+        self.producer_mbar().unsafe_offset(idx)[].wait(self.state.phase())
 
     @inline(.nodebug)
     def consumer_release[](mut self, e: Int32):
@@ -3316,7 +3329,7 @@ struct OutPipeline[
         # mbar was initialized with num_producer = WARPGROUP_SIZE,
         # so producer_mbar()[].arrive() must be called by each producer thread.
         var idx = self.state.index()
-        _ = self.producer_mbar()[idx].arrive()
+        _ = self.producer_mbar().unsafe_offset(idx)[].arrive()
         self.state.step()
 
     @staticmethod
@@ -4782,7 +4795,7 @@ struct MLA_SM100_Decode_Common[
                 var lse_ptr = rebind[
                     MutPointer[Scalar[Self.AccumType], origin=MutAnyOrigin]
                 ](lse_accum_split_ptr.value())
-                lse_ptr[lse_offset] = neg_inf_val
+                lse_ptr.unsafe_offset(lse_offset)[] = neg_inf_val
 
         # -- 2. Barrier + PDL signal, then return --
         barrier()
@@ -4808,9 +4821,9 @@ struct MLA_SM100_Decode_Common[
             var lse_ptr = rebind[
                 Pointer[Scalar[Self.AccumType], origin=MutAnyOrigin]
             ](lse_out_ptr.value())
-            lse_ptr[
+            lse_ptr.unsafe_offset(
                 q_token_idx * Self.config.num_q_heads + head_idx
-            ] = min_or_neg_inf[Self.AccumType]()
+            )[] = min_or_neg_inf[Self.AccumType]()
 
     # --------------------------------------------------------------------------
     # MLA decoding load_q and load_kv function
@@ -5095,7 +5108,7 @@ struct MLA_SM100_Decode_Common[
                         logical_bits |= batch_bits << UInt32(slot)
                         slot += logical_batch
                     while slot < n_readable:
-                        var pos = logical_row[slot]
+                        var pos = logical_row.unsafe_offset(slot)[]
                         if pos >= 0 and pos <= causal_last[0]:
                             logical_bits |= UInt32(1) << UInt32(slot)
                         slot += 1
@@ -5567,7 +5580,9 @@ struct MLA_SM100_Decode_Common[
         var effective_scale = scale
         comptime if has_per_token_scales:
             var _q_token_idx = offset_position.q_token_idx
-            effective_scale = scale * q_scale_ptr.unsafe_value()[_q_token_idx]
+            effective_scale = (
+                scale * q_scale_ptr.unsafe_value().unsafe_offset(_q_token_idx)[]
+            )
         var scale_log2e = effective_scale.cast[Self.AccumType]()
 
         var tiles_done: Int = 0
@@ -5845,7 +5860,7 @@ struct MLA_SM100_Decode_Common[
                     comptime for _j in range(half_load):
                         _sigma_kv_regs[_j] = max(
                             rebind[Scalar[Self.AccumType]](
-                                _scale_stage_ptr[col0 + _j]
+                                _scale_stage_ptr.unsafe_offset(col0 + _j)[]
                             ),
                             Scalar[Self.AccumType](0),
                         )
@@ -6187,9 +6202,9 @@ struct MLA_SM100_Decode_Common[
                     comptime if corr_smem:
                         # C's release/acquire handshake publishes ordinary SMEM
                         # stores and prevents overwrite until Correction reads them.
-                        corr_scale_smem.value()[
+                        corr_scale_smem.value().unsafe_offset(
                             Int(thread_idx.x) % WARPGROUP_SIZE
-                        ] = scale_for_old_max
+                        )[] = scale_for_old_max
                     else:
                         var _scale_tuple = Array[Scalar[Self.AccumType], 1](
                             fill=scale_for_old_max
@@ -6434,7 +6449,7 @@ struct MLA_SM100_Decode_Common[
                     var lse_ptr = rebind[
                         Pointer[Scalar[Self.AccumType], origin=MutAnyOrigin]
                     ](lse_accum_split_ptr.value())
-                    lse_ptr[unsafe_offset=lse_offset] = partial_lse
+                    lse_ptr.unsafe_offset(lse_offset)[] = partial_lse
             else:
                 var head_idx = (
                     decode_head_tile[Self.config]() * Self.config.BM + row
@@ -6473,7 +6488,7 @@ struct MLA_SM100_Decode_Common[
                     var lse_ptr = rebind[
                         Pointer[Scalar[Self.AccumType], origin=MutAnyOrigin]
                     ](lse_accum_split_ptr.value())
-                    lse_ptr[lse_offset] = partial_lse
+                    lse_ptr.unsafe_offset(lse_offset)[] = partial_lse
         elif not Self.SplitAccumType.is_null:
             # No split, but the caller asked for the LSE (decode context
             # parallelism merges ranks with it). The pointer is then the op's
@@ -6493,10 +6508,10 @@ struct MLA_SM100_Decode_Common[
                 var lse_ptr = rebind[
                     Pointer[Scalar[Self.AccumType], origin=MutAnyOrigin]
                 ](lse_accum_split_ptr.value())
-                lse_ptr[
+                lse_ptr.unsafe_offset(
                     offset_position.q_token_idx * Self.config.num_q_heads
                     + head_idx
-                ] = (log2(max(li[0], Scalar[Self.AccumType](0))) + p_ref)
+                )[] = (log2(max(li[0], Scalar[Self.AccumType](0))) + p_ref)
 
         # --------------------------------------------------------------------------
         # Epilogue: scale output by recip(li) and write to shared memory as bf16
@@ -6594,7 +6609,7 @@ struct MLA_SM100_Decode_Common[
 
         comptime for mma_round in range(num_mma_pv_rounds):
             # Wait for Correction to finish corrections for this MMA PV round
-            corr_done_bars.mbar_base[unsafe_offset=mma_round].wait(0)
+            corr_done_bars.mbar_base.unsafe_offset(mma_round)[].wait(0)
 
             # Fence to ensure all MMA writes to O TMEM are visible before we read
             tcgen05_fence_after()
@@ -6653,10 +6668,10 @@ struct MLA_SM100_Decode_Common[
         four hold a bit-identical result and their per-lane lazy-rescale
         decisions agree.
         """
-        var w0 = buf[unsafe_offset=row]
-        var w1 = buf[unsafe_offset=row + 32]
-        var w2 = buf[unsafe_offset=row + 64]
-        var w3 = buf[unsafe_offset=row + 96]
+        var w0 = buf.unsafe_offset(row)[]
+        var w1 = buf.unsafe_offset(row + 32)[]
+        var w2 = buf.unsafe_offset(row + 64)[]
+        var w3 = buf.unsafe_offset(row + 96)[]
         comptime if is_max:
             return max(max(w0, w1), max(w2, w3))
         else:
@@ -6679,7 +6694,7 @@ struct MLA_SM100_Decode_Common[
         var t = lane_id & (WARP_SIZE - 1)
         var w = lane_id >> 5
         var r = hr_row(t)
-        buf[unsafe_offset=r * 4 + ((w + 2 * (r >> 3)) & 3)] = val
+        buf.unsafe_offset(r * 4 + ((w + 2 * (r >> 3)) & 3))[] = val
 
     @staticmethod
     @inline(.always)
@@ -6731,9 +6746,9 @@ struct MLA_SM100_Decode_Common[
         var pos: Int32 = -1
         if case .some(indices) = logical_indices:
             if tile < num_k_tiles and j < n_readable:
-                pos = indices[
+                pos = indices.unsafe_offset(
                     q_token_idx * logical_indices_stride + col_base16 + j
-                ]
+                )[]
         return pos
 
     @staticmethod
@@ -6773,7 +6788,7 @@ struct MLA_SM100_Decode_Common[
         var warp_in_wg = Int(warp_id[broadcast=True]() & 3)
         comptime half_band = band // 2
         comptime for mma_round in range(num_mma_pv_rounds):
-            corr_done_bars.mbar_base[unsafe_offset=mma_round].wait(0)
+            corr_done_bars.mbar_base.unsafe_offset(mma_round)[].wait(0)
             tcgen05_fence_after()
             var o_band = stack_allocation[
                 dtype=Self.AccumType, address_space=.local
@@ -6844,7 +6859,7 @@ struct MLA_SM100_Decode_Common[
         var warp_in_wg = Int(warp_id[broadcast=True]() & 3)
         var quad_base = UInt32((WARP_SIZE * warp_in_wg) << 16)
         comptime for mma_round in range(num_mma_pv_rounds):
-            corr_done_bars.mbar_base[unsafe_offset=mma_round].wait(0)
+            corr_done_bars.mbar_base.unsafe_offset(mma_round)[].wait(0)
             tcgen05_fence_after()
             var o_half = stack_allocation[
                 dtype=Self.AccumType, address_space=.local
@@ -6994,9 +7009,9 @@ struct MLA_SM100_Decode_Common[
             # 2) Issue TMEM load: 32 datapaths × 32 bits × repeat=1
             var scale_value: Scalar[Self.AccumType]
             comptime if corr_smem:
-                scale_value = corr_scale_smem.value()[
+                scale_value = corr_scale_smem.value().unsafe_offset(
                     Int(thread_idx.x) % WARPGROUP_SIZE
-                ]
+                )[]
             else:
                 var scale_value_tuple = tcgen05_ld[
                     datapaths=32,
@@ -7117,7 +7132,7 @@ struct MLA_SM100_Decode_Common[
         # second stage of the correction pipeline
         o_cons.wait()
         # Signal to Softmax that all corrections are done and O is ready (slot 1)
-        _ = corr_done_bars.mbar_base[unsafe_offset=1].arrive()
+        _ = corr_done_bars.mbar_base.unsafe_offset(1)[].arrive()
         # Release the final O barrier
         comptime if is_cg2:
             var _o_elect = elect()
@@ -7156,7 +7171,7 @@ struct MLA_SM100_Decode_Common[
             name="mha_dynamic_shared_memory",
         ]()
         for i in range(Int(thread_idx.x), elements, Int(block_dim.x)):
-            ptr[i] = 0
+            ptr.unsafe_offset(i)[] = 0
         fence_async_view_proxy()
         barrier()
         if thread_idx.x == 0:

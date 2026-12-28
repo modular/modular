@@ -168,16 +168,7 @@ declare -a PIPELINES=(
   "RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8|gpu|float8-support|Llama 3.1 8B FP8 static"
   "RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-dynamic|gpu|float8-support|Llama 3.1 8B FP8 dynamic"
 
-  # Mistral family
-  "mistralai/Mistral-Nemo-Instruct-2407|gpu|big|Mistral Nemo bfloat16"
-  "mistralai/Mistral-Small-3.1-24B-Instruct-2503|gpu|big|Mistral Small 24B bfloat16"
-
   # Vision models
-  "OpenGVLab/InternVL3-1B-Instruct|gpu|nvidia-only|InternVL3 1B bfloat16"
-  "OpenGVLab/InternVL3-8B-Instruct|gpu|nvidia-multi|InternVL3 8B bfloat16"
-  "OpenGVLab/InternVL3-14B-Instruct|gpu|nvidia-multi|InternVL3 14B bfloat16"
-  "OpenGVLab/InternVL3-38B-Instruct|gpu|nvidia-multi|InternVL3 38B bfloat16"
-  "OpenGVLab/InternVL3_5-8B-Instruct|gpu|nvidia-multi|InternVL3.5 8B bfloat16"
   "mistral-community/pixtral-12b|gpu|big|Pixtral 12B bfloat16"
 
   # Qwen family

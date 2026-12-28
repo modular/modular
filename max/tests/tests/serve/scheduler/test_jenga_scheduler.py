@@ -425,11 +425,11 @@ def test_jenga_rejects_a_max_seq_len_that_cannot_fit() -> None:
     with pytest.raises(RuntimeError) as e:
         create_scheduler(True, num_huge_pages=8, max_seq_len=1000)
 
-    # 8 huge blocks: 5 go to the sliding leaf (its null page, and its 25-token
-    # window spans 4 pages of 10 once it starts mid-page), leaving 3 for the
-    # full leaf at 16 pages of 10 tokens each, one of them its null page.
+    # 8 huge blocks: a prompt encoded whole holds every page it writes, so
+    # the sliding leaf takes one huge block per page and the full leaf one
+    # per 16 pages; 6 pages (60 tokens) fit, a seventh does not.
     assert "Insufficient cache memory" in str(e.value)
-    assert "Reduce --max-length to at most 470" in str(e.value)
+    assert "Reduce --max-length to at most 60" in str(e.value)
 
 
 def _three_leaf_params() -> MultiKVCacheParams:

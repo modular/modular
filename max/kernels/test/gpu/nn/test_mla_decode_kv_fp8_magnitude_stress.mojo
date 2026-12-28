@@ -94,7 +94,9 @@ def host_cast_k_fp8_to_bf16[
             for h in range(kv_num_heads):
                 var base = b_off + (i * kv_num_heads + h) * depth
                 for j in range(depth):
-                    k_bf16[base + j] = k_fp8[base + j].cast[k_bf16_t]()
+                    k_bf16.unsafe_offset(base + j)[] = k_fp8.unsafe_offset(
+                        base + j
+                    )[].cast[k_bf16_t]()
 
 
 # Magnitude-stress: scale standard-normal samples so a large fraction land
@@ -106,7 +108,9 @@ def magnitude_stress_inplace[
     dtype: DType
 ](buf: MutPointer[Scalar[dtype], _], n: Int, stress: Float32):
     for i in range(n):
-        buf[i] = (buf[i].cast[.float32]() * stress).cast[dtype]()
+        buf.unsafe_offset(i)[] = (
+            buf.unsafe_offset(i)[].cast[.float32]() * stress
+        ).cast[dtype]()
 
 
 def test[

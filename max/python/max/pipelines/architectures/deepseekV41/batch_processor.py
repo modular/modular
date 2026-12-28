@@ -393,7 +393,7 @@ class DeepseekV41BatchProcessor(
                 f"batches, got {len(replica_batches)}."
             )
         assert kv_cache_inputs is not None
-        # All replicas pack as one device-0 batch (the deepseekV3 ModuleV3
+        # All replicas pack as one device-0 batch (the deepseekV3_modulev3
         # DP_EP pattern). An empty replica contributes a zero-width
         # boundary; the in-graph split still hands it a 0-token shard.
         context_batch = [ctx for batch in replica_batches for ctx in batch]

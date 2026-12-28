@@ -1,0 +1,33 @@
+# Self-contained Rust bindings over the MAX driver C API (`DriverCAPI.h`).
+# Both the `rust_kv` workspace (`kv-tier-connector`) and `dkv` (`dkv-device`)
+# consume it by path, so it does not inherit workspace fields.
+#
+# It uses `rust_kv`'s lint table. That table denies `unsafe_code` rather than
+# forbidding it, so each FFI call into `libmax.so` / `libmax_driver_capi.so`
+# opts in with `#[expect(unsafe_code)]`.
+[package]
+name = "max-driver"
+version = "0.1.0"
+edition = "2024"
+authors = ["Modular AI"]
+license = "Apache-2.0 WITH LLVM-exception"
+publish = false
+description = "Runtime-loaded Rust bindings to the MAX driver C API (DriverCAPI.h)."
+
+[features]
+# Exposes `M_DriverStreamNativeHandle` for GPU tests that stand in for the engine.
+test-util = []
+# Exposes `Buffer::stand_in` and `loader::stand_in_api`, a buffer with no
+# driver behind it. Call them only from tests. Bazel enables it on the library
+# target every consumer links, so production builds compile it too.
+stand-in = []
+
+[dependencies]
+thiserror = "2.0.18"
+
+[dev-dependencies]
+# Checks the dynamic loader flags the driver loader writes out against libc's.
+libc = "0.2.186"
+
+[lints]
+workspace = true

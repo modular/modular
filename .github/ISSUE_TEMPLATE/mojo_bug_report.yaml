@@ -11,78 +11,38 @@
 # limitations under the License.
 ##===----------------------------------------------------------------------===##
 
+# Filing without the web form (gh CLI, API, or an agent)? Copy the questions
+# from `value` below into the issue body and answer each one briefly.
+
 name: Mojo bug report
-description: Create a bug report to help us improve Mojo
-title: "[BUG]"
+description: Report a bug in the Mojo compiler, standard library, or tools
+title: "[BUG] "
 labels:
-  - "bug,mojo,needs: triage"
+  - bug
+  - mojo
+  - "needs: triage"
 body:
-  - type: markdown
-    attributes:
-      value: |
-        Thanks for taking the time to fill out a bug report!
-
-        Please provide a descriptive title above and fill in the following fields.
-
   - type: textarea
-    id: Description
+    id: description
     attributes:
-      label: Bug description
-      description: Describe the bug you encountered and what you expected to happen.
+      label: Description
+      description: >-
+        Answer each question briefly, adding detail only where it helps
+        someone reproduce the bug. If an AI tool helped, keep to what you've
+        checked yourself.
       value: |
-        ### Actual behavior
-        <!-- Add a clear and concise description of what actually happened. -->
+        - What happened, and what did you expect to happen?
 
-        ### Expected behavior
-        <!-- Add a clear and concise description of what you expected to happen. -->
+        - Did you hit this in normal use, or did a fuzzer or other automated tool find it? Automated findings are welcome but triaged at lower priority.
+
+        - What were you working on when you hit it? For automated findings, which tool found it?
+
+        - What's the smallest code that reproduces it? Paste it in a code block, or link a [gist](https://gist.github.com/) if it's long.
+
+        - What command did you run, and what was the full output?
+
+        - What does `mojo --version` print?
+
+        - What OS and CPU are you on, and which GPU if it's involved?
     validations:
       required: true
-
-  - type: dropdown
-    id: Origin
-    attributes:
-      label: How was this found?
-      description: >
-        We currently prioritize problems hit during normal use of Mojo.
-        Fuzzer and other automated findings are welcome but are triaged
-        at lower priority.
-      options:
-        - Normal use (writing or running my own Mojo code)
-        - Fuzzer, sweep or other automated generation
-        - Other (explain below)
-    validations:
-      required: true
-
-  - type: textarea
-    id: Project
-    attributes:
-      label: What were you working on?
-      description: >
-        The project and the step that hit the problem, or the name of the
-        fuzzer or tool that found it.
-    validations:
-      required: true
-
-  - type: textarea
-    id: Steps
-    attributes:
-      label: Steps to reproduce
-      description: Provide the specific steps to reproduce the issue.
-      value: |
-        - Please paste or attach the .mojo files that are needed to reproduce the issue.
-        - If you are able to reduce the reproduction steps to a small example, this would be much appreciated!
-        - Please quote the command line you used to compile and/or run the example.
-        - If you see a crash or an error message, please paste it in the "actual behavior" above.
-        - If using the Godbolt / Compiler Explorer, share the example link.
-        - Include anything else that might help us debug the issue. Your insights and observations are welcome!
-    validations:
-      required: true
-
-  - type: textarea
-    id: Context
-    attributes:
-      label: System information
-      description: What version of Mojo are you using?
-      value: |
-        - Provide the system information by running `pixi info`.
-        - Provide version information for MAX (includes Mojo) by pasting the output of `pixi list max`.

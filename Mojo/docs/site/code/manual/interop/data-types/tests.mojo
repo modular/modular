@@ -13,6 +13,11 @@
 # tests.mojo
 # Tests for interop/data-types.mdx. Banners follow the page's headings.
 #
+# Compiler verified: 2026-12-16, Mojo 1.3.0.dev2026121017 (07012fe3) on
+# macOS ARM64 and Linux ARM64. `Array.ptr()` is 1.3 API pending its
+# cherry-pick to max/v26.8 (#118215); re-verify those lines when it lands.
+# Last updated: 2026-12-16 (DOCS-3173: layout sizes computed from C rules)
+#
 # Page claims, and where each is verified:
 #    1. `c_int` is 32 bits, not Mojo's 64-bit `Int`  -> test_int_sizes
 #    2. `c_long` is 64 bits on macOS and Linux; `c_ulong` matches it
@@ -48,8 +53,9 @@
 #   16. `as_c_string_span()` returns a `CStringSpan` ending in a zero byte
 #                                                     -> test_c_string_span
 #   17. String literals already end in a zero byte    -> test_literal_span
-#   18. A second `as_c_string_span()` call reuses the buffer, and the newest
-#       span is the one to use                        -> test_span_twice
+#   18. After a second `as_c_string_span()` call, the newest span is the
+#       one to use (using the first is a compile error; see Not tested)
+#                                                     -> test_span_twice
 #   19. `CStringSpan(unsafe_from_ptr=)` stops at the zero byte, and
 #       `String(from_utf8=)` copies its bytes; `String(unsafe_from_utf8_ptr=)`
 #       makes the same copy unchecked                 -> test_copy_to_zero
@@ -83,16 +89,16 @@
 #     `abi(.c)` parameter is a compile error, and `external_call()`
 #     accepting a capturing closure ends in undefined behavior when C calls
 #     it.
-#   - Struct by-value limits for floating-point array fields and nested
-#     floating-point structs: undefined behavior, covered by the safety page.
+#   - An export returning a struct with an `Array` field, including
+#     floating-point arrays, and a union passed by value: covered by
+#     passing-data-to-mojo/exports_c_host.mojo, which needs a C host.
 #   - One `external_call()` signature per C function: mixing argument types
 #     for the same function, such as a function and an `Int` address, is a
 #     compile error.
-#   - Passing a union through a pointer versus by value, and the distinct
-#     member-type rule: the first needs a C library that takes a union, and
-#     the second is a compile error.
-#   - Callback rules (`abi(.c)` required, no capturing lambdas, no
-#     `raises`): undefined behavior or compile errors.
+#   - The distinct member-type rule for `UnsafeUnion`: a compile error.
+#   - `abi(.c)` with `raises` on a callback: a compile error.
+#   - A second `as_c_string_span()` call, or changing the string, ending the
+#     first span: using that span is a compile error.
 #   - The "Ownership at a glance" table summarizes the sections above.
 from std.ffi import (
     UnsafeUnion,
@@ -129,8 +135,10 @@ from std.testing import (
 
 def test_int_sizes() raises:
     assert_equal(size_of[c_int](), 4)
-    assert_equal(size_of[Int](), 8)
-    assert_equal(size_of[c_long](), 8)
+    # Int is pointer-sized, not C's int.
+    assert_equal(size_of[Int](), size_of[OpaquePointer[MutAnyOrigin]]())
+    # c_long is 64 bits on the supported hosts (macOS and Linux, 64-bit).
+    assert_equal(size_of[c_long](), size_of[Int64]())
     assert_equal(size_of[c_ulong](), size_of[c_long]())
 
 
@@ -214,11 +222,22 @@ struct Sample(RegisterPassable):  # struct { char tag; double value; }
     var value: c_double
 
 
+def padded(offset: Int, alignment: Int) -> Int:
+    # Rounds `offset` up to the next multiple of `alignment`, as C does.
+    return (offset + alignment - 1) // alignment * alignment
+
+
 def test_struct_layout() raises:
-    assert_equal(size_of[DivT](), 8)
+    assert_equal(size_of[DivT](), 2 * size_of[c_int]())
     # C pads `tag` to the next field's alignment, and so does Mojo.
-    assert_equal(size_of[Tagged](), 8)
-    assert_equal(size_of[Sample](), 16)
+    assert_equal(
+        size_of[Tagged](),
+        padded(size_of[c_char](), align_of[c_int]()) + size_of[c_int](),
+    )
+    assert_equal(
+        size_of[Sample](),
+        padded(size_of[c_char](), align_of[c_double]()) + size_of[c_double](),
+    )
     # div() fills the fields in C order: quot, then rem.
     var r = external_call["div", DivT](c_int(17), c_int(5))
     assert_equal(r.quot, 3)
@@ -232,13 +251,13 @@ struct Device(Movable):  # struct { char name[16]; div_t pair; }
 
 
 def test_nested_fields() raises:
-    assert_equal(size_of[Device](), 24)
+    assert_equal(size_of[Device](), 16 * size_of[c_char]() + size_of[DivT]())
     var device = Device(name=Array[c_char, 16](fill=0), pair=DivT(0, 0))
     # char *strcpy(char *dst, const char *src);
     _ = external_call["strcpy", Pointer[c_char, MutUnsafeUntrackedOrigin]](
-        device.name.unsafe_ptr(), "sensor0".as_c_string_span()
+        device.name.ptr(), "sensor0".as_c_string_span()
     )
-    var name = CStringSpan(unsafe_from_ptr=device.name.unsafe_ptr())
+    var name = CStringSpan(unsafe_from_ptr=device.name.ptr())
     assert_equal(String(from_utf8=name.as_bytes()), "sensor0")
 
 
@@ -270,11 +289,19 @@ struct ArrayField:  # struct { uint8_t tag; float v[4]; }, matching
 
 
 def test_field_alignment() raises:
-    assert_equal(align_of[SIMD[DType.float32, 4]](), 16)
-    assert_equal(size_of[SimdField](), 32)
-    assert_equal(align_of[Array[Float32, 4]](), 4)
-    assert_equal(size_of[ArrayField](), 20)
-    assert_equal(align_of[ArrayField](), 4)
+    comptime Vec = SIMD[DType.float32, 4]
+    # SIMD aligns to its full width, so `tag` gets far more padding than C's.
+    assert_equal(align_of[Vec](), size_of[Vec]())
+    assert_equal(
+        size_of[SimdField](), padded(1, align_of[Vec]()) + size_of[Vec]()
+    )
+    # Array aligns like its element, matching C.
+    assert_equal(align_of[Array[Float32, 4]](), align_of[Float32]())
+    assert_equal(
+        size_of[ArrayField](),
+        padded(1, align_of[Float32]()) + 4 * size_of[Float32](),
+    )
+    assert_equal(align_of[ArrayField](), align_of[Float32]())
 
 
 @align(16)
@@ -292,10 +319,20 @@ def test_align() raises:
 
 
 def test_union_size() raises:
-    assert_equal(size_of[UnsafeUnion[c_int, c_double]](), 8)
-    assert_equal(size_of[UnsafeUnion[UInt8, Array[UInt8, 24]]](), 24)
-    # Five bytes of `char`, rounded up to `int`'s 4-byte alignment.
-    assert_equal(size_of[UnsafeUnion[Array[c_char, 5], c_int]](), 8)
+    # The largest member, rounded up to the strictest member alignment.
+    assert_equal(
+        size_of[UnsafeUnion[c_int, c_double]](),
+        padded(size_of[c_double](), align_of[c_double]()),
+    )
+    assert_equal(
+        size_of[UnsafeUnion[UInt8, Array[UInt8, 24]]](),
+        size_of[Array[UInt8, 24]](),
+    )
+    # Five bytes of `char`, rounded up to `int`'s alignment.
+    assert_equal(
+        size_of[UnsafeUnion[Array[c_char, 5], c_int]](),
+        padded(5 * size_of[c_char](), align_of[c_int]()),
+    )
 
 
 # --- Strings ---
@@ -336,10 +373,10 @@ def test_copy_to_zero() raises:
     bytes[0] = c_char(ord("o"))
     bytes[1] = c_char(ord("k"))
     bytes[3] = c_char(ord("x"))  # after the zero, so never copied
-    var span = CStringSpan(unsafe_from_ptr=bytes.unsafe_ptr())
+    var span = CStringSpan(unsafe_from_ptr=bytes.ptr())
     assert_equal(len(span.as_bytes()), 2)
     assert_equal(String(from_utf8=span.as_bytes()), "ok")
-    assert_equal(String(unsafe_from_utf8_ptr=bytes.unsafe_ptr()), "ok")
+    assert_equal(String(unsafe_from_utf8_ptr=bytes.ptr()), "ok")
 
 
 def test_strlen() raises:
@@ -347,8 +384,8 @@ def test_strlen() raises:
     for i in range(5):
         buffer[i] = c_char(ord("a") + i)
     # The buffer holds 32 bytes, but the C string in it is 5 bytes long.
-    assert_equal(external_call["strlen", c_size_t](buffer.unsafe_ptr()), 5)
-    var span = CStringSpan(unsafe_from_ptr=buffer.unsafe_ptr())
+    assert_equal(external_call["strlen", c_size_t](buffer.ptr()), 5)
+    var span = CStringSpan(unsafe_from_ptr=buffer.ptr())
     assert_equal(String(from_utf8=span.as_bytes()).byte_length(), 5)
 
 

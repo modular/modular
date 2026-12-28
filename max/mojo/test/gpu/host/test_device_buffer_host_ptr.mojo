@@ -26,8 +26,8 @@ from std.testing import assert_equal, assert_raises, TestSuite
 # unconditionally and need no `global_idx`.
 def _fill_kernel(dst: Pointer[Int32, MutAnyOrigin]):
     dst[] = 7
-    dst[unsafe_offset=1] = 8
-    dst[unsafe_offset=2] = 9
+    dst.unsafe_offset(1)[] = 8
+    dst.unsafe_offset(2)[] = 9
 
 
 def _double_kernel(dst: Pointer[Int32, MutAnyOrigin]):
@@ -45,8 +45,8 @@ def test_host_ptr_reads_kernel_writes() raises:
         ctx.synchronize()
         var host = dev.unsafe_host_ptr()
         assert_equal(Int(host[]), 7)
-        assert_equal(Int(host[unsafe_offset=1]), 8)
-        assert_equal(Int(host[unsafe_offset=2]), 9)
+        assert_equal(Int(host.unsafe_offset(1)[]), 8)
+        assert_equal(Int(host.unsafe_offset(2)[]), 9)
 
 
 def test_kernel_reads_host_writes() raises:
@@ -68,7 +68,7 @@ def test_host_ptr_carries_sub_buffer_offset() raises:
             return
         var dev = ctx.enqueue_create_buffer[.int32](8)
         var sub = dev.create_sub_buffer[.int32](2, 4)
-        dev.unsafe_host_ptr()[unsafe_offset=2] = 55
+        dev.unsafe_host_ptr().unsafe_offset(2)[] = 55
         assert_equal(Int(sub.unsafe_host_ptr()[]), 55)
 
 

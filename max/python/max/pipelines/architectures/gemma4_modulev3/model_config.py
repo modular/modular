@@ -23,8 +23,9 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParamInterface, MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import TapSpec
 from max.nn.quant_config import QuantConfig
+from max.nn.rope_scaling import ProportionalScalingParams
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import (
     KVCacheConfig,
@@ -40,7 +41,13 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithStoredKVParams,
     ArchConfigWithVisionCache,
+    LogitRowsConfig,
     ModelOutputConfig,
+    TapLayers,
+)
+from max.pipelines.lib.pipeline_parallel import (
+    PartitionSpec,
+    stage_layers,
 )
 from max.pipelines.lib.registration_runtime import (
     DeploymentConfig,
@@ -56,11 +63,10 @@ from max.pipelines.modeling.config_enums import (
     supported_encoding_dtype,
 )
 from max.pipelines.weights.quant import parse_quant_config
-from transformers import AutoConfig, PretrainedConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from .kv_cache_params import hybrid_swa_full_kv_params
-from .layers.rotary_embedding import ProportionalScalingParams
 from .weight_adapters import GEMMA4_VISION_PREFIXES, GEMMA4_WEIGHT_RULES
 
 _HIDDEN_ACTIVATION_MAP = {
@@ -103,7 +109,7 @@ def max_images_per_request(pipeline_config: PipelineConfig) -> int | None:
     return cap
 
 
-def _resolve_num_global_kv_heads(text_config: PretrainedConfig) -> int:
+def _resolve_num_global_kv_heads(text_config: PreTrainedConfig) -> int:
     """Returns the number of KV heads used by full-attention layers.
 
     The Gemma 4 E*B checkpoints ship ``"num_global_key_value_heads": null``;
@@ -121,7 +127,7 @@ def _resolve_num_global_kv_heads(text_config: PretrainedConfig) -> int:
     return num_global_kv_heads
 
 
-def _resolve_head_dims(huggingface_config: PretrainedConfig) -> tuple[int, int]:
+def _resolve_head_dims(huggingface_config: PreTrainedConfig) -> tuple[int, int]:
     """Resolves the (sliding, full-attention) head widths of a Gemma 4 config.
 
     transformers >= 5.20 makes ``head_dim`` a per-layer attribute: the global
@@ -159,7 +165,7 @@ def _resolve_head_dims(huggingface_config: PretrainedConfig) -> tuple[int, int]:
     return local, widths.get("full", local)
 
 
-def video_token_id(huggingface_config: AutoConfig) -> int:
+def video_token_id(huggingface_config: PreTrainedConfig) -> int:
     """Returns the video placeholder id a Gemma 4 config states.
 
     Returns 262144 for a config that predates the field.
@@ -168,7 +174,9 @@ def video_token_id(huggingface_config: AutoConfig) -> int:
 
 
 @dataclass(kw_only=True)
-class Gemma4TextConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
+class Gemma4TextConfig(
+    LogitRowsConfig, ArchConfigWithStoredKVParams, ArchConfigWithKVCache
+):
     """Text configuration for Gemma 4 models.
 
     Defaults are from gemma-4-31b-it.
@@ -245,10 +253,6 @@ class Gemma4TextConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     interleaved_rope_weights: bool
     """True if the rope weights are in interleaved complex format."""
 
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    """Whether to return the last token, all logits, or a variable number of
-    logits."""
-
     kv_params: KVCacheParamInterface
     """KV cache parameters."""
 
@@ -298,8 +302,8 @@ class Gemma4TextConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     range. The post-feedforward norm cancels it. Use a power of two so the
     division is exact; 1.0 disables it."""
 
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
-    """Which hidden states the text model returns alongside logits."""
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the text model returns, one output each."""
 
     layer_types: list[str]
 
@@ -317,7 +321,7 @@ class Gemma4TextConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The checkpoint's ``max_position_embeddings``."""
@@ -329,7 +333,7 @@ class Gemma4TextConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -341,9 +345,12 @@ class Gemma4TextConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
         Gemma 4 HF text configs list attention type per layer and may use a
         wider full-attention head (``global_head_dim``,
-        ``num_global_key_value_heads``) than the sliding-window leaf.
+        ``num_global_key_value_heads``) than the sliding-window leaf. A
+        pipeline stage caches only its own layers.
         """
         layer_types = list(huggingface_config.layer_types)
+        layers = stage_layers(pipeline_config, len(layer_types))
+        layer_types = layer_types[layers.start : layers.stop]
         local_head_dim, full_head_dim = _resolve_head_dims(huggingface_config)
         return hybrid_swa_full_kv_params(
             layer_types=layer_types,
@@ -400,7 +407,7 @@ class Gemma4TextConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         max_seq_len: int,
         allow_kv_head_replication: bool = False,
@@ -516,9 +523,9 @@ class Gemma4TextConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
-        return_logits: ReturnLogits,
+        outputs: ModelOutputConfig,
         quant_config: QuantConfig | None = None,
     ) -> None:
         """Define parameters that can't be determined just from the pipeline config.
@@ -526,8 +533,7 @@ class Gemma4TextConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         Args:
             huggingface_config: The HuggingFace text model configuration.
             state_dict: The model's state dictionary containing weights.
-            return_logits: Whether to return the last token, all tokens or a
-                variable number of logits.
+            outputs: The outputs the pipeline requires.
             quant_config: Scaled quantization configuration (optional).
         """
         # When tie_word_embeddings=True, the embedding weights are shared with
@@ -539,7 +545,8 @@ class Gemma4TextConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
         self.tie_word_embeddings = tie_word_embeddings
         self.quant_config = quant_config
-        self.return_logits = return_logits
+        self.logit_row_kind = outputs.logit_row_kind
+        self.taps = outputs.taps
 
 
 @dataclass
@@ -592,7 +599,7 @@ class Gemma4VisionConfig:
 
     @classmethod
     def initialize_from_config(
-        cls, hf_vision_config: AutoConfig
+        cls, hf_vision_config: PreTrainedConfig
     ) -> Gemma4VisionConfig:
         """Initialize Gemma4VisionConfig from a HuggingFace vision config.
 
@@ -651,6 +658,7 @@ class Gemma4ForConditionalGenerationConfig(
         "float16",
         "float4_e2m1fnx2",
     }
+    tap_layers: ClassVar[TapLayers] = TapLayers.ANY
     ALLOW_KV_HEAD_REPLICATION: ClassVar[bool] = False
     """Whether the attention repeats each KV head on a group of devices when
     there are more devices than heads."""
@@ -681,6 +689,9 @@ class Gemma4ForConditionalGenerationConfig(
     """Whether to tie weight embeddings. When true, the output linear layer
     uses the same weight as the embedding layer."""
 
+    layer_ids: range
+    """The decoder layers this config builds, a pipeline stage's."""
+
     def get_kv_params(self) -> MultiKVCacheParams:
         """Returns the KV cache parameters."""
         return self.kv_params
@@ -690,9 +701,24 @@ class Gemma4ForConditionalGenerationConfig(
         return self.text_config.get_max_seq_len()
 
     @classmethod
+    def construct_partition_spec(
+        cls, huggingface_config: PreTrainedConfig
+    ) -> PartitionSpec:
+        """Returns where the decoder, nested under ``text_config``, may be cut.
+
+        Every stage holds sliding and full attention layers in the model's
+        proportion, which the split checks against ``layer_types``.
+        """
+        text_config = huggingface_config.text_config
+        return PartitionSpec(
+            num_layers=int(text_config.num_hidden_layers),
+            layer_kinds=tuple(getattr(text_config, "layer_types", None) or ()),
+        )
+
+    @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -722,7 +748,7 @@ class Gemma4ForConditionalGenerationConfig(
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """Calculates the maximum sequence length for the Gemma 4 model."""
@@ -766,7 +792,7 @@ class Gemma4ForConditionalGenerationConfig(
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         max_seq_len: int,
     ) -> Self:
@@ -844,13 +870,16 @@ class Gemma4ForConditionalGenerationConfig(
             vision_config=vision_config,
             text_config=text_config,
             image_token_index=huggingface_config.image_token_id,
+            layer_ids=stage_layers(
+                pipeline_config, int(hf_text_config.num_hidden_layers)
+            ),
         )
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: dict[str, WeightData],
-        return_logits: ReturnLogits,
+        outputs: ModelOutputConfig,
     ) -> None:
         """Finalize with state_dict-dependent fields.
 
@@ -860,7 +889,7 @@ class Gemma4ForConditionalGenerationConfig(
         Args:
             huggingface_config: HuggingFace model configuration.
             state_dict: Model weights dictionary.
-            return_logits: Return logits configuration.
+            outputs: The outputs the pipeline requires.
         """
         hf_text_config = getattr(huggingface_config, "text_config", None)
         if hf_text_config is None:
@@ -887,14 +916,14 @@ class Gemma4ForConditionalGenerationConfig(
         self.text_config.finalize(
             huggingface_config=hf_text_config,
             state_dict=state_dict,
-            return_logits=return_logits,
+            outputs=outputs,
             quant_config=quant_config,
         )
 
     @classmethod
     def estimate_vision_cache_entry_bytes(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
     ) -> int:
         """Estimates per-entry bytes for the Gemma4 vision encoder cache.
 
@@ -936,7 +965,7 @@ class Gemma4ForConditionalGenerationConfig(
     @classmethod
     def get_vision_cache_row_spec(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
     ) -> tuple[int, DType] | None:
         """One embedding row per merged vision token: text hidden, bfloat16.
 
@@ -953,6 +982,42 @@ class Gemma4ForConditionalGenerationConfig(
         return (text_config.hidden_size, DType.bfloat16)
 
 
+def check_moe_tensor_parallel_split(
+    text: Gemma4TextConfig, n_devices: int
+) -> None:
+    """Raises if the routed experts can't split evenly over ``n_devices``.
+
+    Each device takes a whole number of every expert's NVFP4 scale blocks.
+    BF16 experts run as ``moe.expert.ffn``, whose stock GPU kernel reads each
+    device's ``moe_dim`` in 8-element vectors.
+
+    Args:
+        text: The text model's configuration.
+        n_devices: The number of tensor-parallel devices.
+
+    Raises:
+        ValueError: If ``moe_intermediate_size`` doesn't split into whole
+            blocks per device.
+    """
+    if not text.enable_moe_block:
+        return
+    block = 1
+    quant_config = text.quant_config
+    if quant_config is None:
+        block = 8
+    elif quant_config.is_nvfp4:
+        block_size = quant_config.weight_scale.block_size
+        assert block_size is not None
+        block = block_size[1]
+    if text.moe_intermediate_size % (n_devices * block):
+        raise ValueError(
+            f"Gemma4 ModuleV3 tensor parallelism over {n_devices} devices"
+            f" requires moe_intermediate_size"
+            f" ({text.moe_intermediate_size}) to split into multiples of"
+            f" {block} per device"
+        )
+
+
 @dataclass(kw_only=True)
 class Gemma4Config(Gemma4ForConditionalGenerationConfig, DeploymentConfig):
     """Keeps raw keys for quantization, then assigns weights to their roles."""
@@ -967,22 +1032,15 @@ class Gemma4Config(Gemma4ForConditionalGenerationConfig, DeploymentConfig):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
-        return_logits: ReturnLogits | ModelOutputConfig,
+        outputs: ModelOutputConfig,
     ) -> None:
         """Preserves raw checkpoint names while parsing quantization."""
-        outputs = (
-            return_logits
-            if isinstance(return_logits, ModelOutputConfig)
-            else ModelOutputConfig(return_logits=return_logits)
-        )
         # Finalizes a copy so the planning config stays unchanged.
         self.text_config = copy.copy(self.text_config)
-        super().finalize(
-            huggingface_config, dict(state_dict), outputs.return_logits
-        )
-        self.text_config.return_hidden_states = outputs.return_hidden_states
+        super().finalize(huggingface_config, dict(state_dict), outputs)
+        self.text_config.taps = outputs.taps
         text = self.text_config
         n_devices = len(self.devices)
         if n_devices > 1 and any(
@@ -997,23 +1055,7 @@ class Gemma4Config(Gemma4ForConditionalGenerationConfig, DeploymentConfig):
                 "to divide, or be a multiple of, both local and global KV "
                 "head counts"
             )
-        if not text.enable_moe_block:
-            return
-        # Each device takes a whole number of every expert's NVFP4 scale
-        # blocks.
-        block = 1
-        quant_config = text.quant_config
-        if quant_config is not None and quant_config.is_nvfp4:
-            block_size = quant_config.weight_scale.block_size
-            assert block_size is not None
-            block = block_size[1]
-        if text.moe_intermediate_size % (n_devices * block):
-            raise ValueError(
-                f"Gemma4 ModuleV3 tensor parallelism over {n_devices} devices"
-                f" requires moe_intermediate_size"
-                f" ({text.moe_intermediate_size}) to split into multiples of"
-                f" {block} per device"
-            )
+        check_moe_tensor_parallel_split(text, n_devices)
 
     def apply_runtime(self, runtime: ModuleRuntime) -> Self:
         """Binds the deployment mesh used to construct the decoder."""

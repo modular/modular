@@ -108,8 +108,8 @@ PLAIN_RECORD_FIELDS = 9
 
 The engine's map pins the eight-slot MLA base
 (``InputSlotMap::MLA_KV_GROUP_WIDTH``), and this export declares the
-mixed-step split record last, which that map grows every group by
-(``with_kv_mixed_step_split``).
+mixed-step split record last (the decoder plan's
+``paged_kv.mixed_step_split``).
 """
 
 SPECULATIVE_RECORD_FIELDS = PLAIN_RECORD_FIELDS + 2

@@ -135,7 +135,7 @@
   "uri":"test:///union.mojo",
   "languageId":"mojo",
   "version":1,
-  "text":"__union Tok:\n    case eof()\n    case word(String)\n    case span(Int, Int)\n\ndef foo(t: Tok):\n    match t:\n    print(1)\n"
+  "text":"union Tok:\n    case eof()\n    case word(String)\n    case span(Int, Int)\n\ndef foo(t: Tok):\n    match t:\n    print(1)\n"
 }}}
 // -----
 {"jsonrpc":"2.0","id":4,"method":"textDocument/codeAction","params":{

@@ -66,16 +66,16 @@ def tma_swizzle_load_kernel[
     ]()
 
     if thread_idx.x == 0:
-        mbar[0].init()
-        mbar[0].expect_bytes(Int32(expected_bytes))
+        mbar[].init()
+        mbar[].expect_bytes(Int32(expected_bytes))
         tma_tile.async_copy(
             tile,
-            mbar[0],
+            mbar[],
             (block_idx.x * tileN, block_idx.y * tileM),
         )
     # Ensure all threads sees initialized mbarrier
     barrier()
-    mbar[0].wait()
+    mbar[].wait()
 
     var dst_tile = dst.tile[tileM, tileN](block_idx.y, block_idx.x)
 

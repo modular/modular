@@ -35,5 +35,5 @@ def modular_nanobind_library(
         deps = deps + [
             "@nanobind",
         ],
-        **kwargs
+        **kwargs,
     )

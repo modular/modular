@@ -1,7 +1,8 @@
-diff -ru a/utils/bazel/llvm-project-overlay/lldb/BUILD.bazel b/utils/bazel/llvm-project-overlay/lldb/BUILD.bazel
+diff --git a/utils/bazel/llvm-project-overlay/lldb/BUILD.bazel b/utils/bazel/llvm-project-overlay/lldb/BUILD.bazel
+index e97cdbf5c37b..7a042647e8b9 100644
 --- a/utils/bazel/llvm-project-overlay/lldb/BUILD.bazel
 +++ b/utils/bazel/llvm-project-overlay/lldb/BUILD.bazel
-@@ -30,7 +30,7 @@
+@@ -37,7 +37,7 @@ exports_files([
  
  bool_flag(
      name = "enable_curses",
@@ -10,7 +11,7 @@ diff -ru a/utils/bazel/llvm-project-overlay/lldb/BUILD.bazel b/utils/bazel/llvm-
  )
  
  config_setting(
-@@ -48,7 +48,7 @@
+@@ -55,7 +55,7 @@ selects.config_setting_group(
  
  bool_flag(
      name = "enable_libedit",
@@ -19,10 +20,20 @@ diff -ru a/utils/bazel/llvm-project-overlay/lldb/BUILD.bazel b/utils/bazel/llvm-
  )
  
  config_setting(
-diff -ru a/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel b/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel
+diff --git a/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel b/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel
+index fc04b5e812d5..fe4b2be03498 100644
 --- a/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel
 +++ b/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel
-@@ -4986,7 +4986,7 @@
+@@ -61,7 +61,7 @@ config_setting(
+ #   bazel build --@llvm-project//llvm:link_llvm_dylib=true @llvm-project//lld
+ bool_flag(
+     name = "link_llvm_dylib",
+-    build_setting_default = False,
++    build_setting_default = True,
+ )
+ 
+ config_setting(
+@@ -5646,7 +5646,7 @@ cc_library(
  # Flag documentation: https://bazel.build/extending/config
  string_flag(
      name = "pfm",
@@ -31,10 +42,11 @@ diff -ru a/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel b/utils/bazel/llvm-
      values = [
          "disable",  # Don't include pfm at all
          "external",  # Build pfm from source
-diff -ru a/utils/bazel/llvm-project-overlay/mlir/BUILD.bazel b/utils/bazel/llvm-project-overlay/mlir/BUILD.bazel
+diff --git a/utils/bazel/llvm-project-overlay/mlir/BUILD.bazel b/utils/bazel/llvm-project-overlay/mlir/BUILD.bazel
+index 6cab2ad69c2e..2ecae670c0b0 100644
 --- a/utils/bazel/llvm-project-overlay/mlir/BUILD.bazel
 +++ b/utils/bazel/llvm-project-overlay/mlir/BUILD.bazel
-@@ -43,7 +43,7 @@
+@@ -43,7 +43,7 @@ filegroup(
  
  bool_flag(
      name = "enable_cuda",

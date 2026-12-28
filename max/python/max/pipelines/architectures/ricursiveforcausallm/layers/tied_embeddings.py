@@ -15,7 +15,7 @@
 ``resolve_tie_word_embeddings`` returns True (compute logits as
 ``h @ embed_tokens.weight.T``) only when the HF config ties AND the
 adapter output carries no ``lm_head.weight``.
-``PretrainedConfig.tie_word_embeddings`` defaults to True, so a
+``PreTrainedConfig.tie_word_embeddings`` defaults to True, so a
 config.json without the key ties once loaded.
 
 Invariants:

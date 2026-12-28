@@ -280,19 +280,19 @@ def _write_int[
         #   `StaticString` for `digit_chars`.
         var zero_char = digit_chars_array.unsafe_ptr()[]
 
-        # Construct a null-terminated buffer of single-byte char.
-        var zero_buf: Array[UInt8, 2] = [zero_char, 0]
+        # FIXME: Restore the array literal once it preserves the zero digit on
+        # GPU with the consume_elements() initializer.
+        var zero_buf = Array[UInt8, 2](uninitialized=True)
+        var zero_ptr = zero_buf.unsafe_ptr()
+        zero_ptr.write(zero_char)
+        zero_ptr.unsafe_offset(1).write(0)
 
         # TODO(MSTDL-720):
         #   Support printing non-null-terminated strings on GPU and switch
         #   back to this code without a workaround.
         # ptr=digit_chars_array,
         writer.write(
-            StringSpan(
-                unsafe_from_utf8=Span(
-                    unsafe_ptr=zero_buf.unsafe_ptr(), length=1
-                )
-            )
+            StringSpan(unsafe_from_utf8=Span(unsafe_ptr=zero_ptr, length=1))
         )
 
         return

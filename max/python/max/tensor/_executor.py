@@ -260,6 +260,11 @@ class JitExecutor:
         if not future.done():
             try:
                 return self.interpreter.execute(graph, inputs)
+            except UnsupportedGraphError:
+                # A refusal is expected, such as a custom op that mutates its
+                # operand in place, so the call waits for its compile.
+                if not self.sync_on_interpreter_fallback:
+                    raise
             # TODO(MXF-595): narrow to a typed interpreter refusal.
             except Exception as e:
                 if not self.sync_on_interpreter_fallback:

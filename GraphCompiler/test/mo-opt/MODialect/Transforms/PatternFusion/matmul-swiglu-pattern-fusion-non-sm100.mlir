@@ -1,7 +1,7 @@
 // RUN: mo-opt %s --mo-pattern-fusion | FileCheck %s
 
-// The fused kernel is registered for sm_100a only, so no kernel is registered
-// for an older SM and the same gated-MLP chain stays as it is.
+// Here the stub registers the fused kernel for sm_100a only, so no kernel is
+// registered for an older SM and the same gated-MLP chain stays as it is.
 !pred = !kgen.generator<!lit.generator<<"label": string, "api": string, "arch": string, "model": string>scalar<bool>>>
 #kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
 module attributes {mo.device_info_mapping = {gpu = #M.device_info<"gpu", "cuda", "sm_90a", "">}} {

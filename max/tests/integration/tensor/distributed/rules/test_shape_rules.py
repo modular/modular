@@ -440,6 +440,13 @@ class TestReshape:
         assert out == (S(1),)
         assert _unwrap(target)[1:] == [4, 256]
 
+    def test_split_sharded_axis_of_one_static_row(self) -> None:
+        """The shard of a split on one static row lands on the 8, not the -1."""
+        layout = _layout(M(MESH_2, S(1)), (1, 2048))
+        target, out = _reshape(layout, (-1, 8, 256))
+        assert out == (S(1),)
+        assert _unwrap(target) == [1, 4, 256]
+
     def test_split_sharded_axis_mixed_split_with_dynamic(
         self,
     ) -> None:

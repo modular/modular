@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Verify FP8 E4M3 → FP16 casts emit paired cvt.rn.f16x2.e4m3x2 on SM100."""
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import B200
 from max.gpu.host.compile import _compile_code
 from std.testing import *
 
@@ -40,7 +40,7 @@ def test_fp8_e4m3_to_f16_paired_cvt() raises:
     instruction on SM100, which converts two packed E4M3 values to two
     FP16 values in one op and avoids per-element PRMT byte shuffles.
     """
-    comptime target = get_gpu_target["sm_100"]()
+    comptime target = B200
 
     var asm_2 = _compile_code[fp8_e4m3_to_f16_2, target=target]()
     assert_true(

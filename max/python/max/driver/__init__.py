@@ -18,7 +18,7 @@ queues.
 """
 
 import contextlib
-from collections.abc import Iterator
+from collections.abc import Generator
 
 from max._core import __version__
 from max._core.driver import (
@@ -85,7 +85,7 @@ The message carries the failed producer's rendered traceback.
 
 
 @contextlib.contextmanager
-def launch_trace() -> Iterator[list[LaunchTraceEntry]]:
+def launch_trace() -> Generator[list[LaunchTraceEntry]]:
     """Records the device operations enqueued within the ``with`` block.
 
     Wraps :func:`begin_launch_trace` and :func:`take_launch_trace` so the

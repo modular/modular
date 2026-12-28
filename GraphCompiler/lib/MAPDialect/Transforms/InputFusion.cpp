@@ -103,29 +103,39 @@ bool isCheapToDuplicate(IterElementwiseOp op) {
   return true;
 }
 
-static bool callsIndexReader(IterElementwiseOp op) {
-  return op.getBody()
-      .walk([](CallElementwiseOp call) {
-        return call.readsIndex() ? WalkResult::interrupt()
-                                 : WalkResult::advance();
-      })
-      .wasInterrupted();
+// Whether every load in `op` is at its own loop index or reads a one-element
+// tensor, so fusing `op` through a reshape stacks no view that depends on the
+// index on top of it.
+static bool loadsOnlyAtLoopIndexOrOneElement(IterElementwiseOp op) {
+  Value index = op.getIndexArg();
+  return !op.getBody()
+              .walk([&](LoadOp load) {
+                auto type =
+                    dyn_cast<MO::TensorType>(load.getTensor().getType());
+                bool oneElement = type && type.getNumElements() == 1;
+                return load.getIndex() == index || oneElement
+                           ? WalkResult::advance()
+                           : WalkResult::interrupt();
+              })
+              .wasInterrupted();
 }
 
 bool crossesFusionBarrier(IterElementwiseOp src, Value tensor) {
-  bool loadsThroughView = false;
+  bool unitDimReshapesFuse = loadsOnlyAtLoopIndexOrOneElement(src);
   for (Operation *user : tensor.getUsers()) {
     auto load = dyn_cast<LoadOp>(user);
     if (!load)
       continue;
     Operation *index = load.getIndex().getDefiningOp();
     if (dataflowGraphContains<WalkDirection::Producers>(
-            index, [](Operation *o) { return isa<ReshapeIndexOp>(o); }))
+            index, [&](Operation *o) {
+              auto reshape = dyn_cast<ReshapeIndexOp>(o);
+              return reshape && !(unitDimReshapesFuse &&
+                                  reshape.onlyAddsOrDropsUnitDims());
+            }))
       return true;
-    loadsThroughView |= isa_and_present<IndexTransformOpInterface>(index);
   }
-  // `callsIndexReader` looks up each callee, so it runs last.
-  return loadsThroughView && callsIndexReader(src);
+  return false;
 }
 
 namespace {

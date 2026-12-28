@@ -64,11 +64,11 @@ comptime DET_RUNS = 8
 
 
 def block_scaled_matmul_fp8_ref(
-    a_ptr: ImmPointer[UInt8, ImmUntrackedOrigin],
-    b_ptr: ImmPointer[UInt8, ImmUntrackedOrigin],
-    a_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmUntrackedOrigin],
-    b_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmUntrackedOrigin],
-    c_ptr: MutPointer[Float32, MutUntrackedOrigin],
+    a_ptr: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    b_ptr: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    a_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmUnsafeUntrackedOrigin],
+    b_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmUnsafeUntrackedOrigin],
+    c_ptr: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     M_arg: Int32,
     N_arg: Int32,
     K_arg: Int32,
@@ -96,19 +96,22 @@ def block_scaled_matmul_fp8_ref(
     var accum = Float32(0)
 
     for ko in range(k_groups):
-        var a_scale = am_scales_ptr[ko].cast[.float32]()
-        var b_scale = bn_scales_ptr[ko].cast[.float32]()
+        var a_scale = am_scales_ptr.unsafe_offset(ko)[].cast[.float32]()
+        var b_scale = bn_scales_ptr.unsafe_offset(ko)[].cast[.float32]()
 
         # E8M0 scales are exact powers of two, so hoisting them is bit-exact.
         var part = Float32(0)
         for ki in range(MXFP8_SF_VECTOR_SIZE):
-            part += am_ptr[ki].cast[.float32]() * bn_ptr[ki].cast[.float32]()
+            part += (
+                am_ptr.unsafe_offset(ki)[].cast[.float32]()
+                * bn_ptr.unsafe_offset(ki)[].cast[.float32]()
+            )
         accum += part * a_scale * b_scale
 
         am_ptr = am_ptr.unsafe_offset(MXFP8_SF_VECTOR_SIZE)
         bn_ptr = bn_ptr.unsafe_offset(MXFP8_SF_VECTOR_SIZE)
 
-    c_ptr[m * N + n] = accum
+    c_ptr.unsafe_offset(m * N + n)[] = accum
 
 
 # ===----------------------------------------------------------------------=== #
@@ -216,7 +219,7 @@ def _fnv1a64[dtype: DType](buf: HostBuffer[dtype], n: Int) -> UInt64:
     var ptr = buf.unsafe_ptr().unsafe_bitcast[UInt8]()
     var h = UInt64(0xCBF29CE484222325)
     for i in range(n * size_of[dtype]()):
-        h = (h ^ UInt64(Int(ptr[i]))) * UInt64(0x100000001B3)
+        h = (h ^ UInt64(Int(ptr.unsafe_offset(i)[]))) * UInt64(0x100000001B3)
     return h
 
 
@@ -851,7 +854,7 @@ def main() raises:
     seed(0)
     var ctx = DeviceContext()
     comptime assert (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
     ), "test_mxfp8_matmul_amd_preb requires MI355X"
 
     print(

@@ -25,6 +25,7 @@ runtime input rather than a constant baked into the body.
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import Mock
@@ -42,6 +43,7 @@ from max.graph import BufferType, DeviceRef, TensorType
 from max.nn._graph_ops import HiSparseParams
 from max.nn.legacy.graph_groups import BatchContext
 from max.nn.legacy.quant_config import QuantConfig
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures.glm5_1_modulev3.glm5_1 import Glm5_1Decoder
 from max.pipelines.architectures.glm5_1_modulev3.model_config import (
     Glm5_1Config,
@@ -216,17 +218,24 @@ def _config(
     return config
 
 
-def _stage(config: Glm5_1Config) -> tuple[Any, list[TensorType | BufferType]]:
+def _stage(
+    config: Glm5_1Config, data_parallel_degree: int = 1
+) -> tuple[Any, list[TensorType | BufferType]]:
     """Stages the registered decoder graph used by ModuleV3 exports."""
     decoder_inputs = decoder_input_types(
         config.kv_params,
         config.devices[0],
+        data_parallel_degree=data_parallel_degree,
         batch_context_lengths=BatchContext(
-            length=(TensorType(DType.int32, [1], device=DeviceRef.CPU()),)
+            length=tuple(
+                TensorType(DType.int32, [1], device=DeviceRef.CPU())
+                for _ in range(data_parallel_degree)
+            )
         ),
         hisparse=(
             config.hisparse_input_types() if config.hisparse is not None else ()
         ),
+        logit_rows=True,
     )
     inputs = tree.leaves(decoder_inputs)
     assert config.mesh is not None
@@ -279,10 +288,10 @@ def _subgraph_body(text: str, name: str) -> str:
 
 @pytest.fixture(autouse=True)
 def _virtual_gpu() -> None:
-    """One virtual B200, so the trace needs no GPU."""
+    """Two virtual B200s, so the trace needs no GPU."""
     set_virtual_device_api("cuda")
     set_virtual_device_target_arch("sm_100a")
-    set_virtual_device_count(1)
+    set_virtual_device_count(2)
 
 
 def test_hisparse_off_builds_today_graph() -> None:
@@ -380,6 +389,28 @@ def test_hisparse_on_appends_its_inputs_and_runs_its_ops() -> None:
     # The shared layer's body gathers nothing: its rows are the full layer's.
     shared_body = _subgraph_body(text, "moe_block_shared")
     assert "kv_cache.hisparse.gather" not in shared_body
+
+
+def test_dp2_decoder_stages_last_rows() -> None:
+    """A data-parallel decoder cuts each replica's frame from its row offsets.
+
+    Staging reaches the tail that reads the config's ``logit_row_kind``, so a
+    config that lacked the field fails here and not only on a deployment.
+    """
+    config = _config(hisparse=None, data_parallel_degree=2)
+    staged, inputs = _stage(config, data_parallel_degree=2)
+    # The replicas' signal buffers follow the declared inputs.
+    assert _input_types(staged)[: len(inputs)] == inputs
+
+
+def test_dp2_decoder_refuses_verify_rows() -> None:
+    """The replica frames are cut as last rows, so VERIFY rows are refused."""
+    config = replace(
+        _config(hisparse=None, data_parallel_degree=2),
+        logit_row_kind=LogitRows.VERIFY,
+    )
+    with pytest.raises(ValueError, match="serves no verify-row deployment"):
+        _stage(config, data_parallel_degree=2)
 
 
 def test_gather_group_counts_cover_each_layer_once() -> None:

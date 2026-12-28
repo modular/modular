@@ -865,7 +865,6 @@ def print_benchmark_summary(
                 ),
                 ("Steady-state detected:", diag.steady_state_detected),
                 ("Steady-state windows:", diag.steady_state_window_count),
-                ("Outliers rejected:", diag.num_outliers_rejected),
                 (
                     "Worst client loop lag (ms, incl. pauses):",
                     diag.client_loop_lag_max_ms,

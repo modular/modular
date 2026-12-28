@@ -23,7 +23,7 @@
 
 from std.compile import compile_info
 from std.sys.info import CompilationTarget
-from max.gpu.host.info import _a100_target
+from max.gpu.host.info import A100
 
 
 @extern("my_i32_inc")
@@ -60,8 +60,8 @@ def main():
     print(
         compile_info[
             test_inc,
-            emission_kind="llvm",
-            target=_a100_target,
+            emission_kind=.llvm,
+            target=A100,
         ]()
     )
 
@@ -70,8 +70,8 @@ def main():
     print(
         compile_info[
             test_dec,
-            emission_kind="llvm",
-            target=_a100_target,
+            emission_kind=.llvm,
+            target=A100,
         ]()
     )
 
@@ -80,7 +80,7 @@ def main():
     print(
         compile_info[
             test_no_extern_usage,
-            emission_kind="llvm",
-            target=_a100_target,
+            emission_kind=.llvm,
+            target=A100,
         ]()
     )

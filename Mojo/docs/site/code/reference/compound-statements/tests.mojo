@@ -14,6 +14,9 @@
 # Tests for compound-statements.mdx, in page order. Each `# --- X ---` banner
 # matches a page heading.
 #
+# Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
+# Last updated: 2026-12-15 (DOCS-3193: 1.3 accuracy pass)
+#
 # Page claims, and where each is verified:
 #  1. if/elif/else picks the first true branch -> test_if_elif_else_chain
 #  2. while repeats; break exits, continue skips -> test_while_*
@@ -34,7 +37,7 @@
 #  8b. Typed handlers: first accepting handler runs; a final untyped
 #      handler (`except as name:` or `except:`) catches the rest ->
 #      test_typed_handlers
-#  9. `if case` on a `__union` case binds its payload -> test_union_if_case
+#  9. `if case` on a `union` case binds its payload -> test_union_if_case
 #  9a. A match takes the true branch even when it binds nothing ->
 #      test_pattern_test_without_bindings
 # 10. Each pattern type in the table matches as described ->
@@ -72,7 +75,7 @@
 # - A list pattern on a non-`Sized` subject, and a `*name` pattern on a
 #   subject without slice subscripts, are errors.
 # - The coverage warnings: a missing case names it (`Bool`, `Optional`, a
-#   `__union`); an `Int` match with only case conditions asks for `case _`;
+#   `union`); an `Int` match with only case conditions asks for `case _`;
 #   repeated and post-catch-all cases are unreachable. `if case` and
 #   `guard case` produce no coverage warning.
 # - A `try` block with an error type no handler accepts is an error, and
@@ -124,8 +127,11 @@ def test_if_elif_else_chain() raises:
 def test_single_line_if() raises:
     var result = String("placeholder")
     var x = 5
-    if x > 0:
-        result = "positive"
+    # `mojo format` splits a one-line body, which would remove what this
+    # test checks.
+    # fmt: off
+    if x > 0: result = "positive"
+    # fmt: on
     assert_equal(result, "positive")
 
 
@@ -459,6 +465,20 @@ def _fetch_and_save(fail_fetch: Bool) -> String:
     return "saved"
 
 
+def _fetch_and_save_named(fail_fetch: Bool) -> String:
+    # `except name:` also works as the final untyped handler.
+    try:
+        var page = String("page")
+        if fail_fetch:
+            page = _fetch()
+        _save(page)
+    except NetworkError as error:
+        return String(t"network error {error.code}")
+    except error:
+        return String(t"other error: {error}")
+    return "saved"
+
+
 def _fetch_and_save_bare(fail_fetch: Bool) -> String:
     try:
         var page = String("page")
@@ -479,12 +499,14 @@ def test_typed_handlers() raises:
     assert_equal(_fetch_and_save(False), "other error: disk full")
     assert_equal(_fetch_and_save_bare(True), "network error 418")
     assert_equal(_fetch_and_save_bare(False), "other error")
+    assert_equal(_fetch_and_save_named(True), "network error 418")
+    assert_equal(_fetch_and_save_named(False), "other error: disk full")
 
 
 # --- Cases and pattern tests ---
 
 
-__union SampleUnion:
+union SampleUnion:
     case first()  # No data
     case second(String)  # One value
     case third(Int, String)  # Two values
@@ -620,6 +642,8 @@ def test_list_patterns() raises:
     assert_equal(_summarize([1, 2, 3, 4]), "1 2 4")
     # A length-1 list fails [first, *middle, last], so it falls through.
     assert_equal(_summarize([5]), "single")
+    # With *middle, two elements are enough; middle captures none.
+    assert_equal(_summarize([7, 9]), "7 0 9")
 
 
 # --- Bindings ---
@@ -990,7 +1014,9 @@ def test_comptime_if() raises:
         label = "64-bit"
     else:
         label = "Probably 32-bit"
-    assert_true(label == "64-bit" or label == "Probably 32-bit")
+    # The branch that ran must match the target's Int width.
+    comptime expected = "64-bit" if size_of[Int]() == 8 else "Probably 32-bit"
+    assert_equal(label, expected)
 
 
 # --- comptime for ---

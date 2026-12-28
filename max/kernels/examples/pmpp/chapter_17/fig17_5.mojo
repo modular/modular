@@ -26,17 +26,17 @@ from std.math import ceildiv
 
 def spmv_coo_kernel(
     cooMatrix: DeviceCOOMatrix,
-    x: ImmPointer[Float32, ImmUntrackedOrigin],
-    y: MutPointer[Float32, MutUntrackedOrigin],
+    x: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    y: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     var i = block_idx.x * block_dim.x + thread_idx.x
     if i < Int(cooMatrix.numNonzeros):
-        var row = Int(cooMatrix.rowIdx[i])
-        var col = Int(cooMatrix.colIdx[i])
-        var val = cooMatrix.value[i]
+        var row = Int(cooMatrix.rowIdx.unsafe_offset(i)[])
+        var col = Int(cooMatrix.colIdx.unsafe_offset(i)[])
+        var val = cooMatrix.value.unsafe_offset(i)[]
 
         # Atomic add to y[row]
-        _ = Atomic.fetch_add(y.unsafe_offset(row), x[col] * val)
+        _ = Atomic.fetch_add(y.unsafe_offset(row), x.unsafe_offset(col)[] * val)
 
 
 def main() raises:

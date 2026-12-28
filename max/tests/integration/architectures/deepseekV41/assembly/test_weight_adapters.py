@@ -52,7 +52,7 @@ from max.pipelines.architectures.deepseekV41.weight_adapters import (
     stack_projections,
 )
 from max.pipelines.lib.weight_transform import WeightTransform
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 def _wd(array: np.ndarray, name: str, dtype: DType) -> WeightData:
@@ -201,7 +201,7 @@ def _weight_source(name: str) -> Mock:
 
 
 def _deployment(
-    hf: PretrainedConfig,
+    hf: PreTrainedConfig,
     *,
     speculative: object = None,
     overrides: dict[str, object] | None = None,
@@ -243,9 +243,9 @@ def test_pipeline_adapter_filters_vision_before_materialization(
     ``gate.bias_vl`` of a checkpoint with a tower: the leaf contract follows
     the checkpoint.
     """
-    hf = PretrainedConfig(
-        text_config=PretrainedConfig(num_hidden_layers=1, engram_layer_ids=[]),
-        vision_config=None if vision is None else PretrainedConfig(**vision),
+    hf = PreTrainedConfig(
+        text_config=PreTrainedConfig(num_hidden_layers=1, engram_layer_ids=[]),
+        vision_config=None if vision is None else PreTrainedConfig(**vision),
     )
     keep = {
         name: _weight_source(name)
@@ -280,11 +280,11 @@ def test_pipeline_adapter_passes_the_vision_encoder_weights_through(
     The routers keep their vision bias, and the drafter stays unread. The
     DSpark pairing builds the encoder too, so it reads the same tensors.
     """
-    hf = PretrainedConfig(
-        text_config=PretrainedConfig(
+    hf = PreTrainedConfig(
+        text_config=PreTrainedConfig(
             num_hidden_layers=1, engram_layer_ids=[], hidden_size=8
         ),
-        vision_config=PretrainedConfig(
+        vision_config=PreTrainedConfig(
             num_hidden_layers=1,
             hidden_size=64,
             num_attention_heads=1,
@@ -483,14 +483,14 @@ def _pipeline_config(dp: int, ep_size: int, n_devices: int) -> Mock:
     return config
 
 
-_HF = PretrainedConfig(
-    text_config=PretrainedConfig(num_hidden_layers=1, engram_layer_ids=[]),
+_HF = PreTrainedConfig(
+    text_config=PreTrainedConfig(num_hidden_layers=1, engram_layer_ids=[]),
 )
 
 # The minimal ModelOpt config an NVFP4 expert fragment resolves against:
 # one trunk layer whose routed experts the map declares.
-_NVFP4_HF = PretrainedConfig(
-    text_config=PretrainedConfig(num_hidden_layers=1, engram_layer_ids=[]),
+_NVFP4_HF = PreTrainedConfig(
+    text_config=PreTrainedConfig(num_hidden_layers=1, engram_layer_ids=[]),
     quantization_config={
         "quant_method": "modelopt",
         "quant_algo": "MIXED_PRECISION",
@@ -879,7 +879,7 @@ def test_raw_target_rules_preserve_checkpoint_storage(
         name,
         stored_dtype,
     )
-    transform = WeightTransform(deepseek_v41_weight_rules(PretrainedConfig()))
+    transform = WeightTransform(deepseek_v41_weight_rules(PreTrainedConfig()))
     result = transform.apply_data({name: weight})
     assert set(result) == {expected_name}
     adapted = result[expected_name]
@@ -899,7 +899,7 @@ def test_raw_target_rules_preserve_checkpoint_storage(
 
 def test_raw_target_rules_ignore_draft_without_reading() -> None:
     draft = Mock(spec=Weights)
-    transform = WeightTransform(deepseek_v41_weight_rules(PretrainedConfig()))
+    transform = WeightTransform(deepseek_v41_weight_rules(PreTrainedConfig()))
     assert transform({"mtp.0.attn.wq_a.weight": draft}) == {}
     draft.data.assert_not_called()
 
@@ -908,7 +908,7 @@ def test_raw_target_rules_ignore_draft_without_reading() -> None:
 def test_raw_dspark_rules_name_stages_and_hoisted_weights(
     stage_count: int,
 ) -> None:
-    config = PretrainedConfig(n_mtp_layers=stage_count)
+    config = PreTrainedConfig(n_mtp_layers=stage_count)
     last = stage_count - 1
     names = {
         "mtp.0.main_proj.scale": (

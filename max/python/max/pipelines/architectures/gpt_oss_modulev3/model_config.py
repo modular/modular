@@ -22,22 +22,22 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParamInterface, MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
 from max.nn.rope_scaling import YarnScalingParams
-from max.pipelines.architectures.gpt_oss.hybrid_kv_params_util import (
-    hybrid_swa_full_kv_params,
-)
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import (
     _interleaved_rope_weights,
     _select_quantization_encoding,
 )
+from max.pipelines.lib.hybrid_kv_params_util import (
+    hybrid_swa_full_kv_params,
+)
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithPermissiveMaxSeqLen,
     ArchConfigWithStoredKVParams,
     ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.lib.registration_runtime import (
@@ -48,8 +48,18 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
+
+_FP16_RESIDUAL_SCALE = 2.0**-3
+"""Residual stream scale in float16.
+
+The largest residual value seen in gpt-oss-20b is about 7.3e4, above the
+float16 maximum of 65504. This scale brings it to about 9.1e3, a margin of
+7x. A smaller scale moves more small values into the subnormal range. The
+scale is a power of two, so the multiply is exact for every result above
+that range.
+"""
 
 
 @dataclass(kw_only=True)
@@ -65,6 +75,7 @@ class GptOssConfig(
     extracted from a HuggingFace configuration object's text config.
     """
 
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {
         "bfloat16",
@@ -164,25 +175,34 @@ class GptOssConfig(
     """Whether to tie weight embeddings. When true, the output linear layer
     uses the same weight as the embedding layer."""
 
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    """Whether to return the last token, all logits, or a variable number of logits."""
-
     quantization_encoding: SupportedEncoding | None = None
 
     runtime: ModuleRuntime | None = None
     """The deployment the decoder is constructed for, set by
     :meth:`apply_runtime`."""
 
+    @property
+    def residual_scale(self) -> float:
+        """The factor the residual stream carries on its true value.
+
+        GPT-OSS was trained in bfloat16 and has no post-norms, so a few
+        residual channels in deep layers exceed the float16 maximum. The
+        stream is scaled down in float16 to keep them finite. Every reader of
+        the stream is an RMSNorm whose epsilon is multiplied by the square of
+        this factor, which cancels the scale exactly.
+        """
+        return _FP16_RESIDUAL_SCALE if self.dtype == DType.float16 else 1.0
+
     def apply_runtime(self, runtime: ModuleRuntime) -> Self:
         """Binds the deployment mesh used to construct the decoder."""
         return replace(self, runtime=runtime)
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """Retrieves the number of hidden layers from the HuggingFace configuration.
 
         Args:
-            huggingface_config: The HuggingFace model configuration object (:obj:`transformers.AutoConfig`).
+            huggingface_config: The HuggingFace model configuration object (:obj:`transformers.PreTrainedConfig`).
 
         Returns:
             The number of hidden layers specified in the configuration.
@@ -192,7 +212,7 @@ class GptOssConfig(
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -380,16 +400,17 @@ class GptOssConfig(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
         outputs: ModelOutputConfig,
     ) -> Self:
-        """Returns the config completed with checkpoint and output requirements.
+        """Returns the config completed with the checkpoint's requirements.
 
         Args:
             huggingface_config: The checkpoint's model configuration.
             state_dict: The adapted checkpoint weights.
-            outputs: The outputs the pipeline requires.
+            outputs: The outputs the pipeline requires; the decoder
+                projects the rows the host builds, so none is read.
 
         Returns:
             A copy of this config with the checkpoint-dependent fields set.
@@ -426,7 +447,6 @@ class GptOssConfig(
         return replace(
             self,
             tie_word_embeddings=tie_word_embeddings,
-            return_logits=outputs.return_logits,
         )
 
 

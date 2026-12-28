@@ -63,7 +63,6 @@ def broadcast_subgroup_test[
     comptime OutputTileType = TileTensor[
         dtype, type_of(row_major(length)), MutAnyOrigin
     ]
-    var out_tiles = Array[OutputTileType, ngpus](uninitialized=True)
 
     var in_tile = TileTensor(input_dev, row_major(length)).as_imm()
 
@@ -72,9 +71,13 @@ def broadcast_subgroup_test[
         var ctx = list_of_ctxs[i]
         var out_ptr = ctx.enqueue_create_buffer[dtype](length)
         out_dev_list.append(out_ptr)
-        out_tiles[i] = OutputTileType(
-            out_ptr.unsafe_ptr().as_unsafe_any_origin(), row_major(length)
+
+    var out_tiles = Array[OutputTileType, ngpus](
+        fill_with=lambda i {ref out_dev_list, imm}: OutputTileType(
+            out_dev_list[i].unsafe_ptr().as_unsafe_any_origin(),
+            row_major(length),
         )
+    )
 
     var num_bytes = length * size_of[dtype]()
     var signal_buf_size = size_of[Signal]() + ceildiv(num_bytes, ngpus)

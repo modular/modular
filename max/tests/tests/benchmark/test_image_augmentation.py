@@ -15,10 +15,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import random
 
 import pytest
+from max.benchmark.benchmark_shared.config import SamplingConfig
 from max.benchmark.benchmark_shared.datasets.chat_judge import (
     ChatJudgeChatSamples,
 )
@@ -41,8 +43,17 @@ from max.benchmark.benchmark_shared.datasets.types import (
     SessionMessage,
     TurnSelector,
 )
+from max.benchmark.benchmark_shared.request import (
+    BaseRequestFuncInput,
+    RequestFuncOutput,
+)
 from max.benchmark.benchmark_shared.seeds import Seeds
-from tests.benchmark.benchmark_fakes import make_sampled_request, make_session
+from max.benchmark.benchmark_shared.single_turn import prime_image_pool
+from tests.benchmark.benchmark_fakes import (
+    CapturingDriver,
+    make_sampled_request,
+    make_session,
+)
 
 
 def _dist(param: str | float) -> BaseDistribution:
@@ -637,7 +648,7 @@ def test_logs_the_sampled_per_request_shares(
 ) -> None:
     """The log must report the quantities a workload is calibrated against.
 
-    With `every` and one image per turn, newly-encoded images per request and
+    With `every` and one image per turn, images per request and
     the share of turns carrying one both equal the session fraction over the
     sampled population -- the identity a multi-modal workload is built on, so
     a run states it rather than leaving it to be re-derived by hand.
@@ -686,3 +697,272 @@ def test_a_session_keeps_its_images_whatever_the_sample_size() -> None:
 
     assert augmented(12)[:4] == augmented(4)
     assert any(augmented(4))
+
+
+def _image_urls(samples: ChatSamples) -> list[list[str]]:
+    return [
+        [image["image_url"]["url"] for m in s.messages for image in m.images]
+        for s in samples.chat_sessions
+    ]
+
+
+def _augment_with_reuse(
+    seed: int,
+    reuse_fraction: float,
+    reuse_pool_size: int = 1,
+    num_sessions: int = 20,
+) -> ChatSamples:
+    """Gives every session one image on its first turn."""
+    samples = ChatSamples(
+        chat_sessions=[make_session(i) for i in range(num_sessions)]
+    )
+    augment_samples_with_images(
+        samples,
+        fraction=1.0,
+        image_count=1,
+        image_long_side="DU(32,64)",
+        image_aspect_ratio=1.0,
+        seeds=Seeds(seed),
+        reuse_fraction=reuse_fraction,
+        reuse_pool_size=reuse_pool_size,
+    )
+    return samples
+
+
+def test_zero_reuse_draws_every_image_fresh() -> None:
+    """Reuse is off by default, and off leaves every image as it was."""
+    samples = ChatSamples(chat_sessions=[make_session(i) for i in range(20)])
+    augment_samples_with_images(
+        samples,
+        fraction=1.0,
+        image_count=1,
+        image_long_side="DU(32,64)",
+        image_aspect_ratio=1.0,
+        seeds=Seeds(5),
+    )
+    fresh = _image_urls(samples)
+    assert _image_urls(_augment_with_reuse(5, reuse_fraction=0.0)) == fresh
+    assert len({url for urls in fresh for url in urls}) == 20
+
+
+def test_full_reuse_sends_the_same_bytes_across_sessions() -> None:
+    samples = _augment_with_reuse(5, reuse_fraction=1.0, reuse_pool_size=3)
+    urls = [url for urls in _image_urls(samples) for url in urls]
+    assert len(urls) == 20
+    assert len(set(urls)) <= 3
+    # Token counts follow the pooled image, not the fresh draw it replaced.
+    by_url: dict[str, int] = {}
+    for session in samples.chat_sessions:
+        first = session.messages[0]
+        url = first.images[0]["image_url"]["url"]
+        assert by_url.setdefault(url, first.num_tokens) == first.num_tokens
+
+
+def test_reuse_holds_its_share_in_every_block() -> None:
+    """At 0.5 every pair of image sessions holds exactly one pooled one."""
+    for seed in range(10):
+        fresh = _image_urls(_augment_with_reuse(seed, reuse_fraction=0.0))
+        mixed = _image_urls(_augment_with_reuse(seed, reuse_fraction=0.5))
+        pooled = [a != b for a, b in zip(fresh, mixed, strict=True)]
+        assert all(sum(pooled[i : i + 2]) == 1 for i in range(0, 20, 2))
+        # A pool of one sends every pooled session the same image, and a
+        # session left fresh keeps its own.
+        assert (
+            len({urls[0] for urls, p in zip(mixed, pooled, strict=True) if p})
+            == 1
+        )
+
+
+@pytest.mark.parametrize("turn", ["first", "every"])
+def test_a_session_pooled_images_overflow_keeps_fresh_ones(
+    turn: TurnSelector,
+) -> None:
+    """A session that pooled images would push past max_chat_len keeps its
+    fresh images and passes its pooled place to the next image session."""
+    # One turn costs 15 text tokens; images run from 1 to 256 tokens.
+    max_chat_len = 115
+
+    def augment(reuse_fraction: float) -> ChatSamples:
+        samples = ChatSamples(
+            chat_sessions=[make_session(i) for i in range(20)]
+        )
+        augment_samples_with_images(
+            samples,
+            fraction=1.0,
+            image_count=1,
+            image_long_side="DU(32,512)",
+            image_aspect_ratio=1.0,
+            turn=turn,
+            max_chat_len=max_chat_len,
+            seeds=Seeds(0),
+            reuse_fraction=reuse_fraction,
+            reuse_pool_size=4,
+        )
+        return samples
+
+    fresh = _image_urls(augment(0.0))
+    mixed_samples = augment(0.5)
+    mixed = _image_urls(mixed_samples)
+    # At full reuse every image session is offered the pool, so one that
+    # still has its fresh images refused it.
+    full = _image_urls(augment(1.0))
+    image_sessions = [i for i, urls in enumerate(fresh) if urls]
+    refused = [i for i in image_sessions if full[i] == fresh[i]]
+    assert refused
+    assert all(mixed[i] == fresh[i] for i in refused)
+    # Refusals pass their places on, so the total holds while enough
+    # sessions accept; which pairs hold a pooled session depends on the seed.
+    pooled = sum(mixed[i] != fresh[i] for i in image_sessions)
+    n, accepting = len(image_sessions), len(image_sessions) - len(refused)
+    assert min(n // 2, accepting) <= pooled <= min(-(-n // 2), accepting)
+    for session in mixed_samples.chat_sessions:
+        first_turn = session.messages[0].num_tokens
+        assert first_turn + session.messages[1].num_tokens <= max_chat_len
+
+
+def test_reuse_pools_single_turn_requests() -> None:
+    samples = RequestSamples(requests=[_make_request() for _ in range(8)])
+    augment_samples_with_images(
+        samples,
+        fraction=1.0,
+        image_count=2,
+        image_long_side=32,
+        image_aspect_ratio=1.0,
+        seeds=Seeds(0),
+        reuse_fraction=1.0,
+        reuse_pool_size=2,
+    )
+    images = [
+        sorted(image["image_url"]["url"] for image in r.encoded_images)
+        for r in samples.requests
+    ]
+    # Two distinct entries per request, drawn from a pool of two.
+    assert all(len(set(urls)) == 2 for urls in images)
+    assert all(urls == images[0] for urls in images)
+
+
+@pytest.mark.parametrize(
+    ("fraction", "reuse_fraction", "reuse_pool_size", "match"),
+    [
+        (0.5, 1.5, 1, "image_reuse_fraction"),
+        (0.5, 0.5, 0, "image_reuse_pool_size"),
+        (0.0, 0.5, 1, "set --image-fraction too"),
+    ],
+)
+def test_augment_rejects_bad_reuse_settings(
+    fraction: float, reuse_fraction: float, reuse_pool_size: int, match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        augment_samples_with_images(
+            RequestSamples(requests=[_make_request()]),
+            fraction=fraction,
+            image_count=1,
+            image_long_side=32,
+            image_aspect_ratio=1.0,
+            seeds=Seeds(0),
+            reuse_fraction=reuse_fraction,
+            reuse_pool_size=reuse_pool_size,
+        )
+
+
+def _prime(
+    samples: RequestSamples | ChatSamples,
+    driver: CapturingDriver | None = None,
+) -> CapturingDriver:
+    driver = driver or CapturingDriver()
+    asyncio.run(
+        prime_image_pool(
+            model_id="test",
+            api_url="http://localhost:8000/v1/chat/completions",
+            samples=samples,
+            request_driver=driver,
+            sampling=SamplingConfig(),
+            max_concurrency=4,
+            disable_tqdm=True,
+        )
+    )
+    return driver
+
+
+def _primed_urls(driver: CapturingDriver) -> list[str]:
+    assert all(len(call.images) == 1 for call in driver.calls)
+    assert all(call.max_tokens == 1 for call in driver.calls)
+    assert all(call.is_cache_warmup for call in driver.calls)
+    return [call.images[0]["image_url"]["url"] for call in driver.calls]
+
+
+@pytest.mark.parametrize("reuse_fraction", [0.5, 1.0])
+def test_priming_sends_each_pooled_image_once(reuse_fraction: float) -> None:
+    """Priming sends every pool entry the sessions use, once, with the bytes
+    the sessions send, and none of the fresh images."""
+    fresh = _image_urls(_augment_with_reuse(5, reuse_fraction=0.0))
+    samples = _augment_with_reuse(
+        5, reuse_fraction=reuse_fraction, reuse_pool_size=4
+    )
+    sent = {url for urls in _image_urls(samples) for url in urls}
+    pooled = sent - {url for urls in fresh for url in urls}
+    assert pooled
+
+    primed = _primed_urls(_prime(samples))
+
+    assert len(primed) == len(set(primed))
+    assert set(primed) == pooled
+
+
+def test_priming_covers_pooled_single_turn_requests() -> None:
+    samples = RequestSamples(requests=[_make_request() for _ in range(8)])
+    augment_samples_with_images(
+        samples,
+        fraction=1.0,
+        image_count=2,
+        image_long_side=32,
+        image_aspect_ratio=1.0,
+        seeds=Seeds(0),
+        reuse_fraction=1.0,
+        reuse_pool_size=3,
+    )
+    sent = {
+        image["image_url"]["url"]
+        for request in samples.requests
+        for image in request.encoded_images
+    }
+
+    primed = _primed_urls(_prime(samples))
+
+    assert sorted(primed) == sorted(sent)
+
+
+class _FailingDriver(CapturingDriver):
+    async def request(
+        self, request_func_input: BaseRequestFuncInput
+    ) -> RequestFuncOutput:
+        output = await super().request(request_func_input)
+        output.success = False
+        output.error = "boom"
+        return output
+
+
+def test_a_failed_priming_request_aborts_the_run() -> None:
+    samples = _augment_with_reuse(5, reuse_fraction=1.0, reuse_pool_size=4)
+
+    with pytest.raises(
+        ValueError, match=r"Image-pool warmup request \d+ failed: boom"
+    ):
+        _prime(samples, _FailingDriver())
+
+
+def test_priming_without_pooled_images_warns_and_sends_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        driver = _prime(RequestSamples(requests=[_make_request()]))
+
+    assert driver.calls == []
+    assert "image pool was not primed" in caplog.text
+
+
+def test_nothing_is_primed_without_reuse() -> None:
+    samples = _augment_with_reuse(5, reuse_fraction=0.0)
+
+    assert samples.shared_images == []
+    assert _prime(samples).calls == []

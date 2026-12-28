@@ -13,14 +13,14 @@
 // CHECK-NEXT:  outputs (%[[OUT:.*]]: !mo.tensor<[8, 128], f32>)
 // CHECK-NEXT:  row     (%[[ROW:.*]]: !map.index<2>) -> !mo.tensor<[8, 128], f32> {
 // CHECK-NEXT:    %[[ACC:.*]] = map.iter.reduce @builtin_kernels.monoids.ReduceSum
-// CHECK:         %[[MS:.*]] = map.call.elementwise @builtin_kernels.elementwise.Div(%[[ROW]], %[[ACC]], %{{.*}})
-// CHECK-NEXT:    %[[INV:.*]] = map.call.elementwise @builtin_kernels.elementwise.Rsqrt(%[[ROW]], %[[MS]])
+// CHECK:         %[[MS:.*]] = map.call.elementwise @builtin_kernels.elementwise.Div(%[[ACC]], %{{.*}})
+// CHECK-NEXT:    %[[INV:.*]] = map.call.elementwise @builtin_kernels.elementwise.Rsqrt(%[[MS]])
 // CHECK-NEXT:    map.iter.map index (%[[I:.*]]: !map.index<2>) {
 // CHECK-NEXT:      %[[XV:.*]] = map.load %[[X]][%[[I]]] : !mo.tensor<[8, 128], f32>
-// CHECK-NEXT:      %[[NX:.*]] = map.call.elementwise @builtin_kernels.elementwise.Mul(%[[I]], %[[XV]], %[[INV]])
+// CHECK-NEXT:      %[[NX:.*]] = map.call.elementwise @builtin_kernels.elementwise.Mul(%[[XV]], %[[INV]])
 // CHECK-NEXT:      %[[GI:.*]] = map.index.broadcast<#map.index.broadcast.spec<[128] -> [8, 128]>> (%[[I]])
 // CHECK-NEXT:      %[[GV:.*]] = map.load %[[G]][%[[GI]]] : !mo.tensor<[128], f32>
-// CHECK-NEXT:      %[[Y:.*]] = map.call.elementwise @builtin_kernels.elementwise.Mul(%[[I]], %[[NX]], %[[GV]])
+// CHECK-NEXT:      %[[Y:.*]] = map.call.elementwise @builtin_kernels.elementwise.Mul(%[[NX]], %[[GV]])
 // CHECK-NEXT:      map.store %[[OUT]][%[[I]]] = %[[Y]] : !mo.tensor<[8, 128], f32>
 // CHECK-NEXT:    }
 // CHECK-NEXT:  }
@@ -47,7 +47,7 @@ mo.graph @rmsNorm(%x: !mo.tensor<[8, 128], f32>, %g: !mo.tensor<[128], f32>) -> 
 // CHECK:         %[[ACC2:.*]] = map.iter.reduce
 // CHECK:         map.iter.map index (%[[I2:.*]]: !map.index<2>) {
 // CHECK-NEXT:      %[[XV2:.*]] = map.load %{{.*}}[%[[I2]]]
-// CHECK-NEXT:      %[[Y2:.*]] = map.call.elementwise @builtin_kernels.elementwise.Div(%[[I2]], %[[XV2]], %[[ACC2]])
+// CHECK-NEXT:      %[[Y2:.*]] = map.call.elementwise @builtin_kernels.elementwise.Div(%[[XV2]], %[[ACC2]])
 // CHECK-NEXT:      map.store %{{.*}}[%[[I2]]] = %[[Y2]]
 // CHECK-NOT:   map.iter.elementwise
 mo.graph @squeezedOuter(%x: !mo.tensor<[128, 8], f32>) -> !mo.tensor<[128, 8], f32> {
@@ -63,7 +63,7 @@ mo.graph @squeezedOuter(%x: !mo.tensor<[128, 8], f32>) -> !mo.tensor<[128, 8], f
 // CHECK:       map.iter.rowwise<[M, N], axis = 0>
 // CHECK:         %[[ACC3:.*]] = map.iter.reduce
 // CHECK:         map.iter.map index
-// CHECK:           map.call.elementwise @builtin_kernels.elementwise.Div({{.*}}, %[[ACC3]])
+// CHECK:           map.call.elementwise @builtin_kernels.elementwise.Div(%{{[[:alnum:]_]+}}, %[[ACC3]])
 // CHECK-NOT:   map.iter.elementwise
 mo.graph @outerAxis<M, N>(%x: !mo.tensor<[M, N], f32>) -> !mo.tensor<[M, N], f32> {
   %s = mo.reduce.add(%x) : (!mo.tensor<[M, N], f32>) -> !mo.tensor<[1, N], f32>
@@ -79,7 +79,7 @@ mo.graph @outerAxis<M, N>(%x: !mo.tensor<[M, N], f32>) -> !mo.tensor<[M, N], f32
 // CHECK:       outputs (%[[OUT4:.*]]: !mo.tensor<[8, 128], f32>)
 // CHECK:         map.iter.map index (%[[I4:.*]]: !map.index<2>) {
 // CHECK:           %[[D4:.*]] = map.call.elementwise @builtin_kernels.elementwise.Div
-// CHECK-NEXT:      %[[E4:.*]] = map.call.elementwise @builtin_kernels.elementwise.Exp(%[[I4]], %[[D4]])
+// CHECK-NEXT:      %[[E4:.*]] = map.call.elementwise @builtin_kernels.elementwise.Exp(%[[D4]])
 // CHECK-NEXT:      map.store %[[OUT4]][%[[I4]]] = %[[E4]]
 // CHECK-NEXT:    }
 // CHECK-NOT:   map.iter.elementwise
@@ -149,7 +149,7 @@ mo.graph @otherRow(%x: !mo.tensor<[8, 8], f32>) -> !mo.tensor<[8, 8], f32> {
 // CHECK:         map.iter.map index (%[[I6:.*]]: !map.index<2>) {
 // CHECK:           %[[D6:.*]] = map.call.elementwise @builtin_kernels.elementwise.Div
 // CHECK-NEXT:      map.store %[[OD]][%[[I6]]] = %[[D6]]
-// CHECK-NEXT:      %[[E6:.*]] = map.call.elementwise @builtin_kernels.elementwise.Exp(%[[I6]], %[[D6]])
+// CHECK-NEXT:      %[[E6:.*]] = map.call.elementwise @builtin_kernels.elementwise.Exp(%[[D6]])
 // CHECK-NEXT:      map.store %[[OE]][%[[I6]]] = %[[E6]]
 // CHECK-NOT:   map.iter.elementwise
 mo.graph @epilogueSideOutput(%x: !mo.tensor<[8, 128], f32>) -> (!mo.tensor<[8, 128], f32>, !mo.tensor<[8, 128], f32>) {

@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 import pytest
 from max.dtype import DType
-from max.graph import DeviceRef, Graph, StaticDim, TensorValue, ops
+from max.graph import DeviceRef, Graph, TensorValue, ops
 from max.nn._graph_ops.sampling import AcceptanceSampler
 from max.pipelines.speculative.driver import SequentialDriver
 
@@ -43,17 +43,13 @@ def _verdict() -> tuple[TensorValue, TensorValue, TensorValue]:
     )
 
 
-def test_the_verdict_picks_each_rows_next_token() -> None:
+def test_greedy_acceptance_takes_the_verdict_unchanged() -> None:
     driver = _driver(AcceptanceSampler(num_draft_steps=STEPS))
     with Graph("verdict", input_types=[]):
-        num_accepted, recovered, bonus, next_tokens = (
-            driver._take_target_verdict(_verdict(), constrained=False)
+        verdict = _verdict()
+        assert (
+            driver._take_target_verdict(verdict, constrained=False) is verdict
         )
-        assert [int(d) for d in recovered.shape] == [ROWS, STEPS]
-        assert [int(d) for d in bonus.shape] == [ROWS, 1]
-        assert next_tokens.dtype == DType.int64
-        assert next_tokens.shape[0] == StaticDim(ROWS)
-        assert num_accepted.device == DeviceRef.CPU()
 
 
 @pytest.mark.parametrize(

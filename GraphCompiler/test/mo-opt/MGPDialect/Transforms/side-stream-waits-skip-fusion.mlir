@@ -7,12 +7,12 @@
 
 module {
   // CHECK-LABEL: mgp.model @waits
-  mgp.model @waits devices [#M.device_ref<"gpu", 0>] init (%wr: !mgp.opaque<"weights_registry">, %dc: !mgp.device_context<<"gpu", 0>>) {
+  mgp.model @waits devices [#M.device_ref<"gpu", 0>] init (%wr: !mgp.weights_registry, %dc: !mgp.device_context<<"gpu", 0>>) {
     %0 = grt.chain.create ()
     %1 = mgp.context.create 2
     %2 = mgp.runtime.create %0, %1[1]
-    mef.output %2, %1, %wr, %dc : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-  } execute (%ch: !mef.chain, %ctx: !mgp.context, %wr: !mgp.opaque<"weights_registry">, %dc: !mgp.device_context<<"gpu", 0>>) -> (!mef.chain) {
+    mef.output %2, %1, %wr, %dc : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+  } execute (%ch: !mef.chain, %ctx: !mgp.context, %wr: !mgp.weights_registry, %dc: !mgp.device_context<<"gpu", 0>>) -> (!mef.chain) {
     %view = mgp.device_context.select_stream[1] %dc : !mgp.device_context<<"gpu", 0>>
     // CHECK: mgp.device_wait({{.*}}) device <"gpu", 0> isSideStreamFork
     // CHECK: fusionInfo = #device_wait{{[0-9]*}} inOutSignature

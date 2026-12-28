@@ -66,12 +66,14 @@ __all__ = [
     "Divergence",
     "ParityReport",
     "PromptReport",
+    "SpecRunConfig",
     "TeacherForcedMiss",
     "classify",
     "first_divergence",
     "prompt_report",
     "read_prompts",
     "run",
+    "run_many",
 ]
 
 _BF16_MANTISSA_BITS = 7
@@ -554,6 +556,228 @@ def _pipeline(
     return pipeline
 
 
+def _run_spec(
+    target: Path,
+    prompts: list[list[int] | str],
+    spec_cfg: SpecRunConfig,
+    *,
+    devices: int,
+    max_length: int | None,
+    prefer_module_v3: bool,
+    trust_remote_code: bool,
+    kv_cache_format: str | None,
+    device_memory_utilization: float | None,
+) -> tuple[list[list[list[int]]], list[list[int]] | None, _DraftCounts]:
+    spec_pipeline = _pipeline(
+        target,
+        spec_cfg.drafter,
+        devices,
+        max_length,
+        spec_cfg.num_speculative_tokens,
+        spec_cfg.synthetic_acceptance,
+        spec_cfg.device_graph_capture,
+        prefer_module_v3,
+        trust_remote_code,
+        prompts,
+        speculative=True,
+        kv_cache_format=kv_cache_format,
+        device_memory_utilization=device_memory_utilization,
+    )
+    if spec_cfg.device_graph_capture:
+        assert isinstance(spec_pipeline, OverlapTextGenerationPipeline)
+        spec_pipeline.warmup_graph_capture()
+    spec_runs: list[list[list[int]]] = []
+    spec_chunks: list[list[int]] | None = None
+    counts = _DraftCounts()
+    for _ in range(spec_cfg.repeat):
+        spec_tokens, _, _, chunks = _generate(
+            spec_pipeline,
+            prompts,
+            spec_cfg.max_new_tokens,
+            logits=False,
+            counts=counts,
+        )
+        spec_runs.append(spec_tokens)
+        spec_chunks = chunks
+    del spec_pipeline
+    gc.collect()
+    return spec_runs, spec_chunks, counts
+
+
+@dataclass(frozen=True)
+class SpecRunConfig:
+    """Parameters for one speculative run graded by :func:`run_many`."""
+
+    drafter: Path
+    max_new_tokens: int = 64
+    repeat: int = 1
+    num_speculative_tokens: int | None = 7
+    synthetic_acceptance: float | None = None
+    device_graph_capture: bool = False
+
+
+def run_many(
+    target: Path,
+    prompts_path: Path,
+    runs: Sequence[SpecRunConfig],
+    *,
+    devices: int = 1,
+    max_length: int | None = None,
+    prefer_module_v3: bool = True,
+    trust_remote_code: bool = False,
+    teacher_forced: bool = False,
+    plain_pipeline: BatchPipeline | None = None,
+    kv_cache_format: str | None = None,
+    device_memory_utilization: float | None = None,
+) -> list[ParityReport]:
+    """Runs several speculative configs sequentially and grades all against one
+    plain pipeline build.
+
+    Each speculative pipeline is torn down before the next is built, and the
+    plain pipeline is built only after the last speculative pipeline is gone,
+    keeping peak GPU memory identical to a single :func:`run` call while
+    compiling the plain target once.
+    """
+    register_all_models()
+    prompts = read_prompts(prompts_path)
+    if teacher_forced and not all(isinstance(p, list) for p in prompts):
+        raise ValueError(
+            "--teacher-forced needs token-id prompts: text prompts carry no"
+            " ids to re-prefill, so the oracle would grade nothing"
+        )
+    if not runs:
+        return []
+
+    spec_outputs = [
+        _run_spec(
+            target,
+            prompts,
+            spec_cfg,
+            devices=devices,
+            max_length=max_length,
+            prefer_module_v3=prefer_module_v3,
+            trust_remote_code=trust_remote_code,
+            kv_cache_format=kv_cache_format,
+            device_memory_utilization=device_memory_utilization,
+        )
+        for spec_cfg in runs
+    ]
+
+    owns_plain = plain_pipeline is None
+    plain = (
+        _pipeline(
+            target,
+            None,
+            devices,
+            max_length,
+            None,
+            None,
+            False,
+            prefer_module_v3,
+            trust_remote_code,
+            prompts,
+            speculative=False,
+            kv_cache_format=kv_cache_format,
+            device_memory_utilization=device_memory_utilization,
+        )
+        if plain_pipeline is None
+        else plain_pipeline
+    )
+
+    plain_cache: dict[
+        int, tuple[list[list[int]], list[np.ndarray], list[int]]
+    ] = {}
+    plain_misses_cache: dict[int, tuple[TeacherForcedMiss, ...]] = {}
+    results: list[ParityReport] = []
+    try:
+        for spec_cfg, (spec_runs, spec_chunks, counts) in zip(
+            runs, spec_outputs, strict=True
+        ):
+            cached = plain_cache.get(spec_cfg.max_new_tokens)
+            if cached is None:
+                plain_tokens, plain_logits, prompt_lengths, _ = _generate(
+                    plain, prompts, spec_cfg.max_new_tokens, logits=True
+                )
+                assert plain_logits is not None
+                cached = (plain_tokens, plain_logits, prompt_lengths)
+                plain_cache[spec_cfg.max_new_tokens] = cached
+            else:
+                plain_tokens, plain_logits, prompt_lengths = cached
+
+            misses: tuple[TeacherForcedMiss, ...] = ()
+            plain_misses: tuple[TeacherForcedMiss, ...] = ()
+            graded_positions = 0
+            fold_sensitive_graded = 0
+            if teacher_forced:
+                assert spec_chunks is not None
+                target_chosen, fold_sensitive_graded = _step_bonus_positions(
+                    spec_chunks
+                )
+                if spec_cfg.synthetic_acceptance is None:
+                    misses = _teacher_forced(plain, prompts, spec_runs[0])
+                    if spec_cfg.max_new_tokens not in plain_misses_cache:
+                        plain_misses_cache[spec_cfg.max_new_tokens] = (
+                            _teacher_forced(plain, prompts, plain_tokens)
+                        )
+                    plain_misses = plain_misses_cache[spec_cfg.max_new_tokens]
+                    graded_positions = sum(
+                        len(spec_runs[0][index])
+                        for index, prompt in enumerate(prompts)
+                        if isinstance(prompt, list)
+                    )
+                else:
+                    # A synthetic stream mixes drafter-chosen tokens with the
+                    # target's own; only the target-chosen bonuses are graded.
+                    misses = _teacher_forced(
+                        plain,
+                        prompts,
+                        spec_runs[0],
+                        target_chosen=target_chosen,
+                    )
+                    graded_positions = sum(
+                        len(positions) for positions in target_chosen
+                    )
+
+            deterministic = all(run_ == spec_runs[0] for run_ in spec_runs[1:])
+            reports = [
+                prompt_report(
+                    index,
+                    prompt,
+                    prompt_lengths[index],
+                    spec,
+                    plain_row,
+                    logits_stack,
+                )
+                for index, (prompt, spec, plain_row, logits_stack) in enumerate(
+                    zip(
+                        prompts,
+                        spec_runs[0],
+                        plain_tokens,
+                        plain_logits,
+                        strict=True,
+                    )
+                )
+            ]
+            results.append(
+                ParityReport(
+                    repeats=spec_cfg.repeat,
+                    deterministic=deterministic,
+                    drafts_proposed=counts.proposed,
+                    drafts_accepted=counts.accepted,
+                    teacher_forced_misses=misses,
+                    plain_teacher_forced_misses=plain_misses,
+                    graded_positions=graded_positions,
+                    fold_sensitive_graded=fold_sensitive_graded,
+                    prompts=tuple(reports),
+                )
+            )
+    finally:
+        if owns_plain:
+            del plain
+            gc.collect()
+    return results
+
+
 def run(
     target: Path,
     drafter: Path,
@@ -616,127 +840,25 @@ def run(
             disabled need a lower value (e.g. 0.5) to leave room for the
             fixed transient reserve.
     """
-    register_all_models()
-    prompts = read_prompts(prompts_path)
-    if teacher_forced and not all(isinstance(p, list) for p in prompts):
-        raise ValueError(
-            "--teacher-forced needs token-id prompts: text prompts carry no"
-            " ids to re-prefill, so the oracle would grade nothing"
-        )
-
-    spec_pipeline = _pipeline(
+    return run_many(
         target,
-        drafter,
-        devices,
-        max_length,
-        num_speculative_tokens,
-        synthetic_acceptance,
-        device_graph_capture,
-        prefer_module_v3,
-        trust_remote_code,
-        prompts,
-        speculative=True,
+        prompts_path,
+        [
+            SpecRunConfig(
+                drafter=drafter,
+                max_new_tokens=max_new_tokens,
+                repeat=repeat,
+                num_speculative_tokens=num_speculative_tokens,
+                synthetic_acceptance=synthetic_acceptance,
+                device_graph_capture=device_graph_capture,
+            )
+        ],
+        devices=devices,
+        max_length=max_length,
+        prefer_module_v3=prefer_module_v3,
+        trust_remote_code=trust_remote_code,
+        teacher_forced=teacher_forced,
+        plain_pipeline=plain_pipeline,
         kv_cache_format=kv_cache_format,
         device_memory_utilization=device_memory_utilization,
-    )
-    if device_graph_capture:
-        assert isinstance(spec_pipeline, OverlapTextGenerationPipeline)
-        spec_pipeline.warmup_graph_capture()
-    spec_runs: list[list[list[int]]] = []
-    spec_chunks: list[list[int]] | None = None
-    counts = _DraftCounts()
-    for _ in range(repeat):
-        spec_tokens, _, _, chunks = _generate(
-            spec_pipeline,
-            prompts,
-            max_new_tokens,
-            logits=False,
-            counts=counts,
-        )
-        spec_runs.append(spec_tokens)
-        spec_chunks = chunks
-    del spec_pipeline
-    gc.collect()
-
-    owns_plain = plain_pipeline is None
-    plain = (
-        _pipeline(
-            target,
-            None,
-            devices,
-            max_length,
-            num_speculative_tokens,
-            synthetic_acceptance,
-            device_graph_capture,
-            prefer_module_v3,
-            trust_remote_code,
-            prompts,
-            speculative=False,
-            kv_cache_format=kv_cache_format,
-            device_memory_utilization=device_memory_utilization,
-        )
-        if plain_pipeline is None
-        else plain_pipeline
-    )
-    plain_tokens, plain_logits, prompt_lengths, _ = _generate(
-        plain, prompts, max_new_tokens, logits=True
-    )
-    assert plain_logits is not None
-    misses: tuple[TeacherForcedMiss, ...] = ()
-    plain_misses: tuple[TeacherForcedMiss, ...] = ()
-    graded_positions = 0
-    fold_sensitive_graded = 0
-    if teacher_forced:
-        assert spec_chunks is not None
-        target_chosen, fold_sensitive_graded = _step_bonus_positions(
-            spec_chunks
-        )
-        if synthetic_acceptance is None:
-            misses = _teacher_forced(plain, prompts, spec_runs[0])
-            plain_misses = _teacher_forced(plain, prompts, plain_tokens)
-            graded_positions = sum(
-                len(spec_runs[0][index])
-                for index, prompt in enumerate(prompts)
-                if isinstance(prompt, list)
-            )
-        else:
-            # A synthetic stream mixes drafter-chosen tokens with the
-            # target's own; only the target-chosen bonuses are graded.
-            misses = _teacher_forced(
-                plain,
-                prompts,
-                spec_runs[0],
-                target_chosen=target_chosen,
-            )
-            graded_positions = sum(
-                len(positions) for positions in target_chosen
-            )
-    if owns_plain:
-        del plain
-        gc.collect()
-
-    deterministic = all(run_ == spec_runs[0] for run_ in spec_runs[1:])
-    reports = [
-        prompt_report(
-            index,
-            prompt,
-            prompt_lengths[index],
-            spec,
-            plain,
-            logits_stack,
-        )
-        for index, (prompt, spec, plain, logits_stack) in enumerate(
-            zip(prompts, spec_runs[0], plain_tokens, plain_logits, strict=True)
-        )
-    ]
-    return ParityReport(
-        repeats=repeat,
-        deterministic=deterministic,
-        drafts_proposed=counts.proposed,
-        drafts_accepted=counts.accepted,
-        teacher_forced_misses=misses,
-        plain_teacher_forced_misses=plain_misses,
-        graded_positions=graded_positions,
-        fold_sensitive_graded=fold_sensitive_graded,
-        prompts=tuple(reports),
-    )
+    )[0]

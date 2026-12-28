@@ -72,7 +72,10 @@ def legalize_topk_ids[
         def is_duplicate() {imm} -> Int:
             for i in range(top_k):
                 for j in range(i + 1, top_k):
-                    if topk_ids_for_token[i] == topk_ids_for_token[j]:
+                    if (
+                        topk_ids_for_token.unsafe_offset(i)[]
+                        == topk_ids_for_token.unsafe_offset(j)[]
+                    ):
                         return i
             return -1
 
@@ -731,7 +734,9 @@ struct NVFP4DispatchTest[
         comptime if Self.dyn_global_scales:
             var row_max = Float32(0.0)
             for i in range(Self.hidden_size):
-                row_max = max(row_max, abs(src_row[i].cast[.float32]()))
+                row_max = max(
+                    row_max, abs(src_row.unsafe_offset(i)[].cast[.float32]())
+                )
             var inv_global_scale = self.rowwise_scale(
                 dev_idx, slot_idx, token_idx
             )
@@ -757,7 +762,7 @@ struct NVFP4DispatchTest[
                     )
                 )
                 for i in range(Self.uint8_last_dim):
-                    assert_equal(row_bytes[i] & 0x77, 0, msg)
+                    assert_equal(row_bytes.unsafe_offset(i)[] & 0x77, 0, msg)
             else:
                 # Within one BF16 rounding of the float32 quotient.
                 assert_almost_equal(
@@ -1122,7 +1127,7 @@ def test_dispatch_common[
                     .unsafe_offset(t * hidden_size)
                 )
                 for i in range(hidden_size):
-                    row[i] *= factor
+                    row.unsafe_offset(i)[] *= factor
 
         ctx.enqueue_copy(
             device_topk_bufs_list[dev_idx], host_topk_ids_list[dev_idx]
@@ -1501,14 +1506,16 @@ def test_dispatch_common[
                 for tok_idx in range(n_tokens_per_rank * top_k):
                     if (
                         expert_start_idx
-                        <= Int(rank_topk_ids[tok_idx])
+                        <= Int(rank_topk_ids.unsafe_offset(tok_idx)[])
                         < expert_end_idx
                     ):
                         expected_tokens += 1
 
             # Check the output tokens
             for expert_idx in range(n_local_experts):
-                var curr_local_expert = slot_expert_ids[expert_idx]
+                var curr_local_expert = slot_expert_ids.unsafe_offset(
+                    expert_idx
+                )[]
                 var curr_expert = (
                     Int32(n_local_experts * dev_idx) + curr_local_expert
                 )
@@ -1519,20 +1526,24 @@ def test_dispatch_common[
                         n_ranks
                     ) + Int32(remote_rank)
                     var token_end = (
-                        slot_dispatch_wait_counter[2 * expert_rank_offset]
+                        slot_dispatch_wait_counter.unsafe_offset(
+                            2 * expert_rank_offset
+                        )[]
                         - EP_DATA_READY_FLAG
                     )
-                    var num_tokens = slot_dispatch_wait_counter[
+                    var num_tokens = slot_dispatch_wait_counter.unsafe_offset(
                         2 * expert_rank_offset + 1
-                    ]
+                    )[]
                     var token_start = token_end - num_tokens
                     received_tokens += Int(num_tokens)
 
                     for token_idx in range(token_start, token_end):
-                        var remote_loc = slot_src_token_info[2 * token_idx]
-                        var remote_topk_id = slot_src_token_info[
+                        var remote_loc = slot_src_token_info.unsafe_offset(
+                            2 * token_idx
+                        )[]
+                        var remote_topk_id = slot_src_token_info.unsafe_offset(
                             2 * token_idx + 1
-                        ]
+                        )[]
 
                         # Get the remote rank's topk_ids for this slot
                         var remote_rank_topk_ids = (
@@ -1543,9 +1554,9 @@ def test_dispatch_common[
 
                         # Check if curr_expert is in remote rank's topk_ids
                         assert_equal(
-                            remote_rank_topk_ids[
+                            remote_rank_topk_ids.unsafe_offset(
                                 remote_loc * Int32(top_k) + remote_topk_id
-                            ],
+                            )[],
                             curr_expert,
                             "Expert mismatch for dev "
                             + String(dev_idx)
@@ -1574,9 +1585,11 @@ def test_dispatch_common[
 
                         # Check if the received token matches the remote rank's token
                         for i in range(hidden_size):
-                            var remote_token_val = remote_rank_input_tokens[
-                                remote_loc * Int32(hidden_size) + Int32(i)
-                            ]
+                            var remote_token_val = (
+                                remote_rank_input_tokens.unsafe_offset(
+                                    remote_loc * Int32(hidden_size) + Int32(i)
+                                )[]
+                            )
                             dispatch_test.check_output_val(
                                 dev_idx,
                                 slot_idx,
@@ -1834,7 +1847,7 @@ def main() raises:
                     n_tokens_per_rank=64,
                 ](ctx)
 
-            comptime if device_info == MI355X:
+            comptime if device_info == MI355X.gpu_info():
                 test_dispatch_mxfp4[
                     hidden_size=7168,
                     top_k=8,

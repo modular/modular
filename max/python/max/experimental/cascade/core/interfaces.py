@@ -19,6 +19,7 @@ import functools
 import inspect
 from abc import ABC, abstractmethod
 from collections.abc import (
+    AsyncGenerator,
     AsyncIterator,
     Awaitable,
     Callable,
@@ -81,7 +82,7 @@ class Worker:
     deploy_timeout: float | None = None
 
     @asynccontextmanager
-    async def open(self) -> AsyncIterator[Worker]:
+    async def open(self) -> AsyncGenerator[Worker]:
         """Lifecycle context manager. Override to add setup/teardown."""
         yield self
 

@@ -1384,7 +1384,7 @@ def kpool_pool_store_ragged_paged[
                 x = key_cache.load[width=1](b, 0, pos, c).cast[.float32]()
             else:
                 x = k[row_start + pos - cache_len, c][0].cast[.float32]()
-            members[unsafe_offset=m * head_dim + c] = x
+            members.unsafe_offset(m * head_dim + c)[] = x
         barrier()
 
         var values = Array[Float32, kpool](fill=0)
@@ -1396,7 +1396,7 @@ def kpool_pool_store_ragged_paged[
             var wg4 = wg.load[width=4]((c * head_dim + j,))
             comptime for jj in range(4):
                 comptime for m in range(kpool):
-                    var x = members[unsafe_offset=m * head_dim + j + jj]
+                    var x = members.unsafe_offset(m * head_dim + j + jj)[]
                     values[m] = values[m] + wv4[jj] * x
                     gates[m] = gates[m] + wg4[jj] * x
 
@@ -1411,7 +1411,7 @@ def kpool_pool_store_ragged_paged[
         var normed = norm_gamma[c][0] * (pooled * rsqrt(mean_sq + norm_eps))
         # The norm returns the activation dtype before the rotation.
         var y = normed.cast[.bfloat16]().cast[.float32]()
-        roped[unsafe_offset=c] = y
+        roped.unsafe_offset(c)[] = y
         barrier()
 
         var out = y
@@ -1420,9 +1420,9 @@ def kpool_pool_store_ragged_paged[
             var cs = freqs_cis[first_pos, 2 * pair][0].cast[.float32]()
             var sn = freqs_cis[first_pos, 2 * pair + 1][0].cast[.float32]()
             if (c - nope_dim) % 2 == 0:
-                out = y * cs - roped[unsafe_offset=c + 1] * sn
+                out = y * cs - roped.unsafe_offset(c + 1)[] * sn
             else:
-                out = y * cs + roped[unsafe_offset=c - 1] * sn
+                out = y * cs + roped.unsafe_offset(c - 1)[] * sn
 
         # Round through the activation dtype as the reference does, then
         # quantize the whole key as one group.

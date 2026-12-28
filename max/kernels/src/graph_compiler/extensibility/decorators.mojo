@@ -77,7 +77,9 @@ def register[
     above it, as `arch()` narrows `CUDA`:
 
     ```mojo
-    comptime TCGEN05 = CUDA & (arch("sm_100a") | arch("sm_103a"))
+    comptime TCGEN05 = CUDA & (
+        arch("sm_100a") | arch("sm_103a") | arch("sm_107a")
+    )
 
     @extensibility.register("mo.matmul", CPU)
     struct CpuMatmul:
@@ -123,9 +125,8 @@ def register_shape_function(name: StaticString):
     The decorated function computes the output shapes of the named op on the
     host, without executing the op itself. Tensor arguments must use tensor
     traits: `Some[Tensor]` for shapes, `Some[TileTensorable]` for element values,
-    or `TensorTuple` for variadic inputs. `ManagedTensorSlice` and
-    `VariadicTensors` aliases are not accepted. The function returns the
-    output shape as a `Coord`, such as `input.shape()` or a
+    or `TensorTuple` for variadic inputs. The function returns the output
+    shape as a `Coord`, such as `input.shape()` or a
     `DynamicCoord[DType.int, rank]`; an `IndexList` result is rejected.
 
     Args:

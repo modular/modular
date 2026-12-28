@@ -9,7 +9,7 @@
 // CHECK:         outputs (%[[Y:.*]]: !mo.tensor<[8, 4096], bf16>, %[[H:.*]]: !mo.tensor<[8, 4096], bf16>)
 // CHECK:         map.iter.reduce
 // CHECK:         %[[C:.*]] = map.iter.cache index (%[[K:.*]]: !map.index<2>) -> bf16 {
-// CHECK:           %[[HV:.*]] = map.call.elementwise @builtin_kernels.elementwise.Add(%[[K]],
+// CHECK:           %[[HV:.*]] = map.call.elementwise @builtin_kernels.elementwise.Add(%{{[[:alnum:]_]+}}, %{{[[:alnum:]_]+}}) : bf16, bf16 -> bf16
 // CHECK-NEXT:      map.store %[[H]][%[[K]]] = %[[HV]]
 // CHECK-NEXT:      map.yield %[[HV]] : bf16
 // CHECK:         map.iter.reduce @builtin_kernels.monoids.ReduceSum index (%[[I:.*]]: !map.index<2>) -> f32 {

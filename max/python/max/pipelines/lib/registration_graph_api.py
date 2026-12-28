@@ -33,6 +33,9 @@ A registered graph-API decoder class can also set:
   the canonical ones (:func:`graph_api_decoder_input_types`);
 - ``always_signal_buffers``, when it takes allreduce signal buffers even on
   one device;
+- ``supports_pure_collectives``, when every collective it builds has a pure
+  form, so it takes no signal buffers while
+  ``MODULAR_MAX_ENABLE_PURE_DISTRIBUTED_OPS`` is ``1``;
 - ``strict_state_dict_loading``, ``False`` when the checkpoint may hold
   weights the decoder doesn't read;
 - ``override_quantization_encoding``, when the checkpoint's quantization
@@ -71,18 +74,18 @@ from max.graph import (
     Value,
 )
 from max.graph import Module as GraphModule
+from max.graph.ops._pure_collectives import use_pure_collectives
 from max.graph.weights import Weights, WeightsAdapter
 from max.nn.kv_cache import KVCacheInputs, KVCacheParamInterface
 from max.nn.legacy.comm.ep import EPCommInitializer
-from max.nn.legacy.graph_groups import BatchContext
+from max.nn.legacy.graph_groups import BatchContext, HiddenStates, Logits
 from max.nn.legacy.graph_groups import DecoderOutputs as GroupedDecoderOutputs
 from max.nn.legacy.layer import Module as GraphApiModule
-from max.nn.legacy.transformer import logits_outputs
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import TextContext
 from max.pipelines.kv_cache.config import KVCacheConfig
 from max.pipelines.modeling.types import PipelineTask
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from .graph_specs import GraphRole, GraphSpec
 from .input_binding import _flatten_role_inputs
@@ -128,6 +131,7 @@ from .role_contracts import DecoderInputs, DecoderOutputs, VisionInputs
 from .weight_transform import CheckpointRole, WeightEntry, WeightTransform
 
 if TYPE_CHECKING:
+    from .arch_lookup import SupportedArchitecture
     from .config import PipelineConfig
     from .memory_plan import MemoryPlan
 
@@ -222,6 +226,15 @@ def _takes_signals(
     devices: Sequence[object],
     data_parallel_degree: int,
 ) -> bool:
+    # The graph compiler allocates the buffers for the pure collectives, so a
+    # second set would only take memory from the KV cache.
+    # TODO(GEX-4624): Skipping the buffers also skips the NVLS multicast pool,
+    # which is allocated with them. Allocate it on its own before a kernel
+    # reads it (MulticastPool.ENABLED).
+    if use_pure_collectives() and getattr(
+        module_cls, "supports_pure_collectives", False
+    ):
+        return False
     # Data-parallel replicas don't communicate, so only tensor parallelism
     # needs the buffers.
     tensor_parallel = len(devices) > 1 and data_parallel_degree == 1
@@ -338,32 +351,46 @@ def decoder_outputs(
 
 def _graph_outputs(
     outputs: DecoderOutputs[TensorValue],
-    return_hidden_states: ReturnHiddenStates,
+    taps: tuple[TapSpec, ...],
 ) -> GroupedDecoderOutputs | tuple[GroupedDecoderOutputs, RequestStateGroup]:
     """Names a decoder's outputs as an exported graph's outputs.
 
-    An exported graph names its outputs by group, so the role's fields go in
-    a ``logits`` group, then a ``hidden_states`` group when there are any.
-    Their leaves keep the role's order. The decoder's per-request ``state``
-    follows the groups, in a
+    An exported graph names its outputs by group, and every decoder's graph
+    carries one shape: the row logits take the ``logits`` group's one
+    entry -- the last-token logits when the decoder returns no rows -- and
+    its hidden states take their declared tap's entry, keyed by the tap's
+    declaration. The next-token and offset values the role still holds never
+    reach the tree; the host builds the offsets. The decoder's per-request
+    ``state`` follows the groups, in a
     :class:`~max.pipelines.lib.request_state.RequestStateGroup`.
 
     Raises:
         TypeError: If the decoder returned something other than
             :class:`DecoderOutputs`.
+        ValueError: If the decoder returns hidden states with other than one
+            declared tap.
     """
     if not isinstance(outputs, DecoderOutputs):
         raise TypeError(
             "a registered decoder returns DecoderOutputs, not "
             f"{type(outputs).__qualname__}"
         )
-    grouped = logits_outputs(
-        outputs.next_token_logits,
-        outputs.logits,
-        outputs.logit_offsets,
-        return_hidden_states,
-        () if outputs.hidden_states is None else (outputs.hidden_states,),
+    logits = (
+        outputs.logits
+        if outputs.logits is not None
+        else outputs.next_token_logits
     )
+    grouped = GroupedDecoderOutputs(logits=Logits(logits=logits))
+    if outputs.hidden_states is not None:
+        if len(taps) != 1:
+            raise ValueError(
+                "a graph-API decoder returns one hidden state, which needs one"
+                f" declared tap, not {len(taps)}"
+            )
+        (tap,) = taps
+        grouped["hidden_states"] = HiddenStates(
+            {tap.name: (outputs.hidden_states,)}
+        )
     if not outputs.state:
         return grouped
     return grouped, RequestStateGroup(state=tuple(outputs.state))
@@ -419,10 +446,11 @@ class _DecoderGraph(GraphApiModule):
         self,
         decoder: GraphApiModule,
         input_types: Mapping[str, object],
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        taps: tuple[TapSpec, ...] = (),
     ) -> None:
         super().__init__()
         self.decoder = decoder
+        self.taps = taps
         fields = _decoder_input_fields(input_types)
         self._input_types, self._input_tree_def = tree.flatten(fields)
         self._leaf_fields = tuple(
@@ -430,7 +458,6 @@ class _DecoderGraph(GraphApiModule):
             for name, field_types in fields.items()
             for _ in tree.leaves(field_types)
         )
-        self._return_hidden_states = return_hidden_states
 
     def _unflatten_inputs(
         self, values: Sequence[Value[Any]]
@@ -455,8 +482,7 @@ class _DecoderGraph(GraphApiModule):
             The decoder's outputs, named by group, then any state.
         """
         return _graph_outputs(
-            self.decoder(self._unflatten_inputs(values)),
-            self._return_hidden_states,
+            self.decoder(self._unflatten_inputs(values)), self.taps
         )
 
     def trace(
@@ -644,10 +670,10 @@ class GraphApiDecoderPipelineModel(
         kv_cache_config: KVCacheConfig,
         weights: Weights,
         adapter: WeightsAdapter | None = None,
-        return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN,
+        logit_row_kind: LogitRows = LogitRows.LAST,
         *,
         memory_plan: MemoryPlan,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        taps: tuple[TapSpec, ...] = (),
         max_batch_size: int = 1,
     ) -> None:
         """Builds, compiles and initializes the decoder graph.
@@ -677,9 +703,9 @@ class GraphApiDecoderPipelineModel(
             kv_cache_config,
             weights,
             adapter,
-            return_logits,
+            logit_row_kind,
             memory_plan=memory_plan,
-            return_hidden_states=return_hidden_states,
+            taps=taps,
             max_batch_size=max_batch_size,
         )
         self._checkpoint: dict[str, Any] = {}
@@ -690,8 +716,19 @@ class GraphApiDecoderPipelineModel(
         """The compiled and initialized decoder."""
         return self._models[GraphRole.DECODER]
 
-    def _hf_config_for_weights(self) -> AutoConfig | None:
+    def _hf_config_for_weights(self) -> PreTrainedConfig | None:
         return self.huggingface_config
+
+    @classmethod
+    def names_decoder_weights(
+        cls, config: PipelineConfig, arch: SupportedArchitecture
+    ) -> bool:
+        """Returns whether the checkpoint loads through rules.
+
+        :meth:`_load_state_dict` names the decoder's weights only then.
+        """
+        adapter = arch.artifact_adapter(config.model.huggingface_config)
+        return isinstance(adapter, WeightTransform)
 
     def _load_state_dict(self) -> dict[str, Any]:
         """Loads the checkpoint through the architecture's adapter.
@@ -719,8 +756,7 @@ class GraphApiDecoderPipelineModel(
             self.huggingface_config,
             state_dict,
             ModelOutputConfig(
-                return_logits=self.return_logits,
-                return_hidden_states=self.return_hidden_states,
+                logit_row_kind=self.logit_row_kind, taps=self.taps
             ),
         )
         settings = self.pipeline_config.runtime
@@ -806,7 +842,7 @@ class GraphApiDecoderPipelineModel(
         )
         return {
             GraphRole.DECODER: GraphSpec(
-                _DecoderGraph(decoder, input_types, self.return_hidden_states),
+                _DecoderGraph(decoder, input_types, self.taps),
                 graph_name(decoder),
                 input_types,
                 weights=decoder.state_dict(auto_initialize=False),
@@ -820,9 +856,7 @@ class GraphApiDecoderPipelineModel(
         outputs = self.model.execute(*model_inputs.buffers)
         if self._state_store is None:
             return self.batch_processor.process_outputs(outputs)
-        role_outputs, state = split_state_outputs(
-            outputs, self.return_logits, self.return_hidden_states
-        )
+        role_outputs, state = split_state_outputs(outputs, self.taps)
         state_outputs: list[Buffer] = []
         for output in state:
             assert isinstance(output, Buffer)
@@ -889,20 +923,14 @@ def graph_api_pipeline_model(
     if hasattr(decoder_cls, "state_store"):
         bases = (RequestStateMixin, *bases)
     name = f"{decoder_cls.__name__}PipelineModel"
-    layout = (
-        config.ep_dispatch_token_layout
-        if issubclass(config, ExpertParallelDeploymentConfig)
-        else None
-    )
-    exporter_attrs = (
-        {} if layout is None else {"ep_dispatch_token_layout": layout}
-    )
     namespace: dict[str, Any] = {
-        **exporter_attrs,
         "__module__": __name__,
         "__qualname__": name,
         "_registration": registration,
         "decoder_cls": decoder_cls,
+        "supports_pure_collectives": getattr(
+            decoder_cls, "supports_pure_collectives", False
+        ),
         "model_config_cls": config,
         "batch_processor_cls": batching or GraphApiDecoderBatchProcessor,
     }

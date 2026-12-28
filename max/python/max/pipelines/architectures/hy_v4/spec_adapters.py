@@ -26,9 +26,11 @@ from max import functional as F
 from max.graph import DimLike, TensorValue
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kv_cache import PagedCacheValues as GraphPagedCacheValues
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
+from max.pipelines.lib.output_tail import TapRecorder, unified_tail
 from max.pipelines.speculative.block_driver import BlockBatch
 from max.pipelines.speculative.config import SpeculativeConfig
+from max.pipelines.speculative.draft_prefix import verify_rows
 from max.pipelines.speculative.driver import (
     CarryDimNames,
     DecodeKVSwap,
@@ -37,12 +39,14 @@ from max.pipelines.speculative.driver import (
     Proposed,
     ReuseSpec,
     SequentialBatch,
-    gather_variable_rows,
 )
 from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
 )
-from max.pipelines.speculative.spec_target import Verified
+from max.pipelines.speculative.spec_target import (
+    NORMALIZED_FINAL_TAP,
+    Verified,
+)
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh, Replicated
 
@@ -138,11 +142,18 @@ class HYV4Target:
                 tokens, mla, indexer, offsets, _batch_context_length(batch)
             )
         )
-        n = Tensor.from_graph_value(batch.return_n_logits)
-        rows, _ = gather_variable_rows(hidden, offsets, n, mesh)
-        logits = self.target.logits(rows)
+        tail = unified_tail(
+            hidden,
+            verify_rows(
+                offsets,
+                Tensor.from_graph_value(batch.return_n_logits),
+                broadcast_range=True,
+            ),
+            TapRecorder(()),
+            self.target.logits_head(collapsed=True),
+        )
         return Verified(
-            logits=_first_device(logits), hidden=_per_device(hidden)
+            logits=TensorValue(tail.logits), hidden=_per_device(hidden)
         )
 
     def __call__(
@@ -169,7 +180,7 @@ class HYV4MTPProposer:
     draft_cache = DraftCache.OWN
     split_prefix = "mtp"
     carry_dim_names = CarryDimNames()
-    step_hidden_mode = ReturnHiddenStates.ALL
+    step_hidden_tap = TapSpec((-1,), rows=LogitRows.ALL, per_device=True)
     uses_thinking_phase = False
     supports_zero_draft_rows = False
     takes_distributed_inputs = True
@@ -227,10 +238,16 @@ class HYV4MTPProposer:
         """Runs the draft over the prompt's target hidden states."""
         out, topk, offsets = self._predict(batch, tokens, target_hidden, None)
         n = Tensor.from_graph_value(batch.return_n_logits)
-        rows, _ = gather_variable_rows(out, offsets, n, out.mesh)
-        logits = self.target.logits(rows)
+        tail = unified_tail(
+            out,
+            verify_rows(
+                offsets, n, name="draft_rows_flat", broadcast_range=True
+            ),
+            TapRecorder(()),
+            self.target.logits_head(collapsed=True),
+        )
         return Proposed(
-            logits=_first_device(logits),
+            logits=TensorValue(tail.logits),
             hidden=_per_device(out),
             reuse=_per_device(topk),
         )
@@ -252,11 +269,21 @@ class HYV4MTPProposer:
 def verify(
     target: Any,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> HYV4Target:
-    """Returns the verify of a Hy4 module, on every device it spans."""
-    del target_config, hidden_states, draft_config
+    """Returns the verify of a Hy4 module, on every device it spans.
+
+    Raises:
+        ValueError: If the target wasn't built to return the last normalized
+            layer, one shard per device, which the MTP layer reads.
+    """
+    del target_config, draft_config
+    if tap != NORMALIZED_FINAL_TAP:
+        raise ValueError(
+            "A Hy4 target verifies only for a draft that reads its last"
+            f" normalized layer on every device. Got {tap}."
+        )
     assert isinstance(target, (HYV4, HYV4Decoder))
     return HYV4Target(target.language_model)
 

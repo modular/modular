@@ -88,6 +88,29 @@ def testNonTrivialClosureNotTrivialRegisterPassable(bar: Bar) raises:
     takeTrivialRegisterPassable(closure)
 
 
+@fieldwise_init
+struct Borrow[origin: MutOrigin](ImplicitlyCopyable):
+    var ptr: Pointer[Int, Self.origin]
+
+    def __init__(out self, *, copy: Self):
+        self.ptr = copy.ptr
+
+
+def testAliasingCaptureLocation[origin: MutOrigin](
+    var a: Borrow[origin], cond: Bool
+):
+    ref b = a.ptr
+    if cond:
+        var unrelated = 0
+        # Moving the whole value overlaps moving its field. Diagnose this at
+        # the closure, not at the start of the block.
+        # expected-error @below {{aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'def() -> None' initializer call}}
+        # expected-note @below {{'origin_of(a.ptr)' value is passed through aliasing 'var' argument 'b'}}
+        def closure() {var a^, var b^}:
+            _ = a
+            _ = b
+
+
 # COM: Test that a closure capturing a memory-only type does not conform to
 # COM: RegisterPassable.
 # expected-note @below {{function declared here}}

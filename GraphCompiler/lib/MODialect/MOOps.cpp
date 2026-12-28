@@ -96,8 +96,7 @@ SmallVector<ConstantOp> M::MO::tryGetConstantOpsOfRank(TensorValue val,
     return {};
 
   MO::TensorType type = constantOp.getType();
-  if (rank != std::numeric_limits<size_t>::max() &&
-      (!type.hasRank() || type.getRank() != rank))
+  if (rank != std::numeric_limits<size_t>::max() && type.getRank() != rank)
     return {};
 
   constantOps.push_back(constantOp);

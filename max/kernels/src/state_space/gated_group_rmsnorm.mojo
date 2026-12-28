@@ -71,7 +71,7 @@ from max.gpu.host import DeviceContext
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
 )
 from std.algorithm import vectorize
 from std.math import ceildiv, rsqrt
@@ -370,10 +370,12 @@ def gated_group_rmsnorm_gpu[
                 Int32(n_rows),
                 Int32(num_groups),
                 eps,
+                execution_config=pdl_launch_config(
+                    grid_dim=ceildiv(total_warps * warp_size, VEC_BLK),
+                    block_dim=VEC_BLK,
+                    pdl_level=PDLLevel.OVERLAP_AT_BEGINNING,
+                ),
                 host_args=(gate_fn,),
-                grid_dim=ceildiv(total_warps * warp_size, VEC_BLK),
-                block_dim=VEC_BLK,
-                attributes=pdl_launch_attributes(PDLLevel.OVERLAP_AT_BEGINNING),
             )
             return
 
@@ -403,10 +405,12 @@ def gated_group_rmsnorm_gpu[
         Int32(num_groups),
         Int32(group_size),
         eps,
+        execution_config=pdl_launch_config(
+            grid_dim=grid,
+            block_dim=BLK,
+            pdl_level=PDLLevel.OVERLAP_AT_BEGINNING,
+        ),
         host_args=(gate_fn,),
-        grid_dim=grid,
-        block_dim=BLK,
-        attributes=pdl_launch_attributes(PDLLevel.OVERLAP_AT_BEGINNING),
     )
 
 

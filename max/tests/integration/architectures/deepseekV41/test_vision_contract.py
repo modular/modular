@@ -62,7 +62,7 @@ from max.pipelines.lib.module_registration import (
     decoder_vision_input_types,
 )
 from max.tensor.sharding import DeviceMesh
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 from vision_fixtures import (
     IMAGE,
     byte_tokenizer,
@@ -255,9 +255,9 @@ def _served_tokenizer(
     pipeline.speculative = None
     pipeline.runtime.vision_cache_utilization = 0.05
     pipeline.model.vision_config_overrides = {}
-    pipeline.model.huggingface_config = PretrainedConfig(
-        text_config=PretrainedConfig(hidden_size=8),
-        vision_config=PretrainedConfig(**full["vision_config"]),
+    pipeline.model.huggingface_config = PreTrainedConfig(
+        text_config=PreTrainedConfig(hidden_size=8),
+        vision_config=PreTrainedConfig(**full["vision_config"]),
         image_token_id=byte_tokenizer().convert_tokens_to_ids(
             IMAGE_PLACEHOLDER
         ),

@@ -3,6 +3,8 @@
 This guide sets the style rules for docstrings across the Mojo standard
 library. Docstrings are written in Markdown, not reStructuredText.
 
+Unit test docstrings are outside the scope of this guide.
+
 ## Why docstrings matter
 
 Code is read more often than it's written. Docstrings are for developers,
@@ -140,8 +142,10 @@ structure. They need to be concise and follow a set pattern:
 
 - Begins with a capital letter or a backticked term.
 - Doesn't repeat the name of the symbol being documented.
-- Starts with a subjectless present-tense verb phrase. Never open with
-  "This method," "This function," or "This struct."
+- Starts with a subjectless present-tense verb phrase, except for types and
+  traits, which may open with a noun phrase (see
+  [Types and traits](#types-and-traits)). Never open with "This method,"
+  "This function," or "This struct."
 - Ends with a period.
 
 ### Docstring body
@@ -724,7 +728,9 @@ and invariants belong.
 
 **Formatting**:
 
-- Summary: present-tense verb phrase, no subject. Don't repeat the type name.
+- Summary: a noun phrase that says what the type or trait is, such as "A
+  dynamically-allocated and resizable list." A present-tense verb phrase with
+  no subject also works when it reads better. Don't repeat the type name.
 - `Parameters:` section for compile-time parameters. Each entry:
   `T: The type of the referenced value.`
   Inline caveats when the constraint is non-obvious:
@@ -923,9 +929,12 @@ Two rules govern everything below:
 
 The voice has four characteristics:
 
-- **Subjectless, present-tense, declarative.** "Returns the referenced value,
-  aborting if empty." No subject and no "this function"—start with the verb,
-  in the present tense ("expects," "returns," "raises").
+- **Describes what the function does.** Start the docstring with the verb
+  you'd use after "this function," but omit those two words. For example,
+  instead of "This function returns the largest item, aborting if empty,"
+  write "Returns the largest item, aborting if empty." Use the third-person
+  singular form in the present tense, as in "Returns X." Don't write
+  "Return X" because it reads as an instruction to the reader.
 
 - **States the guarantee and the rationale, not the mechanism.** Honest about
   non-guarantees too: "Do not rely on `size_of()`. Treat the result as a

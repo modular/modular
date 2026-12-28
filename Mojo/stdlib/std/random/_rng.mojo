@@ -267,7 +267,7 @@ def _init_random_state() -> _RandomState:
 
 
 def _get_global_random_state(
-    out result: Pointer[_RandomState, MutUntrackedOrigin]
+    out result: Pointer[_RandomState, MutUnsafeUntrackedOrigin]
 ):
     """Gets the global random state.
 

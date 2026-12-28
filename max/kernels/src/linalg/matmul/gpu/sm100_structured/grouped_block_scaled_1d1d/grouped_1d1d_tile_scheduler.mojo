@@ -423,6 +423,11 @@ struct GroupedWorkIterator1D1D[
             ufloordiv(grid_dim.x, Self.cta_group)
         ) + UInt32(ufloordiv(block_idx.x, Self.cta_group))
         var start_idx = self.group_offsets[Int(self.current_group_idx)][0]
+        # Offsets do not decrease, so a skipped group that ends where the
+        # last group starts has only empty groups after it.
+        var last_start = self.group_offsets[
+            max(self.num_active_experts - 1, 0)
+        ][0]
         var end_idx: UInt32 = 0
         var num_dynamic_dim_blocks: UInt32 = 0
         var current_dynamic_dim: UInt32 = 0
@@ -444,6 +449,11 @@ struct GroupedWorkIterator1D1D[
             ]
             if group_expert_id < 0 or current_dynamic_dim <= 0:
                 self.current_group_idx += 1
+                if end_idx == last_start:
+                    self.current_group_idx = max(
+                        self.current_group_idx,
+                        UInt32(self.num_active_experts - 1),
+                    )
                 start_idx = end_idx
                 continue
             num_dynamic_dim_blocks = UInt32(

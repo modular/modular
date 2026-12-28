@@ -93,9 +93,9 @@ def slow_producer(
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(q_len), stride):
-        q_dst[i] = q_src[i]
+        q_dst.unsafe_offset(i)[] = q_src.unsafe_offset(i)[]
     for i in range(tid, Int(kv_len), stride):
-        kv_dst[i] = kv_src[i]
+        kv_dst.unsafe_offset(i)[] = kv_src.unsafe_offset(i)[]
 
 
 def consumer(
@@ -111,9 +111,9 @@ def consumer(
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(q_len), stride):
-        q_dst[i] = q_src[i]
+        q_dst.unsafe_offset(i)[] = q_src.unsafe_offset(i)[]
     for i in range(tid, Int(kv_len), stride):
-        kv_dst[i] = kv_src[i]
+        kv_dst.unsafe_offset(i)[] = kv_src.unsafe_offset(i)[]
 
 
 def main() raises:

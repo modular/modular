@@ -15,6 +15,7 @@
 
 #include "GraphCompiler/MGPDialect/Dialect/MGPOps.h"
 #include "GraphCompiler/MGPDialect/Transforms/AsyncDataflowDependencies.h"
+#include "GraphCompiler/MGPDialect/Transforms/ReachabilityFilter.h"
 #include "GraphCompiler/MGPDialect/Transforms/Utils.h"
 #include "MLRT/GraphRT/GRTDialect/GRTChainInterface.h"
 #include "MLRT/GraphRT/GRTDialect/GRTOps.h"
@@ -25,6 +26,7 @@
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 
 #include "Support/Compiler/Threading.h"
 
@@ -42,55 +44,62 @@ namespace M::MGP {
 
 namespace {
 
+ValueRange getGatingAncestors(ReachabilityNode node) {
+  auto op = llvm::dyn_cast<Operation *>(node);
+  if (!op)
+    return ValueRange{};
+
+  if (auto cfOp = dyn_cast<MLRT::GRT::GRTControlFlowInterface>(op))
+    // Only the extra strict operands are gating for control flow ops.
+    return cfOp.getStrictExtraOperands();
+
+  if (isa<MLRT::MEF::NonStrictInterface>(op))
+    return ValueRange{};
+  return op->getOperands();
+}
+
+void reportChainCycle(ArrayRef<Operation *> cycle) {
+  emitCycleDiagnostic(cycle, "dataflow cycle in gating operands");
+}
+
+SmallVector<Value> accumulatePrimitiveChains(Value chain) {
+  SmallVector<Value> result;
+
+  std::queue<Value> stack;
+  stack.push(chain);
+
+  llvm::SmallDenseSet<Value> visited;
+
+  // Look through grt.chain.create ops.
+  while (!stack.empty()) {
+    Value top = stack.front();
+    stack.pop();
+
+    if (!visited.insert(top).second)
+      continue;
+
+    if (auto chain = top.getDefiningOp<MLRT::GRT::ChainCreateOp>()) {
+      for (auto input : chain.getInputChains())
+        stack.push(input);
+
+      continue;
+    }
+
+    result.push_back(top);
+  }
+
+  return result;
+}
+
 //===----------------------------------------------------------------------===//
 // SimplifyChainsPass
 //===----------------------------------------------------------------------===//
 
 class SimplifyChainsPass
     : public impl::SimplifyChainsPassBase<SimplifyChainsPass> {
-  using SimplifyChainsPassBase::SimplifyChainsPassBase;
+  using Base::Base;
 
-  static ValueRange getGatingOperands(Operation *op) {
-    if (!op)
-      return ValueRange{};
-
-    if (auto cfOp = dyn_cast<MLRT::GRT::GRTControlFlowInterface>(op))
-      // Only the extra strict operands are gating for control flow ops.
-      return cfOp.getStrictExtraOperands();
-
-    if (isa<MLRT::MEF::NonStrictInterface>(op))
-      return ValueRange{};
-    return op->getOperands();
-  }
-
-  static SmallVector<Value> accumulatePrimitiveChains(Value chain) {
-    SmallVector<Value> result;
-
-    std::queue<Value> stack;
-    stack.push(chain);
-
-    llvm::SmallDenseSet<Value> visited;
-
-    // Look through grt.chain.create ops.
-    while (!stack.empty()) {
-      Value top = stack.front();
-      stack.pop();
-
-      if (!visited.insert(top).second)
-        continue;
-
-      if (auto chain = top.getDefiningOp<MLRT::GRT::ChainCreateOp>()) {
-        for (auto input : chain.getInputChains())
-          stack.push(input);
-
-        continue;
-      }
-
-      result.push_back(top);
-    }
-
-    return result;
-  }
+  using Filter = ReachabilityFilter<4>;
 
   /// Eliminate inputs to `grt.chain.create` operations that are implied ready
   /// by other inputs. Given a chain create op:
@@ -99,39 +108,17 @@ class SimplifyChainsPass
   ///
   /// this walks the transitive gating inputs of the producers of %0, %1, and %2
   /// and deletes any of %0, %1, %2 reachable from another.
-  SmallVector<Value, 16>
-  eliminateImpliedByOperands(MLRT::GRT::ChainCreateOp chainCreate) {
-    // Needles still in the set at the end were not found.
+  static SmallVector<Value>
+  eliminateImpliedByOperands(MLRT::GRT::ChainCreateOp chainCreate,
+                             const Filter &filter) {
     llvm::SmallSetVector<Value, 16> needles;
-    for (auto arg : chainCreate.getInputChains()) {
-      for (auto needle : accumulatePrimitiveChains(arg))
-        needles.insert(needle);
+    for (Value chain : chainCreate.getInputChains()) {
+      for (Value primitive : accumulatePrimitiveChains(chain))
+        needles.insert(primitive);
     }
 
-    llvm::SmallDenseSet<Value> visited;
-    llvm::SetVector<Value> currentGeneration;
-    llvm::SetVector<Value> newGeneration;
-
-    for (auto needle : needles)
-      currentGeneration.insert_range(getGatingOperands(needle.getDefiningOp()));
-
-    while (!currentGeneration.empty()) {
-      visited.insert_range(currentGeneration);
-      needles.remove_if([&](Value v) { return currentGeneration.contains(v); });
-
-      newGeneration.clear();
-
-      for (auto val : currentGeneration) {
-        for (auto next : getGatingOperands(val.getDefiningOp())) {
-          if (!visited.contains(next))
-            newGeneration.insert(next);
-        }
-      }
-
-      std::swap(newGeneration, currentGeneration);
-    }
-
-    return needles.takeVector();
+    return eliminateImpliedValues(needles.getArrayRef(), filter,
+                                  getGatingAncestors);
   }
 
   void runOnOperation() override {
@@ -150,8 +137,18 @@ class SimplifyChainsPass
         source.append(std::move(other));
     };
 
+    ValueSetVector roots;
+    for (MLRT::GRT::ChainCreateOp chainCreate : chainCreates)
+      for (Value chain : chainCreate.getInputChains())
+        for (Value primitive : accumulatePrimitiveChains(chain))
+          roots.insert(primitive);
+
+    FailureOr<Filter> filter = Filter::build(
+        roots.getArrayRef(), getGatingAncestors, reportChainCycle);
+    if (failed(filter))
+      return signalPassFailure();
     auto func = [&](CacheT &cache, MLRT::GRT::ChainCreateOp op) {
-      cache.emplace_back(op, eliminateImpliedByOperands(op));
+      cache.emplace_back(op, eliminateImpliedByOperands(op, *filter));
       return success();
     };
 

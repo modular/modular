@@ -1135,7 +1135,7 @@ def _matmul_qint4_m_any[
                     DType.int32,
                     alignment=alignment,
                 ]() if needs_correction else MutPointer[
-                    Int32, MutUntrackedOrigin
+                    Int32, MutUnsafeUntrackedOrigin
                 ].unsafe_dangling()
 
                 _unpack_weights[

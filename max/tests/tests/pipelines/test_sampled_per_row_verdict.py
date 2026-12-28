@@ -25,10 +25,16 @@ import pytest
 from max.driver import Accelerator, Buffer, accelerator_count
 from max.dtype import DType
 from max.engine import InferenceSession, Model
-from max.graph import DeviceRef, Graph, TensorType
-from max.nn._graph_ops.sampling import AcceptanceSampler
+from max.graph import DeviceRef, Graph, TensorType, TensorValue
+from max.nn._graph_ops.sampling import (
+    AcceptanceSampler,
+    SampledStep,
+    TargetSelection,
+)
 from max.pipelines.speculative.unified_graph_ops import (
     accept_and_pick_next_tokens,
+    acceptance_verdict,
+    pick_next_tokens,
 )
 from spec_step_stubs import outputs_to_numpy, unrestricted_sampling_buffers
 
@@ -53,7 +59,40 @@ def _draft_dists() -> np.ndarray:
     return dists
 
 
-def _build(verify_lengths: bool, fixed_width: bool = False) -> Model:
+class _SelectedTargets:
+    """A negative ID leaves a position to ordinary rejection sampling."""
+
+    step: SampledStep | None = None
+
+    def __init__(self, choices: TensorValue) -> None:
+        self.choices = choices
+
+    def limits(
+        self, top_k: TensorValue, drafts: TensorValue
+    ) -> tuple[TensorValue, TensorValue]:
+        return top_k, drafts < 0
+
+    def select_targets(
+        self,
+        logits: TensorValue,
+        drafts: TensorValue,
+        verify_lengths: TensorValue,
+        *,
+        temperature: TensorValue,
+        top_k: TensorValue,
+        top_p: TensorValue,
+    ) -> TargetSelection:
+        ids = self.choices.rebind(logits.shape[:2])
+        return TargetSelection(ids, ids >= 0)
+
+    def emit(self, step: SampledStep) -> TensorValue:
+        self.step = step
+        return step.next_tokens
+
+
+def _build(
+    verify_lengths: bool, fixed_width: bool = False, *, select: bool = False
+) -> Model:
     """One accept step over the sampled knobs, with or without lengths.
 
     ``fixed_width`` declares the drafts ``[batch, K]``, as the per-row driver
@@ -73,6 +112,10 @@ def _build(verify_lengths: bool, fixed_width: bool = False) -> Model:
         TensorType(DType.float32, ["batch_size", "num_steps", VOCAB], device),
         TensorType(DType.int32, ["batch_size"], device),
     ]
+    if select:
+        input_types.append(
+            TensorType(DType.int64, ["batch_size", "positions"], device)
+        )
     with Graph("sampled_per_row", input_types=input_types) as graph:
         (
             drafts_in,
@@ -85,31 +128,103 @@ def _build(verify_lengths: bool, fixed_width: bool = False) -> Model:
             min_top_p_in,
             dists_in,
             lengths_in,
-        ) = (v.tensor for v in graph.inputs)
+        ) = (v.tensor for v in graph.inputs[:10])
         sampler = AcceptanceSampler(
             num_draft_steps=K,
             use_stochastic=True,
             draft_proposal="sampled",
             vocab_size=VOCAB,
         )
-        num_accepted, _recovered, _bonus, next_tokens = (
-            accept_and_pick_next_tokens(
-                sampler,
-                drafts_in,
-                logits_in,
-                seed=seed_in,
-                temperature=temperature_in,
-                top_k=top_k_in,
-                max_k=max_k_in,
-                top_p=top_p_in,
-                min_top_p=min_top_p_in,
-                draft_probs_full=dists_in,
-                verify_lengths=lengths_in if verify_lengths else None,
-            )
+        watermark = (
+            _SelectedTargets(graph.inputs[-1].tensor) if select else None
         )
-        graph.output(num_accepted, next_tokens)
+        num_accepted, recovered, bonus = acceptance_verdict(
+            sampler,
+            drafts_in,
+            logits_in,
+            seed=seed_in,
+            temperature=temperature_in,
+            top_k=top_k_in,
+            max_k=max_k_in,
+            top_p=top_p_in,
+            min_top_p=min_top_p_in,
+            draft_probs_full=dists_in,
+            verify_lengths=lengths_in if verify_lengths else None,
+            watermark=watermark,
+        )
+        next_tokens = pick_next_tokens(recovered, bonus, num_accepted)
+        if watermark is not None:
+            step = watermark.step
+            assert step is not None and step.selected is not None
+            graph.output(
+                num_accepted,
+                next_tokens,
+                step.selected,
+                step.proposal,
+                step.fallback,
+            )
+        else:
+            graph.output(num_accepted, next_tokens)
     session = InferenceSession(devices=[Accelerator()])
     return session.load(graph)
+
+
+@pytest.mark.skipif(
+    accelerator_count() == 0, reason="sampled verdict is GPU-only"
+)
+def test_selected_targets_commit_only_the_verified_path() -> None:
+    """A correction, a bonus and a first token use different graph positions."""
+    model = _build(True, select=True)
+    gpu = Accelerator()
+    knobs = unrestricted_sampling_buffers(B, VOCAB, gpu)
+    drafts = np.full((B, K), PEAK_TOKEN, dtype=np.int64)
+    # The ordinary verifier would reject row zero's first draft.
+    logits = _target_logits()
+    logits[0, PEAK_TOKEN] = -PEAK_LOGIT
+    logits[0, 2] = PEAK_LOGIT
+    buffers = [
+        Buffer.from_numpy(drafts).to(gpu),
+        Buffer.from_numpy(logits).to(gpu),
+        *knobs,
+        Buffer.from_numpy(_draft_dists()).to(gpu),
+    ]
+
+    def run(lengths: list[int], choices: list[list[int]]) -> list[np.ndarray]:
+        *verdict, proposal, fallback = outputs_to_numpy(
+            model.execute(
+                *buffers,
+                Buffer.from_numpy(np.array(lengths, dtype=np.int32)).to(gpu),
+                Buffer.from_numpy(np.array(choices, dtype=np.int64)).to(gpu),
+            )
+        )
+        # Past a row's verified count the proposal is zero and no fallback
+        # applies, so a residual rebuilt in emit() is the full target there.
+        verified = np.arange(K) < np.array(lengths)[:, None]
+        np.testing.assert_array_equal(
+            proposal, _draft_dists() * verified[:, :, None]
+        )
+        np.testing.assert_array_equal(fallback, -1)
+        return verdict
+
+    # All drafts are 3. The first row diverges at 1, the second accepts
+    # every proposal, including an unselected one, and selects its bonus.
+    accepted, final, selected = run([3, 3], [[3, 5, 6, 7], [-1, 3, 3, 6]])
+    np.testing.assert_array_equal(accepted.reshape(-1), [1, 3])
+    np.testing.assert_array_equal(final.reshape(-1), [5, 6])
+    np.testing.assert_array_equal(selected, [[1, 1, 0, 0], [0, 1, 1, 1]])
+
+    accepted, final, selected = run([0, 1], [[6, 4, 4, 4], [3, 5, 7, 7]])
+    np.testing.assert_array_equal(accepted.reshape(-1), [0, 1])
+    np.testing.assert_array_equal(final.reshape(-1), [6, 5])
+    np.testing.assert_array_equal(selected, [[1, 0, 0, 0], [1, 1, 0, 0]])
+
+    # A matching placeholder cannot extend the verified prefix. A greedy
+    # row ignores choices, even from a watermark that tries to select it.
+    buffers[3] = Buffer.from_numpy(np.array([1, 0], dtype=np.float32)).to(gpu)
+    accepted, final, selected = run([0, 3], [[3, 4, 4, 4], [7, 7, 7, 7]])
+    np.testing.assert_array_equal(accepted.reshape(-1), [0, 3])
+    np.testing.assert_array_equal(final.reshape(-1), [3, 3])
+    np.testing.assert_array_equal(selected, [[1, 0, 0, 0], [0, 0, 0, 0]])
 
 
 def _execute(

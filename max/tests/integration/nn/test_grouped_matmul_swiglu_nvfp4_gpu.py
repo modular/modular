@@ -32,6 +32,11 @@ PATH B (fused, sigma-permuted W):
 
 Assert ``np.array_equal(packed_A, packed_B)`` and
 ``np.array_equal(sf_A, sf_B)``.
+
+The groups hold their experts out of order, one group is empty, and each
+expert has its own input scale, so a kernel that reads a scale at the group
+index instead of the expert id fails. PATH A has its own NumPy check in
+``module_v3/test_grouped_matmul_silu_nvfp4_gpu.py``.
 """
 
 from __future__ import annotations
@@ -126,10 +131,11 @@ def test_grouped_matmul_swiglu_nvfp4_equiv() -> None:
     """Verify fused path matches chained path byte-exactly."""
     rng = np.random.default_rng(1234)
 
-    # Problem shape. M is a multiple of 128 (SF_MN_GROUP_SIZE); each expert
-    # owns M/E tokens. K is a multiple of 64 (SF_K_GROUP_SIZE).
-    E = 2
-    M = 128
+    # Problem shape. M is a multiple of 128 (SF_MN_GROUP_SIZE). K is a
+    # multiple of 64 (SF_K_GROUP_SIZE).
+    E = 3
+    tokens = [48, 0, 80]
+    M = sum(tokens)
     D = 128
     K = 256
     num_active = E
@@ -158,12 +164,14 @@ def test_grouped_matmul_swiglu_nvfp4_equiv() -> None:
     # a_scales already in rank-5 tcgen05 layout (no interleave needed).
     a_scales = _random_e4m3fn_safe((sf_dim_0, K_groups // 4, 32, 4, 4), rng)
 
-    expert_start = np.array([0, M // 2, M], dtype=np.uint32)
-    a_scale_offsets = np.array([0, 1], dtype=np.uint32)
-    expert_ids = np.array([0, 1], dtype=np.int32)
-    expert_scales = np.array([1.0, 1.0], dtype=np.float32)
-    usage_stats = np.array([M // 2, num_active], dtype=np.uint32)
-    raw_input_scales = np.array([0.5, 0.5], dtype=np.float32)
+    expert_start = np.concatenate([[0], np.cumsum(tokens)]).astype(np.uint32)
+    # One scale tile per non-empty group, after the tiles of the tokens.
+    a_scale_offsets = np.array([0, 1, 1], dtype=np.uint32)
+    # No group holds the expert of its own index.
+    expert_ids = np.array([2, 0, 1], dtype=np.int32)
+    expert_scales = np.ones(E, dtype=np.float32)
+    usage_stats = np.array([max(tokens), num_active], dtype=np.uint32)
+    raw_input_scales = np.array([0.5, 0.25, 0.125], dtype=np.float32)
 
     device = Accelerator()
     device_ref = DeviceRef(device.label, device.id)
@@ -185,7 +193,7 @@ def test_grouped_matmul_swiglu_nvfp4_equiv() -> None:
         TensorType(
             DType.float8_e4m3fn, (E, 2 * D, K_groups), device=device_ref
         ),  # b_scales_b_pre
-        TensorType(DType.uint32, (3,), device=device_ref),  # expert_start
+        TensorType(DType.uint32, (E + 1,), device=device_ref),  # expert_start
         TensorType(DType.uint32, (E,), device=device_ref),  # a_scale_offsets
         TensorType(DType.int32, (E,), device=device_ref),  # expert_ids
         TensorType(DType.float32, (E,), device=device_ref),  # expert_scales
@@ -250,6 +258,7 @@ def test_grouped_matmul_swiglu_nvfp4_equiv() -> None:
             DType.uint8,
             input_scales=raw_input_scales_t,
             scales_offsets=a_scale_offsets_t,
+            expert_ids=expert_ids_t,
         )
 
         # PATH B: fused kernel on sigma-permuted weights. The fused kernel
@@ -328,7 +337,7 @@ def test_grouped_matmul_swiglu_nvfp4_equiv() -> None:
     # allocation-dependent. Compare only the written rows, not the pad.
     written_rows = sorted(
         {
-            int(a_scale_offsets[e]) + r
+            int(expert_start[e]) // 128 + int(a_scale_offsets[e]) + r
             for e in range(num_active)
             for r in range(
                 (int(expert_start[e + 1]) - int(expert_start[e]) + 127) // 128
@@ -463,6 +472,7 @@ def test_grouped_matmul_nvfp4_row_scales() -> None:
             DType.uint8,
             input_scales=raw_input_scales_t,
             scales_offsets=a_scale_offsets_t,
+            expert_ids=expert_ids_t,
         )
         packed_b, sf_b = grouped_matmul_blocked_swiglu(
             hidden_t,
@@ -525,7 +535,7 @@ def test_grouped_matmul_nvfp4_row_scales() -> None:
     # Only each expert's own SF rows are defined; see the test above.
     written_rows = sorted(
         {
-            int(a_scale_offsets[e]) + r
+            int(expert_start[e]) // 128 + int(a_scale_offsets[e]) + r
             for e in range(E)
             for r in range((tokens[e] + 127) // 128)
         }

@@ -8,11 +8,24 @@ agent_approval:
 
 # `max.nn` review
 
+Target-specific code that a shared layer needs goes into that layer. Each
+occurrence should be tracked by an issue until shared code can replace it.
+
 ## Read first
 
 - `max/docs/internal/ModuleBestPractices.md`
 - `.agents/skills/model-migration/migrations/0002-modulev2-to-modulev3.md`,
   its "The new style" section, for the style new code follows.
+
+## Blocking
+
+- Target-specific code that another target can reach, such as a call to an
+  op only one target registers, or a dtype, shape or graph change made for
+  one target. Gate it on the target, such as the device's `api`, so other
+  targets build the same graph as before.
+- Target-specific code with no `TODO(<issue>)` comment naming the issue that
+  tracks its removal and the gap in shared code that keeps it. This one
+  blocks with no caller path.
 
 ## Not blocking
 
@@ -58,8 +71,18 @@ agent_approval:
     file a bug there if they get it wrong.
   - NumPy, or anything else that makes eager and compiled runs differ. Use
     MAX tensors.
-- A new layer in `max.nn` that fewer than five architectures use, whose API
-  is still changing, or that is tied to one model family. Keep a copy in each
-  architecture until it clears that bar. A layer that joins `max.nn` also
-  needs a docstring example saying when to use it, unit tests, and a
-  benchmark where speed matters.
+- Target-specific code that no test on its target reaches, or a PR that
+  records no run of it on that target and its result.
+- Code moved into a layer from a plugin's copy while the copy stays, with no
+  PR or issue named that deletes it.
+- Code or comments that name a partner or a target's internal code name.
+  Use the target's public name.
+
+## Never a finding
+
+- That a layer carries target-specific code that is gated and tracked as
+  above, or its TODO. Don't ask to make it target-agnostic, extend it to
+  other targets or move it to a plugin, and don't raise the special-case or
+  fast-path rules above against it. Review the code itself as usual.
+- A fix that helps every target, such as a float16 overflow fix. It isn't
+  target-specific code and needs no gate or TODO.

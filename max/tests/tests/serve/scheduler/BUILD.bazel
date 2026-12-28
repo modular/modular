@@ -57,13 +57,7 @@ modular_py_test(
         ["*_gpu.py"],
         exclude = ["common.py"],
     ),
-    gpu_constraints = [
-        "//:has_gpu",
-        "//:nvidia_gpu",
-    ] + select({
-        "//:apple_gpu": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
+    gpu_constraints = ["//:nvidia_gpu"],
     precompile_mefs = True,
     tags = [
         "gpu",

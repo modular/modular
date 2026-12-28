@@ -18,11 +18,11 @@ from collections.abc import Sequence
 
 from max.graph.weights import WeightData, Weights
 from max.pipelines.lib import WeightRenaming, WeightRule
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 def gemma3_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that map a Gemma 3 checkpoint onto the decoder.
 

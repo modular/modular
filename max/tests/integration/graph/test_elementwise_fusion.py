@@ -205,7 +205,7 @@ def test_constant_folds_into_kernel_body(session: InferenceSession) -> None:
 
 
 def test_adds_through_rebinds(session: InferenceSession) -> None:
-    """Two adds separated by `mo.rebind` ops compute the right values.
+    """Two adds separated by `mo.rebind` ops fuse into one kernel.
 
     The first add reads its input through a chain of rebinds that renames a
     symbolic dim and pins it to 1, and the second add reads the first add's
@@ -223,5 +223,7 @@ def test_adds_through_rebinds(session: InferenceSession) -> None:
         graph.output((x + y).rebind(["C", 2, 3]) + z)
 
     ones = np.ones((1, 2, 3), dtype=np.float32)
-    (out,) = run_and_verify_fusion(session, graph, ones, ones, ones)
+    (out,) = run_and_verify_fusion(
+        session, graph, ones, ones, ones, fused=r"mo\.add.*mo\.add"
+    )
     np.testing.assert_array_equal(out, np.full((1, 2, 3), 3.0))

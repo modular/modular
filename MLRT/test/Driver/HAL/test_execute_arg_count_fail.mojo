@@ -19,7 +19,7 @@ from max._driver.max_license.hal.queue import Queue
 from max.gpu.host import GridBlockLaunchConfig
 
 
-def scale(x: Float32, result: MutPointer[Float32, MutUntrackedOrigin]):
+def scale(x: Float32, result: MutPointer[Float32, MutUnsafeUntrackedOrigin]):
     result[] = 2 * x
 
 

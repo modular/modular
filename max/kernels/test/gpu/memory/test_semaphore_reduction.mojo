@@ -40,7 +40,7 @@ def semaphore_vector_reduce[
 
     sema.wait(block_idx)
 
-    c_ptr[tid] += a_ptr[block_idx * N + tid]
+    c_ptr.unsafe_offset(tid)[] += a_ptr.unsafe_offset(block_idx * N + tid)[]
     var lx: Int
     if num_parts == block_idx + 1:
         lx = 0
@@ -129,9 +129,9 @@ def semaphore_matrix_reduce[
     sema.wait(block_idx)
     for x in range(tid, M * N, block_dim.x):
         var row, col = divmod(x, N)
-        c_ptr[row * N + col] += a_ptr[
+        c_ptr.unsafe_offset(row * N + col)[] += a_ptr.unsafe_offset(
             row * (N * num_parts) + (block_idx * num_parts + col)
-        ]
+        )[]
 
     var lx: Int
     if num_parts == block_idx + 1:

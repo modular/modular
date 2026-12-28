@@ -27,7 +27,7 @@ import importlib
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -190,7 +190,7 @@ class MAXModelWorker(ModelWorker):
         ) = None
 
     @contextlib.asynccontextmanager
-    async def open(self) -> AsyncIterator[MAXModelWorker]:
+    async def open(self) -> AsyncGenerator[MAXModelWorker]:
         """Bring up the model-worker subprocess and proxy.
 
         Mirrors ``max.serve.api_server``: the config was already resolved and
@@ -368,6 +368,7 @@ class MAXModelWorker(ModelWorker):
             eos_tracker=_eos_tracker(req, self._eos_token_ids),
             sampling_params=sampling_params,
             dkv_cache_hint=encode_dkv_cache_hint(req.dkv_cache_hint),
+            cache_salt=req.cache_salt,
             json_schema=json_schema,
             grammar_state=grammar_state,
             vocab_size=self._vocab_size,

@@ -30,12 +30,12 @@ def test_kernel[
     swizzle: Bool,
     warp_scan: Bool,
 ](
-    group_offsets: ImmPointer[UInt32, ImmUntrackedOrigin],
+    group_offsets: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     num_groups_i: Int32,
-    tiles_out: MutPointer[UInt32, MutUntrackedOrigin],
+    tiles_out: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     max_tiles_i: Int32,
-    cta_counts: MutPointer[UInt32, MutUntrackedOrigin],
-    lane_mismatches: MutPointer[UInt32, MutUntrackedOrigin],
+    cta_counts: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    lane_mismatches: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
 ):
     var num_groups = Int(num_groups_i)
     var max_tiles = Int(max_tiles_i)

@@ -39,6 +39,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithVisionCache,
     ArchVLConfigWithTextSubconfig,
     ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.lib.registration_runtime import (
@@ -50,7 +51,7 @@ from max.pipelines.modeling.config_enums import (
     supported_encoding_dtype,
 )
 from max.pipelines.weights.quant import parse_quant_config
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from ..deepseekV3_modulev3.model_config import DeepseekV3Config
@@ -63,7 +64,7 @@ class _KimiK2_5VisionCacheConfig:
     @classmethod
     def get_vision_cache_row_spec(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
     ) -> tuple[int, DType] | None:
         """One embedding row per merged vision token: text hidden, bfloat16."""
         text_config = getattr(huggingface_config, "text_config", None)
@@ -81,7 +82,7 @@ class _KimiK2_5VisionCacheConfig:
     @classmethod
     def estimate_vision_cache_entry_bytes(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
     ) -> int:
         """Estimates per-entry bytes for the Kimi K2.5 vision encoder cache.
 
@@ -245,7 +246,7 @@ class KimiK2_5TextConfig(
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The checkpoint's ``max_position_embeddings``."""
@@ -328,8 +329,8 @@ class VisionConfig:
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        hf_vision_config: AutoConfig,
-        huggingface_config: AutoConfig | None = None,
+        hf_vision_config: PreTrainedConfig,
+        huggingface_config: PreTrainedConfig | None = None,
     ) -> VisionConfig:
         """Initialize VisionConfig from HuggingFace vision config.
 
@@ -413,6 +414,7 @@ class KimiK2_5Config(
     """Configuration for Kimi-K2.5 models."""
 
     takes_batch_context_lengths: ClassVar[bool] = True
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
     weight_prefixes: ClassVar[Mapping[str, str]] = MappingProxyType(
         {
             GraphRole.DECODER: "language_model.",
@@ -474,7 +476,7 @@ class KimiK2_5Config(
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -494,7 +496,7 @@ class KimiK2_5Config(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> Self:
@@ -503,15 +505,14 @@ class KimiK2_5Config(
         FP8 and NVFP4 checkpoints carry a quant config. An NVFP4 Kimi
         checkpoint may leave its shared experts and first dense MLPs in
         bf16 (such as nvidia/Kimi-K2.6-NVFP4), which this detects so the
-        quantized MoE loads them at the right dtype. The decoder returns
-        only the last token's logits, whatever ``outputs`` asks for.
+        quantized MoE loads them at the right dtype. It records the rows the
+        text decoder's head projects.
 
         Args:
             huggingface_config: The checkpoint's multimodal configuration.
             state_dict: The adapted checkpoint weights.
             outputs: The outputs the pipeline requires.
         """
-        del outputs
         llm = self.llm_config
         quant_config = None
         dense_mlp_layers_without_quant = llm.dense_mlp_layers_without_quant
@@ -548,6 +549,7 @@ class KimiK2_5Config(
             self,
             llm_config=replace(
                 llm,
+                logit_row_kind=outputs.logit_row_kind,
                 quant_config=quant_config,
                 dense_mlp_layers_without_quant=dense_mlp_layers_without_quant,
                 # Kimi K2.5 keeps the whole attention block, o_proj included,
@@ -635,7 +637,7 @@ class KimiK2_5Config(
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """How many layers the text tower has."""
         # Delegate to KimiK2_5TextConfig for language model parameters.
         llm_config = getattr(
@@ -679,7 +681,7 @@ class KimiK2_5Config(
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         llm_config: KimiK2_5TextConfig | None = None,
         *,
         max_seq_len: int,

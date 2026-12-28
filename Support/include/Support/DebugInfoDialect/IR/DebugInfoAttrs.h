@@ -184,6 +184,20 @@ walkScope(Location loc, LocWalkPolicy policy,
 /// FileLineColLoc cannot be found.
 MODULAR_CXX_EXPORT FileLineColLoc extractSourceLoc(Location callLoc);
 
+/// Return true if `lhs` comes before `rhs` in the source. Each location is
+/// read as the file, line and column of every `FileLineColLoc` it nests, in
+/// pre-order, and the two lists compare lexicographically.
+MODULAR_CXX_EXPORT bool isBeforeInSource(Location lhs, Location rhs);
+
+/// Return `callee` called from `caller`, nested so that every caller is a
+/// single frame. `ErrorTree` then reports each call site separately, outermost
+/// first. `callee` must already be nested this way.
+MODULAR_CXX_EXPORT Location appendCallee(Location caller, Location callee);
+
+/// Return `loc` nested so that every caller is a single frame (see
+/// `appendCallee`).
+MODULAR_CXX_EXPORT Location flattenCallSites(Location loc);
+
 /// Strip all debug scopes from this location recursively.
 /// If a debug scope is fused with only one location, the fused location will be
 /// collapsed. Otherwise (including the empty case), the fused location will

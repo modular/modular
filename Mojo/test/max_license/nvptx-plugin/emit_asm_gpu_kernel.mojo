@@ -16,7 +16,8 @@
 # RUN:   --target-triple x86_64-unknown-linux-gnu \
 # RUN:   --target-accelerator nvidia:sm_90a \
 # RUN:   -o %t/out.s %s
-# RUN: FileCheck %s --input-file=$(ls %t/out_add_one_kernel_*.ptx)
+# RUN: ls %t/out_add_one_kernel_*.ptx | count 1
+# RUN: ls %t/out_add_one_kernel_*.ptx | xargs -n1 FileCheck %s --input-file
 
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
@@ -26,7 +27,7 @@ from max.gpu.host import DeviceContext
 def add_one_kernel(data: Pointer[Float32, MutAnyOrigin], n: Int32):
     var idx = global_idx.x
     if idx < Int(n):
-        data[unsafe_offset=idx] = data[unsafe_offset=idx] + 1
+        data.unsafe_offset(idx)[] = data.unsafe_offset(idx)[] + 1
 
 
 def main() raises:

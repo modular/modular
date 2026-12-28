@@ -26,7 +26,7 @@ def foo(a: UInt32) -> UInt32:
 
 
 def bar(a: Pointer[UInt32, MutAnyOrigin]):
-    a[unsafe_offset=Int(global_idx.x)] = foo(UInt32(global_idx.x))
+    a.unsafe_offset(Int(global_idx.x))[] = foo(UInt32(global_idx.x))
 
 
 def main() raises:

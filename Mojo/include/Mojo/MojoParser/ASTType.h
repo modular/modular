@@ -96,6 +96,9 @@ public:
 
   /// Return true if this is a None type.
   bool isNoneType() const;
+  /// Return true if this type has no values: an `enum` or `union` without
+  /// cases, such as the standard library's `Never`, or `!kgen.never`.
+  bool isUninhabited(SharedState &shared) const;
   /// Return true if this is a TypeCheckError type.
   bool isTypeCheckErrorType() const;
 
@@ -138,9 +141,8 @@ public:
                                              SharedState &shared,
                                              ASTDecl &scope) const;
 
-  /// Return true if this type is implicitly/explicitly copyable, either because
-  /// it is trivial or conforms to (Implicitly)Copyable trait. Note:
-  /// this resolves the body of a struct type.
+  /// Return true for raw MLIR types and types that conform to the corresponding
+  /// (Implicitly)Copyable trait.
   ///
   /// `scope` is required so where-clause assumptions from the scope are used
   /// to prove conditional conformances (e.g., a synthesized copy ctor's
@@ -159,11 +161,6 @@ public:
   /// `scope` is required so where-clause assumptions from the scope are used
   /// to prove conditional conformances.
   bool isMovable(llvm::SMLoc loc, SharedState &shared, ASTDecl &scope) const;
-
-  /// Return true if this type is trivial register passable
-  /// or conforms to TrivialRegisterPassable trait.
-  /// Note: this resolves the body of a struct type.
-  bool isTrivialRegisterType(llvm::SMLoc loc, SharedState &shared) const;
 
   TraitType getProvidedTrait(SharedState &shared);
 

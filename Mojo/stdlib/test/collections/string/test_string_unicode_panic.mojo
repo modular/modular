@@ -11,13 +11,13 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 # RUN: %mojo-build %s -o %t
-# RUN: not not %t 1 2>&1 | FileCheck --check-prefix CHECK_1 %s
-# RUN: not not %t 2 2>&1 | FileCheck --check-prefix CHECK_2 %s
+# RUN: not --crash %t 1 2>&1 | FileCheck --check-prefix CHECK_1 %s
+# RUN: not --crash %t 2 2>&1 | FileCheck --check-prefix CHECK_2 %s
 # RUN: %t 3 2>&1 | FileCheck --check-prefix CHECK_3 %s
-# RUN: not not %t 4 2>&1 | FileCheck --check-prefix CHECK_4 %s
-# RUN: not not %t 5 2>&1 | FileCheck --check-prefix CHECK_5 %s
-# RUN: not not %t 6 2>&1 | FileCheck --check-prefix CHECK_6 %s
-# RUN: not not %t 7 2>&1 | FileCheck --check-prefix CHECK_7 %s
+# RUN: not --crash %t 4 2>&1 | FileCheck --check-prefix CHECK_4 %s
+# RUN: not --crash %t 5 2>&1 | FileCheck --check-prefix CHECK_5 %s
+# RUN: not --crash %t 6 2>&1 | FileCheck --check-prefix CHECK_6 %s
+# RUN: not --crash %t 7 2>&1 | FileCheck --check-prefix CHECK_7 %s
 
 
 from std.sys.arg import argv

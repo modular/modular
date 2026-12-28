@@ -35,21 +35,13 @@ from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from ..speculators_common.draft_config import config_get
 
 __all__ = [
-    "DRAFT_SLIDING_WINDOW",
     "DFlash2Qwen3_5Config",
     "Dflash2DraftHFConfig",
     "dflash2_draft_width",
+    "draft_cache_window",
     "draft_head_dim",
     "parse_dflash2_draft_hf_config",
 ]
-
-DRAFT_SLIDING_WINDOW = 2048
-"""Positions the drafter can attend to, from the checkpoint's config.
-
-The draft KV leaf is bounded at this rather than at the target's context: the
-drafter's mask is windowed, so nothing older is ever read, and the leaf's cost
-becomes a per-slot constant instead of scaling with ``--max-length``.
-"""
 
 _SLIDING = "sliding_attention"
 _FULL = "full_attention"
@@ -231,6 +223,22 @@ def _layer_windows(
             " draft config."
         )
     return tuple(window if kind == _SLIDING else None for kind in layer_types)
+
+
+def draft_cache_window(huggingface_config: Any) -> int | None:
+    """Returns the window the draft's KV cache keeps.
+
+    That is the window every layer's mask applies, or ``None`` when a layer
+    reads the whole context.
+
+    Raises:
+        ValueError: If ``layer_types`` names a kind this drafter lacks, or
+            sliding layers have no window.
+    """
+    windows = set(
+        _layer_windows(huggingface_config, huggingface_config.num_hidden_layers)
+    )
+    return windows.pop() if len(windows) == 1 else None
 
 
 @dataclass(frozen=True, kw_only=True)

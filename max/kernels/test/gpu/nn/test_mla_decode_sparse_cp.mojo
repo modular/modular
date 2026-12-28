@@ -1825,6 +1825,7 @@ def _run_bf16_branch[
     owned_rows: Bool = False,
     heads: Int = B_HEADS,
     kv_norm_multiply_before_cast: Bool = False,
+    cache_dtype: DType = DType.bfloat16,
 ](
     ctx: DeviceContext,
     seq_lens: List[Int],
@@ -1849,7 +1850,9 @@ def _run_bf16_branch[
     of its index row as local slots with `-1` after them and a per-token
     length below `B_TOPK` (0 for token 0), and the rank's cache holds each
     cached position's `_bf16_cache_pattern` row at its local slot, so the
-    ranks' results merge to a group of one's. Returns the cache as raw 16-bit
+    ranks' results merge to a group of one's. A `float8_e4m3fn` `cache_dtype`
+    is the unit-scale FP8 cache: the pattern is cast to FP8 and each byte is
+    returned in the low half of its word. Returns the cache as raw 16-bit
     words, the output (`[tokens, heads, B_V]`, or `V_DEPTH` wide with
     `latent_output`) and the LSE.
     """
@@ -1869,11 +1872,11 @@ def _run_bf16_branch[
     var pages = ceildiv(num_keys, PAGE_SIZE)
     var block_elems = batch_size * pages * PAGE_SIZE * Q_DEPTH
 
-    var blocks_host = ctx.enqueue_create_host_buffer[bf16](block_elems)
+    var blocks_host = ctx.enqueue_create_host_buffer[cache_dtype](block_elems)
     for i in range(block_elems):
         blocks_host[i] = _bf16_cache_pattern(
             first_row * pages * PAGE_SIZE * Q_DEPTH + i
-        )
+        ).cast[cache_dtype]()
     var layout = ContextParallelLayout[dcp_size, dcp_interleave](rank)
     comptime if owned_rows:
         # Each cached position this rank owns, at its local slot.
@@ -1886,8 +1889,10 @@ def _run_bf16_branch[
                     b * pages * PAGE_SIZE + layout.local_slot(pos)
                 ) * Q_DEPTH
                 for d in range(Q_DEPTH):
-                    blocks_host[dst + d] = _bf16_cache_pattern(src + d)
-    var blocks_dev = ctx.enqueue_create_buffer[bf16](block_elems)
+                    blocks_host[dst + d] = _bf16_cache_pattern(src + d).cast[
+                        cache_dtype
+                    ]()
+    var blocks_dev = ctx.enqueue_create_buffer[cache_dtype](block_elems)
     ctx.enqueue_copy(blocks_dev, blocks_host)
     var lut_host = ctx.enqueue_create_host_buffer[DType.uint32](
         batch_size * pages
@@ -1978,11 +1983,11 @@ def _run_bf16_branch[
     var out_dev = ctx.enqueue_create_buffer[bf16](out_n)
     ctx.enqueue_memset(out_dev, Scalar[bf16](7.0))
     var lse_dev = ctx.enqueue_create_buffer[DType.float32](total * heads)
-    ctx.enqueue_memset(lse_dev, Float32(123.0))
+    ctx.enqueue_memset(lse_dev, BF16_LSE_SENTINEL)
     ctx.synchronize()
 
     var kv_collection = PagedKVCacheCollection[
-        bf16, kv_params, PAGE_SIZE, scales_origin=MutAnyOrigin
+        cache_dtype, kv_params, PAGE_SIZE, scales_origin=MutAnyOrigin
     ](
         TileTensor(
             blocks_dev,
@@ -2017,18 +2022,18 @@ def _run_bf16_branch[
     var decode_rows = 0
     if mixed_split:
         decode_rows = 1
-    var scalar_args, scalar_args_buf = _cp_scalar_args[heads, False](
-        ctx, seq_lens, cache_len, decode_rows
-    )
+    var scalar_args, scalar_args_buf = _cp_scalar_args[
+        heads, cache_dtype == DType.float8_e4m3fn
+    ](ctx, seq_lens, cache_len, decode_rows)
     mla_decode_branch_bf16[
         mask_str="causal",
         sparse_mla=True,
-        skip_masked_tiles=True,
+        skip_masked_tiles=not ctx.target.is_amd_gpu(),
         dcp_size=dcp_size,
         dcp_interleave=dcp_interleave,
         q_absorbed=q_absorbed,
         latent_output=latent_output,
-        kernels=SM100MLAGraph,
+        kernels=AMDMLAGraph if ctx.target.is_amd_gpu() else SM100MLAGraph,
         kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
     ](
         TileTensor(
@@ -2075,7 +2080,10 @@ def _run_bf16_branch[
 
     blocks_out = List[UInt16](length=block_elems, fill=0)
     for i in range(block_elems):
-        blocks_out[i] = bitcast[DType.uint16](blocks_host[i])
+        comptime if cache_dtype == DType.bfloat16:
+            blocks_out[i] = bitcast[DType.uint16](blocks_host[i])
+        else:
+            blocks_out[i] = UInt16(bitcast[DType.uint8](blocks_host[i]))
     out_out = List[Float32](length=out_n, fill=0)
     for i in range(out_n):
         out_out[i] = out_host[i].cast[DType.float32]()
@@ -2098,6 +2106,11 @@ def _run_bf16_branch[
     _ = out_dev^
     _ = lse_dev^
     _ = scalar_args_buf^
+
+
+# What `_run_bf16_branch` fills the LSE plane with before the run, so a
+# compare can tell a written value from an untouched row.
+comptime BF16_LSE_SENTINEL = Float32(123.0)
 
 
 def _bf16_plain_q[
@@ -3023,8 +3036,15 @@ def run_nvfp4_cp_owned_rows[
     )
 
 
+def _assert_lse_written(lse: Float32, sentinel: Float32, row: Int) raises:
+    assert_true(
+        lse != sentinel and not isnan(lse) and not (isinf(lse) and lse > 0),
+        String(t"LSE row {row} is unwritten, NaN or +inf: {lse}"),
+    )
+
+
 def _compare_mixed_rows[
-    width: Int = B_V
+    width: Int = B_V, lse_sentinel: Float32 = BF16_LSE_SENTINEL
 ](
     name: String,
     mixed_out: List[Float32],
@@ -3043,6 +3063,10 @@ def _compare_mixed_rows[
         for h in range(heads):
             var i = t * heads + h
             var m = (first_token + t) * heads + h
+            # Both runs start from the sentinel, so an arm that wrote no LSE
+            # would return it from both and pass the compare below.
+            _assert_lse_written(ref_lse[i], lse_sentinel, m)
+            _assert_lse_written(mixed_lse[m], lse_sentinel, m)
             max_lse_err = max(
                 max_lse_err, abs(Float64(mixed_lse[m]) - Float64(ref_lse[i]))
             )
@@ -3059,22 +3083,33 @@ def _compare_mixed_rows[
 
 
 def run_bf16_mixed_split[
-    dcp_size: Int, dcp_interleave: Int
-](ctx: DeviceContext, cache_len: Int) raises:
+    dcp_size: Int,
+    dcp_interleave: Int,
+    cache_dtype: DType = DType.bfloat16,
+](
+    ctx: DeviceContext,
+    cache_len: Int,
+    decode_len: Int = 1,
+    prefill_len: Int = 40,
+) raises:
     """Checks the BF16 `.cp` branch's two-view split against per-row runs.
 
-    A decode row and a 40-token prefill row run together through the split
-    and each row alone, on the same rank of the same group, so the alone
-    run's cache image and store ownership match the split run's; the split
-    run must match both rows' outputs and LSEs on every rank.
+    A decode row of `decode_len` tokens and a `prefill_len`-token prefill row
+    run together through the split and each row alone, on the same rank of the
+    same group, so the alone run's cache image and store ownership match the
+    split run's; the split run must match both rows' outputs and LSEs on every
+    rank. `cache_dtype` picks a BF16 or a unit-scale FP8 latent cache. The
+    prefill row must have the longer query: the page count of its run alone
+    is then the mixed run's, which keeps each row's cache pattern aligned.
     """
     print(
         t"bf16_mixed_split: dcp={dcp_size} interleave={dcp_interleave}"
-        t" cache_len={cache_len}"
+        t" cache_len={cache_len} cache={cache_dtype}"
+        t" rows={decode_len}+{prefill_len}"
     )
-    var seq_lens = List[Int](1, 40, __list_literal__=None)
+    var seq_lens = List[Int](decode_len, prefill_len, __list_literal__=None)
     var split = _mixed_split(ctx, seq_lens, cache_len)
-    var total = 41
+    var total = decode_len + prefill_len
     var q = _bf16_plain_q(total)
     var first_token = 0
     for row in range(2):
@@ -3084,7 +3119,7 @@ def run_bf16_mixed_split[
             var one_words = List[UInt16]()
             var one_out = List[Float32]()
             var one_lse = List[Float32]()
-            _run_bf16_branch[dcp_size, dcp_interleave](
+            _run_bf16_branch[dcp_size, dcp_interleave, cache_dtype=cache_dtype](
                 ctx,
                 one_lens,
                 cache_len,
@@ -3099,7 +3134,7 @@ def run_bf16_mixed_split[
             var words = List[UInt16]()
             var out = List[Float32]()
             var lse = List[Float32]()
-            _run_bf16_branch[dcp_size, dcp_interleave](
+            _run_bf16_branch[dcp_size, dcp_interleave, cache_dtype=cache_dtype](
                 ctx, seq_lens, cache_len, r, q, words, out, lse, split
             )
             _compare_mixed_rows(
@@ -3316,6 +3351,27 @@ def main() raises:
         # B200 coverage this file had is unchanged.
         comptime if ctx.target.is_amd_gpu():
             _cp_cases[AMDMLAGraph](ctx)
+            # gfx950 splits a mixed step too; each view must match the same
+            # rows run alone, on every cache and group shape GLM reaches.
+            run_bf16_mixed_split[1, 1](ctx, cache_len=101)
+            run_bf16_mixed_split[2, 1](ctx, cache_len=101)
+            run_bf16_mixed_split[4, PAGE_SIZE](ctx, cache_len=250)
+            # A verify-width decode row and a prefill row just past the
+            # decode width, and a cache that crosses a page edge.
+            run_bf16_mixed_split[1, 1](
+                ctx, cache_len=127, decode_len=3, prefill_len=9
+            )
+            run_bf16_mixed_split[1, 1](
+                ctx, cache_len=250, decode_len=2, prefill_len=130
+            )
+            # The unit-scale FP8 cache stages Q in FP8, one buffer per view.
+            run_bf16_mixed_split[1, 1, DType.float8_e4m3fn](ctx, cache_len=101)
+            run_bf16_mixed_split[2, 1, DType.float8_e4m3fn](
+                ctx, cache_len=250, decode_len=3, prefill_len=17
+            )
+            # Each view must keep the caller's round-once latent store.
+            run_bf16_mixed_split_round_once[1, 1](ctx, cache_len=101)
+            run_bf16_mixed_split_round_once[2, 1](ctx, cache_len=101)
         else:
             comptime if _is_sm10x_gpu(ctx.default_device_info):
                 _cp_cases[SM100MLAGraph](ctx)

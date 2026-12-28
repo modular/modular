@@ -42,6 +42,9 @@ from max.nn._graph_ops import (
     indexer_q_ssmax_rope_quantize as _indexer_q_ssmax_rope_quantize,
 )
 from max.nn._graph_ops import (
+    indexer_qk_ssmax_rope_quantize_store as _indexer_qk_ssmax_rope_quantize_store,
+)
+from max.nn._graph_ops import (
     kv_cache_pack_owned_rows as _kv_cache_pack_owned_rows,
 )
 from max.nn._graph_ops import (
@@ -113,6 +116,9 @@ indexer_k_quantize_store = F.functional(_indexer_k_quantize_store)
 indexer_q_rope_quantize = F.functional(_indexer_q_rope_quantize)
 indexer_q_rope_weights_quantize = F.functional(_indexer_q_rope_weights_quantize)
 indexer_q_ssmax_rope_quantize = F.functional(_indexer_q_ssmax_rope_quantize)
+indexer_qk_ssmax_rope_quantize_store = F.functional(
+    _indexer_qk_ssmax_rope_quantize_store
+)
 _mla_decode_graph_cp_per_device = F.functional(_mla_decode_graph_cp)
 
 

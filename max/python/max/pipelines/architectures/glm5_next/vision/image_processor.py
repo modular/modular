@@ -344,8 +344,8 @@ class Glm5NextPatchifier:
         """Rescales in float64 and normalizes in float32, in that order.
 
         Matching the reference's dtypes exactly: folding the two into one
-        float32 multiply-add (as the qwen2_5vl processor does) perturbs the last
-        mantissa bits. Works in place, since a clip's patches run to
+        float32 multiply-add (as the Qwen vision processors do) perturbs the
+        last mantissa bits. Works in place, since a clip's patches run to
         gigabytes.
 
         Args:

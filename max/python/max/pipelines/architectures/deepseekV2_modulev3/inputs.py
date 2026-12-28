@@ -27,4 +27,4 @@ class DeepseekV2Inputs(ModelInputs):
     tokens: Buffer
     input_row_offsets: Buffer
 
-    return_n_logits: Buffer = field(kw_only=True)
+    logit_rows: Buffer | None = field(kw_only=True)

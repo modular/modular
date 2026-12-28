@@ -28,7 +28,9 @@ from linalg.fp4_utils import cast_fp32_to_fp4e2m1
 @inline(.always)
 def raw_pointer[
     dtype: DType
-](t: TileTensor[dtype, ...]) -> MutPointer[Scalar[dtype], MutUntrackedOrigin]:
+](t: TileTensor[dtype, ...]) -> MutPointer[
+    Scalar[dtype], MutUnsafeUntrackedOrigin
+]:
     """Returns a generic pointer to a tensor's first element.
 
     Parameters:
@@ -43,7 +45,7 @@ def raw_pointer[
     return (
         t.unsafe_ptr()
         .unsafe_mut_cast[True]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         .unsafe_address_space_cast[.generic]()
     )
 
@@ -51,7 +53,9 @@ def raw_pointer[
 @inline(.always)
 def dense_pointer[
     dtype: DType
-](t: TileTensor[dtype, ...]) -> MutPointer[Scalar[dtype], MutUntrackedOrigin]:
+](t: TileTensor[dtype, ...]) -> MutPointer[
+    Scalar[dtype], MutUnsafeUntrackedOrigin
+]:
     """Returns a generic pointer to a row-major tensor's first element.
 
     Parameters:

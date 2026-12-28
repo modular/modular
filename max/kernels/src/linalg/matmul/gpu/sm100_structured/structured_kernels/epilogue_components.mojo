@@ -1851,7 +1851,7 @@ struct SMemEpilogueWriter[
         # aliasing (upper and lower share the same c_smem_tile origin).
         comptime warp_tile_layout = row_major[Self.data_paths, Self.stageN]()
         comptime SMemPtr = MutPointer[
-            Scalar[Self.c_type], MutUntrackedOrigin, address_space=.shared
+            Scalar[Self.c_type], MutUnsafeUntrackedOrigin, address_space=.shared
         ]
         var upper_tile = TileTensor(
             rebind[SMemPtr](c_smem_warp_tile_upper._storage),

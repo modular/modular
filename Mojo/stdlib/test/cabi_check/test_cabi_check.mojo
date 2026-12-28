@@ -26,6 +26,7 @@ from test_utils.cabi_check import (
     _c_field_decl,
     _c_type_decl,
     assert_cabi_constant,
+    assert_cabi_layout,
     _c_scalar_name,
     constant_checks,
     emit_cabi_checks_for,
@@ -98,6 +99,7 @@ def test_preamble() raises:
     )
     assert_true("#define MOJO_CHECK_CABI_FITS(value, type)" in out)
     assert_true("#define MOJO_CHECK_CABI_CONST(name, type)" in out)
+    assert_true("#define MOJO_CHECK_CABI_SIGNEDNESS(type, is_signed)" in out)
 
 
 def test_struct_checks() raises:
@@ -275,8 +277,40 @@ def test_c_field_decl_simd_vector() raises:
 def test_typedef_checks() raises:
     assert_equal(
         typedef_checks[AbiTypedef["probe_t", UInt16]](),
+        "MOJO_CHECK_CABI_LAYOUT(probe_t, probe_t)\n"
+        + "MOJO_CHECK_CABI_SIGNEDNESS(probe_t, 0)",
+    )
+    assert_equal(
+        typedef_checks[AbiTypedef["probe_t", Int]](),
+        "MOJO_CHECK_CABI_LAYOUT(probe_t, probe_t)\n"
+        + "MOJO_CHECK_CABI_SIGNEDNESS(probe_t, 1)",
+    )
+
+
+def test_typedef_checks_multi_word_name() raises:
+    assert_equal(
+        typedef_checks[AbiTypedef["unsigned long long", UInt64]](),
+        "MOJO_CHECK_CABI_LAYOUT(unsigned_long_long, unsigned long long)\n"
+        + "MOJO_CHECK_CABI_SIGNEDNESS(unsigned long long, 0)",
+    )
+
+
+def test_typedef_checks_not_an_integer() raises:
+    assert_equal(
+        typedef_checks[AbiTypedef["double", Float64]](),
+        "MOJO_CHECK_CABI_LAYOUT(double, double)",
+    )
+    assert_equal(
+        typedef_checks[AbiTypedef["probe_t", Probe]](),
         "MOJO_CHECK_CABI_LAYOUT(probe_t, probe_t)",
     )
+
+
+# The reporters come from the `abi_probe` suite's C reference.
+def test_assert_cabi_layout_multi_word_name() raises:
+    assert_cabi_layout[AbiTypedef["unsigned long long", UInt64]]()
+    with assert_raises(contains="mojo_check_cabi_sizeof_unsigned_long_long"):
+        assert_cabi_layout[AbiTypedef["unsigned long long", UInt32]]()
 
 
 def test_constant_checks() raises:

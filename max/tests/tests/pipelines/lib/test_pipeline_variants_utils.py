@@ -238,7 +238,7 @@ class TestGetToolRegionTags:
 
     def test_qwen3_5_parser_is_enforced_in_auto_mode(self) -> None:
         # Importing the module registers the parser.
-        import max.pipelines.architectures.qwen3_5.tool_parser  # noqa: F401
+        import max.pipelines.architectures.qwen3_5_modulev3.tool_parser  # noqa: F401
 
         tags = StructuredOutputHelper._get_tool_region_tags("qwen3_5")
         assert tags == ("<tool_call>", None)
@@ -650,7 +650,7 @@ class TestAdvanceFsmAndComputeBitmasks:
         # Producing-batch-shaped spec-decode arrays: K=1 draft token.
         accepted = np.zeros((1, 1), dtype=np.int64)
         num_accepted = np.zeros((1,), dtype=np.int64)
-        bonus = np.full((1,), 99, dtype=np.int64)
+        bonus = np.full((1,), 99, dtype=np.int32)
         next_draft = np.zeros((1, 1), dtype=np.int64)
         # Sentinel: every reached row is reset to -1, so a row still holding 7
         # afterwards was never reached (the loop aborted early).
@@ -690,7 +690,7 @@ class TestAdvanceFsmAndComputeBitmasks:
 
         accepted = np.zeros((2, 1), dtype=np.int64)
         num_accepted = np.zeros((2,), dtype=np.int64)
-        bonus = np.full((2,), 99, dtype=np.int64)
+        bonus = np.full((2,), 99, dtype=np.int32)
         next_draft = np.zeros((2, 1), dtype=np.int64)
         bitmask_out = self._empty_bitmask(len(consuming_batch), num_positions=2)
         bitmask_out[:] = 7
@@ -739,7 +739,7 @@ class TestAdvanceFsmAndComputeBitmasks:
         num_accepted = np.zeros((1,), dtype=np.int64)
         # A non-EOS committed (bonus) token that, absent the skip, the matcher
         # would be advanced through.
-        bonus = np.full((1,), 5, dtype=np.int64)
+        bonus = np.full((1,), 5, dtype=np.int32)
         next_draft = np.zeros((1, 1), dtype=np.int64)
         bitmask_out = self._empty_bitmask(len(consuming_batch), num_positions=2)
         bitmask_out[:] = 7
@@ -777,7 +777,7 @@ class TestAdvanceFsmAndComputeBitmasks:
 
         accepted = np.zeros((1, 1), dtype=np.int64)
         num_accepted = np.zeros((1,), dtype=np.int64)
-        bonus = np.full((1,), 5, dtype=np.int64)
+        bonus = np.full((1,), 5, dtype=np.int32)
         next_draft = np.zeros((1, 1), dtype=np.int64)
         bitmask_out = self._empty_bitmask(len(consuming_batch), num_positions=2)
 
@@ -813,7 +813,7 @@ class TestAdvanceFsmAndComputeBitmasks:
 
         accepted = np.zeros((2, 1), dtype=np.int64)
         num_accepted = np.zeros((2,), dtype=np.int64)
-        bonus = np.full((2,), 99, dtype=np.int64)
+        bonus = np.full((2,), 99, dtype=np.int32)
         next_draft = np.zeros((2, 1), dtype=np.int64)
         bitmask_out = self._empty_bitmask(len(consuming_batch), num_positions=2)
 
@@ -858,7 +858,7 @@ class TestAdvanceFsmAndComputeBitmasks:
 
         accepted = np.zeros((2, 1), dtype=np.int64)
         num_accepted = np.zeros((2,), dtype=np.int64)
-        bonus = np.full((2,), 5, dtype=np.int64)
+        bonus = np.full((2,), 5, dtype=np.int32)
         next_draft = np.zeros((2, 1), dtype=np.int64)
         bitmask_out = self._empty_bitmask(len(producing_batch), num_positions=2)
 
@@ -1122,7 +1122,7 @@ class TestCommittedInteriorEosTerminates:
         # never reaches the matcher. num_accepted=1.
         accepted = np.array([[1]], dtype=np.int64)
         num_accepted = np.array([1], dtype=np.int64)
-        bonus = np.array([8], dtype=np.int64)
+        bonus = np.array([8], dtype=np.int32)
         next_draft = np.array([[5, 6, 8]], dtype=np.int64)
         bitmask_out = np.zeros((1, 4, 1), dtype=np.int32)
 
@@ -1158,7 +1158,7 @@ class TestCommittedInteriorEosTerminates:
         # terminal). is_eos_from_tokens sees generated[-1]=<eos> -> done.
         accepted = np.array([[8]], dtype=np.int64)
         num_accepted = np.array([1], dtype=np.int64)
-        bonus = np.array([1], dtype=np.int64)
+        bonus = np.array([1], dtype=np.int32)
         next_draft = np.array([[5, 6, 8]], dtype=np.int64)
         bitmask_out = np.zeros((1, 4, 1), dtype=np.int32)
 
@@ -1198,7 +1198,7 @@ class TestCommittedInteriorEosTerminates:
         # 6; bonus 8 is truncated and must not reach the matcher.
         accepted = np.array([[5, 6]], dtype=np.int64)
         num_accepted = np.array([2], dtype=np.int64)
-        bonus = np.array([8], dtype=np.int64)
+        bonus = np.array([8], dtype=np.int32)
         next_draft = np.array([[5, 6, 8]], dtype=np.int64)
         bitmask_out = np.zeros((1, 4, 1), dtype=np.int32)
 
@@ -1463,7 +1463,7 @@ class TestCommittedSpanSnapshot:
             context_batch=[ctx],
             accepted_draft_tokens=np.array([accepted], dtype=np.int64),
             num_accepted=np.array([len(accepted)], dtype=np.int64),
-            bonus_tokens=np.array([bonus], dtype=np.int64),
+            bonus_tokens=np.array([bonus], dtype=np.int32),
             next_draft_tokens=np.zeros((1, 1), dtype=np.int64),
             bitmask_out=bitmask_out,
             output_context_batch=[ctx],
@@ -1643,7 +1643,7 @@ class TestTokensPastACompletedGrammar:
                 context_batch=[ctx],
                 accepted_draft_tokens=np.array([[_EOS]], dtype=np.int64),
                 num_accepted=np.array([1], dtype=np.int64),
-                bonus_tokens=np.array([_A], dtype=np.int64),
+                bonus_tokens=np.array([_A], dtype=np.int32),
                 next_draft_tokens=np.zeros((1, 1), dtype=np.int64),
                 bitmask_out=bitmask_out,
                 output_context_batch=[ctx],
@@ -1676,7 +1676,7 @@ class TestTokensPastACompletedGrammar:
             context_batch=[ctx],
             accepted_draft_tokens=np.zeros((1, 2), dtype=np.int64),
             num_accepted=np.array([0], dtype=np.int64),
-            bonus_tokens=np.array([_COMPLETE_OBJECT[-1]], dtype=np.int64),
+            bonus_tokens=np.array([_COMPLETE_OBJECT[-1]], dtype=np.int32),
             next_draft_tokens=np.array([[_EOS, _A]], dtype=np.int64),
             bitmask_out=bitmask_out,
             output_context_batch=[ctx],
@@ -1735,7 +1735,7 @@ class TestTokensPastACompletedGrammar:
             context_batch=[ctx],
             accepted_draft_tokens=np.array([[5]], dtype=np.int64),
             num_accepted=np.array([1], dtype=np.int64),
-            bonus_tokens=np.array([6], dtype=np.int64),
+            bonus_tokens=np.array([6], dtype=np.int32),
             next_draft_tokens=np.zeros((1, 1), dtype=np.int64),
             bitmask_out=bitmask_out,
             output_context_batch=[ctx],

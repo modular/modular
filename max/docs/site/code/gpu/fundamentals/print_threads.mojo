@@ -19,7 +19,7 @@ from max.gpu import block_dim, block_idx, global_idx, thread_idx
 
 
 def print_threads():
-    """Print thread block and thread indices."""
+    """Prints thread block and thread indices."""
 
     print(
         block_idx.x,

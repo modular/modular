@@ -77,3 +77,44 @@ def infer_origin_of_materialized_literal():
     # CHECK: lit.call @std::@builtin::@stubs::@Span::@"__init__{{.*}}"<:!Bool {:scalar<bool> false}, :origin<false> (mutcast mut *"[[ORIGIN]]")
     # CHECK: lit.call @{{.*}}@"take_span{{.*}}"<:!Bool {:scalar<bool> false}, :origin<false> (mutcast mut *"[[ORIGIN]]")
     take_span([1, 2, 3])
+
+
+# Related to MOCO-5723
+def default_items() -> List[Int]:
+    pass
+
+
+def total(items: Span[Int, _] = default_items()) -> Int:
+    pass
+
+
+# CHECK-LABEL: lit.fn @"infer_origin_of_materialized_default()"
+def infer_origin_of_materialized_default():
+    # A default value is not an operand of the call, so it is materialized into
+    # a temporary that the implicit `Span` conversion then borrows.
+    # CHECK: %[[TMP:.*]] = lit.var.decl "anonymous*" synth : !lit.ref<!lit.struct<#List {{.*}}, mut *"[[ORIGIN:[^"]*]]">
+    # CHECK: %[[DEFAULT:.*]] = kgen.param.materialize{{.*}}@"default_items()"
+    # CHECK: lit.ref.store %[[DEFAULT]], %[[TMP]]
+    # CHECK: lit.call @std::@builtin::@stubs::@Span::@"__init__{{.*}}"<:!Bool {:scalar<bool> false}, :origin<false> (mutcast mut *"[[ORIGIN]]")
+    # CHECK: lit.call @{{.*}}@"total{{.*}}"<:!Bool {:scalar<bool> false}, :origin<false> (mutcast mut *"[[ORIGIN]]")
+    _ = total()
+
+
+def default_list[T: Copyable]() -> List[T]:
+    pass
+
+
+def total_of[T: Copyable](x: T, items: Span[T, _] = default_list[T]()) -> Int:
+    pass
+
+
+# CHECK-LABEL: lit.fn @"infer_origin_of_materialized_parametric_default()"
+def infer_origin_of_materialized_parametric_default():
+    # The default depends on `T`, which is inferred from `x`, so the
+    # materialized default is `default_list[Int]()`.
+    # CHECK: %[[TMP:.*]] = lit.var.decl "anonymous*" synth : !lit.ref<!lit.struct<#List <{{.*}}!Int>>, mut *"[[ORIGIN:[^"]*]]">
+    # CHECK: %[[DEFAULT:.*]] = kgen.param.materialize{{.*}}@"default_list{{[^"]*}}"<{{.*}}!Int>
+    # CHECK: lit.ref.store %[[DEFAULT]], %[[TMP]]
+    # CHECK: lit.call @std::@builtin::@stubs::@Span::@"__init__{{.*}}"<:!Bool {:scalar<bool> false}, :origin<false> (mutcast mut *"[[ORIGIN]]")
+    # CHECK: lit.call @{{.*}}@"total_of{{.*}}!Int, :!Bool {:scalar<bool> false}, :origin<false> (mutcast mut *"[[ORIGIN]]")
+    _ = total_of(1)

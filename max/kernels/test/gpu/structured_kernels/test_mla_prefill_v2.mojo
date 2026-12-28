@@ -46,7 +46,7 @@ from std.math import ceildiv, exp, rsqrt
 from std.memory import alloc
 from std.random import randn, seed
 from max.gpu.host import DeviceContext, dump_kernel
-from std.sys import get_defined_bool, get_defined_int, get_defined_string
+from std.sys import get_defined_bool, get_defined_int
 
 from layout import TileTensor
 from layout.coord import Idx
@@ -79,7 +79,8 @@ comptime BATCH = get_defined_int["batch_size", 1]()
 # launcher's `compile_options`. MUST mirror `bench_mla_prefill_v2.mojo`
 # so THIS file's asm dump reflects the SAME schedule the bench (perf
 # path) compiles. `-D exact_solver=0` drops the exact solver
-# (heuristic IGLP). `-D dump_asm=<path>` writes the GPU asm. Default 0
+# (heuristic IGLP). `-D DUMP_ACCEL=TRUE -D DUMP_ACCEL_FORMS=asm` prints
+# the GPU asm. Default 0
 # here so the CI correctness test compiles with the default schedule
 # (fast) — correctness is schedule-independent. Set
 # `-D exact_solver=1` to compile this file's asm dump with the SAME
@@ -142,15 +143,23 @@ def _mla_naive_fp32_ref_chunked(
                         ) * d_rope
                         var s_nope: Float32 = 0
                         for d in range(d_nope):
-                            var q_v = Float32(host_q_src[q_row_base + d])
-                            var k_v = Float32(host_knope_src[k_nope_base + d])
+                            var q_v = Float32(
+                                host_q_src.unsafe_offset(q_row_base + d)[]
+                            )
+                            var k_v = Float32(
+                                host_knope_src.unsafe_offset(k_nope_base + d)[]
+                            )
                             s_nope += q_v * k_v
                         var s_rope: Float32 = 0
                         for d in range(d_rope):
                             var q_v = Float32(
-                                host_q_src[q_row_base + d_nope + d]
+                                host_q_src.unsafe_offset(
+                                    q_row_base + d_nope + d
+                                )[]
                             )
-                            var k_v = Float32(host_krope_src[k_rope_base + d])
+                            var k_v = Float32(
+                                host_krope_src.unsafe_offset(k_rope_base + d)[]
+                            )
                             s_rope += q_v * k_v
                         var s = (s_nope + s_rope) * scale
                         if causal and k > q + start_pos:
@@ -182,15 +191,21 @@ def _mla_naive_fp32_ref_chunked(
                     ) * d_nope
                     var row_base = qi * num_keys
                     for d in range(d_nope):
-                        host_out_ref_fp32[out_row_base + d] = Float32(0)
+                        host_out_ref_fp32.unsafe_offset(
+                            out_row_base + d
+                        )[] = Float32(0)
                     for k in range(num_keys):
                         var p = score_buf[row_base + k]
                         var v_base = (
                             (b * num_keys + k) * num_kv_heads + kv_h
                         ) * d_nope
                         for d in range(d_nope):
-                            var v_val = Float32(host_knope_src[v_base + d])
-                            host_out_ref_fp32[out_row_base + d] += p * v_val
+                            var v_val = Float32(
+                                host_knope_src.unsafe_offset(v_base + d)[]
+                            )
+                            host_out_ref_fp32.unsafe_offset(
+                                out_row_base + d
+                            )[] += (p * v_val)
 
                 q_start = q_end
 
@@ -250,8 +265,7 @@ def _mla_prefill_v2_launch[
         ragged=False,
     ]
 
-    comptime _DUMP_ASM: StaticString = get_defined_string["dump_asm", ""]()
-    dump_kernel[kernel_run, compile_options=_PREFILL_IGLP_OPTS, asm=_DUMP_ASM]()
+    dump_kernel[kernel_run, compile_options=_PREFILL_IGLP_OPTS]()
     var compiled = ctx.compile_function[
         kernel_run, compile_options=_PREFILL_IGLP_OPTS
     ]()

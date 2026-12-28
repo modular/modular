@@ -60,6 +60,26 @@ def _indexed(sessions: Sequence[ChatSession]) -> list[IndexedChatSession]:
     return ChatSamples(sessions).indexed_sessions()
 
 
+def _multiturn_warmup_report(
+    pool: Sequence[ChatSession],
+    *,
+    warmup_count: int,
+    oversample_factor: int,
+    main_pool_target: int,
+    seed: int = 0,
+) -> _WarmupSamplingReport:
+    _, report = pick_warmup_population(
+        _indexed(pool),
+        warmup_count=warmup_count,
+        warmup_multiturn=True,
+        warmup_oversample_factor=oversample_factor,
+        main_pool_target=main_pool_target,
+        seeds=Seeds(seed),
+    )
+    assert report is not None
+    return report
+
+
 def _make_report(
     target_mean: float = 20.0,
     realized_mean: float = 20.0,
@@ -216,15 +236,13 @@ def test_pick_warmup_length_biased_matches_size_biased_target() -> None:
         rng = np.random.default_rng(seed)
         turn_pool = list(rng.integers(1, 60, size=main + factor * M))
         pool = _fixed_pool([int(t) for t in turn_pool])
-        _, report = pick_warmup_population(
-            _indexed(pool),
+        report = _multiturn_warmup_report(
+            pool,
             warmup_count=M,
-            warmup_multiturn=True,
-            warmup_oversample_factor=factor,
+            oversample_factor=factor,
             main_pool_target=main,
-            seeds=Seeds(seed),
+            seed=seed,
         )
-        assert report is not None
         realized_means.append(report.realized_mean)
         target_mean = report.target_mean
     assert target_mean is not None
@@ -239,15 +257,12 @@ def test_pick_warmup_sufficient_dataset_no_shrink() -> None:
     M = 4
     factor = 8
     pool = _fixed_pool([5] * (main + factor * M))
-    _, report = pick_warmup_population(
-        _indexed(pool),
+    report = _multiturn_warmup_report(
+        pool,
         warmup_count=M,
-        warmup_multiturn=True,
-        warmup_oversample_factor=factor,
+        oversample_factor=factor,
         main_pool_target=main,
-        seeds=Seeds(0),
     )
-    assert report is not None
     assert report.warmup_pool == factor * M
     assert report.main_pool == main
     assert report.ideal_total == main + factor * M
@@ -261,15 +276,12 @@ def test_pick_warmup_mild_underproduction_shrinks_both_pools() -> None:
     ideal_total = main + factor * M  # 52
     n_total = 39  # ~75% of ideal
     pool = _fixed_pool([5] * n_total)
-    _, report = pick_warmup_population(
-        _indexed(pool),
+    report = _multiturn_warmup_report(
+        pool,
         warmup_count=M,
-        warmup_multiturn=True,
-        warmup_oversample_factor=factor,
+        oversample_factor=factor,
         main_pool_target=main,
-        seeds=Seeds(0),
     )
-    assert report is not None
     assert report.ideal_total == ideal_total
     assert report.available_total == n_total
     # Both pools shrunk: warmup still oversampled (> M), main below target.
@@ -308,15 +320,12 @@ def test_pick_warmup_severe_underproduction_floors_warmup() -> None:
     factor = 8
     n_total = 5  # shrink drops candidate_pool below M, floor kicks in
     pool = _fixed_pool([5] * n_total)
-    _, report = pick_warmup_population(
-        _indexed(pool),
+    report = _multiturn_warmup_report(
+        pool,
         warmup_count=M,
-        warmup_multiturn=True,
-        warmup_oversample_factor=factor,
+        oversample_factor=factor,
         main_pool_target=main,
-        seeds=Seeds(0),
     )
-    assert report is not None
     assert report.warmup_pool == M
     assert report.main_pool == n_total - M
     assert report.ideal_total == main + factor * M
@@ -336,15 +345,13 @@ def test_pick_warmup_realized_mean_stdev_brackets_observed_spread() -> None:
         rng = np.random.default_rng(seed)
         turn_pool = list(rng.integers(1, 60, size=main + factor * M))
         pool = _fixed_pool([int(t) for t in turn_pool])
-        _, report = pick_warmup_population(
-            _indexed(pool),
+        report = _multiturn_warmup_report(
+            pool,
             warmup_count=M,
-            warmup_multiturn=True,
-            warmup_oversample_factor=factor,
+            oversample_factor=factor,
             main_pool_target=main,
-            seeds=Seeds(seed),
+            seed=seed,
         )
-        assert report is not None
         realized_means.append(report.realized_mean)
         stdev = report.realized_mean_stdev
     assert stdev is not None

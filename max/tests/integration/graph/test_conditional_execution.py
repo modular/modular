@@ -150,14 +150,12 @@ def test_conditional_shape_to_tensor_solo_dim(
     np.testing.assert_equal(output[0].to_numpy(), np.array([0]))
 
 
-@pytest.mark.skip(reason="assert fail")
 def test_conditional_inplace_user_supplied(
     custom_ops_path: Path, session: InferenceSession
 ) -> None:
-    import torch
-
-    bt = BufferType(DType.float32, [2, 2], device=device_ref)
-    bool_type = TensorType(DType.bool, [], device=device_ref)
+    # mutable_test_op is a host kernel, so the buffer it updates is on the CPU.
+    bt = BufferType(DType.float32, [2, 2], device=DeviceRef.CPU())
+    bool_type = TensorType(DType.bool, [], device=DeviceRef.CPU())
 
     with Graph(
         "basic",
@@ -165,7 +163,7 @@ def test_conditional_inplace_user_supplied(
         custom_extensions=[custom_ops_path],
     ) as graph:
         buffer: BufferValue = graph.inputs[0].buffer
-        cond = ops.transfer_to(graph.inputs[1].tensor, DeviceRef.CPU())
+        cond = graph.inputs[1].tensor
 
         def then_fn() -> None:
             # this custom op is equivalent to buffer[0,0] += 1
@@ -195,19 +193,15 @@ def test_conditional_inplace_user_supplied(
 
     model = session.load(graph)
 
-    rawbuffer = torch.ones((2, 2), dtype=torch.float32)
-    if accelerator_count() > 0:
-        rawbuffer = rawbuffer.cuda()
-    model.execute(Buffer.from_dlpack(rawbuffer), True)
-    actual = np.array([[3, 1], [1, 1]], dtype=np.float32) * -1
-    np.testing.assert_equal(rawbuffer.cpu().numpy(), actual)
+    buffer_in = Buffer.from_numpy(np.ones((2, 2), dtype=np.float32))
+    model.execute(buffer_in, True)
+    expected = np.array([[3, 1], [1, 1]], dtype=np.float32) * -1
+    np.testing.assert_equal(buffer_in.to_numpy(), expected)
 
-    rawbuffer = torch.ones((2, 2), dtype=torch.float32)
-    if accelerator_count() > 0:
-        rawbuffer = rawbuffer.cuda()
-    model.execute(Buffer.from_dlpack(rawbuffer), False)
-    actual = np.array([[4, 1], [1, 1]], dtype=np.float32)
-    np.testing.assert_equal(rawbuffer.cpu().numpy(), actual)
+    buffer_in = Buffer.from_numpy(np.ones((2, 2), dtype=np.float32))
+    model.execute(buffer_in, False)
+    expected = np.array([[4, 1], [1, 1]], dtype=np.float32)
+    np.testing.assert_equal(buffer_in.to_numpy(), expected)
 
 
 def test_conditional_nested_conditionals(

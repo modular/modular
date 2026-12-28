@@ -18,9 +18,9 @@ from max import tree
 from max.dtype import DType
 from max.graph import TensorType
 from max.nn import Module
+from max.pipelines.lib.output_tail import TailOutputs
 from max.pipelines.lib.role_contracts import (
-    DecoderInputs,
-    DecoderOutputs,
+    RowDecoderInputs,
     VisionInputs,
 )
 from max.tensor import Tensor, default_device, default_dtype
@@ -30,7 +30,7 @@ from .model_config import PixtralConfig
 from .pixtral import PixtralLanguage, PixtralVision
 
 
-class PixtralDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
+class PixtralDecoder(Module[[RowDecoderInputs[Tensor]], TailOutputs]):
     """Feeds the shared decoder fields to Pixtral's existing text tower."""
 
     graph_name = "PixtralLanguage"
@@ -39,6 +39,7 @@ class PixtralDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
         "tokens",
         "input_row_offsets",
         "return_n_logits",
+        "logit_rows",
         "vision",
         "kv",
     )
@@ -68,21 +69,16 @@ class PixtralDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
             ),
         )
 
-    def forward(self, inputs: DecoderInputs[Tensor]) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs[Tensor]) -> TailOutputs:
         """Runs the text tower with the shared KV and vision trees."""
         assert inputs.vision is not None
-        outputs = self.model(
+        return self.model(
             inputs.tokens,
             inputs.input_row_offsets,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.vision.embeddings,
             inputs.vision.scatter_indices,
             *tree.leaves(inputs.kv),
-        )
-        return DecoderOutputs(
-            next_token_logits=outputs[0],
-            logits=outputs[1] if len(outputs) == 3 else None,
-            logit_offsets=outputs[2] if len(outputs) == 3 else None,
         )
 
 

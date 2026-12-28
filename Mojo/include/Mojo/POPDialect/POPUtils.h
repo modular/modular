@@ -82,9 +82,9 @@ ErrorTreeOrSuccess interpretMemcpy(Attribute dst, Attribute src, Attribute len,
                                    Location loc,
                                    ParametricInterpreterState &state);
 
-/// Whether `op` is an access that may be volatile. A pass walking arbitrary
-/// IR asks this rather than `mightBeVolatile`, which each access op declares
-/// for itself.
+/// Whether `op` is an access or a copy that may be volatile. A pass walking
+/// arbitrary IR asks this rather than `mightBeVolatile`, which each of those
+/// ops declares for itself.
 bool isVolatileAccess(Operation *op);
 
 /// The byte offset of each element of `aggregate`, with its own store size

@@ -32,7 +32,7 @@ def _compile_info[
     func: func_type,
     /,
     emission_kind: Int = 0,
-    target: CompilationTarget = MetalM2.target,
+    target: CompilationTarget = MetalM2,
     compile_options: StaticString = target.default_compile_options(),
 ]() -> Info:
     var info = __mlir_op.`kgen.compile_offload`[

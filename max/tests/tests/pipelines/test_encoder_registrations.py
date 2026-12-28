@@ -17,11 +17,6 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from max.pipelines.architectures.bert import BertModel, bert_arch
-from max.pipelines.architectures.mpnet import MPNetModel, mpnet_arch
-from max.pipelines.architectures.mpnet.batch_processor import (
-    MPNetBatchProcessor,
-)
 from max.pipelines.architectures.mpnet_modulev3 import (
     MPNetModel as MPNetModuleV3Model,
 )
@@ -33,21 +28,17 @@ from max.pipelines.architectures.qwen3_embedding import (
 from max.pipelines.lib import GraphRole, SupportedArchitecture
 from max.pipelines.lib.registration_encoder import (
     EncoderPipelineModel,
-    GraphApiEncoderPipelineModel,
     ModuleV3EncoderPipelineModel,
     PaddedEncoderProcessor,
     RaggedEncoderProcessor,
 )
 
-_GRAPH_API = GraphApiEncoderPipelineModel
 _MODULEV3 = ModuleV3EncoderPipelineModel
 
 
 @pytest.mark.parametrize(
     ("arch", "encoder", "graph_name", "batching", "served_by"),
     [
-        (bert_arch, BertModel, "bert", PaddedEncoderProcessor, _GRAPH_API),
-        (mpnet_arch, MPNetModel, "mpnet", MPNetBatchProcessor, _GRAPH_API),
         (
             mpnet_modulev3_arch,
             MPNetModuleV3Model,

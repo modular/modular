@@ -122,7 +122,7 @@ def generate_source(shape: str, count: int, target: str) -> str:
     return f"""{import_block}
 
 
-def sites(dst: MutPointer[Byte, MutUntrackedOrigin], n: Int):
+def sites(dst: MutPointer[Byte, MutUnsafeUntrackedOrigin], n: Int):
     var idx = Int(dst.unsafe_offset(0)[])
 {sites}
     dst.unsafe_offset(0)[] = Byte(idx)
@@ -133,7 +133,7 @@ def main():
         String(
             compile_info[
                 sites,
-                emission_kind="asm",{target_arg}
+                emission_kind=.asm,{target_arg}
             ]().asm
         )
     )

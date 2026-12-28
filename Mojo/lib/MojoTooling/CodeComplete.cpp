@@ -19,11 +19,13 @@
 #include "Mojo/MojoParser/DeclSignaturePrinter.h"
 #include "Mojo/MojoParser/EntryPoint.h"
 #include "Mojo/MojoParser/ExprNode.h"
+#include "Mojo/MojoParser/Lexer.h"
 #include "Mojo/MojoParser/ModuleLoader.h"
 #include "Mojo/MojoParser/SharedState.h"
 #include "Mojo/MojoTooling/DeclRendering.h"
 #include "Mojo/MojoTooling/ParserDriver.h"
 #include "Mojo/ToolCommon/InitAllDialects.h"
+#include "MojoToolingInternals.h"
 #include "Support/Filesystem/Paths.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringExtras.h"
@@ -111,6 +113,56 @@ struct CodeCompletionListener : public BaseCompletionListener {
   void onImport(SMLoc importLoc) override {
     SharedState &shared = parserContext->getSharedState();
 
+    // Source files only need their docstring, which is the first token when
+    // present, so lex it rather than parse the whole file. Buffers are added
+    // to a silent source manager so lexer errors have somewhere to go.
+    llvm::SourceMgr docSourceMgr;
+    docSourceMgr.setDiagHandler([](const llvm::SMDiagnostic &, void *) {});
+    MojoDiags docDiags(docSourceMgr, shared.getContext(),
+                       /*useMLIRDiagnostics=*/false,
+                       /*maxNotesPerDiagnostic=*/0, /*stripFilenamePrefix=*/"",
+                       /*disableWarnings=*/true, /*warningsAsErrors=*/false);
+    auto lexSourceDocumentation =
+        [&](const std::filesystem::path &path, StringRef name,
+            bool isPackage) -> std::optional<std::string> {
+      std::filesystem::path sourcePath;
+      std::string docName = name.str();
+      if (Filesystem::isMojoSourceFile(path)) {
+        sourcePath = path;
+      } else if (Filesystem::isMojoSourcePackagePath(path)) {
+        sourcePath = path / "__init__.mojo";
+        // Name the package as the module loader does: a nested package after
+        // its directory, an outermost one after getNameForSourcePackage.
+        docName = Filesystem::isMojoSourcePackagePath(path.parent_path())
+                      ? path.filename().string()
+                      : getNameForSourcePackage(path);
+      } else {
+        return std::nullopt;
+      }
+
+      auto bufferOrErr = llvm::MemoryBuffer::getFile(sourcePath.string());
+      if (!bufferOrErr)
+        return std::nullopt;
+      unsigned bufferId =
+          docSourceMgr.AddNewSourceBuffer(std::move(*bufferOrErr), SMLoc());
+      docDiags.clear();
+      Lexer lexer(docDiags, docSourceMgr.getMemoryBuffer(bufferId));
+
+      // Match ParserBase::parseDocString: a leading string literal is the
+      // docstring only if the next token starts a new line.
+      DocStringAttr docString;
+      if (lexer.getToken().is(Token::string)) {
+        StringRef spelling = lexer.getToken().getSpelling();
+        lexer.lexToken();
+        if (lexer.getToken().isStartOfLine())
+          docString = DocStringAttr::get(
+              StringAttr::get(shared.getContext(),
+                              Lexer::getStringLiteralValue(spelling)),
+              FileLineColLoc());
+      }
+      return getModuleFullMarkdownString(isPackage, docName, docString);
+    };
+
     // Simple helper for adding completion results and dropping duplicates.
     StringSet<> addedImports;
     auto addImportCompletion = [&](const std::filesystem::path &path,
@@ -121,8 +173,15 @@ struct CodeCompletionListener : public BaseCompletionListener {
       results.emplace_back(name, isPackage ? CodeCompletionResult::kPackage
                                            : CodeCompletionResult::kModule);
 
-      // Grab the documentation for the import. Do this out of the current
-      // context to avoid pulling in a bunch of unwanted state.
+      if (std::optional<std::string> documentation =
+              lexSourceDocumentation(path, name, isPackage)) {
+        results.back().documentation = std::move(*documentation);
+        return;
+      }
+
+      // Binary packages and plain directories need the module loader. Do this
+      // out of the current context to avoid pulling in a bunch of unwanted
+      // state.
       MLIRContext ctx{MLIRContext::Threading::DISABLED};
       configureKGENContext(&ctx);
       FrontendOptions frontendOptions = shared.frontendOptions;
@@ -616,9 +675,18 @@ static void parseCompletionInContextImpl(
   if (buffer.getBufferSize() < completionPosition)
     return;
 
+  // The cached context outlives this request, and its AST keeps SMLocs that
+  // point into this text. The SourceMgr must own a copy, not view the caller's
+  // temporary buffer.
   auto &sourceMgr = context.getSourceMgr();
   int bufId = sourceMgr.AddNewSourceBuffer(
-      llvm::MemoryBuffer::getMemBuffer(buffer), SMLoc());
+      llvm::MemoryBuffer::getMemBufferCopy(buffer.getBuffer(),
+                                           buffer.getBufferIdentifier()),
+      SMLoc());
+  // Completion locations must point into the owned copy, so that
+  // FindBufferContainingLoc maps them back to bufId.
+  llvm::MemoryBufferRef ownedBuffer =
+      sourceMgr.getMemoryBuffer(bufId)->getMemBufferRef();
   listener.completionBufferId = bufId;
 
   // Suppress diagnostics during completion.
@@ -631,8 +699,8 @@ static void parseCompletionInContextImpl(
   auto restoreListener = llvm::scope_exit(
       [&] { context.getSharedState().parserListener = oldListener; });
 
-  computeCompletionRange(context.getSharedState(), buffer, completionPosition,
-                         listener);
+  computeCompletionRange(context.getSharedState(), ownedBuffer,
+                         completionPosition, listener);
 
   parserCallback(bufId);
 }

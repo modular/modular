@@ -9,6 +9,12 @@ load("@module_versions//:config.bzl", "PYTHON_VERSIONS_DOTTED")
 load("@platforms//host:constraints.bzl", "HOST_CONSTRAINTS")
 load("@@rules_pycross+//pycross:defs.bzl", "pycross_wheel_build", "pycross_wheel_library")
 
+# Each Linux platform and the GPU vendors it installs wheels for.
+_GPU_PLATFORMS = [
+    ("aarch64-unknown-linux-gnu", ["nvidia"]),
+    ("x86_64-unknown-linux-gnu", ["nvidia", "amd"]),
+]
+
 _TESTONLY_DEPS = [
     "hypothesis",
     "lm-eval",
@@ -26,10 +32,10 @@ _TESTONLY_DEPS = [
 
 PINS = {
     "accelerate": "accelerate@1.15.0",
+    "agentx-harness": "agentx-harness@multiple",
     "aioboto3": "aioboto3@15.5.0",
     "aiofiles": "aiofiles@24.1.0",
     "aiohttp": "aiohttp@3.13.3",
-    "aiperf": "aiperf@multiple",
     "anyio": "anyio@4.15.1",
     "apache-tvm-ffi": "apache-tvm-ffi@multiple",
     "asgiref": "asgiref@3.8.1",
@@ -96,7 +102,6 @@ PINS = {
     "nvidia-cutlass-dsl": "nvidia-cutlass-dsl@multiple",
     "nvitop": "nvitop@1.4.0",
     "openai": "openai@multiple",
-    "opencv-python": "opencv-python@4.11.0.86",
     "opentelemetry-api": "opentelemetry-api@1.35.0",
     "opentelemetry-exporter-otlp-proto-grpc": "opentelemetry-exporter-otlp-proto-grpc@1.35.0",
     "opentelemetry-exporter-otlp-proto-http": "opentelemetry-exporter-otlp-proto-http@1.35.0",
@@ -125,14 +130,13 @@ PINS = {
     "pygithub": "pygithub@2.8.1",
     "pygments": "pygments@2.18.0",
     "pytest": "pytest@8.2.2",
-    "pytest-asyncio": "pytest-asyncio@0.23.7",
+    "pytest-asyncio": "pytest-asyncio@0.26.0",
     "pytest-benchmark": "pytest-benchmark@4.0.0",
     "pytest-mock": "pytest-mock@3.14.0",
     "python-json-logger": "python-json-logger@2.0.7",
     "pyyaml": "pyyaml@6.0.3",
     "pyzmq": "pyzmq@multiple",
     "quack-kernels": "quack-kernels@multiple",
-    "qwen-vl-utils": "qwen-vl-utils@0.0.11",
     "regex": "regex@2025.11.3",
     "requests": "requests@multiple",
     "responses": "responses@0.25.3",
@@ -178,6 +182,7 @@ PINS = {
     "typing-extensions": "typing-extensions@4.16.0",
     "uvicorn": "uvicorn@0.51.0",
     "uvloop": "uvloop@0.23.0",
+    "valkey": "valkey@6.1.1",
     "vllm": "vllm@multiple",
     "weasyprint": "weasyprint@70.0",
     "wheel": "wheel@0.45.1",
@@ -738,15 +743,12 @@ def targets():
     )
 
     native.alias(
-        name = "aiperf@multiple",
-        actual = ":aiperf@0.12.0",
+        name = "agentx-harness@multiple",
+        actual = ":agentx-harness@1.0.15",
         # aiperf's natively supported matrix: every dependency has a wheel
         # only on these platforms/Python versions (crick has no Linux
         # aarch64 wheel; pyzmq 26.4.0 has no 3.14 wheel).
-        target_compatible_with = select({
-            "@@//:use_aiperf_setting": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }) + select({
+        target_compatible_with = ["@@//:use_aiperf_setting"] + select({
             ":_env_python_3.11_x86_64-unknown-linux-gnu": [],
             ":_env_python_3.12_x86_64-unknown-linux-gnu": [],
             ":_env_python_3.13_x86_64-unknown-linux-gnu": [],
@@ -855,14 +857,15 @@ def targets():
                 actual = "@@rules_pycross++environments+rules_pycross_all_environments//:python_{}_{}_config".format(version, platform),
             )
 
-        for gpu in ["nvidia", "amd"]:
-            selects.config_setting_group(
-                name = "_env_python_{}_x86_64-unknown-linux-gnu_{}_gpu".format(version, gpu),
-                match_all = [
-                    "@@//:{}_gpu".format(gpu),
-                    "_env_python_{}_x86_64-unknown-linux-gnu".format(version),
-                ],
-            )
+        for platform, gpus in _GPU_PLATFORMS:
+            for gpu in gpus:
+                selects.config_setting_group(
+                    name = "_env_python_{}_{}_{}_gpu".format(version, platform, gpu),
+                    match_all = [
+                        "@@//:{}_gpu".format(gpu),
+                        "_env_python_{}_{}".format(version, platform),
+                    ],
+                )
 
     for version in [v for v in PYTHON_VERSIONS_DOTTED if v >= "3.14"]:
         for platform in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]:
@@ -873,14 +876,15 @@ def targets():
                 actual = "@@rules_pycross++environments+rules_pycross_all_environments//:python_{}_{}-freethreaded_config".format(version, platform),
             )
 
-        for gpu in ["nvidia", "amd"]:
-            selects.config_setting_group(
-                name = "_env_python_{}_x86_64-unknown-linux-gnu-freethreaded_{}_gpu".format(version, gpu),
-                match_all = [
-                    "@@//:{}_gpu".format(gpu),
-                    "_env_python_{}_x86_64-unknown-linux-gnu-freethreaded".format(version),
-                ],
-            )
+        for platform, gpus in _GPU_PLATFORMS:
+            for gpu in gpus:
+                selects.config_setting_group(
+                    name = "_env_python_{}_{}-freethreaded_{}_gpu".format(version, platform, gpu),
+                    match_all = [
+                        "@@//:{}_gpu".format(gpu),
+                        "_env_python_{}_{}-freethreaded".format(version, platform),
+                    ],
+                )
 
     # buildifier: disable=unused-variable
     _target = select(build_targets)
@@ -918,179 +922,7 @@ def targets():
         testonly = "accelerate" in _TESTONLY_DEPS,
     )
 
-    _aioboto3_15_5_0_deps = [
-        ":aiobotocore@2.25.1",
-        ":aiofiles@24.1.0",
-    ]
-
-    native.alias(
-        name = "_wheel_aioboto3@15.5.0",
-        actual = "@pycross_lock_file_wheel_aioboto3_15.5.0_py3_none_any//file",
-    )
-
-    pycross_wheel_library(
-        name = "aioboto3@15.5.0",
-        deps = _aioboto3_15_5_0_deps,
-        wheel = ":_wheel_aioboto3@15.5.0",
-        testonly = "aioboto3" in _TESTONLY_DEPS,
-    )
-
-    _aiobotocore_2_25_1_deps = [
-        ":aiohttp@3.13.3",
-        ":aioitertools@0.13.0",
-        ":boto3@1.40.61",
-        ":botocore@1.40.61",
-        ":jmespath@1.0.1",
-        ":multidict@6.9.1",
-        ":python-dateutil@2.9.0.post0",
-        ":wrapt@1.17.3",
-    ]
-
-    native.alias(
-        name = "_wheel_aiobotocore@2.25.1",
-        actual = "@pycross_lock_file_wheel_aiobotocore_2.25.1_py3_none_any//file",
-    )
-
-    pycross_wheel_library(
-        name = "aiobotocore@2.25.1",
-        deps = _aiobotocore_2_25_1_deps,
-        wheel = ":_wheel_aiobotocore@2.25.1",
-        testonly = "aiobotocore" in _TESTONLY_DEPS,
-    )
-
-    native.alias(
-        name = "_wheel_aiofiles@24.1.0",
-        actual = "@pycross_lock_file_wheel_aiofiles_24.1.0_py3_none_any//file",
-    )
-
-    pycross_wheel_library(
-        name = "aiofiles@24.1.0",
-        wheel = ":_wheel_aiofiles@24.1.0",
-        testonly = "aiofiles" in _TESTONLY_DEPS,
-    )
-
-    native.alias(
-        name = "_wheel_aiohappyeyeballs@2.6.1",
-        actual = "@pycross_lock_file_wheel_aiohappyeyeballs_2.6.1_py3_none_any//file",
-    )
-
-    pycross_wheel_library(
-        name = "aiohappyeyeballs@2.6.1",
-        wheel = ":_wheel_aiohappyeyeballs@2.6.1",
-        testonly = "aiohappyeyeballs" in _TESTONLY_DEPS,
-    )
-
-    _aiohttp_3_13_3_deps = [
-        ":aiohappyeyeballs@2.6.1",
-        ":aiosignal@1.4.0",
-        ":attrs@24.2.0",
-        ":frozenlist@1.8.0",
-        ":multidict@6.9.1",
-        ":propcache@0.4.1",
-        ":yarl@1.22.0",
-    ] + select({
-        ":_env_python_3.10_aarch64-apple-darwin": [
-            ":async-timeout@4.0.3",
-        ],
-        ":_env_python_3.10_aarch64-unknown-linux-gnu": [
-            ":async-timeout@4.0.3",
-        ],
-        ":_env_python_3.10_x86_64-unknown-linux-gnu": [
-            ":async-timeout@4.0.3",
-        ],
-        "//conditions:default": [],
-    })
-
-    _aiohttp_3_13_3_build_deps = [
-        ":setuptools",
-        ":wheel",
-    ]
-
-    native.alias(
-        name = "_sdist_aiohttp@3.13.3",
-        actual = "@pycross_lock_file_sdist_aiohttp_3.13.3//file",
-    )
-
-    pycross_wheel_build(
-        name = "_build_aiohttp@3.13.3",
-        sdist = ":_sdist_aiohttp@3.13.3",
-        target_environment = _target,
-        deps = _aiohttp_3_13_3_deps + _aiohttp_3_13_3_build_deps,
-        testonly = "aiohttp" in _TESTONLY_DEPS,
-        **extra_build_args
-    )
-
-    native.alias(
-        name = "_wheel_aiohttp@3.13.3",
-        actual = select({
-            ":_env_python_3.10_aarch64-apple-darwin": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp310_cp310_macosx_11_0_arm64//file",
-            ":_env_python_3.10_aarch64-unknown-linux-gnu": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp310_cp310_manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64//file",
-            ":_env_python_3.10_x86_64-unknown-linux-gnu": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp310_cp310_manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64//file",
-            ":_env_python_3.11_aarch64-apple-darwin": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp311_cp311_macosx_11_0_arm64//file",
-            ":_env_python_3.11_aarch64-unknown-linux-gnu": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp311_cp311_manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64//file",
-            ":_env_python_3.11_x86_64-unknown-linux-gnu": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp311_cp311_manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64//file",
-            ":_env_python_3.12_aarch64-apple-darwin": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp312_cp312_macosx_11_0_arm64//file",
-            ":_env_python_3.12_aarch64-unknown-linux-gnu": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp312_cp312_manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64//file",
-            ":_env_python_3.12_x86_64-unknown-linux-gnu": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp312_cp312_manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64//file",
-            ":_env_python_3.13_aarch64-apple-darwin": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp313_cp313_macosx_11_0_arm64//file",
-            ":_env_python_3.13_aarch64-unknown-linux-gnu": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp313_cp313_manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64//file",
-            ":_env_python_3.13_x86_64-unknown-linux-gnu": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp313_cp313_manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64//file",
-            ":_env_python_3.14_aarch64-apple-darwin": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp314_cp314_macosx_11_0_arm64//file",
-            ":_env_python_3.14_aarch64-apple-darwin-freethreaded": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp314_cp314t_macosx_11_0_arm64//file",
-            ":_env_python_3.14_aarch64-unknown-linux-gnu": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp314_cp314_manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64//file",
-            ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp314_cp314t_manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64//file",
-            ":_env_python_3.14_x86_64-unknown-linux-gnu": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp314_cp314_manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64//file",
-            ":_env_python_3.14_x86_64-unknown-linux-gnu-freethreaded": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp314_cp314t_manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64//file",
-            ":_env_python_3.15_aarch64-apple-darwin": ":_build_aiohttp@3.13.3",
-            ":_env_python_3.15_aarch64-apple-darwin-freethreaded": ":_build_aiohttp@3.13.3",
-            ":_env_python_3.15_aarch64-unknown-linux-gnu": ":_build_aiohttp@3.13.3",
-            ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded": ":_build_aiohttp@3.13.3",
-            ":_env_python_3.15_x86_64-unknown-linux-gnu": ":_build_aiohttp@3.13.3",
-            ":_env_python_3.15_x86_64-unknown-linux-gnu-freethreaded": ":_build_aiohttp@3.13.3",
-        }),
-    )
-
-    pycross_wheel_library(
-        name = "aiohttp@3.13.3",
-        deps = _aiohttp_3_13_3_deps,
-        wheel = ":_wheel_aiohttp@3.13.3",
-        testonly = "aiohttp" in _TESTONLY_DEPS,
-    )
-
-    _aioitertools_0_13_0_deps = [
-        ":typing-extensions@4.16.0",
-    ]
-
-    native.alias(
-        name = "_wheel_aioitertools@0.13.0",
-        actual = "@pycross_lock_file_wheel_aioitertools_0.13.0_py3_none_any//file",
-    )
-
-    pycross_wheel_library(
-        name = "aioitertools@0.13.0",
-        deps = _aioitertools_0_13_0_deps,
-        wheel = ":_wheel_aioitertools@0.13.0",
-        testonly = "aioitertools" in _TESTONLY_DEPS,
-    )
-
-    _aiosignal_1_4_0_deps = [
-        ":frozenlist@1.8.0",
-        ":typing-extensions@4.16.0",
-    ]
-
-    native.alias(
-        name = "_wheel_aiosignal@1.4.0",
-        actual = "@pycross_lock_file_wheel_aiosignal_1.4.0_py3_none_any//file",
-    )
-
-    pycross_wheel_library(
-        name = "aiosignal@1.4.0",
-        deps = _aiosignal_1_4_0_deps,
-        wheel = ":_wheel_aiosignal@1.4.0",
-        testonly = "aiosignal" in _TESTONLY_DEPS,
-    )
-
-    _aiperf_0_12_0_deps = [
+    _agentx_harness_1_0_15_deps = [
         ":datasets@multiple",
         ":fastapi@multiple",
         ":filelock@multiple",
@@ -1423,15 +1255,187 @@ def targets():
     })
 
     native.alias(
-        name = "_wheel_aiperf@0.12.0",
-        actual = "@pycross_lock_file_wheel_aiperf_0.12.0_py3_none_any//file",
+        name = "_wheel_agentx-harness@1.0.15",
+        actual = "@pycross_lock_file_wheel_agentx_harness_1.0.15_py3_none_any//file",
     )
 
     pycross_wheel_library(
-        name = "aiperf@0.12.0",
-        deps = _aiperf_0_12_0_deps,
-        wheel = ":_wheel_aiperf@0.12.0",
-        testonly = "aiperf" in _TESTONLY_DEPS,
+        name = "agentx-harness@1.0.15",
+        deps = _agentx_harness_1_0_15_deps,
+        wheel = ":_wheel_agentx-harness@1.0.15",
+        testonly = "agentx-harness" in _TESTONLY_DEPS,
+    )
+
+    _aioboto3_15_5_0_deps = [
+        ":aiobotocore@2.25.1",
+        ":aiofiles@24.1.0",
+    ]
+
+    native.alias(
+        name = "_wheel_aioboto3@15.5.0",
+        actual = "@pycross_lock_file_wheel_aioboto3_15.5.0_py3_none_any//file",
+    )
+
+    pycross_wheel_library(
+        name = "aioboto3@15.5.0",
+        deps = _aioboto3_15_5_0_deps,
+        wheel = ":_wheel_aioboto3@15.5.0",
+        testonly = "aioboto3" in _TESTONLY_DEPS,
+    )
+
+    _aiobotocore_2_25_1_deps = [
+        ":aiohttp@3.13.3",
+        ":aioitertools@0.13.0",
+        ":boto3@1.40.61",
+        ":botocore@1.40.61",
+        ":jmespath@1.0.1",
+        ":multidict@6.9.1",
+        ":python-dateutil@2.9.0.post0",
+        ":wrapt@1.17.3",
+    ]
+
+    native.alias(
+        name = "_wheel_aiobotocore@2.25.1",
+        actual = "@pycross_lock_file_wheel_aiobotocore_2.25.1_py3_none_any//file",
+    )
+
+    pycross_wheel_library(
+        name = "aiobotocore@2.25.1",
+        deps = _aiobotocore_2_25_1_deps,
+        wheel = ":_wheel_aiobotocore@2.25.1",
+        testonly = "aiobotocore" in _TESTONLY_DEPS,
+    )
+
+    native.alias(
+        name = "_wheel_aiofiles@24.1.0",
+        actual = "@pycross_lock_file_wheel_aiofiles_24.1.0_py3_none_any//file",
+    )
+
+    pycross_wheel_library(
+        name = "aiofiles@24.1.0",
+        wheel = ":_wheel_aiofiles@24.1.0",
+        testonly = "aiofiles" in _TESTONLY_DEPS,
+    )
+
+    native.alias(
+        name = "_wheel_aiohappyeyeballs@2.6.1",
+        actual = "@pycross_lock_file_wheel_aiohappyeyeballs_2.6.1_py3_none_any//file",
+    )
+
+    pycross_wheel_library(
+        name = "aiohappyeyeballs@2.6.1",
+        wheel = ":_wheel_aiohappyeyeballs@2.6.1",
+        testonly = "aiohappyeyeballs" in _TESTONLY_DEPS,
+    )
+
+    _aiohttp_3_13_3_deps = [
+        ":aiohappyeyeballs@2.6.1",
+        ":aiosignal@1.4.0",
+        ":attrs@24.2.0",
+        ":frozenlist@1.8.0",
+        ":multidict@6.9.1",
+        ":propcache@0.4.1",
+        ":yarl@1.22.0",
+    ] + select({
+        ":_env_python_3.10_aarch64-apple-darwin": [
+            ":async-timeout@4.0.3",
+        ],
+        ":_env_python_3.10_aarch64-unknown-linux-gnu": [
+            ":async-timeout@4.0.3",
+        ],
+        ":_env_python_3.10_x86_64-unknown-linux-gnu": [
+            ":async-timeout@4.0.3",
+        ],
+        "//conditions:default": [],
+    })
+
+    _aiohttp_3_13_3_build_deps = [
+        ":setuptools",
+        ":wheel",
+    ]
+
+    native.alias(
+        name = "_sdist_aiohttp@3.13.3",
+        actual = "@pycross_lock_file_sdist_aiohttp_3.13.3//file",
+    )
+
+    pycross_wheel_build(
+        name = "_build_aiohttp@3.13.3",
+        sdist = ":_sdist_aiohttp@3.13.3",
+        target_environment = _target,
+        deps = _aiohttp_3_13_3_deps + _aiohttp_3_13_3_build_deps,
+        testonly = "aiohttp" in _TESTONLY_DEPS,
+        **extra_build_args,
+    )
+
+    native.alias(
+        name = "_wheel_aiohttp@3.13.3",
+        actual = select({
+            ":_env_python_3.10_aarch64-apple-darwin": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp310_cp310_macosx_11_0_arm64//file",
+            ":_env_python_3.10_aarch64-unknown-linux-gnu": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp310_cp310_manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64//file",
+            ":_env_python_3.10_x86_64-unknown-linux-gnu": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp310_cp310_manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64//file",
+            ":_env_python_3.11_aarch64-apple-darwin": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp311_cp311_macosx_11_0_arm64//file",
+            ":_env_python_3.11_aarch64-unknown-linux-gnu": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp311_cp311_manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64//file",
+            ":_env_python_3.11_x86_64-unknown-linux-gnu": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp311_cp311_manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64//file",
+            ":_env_python_3.12_aarch64-apple-darwin": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp312_cp312_macosx_11_0_arm64//file",
+            ":_env_python_3.12_aarch64-unknown-linux-gnu": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp312_cp312_manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64//file",
+            ":_env_python_3.12_x86_64-unknown-linux-gnu": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp312_cp312_manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64//file",
+            ":_env_python_3.13_aarch64-apple-darwin": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp313_cp313_macosx_11_0_arm64//file",
+            ":_env_python_3.13_aarch64-unknown-linux-gnu": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp313_cp313_manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64//file",
+            ":_env_python_3.13_x86_64-unknown-linux-gnu": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp313_cp313_manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64//file",
+            ":_env_python_3.14_aarch64-apple-darwin": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp314_cp314_macosx_11_0_arm64//file",
+            ":_env_python_3.14_aarch64-apple-darwin-freethreaded": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp314_cp314t_macosx_11_0_arm64//file",
+            ":_env_python_3.14_aarch64-unknown-linux-gnu": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp314_cp314_manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64//file",
+            ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp314_cp314t_manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64//file",
+            ":_env_python_3.14_x86_64-unknown-linux-gnu": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp314_cp314_manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64//file",
+            ":_env_python_3.14_x86_64-unknown-linux-gnu-freethreaded": "@pycross_lock_file_wheel_aiohttp_3.13.3_cp314_cp314t_manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64//file",
+            ":_env_python_3.15_aarch64-apple-darwin": ":_build_aiohttp@3.13.3",
+            ":_env_python_3.15_aarch64-apple-darwin-freethreaded": ":_build_aiohttp@3.13.3",
+            ":_env_python_3.15_aarch64-unknown-linux-gnu": ":_build_aiohttp@3.13.3",
+            ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded": ":_build_aiohttp@3.13.3",
+            ":_env_python_3.15_x86_64-unknown-linux-gnu": ":_build_aiohttp@3.13.3",
+            ":_env_python_3.15_x86_64-unknown-linux-gnu-freethreaded": ":_build_aiohttp@3.13.3",
+        }),
+    )
+
+    pycross_wheel_library(
+        name = "aiohttp@3.13.3",
+        deps = _aiohttp_3_13_3_deps,
+        wheel = ":_wheel_aiohttp@3.13.3",
+        testonly = "aiohttp" in _TESTONLY_DEPS,
+    )
+
+    _aioitertools_0_13_0_deps = [
+        ":typing-extensions@4.16.0",
+    ]
+
+    native.alias(
+        name = "_wheel_aioitertools@0.13.0",
+        actual = "@pycross_lock_file_wheel_aioitertools_0.13.0_py3_none_any//file",
+    )
+
+    pycross_wheel_library(
+        name = "aioitertools@0.13.0",
+        deps = _aioitertools_0_13_0_deps,
+        wheel = ":_wheel_aioitertools@0.13.0",
+        testonly = "aioitertools" in _TESTONLY_DEPS,
+    )
+
+    _aiosignal_1_4_0_deps = [
+        ":frozenlist@1.8.0",
+        ":typing-extensions@4.16.0",
+    ]
+
+    native.alias(
+        name = "_wheel_aiosignal@1.4.0",
+        actual = "@pycross_lock_file_wheel_aiosignal_1.4.0_py3_none_any//file",
+    )
+
+    pycross_wheel_library(
+        name = "aiosignal@1.4.0",
+        deps = _aiosignal_1_4_0_deps,
+        wheel = ":_wheel_aiosignal@1.4.0",
+        testonly = "aiosignal" in _TESTONLY_DEPS,
     )
 
     native.alias(
@@ -1547,7 +1551,27 @@ def targets():
 
     _anthropic_0_71_0_deps = [
     ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":anyio@4.15.1",
+            ":distro@1.9.0",
+            ":docstring-parser@0.17.0",
+            ":httpx@0.27.2",
+            ":jiter@0.18.0",
+            ":pydantic@2.14.2",
+            ":sniffio@1.3.1",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":anyio@4.15.1",
+            ":distro@1.9.0",
+            ":docstring-parser@0.17.0",
+            ":httpx@0.27.2",
+            ":jiter@0.18.0",
+            ":pydantic@2.14.2",
+            ":sniffio@1.3.1",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":anyio@4.15.1",
             ":distro@1.9.0",
             ":docstring-parser@0.17.0",
@@ -1567,6 +1591,16 @@ def targets():
             ":sniffio@1.3.1",
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":anyio@4.15.1",
+            ":distro@1.9.0",
+            ":docstring-parser@0.17.0",
+            ":httpx@0.27.2",
+            ":jiter@0.18.0",
+            ":pydantic@2.14.2",
+            ":sniffio@1.3.1",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":anyio@4.15.1",
             ":distro@1.9.0",
@@ -1577,7 +1611,37 @@ def targets():
             ":sniffio@1.3.1",
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":anyio@4.15.1",
+            ":distro@1.9.0",
+            ":docstring-parser@0.17.0",
+            ":httpx@0.27.2",
+            ":jiter@0.18.0",
+            ":pydantic@2.14.2",
+            ":sniffio@1.3.1",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":anyio@4.15.1",
+            ":distro@1.9.0",
+            ":docstring-parser@0.17.0",
+            ":httpx@0.27.2",
+            ":jiter@0.18.0",
+            ":pydantic@2.14.2",
+            ":sniffio@1.3.1",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":anyio@4.15.1",
+            ":distro@1.9.0",
+            ":docstring-parser@0.17.0",
+            ":httpx@0.27.2",
+            ":jiter@0.18.0",
+            ":pydantic@2.14.2",
+            ":sniffio@1.3.1",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":anyio@4.15.1",
             ":distro@1.9.0",
             ":docstring-parser@0.17.0",
@@ -1598,6 +1662,26 @@ def targets():
             ":typing-extensions@4.16.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":anyio@4.15.1",
+            ":distro@1.9.0",
+            ":docstring-parser@0.17.0",
+            ":httpx@0.27.2",
+            ":jiter@0.18.0",
+            ":pydantic@2.14.2",
+            ":sniffio@1.3.1",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":anyio@4.15.1",
+            ":distro@1.9.0",
+            ":docstring-parser@0.17.0",
+            ":httpx@0.27.2",
+            ":jiter@0.18.0",
+            ":pydantic@2.14.2",
+            ":sniffio@1.3.1",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":anyio@4.15.1",
             ":distro@1.9.0",
             ":docstring-parser@0.17.0",
@@ -1724,19 +1808,40 @@ def targets():
 
     _apache_tvm_ffi_0_1_11_deps = [
     ] + select({
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.11_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":typing-extensions@4.16.0",
         ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":typing-extensions@4.16.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
             ":typing-extensions@4.16.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":typing-extensions@4.16.0",
         ],
         ":_env_python_3.15_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
@@ -1926,7 +2031,7 @@ def targets():
         target_environment = _target,
         deps = _async_asgi_testclient_1_4_11_deps + _async_asgi_testclient_1_4_11_build_deps,
         testonly = "async-asgi-testclient" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -1950,6 +2055,15 @@ def targets():
             ":typing-extensions@4.16.0",
         ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu": [
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.11_aarch64-apple-darwin": [
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu": [
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.11_x86_64-unknown-linux-gnu": [
             ":typing-extensions@4.16.0",
         ],
         "//conditions:default": [],
@@ -2052,7 +2166,7 @@ def targets():
         target_environment = _target,
         deps = _backports_zstd_1_6_0_build_deps,
         testonly = "backports-zstd" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -2331,7 +2445,7 @@ def targets():
         target_environment = _target,
         deps = _brotli_1_2_1_build_deps,
         testonly = "brotli" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -2553,7 +2667,7 @@ def targets():
         target_environment = _target,
         deps = _cffi_2_0_0_deps + _cffi_2_0_0_build_deps,
         testonly = "cffi" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -2675,7 +2789,7 @@ def targets():
         target_environment = _target,
         deps = _clickhouse_connect_0_14_1_deps + _clickhouse_connect_0_14_1_build_deps,
         testonly = "clickhouse-connect" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -2851,7 +2965,15 @@ def targets():
         ":torch@multiple",
         ":transformers@multiple",
     ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":loguru@0.7.3",
+            ":pydantic@2.14.2",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":loguru@0.7.3",
+            ":pydantic@2.14.2",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":loguru@0.7.3",
             ":pydantic@2.14.2",
         ],
@@ -2859,11 +2981,27 @@ def targets():
             ":loguru@0.7.3",
             ":pydantic@2.14.2",
         ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":loguru@0.7.3",
+            ":pydantic@2.14.2",
+        ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":loguru@0.7.3",
             ":pydantic@2.14.2",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":loguru@0.7.3",
+            ":pydantic@2.14.2",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":loguru@0.7.3",
+            ":pydantic@2.14.2",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":loguru@0.7.3",
+            ":pydantic@2.14.2",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":loguru@0.7.3",
             ":pydantic@2.14.2",
         ],
@@ -2872,6 +3010,14 @@ def targets():
             ":pydantic@2.14.2",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":loguru@0.7.3",
+            ":pydantic@2.14.2",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":loguru@0.7.3",
+            ":pydantic@2.14.2",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":loguru@0.7.3",
             ":pydantic@2.14.2",
         ],
@@ -2940,7 +3086,7 @@ def targets():
         target_environment = _target,
         deps = _contourpy_1_3_0_deps + _contourpy_1_3_0_build_deps,
         testonly = "contourpy" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -2996,7 +3142,7 @@ def targets():
         target_environment = _target,
         deps = _crick_0_0_8_build_deps,
         testonly = "crick" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -3136,6 +3282,9 @@ def targets():
         ":cuda-pathfinder@multiple",
         ":numpy@multiple",
     ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":backports-strenum@1.3.1",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":backports-strenum@1.3.1",
         ],
@@ -3199,22 +3348,46 @@ def targets():
         ":cuda-bindings@multiple",
         ":cuda-pathfinder@multiple",
     ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":cuda-core@1.2.1",
         ],
         ":_env_python_3.11_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":cuda-core@1.2.1",
         ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+        ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":cuda-core@1.2.1",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":cuda-core@1.2.1",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
             ":cuda-core@1.2.1",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":cuda-core@1.2.1",
         ],
         ":_env_python_3.15_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
@@ -3240,22 +3413,46 @@ def targets():
 
     _cuda_tile_1_6_0_deps = [
     ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":typing-extensions@4.16.0",
         ],
         ":_env_python_3.11_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":typing-extensions@4.16.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
             ":typing-extensions@4.16.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":typing-extensions@4.16.0",
         ],
         ":_env_python_3.15_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
@@ -3286,7 +3483,29 @@ def targets():
         ":nvidia-cublas@multiple",
         ":nvidia-nvjitlink@multiple",
     ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cuda-cupti@13.0.85",
+            ":nvidia-cuda-nvrtc@13.0.88",
+            ":nvidia-cuda-runtime@13.0.96",
+            ":nvidia-cufft@12.0.0.61",
+            ":nvidia-cufile@1.15.1.6",
+            ":nvidia-curand@10.4.0.35",
+            ":nvidia-cusolver@12.0.4.66",
+            ":nvidia-cusparse@12.6.3.3",
+            ":nvidia-nvtx@13.0.85",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cuda-cupti@13.0.85",
+            ":nvidia-cuda-nvrtc@13.0.88",
+            ":nvidia-cuda-runtime@13.0.96",
+            ":nvidia-cufft@12.0.0.61",
+            ":nvidia-cufile@1.15.1.6",
+            ":nvidia-curand@10.4.0.35",
+            ":nvidia-cusolver@12.0.4.66",
+            ":nvidia-cusparse@12.6.3.3",
+            ":nvidia-nvtx@13.0.85",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cuda-cupti@13.0.85",
             ":nvidia-cuda-nvrtc@13.0.88",
             ":nvidia-cuda-runtime@13.0.96",
@@ -3308,6 +3527,17 @@ def targets():
             ":nvidia-cusparse@12.6.3.3",
             ":nvidia-nvtx@13.0.85",
         ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cuda-cupti@13.0.85",
+            ":nvidia-cuda-nvrtc@13.0.88",
+            ":nvidia-cuda-runtime@13.0.96",
+            ":nvidia-cufft@12.0.0.61",
+            ":nvidia-cufile@1.15.1.6",
+            ":nvidia-curand@10.4.0.35",
+            ":nvidia-cusolver@12.0.4.66",
+            ":nvidia-cusparse@12.6.3.3",
+            ":nvidia-nvtx@13.0.85",
+        ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cuda-cupti@13.0.85",
             ":nvidia-cuda-nvrtc@13.0.88",
@@ -3319,7 +3549,40 @@ def targets():
             ":nvidia-cusparse@12.6.3.3",
             ":nvidia-nvtx@13.0.85",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cuda-cupti@13.0.85",
+            ":nvidia-cuda-nvrtc@13.0.88",
+            ":nvidia-cuda-runtime@13.0.96",
+            ":nvidia-cufft@12.0.0.61",
+            ":nvidia-cufile@1.15.1.6",
+            ":nvidia-curand@10.4.0.35",
+            ":nvidia-cusolver@12.0.4.66",
+            ":nvidia-cusparse@12.6.3.3",
+            ":nvidia-nvtx@13.0.85",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cuda-cupti@13.0.85",
+            ":nvidia-cuda-nvrtc@13.0.88",
+            ":nvidia-cuda-runtime@13.0.96",
+            ":nvidia-cufft@12.0.0.61",
+            ":nvidia-cufile@1.15.1.6",
+            ":nvidia-curand@10.4.0.35",
+            ":nvidia-cusolver@12.0.4.66",
+            ":nvidia-cusparse@12.6.3.3",
+            ":nvidia-nvtx@13.0.85",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":nvidia-cuda-cupti@13.0.85",
+            ":nvidia-cuda-nvrtc@13.0.88",
+            ":nvidia-cuda-runtime@13.0.96",
+            ":nvidia-cufft@12.0.0.61",
+            ":nvidia-cufile@1.15.1.6",
+            ":nvidia-curand@10.4.0.35",
+            ":nvidia-cusolver@12.0.4.66",
+            ":nvidia-cusparse@12.6.3.3",
+            ":nvidia-nvtx@13.0.85",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cuda-cupti@13.0.85",
             ":nvidia-cuda-nvrtc@13.0.88",
             ":nvidia-cuda-runtime@13.0.96",
@@ -3342,6 +3605,28 @@ def targets():
             ":nvidia-nvtx@13.0.85",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cuda-cupti@13.0.85",
+            ":nvidia-cuda-nvrtc@13.0.88",
+            ":nvidia-cuda-runtime@13.0.96",
+            ":nvidia-cufft@12.0.0.61",
+            ":nvidia-cufile@1.15.1.6",
+            ":nvidia-curand@10.4.0.35",
+            ":nvidia-cusolver@12.0.4.66",
+            ":nvidia-cusparse@12.6.3.3",
+            ":nvidia-nvtx@13.0.85",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":nvidia-cuda-cupti@13.0.85",
+            ":nvidia-cuda-nvrtc@13.0.88",
+            ":nvidia-cuda-runtime@13.0.96",
+            ":nvidia-cufft@12.0.0.61",
+            ":nvidia-cufile@1.15.1.6",
+            ":nvidia-curand@10.4.0.35",
+            ":nvidia-cusolver@12.0.4.66",
+            ":nvidia-cusparse@12.6.3.3",
+            ":nvidia-nvtx@13.0.85",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cuda-cupti@13.0.85",
             ":nvidia-cuda-nvrtc@13.0.88",
             ":nvidia-cuda-runtime@13.0.96",
@@ -3417,7 +3702,29 @@ def targets():
         ],
         "//conditions:default": [],
     }) + select({
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cuda-cupti@13.0.85",
+            ":nvidia-cuda-nvrtc@13.0.88",
+            ":nvidia-cuda-runtime@13.0.96",
+            ":nvidia-cufft@12.0.0.61",
+            ":nvidia-cufile@1.15.1.6",
+            ":nvidia-curand@10.4.0.35",
+            ":nvidia-cusolver@12.0.4.66",
+            ":nvidia-cusparse@12.6.3.3",
+            ":nvidia-nvtx@13.0.85",
+        ],
         ":_env_python_3.11_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cuda-cupti@13.0.85",
+            ":nvidia-cuda-nvrtc@13.0.88",
+            ":nvidia-cuda-runtime@13.0.96",
+            ":nvidia-cufft@12.0.0.61",
+            ":nvidia-cufile@1.15.1.6",
+            ":nvidia-curand@10.4.0.35",
+            ":nvidia-cusolver@12.0.4.66",
+            ":nvidia-cusparse@12.6.3.3",
+            ":nvidia-nvtx@13.0.85",
+        ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cuda-cupti@13.0.85",
             ":nvidia-cuda-nvrtc@13.0.88",
             ":nvidia-cuda-runtime@13.0.96",
@@ -3439,7 +3746,40 @@ def targets():
             ":nvidia-cusparse@12.6.3.3",
             ":nvidia-nvtx@13.0.85",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cuda-cupti@13.0.85",
+            ":nvidia-cuda-nvrtc@13.0.88",
+            ":nvidia-cuda-runtime@13.0.96",
+            ":nvidia-cufft@12.0.0.61",
+            ":nvidia-cufile@1.15.1.6",
+            ":nvidia-curand@10.4.0.35",
+            ":nvidia-cusolver@12.0.4.66",
+            ":nvidia-cusparse@12.6.3.3",
+            ":nvidia-nvtx@13.0.85",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cuda-cupti@13.0.85",
+            ":nvidia-cuda-nvrtc@13.0.88",
+            ":nvidia-cuda-runtime@13.0.96",
+            ":nvidia-cufft@12.0.0.61",
+            ":nvidia-cufile@1.15.1.6",
+            ":nvidia-curand@10.4.0.35",
+            ":nvidia-cusolver@12.0.4.66",
+            ":nvidia-cusparse@12.6.3.3",
+            ":nvidia-nvtx@13.0.85",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":nvidia-cuda-cupti@13.0.85",
+            ":nvidia-cuda-nvrtc@13.0.88",
+            ":nvidia-cuda-runtime@13.0.96",
+            ":nvidia-cufft@12.0.0.61",
+            ":nvidia-cufile@1.15.1.6",
+            ":nvidia-curand@10.4.0.35",
+            ":nvidia-cusolver@12.0.4.66",
+            ":nvidia-cusparse@12.6.3.3",
+            ":nvidia-nvtx@13.0.85",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cuda-cupti@13.0.85",
             ":nvidia-cuda-nvrtc@13.0.88",
             ":nvidia-cuda-runtime@13.0.96",
@@ -3462,6 +3802,28 @@ def targets():
             ":nvidia-nvtx@13.0.85",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cuda-cupti@13.0.85",
+            ":nvidia-cuda-nvrtc@13.0.88",
+            ":nvidia-cuda-runtime@13.0.96",
+            ":nvidia-cufft@12.0.0.61",
+            ":nvidia-cufile@1.15.1.6",
+            ":nvidia-curand@10.4.0.35",
+            ":nvidia-cusolver@12.0.4.66",
+            ":nvidia-cusparse@12.6.3.3",
+            ":nvidia-nvtx@13.0.85",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":nvidia-cuda-cupti@13.0.85",
+            ":nvidia-cuda-nvrtc@13.0.88",
+            ":nvidia-cuda-runtime@13.0.96",
+            ":nvidia-cufft@12.0.0.61",
+            ":nvidia-cufile@1.15.1.6",
+            ":nvidia-curand@10.4.0.35",
+            ":nvidia-cusolver@12.0.4.66",
+            ":nvidia-cusparse@12.6.3.3",
+            ":nvidia-nvtx@13.0.85",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cuda-cupti@13.0.85",
             ":nvidia-cuda-nvrtc@13.0.88",
             ":nvidia-cuda-runtime@13.0.96",
@@ -4128,7 +4490,7 @@ def targets():
         target_environment = _target,
         deps = _device_smi_0_4_1_build_deps,
         testonly = "device-smi" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -4332,7 +4694,39 @@ def targets():
 
     _fastapi_0_136_3_deps = [
     ] + select({
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":annotated-doc@0.0.4",
+            ":email-validator@2.3.0",
+            ":fastapi-cli@0.0.16",
+            ":fastar@0.12.0",
+            ":httpx@0.27.2",
+            ":jinja2@3.1.6",
+            ":pydantic-extra-types@2.10.6",
+            ":pydantic-settings@2.14.2",
+            ":pydantic@2.14.2",
+            ":python-multipart@0.0.20",
+            ":starlette@1.3.1",
+            ":typing-extensions@4.16.0",
+            ":typing-inspection@0.4.4",
+            ":uvicorn@0.51.0",
+        ],
         ":_env_python_3.11_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":annotated-doc@0.0.4",
+            ":email-validator@2.3.0",
+            ":fastapi-cli@0.0.16",
+            ":fastar@0.12.0",
+            ":httpx@0.27.2",
+            ":jinja2@3.1.6",
+            ":pydantic-extra-types@2.10.6",
+            ":pydantic-settings@2.14.2",
+            ":pydantic@2.14.2",
+            ":python-multipart@0.0.20",
+            ":starlette@1.3.1",
+            ":typing-extensions@4.16.0",
+            ":typing-inspection@0.4.4",
+            ":uvicorn@0.51.0",
+        ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":annotated-doc@0.0.4",
             ":email-validator@2.3.0",
             ":fastapi-cli@0.0.16",
@@ -4364,7 +4758,55 @@ def targets():
             ":typing-inspection@0.4.4",
             ":uvicorn@0.51.0",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":annotated-doc@0.0.4",
+            ":email-validator@2.3.0",
+            ":fastapi-cli@0.0.16",
+            ":fastar@0.12.0",
+            ":httpx@0.27.2",
+            ":jinja2@3.1.6",
+            ":pydantic-extra-types@2.10.6",
+            ":pydantic-settings@2.14.2",
+            ":pydantic@2.14.2",
+            ":python-multipart@0.0.20",
+            ":starlette@1.3.1",
+            ":typing-extensions@4.16.0",
+            ":typing-inspection@0.4.4",
+            ":uvicorn@0.51.0",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":annotated-doc@0.0.4",
+            ":email-validator@2.3.0",
+            ":fastapi-cli@0.0.16",
+            ":fastar@0.12.0",
+            ":httpx@0.27.2",
+            ":jinja2@3.1.6",
+            ":pydantic-extra-types@2.10.6",
+            ":pydantic-settings@2.14.2",
+            ":pydantic@2.14.2",
+            ":python-multipart@0.0.20",
+            ":starlette@1.3.1",
+            ":typing-extensions@4.16.0",
+            ":typing-inspection@0.4.4",
+            ":uvicorn@0.51.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":annotated-doc@0.0.4",
+            ":email-validator@2.3.0",
+            ":fastapi-cli@0.0.16",
+            ":fastar@0.12.0",
+            ":httpx@0.27.2",
+            ":jinja2@3.1.6",
+            ":pydantic-extra-types@2.10.6",
+            ":pydantic-settings@2.14.2",
+            ":pydantic@2.14.2",
+            ":python-multipart@0.0.20",
+            ":starlette@1.3.1",
+            ":typing-extensions@4.16.0",
+            ":typing-inspection@0.4.4",
+            ":uvicorn@0.51.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":annotated-doc@0.0.4",
             ":email-validator@2.3.0",
             ":fastapi-cli@0.0.16",
@@ -4397,6 +4839,38 @@ def targets():
             ":uvicorn@0.51.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":annotated-doc@0.0.4",
+            ":email-validator@2.3.0",
+            ":fastapi-cli@0.0.16",
+            ":fastar@0.12.0",
+            ":httpx@0.27.2",
+            ":jinja2@3.1.6",
+            ":pydantic-extra-types@2.10.6",
+            ":pydantic-settings@2.14.2",
+            ":pydantic@2.14.2",
+            ":python-multipart@0.0.20",
+            ":starlette@1.3.1",
+            ":typing-extensions@4.16.0",
+            ":typing-inspection@0.4.4",
+            ":uvicorn@0.51.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":annotated-doc@0.0.4",
+            ":email-validator@2.3.0",
+            ":fastapi-cli@0.0.16",
+            ":fastar@0.12.0",
+            ":httpx@0.27.2",
+            ":jinja2@3.1.6",
+            ":pydantic-extra-types@2.10.6",
+            ":pydantic-settings@2.14.2",
+            ":pydantic@2.14.2",
+            ":python-multipart@0.0.20",
+            ":starlette@1.3.1",
+            ":typing-extensions@4.16.0",
+            ":typing-inspection@0.4.4",
+            ":uvicorn@0.51.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":annotated-doc@0.0.4",
             ":email-validator@2.3.0",
             ":fastapi-cli@0.0.16",
@@ -4640,7 +5114,7 @@ def targets():
         target_environment = _target,
         deps = _fastsafetensors_0_3_3_deps + _fastsafetensors_0_3_3_build_deps,
         testonly = "fastsafetensors" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -4745,7 +5219,7 @@ def targets():
         target_environment = _target,
         deps = _fire_0_7_0_deps + _fire_0_7_0_build_deps,
         testonly = "fire" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -5661,7 +6135,7 @@ def targets():
         target_environment = _target,
         deps = _flask_basicauth_0_2_0_deps + _flask_basicauth_0_2_0_build_deps,
         testonly = "flask-basicauth" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -5874,7 +6348,7 @@ def targets():
         target_environment = _target,
         deps = _gevent_24_10_1_deps + _gevent_24_10_1_build_deps,
         testonly = "gevent" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -5937,7 +6411,7 @@ def targets():
         target_environment = _target,
         deps = _geventhttpclient_2_3_4_deps + _geventhttpclient_2_3_4_build_deps,
         testonly = "geventhttpclient" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -6139,7 +6613,7 @@ def targets():
         target_environment = _target,
         deps = _google_crc32c_1_7_1_build_deps,
         testonly = "google-crc32c" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -6237,7 +6711,7 @@ def targets():
         target_environment = _target,
         deps = _greenlet_3_2_4_build_deps,
         testonly = "greenlet" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -6296,7 +6770,7 @@ def targets():
         target_environment = _target,
         deps = _grpcio_1_80_0_deps + _grpcio_1_80_0_build_deps,
         testonly = "grpcio" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -6649,7 +7123,7 @@ def targets():
         target_environment = _target,
         deps = _httptools_0_8_0_build_deps,
         testonly = "httptools" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -6913,7 +7387,7 @@ def targets():
         target_environment = _target,
         deps = _humming_kernels_0_1_19_deps + _humming_kernels_0_1_19_build_deps,
         testonly = "humming-kernels" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -7067,7 +7541,7 @@ def targets():
         target_environment = _target,
         deps = _instanttensor_0_2_2_deps + _instanttensor_0_2_2_build_deps,
         testonly = "instanttensor" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -7469,7 +7943,7 @@ def targets():
         target_environment = _target,
         deps = _kiwisolver_1_4_9_build_deps,
         testonly = "kiwisolver" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -7528,7 +8002,7 @@ def targets():
         target_environment = _target,
         deps = _langdetect_1_0_9_deps + _langdetect_1_0_9_build_deps,
         testonly = "langdetect" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -7665,7 +8139,7 @@ def targets():
         target_environment = _target,
         deps = _libcst_1_8_6_deps + _libcst_1_8_6_build_deps,
         testonly = "libcst" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -8000,7 +8474,7 @@ def targets():
         target_environment = _target,
         deps = _logbar_0_0_3_build_deps,
         testonly = "logbar" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -8041,7 +8515,7 @@ def targets():
         target_environment = _target,
         deps = _lxml_6_0_2_build_deps,
         testonly = "lxml" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -8096,7 +8570,7 @@ def targets():
         target_environment = _target,
         deps = _lz4_4_4_5_build_deps,
         testonly = "lz4" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -8240,7 +8714,7 @@ def targets():
         target_environment = _target,
         deps = _markupsafe_3_0_3_build_deps,
         testonly = "markupsafe" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -8323,7 +8797,7 @@ def targets():
         target_environment = _target,
         deps = _matplotlib_3_10_7_deps + _matplotlib_3_10_7_build_deps,
         testonly = "matplotlib" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -8527,7 +9001,23 @@ def targets():
         ":numpy@multiple",
         ":requests@multiple",
     ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":jsonschema@4.23.0",
+            ":pillow@12.3.0",
+            ":pydantic-extra-types@2.10.6",
+            ":pydantic@2.14.2",
+            ":tiktoken@0.14.0",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":jsonschema@4.23.0",
+            ":pillow@12.3.0",
+            ":pydantic-extra-types@2.10.6",
+            ":pydantic@2.14.2",
+            ":tiktoken@0.14.0",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":jsonschema@4.23.0",
             ":pillow@12.3.0",
             ":pydantic-extra-types@2.10.6",
@@ -8543,6 +9033,14 @@ def targets():
             ":tiktoken@0.14.0",
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":jsonschema@4.23.0",
+            ":pillow@12.3.0",
+            ":pydantic-extra-types@2.10.6",
+            ":pydantic@2.14.2",
+            ":tiktoken@0.14.0",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":jsonschema@4.23.0",
             ":pillow@12.3.0",
@@ -8551,7 +9049,31 @@ def targets():
             ":tiktoken@0.14.0",
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":jsonschema@4.23.0",
+            ":pillow@12.3.0",
+            ":pydantic-extra-types@2.10.6",
+            ":pydantic@2.14.2",
+            ":tiktoken@0.14.0",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":jsonschema@4.23.0",
+            ":pillow@12.3.0",
+            ":pydantic-extra-types@2.10.6",
+            ":pydantic@2.14.2",
+            ":tiktoken@0.14.0",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":jsonschema@4.23.0",
+            ":pillow@12.3.0",
+            ":pydantic-extra-types@2.10.6",
+            ":pydantic@2.14.2",
+            ":tiktoken@0.14.0",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":jsonschema@4.23.0",
             ":pillow@12.3.0",
             ":pydantic-extra-types@2.10.6",
@@ -8568,6 +9090,22 @@ def targets():
             ":typing-extensions@4.16.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":jsonschema@4.23.0",
+            ":pillow@12.3.0",
+            ":pydantic-extra-types@2.10.6",
+            ":pydantic@2.14.2",
+            ":tiktoken@0.14.0",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":jsonschema@4.23.0",
+            ":pillow@12.3.0",
+            ":pydantic-extra-types@2.10.6",
+            ":pydantic@2.14.2",
+            ":tiktoken@0.14.0",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":jsonschema@4.23.0",
             ":pillow@12.3.0",
             ":pydantic-extra-types@2.10.6",
@@ -8626,7 +9164,7 @@ def targets():
         target_environment = _target,
         deps = _ml_dtypes_0_5_4_deps + _ml_dtypes_0_5_4_build_deps,
         testonly = "ml-dtypes" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -8934,7 +9472,7 @@ def targets():
         target_environment = _target,
         deps = _msgpack_1_1_2_build_deps,
         testonly = "msgpack" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -8989,7 +9527,7 @@ def targets():
         target_environment = _target,
         deps = _msgspec_0_20_0_build_deps,
         testonly = "msgspec" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -9425,7 +9963,19 @@ def targets():
         ":cuda-pathfinder@multiple",
         ":numpy@multiple",
     ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+            ":nccl4py@0.6.0",
+            ":packaging@25.0",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+            ":nccl4py@0.6.0",
+            ":packaging@25.0",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":cuda-core@1.2.1",
             ":nccl4py@0.6.0",
             ":packaging@25.0",
@@ -9437,13 +9987,37 @@ def targets():
             ":packaging@25.0",
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+            ":nccl4py@0.6.0",
+            ":packaging@25.0",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":cuda-core@1.2.1",
             ":nccl4py@0.6.0",
             ":packaging@25.0",
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+            ":nccl4py@0.6.0",
+            ":packaging@25.0",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+            ":nccl4py@0.6.0",
+            ":packaging@25.0",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+            ":nccl4py@0.6.0",
+            ":packaging@25.0",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":cuda-core@1.2.1",
             ":nccl4py@0.6.0",
             ":packaging@25.0",
@@ -9456,6 +10030,18 @@ def targets():
             ":typing-extensions@4.16.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+            ":nccl4py@0.6.0",
+            ":packaging@25.0",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+            ":nccl4py@0.6.0",
+            ":packaging@25.0",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":cuda-core@1.2.1",
             ":nccl4py@0.6.0",
             ":packaging@25.0",
@@ -9495,7 +10081,15 @@ def targets():
         ":cuda-pathfinder@multiple",
         ":numpy@multiple",
     ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+            ":packaging@25.0",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+            ":packaging@25.0",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":cuda-core@1.2.1",
             ":packaging@25.0",
         ],
@@ -9503,11 +10097,27 @@ def targets():
             ":cuda-core@1.2.1",
             ":packaging@25.0",
         ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+            ":packaging@25.0",
+        ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":cuda-core@1.2.1",
             ":packaging@25.0",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+            ":packaging@25.0",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+            ":packaging@25.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+            ":packaging@25.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":cuda-core@1.2.1",
             ":packaging@25.0",
         ],
@@ -9516,6 +10126,14 @@ def targets():
             ":packaging@25.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+            ":packaging@25.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":cuda-core@1.2.1",
+            ":packaging@25.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":cuda-core@1.2.1",
             ":packaging@25.0",
         ],
@@ -9702,7 +10320,7 @@ def targets():
         target_environment = _target,
         deps = _numpy_2_2_6_build_deps,
         testonly = "numpy" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -9757,7 +10375,7 @@ def targets():
         target_environment = _target,
         deps = _numpy_2_3_5_build_deps,
         testonly = "numpy" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -9812,7 +10430,7 @@ def targets():
         target_environment = _target,
         deps = _numpy_2_5_4_build_deps,
         testonly = "numpy" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -9875,19 +10493,40 @@ def targets():
         ],
         "//conditions:default": [],
     }) + select({
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cuda-nvrtc@13.0.88",
+        ],
         ":_env_python_3.11_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cuda-nvrtc@13.0.88",
+        ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cuda-nvrtc@13.0.88",
         ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cuda-nvrtc@13.0.88",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cuda-nvrtc@13.0.88",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cuda-nvrtc@13.0.88",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":nvidia-cuda-nvrtc@13.0.88",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cuda-nvrtc@13.0.88",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
             ":nvidia-cuda-nvrtc@13.0.88",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cuda-nvrtc@13.0.88",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":nvidia-cuda-nvrtc@13.0.88",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cuda-nvrtc@13.0.88",
         ],
         ":_env_python_3.15_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
@@ -10204,6 +10843,9 @@ def targets():
         ],
         "//conditions:default": [],
     }) + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cublas-cu12@12.8.4.1",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cublas-cu12@12.8.4.1",
         ],
@@ -10382,6 +11024,9 @@ def targets():
         ],
         "//conditions:default": [],
     }) + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-nvjitlink-cu12@12.8.93",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-nvjitlink-cu12@12.8.93",
         ],
@@ -10471,19 +11116,40 @@ def targets():
         ],
         "//conditions:default": [],
     }) + select({
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cusparse@12.6.3.3",
+        ],
         ":_env_python_3.11_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cusparse@12.6.3.3",
+        ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cusparse@12.6.3.3",
         ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cusparse@12.6.3.3",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cusparse@12.6.3.3",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cusparse@12.6.3.3",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":nvidia-cusparse@12.6.3.3",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cusparse@12.6.3.3",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
             ":nvidia-cusparse@12.6.3.3",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cusparse@12.6.3.3",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":nvidia-cusparse@12.6.3.3",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cusparse@12.6.3.3",
         ],
         ":_env_python_3.15_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
@@ -10584,6 +11250,11 @@ def targets():
         ],
         "//conditions:default": [],
     }) + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cublas-cu12@12.8.4.1",
+            ":nvidia-cusparse-cu12@12.5.8.93",
+            ":nvidia-nvjitlink-cu12@12.8.93",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cublas-cu12@12.8.4.1",
             ":nvidia-cusparse-cu12@12.5.8.93",
@@ -10672,6 +11343,9 @@ def targets():
         ],
         "//conditions:default": [],
     }) + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-nvjitlink-cu12@12.8.93",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-nvjitlink-cu12@12.8.93",
         ],
@@ -10772,22 +11446,46 @@ def targets():
         ":nvidia-cutlass-dsl-libs-base@multiple",
         ":nvidia-cutlass-dsl-libs-cu13@multiple",
     ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cutlass-dsl-libs-cu12@4.8.0",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cutlass-dsl-libs-cu12@4.8.0",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cutlass-dsl-libs-cu12@4.8.0",
         ],
         ":_env_python_3.11_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cutlass-dsl-libs-cu12@4.8.0",
         ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cutlass-dsl-libs-cu12@4.8.0",
+        ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cutlass-dsl-libs-cu12@4.8.0",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cutlass-dsl-libs-cu12@4.8.0",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cutlass-dsl-libs-cu12@4.8.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":nvidia-cutlass-dsl-libs-cu12@4.8.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cutlass-dsl-libs-cu12@4.8.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
             ":nvidia-cutlass-dsl-libs-cu12@4.8.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cutlass-dsl-libs-cu12@4.8.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":nvidia-cutlass-dsl-libs-cu12@4.8.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cutlass-dsl-libs-cu12@4.8.0",
         ],
         ":_env_python_3.15_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
@@ -10905,8 +11603,19 @@ def targets():
     _nvidia_cutlass_dsl_libs_base_4_8_0_deps = [
         ":cuda-bindings@multiple",
     ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":backports-strenum@1.3.1",
+            ":nvidia-cutlass-dsl-libs-core@4.8.0",
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":backports-strenum@1.3.1",
+            ":nvidia-cutlass-dsl-libs-core@4.8.0",
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cutlass-dsl-libs-core@4.8.0",
             ":protobuf@6.33.5",
             ":typing-extensions@4.16.0",
@@ -10916,12 +11625,32 @@ def targets():
             ":protobuf@6.33.5",
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cutlass-dsl-libs-core@4.8.0",
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cutlass-dsl-libs-core@4.8.0",
             ":protobuf@6.33.5",
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cutlass-dsl-libs-core@4.8.0",
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cutlass-dsl-libs-core@4.8.0",
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":nvidia-cutlass-dsl-libs-core@4.8.0",
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cutlass-dsl-libs-core@4.8.0",
             ":protobuf@6.33.5",
             ":typing-extensions@4.16.0",
@@ -10932,6 +11661,16 @@ def targets():
             ":typing-extensions@4.16.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":nvidia-cutlass-dsl-libs-core@4.8.0",
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":nvidia-cutlass-dsl-libs-core@4.8.0",
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":nvidia-cutlass-dsl-libs-core@4.8.0",
             ":protobuf@6.33.5",
             ":typing-extensions@4.16.0",
@@ -10967,8 +11706,17 @@ def targets():
     _nvidia_cutlass_dsl_libs_core_4_8_0_deps = [
         ":cuda-bindings@multiple",
     ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":backports-strenum@1.3.1",
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":backports-strenum@1.3.1",
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":protobuf@6.33.5",
             ":typing-extensions@4.16.0",
         ],
@@ -10976,11 +11724,27 @@ def targets():
             ":protobuf@6.33.5",
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":protobuf@6.33.5",
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":protobuf@6.33.5",
             ":typing-extensions@4.16.0",
         ],
@@ -10989,6 +11753,14 @@ def targets():
             ":typing-extensions@4.16.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":protobuf@6.33.5",
             ":typing-extensions@4.16.0",
         ],
@@ -11019,8 +11791,17 @@ def targets():
         ":cuda-bindings@multiple",
         ":nvidia-cutlass-dsl-libs-base@multiple",
     ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":backports-strenum@1.3.1",
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":backports-strenum@1.3.1",
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":protobuf@6.33.5",
             ":typing-extensions@4.16.0",
         ],
@@ -11028,11 +11809,27 @@ def targets():
             ":protobuf@6.33.5",
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":protobuf@6.33.5",
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":protobuf@6.33.5",
             ":typing-extensions@4.16.0",
         ],
@@ -11041,6 +11838,14 @@ def targets():
             ":typing-extensions@4.16.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":protobuf@6.33.5",
             ":typing-extensions@4.16.0",
         ],
@@ -11145,8 +11950,17 @@ def targets():
         ":cuda-bindings@multiple",
         ":nvidia-cutlass-dsl-libs-base@multiple",
     ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":backports-strenum@1.3.1",
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":backports-strenum@1.3.1",
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":protobuf@6.33.5",
             ":typing-extensions@4.16.0",
         ],
@@ -11154,11 +11968,27 @@ def targets():
             ":protobuf@6.33.5",
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":protobuf@6.33.5",
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":protobuf@6.33.5",
             ":typing-extensions@4.16.0",
         ],
@@ -11167,6 +11997,14 @@ def targets():
             ":typing-extensions@4.16.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":protobuf@6.33.5",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":protobuf@6.33.5",
             ":typing-extensions@4.16.0",
         ],
@@ -11396,7 +12234,7 @@ def targets():
         target_environment = _target,
         deps = _nvtx_0_2_15_build_deps,
         testonly = "nvtx" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -11550,47 +12388,6 @@ def targets():
         deps = _openai_harmony_0_0_8_deps,
         wheel = ":_wheel_openai-harmony@0.0.8",
         testonly = "openai-harmony" in _TESTONLY_DEPS,
-    )
-
-    _opencv_python_4_11_0_86_deps = [
-        ":numpy@multiple",
-    ]
-
-    native.alias(
-        name = "_wheel_opencv-python@4.11.0.86",
-        actual = select({
-            ":_env_python_3.10_aarch64-apple-darwin": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_macosx_13_0_arm64//file",
-            ":_env_python_3.10_aarch64-unknown-linux-gnu": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_manylinux_2_17_aarch64.manylinux2014_aarch64//file",
-            ":_env_python_3.10_x86_64-unknown-linux-gnu": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_manylinux_2_17_x86_64.manylinux2014_x86_64//file",
-            ":_env_python_3.11_aarch64-apple-darwin": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_macosx_13_0_arm64//file",
-            ":_env_python_3.11_aarch64-unknown-linux-gnu": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_manylinux_2_17_aarch64.manylinux2014_aarch64//file",
-            ":_env_python_3.11_x86_64-unknown-linux-gnu": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_manylinux_2_17_x86_64.manylinux2014_x86_64//file",
-            ":_env_python_3.12_aarch64-apple-darwin": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_macosx_13_0_arm64//file",
-            ":_env_python_3.12_aarch64-unknown-linux-gnu": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_manylinux_2_17_aarch64.manylinux2014_aarch64//file",
-            ":_env_python_3.12_x86_64-unknown-linux-gnu": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_manylinux_2_17_x86_64.manylinux2014_x86_64//file",
-            ":_env_python_3.13_aarch64-apple-darwin": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_macosx_13_0_arm64//file",
-            ":_env_python_3.13_aarch64-unknown-linux-gnu": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_manylinux_2_17_aarch64.manylinux2014_aarch64//file",
-            ":_env_python_3.13_x86_64-unknown-linux-gnu": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_manylinux_2_17_x86_64.manylinux2014_x86_64//file",
-            ":_env_python_3.14_aarch64-apple-darwin": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_macosx_13_0_arm64//file",
-            ":_env_python_3.14_aarch64-apple-darwin-freethreaded": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_macosx_13_0_arm64//file",
-            ":_env_python_3.14_aarch64-unknown-linux-gnu": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_manylinux_2_17_aarch64.manylinux2014_aarch64//file",
-            ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_manylinux_2_17_aarch64.manylinux2014_aarch64//file",
-            ":_env_python_3.14_x86_64-unknown-linux-gnu": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_manylinux_2_17_x86_64.manylinux2014_x86_64//file",
-            ":_env_python_3.14_x86_64-unknown-linux-gnu-freethreaded": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_manylinux_2_17_x86_64.manylinux2014_x86_64//file",
-            ":_env_python_3.15_aarch64-apple-darwin": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_macosx_13_0_arm64//file",
-            ":_env_python_3.15_aarch64-apple-darwin-freethreaded": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_macosx_13_0_arm64//file",
-            ":_env_python_3.15_aarch64-unknown-linux-gnu": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_manylinux_2_17_aarch64.manylinux2014_aarch64//file",
-            ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_manylinux_2_17_aarch64.manylinux2014_aarch64//file",
-            ":_env_python_3.15_x86_64-unknown-linux-gnu": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_manylinux_2_17_x86_64.manylinux2014_x86_64//file",
-            ":_env_python_3.15_x86_64-unknown-linux-gnu-freethreaded": "@pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_manylinux_2_17_x86_64.manylinux2014_x86_64//file",
-        }),
-    )
-
-    pycross_wheel_library(
-        name = "opencv-python@4.11.0.86",
-        deps = _opencv_python_4_11_0_86_deps,
-        wheel = ":_wheel_opencv-python@4.11.0.86",
-        testonly = "opencv-python" in _TESTONLY_DEPS,
     )
 
     _opencv_python_headless_4_13_0_90_deps = [
@@ -11961,7 +12758,7 @@ def targets():
         target_environment = _target,
         deps = _orjson_3_11_8_build_deps,
         testonly = "orjson" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -12342,7 +13139,7 @@ def targets():
         target_environment = _target,
         deps = _outlines_core_0_2_14_build_deps,
         testonly = "outlines-core" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -12504,7 +13301,7 @@ def targets():
         target_environment = _target,
         deps = _pandas_2_3_3_deps + _pandas_2_3_3_build_deps,
         testonly = "pandas" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -12584,7 +13381,7 @@ def targets():
         target_environment = _target,
         deps = _pandas_3_1_0_deps + _pandas_3_1_0_build_deps,
         testonly = "pandas" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -13231,7 +14028,7 @@ def targets():
         target_environment = _target,
         deps = _pyarrow_25_0_0_build_deps,
         testonly = "pyarrow" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -13286,7 +14083,7 @@ def targets():
         target_environment = _target,
         deps = _pyarrow_26_0_0_build_deps,
         testonly = "pyarrow" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -13480,22 +14277,46 @@ def targets():
         ":pydantic@2.14.2",
         ":typing-extensions@4.16.0",
     ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":pycountry@24.6.1",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":pycountry@24.6.1",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":pycountry@24.6.1",
         ],
         ":_env_python_3.11_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":pycountry@24.6.1",
         ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":pycountry@24.6.1",
+        ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":pycountry@24.6.1",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":pycountry@24.6.1",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":pycountry@24.6.1",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":pycountry@24.6.1",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":pycountry@24.6.1",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
             ":pycountry@24.6.1",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":pycountry@24.6.1",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":pycountry@24.6.1",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":pycountry@24.6.1",
         ],
         ":_env_python_3.15_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
@@ -13564,7 +14385,7 @@ def targets():
         target_environment = _target,
         deps = _pygame_ce_2_5_6_build_deps,
         testonly = "pygame-ce" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -13792,19 +14613,20 @@ def targets():
         testonly = "pytest" in _TESTONLY_DEPS,
     )
 
-    _pytest_asyncio_0_23_7_deps = [
+    _pytest_asyncio_0_26_0_deps = [
         ":pytest@8.2.2",
+        ":typing-extensions@4.16.0",
     ]
 
     native.alias(
-        name = "_wheel_pytest-asyncio@0.23.7",
-        actual = "@pycross_lock_file_wheel_pytest_asyncio_0.23.7_py3_none_any//file",
+        name = "_wheel_pytest-asyncio@0.26.0",
+        actual = "@pycross_lock_file_wheel_pytest_asyncio_0.26.0_py3_none_any//file",
     )
 
     pycross_wheel_library(
-        name = "pytest-asyncio@0.23.7",
-        deps = _pytest_asyncio_0_23_7_deps,
-        wheel = ":_wheel_pytest-asyncio@0.23.7",
+        name = "pytest-asyncio@0.26.0",
+        deps = _pytest_asyncio_0_26_0_deps,
+        wheel = ":_wheel_pytest-asyncio@0.26.0",
         testonly = "pytest-asyncio" in _TESTONLY_DEPS,
     )
 
@@ -13906,7 +14728,7 @@ def targets():
         target_environment = _target,
         deps = _pytrec_eval_terrier_0_5_7_build_deps,
         testonly = "pytrec-eval-terrier" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -13972,7 +14794,7 @@ def targets():
         target_environment = _target,
         deps = _pyyaml_6_0_3_build_deps,
         testonly = "pyyaml" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -14027,7 +14849,7 @@ def targets():
         target_environment = _target,
         deps = _pyyaml_ft_8_0_0_build_deps,
         testonly = "pyyaml-ft" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -14082,7 +14904,7 @@ def targets():
         target_environment = _target,
         deps = _pyzmq_26_4_0_build_deps,
         testonly = "pyzmq" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -14290,7 +15112,15 @@ def targets():
         ":nvidia-cutlass-dsl@multiple",
         ":torch@multiple",
     ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":einops@0.8.0",
+            ":torch-c-dlpack-ext@0.1.5",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":einops@0.8.0",
+            ":torch-c-dlpack-ext@0.1.5",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":einops@0.8.0",
             ":torch-c-dlpack-ext@0.1.5",
         ],
@@ -14298,11 +15128,27 @@ def targets():
             ":einops@0.8.0",
             ":torch-c-dlpack-ext@0.1.5",
         ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":einops@0.8.0",
+            ":torch-c-dlpack-ext@0.1.5",
+        ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":einops@0.8.0",
             ":torch-c-dlpack-ext@0.1.5",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":einops@0.8.0",
+            ":torch-c-dlpack-ext@0.1.5",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":einops@0.8.0",
+            ":torch-c-dlpack-ext@0.1.5",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":einops@0.8.0",
+            ":torch-c-dlpack-ext@0.1.5",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":einops@0.8.0",
             ":torch-c-dlpack-ext@0.1.5",
         ],
@@ -14311,6 +15157,14 @@ def targets():
             ":torch-c-dlpack-ext@0.1.5",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":einops@0.8.0",
+            ":torch-c-dlpack-ext@0.1.5",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":einops@0.8.0",
+            ":torch-c-dlpack-ext@0.1.5",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":einops@0.8.0",
             ":torch-c-dlpack-ext@0.1.5",
         ],
@@ -14335,25 +15189,6 @@ def targets():
         deps = _quack_kernels_0_6_5_deps,
         wheel = ":_wheel_quack-kernels@0.6.5",
         testonly = "quack-kernels" in _TESTONLY_DEPS,
-    )
-
-    _qwen_vl_utils_0_0_11_deps = [
-        ":av@17.0.1",
-        ":packaging@25.0",
-        ":pillow@12.3.0",
-        ":requests@multiple",
-    ]
-
-    native.alias(
-        name = "_wheel_qwen-vl-utils@0.0.11",
-        actual = "@pycross_lock_file_wheel_qwen_vl_utils_0.0.11_py3_none_any//file",
-    )
-
-    pycross_wheel_library(
-        name = "qwen-vl-utils@0.0.11",
-        deps = _qwen_vl_utils_0_0_11_deps,
-        wheel = ":_wheel_qwen-vl-utils@0.0.11",
-        testonly = "qwen-vl-utils" in _TESTONLY_DEPS,
     )
 
     _referencing_0_35_1_deps = [
@@ -14389,7 +15224,7 @@ def targets():
         target_environment = _target,
         deps = _regex_2025_11_3_build_deps,
         testonly = "regex" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -14450,7 +15285,17 @@ def targets():
     _requests_2_34_2_deps = [
         ":idna@multiple",
     ] + select({
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":certifi@2026.10.19",
+            ":charset-normalizer@3.3.2",
+            ":urllib3@1.26.19",
+        ],
         ":_env_python_3.11_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":certifi@2026.10.19",
+            ":charset-normalizer@3.3.2",
+            ":urllib3@1.26.19",
+        ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":certifi@2026.10.19",
             ":charset-normalizer@3.3.2",
             ":urllib3@1.26.19",
@@ -14460,7 +15305,22 @@ def targets():
             ":charset-normalizer@3.3.2",
             ":urllib3@1.26.19",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":certifi@2026.10.19",
+            ":charset-normalizer@3.3.2",
+            ":urllib3@1.26.19",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":certifi@2026.10.19",
+            ":charset-normalizer@3.3.2",
+            ":urllib3@1.26.19",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":certifi@2026.10.19",
+            ":charset-normalizer@3.3.2",
+            ":urllib3@1.26.19",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":certifi@2026.10.19",
             ":charset-normalizer@3.3.2",
             ":urllib3@1.26.19",
@@ -14471,6 +15331,16 @@ def targets():
             ":urllib3@1.26.19",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":certifi@2026.10.19",
+            ":charset-normalizer@3.3.2",
+            ":urllib3@1.26.19",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":certifi@2026.10.19",
+            ":charset-normalizer@3.3.2",
+            ":urllib3@1.26.19",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":certifi@2026.10.19",
             ":charset-normalizer@3.3.2",
             ":urllib3@1.26.19",
@@ -14758,7 +15628,7 @@ def targets():
         target_environment = _target,
         deps = _rouge_score_0_1_2_deps + _rouge_score_0_1_2_build_deps,
         testonly = "rouge-score" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -14789,7 +15659,7 @@ def targets():
         target_environment = _target,
         deps = _roundrobin_0_0_4_build_deps,
         testonly = "roundrobin" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -14819,7 +15689,7 @@ def targets():
         target_environment = _target,
         deps = _rpds_py_0_30_0_build_deps,
         testonly = "rpds-py" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -14874,7 +15744,7 @@ def targets():
         target_environment = _target,
         deps = _rpds_py_2026_9_1_build_deps,
         testonly = "rpds-py" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -14998,7 +15868,7 @@ def targets():
         target_environment = _target,
         deps = _ruamel_yaml_clib_0_2_15_build_deps,
         testonly = "ruamel-yaml-clib" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -15185,7 +16055,7 @@ def targets():
         target_environment = _target,
         deps = _scikit_learn_1_7_2_deps + _scikit_learn_1_7_2_build_deps,
         testonly = "scikit-learn" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -15245,7 +16115,7 @@ def targets():
         target_environment = _target,
         deps = _scipy_1_14_1_deps + _scipy_1_14_1_build_deps,
         testonly = "scipy" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -15305,7 +16175,7 @@ def targets():
         target_environment = _target,
         deps = _scipy_1_16_3_deps + _scipy_1_16_3_build_deps,
         testonly = "scipy" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -15365,7 +16235,7 @@ def targets():
         target_environment = _target,
         deps = _scipy_1_18_1_deps + _scipy_1_18_1_build_deps,
         testonly = "scipy" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -15490,7 +16360,7 @@ def targets():
         target_environment = _target,
         deps = _sentencepiece_0_2_1_build_deps,
         testonly = "sentencepiece" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -15562,7 +16432,7 @@ def targets():
         target_environment = _target,
         deps = _setproctitle_1_3_7_build_deps,
         testonly = "setproctitle" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -16681,13 +17551,28 @@ def targets():
         ],
         "//conditions:default": [],
     }) + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":cffi@2.0.0",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":cffi@2.0.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":cffi@2.0.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":cffi@2.0.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
             ":cffi@2.0.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":cffi@2.0.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":cffi@2.0.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":cffi@2.0.0",
         ],
         ":_env_python_3.15_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
@@ -16961,7 +17846,7 @@ def targets():
         target_environment = _target,
         deps = _sqlitedict_2_1_0_build_deps,
         testonly = "sqlitedict" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -17673,7 +18558,7 @@ def targets():
         target_environment = _target,
         deps = _tokenicer_0_0_4_deps + _tokenicer_0_0_4_build_deps,
         testonly = "tokenicer" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -17731,19 +18616,40 @@ def targets():
 
     _tokenizers_0_23_3_deps = [
     ] + select({
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+        ],
         ":_env_python_3.11_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+        ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":huggingface-hub@1.33.0",
         ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":huggingface-hub@1.33.0",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":huggingface-hub@1.33.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
             ":huggingface-hub@1.33.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":huggingface-hub@1.33.0",
         ],
         ":_env_python_3.15_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
@@ -18114,7 +19020,51 @@ def targets():
         ":filelock@multiple",
         ":triton@multiple",
     ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-cublas-cu12@12.8.4.1",
+            ":nvidia-cuda-cupti-cu12@12.8.90",
+            ":nvidia-cuda-nvrtc-cu12@12.8.93",
+            ":nvidia-cuda-runtime-cu12@12.8.90",
+            ":nvidia-cudnn-cu12@9.10.2.21",
+            ":nvidia-cufft-cu12@11.3.3.83",
+            ":nvidia-cufile-cu12@1.13.1.3",
+            ":nvidia-curand-cu12@10.3.9.90",
+            ":nvidia-cusolver-cu12@11.7.3.90",
+            ":nvidia-cusparse-cu12@12.5.8.93",
+            ":nvidia-cusparselt-cu12@0.7.1",
+            ":nvidia-nccl-cu12@2.27.5",
+            ":nvidia-nvjitlink-cu12@12.8.93",
+            ":nvidia-nvshmem-cu12@3.4.5",
+            ":nvidia-nvtx-cu12@12.8.90",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-cublas-cu12@12.8.4.1",
+            ":nvidia-cuda-cupti-cu12@12.8.90",
+            ":nvidia-cuda-nvrtc-cu12@12.8.93",
+            ":nvidia-cuda-runtime-cu12@12.8.90",
+            ":nvidia-cudnn-cu12@9.10.2.21",
+            ":nvidia-cufft-cu12@11.3.3.83",
+            ":nvidia-cufile-cu12@1.13.1.3",
+            ":nvidia-curand-cu12@10.3.9.90",
+            ":nvidia-cusolver-cu12@11.7.3.90",
+            ":nvidia-cusparse-cu12@12.5.8.93",
+            ":nvidia-cusparselt-cu12@0.7.1",
+            ":nvidia-nccl-cu12@2.27.5",
+            ":nvidia-nvjitlink-cu12@12.8.93",
+            ":nvidia-nvshmem-cu12@3.4.5",
+            ":nvidia-nvtx-cu12@12.8.90",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":fsspec@2024.6.1",
             ":jinja2@3.1.6",
             ":networkx@3.2.1",
@@ -18158,6 +19108,29 @@ def targets():
             ":sympy@1.13.3",
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-cublas-cu12@12.8.4.1",
+            ":nvidia-cuda-cupti-cu12@12.8.90",
+            ":nvidia-cuda-nvrtc-cu12@12.8.93",
+            ":nvidia-cuda-runtime-cu12@12.8.90",
+            ":nvidia-cudnn-cu12@9.10.2.21",
+            ":nvidia-cufft-cu12@11.3.3.83",
+            ":nvidia-cufile-cu12@1.13.1.3",
+            ":nvidia-curand-cu12@10.3.9.90",
+            ":nvidia-cusolver-cu12@11.7.3.90",
+            ":nvidia-cusparse-cu12@12.5.8.93",
+            ":nvidia-cusparselt-cu12@0.7.1",
+            ":nvidia-nccl-cu12@2.27.5",
+            ":nvidia-nvjitlink-cu12@12.8.93",
+            ":nvidia-nvshmem-cu12@3.4.5",
+            ":nvidia-nvtx-cu12@12.8.90",
+            ":setuptools@80.9.0",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":fsspec@2024.6.1",
             ":jinja2@3.1.6",
@@ -18181,7 +19154,76 @@ def targets():
             ":sympy@1.13.3",
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-cublas-cu12@12.8.4.1",
+            ":nvidia-cuda-cupti-cu12@12.8.90",
+            ":nvidia-cuda-nvrtc-cu12@12.8.93",
+            ":nvidia-cuda-runtime-cu12@12.8.90",
+            ":nvidia-cudnn-cu12@9.10.2.21",
+            ":nvidia-cufft-cu12@11.3.3.83",
+            ":nvidia-cufile-cu12@1.13.1.3",
+            ":nvidia-curand-cu12@10.3.9.90",
+            ":nvidia-cusolver-cu12@11.7.3.90",
+            ":nvidia-cusparse-cu12@12.5.8.93",
+            ":nvidia-cusparselt-cu12@0.7.1",
+            ":nvidia-nccl-cu12@2.27.5",
+            ":nvidia-nvjitlink-cu12@12.8.93",
+            ":nvidia-nvshmem-cu12@3.4.5",
+            ":nvidia-nvtx-cu12@12.8.90",
+            ":setuptools@80.9.0",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-cublas-cu12@12.8.4.1",
+            ":nvidia-cuda-cupti-cu12@12.8.90",
+            ":nvidia-cuda-nvrtc-cu12@12.8.93",
+            ":nvidia-cuda-runtime-cu12@12.8.90",
+            ":nvidia-cudnn-cu12@9.10.2.21",
+            ":nvidia-cufft-cu12@11.3.3.83",
+            ":nvidia-cufile-cu12@1.13.1.3",
+            ":nvidia-curand-cu12@10.3.9.90",
+            ":nvidia-cusolver-cu12@11.7.3.90",
+            ":nvidia-cusparse-cu12@12.5.8.93",
+            ":nvidia-cusparselt-cu12@0.7.1",
+            ":nvidia-nccl-cu12@2.27.5",
+            ":nvidia-nvjitlink-cu12@12.8.93",
+            ":nvidia-nvshmem-cu12@3.4.5",
+            ":nvidia-nvtx-cu12@12.8.90",
+            ":setuptools@80.9.0",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-cublas-cu12@12.8.4.1",
+            ":nvidia-cuda-cupti-cu12@12.8.90",
+            ":nvidia-cuda-nvrtc-cu12@12.8.93",
+            ":nvidia-cuda-runtime-cu12@12.8.90",
+            ":nvidia-cudnn-cu12@9.10.2.21",
+            ":nvidia-cufft-cu12@11.3.3.83",
+            ":nvidia-cufile-cu12@1.13.1.3",
+            ":nvidia-curand-cu12@10.3.9.90",
+            ":nvidia-cusolver-cu12@11.7.3.90",
+            ":nvidia-cusparse-cu12@12.5.8.93",
+            ":nvidia-cusparselt-cu12@0.7.1",
+            ":nvidia-nccl-cu12@2.27.5",
+            ":nvidia-nvjitlink-cu12@12.8.93",
+            ":nvidia-nvshmem-cu12@3.4.5",
+            ":nvidia-nvtx-cu12@12.8.90",
+            ":setuptools@80.9.0",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":fsspec@2024.6.1",
             ":jinja2@3.1.6",
             ":networkx@3.2.1",
@@ -18228,6 +19270,52 @@ def targets():
             ":typing-extensions@4.16.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-cublas-cu12@12.8.4.1",
+            ":nvidia-cuda-cupti-cu12@12.8.90",
+            ":nvidia-cuda-nvrtc-cu12@12.8.93",
+            ":nvidia-cuda-runtime-cu12@12.8.90",
+            ":nvidia-cudnn-cu12@9.10.2.21",
+            ":nvidia-cufft-cu12@11.3.3.83",
+            ":nvidia-cufile-cu12@1.13.1.3",
+            ":nvidia-curand-cu12@10.3.9.90",
+            ":nvidia-cusolver-cu12@11.7.3.90",
+            ":nvidia-cusparse-cu12@12.5.8.93",
+            ":nvidia-cusparselt-cu12@0.7.1",
+            ":nvidia-nccl-cu12@2.27.5",
+            ":nvidia-nvjitlink-cu12@12.8.93",
+            ":nvidia-nvshmem-cu12@3.4.5",
+            ":nvidia-nvtx-cu12@12.8.90",
+            ":setuptools@80.9.0",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-cublas-cu12@12.8.4.1",
+            ":nvidia-cuda-cupti-cu12@12.8.90",
+            ":nvidia-cuda-nvrtc-cu12@12.8.93",
+            ":nvidia-cuda-runtime-cu12@12.8.90",
+            ":nvidia-cudnn-cu12@9.10.2.21",
+            ":nvidia-cufft-cu12@11.3.3.83",
+            ":nvidia-cufile-cu12@1.13.1.3",
+            ":nvidia-curand-cu12@10.3.9.90",
+            ":nvidia-cusolver-cu12@11.7.3.90",
+            ":nvidia-cusparse-cu12@12.5.8.93",
+            ":nvidia-cusparselt-cu12@0.7.1",
+            ":nvidia-nccl-cu12@2.27.5",
+            ":nvidia-nvjitlink-cu12@12.8.93",
+            ":nvidia-nvshmem-cu12@3.4.5",
+            ":nvidia-nvtx-cu12@12.8.90",
+            ":setuptools@80.9.0",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":fsspec@2024.6.1",
             ":jinja2@3.1.6",
             ":networkx@3.2.1",
@@ -18408,7 +19496,25 @@ def targets():
         ":nvidia-nccl-cu13@multiple",
         ":triton@multiple",
     ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-nvshmem-cu13@3.4.5",
+            ":setuptools@80.9.0",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-nvshmem-cu13@3.4.5",
+            ":setuptools@80.9.0",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":fsspec@2024.6.1",
             ":jinja2@3.1.6",
             ":networkx@3.2.1",
@@ -18426,6 +19532,15 @@ def targets():
             ":sympy@1.13.3",
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-nvshmem-cu13@3.4.5",
+            ":setuptools@80.9.0",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":fsspec@2024.6.1",
             ":jinja2@3.1.6",
@@ -18435,7 +19550,34 @@ def targets():
             ":sympy@1.13.3",
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-nvshmem-cu13@3.4.5",
+            ":setuptools@80.9.0",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-nvshmem-cu13@3.4.5",
+            ":setuptools@80.9.0",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-nvshmem-cu13@3.4.5",
+            ":setuptools@80.9.0",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":fsspec@2024.6.1",
             ":jinja2@3.1.6",
             ":networkx@3.2.1",
@@ -18454,6 +19596,24 @@ def targets():
             ":typing-extensions@4.16.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-nvshmem-cu13@3.4.5",
+            ":setuptools@80.9.0",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-nvshmem-cu13@3.4.5",
+            ":setuptools@80.9.0",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":fsspec@2024.6.1",
             ":jinja2@3.1.6",
             ":networkx@3.2.1",
@@ -18509,7 +19669,25 @@ def targets():
         ":nvidia-nccl-cu13@multiple",
         ":triton@multiple",
     ] + select({
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-nvshmem-cu13@3.4.5",
+            ":setuptools@80.9.0",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.11_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-nvshmem-cu13@3.4.5",
+            ":setuptools@80.9.0",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":fsspec@2024.6.1",
             ":jinja2@3.1.6",
             ":networkx@3.2.1",
@@ -18527,7 +19705,34 @@ def targets():
             ":sympy@1.13.3",
             ":typing-extensions@4.16.0",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-nvshmem-cu13@3.4.5",
+            ":setuptools@80.9.0",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-nvshmem-cu13@3.4.5",
+            ":setuptools@80.9.0",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-nvshmem-cu13@3.4.5",
+            ":setuptools@80.9.0",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":fsspec@2024.6.1",
             ":jinja2@3.1.6",
             ":networkx@3.2.1",
@@ -18546,6 +19751,24 @@ def targets():
             ":typing-extensions@4.16.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-nvshmem-cu13@3.4.5",
+            ":setuptools@80.9.0",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":fsspec@2024.6.1",
+            ":jinja2@3.1.6",
+            ":networkx@3.2.1",
+            ":nvidia-nvshmem-cu13@3.4.5",
+            ":setuptools@80.9.0",
+            ":sympy@1.13.3",
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":fsspec@2024.6.1",
             ":jinja2@3.1.6",
             ":networkx@3.2.1",
@@ -18612,7 +19835,7 @@ def targets():
         target_environment = _target,
         deps = _torch_c_dlpack_ext_0_1_5_deps + _torch_c_dlpack_ext_0_1_5_build_deps,
         testonly = "torch-c-dlpack-ext" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -18668,7 +19891,7 @@ def targets():
         target_environment = _target,
         deps = _torch_memory_saver_0_0_9_post1_build_deps,
         testonly = "torch-memory-saver" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -18968,22 +20191,46 @@ def targets():
         ":numpy@multiple",
         ":torch@multiple",
     ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":pillow@12.3.0",
         ],
         ":_env_python_3.11_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":pillow@12.3.0",
         ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":pillow@12.3.0",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":pillow@12.3.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
             ":pillow@12.3.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":pillow@12.3.0",
         ],
         ":_env_python_3.15_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
@@ -19057,22 +20304,46 @@ def targets():
         ":numpy@multiple",
         ":torch@multiple",
     ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":pillow@12.3.0",
         ],
         ":_env_python_3.11_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":pillow@12.3.0",
         ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":pillow@12.3.0",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":pillow@12.3.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
             ":pillow@12.3.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":pillow@12.3.0",
         ],
         ":_env_python_3.15_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
@@ -19103,19 +20374,40 @@ def targets():
         ":numpy@multiple",
         ":torch@multiple",
     ] + select({
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
         ":_env_python_3.11_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":pillow@12.3.0",
         ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":pillow@12.3.0",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":pillow@12.3.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
             ":pillow@12.3.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":pillow@12.3.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":pillow@12.3.0",
         ],
         ":_env_python_3.15_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
@@ -19181,7 +20473,21 @@ def targets():
         ":tokenizers@multiple",
         ":tqdm@multiple",
     ] + select({
+        ":_env_python_3.10_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+            ":packaging@25.0",
+            ":pyyaml@6.0.3",
+            ":regex@2025.11.3",
+            ":typer@0.20.0",
+        ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+            ":packaging@25.0",
+            ":pyyaml@6.0.3",
+            ":regex@2025.11.3",
+            ":typer@0.20.0",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":huggingface-hub@1.33.0",
             ":packaging@25.0",
             ":pyyaml@6.0.3",
@@ -19195,6 +20501,13 @@ def targets():
             ":regex@2025.11.3",
             ":typer@0.20.0",
         ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+            ":packaging@25.0",
+            ":pyyaml@6.0.3",
+            ":regex@2025.11.3",
+            ":typer@0.20.0",
+        ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":huggingface-hub@1.33.0",
             ":packaging@25.0",
@@ -19202,7 +20515,28 @@ def targets():
             ":regex@2025.11.3",
             ":typer@0.20.0",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+            ":packaging@25.0",
+            ":pyyaml@6.0.3",
+            ":regex@2025.11.3",
+            ":typer@0.20.0",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+            ":packaging@25.0",
+            ":pyyaml@6.0.3",
+            ":regex@2025.11.3",
+            ":typer@0.20.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+            ":packaging@25.0",
+            ":pyyaml@6.0.3",
+            ":regex@2025.11.3",
+            ":typer@0.20.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":huggingface-hub@1.33.0",
             ":packaging@25.0",
             ":pyyaml@6.0.3",
@@ -19217,6 +20551,20 @@ def targets():
             ":typer@0.20.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+            ":packaging@25.0",
+            ":pyyaml@6.0.3",
+            ":regex@2025.11.3",
+            ":typer@0.20.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+            ":packaging@25.0",
+            ":pyyaml@6.0.3",
+            ":regex@2025.11.3",
+            ":typer@0.20.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":huggingface-hub@1.33.0",
             ":packaging@25.0",
             ":pyyaml@6.0.3",
@@ -19283,7 +20631,21 @@ def targets():
         ":tokenizers@multiple",
         ":tqdm@multiple",
     ] + select({
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+            ":packaging@25.0",
+            ":pyyaml@6.0.3",
+            ":regex@2025.11.3",
+            ":typer@0.20.0",
+        ],
         ":_env_python_3.11_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+            ":packaging@25.0",
+            ":pyyaml@6.0.3",
+            ":regex@2025.11.3",
+            ":typer@0.20.0",
+        ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":huggingface-hub@1.33.0",
             ":packaging@25.0",
             ":pyyaml@6.0.3",
@@ -19297,7 +20659,28 @@ def targets():
             ":regex@2025.11.3",
             ":typer@0.20.0",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+            ":packaging@25.0",
+            ":pyyaml@6.0.3",
+            ":regex@2025.11.3",
+            ":typer@0.20.0",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+            ":packaging@25.0",
+            ":pyyaml@6.0.3",
+            ":regex@2025.11.3",
+            ":typer@0.20.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+            ":packaging@25.0",
+            ":pyyaml@6.0.3",
+            ":regex@2025.11.3",
+            ":typer@0.20.0",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":huggingface-hub@1.33.0",
             ":packaging@25.0",
             ":pyyaml@6.0.3",
@@ -19312,6 +20695,20 @@ def targets():
             ":typer@0.20.0",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+            ":packaging@25.0",
+            ":pyyaml@6.0.3",
+            ":regex@2025.11.3",
+            ":typer@0.20.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":huggingface-hub@1.33.0",
+            ":packaging@25.0",
+            ":pyyaml@6.0.3",
+            ":regex@2025.11.3",
+            ":typer@0.20.0",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":huggingface-hub@1.33.0",
             ":packaging@25.0",
             ":pyyaml@6.0.3",
@@ -19931,6 +21328,41 @@ def targets():
         name = "uvloop@0.23.0",
         wheel = ":_wheel_uvloop@0.23.0",
         testonly = "uvloop" in _TESTONLY_DEPS,
+    )
+
+    _valkey_6_1_1_deps = [
+    ] + select({
+        ":_env_python_3.10_aarch64-apple-darwin": [
+            ":async-timeout@4.0.3",
+        ],
+        ":_env_python_3.10_aarch64-unknown-linux-gnu": [
+            ":async-timeout@4.0.3",
+        ],
+        ":_env_python_3.10_x86_64-unknown-linux-gnu": [
+            ":async-timeout@4.0.3",
+        ],
+        ":_env_python_3.11_aarch64-apple-darwin": [
+            ":async-timeout@4.0.3",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu": [
+            ":async-timeout@4.0.3",
+        ],
+        ":_env_python_3.11_x86_64-unknown-linux-gnu": [
+            ":async-timeout@4.0.3",
+        ],
+        "//conditions:default": [],
+    })
+
+    native.alias(
+        name = "_wheel_valkey@6.1.1",
+        actual = "@pycross_lock_file_wheel_valkey_6.1.1_py3_none_any//file",
+    )
+
+    pycross_wheel_library(
+        name = "valkey@6.1.1",
+        deps = _valkey_6_1_1_deps,
+        wheel = ":_wheel_valkey@6.1.1",
+        testonly = "valkey" in _TESTONLY_DEPS,
     )
 
     _vllm_0_33_0_deps = [
@@ -20701,19 +22133,40 @@ def targets():
         ],
         "//conditions:default": [],
     }) + select({
+        ":_env_python_3.11_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":humming-kernels@0.1.19",
+        ],
         ":_env_python_3.11_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":humming-kernels@0.1.19",
+        ],
+        ":_env_python_3.12_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":humming-kernels@0.1.19",
         ],
         ":_env_python_3.12_x86_64-unknown-linux-gnu_nvidia_gpu": [
             ":humming-kernels@0.1.19",
         ],
+        ":_env_python_3.13_aarch64-unknown-linux-gnu_nvidia_gpu": [
+            ":humming-kernels@0.1.19",
+        ],
         ":_env_python_3.13_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":humming-kernels@0.1.19",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":humming-kernels@0.1.19",
+        ],
+        ":_env_python_3.14_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":humming-kernels@0.1.19",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
             ":humming-kernels@0.1.19",
         ],
         ":_env_python_3.14_x86_64-unknown-linux-gnu_nvidia_gpu": [
+            ":humming-kernels@0.1.19",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
+            ":humming-kernels@0.1.19",
+        ],
+        ":_env_python_3.15_aarch64-unknown-linux-gnu_nvidia_gpu": [
             ":humming-kernels@0.1.19",
         ],
         ":_env_python_3.15_x86_64-unknown-linux-gnu-freethreaded_nvidia_gpu": [
@@ -20741,7 +22194,7 @@ def targets():
         target_environment = _target,
         deps = _vllm_0_33_0_deps + _vllm_0_33_0_build_deps,
         testonly = "vllm" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -20925,7 +22378,7 @@ def targets():
         target_environment = _target,
         deps = _word2number_1_1_build_deps,
         testonly = "word2number" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -21163,7 +22616,7 @@ def targets():
         target_environment = _target,
         deps = _xxhash_3_6_0_build_deps,
         testonly = "xxhash" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -21324,7 +22777,7 @@ def targets():
         target_environment = _target,
         deps = _zope_interface_8_1_1_build_deps,
         testonly = "zope-interface" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -21415,7 +22868,7 @@ def targets():
         target_environment = _target,
         deps = _zstandard_0_25_0_build_deps,
         testonly = "zstandard" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -22148,6 +23601,16 @@ def repositories():
 
     maybe(
         http_file,
+        name = "pycross_lock_file_wheel_agentx_harness_1.0.15_py3_none_any",
+        urls = [
+            "https://files.pythonhosted.org/packages/1a/32/209446c3094e78d47f34a4b05eb6f7dce6da8a4d4d61217a1c028313ca97/agentx_harness-1.0.15-py3-none-any.whl",
+        ],
+        sha256 = "73238c2a28b9fa2013aec229dd626011a1c33c2d6a634c61ae62b91c3773f2af",
+        downloaded_file_path = "agentx_harness-1.0.15-py3-none-any.whl",
+    )
+
+    maybe(
+        http_file,
         name = "pycross_lock_file_wheel_aioboto3_15.5.0_py3_none_any",
         urls = [
             "https://files.pythonhosted.org/packages/e5/3e/e8f5b665bca646d43b916763c901e00a07e40f7746c9128bdc912a089424/aioboto3-15.5.0-py3-none-any.whl",
@@ -22384,16 +23847,6 @@ def repositories():
         ],
         sha256 = "053243f8b92b990551949e63930a839ff0cf0b0ebbe0597b0f3fb19e1a0fe82e",
         downloaded_file_path = "aiosignal-1.4.0-py3-none-any.whl",
-    )
-
-    maybe(
-        http_file,
-        name = "pycross_lock_file_wheel_aiperf_0.12.0_py3_none_any",
-        urls = [
-            "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/aiperf/754356e9a39acc6cc6afb242d123bb57c3fb6f75/f60bfadc06d9fbcbb46704aa93189dce284723653e7d5594509469f84949bf2a/aiperf-0.12.0-py3-none-any.whl",
-        ],
-        sha256 = "f60bfadc06d9fbcbb46704aa93189dce284723653e7d5594509469f84949bf2a",
-        downloaded_file_path = "aiperf-0.12.0-py3-none-any.whl",
     )
 
     maybe(
@@ -32158,36 +33611,6 @@ def repositories():
 
     maybe(
         http_file,
-        name = "pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_macosx_13_0_arm64",
-        urls = [
-            "https://files.pythonhosted.org/packages/05/4d/53b30a2a3ac1f75f65a59eb29cf2ee7207ce64867db47036ad61743d5a23/opencv_python-4.11.0.86-cp37-abi3-macosx_13_0_arm64.whl",
-        ],
-        sha256 = "432f67c223f1dc2824f5e73cdfcd9db0efc8710647d4e813012195dc9122a52a",
-        downloaded_file_path = "opencv_python-4.11.0.86-cp37-abi3-macosx_13_0_arm64.whl",
-    )
-
-    maybe(
-        http_file,
-        name = "pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_manylinux_2_17_aarch64.manylinux2014_aarch64",
-        urls = [
-            "https://files.pythonhosted.org/packages/f3/bd/29c126788da65c1fb2b5fb621b7fed0ed5f9122aa22a0868c5e2c15c6d23/opencv_python-4.11.0.86-cp37-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
-        ],
-        sha256 = "1b92ae2c8852208817e6776ba1ea0d6b1e0a1b5431e971a2a0ddd2a8cc398202",
-        downloaded_file_path = "opencv_python-4.11.0.86-cp37-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
-    )
-
-    maybe(
-        http_file,
-        name = "pycross_lock_file_wheel_opencv_python_4.11.0.86_cp37_abi3_manylinux_2_17_x86_64.manylinux2014_x86_64",
-        urls = [
-            "https://files.pythonhosted.org/packages/2c/8b/90eb44a40476fa0e71e05a0283947cfd74a5d36121a11d926ad6f3193cc4/opencv_python-4.11.0.86-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
-        ],
-        sha256 = "6b02611523803495003bd87362db3e1d2a0454a6a63025dc6658a9830570aa0d",
-        downloaded_file_path = "opencv_python-4.11.0.86-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
-    )
-
-    maybe(
-        http_file,
         name = "pycross_lock_file_wheel_opencv_python_headless_4.13.0.90_cp37_abi3_macosx_13_0_arm64",
         urls = [
             "https://files.pythonhosted.org/packages/ed/76/38c4cbb5ccfce7aaf36fd9be9fc74a15c85a48ef90bfaca2049b486e10c5/opencv_python_headless-4.13.0.90-cp37-abi3-macosx_13_0_arm64.whl",
@@ -34918,12 +36341,12 @@ def repositories():
 
     maybe(
         http_file,
-        name = "pycross_lock_file_wheel_pytest_asyncio_0.23.7_py3_none_any",
+        name = "pycross_lock_file_wheel_pytest_asyncio_0.26.0_py3_none_any",
         urls = [
-            "https://files.pythonhosted.org/packages/e5/98/947690b1a79af83e584143cb904497caff05bb6016614b38326a81076357/pytest_asyncio-0.23.7-py3-none-any.whl",
+            "https://files.pythonhosted.org/packages/20/7f/338843f449ace853647ace35870874f69a764d251872ed1b4de9f234822c/pytest_asyncio-0.26.0-py3-none-any.whl",
         ],
-        sha256 = "009b48127fbe44518a547bddd25611551b0e43ccdbf1e67d12479f569832c20b",
-        downloaded_file_path = "pytest_asyncio-0.23.7-py3-none-any.whl",
+        sha256 = "7b51ed894f4fbea1340262bdae5135797ebbe21d8638978e35d31c6d19f72fb0",
+        downloaded_file_path = "pytest_asyncio-0.26.0-py3-none-any.whl",
     )
 
     maybe(
@@ -35544,16 +36967,6 @@ def repositories():
         ],
         sha256 = "df1ddd31366c82eb9692fe087c671209189dcbde53c909c81a865d4ee66b158d",
         downloaded_file_path = "quack_kernels-0.6.5-py3-none-any.whl",
-    )
-
-    maybe(
-        http_file,
-        name = "pycross_lock_file_wheel_qwen_vl_utils_0.0.11_py3_none_any",
-        urls = [
-            "https://files.pythonhosted.org/packages/0a/c2/ad7f93e1eea4ea0aefd1cc6fbe7a7095fd2f03a4d8fe2c3707e612b0866e/qwen_vl_utils-0.0.11-py3-none-any.whl",
-        ],
-        sha256 = "7fd5287ac04d6c1f01b93bf053b0be236a35149e414c9e864e3cc5bf2fe8cb7b",
-        downloaded_file_path = "qwen_vl_utils-0.0.11-py3-none-any.whl",
     )
 
     maybe(
@@ -40034,6 +41447,16 @@ def repositories():
         ],
         sha256 = "12634f15e6625f78b3f2922f91404c4d7173487eba11746764153f556e9852dc",
         downloaded_file_path = "uvloop-0.23.0-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+    )
+
+    maybe(
+        http_file,
+        name = "pycross_lock_file_wheel_valkey_6.1.1_py3_none_any",
+        urls = [
+            "https://files.pythonhosted.org/packages/d0/a2/252afa4da08c714460f49e943070f86a02931f99f886182765194002fe33/valkey-6.1.1-py3-none-any.whl",
+        ],
+        sha256 = "e2691541c6e1503b53c714ad9a35551ac9b7c0bbac93865f063dbc859a46de92",
+        downloaded_file_path = "valkey-6.1.1-py3-none-any.whl",
     )
 
     maybe(

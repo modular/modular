@@ -237,6 +237,7 @@ modular_py_binary(
     name = "kbench",
     srcs = ["kbench_main.py"],  # kbench.py + helpers come in via :kbench_lib
     data = [
+        "//bazel/internal:mojo_compiler_nvptx_plugin",
         "@nvshmem_prebuilt//:device",
         "@nvshmem_prebuilt//:host",
     ] + select({
@@ -251,6 +252,7 @@ modular_py_binary(
         "KERNEL_BENCHMARKS_ROOT": "$$BUILD_WORKSPACE_DIRECTORY/" + package_name() + "/..",
         "BITCODE_LIBS_PATH": "$(rootpath @nvshmem_prebuilt//:device)",
         "MODULAR_SHMEM_LIB_DIR": "../+http_archive+nvshmem_prebuilt",
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //bazel/internal:mojo_compiler_nvptx_plugin)",
     } | select({
         "//:ubsan_linux_aarch64": {
             "KBENCH_LIBUBSAN_PATH": "$(rootpath @clang-linux-aarch64//:lib/clang/23/lib/aarch64-unknown-linux-gnu/libclang_rt.ubsan_standalone.so)",

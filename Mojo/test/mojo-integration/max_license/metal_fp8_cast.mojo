@@ -32,10 +32,10 @@ def _fp8e5m2_to_f32_kernel(
     out_ptr: Pointer[Float32, MutAnyOrigin],
 ):
     var tid = Int(thread_idx.x)
-    out_ptr[unsafe_offset=tid] = external_call[
+    out_ptr.unsafe_offset(tid)[] = external_call[
         "air.convert.f.f32.f.f8e5m2",
         Float32,
-    ](in_ptr[unsafe_offset=tid])
+    ](in_ptr.unsafe_offset(tid)[])
 
 
 @__name(t"_f32_to_fp8e5m2_kernel")
@@ -44,10 +44,10 @@ def _f32_to_fp8e5m2_kernel(
     out_ptr: Pointer[Float8_e5m2, MutAnyOrigin],
 ):
     var tid = Int(thread_idx.x)
-    out_ptr[unsafe_offset=tid] = external_call[
+    out_ptr.unsafe_offset(tid)[] = external_call[
         "air.convert.f.f8e5m2.f.f32",
         Float8_e5m2,
-    ](in_ptr[unsafe_offset=tid])
+    ](in_ptr.unsafe_offset(tid)[])
 
 
 @__name(t"_e4m3fn_to_f32_kernel")
@@ -56,10 +56,10 @@ def _e4m3fn_to_f32_kernel(
     out_ptr: Pointer[Float32, MutAnyOrigin],
 ):
     var tid = Int(thread_idx.x)
-    out_ptr[unsafe_offset=tid] = external_call[
+    out_ptr.unsafe_offset(tid)[] = external_call[
         "air.convert.f.f32.f.f8e4m3fn",
         Float32,
-    ](in_ptr[unsafe_offset=tid])
+    ](in_ptr.unsafe_offset(tid)[])
 
 
 @__name(t"_f32_to_e4m3fn_kernel")
@@ -68,10 +68,10 @@ def _f32_to_e4m3fn_kernel(
     out_ptr: Pointer[Float8_e4m3fn, MutAnyOrigin],
 ):
     var tid = Int(thread_idx.x)
-    out_ptr[unsafe_offset=tid] = external_call[
+    out_ptr.unsafe_offset(tid)[] = external_call[
         "air.convert.f.f8e4m3fn.f.f32",
         Float8_e4m3fn,
-    ](in_ptr[unsafe_offset=tid])
+    ](in_ptr.unsafe_offset(tid)[])
 
 
 def _skip(name: String):

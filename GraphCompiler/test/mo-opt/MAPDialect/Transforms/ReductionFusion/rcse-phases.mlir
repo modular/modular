@@ -17,7 +17,7 @@ mogg.kernel.decl @builtin_kernels.elementwise.Mul registration = "mo.mul" elemen
 // CHECK:         map.iter.map index (%[[J:.*]]: !map.index<2>) {
 // CHECK-NEXT:      %[[A:.*]] = map.iter.tile.load %[[P]][%[[J]]]
 // CHECK-NEXT:      %[[B:.*]] = map.iter.tile.load %[[P]][%[[J]]]
-// CHECK-NEXT:      %[[R:.*]] = map.call.elementwise @builtin_kernels.elementwise.Mul(%[[J]], %[[A]], %[[B]])
+// CHECK-NEXT:      %[[R:.*]] = map.call.elementwise @builtin_kernels.elementwise.Mul(%[[A]], %[[B]])
 // CHECK-NEXT:      map.store %{{.*}}[%[[J]]] = %[[R]]
 mo.graph @twoCopies(%x: !mo.tensor<[8, 128], f32>, %y: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 128], f32> {
   %r = map.iter.rowwise<[8, 128], axis = 1>
@@ -27,17 +27,17 @@ mo.graph @twoCopies(%x: !mo.tensor<[8, 128], f32>, %y: !mo.tensor<[8, 128], f32>
     %acc = map.iter.reduce @builtin_kernels.monoids.ReduceSum index (%i: !map.index<2>) -> f32 {
       %xv = map.load %x[%i] : !mo.tensor<[8, 128], f32>
       %yv = map.load %y[%i] : !mo.tensor<[8, 128], f32>
-      %q = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %xv, %yv) : !map.index<2>, f32, f32 -> f32
+      %q = map.call.elementwise @builtin_kernels.elementwise.Mul(%xv, %yv) : f32, f32 -> f32
       map.yield %q : f32
     }
     map.iter.map index (%j: !map.index<2>) {
       %xa = map.load %x[%j] : !mo.tensor<[8, 128], f32>
       %ya = map.load %y[%j] : !mo.tensor<[8, 128], f32>
-      %qa = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %xa, %ya) : !map.index<2>, f32, f32 -> f32
+      %qa = map.call.elementwise @builtin_kernels.elementwise.Mul(%xa, %ya) : f32, f32 -> f32
       %xb = map.load %x[%j] : !mo.tensor<[8, 128], f32>
       %yb = map.load %y[%j] : !mo.tensor<[8, 128], f32>
-      %qb = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %xb, %yb) : !map.index<2>, f32, f32 -> f32
-      %rv = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %qa, %qb) : !map.index<2>, f32, f32 -> f32
+      %qb = map.call.elementwise @builtin_kernels.elementwise.Mul(%xb, %yb) : f32, f32 -> f32
+      %rv = map.call.elementwise @builtin_kernels.elementwise.Mul(%qa, %qb) : f32, f32 -> f32
       map.store %out[%j] = %rv : !mo.tensor<[8, 128], f32>
     }
   }
@@ -49,7 +49,7 @@ mo.graph @twoCopies(%x: !mo.tensor<[8, 128], f32>, %y: !mo.tensor<[8, 128], f32>
 // CHECK:         %[[P:.*]] = map.iter.tile index (%[[K:.*]]: !map.index<2>) -> f32 {
 // CHECK-NEXT:      %[[X:.*]] = map.load %{{.*}}[%[[K]]]
 // CHECK-NEXT:      %[[Y:.*]] = map.load %{{.*}}[%[[K]]]
-// CHECK-NEXT:      %[[Q:.*]] = map.call.elementwise @builtin_kernels.elementwise.Mul(%[[K]], %[[X]], %[[Y]])
+// CHECK-NEXT:      %[[Q:.*]] = map.call.elementwise @builtin_kernels.elementwise.Mul(%[[X]], %[[Y]])
 // CHECK-NEXT:      map.yield %[[Q]] : f32
 // CHECK-NEXT:    }
 // CHECK-NEXT:    map.iter.reduce @builtin_kernels.monoids.ReduceSum index (%[[I1:.*]]: !map.index<2>)
@@ -57,10 +57,10 @@ mo.graph @twoCopies(%x: !mo.tensor<[8, 128], f32>, %y: !mo.tensor<[8, 128], f32>
 // CHECK-NEXT:      map.yield %[[V1]]
 // CHECK:         map.iter.reduce @builtin_kernels.monoids.ReduceSum index (%[[I2:.*]]: !map.index<2>)
 // CHECK-NEXT:      %[[V2:.*]] = map.iter.tile.load %[[P]][%[[I2]]]
-// CHECK-NEXT:      map.call.elementwise @builtin_kernels.elementwise.Mul(%[[I2]], %[[V2]],
+// CHECK-NEXT:      map.call.elementwise @builtin_kernels.elementwise.Mul(%[[V2]],
 // CHECK:         map.iter.map index (%[[J:.*]]: !map.index<2>) {
 // CHECK-NEXT:      %[[W:.*]] = map.iter.tile.load %[[P]][%[[J]]]
-// CHECK-NEXT:      map.call.elementwise @builtin_kernels.elementwise.Mul(%[[J]], %[[W]],
+// CHECK-NEXT:      map.call.elementwise @builtin_kernels.elementwise.Mul(%[[W]],
 // CHECK-NOT:     map.load %{{.*}}[%[[J]]]
 mo.graph @twoFoldsAndMap(%x: !mo.tensor<[8, 128], f32>, %y: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 128], f32> {
   %r = map.iter.rowwise<[8, 128], axis = 1>
@@ -70,21 +70,21 @@ mo.graph @twoFoldsAndMap(%x: !mo.tensor<[8, 128], f32>, %y: !mo.tensor<[8, 128],
     %a = map.iter.reduce @builtin_kernels.monoids.ReduceSum index (%i: !map.index<2>) -> f32 {
       %xv = map.load %x[%i] : !mo.tensor<[8, 128], f32>
       %yv = map.load %y[%i] : !mo.tensor<[8, 128], f32>
-      %q = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %xv, %yv) : !map.index<2>, f32, f32 -> f32
+      %q = map.call.elementwise @builtin_kernels.elementwise.Mul(%xv, %yv) : f32, f32 -> f32
       map.yield %q : f32
     }
     %b = map.iter.reduce @builtin_kernels.monoids.ReduceSum index (%i: !map.index<2>) -> f32 {
       %xv = map.load %x[%i] : !mo.tensor<[8, 128], f32>
       %yv = map.load %y[%i] : !mo.tensor<[8, 128], f32>
-      %q = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %xv, %yv) : !map.index<2>, f32, f32 -> f32
-      %d = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %q, %a) : !map.index<2>, f32, f32 -> f32
+      %q = map.call.elementwise @builtin_kernels.elementwise.Mul(%xv, %yv) : f32, f32 -> f32
+      %d = map.call.elementwise @builtin_kernels.elementwise.Mul(%q, %a) : f32, f32 -> f32
       map.yield %d : f32
     }
     map.iter.map index (%j: !map.index<2>) {
       %xv = map.load %x[%j] : !mo.tensor<[8, 128], f32>
       %yv = map.load %y[%j] : !mo.tensor<[8, 128], f32>
-      %q = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %xv, %yv) : !map.index<2>, f32, f32 -> f32
-      %rv = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %q, %b) : !map.index<2>, f32, f32 -> f32
+      %q = map.call.elementwise @builtin_kernels.elementwise.Mul(%xv, %yv) : f32, f32 -> f32
+      %rv = map.call.elementwise @builtin_kernels.elementwise.Mul(%q, %b) : f32, f32 -> f32
       map.store %out[%j] = %rv : !mo.tensor<[8, 128], f32>
     }
   }
@@ -111,19 +111,19 @@ mo.graph @cacheReader(%x: !mo.tensor<[8, 128], f32>) -> (!mo.tensor<[8, 128], f3
     }
     %c = map.iter.cache index (%k: !map.index<2>) -> f32 {
       %v = map.load %x[%k] : !mo.tensor<[8, 128], f32>
-      %hv = map.call.elementwise @builtin_kernels.elementwise.Mul(%k, %v, %acc) : !map.index<2>, f32, f32 -> f32
+      %hv = map.call.elementwise @builtin_kernels.elementwise.Mul(%v, %acc) : f32, f32 -> f32
       map.store %h[%k] = %hv : !mo.tensor<[8, 128], f32>
       map.yield %hv : f32
     }
     %acc2 = map.iter.reduce @builtin_kernels.monoids.ReduceSum index (%i: !map.index<2>) -> f32 {
       %hv = map.iter.cache.load %c[%i] : !map.index<2>, f32
       %v = map.load %x[%i] : !mo.tensor<[8, 128], f32>
-      %s = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %hv, %v) : !map.index<2>, f32, f32 -> f32
+      %s = map.call.elementwise @builtin_kernels.elementwise.Mul(%hv, %v) : f32, f32 -> f32
       map.yield %s : f32
     }
     map.iter.map index (%j: !map.index<2>) {
       %hv = map.iter.cache.load %c[%j] : !map.index<2>, f32
-      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %hv, %acc2) : !map.index<2>, f32, f32 -> f32
+      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%hv, %acc2) : f32, f32 -> f32
       map.store %out[%j] = %y : !mo.tensor<[8, 128], f32>
     }
   }

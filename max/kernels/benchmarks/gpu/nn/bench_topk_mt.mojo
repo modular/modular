@@ -307,13 +307,7 @@ def execute_topk_bitonic[
     def kernel_launch(c: DeviceContext[]) raises {mut idxs_t, imm}:
         var row_bounds = Optional[RowBoundsPtr]()
         if use_bounds:
-            row_bounds = Optional(
-                RowBoundsPtr(
-                    rebind[ImmPointer[Scalar[DType.int32], ImmAnyOrigin]](
-                        bounds_t.unsafe_ptr()
-                    )
-                )
-            )
+            row_bounds = Optional(RowBoundsPtr(bounds_t.unsafe_ptr()))
         persistent_topk_block_split[
             ordered=ordered,
             deterministic=deterministic,
@@ -322,10 +316,8 @@ def execute_topk_bitonic[
             scan_items=scan_items,
         ](
             c,
-            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-                scores_t.unsafe_ptr()
-            ),
-            rebind[MutPointer[Int32, MutAnyOrigin]](idxs_t.unsafe_ptr()),
+            scores_t.unsafe_ptr(),
+            idxs_t.unsafe_ptr(),
             N,
             K,
             rows,

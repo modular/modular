@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.collections import Set
-from std.hash import hash
+from std.hash import DefaultHasher, HasherBuilder, hash
 
 from test_utils import (
     CopyableExplicitDestroyKey,
@@ -455,6 +455,54 @@ def test_symmetric_difference_update() raises:
     set12 = {1, 2, 3}
     set11 ^= set12
     assert_true(set11 == {})
+
+    # Asymmetric update: large `self` with small `other` mixing hits and misses
+    var large = Set[Int]()
+    for i in range(1000):
+        large.add(i)
+    var small = {0, 500, 999, 1000, 1001}
+    large.symmetric_difference_update(small)
+    assert_equal(len(large), 999)
+    assert_false(0 in large)
+    assert_false(500 in large)
+    assert_false(999 in large)
+    assert_true(1000 in large)
+    assert_true(1001 in large)
+    large ^= small
+    assert_equal(len(large), 1000)
+    assert_true(0 in large)
+    assert_true(500 in large)
+    assert_true(999 in large)
+    assert_false(1000 in large)
+    assert_false(1001 in large)
+
+
+struct MoveOnlyHashBuilder(Defaultable, Deinitable, HasherBuilder, Movable):
+    comptime Hasher = DefaultHasher
+
+    def __init__(out self):
+        pass
+
+    def build_hasher(self) -> Self.Hasher:
+        return DefaultHasher()
+
+
+def test_symmetric_difference_update_move_only_hash_builder() raises:
+    comptime MoveOnlySet = Set[Int, MoveOnlyHashBuilder]
+    assert_false(conforms_to(MoveOnlySet, Copyable))
+
+    var s = MoveOnlySet(1, 2, 3)
+    var other = MoveOnlySet(2, 3, 4)
+    s.symmetric_difference_update(other)
+    assert_equal(len(s), 2)
+    assert_true(1 in s)
+    assert_true(4 in s)
+
+    s ^= other
+    assert_equal(len(s), 3)
+    assert_true(1 in s)
+    assert_true(2 in s)
+    assert_true(3 in s)
 
 
 def test_discard() raises:

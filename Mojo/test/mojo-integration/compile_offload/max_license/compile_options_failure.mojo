@@ -32,7 +32,7 @@ def _compile_info[
     func: func_type,
     /,
     emission_kind: Int = 0,
-    target: CompilationTarget = A100.target,
+    target: CompilationTarget = A100,
     compile_options: StaticString = "i_am_a_bad_option=true",
 ]() -> Info:
     var info = __mlir_op.`kgen.compile_offload`[

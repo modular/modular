@@ -49,8 +49,7 @@ kgen.generator @__gen_mogg_harness_a654c6b11ab78c1b6569ce83bd1fe1d8(...) {
   %0 = pop.stack_allocation 1 x index
   pop.store %arg1, %0 align<1> : !kgen.pointer<index>
   %1 = pop.pointer.bitcast %0 : !kgen.pointer<index> to !kgen.pointer<none>
-  %2 = kgen.call @"MOGGKernelAPILib::MOGGKernelAPI::to_managed_tensor_slice[...]"(...)
-  %3 = kgen.call @"testing_kernelsLib::testing_kernels::TraitNegate::execute[...]"(...)
+  %2 = kgen.call @"testing_kernelsLib::testing_kernels::TraitNegate::execute[...]"(...)
   kgen.return
 }
 ```
@@ -154,3 +153,17 @@ input graph:
    perform a lookup in the MOGG cache.
 4. If the IR has not been cached previously, perform elaboration and LLVM
    compilation.
+
+### Partial MOGG cache hits
+
+MOGG indexes kernels individually, but the referenced Mojo cache entries
+are archives containing multiple kernels and supporting code. A partial
+MOGG cache hit occurs when some kernels hit the cache and others miss.
+`JitCompileKernels` embeds the complete cached archives for the hit kernels
+and compiles the missed kernels into a new archive.
+
+The MEF serializer emits each referenced archive resource once, even when
+several kernels share it. It does not deduplicate symbols across distinct
+archives. Consequently, reused archives can retain kernels that the graph
+does not call, and shared supporting code and constants can appear in both
+the reused and newly compiled archives, increasing the MEF payload.

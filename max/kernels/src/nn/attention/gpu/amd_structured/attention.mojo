@@ -489,10 +489,10 @@ struct Attention[
     var p_reg_buffer: Self.PRegisterBufferType
 
     var k_smem_ptr: MutPointer[
-        Scalar[Self.k_t.dtype], MutUntrackedOrigin, address_space=.shared
+        Scalar[Self.k_t.dtype], MutUnsafeUntrackedOrigin, address_space=.shared
     ]
     var v_smem_ptr: MutPointer[
-        Scalar[Self.v_t.dtype], MutUntrackedOrigin, address_space=.shared
+        Scalar[Self.v_t.dtype], MutUnsafeUntrackedOrigin, address_space=.shared
     ]
     # Dedicated warp-reduction scratch SMEM. Decoupling from K SMEM
     # avoids races between softmax's scratch ds_writes and other warps'
@@ -500,7 +500,7 @@ struct Attention[
     # `mla_kv_alias` mode (V reads from K's SMEM, so there's no later
     # V DMA to overwrite the corruption).
     var warp_scratch_ptr: MutPointer[
-        Scalar[Self.accum_type], MutUntrackedOrigin, address_space=.shared
+        Scalar[Self.accum_type], MutUnsafeUntrackedOrigin, address_space=.shared
     ]
 
     var q_buffer: Self.QRegisterBufferType
@@ -831,7 +831,9 @@ struct Attention[
             ), "expect sink_weights to be non-null when sink=true"
             # Raw pointer: sink_weights.value()[q_head_idx] → scalar.
             var sink_weight = (
-                sink_weights.value()[self.q_head_idx()].cast[Self.accum_type]()
+                sink_weights.value()
+                .unsafe_offset(self.q_head_idx())[]
+                .cast[Self.accum_type]()
                 * log2e
             )
             _ = self.softmax.rowmax_tensor.fill(sink_weight)
@@ -1404,10 +1406,12 @@ struct Attention[
         var rowmax = self.softmax.rowmax_tensor[m_mma, 0][0]
         comptime if has_lse:
             if num_partitions <= 1:
-                lse[idx] = row_lse(Float32(rowsum), Float32(rowmax))
+                lse.unsafe_offset(idx)[] = row_lse(
+                    Float32(rowsum), Float32(rowmax)
+                )
                 return
-        exp_sum_ptr[idx] = rowsum
-        qk_max_ptr[idx] = rowmax
+        exp_sum_ptr.unsafe_offset(idx)[] = rowsum
+        qk_max_ptr.unsafe_offset(idx)[] = rowmax
 
     @inline(.always)
     def store_partition_info[

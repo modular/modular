@@ -125,12 +125,77 @@ def _join_input_types(
             varying.append((index, axis))
         joined.append(TensorType(first.dtype, dims, device=first.device))
 
+    _check_distinct(variants, varying)
+    return joined, varying
+
+
+def _check_distinct(
+    variants: Sequence[ShapeVariant], varying: Sequence[tuple[int, int]]
+) -> None:
     keys = [
         tuple(_static_dim(v, i, axis) for i, axis in varying) for v in variants
     ]
     if len(set(keys)) != len(keys):
         raise ValueError(f"Two variants take the same input shapes: {keys}")
-    return joined, varying
+
+
+def _fallback_varying(
+    variants: Sequence[ShapeVariant], fallback: ShapeVariant
+) -> list[tuple[int, int]]:
+    """Returns the dims the variants pin from the fallback's symbolic ones.
+
+    Each variant takes the fallback's input types
+    with some symbolic dims made static, and every variant pins the same dims.
+    Each such dim is returned as its ``(input, axis)``.
+    """
+    pinned: set[tuple[int, int]] = set()
+    for variant in variants:
+        for index, (variant_type, fallback_type) in enumerate(
+            zip(variant.input_types, fallback.input_types, strict=True)
+        ):
+            if variant_type == fallback_type:
+                continue
+            if not (
+                isinstance(variant_type, TensorType)
+                and isinstance(fallback_type, TensorType)
+                and variant_type.dtype == fallback_type.dtype
+                and variant_type.device == fallback_type.device
+                and variant_type.rank == fallback_type.rank
+            ):
+                raise ValueError(
+                    f"Input {index} differs from the fallback's in more than"
+                    f" its static dims: {variant_type}, {fallback_type}"
+                )
+            for axis, (dim, fallback_dim) in enumerate(
+                zip(variant_type.shape, fallback_type.shape, strict=True)
+            ):
+                if dim == fallback_dim:
+                    continue
+                if not (
+                    isinstance(dim, StaticDim)
+                    and isinstance(fallback_dim, SymbolicDim)
+                ):
+                    raise ValueError(
+                        f"Input {index} axis {axis} is {dim} in a variant,"
+                        f" which does not pin the fallback's {fallback_dim}"
+                    )
+                pinned.add((index, axis))
+    varying = sorted(pinned)
+    if not varying:
+        raise ValueError("The variants pin no symbolic dim of the fallback")
+    for index, axis in varying:
+        dims = []
+        for variant in variants:
+            input_type = variant.input_types[index]
+            assert isinstance(input_type, TensorType)
+            dims.append(input_type.shape[axis])
+        if not all(isinstance(d, StaticDim) for d in dims):
+            raise ValueError(
+                f"Input {index} axis {axis} varies but is not static"
+                f" in every variant: {dims}"
+            )
+    _check_distinct(variants, varying)
+    return varying
 
 
 def _matches(
@@ -352,7 +417,9 @@ def varying_inputs(variants: Sequence[ShapeVariant]) -> list[tuple[int, int]]:
 
 
 def dispatch_input_types(
-    variants: Sequence[ShapeVariant], padding: RaggedPadding | None = None
+    variants: Sequence[ShapeVariant],
+    padding: RaggedPadding | None = None,
+    fallback: ShapeVariant | None = None,
 ) -> list[Type[Any]]:
     """Returns the input types of a graph that dispatches to ``variants``.
 
@@ -361,7 +428,11 @@ def dispatch_input_types(
     live on the host, where the graph pads them. Each dim that varies or
     that the padding pads takes a name of its own, so it cannot bind to a
     dim of the same name inside a variant.
+    With ``fallback``, the graph takes the fallback's input types.
     """
+    if fallback is not None:
+        _check_fallback(variants, padding, fallback)
+        return list(fallback.input_types)
     joined, _ = _join_input_types(variants)
     if padding is None:
         return joined
@@ -394,6 +465,8 @@ def dispatch_dim_names(
     each to the dim of ``symbolic``, the input types the variants were
     pinned from, at its place, such as ``total_seq_len``. A caller bounds
     the graph's inputs by those names.
+    A graph with a ``fallback`` keeps the fallback's dim names
+    and needs no map.
     """
     _, varying = _join_input_types(variants)
     free = set(varying)
@@ -407,6 +480,25 @@ def dispatch_dim_names(
         if isinstance(dim, SymbolicDim):
             names[_dim_name(index, axis)] = dim.name
     return names
+
+
+def _check_fallback(
+    variants: Sequence[ShapeVariant],
+    padding: RaggedPadding | None,
+    fallback: ShapeVariant,
+) -> list[tuple[int, int]]:
+    """Returns the dims the variants pin from the fallback's symbolic ones.
+
+    Raises:
+        ValueError: If ``padding`` is set too,
+            or a variant is not the fallback with symbolic dims made static.
+    """
+    if padding is not None:
+        raise ValueError(
+            "A fallback runs the steps that padding refuses, so pass only one"
+            " of them"
+        )
+    return _fallback_varying(variants, fallback)
 
 
 def _check_padding(
@@ -632,6 +724,7 @@ def dispatch_shapes(
     inputs: Sequence[Value[Any]],
     variants: Sequence[ShapeVariant],
     padding: RaggedPadding | None = None,
+    fallback: ShapeVariant | None = None,
 ) -> GraphOutputs:
     """Runs the variant the inputs match, in the graph being built.
 
@@ -647,8 +740,14 @@ def dispatch_shapes(
         ValueError: If the variants differ in more than static dims, two take
             the same shapes, two return their outputs in different
             structures, or ``padding`` cannot pad a step into them.
+            This includes when a variant is not ``fallback``
+            with some symbolic dims made static,
+            or ``fallback`` and ``padding`` are both set.
     """
-    _, varying = _join_input_types(variants)
+    if fallback is not None:
+        varying = _check_fallback(variants, padding, fallback)
+    else:
+        _, varying = _join_input_types(variants)
     if padding is not None:
         variants = _check_padding(variants, varying, padding)
     canonical = None if padding is None else _canonical_offsets(inputs, padding)
@@ -680,9 +779,26 @@ def dispatch_shapes(
             _trim(leaves, variant, padding, rows)
         if not out_types:
             out_types.extend(leaf.type for leaf in leaves)
+        elif fallback is not None:
+            # The fallback traced first, so a variant takes its outputs' types.
+            leaves = [
+                _narrow(leaf, out_type)
+                for leaf, out_type in zip(leaves, out_types, strict=True)
+            ]
         return leaves
 
     def dispatch(remaining: Sequence[ShapeVariant]) -> Sequence[Value[Any]]:
+        if fallback is not None:
+            if not remaining:
+                return run(fallback)
+            # The then branch traces first,
+            # so the fallback in the innermost one traces before every variant.
+            return ops.cond(
+                ops.logical_not(_matches(inputs, remaining[0], varying)),
+                None,
+                lambda: dispatch(remaining[1:]),
+                lambda: run(remaining[0]),
+            )
         if not remaining:
             assert padding is not None
             return _refuse(inputs[padding.row_offsets].tensor, out_types)
@@ -709,6 +825,7 @@ def trace_shape_dispatch(
     variants: Sequence[ShapeVariant],
     module: Module | None = None,
     padding: RaggedPadding | None = None,
+    fallback: ShapeVariant | None = None,
 ) -> Graph:
     """Traces one graph that runs the variant matching its input shapes.
 
@@ -721,6 +838,8 @@ def trace_shape_dispatch(
     then fail. With ``padding``, the graph instead pads the inputs into a
     variant that holds them, and fails with ``REFUSAL_MESSAGE`` when none
     does.
+    With ``fallback``, the graph takes the fallback's input types
+    and runs the fallback on inputs that match no variant.
 
     Args:
         name: The graph's name.
@@ -731,6 +850,9 @@ def trace_shape_dispatch(
             module.
         padding: Pads an unpadded ragged step on the host instead of
             requiring exact shapes. See ``RaggedPadding``.
+        fallback: Runs the steps that match no variant,
+            with symbolic dims where the variants pin static ones.
+            Each variant's outputs take the fallback's output types.
 
     Returns:
         The traced graph.
@@ -739,10 +861,13 @@ def trace_shape_dispatch(
         ValueError: If the variants differ in more than static dims, two take
             the same shapes, two return their outputs in different
             structures, or ``padding`` cannot pad a step into them.
+            This includes when a variant is not ``fallback``
+            with some symbolic dims made static,
+            or ``fallback`` and ``padding`` are both set.
     """
     return Graph(
         name,
-        lambda *inputs: dispatch_shapes(inputs, variants, padding),
-        input_types=dispatch_input_types(variants, padding),
+        lambda *inputs: dispatch_shapes(inputs, variants, padding, fallback),
+        input_types=dispatch_input_types(variants, padding, fallback),
         module=module,
     )

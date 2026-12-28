@@ -229,7 +229,7 @@ def _test_kernel_impl_base[
     var a_scales_tensor_host = TileTensor(a_scales_host_ptr, a_scales_shape)
 
     for i in range(a_scales_host.num_elements()):
-        a_scales_host._storage[i] = Scalar[scales_dtype](0.0)
+        a_scales_host._storage.unsafe_offset(i)[] = Scalar[scales_dtype](0.0)
     rand(b_scales_host.as_span())
     # NOTE: It is very important that we set unused scales to 0.0 otherwise we will hit accuracy issues
     var effective_n = expert_shape[0]

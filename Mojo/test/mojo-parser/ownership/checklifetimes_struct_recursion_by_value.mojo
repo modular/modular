@@ -56,7 +56,7 @@ struct Right(Movable):
 # ===----------------------------------------------------------------------=== #
 
 struct Indirect[T: AnyType](Movable):
-    var value: Pointer[Self.T, UntrackedOrigin[mut=True]]
+    var value: Pointer[Self.T, UnsafeUntrackedOrigin[mut=True]]
 
     def __init__(out self, *, deinit move: Self):
         self.value = move.value

@@ -697,6 +697,37 @@ class TestUnaryMixedOps:
         np.testing.assert_array_equal(result_np, expected)
         assert result_np.dtype == np.bool_
 
+    def test_cast_float32_to_bfloat16_on_cpu(self) -> None:
+        """Casts float32 to bfloat16 on the CPU, as models do on the host."""
+        # Each value is exact in bfloat16, so the cast must keep it.
+        x_np = np.array([1.0, -2.5, 3.140625, 0.0], dtype=np.float32)
+
+        x = Tensor.from_dlpack(x_np)
+        with (
+            rc.EagerRealizationContext() as ctx,
+            realization_context(ctx),
+        ):
+            y = x.cast(DType.bfloat16)
+
+        assert y.storage is not None
+        assert y.storage.dtype == DType.bfloat16
+        bits = y.storage.view(DType.uint16).to_numpy()
+        np.testing.assert_array_equal(bits.view(ml_dtypes.bfloat16), x_np)
+
+    def test_cast_bfloat16_to_float32_on_cpu(self) -> None:
+        """Casts bfloat16 back to float32 on the CPU."""
+        x_f32 = np.array([1.0, -2.5, 3.140625, 0.0], dtype=np.float32)
+        x_u16 = x_f32.astype(ml_dtypes.bfloat16).view(np.uint16)
+
+        x = Tensor(storage=Buffer.from_numpy(x_u16).view(DType.bfloat16))
+        with (
+            rc.EagerRealizationContext() as ctx,
+            realization_context(ctx),
+        ):
+            y = x.cast(DType.float32)
+
+        np.testing.assert_array_equal(np.from_dlpack(y), x_f32)
+
     def test_cast_identity(self) -> None:
         """Test cast to same dtype is identity."""
         x_np = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32)
@@ -4510,6 +4541,22 @@ class TestGatherOp:
         expected = np.take(x_np, idx_np, axis=0)
         np.testing.assert_array_almost_equal(np.from_dlpack(y), expected)
 
+    def test_gather_uint32_indices(self) -> None:
+        """Test gather with uint32 indices, as a last-token gather uses."""
+        x_np = np.arange(12, dtype=np.float32).reshape(3, 4)
+        idx_np = np.array([2, 0, 2], dtype=np.uint32)
+
+        x = Tensor.from_dlpack(x_np)
+        idx = Tensor.from_dlpack(idx_np)
+        with (
+            rc.EagerRealizationContext() as ctx,
+            realization_context(ctx),
+        ):
+            y = F.gather(x, idx, axis=0)
+
+        expected = np.take(x_np, idx_np, axis=0)
+        np.testing.assert_array_equal(np.from_dlpack(y), expected)
+
     @pytest.mark.parametrize("dtype", INT_DTYPES)
     def test_gather_integer_data(self, dtype: DType) -> None:
         """Test gather with integer data dtypes."""
@@ -4653,6 +4700,28 @@ class TestGatherNdOp:
 
         expected = np.array([x_np[2, 1], x_np[0, 3]], dtype=np.float32)
         np.testing.assert_array_almost_equal(np.from_dlpack(y), expected)
+
+
+class TestVocabShardLookupOp:
+    """Tests for vocab_shard_lookup via MO interpreter."""
+
+    @pytest.mark.parametrize("index_dtype", [DType.int64, DType.int32])
+    def test_vocab_shard_lookup(self, index_dtype: DType) -> None:
+        """Rows 4 to 6 of a 10-row table: indices below, inside and above."""
+        table = np.arange(1, 41, dtype=np.float32).reshape(10, 4)
+        idx_np = np.array([[0, 3, 4], [6, 7, 9]], dtype=index_dtype.to_numpy())
+
+        weight = Tensor.from_dlpack(np.ascontiguousarray(table[4:7]))
+        idx = Tensor.from_dlpack(idx_np)
+        with (
+            rc.EagerRealizationContext() as ctx,
+            realization_context(ctx),
+        ):
+            y = F.vocab_shard_lookup(weight, idx, 4, 7)
+
+        in_shard = ((idx_np >= 4) & (idx_np < 7))[..., None]
+        expected = np.where(in_shard, table[idx_np], 0).astype(table.dtype)
+        np.testing.assert_array_equal(np.from_dlpack(y), expected)
 
 
 class TestGatherNdFusedModel:

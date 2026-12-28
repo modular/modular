@@ -383,13 +383,13 @@ class DSparkRoutedExperts(Module[[Tensor, Tensor, Tensor], Tensor]):
 class DSparkMoE(Module[[Tensor], Tensor]):
     """One DSpark stage's FFN: gate, grouped MXFP4 experts, shared expert.
 
-    The shared expert is the trunk's, at the same widths and clamp: only the
-    routed experts and the gate are drafter-specific.
+    The shared expert defaults to the trunk's, at the same widths and
+    clamp; a passed module replaces it, as the BF16 drafter's does.
     """
 
     gate: DSparkGate
     experts: DSparkRoutedExperts
-    shared_experts: SharedExpert
+    shared_experts: Module[[Tensor], Tensor]
 
     def __init__(
         self,
@@ -397,16 +397,21 @@ class DSparkMoE(Module[[Tensor], Tensor]):
         mesh: DeviceMesh,
         *,
         data_parallel: bool = False,
+        shared_expert: Module[[Tensor], Tensor] | None = None,
     ) -> None:
         super().__init__()
         self.gate = DSparkGate(config)
         self.experts = DSparkRoutedExperts(config, mesh)
-        self.shared_experts = SharedExpert(
-            config.hidden_size,
-            config.moe_intermediate_size,
-            mesh=mesh,
-            swiglu_limit=config.swiglu_limit,
-            data_parallel=data_parallel,
+        self.shared_experts = (
+            shared_expert
+            if shared_expert is not None
+            else SharedExpert(
+                config.hidden_size,
+                config.moe_intermediate_size,
+                mesh=mesh,
+                swiglu_limit=config.swiglu_limit,
+                data_parallel=data_parallel,
+            )
         )
 
     def forward(self, x: Tensor) -> Tensor:

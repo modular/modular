@@ -20,14 +20,11 @@ that architecture, as it is for GLM-5.3 and DeepSeek-V3.2.
 from pathlib import Path
 from typing import Any
 
-from max.experimental.cascade.pipelines.common_textgen import (
-    CommonTextGenPipeline,
-)
 from max.graph.weights import WeightsFormat
 from max.pipelines.context.context_validators import (
     validate_requires_vision_context,
 )
-from max.pipelines.lib import GraphRole, ServeEngine, SupportedArchitecture
+from max.pipelines.lib import GraphRole, SupportedArchitecture
 from max.pipelines.modeling.types import InputModality, PipelineTask
 
 from .batch_processor import MistralLarge4BatchProcessor
@@ -138,6 +135,5 @@ mistral_large4_modulev3_arch = SupportedArchitecture(
     checkpoint_draft_width=ml4_dspark_draft_width,
     # The name Mach finds the fused DSpark graph by.
     spec_decode_graph_names={"dspark": "UnifiedDSparkMistralLarge4Module"},
-    cascade_pipeline_factory=CommonTextGenPipeline,
-    engine=ServeEngine.MACH_ONLY,
+    mach_only=True,
 )

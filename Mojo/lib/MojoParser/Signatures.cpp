@@ -1363,9 +1363,6 @@ void TypeCheckedParamList::emitBodyConstraints() {
       continue;
     }
 
-    // Convert `x and y` to `x & y` so we get better canonicalization.
-    propVal = deShortCircuitCond(propVal);
-
     // Translate location without any DebugInfo scope since this metadata is
     // purely frontend use and never ends up in DWARF.
     auto bodyConstraint = ConstraintAttr::get(
@@ -1934,7 +1931,8 @@ ParseResult ParsedArgumentList::parseAccessesIfPresent(ParserBase &p) {
         nestedOriginAccess != NestedOriginAccess::Unrestricted ||
         !refinedAccesses.empty();
 
-    // Preserve the temporary string form used by the nested-origin promise.
+    // The legacy string form carries the same unchecked promise as the
+    // unsafe decorators, even though it uses the __accesses spelling.
     if (p.getToken().is(Token::string)) {
       StringRef spelling = p.getTokenSpelling();
       p.consumeToken();
@@ -1948,11 +1946,13 @@ ParseResult ParsedArgumentList::parseAccessesIfPresent(ParserBase &p) {
         continue;
       }
 
-      if (alreadySpecified)
+      if (alreadySpecified) {
         p.emitError(loc, "'__accesses' clause was already specified");
+        continue;
+      }
       nestedOriginAccess = access == "__unsafe_nested_origins_read_only"
-                               ? NestedOriginAccess::ReadOnly
-                               : NestedOriginAccess::ReadNone;
+                               ? NestedOriginAccess::UncheckedReadOnly
+                               : NestedOriginAccess::UncheckedReadNone;
       continue;
     }
 
@@ -1972,15 +1972,24 @@ ParseResult ParsedArgumentList::parseAccessesIfPresent(ParserBase &p) {
         accessKind = ParsedOriginAccess::Immutable;
       else if (p.consumeIfSoftIdentifier("mut"))
         accessKind = ParsedOriginAccess::Mutable;
-      else
+      else if (p.consumeIfSoftIdentifier("nested_origins")) {
+        accessKind = ParsedOriginAccess::NestedOrigins;
+        if (p.parseToken(Token::equal, "expected '=' after 'nested_origins'"))
+          return failure();
+      } else
         return p.emitError(specifierLoc,
-                           "expected 'none', 'imm', or 'mut' access specifier");
+                           "expected 'none', 'imm', 'mut', or 'nested_origins' "
+                           "access specifier");
 
       ExprNode *originExpr = nullptr;
       if (p.parseExpression(originExpr, /*stmtIndent=*/std::nullopt,
-                            ParserBase::Precedence::kPrimary))
+                            accessKind == ParsedOriginAccess::NestedOrigins
+                                ? ParserBase::Precedence::kExpression
+                                : ParserBase::Precedence::kPrimary))
         return failure();
-      refinedAccesses.push_back({accessKind, originExpr, specifierLoc});
+      // Parse repeated clauses for recovery, but only resolve the first one.
+      if (!alreadySpecified)
+        refinedAccesses.push_back({accessKind, originExpr, specifierLoc});
 
       if (p.consumeIf(Token::r_paren))
         break;
@@ -2348,13 +2357,17 @@ static void typeCheckOneArgument(size_t idx, DefASTDecl *fnDecl,
   case ParsedArgument::kConventionByRefResult:
     llvm_unreachable("shouldn't occur in an argument list");
   case ParsedArgument::kConventionVar:
-    // Owned arguments are always passed in memory, allowing us to check for
-    // exclusivity and other requirements.  Register passable arguments are
-    // promoted to being passed in registers after elaboration.
     arg.kgenConvention = ArgConvention::OwnedMem;
+    if (arg.variadicKind == VariadicKind::None &&
+        type.getRegisterPassability(arg.loc, shared) !=
+            TypeConvention::MemoryOnly)
+      arg.kgenConvention = ArgConvention::OwnedReg;
     break;
   case ParsedArgument::kConventionDeinit:
     arg.kgenConvention = ArgConvention::DeinitMem;
+    if (type.getRegisterPassability(arg.loc, shared) ==
+        TypeConvention::RegisterPassable)
+      arg.kgenConvention = ArgConvention::DeinitReg;
     break;
   case ParsedArgument::kConventionRef: {
     if (arg.variadicKind != VariadicKind::None) {
@@ -2378,21 +2391,14 @@ static void typeCheckOneArgument(size_t idx, DefASTDecl *fnDecl,
   }
   case ParsedArgument::kConventionImm: {
     arg.kgenConvention = ArgConvention::ImmMem;
-    TypeConvention conv = type.getRegisterPassability(arg.loc, shared);
-    // FIXME(MOCO-725): Borrows of non-trivial register-passable values don't
-    // have origins and can't be correctly tracked if captured in an async
-    // function. Emit an error to avoid a footgun.
-    if (arg.variadicKind != VariadicKind::PackVarArg &&
-        conv == TypeConvention::RegisterPassable &&
-        tcSignature.argList.effects.isAsync()) {
-      shared.emitError(
-          arg.loc, "TODO: read-only non-trivial register-passable arguments "
-                   "are not yet supported in async functions");
-    }
-    // We can pass trivial register borrowed arguments in a register.  We cannot
-    // pass non-trivial ones because we cannot diagnose ownership and have other
-    // lifetime issues.
-    if (conv == TypeConvention::RegisterPassableTrivial)
+    // A register borrow does not copy ownership. It only needs source storage
+    // through the call if destroying the source could invalidate the value.
+    if (arg.variadicKind == VariadicKind::None &&
+        type.getRegisterPassability(arg.loc, shared) !=
+            TypeConvention::MemoryOnly &&
+        type.isSpecialFunctionTrivial(arg.loc, SpecialFunctionKind::kDeinit,
+                                      shared, tcSignature.paramList.declScope)
+            .isTrue())
       arg.kgenConvention = ArgConvention::ImmReg;
     break;
   }
@@ -2617,20 +2623,11 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
   // If a result origin is specified with `ref [life] Ty`, then form a ref
   // result.
   if (resultArg.convention == ParsedArgument::kConventionRef) {
-    if (tcSignature.argList.effects.isAsync()) {
-      // TODO(MOCO-787): Async functions don't support ref results yet. We need
-      // to define a `CoroutineRef` or support perfect forwarding in generic
-      // results.
-      shared.emitError(resultArg.refOriginExpr->getLoc())
-          << "TODO: ref results aren't supported in async functions yet";
-      resultArg.refOriginExpr = nullptr;
-    } else {
-      resultType = processRefOriginSpecifier(
-          resultArg.refOriginExpr, resultType,
-          // TODO: Use the name of the return slot if present.
-          "__result__", tcSignature.paramList, RefSpecifierKind::kRefResult);
-      tcSignature.argList.effects.setRefResult(isa<RefType>(resultType));
-    }
+    resultType = processRefOriginSpecifier(
+        resultArg.refOriginExpr, resultType,
+        // TODO: Use the name of the return slot if present.
+        "__result__", tcSignature.paramList, RefSpecifierKind::kRefResult);
+    tcSignature.argList.effects.setRefResult(isa<RefType>(resultType));
   }
 
   // Remember the user-declared result type.
@@ -2720,7 +2717,7 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
   // Now that we have the user's result type, compute the full type of the
   // result, which can can be different when memory only, when throwing, etc.
   ASTType fullResultType = resultType;
-  TypeConvention rp = resultType.getRegisterPassability(resultArg.loc, shared);
+  bool useResultSlot = !resultType.isRegisterPassable(resultArg.loc, shared);
 
   if (tcSignature.partial && tcSignature.argList.effects == FnEffects()) {
     // TODO: set to a unresolved effect to match any effect in the contextual
@@ -2776,21 +2773,17 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
     // The ABI result type is an scalar<bool> indicating the error state.
     fullResultType = SIMDType::getScalarBoolType(shared.getContext());
     // The result value is always returned through memory.
-    rp = TypeConvention::MemoryOnly;
+    useResultSlot = true;
   }
-
-  // Async functions always use in-memory results.
-  if (tcSignature.argList.effects.isAsync())
-    rp = TypeConvention::MemoryOnly;
 
   // "out" arguments with specified origins or address spaces use a result slot.
   if (resultArg.refOriginExpr &&
       resultArg.convention == ParsedArgument::kConventionOut)
-    rp = TypeConvention::MemoryOnly;
+    useResultSlot = true;
 
   // If it is memory-only, pass it indirectly as the last argument to the
   // function by-reference.
-  if (rp == TypeConvention::MemoryOnly) {
+  if (useResultSlot) {
     // Synthesize a ByRefResult argument for the result.
     if (!resultArg.name)
       resultArg.name = StringAttr::get(shared.getContext(), "__result__");
@@ -2925,9 +2918,9 @@ void TypeCheckedFnSignature::resolveABIExpr(IREmitter &typeEmitter) {
 }
 
 /// Type check the source access specifications in `argList.refinedAccesses`
-/// and produce the resolved, validated `accessSets` IR. This resolves each
-/// path to an origin, rejects inaccessible origins, overlapping rules, and
-/// expansions of the default access, and diagnoses redundant rules.
+/// and produce the nested-origin mode and validated `accessSets` IR. Resolves
+/// each path to an origin and checks for inaccessible origins, overlapping and
+/// redundant rules, and expansions of the default access.
 void TypeCheckedFnSignature::checkAccessesSpec() {
   if (partial || argList.refinedAccesses.empty())
     return;
@@ -2943,6 +2936,36 @@ void TypeCheckedFnSignature::checkAccessesSpec() {
   SmallVector<AccessSet> sets;
 
   for (const ParsedOriginAccess &parsed : argList.refinedAccesses) {
+    if (parsed.kind == ParsedOriginAccess::NestedOrigins) {
+      if (nestedOriginAccessExpr ||
+          nestedOriginAccess != NestedOriginAccess::Unrestricted) {
+        shared.emitError(parsed.loc,
+                         "nested-origin access mode was already specified");
+        continue;
+      }
+      // Lower the enum to the i32 that origin metadata expects.
+      // _mlir_access_mode preserves references to associated comptimes as
+      // parameter expressions so they can be resolved after specialization.
+      ASTType mode = shared.lookupBuiltinType("NestedOriginAccess",
+                                              paramList.declScope, parsed.loc);
+      if (mode.isTypeCheckErrorType())
+        continue;
+      PValue value = emitter.emitExprPValue(parsed.originExpr, EC_Origin, mode);
+      if (!value)
+        continue;
+      SyntheticNode receiver(parsed.loc, value);
+      AttributeRefNode method(&receiver, parsed.loc, "_mlir_access_mode");
+      CallNode call(&method, parsed.loc, {}, parsed.loc);
+      if (PValue raw = emitter.emitExprPValue(&call, EC_Origin)) {
+        if (!raw.get().getType().isSignlessInteger(32))
+          shared.emitError(parsed.loc,
+                           "nested-origin access mode must lower to i32");
+        else
+          nestedOriginAccessExpr = raw.get();
+      }
+      continue;
+    }
+
     // Verify that it is syntactically valid so we can reject invalid cases with
     // a good error message.
     const ExprNode *pathRoot = getAccessPathRoot(parsed.originExpr);
@@ -2961,6 +2984,20 @@ void TypeCheckedFnSignature::checkAccessesSpec() {
         shared.emitError(
             parsed.loc,
             "'out' arguments cannot have refined access specifications");
+        continue;
+      }
+
+    // An owned register argument has no signature storage origin. Diagnose
+    // direct refinements of its storage before trying to resolve that origin.
+    // Paths through the value can still refer to embedded origins.
+    if (auto *declRef = dyn_cast<DeclRefNode>(parsed.originExpr))
+      if (llvm::any_of(argList.parsedArgs, [&](const ParsedArgument &arg) {
+            return arg.name && arg.name.strref() == declRef->spelling &&
+                   arg.kgenConvention == ArgConvention::OwnedReg;
+          })) {
+        shared.emitError(parsed.loc,
+                         "'var' arguments are always mutable and cannot have "
+                         "refined access specifications");
         continue;
       }
 
@@ -3172,15 +3209,6 @@ TypeCheckedFnSignature::TypeCheckedFnSignature(TypeCheckedParamList &paramList,
       return failure();
     }
 
-    // TODO(MOCO-789): Async initializers require a `byref_result` thunk to be
-    // emitted. Just forbid them for now.
-    if (argList.effects.isAsync()) {
-      shared.emitError(fnDecl->getLoc())
-          << "TODO: async constructors are not yet supported";
-      argList.effects.setAsync(false);
-      return failure();
-    }
-
     // RegisterPassable values are movable by passing the register around, so
     // they can't define a move ctor.
     if (fnInfo.kind == SpecialFunctionKind::kMoveCtor &&
@@ -3192,9 +3220,11 @@ TypeCheckedFnSignature::TypeCheckedFnSignature(TypeCheckedParamList &paramList,
       return failure();
     }
 
-    // Trivial types are copyable with memcpy so they can't define copy ctor.
+    // TrivialRegisterPassable guarantees a compiler-synthesized copy.
     if (fnInfo.kind == SpecialFunctionKind::kCopyCtor &&
-        selfType.isTrivial(fnDecl->getLoc(), shared)) {
+        selfType.provenConformsToBuiltinTrait("TrivialRegisterPassable",
+                                              fnDecl->getLoc(), shared,
+                                              shared.noAssumptions)) {
       shared.emitError(fnDecl->getLoc())
           << "trivial types must not declare explicit copy constructors; "
              "they are trivially copyable";
@@ -3224,9 +3254,11 @@ TypeCheckedFnSignature::TypeCheckedFnSignature(TypeCheckedParamList &paramList,
     fnInfo = SpecialFunctionInfo();
   }
 
-  // Trivial types are copyable with memcpy so they can't define a dtor.
+  // TrivialRegisterPassable guarantees a compiler-synthesized destructor.
   if (fnInfo.kind == SpecialFunctionKind::kDeinit &&
-      selfType.isTrivial(fnDecl->getLoc(), shared)) {
+      selfType.provenConformsToBuiltinTrait("TrivialRegisterPassable",
+                                            fnDecl->getLoc(), shared,
+                                            shared.noAssumptions)) {
     fnDecl->setErroneous();
     auto diag =
         shared.emitError(fnDecl->getLoc(), "trivial types must not declare '");
@@ -3655,7 +3687,11 @@ FnTypeGeneratorType TypeCheckedFnSignature::getFnTypeGeneratorType() const {
       ctx, implicitOriginDecls.size(),
       getOriginsAccessibleByParams(paramListAttr, paramList.paramDeclAttrs,
                                    paramList.shared, captureOrigins),
-      definesInteriorOrigins, nestedOriginAccess, accessSets);
+      definesInteriorOrigins,
+      nestedOriginAccessExpr
+          ? nestedOriginAccessExpr
+          : getNestedOriginAccessConstant(ctx, nestedOriginAccess),
+      accessSets);
 
   /// We shouldn't have internal verifier errors here, but if we do, try to
   /// emit them at some location of merit because something snuck through

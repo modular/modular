@@ -32,6 +32,7 @@
 #include "GraphCompiler/MOGGDialect/Support/MojoTraits.h"
 #include "GraphCompiler/MOGGDialect/Support/ProfileScopeLabels.h"
 #include "GraphCompiler/MOGGDialect/Support/SymbolNames.h"
+#include "GraphCompiler/MOGGDialect/Support/TypeTraits.h"
 #include "GraphCompiler/MOSHDialect/MOSHAttrs.h"
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
 #include "MLRT/GraphRT/GRTDialect/GRTOps.h"
@@ -419,6 +420,23 @@ LogicalResult CallRowwiseOp::verify() {
   // join one fold per row.
   if (!afterMap && llvm::range_size(body.getOps<RowwiseReduceOp>()) > 1)
     return emitOpError("has several folds and no map phase");
+  if (std::optional<Type> accum = getAccum()) {
+    // The folds are verified after this op, so a malformed fold is left to
+    // its own verifier.
+    for (RowwiseReduceOp fold : body.getOps<RowwiseReduceOp>()) {
+      if (fold.getBody().empty() || fold.getBody().front().empty())
+        continue;
+      auto yield = dyn_cast<YieldOp>(fold.getBody().front().back());
+      if (!yield || yield.getNumOperands() != 1)
+        continue;
+      auto contribution = dyn_cast<SimdType>(yield.getOperand(0).getType());
+      if (contribution &&
+          !convertsExactly(contribution.getElementType(), *accum))
+        return emitOpError("accumulates in ")
+               << *accum << ", which does not hold every "
+               << contribution.getElementType() << " contribution exactly";
+    }
+  }
   return success();
 }
 
@@ -530,6 +548,18 @@ LogicalResult TensorCreateTransposeOp::verify() {
   if (isStatic == static_cast<bool>(getPermutations()))
     return emitOpError("takes a permutations operand only when some static "
                        "permutation is dynamic");
+  return success();
+}
+
+LogicalResult TensorCreateStaticSliceOp::verify() {
+  size_t rank = getStaticOutShape().getRank();
+  auto isStatic = [&](ArrayRef<int64_t> bounds) {
+    return bounds.size() == rank &&
+           llvm::none_of(bounds, ShapedType::isDynamic);
+  };
+  if (!isStatic(getStaticStart()) || !isStatic(getStaticStep()))
+    return emitOpError("needs a static start and step for each of its ")
+           << rank << " dimensions";
   return success();
 }
 
@@ -808,8 +838,6 @@ LogicalResult CallElementwiseOp::verify() {
       return emitOpError("a tile call takes tiles or mogg.constant.scalar "
                          "literals, got ")
              << input.getType();
-  if (getIndex())
-    return emitOpError("a tile call takes no index");
   return success();
 }
 

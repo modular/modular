@@ -29,32 +29,26 @@ from max.driver import CPU
 from max.dtype import DType
 from max.graph import Dim
 from max.nn import Module
+from max.nn.image_preprocess import (
+    composite_on_white,
+    resize_bicubic_to,
+)
 from max.nn.legacy.graph_groups import (
     VisionHostMax,
     VisionRowIndex,
     VisionRows,
     VisionSegments,
 )
-from max.nn.legacy.image_preprocess import resize_bicubic_to
 from max.tensor import Tensor
 
 from ..image_processor import Gemma4ImageProcessor
-
-_resize_bicubic_to = F.functional(resize_bicubic_to)
-
-
-def _composite_on_white(image: Tensor) -> Tensor:
-    pixels = image.cast(DType.float32)
-    color, alpha = pixels[:, :, :, :3], pixels[:, :, :, 3:]
-    blended = (color * alpha + 255.0 * (255.0 - alpha)) / 255.0
-    return F.round(blended).cast(DType.uint8)
 
 
 class Gemma4ImagePreprocess(Module[..., OrderedDict[str, object]]):
     """Turns one RGBA8 image into the vision tower's inputs.
 
     Takes
-    :func:`~max.nn.legacy.image_preprocess.image_preprocess_input_types`,
+    :func:`~max.nn.image_preprocess.image_preprocess_input_types`,
     the size being the processor's aspect-ratio-preserving target, and
     returns the tower's one-device input tree for the image, on the CPU.
     """
@@ -71,8 +65,8 @@ class Gemma4ImagePreprocess(Module[..., OrderedDict[str, object]]):
         k = processor.pooling_kernel_size
         cpu = CPU()
 
-        levels = _resize_bicubic_to(
-            _composite_on_white(image), size, multiple=patch * k
+        levels = resize_bicubic_to(
+            composite_on_white(image), size, multiple=patch * k
         )[0]
         # The graph's float32 division can land an ulp from numpy's, so each
         # channel's 256 levels are rescaled and normalized in numpy, as the

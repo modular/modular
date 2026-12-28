@@ -33,6 +33,7 @@
 #include "Support/Compiler/Threading.h"
 #include "Support/DebugInfoDialect/IR/DebugInfoOps.h"
 #include "mlir/Analysis/SymbolTableAnalysis.h"
+#include "mlir/IR/AttrTypeSubElements.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/ImplicitLocOpBuilder.h"
@@ -459,8 +460,11 @@ struct TypeDeclInfo {
   /// move, or destructor members.
   bool isRegisterPassableTrivial(Type type) const;
 
+  /// Return the destructor for `type` in `fnContext`. When `block` is
+  /// non-null, the conditions of enclosing `comptime if` arms count as
+  /// assumptions alongside the function's `where` clauses.
   SpecialMemberInfo getDestructorForType(Type type, FnOp fnContext,
-                                         Location loc) const;
+                                         Block *block, Location loc) const;
   TypedAttr getMoveInitForType(Type type, Location loc) const;
 
   /// Return the function for a given symbol name if known.
@@ -564,19 +568,24 @@ appendNamedBodyConstraints(ArrayRef<ParamDeclAttr> params,
 
 /// Given a function context, return the constraints known from the context,
 /// including trailing `where` clauses on enclosing struct/trait declarations.
-static SmallVector<ConstraintAttr> getConstraintsFromContext(FnOp fnContext) {
+/// When `block` is non-null, also include the conditions of the `comptime if`
+/// arms that enclose it.
+static SmallVector<ConstraintAttr> getConstraintsFromContext(FnOp fnContext,
+                                                             Block *block) {
   SmallVector<ConstraintAttr> assumptions;
   FnTypeGeneratorType fullSig = fnContext.getFullSignature();
   appendNamedBodyConstraints(
       fnContext.collectAllParams(/*includeImplOrigins=*/false),
       fullSig.getParamListAttrs().getBodyConstraints(), assumptions);
+  if (block)
+    appendComptimeBranchAssumptions(block, fnContext, assumptions);
   return assumptions;
 }
 
 /// Refine a generic trait-bound type parameter using where-clause constraints
-/// from the enclosing function signature.
+/// from the enclosing function signature and enclosing `comptime if` arms.
 static TraitType refineWithContextualWhereClauses(
-    ParamType genericOfTraitType, FnOp fnContext,
+    ParamType genericOfTraitType, FnOp fnContext, Block *block,
     llvm::function_ref<TraitDeclOp(SymbolRefAttr)> traitDeclResolver) {
   // We know this is a parameter of trait type. If we can't refine it, then that
   // will be the default result:
@@ -589,7 +598,7 @@ static TraitType refineWithContextualWhereClauses(
 
   // Collect assumptions from signature metadata (see StructEmitter.cpp).
   SmallVector<ConstraintAttr> constraints =
-      getConstraintsFromContext(fnContext);
+      getConstraintsFromContext(fnContext, block);
   if (constraints.empty())
     return curTrait;
   TypedAttr assumptions =
@@ -616,11 +625,35 @@ static TraitType refineWithContextualWhereClauses(
   return TraitType::get(paramRef.getContext(), traitSymbols);
 }
 
-/// Given the RValue type for a value that needs to be destroyed, return the
-/// destructor the invoke, or null if there is none.
-SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
-                                                     Location loc) const {
+/// Prove destructor elision from the witness, without changing ownership
+/// tracking for the value.
+static bool isTrivialDestructorWitness(TypedAttr witness, FnOp fnContext,
+                                       Block *block) {
+  auto *ctx = witness.getContext();
+  TypedAttr proposition =
+      LIT::StructExtractAttr::get(witness, StringAttr::get(ctx, "_mlir_value"),
+                                  SIMDAttr::getScalarBool(ctx, true).getType());
+  if (auto folded = sugarDynCast<SIMDAttr>(proposition))
+    return folded.getAsBool();
 
+  auto constraints = getConstraintsFromContext(fnContext, block);
+  return !constraints.empty() &&
+         isPropositionImplied(proposition, buildAssumptions(constraints, ctx))
+             .isTrue();
+}
+
+/// Given the RValue type for a value that needs to be destroyed, return the
+/// destructor to invoke, or null if there is none.
+SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
+                                                     Block *block,
+                                                     Location loc) const {
+  // TrivialRegisterPassable guarantees a no-op destructor even when a
+  // generic field's Deinitable triviality witness does not fold.
+  if (isRegisterPassableTrivial(type))
+    return SpecialMemberInfo::available({});
+
+  StringRef trivialFlagName =
+      SpecialFunctionInfo::getIsTrivialFlagName(SpecialFunctionKind::kDeinit);
   // If all the types in the trait composition are linear, then the trait
   // itself is linear.  If any of them is Deinitable, then the
   // whole thing is.
@@ -651,7 +684,7 @@ SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
   if (auto generic = sugarDynCast<ParamType>(type)) {
     if (auto trait = sugarDynCast<TraitType>(generic.getParam().getType())) {
       TraitType refinedTrait = refineWithContextualWhereClauses(
-          generic, fnContext, [&](SymbolRefAttr symbol) -> TraitDeclOp {
+          generic, fnContext, block, [&](SymbolRefAttr symbol) -> TraitDeclOp {
             return shared->traitMap.at(symbol);
           });
 
@@ -684,6 +717,16 @@ SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
       // Okay, build the GetWitnessAttr.
       auto traitSymbol =
           TraitSymbolAttr::get(getFullyResolvedSymbolRef(impDestroyTrait));
+      for (auto alias : impDestroyTrait.getFields().getOps<AliasDeclOp>()) {
+        StringAttr witnessName = alias.getDeclName();
+        if (witnessName.strref() != trivialFlagName)
+          continue;
+        auto witness = GetWitnessAttr::get(selfParam, traitSymbol, witnessName,
+                                           alias.getType());
+        if (isTrivialDestructorWitness(witness, fnContext, block))
+          return SpecialMemberInfo::available({});
+        break;
+      }
       auto result = GetWitnessAttr::get(selfParam, traitSymbol,
                                         delFn.getSymNameAttr(), specSig);
       return SpecialMemberInfo::available(result);
@@ -713,7 +756,7 @@ SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
       conformanceCondition = getCanonicalAttr(conformanceCondition);
 
       TypedAttr assumptions = buildAssumptions(
-          getConstraintsFromContext(fnContext), structType.getContext());
+          getConstraintsFromContext(fnContext, block), structType.getContext());
       return isPropositionImplied(conformanceCondition, assumptions);
     }
     return TriBool::no();
@@ -753,10 +796,8 @@ SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
     // Fetch the destructor and trivial witness entries from the conformance op.
     TypedAttr dtorAttr;
     TypedAttr isTrivialAttr;
-    StringRef isTrivialFlagName =
-        SpecialFunctionInfo::getIsTrivialFlagName(SpecialFunctionKind::kDeinit);
     for (WitnessOp witness : conformance.getOps<WitnessOp>()) {
-      if (witness.getName() == isTrivialFlagName) {
+      if (witness.getName() == trivialFlagName) {
         assert(!isTrivialAttr && "Multiple triviality flag witnesses found");
         isTrivialAttr = witness.getValue();
       } else {
@@ -782,21 +823,44 @@ SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
         info.decl.getParams(), actualStructType.getParamValues());
     isTrivialAttr = evaluator.getReboundAttribute(isTrivialAttr);
 
-    // The type of the trivial witness is Bool which wraps an i1.  If we can
-    // prove that it is 1, then we can ignore this destructor.
-    if (auto structAttr = sugarDynCast<LITStructAttr>(isTrivialAttr)) {
-      if (structAttr.getValues().size() == 1) {
-        if (auto boolAttr = sugarDynCast<SIMDAttr>(
-                std::get<1>(structAttr.getValues().front()))) {
-          if (boolAttr.getAsBool())
-            return SpecialMemberInfo::available({}); // trivial!
-        }
-      }
-    }
+    if (isTrivialDestructorWitness(isTrivialAttr, fnContext, block))
+      return SpecialMemberInfo::available({});
 
     // We will likely have a rebind to get rid of keyword argument and
     // convention differences; we don't care about this.
     dtorAttr = ParamOperatorAttr::stripRebind(dtorAttr);
+
+    // For concrete types, bypass the trait ABI adapter when the selected
+    // destructor consumes its argument in a register.
+    auto witness = FuncSymbolGenerator::dynCast(dtorAttr);
+    if (auto thunk = getFuncForSymbol(witness.getSymbol());
+        thunk && witness.isFullyBound()) {
+      auto callee = thunk->getAttrOfType<ParamDeclRefAttr>(
+          kTransparentThunkCalleeExprAttr);
+      if (callee) {
+        // The witness binds explicit parameters, not the thunk's implicit
+        // origin parameters at the end of the declaration.
+        for (auto [param, value] :
+             llvm::zip(thunk.getInputParams(), witness.getParamValues())) {
+          if (param.getName() != callee.getName())
+            continue;
+          auto targetValue = ParamOperatorAttr::stripRebind(value);
+          auto target = FuncSymbolGenerator::dynCast(targetValue);
+          if (target && target.isFullyBound() &&
+              isOwnedRegisterArgument(
+                  target.getInstantiatedType().getArgConvention(0)))
+            if (auto rebound = dyn_cast_if_present<TypedAttr>(
+                    evaluator.getReboundAttribute(targetValue)))
+              return SpecialMemberInfo::available(rebound);
+          break;
+        }
+        // A thunk can also adapt nested-origin effects for a memory
+        // destructor. Keep its bound callee when the thunk is still needed.
+        if (auto rebound = dyn_cast_if_present<TypedAttr>(
+                evaluator.getReboundAttribute(dtorAttr)))
+          return SpecialMemberInfo::available(rebound);
+      }
+    }
 
     // The witness will refer to any struct parameters by name, we need to
     // rewrite them to indexes.  For example:
@@ -818,12 +882,18 @@ SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
     auto newType =
         GeneratorType::get(info.decl.getSignature().getParamTypes(), fnType,
                            info.decl.getSignature().getParamListAttrs());
-    auto sym = FuncSymbolGenerator::dynCast(dtorAttr).getSymbol();
-    return SpecialMemberInfo::available(
-        FuncSymbolGenerator::getUnbound(sym, newType));
+    TypedAttr member =
+        FuncSymbolGenerator::getUnbound(witness.getSymbol(), newType);
+    if (actualStructType.getParamValues().empty())
+      return SpecialMemberInfo::available(member);
+    return SpecialMemberInfo::available(BindParamsAttr::get(
+        member.getContext(), member, actualStructType.getParamValues(),
+        getEvaluationContext()));
   };
 
-  return getSpecialMemberForType(type, this, getDestructor, loc);
+  if (auto structType = sugarDynCast<LIT::StructType>(type))
+    return getDestructor(getStructInfoForType(structType));
+  return SpecialMemberInfo::available({});
 }
 
 TypedAttr TypeDeclInfo::getMoveInitForType(Type type, Location loc) const {
@@ -1029,7 +1099,8 @@ struct ValueInfo {
   ValueRef getFullValueRef(unsigned valueId) const;
 
   /// Return true if this value should emit a warning on unused assignment.
-  bool shouldWarnOnUnusedAssignment() const;
+  bool shouldWarnOnUnusedAssignment(Operation &assignment,
+                                    bool isSubfield) const;
 
   /// Emit a new diagnostic error if this value has not yet been diagnosed.
   template <typename... Args>
@@ -1141,21 +1212,76 @@ ValueRef ValueInfo::getFullValueRef(unsigned valueId) const {
 }
 
 /// Return true if this value should emit a warning on unused assignment.
-bool ValueInfo::shouldWarnOnUnusedAssignment() const {
-  // VarDecls can warn about unused assignments.
-  if (auto varDecl = value.getDefiningOp<VarDeclOp>())
-    // Don't warn about temporaries etc.
+bool ValueInfo::shouldWarnOnUnusedAssignment(Operation &assignment,
+                                             bool isSubfield) const {
+  if (auto varDecl = value.getDefiningOp<VarDeclOp>()) {
+    if (isSubfield) {
+      // Initializer field defaults may be materialized by the frontend and
+      // overwritten by the initializer body.
+      if (varDecl.getKind() == VarDeclKind::InitOutArg)
+        return !isa<MaterializeIntoOp>(assignment);
+      // Register-passed named results are local shadows, not block arguments.
+      if (varDecl.getKind() == VarDeclKind::Arg) {
+        auto fn = varDecl->getParentOfType<FnOp>();
+        if (fn && fn.getNamedResultAttr() == varDecl.getNameAttr())
+          return true;
+      }
+    }
+
+    // A `var` register-passable argument is passed by reference then stored
+    // into a local VarDecl so it is mutable. We want to warn on user
+    // assignments to that slot, but not on the compiler's entry store, so see
+    // if this is the synthesized store.
+    if (varDecl.getKind() == VarDeclKind::Arg) {
+      for (Operation *user : varDecl->getUsers()) {
+        auto store = dyn_cast<RefStoreOp>(user);
+        if (!store || store.getDest() != value)
+          continue;
+        auto arg =
+            dyn_cast<BlockArgument>(RefImmutOp::stripRebinds(store.getValue()));
+        if (!arg)
+          continue;
+        auto fn = dyn_cast_or_null<FnOp>(arg.getOwner()->getParentOp());
+        if (fn && fn.getFuncTypeGenerator().getArgConvention(
+                      arg.getArgNumber()) == ArgConvention::OwnedReg)
+          return store.getOperation() != &assignment;
+      }
+    }
     return varDecl.shouldWarnAboutUnused();
+  }
 
   // 'var' / owned arguments should also warn.
   if (isa<BlockArgument>(value) &&
       endInitState == OriginTrackable::ExitInitState::EndsUninit)
     return true;
 
+  // Warn on overwritten field assignments in `out` and `mut` arguments, such
+  // as the first assignment in:
+  //
+  //   self.x = 1
+  //   self.x = 2
+  if (isSubfield) {
+    if (auto arg = dyn_cast<BlockArgument>(value)) {
+      if (auto fn = dyn_cast<FnOp>(arg.getOwner()->getParentOp())) {
+        auto convention =
+            fn.getFuncTypeGenerator().getArgConvention(arg.getArgNumber());
+        if (convention == ArgConvention::ByRefResult) {
+          if (fn.getSpecialFunctionInfo().isInitializer() &&
+              isa<MaterializeIntoOp>(assignment))
+            return false;
+          return true;
+        }
+        if (convention == ArgConvention::Mut)
+          return true;
+      }
+    }
+  }
+
   return false;
 }
 
-/// One explicit replacement access set specialized into a function body.
+/// One replacement access set specialized into a function body. A checked
+/// nested-origin mode contributes a `none` or `imm` set per input origin.
 struct FunctionAccessContract {
   /// The origin whose default access is replaced.
   TypedAttr root;
@@ -1164,6 +1290,8 @@ struct FunctionAccessContract {
   /// The argument number for an argument-storage root. Origins embedded in an
   /// argument's type leave this unset because those two forms are orthogonal.
   std::optional<size_t> argumentIndex;
+  /// Only implicit nested restrictions can be forwarded by a symbolic mode.
+  bool isNested = false;
 };
 
 /// This tracks the values in a function (including nested functions) that are
@@ -1199,10 +1327,23 @@ struct ValueSet {
   /// Return the function/closure we're analyzing.
   FnOp getFunc() const { return func; }
 
-  /// Diagnose an operation that exceeds this function's explicit access
-  /// contract.
-  void checkFunctionAccess(TypedAttr origin, Operation &op, bool isMutable,
-                           std::optional<size_t> argumentIndex = std::nullopt);
+  /// Verify the effects of an existing operation or one introduced by
+  /// lifetime lowering. `destroying` identifies an implicit destructor.
+  void checkAccesses(Operation &op, const OperationEffects &effects,
+                     std::optional<ValueRef> destroying = std::nullopt);
+  void checkInsertedAccesses(Operation &op,
+                             std::optional<ValueRef> destroying = std::nullopt);
+
+  /// Diagnose a mutation that overlaps an active read-only origin.
+  void checkReadOnlyAccess(TypedAttr origin, Operation &op);
+
+  /// Stack of access scopes enclosing the operation being checked, outermost
+  /// first. UninitializedValueScan pushes a scope before scanning its body
+  /// and pops it on return, so nested bodies inherit outer restrictions but
+  /// the restrictions do not leak to sibling operations. The listed origins
+  /// are read-only for explicit accesses; listing an origin is not a use and
+  /// neither extends its lifetime nor restricts implicit destruction.
+  SmallVector<LIT::AccessScopeOp, 2> activeAccessScopes;
 
   /// Return the function argument whose storage contains this access.
   std::optional<size_t> getArgumentStorageIndex(Value value, bool isDeref);
@@ -1306,8 +1447,9 @@ struct ValueSet {
       eltType = info.value.getType();
     }
     SpecialMemberInfo dtorInfo =
-        perThreadCache.typeDeclInfo.getDestructorForType(eltType, func,
-                                                         info.value.getLoc());
+        perThreadCache.typeDeclInfo.getDestructorForType(
+            eltType, func, Value(info.value).getParentBlock(),
+            info.value.getLoc());
     // Suppress kill when no non-trivial destructor will be emitted.
     return dtorInfo.isUnavailable() || !dtorInfo.getMember();
   }
@@ -1337,11 +1479,24 @@ private:
   /// This is a mapping of origin attrs to the value index that defines them,
   /// these origins have sugar canonicalized away.
   DenseMap<TypedAttr, unsigned> originToValueIndex;
-  /// Explicit replacement access sets specialized into the function body.
+  /// Explicit and implicit restrictions on the function's accesses.
   SmallVector<FunctionAccessContract> functionAccessContracts;
   /// Avoid redundant diagnostics when one operation exposes the same forbidden
   /// access through more than one effect.
   SmallPtrSet<Operation *, 8> accessContractDiagnosedOps;
+  SmallPtrSet<Operation *, 8> readOnlyAccessDiagnosedOps;
+
+  /// A call on an opaque type may have no concrete origin effects to check.
+  NestedOriginAccess nestedOriginRequirement = NestedOriginAccess::Unrestricted;
+  TypedAttr symbolicNestedOriginMode;
+
+  void checkFunctionAccess(TypedAttr origin, Operation &op, bool isMutable,
+                           std::optional<size_t> argumentIndex, bool forwarded,
+                           std::optional<ValueRef> destroying);
+  enum class AccessViolation { Read, Mutation, Nested };
+  void diagnoseAccess(Operation &op, TypedAttr origin,
+                      AccessViolation violation,
+                      std::optional<ValueRef> destroying);
 
   /// Add a value to the set that we are tracking.  This includes:
   ///  * the MLIR representation for the value itself
@@ -1353,9 +1508,25 @@ private:
 } // namespace
 
 namespace {
-/// Substitute signature index references with their body representations.
+/// Translate signature metadata into the origin and parameter names used by
+/// the body so lifetime checks can compare it with actual accesses.
+/// For example, in `def f[o: MutOrigin](mut x: Int, p: Pointer[Int, o])`,
+/// the implicit origin for argument 0 becomes the storage origin of `x`,
+/// while parameter index 0 becomes `o`, the origin carried by `p`.
 struct FunctionOriginSubstitutor
     : IndexParameterReplacer<FunctionOriginSubstitutor> {
+
+  /// Map the signature's implicit and explicit parameters to body origins.
+  explicit FunctionOriginSubstitutor(FnOp func) {
+    for (BlockArgument argument : func.getArguments())
+      if (auto refType = dyn_cast<RefType>(argument.getType()))
+        implicitOrigins.try_emplace(argument.getArgNumber(),
+                                    refType.getOrigin());
+    for (ParamDeclAttr decl : func.getInputParams())
+      parameterValues.push_back(
+          ParamDeclRefAttr::get(decl.getName(), decl.getType()));
+  }
+
   Type tryReplace(Type, size_t) { return {}; }
   Attribute tryReplace(Attribute attr, size_t depth) {
     if (auto ref = dyn_cast<ImplicitOriginRefAttr>(attr);
@@ -1373,6 +1544,19 @@ struct FunctionOriginSubstitutor
   SmallVector<TypedAttr> parameterValues;
 };
 } // namespace
+
+/// A type parameter or a pack can hide origins from origin discovery.
+static bool hasOpaqueValueType(Type type) {
+  mlir::AttrTypeWalker walker;
+  walker.addWalk([](ParamType) { return WalkResult::interrupt(); });
+  walker.addWalk([](TypedAttr attr) {
+    return isa<ParamDeclRefAttr, ParamIndexRefAttr>(attr) &&
+                   isVariadicOfMetaType(attr.getType())
+               ? WalkResult::interrupt()
+               : WalkResult::advance();
+  });
+  return walker.walk(getCanonicalType(type)).wasInterrupted();
+}
 
 /// Initialize the value set with one entry, so index #0 is always invalid and
 /// can be used as a sentinel, and so a null Value is always treated as
@@ -1395,24 +1579,24 @@ ValueSet::ValueSet(PerThreadCache &perThreadCache, FnOp func,
 
   func.getBodyRegion().walk<mlir::WalkOrder::PreOrder>(
       [&](Operation *op) -> WalkResult {
-        // All the ops that define trackable values have a single result.
-        if (op->getNumResults() == 1) {
-          Value result = op->getResult(0);
-          if (auto trackable = OriginTrackable(result)) {
-            // Generate debug info for VarDecls if needed.
-            DebugInfo::DILocalVariableAttr debugVariable;
-            if (genDebugInfo) {
-              if (auto varDecl = dyn_cast<VarDeclOp>(op)) {
-                debugVariable =
-                    createDebugVariableForVarDecl(varDecl, funcSpAttr);
-              }
+        // Notice all the trackable values in the operation's results.
+        for (Value result : op->getResults()) {
+          auto trackable = OriginTrackable(result);
+          if (!trackable)
+            continue;
+          // Generate debug info for VarDecls if needed.
+          DebugInfo::DILocalVariableAttr debugVariable;
+          if (genDebugInfo) {
+            if (auto varDecl = dyn_cast<VarDeclOp>(op)) {
+              debugVariable =
+                  createDebugVariableForVarDecl(varDecl, funcSpAttr);
             }
-
-            addValue(result, trackable, debugVariable);
           }
+
+          addValue(result, trackable, debugVariable);
         }
 
-        // If there are any regions, check the block arguments for arguments.
+        // If there are any regions, check the block arguments.
         for (auto &region : op->getRegions()) {
           for (auto &block : region)
             for (auto arg : block.getArguments())
@@ -1437,32 +1621,54 @@ ValueSet::ValueSet(PerThreadCache &perThreadCache, FnOp func,
   }
 
   auto signature = func.getFuncTypeGenerator();
-  auto accessSets = signature.getFnOriginMetadata().getAccessSets();
-  if (!accessSets.empty()) {
-    // Access metadata uses index references because it is part of the function
-    // type. Convert argument-storage roots and generic origin parameters to
-    // the named origins used by operations in the body.
-    FunctionOriginSubstitutor substitutor;
-    for (BlockArgument argument : func.getBodyRegion().front().getArguments())
-      if (auto refType = dyn_cast<RefType>(argument.getType()))
-        substitutor.implicitOrigins.try_emplace(argument.getArgNumber(),
-                                                refType.getOrigin());
-    for (ParamDeclAttr decl : func.getInputParams())
-      substitutor.parameterValues.push_back(
-          ParamDeclRefAttr::get(decl.getName(), decl.getType()));
+  auto metadata = signature.getFnOriginMetadata();
+  auto accessSets = metadata.getAccessSets();
+  auto mode = metadata.getNestedOriginAccessExpr();
+  if (!mode && accessSets.empty())
+    return;
+  FunctionOriginSubstitutor substitutor(func);
+  for (OriginAccessSetAttr set : accessSets) {
+    auto &contract = functionAccessContracts.emplace_back();
+    if (auto implicitRoot = getImplicitAccessRoot(set.getRoot()))
+      contract.argumentIndex = implicitRoot.getIndex();
+    contract.root = substitutor.replace(set.getRoot());
+    for (TypedAttr access : set.getAccesses())
+      contract.accesses.push_back(substitutor.replace(access));
+  }
 
-    auto specializeAccess = [&](TypedAttr access) {
-      return cast<TypedAttr>(substitutor.replace(Attribute(access)));
-    };
-    for (OriginAccessSetAttr set : accessSets) {
-      FunctionAccessContract contract;
-      if (auto implicitRoot = getImplicitAccessRoot(set.getRoot()))
-        contract.argumentIndex = implicitRoot.getIndex();
-      contract.root = specializeAccess(set.getRoot());
-      for (TypedAttr access : set.getAccesses())
-        contract.accesses.push_back(specializeAccess(access));
-      functionAccessContracts.push_back(std::move(contract));
-    }
+  // A symbolic promise must hold even when it specializes to .read_none.
+  auto required = metadata.getNestedOriginAccessMode();
+  bool symbolic = mode && !isa<IntegerAttr>(getCanonicalAttr(mode));
+  if (symbolic)
+    required = NestedOriginAccess::ReadNone;
+  // The legacy unsafe decorators affect callers but do not check bodies.
+  if (required != NestedOriginAccess::ReadOnly &&
+      required != NestedOriginAccess::ReadNone)
+    return;
+
+  // Restrict the pointee of a pointer argument, not the pointer's own slot.
+  SmallVector<Type> inputs;
+  for (auto [arg, convention] :
+       llvm::zip(func.getArguments(), signature.getArgConventions()))
+    if (!isResultSlot(convention))
+      inputs.push_back(RefType::stripRefConvention(arg.getType(), convention));
+  auto origins = getOriginFinder().findOriginsIn(
+      inputs, substitutor.replace(metadata.getCaptureOrigins()));
+  // An opaque T can carry any external origin. This wildcard is only for
+  // checking the body; it must not become a caller-visible access.
+  if (llvm::any_of(inputs, hasOpaqueValueType))
+    origins.push_back(AnyOriginAttr::get(func.getContext(), /*isMut=*/true));
+  if (origins.empty())
+    return;
+  nestedOriginRequirement = required;
+  if (symbolic)
+    symbolicNestedOriginMode = substitutor.replace(mode);
+  for (TypedAttr origin : origins) {
+    auto &contract = functionAccessContracts.emplace_back();
+    contract.root = origin;
+    contract.isNested = true;
+    if (required == NestedOriginAccess::ReadOnly)
+      contract.accesses.push_back(OriginMutCastAttr::get(origin, false));
   }
 }
 
@@ -1479,14 +1685,82 @@ std::optional<size_t> ValueSet::getArgumentStorageIndex(Value value,
   return argument.getArgNumber();
 }
 
-/// Diagnose a read or mutation excluded by an explicit access set.
-///
+/// Lifetime lowering can introduce accesses, e.g. a destructor may read a
+/// pointee even when the source only overwrites the pointer-bearing value.
+void ValueSet::checkInsertedAccesses(Operation &op,
+                                     std::optional<ValueRef> destroying) {
+  if (functionAccessContracts.empty())
+    return;
+  OperationEffects effects(getOriginFinder());
+  if (effects.analyze(op) != OverallOpValueEffect::unknownOp)
+    checkAccesses(op, effects, destroying);
+}
+
+/// Check permissions on normalized effects, independently of liveness. Both
+/// `none p.origin` and `nested_origins=.read_none` forbid reading `p[]`.
+/// The latter also covers origins hidden in a generic input.
+void ValueSet::checkAccesses(Operation &op, const OperationEffects &effects,
+                             std::optional<ValueRef> destroying) {
+  if (functionAccessContracts.empty() && activeAccessScopes.empty())
+    return;
+
+  // `len[T: Sized]` can forward T.len_nested_access to __len__ without
+  // knowing its value. Only the effects governed by that mode are forwarded;
+  // explicit refinements and direct storage accesses still need checking.
+  bool forwardsMode = false;
+  if (effects.isCall &&
+      nestedOriginRequirement != NestedOriginAccess::Unrestricted) {
+    auto callee = getCalleeType(&op);
+    auto metadata = callee.getFnOriginMetadata();
+    auto mode = metadata.getNestedOriginAccessExpr();
+    forwardsMode = symbolicNestedOriginMode && mode &&
+                   isEqualCanon(symbolicNestedOriginMode, mode);
+    if (!forwardsMode &&
+        metadata.getNestedOriginAccess() < nestedOriginRequirement) {
+      // No concrete origin effect can represent an access hidden in T.
+      for (auto [arg, convention] :
+           llvm::zip(getCalleeArguments(&op), callee.getArgConventions())) {
+        if (!isResultSlot(convention) &&
+            hasOpaqueValueType(
+                RefType::stripRefConvention(arg.getType(), convention))) {
+          diagnoseAccess(op, {}, AccessViolation::Nested, destroying);
+          break;
+        }
+      }
+    }
+  }
+
+  for (auto [operand, effect] : effects.operands) {
+    if (effect == OperandEffect::regUse ||
+        effect == OperandEffect::regConsume ||
+        effect == OperandEffect::memMarkDestroyed)
+      continue;
+    // Destructor insertion may have materialized fresh storage after the
+    // value set was built.
+    if (destroying &&
+        RefImmutOp::stripRebinds(operand).getDefiningOp<VarDeclOp>())
+      continue;
+    checkFunctionAccess(cast<RefType>(operand.getType()).getOrigin(), op,
+                        effect != OperandEffect::memLoad,
+                        getArgumentStorageIndex(operand, /*isDeref=*/true),
+                        /*forwarded=*/false, destroying);
+  }
+  for (const auto &access : effects.origins)
+    checkFunctionAccess(
+        access.origin, op, !OriginType::isMutableKnown(access.origin, false),
+        std::nullopt, forwardsMode && access.fromNestedMode, destroying);
+}
+
 /// Reads may use either immutable or mutable permissions. Mutations require a
 /// mutable permission. Containment makes this field sensitive: permission for
 /// `arg.field` does not permit an access to all of `arg`.
 void ValueSet::checkFunctionAccess(TypedAttr origin, Operation &op,
                                    bool isMutable,
-                                   std::optional<size_t> argumentIndex) {
+                                   std::optional<size_t> argumentIndex,
+                                   bool forwarded,
+                                   std::optional<ValueRef> destroying) {
+  if (isMutable)
+    checkReadOnlyAccess(origin, op);
   if (functionAccessContracts.empty() ||
       accessContractDiagnosedOps.contains(&op))
     return;
@@ -1503,25 +1777,136 @@ void ValueSet::checkFunctionAccess(TypedAttr origin, Operation &op,
     for (const FunctionAccessContract &contract : functionAccessContracts) {
       // Argument storage and origins embedded in the argument's type are
       // independent even when they specialize to the same origin.
-      bool applies = contract.argumentIndex
-                         ? contract.argumentIndex == argumentIndex
-                         : isSpecializedOriginWithin(candidate, contract.root);
-      if (!applies)
+      if (contract.isNested) {
+        if (argumentIndex || forwarded)
+          continue;
+        // A wildcard can reach external origins, but not fresh local storage
+        // or the argument slots themselves.
+        auto rootsMayOverlap = [&](TypedAttr a, TypedAttr b) {
+          return (isa<AnyOriginAttr>(a) || isa<AnyOriginAttr>(b)) &&
+                 !originToValueIndex.contains(a);
+        };
+        if (!originsOverlap(candidate, contract.root, rootsMayOverlap))
+          continue;
+      } else if (contract.argumentIndex
+                     ? contract.argumentIndex != argumentIndex
+                     : !isSpecializedOriginWithin(candidate, contract.root)) {
         continue;
+      }
 
       bool isPermitted =
           llvm::any_of(contract.accesses, [&](TypedAttr allowed) {
-            return isSpecializedOriginWithin(candidate, allowed) &&
+            // A nested mode covers the entire root, including opaque paths.
+            return (contract.isNested ||
+                    isSpecializedOriginWithin(candidate, allowed)) &&
                    (!isMutable ||
                     OriginType::isMutableKnown(allowed, /*value=*/true));
           });
-      if (isPermitted)
-        break;
+      if (!isPermitted) {
+        auto violation =
+            isMutable ? AccessViolation::Mutation : AccessViolation::Read;
+        if (contract.isNested)
+          violation = AccessViolation::Nested;
+        return diagnoseAccess(op, candidate, violation, destroying);
+      }
+    }
+  }
+}
 
-      emitError(op.getLoc()) << "function access contract does not permit "
-                             << (isMutable ? "mutating" : "reading")
-                             << " origin '" << getOriginStr(candidate) << "'";
-      accessContractDiagnosedOps.insert(&op);
+/// Name the implicit destruction when there is no explicit call to point to.
+/// A null origin denotes a potential access through an opaque argument.
+void ValueSet::diagnoseAccess(Operation &op, TypedAttr origin,
+                              AccessViolation violation,
+                              std::optional<ValueRef> destroying) {
+  if (!accessContractDiagnosedOps.insert(&op).second)
+    return;
+  markErrorEmitted();
+  auto diag = emitError(op.getLoc());
+  bool isMutation = violation == AccessViolation::Mutation;
+  if (violation != AccessViolation::Nested && !destroying) {
+    diag << "function access contract does not permit "
+         << (isMutation ? "mutating" : "reading") << " origin '"
+         << getOriginStr(origin) << "'";
+    return;
+  }
+  StringRef clause = "access contract";
+  if (violation == AccessViolation::Nested) {
+    isMutation = nestedOriginRequirement == NestedOriginAccess::ReadOnly;
+    if (symbolicNestedOriginMode)
+      clause = "parametric '__accesses(nested_origins=...)' clause";
+    else
+      clause = isMutation ? "'__accesses(nested_origins=.read_only)' clause"
+                          : "'__accesses(nested_origins=.read_none)' clause";
+  }
+  if (destroying) {
+    diag << "implicit destruction of ";
+    if (destroying->valueId)
+      diag << "'" << getValueInfo(destroying->valueId).getName().str() << "'";
+    else
+      diag << "this value";
+    diag << (isMutation ? " may mutate " : " may access ");
+  } else {
+    diag << "the enclosing function's " << clause << " disallows "
+         << (isMutation ? "mutation of " : "access to ");
+  }
+  if (origin)
+    diag << "origin '" << getOriginStr(origin) << "'";
+  else
+    diag << "nested origins";
+  if (destroying)
+    diag << ", which the enclosing function's " << clause << " disallows";
+  else if (!origin)
+    diag << " that the callee may reach through a generic argument";
+}
+
+/// Diagnose an explicit mutation or consume that may overlap a read-only
+/// origin. Report at most once per operation, pointing to the innermost scope
+/// that forbids the access.
+///
+/// For example, a store through `%a` is rejected in this LIT scope:
+///
+///   lit.access.scope readonly [mut a] {
+///     lit.ref.store %zero, %a : <index, mut a>
+///     lit.access.yield
+///   }
+///
+/// This is the restriction a match case guard needs on the subject's origin.
+/// For example, the guard must not call `reset` on the subject:
+///
+///   def reset(mut a: Int) -> Bool:
+///       a = 0
+///       return True
+///
+///   def example(mut a: Int):
+///       match a:
+///       case 1 if reset(a):
+///           pass
+void ValueSet::checkReadOnlyAccess(TypedAttr origin, Operation &op) {
+  if (activeAccessScopes.empty() || readOnlyAccessDiagnosedOps.contains(&op))
+    return;
+
+  auto isLocal = [&](TypedAttr root) {
+    auto binding = originToValueIndex.find(root);
+    return binding != originToValueIndex.end() &&
+           valueInfos[binding->second].value.getDefiningOp<VarDeclOp>();
+  };
+  auto rootsMayOverlap = [&](TypedAttr lhs, TypedAttr rhs) {
+    // Access scopes ignore unknown origins. Unlike external roots, local
+    // storage cannot alias a distinct named root.
+    return !isa<AnyOriginAttr>(lhs) && !isa<AnyOriginAttr>(rhs) &&
+           !isLocal(lhs) && !isLocal(rhs);
+  };
+
+  for (LIT::AccessScopeOp scope : llvm::reverse(activeAccessScopes)) {
+    for (TypedAttr readOnly : scope.getReadOnlyOrigins()) {
+      if (!originsOverlap(origin, readOnly, rootsMayOverlap))
+        continue;
+      auto diag = emitError(op.getLoc());
+      diag << "cannot mutate origin '" << getOriginStr(origin)
+           << "' in a read-only access scope";
+      diag.attachNote(scope.getLoc())
+          << "origin '" << getOriginStr(readOnly) << "' is read-only here";
+      readOnlyAccessDiagnosedOps.insert(&op);
       markErrorEmitted();
       return;
     }
@@ -2613,21 +2998,17 @@ private:
   void checkIfLikeOp(Operation &op);
   void checkIfOp(HLCF::IfOp op);
   void checkMatchOp(HLCF::MatchOp op);
+  void checkAccessScopeOp(LIT::AccessScopeOp op);
   void checkLoopOp(Operation &loopOp);
   void checkTryOp(LIT::TryOp tryOp);
 
   void diagnoseUsageError(ValueRef valueRef, Operation &op);
   void checkInteriorOriginUsage(Value operand, Operation &op);
-  void checkDirectAccess(Value value, Operation &op, bool isDeref,
-                         bool isMutable);
   void checkLive(Value value, Operation &op, bool isDeref);
-  void checkUse(Value value, Operation &op, bool isDeref,
-                bool isMutable = false);
   void checkDef(Value value, Operation &op, bool isDeref);
   void checkConsume(Value value, Operation &op, bool isDeref);
   void checkMarkDestroyed(Value value, Operation &op);
-  void checkOriginAccesses(TypedAttr origin, Value operand, Operation &op,
-                           bool isMutable);
+  void checkOriginAccesses(TypedAttr origin, Value operand, Operation &op);
   void handleAnyOriginUse(Operation &op, ArrayRef<TypedAttr> definedOrigins);
 
   void invalidateInteriorOriginsForOperand(Value operand, bool isDeref,
@@ -2798,31 +3179,6 @@ void UninitializedValueScan::invalidateInteriorOriginsForOperand(
       cast<RefType>(operand.getType()).getOrigin(), liveness, op);
 }
 
-/// Check the permissions for a direct memory access.
-///
-/// Result effects define new storage rather than accessing an existing value,
-/// so they do not participate in the explicit function contract.
-void UninitializedValueScan::checkDirectAccess(Value value, Operation &op,
-                                               bool isDeref, bool isMutable) {
-  if (!isDeref)
-    return;
-
-  auto refType = cast<RefType>(value.getType());
-  if (value.getDefiningOp() == &op)
-    return;
-
-  valueSet.checkFunctionAccess(
-      refType.getOrigin(), op, isMutable,
-      valueSet.getArgumentStorageIndex(value, /*isDeref=*/true));
-}
-
-/// Check a semantic use of a value, including its access permissions.
-void UninitializedValueScan::checkUse(Value value, Operation &op, bool isDeref,
-                                      bool isMutable) {
-  checkDirectAccess(value, op, isDeref, isMutable);
-  checkLive(value, op, isDeref);
-}
-
 /// Verify that the specified ValueRef is live at this point, diagnosing an
 /// error at the specified operation if not.
 void UninitializedValueScan::checkLive(Value value, Operation &op,
@@ -2903,7 +3259,13 @@ void UninitializedValueScan::diagnoseUsageError(ValueRef valueRef,
 
 void UninitializedValueScan::checkDef(Value value, Operation &op,
                                       bool isDeref) {
-  checkDirectAccess(value, op, isDeref, /*isMutable=*/true);
+  // An overwrite needs a valid address but not a live value at that address.
+  // In `list[] = mutate_and_return_value(list)`, the subscript can return a
+  // reference before the RHS resizes the list. The store must reject that
+  // reference if the resize invalidates it.
+  if (isDeref && valueSet.accessesInteriorOrigin(
+                     cast<RefType>(value.getType()).getOrigin()))
+    checkInteriorOriginUsage(value, op);
 
   // Invalidate the variables that hold an interior origin derived from the
   // defined value.
@@ -2936,8 +3298,6 @@ void UninitializedValueScan::checkDef(Value value, Operation &op,
 
 void UninitializedValueScan::checkConsume(Value value, Operation &op,
                                           bool isDeref) {
-  checkDirectAccess(value, op, isDeref, /*isMutable=*/true);
-
   // Consuming a value can access all the interior origins inside it.
   checkInteriorOriginUsage(value, op);
 
@@ -2954,8 +3314,7 @@ void UninitializedValueScan::checkConsume(Value value, Operation &op,
     return;
   }
 
-  // The value must be completely live in order for us to consume it.  If not,
-  // use "checkUse" to diagnose the problem.
+  // The value must be completely live in order for us to consume it.
   if (!valueRef.isAllPresent(liveness.tracked))
     diagnoseUsageError(valueRef, op);
 
@@ -2971,6 +3330,7 @@ void UninitializedValueScan::checkConsume(Value value, Operation &op,
 /// a value only, but not its fields.  It marks the final aggregate as
 /// uninitialized.
 void UninitializedValueScan::checkMarkDestroyed(Value value, Operation &op) {
+  valueSet.checkReadOnlyAccess(cast<RefType>(value.getType()).getOrigin(), op);
   ValueRef access = valueSet.getDirectValueRef(value, /*isDeref=*/true);
   ValueInfo &valueInfo = valueSet.getValueInfo(access.valueId);
   if (!access) {
@@ -3046,8 +3406,7 @@ void UninitializedValueScan::checkInteriorOriginUsage(Value operand,
 
 /// Check any unstructured origins that are accessed by the operation.
 void UninitializedValueScan::checkOriginAccesses(TypedAttr origin,
-                                                 Value operand, Operation &op,
-                                                 bool isMutable) {
+                                                 Value operand, Operation &op) {
   SmallVector<InteriorOriginAttr> interiorOrigins;
   SmallVector<ValueRef> accesses =
       valueSet.getValueRefsForOrigin(origin, interiorOrigins);
@@ -3061,8 +3420,6 @@ void UninitializedValueScan::checkOriginAccesses(TypedAttr origin,
   // Capture set origins have no operand, and so no variable to check.
   if (operand && !interiorOrigins.empty())
     checkInteriorOriginUsage(operand, op);
-
-  valueSet.checkFunctionAccess(origin, op, isMutable);
 }
 
 /// This function is called when an operation uses a #lit.any.origin origin.
@@ -3177,6 +3534,15 @@ void UninitializedValueScan::scanFunction(FnOp func) {
   scanBlock(func.getBodyRegion().front());
 }
 
+/// Apply the scope's read-only restrictions only while scanning its body.
+/// For example, with `readonly [mut a]`, a store through `a` is rejected
+/// inside the scope but is not restricted by this scope after it exits.
+void UninitializedValueScan::checkAccessScopeOp(LIT::AccessScopeOp op) {
+  valueSet.activeAccessScopes.push_back(op);
+  scanBlock(op.getBody().front());
+  valueSet.activeAccessScopes.pop_back();
+}
+
 /// Scan a block top down, checking all the operations that may use a value or
 /// change its liveness state.  This diagnoses uses of values that are not yet
 /// initialized, and returns the set of values that are live at the end of the
@@ -3215,13 +3581,14 @@ void UninitializedValueScan::scanBlock(Block &block) {
       continue;
     }
 
+    valueSet.checkAccesses(op, opEffects);
     bool hasAnyOrigin = false;
 
     // Handle all the normal operand and result effects.
     for (auto [operand, effect] : opEffects.operands) {
       switch (effect) {
       case OperandEffect::regUse:
-        checkUse(operand, op, /*isDeref=*/false);
+        checkLive(operand, op, /*isDeref=*/false);
         break;
       case OperandEffect::regConsume:
         checkConsume(operand, op, /*isDeref=*/false);
@@ -3229,7 +3596,7 @@ void UninitializedValueScan::scanBlock(Block &block) {
       case OperandEffect::memLoad:
         hasAnyOrigin |= sugarIsa<AnyOriginAttr>(
             cast<RefType>(operand.getType()).getOrigin());
-        checkUse(operand, op, /*isDeref=*/true);
+        checkLive(operand, op, /*isDeref=*/true);
         break;
       case OperandEffect::memStoreOwned:
         hasAnyOrigin |= sugarIsa<AnyOriginAttr>(
@@ -3246,7 +3613,7 @@ void UninitializedValueScan::scanBlock(Block &block) {
       case OperandEffect::memMut:
         hasAnyOrigin |= sugarIsa<AnyOriginAttr>(
             cast<RefType>(operand.getType()).getOrigin());
-        checkUse(operand, op, /*isDeref=*/true, /*isMutable=*/true);
+        checkLive(operand, op, /*isDeref=*/true);
         // Call access contracts model their mutations below. Other operations
         // define the operand directly.
         if (!opEffects.isCall)
@@ -3265,11 +3632,9 @@ void UninitializedValueScan::scanBlock(Block &block) {
     }
 
     // Process any origins accessed indirectly.
-    for (auto [origin, value] : opEffects.origins) {
-      checkOriginAccesses(
-          origin, value, op,
-          /*isMutable=*/!OriginType::isMutableKnown(origin, false));
-      hasAnyOrigin |= sugarIsa<AnyOriginAttr>(origin);
+    for (auto &access : opEffects.origins) {
+      checkOriginAccesses(access.origin, access.value, op);
+      hasAnyOrigin |= sugarIsa<AnyOriginAttr>(access.origin);
     }
 
     if (opEffects.isCall) {
@@ -3287,22 +3652,28 @@ void UninitializedValueScan::scanBlock(Block &block) {
       // Captures are not associated with call arguments, so they are not part
       // of EffectiveCallAccesses. OperationEffects represents them with a null
       // value.
-      for (auto [origin, value] : opEffects.origins) {
-        if (value || OriginType::isMutableKnown(origin, false))
+      for (auto &access : opEffects.origins) {
+        if (access.value || OriginType::isMutableKnown(access.origin, false))
           continue;
         interiorOriginTracker.invalidateOnMutation(
-            OriginMutCastAttr::strip(origin), liveness, op);
+            OriginMutCastAttr::strip(access.origin), liveness, op);
       }
     } else {
       // Invalidate any origins reachable from the argument type rather than
       // just the one on the ref itself.
-      for (TypedAttr origin : llvm::make_first_range(opEffects.origins)) {
-        if (OriginType::isMutableKnown(origin, false))
+      for (auto &access : opEffects.origins) {
+        if (OriginType::isMutableKnown(access.origin, false))
           continue;
         interiorOriginTracker.invalidateOnMutation(
-            OriginMutCastAttr::strip(origin), liveness, op);
+            OriginMutCastAttr::strip(access.origin), liveness, op);
       }
     }
+
+    // Scan the body with its read-only restrictions before applying result
+    // effects. If the body exits without yielding, the scope's results must
+    // not be live on that path.
+    if (overall == OverallOpValueEffect::accessScopeOp)
+      checkAccessScopeOp(cast<LIT::AccessScopeOp>(op));
 
     assert(opEffects.results.size() == op.getNumResults() &&
            "OperationEffects::analyze returned wrong # effects");
@@ -3313,13 +3684,14 @@ void UninitializedValueScan::scanBlock(Block &block) {
       // Perform some general sanity checking of the OriginTrackable
       // implementation.
 
-      // Since this is an op result, the live in/out behavior must match each
-      // other: if this weren't true, then control flow paths that didn't cross
-      // the op could never be satisfied.
+      // On paths that skip the op, the synthetic entry state must satisfy its
+      // normal return requirement.
       bool endsUninit = false;
       if (trackable) {
         assert((trackable.endInitState == OriginTrackable::EndsInit ||
-                trackable.endInitState == OriginTrackable::EndsUninit) &&
+                trackable.endInitState == OriginTrackable::EndsUninit ||
+                (isa<RefAssumeReferentLifetimeOp>(op) &&
+                 trackable.endInitState == OriginTrackable::InitOnNormal)) &&
                "invalid end init state for an op result");
         endsUninit = trackable.endInitState == OriginTrackable::EndsUninit;
         assert(trackable.startsUninit == endsUninit &&
@@ -3379,6 +3751,7 @@ void UninitializedValueScan::scanBlock(Block &block) {
     switch (overall) {
     case OverallOpValueEffect::unknownOp:
     case OverallOpValueEffect::allHandled:
+    case OverallOpValueEffect::accessScopeOp:
       // No special action.
       break;
     case OverallOpValueEffect::terminatorOp:
@@ -3874,6 +4247,7 @@ private:
                             ImplicitLocOpBuilder &builder);
   void emitDestructorCall(Value value, ValueRef valueRef, bool endsLifetime,
                           ImplicitLocOpBuilder &builder);
+  DtorEmissionResult optimizeMaterializeDestroy(Operation *opWithUse);
   DtorEmissionResult optimizeCopyDestroys(Operation *opWithUse);
 
   enum class CopyInitSuccess {
@@ -3905,9 +4279,9 @@ DestructorInserter::emitDestructors(Operation *opWithUse) {
   if (valuesToDestroy.empty())
     return DtorEmissionResult::KeepOp;
 
-  // If this is a copy ctor call, we can do elision, which may subsume
-  // one of our dtors that we need to emit.
-  DtorEmissionResult removedOp = optimizeCopyDestroys(opWithUse);
+  DtorEmissionResult removedOp = optimizeMaterializeDestroy(opWithUse);
+  if (removedOp == DtorEmissionResult::KeepOp)
+    removedOp = optimizeCopyDestroys(opWithUse);
 
   // There can be dependencies between dtor calls (e.g. an array of references
   // needs to be destroyed before the elements it references). However, values
@@ -3929,6 +4303,36 @@ DestructorInserter::emitDestructors(Operation *opWithUse) {
   // Now that we're done, recycle our space for the next iteration.
   valuesToDestroy.clear();
   return removedOp;
+}
+
+/// Elide a materialization whose value would be immediately destroyed. This
+/// occurs when an initializer overwrites a generated struct field default:
+///
+///   lit.materialize_into %field[%default] : ...
+///   lit.call @T::__deinit__(%field)  // Would be inserted.
+///   lit.call @T::__init__(%field)
+///
+/// Remove the materialization and do not insert the destructor. This also
+/// works for linear types: if the value is never materialized, there is
+/// nothing to consume.
+DestructorInserter::DtorEmissionResult
+DestructorInserter::optimizeMaterializeDestroy(Operation *opWithUse) {
+  auto materialize = dyn_cast_if_present<MaterializeIntoOp>(opWithUse);
+  if (!materialize)
+    return DtorEmissionResult::KeepOp;
+
+  Value dest = materialize.getDest();
+  for (auto [i, elt] : llvm::enumerate(valuesToDestroy)) {
+    if (elt.value != dest || !elt.valueRef.isIndirect ||
+        !elt.fieldsToDestroy.empty() || !elt.endsLifetime)
+      continue;
+
+    materialize->dropAllReferences();
+    emitLifetimeEndAfter(dest, materialize);
+    valuesToDestroy.erase(valuesToDestroy.begin() + i);
+    return DtorEmissionResult::RemoveOpWithUse;
+  }
+  return DtorEmissionResult::KeepOp;
 }
 
 /// We need to destroy the specified value, which could destroyed as a single
@@ -4094,7 +4498,7 @@ static void attachDeinitMethodNotes(InFlightDiagnostic &diag,
       continue;
     ArrayRef<ArgConvention> convs =
         fn.getFuncTypeGenerator().getArgConventions();
-    if (convs.empty() || convs.front() != ArgConvention::DeinitMem)
+    if (convs.empty() || !isDeinitArgument(convs.front()))
       continue;
     // Overloads share a name; note only the first.
     if (!seen.insert(name.strref()).second)
@@ -4117,7 +4521,8 @@ void DestructorInserter::emitDestructorCall(Value value, ValueRef valueRef,
       ValueRef::getDereferencedType(value.getType(), valueRef.isIndirect);
 
   SpecialMemberInfo dtorInfo = valueSet.getTypeDeclInfo().getDestructorForType(
-      destroyedType, valueSet.getFunc(), builder.getLoc());
+      destroyedType, valueSet.getFunc(), builder.getInsertionBlock(),
+      builder.getLoc());
 
   // If there is no destructor, then this is either a trivial type or a
   // linear type.  If linear, emit the error message.
@@ -4188,6 +4593,26 @@ void DestructorInserter::emitDestructorCall(Value value, ValueRef valueRef,
          "dtor should have one result (none type)");
   assert(signature.getNumArguments() == 1 && "dtor should have one operand");
 
+  if (isOwnedRegisterArgument(signature.getArgConvention(0))) {
+    Value argument = value;
+    if (isa<RefType>(value.getType())) {
+      // Register-passable values are trivially movable. A consuming load
+      // transfers ownership without passing the source address to the dtor.
+      auto source = getMutableRefForPossiblyImmutValue(value, builder);
+      auto load = LoadConsumeOp::create(builder, source);
+      valueSet.checkInsertedAccesses(*load, valueRef);
+      argument = load;
+    }
+    if (argument.getType() != signature.getArgument(0))
+      argument = RebindOp::create(builder, signature.getArgument(0), argument);
+    auto call = LIT::CallOp::create(builder, signature.getResults()[0], dtor,
+                                    ArrayRef<TypedAttr>{}, argument);
+    valueSet.checkInsertedAccesses(*call, valueRef);
+    if (endsLifetime && isa<RefType>(value.getType()))
+      emitLifetimeEnd(value, builder);
+    return;
+  }
+
   // We may have a RegisterPassable value direct (e.g. because it is not in a
   // var).  If so, it needs to be stored into a temporary to invoke the
   // destructor, because it takes it by-ref.
@@ -4243,8 +4668,9 @@ void DestructorInserter::emitDestructorCall(Value value, ValueRef valueRef,
   }
 
   // Emit the call to the destructor.
-  LIT::CallOp::create(builder, signature.getResults()[0], dtor, implicitOrigins,
-                      value);
+  auto call = LIT::CallOp::create(builder, signature.getResults()[0], dtor,
+                                  implicitOrigins, value);
+  valueSet.checkInsertedAccesses(*call, valueRef);
   if (endsLifetime)
     emitLifetimeEnd(value, builder);
 }
@@ -4304,7 +4730,7 @@ DestructorInserter::optimizeCopyDestroys(Operation *opWithUse) {
   // what we're processing in this code) is needed.
   auto dtorInfo = valueSet.getTypeDeclInfo().getDestructorForType(
       cast<RefType>(copySrcMem.getType()).getElementType(), valueSet.getFunc(),
-      opWithUse->getLoc());
+      opWithUse->getBlock(), opWithUse->getLoc());
   if (dtorInfo.isUnavailable())
     return DtorEmissionResult::KeepOp;
 
@@ -4798,15 +5224,8 @@ DestructorInserter::elideCopyInitMem(LIT::CallOp copyInitCall,
   if (VarDeclOp tmpDecl =
           copyInitCall.getOperand(1).getDefiningOp<VarDeclOp>()) {
     if (canEntirelyElideMemoryTemporary(copyInitCall, tmpDecl)) {
-      // Insert a declaration of the origin for the tmp we're eliding, we know
-      // that VarDeclOp's always declare a unique origin.
-      auto refType = cast<RefType>(tmpDecl.getType());
-      auto param = cast<ParamDeclRefAttr>(refType.getOrigin());
-
-      // The old reference type used a novel origin.  We need to declare it,
-      // and coerce back to it with a rebind.
-      ParamDeclareOp::create(builder, ParamDeclAttr::get(param),
-                             AnyOriginAttr::get(param.getType()));
+      // The old reference type used its own origin.  We need to declare coerce
+      // back to it with a rebind.
       auto refCasted =
           RebindOp::create(builder, tmpDecl.getType(), copyInitSrc);
 
@@ -4875,6 +5294,7 @@ DestructorInserter::elideCopyInitMem(LIT::CallOp copyInitCall,
 
   // Transform the copy into a move.
   copyInitCall.setCalleeAttr(moveCtor);
+  valueSet.checkInsertedAccesses(*copyInitCall);
   emitLifetimeEndAfter(copyInitSrc, copyInitCall);
   // We don't want to remove the copyinit, it is now our moveinit.
   return CopyInitSuccess::ConvertedToMove;
@@ -4900,6 +5320,7 @@ struct DestructorInsertion {
     result.breakSet = existing.breakSet;
     result.continueSet = existing.continueSet;
     result.dryRun = existing.dryRun;
+    result.enclosingContinueSetUnknown = existing.enclosingContinueSetUnknown;
     return result;
   }
 
@@ -4914,6 +5335,8 @@ private:
   void checkIfLikeOp(Operation &op, SmallVector<ResultEffect> &resultEffects);
   void checkIfOp(HLCF::IfOp op, SmallVector<ResultEffect> &resultEffects);
   void checkMatchOp(HLCF::MatchOp op, SmallVector<ResultEffect> &resultEffects);
+  void checkAccessScopeOp(LIT::AccessScopeOp op,
+                          ArrayRef<ResultEffect> resultEffects);
   void checkLoopOp(Operation &loopOp);
   void checkTryOp(LIT::TryOp tryOp);
 
@@ -4949,6 +5372,12 @@ private:
   /// because we need to iterate to a fixed point of values live in from
   /// continue blocks before inserting destructors.
   bool dryRun = false;
+
+  /// True while the continue set of some enclosing loop is still the
+  /// unreachable placeholder that its fixed point starts from.  A set computed
+  /// in this state can be unreachable only because it leads to that
+  /// placeholder, and the enclosing loop computes it again.
+  bool enclosingContinueSetUnknown = false;
 
   /// When analyzing the body of a try, this stack indicates what a
   /// 'raise' should intersect with. It is indexed with a raise label.
@@ -5090,6 +5519,9 @@ void DestructorInsertion::scanBlock(Block &block) {
     case OverallOpValueEffect::matchOp:
       checkMatchOp(cast<HLCF::MatchOp>(op), opEffects.results);
       break;
+    case OverallOpValueEffect::accessScopeOp:
+      checkAccessScopeOp(cast<LIT::AccessScopeOp>(op), opEffects.results);
+      continue;
     case OverallOpValueEffect::loopOp:
       checkLoopOp(op);
       break;
@@ -5187,10 +5619,8 @@ void DestructorInsertion::scanBlock(Block &block) {
     }
 
     // Process any other origins accessed indirectly.
-    for (auto [origin, value] : opEffects.origins) {
-      (void)value;
-      checkOriginAccesses(origin, dtorInserter);
-    }
+    for (auto &access : opEffects.origins)
+      checkOriginAccesses(access.origin, dtorInserter);
 
     // If the operation used a #lit.any.origin value, then we treat it as an
     // implicit use of all tracked values.  This ensures that the values are not
@@ -5322,6 +5752,27 @@ void DestructorInsertion::checkLocalControlFlowOp(Operation &op) {
   //  lower-semantic-cf should guarantee there is a matching set.
   assert(matchingSet && "No matching 'try'?");
   consumedValues = *matchingSet;
+}
+
+/// Handle yielded results before scanning the scope body backward. If a
+/// yielded owned value is unused, destroy it after the scope, where the
+/// result is available. A body that exits without yielding has no results
+/// to destroy.
+void DestructorInsertion::checkAccessScopeOp(
+    LIT::AccessScopeOp op, ArrayRef<ResultEffect> resultEffects) {
+  Block &body = op.getBody().front();
+  if (isa<LIT::AccessYieldOp>(body.back())) {
+    ImplicitLocOpBuilder builder(op.getLoc(), op->getBlock(),
+                                 std::next(Block::iterator(op)));
+    DestructorInserter dtorInserter(builder, valueSet, diagsToEmit);
+    for (auto [result, effect] : llvm::zip(op.getResults(), resultEffects))
+      if (effect == ResultEffect::regDefine)
+        checkDef(result, *op, /*isDeref=*/false, dtorInserter);
+    dtorInserter.emitDestructors();
+  }
+  // The read-only restriction applies to explicit accesses, not to implicit
+  // destruction. It does not keep otherwise dead values live inside the body.
+  scanBlock(body);
 }
 
 /// 'if' operations propagate the consume sets into each branch, and use the
@@ -5654,6 +6105,9 @@ void DestructorInsertion::checkLoopOp(Operation &loopOp) {
   // Iteratively scan the loop body until continueSet covers header demand.
   [[maybe_unused]] unsigned numIters = 0;
   while (true) {
+    loopBodySets.enclosingContinueSetUnknown =
+        enclosingContinueSetUnknown || !continueSet[0];
+
     // Scan the body: any breaks will intersect their live-out set with
     // 'breakSet', and any continues will intersect their live-out set with
     // 'continueSet'.
@@ -5662,7 +6116,7 @@ void DestructorInsertion::checkLoopOp(Operation &loopOp) {
     // If we scanned the body and didn't find any live code, then we know
     // there must not be any break statements in it.  Just consider the
     // continue point reachable for the next iteration.
-    if (!loopBodySets.consumedValues[0])
+    if (!loopBodySets.consumedValues[0] && !enclosingContinueSetUnknown)
       loopBodySets.consumedValues[0] = true;
 
     // Extra 1s in continueSet are leftover from an unreachable break meet.
@@ -5854,8 +6308,9 @@ void DestructorInsertion::checkDef(Value value, Operation &op, bool isDeref,
     if (!dryRun && isFullUseDestroy) {
       ValueInfo &valueEntry = valueSet.getValueInfo(direct.valueId);
 
-      // Don't warn about assignments into synthesized temporaries or arguments.
-      if (valueEntry.shouldWarnOnUnusedAssignment()) {
+      bool isSubfield = direct.startBit != valueEntry.startValueBit ||
+                        direct.endBit != valueEntry.endValueBit;
+      if (valueEntry.shouldWarnOnUnusedAssignment(op, isSubfield)) {
         // Specialize the message for 'ref' values.
         auto varDecl = valueEntry.value.getDefiningOp<VarDeclOp>();
         if (varDecl && varDecl.getKind() == VarDeclKind::Ref) {
@@ -5876,6 +6331,11 @@ void DestructorInsertion::checkDef(Value value, Operation &op, bool isDeref,
     direct.markBits(consumedValues, false);
     return;
   }
+
+  // An untracked register definition cannot overwrite a live value. This
+  // includes consuming loads inserted to destroy an indirect store's old value.
+  if (!isDeref)
+    return;
 
   // For indirect references, we treat this as a use, which will insert dtor
   // calls if this was the last use of any indirectly referenced values.
@@ -5911,27 +6371,32 @@ void DestructorInsertion::checkOriginAccesses(
     (void)scheduleNeededDtors(access, dtorInserter);
 }
 
-/// If the specified valueRef corresponds to a trivial value or subfield, clear
-/// the bits associated with it in 'bits'.  This is recursive, because valueRef
-/// may refer to a subfield of the overall value.
+/// Treat consumed trivial fields as live only when a whole-object destructor
+/// will run on this value or one of its enclosing values.
 static void clearTrivialFields(ValueRef valueRef, Type valueType,
-                               BitVector &bits, ValueSet &valueSet) {
-  // If all the bits are already clear, we're done.
-  if (valueRef.isAllMissing(bits))
+                               BitVector &bits, ValueSet &valueSet,
+                               bool destroyAsWhole = false) {
+  // A consumed whole-object bit (e.g. from mark_destroyed in a destructor)
+  // means cleanup is fieldwise unless an enclosing destructor will run.
+  destroyAsWhole = destroyAsWhole || !bits.test(valueRef.endBit - 1);
+  if (valueRef.isAllMissing(bits) ||
+      (!destroyAsWhole && valueRef.isAllPresent(bits)))
     return;
 
-  // If this value is trivial then clear the bits and we're done!
-  if (valueSet.isTrivial(valueType, /*isIndirect=*/false)) {
+  // A consumed trivial field does not prevent whole-object destruction.
+  // Ignore it here so a partial-destruction diagnostic points to a field
+  // that actually prevents the destructor from running.
+  if (destroyAsWhole && valueSet.isTrivial(valueType, /*isIndirect=*/false)) {
     valueRef.markBits(bits, false);
     return;
   }
 
   auto valueDRType = sugarDynCast<LIT::StructType>(valueType);
-  if (!valueDRType) // Trait values are not trivial.
+  // Without a struct layout (e.g. for a generic trait-bound value), there
+  // are no tracked fields to visit.
+  if (!valueDRType)
     return;
 
-  // Otherwise, this may be a subfield of an overall value.  Zoom in to see if
-  // valueRef is referring to a trivial subfield of the overall object.
   unsigned nextBit = 0;
   for (auto field : valueSet.getTypeDeclInfo()
                         .getStructInfoForType(valueDRType)
@@ -5945,11 +6410,8 @@ static void clearTrivialFields(ValueRef valueRef, Type valueType,
     Type fieldType = field.getReboundType(
         valueDRType, valueSet.getTypeDeclInfo().getEvaluationContext());
     unsigned numBits = valueSet.getTypeDeclInfo().getNumFieldsInType(fieldType);
-    // If this field has consumed bits, and if has trivial type, force it
-    // back to being non-consumed.  This can allow the proper correctness
-    // check to work and make the error diagnostic more accurate.
-    ValueRef subFieldBits = valueRef.getSubfield(nextBit, numBits);
-    clearTrivialFields(subFieldBits, fieldType, bits, valueSet);
+    clearTrivialFields(valueRef.getSubfield(nextBit, numBits), fieldType, bits,
+                       valueSet, destroyAsWhole);
     nextBit += numBits;
   }
 }
@@ -6135,9 +6597,7 @@ bool DestructorInsertion::scheduleNeededDtors(ValueRef use,
   // including the trivial parts that are cleared next.
   bool endsLifetime = use.isAllMissing(consumedValues);
 
-  // Trivial types don't have __del__ methods and can't be tracked, so if
-  // this is referring to one of them, make sure to clear the bits so we
-  // don't think they need to be destroyed.
+  // Prior uses of trivial fields do not prevent whole-object destruction.
   clearTrivialFields(use, valueType, consumedValues, valueSet);
 
   // If we need to destroy the whole value, we can just use an empty BitVector,
@@ -6239,6 +6699,16 @@ void DestructorInsertion::destroyValuesAtEntryIfNeeded(
     // Ok, we know that we are destroying some field of this value, find the
     // whole value so we know the MLIR value.
     ValueRef fullValueRef = valueSet.getFullValueRef(nextValueInfo);
+
+    // A transactional pointee can appear live on a path that skipped the
+    // operation entirely. Its synthetic entry state is not a real value.
+    const ValueInfo &info = valueInfos[nextValueInfo];
+    if (info.endInitState == OriginTrackable::InitOnNormal &&
+        info.value.getDefiningOp<RefAssumeReferentLifetimeOp>() &&
+        !valueSet.domInfo.properlyDominates(info.value, &block.front())) {
+      nextToDestroy = entriesToDestroy.find_next(fullValueRef.endBit - 1);
+      continue;
+    }
 
     // Emit destructor calls for the entire value or the correct subfields that
     // need to be destroyed.
@@ -6371,8 +6841,15 @@ LogicalResult CheckLifetimes::processFunction(FnOp func,
     if (hasInterestingUse)
       continue;
 
-    // Okay, nothing interesting happening here.  Remove any lifetime markers
-    // and remove the vardecl as well.
+    // Okay, nothing interesting happening here, we are going to remove it, but
+    // we need to still define the origin for the vardecl (it may be used by a
+    // lit.access.scope or other IR construct), so declare it with a param decl.
+    auto builder = OpBuilder(varDecl);
+    auto param = cast<ParamDeclRefAttr>(varDecl.getType().getOrigin());
+    auto varOrigin = AnyOriginAttr::get(param.getType());
+    ParamDeclareOp::create(builder, varDecl.getLoc(), ParamDeclAttr::get(param),
+                           varOrigin);
+    // Remove any lifetime markers and remove the vardecl as well.
     while (!varDecl->use_empty())
       varDecl->user_begin()->erase();
     varDecl->erase();

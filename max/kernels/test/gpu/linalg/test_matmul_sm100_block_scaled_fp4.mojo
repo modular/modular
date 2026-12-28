@@ -339,7 +339,9 @@ def _test_blackwell_block_scaled_matmul_tma_umma_warp_specialized_impl[
     # When epilogue multiplies by 2, scale reference to match.
     comptime if value_epilogue or value_compute:
         for i in range(c_host_ref.num_elements()):
-            c_host_ref._storage[i] = c_host_ref._storage[i] * Scalar[c_type](2)
+            c_host_ref._storage.unsafe_offset(
+                i
+            )[] = c_host_ref._storage.unsafe_offset(i)[] * Scalar[c_type](2)
 
     assert_almost_equal(
         c_host._storage,

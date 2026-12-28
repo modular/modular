@@ -223,6 +223,6 @@ class Gemma4BatchProcessor(
         """Unpacks the graph outputs into ragged KV results."""
         return process_ragged_kv_outputs(
             outputs,
-            return_logits=self.runtime.return_logits,
-            return_hidden_states=self.runtime.return_hidden_states,
+            logit_row_kind=self.runtime.logit_row_kind,
+            taps=self.runtime.taps,
         )

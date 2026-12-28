@@ -797,6 +797,56 @@ def nested_for_reassign_nontrivial():
         use(mem)
 
 
+def take(var a: MemExample):
+    pass
+
+
+@fieldwise_init
+struct MemPair(Movable):
+    var first: MemExample
+    var second: MemExample
+
+
+# MOCO-5529: a field moved out ahead of nested loops and assigned again after
+# them is dead across the loops.  While the continue set of the outer loop is
+# unknown, the inner loop must not look like a path that never uses "pair":
+# such a path has to destroy all of "pair", which keeps the moved field alive.
+# CHECK-LABEL: lit.fn @"field_move_across_nested_for
+def field_move_across_nested_for(var pair: MemPair):
+    # CHECK: lit.call {{.*}}@"take(
+    take(pair.first^)
+
+    # CHECK-NOT: __deinit__
+    for _ in TrivialRange():
+        for _ in TrivialRange():
+            marker()
+
+    # CHECK: lit.call {{.*}}MemExample::@"__init__
+    pair.first = MemExample()
+
+    # CHECK: lit.call {{.*}}@"use(
+    # CHECK-NEXT: lit.call {{.*}}MemPair::@"__deinit__{{.*}}(%pair)
+    use(pair.second)
+
+
+# The return makes the continue set of the middle loop reachable while the
+# continue set of the outer loop is still unknown.
+# CHECK-LABEL: lit.fn @"field_move_in_loop_with_return
+# CHECK-NOT: __deinit__
+def field_move_in_loop_with_return(mut pair: MemPair, cond: Bool, cond2: Bool):
+    for _ in TrivialRange():
+        for _ in TrivialRange():
+            if cond:
+                return
+            take(pair.first^)
+            if cond2:
+                for _ in TrivialRange():
+                    marker()
+                pair.first = MemExample()
+                break
+            pair.first = MemExample()
+
+
 # MOCO-4908: a value whose only use is on a path ending in a no-return call
 # must stay alive for that use and be destroyed on the other path.
 # CHECK-LABEL: lit.fn @"use_before_noreturn_in_if

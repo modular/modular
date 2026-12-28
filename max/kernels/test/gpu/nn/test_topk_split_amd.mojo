@@ -140,8 +140,8 @@ def _run_old[
     in_dtype: DType
 ](
     ctx: DeviceContext,
-    scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    dst: MutPointer[Int32, MutAnyOrigin],
+    scores: ImmPointer[Scalar[in_dtype], _],
+    dst: MutPointer[Int32, _],
     N: Int,
     K: Int,
     B: Int,
@@ -161,8 +161,8 @@ def _run_old[
             in_dtype=in_dtype,
         ]
     ](
-        scores,
-        dst,
+        scores.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        dst.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         Int32(N),
         Int32(K),
         bounds,
@@ -213,14 +213,10 @@ def _case[
     old_dev.enqueue_fill(Int32(-2))
     new_dev.enqueue_fill(Int32(-2))
 
-    var sp = rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-        scores_dev.unsafe_ptr()
-    )
-    var rb = RowBoundsPtr(
-        rebind[ImmPointer[Int32, ImmAnyOrigin]](bounds_dev.unsafe_ptr())
-    )
-    var old_p = rebind[MutPointer[Int32, MutAnyOrigin]](old_dev.unsafe_ptr())
-    var new_p = rebind[MutPointer[Int32, MutAnyOrigin]](new_dev.unsafe_ptr())
+    var sp = scores_dev.unsafe_ptr()
+    var rb = RowBoundsPtr(bounds_dev.unsafe_ptr())
+    var old_p = old_dev.unsafe_ptr()
+    var new_p = new_dev.unsafe_ptr()
     _run_old(ctx, sp, old_p, N, K, B, rb)
 
     var ns = slices
@@ -234,10 +230,8 @@ def _case[
     var n_cand = max(1, B * ns * K)
     var cols_dev = ctx.enqueue_create_buffer[.int32](n_cand)
     var cand_dev = ctx.enqueue_create_buffer[in_dtype](n_cand)
-    var cols_p = rebind[MutPointer[Int32, MutAnyOrigin]](cols_dev.unsafe_ptr())
-    var cand_p = rebind[MutPointer[Scalar[in_dtype], MutAnyOrigin]](
-        cand_dev.unsafe_ptr()
-    )
+    var cols_p = cols_dev.unsafe_ptr()
+    var cand_p = cand_dev.unsafe_ptr()
     var replays = 1
     if graph:
         replays = 2
@@ -264,7 +258,7 @@ def _case[
         ctx.synchronize()
         _ = g
     elif slices == 0:
-        persistent_topk_block_split(
+        persistent_topk_block_split[deterministic=False](
             ctx, sp, new_p, N, K, B, row_bounds=Optional(rb)
         )
         if split and ns * K <= _HSEL_RES_MAX_WIDE:
@@ -272,9 +266,7 @@ def _case[
             _histsel_split_topk(
                 ctx,
                 sp,
-                rebind[MutPointer[Int32, MutAnyOrigin]](
-                    direct_dev.unsafe_ptr()
-                ),
+                direct_dev.unsafe_ptr(),
                 cols_p,
                 cand_p,
                 N,

@@ -52,7 +52,7 @@ struct _Accumulator[
     comptime _size = Self.num_rows * Self.num_cols * Self.simd_width
 
     # The output buffer, should have num_rows x num_cols x simd_width.
-    var _storage: MutPointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    var _storage: MutPointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
 
     @inline(.always)
     def __init__(out self):
@@ -76,7 +76,9 @@ struct _Accumulator[
             and (Self.num_rows > 0)
             and (Self.simd_width > 0)
         )
-        self._storage = other_storage.unsafe_origin_cast[MutUntrackedOrigin]()
+        self._storage = other_storage.unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ]()
 
     # NOTE: This is NOT a deepcopy; self uses the same _storage as copy.
     @inline(.always)
@@ -106,9 +108,7 @@ struct _Accumulator[
         self._storage.unsafe_store(self._storage_index(m, n), value)
 
     @inline(.always)
-    def _partial_set[
-        partial_width: SIMDLength
-    ](mut self, offset: Int, value: SIMD[Self.dtype, partial_width]):
+    def _partial_set(mut self, offset: Int, value: SIMD[Self.dtype, _]):
         self._storage.unsafe_store(offset, value)
 
     @inline(.always)
@@ -257,10 +257,12 @@ struct _Accumulator[
         def body(row: Int, col: Int) {mut self, imm}:
             comptime if is_load:
                 comptime if CompilationTarget.has_neon():
-                    var data = row_ptrs[row].unsafe_load[width=column_step](col)
+                    var data = row_ptrs.unsafe_offset(row)[].unsafe_load[
+                        width=column_step
+                    ](col)
                     self._partial_set(row * Self.tile_columns + col, data)
                 else:
-                    var data = row_ptrs[0].unsafe_load[width=column_step](
+                    var data = row_ptrs[].unsafe_load[width=column_step](
                         stride * row + col
                     )
                     self._partial_set(row * Self.tile_columns + col, data)
@@ -270,11 +272,11 @@ struct _Accumulator[
                 )
 
                 comptime if CompilationTarget.has_neon():
-                    row_ptrs[row].unsafe_mut_cast[True]().unsafe_store(
-                        col, data
-                    )
+                    row_ptrs.unsafe_offset(row)[].unsafe_mut_cast[
+                        True
+                    ]().unsafe_store(col, data)
                 else:
-                    row_ptrs[0].unsafe_mut_cast[True]().unsafe_store(
+                    row_ptrs[].unsafe_mut_cast[True]().unsafe_store(
                         stride * row + col, data
                     )
 
@@ -371,7 +373,7 @@ struct _Accumulator[
 
             comptime if is_load:
                 self[row, col] = partial_simd_load[Self.simd_width](
-                    row_ptrs[0].unsafe_offset(stride * row + base_column),
+                    row_ptrs[].unsafe_offset(stride * row + base_column),
                     0,
                     tail_size,
                     0,
@@ -379,7 +381,7 @@ struct _Accumulator[
             else:
                 partial_simd_store(
                     (
-                        row_ptrs[0].unsafe_offset(stride * row + base_column)
+                        row_ptrs[].unsafe_offset(stride * row + base_column)
                     ).unsafe_mut_cast[True](),
                     0,
                     tail_size,
@@ -713,7 +715,7 @@ struct _Accumulator[
             comptime for i in range(Self.row_start, Self.row_stop):
                 # Broadcast an scalar from A to a simd vector.
                 var a_splat_vec = SIMD[a_type, Self.simd_width](
-                    a[l + i * a_stride]
+                    a.unsafe_offset(l + i * a_stride)[]
                 )
 
                 comptime for j in range(Self.num_cols):
@@ -777,7 +779,9 @@ struct _Accumulator[
             comptime for i in range(Self.row_start, Self.row_stop):
                 # Broadcast an scalar from A to a simd vector.
                 var a_idx = Int(a_base_offsets[i]) + a_offset + l
-                var a_splat_vec = SIMD[a_type, Self.simd_width](a[a_idx])
+                var a_splat_vec = SIMD[a_type, Self.simd_width](
+                    a.unsafe_offset(a_idx)[]
+                )
 
                 comptime for j in range(Self.num_cols):
                     # Load a simd vector from B.

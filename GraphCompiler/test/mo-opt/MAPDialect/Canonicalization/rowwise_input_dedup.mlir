@@ -29,8 +29,8 @@ mo.graph @dedupesRepeatedRowwiseInput(%x: !mo.tensor<[8, 128], f32>)
         index (%i: !map.index<2>) -> f32 {
       %av = map.load %a[%i] : !mo.tensor<[8, 128], f32>
       %bv = map.load %b[%i] : !mo.tensor<[8, 128], f32>
-      %ab = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %av, %bv)
-                : !map.index<2>, f32, f32 -> f32
+      %ab = map.call.elementwise @builtin_kernels.elementwise.Mul(%av, %bv)
+                : f32, f32 -> f32
       map.yield %ab : f32
     }
     map.store %out[%row] = %acc : !mo.tensor<[8, 1], f32>

@@ -19,6 +19,23 @@ modular_py_test(
     deps = [":report-code-coverage"],
 )
 
+modular_py_binary(
+    name = "resolve-doc-test-targets",
+    srcs = ["resolve-doc-test-targets.py"],
+    visibility = [
+        "//:__pkg__",
+        "//bazel/lint:__pkg__",
+    ],
+)
+
+modular_py_test(
+    name = "test_resolve_doc_test_targets",
+    srcs = ["test_resolve_doc_test_targets.py"],
+    ignore_extra_deps = [":resolve-doc-test-targets"],
+    # Runfiles for importlib; not a static import (pydeps would flag unused).
+    deps = [":resolve-doc-test-targets"],
+)
+
 _MOJODOC_JSON = [
     "//max/kernels/src:mojodoc_json",
     "//max/mojo/max:mojodoc_json",

@@ -52,11 +52,11 @@ comptime BLOCK = 128
 
 
 def late_producer(
-    src_a: MutPointer[Scalar[fp8_type], MutUntrackedOrigin],
-    dst_a: MutPointer[Scalar[fp8_type], MutUntrackedOrigin],
+    src_a: MutPointer[Scalar[fp8_type], MutUnsafeUntrackedOrigin],
+    dst_a: MutPointer[Scalar[fp8_type], MutUnsafeUntrackedOrigin],
     len_a: Int32,
-    src_s: MutPointer[Scalar[scales_type], MutUntrackedOrigin],
-    dst_s: MutPointer[Scalar[scales_type], MutUntrackedOrigin],
+    src_s: MutPointer[Scalar[scales_type], MutUnsafeUntrackedOrigin],
+    dst_s: MutPointer[Scalar[scales_type], MutUnsafeUntrackedOrigin],
     len_s: Int32,
 ):
     """Releases dependents at once, then publishes A and the A-scales late."""
@@ -66,14 +66,14 @@ def late_producer(
     var tid = Int(thread_idx.x + block_idx.x * block_dim.x)
     var stride = Int(grid_dim.x * block_dim.x)
     for i in range(tid, Int(len_a), stride):
-        dst_a[i] = src_a[i]
+        dst_a.unsafe_offset(i)[] = src_a.unsafe_offset(i)[]
     for i in range(tid, Int(len_s), stride):
-        dst_s[i] = src_s[i]
+        dst_s.unsafe_offset(i)[] = src_s.unsafe_offset(i)[]
 
 
 def consumer(
-    src: MutPointer[Scalar[out_type], MutUntrackedOrigin],
-    dst: MutPointer[Scalar[out_type], MutUntrackedOrigin],
+    src: MutPointer[Scalar[out_type], MutUnsafeUntrackedOrigin],
+    dst: MutPointer[Scalar[out_type], MutUnsafeUntrackedOrigin],
     length: Int32,
 ):
     """Copies the matmul output after waiting on it."""
@@ -82,7 +82,7 @@ def consumer(
     var tid = Int(thread_idx.x + block_idx.x * block_dim.x)
     var stride = Int(grid_dim.x * block_dim.x)
     for i in range(tid, Int(length), stride):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 def run_case[

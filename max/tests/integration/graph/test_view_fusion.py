@@ -235,7 +235,7 @@ def test_chained_slice_fuses(models: dict[str, Model]) -> None:
     slice's view rather than the original tensor.
     """
     model = models[chained_slice.name]
-    check_fusion(model, r"mo\.slice.*mo\.slice")
+    check_fusion(model, r"mo\.static\.slice.*mo\.static\.slice")
     a = np.random.randn(10, 10).astype(np.float32)
     (out,) = execute(model, a)
     np.testing.assert_allclose(out, a[1:9, 1:9][1:7, 1:7], rtol=1e-5, atol=1e-5)
@@ -290,7 +290,7 @@ def test_negative_step_slice(
     model = models[_NEGATIVE_STEP_GRAPHS[case, fused].name]
     if fused:
         # Canonicalization turns `s + s` into a multiply.
-        check_fusion(model, r"mo\.slice.*mo\.mul")
+        check_fusion(model, r"mo\.static\.slice.*mo\.mul")
     a = (
         np.arange(np.prod(_NEGATIVE_STEP_INPUT_SHAPE))
         .astype(np.int32)
@@ -338,11 +338,11 @@ def test_view_fuses_into_existing_prologue(models: dict[str, Model]) -> None:
     letting a fused prologue/epilogue capture a view (not just a plain
     materialized tensor) -- `collectFusedCaptureInfos`
     (GraphCompiler/lib/MOGGDialect/MOGGOpsEmitters.cpp) now reads a capture's layout
-    off its own already-emitted `ManagedTensorSlice.to_tile_tensor()` instead
-    of assuming it's always a plain `mogg.tensor.create` result.
+    off its own already-emitted `TileTensor` instead of assuming it's always a
+    plain `mogg.tensor.create` result.
     """
     model = models[view_into_prologue.name]
-    check_fusion(model, r"mo\.slice.*mo\.gather")
+    check_fusion(model, r"mo\.static\.slice.*mo\.gather")
     a = np.random.randn(10).astype(np.float32)
     idx = np.array([0, 3, 5], dtype=np.int64)
     (out,) = execute(model, a, idx)
@@ -365,7 +365,7 @@ def test_broadcast_fuses_into_existing_epilogue(
     GraphCompiler/test/mo-opt/MAPDialect/Transforms/ViewFusion/
     view_fusion_into_epilogue.mlir) and for the `EmitMojo` fused-capture fix
     (`collectFusedCaptureInfos` in GraphCompiler/lib/MOGGDialect/MOGGOpsEmitters.cpp)
-    reading a capture's layout off its own `ManagedTensorSlice.to_tile_tensor()`
+    reading a capture's layout off its own already-emitted `TileTensor`
     instead of assuming every capture is a plain `mogg.tensor.create` result:
     `EpilogueFuser` first fuses the bias-add into the reduction's epilogue,
     capturing the broadcast's own result; `ViewFuser` then splices the
@@ -401,7 +401,7 @@ def test_view_fanout_duplicates(models: dict[str, Model]) -> None:
     considers a view cheap to duplicate.
     """
     model = models[view_fanout.name]
-    check_fusion(model, r"mo\.slice.*mo\.relu")
+    check_fusion(model, r"mo\.static\.slice.*mo\.relu")
     a = np.random.randn(8).astype(np.float32)
     (out,) = execute(model, a)
     y_ref = a[1:5]
@@ -487,7 +487,7 @@ def test_view_and_reshape_both_fuse_into_add(models: dict[str, Model]) -> None:
     view_fusion_reshape_barrier.mlir.
     """
     model = models[view_and_reshape_into_add.name]
-    check_fusion(model, r"mo\.slice.*mo\.add")
+    check_fusion(model, r"mo\.static\.slice.*mo\.add")
     a_np = np.random.randn(10, 64).astype(np.float32)
     b_np = np.random.randn(96).astype(np.float32)
     (out,) = execute(model, a_np, b_np)

@@ -569,8 +569,7 @@ struct StructDecorators : public SharedStateUser {
                                       StructFieldOp fieldOp);
 
 private:
-  /// Process the @fieldwise_init body decorator on structs.
-  void processFieldwiseInitDecorator(SMLoc decoratorLoc, bool isImplicit);
+  void processFieldwiseInitDecorator(SMLoc loc, bool isImplicit);
 
   /// Process the @__transparent_wrapper body decorator on structs.
   void processTransparentWrapperDecorator(SMLoc decoratorLoc);
@@ -588,6 +587,7 @@ private:
 
   StructDeclOp structOp;
   StructASTDecl &structDecl;
+  bool hasFieldwiseInit = false;
 };
 } // namespace
 
@@ -997,11 +997,11 @@ LogicalResult FnSigDecorators::applyOne(ExprNode *decorator) {
         << "' closures are no longer supported; remove the decorator and "
            "declare the captures in a capture list like '{var}' or '{mut x}'";
   } else if (spelling == "__unsafe_nested_origins_read_only") {
-    applyUnsafeNestedOriginAccess(NestedOriginAccess::ReadOnly, decorator,
-                                  callNode);
+    applyUnsafeNestedOriginAccess(NestedOriginAccess::UncheckedReadOnly,
+                                  decorator, callNode);
   } else if (spelling == "__unsafe_nested_origins_read_none") {
-    applyUnsafeNestedOriginAccess(NestedOriginAccess::ReadNone, decorator,
-                                  callNode);
+    applyUnsafeNestedOriginAccess(NestedOriginAccess::UncheckedReadNone,
+                                  decorator, callNode);
   } else if (spelling == "__allow_legacy_custom_self_type") {
     applyArgumentless(spelling, callNode,
                       [&]() { tcSignature.allowCustomSelfType = true; });
@@ -1053,6 +1053,12 @@ void FnSigDecorators::applyImplicitDecorator(SMLoc decoratorLoc,
       conversionKind = ImplicitConversionKind::Deprecated;
   }
 
+  if (tcSignature.fnInfo.kind == SpecialFunctionKind::kCopyCtor ||
+      tcSignature.fnInfo.kind == SpecialFunctionKind::kMoveCtor) {
+    emitError(decoratorLoc)
+        << "'@implicit' cannot be applied to copy or move initializers";
+    return;
+  }
   if (tcSignature.fnInfo.kind != SpecialFunctionKind::kInit) {
     emitError(decoratorLoc)
         << "'@implicit' may only be applied to '__init__' methods";
@@ -1421,18 +1427,28 @@ void FnSigDecorators::applyArgumentless(StringRef spelling,
                                 << FixIt::remove(callNode->getRange());
 }
 
-// Handle the unsafe nested-origin access decorators.
+/// Record an unsafe nested-origin promise in the signature. The unchecked
+/// mode distinguishes a trusted promise from one the body must prove.
 void FnSigDecorators::applyUnsafeNestedOriginAccess(NestedOriginAccess access,
                                                     ExprNode *decorator,
                                                     const CallNode *callNode) {
-  assert(access != NestedOriginAccess::Unrestricted &&
-         "expected a nested-origin access promise");
-  StringRef spelling = access == NestedOriginAccess::ReadOnly
+  assert((access == NestedOriginAccess::UncheckedReadOnly ||
+          access == NestedOriginAccess::UncheckedReadNone) &&
+         "expected an unchecked nested-origin access promise");
+  StringRef spelling = access == NestedOriginAccess::UncheckedReadOnly
                            ? "__unsafe_nested_origins_read_only"
                            : "__unsafe_nested_origins_read_none";
   applyArgumentless(spelling, callNode, [&]() {
-    if (static_cast<unsigned>(access) >
-        static_cast<unsigned>(tcSignature.nestedOriginAccess))
+    if (tcSignature.nestedOriginAccessExpr) {
+      shared.emitError(decorator->getLoc(),
+                       "nested-origin access mode was already specified");
+      return;
+    }
+    // Keep the stricter promise if both legacy annotations appear. Their
+    // unchecked enum values do not encode that ordering.
+    if (static_cast<unsigned>(getEffectiveNestedOriginAccess(access)) >
+        static_cast<unsigned>(
+            getEffectiveNestedOriginAccess(tcSignature.nestedOriginAccess)))
       tcSignature.nestedOriginAccess = access;
 
     // Traits do not expose a concrete Self layout, so a conforming type may
@@ -1473,7 +1489,7 @@ void FnSigDecorators::applyUnsafeNestedOriginAccess(NestedOriginAccess access,
       return;
 
     auto diag = emitWarning(decorator->getLoc())
-                << (access == NestedOriginAccess::ReadOnly
+                << (access == NestedOriginAccess::UncheckedReadOnly
                         ? "nested-origins read-only decorator"
                         : "nested-origins no-access decorator")
                 << " has no effect because this method has no nested origins; "
@@ -1697,39 +1713,47 @@ static ClosureCopyability copyabilityOf(ArrayRef<Capture> captures,
   return result;
 }
 
+static SmallVector<ParamDeclRefAttr>
+collectParamCaptures(FnOp nestedFn,
+                     ArrayRef<ParamDeclRefAttr> bodyParamCaptures) {
+  auto [capturedRefs, _] = DeclResolver::createSelfContainedSignature(
+      nestedFn.getFuncTypeGenerator());
+  SmallPtrSet<StringAttr, 8> seen;
+  for (ParamDeclRefAttr ref : capturedRefs)
+    seen.insert(ref.getName());
+  for (ParamDeclRefAttr ref : bodyParamCaptures) {
+    if (seen.insert(ref.getName()).second)
+      capturedRefs.push_back(ref);
+  }
+  return capturedRefs;
+}
+
+static Location getClosureInstanceLoc(SharedState &shared,
+                                      DefASTDecl &nestedFnDecl) {
+  Location mlirLoc = shared.translateLocation(nestedFnDecl.getLoc());
+  if (shared.diBuilder)
+    mlirLoc = shared.diBuilder->createScopedLoc(mlirLoc);
+  return mlirLoc;
+}
+
 static MLValue
 emitClosureInstance(ArrayRef<Capture> captures, DefASTDecl &nestedFnDecl,
                     SharedState &shared,
                     ArrayRef<ParamDeclRefAttr> bodyParamCaptures) {
   FnOp nestedFn = nestedFnDecl.getOp();
   SMLoc loc = nestedFnDecl.getLoc();
-  Location mlirLoc = shared.translateLocation(loc);
-  if (shared.diBuilder)
-    mlirLoc = shared.diBuilder->createScopedLoc(mlirLoc);
-  FnTypeGeneratorType closureSig = nestedFn.getFuncTypeGenerator();
+  Location mlirLoc = getClosureInstanceLoc(shared, nestedFnDecl);
   assert(nestedFnDecl.getParentDecl() &&
          "closure instance must have a parent function");
 
   auto *moduleDecl = nestedFnDecl.getNearestDeclOfType<FileModuleASTDecl>();
-  auto [capturedRefs, _] =
-      DeclResolver::createSelfContainedSignature(closureSig);
+  SmallVector<ParamDeclRefAttr> capturedRefs =
+      collectParamCaptures(nestedFn, bodyParamCaptures);
 
   ClosureCopyability copyability =
       copyabilityOf(captures, shared, loc, nestedFnDecl);
 
   ClosureEmitter &emitter = shared.getClosureEmitter();
-  // Merge in parameter captures found in the body (from runtime capture types,
-  // body ops, and locations) that are not already in capturedRefs from the
-  // signature walk.
-  {
-    SmallPtrSet<StringAttr, 8> seen;
-    for (ParamDeclRefAttr ref : capturedRefs)
-      seen.insert(ref.getName());
-    for (ParamDeclRefAttr ref : bodyParamCaptures) {
-      if (seen.insert(ref.getName()).second)
-        capturedRefs.push_back(ref);
-    }
-  }
   Value closureInstance = emitter.emitClosure(
       *moduleDecl, nestedFnDecl, captures, mlirLoc, copyability, capturedRefs);
   if (!closureInstance)
@@ -1746,10 +1770,11 @@ struct BodyCaptures {
 };
 } // namespace
 
-/// Collect what the resolved body of a (nested) function captures from
-/// enclosing scopes: `values` are the captured runtime values in scope and
-/// `paramRefs` are the parameter references used from above (deduplicated
-/// across the sugared/canonical versions of the same type).
+/// Collect what a (nested) function captures from enclosing scopes: `values`
+/// are the captured runtime values in scope and `paramRefs` are the parameter
+/// references used from above (deduplicated across the sugared/canonical
+/// versions of the same type). Before the body is parsed, this covers only the
+/// capture list and the parameters its types reference.
 static BodyCaptures collectBodyCaptures(SharedState &shared, DefASTDecl &decl,
                                         FnOp funcOp) {
   BodyCaptures result;
@@ -1816,6 +1841,55 @@ static LogicalResult constructClosure(SharedState &shared, DefASTDecl &decl,
   if (!instance)
     return failure();
   shared.declResolver->replaceDecl(decl, instance);
+  return success();
+}
+
+// TODO(MOCO-5662): Support `{var}` captures and parametric closures.
+static bool
+capturesAreKnownBeforeBody(const ParsedCaptureList &captureSignature,
+                           FnTypeGeneratorType signature) {
+  return !captureSignature.parsedCaptures.empty() &&
+         !captureSignature.captureAllByConvention &&
+         signature.getInputParamTypes().empty() &&
+         !signature.getFnEffects().isCABI();
+}
+
+/// Create the storage struct of `decl` from its explicit captures, parse the
+/// body directly as the struct's `__call__` method, and replace `decl` with
+/// the closure instance.
+static LogicalResult resolveClosureIntoStorage(SharedState &shared,
+                                               DefASTDecl &decl, Lexer &lexer) {
+  FnOp funcOp = decl.getOp();
+  BodyCaptures knownCaptures = collectBodyCaptures(shared, decl, funcOp);
+  SmallVector<ParamDeclRefAttr> paramCaptures =
+      collectParamCaptures(funcOp, knownCaptures.paramRefs);
+  ClosureCopyability copyability =
+      copyabilityOf(knownCaptures.values, shared, decl.getLoc(), decl);
+
+  ClosureEmitter &closureEmitter = shared.getClosureEmitter();
+  auto *moduleDecl = decl.getNearestDeclOfType<FileModuleASTDecl>();
+  FailureOr<ClosureEmitter::PendingClosure> pending =
+      closureEmitter.beginClosure(*moduleDecl, decl, knownCaptures.values,
+                                  getClosureInstanceLoc(shared, decl),
+                                  copyability, paramCaptures);
+  if (failed(pending))
+    return failure();
+
+  {
+    ParserProfiler::Scope profile(shared.getDeclResolver().getProfiler(), decl,
+                                  ParserActivity::Body);
+    if (failed(pending->getCallDecl().resolveBodyWithPrologue(
+            lexer, [&](IREmitter &emitter) {
+              pending->emitCaptureUnpacking(emitter);
+            })))
+      return failure();
+  }
+  decl.resolvedness = DeclResolvedness::body;
+
+  Value instance = pending->finish();
+  if (!instance)
+    return failure();
+  shared.declResolver->replaceDecl(decl, MLValue(instance));
   return success();
 }
 
@@ -1904,8 +1978,9 @@ static void finalizeResolvedFnOp(SharedState &shared, FnOp funcOp,
   if (resultName)
     attrs.set(funcOp.getNamedResultAttrName(), resultName);
 
-  // Remove the temporary "sym_namex" attribute set up in
-  // StmtParser::parseDefFnStmt, see that method for an explanation.
+  // Remove the temporary "sym_namex" attribute set by
+  // DeclResolver::createUnresolvedFunction to keep the declaration out of
+  // IR symbol lookup until its mangled name is known.
   attrs.erase("sym_namex");
 
   // Bulk update the attributes.
@@ -1915,8 +1990,9 @@ static void finalizeResolvedFnOp(SharedState &shared, FnOp funcOp,
 /// Resolve a parsed `lambda` expr into an anonymous closure. The capture list
 /// and return type may both be elided. An omitted capture list captures any
 /// free variables the body uses by `imm`, so it is thin (no captured state)
-/// when the body captures nothing. An omitted return type defaults to `None`
-/// (like for `def`), so the body must be `None`-typed.
+/// when the body captures nothing. Without a contextual signature, the lambda
+/// takes its tentative signature, which has the type of the body as the
+/// omitted return type.
 ///
 /// lambda    ::=  "lambda" [param_signature] ["(" [argument_list] ")"]
 ///                [effects] [capture_list] ["->" expression] ":" expression
@@ -1987,18 +2063,14 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
   OpBuilder &builder = insideParamContext ? paramBuilder : *emitter.builder;
 
   Location mlirLoc = shared.translateLocation(lambdaLoc);
-  auto provisionalSig = ctxSig;
-  if (!provisionalSig) {
-    if (!lambda.hasFullyTypedArgParamList()) {
+  if (!ctxSig) {
+    ctxSig = lambda.getTentativeSignature();
+    if (!ctxSig) {
       emitter.emitError(lambdaLoc) << "lambda is not fully typed, add missing "
                                       "type annotations on arguments "
                                       "and parameters";
       return {};
     }
-
-    // Use partial signature that contains input arg/param types that we can use
-    // for result type inference.
-    provisionalSig = lambda.getPartialSignature();
   }
 
   MLIRContext *ctx = builder.getContext();
@@ -2006,15 +2078,14 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
   // TODO: using this as the source name does not look good on error message.
   StringAttr baseName = StringAttr::get(
       ctx, ("`lambda_" + Twine(anonymousClosureCounter++)).str());
-  FnOp funcOp =
-      FnOp::create(builder, mlirLoc, emptyStr, baseName, provisionalSig);
+  FnOp funcOp = FnOp::create(builder, mlirLoc, emptyStr, baseName, ctxSig);
   {
     auto endBuilder = OpBuilder::atBlockEnd(funcOp.getBody());
     EndFnOp::create(endBuilder, funcOp.getLoc(), /*unresolved=*/true);
   }
 
-  // Set up the draft decl where we speculatively evaluates things for result
-  // type inference etc.
+  // The draft decl holds the param and arg decls until the closure decl
+  // exists.
   ASTDecl &draftDecl =
       addFullyResolvedDecl(nullptr, StringAttr(), lambdaLoc, &parentScope);
 
@@ -2023,9 +2094,8 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
   SmallVector<ASTDecl *> paramDecls;
   ParamRefRemapper paramRemapper;
   const ParsedArgument *nextUserParam = lambda.getParams().begin();
-  for (auto [idx, type, pog] :
-       llvm::enumerate(provisionalSig.getInputParamTypes(),
-                       provisionalSig.getParamListAttrs().getPogs())) {
+  for (auto [idx, type, pog] : llvm::enumerate(
+           ctxSig.getInputParamTypes(), ctxSig.getParamListAttrs().getPogs())) {
     assert(!isa<UnresolvedType>(type));
     const ParsedArgument *userParam =
         isHiddenGeneratorParam(pog.getPassingKind(), pog.getName())
@@ -2049,39 +2119,32 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
   assert(nextUserParam == lambda.getParams().end() &&
          "every user parameter is in the signature");
 
-  auto populateOriginRef =
-      [baseName](FnTypeGeneratorType sig) -> SmallVector<ParamDeclAttr> {
-    SmallVector<ParamDeclAttr> implicitOriginDecls(
-        sig.getNumImplicitOriginDecls());
-    for (Type type : sig.getArguments()) {
-      auto refType = dyn_cast<RefType>(type);
-      auto originRef =
-          refType ? dyn_cast<ImplicitOriginRefAttr>(refType.getOrigin())
-                  : nullptr;
-      if (!originRef || originRef.getDepth() != 0)
-        continue;
-      unsigned originIdx = originRef.getIndex();
-      // each implicit origin should be unique
-      assert(!implicitOriginDecls[originIdx]);
-      // The name does not matter here as long as they are unique.
-      // TODO: kill implicit origin to get rid of the complexity.
-      implicitOriginDecls[originIdx] = ParamDeclAttr::get(
-          StringAttr::get(sig.getContext(),
-                          baseName.getValue() + "#origin#" + Twine(originIdx)),
-          originRef.getType());
-    }
-    // Must find all the implicit decl, each implicit origin is the origin
-    // of the reference type of the argument it was made for.
-    assert(llvm::all_of(implicitOriginDecls, [](ParamDeclAttr originDecl) {
-      return static_cast<bool>(originDecl);
-    }));
+  SmallVector<ParamDeclAttr> originDecls(ctxSig.getNumImplicitOriginDecls());
+  for (Type type : ctxSig.getArguments()) {
+    auto refType = dyn_cast<RefType>(type);
+    auto originRef = refType
+                         ? dyn_cast<ImplicitOriginRefAttr>(refType.getOrigin())
+                         : nullptr;
+    if (!originRef || originRef.getDepth() != 0)
+      continue;
+    unsigned originIdx = originRef.getIndex();
+    // each implicit origin should be unique
+    assert(!originDecls[originIdx]);
+    // The name does not matter here as long as they are unique.
+    // TODO: kill implicit origin to get rid of the complexity.
+    originDecls[originIdx] = ParamDeclAttr::get(
+        StringAttr::get(ctx,
+                        baseName.getValue() + "#origin#" + Twine(originIdx)),
+        originRef.getType());
+  }
+  // Must find all the implicit decl, each implicit origin is the origin
+  // of the reference type of the argument it was made for.
+  assert(llvm::all_of(originDecls, [](ParamDeclAttr originDecl) {
+    return static_cast<bool>(originDecl);
+  }));
 
-    return implicitOriginDecls;
-  };
-
-  SmallVector<ParamDeclAttr> originDecls = populateOriginRef(provisionalSig);
   FunctionType namedFunctionType = replaceIndexRefsWithNamedRefs(
-      provisionalSig.getBody().getValues(), paramDeclAttrs, originDecls);
+      ctxSig.getBody().getValues(), paramDeclAttrs, originDecls);
   SmallVector<ASTDecl *> argDecls;
 
   const ParsedArgument *outArg =
@@ -2089,54 +2152,23 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
           ? &lambda.getResultArg()
           : nullptr;
 
-  // At this point, only create block argument for user input argument, those
-  // are required for emitting the body expression since we might still have a
-  // unresolved result type.
   for (auto [idx, parsedArg] : llvm::enumerate(lambda.getArgs())) {
     // Use the name based repo.
     BlockArgument bbArg = funcOp.getBody()->addArgument(
         namedFunctionType.getInput(idx),
         shared.diags.translateLocation(parsedArg.loc));
 
-    assert(provisionalSig.getArgConvention(idx) != ArgConvention::Unresolved);
+    assert(ctxSig.getArgConvention(idx) != ArgConvention::Unresolved);
     auto &argDecl = addFullyResolvedDecl(
-        getFunctionArgumentValue(bbArg, provisionalSig.getArgConvention(idx)),
+        getFunctionArgumentValue(bbArg, ctxSig.getArgConvention(idx)),
         parsedArg.name, parsedArg.loc, &draftDecl);
     argDecl.setArgOrParamNumber(static_cast<ssize_t>(idx),
                                 /*isParameter=*/false);
     argDecls.push_back(&argDecl);
   }
 
-  // At this point, we have register all the decls for arg/parameter, we can now
-  // infer the result type (if there isn't one).
-  auto resultType = provisionalSig.getUserResultType();
-  if (isa<UnresolvedType>(resultType)) {
-    // Emit a type_of(body_expr) for the missing result type.
-    IREmitter(draftDecl, EC_TypeOf)
-        .emitExpressionWithoutEvaluatingIt(
-            lambda.getBodyExpr(), EC_TypeOf,
-            [&](CValue result, IREmitter &emitter, Block &) {
-              resultType = result.getRValueType();
-              if (auto nm =
-                      ASTType(resultType).getNonmaterializableTarget(shared))
-                resultType = nm;
-            });
-
-    if (isa<UnresolvedType>(resultType))
-      return {};
-  }
-
-  if (!ctxSig) {
-    ctxSig = lambda.finalizeWithoutCtxSig(emitter, resultType);
-    // Finalizing renumbers the error and result slot origins, so the FnOp's
-    // implicit origin decls must come from the final signature.
-    originDecls = populateOriginRef(ctxSig);
-    namedFunctionType = replaceIndexRefsWithNamedRefs(
-        ctxSig.getBody().getValues(), paramDeclAttrs, originDecls);
-  }
-
   // The error and result slots follow the user arguments in the final
-  // signature, whether it came from the context or from finalization.
+  // signature.
   auto numArgs = ctxSig.getArguments().size();
   if (ctxSig.getUserThrownType()) {
     funcOp.getBody()->addArgument(
@@ -2182,11 +2214,13 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
     shared.setDefaultCaptureForScope(decl, CaptureConvention::kConventionRead);
 
   // 5. Write the signature attributes onto the FnOp (shared with
-  //    resolveSignature via finalizeResolvedFnOp), then register the symbol.
+  //    resolveSignature via finalizeResolvedFnOp).
   finalizeResolvedFnOp(shared, funcOp, decl, ctxSig, namedFunctionType,
                        paramDeclAttrs, originDecls,
                        outArg ? outArg->name : nullptr, baseName);
-  (void)finalizeFuncSignature(funcOp, decl);
+  // NOTE: We don't need to register symbol as a nested function. The function
+  // will either be moved or promote to a global function (if thin) when
+  // emitting closures.
 
   shared.setLocationDebugScope(funcOp);
   // 6. Synthesize the `return EXPR` body. Push the closure's debug scope so the
@@ -2284,9 +2318,8 @@ LogicalResult DefASTDecl::resolveSignature(Lexer &lexer) {
   FnOp funcOp = getOp();
   ParserBase p(shared, lexer);
   auto decoratorExprs = p.parseDecorators(*this);
-  assert(p.getToken().isAny(Token::kw___async, Token::kw_def, Token::kw_fn) &&
+  assert(p.getToken().isAny(Token::kw_def, Token::kw_fn) &&
          "not a function definition?");
-  bool isAsync = p.consumeIf(Token::kw___async);
   // FIXME(26.5): Remove support for 'fn'.
   if (p.getToken().is(Token::kw_fn)) {
     shared.emitError(p.getToken().getLoc(),
@@ -2393,19 +2426,6 @@ LogicalResult DefASTDecl::resolveSignature(Lexer &lexer) {
   }
 
   ParsedArgumentList fnSignature;
-  // Set up the known effects.
-  if (isAsync) {
-    fnSignature.effects.setAsync(true);
-
-    if (funcOp.isDefaultedTraitFn()) {
-      // TODO(MOCO-2287): Support async defaulted trait methods
-      shared.emitError(funcOp.getLoc())
-          << "async defaulted trait methods are not supported; remove the "
-             "method or remove '__async'";
-      return failure();
-    }
-  }
-
   // Parse the argument list next if present.
   if (fnSignature.parseArgumentListAndEffects(p, ArgListKind::kArgList))
     return failure();
@@ -2597,6 +2617,10 @@ LogicalResult DefASTDecl::resolveSignature(Lexer &lexer) {
   if (!funcOp->getParentOfType<FnOp>())
     return success();
 
+  if (shared.shouldEmitClosureStruct() &&
+      capturesAreKnownBeforeBody(captureSignature, signature))
+    return resolveClosureIntoStorage(shared, *this, lexer);
+
   // Fully resolve the body so we can swap the IR value of the decl. Later on,
   // we will need this to determine the capture signature.
   {
@@ -2629,23 +2653,31 @@ LogicalResult DefASTDecl::resolveSyntheticBody() {
   if (fn.getInheritedFrom())
     return gen.populateDefaultedTraitFunction(*this);
 
-  if (fn.getSpecialFunctionKind() == SpecialFunctionKind::kNormal &&
-      gen.structDeclOp.isUnion())
-    return gen.populateEnumCaseConstructor(*this);
-
   switch (fn.getSpecialFunctionKind()) {
-  default:
-    llvm_unreachable("unknown synthetic function to synthesize");
+  case SpecialFunctionKind::kInit:
+    // Handle the __init__ generated by @fieldwise_init.
+    return gen.populateFieldwiseInit(*this);
   case SpecialFunctionKind::kMoveCtor:
     (void)gen.populateMoveCopy(*this, /*isMove*/ true);
     return success();
   case SpecialFunctionKind::kCopyCtor:
     (void)gen.populateMoveCopy(*this, /*isMove*/ false);
     return success();
+  case SpecialFunctionKind::kNormal:
+    if (gen.structDeclOp.isUnion())
+      return gen.populateEnumCaseConstructor(*this);
+    [[fallthrough]];
+  default:
+    llvm_unreachable("unknown synthetic function to synthesize");
   }
 }
 
 LogicalResult DefASTDecl::resolveBody(Lexer &lexer) {
+  return resolveBodyWithPrologue(lexer, /*emitPrologue=*/{});
+}
+
+LogicalResult DefASTDecl::resolveBodyWithPrologue(
+    Lexer &lexer, llvm::function_ref<void(IREmitter &)> emitPrologue) {
   auto &resolver = shared.getDeclResolver();
   FnOp funcOp = getOp();
   // TODO: Sink this to when the body is actually resolved.
@@ -2759,6 +2791,10 @@ LogicalResult DefASTDecl::resolveBody(Lexer &lexer) {
        llvm::enumerate(funcOp.getBody()->getArguments(),
                        funcSignature.getArgConventions())) {
     size_t argIdx = argIdxX;
+    if (isClosureStorageMethod() && argIdx == 0) {
+      argumentDecls.push_back(getArgDecls().front());
+      continue;
+    }
 
     StringAttr argName = funcSignature.getArgName(argIdx);
 
@@ -2800,10 +2836,21 @@ LogicalResult DefASTDecl::resolveBody(Lexer &lexer) {
       continue;
     }
     if (convention == ArgConvention::ImmReg) {
-      // borrowed_in_reg is used for TrivialRegisterPassable types. Use
-      // SBValue (not SRValue) to preserve borrowed semantics, while still
-      // keeping any type refinement rebind visible in the function body.
+      // The argument has no local destructor, but reading it must still
+      // preserve the distinction between borrowing and transferring ownership.
       setDecl(SBValue(refinedArg));
+      continue;
+    }
+    if (isOwnedRegisterArgument(convention)) {
+      // An owned argument remains an addressable local after ownership moves
+      // into the callee.
+      Location loc = emitter.translateLocation(argDecl.getLoc());
+      auto slot = emitter.emitVarDecl(argName, refinedArg.getType(), loc,
+                                      VarDeclKind::Arg);
+      if (!slot)
+        return failure();
+      RefStoreOp::create(*emitter.builder, loc, refinedArg, slot);
+      setDecl(MLValue(slot));
       continue;
     }
 
@@ -2832,6 +2879,59 @@ LogicalResult DefASTDecl::resolveBody(Lexer &lexer) {
     shared.notifyListenerOnArgumentDecl(argDecl, resultName, argDecl.getLoc());
   }
   setArgDecls(argumentDecls);
+  if (emitPrologue)
+    emitPrologue(emitter);
+
+  // For initializers, we start the prologue of the function by materializing
+  // any default field values, e.g.:
+  // ```mojo
+  // @fieldwise_init
+  // struct Options:
+  //     var retries = 3
+  //     var name: String
+  // ```
+  // Generates lit.materialize_into of "3" into "self.retries".  This does not
+  // happen for move or copy initializers, and does not happen if the
+  // initializer is written as `def __init__(...) -> Self:`.
+  if (structDecl &&
+      funcOp.getSpecialFunctionKind() == SpecialFunctionKind::kInit &&
+      // Ignore "-> Self" initializers because they return the whole result.
+      (funcSignature.hasMemoryOnlyResult() || funcOp.getNamedResultAttr())) {
+    // The result binding holds either the final block argument (possibly
+    // refined) or the local slot for a named register result.
+    StringAttr resultName = funcOp.getNamedResultAttr();
+    if (funcSignature.hasMemoryOnlyResult())
+      resultName = funcSignature.getArgName(body.getNumArguments() - 1);
+    auto resultDecls = lookupInCurrentScope(resultName);
+    assert(resultDecls.size() == 1 && "expected a unique result binding");
+    MLValue initResult = resultDecls.front()->getIfIRValue().getIfMLValue();
+    assert(initResult && "initializer result must be a mutable reference");
+    StructDeclOp structOp = structDecl->getOp();
+    auto selfType = sugarCast<StructType>(initResult.getRValueType());
+    auto &evalCtx = shared.getEvaluationContext();
+    ParameterEvaluator evaluator(structOp.getParams(),
+                                 selfType.getParamValues());
+    evaluator.setEvaluationContext(&evalCtx);
+    for (StructFieldOp field : structOp.getFieldDecls()) {
+      auto entries = structDecl->lookupInCurrentScope(field.getNameAttr());
+      if (entries.size() != 1)
+        continue;
+      auto *fieldDecl = cast<StructFieldASTDecl>(entries.front());
+      if (fieldDecl->isErroneous() || !fieldDecl->hasDefaultValue())
+        continue;
+      // Resolve the field if it has a default value but it isn't known yet.
+      if (!field.getInitValueAttr() &&
+          failed(resolver.resolveBody(*fieldDecl, fieldDecl->getLoc())))
+        continue;
+      if (TypedAttr init = field.getInitValueAttr()) {
+        Location loc = emitter.translateLocation(getLoc());
+        Value dest = RefStructGEROp::create(*emitter.builder, loc, initResult,
+                                            field, &evalCtx);
+        MaterializeIntoOp::create(*emitter.builder, loc,
+                                  evaluator.getReboundAttribute(init), dest);
+      }
+    }
+  }
 
   // With all the argument declarations set up, we can resolve the body of the
   // function.
@@ -3308,11 +3408,13 @@ static LogicalResult resolvePropagatedConstraints(
     }
 
     // Single path or all paths carry the same constraint: auto-propagate.
-    // Canonicalization already normalizes operand order for commutative ops
-    // like AND/OR, so structural equality suffices here.
+    // Compare the logical forms so reordered chains agree, but propagate
+    // the original order for short-circuit evaluation.
     TypedAttr firstProp = getCanonicalAttr(paths.front().getProposition());
-    bool allSame = llvm::all_of(paths, [&](ConstraintAttr c) {
-      return getCanonicalAttr(c.getProposition()) == firstProp;
+    TypedAttr firstForm = PropositionChainAttr::getLogicalForm(firstProp);
+    bool allSame = llvm::all_of(llvm::drop_begin(paths), [&](ConstraintAttr c) {
+      return PropositionChainAttr::getLogicalForm(c.getProposition()) ==
+             firstForm;
     });
 
     if (allSame) {
@@ -3417,9 +3519,9 @@ static LogicalResult buildTraitConstraintsMap(
           diag.attachNote(optOutLoc) << "opted out here";
         }
         hasErrors = true;
-      } else if (!inserted &&
-                 getCanonicalAttr(prior.constraint.getProposition()) !=
-                     getCanonicalAttr(prop)) {
+      } else if (!inserted && PropositionChainAttr::getLogicalForm(
+                                  prior.constraint.getProposition()) !=
+                                  PropositionChainAttr::getLogicalForm(prop)) {
         // Catches when a trait is listed twice under different conditions.
         StringRef traitName = pc.traitSymbol.getSymbol().getLeafReference();
         shared.emitError(pc.constraint.getLoc())
@@ -3670,9 +3772,8 @@ static ParseResult resolveConformanceList(
         constraintEmitter.emitErrorForDynamicValueInParameter(conformance.loc);
         return failure();
       }
-      TypedAttr simplifiedProp = LIT::deShortCircuitCond(propVal);
       constraint = ConstraintAttr::get(
-          simplifiedProp, shared.diags.translateLocation(conformance.loc),
+          propVal, shared.diags.translateLocation(conformance.loc),
           conformance.constraint->message);
     }
 
@@ -4010,7 +4111,8 @@ emitExplicitDestroyDeprecation(SharedState &shared, const CallNode *call,
 }
 
 /// structdef ::=
-///   [decorators] ("struct" | "__enum" | "__union") identifier
+///   [decorators] ("struct" | "enum" | "__enum" | "union" | "__union")
+///                identifier
 ///                [param_signature] ["(" conformance_list ")"]
 ///                ("where" expression)* ":" suite
 ///
@@ -4034,9 +4136,16 @@ LogicalResult StructASTDecl::resolveSignature(Lexer &lexer) {
   SmallVector<ParsedConformanceEntry> parsedConformances;
   SmallVector<ParsedTraitConstraint> parsedConstraints;
 
-  Token::Kind keyword = structOp.isUnion()  ? Token::kw___union
-                        : structOp.isEnum() ? Token::kw___enum
-                                            : Token::kw_struct;
+  // The signature is re-parsed from source, which may spell the enum and
+  // union keywords either way; the deprecation warning is the stmt parser's
+  // to emit.
+  Token::Kind keyword =
+      structOp.isUnion()
+          ? (p.getToken().is(Token::kw_union) ? Token::kw_union
+                                              : Token::kw___union)
+      : structOp.isEnum() ? (p.getToken().is(Token::kw_enum) ? Token::kw_enum
+                                                             : Token::kw___enum)
+                          : Token::kw_struct;
   if (p.parseToken(keyword, "internal error: checked by stmt parser") ||
       p.parseIdentifier("internal error: checked by stmt parser",
                         &identifierLoc) ||
@@ -4338,48 +4447,58 @@ LogicalResult StructASTDecl::resolveSignature(Lexer &lexer) {
   return success();
 }
 
-/// Look up a special method impl for the specified `type` when there is exactly
-/// one implementation (not overloaded).  This returns the method if successful,
-/// and returns null if there is none.
-static FnOp lookupSpecialInit(StructASTDecl &structDecl,
-                              SpecialFunctionKind specialKind) {
-  auto &shared = structDecl.getShared();
-  LookupResult inits =
-      shared.lookupAndResolveDecl("__init__", structDecl.getLoc(), structDecl,
-                                  /*searchParentScopes=*/false);
+FnOp TypeASTDecl::lookupLifecycleMember(SpecialFunctionKind kind) {
+  bool isDtor = kind == SpecialFunctionKind::kDeinit;
+  assert((isDtor || kind == SpecialFunctionKind::kCopyCtor ||
+          kind == SpecialFunctionKind::kMoveCtor) &&
+         "expected a lifecycle member kind");
 
-  for (ASTDecl *candidate : inits.getIfSuccess()) {
+  // Resolving a signature can change the lookup table.
+  auto candidates =
+      llvm::to_vector(lookupInCurrentScope(isDtor ? "__deinit__" : "__init__"));
+  auto &resolver = getShared().getDeclResolver();
+  for (ASTDecl *candidate : candidates) {
     auto *defDecl = dyn_cast<DefASTDecl>(candidate);
-    if (!defDecl || failed(shared.getDeclResolver().resolveSignature(
-                        *candidate, candidate->getLoc())))
+    // Resolving an unrelated overload here can trigger a false cycle if its
+    // signature depends on a member of the struct whose body is being resolved.
+    if (!defDecl || (!isDtor && !defDecl->mayBeSpecialInitializer()))
+      continue;
+    if (failed(resolver.resolveSignature(*defDecl, defDecl->getLoc())))
       continue;
     FnOp func = defDecl->getOp();
-
-    // Found it.
-    if (func.getSpecialFunctionKind() == specialKind)
+    if (func.getSpecialFunctionKind() == kind)
       return func;
   }
   return {};
 }
 
-/// Look at the initializers of the specified struct to see if there is already
-/// a fieldwise init.  If so, return it, otherwise return null.
-static FnOp findFieldwiseInit(StructASTDecl &structDecl) {
+/// Find a handwritten initializer that conflicts with `fieldwise`, the
+/// declaration added by `@fieldwise_init`. Return null if none matches, or
+/// failure if a candidate's signature cannot be resolved.
+static FnOp findFieldwiseInit(DefASTDecl &fieldwise, StructASTDecl &structDecl,
+                              ArrayRef<StructFieldASTDecl *> fields,
+                              size_t keywordOnlyStart) {
   auto &shared = structDecl.getShared();
-
-  LookupResult inits =
-      shared.lookupAndResolveDecl("__init__", structDecl.getLoc(), structDecl,
-                                  /*searchParentScopes=*/false);
-  if (inits.isErroneous())
+  // We use resolveTarget=false to avoid resolving the signature of the
+  // @fieldwise_init initializer, which is already being resolved.
+  LookupResult lookup = shared.lookupAndResolveDecl(
+      "__init__", fieldwise.getLoc(), structDecl, /*searchParentScopes=*/false,
+      /*resolveTarget=*/false);
+  if (lookup.isErroneous())
     return {};
 
-  StructDeclOp structOp = structDecl.getOp();
-  unsigned numFields = std::distance(structOp.getFieldDecls().begin(),
-                                     structOp.getFieldDecls().end());
-  for (ASTDecl *declaration : inits.getIfSuccess()) {
+  // Resolving a candidate can modify the scope's declaration table.
+  for (ASTDecl *declaration : lookup.getIfSuccess()) {
     auto *defDecl = dyn_cast<DefASTDecl>(declaration);
-    if (!defDecl)
+    if (!defDecl || defDecl == &fieldwise)
       continue;
+    FnOp op = defDecl->getOp();
+    // Inherited defaults are fallback implementations, not explicit inits.
+    if (op.isDefaultedTraitFn() || op.getInheritedFrom())
+      continue;
+    if (failed(shared.getDeclResolver().resolveSignature(*defDecl,
+                                                         fieldwise.getLoc())))
+      return {};
     auto func = defDecl->getOp();
     auto signature = func.getFuncTypeGenerator();
     ArrayRef<Type> inputTypes = signature.getArguments();
@@ -4389,29 +4508,28 @@ static FnOp findFieldwiseInit(StructASTDecl &structDecl) {
       inputTypes = inputTypes.drop_back();
       convs = convs.drop_back();
     }
-    // TODO: Handle default arguments.
-    if (inputTypes.size() != numFields)
+    if (inputTypes.size() != fields.size())
       continue;
     // Skip any kind of var-args.
     if (signature.getBody().getArgListAttrs().hasAnyVarArg())
       continue;
 
+    // Compare the arguments in field order. Keyword-only arguments must
+    // also match by name. Unwrap references used to pass borrowed or owned
+    // arguments before comparing canonical value types.
     bool isMatch = true;
-    for (auto [type, conv, field] :
-         llvm::zip(inputTypes, convs, structOp.getFieldDecls())) {
-      // Strip the pointer type if present.
-      ASTType argType = type;
-      // Fieldwise initializers must have read/owned conventions. ref etc
-      // are lit.ref's mechanically but these are invisible the to the caller.
-      if (hasImplicitOrigin(conv)) {
-        if (conv != ArgConvention::ImmMem && conv != ArgConvention::OwnedMem &&
-            conv != ArgConvention::DeinitMem) {
-          isMatch = false;
-          break;
-        }
-        argType = ASTType(argType).getReferenceElementType();
+    for (auto [idx, type, conv, fieldDecl] :
+         llvm::enumerate(inputTypes, convs, fields)) {
+      StructFieldOp field = fieldDecl->getOp();
+      bool isKeywordOnly = signature.getArgListAttrs().getPassingKind(idx) ==
+                           PassingKind::KwOnly;
+      if (isKeywordOnly != (idx >= keywordOnlyStart) ||
+          (isKeywordOnly && signature.getArgName(idx) != field.getNameAttr()) ||
+          conv == ArgConvention::Mut) {
+        isMatch = false;
+        break;
       }
-
+      ASTType argType = RefType::stripRefConvention(type, conv);
       if (!argType.isEqualCanon(field.getType())) {
         isMatch = false;
         break;
@@ -4423,45 +4541,66 @@ static FnOp findFieldwiseInit(StructASTDecl &structDecl) {
   return {};
 }
 
-/// Process the @fieldwise_init body decorator on structs. 'isRequired'
-/// indicates whether it is an error to already have a fieldwise init.
-void StructDecorators::processFieldwiseInitDecorator(SMLoc decoratorLoc,
-                                                     bool isImplicit) {
-  // An enum's or union's only field is its hidden storage.
-  if (structOp.isEnumOrUnion()) {
-    emitError(decoratorLoc,
-              structOp.isUnion()
-                  ? "'@fieldwise_init' cannot be applied to a union"
-                  : "'@fieldwise_init' cannot be applied to an enum");
-    return;
+/// Finalize the signature of the initializer declared by `@fieldwise_init`.
+/// Determine the keyword-only boundary and check implicit conversion
+/// constraints and handwritten conflicts before evaluating defaults and
+/// publishing the signature. Body resolution emits the field stores later.
+static LogicalResult resolveFieldwiseInitSignature(DefASTDecl &decl) {
+  auto &structDecl = cast<StructASTDecl>(*decl.getParentDecl());
+  auto &shared = decl.getShared();
+  SMLoc decoratorLoc = decl.getLoc();
+  auto fields = structDecl.getFieldDecls();
+  // Positional defaults are valid only at the end of the positional list.
+  // If a required field follows a default, put the entire suffix starting
+  // at the first default after `*` so the arguments stay in field order.
+  size_t firstDefault = fields.size();
+  size_t keywordOnlyStart = fields.size();
+  for (auto [idx, fieldDecl] : llvm::enumerate(fields)) {
+    if (fieldDecl->isErroneous())
+      return failure();
+    if (fieldDecl->hasDefaultValue())
+      firstDefault = std::min(firstDefault, idx);
+    else
+      keywordOnlyStart = firstDefault;
+  }
+
+  if (decl.getOp().isImplicitConversion()) {
+    if (fields.size() != 1) {
+      return shared.emitError(
+          decoratorLoc,
+          "@fieldwise_init(\"implicit\") is only valid on structs "
+          "with a single field");
+    }
   }
 
   // Don't add one if we already have one.
-  if (FnOp init = findFieldwiseInit(structDecl)) {
-    auto diag = emitError(decoratorLoc, "'")
-                << structOp.getSymName()
+  if (FnOp init =
+          findFieldwiseInit(decl, structDecl, fields, keywordOnlyStart)) {
+    auto diag = shared.emitError(decoratorLoc, "'")
+                << structDecl.getOp().getSymName()
                 << "' has an explicitly declared fieldwise initializer";
-    diag.attachNote(init.getLoc()) << "initializer declared here";
-    return;
+    diag.attachNote(init->getLoc()) << "initializer declared here";
+    return failure();
   }
 
-  // Generate the fieldwise init.
-  StructEmitter structEmitter(structDecl);
-  auto fn = structEmitter.synthesizeFieldwiseInit();
-  if (!fn)
-    return;
+  return StructEmitter(structDecl)
+      .synthesizeFieldwiseInitSignature(decl, fields, keywordOnlyStart);
+}
 
-  // If "implicit", check for validity and set the bit.
-  if (isImplicit) {
-    auto fieldsRange = structOp.getFieldDecls();
-    if (std::distance(fieldsRange.begin(), fieldsRange.end()) != 1) {
-      emitError(decoratorLoc,
-                "@fieldwise_init(\"implicit\") is only valid on structs "
-                "with a single field");
-      return;
-    }
-    fn.setImplicitConversion(ImplicitConversionKind::Implicit);
+void StructDecorators::processFieldwiseInitDecorator(SMLoc loc,
+                                                     bool isImplicit) {
+  if (hasFieldwiseInit) {
+    emitError(loc, "duplicate '@fieldwise_init' decorator");
+    return;
   }
+  hasFieldwiseInit = true;
+  if (structOp.isEnumOrUnion()) {
+    emitError(loc, structOp.isUnion()
+                       ? "'@fieldwise_init' cannot be applied to a union"
+                       : "'@fieldwise_init' cannot be applied to an enum");
+    return;
+  }
+  StructEmitter(structDecl).declareFieldwiseInitializer(loc, isImplicit);
 }
 
 void StructDecorators::processTransparentWrapperDecorator(SMLoc decoratorLoc) {
@@ -4491,7 +4630,7 @@ LogicalResult StructDecorators::processBodyDecorator(ExprNode *decorator) {
   if (auto declRef = dyn_cast<DeclRefNode>(decorator)) {
     if (declRef->spelling == "fieldwise_init") {
       processFieldwiseInitDecorator(decorator->getRangeStart(),
-                                    /*implicit*/ false);
+                                    /*isImplicit=*/false);
       return success();
     }
     if (declRef->spelling == "explicit_destroy") {
@@ -4523,7 +4662,7 @@ LogicalResult StructDecorators::processBodyDecorator(ExprNode *decorator) {
           emitError(decorator->getRangeStart(),
                     "@fieldwise_init only allows an \"implicit\" argument");
         processFieldwiseInitDecorator(decorator->getRangeStart(),
-                                      /*implicit*/ true);
+                                      /*isImplicit=*/true);
         return success();
       }
     }
@@ -4531,12 +4670,10 @@ LogicalResult StructDecorators::processBodyDecorator(ExprNode *decorator) {
   return failure();
 }
 
-/// Process the RegisterPassable decorator on structs.  This finalizes
-/// semantic checks.
+/// Check the field requirements of a register-passable struct.
 static void
-processRegisterPassableDecorator(StructASTDecl &structDecl,
-                                 ArrayRef<StructFieldASTDecl *> structFields,
-                                 TypeConvention structPassability) {
+checkRegisterPassableFields(StructASTDecl &structDecl,
+                            ArrayRef<StructFieldASTDecl *> structFields) {
   StructDeclOp structOp = structDecl.getOp();
   SharedState &shared = structDecl.getShared();
   // A union has one field, its `__UnionStorage`. That struct conforms to
@@ -4545,10 +4682,9 @@ processRegisterPassableDecorator(StructASTDecl &structDecl,
   // So for a TrivialRegisterPassable union, the check below asks only that the
   // field is RegisterPassable. `EnumCaseASTDecl::resolveSignature` checks each
   // payload type against TrivialRegisterPassable instead.
-  if (structOp.isUnion() &&
-      structPassability == TypeConvention::RegisterPassableTrivial)
-    structPassability = TypeConvention::RegisterPassable;
-  bool isTrivial = structPassability == TypeConvention::RegisterPassableTrivial;
+  bool requiresTrivial =
+      !structOp.isUnion() &&
+      structOp.getConformanceCondition("TrivialRegisterPassable");
   for (StructFieldASTDecl *fieldDecl : structFields) {
     StructFieldOp fieldOp = fieldDecl->getOp();
     ASTType fieldType = fieldOp.getType();
@@ -4559,20 +4695,22 @@ processRegisterPassableDecorator(StructASTDecl &structDecl,
     // register-only types to support things like this correctly:
     //  struct P[T: mlirtype]:
     //    var storage : T
+    SMLoc loc = fieldDecl->getLoc();
+    bool conforms = fieldType.isRegisterPassable(loc, shared);
 
-    // If the field is at least as register-passable as the container then
-    // we're happy.
-    if (fieldType.getRegisterPassability(fieldDecl->getLoc(), shared) <
-        structPassability) {
-      StringRef trivialPrefix;
-      if (isTrivial) {
-        trivialPrefix = "Trivial";
-      }
+    // If we are checking for TrivialRegisterPassable, make sure all the fields
+    // conform or are raw MLIR types.
+    if (requiresTrivial && fieldType.getDecl(shared))
+      conforms &= fieldType.provenConformsToBuiltinTrait(
+          "TrivialRegisterPassable", loc, shared,
+          structDecl.getScopeAssumptions());
+    if (!conforms) {
+      StringRef requiredTrait =
+          requiresTrivial ? "TrivialRegisterPassable" : "RegisterPassable";
 
       auto diag = shared.emitError(structOp.getLoc())
-                  << "all members of '" << trivialPrefix
-                  << "RegisterPassable' struct must themselves be '"
-                  << trivialPrefix << "RegisterPassable'";
+                  << "all members of '" << requiredTrait
+                  << "' struct must themselves be '" << requiredTrait << "'";
       diag.attachNote(fieldDecl->getLoc())
           << fieldOp.getNameAttr() << " declared with type " << fieldType;
 
@@ -4615,14 +4753,15 @@ static SmallVector<StringRef, 4>
 getTraitsRequiredOfUnionPayloads(StructASTDecl &unionDecl) {
   SmallVector<StringRef, 4> traits;
   StructDeclOp unionOp = unionDecl.getOp();
-  if (!unionOp.isUnion() || unionOp.isRegisterPassableTrivial())
+  if (!unionOp.isUnion() ||
+      unionOp.getConformanceCondition("TrivialRegisterPassable"))
     return traits;
   SharedState &shared = unionDecl.getShared();
   if (!shared.typeHasMember(unionDecl, "__deinit__", unionDecl.getLoc()))
     traits.push_back("Deinitable");
-  if (!lookupSpecialInit(unionDecl, SpecialFunctionKind::kMoveCtor))
+  if (!unionDecl.lookupLifecycleMember(SpecialFunctionKind::kMoveCtor))
     traits.push_back("Movable");
-  if (!lookupSpecialInit(unionDecl, SpecialFunctionKind::kCopyCtor))
+  if (!unionDecl.lookupLifecycleMember(SpecialFunctionKind::kCopyCtor))
     traits.append({"Copyable", "ImplicitlyCopyable"});
   return traits;
 }
@@ -4774,12 +4913,18 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
   // If the struct conforms to well-known traits but doesn't have explicit
   // implementations of the corresponding methods, add signatures for them.
   // These can all be synthesized without resolving the members.
+  SmallVector<FnOp, 3> synthesizedSpecialFns;
+  if (synthesizedDtorDecl)
+    synthesizedSpecialFns.push_back(synthesizedDtorDecl->getOp());
+
   if (std::optional<ConstraintAttr> movableConstraint =
           getOp().getConformanceCondition("Movable")) {
-    FnOp moveFn = lookupSpecialInit(*this, SpecialFunctionKind::kMoveCtor);
-    if (!moveFn)
+    FnOp moveFn = lookupLifecycleMember(SpecialFunctionKind::kMoveCtor);
+    if (!moveFn) {
       moveFn = StructEmitter(*this).synthesizeEmptyMoveOrCopyInit(
           /*isMove=*/true, *movableConstraint);
+      synthesizedSpecialFns.push_back(moveFn);
+    }
     if (moveFn) {
       synthesizeTrivialFlagIfNeeded(SpecialFunctionKind::kMoveCtor);
       structOp.setMoveInitAttr(
@@ -4788,10 +4933,12 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
   }
   if (std::optional<ConstraintAttr> copyableConstraint =
           getOp().getConformanceCondition("Copyable")) {
-    FnOp copyFn = lookupSpecialInit(*this, SpecialFunctionKind::kCopyCtor);
-    if (!copyFn)
+    FnOp copyFn = lookupLifecycleMember(SpecialFunctionKind::kCopyCtor);
+    if (!copyFn) {
       copyFn = StructEmitter(*this).synthesizeEmptyMoveOrCopyInit(
           /*isMove=*/false, *copyableConstraint);
+      synthesizedSpecialFns.push_back(copyFn);
+    }
     if (copyFn) {
       synthesizeTrivialFlagIfNeeded(SpecialFunctionKind::kCopyCtor);
       structOp.setCopyInitAttr(
@@ -4819,8 +4966,7 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
   // checking other decorators.  This ensures that we reject invalid
   // RegisterPassable types before processing them.
   if (structOp.isRegisterPassable())
-    processRegisterPassableDecorator(*this, structFields,
-                                     structOp.getConvention());
+    checkRegisterPassableFields(*this, structFields);
 
   // With a bad member, body resolution ends here: for a struct with body
   // decorators, which assume a valid body; for an enum or union, whose
@@ -4832,22 +4978,10 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
     return failure();
   }
 
-  // If there are any body decorators, resolve them now.
-  StructDecorators structDecorators(*this);
-  Decorators(*this).applyBodyDecorators([&](ExprNode *decorator) {
-    return structDecorators.processBodyDecorator(decorator);
-  });
-
   if (isErroneous())
     return success();
 
-  // An enum stores only its discriminant, so lowering replaces the enum with
-  // the discriminant. The conditions are those of `@__transparent_wrapper`.
-  if (structOp.isEnum() && structOp.isRegisterPassable() &&
-      !structOp.getMinAlignmentAttr())
-    structOp.setTransparentWrapper(true);
-
-  // Finally, emit empty conformance tables.
+  // Emit empty conformance tables.
   ImplicitLocOpBuilder b = ImplicitLocOpBuilder::atBlockEnd(
       structOp.getLoc(), &structOp.getFields().front());
   TraitType canonicalTrait = structOp.getCanonicalTrait();
@@ -4952,24 +5086,16 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
         }
       }
 
-      // Create a decl corresponding to the trait method we're inheriting.
+      // Register the inherited default in the struct's scope now, but let
+      // its AST declaration share the operation owned by the trait. A
+      // function stub with an `inheritedFrom` reference would need the trait
+      // method's mangled symbol, which is not available until its signature
+      // is resolved. Forcing that here can introduce a resolution cycle.
       //
-      // NOTE: this decl points to the lit.fn op in the actual trait so we now
-      // have two decls pointing to the same lit.fn op.
-      //
-      // Ideally we'd create a stub lit.fn op in the struct with it's
-      // inheritedFrom attribute pointing to the symbol ref attr of the trait
-      // method, but since symbols are only created at signature resolution
-      // time for lit.fn ops that's not an option (and attempting to signature
-      // resolve trait methods at this point tends to cause cycles so is not
-      // an option).
-      //
-      // Stashing the trait's lit.fn op here gives us an easy way to refer
-      // back to it, signature resolving this struct's decl will actually
-      // create the lit.fn op in the struct.decl op's body.
-      auto &decl = shared.getDeclResolver().addDecl(
-          newOp, childDecl->getLoc(), childName, this, LexerCursor(),
-          LexerCursor(), -1);
+      // When the struct member's signature is needed, resolve the conformance
+      // and its witness to create the struct's own operation.
+      auto &decl = resolver.addDecl(newOp, childDecl->getLoc(), childName, this,
+                                    LexerCursor(), LexerCursor(), -1);
       decl.resolvedness = DeclResolvedness::unparsed;
       return success();
     };
@@ -4989,6 +5115,44 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
       }
     }
   }
+
+  // We inject synthesized copy/move ctors and destructor before resolving the
+  // fields within the struct (because doing so can refer back to them).
+  // However, we can't know the accesses() effects of those methods until after
+  // we know the types of the fields.  In particular, if all the fields have no
+  // nested origin access, then we can infer that for the synthesized member as
+  // well.  This is similar to the "is trivial" bits but more limited, and part
+  // of the function signature, not a lazily resolved property of an alias.
+  //
+  // At this point we know the types of the fields, so we can refine the
+  // signatures using the access contracts of the fields' lifecycle methods.
+  if (!hasBadMember) {
+    StructEmitter emitter(*this);
+    for (FnOp fn : synthesizedSpecialFns)
+      if (fn)
+        emitter.refineSynthesizedLifecycleAccess(
+            *resolver.getDeclForFuncSymbol(getFullyResolvedSymbolRef(fn)));
+  }
+
+  // Decorator expressions can look up the fieldwise initializer, whose typed
+  // defaults may need Self's conformances.
+  StructDecorators structDecorators(*this);
+  Decorators(*this).applyBodyDecorators([&](ExprNode *decorator) {
+    return structDecorators.processBodyDecorator(decorator);
+  });
+
+  if (isErroneous())
+    return success();
+
+  // An enum stores only its discriminant, and an enum or union without cases
+  // stores only an empty untagged union, so lowering replaces it with that
+  // storage. The conditions are those of `@__transparent_wrapper`.
+  bool storesOnlyItsStorage =
+      structOp.isEnum() ||
+      (structOp.isUnion() && structOp.getFields().getOps<EnumCaseOp>().empty());
+  if (storesOnlyItsStorage && structOp.isRegisterPassable() &&
+      !structOp.getMinAlignmentAttr())
+    structOp.setTransparentWrapper(true);
 
   // Check the fields and payloads after the conformance tables exist: a field
   // or payload type can contain this struct, as `List[Self]` does, or another
@@ -5017,9 +5181,33 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
 // StructFieldDecl implementation
 //===----------------------------------------------------------------------===//
 
-/// struct_field_decl_stmt ::= "var" identifier ":" expression
-/// TODO: Support default values?
-///
+/// Parse a field default after `=`. Without a declared type, convert the value
+/// to the same materialization target used for an inferred local variable.
+static PValue parseFieldDefault(ParserBase &p, StructFieldASTDecl &field,
+                                ASTType type = {}) {
+  ExprNode *expr = nullptr;
+  if (p.parseVarInitExpression(expr, field.getIndentation()))
+    return {};
+
+  IREmitter emitter(field.getStructDecl(), EC_FieldInitValue);
+  PValue init = emitter.emitExprPValue(expr, EC_FieldInitValue, type);
+  if (!init)
+    return {};
+  // If there was no specified type, the type will be the materializable target
+  // of the initializer.
+  if (!type)
+    if (ASTType target =
+            init.getType().getNonmaterializableTarget(emitter.shared))
+      init = emitter.emitPValue({init, expr}, EC_FieldInitValue, target);
+  // Reject the type if it is not materializable (eg because it returns to a
+  // comptime only origin).
+  if (!init ||
+      failed(emitter.checkMaterializableValue({init, expr}, EC_FieldInitValue)))
+    return {};
+  return init;
+}
+
+/// A stored field requires a type, a default, or both.
 LogicalResult StructFieldASTDecl::resolveSignature(Lexer &lexer) {
   StructFieldOp fieldOp = getOp();
   ParserBase p(shared, lexer);
@@ -5027,14 +5215,33 @@ LogicalResult StructFieldASTDecl::resolveSignature(Lexer &lexer) {
 
   ASTType type;
   SMLoc identifierLoc;
-  // Parse the type if present.
   p.consumeToken(); // let or var.
   if (p.parseIdentifier("internal error: checked by stmt parser",
-                        &identifierLoc) ||
-      p.parseToken(Token::colon, "struct field declaration must have a type") ||
-      parseType(p, type, getStructDecl(), getIndentation(),
-                TypeStrictness::kConcrete))
+                        &identifierLoc))
     return failure();
+
+  TypedAttr initValue;
+  if (p.consumeIf(Token::colon)) {
+    if (parseType(p, type, getStructDecl(), getIndentation(),
+                  TypeStrictness::kConcrete))
+      return failure();
+    hasDefault = p.getToken().is(Token::equal);
+  } else if (p.consumeIf(Token::equal)) {
+    // Signature resolving a field that has a default value but not explicitly
+    // written type requires us to type check the default value to get its type.
+    hasDefault = true;
+    // The inferred type is needed before checking the struct's layout and
+    // synthesizing members, so resolve this default as part of the signature.
+    PValue init = parseFieldDefault(p, *this);
+    if (!init)
+      return failure();
+    type = init.getType();
+    initValue = init.get();
+  } else {
+    p.emitError(identifierLoc,
+                "struct field declaration must have a type or an initializer");
+    return failure();
+  }
 
   if (sugarIsa<TraitType>(type)) {
     shared.emitError(getLoc())
@@ -5045,6 +5252,8 @@ LogicalResult StructFieldASTDecl::resolveSignature(Lexer &lexer) {
   }
 
   fieldOp.setType(type);
+  if (initValue)
+    fieldOp.setInitValueAttr(initValue);
 
   // Process field decorators syntactically to avoid recursive scope lookups
   // that can arise when using the IR emitter from within a struct's scope.
@@ -5084,8 +5293,22 @@ LogicalResult StructFieldASTDecl::resolveSignature(Lexer &lexer) {
   return success();
 }
 
-LogicalResult StructFieldASTDecl::resolveBody(Lexer &) {
+LogicalResult StructFieldASTDecl::resolveBody(Lexer &lexer) {
   StructFieldOp op = getOp();
+
+  // If the field has a default value and a type, the type will have been parsed
+  // during signature resolution, but the default value is not.
+  if (hasDefault && !op.getInitValueAttr()) {
+    ParserBase p(shared, lexer);
+    p.consumeToken(Token::equal);
+    PValue init = parseFieldDefault(p, *this, op.getType());
+    if (!init) {
+      setErroneous();
+      return failure();
+    }
+    op.setInitValueAttr(init.get());
+  }
+
   // Perform additional semantic analysis of the fields. Erasing an AnyOrigin is
   // not allowed because Mojo won't know that the enclosing struct contains it,
   // and therefore won't do lifetime extension.
@@ -5103,8 +5326,9 @@ LogicalResult StructFieldASTDecl::resolveBody(Lexer &) {
                 << op.getNameAttr().getValue() << " has type " << fieldType;
     diag.attachNote(*this)
         << "consider parameterizing enclosing struct with an Origin";
-    diag.attachNote(op.getLoc()) << "alternatively, use UntrackedOrigin if "
-                                    "lifetime is managed explicitly";
+    diag.attachNote(op.getLoc())
+        << "alternatively, use UnsafeUntrackedOrigin if "
+           "lifetime is managed explicitly";
     return failure();
   }
   return success();
@@ -5152,7 +5376,7 @@ LogicalResult EnumCaseASTDecl::resolveSignature(Lexer &lexer) {
     p.emitError(p.getToken().getLoc())
         << "enum case '" << caseOp.getName()
         << "' must not have a payload; declare '"
-        << enumOp.getDeclName().getValue() << "' with '__union'";
+        << enumOp.getDeclName().getValue() << "' with 'union'";
     return removeCase();
   }
   // A union case is a constructor, so it is declared with the parentheses of
@@ -5239,7 +5463,9 @@ LogicalResult EnumCaseASTDecl::resolveSignature(Lexer &lexer) {
   // type must be TrivialRegisterPassable. A non-trivial union's payload types
   // are checked against its lifecycle traits by
   // `checkUnionPayloadConformances`, once the union's conformance tables exist.
-  bool isTrivial = enumDecl.getOp().isRegisterPassableTrivial();
+  bool isTrivial = enumDecl.getOp()
+                       .getConformanceCondition("TrivialRegisterPassable")
+                       .has_value();
 
   // A RegisterPassable union is passed in registers, payload included, so each
   // payload type must be RegisterPassable too.
@@ -5579,23 +5805,27 @@ LogicalResult TraitASTDecl::resolveBody(Lexer &lexer) {
       DeclResolvedness::signature, getLoc());
 }
 
-/// Handles signature resolving a defaulted trait method inherited by a
-/// conforming struct. The passed in ASTDecl is a child of that struct, while
-/// the function op it contains belongs to the trait supplying the default.
 LogicalResult DefASTDecl::resolveSyntheticSignature() {
+  FnOp fn = getOp();
+  // Handle synthesized @fieldwise_init initializer.
+  if (fn.isSynthetic() &&
+      fn.getSpecialFunctionKind() == SpecialFunctionKind::kInit)
+    return resolveFieldwiseInitSignature(*this);
+
+  // The AST declaration belongs to the struct, but the operation still belongs
+  // to the trait that supplies the default implementation.
   auto &resolver = shared.getDeclResolver();
-  FnOp inheritedFnOp = getOp();
-  assert(isa<TraitDeclOp>(inheritedFnOp->getParentOp()) &&
+  assert(isa<TraitDeclOp>(fn->getParentOp()) &&
          "Expected synthetic function decl's parent to be a trait");
 
   auto &structDecl = cast<StructASTDecl>(*getParentDecl());
-  assert(inheritedFnOp.isDefaultedTraitFn() &&
+  assert(fn.isDefaultedTraitFn() &&
          "Expected trait -> struct default method inheritance");
 
   createIRSignatureDecls(resolver);
 
   // TODO(MOCO-4712): this can be further simplified too.
-  return resolveDefaultedOpFromTrait(resolver, inheritedFnOp, structDecl);
+  return resolveDefaultedOpFromTrait(resolver, fn, structDecl);
 }
 
 /// Handles signature resolving an alias declaration inherited by a conforming

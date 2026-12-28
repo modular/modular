@@ -19,13 +19,16 @@ from layout import (
     row_major,
 )
 from layout.layout import Layout
+from layout.tensor_engine import DevicePointerEngine
 from layout.tile_tensor import NullableTileTensor
+from std.sys import size_of
 from std.testing import (
     TestSuite,
     assert_equal,
     assert_false,
     assert_true,
 )
+from std.utils._nicheable import UnsafeNicheable
 
 
 def main() raises:
@@ -133,3 +136,47 @@ def test_layout_field_accessible() raises:
     assert_equal(nullable.layout.shape[1]().value(), 3)
     assert_equal(nullable.layout.stride[0]().value(), 3)
     assert_equal(nullable.layout.stride[1]().value(), 1)
+
+
+def test_optional_tile_tensor_uses_pointer_niche() raises:
+    """A `DefaultEngine` tensor stores `None` in its pointer's null niche."""
+    comptime T = TileTensor[
+        DType.float32, type_of(row_major[2, 3]()), MutUnsafeUntrackedOrigin
+    ]
+    assert_true(conforms_to(T, UnsafeNicheable))
+    assert_equal(size_of[Optional[T]](), size_of[T]())
+
+
+def test_optional_tile_tensor_round_trip() raises:
+    """An `Optional` tensor reads through to the same memory as the tensor."""
+    var data = Array[Int32, 6](fill_with=lambda i: Int32(i))
+    var some = Optional(TileTensor(data, row_major[2, 3]()))
+    var none: Optional[type_of(TileTensor(data, row_major[2, 3]()))] = None
+    assert_false(Bool(none))
+    guard case .some(tile) = some else:
+        raise Error("expected a tensor")
+    assert_equal(tile[Idx[1], Idx[2]], 5)
+
+
+def test_device_pointer_engine_is_not_nicheable() raises:
+    """An engine whose storage handle has no niche leaves the tensor without
+    one."""
+    comptime T = TileTensor[
+        DType.float32,
+        type_of(row_major[2, 3]()),
+        MutUnsafeUntrackedOrigin,
+        Engine=DevicePointerEngine[],
+    ]
+    assert_false(conforms_to(T, UnsafeNicheable))
+
+
+def test_optional_tile_tensor_with_null_storage_is_none() raises:
+    """A tensor whose storage pointer is null reads back as `None` from an
+    `Optional`, since the null address is the `None` niche."""
+    comptime P = MutPointer[Int32, MutUnsafeUntrackedOrigin]
+    # `Pointer` refuses address 0 on the host, so take the null bits from an
+    # empty `Optional[Pointer]`, as an empty device buffer would hand them out.
+    var empty: Optional[P] = None
+    var null = Pointer(to=empty).unsafe_bitcast[P]()[]
+    var tile = TileTensor(null, row_major[2, 3]())
+    assert_false(Bool(Optional(tile)))

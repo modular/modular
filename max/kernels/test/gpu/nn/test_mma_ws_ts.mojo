@@ -261,31 +261,31 @@ def dense_mma_ws_ts_kernel[
 
     # ---- Initialize barriers ----
     if elect_one_thread:
-        q_mbar[0].init()
-        k_mbar[0].init()
-        mma_mbar[0].init()
+        q_mbar[].init()
+        k_mbar[].init()
+        mma_mbar[].init()
 
     # ---- Allocate TMEM (for Q only) ----
     if wid == 0:
         tcgen05_alloc[1](ptr_tmem_addr, MAX_TMEM_COLS)
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     # ---- TMA loads: Q and K global -> SMEM (k-major, swizzle128) ----
     if elect_one_thread:
         # Q TMA load
-        q_mbar[0].expect_bytes(Int32(Q_TMA_EXPECTED_BYTES))
-        q_tma_op.async_copy(q_smem_tile, q_mbar[0], (0, 0))
+        q_mbar[].expect_bytes(Int32(Q_TMA_EXPECTED_BYTES))
+        q_tma_op.async_copy(q_smem_tile, q_mbar[], (0, 0))
 
         # K TMA load
-        k_mbar[0].expect_bytes(Int32(K_TMA_EXPECTED_BYTES))
-        k_tma_op.async_copy(k_smem_tile, k_mbar[0], (0, 0))
+        k_mbar[].expect_bytes(Int32(K_TMA_EXPECTED_BYTES))
+        k_tma_op.async_copy(k_smem_tile, k_mbar[], (0, 0))
 
     barrier()
 
     # Wait for Q TMA to complete before TMEM copy.
-    q_mbar[0].wait()
+    q_mbar[].wait()
 
     # ---- tcgen05_cp: Q swizzled SMEM -> TMEM (16 strips) ----
     # Each strip copies 256 bits (16 BF16 = 8 uint32) per datapath.
@@ -321,7 +321,7 @@ def dense_mma_ws_ts_kernel[
     # ---- Wait for K TMA before MMA can read B from SMEM ----
     # We wait for the K barrier here (after Q TMEM work is done) so
     # the two TMA loads can overlap with the Q TMEM pipeline.
-    k_mbar[0].wait()
+    k_mbar[].wait()
     barrier()
 
     # ====================================================================
@@ -385,7 +385,7 @@ def dense_mma_ws_ts_kernel[
         mma_arrive(mma_mbar)
 
     # All threads wait for MMA to finish.
-    mma_mbar[0].wait(0)
+    mma_mbar[].wait(0)
 
     # Fence to ensure TMEM accumulator writes are visible.
     tcgen05_fence_after()
@@ -528,21 +528,21 @@ def sparse_mma_ws_ts_kernel[
 
     # ---- Initialize barriers ----
     if elect_one_thread:
-        q_mbar[0].init()
-        k_mbar[0].init()
-        mma_mbar[0].init()
+        q_mbar[].init()
+        k_mbar[].init()
+        mma_mbar[].init()
 
     # ---- Allocate TMEM ----
     if wid == 0:
         tcgen05_alloc[1](ptr_tmem_addr, max_tmem_cols)
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     # ---- Q TMA bulk load ----
     if elect_one_thread:
-        q_mbar[0].expect_bytes(Int32(q_smem_bytes))
-        q_tma_op.async_copy(q_smem_tile, q_mbar[0], (0, 0))
+        q_mbar[].expect_bytes(Int32(q_smem_bytes))
+        q_tma_op.async_copy(q_smem_tile, q_mbar[], (0, 0))
 
         # Prefetch K gather4 descriptor into constant cache.
         prefetch_tma_descriptor(
@@ -552,7 +552,7 @@ def sparse_mma_ws_ts_kernel[
     barrier()
 
     # Wait for Q TMA to complete before TMEM copy.
-    q_mbar[0].wait()
+    q_mbar[].wait()
 
     # ---- tcgen05_cp: Q swizzled SMEM -> TMEM ----
     var base_desc = MMASmemDescriptor.create[
@@ -583,7 +583,7 @@ def sparse_mma_ws_ts_kernel[
     comptime total_expected_bytes = total_calls * bytes_per_call
 
     if elect_one_thread:
-        k_mbar[0].expect_bytes(Int32(total_expected_bytes))
+        k_mbar[].expect_bytes(Int32(total_expected_bytes))
 
         comptime for cg in range(num_col_groups):
             var cg_elem_off = cg * rows * box_width
@@ -599,16 +599,16 @@ def sparse_mma_ws_ts_kernel[
 
                 k_gather4_tma.async_copy_gather4(
                     smem_dst_tile,
-                    k_mbar[0],
+                    k_mbar[],
                     col_idx=Int32(cg * box_width),
-                    row0=d_indices[idx_base + 0],
-                    row1=d_indices[idx_base + 1],
-                    row2=d_indices[idx_base + 2],
-                    row3=d_indices[idx_base + 3],
+                    row0=d_indices.unsafe_offset(idx_base + 0)[],
+                    row1=d_indices.unsafe_offset(idx_base + 1)[],
+                    row2=d_indices.unsafe_offset(idx_base + 2)[],
+                    row3=d_indices.unsafe_offset(idx_base + 3)[],
                 )
 
     barrier()
-    k_mbar[0].wait()
+    k_mbar[].wait()
     barrier()
 
     # ====================================================================
@@ -650,7 +650,7 @@ def sparse_mma_ws_ts_kernel[
     if elect_one_thread:
         mma_arrive(mma_mbar)
 
-    mma_mbar[0].wait(0)
+    mma_mbar[].wait(0)
     tcgen05_fence_after()
 
     # ---- Read C accumulator from TMEM ----

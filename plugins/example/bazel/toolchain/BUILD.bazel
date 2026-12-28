@@ -1,0 +1,75 @@
+load("@rules_mojo//mojo:toolchain.bzl", "mojo_copts_toolchain")
+load("//bazel:api.bzl", "mojo_toolchain")
+
+package(default_visibility = ["//visibility:public"])
+
+mojo_toolchain(
+    name = "example_toolchain_impl",
+    compiler_plugin = "//plugins/example/Mojo:mojo-compiler-plugin",
+    # The `name@` prefix of MODULAR_DRIVER_PLUGINS. The HAL DeviceContext
+    # matches it against the requested API, so it must equal `GPUInfo.api`.
+    driver_plugins = {
+        "//plugins/example/Target:TemplateDriverPlugin": "template",
+        "//Target:CPUPlugin.so": "CPU",
+    },
+    lld = "@llvm-project//lld",
+    mojo = "//Mojo/tools/mojo",
+)
+
+# Platform-gated: resolves only when the target platform carries the plugin's
+# device constraint, so toolchain resolution falls through to the monorepo's
+# default `//bazel/internal:mojo_toolchain` for every other build. No OS or CPU
+# constraint: the compiler and driver plugins are plain C++ and build wherever
+# the toolchain does. `oss/modular/bazel/common.MODULE.bazel` registers this
+# ahead of the defaults, and registration order, not constraint count, is what
+# breaks the tie.
+toolchain(
+    name = "example_toolchain",
+    target_compatible_with = ["//plugins/example:template_accelerator"],
+    toolchain = ":example_toolchain_impl",
+    toolchain_type = "@rules_mojo//:toolchain_type",
+)
+
+# Names the accelerator at compile time, because the driver plugin cannot.
+#
+# `mojo_toolchain` above delivers the driver plugin through `runtime_env`, not
+# `build_env`, so a `MojoCompile` action never sees `MODULAR_DRIVER_PLUGINS`
+# and cannot auto-detect an architecture from it. Any plugin whose driver
+# cannot be reached at compile time names its accelerator here.
+#
+# The failure mode without this is silence, not an error: `comptime if not
+# has_accelerator()` elaborates only the taken branch, so a build succeeds and
+# the program reports no accelerator.
+#
+# An explicit value also makes the result deterministic. Auto-detection tries
+# CUDA, then HIP, then Metal before consulting plugins, so on a machine with a
+# real GPU the auto-detected architecture would be that GPU's, not this
+# plugin's.
+#
+# Naming it here is necessary but NOT sufficient to make the behaviour
+# identical on every machine, and the gap is worth understanding before you
+# copy this. `@mojo_host_platform` probes the machine and stamps `has_gpu`
+# plus vendor and die constraints onto the *target platform*;
+# `@mojo_gpu_toolchains` gates on exactly those, so a detected GPU resolves a
+# gpu_toolchain and `mojo_toolchain` appends *its* `--target-accelerator` in
+# addition to the one below. Two of them is a hard error:
+# `too many specified target accelerators, expected exactly one`. That is why
+# the plugin's platform parents the unprobed host; see
+# `//plugins/example:template-platform`.
+#
+# `precompile_copts` stays empty deliberately. Putting the accelerator there
+# would make the `std`/`max` precompile steps elaborate
+# `DeviceContext.default_device_info`, which is meant to resolve at final
+# compile time against whatever target the consuming binary asked for.
+mojo_copts_toolchain(
+    name = "example_copts_toolchain_impl",
+    copts = ["--target-accelerator=template:templateisa"],
+    precompile_copts = [],
+)
+
+toolchain(
+    name = "example_copts_toolchain",
+    target_compatible_with = ["//plugins/example:template_accelerator"],
+    toolchain = ":example_copts_toolchain_impl",
+    toolchain_type = "@rules_mojo//:copts_toolchain_type",
+)

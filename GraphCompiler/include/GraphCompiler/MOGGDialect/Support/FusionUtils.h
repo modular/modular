@@ -84,10 +84,10 @@ bool dependsOnNoAliasConstantLikesOnly(mlir::Operation *operation);
 // Kind of fused-tensor lambda built for a kernel output, and the kernel
 // operand type it pairs with.
 enum class KernelOutputFusionLambdaType {
-  Output,                 // Store lambda (FusedOutputTensor).
+  Output,                 // Store lambda (Fused & StoreAccess).
   OutputLegacyForCompute, // Store lambda for mixed-precision
-                          // (_FusedComputeOutputTensor).
-  Compute,                // Return lambda (_FusedComputeOutputTensor).
+                          // (_LegacyComputeOutput).
+  Compute,                // Return lambda (_LegacyComputeOutput).
   ComputeTile, // TileTensor return lambda (_LegacyTileComputeOutput).
   OutputTile,  // Tile store lambda; the fusion owns the store
                // (_LegacyTileStoreAccess).

@@ -14,7 +14,7 @@
 
 # The hand-written form of the members the compiler generates for
 #
-#     __union Token(ImplicitlyCopyable, Writable):
+#     union Token(ImplicitlyCopyable, Writable):
 #         case eof()
 #         case ident(String)
 #         case span(Int, Int)

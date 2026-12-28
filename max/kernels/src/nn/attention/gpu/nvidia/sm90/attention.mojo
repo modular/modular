@@ -146,8 +146,12 @@ def _get_position[
             num_keys = seq_len + UInt32(Int(start_pos))
         else:
             var kv_row_offsets = kv_input_row_offsets.value()
-            var kv_seq_start = Int(kv_row_offsets[Int(batch_idx)])
-            var kv_seq_end = Int(kv_row_offsets[Int(batch_idx) + 1])
+            var kv_seq_start = Int(
+                kv_row_offsets.unsafe_offset(Int(batch_idx))[]
+            )
+            var kv_seq_end = Int(
+                kv_row_offsets.unsafe_offset(Int(batch_idx) + 1)[]
+            )
             var cur_kv_len = kv_seq_end - kv_seq_start
             num_keys = UInt32(cur_kv_len + Int(start_pos))
         q_row = seq_info.start_of_seq
@@ -624,10 +628,10 @@ def produce[
         var write_idx: UInt32 = state.index()
         var write_phase: UInt32 = state.phase()
 
-        ref p_mbar = produced_mbar_kv[write_idx]
+        ref p_mbar = produced_mbar_kv.unsafe_offset(write_idx)[]
 
         comptime if wait:
-            consumed_mbar_kv[write_idx].wait(write_phase)
+            consumed_mbar_kv.unsafe_offset(write_idx)[].wait(write_phase)
             comptime bytes = BN * padded_depth * size_of[qkv_type]()
             p_mbar.expect_bytes(Int32(bytes))
 
@@ -679,10 +683,10 @@ def produce[
         var write_idx: UInt32 = state.index()
         var write_phase: UInt32 = state.phase()
 
-        ref p_mbar = produced_mbar_kv[write_idx]
+        ref p_mbar = produced_mbar_kv.unsafe_offset(write_idx)[]
 
         comptime if wait:
-            consumed_mbar_kv[write_idx].wait(write_phase)
+            consumed_mbar_kv.unsafe_offset(write_idx)[].wait(write_phase)
             p_mbar.expect_bytes(Int32(kv_bytes_pp * Int(num_valid_pages)))
 
         comptime stage_sz = BN * padded_depth
@@ -752,10 +756,10 @@ def produce[
 
     comptime q_bytes = q_copy_rows * padded_depth * size_of[qkv_type]()
     comptime if not needs_partial:
-        produced_mbar_kv[0].expect_bytes(Int32(qk_bytes))
+        produced_mbar_kv[].expect_bytes(Int32(qk_bytes))
 
     comptime if decoding:
-        ref q_mbar = produced_mbar_kv[0]
+        ref q_mbar = produced_mbar_kv[]
         var q_idx: UInt32 = q_pipeline_state.index()
 
         comptime for d_idx in range(ceildiv(depth, swizzle_granularity)):
@@ -775,7 +779,7 @@ def produce[
     else:
         q_tma_op.async_copy(
             q_producer(q_pipeline_state.index()),
-            produced_mbar_kv[0],
+            produced_mbar_kv[],
             q_coord[
                 depth=depth,
                 decoding=decoding,
@@ -803,7 +807,7 @@ def produce[
     var nvp0: UInt32 = UInt32(KVPagedRows.num_pages)
     comptime if needs_partial:
         nvp0 = _num_valid_pages(end, kv_tile_start_row)
-        produced_mbar_kv[0].expect_bytes(
+        produced_mbar_kv[].expect_bytes(
             Int32(q_bytes + kv_bytes_pp * Int(nvp0))
         )
         if nvp0 < UInt32(KVPagedRows.num_pages):
@@ -857,7 +861,9 @@ def produce[
                 var q_idx_old: UInt32 = q_pipeline_state.index()
                 var q_phase_old: UInt32 = q_pipeline_state.phase()
                 q_pipeline_state.step()
-                consumed_mbar_q.unsafe_value()[q_idx_old].wait(q_phase_old)
+                consumed_mbar_q.unsafe_value().unsafe_offset(q_idx_old)[].wait(
+                    q_phase_old
+                )
                 # we must wait before advancing, as this mbar
                 # is for both `q_smem` and `sidx_ptr`
                 var q_idx: UInt32 = q_pipeline_state.index()
@@ -870,7 +876,9 @@ def produce[
                     position = get_position(seq_info)
                 else:
                     break
-                ref pq_mbar = produced_mbar_q.unsafe_value()[q_idx_old]
+                ref pq_mbar = produced_mbar_q.unsafe_value().unsafe_offset(
+                    q_idx_old
+                )[]
                 pq_mbar.expect_bytes(
                     Int32(q_copy_rows * padded_depth * size_of[qkv_type]())
                 )

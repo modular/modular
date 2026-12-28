@@ -12,41 +12,43 @@
 # ===----------------------------------------------------------------------=== #
 """Run a cascade-deployed pipeline as an OpenAI-compatible HTTP server.
 
-``max serve --cascade`` is the only entry point. It builds the
+``max serve`` is the only entry point. It builds the
 :class:`~max.pipelines.lib.PipelineArgs` and
 :class:`~max.serve.config.Settings` once, then calls :func:`serve_deployed`,
 which owns everything after argument parsing: the pipeline, the worker
-context, the routes, and uvicorn.
-
-The transport and the local worker pool are cascade's own decisions. Local
-workers run in this process; remote worker endpoints, when supplied, replace
-them and pick the transport from their address.
+context, the routes, and uvicorn. Every worker runs in this process.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib
 import logging
 from collections.abc import Sequence
 from pathlib import Path
 
+import prometheus_client
+from max.experimental.cascade.core import Runtime
 from max.experimental.cascade.core.fd_limits import raise_nofile_soft_limit
-from max.experimental.cascade.deployment.context_config import ContextConfig
+from max.experimental.cascade.core.local_runtime import LocalRuntime
+from max.experimental.cascade.deployment.routing import HybridRuntime
 from max.experimental.cascade.pipelines.all_pipelines import build_pipeline
 from max.experimental.cascade.pipelines.legacy_serve import LegacyServePipeline
 from max.experimental.cascade.serve.all_routes import build_router
 from max.experimental.cascade.serve.cascade_fastapi import CascadeFastAPI
 from max.pipelines.lib import PipelineArgs
+from max.pipelines.lib.serve_engine import Engine
 from max.serve._body_size_limit import RequestBodySizeLimitMiddleware
 from max.serve.api_server import (
     ServingTokenGeneratorSettings,
     configure_app,
     lifespan,
+    log_server_ready,
     serve_in_lifespan,
     validate_port_is_free,
 )
-from max.serve.config import Settings
+from max.serve.config import MetricRecordingMethod, Settings
 from max.serve.telemetry.metrics import METRICS, SyncClient
 from max.serve.worker_interface._zmq_queue import generate_zmq_ipc_path
 from sse_starlette.sse import unpatch_uvicorn_signal_handler
@@ -57,49 +59,37 @@ logger = logging.getLogger(__name__)
 async def serve_deployed(
     pipeline_args: PipelineArgs,
     settings: Settings,
-    context_config: ContextConfig,
+    engine: Engine,
     mach_artifact: Path | None = None,
-    engine: str | None = None,
 ) -> None:
     """Serve *pipeline_args* until shutdown.
 
     Args:
-        pipeline_args: Fully built pipeline arguments. ``max serve --cascade``
-            builds them through :meth:`PipelineArgs.from_flat_kwargs`, so this
+        pipeline_args: Fully built pipeline arguments. ``max serve`` builds
+            them through :meth:`PipelineArgs.from_flat_kwargs`, so this
             path gets the same config-file merge, draft-model inheritance, and
             manifest probe as the standard server.
         settings: The server settings the CLI and the environment resolved.
             Host, port, admission caps, health, metrics, and shutdown all read
             from here, so cascade cannot drift from ``max serve``.
-        context_config: The worker context to deploy into.
+        engine: The engine ``max serve``'s engine selection picked,
+            ``"mach"`` or ``"python"``.
         mach_artifact: The pipeline artifact ``max serve``'s engine selection
             exported when it picked Mach, which the Mach model worker boots.
-        engine: The engine ``max serve``'s engine selection picked,
-            ``"mach"`` or ``"python"``. ``None`` lets
-            :func:`~max.experimental.cascade.pipelines.all_pipelines.build_pipeline`
-            pick, as a library caller does.
 
     Raises:
-        ValueError: If the model serves on the MAX model worker and
-            *context_config* names remote workers, which only cascade
-            pipelines deploy to.
+        ValueError: If ``settings.port`` is already in use.
     """
     raise_nofile_soft_limit()
+    # Fail before the model loads, and before the ready banner can claim a
+    # port another process holds.
+    validate_port_is_free(settings.port)
 
     logger.info("Building cascade pipeline ...")
     pipeline = await build_pipeline(
         pipeline_args, settings, mach_artifact, engine=engine
     )
     if isinstance(pipeline, LegacyServePipeline):
-        if (
-            context_config.remote_cpu_workers
-            or context_config.remote_gpu_workers
-        ):
-            raise ValueError(
-                f"{pipeline.model_name} serves on the MAX model worker, which "
-                "runs in this host; remote cascade workers are not supported "
-                "for it."
-            )
         await _serve_legacy(pipeline, settings)
         return
 
@@ -111,6 +101,8 @@ async def serve_deployed(
     METRICS.export_zero_client_disconnect_cancellations()
     METRICS.export_zero_structured_output_requests()
     METRICS.pipeline_load(pipeline.model_name)
+    if engine == "mach":
+        _serve_metrics_port(settings)
     # Collected before deploy, which replaces each worker attribute with its
     # proxy. A worker's context exits on a crash or a missed heartbeat; the
     # server then leaves with it, as the standard server does.
@@ -124,15 +116,10 @@ async def serve_deployed(
         for worker in pipeline._get_workers().values()
     )
 
-    async with context_config.open_context(rust_pool) as runtime:
+    async with _local_context(rust_pool) as runtime:
         logger.info("Deploying cascade pipeline ...")
         await pipeline.deploy(runtime)
 
-        logger.info(
-            "Serving OpenAI-compatible endpoint on %s:%d",
-            settings.host,
-            settings.port,
-        )
         app = CascadeFastAPI()
         # The same request-body bounds as the standard server.
         app.add_middleware(
@@ -156,7 +143,42 @@ async def serve_deployed(
         # that installs the patch.
         unpatch_uvicorn_signal_handler()
 
+        log_server_ready(settings)
         await _serve_until_worker_exits(app, settings, worker_closes)
+
+
+def _serve_metrics_port(settings: Settings) -> None:
+    """Serves this process's metrics on the metrics port, as ``max serve`` does.
+
+    The Mach engine runs in this process, so this registry holds every
+    series. On the Python engine, the model worker's telemetry process serves
+    the port instead.
+    """
+    if (
+        not settings.disable_telemetry
+        and settings.metric_recording is MetricRecordingMethod.PROCESS
+    ):
+        prometheus_client.start_http_server(
+            settings.metrics_port, addr=settings.host
+        )
+
+
+def _local_context(rust_pool: bool) -> Runtime:
+    """Builds the runtime that runs every worker in this process.
+
+    ``cpu`` and ``gpu`` workers share one :class:`LocalRuntime`, and ``rust``
+    workers, when the pipeline has any, run in the Rust runtime.
+    """
+    runtimes: dict[str, Runtime] = {}
+    if rust_pool:
+        # Imported by name, like the Mach workers that need it: the Rust
+        # runtime ships with the ``cascade/mach`` target, not this one.
+        runtimes["rust"] = importlib.import_module(
+            "max.experimental.cascade.rust_runtime.local_rust_runtime"
+        ).RustRuntime()
+    local = LocalRuntime()
+    runtimes |= {"cpu": local, "gpu": local}
+    return HybridRuntime(runtimes)
 
 
 async def _serve_legacy(
@@ -171,17 +193,9 @@ async def _serve_legacy(
     :func:`~max.serve.api_server.serve_in_lifespan`, so it shuts down the same
     way too.
     """
-    # Fail before the model worker loads the model.
-    validate_port_is_free(settings.port)
     zmq_endpoint_base = generate_zmq_ipc_path()
     app = _legacy_app(settings, pipeline.serving_settings, zmq_endpoint_base)
 
-    logger.info(
-        "Serving %s on the MAX model worker on %s:%d",
-        pipeline.model_name,
-        settings.host,
-        settings.port,
-    )
     await serve_in_lifespan(
         lifespan(app, settings, pipeline.serving_settings, zmq_endpoint_base),
         lambda: app.serve(settings.host, settings.port, settings),

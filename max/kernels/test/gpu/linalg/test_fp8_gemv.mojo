@@ -56,7 +56,7 @@ from linalg.matmul.gpu.apple.matmul2d_fp8 import enqueue_matmul2d_fp8
 
 
 def _fill_random_fp8_weight(
-    weight: HostBuffer[.float8_e4m3fn],
+    mut weight: HostBuffer[.float8_e4m3fn],
     N: Int,
     K: Int,
 ):
