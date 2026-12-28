@@ -286,12 +286,7 @@ struct DeviceFunction[
         ctx: DeviceContext[Self.target],
         *args: *Ts,
         host_args: Tuple[*HostArgs] = (),
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: Optional[Dim] = None,
-        shared_mem_bytes: OptionalReg[Int] = None,
-        var attributes: List[LaunchAttribute] = [],
-        var constant_memory: List[ConstantMemoryMapping] = [],
+        config: GPUExecutionConfiguration[...],
         location: Optional[SourceLocation] = None,
     ) raises:
         """Encodes `args`, passes `host_args` by host layout, and launches.
@@ -300,31 +295,18 @@ struct DeviceFunction[
             ctx: The context to launch on.
             args: The device arguments.
             host_args: The host-only arguments.
-            grid_dim: The grid dimensions.
-            block_dim: The block dimensions.
-            cluster_dim: The cluster dimensions.
-            shared_mem_bytes: The dynamic shared memory in bytes.
-            attributes: The launch attributes.
-            constant_memory: The constant memory mappings.
+            config: The launch configuration.
             location: The source location of the call.
 
         Raises:
             If the launch fails.
         """
-        var config = GPUExecutionConfiguration(
-            grid_dim=grid_dim,
-            block_dim=block_dim,
-            cluster_dim=cluster_dim,
-            shared_mem_bytes=shared_mem_bytes,
-            attributes=attributes^,
-            constant_memory=constant_memory^,
-        )
         comptime if use_legacy_backend():
             self._impl._legacy_call_with_pack_checked(
                 ctx._impl,
                 *args,
                 host_args=host_args,
-                config=config,
+                config=config._to_full_config(),
                 location=location,
             )
         else:

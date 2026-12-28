@@ -52,7 +52,7 @@ from max.gpu import (
     thread_idx,
     warp_id,
 )
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, GPUExecutionConfiguration
 import max.gpu.primitives.warp as warp
 from max.gpu.primitives.grid_controls import (
     PDL,
@@ -974,9 +974,11 @@ def ep_local_dispatch[
             topk_ids,
             chunk_counts,
             my_rank,
-            grid_dim=n_chunks,
-            block_dim=_EP_SELF_THREADS,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            config=GPUExecutionConfiguration(
+                grid_dim=n_chunks,
+                block_dim=_EP_SELF_THREADS,
+                attributes=pdl_launch_attributes(PDLLevel.ON),
+            ),
         )
 
     var tokens_per_cta = _tokens_per_cta(num_tokens, sm_count)
@@ -1018,11 +1020,13 @@ def ep_local_dispatch[
         my_rank,
         expert_load,
         host_args=(input_scales_fn,),
-        grid_dim=local_dispatch_grid[token_fmt_type.scale_block_rows](
-            num_tokens, tokens_per_cta
+        config=GPUExecutionConfiguration(
+            grid_dim=local_dispatch_grid[token_fmt_type.scale_block_rows](
+                num_tokens, tokens_per_cta
+            ),
+            block_dim=_EP_SELF_THREADS,
+            attributes=pdl_launch_attributes(PDLLevel.ON),
         ),
-        block_dim=_EP_SELF_THREADS,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
 
@@ -1544,9 +1548,11 @@ def ep_local_combine[
             Int32(tokens_per_cta),
             my_rank,
             host_args=(store_fn, router_weights_fn),
-            grid_dim=grid,
-            block_dim=_EP_SELF_THREADS,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            config=GPUExecutionConfiguration(
+                grid_dim=grid,
+                block_dim=_EP_SELF_THREADS,
+                attributes=pdl_launch_attributes(PDLLevel.ON),
+            ),
         )
 
     if num_tokens <= _EP_SELF_COMBINE_SCAN_MAX_TOKENS:
@@ -1562,8 +1568,10 @@ def ep_local_combine[
         ep_counters,
         slot_rows,
         Int32(num_tokens),
-        grid_dim=ceildiv(num_tokens * top_k, _EP_SELF_THREADS),
-        block_dim=_EP_SELF_THREADS,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        config=GPUExecutionConfiguration(
+            grid_dim=ceildiv(num_tokens * top_k, _EP_SELF_THREADS),
+            block_dim=_EP_SELF_THREADS,
+            attributes=pdl_launch_attributes(PDLLevel.ON),
+        ),
     )
     launch[True]()

@@ -25,9 +25,6 @@ from std.os import abort
 from std.builtin.device_passable import DevicePassable
 from std.sys import CompilationTarget, argv
 
-from max._driver.max_license.hal.execution_config import (
-    GPUExecutionConfiguration,
-)
 from max.gpu.host import (
     ConstantMemoryMapping,
     DeviceAttribute,
@@ -36,6 +33,7 @@ from max.gpu.host import (
     DeviceStream,
     Dim,
     FuncAttribute,
+    GPUExecutionConfiguration,
     LaunchAttribute,
     default_accelerator,
 )
@@ -438,12 +436,14 @@ struct SHMEMContext[tcp: Bool = False](ImplicitlyCopyable):
         gpu_kernel._call_with_pack_checked(
             self._ctx,
             *args,
-            grid_dim=grid_dim,
-            block_dim=block_dim,
-            cluster_dim=cluster_dim,
-            shared_mem_bytes=shared_mem_bytes,
-            attributes=attributes^,
-            constant_memory=constant_memory^,
+            config=GPUExecutionConfiguration(
+                grid_dim=grid_dim,
+                block_dim=block_dim,
+                cluster_dim=cluster_dim,
+                shared_mem_bytes=shared_mem_bytes,
+                attributes=attributes^,
+                constant_memory=constant_memory^,
+            ),
         )
 
         shmem_module_finalize(gpu_kernel)

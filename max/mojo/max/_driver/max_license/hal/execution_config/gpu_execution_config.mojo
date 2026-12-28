@@ -168,13 +168,17 @@ struct GPUExecutionConfiguration[
         self = Self(grid_dim=Dim(1, 1, 1), block_dim=block_dim)
 
     def __init__(
-        out self,
+        out self: GPUExecutionConfiguration[
+            has_cluster_dim=Self.has_cluster_dim,
+            has_launch_attributes=True,
+            has_constant_memory=Self.has_constant_memory,
+        ],
         *,
         var grid_dim: Dim,
         var block_dim: Dim,
         var shared_mem_bytes: Int = 0,
         var attributes: List[LaunchAttribute],
-    ) where Self.has_launch_attributes and Self.has_shared_memory:
+    ) where Self.has_shared_memory:
         """Creates a configuration with launch attributes.
 
         Args:
@@ -186,7 +190,7 @@ struct GPUExecutionConfiguration[
                 `pdl_launch_attributes()`. A cluster dimension isn't allowed
                 here; a launch with one raises.
         """
-        self = Self(
+        self = type_of(self)(
             grid_dim=grid_dim,
             block_dim=block_dim,
             shared_mem_bytes=shared_mem_bytes,
@@ -247,8 +251,8 @@ struct GPUExecutionConfiguration[
             grid_dim=grid_dim,
             block_dim=block_dim,
             shared_mem_bytes=shared_mem_bytes,
-            attributes=attributes^,
         )
+        self.attributes = attributes^
         self.cluster_dim = cluster_dim
 
     @doc_hidden
@@ -426,6 +430,40 @@ struct GPUExecutionConfiguration[
     # ===-------------------------------------------------------------------===#
     # Methods
     # ===-------------------------------------------------------------------===#
+
+    def _to_full_config(
+        self,
+    ) -> GPUExecutionConfiguration[
+        has_cluster_dim=True,
+        has_launch_attributes=True,
+        has_constant_memory=True,
+    ]:
+        """Copies this configuration into one that has every field.
+
+        Returns:
+            The same launch, with the cluster dimension, launch attributes and
+            constant memory mappings that this type lacks left empty.
+        """
+        var cluster_dim: Optional[Dim] = None
+        comptime if Self.has_cluster_dim:
+            cluster_dim = self.get_cluster_dim()
+        var shared_mem_bytes: OptionalReg[Int] = None
+        comptime if Self.has_shared_memory:
+            shared_mem_bytes = self.get_near_compute_scratchpad_usage()
+        var attributes = List[LaunchAttribute]()
+        comptime if Self.has_launch_attributes:
+            attributes = List(self.get_launch_attributes())
+        var constant_memory = List[ConstantMemoryMapping]()
+        comptime if Self.has_constant_memory:
+            constant_memory = List(self.get_constant_memory_mappings())
+        return GPUExecutionConfiguration(
+            grid_dim=self.grid_dim,
+            block_dim=self.block_dim,
+            cluster_dim=cluster_dim,
+            shared_mem_bytes=shared_mem_bytes,
+            attributes=attributes^,
+            constant_memory=constant_memory^,
+        )
 
     def into_driver_gpu_launch_config(
         self,

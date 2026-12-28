@@ -21,7 +21,7 @@ from std.math import sqrt
 from std.random import randint, randn, seed
 from std.sys import argv, size_of
 
-from max.gpu.host import DeviceBuffer, DeviceContext
+from max.gpu.host import DeviceBuffer, DeviceContext, GPUExecutionConfiguration
 from layout import Coord, TileTensor, Idx
 from layout.layout import row_major
 from std.memory import Pointer
@@ -293,8 +293,10 @@ def test_combine[
             EPLocalSyncCounters[n_experts](atomic_counter),
             Int32(my_rank),
             host_args=(EP_NO_INPUT_SCALES,),
-            grid_dim=hw_info.sm_count,
-            block_dim=hw_info.max_thread_block_size,
+            config=GPUExecutionConfiguration(
+                grid_dim=hw_info.sm_count,
+                block_dim=hw_info.max_thread_block_size,
+            ),
         )
         ctx.enqueue_function(
             func_dispatch_wait,
@@ -349,8 +351,10 @@ def test_combine[
             EPLocalSyncCounters[n_experts](atomic_counter),
             Int32(my_rank),
             host_args=(store_output_2, EP_NO_ROUTER_WEIGHTS),
-            grid_dim=hw_info.sm_count,
-            block_dim=hw_info.max_thread_block_size,
+            config=GPUExecutionConfiguration(
+                grid_dim=hw_info.sm_count,
+                block_dim=hw_info.max_thread_block_size,
+            ),
         )
 
     @inline(.always)

@@ -2971,18 +2971,18 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             var gpu_kernel = self.compile_function[
                 func, link_options=link_options
             ](func_attribute=func_attribute)
+            var config = GPUExecutionConfiguration(
+                grid_dim=grid_dim,
+                block_dim=block_dim,
+                cluster_dim=cluster_dim,
+                shared_mem_bytes=shared_mem_bytes,
+                attributes=attributes^,
+                constant_memory=constant_memory^,
+            )
             comptime if Self.MaxPlugin._handles_enqueue_function:
                 comptime assert (
                     HostArgs.length == 0
                 ), "host_args is not supported on this target"
-                var config = GPUExecutionConfiguration(
-                    grid_dim=grid_dim,
-                    block_dim=block_dim,
-                    cluster_dim=cluster_dim,
-                    shared_mem_bytes=shared_mem_bytes,
-                    attributes=attributes^,
-                    constant_memory=constant_memory^,
-                )
                 Self.MaxPlugin.enqueue_function_fn(
                     self,
                     gpu_kernel,
@@ -2995,12 +2995,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                     self,
                     *encoded_args,
                     host_args=host_args,
-                    grid_dim=grid_dim,
-                    block_dim=block_dim,
-                    cluster_dim=cluster_dim,
-                    shared_mem_bytes=shared_mem_bytes,
-                    attributes=attributes^,
-                    constant_memory=constant_memory^,
+                    config=config,
                     location=location.or_else(call_location()),
                 )
             return
@@ -3012,12 +3007,14 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             self,
             *encoded_args,
             host_args=host_args,
-            grid_dim=grid_dim,
-            block_dim=block_dim,
-            cluster_dim=cluster_dim,
-            shared_mem_bytes=shared_mem_bytes,
-            attributes=attributes^,
-            constant_memory=constant_memory^,
+            config=GPUExecutionConfiguration(
+                grid_dim=grid_dim,
+                block_dim=block_dim,
+                cluster_dim=cluster_dim,
+                shared_mem_bytes=shared_mem_bytes,
+                attributes=attributes^,
+                constant_memory=constant_memory^,
+            ),
             location=location.or_else(call_location()),
         )
 
