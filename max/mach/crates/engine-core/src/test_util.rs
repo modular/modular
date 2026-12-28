@@ -593,16 +593,6 @@ impl FakeAllocStats {
         })
     }
 
-    /// Counts `bytes` the device driver served on `device` past the budget.
-    pub fn driver_fallback(&self, device: usize, bytes: u64) {
-        *self
-            .driver_fallback_bytes
-            .lock()
-            .expect("alloc stats")
-            .entry(device)
-            .or_default() += bytes;
-    }
-
     /// Allocates `bytes` on `device` and frees them again: its peak reaches
     /// at least its live bytes plus `bytes`.
     ///

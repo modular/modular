@@ -934,12 +934,6 @@ impl MediaPreprocessor {
         )
     }
 
-    /// The bound video pipeline shared with the disaggregated encoder.
-    #[must_use]
-    pub fn video_preprocessor(&self) -> Option<Arc<dyn VideoItemPreprocessor>> {
-        self.video.clone()
-    }
-
     #[allow(
         clippy::too_many_lines,
         reason = "keeps request deduplication and settlement together"
