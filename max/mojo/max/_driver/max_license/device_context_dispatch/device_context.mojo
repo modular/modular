@@ -3116,18 +3116,14 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             func, Self.MaxPlugin.FunctionWrapper, target=Self.target
         ](self)
         gpu_kernel._dump()
-        comptime for idx in range(HostArgs.length):
-            type_of(gpu_kernel)._check_trailing_host[
-                HostArgs[idx], encoded_types.length + idx
-            ]()
         var config = execution_config.normalize_to[
             Self.MaxPlugin.ExecutionConfigType
         ]()
-        gpu_kernel._do_call_with_pack_checked(
+        gpu_kernel._call_with_pack_checked_hal(
             self._impl._stream[],
-            config,
             *encoded_args,
             host_args=host_args,
+            execution_config=config,
             location=location.or_else(call_location()),
         )
 
