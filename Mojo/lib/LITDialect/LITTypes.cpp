@@ -38,6 +38,9 @@ using namespace LIT;
 
 static ParseResult
 parseStructTypeParams(AsmParser &p, SmallVectorImpl<TypedAttr> &paramValues);
+static void printStructTypeBody(AsmPrinter &p, SymbolAttr symbol,
+                                ArrayRef<TypedAttr> paramValues,
+                                KGENParamPrinter &printer);
 
 void LITDialect::registerTypes() {
   addTypes<
@@ -50,6 +53,14 @@ void LITDialect::registerTypes() {
   dialect->registerMnemonicType<TraitType>();
   dialect->registerMnemonicType<OriginType>();
   dialect->registerMnemonicType<OriginSetType>();
+  dialect->registerParamTypePrinter(
+      mlir::TypeID::get<StructType>(),
+      +[](AsmPrinter &p, Type type, KGENParamPrinter &printer) {
+        auto ref = cast<StructType>(type);
+        p << "!lit.struct<";
+        printStructTypeBody(p, ref.getValue(), ref.getParamValues(), printer);
+        p << '>';
+      });
 
   // LIT compound expressions; see `registerNonTrivialParamAttrs`. The
   // operand-free origins (any/comptime/static) and implicit origin refs are
@@ -374,7 +385,8 @@ mlir::OpAsmAliasResult LIT::StructType::getAlias(raw_ostream &os) const {
 }
 
 static void printStructTypeBody(AsmPrinter &p, SymbolAttr symbol,
-                                ArrayRef<TypedAttr> paramValues) {
+                                ArrayRef<TypedAttr> paramValues,
+                                KGENParamPrinter &printer) {
   // Don't alias struct type with parameter references.  We will instead alias
   // the symbol attribute.
   //     We want "!Int" but "!lit.struct<#SIMD <...>>"
@@ -386,7 +398,13 @@ static void printStructTypeBody(AsmPrinter &p, SymbolAttr symbol,
     p << ' ';
   } else
     p << symbol.getValue();
-  printParameterValues(p, paramValues);
+  printer.printParameterValues(p, paramValues);
+}
+
+static void printStructTypeBody(AsmPrinter &p, SymbolAttr symbol,
+                                ArrayRef<TypedAttr> paramValues) {
+  auto printer = KGENParamPrinter::createDiagnosticPrinter();
+  printStructTypeBody(p, symbol, paramValues, printer);
 }
 
 /// Get the name of the referenced type, ignoring packages.
@@ -662,6 +680,8 @@ void MetaType::print(AsmPrinter &p, KGENParamPrinter &printer) const {
       << ParamType::getMnemonic() << '<';
     printer.printTypeParamValue(p, param.getParam());
     p << '>';
+  } else if (isa<LIT::StructType>(getType())) {
+    printer.printKGENType(p, getType());
   } else if (auto *kgens =
                  getType().getContext()->getLoadedDialect<KGENDialect>();
              kgens && kgens->getTypeName(getType().getTypeID())) {
