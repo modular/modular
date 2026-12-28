@@ -27,8 +27,35 @@ from max.gpu.host.nvidia.launch_config import (
     _CLUSTER_DIM_ATTRIBUTE_ERROR,
     _holds_cluster_dim_attribute,
 )
+from ..plugins import M_driver_dim, M_driver_queue_execute_config_gpu
 from ..status import STATUS_INVALID_ARG, STATUS_UNSUPPORTED, HALError
 from . import ConstantMemoryMappingExecutionConfig
+
+
+@fieldwise_init
+struct _DriverGPULaunchConfig(Movable):
+    """A launch in the driver's terms, owning the attributes it launches with.
+    """
+
+    var grid: M_driver_dim
+    var block: M_driver_dim
+    var shared_mem_bytes: UInt32
+    var attributes: List[LaunchAttribute]
+
+    def driver_config_gpu(
+        self,
+    ) -> M_driver_queue_execute_config_gpu[origin_of(self.attributes[0])]:
+        """Gets the driver's launch config, which borrows from this object.
+
+        Returns:
+            The driver config.
+        """
+        return M_driver_queue_execute_config_gpu(
+            grid=self.grid,
+            block=self.block,
+            shared_mem_bytes=self.shared_mem_bytes,
+            attributes=Optional(Span(self.attributes)),
+        )
 
 
 # ===-----------------------------------------------------------------------===#
@@ -366,6 +393,65 @@ struct GPUExecutionConfiguration[
     # ===-------------------------------------------------------------------===#
     # Methods
     # ===-------------------------------------------------------------------===#
+
+    def into_driver_gpu_launch_config(
+        self,
+    ) raises HALError -> _DriverGPULaunchConfig:
+        """Converts this config into a launch in the driver's terms.
+
+        Returns:
+            The launch, which owns its launch attributes.
+
+        Raises:
+            If this config holds constant memory mappings, or sets a cluster
+            dimension both directly and as a launch attribute.
+        """
+        comptime if Self.has_constant_memory:
+            # The legacy backend copies these mappings before a launch, and the
+            # HAL does not yet. The check is at run time so that the same user
+            # code compiles on both backends, which we need to unify them.
+            if len(self.constant_memory) != 0:
+                raise HALError(
+                    STATUS_UNSUPPORTED,
+                    message=String(
+                        "the HAL backend does not support constant memory"
+                        " mappings"
+                    ),
+                )
+        var grid_dim = self.get_grid_dim()
+        var block_dim = self.get_block_dim()
+
+        var attributes = List[LaunchAttribute]()
+        comptime if Self.has_launch_attributes:
+            attributes.extend(self.get_launch_attributes())
+        comptime if Self.has_cluster_dim:
+            var config_cluster_dim = self.get_cluster_dim()
+            if (
+                config_cluster_dim.x() != 1
+                or config_cluster_dim.y() != 1
+                or config_cluster_dim.z() != 1
+            ):
+                # The driver takes a cluster as a launch attribute, so the
+                # config's own attributes must not already hold one.
+                if _holds_cluster_dim_attribute(attributes):
+                    raise HALError(
+                        STATUS_INVALID_ARG,
+                        message=String(_CLUSTER_DIM_ATTRIBUTE_ERROR),
+                    )
+                attributes.append(
+                    LaunchAttribute.from_cluster_dim(config_cluster_dim)
+                )
+
+        var shared_mem_bytes = UInt32(0)
+        comptime if Self.has_shared_memory:
+            shared_mem_bytes = UInt32(self.get_near_compute_scratchpad_usage())
+
+        return _DriverGPULaunchConfig(
+            grid=M_driver_dim(unchecked=grid_dim),
+            block=M_driver_dim(unchecked=block_dim),
+            shared_mem_bytes=shared_mem_bytes,
+            attributes=attributes^,
+        )
 
     def get_grid_dim(self) -> Dim:
         """Gets the grid dimensions for the kernel launch.

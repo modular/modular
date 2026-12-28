@@ -39,15 +39,7 @@ from max.gpu.host import LaunchAttributeID
 from max.gpu.host._dump import _dump_launch
 from max.gpu.host.compile import _compile_code
 from max.gpu.host.nvidia import LaunchAttributeHolderExecutionConfig
-from max.gpu.host.nvidia.launch_config import (
-    _CLUSTER_DIM_ATTRIBUTE_ERROR,
-    _holds_cluster_dim_attribute,
-)
-from max._driver.max_license.hal.status import (
-    STATUS_INVALID_ARG,
-    STATUS_UNSUPPORTED,
-    HALError,
-)
+from max._driver.max_license.hal.status import HALError
 from max._driver.max_license.hal import (
     Context,
     FunctionHandle,
@@ -154,69 +146,6 @@ def _make_driver_config[
         grid=grid,
         block=block,
         shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-        attributes_list=attributes,
-        cluster_dim=cluster_dim,
-    )
-
-
-def _convert_to_driver_config(
-    execution_config: GPUExecutionConfiguration[
-        has_cluster_dim=_,
-        has_launch_attributes=_,
-        has_constant_memory=_,
-        has_shared_memory=_,
-    ],
-    mut attributes: List[LaunchAttribute],
-) raises HALError -> M_driver_queue_execute_config_gpu[
-    ImmOrigin(origin_of(attributes))
-]:
-    """Constructs the driver's launch config from a GPU execution config.
-
-    The result borrows `attributes`, so the list must outlive it.
-    """
-    comptime if execution_config.has_constant_memory:
-        # The legacy backend copies these mappings before a launch, and the
-        # HAL does not yet. The check is at run time so that the same user
-        # code compiles on both backends, which we need to unify them.
-        if len(execution_config.constant_memory) != 0:
-            raise HALError(
-                STATUS_UNSUPPORTED,
-                message=String(
-                    "the HAL backend does not support constant memory mappings"
-                ),
-            )
-    var grid_dim = execution_config.get_grid_dim()
-    var block_dim = execution_config.get_block_dim()
-
-    comptime if execution_config.has_launch_attributes:
-        attributes.extend(execution_config.get_launch_attributes())
-    var cluster_dim = Optional[Dim]()
-    comptime if execution_config.has_cluster_dim:
-        var config_cluster_dim = execution_config.get_cluster_dim()
-        if (
-            config_cluster_dim.x() != 1
-            or config_cluster_dim.y() != 1
-            or config_cluster_dim.z() != 1
-        ):
-            # The driver takes a cluster as a launch attribute, so the
-            # config's own attributes must not already hold one.
-            if _holds_cluster_dim_attribute(attributes):
-                raise HALError(
-                    STATUS_INVALID_ARG,
-                    message=String(_CLUSTER_DIM_ATTRIBUTE_ERROR),
-                )
-            cluster_dim = Optional(config_cluster_dim)
-
-    var shared_mem_bytes = UInt32(0)
-    comptime if execution_config.has_shared_memory:
-        shared_mem_bytes = UInt32(
-            execution_config.get_near_compute_scratchpad_usage()
-        )
-
-    return M_driver_queue_execute_config_gpu(
-        grid=M_driver_dim(unchecked=grid_dim),
-        block=M_driver_dim(unchecked=block_dim),
-        shared_mem_bytes=shared_mem_bytes,
         attributes_list=attributes,
         cluster_dim=cluster_dim,
     )
