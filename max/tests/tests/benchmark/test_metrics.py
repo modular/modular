@@ -158,13 +158,16 @@ def test_standard_percentile_metrics_basic_functionality() -> None:
 
 
 @pytest.mark.parametrize(
-    ("metrics_cls", "p90_source_percentile"),
-    [(StandardPercentileMetrics, 90), (ThroughputMetrics, 10)],
+    ("metrics_cls", "source_percentiles"),
+    [
+        (StandardPercentileMetrics, (90, 95, 99)),
+        (ThroughputMetrics, (10, 5, 1)),
+    ],
     ids=["standard_percentile_metrics", "throughput_metrics"],
 )
 def test_scale_factor(
     metrics_cls: type[StandardPercentileMetrics | ThroughputMetrics],
-    p90_source_percentile: int,
+    source_percentiles: tuple[int, int, int],
 ) -> None:
     """Test scale factor functionality."""
     data = [1.0, 2.0, 3.0, 4.0, 5.0]
@@ -174,8 +177,9 @@ def test_scale_factor(
 
     assert metrics.mean == pytest.approx(3.0 * scale_factor, rel=1e-10)
     assert metrics.p50 == pytest.approx(3.0 * scale_factor, rel=1e-10)
-    assert metrics.p90 == pytest.approx(
-        np.percentile(data, p90_source_percentile) * scale_factor, rel=1e-10
+    assert [metrics.p90, metrics.p95, metrics.p99] == pytest.approx(
+        [np.percentile(data, q) * scale_factor for q in source_percentiles],
+        rel=1e-10,
     )
 
 
@@ -272,42 +276,6 @@ def test_throughput_metrics_reversed_percentiles() -> None:
     assert metrics.p90 == pytest.approx(np.percentile(data, 10), rel=1e-10)
     assert metrics.p95 == pytest.approx(np.percentile(data, 5), rel=1e-10)
     assert metrics.p99 == pytest.approx(np.percentile(data, 1), rel=1e-10)
-
-
-# ---------------------------------------------------------------------------
-# Integration: StandardPercentileMetrics and ThroughputMetrics together
-# ---------------------------------------------------------------------------
-
-
-def test_both_metrics_with_same_data() -> None:
-    """Both metric types compute mean/median the same but differ on percentiles."""
-    data = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0]
-
-    standard = StandardPercentileMetrics(data, scale_factor=1000.0, unit="ms")
-    throughput = ThroughputMetrics(data, scale_factor=1.0, unit="tok/s")
-
-    assert standard.mean == throughput.mean * 1000.0
-    assert standard.p50 == throughput.p50 * 1000.0
-
-    assert standard.p90 > throughput.p90 * 1000.0
-    assert standard.p95 > throughput.p95 * 1000.0
-    assert standard.p99 > throughput.p99 * 1000.0
-
-
-def test_edge_case_large_dataset() -> None:
-    """Both metric types handle large datasets and maintain expected orderings."""
-    np.random.seed(42)
-    data = np.random.normal(50.0, 10.0, 1000).tolist()
-
-    standard = StandardPercentileMetrics(data)
-    throughput = ThroughputMetrics(data)
-
-    assert isinstance(standard.mean, float)
-    assert isinstance(throughput.mean, float)
-    assert standard.mean == pytest.approx(throughput.mean, rel=1e-10)
-
-    assert standard.p99 > standard.p95 > standard.p90
-    assert throughput.p90 > throughput.p95 > throughput.p99
 
 
 # ---------------------------------------------------------------------------

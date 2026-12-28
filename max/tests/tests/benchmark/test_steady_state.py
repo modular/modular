@@ -327,18 +327,22 @@ def test_steady_state_with_failed_requests() -> None:
 def test_steady_state_indices_map_to_original_order() -> None:
     """Returned indices should reference the original outputs list."""
     n = 150
-    outputs = [
-        _make_output(submit_time=float(i), ttft=0.05, tpot=[0.02, 0.02, 0.02])
+    # Dispatched in reverse submit order, after a failure the detector drops,
+    # so neither sorted nor valid-only positions match list positions.
+    failed = RequestFuncOutput(success=False, request_submit_time=0.0)
+    outputs = [failed] + [
+        _make_output(
+            submit_time=float(n - i), ttft=0.05, tpot=[0.02, 0.02, 0.02]
+        )
         for i in range(n)
     ]
 
     result = detect_steady_state(outputs, window_size=20)
 
     assert result.detected is True
-    assert result.start_index is not None
-    assert result.end_index is not None
-    assert 0 <= result.start_index < result.end_index <= n
-    ss_slice = outputs[result.start_index : result.end_index]
-    assert len(ss_slice) == result.end_index - result.start_index
-    for out in ss_slice:
-        assert out.success
+    submit_times = [
+        outputs[i].request_submit_time for i in result.steady_state_indices
+    ]
+    assert (result.start_index, result.end_index) == (1, n + 1)
+    # The window is contiguous in submit time, and the stable run fills it.
+    assert submit_times == [float(t) for t in range(1, n + 1)]

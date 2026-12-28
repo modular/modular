@@ -143,6 +143,22 @@ class TestRequestFuncOutput:
         assert output.error == ""
 
 
+class _SlowReadRequestCounter(RequestCounter):
+    """Yields to other threads between reading the count and acting on it."""
+
+    _count = 0
+
+    @property
+    def total_sent_requests(self) -> int:
+        count = self._count
+        time.sleep(0.001)
+        return count
+
+    @total_sent_requests.setter
+    def total_sent_requests(self, count: int) -> None:
+        self._count = count
+
+
 class TestRequestCounter:
     """Test cases for RequestCounter class."""
 
@@ -171,22 +187,19 @@ class TestRequestCounter:
         assert counter.total_sent_requests == max_requests
 
     def test_request_counter_concurrent_access(self) -> None:
-        """Test request counter with concurrent access."""
-        counter = RequestCounter(max_requests=10)
+        """Concurrent callers never advance the counter past max_requests."""
+        counter = _SlowReadRequestCounter(max_requests=10)
 
         def advance_counter() -> bool:
             return counter.advance_until_max()
 
         # Create multiple concurrent threads
         with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
-            futures = [executor.submit(advance_counter) for _ in range(10)]
+            futures = [executor.submit(advance_counter) for _ in range(20)]
             results = [future.result() for future in futures]
 
-        # All should succeed (race conditions may cause slight overage)
-        assert all(results)
-        # Due to race conditions, we might exceed by 1-2, which is acceptable
-        assert counter.total_sent_requests >= 10
-        assert counter.total_sent_requests <= 12  # Reasonable upper bound
+        assert results.count(True) == 10
+        assert counter.total_sent_requests == 10
 
 
 class TestAsyncRequestFunctions:

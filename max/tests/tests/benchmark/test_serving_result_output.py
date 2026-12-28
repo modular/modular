@@ -352,12 +352,14 @@ def test_print_benchmark_summary_reports_bunched_reads(
     assert "120 of 400 reads carried several text events;" in out
     assert "their ITLs were split evenly" in out
 
-    _print_summary(
-        _with_client_reads(
-            _gpu_benchmark_result(), reads=400, bunched=0, max_events=1
-        )
+    result = _with_client_reads(
+        _gpu_benchmark_result(), reads=400, bunched=0, max_events=1
     )
-    assert "carried several events" not in capsys.readouterr().out
+    # The unresolved event makes the diagnostics section print.
+    _print_summary(result.model_copy(update={"itl_unresolved": 1}))
+    out = capsys.readouterr().out
+    assert "carry no ITL sample" in out
+    assert "carried several text events" not in out
 
 
 def test_print_benchmark_summary_flags_client_bound_itl(
