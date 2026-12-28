@@ -81,9 +81,7 @@ from max.gpu.host.info import default_accelerator
 
 
 @inline(.always)
-def _make_launch_config[
-    ExecutionConfigType: Defaultable & Deinitable & Movable
-](
+def _make_gpu_config(
     *,
     grid_dim: Dim,
     block_dim: Dim,
@@ -91,8 +89,12 @@ def _make_launch_config[
     shared_mem_bytes: OptionalReg[Int],
     var attributes: List[LaunchAttribute],
     constant_memory: List[ConstantMemoryMapping],
-) raises -> ExecutionConfigType:
-    """Constructs the plugin's config from loose launch arguments."""
+) raises -> GPUExecutionConfiguration[
+    has_cluster_dim=True,
+    has_launch_attributes=True,
+    has_constant_memory=True,
+]:
+    """Constructs a GPU launch config from loose launch arguments."""
     debug_assert(
         shared_mem_bytes.or_else(0) >= 0,
         "shared_mem_bytes must be non-negative",
@@ -111,7 +113,7 @@ def _make_launch_config[
         config.set_cluster_dim(cluster_dim)
     config.set_constant_memory_mappings(constant_memory.copy())
 
-    return config._normalize_to[ExecutionConfigType, strict=False]()
+    return config^
 
 
 def _make_driver_config[
@@ -481,16 +483,14 @@ struct DeviceFunction[
                 location=location,
             )
         else:
-            var config = _make_launch_config[
-                Self._MaxPlugin.ExecutionConfigType
-            ](
+            var config = _make_gpu_config(
                 grid_dim=grid_dim,
                 block_dim=block_dim,
                 cluster_dim=cluster_dim,
                 shared_mem_bytes=shared_mem_bytes,
                 attributes=attributes^,
                 constant_memory=constant_memory,
-            )
+            )._normalize_to[Self._MaxPlugin.ExecutionConfigType, strict=False]()
             self._call_with_pack_checked_hal(
                 ctx._hal_stream()[],
                 *args,
@@ -553,16 +553,14 @@ struct DeviceFunction[
                 location=location,
             )
         else:
-            var config = _make_launch_config[
-                Self._MaxPlugin.ExecutionConfigType
-            ](
+            var config = _make_gpu_config(
                 grid_dim=grid_dim,
                 block_dim=block_dim,
                 cluster_dim=cluster_dim,
                 shared_mem_bytes=shared_mem_bytes,
                 attributes=attributes^,
                 constant_memory=constant_memory,
-            )
+            )._normalize_to[Self._MaxPlugin.ExecutionConfigType, strict=False]()
             self._call_with_pack_checked_hal(
                 stream._hal_stream()[],
                 *args,

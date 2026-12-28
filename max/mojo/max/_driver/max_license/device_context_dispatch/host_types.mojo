@@ -81,7 +81,7 @@ from max._driver.max_license.device_context_dispatch.device_function import (
     DeviceExternalFunction,
     DeviceFunction,
     _make_driver_config,
-    _make_launch_config,
+    _make_gpu_config,
 )
 from max._driver.max_license.device_context_dispatch.device_context import (
     DeviceContext,
@@ -501,14 +501,14 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             )
             return
 
-        var config = _make_launch_config[f._MaxPlugin.ExecutionConfigType](
+        var config = _make_gpu_config(
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
             constant_memory=constant_memory,
-        )
+        )._normalize_to[f._MaxPlugin.ExecutionConfigType, strict=False]()
         f._call_with_pack_checked_hal(
             self._impl._stream[],
             *args,
