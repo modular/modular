@@ -2728,12 +2728,10 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             constant_memory=constant_memory,
         )
         comptime guard not use_legacy_backend() else:
-            var launch, mappings = config.into_driver_gpu_launch_config()
             f._impl._legacy_external_call_with_pack(
                 self._impl,
                 *args,
-                config=launch.driver_config_gpu(),
-                constant_memory=mappings^,
+                config=config,
                 location=location.or_else(call_location()),
             )
             return
@@ -2830,12 +2828,10 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 _ = M_driver_dim.checked[
                     "DeviceContext.enqueue_function", "block_dim"
                 ](block_dim, location=call_location())
-                var launch, mappings = config.into_driver_gpu_launch_config()
                 f._impl._legacy_call_with_pack_checked(
                     self._impl,
                     *args,
-                    config=launch.driver_config_gpu(),
-                    constant_memory=mappings^,
+                    config=config,
                     location=location.or_else(call_location()),
                 )
             return
@@ -3300,12 +3296,10 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             )
             gpu_kernel._dump()
 
-            var launch, mappings = config.into_driver_gpu_launch_config()
             gpu_kernel._legacy_call_with_pack_checked(
                 self._impl,
                 func,
-                config=launch.driver_config_gpu(),
-                constant_memory=mappings^,
+                config=config,
                 location=location.or_else(call_location()),
             )
         else:
@@ -3389,12 +3383,10 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             )
             gpu_kernel._dump()
 
-            var launch, mappings = config.into_driver_gpu_launch_config()
             gpu_kernel._legacy_call_with_pack_checked(
                 self._impl,
                 host_args=(func,),
-                config=launch.driver_config_gpu(),
-                constant_memory=mappings^,
+                config=config,
                 location=location.or_else(call_location()),
             )
         else:

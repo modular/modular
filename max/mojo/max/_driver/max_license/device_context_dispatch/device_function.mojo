@@ -356,13 +356,11 @@ struct DeviceFunction[
             constant_memory=constant_memory,
         )
         comptime if use_legacy_backend():
-            var launch, mappings = config.into_driver_gpu_launch_config()
             self._impl._legacy_call_with_pack_checked(
                 ctx._impl,
                 *args,
                 host_args=host_args,
-                config=launch.driver_config_gpu(),
-                constant_memory=mappings^,
+                config=config,
                 location=location,
             )
         else:
@@ -422,13 +420,11 @@ struct DeviceFunction[
             constant_memory=constant_memory,
         )
         comptime if use_legacy_backend():
-            var launch, mappings = config.into_driver_gpu_launch_config()
             self._impl._legacy_call_with_pack_checked(
                 stream._impl,
                 *args,
                 host_args=host_args,
-                config=launch.driver_config_gpu(),
-                constant_memory=mappings^,
+                config=config,
                 location=location,
             )
         else:

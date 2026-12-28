@@ -491,12 +491,10 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             _ = M_driver_dim.checked[
                 "DeviceStream.enqueue_function", "block_dim"
             ](block_dim, location=call_location())
-            var launch, mappings = config.into_driver_gpu_launch_config()
             f._impl._legacy_call_with_pack_checked(
                 self._impl,
                 *args,
-                config=launch.driver_config_gpu(),
-                constant_memory=mappings^,
+                config=config,
                 location=call_location(),
             )
             return
