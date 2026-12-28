@@ -39,7 +39,6 @@ from max._driver.max_license.hal.extensions.traits import (
 from max._driver.max_license.hal.plugins import (
     FlagHandle,
     M_driver_dim,
-    M_driver_queue_execute_config_gpu,
 )
 from max._driver.max_license.hal.extensions.peer_access import (
     RawPluginPeerAccess,
@@ -478,29 +477,6 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         Raises:
             If the launch fails.
         """
-        comptime guard not use_legacy_backend() else:
-            var grid = M_driver_dim.checked[
-                "DeviceStream.enqueue_function", "grid_dim"
-            ](grid_dim, location=call_location())
-            var block = M_driver_dim.checked[
-                "DeviceStream.enqueue_function", "block_dim"
-            ](block_dim, location=call_location())
-            var config = M_driver_queue_execute_config_gpu(
-                grid=grid,
-                block=block,
-                shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-                attributes_list=attributes,
-                cluster_dim=cluster_dim,
-            )
-            f._impl._legacy_call_with_pack_checked(
-                self._impl,
-                *args,
-                config=config,
-                constant_memory=constant_memory^,
-                location=call_location(),
-            )
-            return
-
         var config = _make_gpu_config(
             grid_dim=grid_dim,
             block_dim=block_dim,
@@ -508,11 +484,30 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             shared_mem_bytes=shared_mem_bytes,
             attributes=attributes^,
             constant_memory=constant_memory,
-        )._normalize_to[f._MaxPlugin.ExecutionConfigType, strict=False]()
+        )
+        comptime guard not use_legacy_backend() else:
+            _ = M_driver_dim.checked[
+                "DeviceStream.enqueue_function", "grid_dim"
+            ](grid_dim, location=call_location())
+            _ = M_driver_dim.checked[
+                "DeviceStream.enqueue_function", "block_dim"
+            ](block_dim, location=call_location())
+            var launch, mappings = config.into_driver_gpu_launch_config()
+            f._impl._legacy_call_with_pack_checked(
+                self._impl,
+                *args,
+                config=launch.driver_config_gpu(),
+                constant_memory=mappings^,
+                location=call_location(),
+            )
+            return
+
         f._call_with_pack_checked_hal(
             self._impl._stream[],
             *args,
-            execution_config=config,
+            execution_config=config._normalize_to[
+                f._MaxPlugin.ExecutionConfigType, strict=False
+            ](),
             location=call_location(),
         )
 

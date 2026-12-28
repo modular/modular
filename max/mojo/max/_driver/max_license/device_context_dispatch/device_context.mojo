@@ -2810,6 +2810,14 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the launch fails.
         """
+        var config = _make_gpu_config(
+            grid_dim=grid_dim,
+            block_dim=block_dim,
+            cluster_dim=cluster_dim,
+            shared_mem_bytes=shared_mem_bytes,
+            attributes=attributes.copy(),
+            constant_memory=constant_memory,
+        )
         comptime guard not use_legacy_backend() else:
             comptime if Self.MaxPlugin._handles_enqueue_function:
                 Self.MaxPlugin.enqueue_function_fn(
@@ -2825,40 +2833,28 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                     location=location.or_else(call_location()),
                 )
             else:
-                var grid = M_driver_dim.checked[
+                _ = M_driver_dim.checked[
                     "DeviceContext.enqueue_function", "grid_dim"
                 ](grid_dim, location=call_location())
-                var block = M_driver_dim.checked[
+                _ = M_driver_dim.checked[
                     "DeviceContext.enqueue_function", "block_dim"
                 ](block_dim, location=call_location())
-                var config = M_driver_queue_execute_config_gpu(
-                    grid=grid,
-                    block=block,
-                    shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-                    attributes_list=attributes,
-                    cluster_dim=cluster_dim,
-                )
+                var launch, mappings = config.into_driver_gpu_launch_config()
                 f._impl._legacy_call_with_pack_checked(
                     self._impl,
                     *args,
-                    config=config,
-                    constant_memory=constant_memory^,
+                    config=launch.driver_config_gpu(),
+                    constant_memory=mappings^,
                     location=location.or_else(call_location()),
                 )
             return
 
-        var config = _make_gpu_config(
-            grid_dim=grid_dim,
-            block_dim=block_dim,
-            cluster_dim=cluster_dim,
-            shared_mem_bytes=shared_mem_bytes,
-            attributes=attributes^,
-            constant_memory=constant_memory,
-        )._normalize_to[Self.MaxPlugin.ExecutionConfigType, strict=False]()
         f._call_with_pack_checked_hal(
             self._impl._stream[],
             *args,
-            execution_config=config,
+            execution_config=config._normalize_to[
+                Self.MaxPlugin.ExecutionConfigType, strict=False
+            ](),
             location=location.or_else(call_location()),
         )
 
@@ -3289,11 +3285,19 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the compilation or the launch fails.
         """
+        var config = _make_gpu_config(
+            grid_dim=grid_dim,
+            block_dim=block_dim,
+            cluster_dim=cluster_dim,
+            shared_mem_bytes=shared_mem_bytes,
+            attributes=attributes^,
+            constant_memory=constant_memory,
+        )
         comptime if use_legacy_backend():
-            var grid = M_driver_dim.checked[
+            _ = M_driver_dim.checked[
                 "DeviceContext.enqueue_function", "grid_dim"
             ](grid_dim, location=call_location())
-            var block = M_driver_dim.checked[
+            _ = M_driver_dim.checked[
                 "DeviceContext.enqueue_function", "block_dim"
             ](block_dim, location=call_location())
 
@@ -3305,18 +3309,12 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             )
             gpu_kernel._dump()
 
-            var config = M_driver_queue_execute_config_gpu(
-                grid=grid,
-                block=block,
-                shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-                attributes_list=attributes,
-                cluster_dim=cluster_dim,
-            )
+            var launch, mappings = config.into_driver_gpu_launch_config()
             gpu_kernel._legacy_call_with_pack_checked(
                 self._impl,
                 func,
-                config=config,
-                constant_memory=constant_memory^,
+                config=launch.driver_config_gpu(),
+                constant_memory=mappings^,
                 location=location.or_else(call_location()),
             )
         else:
@@ -3326,17 +3324,11 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 "the HAL backend launches only copyable, register-passable"
                 " closures"
             )
-            var config = _make_gpu_config(
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
-                constant_memory=constant_memory,
-            )._normalize_to[Self.MaxPlugin.ExecutionConfigType, strict=False]()
             self._enqueue_closure_hal(
                 func,
-                execution_config=config,
+                execution_config=config._normalize_to[
+                    Self.MaxPlugin.ExecutionConfigType, strict=False
+                ](),
                 func_attribute=func_attribute,
                 location=location,
             )
