@@ -21,6 +21,11 @@
 # CHECK-SAME: "start":{
 # CHECK-SAME: "text":"origin_of"
 
+# CHECK: "diagnostic":{
+# CHECK-SAME: "fixIts":[{
+# CHECK-SAME: "text":"Self.origin"
+# CHECK-SAME: unqualified access to struct parameter 'origin'
+
 
 def test_fixit[T: AnyType](a: T):
     # __origin_of is deprecated and suggests origin_of as a fixit
@@ -29,3 +34,10 @@ def test_fixit[T: AnyType](a: T):
 
 def main():
     test_fixit(1)
+
+
+struct AccessOriginFixIt[origin: MutOrigin]:
+    var ptr: Pointer[Int, Self.origin]
+
+    def unqualified(self) __accesses(none origin):
+        pass

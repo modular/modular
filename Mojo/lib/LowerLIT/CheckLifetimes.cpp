@@ -646,6 +646,11 @@ static bool isTrivialDestructorWitness(TypedAttr witness, FnOp fnContext,
 SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
                                                      Block *block,
                                                      Location loc) const {
+  // TrivialRegisterPassable guarantees a no-op destructor even when a
+  // generic field's Deinitable triviality witness does not fold.
+  if (isRegisterPassableTrivial(type))
+    return SpecialMemberInfo::available({});
+
   StringRef trivialFlagName =
       SpecialFunctionInfo::getIsTrivialFlagName(SpecialFunctionKind::kDeinit);
   // If all the types in the trait composition are linear, then the trait
