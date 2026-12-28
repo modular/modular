@@ -91,7 +91,7 @@
   },
   {
     "source": "/docs/manual/functions/",
-    "dest": "/docs/reference/function-declarations",
+    "dest": "/docs/reference/function-declarations/",
     "status": 301
   },
   {
@@ -128,6 +128,16 @@
     "source": "/docs/manual/tile-tensor/(.*)",
     "dest": "https://max.modular.com/tile-tensor/{0}",
     "status": 302
+  },
+  {
+    "source": "/docs/manual/reflection/",
+    "dest": "/docs/manual/metaprogramming/reflection/",
+    "status": 301
+  },
+  {
+    "source": "/docs/manual/decorators/(.*)",
+    "dest": "/docs/reference/decorators/{0}",
+    "status": 301
   },
   {
     "source": "/docs/reference/decorators/parameter/",
