@@ -60,7 +60,6 @@ from max._driver.max_license.hal.device import _DeviceCore
 from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from max._driver.max_license.hal.plugins import (
     M_driver_dim,
-    M_driver_queue_execute_config_gpu,
 )
 from max._driver.max_license.hal.extensions.host_register import (
     HostRegistration,
@@ -2714,29 +2713,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the launch fails.
         """
-        comptime guard not use_legacy_backend() else:
-            var grid = M_driver_dim.checked[
-                "DeviceContext.enqueue_function", "grid_dim"
-            ](grid_dim, location=call_location())
-            var block = M_driver_dim.checked[
-                "DeviceContext.enqueue_function", "block_dim"
-            ](block_dim, location=call_location())
-            var config = M_driver_queue_execute_config_gpu(
-                grid=grid,
-                block=block,
-                shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-                attributes_list=attributes,
-                cluster_dim=cluster_dim,
-            )
-            f._impl._legacy_external_call_with_pack(
-                self._impl,
-                *args,
-                config=config,
-                constant_memory=constant_memory^,
-                location=location.or_else(call_location()),
-            )
-            return
-
         _ = M_driver_dim.checked["DeviceContext.enqueue_function", "grid_dim"](
             grid_dim, location=location.or_else(call_location())
         )
@@ -2751,6 +2727,17 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             attributes=attributes^,
             constant_memory=constant_memory,
         )
+        comptime guard not use_legacy_backend() else:
+            var launch, mappings = config.into_driver_gpu_launch_config()
+            f._impl._legacy_external_call_with_pack(
+                self._impl,
+                *args,
+                config=launch.driver_config_gpu(),
+                constant_memory=mappings^,
+                location=location.or_else(call_location()),
+            )
+            return
+
         var dense_args = DenseArgs(*args)
         self._impl._stream[].execute_grid_block(
             f._impl._inner[]._func_handle,
