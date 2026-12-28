@@ -14,9 +14,9 @@
 
 Launch attributes, such as programmatic dependent launch (PDL), are an NVIDIA
 performance capability, so they live here rather than on the portable
-`GridBlockLaunchConfig` and `ClusterLaunchConfig`. On an NVIDIA target,
-`DeviceContext[].ContextExecutionConfigType` is one of the two configurations
-below. Launching one on a target without launch attributes fails to compile.
+`GridBlockLaunchConfig` and `ClusterLaunchConfig`. The two configurations
+below carry them. Launching one on a target without launch attributes fails to
+compile.
 
 ```mojo
 from max.gpu.host import DeviceContext, Dim

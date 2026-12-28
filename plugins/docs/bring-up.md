@@ -644,11 +644,6 @@ launches typed kernels implements these members of its MAX hooks
 `ArgPacker` (default `DenseArgPacker`), `FunctionWrapper`, and `extensions`
 (default `DefaultHALExtensions`, which the template keeps) are optional.
 
-Generic code reads `DeviceContext.ContextExecutionConfigType`
-(`device_context_dispatch/device_context.mojo`). It's your config when your
-config isn't grid/block shaped. Otherwise it's a `GPUExecutionConfiguration`
-with the cluster and launch-attribute support that your config has.
-
 ## Kernel dumps
 
 The `DUMP_ACCEL` defines dump the compiled forms of a kernel

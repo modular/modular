@@ -148,6 +148,11 @@ This version is still a work in progress.
 
 ## Kernels and GPU programming
 
+- **Breaking change.** Removed `DeviceContext.ContextExecutionConfigType`.
+  Launch with the configuration you need, such as `GridBlockLaunchConfig` or
+  `ClusterLaunchConfig`. A setting the target does not support fails to
+  compile.
+
 - Removed the trailing coordinate argument from custom `elementwise()`
   methods. These methods now accept only SIMD operands. Use `execute()` with
   `foreach` for custom kernels that need element coordinates.

@@ -89,21 +89,6 @@ from max._driver.max_license.hal.plugin_spec import (
     parse_driver_plugins,
 )
 from max._plugin import MaxPluginForTarget
-from max._plugin.cuda import _supports_cluster_launch
-from max.gpu.host import (
-    ClusterExecutionConfig,
-    ClusterLaunchConfig,
-    GridBlockLaunchConfig,
-)
-from max.gpu.host.nvidia.launch_config import (
-    _CLUSTER_DIM_ATTRIBUTE_ERROR,
-    _holds_cluster_dim_attribute,
-)
-from max.gpu.host.nvidia import (
-    ClusterAttributeLaunchConfig,
-    GridBlockAttributeLaunchConfig,
-    LaunchAttributeHolderExecutionConfig,
-)
 from max.gpu.host._launch_args import DenseArgs
 from max.gpu.host._legacy.constant_memory_mapping import ConstantMemoryMapping
 from max.gpu.host._legacy.device_attribute import DeviceAttribute
@@ -123,11 +108,7 @@ from max.gpu.host._driver_common import (
 )
 from max.gpu.host._driver_handles import _DeviceContextPtr
 from max.gpu.host.info import default_accelerator
-from max.gpu.host.launch_config import (
-    ExecutionConfig,
-    GridBlockExecutionConfig,
-    NearComputeGeneralPurposeScratchpadExecutionConfig,
-)
+from max.gpu.host.launch_config import ExecutionConfig
 from .host_types import (
     CompletionFlag,
     _CompletionFlagBox,
@@ -670,41 +651,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
 
     comptime default_device_info = Self.target.gpu_info()
     """`GPUInfo` object for the default accelerator."""
-
-    comptime _PluginExecutionConfigType: ExecutionConfig = (
-        Self.MaxPlugin.ExecutionConfigType
-    )
-    comptime _plugin_has_clusters = conforms_to(
-        Self._PluginExecutionConfigType, ClusterExecutionConfig
-    )
-    comptime _plugin_has_attributes = conforms_to(
-        Self._PluginExecutionConfigType, LaunchAttributeHolderExecutionConfig
-    )
-
-    comptime ContextExecutionConfigType: ExecutionConfig = (
-        GPUExecutionConfiguration[
-            has_cluster_dim=_supports_cluster_launch[Self.target](),
-            has_launch_attributes=Self.target.is_nvidia_gpu(),
-        ]
-    ) if use_legacy_backend() else (
-        Self._PluginExecutionConfigType if not conforms_to(
-            Self._PluginExecutionConfigType, GridBlockExecutionConfig
-        ) else GPUExecutionConfiguration[
-            has_cluster_dim=Self._plugin_has_clusters,
-            has_launch_attributes=Self._plugin_has_attributes,
-        ]
-    )
-    """The launch configuration type with every launch capability this target
-    supports.
-
-    On NVIDIA targets it carries launch attributes, and from sm_90 on also
-    thread block clusters. When the plugin's own configuration isn't
-    grid/block shaped, it's that configuration.
-
-    Generic code checks for a capability with `conforms_to`, for example
-    `conforms_to(DeviceContext[].ContextExecutionConfigType,
-    ClusterExecutionConfig)`.
-    """
 
     # ===-------------------------------------------------------------------===#
     # Fields
@@ -3052,78 +2998,41 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the compilation or the launch fails.
         """
+        var gpu_kernel = self.compile_function[func]()
+        var plugin_config = execution_config.normalize_to[
+            Self.MaxPlugin.ExecutionConfigType
+        ]()
+
         comptime guard not use_legacy_backend() else:
-            # The legacy backend doesn't support the full
-            # `DeviceContext.ContextExecutionConfigType`, so the legacy
-            # context's launch configurations are asserted here.
-            comptime assert conforms_to(ConfigType, GridBlockExecutionConfig), (
-                "the legacy DeviceContext launches only grid and block"
-                " configurations"
+            # The plugin conversion rejects what the target cannot take. This
+            # one gives every field a value to pass on.
+            var config = plugin_config.normalize_to[
+                GPUExecutionConfiguration[
+                    has_cluster_dim=True,
+                    has_launch_attributes=True,
+                    has_constant_memory=True,
+                ]
+            ]()
+            _check_dim_in_range["DeviceContext.enqueue_function", "grid_dim"](
+                config.grid_dim, location=call_location()
             )
-            comptime assert (
-                ConfigType == GridBlockLaunchConfig
-                or ConfigType == ClusterLaunchConfig
-                or ConfigType == GridBlockAttributeLaunchConfig
-                or ConfigType == ClusterAttributeLaunchConfig
-            ), (
-                "this DeviceContext launches only a GridBlockLaunchConfig,"
-                " ClusterLaunchConfig, GridBlockAttributeLaunchConfig, or"
-                " ClusterAttributeLaunchConfig"
+            _check_dim_in_range["DeviceContext.enqueue_function", "block_dim"](
+                config.block_dim, location=call_location()
             )
-
-            var cluster_dim = Optional[Dim](None)
-            comptime if conforms_to(ConfigType, ClusterExecutionConfig):
-                comptime assert conforms_to(
-                    Self.ContextExecutionConfigType, ClusterExecutionConfig
-                ), "this target does not support thread block cluster launch"
-                cluster_dim = execution_config.get_cluster_dim()
-
-            var shared_mem_bytes = OptionalReg[Int](None)
-            comptime if conforms_to(
-                ConfigType, NearComputeGeneralPurposeScratchpadExecutionConfig
-            ):
-                shared_mem_bytes = (
-                    execution_config.get_near_compute_scratchpad_usage()
-                )
-
-            var attributes = List[LaunchAttribute]()
-            comptime if conforms_to(
-                ConfigType, LaunchAttributeHolderExecutionConfig
-            ):
-                comptime assert conforms_to(
-                    Self.ContextExecutionConfigType,
-                    LaunchAttributeHolderExecutionConfig,
-                ), "this target does not support launch attributes"
-                if _holds_cluster_dim_attribute(
-                    execution_config.get_launch_attributes()
-                ):
-                    raise Error(_CLUSTER_DIM_ATTRIBUTE_ERROR)
-                attributes = List(execution_config.get_launch_attributes())
-
-            self.enqueue_function[func](
+            gpu_kernel._call_with_pack_checked(
+                self,
                 *encoded_args,
                 host_args=host_args,
-                grid_dim=execution_config.get_grid_dim(),
-                block_dim=execution_config.get_block_dim(),
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
+                config=config,
                 location=location.or_else(call_location()),
             )
             return
 
-        var gpu_kernel = DeviceFunction[
-            func, Self.MaxPlugin.FunctionWrapper, target=Self.target
-        ](self)
-        gpu_kernel._dump()
-        var config = execution_config.normalize_to[
-            Self.MaxPlugin.ExecutionConfigType
-        ]()
         gpu_kernel._call_with_pack_checked_hal(
             self._impl._stream[],
             *encoded_args,
             host_args=host_args,
-            execution_config=config,
+            execution_config=plugin_config,
             location=location.or_else(call_location()),
         )
 

@@ -42,12 +42,10 @@ Swept over cluster sizes `P in {2, 4, 8}` (the portable split-K range).
 
 from max.gpu import thread_idx
 from max.gpu.host import (
-    ClusterExecutionConfig,
     ClusterLaunchConfig,
     DeviceContext,
     Dim,
 )
-from max.gpu.host.nvidia import ClusterAttributeLaunchConfig
 from max.gpu.primitives.cluster import block_rank_in_cluster, cluster_sync
 from std.memory import unsafe_stack_allocation
 from std.testing import assert_equal
@@ -105,9 +103,7 @@ def dsmem_smoke_kernel[
     cluster_sync()
 
 
-def run_dsmem_test[
-    P: Int, *, use_context_config_type: Bool = False
-](ctx: DeviceContext) raises:
+def run_dsmem_test[P: Int](ctx: DeviceContext) raises:
     var n = P * P * W
     var out_dev = ctx.enqueue_create_buffer[.uint32](n)
 
@@ -118,29 +114,14 @@ def run_dsmem_test[
 
     comptime cluster_shape = (P, 1, 1)
     comptime kernel = dsmem_smoke_kernel[P, cluster_shape]
-    # `ExecutionConfigType` has no initializer, so rebind the
-    # `ClusterAttributeLaunchConfig` it resolves to on this target.
-    comptime if use_context_config_type:
-        var config = ClusterAttributeLaunchConfig(
+    ctx.enqueue_function[kernel](
+        out_dev,
+        execution_config=ClusterLaunchConfig(
             grid_dim=(P, 1, 1),
             block_dim=(32, 1, 1),
             cluster_dim=Dim(P, 1, 1),
-        )
-        ctx.enqueue_function[kernel](
-            out_dev,
-            execution_config=rebind[DeviceContext[].ContextExecutionConfigType](
-                config
-            ),
-        )
-    else:
-        ctx.enqueue_function[kernel](
-            out_dev,
-            execution_config=ClusterLaunchConfig(
-                grid_dim=(P, 1, 1),
-                block_dim=(32, 1, 1),
-                cluster_dim=Dim(P, 1, 1),
-            ),
-        )
+        ),
+    )
     ctx.synchronize()
 
     with out_dev.map_to_host() as h:
@@ -168,11 +149,7 @@ def run_dsmem_test[
 
 
 def main() raises:
-    comptime assert conforms_to(
-        DeviceContext[].ContextExecutionConfigType, ClusterExecutionConfig
-    ), "this target must support cluster launch"
     with DeviceContext() as ctx:
         run_dsmem_test[2](ctx)
         run_dsmem_test[4](ctx)
         run_dsmem_test[8](ctx)
-        run_dsmem_test[2, use_context_config_type=True](ctx)
