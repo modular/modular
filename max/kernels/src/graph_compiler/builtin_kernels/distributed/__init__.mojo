@@ -262,6 +262,10 @@ struct DistributedAllReduceSum:
             fill_with_unrolled=input_tile
         )
         var output_views = TensorTuple._fused_view(outputs)
+        # TODO(GEX-4629): epilogue fusion can add the host context of a fused
+        # view's operands to `dev_ctxs_input`. Remove once the graph compiler
+        # stops counting host operands as a device of the fused kernel.
+        var dev_ctxs = dev_ctxs_input.filter_gpu_contexts[num_devices]()
 
         comptime if get_defined_bool["MODULAR_USE_VENDOR_CCL", False]():
             comptime assert (
@@ -276,7 +280,7 @@ struct DistributedAllReduceSum:
             ]() raises {
                 imm in_tensors,
                 imm rank_sigs,
-                imm dev_ctxs_input,
+                imm dev_ctxs,
                 imm outputs,
                 imm output_views,
             }:
@@ -317,11 +321,11 @@ struct DistributedAllReduceSum:
                     row_major(outputs[index].shape()),
                     output_lambda,
                     rank_sigs,
-                    dev_ctxs_input[index],
+                    dev_ctxs[index],
                 )
 
             _launch_device_collective[num_devices](
-                launch_vendor_allreduce, dev_ctxs_input.copy()
+                launch_vendor_allreduce, dev_ctxs.copy()
             )
             return
 
@@ -334,7 +338,7 @@ struct DistributedAllReduceSum:
         ]() raises {
             imm in_tensors,
             imm rank_sigs,
-            imm dev_ctxs_input,
+            imm dev_ctxs,
             imm outputs,
             imm output_views,
         }:
@@ -378,12 +382,12 @@ struct DistributedAllReduceSum:
                 out_layout,
                 output_lambda,
                 rank_sigs,
-                dev_ctxs_input[index],
+                dev_ctxs[index],
                 my_rank=index,
             )
 
         _launch_device_collective[num_devices](
-            launch_allreduce, dev_ctxs_input.copy()
+            launch_allreduce, dev_ctxs.copy()
         )
 
 
@@ -968,17 +972,16 @@ struct DistributedBroadcast:
             )
 
         var rank_sigs = Array[_, num_devices](fill_with_unrolled=rank_sig)
+        # TODO(GEX-4629): epilogue fusion can add the host context of a fused
+        # view's operands to `dev_ctxs_input`. Remove once the graph compiler
+        # stops counting host operands as a device of the fused kernel.
+        var dev_ctxs = dev_ctxs_input.filter_gpu_contexts[num_devices]()
 
         @inline(.always)
         @__allow_legacy_any_origin_fields
         def launch_broadcast[
             index: Int
-        ]() raises {
-            imm in_buf,
-            imm rank_sigs,
-            imm dev_ctxs_input,
-            imm outputs,
-        }:
+        ]() raises {imm in_buf, imm rank_sigs, imm dev_ctxs, imm outputs,}:
             comptime assert conforms_to(type_of(outputs[index]), TileTensorable)
             var out_buf = TileTensor(
                 ptr=outputs[index].to_tile_tensor[dtype]().unsafe_ptr(),
@@ -988,13 +991,13 @@ struct DistributedBroadcast:
                 in_buf,
                 out_buf,
                 rank_sigs,
-                dev_ctxs_input[index],
+                dev_ctxs[index],
                 root,
                 rank=index,
             )
 
         _launch_device_collective[num_devices](
-            launch_broadcast, dev_ctxs_input.copy()
+            launch_broadcast, dev_ctxs.copy()
         )
 
 
