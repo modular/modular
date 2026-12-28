@@ -274,6 +274,7 @@ def fa_decode_hmx_selected[
     dividing the core count, the cores are partitioned 2D (key groups x head
     groups, see `HMX_DEC_HEAD_GROUPS`), otherwise every core walks all blocks
     over its own key slice.
+    With `hmx_dec_unit_cores` set, the cores of each unit walk all blocks.
     """
     return (
         (local_window == 0)
@@ -924,13 +925,15 @@ def flash_attention_ragged_paged[
     #     each tile is loaded and converted once and hit by `HMX_DEC_NQ` QK/PV
     #     MMAs. Full-width tree; `HMX_DEC_NQ` x the per-Q VTCM state.
     # `hmx_dec_head_groups` selects; 0 takes the 2-D kernel version whenever the
-    # blocks are full and their count divides the core count. Both keep the row
+    # blocks are full and their count divides the core count,
+    # unless `hmx_dec_unit_cores` is set. Both keep the row
     # counts comptime: the reduce and store closures loop over them, and a
     # runtime bound would cost a frame slot in every instantiation, GQA
     # included.
     comptime HMX_DEC_NBLK = ceildiv(group_size, BM)
     comptime _HMX_DEC_HEAD_GROUPS_AUTO = HMX_DEC_NBLK if (
-        HMX_DEC_NBLK.is_power_of_two()
+        hmx_dec_unit_cores == 0
+        and HMX_DEC_NBLK.is_power_of_two()
         and HMX_DEC_NBLK <= num_cores
         and group_size % BM == 0
     ) else 1
