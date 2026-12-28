@@ -18,6 +18,7 @@
 #include "plugins/dragonfly/Target/lib/Dragonfly/M_driver_dragonfly_profiling.h"
 #include "plugins/dragonfly/Target/lib/Dragonfly/M_driver_dragonfly_qshmem.h"
 #include "plugins/dragonfly/Target/lib/Dragonfly/M_driver_dragonfly_queue.h"
+#include "plugins/dragonfly/Target/lib/Dragonfly/MapCount.h"
 
 #include <algorithm>
 #include <atomic>
@@ -2005,6 +2006,324 @@ TEST_F(DriverPluginExecuteTest, DeferredBufferArgument) {
     EXPECT_SUCCESS(memory_free_sync(contexts[0], mem));
 }
 
+// Fresh contexts, since one that ever kept a map releases none.
+struct DriverPluginFreshExecuteTest : DriverPluginExecuteTest {
+  DriverPluginFreshExecuteTest() { sharesContexts = false; }
+};
+
+// A launch that releases its cores' maps gives the same output,
+// also after its buffers are freed and allocated again.
+TEST_F(DriverPluginFreshExecuteTest, LaunchReleasesMaps) {
+  // Six launches that each map `big` from another offset cost 6 x 528 MiB,
+  // which is past the level where a new queue starts to release maps.
+  constexpr uint64_t kBigSize = 512ull << 20;
+  constexpr uint32_t kNumFills = 6;
+  M_driver_memory_t big = nullptr, in = nullptr, out = nullptr,
+                    unread = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], kBigSize, &big));
+  for (M_driver_memory_t *mem : {&in, &out, &unread})
+    ASSERT_SUCCESS(memory_alloc_sync(contexts[0], kSize, mem));
+  M_driver_function_t count = nullptr;
+  std::string funcName("increment_and_count");
+  ASSERT_SUCCESS(function_load(contexts[0], bundle, funcName.c_str(),
+                               funcName.size(), &count));
+  char arch[M_DRIVER_DEVICE_PROPERTY_MAX_LEN] = {};
+  ASSERT_SUCCESS(
+      device_property(devices[0], M_DRIVER_DEVICE_PROPERTY_ARCH, arch));
+  // Only the AI100 releases maps this way.
+  const uint32_t numWithRelease = std::string(arch) == "aic100" ? 3 : 2;
+
+  auto fill = [&] {
+    uint64_t unreadAddr = address(unread), inAddr = address(in);
+    for (uint32_t i = 0; i < kNumFills; ++i) {
+      uint64_t bigAddr = address(big) + 256 * i;
+      EXPECT_SUCCESS(execute(q, function, npuConfig(),
+                             {&unreadAddr, &inAddr, &bigAddr}, {8, 8, 8}));
+    }
+  };
+  uint32_t base = 0;
+  auto launch = [&](uint32_t numExpected) {
+    base += 100;
+    std::vector<uint8_t> inputBytes(kSize);
+    for (uint32_t core = 0; core < kNumCores; ++core) {
+      uint32_t value = base + core;
+      std::memcpy(&inputBytes[core * sizeof(value)], &value, sizeof(value));
+    }
+    write(in, inputBytes);
+    uint64_t outAddr = address(out), inAddr = address(in);
+    EXPECT_SUCCESS(execute(q, count, npuConfig(), {&outAddr, &inAddr}, {8, 8}));
+    std::vector<uint8_t> outputBytes = read(out, kSize);
+    std::vector<uint32_t> words(kNumElements);
+    std::memcpy(words.data(), outputBytes.data(), kSize);
+    for (uint32_t core = 0; core < kNumCores; ++core) {
+      EXPECT_EQ(base + core + 1, words[core]) << "core " << core;
+      EXPECT_EQ(numExpected, words[8 + core]) << "core " << core;
+    }
+  };
+
+  for (int round = 0; round < 2; ++round) {
+    launch(2);
+    // The second time, both ways to launch are recorded.
+    for (int i = 0; i < 2; ++i) {
+      fill();
+      launch(numWithRelease);
+      launch(2);
+    }
+    for (M_driver_memory_t *mem : {&big, &in, &out}) {
+      ASSERT_SUCCESS(memory_free_sync(contexts[0], *mem));
+      ASSERT_SUCCESS(
+          memory_alloc_sync(contexts[0], mem == &big ? kBigSize : kSize, mem));
+    }
+  }
+
+  // The same launch but for a map that is kept is another recording,
+  // and nothing is released after it.
+  for (auto residency : {M::Driver::QAIC_DEV_BUF_RESIDENT_CMD_BUF,
+                         M::Driver::QAIC_DEV_BUF_RESIDENT_KEEP}) {
+    const uint8_t kinds[] = {M_DRIVER_DRAGONFLY_ARG_KIND_BUFFER,
+                             M_DRIVER_DRAGONFLY_ARG_KIND_DESCRIPTORS};
+    M::Driver::QAicBufferDescriptor_t desc = {};
+    desc.buffer = reinterpret_cast<M::Driver::QAicBuf *>(address(in));
+    desc.length = kSize;
+    desc.residency = residency;
+    std::vector<M::Driver::QAicBufferDescriptor_t> descs(kNumCores, desc);
+    uint64_t outAddr = address(out);
+    EXPECT_SUCCESS(execute(q, function, npuConfig(kCoreMask, kinds),
+                           {&outAddr, descs.data()},
+                           {8, descs.size() * sizeof(desc)}));
+  }
+  fill();
+  launch(2);
+  // Nor does a later queue release it, since the context still has the map.
+  ASSERT_SUCCESS(queue_destroy(contexts[0], q));
+  q = nullptr;
+  ASSERT_SUCCESS(queue_create(contexts[0], &q));
+  fill();
+  launch(2);
+
+  EXPECT_SUCCESS(function_unload(contexts[0], count));
+  for (M_driver_memory_t mem : {big, in, out, unread})
+    EXPECT_SUCCESS(memory_free_sync(contexts[0], mem));
+}
+
+// Feeds launches to a `MapCount` as a queue does.
+// Sizes are in MiB, and a map of 16 or more costs 16 more than its size.
+struct MapCountTest : ::testing::Test {
+  using Descriptor = M::Driver::QAicBufferDescriptor_t;
+  // An argument's descriptor on each core of the launch.
+  using Argument = std::vector<Descriptor>;
+  static constexpr uint64_t kBoth = 0x3;
+
+  static Descriptor descriptor(uint64_t buffer, uint64_t size, bool deferred) {
+    Descriptor desc = {};
+    desc.buffer = reinterpret_cast<M::Driver::QAicBuf *>(buffer);
+    desc.length = size << 20;
+    desc.residency = M::Driver::QAIC_DEV_BUF_RESIDENT_CMD_BUF;
+    desc.mapRule = deferred ? M::Driver::QAIC_DEV_BUF_DEFERRED_MAP
+                            : M::Driver::QAIC_DEV_BUF_AUTO_MAP;
+    return desc;
+  }
+  static Argument map(uint64_t buffer, uint64_t size) {
+    return Argument(2, descriptor(buffer, size, /*deferred=*/false));
+  }
+  static Argument deferred(uint64_t buffer, uint64_t size) {
+    return Argument(2, descriptor(buffer, size, /*deferred=*/true));
+  }
+  static Argument placeholder() { return deferred(1, 0); }
+
+  // Launches on `cores`, and returns whether the launch releases the maps.
+  bool launch(const std::vector<Argument> &args, uint64_t cores = kBoth) {
+    std::vector<Descriptor> descs;
+    for (uint32_t i = 0; i < (cores == kBoth ? 2u : 1u); ++i) {
+      for (const Argument &arg : args)
+        descs.push_back(arg[i]);
+    }
+    recordings.push_back(
+        count.read(cores, descs, static_cast<uint32_t>(args.size())));
+    const bool releases = count.wantsRelease(recordings.back());
+    count.add(recordings.back(), releases);
+    return releases;
+  }
+
+  // Passes the level where releases start, and empties the count again.
+  void outgrow() {
+    EXPECT_FALSE(launch({map(101, 3084)}));
+    EXPECT_FALSE(launch({placeholder()}));
+  }
+
+  // Brings an empty count to 1800, where the next cheap launch releases.
+  void fill() { EXPECT_FALSE(launch({map(100, 1784)})); }
+
+  bool keepsMaps = false;
+  M::Driver::MapCount count{keepsMaps};
+  std::vector<M::Driver::LaunchMaps> recordings;
+};
+
+TEST_F(MapCountTest, MapsThatFitAreNeverReleased) {
+  // 3099 in all, and small maps that add up to more than the level.
+  Argument small = map(3, 0);
+  for (Descriptor &desc : small)
+    desc.length = 1000 << 10;
+  for (int i = 0; i < 2000; ++i) {
+    EXPECT_FALSE(launch({map(1, 1784)}));
+    EXPECT_FALSE(launch({map(2, 1283), small}));
+  }
+  EXPECT_FALSE(launch({map(4, 1)})); // 3101.
+  // From then on the maps are released from 1800 on.
+  EXPECT_TRUE(launch({map(4, 1)}));
+  fill();
+  EXPECT_TRUE(launch({map(4, 1)}));
+}
+
+TEST_F(MapCountTest, CallersPlaceholderKeepsMapsBelowTheLevel) {
+  for (uint64_t buffer = 1; buffer <= 5; ++buffer) {
+    EXPECT_FALSE(launch({map(buffer, 1784)}));
+    EXPECT_FALSE(launch({map(10, 16)}));
+    EXPECT_FALSE(launch({placeholder()}));
+  }
+}
+
+TEST_F(MapCountTest, RepeatedMapCountsOnce) {
+  outgrow();
+  for (int i = 0; i < 10; ++i)
+    EXPECT_FALSE(launch({map(1, 884)})); // 900 once.
+  EXPECT_FALSE(launch({map(2, 16)}));    // 932.
+  EXPECT_FALSE(launch({map(3, 851)}));   // 1799.
+  EXPECT_FALSE(launch({map(2, 16)}));    // Still 1799.
+  EXPECT_FALSE(launch({map(1, 884)}));   // Still 1799.
+  EXPECT_FALSE(launch({map(4, 85)}));    // 1900.
+  EXPECT_TRUE(launch({map(2, 16)}));
+}
+
+TEST_F(MapCountTest, ReleaseStartsOverWithItsOwnMaps) {
+  outgrow();
+  fill();
+  EXPECT_TRUE(launch({map(1, 16)})); // 32.
+  EXPECT_FALSE(launch({map(1, 16)}));
+  EXPECT_FALSE(launch({map(100, 1750)})); // 1798.
+  EXPECT_TRUE(launch({map(2, 1)}));       // 1800, itself included.
+  EXPECT_FALSE(launch({map(2, 1)}));
+}
+
+TEST_F(MapCountTest, OnlyALaunchThatAddsLittleReleases) {
+  outgrow();
+  fill();
+  for (uint64_t buffer = 1; buffer <= 20; ++buffer)
+    EXPECT_FALSE(launch({map(buffer, 49)}));
+  EXPECT_TRUE(launch({map(21, 48)}));
+}
+
+TEST_F(MapCountTest, LaunchThatMapsMuchAgainDoesNotRelease) {
+  outgrow();
+  EXPECT_FALSE(launch({map(1, 241)}));
+  EXPECT_FALSE(launch({map(2, 240)}));
+  fill();
+  EXPECT_FALSE(launch({map(1, 241)}));
+  EXPECT_TRUE(launch({map(2, 240)}));
+}
+
+TEST_F(MapCountTest, CallersPlaceholderStartsOver) {
+  outgrow();
+  fill();
+  EXPECT_FALSE(launch({map(1, 16), placeholder()}));
+  EXPECT_FALSE(launch({map(2, 16)}));
+
+  // A placeholder on fewer cores than hold maps,
+  // or on only some cores of the launch, doesn't start the count over.
+  fill();
+  EXPECT_FALSE(launch({map(1, 16), placeholder()}, /*cores=*/1));
+  Argument onOneCore = {placeholder()[0], map(3, 16)[1]};
+  EXPECT_TRUE(launch({map(2, 16), onOneCore}));
+}
+
+TEST_F(MapCountTest, DeferredBufferIsNotCounted) {
+  outgrow();
+  EXPECT_FALSE(launch({map(1, 16), deferred(2, 4096)}));
+  EXPECT_FALSE(launch({map(1, 16)}));
+  fill();
+  // Neither does it start the count over.
+  EXPECT_FALSE(launch({map(3, 100), deferred(2, 4096)}));
+  EXPECT_TRUE(launch({map(1, 16)}));
+}
+
+TEST_F(MapCountTest, MapNewToSomeCoresIsAddedButNotHeldTwice) {
+  outgrow();
+  EXPECT_FALSE(launch({map(1, 984)}, /*cores=*/1)); // 1000.
+  EXPECT_FALSE(launch({map(1, 984)}));              // Still 1000.
+  EXPECT_FALSE(launch({map(2, 16)}));
+  EXPECT_FALSE(launch({map(3, 100)}, /*cores=*/1)); // Core 1 lacks it.
+  fill();
+  EXPECT_FALSE(launch({map(3, 100)}));
+  EXPECT_TRUE(launch({map(3, 100)}));
+}
+
+TEST_F(MapCountTest, OnlyALaunchOnEveryCoreWithABufferReleases) {
+  outgrow();
+  fill();
+  EXPECT_FALSE(launch({}));
+  EXPECT_FALSE(launch({deferred(1, 64)}));
+  EXPECT_FALSE(launch({map(1, 16)}, /*cores=*/1));
+  EXPECT_TRUE(launch({map(1, 16)}));
+}
+
+TEST_F(MapCountTest, CoresWithTheirOwnMapsCountTheLargest) {
+  outgrow();
+  Argument perCore = {map(1, 884)[0], map(2, 800)[0]};
+  for (int i = 0; i < 3; ++i)
+    EXPECT_FALSE(launch({perCore}));   // 900 once.
+  EXPECT_FALSE(launch({map(3, 851)})); // 1767.
+  EXPECT_FALSE(launch({map(4, 16)}));  // 1799.
+  EXPECT_TRUE(launch({map(5, 1)}));
+}
+
+TEST_F(MapCountTest, SmallMapCountsOnEveryLaunchPastTheLevel) {
+  outgrow();
+  Argument small = map(3, 0);
+  for (Descriptor &desc : small)
+    desc.length = 1000 << 10;           // Costs 2000 KiB.
+  EXPECT_FALSE(launch({map(1, 1782)})); // 1798.
+  EXPECT_FALSE(launch({small}));
+  EXPECT_TRUE(launch({small}));
+  EXPECT_FALSE(launch({map(1, 1782)}));
+  EXPECT_FALSE(launch({map(2, 48), small})); // Adds more than 64.
+}
+
+TEST_F(MapCountTest, KeptMapIsNeverReleased) {
+  outgrow();
+  fill();
+  // An inline argument has an empty descriptor, and keeps nothing.
+  EXPECT_TRUE(launch({map(1, 16), Argument(2)}));
+  Argument kept = map(2, 1);
+  kept[1].residency = M::Driver::QAIC_DEV_BUF_RESIDENT_KEEP;
+  EXPECT_FALSE(launch({kept}));
+  fill();
+  EXPECT_FALSE(launch({map(1, 16)}));
+}
+
+TEST_F(MapCountTest, FreedMapCountsAgain) {
+  outgrow();
+  EXPECT_FALSE(launch({map(1, 884)}));
+  recordings.clear();
+  count.forget(map(1, 884)[0].buffer);
+  EXPECT_FALSE(launch({map(1, 884)}));
+  EXPECT_TRUE(launch({map(2, 16)}));
+}
+
+TEST_F(MapCountTest, MapsThatFitCountOnceWhenRecordedAgain) {
+  Argument perCore = {map(3, 84)[0], map(4, 84)[1]};
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_FALSE(launch({map(1, 1784)}));
+    EXPECT_FALSE(launch({map(2, 1084), perCore})); // 3000 in all.
+    EXPECT_FALSE(launch({map(5, 16)}));            // 3032.
+    recordings.clear();
+    count.dropUnused();
+  }
+  // A freed buffer's map counts again, also when just one core has it.
+  count.forget(map(4, 84)[0].buffer);
+  EXPECT_FALSE(launch({perCore})); // 3132.
+  EXPECT_TRUE(launch({map(5, 16)}));
+}
+
 // The other plugins reject unknown event flags and report a null event as
 // `BAD_EVENT`; callers branching on the status see the same codes here.
 TEST_F(DriverPluginContextTest, EventInvalidArgs) {
@@ -2500,6 +2819,85 @@ TEST_F(DriverPluginQshmemTest, FreeingAWrapLeavesDeferredCopiesPending) {
            static_cast<uint32_t>(comms.size()),
            [&](uint32_t rank) { return qshmem.finalize(comms[rank]); }))
     EXPECT_EQ(M_DRIVER_STATUS_SUCCESS, finalized);
+}
+
+// The device rejects a release that names an on-chip buffer.
+// So a launch names another one, or doesn't release when it has no other.
+TEST_F(DriverPluginFreshExecuteTest, ReleaseNamesNoOnChipBuffer) {
+  if (contexts.size() < 2)
+    GTEST_SKIP() << "qshmem needs two devices";
+  DragonflyQshmem qshmem(soHandle);
+  ASSERT_TRUE(qshmem.loaded());
+  bool available = false;
+  ASSERT_SUCCESS(qshmem.available(contexts[0], &available));
+  if (!available)
+    GTEST_SKIP() << "this SDK has no qshmem";
+  auto comms = qshmem.init(contexts);
+  auto signals = qshmem.allocate(comms, 4096, M_DRIVER_DRAGONFLY_QSHMEM_SIGNAL);
+  ASSERT_FALSE(HasFailure());
+
+  M_driver_memory_t big = nullptr, in = nullptr, out = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], 512ull << 20, &big));
+  for (M_driver_memory_t *mem : {&in, &out})
+    ASSERT_SUCCESS(memory_alloc_sync(contexts[0], kSize, mem));
+  M_driver_function_t count = nullptr;
+  std::string funcName("increment_and_count");
+  ASSERT_SUCCESS(function_load(contexts[0], bundle, funcName.c_str(),
+                               funcName.size(), &count));
+  char arch[M_DRIVER_DEVICE_PROPERTY_MAX_LEN] = {};
+  ASSERT_SUCCESS(
+      device_property(devices[0], M_DRIVER_DEVICE_PROPERTY_ARCH, arch));
+  const bool releases = std::string(arch) == "aic100";
+
+  // A view has its own address range, and is on-chip as well.
+  uint64_t signalAddr = address(signals[0]);
+  M_driver_memory_t signalView = nullptr;
+  ASSERT_SUCCESS(memory_wrap(contexts[0], signalAddr, 2048, /*owning=*/false,
+                             &signalView));
+  uint64_t viewAddr = address(signalView);
+  EXPECT_NE(signalAddr, viewAddr);
+  uint64_t inAddr = address(in), outAddr = address(out);
+  for (bool onlyOnChip : {false, true}) {
+    SCOPED_TRACE(onlyOnChip ? "only on-chip" : "on-chip first");
+    // As in `LaunchReleasesMaps`, enough for the next cheap launch to release.
+    for (uint32_t i = 0; i < 6; ++i) {
+      uint64_t bigAddr = address(big) + 256 * i;
+      EXPECT_SUCCESS(execute(q, function, npuConfig(0x1),
+                             {&outAddr, &inAddr, &bigAddr}, {8, 8, 8}));
+    }
+    if (onlyOnChip) {
+      M::Driver::QAicBufferDescriptor_t desc = {};
+      desc.buffer = reinterpret_cast<M::Driver::QAicBuf *>(signalAddr);
+      desc.length = 4096;
+      desc.residency = M::Driver::QAIC_DEV_BUF_RESIDENT_CMD_BUF;
+      const uint8_t kinds[] = {M_DRIVER_DRAGONFLY_ARG_KIND_DESCRIPTORS,
+                               M_DRIVER_DRAGONFLY_ARG_KIND_BUFFER};
+      EXPECT_SUCCESS(execute(q, count, npuConfig(0x1, kinds),
+                             {&desc, &viewAddr}, {sizeof(desc), 8}));
+    } else {
+      EXPECT_SUCCESS(
+          execute(q, count, npuConfig(0x1), {&signalAddr, &inAddr}, {8, 8}));
+    }
+    // It releases only when the launch before it didn't.
+    EXPECT_SUCCESS(
+        execute(q, count, npuConfig(0x1), {&outAddr, &inAddr}, {8, 8}));
+    EXPECT_SUCCESS(queue_synchronize(q));
+    std::vector<uint8_t> bytes = read(out, kSize);
+    uint32_t numArgs = 0;
+    std::memcpy(&numArgs, &bytes[8 * sizeof(numArgs)], sizeof(numArgs));
+    EXPECT_EQ(releases && onlyOnChip ? 3u : 2u, numArgs);
+  }
+
+  EXPECT_SUCCESS(function_unload(contexts[0], count));
+  for (M_driver_memory_t mem : {big, in, out, signalView})
+    EXPECT_SUCCESS(memory_free_sync(contexts[0], mem));
+  for (M_driver_status_t finalized : DragonflyQshmem::onEachRank(
+           static_cast<uint32_t>(comms.size()),
+           [&](uint32_t rank) { return qshmem.finalize(comms[rank]); })) {
+    EXPECT_EQ(M_DRIVER_STATUS_SUCCESS, finalized);
+  }
+  for (size_t rank = 0; rank < comms.size(); ++rank)
+    EXPECT_SUCCESS(memory_free_sync(contexts[rank], signals[rank]));
 }
 
 // A context finalizes the communicators and frees the symmetric buffers still

@@ -129,6 +129,9 @@ struct M_driver_context {
   // may reuse. Set by `create`.
   uint64_t serial = 0;
   DeviceAddressRegistry addresses;
+  // Whether a launch kept maps on the JIT device (see `MapCount`).
+  // Guarded by the `recordingMutex` of the live queue.
+  bool keepsMaps = false;
 
   // Orders profiling starts against stops.
   std::mutex profilingMutex;

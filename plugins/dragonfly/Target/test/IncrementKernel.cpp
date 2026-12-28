@@ -29,6 +29,18 @@ extern "C" CACHE_ALIGN uint32_t increment(const AicJitEntryPointConfig *config,
   return JIT_DEV_STATUS_SUCCESS;
 }
 
+// Does what `increment` does, and out[8 + core] = the number of arguments.
+extern "C" CACHE_ALIGN uint32_t increment_and_count(
+    const AicJitEntryPointConfig *config, const AicJitPointerArray *args) {
+  auto *out =
+      reinterpret_cast<uint32_t *>(static_cast<uintptr_t>(args->pointers[0]));
+  const auto *in = reinterpret_cast<const uint32_t *>(
+      static_cast<uintptr_t>(args->pointers[1]));
+  out[config->coreID] = in[config->coreID] + 1;
+  out[8 + config->coreID] = args->numPointers;
+  return JIT_DEV_STATUS_SUCCESS;
+}
+
 // out[core] = in[core] + *step, with `step` passed inline.
 extern "C" CACHE_ALIGN uint32_t increment_by(
     const AicJitEntryPointConfig *config, const AicJitPointerArray *args) {

@@ -108,6 +108,7 @@ cc_test(
         "lib/Dragonfly/M_driver_dragonfly_qshmem.h",
         "lib/Dragonfly/M_driver_dragonfly_queue.h",
         "lib/Dragonfly/M_driver_dragonfly_symbols.inc",
+        "lib/Dragonfly/MapCount.h",
         "test/DragonflyPluginTest.cpp",
     ],
     # TODO(DRIV-836): `M_driver_function_load` hands the whole ELF to the QAIC

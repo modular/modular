@@ -69,6 +69,13 @@ QAicBufferDescriptor_t mappedDescriptor(
   };
 }
 
+// A zero-length view of `buf` that maps only on access, which never happens.
+QAicBufferDescriptor_t placeholderDescriptor(QAicBuf *buf) {
+  QAicBufferDescriptor_t desc = mappedDescriptor(buf, 0, 0);
+  desc.mapRule = QAIC_DEV_BUF_DEFERRED_MAP;
+  return desc;
+}
+
 // Sums one core's distinct auto-mapped extents; inline and placeholder slots
 // have zero length. An HSV39 mapping is outside the 32-bit window, so it
 // doesn't count.
@@ -99,11 +106,19 @@ uint8_t argKind(const M_driver_dragonfly_launch_t &launch, uint32_t arg) {
 // Fills `descs` with every argument's descriptor on each enabled core, at
 // `descs[i * numArgs + arg]`. Placeholders get a zero-length view of any buffer
 // the launch maps, since a descriptor needs a non-null buffer.
+// `dramBuf` becomes the first buffer with a length that qshmem didn't allocate,
+// so it is in DRAM, or null when there is none.
 M_driver_status_t buildArgDescriptors(
     M_driver_context_t ctx, const M_driver_dragonfly_launch_t &launch,
     void **args, const uint64_t *argSizes, uint32_t numArgs,
-    uint32_t numEnabledCores, std::vector<QAicBufferDescriptor_t> &descs) {
+    uint32_t numEnabledCores, std::vector<QAicBufferDescriptor_t> &descs,
+    QAicBuf *&dramBuf) {
 
+  dramBuf = nullptr;
+  auto noteBuf = [&](QAicBuf *buf, uint64_t length, bool qshmem) {
+    if (dramBuf == nullptr && length != 0 && !qshmem)
+      dramBuf = buf;
+  };
   descs.assign(size_t{numEnabledCores} * numArgs, {});
   std::vector<bool> isPlaceholder(descs.size(), false);
   QAicBuf *placeholderBuf = nullptr;
@@ -136,6 +151,7 @@ M_driver_status_t buildArgDescriptors(
       if (!resolved)
         return resolved.error();
       placeholderBuf = placeholderBuf ? placeholderBuf : resolved->buf;
+      noteBuf(resolved->buf, resolved->length, resolved->qshmem);
       QAicDevBufferAddrMode addrMode =
           argKind(launch, arg) == M_DRIVER_DRAGONFLY_ARG_KIND_DMA_BUFFER &&
                   ctx->device.supportsHsv39
@@ -176,6 +192,7 @@ M_driver_status_t buildArgDescriptors(
           continue;
         }
         placeholderBuf = placeholderBuf ? placeholderBuf : mem->buf;
+        noteBuf(mem->buf, view.size, mem->qshmem);
         descs[i * numArgs + arg] =
             mappedDescriptor(mem->buf, mem->bufOffset + view.offset, view.size);
       }
@@ -205,6 +222,7 @@ M_driver_status_t buildArgDescriptors(
         desc.buffer = resolved->buf;
         desc.offset += resolved->offset;
         placeholderBuf = placeholderBuf ? placeholderBuf : desc.buffer;
+        noteBuf(desc.buffer, desc.length, resolved->qshmem);
         descs[i * numArgs + arg] = desc;
       }
       break;
@@ -218,9 +236,7 @@ M_driver_status_t buildArgDescriptors(
       continue;
     if (placeholderBuf == nullptr)
       return M_DRIVER_STATUS_INVALID_ARG;
-    descs[d] = mappedDescriptor(placeholderBuf, 0, 0);
-    // Maps only on access, which never happens.
-    descs[d].mapRule = QAIC_DEV_BUF_DEFERRED_MAP;
+    descs[d] = placeholderDescriptor(placeholderBuf);
   }
   return M_DRIVER_STATUS_SUCCESS;
 }
@@ -477,8 +493,10 @@ M_driver_queue::execute(M_driver_function_t function,
   if (numArgs > 0 && (args == nullptr || argSizes == nullptr))
     return M_DRIVER_STATUS_INVALID_ARG;
   std::vector<QAicBufferDescriptor_t> descs;
-  if (M_driver_status_t status = buildArgDescriptors(
-          ctx, launch, args, argSizes, numArgs, numEnabledCores, descs);
+  QAicBuf *dramBuf = nullptr;
+  if (M_driver_status_t status =
+          buildArgDescriptors(ctx, launch, args, argSizes, numArgs,
+                              numEnabledCores, descs, dramBuf);
       status != M_DRIVER_STATUS_SUCCESS)
     return status;
   for (uint32_t i = 0; i < numEnabledCores; ++i) {
@@ -516,7 +534,7 @@ M_driver_queue::execute(M_driver_function_t function,
       key.push_back(reinterpret_cast<uint64_t>(desc.buffer));
       key.push_back(desc.offset);
       key.push_back(desc.length);
-      key.push_back(desc.mapRule);
+      key.push_back(uint64_t{desc.residency} << 1 | desc.mapRule);
       keyBuffers.push_back(desc.buffer);
       if (argKind(launch, arg) != M_DRIVER_DRAGONFLY_ARG_KIND_BUFFER_READ_ONLY)
         written.push_back(desc.buffer);
@@ -532,6 +550,17 @@ M_driver_queue::execute(M_driver_function_t function,
 
   std::lock_guard<std::mutex> recordingLock(recordingMutex);
   auto recorded = recordings.find(key);
+  const bool isNew = recorded == recordings.end();
+  // The stalls that `MapCount` prevents were measured on AI100 only,
+  // so other parts count nothing.
+  LaunchMaps newMaps;
+  if (isNew && llvm::StringRef(ctx->device.arch) == "aic100")
+    newMaps = mapCount.read(coreMask, descs, numArgs);
+  const LaunchMaps &maps = isNew ? newMaps : recorded->second.maps;
+  // The device rejects a deferred map of an on-chip buffer.
+  const bool releasesMaps = dramBuf != nullptr && mapCount.wantsRelease(maps);
+  const bool wasRecorded =
+      !isNew && !recorded->second.commandBuffers[releasesMaps].empty();
 
   // One command buffer per core in `coreMask`.
   std::vector<QAicCommandBuffer *> commandBuffers(numCores, nullptr);
@@ -544,8 +573,7 @@ M_driver_queue::execute(M_driver_function_t function,
     }
   };
   uint32_t numActiveCUs = 0;
-  for (uint32_t cuIdx = 0; recorded == recordings.end() && cuIdx < numCores;
-       ++cuIdx) {
+  for (uint32_t cuIdx = 0; !wasRecorded && cuIdx < numCores; ++cuIdx) {
     QAicComputeUnitBitMap cuBitmap = QAicComputeUnitBitMap{1} << cuIdx;
     if ((coreMask & cuBitmap) == 0) {
       continue;
@@ -582,13 +610,23 @@ M_driver_queue::execute(M_driver_function_t function,
         return qStatusToMDriverStatus(status);
       }
     }
+    if (releasesMaps) {
+      // It comes last, so the kernel's own arguments keep their places.
+      QAicBufferDescriptor_t release = placeholderDescriptor(dramBuf);
+      status = qaic.qaicJitCommandBufferPushBufferDescriptor(
+          commandBuffer, &release, &argsDescIndexArray.emplace_back(-1));
+      if (status != QS_SUCCESS) {
+        releaseCommandBuffers();
+        return qStatusToMDriverStatus(status);
+      }
+    }
 
     // Describe function to be executed
     QAicDeviceExecutable *executable = function->executable;
     QAicDispatchParams_t dispatchParams = {
         .funcName = function->name.c_str(),
         .threadBitmap = threadMask(numActiveCUs),
-        .argCount = numArgs,
+        .argCount = static_cast<uint32_t>(argsDescIndexArray.size()),
         .argList = argsDescIndexArray.data(),
         .semWaitList = nullptr,
         .semSignalList = nullptr,
@@ -619,7 +657,7 @@ M_driver_queue::execute(M_driver_function_t function,
                 << "thread_bitmap=" << threadMask(numActiveCUs) << "\n"
                 << "function=" << function->name << "\n"
                 << "function_id=" << function->name << "\n"
-                << "argument_count=" << numArgs << "\n";
+                << "argument_count=" << argsDescIndexArray.size() << "\n";
       for (uint32_t argId = 0; argId < numArgs; ++argId) {
         if (argKind(launch, argId) == M_DRIVER_DRAGONFLY_ARG_KIND_INLINE) {
           logStream << "arg[" << argId << "] scalar_size=" << argSizes[argId]
@@ -637,11 +675,11 @@ M_driver_queue::execute(M_driver_function_t function,
     }
     ++numActiveCUs;
   } // for commandBuffers
-  if (recorded == recordings.end())
+  if (!wasRecorded)
     commandBuffers.resize(numActiveCUs);
   const std::vector<QAicCommandBuffer *> &toSubmit =
-      recorded == recordings.end() ? commandBuffers
-                                   : recorded->second.commandBuffers;
+      wasRecorded ? recorded->second.commandBuffers[releasesMaps]
+                  : commandBuffers;
 
   QAicSemaphore *sem = nullptr;
   status = qaic.qaicJitSemaphoreCreate(0, &sem);
@@ -659,18 +697,24 @@ M_driver_queue::execute(M_driver_function_t function,
     releaseCommandBuffers();
     return submitStatus;
   }
+  mapCount.add(maps, releasesMaps);
   bool freeRetired = false;
-  if (recorded == recordings.end()) {
+  if (isNew) {
     if (recordings.size() >= kMaxRecordings) {
       for (auto &[unused, recording] : recordings)
         retireLocked(recording);
       recordings.clear();
       freeRetired = true;
     }
-    recordings.emplace(
-        std::move(key),
-        Recording{std::move(commandBuffers), std::move(keyBuffers), function});
+    recorded = recordings
+                   .emplace(std::move(key), Recording{{},
+                                                      std::move(keyBuffers),
+                                                      function,
+                                                      std::move(newMaps)})
+                   .first;
   }
+  if (!wasRecorded)
+    recorded->second.commandBuffers[releasesMaps] = std::move(commandBuffers);
   // A queue driven only through events never synchronizes, so the retired
   // command buffers are also freed as it goes.
   if (!retired.empty() && ++submitsSinceFreeRetired >= kFreeRetiredInterval)
@@ -683,18 +727,23 @@ M_driver_queue::execute(M_driver_function_t function,
 }
 
 void M_driver_queue::retireLocked(Recording &recording) {
-  retired.push_back({std::move(recording.commandBuffers), submissionCount()});
+  for (std::vector<QAicCommandBuffer *> &set : recording.commandBuffers) {
+    if (!set.empty())
+      retired.push_back({std::move(set), submissionCount()});
+  }
 }
 
 void M_driver_queue::freeRetiredLocked(uint64_t completed) {
   const QAICDriver &qaic = ctx->device.driver.qaic();
-  std::erase_if(retired, [&](RetiredCommandBuffers &batch) {
+  size_t numFreed = std::erase_if(retired, [&](RetiredCommandBuffers &batch) {
     if (batch.submissions > completed)
       return false;
     for (QAicCommandBuffer *commandBuffer : batch.commandBuffers)
       qaic.qaicJitCommandBufferFree(commandBuffer);
     return true;
   });
+  if (numFreed != 0)
+    mapCount.dropUnused();
 }
 
 void M_driver_queue::retireRecordingsUsing(QAicBuf *buf) {
@@ -706,6 +755,7 @@ void M_driver_queue::retireRecordingsUsing(QAicBuf *buf) {
     retireLocked(entry.second);
     return true;
   });
+  mapCount.forget(buf);
   freeRetiredLocked(completedCount());
 }
 
