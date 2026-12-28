@@ -301,3 +301,7 @@ This version is still a work in progress.
 
 - `reduce_max` and `reduce_min` now correctly work for `SIMD[DType.bool, N]`
   vectors on non-x86 targets.
+
+- Fixed a double-free when the owning iterator of an `Array` is moved, for
+  example by `enumerate(arr^)` or `zip(arr^, ...)`. Each move destroyed the
+  array's elements, which were then used and destroyed again.

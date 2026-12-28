@@ -180,6 +180,10 @@ struct _ArrayIterOwned[T: Movable & Deinitable, length: Int](
             count=Self.length - move._index,
         )
 
+        # SAFETY: Every element was either consumed or moved out above, so
+        # `Array.__deinit__` must not run on the source.
+        unsafe_forget_deinit(move._array^)
+
     @inline(.always)
     def __deinit__(deinit self):
         # Move fields out of self so we can manage their lifetimes.
