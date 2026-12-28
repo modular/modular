@@ -23,7 +23,15 @@ from types import ModuleType
 import numpy as np
 import pytest
 from _kernel_launches import launches_for_one_execute
-from max.driver import CPU, Accelerator, Buffer, accelerator_count
+from max.driver import (
+    CPU,
+    Accelerator,
+    Buffer,
+    accelerator_count,
+    bfloat16_as_uint16_to_float32,
+    float32_array_to_buffer,
+    float32_to_bfloat16_as_uint16,
+)
 from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import (
@@ -4674,7 +4682,12 @@ def test_dragonfly_moe_topk_router(scoring: str, operands: str) -> None:
     )
 
 
-def test_dragonfly_compute_log_probabilities_ragged() -> None:
+@pytest.mark.parametrize(
+    "logits_dtype", [DType.float32, DType.float16, DType.bfloat16]
+)
+def test_dragonfly_compute_log_probabilities_ragged(
+    logits_dtype: DType,
+) -> None:
     """`compute_log_probabilities_ragged` matches a numpy log-softmax.
 
     It covers the echo path, with logits for every token,
@@ -4682,6 +4695,8 @@ def test_dragonfly_compute_log_probabilities_ragged() -> None:
     The long echo case has 65 outputs, one more than the 16 cores
     times 4 compute threads take in one pass,
     so one thread computes a second output.
+    The kernel widens each logit to float32,
+    so the reference is the log-softmax of the values `logits_dtype` holds.
     """
     levels = 3
     num_top = 2**levels - 1
@@ -4695,6 +4710,12 @@ def test_dragonfly_compute_log_probabilities_ragged() -> None:
     num_tokens = int(token_row_offsets[-1])
     logits = rng.normal(scale=4.0, size=(num_tokens, vocab_size))
     logits = logits.astype(np.float32)
+    if logits_dtype == DType.bfloat16:
+        logits = bfloat16_as_uint16_to_float32(
+            float32_to_bfloat16_as_uint16(logits)
+        )
+    else:
+        logits = logits.astype(logits_dtype.to_numpy()).astype(np.float32)
     tokens = rng.integers(0, vocab_size, size=num_tokens).astype(np.uint32)
     sampled = rng.integers(0, vocab_size, size=batch_size).astype(np.uint32)
     cases = [
@@ -4713,7 +4734,7 @@ def test_dragonfly_compute_log_probabilities_ragged() -> None:
     with Graph(
         "dragonfly_log_probabilities",
         input_types=[
-            TensorType(DType.float32, ("logit_rows", "vocab"), dev_ref),
+            TensorType(logits_dtype, ("logit_rows", "vocab"), dev_ref),
             TensorType(DType.uint32, ("num_tokens",), dev_ref),
             TensorType(DType.uint32, ("batch",), dev_ref),
             TensorType(DType.uint32, ("batch_p1",), dev_ref),
@@ -4747,7 +4768,9 @@ def test_dragonfly_compute_log_probabilities_ragged() -> None:
         output_offsets = np.concatenate([[0], np.cumsum(counts)])
         output_offsets = output_offsets.astype(np.uint32)
         lp_logits, lp_tokens = model.execute(
-            Buffer.from_numpy(case_logits).to(dev),
+            float32_array_to_buffer(
+                case_logits, dtype=logits_dtype, device=dev
+            ),
             Buffer.from_numpy(tokens).to(dev),
             Buffer.from_numpy(sampled).to(dev),
             Buffer.from_numpy(logit_row_offsets).to(dev),
@@ -4766,7 +4789,8 @@ def test_dragonfly_compute_log_probabilities_ragged() -> None:
             for output_index in range(int(output_offsets[batch]), end):
                 reverse = end - output_index - 1
                 row_index = int(logit_row_offsets[batch + 1]) - reverse - 1
-                shifted = case_logits[row_index] - case_logits[row_index].max()
+                row = case_logits[row_index]
+                shifted = row - row.max()
                 log_softmax = shifted - np.log(np.exp(shifted).sum())
                 want_sampled = (
                     sampled[batch]
@@ -4777,7 +4801,14 @@ def test_dragonfly_compute_log_probabilities_ragged() -> None:
                 msg = f"{label} output {output_index}"
 
                 top_tokens = got_tokens[output_index, :num_top]
-                assert sorted(top_tokens) == sorted(want_top), msg
+                # Narrow logits can tie at the cutoff,
+                # so the top tokens are compared by their logits.
+                assert len(set(top_tokens)) == num_top, msg
+                np.testing.assert_array_equal(
+                    np.sort(row[top_tokens]),
+                    np.sort(row[want_top]),
+                    err_msg=msg,
+                )
                 np.testing.assert_allclose(
                     got_logits[output_index, :num_top],
                     log_softmax[top_tokens],
