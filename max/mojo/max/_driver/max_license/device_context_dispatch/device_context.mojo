@@ -2961,62 +2961,45 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the compilation or the launch fails.
         """
-        comptime guard not use_legacy_backend() else:
+        var config = GPUExecutionConfiguration(
+            grid_dim=grid_dim,
+            block_dim=block_dim,
+            cluster_dim=cluster_dim,
+            shared_mem_bytes=shared_mem_bytes,
+            attributes=attributes^,
+            constant_memory=constant_memory^,
+        )
+        comptime if use_legacy_backend():
             _check_dim_in_range["DeviceContext.enqueue_function", "grid_dim"](
                 grid_dim, location=call_location()
             )
             _check_dim_in_range["DeviceContext.enqueue_function", "block_dim"](
                 block_dim, location=call_location()
             )
-            var gpu_kernel = self.compile_function[
-                func, link_options=link_options
-            ](func_attribute=func_attribute)
-            var config = GPUExecutionConfiguration(
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
-                constant_memory=constant_memory^,
-            )
-            comptime if Self.MaxPlugin._handles_enqueue_function:
-                comptime assert (
-                    HostArgs.length == 0
-                ), "host_args is not supported on this target"
-                Self.MaxPlugin.enqueue_function_fn(
-                    self,
-                    gpu_kernel,
-                    *encoded_args,
-                    config=config,
-                    location=location.or_else(call_location()),
-                )
-            else:
-                gpu_kernel._call_with_pack_checked(
-                    self,
-                    *encoded_args,
-                    host_args=host_args,
-                    config=config,
-                    location=location.or_else(call_location()),
-                )
-            return
-
-        var gpu_kernel = self.compile_function[func](
+        var gpu_kernel = self.compile_function[func, link_options=link_options](
             func_attribute=func_attribute
         )
-        gpu_kernel._call_with_pack_checked(
-            self,
-            *encoded_args,
-            host_args=host_args,
-            config=GPUExecutionConfiguration(
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
-                constant_memory=constant_memory^,
-            ),
-            location=location.or_else(call_location()),
-        )
+        comptime if (
+            use_legacy_backend() and Self.MaxPlugin._handles_enqueue_function
+        ):
+            comptime assert (
+                HostArgs.length == 0
+            ), "host_args is not supported on this target"
+            Self.MaxPlugin.enqueue_function_fn(
+                self,
+                gpu_kernel,
+                *encoded_args,
+                config=config,
+                location=location.or_else(call_location()),
+            )
+        else:
+            gpu_kernel._call_with_pack_checked(
+                self,
+                *encoded_args,
+                host_args=host_args,
+                config=config,
+                location=location.or_else(call_location()),
+            )
 
     @inline(.always)
     def enqueue_function[
