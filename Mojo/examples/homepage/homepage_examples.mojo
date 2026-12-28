@@ -124,7 +124,7 @@ def make_plot() raises:
 
 def run_python_interop_example() raises:
     make_plot()
-    from std.pathlib import Path
+    from std.path import Path
 
     var p = Path("plot.png")
     assert_true(p.exists())
