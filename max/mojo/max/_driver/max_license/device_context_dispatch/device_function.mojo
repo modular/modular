@@ -39,7 +39,6 @@ from max.gpu.host import LaunchAttributeID
 from max.gpu.host._dump import _dump_launch
 from max.gpu.host.compile import _compile_code
 from max.gpu.host.nvidia import LaunchAttributeHolderExecutionConfig
-from max._driver.max_license.hal.status import HALError
 from max._driver.max_license.hal import (
     Context,
     FunctionHandle,
@@ -47,10 +46,6 @@ from max._driver.max_license.hal import (
 )
 from max._driver.max_license.hal.extensions.traits import extension
 from max._driver.max_license.hal.extensions.occupancy import RawPluginOccupancy
-from max._driver.max_license.hal.plugins import (
-    M_driver_dim,
-    M_driver_queue_execute_config_gpu,
-)
 from max._driver.max_license.device_context_dispatch.device_context import (
     DeviceContext,
 )
@@ -106,49 +101,6 @@ def _make_gpu_config(
     config.set_constant_memory_mappings(constant_memory.copy())
 
     return config^
-
-
-def _make_driver_config[
-    func_name: StringLiteral
-](
-    *,
-    grid_dim: Dim,
-    block_dim: Dim,
-    cluster_dim: Optional[Dim],
-    shared_mem_bytes: OptionalReg[Int],
-    mut attributes: List[LaunchAttribute],
-    constant_memory: List[ConstantMemoryMapping],
-    location: SourceLocation,
-) raises -> M_driver_queue_execute_config_gpu[ImmOrigin(origin_of(attributes))]:
-    """Constructs the driver's launch config from loose launch arguments.
-
-    The result borrows `attributes`, so the list must outlive it.
-    """
-    var grid = M_driver_dim.checked[func_name, "grid_dim"](
-        grid_dim, location=location
-    )
-    var block = M_driver_dim.checked[func_name, "block_dim"](
-        block_dim, location=location
-    )
-
-    # `constant_memory` mappings DO change semantics and are not yet
-    # plumbed through, so refuse them rather than silently dropping them.
-    if constant_memory:
-        raise Error(
-            "HAL DeviceContext.enqueue_function does not support"
-            " `constant_memory` mappings."
-        )
-
-    # Kernels that use `with PDL()` emit `griddepcontrol` instructions
-    # and require the launch to be configured with the matching attribute;
-    # dropping it faults the launch.
-    return M_driver_queue_execute_config_gpu(
-        grid=grid,
-        block=block,
-        shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-        attributes_list=attributes,
-        cluster_dim=cluster_dim,
-    )
 
 
 @fieldwise_init

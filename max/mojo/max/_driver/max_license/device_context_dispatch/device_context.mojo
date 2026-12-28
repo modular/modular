@@ -44,7 +44,6 @@ from max._driver.max_license.device_context_dispatch.backend_selection import (
 from max._driver.max_license.device_context_dispatch.device_function import (
     DeviceExternalFunction,
     DeviceFunction,
-    _make_driver_config,
     _make_gpu_config,
 )
 from max._driver.max_license.hal import (
@@ -2738,19 +2737,24 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             )
             return
 
-        var config = _make_driver_config["DeviceContext.enqueue_function"](
+        _ = M_driver_dim.checked["DeviceContext.enqueue_function", "grid_dim"](
+            grid_dim, location=location.or_else(call_location())
+        )
+        _ = M_driver_dim.checked["DeviceContext.enqueue_function", "block_dim"](
+            block_dim, location=location.or_else(call_location())
+        )
+        var config = _make_gpu_config(
             grid_dim=grid_dim,
             block_dim=block_dim,
             cluster_dim=cluster_dim,
             shared_mem_bytes=shared_mem_bytes,
-            attributes=attributes,
+            attributes=attributes^,
             constant_memory=constant_memory,
-            location=location.or_else(call_location()),
         )
         var dense_args = DenseArgs(*args)
-        self._impl._stream[].execute_raw_grid_block(
+        self._impl._stream[].execute_grid_block(
             f._impl._inner[]._func_handle,
-            config=config,
+            config,
             args=UntypedKernelArgsSpan(
                 dense_args.addrs.unsafe_ptr(),
                 dense_args.sizes.unsafe_ptr(),
