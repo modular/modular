@@ -117,6 +117,18 @@ This version is still a work in progress.
   compile-time `Optional`. The `Defaultable` initializer now uses declared
   defaults before falling back to each field type's default constructor.
 
+- The `Iterator` trait has a new `last()` method, which consumes the iterator
+  and returns its last element, or `None` if it's empty:
+
+  ```mojo
+  var nums = [10, 20, 30]
+  if case .some(value) = iter(nums).last():
+      print(value)  # 30
+  ```
+
+  The default implementation walks the whole iterator. An iterator that can
+  reach its last element directly can override it.
+
 - `PrefetchRW`, `PrefetchLocality` and `PrefetchCache` in `std.sys` are now
   `enum`s.
 
