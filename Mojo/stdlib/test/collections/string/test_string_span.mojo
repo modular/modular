@@ -460,6 +460,11 @@ def test_slice_write_repr_to() raises:
         assert_equal(string, item[1])
 
 
+def test_repr_comptime() raises:
+    comptime escaped = repr("\x01\x1f\x7fé")
+    assert_equal(escaped, r"'\x01\x1f\x7fé'")
+
+
 def test_find() raises:
     var haystack = StringSpan("abcdefg")
     var haystack_with_special_chars = StringSpan("abcdefg@#$")

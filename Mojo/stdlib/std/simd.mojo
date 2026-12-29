@@ -3141,10 +3141,13 @@ struct SIMD[dtype: DType, length: SIMDLength](
                 # Make a bigger mask (x2) and retry
                 return self._dynamic_shuffle(mask.join({})).slice[mask_size]()
             elif mask_size == target_mask_size:
-                return _pshuf_or_tbl1(
-                    self._refine[DType.uint8, target_mask_size](),
-                    mask._refine[DType.uint8, target_mask_size](),
-                )._refine[Self.dtype, mask_size]()
+                # The comptime interpreter can't fold these intrinsics, so it
+                # takes the slow path below.
+                if not __is_run_in_comptime_interpreter:
+                    return _pshuf_or_tbl1(
+                        self._refine[DType.uint8, target_mask_size](),
+                        mask._refine[DType.uint8, target_mask_size](),
+                    )._refine[Self.dtype, mask_size]()
             elif mask_size > target_mask_size:
                 # We split it in two and call dynamic_shuffle twice.
                 var fst_mask, snd_mask = mask.split()

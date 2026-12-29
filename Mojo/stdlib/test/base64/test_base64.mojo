@@ -212,5 +212,12 @@ def test_b16decode() raises:
         _ = b16decode("616")
 
 
+def test_b64encode_comptime() raises:
+    comptime encoded = b64encode("The quick brown fox jumps over the lazy dog")
+    assert_equal(
+        encoded, "VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZw=="
+    )
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
