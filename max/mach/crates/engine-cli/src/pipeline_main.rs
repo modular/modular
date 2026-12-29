@@ -178,10 +178,6 @@ pub(crate) struct Args {
     /// Tokens per work ticket; zero uses the compiled capacity.
     #[arg(long, default_value_t = 0)]
     token_budget: usize,
-    /// Lets a prompt's next chunk take a ticket while its earlier chunks are
-    /// in flight, so a long prompt's chunks run on several stages at once.
-    #[arg(long)]
-    pp_overlap_prompt_chunks: bool,
     /// Fraction of each GPU's memory the stage's weights, activations and KV
     /// pool may use: the one knob that sizes the pool.
     #[arg(long, default_value_t = 0.9)]
@@ -1163,7 +1159,6 @@ async fn serve_replica(args: &Args) -> Result<(), ReplicaExit> {
             nominal_drain_tps: (args.pp_nominal_drain_tps > 0).then_some(args.pp_nominal_drain_tps),
             microbatch_rows,
             token_budget: args.token_budget,
-            overlap_prompt_chunks: args.pp_overlap_prompt_chunks,
             vocab_size,
             eos: eos.clone(),
             progress_timeout: timeout,

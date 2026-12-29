@@ -1367,15 +1367,12 @@ fn two_row_geometry() -> BatchGeometry {
     }
 }
 
-/// With overlapping chunks, a long prompt's next chunk takes a ticket while
-/// its previous one is in flight, up to its share of the window, and a
-/// younger prompt takes the slot after that.
+/// A long prompt's next chunk takes a ticket while its previous one is in
+/// flight, up to its share of the window, and a younger prompt takes the slot
+/// after that.
 #[tokio::test(flavor = "current_thread")]
 async fn a_long_prompt_keeps_its_chunks_in_flight_up_to_its_share() {
-    let geometry = BatchGeometry {
-        overlap_prompt_chunks: true,
-        ..two_row_geometry()
-    };
+    let geometry = two_row_geometry();
     let harness = Harness::start_with_geometry(3, false, false, false, 64, vec![9], geometry).await;
     let long = harness
         .engine
@@ -1439,7 +1436,6 @@ async fn two_prompts_split_the_window_between_them() {
         vec![9],
         BatchGeometry {
             max_tokens: 16,
-            overlap_prompt_chunks: true,
             ..BatchGeometry::default()
         },
     )
@@ -1558,7 +1554,6 @@ async fn a_prompt_waits_at_its_span_for_a_commit() {
         vec![9],
         BatchGeometry {
             max_tokens: 16,
-            overlap_prompt_chunks: true,
             ..BatchGeometry::default()
         },
     )
@@ -1604,6 +1599,45 @@ async fn a_prompt_waits_at_its_span_for_a_commit() {
     harness.shutdown().await;
 }
 
+/// Each row the head ran for a lone `prompt`, as its start and end, on a
+/// window of `window` tickets.
+async fn lone_prompt_rows(window: usize, prompt: &[i64]) -> Vec<(u32, u32)> {
+    let geometry = BatchGeometry {
+        max_tokens: 16,
+        ..BatchGeometry::default()
+    };
+    let harness =
+        Harness::start_with_geometry(window, false, false, false, 64, vec![9], geometry).await;
+    let stream = harness
+        .engine
+        .submit(Submission::text(prompt, 1, true))
+        .unwrap();
+    assert_eq!(tokens(&stream).await.len(), 1);
+    assert!(stream.error().is_none(), "{:?}", stream.error());
+    let rows = rows_of(&harness, 0, stream.id().0)
+        .iter()
+        .map(|row| (row.cached_length, row.chunk_end))
+        .collect();
+    harness.shutdown().await;
+    rows
+}
+
+/// Overlap changes when a lone prompt's chunks run, not where they start or
+/// end: its chunks match a window of one, where no chunk can overlap.
+#[tokio::test(flavor = "current_thread")]
+async fn overlap_keeps_a_lone_prompts_chunk_boundaries() {
+    let prompt: Vec<i64> = (0..120).map(|t| t % 50 + 1).collect();
+    let plain = lone_prompt_rows(1, &prompt).await;
+    let overlapped = lone_prompt_rows(8, &prompt).await;
+    assert_eq!(overlapped, plain);
+    let (last, full) = overlapped.split_last().unwrap();
+    assert!(
+        full.iter().all(|(start, end)| end - start == 16),
+        "every chunk before the last is a full one: {overlapped:?}"
+    );
+    assert_eq!(*last, (112, 120));
+}
+
 /// A self-drafting tail's prompt keeps its chunks in flight while it exports:
 /// each later chunk replays the position before it, the last exports without
 /// sampling, and the export publishes once every chunk commits.
@@ -1624,7 +1658,6 @@ async fn a_replaying_prompt_overlaps_its_chunks_and_exports() {
             max_rows: 2,
             microbatch_rows: 2,
             max_tokens: 16,
-            overlap_prompt_chunks: true,
             prefix_caching: true,
             export: true,
             ..BatchGeometry::default()
@@ -1694,7 +1727,6 @@ async fn a_prompt_canceled_with_chunks_in_flight_drains_them() {
         vec![9],
         BatchGeometry {
             max_tokens: 16,
-            overlap_prompt_chunks: true,
             ..BatchGeometry::default()
         },
     )
@@ -4156,7 +4188,6 @@ async fn a_short_grow_fails_only_its_request(overlap: bool) {
             max_tokens: 16,
             full_attention: true,
             prefill_only: true,
-            overlap_prompt_chunks: overlap,
             ..BatchGeometry::default()
         },
     )

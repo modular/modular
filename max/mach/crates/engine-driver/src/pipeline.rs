@@ -205,10 +205,6 @@ pub struct PipelineServingConfig {
     pub microbatch_rows: usize,
     /// Tokens per work ticket, at most the compiled `max_tokens`; 0 uses it.
     pub token_budget: usize,
-    /// A prompt's next chunk takes a ticket while its earlier ones are in
-    /// flight (`--pp-overlap-prompt-chunks`), so a long prompt's chunks run on
-    /// several stages at once, within its share of the window.
-    pub overlap_prompt_chunks: bool,
     pub vocab_size: usize,
     pub eos: Vec<i64>,
     pub progress_timeout: Duration,
@@ -270,16 +266,6 @@ impl PipelineServingConfig {
             self.seats()
         } else {
             self.active_seats
-        }
-    }
-
-    /// The most tickets one prompt keeps in flight: the window when its
-    /// chunks overlap, else one.
-    fn prompt_tickets(&self) -> usize {
-        if self.overlap_prompt_chunks {
-            self.window
-        } else {
-            1
         }
     }
 
@@ -693,7 +679,7 @@ impl KvPool {
             .leaves
             .iter()
             .any(|leaf| matches!(leaf.class.kind(), LeafKind::Window { .. }));
-        let tickets = config.prompt_tickets();
+        let tickets = config.window;
         config.chunk()
             * if windowed {
                 tickets.min(WINDOW_SPAN_CHUNKS)
@@ -1336,17 +1322,6 @@ impl PipelineEngine {
                 config.seats()
             ));
         }
-        if !config.overlap_prompt_chunks
-            && config.active_seats > 0
-            && config.active_seats < config.window
-        {
-            tracing::warn!(
-                active_seats = config.active_seats,
-                window = config.window,
-                "--pp-active-seats is below --window: each request has at most one ticket in \
-                 flight, so the active requests cannot fill the ticket window"
-            );
-        }
         let capacity = config
             .seats()
             .checked_add(config.admission_queue)
@@ -1856,7 +1831,7 @@ async fn run(
                 }
                 // Dispatch holds it to its share of the window.
                 if !request.done
-                    && request.dispatchable(config.prompt_tickets(), pool.in_flight_span(&config))
+                    && request.dispatchable(config.window, pool.in_flight_span(&config))
                     && !ready.contains(&commit.request) {
                     ready.push_back(commit.request);
                 }
@@ -2459,9 +2434,7 @@ fn dispatch(
     // cannot hold every ticket while a younger one waits. The share counts
     // prompts at their cap too, which are off the ready queue until a commit.
     let prompts = requests.values().filter(|r| r.has_chunks_left()).count();
-    let cap = config
-        .prompt_tickets()
-        .min(config.window.div_ceil(prompts.max(1)));
+    let cap = config.window.div_ceil(prompts.max(1));
     let span = pool.in_flight_span(config);
     let mut budget = config.chunk();
     let draft_width = config.draft_width();

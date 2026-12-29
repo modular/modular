@@ -290,8 +290,6 @@ struct BatchGeometry {
     max_tokens: usize,
     /// `--token-budget`; zero takes `max_tokens`.
     token_budget: usize,
-    /// `--pp-overlap-prompt-chunks`.
-    overlap_prompt_chunks: bool,
     /// Where the coordinator registers requests' images, as for a first
     /// stage that encodes them; `None` refuses media.
     media: Option<Arc<engine_rt::PipelineMedia>>,
@@ -329,7 +327,6 @@ impl Default for BatchGeometry {
             accepted_drafts: None,
             max_tokens: 2,
             token_budget: 0,
-            overlap_prompt_chunks: false,
             media: None,
             sampler: engine_core::SamplerConfig::default(),
         }
@@ -757,7 +754,6 @@ impl Harness {
                 request_overhead_tokens: geometry.request_overhead_tokens,
                 nominal_drain_tps: geometry.nominal_drain_tps,
                 token_budget: geometry.token_budget,
-                overlap_prompt_chunks: geometry.overlap_prompt_chunks,
                 microbatch_rows: geometry.microbatch_rows,
                 vocab_size,
                 eos,
