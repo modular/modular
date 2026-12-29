@@ -20,6 +20,7 @@ in `topk_fi` when a CTA's slice does not fit in shared memory or when the
 target has no clusters.
 """
 
+from std.atomic import Atomic
 from std.bit import next_power_of_two
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, thread_idx
 from max.gpu.primitives import warp
@@ -30,6 +31,7 @@ from max.gpu.primitives.cluster import (
     cluster_allreduce,
     cluster_allgather,
     cluster_sync,
+    load_cluster_smem,
 )
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
@@ -40,23 +42,27 @@ from max.gpu.primitives.grid_controls import (
 )
 from max.gpu.host import DeviceContext, Dim, FuncAttribute
 from max.gpu.memory import external_memory
-from max.gpu.sync import barrier
+from max.gpu.sync import BLOCK_SCOPE, barrier
 from std.sys.info import is_apple_gpu
 from layout import (
     ComptimeInt,
     Coord,
     Idx,
     DefaultEngine,
+    ImmTileTensor,
+    MutTileTensor,
     TensorLayout,
     TensorEngine,
     TileTensor,
     row_major,
+    stack_allocation,
 )
 from layout.layout import Layout
-from std.math import ceildiv, exp, gcd, isfinite
+from std.math import ceildiv, exp, gcd, isfinite, nextafter
 from std.memory import bitcast, unsafe_stack_allocation
 from max.runtime.tracing import Trace, TraceLevel, trace_arg
-from std.sys import size_of
+from std.sys import align_of, bit_width_of, size_of
+from std.utils.numerics import FPUtils
 from std.utils.static_tuple import StaticTuple
 from std.random import Random
 from ..argmaxmin_gpu import _argmax_block_partial
@@ -76,15 +82,6 @@ from .topk_fi import (
 # than the added parallelism supplies.
 comptime _MAX_CUTOFF_CLUSTER = 4
 
-# Whether a row whose constraints cannot bind skips the cutoff search, which
-# is the fast path the single-block kernels already take (`topk_fi.mojo:2487`
-# in the sampler and the mask-disabled guard of the masked-probs kernel at
-# `:3519`). A row qualifies when `k == d` (no top-k), `p >= 1` (no top-p,
-# so `_topp_budget` returns `Float32.max`) and nothing zeroed its weights.
-# The search reaches the same cutoff -- it walks its bracket down to the
-# smallest staged weight -- so skipping it is a pure work saving and the
-# row's own scalars decide it.
-
 # The largest shared-memory request that a CTA makes to stage its part of a
 # row. B200 supplies 228 KiB per SM. Keep some for the reduction scratch and
 # the publish slots.
@@ -92,7 +89,7 @@ comptime _MAX_STAGE_SMEM_BYTES = 216 * 1024
 
 # Headroom the staging budget leaves below the SM's shared memory: the
 # driver's per-block reserve, the static shared memory these kernels declare
-# (the cluster publish slots and the sampled-id slot), and scratch. It is the
+# (publish slots, sampled-id slot and BF16 histogram), and scratch. It is the
 # margin `_MAX_STAGE_SMEM_BYTES` already leaves on a 228 KiB part, so on
 # Hopper and datacenter Blackwell the budget below is unchanged.
 comptime _STAGE_SMEM_HEADROOM_BYTES = 12 * 1024
@@ -153,6 +150,22 @@ comptime _CUTOFF_SEARCH_MAX_ITERS = 64
 # twice over: once for the peers to read, and once for the combined result of
 # this CTA.
 comptime _CLUSTER_SLOT_FLOATS = 16
+
+# The sampler counts the logits of a BF16 row by encoding, one histogram bin
+# for each. A BF16 encoding is the upper half of the same value's FP32
+# encoding, so adjacent bins are `_BF16_ULP` apart in FP32 bits.
+comptime _BF16_SHIFT = UInt32(
+    bit_width_of[Float32]() - bit_width_of[BFloat16]()
+)
+comptime _BF16_ULP = UInt32(1) << _BF16_SHIFT
+comptime _BF16_BINS_PER_EXPONENT = 1 << FPUtils[.bfloat16].mantissa_width()
+
+# The row maximum has the largest weight, exp(0).
+comptime _MAX_WEIGHT = Float32(1)
+
+# The boundary weight of a row whose cutoff needs the general search. It is
+# above `_MAX_WEIGHT`, so no weight reaches it.
+comptime _UNKNOWN_BOUNDARY = Float32.max_finite
 
 
 @inline(.always)
@@ -837,6 +850,151 @@ def _block_reduce_sums[
 
 
 @inline(.always)
+def _cluster_pivot_stats[
+    vec_size: Int, block_size: Int, cluster_size: Int
+](
+    smem: ImmTileTensor[.float32, _, _, address_space=.shared],
+    vec_begin: Int,
+    vec_end: Int,
+    pivot_0: Float32,
+    pivot_1: Float32,
+    slot: MutPointer[Float32, _, address_space=.shared],
+) -> Tuple[Float32, Float32, Int32, Int32]:
+    """Sums the masses and counts above two pivots in one cluster reduction.
+
+    Returns:
+        ``(mass_0, mass_1, count_0, count_1)``.
+    """
+    var tx = thread_idx.x
+    var thread_mass_0 = Float32(0)
+    var thread_count_0 = Float32(0)
+    var thread_mass_1 = Float32(0)
+    var thread_count_1 = Float32(0)
+    for g in range(vec_begin + tx, vec_end, block_size):
+        var v = smem.load[width=vec_size](((g - vec_begin) * vec_size,))
+        comptime for j in range(vec_size):
+            var e = v[j]
+            if e > pivot_0:
+                thread_mass_0 += e
+                thread_count_0 += 1
+            if e > pivot_1:
+                thread_mass_1 += e
+                thread_count_1 += 1
+    var sums = _block_reduce_sums[block_size, 4, broadcast=False](
+        StaticTuple[Float32, 4](
+            thread_mass_0, thread_mass_1, thread_count_0, thread_count_1
+        )
+    )
+    var combined = cluster_allreduce[_sum, cluster_size, need_tail_sync=False](
+        slot, SIMD[.float32, 4](sums[0], sums[1], sums[2], sums[3])
+    )
+    return (combined[0], combined[1], Int32(combined[2]), Int32(combined[3]))
+
+
+@inline(.always)
+def _histogram_logit_bits(
+    index: Int, positive_bins: Int, row_max: Float32, negative_start: Float32
+) -> UInt32:
+    """Decodes an exact BF16 bin, or returns zero for the gap around zero."""
+    if index < positive_bins:
+        return row_max.to_bits[.uint32]() - UInt32(index) * _BF16_ULP
+    if index == positive_bins and negative_start < row_max:
+        return 0
+    return (
+        negative_start.to_bits[.uint32]()
+        + UInt32(index - positive_bins) * _BF16_ULP
+    )
+
+
+@inline(.always)
+def _cluster_histogram_weight[
+    vec_size: Int, block_size: Int, cluster_size: Int, bins: Int
+](
+    hist: MutTileTensor[.uint32, _, _, address_space=.shared],
+    positive_bins: Int,
+    active_bins: Int,
+    negative_start: Float32,
+    k: UInt32,
+    p_eff: Float32,
+    row_max: Float32,
+    inv_temp: Float32,
+    smem: ImmTileTensor[.float32, _, _, address_space=.shared],
+    vec_begin: Int,
+    vec_end: Int,
+    slot: MutPointer[Float32, _, address_space=.shared],
+) -> Float32:
+    """Finds the smallest retained weight, or requests the general search.
+
+    Counts suffice for top-k unless the rank falls in the gap around zero.
+    For top-p the sampler checks the proposed boundary in row order.
+
+    Returns:
+        The weight, or `_UNKNOWN_BOUNDARY` to request the search.
+    """
+    if 0 <= p_eff < _MAX_WEIGHT:
+        # One maximum alone exceeds the budget. Keep all tied maxima.
+        return _MAX_WEIGHT
+
+    var tx = thread_idx.x
+    var count = UInt32(0)
+    # Sum this thread's bin over the cluster. The caller has synchronized the
+    # cluster since the last count.
+    if tx < active_bins:
+        comptime if cluster_size == 1:
+            count = hist[tx]
+        else:
+            comptime for r in range(cluster_size):
+                count += load_cluster_smem[.uint32, 1](
+                    hist.ptr_at_offset((tx,)), UInt32(r)
+                )[0]
+    var inclusive = block.prefix_sum[block_size=block_size](count)
+    if p_eff == Float32.max:
+        # Only the bin containing rank k needs to evaluate its weight. The
+        # result slot stays zero when no bin contains it.
+        if inclusive - count < k and k <= inclusive:
+            hist[bins] = _histogram_logit_bits(
+                tx, positive_bins, row_max, negative_start
+            )
+        barrier()
+        var bits = hist[bins]
+        if bits == 0:
+            return _UNKNOWN_BOUNDARY
+        # NVIDIA lowers `exp` one lane at a time at every width, so this is
+        # exactly the weight that the staging pass stored for the same logit.
+        var kth = exp((bitcast[.float32](bits) - row_max) * inv_temp)
+        return kth if kth > 0 else _UNKNOWN_BOUNDARY
+
+    # Select the first occupied bin that reaches k or exceeds the budget.
+    # Equality still admits the next weight under the sampler's top-p rule.
+    var weight = Float32(0)
+    if count != 0:
+        var bits = _histogram_logit_bits(
+            tx, positive_bins, row_max, negative_start
+        )
+        # The gap contributes an estimate only. The pivot check below
+        # rejects it if it moves the nucleus boundary.
+        var x = min(bitcast[.float32](bits), row_max)
+        weight = exp((x - row_max) * inv_temp)
+    var mass = block.prefix_sum[block_size=block_size](weight * Float32(count))
+    var crossed = inclusive >= k or mass > p_eff
+    var guess = block.max[block_size=block_size](
+        weight if crossed else Float32(0)
+    )
+    if guess == 0:
+        return _UNKNOWN_BOUNDARY
+
+    # Grouping equal logits changes FP32 rounding. Confirm that the weight
+    # passes both limits and its predecessor fails at least one.
+    var below = nextafter(guess, Float32(0))
+    var mass_below, mass_guess, count_below, count_guess = _cluster_pivot_stats[
+        vec_size, block_size, cluster_size
+    ](smem, vec_begin, vec_end, below, guess, slot)
+    var below_fails = count_below >= Int32(k) or mass_below > p_eff
+    var passes = count_guess < Int32(k) and mass_guess <= p_eff
+    return guess if below_fails and passes else _UNKNOWN_BOUNDARY
+
+
+@inline(.always)
 def _sampling_rejection_loop_cluster[
     vec_size: Int,
     block_size: Int,
@@ -848,8 +1006,9 @@ def _sampling_rejection_loop_cluster[
     k: Int,
     p_eff: Float32,
     z: Float32,
+    boundary_weight: Float32,
     mut generator: Random,
-    smem: MutPointer[Float32, _, address_space=.shared],
+    smem: ImmTileTensor[.float32, _, _, address_space=.shared],
     rank: Int,
     vec_begin: Int,
     vec_end: Int,
@@ -876,7 +1035,8 @@ def _sampling_rejection_loop_cluster[
     degenerate), and the mass above `low`. A cutoff search that starts from
     `(low, accepted_e]` with budget `q` refines the bracket to the exact
     constraint boundary, and the sampled token stays above any cutoff that
-    search returns.
+    search returns. With a known cutoff the returned floor and mass
+    are already final.
 
     Parameters:
         vec_size: Number of elements each thread loads per access.
@@ -890,6 +1050,8 @@ def _sampling_rejection_loop_cluster[
         k: Top-k bound; pass `d` when top-k does not constrain the row.
         p_eff: Top-p budget, scaled by the total mass of the row.
         z: Total mass of the row; the first draw's budget.
+        boundary_weight: Inclusive lower bound on retained weights. Zero
+            accepts every draw. `_UNKNOWN_BOUNDARY` requests a pivot search.
         generator: Per-row random generator. Every CTA holds an identical
             copy and advances it in lockstep, once per trial.
         smem: This CTA's staged slice of the working distribution.
@@ -902,10 +1064,18 @@ def _sampling_rejection_loop_cluster[
     var sampled_id_sram_storage = Array[Int, 1](uninitialized=True)
     var sampled_id_sram = sampled_id_sram_storage.unsafe_ptr()
 
-    # Publish slots for this loop's combines, sized for the widest (the
-    # rank gather) and used in turn: three combines per trial, so consecutive
-    # trials keep alternating.
-    comptime slot_floats = 4 * (1 + next_power_of_two(cluster_size))
+    # What each CTA publishes at the start of a trial: its mass above `low`,
+    # its last index above `low` and that element's weight, and its retained
+    # mass.
+    comptime sum_lane = 0
+    comptime last_lane = 1
+    comptime last_val_lane = 2
+    comptime kept_lane = 3
+    comptime lanes = 4
+
+    # Alternate slots at every combine. Each trial uses two combines with
+    # a known cutoff and three when it also needs the pivot masses.
+    comptime slot_floats = lanes * (1 + next_power_of_two(cluster_size))
     var cluster_slot = unsafe_stack_allocation[
         2 * slot_floats,
         Float32,
@@ -919,41 +1089,59 @@ def _sampling_rejection_loop_cluster[
     var high = Float32(1)
     var q = z
     var accepted_e = Float32(-1)
+    var known_cutoff = boundary_weight != _UNKNOWN_BOUNDARY
 
     while low < high:
-        var u = generator.step_uniform()[0] * q
+        var uniform = generator.step_uniform()[0]
 
         # Slice statistics over the staged weights: the mass above `low`,
         # the slice's last index above it, and that element's weight -- the
         # fallback token when no crossing is found. Indices travel as floats,
         # which is exact below 2^24.
         var thread_sum = Float32(0)
-        var thread_last = Float32(-1)
+        var thread_last = Int32(-1)
+        var thread_kept = Float32(0)
         for g in range(vec_begin + tx, vec_end, block_size):
-            var v = smem.unsafe_load[width=vec_size]((g - vec_begin) * vec_size)
+            var v = smem.load[width=vec_size](((g - vec_begin) * vec_size,))
             comptime for j in range(vec_size):
+                thread_kept += v[j] if v[j] >= boundary_weight else 0
                 if v[j] > low:
                     thread_sum += v[j]
-                    thread_last = Float32(g * vec_size + j)
-        # Lane 0 is the reduce's min slot, unused here; feeding its identity
-        # lets the cutoff-stats reduce serve unchanged.
+                    thread_last = Int32(g * vec_size + j)
+        # Fold the retained mass into the spare lane of the allgather.
+        # Sum in the same order as _cluster_cutoff_search for identical
+        # normalization. Lane 0 is the unused minimum in this reduction.
         var slice_stats = _block_reduce_cutoff_stats[
-            block_size, 3, broadcast=False
-        ](StaticTuple[Float32, 3](Float32.max_finite, thread_last, thread_sum))
+            block_size, 4, broadcast=False
+        ](
+            StaticTuple[Float32, 4](
+                Float32.max_finite,
+                Float32(thread_last),
+                thread_sum,
+                thread_kept,
+            )
+        )
         var slice_last = slice_stats[1]
         var slice_last_val = Float32(0)
         if tx == 0 and slice_last >= 0:
-            slice_last_val = smem.unsafe_offset(
-                Int(slice_last) - vec_begin * vec_size
-            )[]
+            slice_last_val = smem[Int(slice_last) - vec_begin * vec_size]
 
-        var published = SIMD[.float32, 4](
-            slice_stats[2], slice_last, slice_last_val, 0
+        var published = SIMD[.float32, lanes](
+            slice_stats[2], slice_last, slice_last_val, slice_stats[3]
         )
         var table = cluster_allgather[cluster_size, need_tail_sync=False](
             cluster_slot.unsafe_offset(phase * slot_floats), published
         )
         phase ^= 1
+
+        # After a rejection the gather recovers the skipped pivot mass in
+        # the same summation order. The first draw still uses z, which
+        # rounds differently because it sums within vectors first.
+        if known_cutoff and low > 0:
+            q = 0
+            comptime for r in range(cluster_size):
+                q += table[r * lanes + sum_lane]
+        var u = uniform * q
 
         # Rank prefixes in rank order are row-order prefixes. The owner is
         # the first rank whose interval contains `u`; the fallback token is
@@ -963,16 +1151,18 @@ def _sampling_rejection_loop_cluster[
         var owner_base = Float32(0)
         var global_last = Float32(-1)
         var global_last_val = Float32(0)
+        var kept = Float32(0)
         comptime for r in range(cluster_size):
-            var r_sum = table[r * 4 + 0]
-            var r_last = table[r * 4 + 1]
+            var r_sum = table[r * lanes + sum_lane]
+            kept += table[r * lanes + kept_lane]
+            var r_last = table[r * lanes + last_lane]
             if owner < 0 and u < prefix + r_sum:
                 owner = r
                 owner_base = prefix
             prefix += r_sum
             if r_last > global_last:
                 global_last = r_last
-                global_last_val = table[r * 4 + 2]
+                global_last_val = table[r * lanes + last_val_lane]
 
         # The owner CTA scans its slice for the crossing; the others wait at
         # the combine below. Exactly one CTA contributes, which keeps the
@@ -988,7 +1178,7 @@ def _sampling_rejection_loop_cluster[
                 var probs_vec = SIMD[.float32, vec_size](0)
                 var g = i * block_size + tx
                 if g < slice_vecs:
-                    probs_vec = smem.unsafe_load[width=vec_size](g * vec_size)
+                    probs_vec = smem.load[width=vec_size]((g * vec_size,))
                 # The scan runs in slice-local indices: lanes past the slice
                 # carry zeros and fail the `> low` predicate, so the row-wide
                 # `d` bound is harmless, and the found index converts to
@@ -1003,7 +1193,7 @@ def _sampling_rejection_loop_cluster[
             var sid = sampled_id_sram[]
             if sid < d:
                 found[0] = Float32(sid + vec_begin * vec_size)
-                found[1] = smem.unsafe_offset(sid)[]
+                found[1] = smem[sid]
 
         var comb = cluster_allreduce[_max, cluster_size, need_tail_sync=False](
             cluster_slot.unsafe_offset(phase * slot_floats), found
@@ -1029,39 +1219,34 @@ def _sampling_rejection_loop_cluster[
             break
 
         var pivot_1 = (pivot_0 + high) / 2.0
+        if known_cutoff:
+            # The pivot passes both limits iff it reaches the boundary.
+            # Keep the bracket updates and RNG sequence of the general loop.
+            if pivot_0 >= boundary_weight:
+                return (
+                    sampled_id,
+                    nextafter(boundary_weight, Float32(0)),
+                    pivot_0,
+                    kept,
+                )
+            if pivot_1 >= boundary_weight:
+                high = pivot_1
+                low = pivot_0
+            else:
+                low = pivot_1
+            continue
 
-        # Masses and counts above both pivots in one pass and one combine. A
-        # cross-CTA combine costs too much to defer pivot_1 the way the
-        # single-block loop defers its second block reduce.
-        var thread_mass_0 = Float32(0)
-        var thread_count_0 = Float32(0)
-        var thread_mass_1 = Float32(0)
-        var thread_count_1 = Float32(0)
-        for g in range(vec_begin + tx, vec_end, block_size):
-            var v = smem.unsafe_load[width=vec_size]((g - vec_begin) * vec_size)
-            comptime for j in range(vec_size):
-                var e = v[j]
-                if e > pivot_0:
-                    thread_mass_0 += e
-                    thread_count_0 += 1
-                if e > pivot_1:
-                    thread_mass_1 += e
-                    thread_count_1 += 1
-        var sums = _block_reduce_sums[block_size, 4, broadcast=False](
-            StaticTuple[Float32, 4](
-                thread_mass_0, thread_mass_1, thread_count_0, thread_count_1
-            )
+        var mass_0, mass_1, count_0, count_1 = _cluster_pivot_stats[
+            vec_size, block_size, cluster_size
+        ](
+            smem,
+            vec_begin,
+            vec_end,
+            pivot_0,
+            pivot_1,
+            cluster_slot.unsafe_offset(phase * slot_floats),
         )
-        var packed = SIMD[.float32, 4](sums[0], sums[1], sums[2], sums[3])
-
-        var combined = cluster_allreduce[
-            _sum, cluster_size, need_tail_sync=False
-        ](cluster_slot.unsafe_offset(phase * slot_floats), packed)
         phase ^= 1
-        var mass_0 = combined[0]
-        var mass_1 = combined[1]
-        var count_0 = Int32(combined[2])
-        var count_1 = Int32(combined[3])
 
         if count_0 < Int32(k) and mass_0 <= p_eff:
             # Accepted: count below k AND mass within the budget. `<=` so
@@ -1196,8 +1381,15 @@ def TopKTopPSamplingEmitDistClusterKernel[
     # Each CTA stages its slice of the softmax weights in dynamic shared
     # memory, so the sampling trials and the search re-read them from the SM
     # rather than from L2. The host guarantees the slice fits before choosing
-    # this kernel.
-    var smem = external_memory[Float32, address_space=.shared, alignment=16]()
+    # this kernel. The view loads whole vectors, so align the slice for them.
+    var smem = TileTensor(
+        external_memory[
+            Float32,
+            address_space=.shared,
+            alignment=align_of[SIMD[.float32, vec_size]](),
+        ](),
+        row_major(slice_vec * vec_size),
+    )
 
     # Publish slots for this kernel's own cross-CTA combines; the loop and
     # the search bring their own pairs.
@@ -1251,41 +1443,103 @@ def TopKTopPSamplingEmitDistClusterKernel[
 
     var probs_row = probs[row_idx : row_idx + 1, :]
 
+    # Each thread clears one slot. The last slot publishes the top-k
+    # boundary, leaving the other slots for counts in the block scan.
+    comptime bins = block_size - 1
+    var hist = stack_allocation[.uint32, address_space=.shared](
+        row_major[block_size]()
+    )
+    comptime if dtype == .bfloat16:
+        hist[tx] = 0
+
     # Row max, combined across the cluster in rank order so every CTA holds
     # the same bits. Every value below derives from it, so one disagreeing
     # CTA would branch differently through the loop and the search.
     var thread_max = Float32.min
-    for i in range(vec_begin + tx, vec_end, block_size):
-        var v = probs_row.load[width=vec_size]((Idx[0], i * vec_size)).cast[
-            .float32
-        ]()
-        thread_max = max(thread_max, v.reduce_max())
+    # Load several vectors per thread to overlap memory requests. At width
+    # eight one group covers a full staging buffer with 1024 threads.
+    comptime unroll = 8
+    for base in range(vec_begin + tx, vec_end, unroll * block_size):
+        comptime for j in range(unroll):
+            var i = base + j * block_size
+            if i < vec_end:
+                var v = probs_row.load[width=vec_size](
+                    (Idx[0], i * vec_size)
+                ).cast[.float32]()
+                thread_max = max(thread_max, v.reduce_max())
+                smem.store(((i - vec_begin) * vec_size,), v)
 
     var row_max = cluster_allreduce[_max, cluster_size, need_tail_sync=False](
         cluster_slot,
         Float32(block.max[block_size=block_size, broadcast=False](thread_max)),
     )[0]
 
-    # One pass stages each CTA's min-p-masked weights in shared memory --
-    # the same working distribution the single-block kernel's `load_dist`
-    # serves -- and sums two masses: the unmasked `z` (the sampling budget,
+    # Three BF16 exponents cover positive logits down to row_max / 8.
+    # When that range ends above one, keep the histogram positive and
+    # widen it with k to limit atomic traffic for small k.
+    comptime exponents = 3
+    comptime head_bins = exponents * _BF16_BINS_PER_EXPONENT
+    var positive_bins = min(head_bins, bins) if row_max > 0 else 0
+    var active_bins = bins
+    if row_max > Float32(1 << exponents):
+        active_bins = min(bins, head_bins + k)
+        positive_bins = active_bins
+
+    # Near zero, adjacent BF16 values are too close together to span both
+    # signs. Collapse the gap into the slot preceding the negative range,
+    # whose first exact bin is `first`. With 1024 threads the negative bins
+    # reach roughly -32 after a positive head, or -64 when the whole
+    # histogram is available.
+    comptime first_after_head = Float32(-1)
+    comptime first_alone = Float32(-0.25)
+    var first = first_alone if positive_bins == 0 else first_after_head
+    var negative_start = min(
+        row_max, bitcast[.float32](first.to_bits[.uint32]() - _BF16_ULP)
+    )
+    var negative_base = (
+        negative_start.to_bits[.uint32]() >> _BF16_SHIFT
+    ) - UInt32(positive_bins)
+    var max_key = row_max.to_bits[.uint32]() >> _BF16_SHIFT
+    var use_histogram = (
+        dtype == .bfloat16 and min_p_thresh <= 0 and (k < _d or p < 1)
+    )
+
+    # `smem` holds the logits until this pass replaces each vector, in place,
+    # with its min-p-masked weights -- the same working distribution the
+    # single-block kernel's `load_dist` serves. The row-max reduction ends in
+    # a barrier, so every stored logit is visible here, and the thread that
+    # reads a vector is the one that replaces it.
+    #
+    # The pass also sums two masses: the unmasked `z` (the sampling budget,
     # matching the separate-softmax path where probabilities are normalized
     # before min-p masking) and the masked total that the emitted
     # distribution normalizes by.
     var thread_sum = Float32(0)
     var thread_masked_sum = Float32(0)
     for i in range(vec_begin + tx, vec_end, block_size):
-        var v = probs_row.load[width=vec_size]((Idx[0], i * vec_size)).cast[
-            .float32
-        ]()
+        var v = smem.load[width=vec_size](((i - vec_begin) * vec_size,))
         var e = exp((v - row_max) * inv_temp)
         thread_sum += e.reduce_add()
-        if min_p_thresh > 0:
+        if use_histogram:
+            # BF16 encodings run in opposite directions on the two sides
+            # of zero. The out-of-range unsigned difference wraps high.
+            var offsets = max_key - (v.to_bits[.uint32]() >> _BF16_SHIFT)
+            if positive_bins < active_bins:
+                var negative = (
+                    min(v, negative_start).to_bits[.uint32]() >> _BF16_SHIFT
+                ) - negative_base
+                offsets = min(offsets, negative)
+            comptime for j in range(vec_size):
+                if offsets[j] < UInt32(active_bins):
+                    _ = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[
+                        ordering=.relaxed
+                    ](hist.ptr_at_offset((Int(offsets[j]),)), UInt32(1))
+        elif min_p_thresh > 0:
             comptime for j in range(vec_size):
                 if e[j] < min_p_thresh:
                     e[j] = 0
             thread_masked_sum += e.reduce_add()
-        smem.unsafe_store((i - vec_begin) * vec_size, e)
+        smem.store(((i - vec_begin) * vec_size,), e)
 
     var z = cluster_allreduce[_sum, cluster_size, need_tail_sync=False](
         cluster_slot.unsafe_offset(_CLUSTER_SLOT_FLOATS),
@@ -1309,12 +1563,44 @@ def TopKTopPSamplingEmitDistClusterKernel[
     # z came out of the rank-ordered cluster fold.
     var p_eff = _topp_budget(p, z)
 
-    # The loop reads staged elements that other threads of this block wrote;
-    # it never touches a peer CTA's slice, so a block barrier is enough.
-    barrier()
+    # The reduction of z publishes the staged weights and histogram.
+    var boundary_weight = _UNKNOWN_BOUNDARY
+    if k == _d and p >= 1.0 and min_p_thresh <= 0:
+        # The first draw must pass. Use the same acceptance test as a
+        # histogram hit so the sampler can skip both pivot reductions.
+        boundary_weight = 0
+    elif use_histogram and isfinite(z):
+        boundary_weight = _cluster_histogram_weight[
+            vec_size, block_size, cluster_size, bins
+        ](
+            hist,
+            positive_bins,
+            active_bins,
+            negative_start,
+            UInt32(k),
+            p_eff,
+            row_max,
+            inv_temp,
+            smem,
+            vec_begin,
+            vec_end,
+            cluster_slot,
+        )
+
     var drawn = _sampling_rejection_loop_cluster[
         vec_size, block_size, dtype, deterministic, cluster_size
-    ](_d, k, p_eff, z, generator, smem, rank, vec_begin, vec_end)
+    ](
+        _d,
+        k,
+        p_eff,
+        z,
+        boundary_weight,
+        generator,
+        smem,
+        rank,
+        vec_begin,
+        vec_end,
+    )
     var sampled_id = drawn[0]
     var low = drawn[1]
     var accepted_e = drawn[2]
@@ -1335,27 +1621,13 @@ def TopKTopPSamplingEmitDistClusterKernel[
     # comes out of the rank-ordered fold, so every CTA agrees on it.
     var has_dist = isfinite(z)
 
-    # Whether this row needs the search for its reported distribution. A row
-    # whose constraints cannot bind emits the staged weights whole: a zero
-    # cutoff keeps every positive weight and `z` -- the unmasked total this
-    # CTA's staging pass already produced -- normalizes them. That is the
-    # answer the single-block kernel short-circuits to (`topk_fi.mojo:2487`),
-    # and the one the search walks its bracket down to, so skipping it is a
-    # pure work saving on exactly the rows the API defaults produce.
-    var search_for_dist = has_dist
-    # `k == _d` keeps every token and `p >= 1` puts the budget at
-    # `Float32.max` (`_topp_budget`); `min_p_thresh > 0` is exactly when the
-    # staging pass zeroed weights, so with no threshold the staged row is the
-    # whole softmax and `masked_z == z`. All three are row scalars held
-    # identically by every CTA of the cluster, so the test is cluster-uniform
-    # and the branch below still searches on the same rows on every CTA.
-    if has_dist and k == _d and p >= 1.0 and min_p_thresh <= 0:
-        cutoff = 0
-        kept_mass = z
-        search_for_dist = False
-
     if accepted_e >= 0 and has_dist:
-        if search_for_dist:
+        if boundary_weight != _UNKNOWN_BOUNDARY:
+            cutoff = low
+            # For the full softmax, preserve the vector-first reduction
+            # used to scale the draw. The scalar CDF sum rounds differently.
+            kept_mass = z if boundary_weight == 0 else q
+        else:
             # The search reads elements other lanes staged, so order the
             # staging writes against it -- cluster-wide, since the search's
             # own combines assume every CTA has arrived.
@@ -1375,7 +1647,7 @@ def TopKTopPSamplingEmitDistClusterKernel[
                 low,
                 accepted_e,
                 mass_above_low,
-                smem,
+                smem.unsafe_ptr(),
                 vec_begin,
                 vec_end,
             )
@@ -1389,10 +1661,14 @@ def TopKTopPSamplingEmitDistClusterKernel[
         out_dist.unsafe_offset(dist_start), row_major(Idx[1], _d)
     )
     for i in range(vec_begin + tx, vec_end, block_size):
-        var e = smem.unsafe_load[width=vec_size]((i - vec_begin) * vec_size)
-        var masked = (e.gt(cutoff)).select(
-            e / kept_mass, SIMD[.float32, vec_size](0)
-        )
+        var e = smem.load[width=vec_size](((i - vec_begin) * vec_size,))
+        # A zero cutoff leaves every weight unchanged. For small k,
+        # most vectors have no weight to normalize.
+        var masked = SIMD[.float32, vec_size](0)
+        if cutoff == 0:
+            masked = e / kept_mass
+        elif e.reduce_max() > cutoff:
+            masked = e.gt(cutoff).select(e / kept_mass, masked)
         # Neither the predicate nor the division is trustworthy for a row
         # with no distribution: `e / NaN` is NaN wherever the predicate
         # holds, and both `NaN > cutoff` and an unreachable `+Inf` weight

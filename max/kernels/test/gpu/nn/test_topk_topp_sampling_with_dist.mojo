@@ -193,10 +193,8 @@ def run_sampling[
     ctx.enqueue_copy(min_p_dev, min_p_host)
     ctx.enqueue_copy(dist_rows_dev, dist_rows_host)
 
-    # Production reaches this kernel through
-    # `sampler.fused_token_sampling_with_dist`, which forwards no min-p array,
-    # so the unfiltered fast path is only reachable with a null optional here.
-    # A buffer of zeros leaves the optional engaged and takes the slow path.
+    # `sampler.fused_token_sampling_with_dist` omits the min-p array.
+    # Exercise that calling convention as well as explicit per-row thresholds.
     var min_p_t = (
         TileTensor(min_p_dev, row_major(rows)).as_unsafe_any_origin().as_imm()
     )
@@ -655,6 +653,140 @@ def test_empirical_distribution_cluster(
             )
 
 
+def test_bf16_top_k_ties(ctx: DeviceContext) raises:
+    """Moving a tied cutoff across zero preserves seeded draws."""
+    comptime rows = 16
+    comptime d = 512
+    # Each row holds the maxima, then the logits that tie for the last top-k
+    # slot, then a tail with enough mass to force retries for most seeds.
+    comptime maxima = 39
+    comptime tie_end = maxima + 4
+    comptime tied_k = maxima + 1
+
+    def sample(
+        ctx: DeviceContext,
+        shift: Float32,
+        k: Int,
+        head: Float32 = 0.125,
+        top_p: Float64 = 1.0,
+    ) raises -> SamplingRun:
+        var logits = ctx.enqueue_create_host_buffer[.bfloat16](rows * d)
+        for row in range(rows):
+            for col in range(d):
+                var value = Float32(-0.5)
+                if col < maxima:
+                    value = head
+                elif col < tie_end:
+                    value = 0
+                logits[row * d + col] = (value + shift).cast[.bfloat16]()
+        return run_sampling[.bfloat16](
+            ctx,
+            logits,
+            rows,
+            d,
+            k=k,
+            top_p=top_p,
+            temperature=1.0,
+            seed_base=1234,
+            pass_min_p=False,
+        )
+
+    # All shifts are exact in BF16. Exercise the gap around zero, the
+    # first exact negative bin, and a row with a negative maximum.
+    var positive = sample(ctx, 8.0, tied_k)
+    for shift in [-0.0625, -0.125, -0.25, -2.0]:
+        var shifted = sample(ctx, Float32(shift), tied_k)
+        assert_equal(positive.tokens, shifted.tokens)
+        assert_equal(positive.dist, shifted.dist)
+
+    for row in range(rows):
+        assert_true(positive.tokens[row] < tie_end)
+        var total = Float64(0)
+        for col in range(d):
+            var idx = row * d + col
+            assert_equal(positive.dist[idx] > 0, col < tie_end)
+            total += positive.dist[idx]
+        assert_almost_equal(total, 1.0, rtol=1e-6)
+
+    # The maxima carry just under half the mass. Both limits must include
+    # the tied logits at -1, just past the gap.
+    var top_k = sample(ctx, -1.0, tied_k, head=2.0)
+    var top_p = sample(ctx, -1.0, -1, head=2.0, top_p=0.502)
+    assert_equal(top_k.tokens, top_p.tokens)
+    assert_equal(top_k.dist, top_p.dist)
+    assert_true(top_k.dist[tie_end - 1] > 0)
+    assert_equal(top_k.dist[tie_end], 0.0)
+
+    # The first tail logit ties with the entire tail. Both draws must keep
+    # the same tokens and map each seed to the same first CDF crossing.
+    var tied = sample(ctx, 8.0, tie_end + 1)
+    var unrestricted = sample(ctx, 8.0, -1)
+    for row in range(rows):
+        assert_equal(unrestricted.tokens[row], tied.tokens[row])
+        for col in range(d):
+            var idx = row * d + col
+            assert_almost_equal(
+                unrestricted.dist[idx], tied.dist[idx], rtol=1e-6
+            )
+
+
+def test_bf16_matches_fp32(
+    ctx: DeviceContext, rows: Int, d: Int, *, pad: Int
+) raises:
+    """BF16 logits give the same draws as the same values in FP32.
+
+    Only a BF16 launch can take its cutoff from the logit histogram. An FP32
+    launch always searches for it, so the tokens and the distributions must
+    agree bit for bit. They go to a pool `pad` columns wider than `d`.
+    """
+    var bf16 = fill_logits[.bfloat16](ctx, rows, d)
+    var fp32 = ctx.enqueue_create_host_buffer[.float32](rows * d)
+    for i in range(rows * d):
+        fp32[i] = bf16[i].cast[.float32]()
+
+    # The logits are uniform in [-6, 6]. By rank and then by mass, the cutoff
+    # falls in the positive bins, the gap around zero and the negative bins.
+    # The last two budgets are below the weight of one maximum, so only the
+    # tied maxima stay.
+    var limits: List[Tuple[Int, Float64]] = [
+        (d // 10, 1.0),
+        (d // 2, 1.0),
+        (3 * d // 4, 1.0),
+        (-1, 0.9),
+        (-1, 0.9975),
+        (-1, 0.9999),
+        (-1, 0.0),
+        (-1, 1e-4),
+    ]
+    for k, top_p in limits:
+
+        def run[
+            dtype: DType
+        ](logits: HostBuffer[dtype]) raises {imm} -> SamplingRun:
+            return run_sampling(
+                ctx,
+                logits,
+                rows,
+                d,
+                k=k,
+                top_p=top_p,
+                temperature=1.0,
+                seed_base=55,
+                pass_min_p=False,
+                pool_pad=pad,
+            )
+
+        var counted = run(bf16)
+        var searched = run(fp32)
+        var msg = String(t"d={d} k={k} top_p={top_p}")
+        assert_equal(counted.tokens, searched.tokens, msg=msg)
+        var differing = 0
+        for i in range(len(counted.dist)):
+            if counted.dist[i] != searched.dist[i]:
+                differing += 1
+        assert_equal(differing, 0, msg=msg)
+
+
 def test_partial_neg_inf_tail(
     ctx: DeviceContext,
     rows: Int,
@@ -836,6 +968,20 @@ def main() raises:
         test_dist_matches_reference[.bfloat16](
             ctx, rows=2, d=512, k=32, top_p=0.95, temperature=1.0
         )
+        test_dist_matches_reference[.bfloat16](
+            ctx, rows=2, d=257, k=40, top_p=1.0, temperature=0.7
+        )
+        test_dist_matches_reference[.bfloat16](
+            ctx, rows=2, d=512, k=256, top_p=0.8, temperature=1.0
+        )
+        test_dist_matches_reference[.bfloat16](
+            ctx, rows=2, d=128, k=10, top_p=0.7, temperature=0.0
+        )
+        test_bf16_top_k_ties(ctx)
+        # The odd stride narrows the vectors to one element.
+        test_bf16_matches_fp32(ctx, rows=4, d=1000, pad=3)
+        # Two CTAs share each row, so they merge their histograms.
+        test_bf16_matches_fp32(ctx, rows=2, d=98304, pad=8)
         # A batch wider than the SM count: the grid runs multiple waves of
         # clusters.
         test_dist_matches_reference(
@@ -857,12 +1003,7 @@ def main() raises:
         test_dist_matches_reference(
             ctx, rows=4, d=8, k=4, top_p=0.9, temperature=1.0
         )
-        # The unfiltered fast path: top-k disabled, top_p saturated and no
-        # min-p array, so every positive token survives and the cutoff search
-        # is skipped entirely. This is the shape
-        # `sampler.fused_token_sampling_with_dist` launches, and it is only
-        # reachable with a null min-p optional -- a zero-filled buffer keeps
-        # the optional engaged and takes the search path instead.
+        # Match the graph op's unrestricted draw on both launch shapes.
         test_dist_matches_reference(
             ctx,
             rows=4,
@@ -882,8 +1023,7 @@ def main() raises:
             pass_min_p=False,
             single_block=True,
         )
-        # A null min-p array with the constraints still active must keep
-        # taking the search path and agree with the reference.
+        # Top-p alone still restricts the distribution.
         test_dist_matches_reference(
             ctx,
             rows=4,
@@ -892,6 +1032,10 @@ def main() raises:
             top_p=0.9,
             temperature=1.0,
             pass_min_p=False,
+        )
+        # Min-p alone must still mask and renormalize the staged weights.
+        test_dist_matches_reference[.bfloat16](
+            ctx, rows=4, d=257, k=-1, top_p=1.0, temperature=1.0, min_p=0.05
         )
         # Min-p masks weight out of the working distribution while the
         # sampling budget stays the unmasked mass, so the emitted row must
