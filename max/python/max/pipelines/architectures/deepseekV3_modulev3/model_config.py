@@ -21,7 +21,12 @@ from typing import Any, ClassVar
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.ep_config import EPConfig, calculate_ep_max_tokens_per_rank
-from max.nn.kv_cache import KVCacheParams, spec_decode_cache_slack
+from max.nn.kv_cache import (
+    KVCacheParams,
+    KVCacheQuantizationConfig,
+    spec_decode_cache_slack,
+)
+from max.nn.kv_cache.cache_params import FP4_KV_CACHE_QUANTIZATION_GRANULARITY
 from max.nn.quant_config import QuantConfig
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
@@ -48,7 +53,30 @@ from max.tensor.sharding import DeviceMesh
 from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
-from ..deepseekV3_common.model_config import mla_kv_cache_quant_config
+
+def mla_kv_cache_quant_config(
+    cache_dtype: DType, qk_rope_head_dim: int
+) -> KVCacheQuantizationConfig | None:
+    """Returns the quantization config of an MLA latent cache of `cache_dtype`.
+
+    A `uint8` cache is a packed NVFP4 latent with one E4M3 scale per 16
+    elements. Its `qk_rope_head_dim` rope dims stay FP8, as in an FP8 cache:
+    rope dominates the attention scores, so E2M1 there costs accuracy. An FP8
+    cache reads at unit scale and carries no scales.
+    """
+    if cache_dtype == DType.uint8:
+        return KVCacheQuantizationConfig(
+            scale_dtype=DType.float8_e4m3fn,
+            quantization_granularity=FP4_KV_CACHE_QUANTIZATION_GRANULARITY,
+            fp8_tail_dim=qk_rope_head_dim,
+        )
+    if cache_dtype in (DType.float8_e4m3fn, DType.float8_e4m3fnuz):
+        # TODO(SERVOPT-1094): Set a valid scale_dtype when SnapMLA needs
+        # kv_scales.
+        return KVCacheQuantizationConfig(
+            scale_dtype=DType.int8, quantization_granularity=32
+        )
+    return None
 
 
 @dataclass(kw_only=True)

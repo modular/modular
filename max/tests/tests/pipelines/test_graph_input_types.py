@@ -66,7 +66,6 @@ from max.nn.legacy import graph_groups
 from max.nn.legacy.comm.ep import EPBatchManager
 from max.nn.legacy.graph_groups import BatchContext, RaggedBatch, StaticBuffers
 from max.nn.outputs import LogitRows
-from max.pipelines.architectures.deepseekV3_common.deepseekV3 import DeepseekV3
 from max.pipelines.architectures.deepseekV4_modulev3.model_config import (
     DeepseekV4Config as DeepseekV4ModuleV3Config,
 )
@@ -556,26 +555,6 @@ def _gemma4_modulev3() -> tuple[_InputTree, _InputTypes]:
     return types, tuple(tree.leaves(types))
 
 
-def _deepseek(
-    cls: Any,
-    *,
-    ep: bool,
-    eplb: bool = False,
-    count: bool = False,
-) -> tuple[_InputTree, _InputTypes]:
-    devices = _gpus(2)
-    config = _fake(
-        devices=devices,
-        data_parallel_degree=2,
-        ep_config=_ep_config(eplb=eplb, count=count) if ep else None,
-        num_hidden_layers=3,
-        n_routed_experts=16,
-    )
-    model = _model(cls, config=config)
-    kv_params = _kv_params(devices)
-    return cls.input_tree(model, kv_params), cls.input_types(model, kv_params)
-
-
 def _text_model(cls: Any, **attrs: object) -> tuple[_InputTree, _InputTypes]:
     """A model whose ``input_tree`` takes no arguments."""
     input_tree = cls.input_tree(_model(cls, **attrs))
@@ -736,12 +715,6 @@ _CASES: dict[str, Callable[[], tuple[_InputTree, _InputTypes]]] = {
     "gemma4": _gemma4,
     "gemma4_two_caches": lambda: _gemma4(two_caches=True),
     "gemma4_modulev3": _gemma4_modulev3,
-    "deepseekV3": lambda: _deepseek(DeepseekV3, ep=False),
-    "deepseekV3_ep": lambda: _deepseek(DeepseekV3, ep=True),
-    "deepseekV3_ep_eplb": lambda: _deepseek(DeepseekV3, ep=True, eplb=True),
-    "deepseekV3_ep_expert_load": lambda: _deepseek(
-        DeepseekV3, ep=True, count=True
-    ),
     "registered_decoder": _registered_decoder,
     "registered_decoder_scratch": _registered_decoder_scratch,
     "registered_decoder_total_context": _registered_decoder_total_context,

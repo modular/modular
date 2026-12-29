@@ -76,7 +76,7 @@ modular_py_test(
         "//max/python/max/pipelines:graph_input_stager",
         "//max/python/max/pipelines:logging_utils",
         "//max/python/max/pipelines/architectures/deepseekV3_2_modulev3",
-        "//max/python/max/pipelines/architectures/deepseekV3_common",
+        "//max/python/max/pipelines/architectures/deepseekV3_modulev3",
         "//max/python/max/pipelines/architectures/deepseekV4_modulev3",
         "//max/python/max/pipelines/architectures/gemma4_modulev3",
         "//max/python/max/pipelines/architectures/glm5_1_modulev3",
@@ -561,7 +561,6 @@ modular_py_test(
 )
 
 _BOUNDARY_ARCHITECTURES = ALL_ARCHITECTURES + [
-    "//max/python/max/pipelines/architectures/deepseekV3_common",
     "//max/python/max/pipelines/architectures/gemma_common",
     "//max/python/max/pipelines/architectures/llama3_common",
     "//max/python/max/pipelines/architectures/qwen3_common",
