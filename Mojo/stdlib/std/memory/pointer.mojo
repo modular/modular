@@ -50,7 +50,7 @@ from std.traits import is_trivially_deinitable, is_trivially_movable
 from std.memory.address_space import AddressSpace
 from std.memory import unsafe_memcpy
 from std.memory.memory import _free
-from std.memory import MaybeUninit
+from std.memory import Alignment, MaybeUninit
 from std.memory._poison import _check_not_poison
 from std.os import abort
 from std._plugin import CurrentPlugin
@@ -1345,6 +1345,39 @@ struct Pointer[
                 byte_diff._mlir_value, size_of[Self.T]()._mlir_value
             )
         )
+
+    @inline(.always)
+    def is_aligned_to[
+        alignment: Alignment
+    ](self) -> Bool __accesses(none Self.origin):
+        """Returns whether the pointer's address is a multiple of `alignment`.
+
+        Parameters:
+            alignment: The alignment to check the address against.
+
+        Returns:
+            `True` if the address is a multiple of `alignment.bytes()`,
+            otherwise `False`.
+
+        Examples:
+
+        ```mojo
+        from std.memory import Layout, alloc, dealloc
+
+        var allocation = alloc(
+            Layout[Float32, alignment=.of_bytes[32]()](length=16)
+        )
+        var ptr = allocation.unsafe_ptr()
+        print(ptr.is_aligned_to[.of_bytes[32]()]())  # True
+        var next = ptr.unsafe_offset(1)
+        print(next.is_aligned_to[.of_bytes[32]()]())  # False
+        print(next.is_aligned_to[.of[Float32]()]())  # True
+        dealloc(allocation^)
+        ```
+        """
+        # An alignment is a power of two, so the low bits of a multiple of it
+        # are all zero.
+        return (self.__int__() & (alignment.bytes() - 1)) == 0
 
     @inline(.always)
     @staticmethod

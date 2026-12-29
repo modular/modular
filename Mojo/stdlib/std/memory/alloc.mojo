@@ -149,7 +149,7 @@ from std.utils._nicheable import (
 
 
 struct Alignment(TrivialRegisterPassable, Writable):
-    """The byte alignment of a memory allocation."""
+    """The byte alignment of a memory allocation or an address."""
 
     var _value: Int
 

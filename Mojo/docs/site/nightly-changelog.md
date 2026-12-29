@@ -218,6 +218,11 @@ This version is still a work in progress.
   Looping over an iterator variable with `for x in it` still loops over a copy,
   and ranges are still `ImplicitlyCopyable`.
 
+- `Pointer.is_aligned_to[alignment]()` returns whether a pointer's address is a
+  multiple of an `Alignment`, such as `.of[SIMD[DType.float32, 8]]()` or
+  `.of_bytes[64]()`. It replaces hand-written checks like
+  `Int(ptr) % align_of[T]() == 0`.
+
 ## GPU programming
 
 ## Tooling changes

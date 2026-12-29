@@ -860,10 +860,30 @@ def test_unsafe_pointer_niche() raises:
 
 def test_unsafe_pointer_dangling() raises:
     var int_ptr = Pointer[Int, MutUnsafeUntrackedOrigin].unsafe_dangling()
-    assert_equal(Int(int_ptr) % align_of[Int](), 0)
+    assert_true(int_ptr.is_aligned_to[.of[Int]()]())
 
     var str_ptr = Pointer[String, MutUnsafeUntrackedOrigin].unsafe_dangling()
-    assert_equal(Int(str_ptr) % align_of[String](), 0)
+    assert_true(str_ptr.is_aligned_to[.of[String]()]())
+
+
+def test_is_aligned_to() raises:
+    var storage = alloc(
+        Layout[UInt8, alignment=.of_bytes[64]()](length=128)
+    ).into_managed()
+    var base = storage.unsafe_ptr()
+
+    for offset in range(64):
+        var ptr = base.unsafe_offset(offset)
+        assert_true(ptr.is_aligned_to[.of_bytes[1]()]())
+        assert_equal(ptr.is_aligned_to[.of_bytes[2]()](), offset % 2 == 0)
+        assert_equal(ptr.is_aligned_to[.of_bytes[8]()](), offset % 8 == 0)
+        assert_equal(ptr.is_aligned_to[.of_bytes[64]()](), offset == 0)
+
+    var aligned = base.unsafe_bitcast[Int32]()
+    assert_true(aligned.is_aligned_to[.of[Int32]()]())
+    assert_true(aligned.unsafe_offset(1).is_aligned_to[.of[Int32]()]())
+    assert_false(aligned.unsafe_offset(1).is_aligned_to[.of_bytes[8]()]())
+    assert_true(aligned.unsafe_offset(2).is_aligned_to[.of_bytes[8]()]())
 
 
 def test_optional_unsafe_pointer_across_c_ffi() raises:
