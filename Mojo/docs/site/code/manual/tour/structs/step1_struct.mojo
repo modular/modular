@@ -14,7 +14,10 @@
 
 struct Point:
     var x: Int
-    var y: Int
+    var y: Int = 0  # Default value for y
+
+    def __init__(out self, x: Int):
+        self.x = x
 
     def __init__(out self, x: Int, y: Int):
         self.x = x
@@ -25,5 +28,9 @@ def main():
     var point = Point(1, 2)
     print(point.x, point.y)
 
+    var point2 = Point(3)
+    print(point2.x, point2.y)
+
 
 # CHECK: 1 2
+# CHECK-NEXT: 3 0

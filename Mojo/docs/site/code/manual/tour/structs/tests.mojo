@@ -17,6 +17,10 @@
 # Page claims, and where each is verified:
 #   1. A hand-written `__init__()` assigns each field.
 #      -> test_hand_written_initializer
+#   1a. A field declaration can set a default. An initializer that doesn't
+#       assign that field leaves the default in place, and one that does
+#       overrides it.
+#      -> test_field_default
 #   2. `@fieldwise_init` assigns arguments to fields in declaration order.
 #      -> test_fieldwise_initializer
 #   3. Plain `self` reads the instance, `Self` names its type, and `mut self`
@@ -41,8 +45,8 @@
 # `Mojo/test/mojo-parser/decls/manual_structs_examples_errors.mojo`.
 #
 # Not tested (prose claims without runnable behavior):
-#   - leaving a field uninitialized
-#   - assigning a default value in a field declaration
+#   - leaving a field without a default uninitialized (compile error,
+#     verified by hand on the repo compiler 2026-12-29)
 #   - comparing a struct that doesn't conform to `Equatable`
 from std.math import abs
 from std.reflection import reflect
@@ -73,6 +77,18 @@ def assert_events(events: List[String], expected: List[String]) raises:
 struct ManualPoint:
     var x: Int
     var y: Int
+
+    def __init__(out self, x: Int, y: Int):
+        self.x = x
+        self.y = y
+
+
+struct DefaultedPoint:
+    var x: Int
+    var y: Int = 0
+
+    def __init__(out self, x: Int):
+        self.x = x
 
     def __init__(out self, x: Int, y: Int):
         self.x = x
@@ -131,6 +147,15 @@ def test_hand_written_initializer() raises:
     var point = ManualPoint(1, 2)
     assert_equal(point.x, 1)
     assert_equal(point.y, 2)
+
+
+def test_field_default() raises:
+    var point = DefaultedPoint(1, 2)
+    assert_equal(point.y, 2)
+
+    var point2 = DefaultedPoint(3)
+    assert_equal(point2.x, 3)
+    assert_equal(point2.y, 0)
 
 
 # --- Generate an initializer with `@fieldwise_init` ---
@@ -240,6 +265,7 @@ def test_mutable_method() raises:
 
 def main() raises:
     test_hand_written_initializer()
+    test_field_default()
     test_fieldwise_initializer()
     test_methods()
     test_trait_conformance()
