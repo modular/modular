@@ -220,6 +220,23 @@ modular_py_test(
     ],
 )
 
+# Guards Inkling 2's own attention-input routing, not shared code, so it runs
+# on demand rather than in CI.
+modular_py_test(
+    name = "test_decoder_attention_call",
+    size = "small",
+    srcs = ["test_decoder_attention_call.py"],
+    tags = ["manual"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/inkling2",
+    ],
+)
+
 modular_py_test(
     name = "test_vision_input_contract",
     srcs = ["test_vision_input_contract.py"],

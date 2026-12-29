@@ -64,10 +64,10 @@ class _AttentionSite(TransparentModule[..., Tensor]):
     def forward(
         self,
         x_q: Tensor,
-        x_k: Tensor,
-        x_v: Tensor,
         h: Tensor,
         *,
+        x_k: Tensor | None = None,
+        x_v: Tensor | None = None,
         kv_collection: PagedCacheValues,
         input_row_offsets: Tensor,
         positions: Tensor,
@@ -78,12 +78,16 @@ class _AttentionSite(TransparentModule[..., Tensor]):
         """Returns the float32 residual after the attention.
 
         That is the attention output summed over the devices, plus ``h``
-        unless this layer starts a new attn_res block.
+        unless this layer starts a new attn_res block. A subgraph's inputs are
+        distinct tensors, so a local layer whose three streams are one tensor
+        passes it once, as ``x_q``, and leaves ``x_k`` and ``x_v`` out: the
+        attention can then see that one GEMM serves its projections.
         """
+        assert (x_k is None) == (x_v is None), "pass x_k and x_v together"
         attn = self.attn(
             x_q,
-            x_k,
-            x_v,
+            x_q if x_k is None else x_k,
+            x_q if x_v is None else x_v,
             kv_collection=kv_collection,
             input_row_offsets=input_row_offsets,
             positions=positions,
@@ -187,11 +191,13 @@ class Inkling2DecoderLayer(Module[..., tuple[Tensor, list[Tensor]]]):
         blocks: Sequence[Tensor],
         attn_query: Tensor | None,
         messages: Sequence[Tensor] | None,
-    ) -> tuple[Tensor, Tensor, Tensor]:
+    ) -> tuple[Tensor, Tensor | None, Tensor | None]:
         """Returns the normalized q, k and v inputs of the attention.
 
-        A looped pass mixes the bank's messages into the streams before the
-        norms, which is why the fused mixture-and-norm op is unavailable then.
+        The k and v inputs are ``None`` when one tensor feeds all three
+        projections, which is the unlooped local layer. A looped pass mixes the
+        bank's messages into the streams before the norms, which is why the
+        fused mixture-and-norm op is unavailable then.
         """
         if attn_query is None:
             # Layer 0 reads the embeddings, with no mixture.
@@ -219,7 +225,7 @@ class Inkling2DecoderLayer(Module[..., tuple[Tensor, list[Tensor]]]):
                 for row, norm in enumerate(norms)
             ]
             if self.is_local:
-                return xs[0], xs[0], xs[0]
+                return xs[0], None, None
             return xs[0], xs[1], xs[2]
         else:
             mixes = attn_res_mix(
@@ -252,8 +258,7 @@ class Inkling2DecoderLayer(Module[..., tuple[Tensor, list[Tensor]]]):
             xs = [norm(x) for norm, x in zip(norms, mixed, strict=True)]
             return xs[0], xs[1], xs[2]
         if self.is_local:
-            x = self.attn_norm(mixes[0])
-            return x, x, x
+            return self.attn_norm(mixes[0]), None, None
         return (
             self.q_input_norm(mixes[0]),
             self.k_input_norm(mixes[1]),
@@ -298,16 +303,24 @@ class Inkling2DecoderLayer(Module[..., tuple[Tensor, list[Tensor]]]):
         x_q, x_k, x_v = self._attention_inputs(
             h, blocks, attn_query, loop_messages
         )
+        # The unlooped local layer's streams are one tensor, which the
+        # attention projects with a single GEMM.
+        shared = x_k is None
         attend = (
             self.attn_site
             if self.attn_subgraph is None
-            else as_subgraph(self.attn_site, name=self.attn_subgraph)
+            else as_subgraph(
+                self.attn_site,
+                name=self.attn_subgraph + ("_one_input" if shared else ""),
+            )
+        )
+        streams: dict[str, Tensor | None] = (
+            {} if shared else {"x_k": x_k, "x_v": x_v}
         )
         residual = attend(
             x_q,
-            x_k,
-            x_v,
             h,
+            **streams,
             kv_collection=kv_collection,
             input_row_offsets=input_row_offsets,
             positions=positions,
