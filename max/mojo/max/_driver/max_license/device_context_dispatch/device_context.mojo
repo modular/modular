@@ -3039,7 +3039,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         )
 
     def enqueue_closure[
-        FuncType: DevicePassable & def() -> None,
+        FuncType: def() -> None,
         //,
     ](
         self,
@@ -3126,90 +3126,36 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             _ = M_driver_dim.checked[
                 "DeviceContext.enqueue_function", "block_dim"
             ](block_dim, location=call_location())
-        else:
-            comptime assert conforms_to(
-                FuncType, ImplicitlyCopyable & RegisterPassable
-            ), (
-                "the HAL backend launches only copyable, register-passable"
-                " closures"
+        var gpu_kernel = DeviceFunction[FuncType.__call__, target=Self.target](
+            self, func_attribute=func_attribute
+        )
+        gpu_kernel._dump()
+        comptime if conforms_to(FuncType, DevicePassable):
+            comptime if not use_legacy_backend():
+                comptime assert conforms_to(
+                    FuncType, ImplicitlyCopyable & RegisterPassable
+                ), (
+                    "the HAL backend launches only copyable, register-passable"
+                    " closures"
+                )
+            gpu_kernel._call_with_pack_checked(
+                self,
+                func,
+                config=config,
+                location=location.or_else(call_location()),
             )
-        var gpu_kernel = DeviceFunction[FuncType.__call__, target=Self.target](
-            self, func_attribute=func_attribute
-        )
-        gpu_kernel._dump()
-        gpu_kernel._call_with_pack_checked(
-            self,
-            func,
-            config=config,
-            location=location.or_else(call_location()),
-        )
-
-    def enqueue_closure[
-        FuncType: ImplicitlyCopyable & RegisterPassable & def() -> None,
-        //,
-    ](
-        self,
-        func: FuncType,
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: Optional[Dim] = None,
-        shared_mem_bytes: OptionalReg[Int] = None,
-        var attributes: List[LaunchAttribute] = [],
-        var constant_memory: List[ConstantMemoryMapping] = [],
-        func_attribute: OptionalReg[FuncAttribute] = None,
-        location: Optional[SourceLocation] = None,
-    ) raises where not conforms_to(FuncType, DevicePassable):
-        """Compiles and enqueues a capturing kernel whose captures are plain
-        register-passable values.
-
-        Callable structs that store a capturing function value cannot implement
-        `DevicePassable` (that generic bound makes every method `capturing
-        thin`). This overload compiles `FuncType.__call__` and passes `func`
-        by its host layout as the kernel's single argument. Capturing closures
-        that do conform to `DevicePassable` use the encoding overload instead.
-
-        Parameters:
-            FuncType: The type of the capturing kernel.
-
-        Args:
-            func: The capturing kernel function to compile and launch.
-            grid_dim: The grid dimensions.
-            block_dim: The block dimensions.
-            cluster_dim: The cluster dimensions.
-            shared_mem_bytes: The dynamic shared memory in bytes.
-            attributes: The launch attributes.
-            constant_memory: The constant memory mappings.
-            func_attribute: An attribute to use when compiling the function.
-            location: The source location of the call.
-
-        Raises:
-            If the compilation or the launch fails.
-        """
-        var config = GPUExecutionConfiguration(
-            grid_dim=grid_dim,
-            block_dim=block_dim,
-            cluster_dim=cluster_dim,
-            shared_mem_bytes=shared_mem_bytes,
-            attributes=attributes^,
-            constant_memory=constant_memory^,
-        )
-        comptime if use_legacy_backend():
-            _ = M_driver_dim.checked[
-                "DeviceContext.enqueue_function", "grid_dim"
-            ](grid_dim, location=call_location())
-            _ = M_driver_dim.checked[
-                "DeviceContext.enqueue_function", "block_dim"
-            ](block_dim, location=call_location())
-        var gpu_kernel = DeviceFunction[FuncType.__call__, target=Self.target](
-            self, func_attribute=func_attribute
-        )
-        gpu_kernel._dump()
-        gpu_kernel._call_with_pack_checked(
-            self,
-            host_args=(func,),
-            config=config,
-            location=location.or_else(call_location()),
-        )
+        elif conforms_to(FuncType, ImplicitlyCopyable & RegisterPassable):
+            gpu_kernel._call_with_pack_checked(
+                self,
+                host_args=(func,),
+                config=config,
+                location=location.or_else(call_location()),
+            )
+        else:
+            comptime assert False, (
+                "enqueue_closure requires a DevicePassable closure, or a"
+                " copyable, register-passable one"
+            )
 
     @inline(.always)
     def _enqueue_closure_hal[
