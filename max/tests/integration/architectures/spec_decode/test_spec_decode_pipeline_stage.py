@@ -38,7 +38,7 @@ from max.pipelines.speculative import spec_adapters
 
 GEMMA4 = "Gemma4ForConditionalGeneration"
 GEMMA4_ASSISTANT = "Gemma4AssistantForCausalLM"
-LLAMA = "LlamaForCausalLM"
+LLAMA = "LlamaForCausalLM_ModuleV3"
 
 
 def _config(

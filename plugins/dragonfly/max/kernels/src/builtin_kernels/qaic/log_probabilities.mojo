@@ -48,11 +48,11 @@ comptime _NUM_COMPUTE_THREADS = num_hvx_threads()
 
 # TODO(HWB-1261): Read the logits with HVX once dragonfly serves log probabilities.
 def _log_probabilities_kernel[
-    levels: Int
+    in_dtype: DType, levels: Int
 ](
     lp_logits: Pointer[Float32, MutUnsafeUntrackedOrigin],
     lp_tokens: Pointer[UInt32, MutUnsafeUntrackedOrigin],
-    logits: Pointer[Float32, ImmUnsafeUntrackedOrigin],
+    logits: Pointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
     tokens: Pointer[UInt32, ImmUnsafeUntrackedOrigin],
     sampled_tokens: Pointer[UInt32, ImmUnsafeUntrackedOrigin],
     logit_row_offsets: Pointer[UInt32, ImmUnsafeUntrackedOrigin],
@@ -162,7 +162,9 @@ struct LogProbabilitiesRagged:
             return
 
         var num_cores = min(DRAGONFLY_NUM_CORES, num_output_tokens)
-        comptime kernel = _log_probabilities_kernel[levels]
+        comptime kernel = _log_probabilities_kernel[
+            type_of(logits).dtype, levels
+        ]
         var compiled = ctx.compile_function[kernel]()
         ctx.enqueue_function(
             NPUExecutionConfiguration(num_cores=num_cores),
@@ -173,7 +175,7 @@ struct LogProbabilitiesRagged:
             lp_tokens.to_tile_tensor[DType.uint32]()
             .unsafe_ptr()
             .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
-            logits.to_tile_tensor[DType.float32]()
+            logits.to_tile_tensor()
             .unsafe_ptr()
             .as_imm()
             .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),

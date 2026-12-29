@@ -18,11 +18,8 @@ from qaic_max.target import HVX_VECTOR_SIZE, num_hvx_threads
 from qaic_max.dma import DMAOps, DMAPointer, UINT16_MAX_U32
 from qaic_max.qshim import (
     QShim2DUdmaDescAttrs,
-    QShimUdmaDescCommonAttrs,
     qshim_2d_udma_submit,
-    qshim_linear_udma_submit,
     qshim_udma_wait,
-    to_aic_jit_ptr,
 )
 from qaic_max.hmx import (
     QAicHMXDims,
@@ -954,20 +951,29 @@ def _dma_a_tile_generic[
     valid remainder; the caller zero-fills dst's [kc_valid, KC) tail.
     """
     comptime if a_crouton:
-        debug_assert(row_base == 0, "packed A supports one full Crouton tile")
-        var attrs = QShimUdmaDescCommonAttrs(order_and_reserved=0)
-        var status: UInt32 = 0
-        return qshim_linear_udma_submit(
-            thread_id,
-            to_aic_jit_ptr(
-                A_dev.unsafe_offset(p * KC * BATCH_CROUTON_ROWS * 2)
-            ),
-            UInt32(KC * BATCH_CROUTON_ROWS * 2),
-            to_aic_jit_ptr(dst),
-            Pointer(to=attrs),
-            True,
-            Pointer(to=status),
-        )
+        # Each 32-row tile of the batch grid holds this k-slice as one run,
+        # and the LHS takes the m-tile's runs in order. As in a split linear
+        # copy, only the last run takes the handle, and with more than one
+        # run it is an ordering point, so its handle covers them all.
+        var first_tile = row_base // BATCH_CROUTON_ROWS
+        var tiles = mc_rows // BATCH_CROUTON_ROWS
+        var run_bytes = KC * BATCH_CROUTON_ROWS * 2
+        var handle: UInt32 = 0
+        for t in range(tiles):
+            var last = t == tiles - 1
+            handle = DMAOps.submit_linear(
+                thread_id,
+                A_dev.unsafe_offset(
+                    ((first_tile + t) * K_real + p * KC)
+                    * BATCH_CROUTON_ROWS
+                    * 2
+                ),
+                UInt32(run_bytes),
+                dst.unsafe_offset(t * run_bytes),
+                last,
+                UInt32(1) if last and tiles > 1 else UInt32(0),
+            )
+        return handle
     var kc_valid = K_real - p * KC
     if kc_valid > KC:
         kc_valid = KC
@@ -1212,8 +1218,10 @@ def run_matmul_generic_batch[
     4096-element chunk geometry (requires `b_mxfp6_fixed_grid=True`; see
     `_dma_b`'s b_mxfp8 docs).
 
-    Pre-croutonized A (`a_crouton=True`): `A_dev` contains one
-    `BATCH_CROUTON_ROWS` tile in Crouton layout, with `K_real % 32 == 0`.
+    Pre-croutonized A (`a_crouton=True`): `A_dev` is a batch grid of
+    `M_pad / BATCH_CROUTON_ROWS` tiles (`tile/batch_crouton.mojo`), with
+    `K_real % 32 == 0`; m-tile `m_idx` is its `MC / BATCH_CROUTON_ROWS` tiles
+    from `m_idx * MC`.
     The HVX croutonize step is skipped; `Ac_crouton` and `Ac_raw` ping-pong
     as HMX LHS buffers by `ks % 2`.
 
@@ -1229,10 +1237,8 @@ def run_matmul_generic_batch[
     """
     comptime if a_crouton:
         debug_assert(
-            MC == BATCH_CROUTON_ROWS
-            and M_pad == BATCH_CROUTON_ROWS
-            and m_idx == 0,
-            "packed A requires a single full Crouton tile",
+            M_real == M_pad and M_pad % BATCH_CROUTON_ROWS == 0,
+            "packed A requires whole batch tiles",
         )
         debug_assert(
             K_real % 32 == 0 and num_k_tiles * KC == K_real,

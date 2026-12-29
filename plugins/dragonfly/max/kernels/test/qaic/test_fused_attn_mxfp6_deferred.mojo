@@ -30,11 +30,10 @@
 # `KVPageMap` run.
 #
 # On AI200 the steps only the DMA-KV caps admit -- more than 32 rows, and
-# lookup tables past 32 * 1024 entries -- also run, through the unfused chain.
-# Pointer mode, which cannot take them whole, runs the same rows in slices of
-# at most 32 over a table of the live pages only, and every row must match it
-# bit for bit; the attention heads are also checked against an fp32 host
-# reference. Two of them are steps the fused gates must send to the chain.
+# lookup tables past 32 * 1024 entries -- also run, through the unfused chain
+# and through the fused launches. The same DMA-KV op over the same rows in
+# slices of 32 is the reference, and every row must match it bit for bit; the
+# attention heads are also checked against an fp32 host reference.
 #
 # `DRAGONFLY_DEFERRED_TP4=attn` / `attn_norm` run the four-rank case
 # instead: the fused single-row decode launch with the collective inside,
@@ -71,7 +70,6 @@ from builtin_kernels.qaic.attention._mha_per_tile import (
 )
 from builtin_kernels.qaic.fused_attn_mxfp6 import (
     _attn_mxfp6_batch_fused_deferred,
-    _fused_decode_table_fits,
     attn_mxfp6_decode,
     attn_mxfp6_decode_norm,
 )
@@ -471,16 +469,17 @@ def run_wide_case[
     slice_rows: Int,
 ) raises -> Bool:
     """One decode step of `batch_size` rows over a `table_width`-page table,
-    in DMA-KV mode, checked against pointer mode and a host reference.
+    in DMA-KV mode, checked against itself in slices and a host reference.
 
     Each row has one or two live pages; the rest of its table names a
-    poison block. The DMA arm runs the whole step at `n_ranks` (0 takes the
-    unfused chain outright, 1 goes through the fused gates). With
-    `slice_rows > 0`, the pointer arm runs the same rows `slice_rows` at a
-    time over a table of the live pages, taking the same chain, and the
-    output, the roped Q, the attention heads and the paged pool must match
-    bit for bit. The DMA arm's heads must also match an fp32 attention over
-    its own roped Q and stored cache.
+    poison block. The step runs whole at `n_ranks` (0 takes the unfused chain
+    outright, 1 goes through the fused launches). With `slice_rows > 0`, a
+    reference arm runs the same rows `slice_rows` at a time on its own copy
+    of the pool, taking the same chain or fused launch, and the output, the
+    roped Q, the attention heads and the paged pool must match bit for bit.
+    The whole step's heads must also match an fp32 attention over its own
+    roped Q and stored cache. The reference stays in DMA-KV mode: the fused
+    batch launch rounds its attention differently in pointer mode.
     """
     comptime q_dim = n_heads * head_dim
     comptime kv_dim = n_kv_heads * head_dim
@@ -508,11 +507,8 @@ def run_wide_case[
     var poison = B * live
     var block_elems = 2 * num_layers * PAGE_SIZE * row_elems
     var cache_elems = num_blocks * block_elems
-    var lut_narrow = List(length=B * live, fill=UInt32(0))
     var lut_wide = List(length=B * table_width, fill=UInt32(poison))
     for b in range(B):
-        for p in range(live):
-            lut_narrow[b * live + p] = UInt32(b * live + p)
         for p in range(ceildiv(Int(prior_host[b]) + 1, PAGE_SIZE)):
             lut_wide[b * table_width + p] = UInt32(b * live + p)
 
@@ -549,17 +545,16 @@ def run_wide_case[
     var o_w_d = ctx.enqueue_create_buffer[.uint8](O_BYTES)
     var roff_d = ctx.enqueue_create_buffer[.uint32](B + 1)
     var clen_d = ctx.enqueue_create_buffer[.uint32](B)
-    var lut_narrow_d = ctx.enqueue_create_buffer[.uint32](B * live)
     var lut_wide_d = ctx.enqueue_create_buffer[.uint32](B * table_width)
-    var kv_ptr_d = ctx.enqueue_create_buffer[.float16](cache_elems)
+    var kv_ref_d = ctx.enqueue_create_buffer[.float16](cache_elems)
     var kv_dma_d = ctx.enqueue_create_buffer[.float16](cache_elems)
-    var qkv_ptr_d = ctx.enqueue_create_buffer[.float16](B * combined)
+    var qkv_ref_d = ctx.enqueue_create_buffer[.float16](B * combined)
     var qkv_dma_d = ctx.enqueue_create_buffer[.float16](B * combined)
-    var xq_ptr_d = ctx.enqueue_create_buffer[.float16](B * q_dim)
+    var xq_ref_d = ctx.enqueue_create_buffer[.float16](B * q_dim)
     var xq_dma_d = ctx.enqueue_create_buffer[.float16](B * q_dim)
-    var ho_ptr_d = ctx.enqueue_create_buffer[.float16](B * q_dim)
+    var ho_ref_d = ctx.enqueue_create_buffer[.float16](B * q_dim)
     var ho_dma_d = ctx.enqueue_create_buffer[.float16](B * q_dim)
-    var out_ptr_d = ctx.enqueue_create_buffer[.float16](B * e)
+    var out_ref_d = ctx.enqueue_create_buffer[.float16](B * e)
     var out_dma_d = ctx.enqueue_create_buffer[.float16](B * e)
     ctx.enqueue_copy(normed_d, normed_host)
     ctx.enqueue_copy(freqs_d, freqs_host)
@@ -569,9 +564,8 @@ def run_wide_case[
     ctx.enqueue_copy(o_w_d, o_grid)
     ctx.enqueue_copy(roff_d, roff_host)
     ctx.enqueue_copy(clen_d, prior_host)
-    ctx.enqueue_copy(lut_narrow_d, lut_narrow)
     ctx.enqueue_copy(lut_wide_d, lut_wide)
-    ctx.enqueue_copy(kv_ptr_d, cache_host)
+    ctx.enqueue_copy(kv_ref_d, cache_host)
     ctx.enqueue_copy(kv_dma_d, cache_host)
     ctx.synchronize()
 
@@ -645,17 +639,18 @@ def run_wide_case[
                 interleaved=False,
                 k_eq_v=False,
                 cache_is_int8=False,
+                dma_kv=True,
             ](
-                out_ptr_d.unsafe_ptr()
+                out_ref_d.unsafe_ptr()
                 .as_unsafe_any_origin()
                 .unsafe_offset(s0 * e),
-                qkv_ptr_d.unsafe_ptr()
+                qkv_ref_d.unsafe_ptr()
                 .as_unsafe_any_origin()
                 .unsafe_offset(s0 * combined),
-                xq_ptr_d.unsafe_ptr()
+                xq_ref_d.unsafe_ptr()
                 .as_unsafe_any_origin()
                 .unsafe_offset(s0 * q_dim),
-                ho_ptr_d.unsafe_ptr()
+                ho_ref_d.unsafe_ptr()
                 .as_unsafe_any_origin()
                 .unsafe_offset(s0 * q_dim),
                 normed_p.unsafe_offset(s0 * e),
@@ -664,59 +659,61 @@ def run_wide_case[
                 freqs_p,
                 roff_s_d.unsafe_ptr().as_unsafe_any_origin(),
                 clen_p.unsafe_offset(s0),
-                kv_ptr_d.unsafe_ptr().as_unsafe_any_origin(),
-                lut_narrow_d.unsafe_ptr()
+                kv_ref_d.unsafe_ptr().as_unsafe_any_origin(),
+                lut_wide_d.unsafe_ptr()
                 .as_unsafe_any_origin()
-                .unsafe_offset(s0 * live),
+                .unsafe_offset(s0 * table_width),
                 qg_p,
                 kg_p,
-                lut_narrow_d.unsafe_ptr()
+                lut_wide_d.unsafe_ptr()
                 .unsafe_bitcast[Float16]()
                 .as_unsafe_any_origin(),
                 n,
                 e,
                 n,
                 num_layers,
-                live,
+                table_width,
                 layer_idx,
                 EPS,
                 scale,
                 ctx,
+                UInt32(0),
+                n_ranks,
             )
             ctx.synchronize()
     ctx.synchronize()
 
-    var out_ptr_host = List(length=B * e, fill=Float16(0))
+    var out_ref_host = List(length=B * e, fill=Float16(0))
     var out_dma_host = List(length=B * e, fill=Float16(0))
-    var xq_ptr_host = List(length=B * q_dim, fill=Float16(0))
+    var xq_ref_host = List(length=B * q_dim, fill=Float16(0))
     var xq_dma_host = List(length=B * q_dim, fill=Float16(0))
-    var ho_ptr_host = List(length=B * q_dim, fill=Float16(0))
+    var ho_ref_host = List(length=B * q_dim, fill=Float16(0))
     var ho_dma_host = List(length=B * q_dim, fill=Float16(0))
-    var kv_ptr_host = List(length=cache_elems, fill=Float16(0))
+    var kv_ref_host = List(length=cache_elems, fill=Float16(0))
     var kv_dma_host = List(length=cache_elems, fill=Float16(0))
     ctx.enqueue_copy(out_dma_host, out_dma_d)
     ctx.enqueue_copy(xq_dma_host, xq_dma_d)
     ctx.enqueue_copy(ho_dma_host, ho_dma_d)
     ctx.enqueue_copy(kv_dma_host, kv_dma_d)
     if slice_rows > 0:
-        ctx.enqueue_copy(out_ptr_host, out_ptr_d)
-        ctx.enqueue_copy(xq_ptr_host, xq_ptr_d)
-        ctx.enqueue_copy(ho_ptr_host, ho_ptr_d)
-        ctx.enqueue_copy(kv_ptr_host, kv_ptr_d)
+        ctx.enqueue_copy(out_ref_host, out_ref_d)
+        ctx.enqueue_copy(xq_ref_host, xq_ref_d)
+        ctx.enqueue_copy(ho_ref_host, ho_ref_d)
+        ctx.enqueue_copy(kv_ref_host, kv_ref_d)
     ctx.synchronize()
 
     var mismatches = 0
     if slice_rows > 0:
         for k in range(B * e):
-            if out_ptr_host[k].to_bits() != out_dma_host[k].to_bits():
+            if out_ref_host[k].to_bits() != out_dma_host[k].to_bits():
                 mismatches += 1
         for k in range(B * q_dim):
-            if xq_ptr_host[k].to_bits() != xq_dma_host[k].to_bits():
+            if xq_ref_host[k].to_bits() != xq_dma_host[k].to_bits():
                 mismatches += 1
-            if ho_ptr_host[k].to_bits() != ho_dma_host[k].to_bits():
+            if ho_ref_host[k].to_bits() != ho_dma_host[k].to_bits():
                 mismatches += 1
         for k in range(cache_elems):
-            if kv_ptr_host[k].to_bits() != kv_dma_host[k].to_bits():
+            if kv_ref_host[k].to_bits() != kv_dma_host[k].to_bits():
                 mismatches += 1
 
     # Fp32 attention over the DMA arm's roped Q and stored cache: row b's
@@ -785,72 +782,57 @@ def run_wide_case[
         " PASS" if ok else " FAIL",
     )
     # These lists' last use is an async copy; keep them alive past the sync.
-    _ = out_ptr_host^
+    _ = out_ref_host^
     _ = out_dma_host^
-    _ = xq_ptr_host^
+    _ = xq_ref_host^
     _ = xq_dma_host^
-    _ = ho_ptr_host^
+    _ = ho_ref_host^
     _ = ho_dma_host^
-    _ = kv_ptr_host^
+    _ = kv_ref_host^
     _ = kv_dma_host^
     _ = roff_host^
-    _ = lut_narrow^
     _ = lut_wide^
     _ = prior_host^
     return ok
 
 
 def run_wide_cases(ctx: DeviceContext) raises -> Bool:
-    """The DMA-KV steps past the shared caps, which only the unfused chain
-    takes whole, and the fused gates that must send them there."""
-    # The batched fused gate holds to the decode body's 32 x 1024 table,
-    # not the DMA-KV ops' wider one.
-    var ok = (
-        _fused_decode_table_fits(20, 1024)
-        and not _fused_decode_table_fits(20, 2056)
-        and _fused_decode_table_fits(1, 32 * 1024)
-        and not _fused_decode_table_fits(1, 32 * 1024 + 1)
-    )
-    print("   fused decode gate caps:", " PASS" if ok else " FAIL")
-
+    """The DMA-KV steps past the pointer-mode caps, through the unfused chain
+    and through the fused launches, which take the DMA-KV caps whole."""
     # The full DMA-KV caps: 128 decode rows over a 2056-page table, the
     # unfused chain.
     comptime W = _FA_PAGED_DMA_MAX_LUT_PAGES_PER_SEQ
-    ok = (
-        run_wide_case[e=256, n_heads=4, head_dim=128, n_kv_heads=2](
-            ctx,
-            String("128-row decode, unfused chain"),
-            UInt32(0x5EED0102),
-            _FA_PAGED_DMA_MAX_BATCH,
-            W,
-            2,
-            1,
-            UInt32(0),
-            32,
-        )
-        and ok
+    var ok = run_wide_case[e=256, n_heads=4, head_dim=128, n_kv_heads=2](
+        ctx,
+        String("128-row decode, unfused chain"),
+        UInt32(0x5EED0102),
+        _FA_PAGED_DMA_MAX_BATCH,
+        W,
+        2,
+        1,
+        UInt32(0),
+        32,
     )
-    # 20 rows at ranks: the batched gate's row count, but a table its
-    # decode body cannot hold, so the gate must send the step to the
-    # chain (the fused launch would abort on the device).
+    # 100 rows at ranks over the same table, the batched fused launch: three
+    # full 32-row tiles and a partial one. The reference runs the rows 32 at
+    # a time through the one-tile launch.
     ok = (
         run_wide_case[e=256, n_heads=4, head_dim=128, n_kv_heads=2](
             ctx,
-            String("20-row decode at ranks, gate to the chain"),
+            String("100-row decode at ranks, fused launch"),
             UInt32(0x5EED0103),
-            20,
+            100,
             W,
             2,
             1,
             UInt32(1),
-            20,
+            32,
         )
         and ok
     )
-    # One row over a 40000-page table at ranks: the single-row fused
-    # launch's decode body cannot hold it either. Pointer mode takes one
-    # row through that launch, not the chain, so only the host reference
-    # checks it.
+    # One row over a 40000-page table at ranks, the single-row fused
+    # launch: a wide row within the caps' table product, which only the host
+    # reference checks.
     ok = (
         run_wide_case[e=256, n_heads=4, head_dim=128, n_kv_heads=2](
             ctx,

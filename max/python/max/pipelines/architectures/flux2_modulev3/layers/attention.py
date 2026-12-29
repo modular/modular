@@ -20,14 +20,20 @@ The layers are tensor parallel over the device mesh they are built on. The
 input projections are split by their output features, which splits the
 attention by heads, and the output projections by their input features. Each
 layer sums the partial results of its output projections, so its output is
-replicated on every device. An NVFP4 projection is a ``QuantizedLinear``,
-which the transformer builds on one device only.
+replicated on every device.
 
 Some projections are fused in the checkpoint: the single-stream
 ``to_qkv_mlp_proj`` and ``to_out``, and the feed-forward ``linear_in``. These
 layers keep each fused weight under its checkpoint name. On one device they
 run it as one matmul. On several devices the weight stays on the host, and the
 graph sends each device its slice of every part (see :func:`_shard_parts`).
+
+An NVFP4 projection loads BFL's bytes as stored, and
+:func:`~..weight_adapters.convert_bfl_nvfp4` fixes them in the graph before
+any layer reads them. BFL's interleaved block scales cannot be split by input
+features, so on several devices every NVFP4 projection stays whole on the host
+too, and the graph splits the converted weight: fix the bytes, split the
+parts, then shard.
 """
 
 from __future__ import annotations
@@ -41,9 +47,11 @@ from max.dtype import DType
 from max.graph import DimLike
 from max.nn import Module
 from max.nn.attention_mask import MHAMaskVariant
+from max.nn.common_layers import quant_ops
 from max.nn.common_layers._sharding import shard_and_stack, stack_device_shards
 from max.nn.common_layers.linear import ColumnParallelLinear, RowParallelLinear
 from max.nn.common_layers.quant_linear import QuantizedLinear
+from max.nn.common_layers.quant_tensor import NVFP4Tensor, QuantAwareTensor
 from max.nn.kernels import (
     flash_attention_gpu,
     rope_ragged_with_position_ids,
@@ -68,23 +76,20 @@ def _replicated(x: Tensor) -> Tensor:
 
 
 class _QKNorm(RMSNorm):
-    """QK RMSNorm matching the legacy ``RMSNorm``'s multiply order.
+    """QK RMSNorm that applies the weight before the cast.
 
-    The legacy ``RMSNorm`` the ModuleV2 transformer uses defaults to
-    ``multiply_before_cast=True``: the normalized input is multiplied by
-    the weight in the reduction dtype (float32) before the cast back to
-    the activation dtype.  The experimental ``RMSNorm`` defaults to the
-    Llama-style cast-first order, which rounds differently and diverges
-    from the V2 reference on every attention's Q/K norm.  FLUX.2's V2
-    numerics are the accuracy bar for this port, so the QK norms pin the
-    legacy order here rather than changing the shared layer.
+    The normalized input is multiplied by the weight in the reduction
+    dtype (float32) before the cast back to the activation dtype, the
+    order FLUX.2's accuracy thresholds were set with.  ``RMSNorm``
+    defaults to the Llama-style cast-first order, which rounds
+    differently on every attention's Q/K norm, so the QK norms pin the
+    float32-first order here rather than changing the shared layer.
     """
 
     def forward(self, x: Tensor) -> Tensor:
         """Returns ``x`` normalized, scaled in float32 before the cast."""
-        # The legacy layer casts the weight to the activation dtype before
-        # the op (legacy/norm/rms_norm.py:88); mirror it so the weight's
-        # parameter dtype never changes the result.
+        # Cast the weight to the activation dtype before the op, so the
+        # weight's parameter dtype never changes the result.
         return rms_norm(
             x,
             self.weight.cast(x.dtype),
@@ -104,7 +109,7 @@ def flux2_rope_freqs_cis(cos: Tensor, sin: Tensor) -> Tensor:
         Interleaved ``(cos, sin)`` pairs of shape ``[S, D]``.
     """
     # Convert repeat-interleaved ([cos, cos], [sin, sin]) to [cos, sin]
-    # pairs, as the legacy implementation does.
+    # pairs.
     cos_pairs = cos.reshape([cos.shape[0], cos.shape[1] // 2, 2])[..., 0]
     sin_pairs = sin.reshape([sin.shape[0], sin.shape[1] // 2, 2])[..., 0]
     return F.stack([cos_pairs, sin_pairs], axis=-1).reshape(
@@ -118,8 +123,6 @@ def _apply_flux2_qk_rope(
     freqs_cis: Tensor,
 ) -> tuple[Tensor, Tensor]:
     """Apply FLUX.2 rotary embeddings to ``query`` and ``key``.
-
-    Reuses the legacy ``rope_ragged_with_position_ids`` Mojo kernel.
 
     Args:
         query: Query tensor of shape ``[B, S, H, D]``.
@@ -185,22 +188,21 @@ def _column_linear(
     in_dim: int,
     out_dim: int,
     *,
-    bias: bool,
     quant_config: QuantConfig | None,
-) -> ColumnParallelLinear | QuantizedLinear:
+) -> ColumnParallelLinear | _SplitQuantizedLinear:
     """Builds an input projection, split by its output features.
 
-    With a ``quant_config`` it is a ``QuantizedLinear``. Its ``NVFP4Tensor``
-    weight flattens transparently, so its checkpoint names are
-    ``<prefix>.{weight,weight_scale,weight_scale_2,input_scale}``, the keys
-    that ``rename_bfl_state_dict`` produces. They hold the BFL bytes as
+    With a ``quant_config`` it is a :class:`_SplitQuantizedLinear`. Its
+    ``NVFP4Tensor`` weight flattens transparently, so its checkpoint names
+    are ``<prefix>.{weight,weight_scale,weight_scale_2,input_scale}``, the
+    keys that ``rename_bfl_state_dict`` produces. They hold the BFL bytes as
     stored, until ``convert_bfl_nvfp4`` in ``weight_adapters.py`` converts
     them for the SM100 block-scaled FP4 matmul.
     """
     if quant_config is None:
-        return ColumnParallelLinear(in_dim, out_dim, bias=bias)
-    return QuantizedLinear(
-        in_dim=in_dim, out_dim=out_dim, bias=bias, quant_config=quant_config
+        return ColumnParallelLinear(in_dim, out_dim, bias=False)
+    return _SplitQuantizedLinear(
+        in_dim, out_dim, axis=0, quant_config=quant_config
     )
 
 
@@ -208,18 +210,17 @@ def _row_linear(
     in_dim: int,
     out_dim: int,
     *,
-    bias: bool,
     quant_config: QuantConfig | None,
-) -> RowParallelLinear | QuantizedLinear:
+) -> RowParallelLinear | _SplitQuantizedLinear:
     """Builds an output projection, split by its input features.
 
-    With a ``quant_config`` it is a ``QuantizedLinear``, as in
+    With a ``quant_config`` it is a :class:`_SplitQuantizedLinear`, as in
     :func:`_column_linear`.
     """
     if quant_config is None:
-        return RowParallelLinear(in_dim, out_dim, bias=bias)
-    return QuantizedLinear(
-        in_dim=in_dim, out_dim=out_dim, bias=bias, quant_config=quant_config
+        return RowParallelLinear(in_dim, out_dim, bias=False)
+    return _SplitQuantizedLinear(
+        in_dim, out_dim, axis=1, quant_config=quant_config
     )
 
 
@@ -257,32 +258,110 @@ def _fused_weight_scope(mesh: DeviceMesh) -> Iterator[None]:
         yield
 
 
+# A placement on a ``[units, width, K]`` view of a fused weight, with each
+# part a whole number of units, does not replace ``_shard_parts``. A
+# placement applies to a parameter as the checkpoint stores it, ``[M, K]``,
+# where a device's slices of the parts are not one block of rows. A BFL
+# NVFP4 weight must also be converted before it is split, and a placement
+# splits it at load. In the graph, the view gives the same transfers as
+# ``_shard_parts`` and still needs a per-device reshape to read the parts.
 def _shard_parts(
-    weight: object, sizes: Sequence[int], axis: int, mesh: DeviceMesh
-) -> Tensor:
+    weight: QuantAwareTensor,
+    sizes: Sequence[int],
+    axis: int,
+    mesh: DeviceMesh,
+) -> Tensor | NVFP4Tensor:
     """Shards each part of a fused host weight evenly over ``mesh``.
 
-    ``weight`` holds parts of ``sizes`` along ``axis``. Device ``i`` receives
-    slice ``i`` of every part, concatenated in part order. The result is
-    sharded along ``axis``, so its global order differs from ``weight``'s:
-    only per-device ops (:func:`_split_shards`, :func:`_concat_shards`) may
-    read it by part.
+    ``weight`` holds parts of ``sizes`` features along ``axis``. Device ``i``
+    receives slice ``i`` of every part, concatenated in part order. The
+    result is sharded along ``axis``, so its global order differs from
+    ``weight``'s: only per-device ops (:func:`_split_shards`,
+    :func:`_concat_shards`) may read it by part.
+
+    An NVFP4 weight must be converted from BFL's layout first
+    (``convert_bfl_nvfp4``). Its packed values and block scales split as its
+    features do. Its per-tensor scales stay on the host, where every NVFP4
+    weight keeps them. The transformer refuses the other quantized formats
+    on several devices.
     """
-    # TODO(HWONB-967): Shard quantized weights so that NVFP4 runs at TP>1.
-    # Until then, the transformer builds its quantized layers on one device.
-    assert isinstance(weight, Tensor), type(weight)
     with ensure_context():
-        per_device: list[list[Tensor]] = [[] for _ in range(mesh.num_devices)]
-        for part in weight.split(list(sizes), axis=axis):
-            for shards, shard in zip(
-                per_device,
-                shard_and_stack([part], mesh.devices, axis=axis),
-                strict=True,
-            ):
-                shards.append(shard[0])
-        return stack_device_shards(
-            [F.concat(shards, axis=axis) for shards in per_device], axis, mesh
-        )
+        if isinstance(weight, NVFP4Tensor):
+            return NVFP4Tensor(
+                weight=_shard_leaf_parts(weight.weight, sizes, axis, mesh),
+                weight_scale=_shard_leaf_parts(
+                    weight.weight_scale, sizes, axis, mesh
+                ),
+                weight_scale_2=weight.weight_scale_2,
+                input_scale=weight.input_scale,
+                block_size=weight.block_size,
+            )
+        assert isinstance(weight, Tensor), type(weight)
+        return _shard_leaf_parts(weight, sizes, axis, mesh)
+
+
+def _shard_leaf_parts(
+    leaf: Tensor, sizes: Sequence[int], axis: int, mesh: DeviceMesh
+) -> Tensor:
+    """Shards each part of one tensor of a fused host weight over ``mesh``.
+
+    ``sizes`` count features. A packed or block-scale tensor holds fewer
+    columns than the weight has features, so each part keeps its share.
+    """
+    width = int(leaf.shape[axis])
+    total = sum(sizes)
+    per_device: list[list[Tensor]] = [[] for _ in range(mesh.num_devices)]
+    for part in leaf.split(
+        [size * width // total for size in sizes], axis=axis
+    ):
+        for shards, shard in zip(
+            per_device,
+            shard_and_stack([part], mesh.devices, axis=axis),
+            strict=True,
+        ):
+            shards.append(shard[0])
+    return stack_device_shards(
+        [F.concat(shards, axis=axis) for shards in per_device], axis, mesh
+    )
+
+
+class _SplitQuantizedLinear(QuantizedLinear):
+    """A quantized projection that the graph splits over the mesh.
+
+    On one device it is a ``QuantizedLinear``. On several, the weight stays
+    whole on the host, and the graph gives each device its slice along
+    ``axis`` (0 for the output features, 1 for the input features), after
+    ``convert_bfl_nvfp4`` has fixed BFL's layout. A projection split by its
+    input features leaves a partial sum on each device. FLUX.2's projections
+    have no bias.
+    """
+
+    def __init__(
+        self,
+        in_dim: int,
+        out_dim: int,
+        *,
+        axis: int,
+        quant_config: QuantConfig,
+    ) -> None:
+        _, mesh = defaults()
+        with _fused_weight_scope(mesh):
+            super().__init__(
+                in_dim=in_dim,
+                out_dim=out_dim,
+                bias=False,
+                quant_config=quant_config,
+            )
+        self.mesh = mesh
+        self.axis = axis
+
+    def forward(self, x: Tensor) -> Tensor:
+        """Returns ``x @ weight.T``, on each device's slice of the weight."""
+        if self.mesh.num_devices == 1:
+            return super().forward(x)
+        features = (self.out_dim, self.in_dim)[self.axis]
+        weight = _shard_parts(self.weight, [features], self.axis, self.mesh)
+        return quant_ops.matmul(x, weight)
 
 
 def _split_shards(x: Tensor, sizes: Sequence[int]) -> list[Tensor]:
@@ -308,13 +387,6 @@ def _concat_shards(xs: Sequence[Tensor]) -> Tensor:
     return concat(list(xs))
 
 
-def _check_no_bias(bias: bool, mesh: DeviceMesh) -> None:
-    if bias and mesh.num_devices > 1:
-        raise ValueError(
-            "A fused FLUX.2 projection with a bias runs on one device only."
-        )
-
-
 class Flux2SwiGLU(Module[[Tensor], Tensor]):
     """SwiGLU activation: chunks input in half and gates with ``silu``.
 
@@ -330,13 +402,11 @@ class Flux2SwiGLU(Module[[Tensor], Tensor]):
 class Flux2FeedForward(Module[[Tensor], Tensor]):
     """Feed-forward block with a SwiGLU activation.
 
-    Computes the same function as the legacy
-    :class:`max.pipelines.architectures.flux2.layers.flux2_attention.Flux2FeedForward`
-    single-device path. ``linear_in`` is the checkpoint's fused
-    ``[gate | up]`` projection. On several devices, each device holds its
-    slice of the gate and of the up rows (see :func:`_shard_parts`). When
-    ``quant_config`` is set, every Linear is a
-    :class:`~max.nn.common_layers.quant_linear.QuantizedLinear`.
+    ``linear_in`` is the checkpoint's fused ``[gate | up]`` projection. On
+    several devices, each device holds its slice of the gate and of the up
+    rows (see :func:`_shard_parts`). When ``quant_config`` is set, every
+    Linear is a :class:`~max.nn.common_layers.quant_linear.QuantizedLinear`.
+    FLUX.2's feed-forward Linears have no bias.
     """
 
     def __init__(
@@ -349,28 +419,28 @@ class Flux2FeedForward(Module[[Tensor], Tensor]):
         *,
         quant_config: QuantConfig | None = None,
     ) -> None:
+        if bias:
+            raise ValueError("Flux2FeedForward has no bias.")
         if inner_dim is None:
             inner_dim = int(dim * mult)
         dim_out = dim_out or dim
         self.dim = dim
         self.dim_out = dim_out
         self.inner_dim = inner_dim
-        self.has_bias = bias
 
         _, self.mesh = defaults()
-        _check_no_bias(bias, self.mesh)
         with _fused_weight_scope(self.mesh):
             # ``inner_dim * 2`` because the SwiGLU activation chunks the
             # output in half along the channel axis.
             self.linear_in = _linear(
-                dim, inner_dim * 2, bias=bias, quant_config=quant_config
+                dim, inner_dim * 2, bias=False, quant_config=quant_config
             )
         self.act_fn = Flux2SwiGLU()
         self.linear_out = _row_linear(
-            inner_dim, dim_out, bias=bias, quant_config=quant_config
+            inner_dim, dim_out, quant_config=quant_config
         )
 
-    def _in_weight(self) -> Tensor:
+    def _in_weight(self) -> Tensor | NVFP4Tensor:
         return _shard_parts(
             self.linear_in.weight,
             [self.inner_dim, self.inner_dim],
@@ -384,7 +454,9 @@ class Flux2FeedForward(Module[[Tensor], Tensor]):
             return self.linear_out(self.act_fn(self.linear_in(x)))
         weight = self._in_weight()
         per_device = self.inner_dim // self.mesh.num_devices
-        gate, up = _split_shards(x @ weight.T, [per_device, per_device])
+        gate, up = _split_shards(
+            quant_ops.matmul(x, weight), [per_device, per_device]
+        )
         return _replicated(self.linear_out(F.silu(gate) * up))
 
 
@@ -445,14 +517,13 @@ class Flux2Modulation(
 class Flux2Attention(Module[..., Tensor | tuple[Tensor, Tensor]]):
     """Dual-stream joint image+text attention with optional encoder projections.
 
-    Mirrors the legacy
-    :class:`max.pipelines.architectures.flux2.layers.flux2_attention.Flux2Attention`
-    single-device path.  When ``added_kv_proj_dim`` is set, separate
-    Q/K/V/out projections are created for the text stream; otherwise
-    the layer runs single-stream.
+    When ``added_kv_proj_dim`` is set, separate Q/K/V/out projections are
+    created for the text stream; otherwise the layer runs single-stream.
 
     The returned tuple is ``(hidden_out, encoder_out)`` in the dual-stream
-    case and a single ``Tensor`` otherwise.
+    case and a single ``Tensor`` otherwise. FLUX.2's attention Linears have
+    no bias: an output projection split by its input features would add it
+    once per device.
     """
 
     def __init__(
@@ -462,12 +533,14 @@ class Flux2Attention(Module[..., Tensor | tuple[Tensor, Tensor]]):
         dim_head: int = 64,
         bias: bool = False,
         added_kv_proj_dim: int | None = None,
-        added_proj_bias: bool | None = True,
-        out_bias: bool = True,
+        added_proj_bias: bool = False,
+        out_bias: bool = False,
         eps: float = 1e-5,
         out_dim: int | None = None,
         quant: Flux2BlockQuant = Flux2BlockQuant(),  # noqa: B008
     ) -> None:
+        if bias or added_proj_bias or out_bias:
+            raise ValueError("Flux2Attention has no bias.")
         self.head_dim = dim_head
         self.inner_dim = out_dim if out_dim is not None else dim_head * heads
         self.heads = out_dim // dim_head if out_dim is not None else heads
@@ -475,25 +548,24 @@ class Flux2Attention(Module[..., Tensor | tuple[Tensor, Tensor]]):
         out_dim = out_dim if out_dim is not None else query_dim
 
         self.to_q = _column_linear(
-            query_dim, self.inner_dim, bias=bias, quant_config=quant.attn_qkv
+            query_dim, self.inner_dim, quant_config=quant.attn_qkv
         )
         self.to_k = _column_linear(
-            query_dim, self.inner_dim, bias=bias, quant_config=quant.attn_qkv
+            query_dim, self.inner_dim, quant_config=quant.attn_qkv
         )
         self.to_v = _column_linear(
-            query_dim, self.inner_dim, bias=bias, quant_config=quant.attn_qkv
+            query_dim, self.inner_dim, quant_config=quant.attn_qkv
         )
         self.norm_q = _QKNorm(dim_head, eps=eps)
         self.norm_k = _QKNorm(dim_head, eps=eps)
-        # Legacy stores the single output projection inside a
-        # ``LayerList`` so checkpoints carry ``to_out.0.weight``.  Match
-        # that layout via a single-element ``ModuleList`` here.
+        # Checkpoints carry the single output projection as
+        # ``to_out.0.weight``.  Match that layout via a single-element
+        # ``ModuleList`` here.
         self.to_out = ModuleList[Linear | QuantizedLinear](
             [
                 _row_linear(
                     self.inner_dim,
                     out_dim,
-                    bias=out_bias,
                     quant_config=quant.attn_out,
                 )
             ]
@@ -509,29 +581,24 @@ class Flux2Attention(Module[..., Tensor | tuple[Tensor, Tensor]]):
         if added_kv_proj_dim is not None:
             self.norm_added_q = _QKNorm(dim_head, eps=eps)
             self.norm_added_k = _QKNorm(dim_head, eps=eps)
-            proj_bias = False if added_proj_bias is None else added_proj_bias
             self.add_q_proj = _column_linear(
                 added_kv_proj_dim,
                 self.inner_dim,
-                bias=proj_bias,
                 quant_config=quant.added_attn_qkv,
             )
             self.add_k_proj = _column_linear(
                 added_kv_proj_dim,
                 self.inner_dim,
-                bias=proj_bias,
                 quant_config=quant.added_attn_qkv,
             )
             self.add_v_proj = _column_linear(
                 added_kv_proj_dim,
                 self.inner_dim,
-                bias=proj_bias,
                 quant_config=quant.added_attn_qkv,
             )
             self.to_add_out = _row_linear(
                 self.inner_dim,
                 query_dim,
-                bias=out_bias,
                 quant_config=quant.added_attn_out,
             )
         else:
@@ -637,11 +704,10 @@ class Flux2Attention(Module[..., Tensor | tuple[Tensor, Tensor]]):
 class Flux2ParallelSelfAttention(Module[..., Tensor]):
     """Single-stream parallel self-attention + MLP block.
 
-    Computes the same function as the legacy
-    :class:`max.pipelines.architectures.flux2.layers.flux2_attention.Flux2ParallelSelfAttention`:
-    one fused ``[Q | K | V | gate | up]`` input projection feeds the
+    One fused ``[Q | K | V | gate | up]`` input projection feeds the
     attention and a SwiGLU MLP, and one fused ``[attn | mlp]`` output
-    projection produces the residual.
+    projection produces the residual. FLUX.2's single-stream Linears have
+    no bias.
 
     Both projections keep their checkpoint weights. On several devices,
     each device holds its slice of every part of ``to_qkv_mlp_proj`` and
@@ -655,7 +721,7 @@ class Flux2ParallelSelfAttention(Module[..., Tensor]):
         heads: int = 8,
         dim_head: int = 64,
         bias: bool = False,
-        out_bias: bool = True,
+        out_bias: bool = False,
         eps: float = 1e-5,
         out_dim: int | None = None,
         mlp_ratio: float = 4.0,
@@ -668,6 +734,8 @@ class Flux2ParallelSelfAttention(Module[..., Tensor]):
                 f"mlp_mult_factor=2 (SwiGLU expects two chunks); got "
                 f"{mlp_mult_factor}"
             )
+        if bias or out_bias:
+            raise ValueError("Flux2ParallelSelfAttention has no bias.")
         self.head_dim = dim_head
         self.inner_dim = out_dim if out_dim is not None else dim_head * heads
         self.heads = out_dim // dim_head if out_dim is not None else heads
@@ -677,25 +745,24 @@ class Flux2ParallelSelfAttention(Module[..., Tensor]):
         self.mlp_mult_factor = mlp_mult_factor
 
         _, self.mesh = defaults()
-        _check_no_bias(bias or out_bias, self.mesh)
         with _fused_weight_scope(self.mesh):
             fused_dim = (
                 self.inner_dim * 3 + self.mlp_hidden_dim * mlp_mult_factor
             )
             self.to_qkv_mlp_proj = _linear(
-                query_dim, fused_dim, bias=bias, quant_config=quant_config
+                query_dim, fused_dim, bias=False, quant_config=quant_config
             )
             self.to_out = _linear(
                 self.inner_dim + self.mlp_hidden_dim,
                 out_dim,
-                bias=out_bias,
+                bias=False,
                 quant_config=quant_config,
             )
         self.mlp_act_fn = Flux2SwiGLU()
         self.norm_q = _QKNorm(dim_head, eps=eps)
         self.norm_k = _QKNorm(dim_head, eps=eps)
 
-    def _in_weight(self) -> Tensor:
+    def _in_weight(self) -> Tensor | NVFP4Tensor:
         return _shard_parts(
             self.to_qkv_mlp_proj.weight,
             [self.inner_dim] * 3 + [self.mlp_hidden_dim] * 2,
@@ -703,7 +770,7 @@ class Flux2ParallelSelfAttention(Module[..., Tensor]):
             mesh=self.mesh,
         )
 
-    def _out_weight(self) -> Tensor:
+    def _out_weight(self) -> Tensor | NVFP4Tensor:
         return _shard_parts(
             self.to_out.weight,
             [self.inner_dim, self.mlp_hidden_dim],
@@ -725,7 +792,7 @@ class Flux2ParallelSelfAttention(Module[..., Tensor]):
         weight = self._in_weight()
         num_devices = self.mesh.num_devices
         query, key, value, gate, up = _split_shards(
-            x @ weight.T, [size // num_devices for size in sizes]
+            quant_ops.matmul(x, weight), [size // num_devices for size in sizes]
         )
         return query, key, value, F.silu(gate) * up
 
@@ -734,7 +801,9 @@ class Flux2ParallelSelfAttention(Module[..., Tensor]):
         if self.mesh.num_devices == 1:
             return self.to_out(F.concat([attn, mlp], axis=-1))
         weight = self._out_weight()
-        return _replicated(_concat_shards([attn, mlp]) @ weight.T)
+        return _replicated(
+            quant_ops.matmul(_concat_shards([attn, mlp]), weight)
+        )
 
     def forward(
         self,
@@ -743,7 +812,7 @@ class Flux2ParallelSelfAttention(Module[..., Tensor]):
         image_rotary_emb: Tensor | None = None,
     ) -> Tensor:
         """Apply parallel self-attention and MLP, return fused residual."""
-        del attention_mask  # not supported; kept to match legacy signature.
+        del attention_mask  # FLUX.2 attends without a mask.
 
         batch_size = hidden_states.shape[0]
         seq_len = hidden_states.shape[1]

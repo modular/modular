@@ -185,11 +185,6 @@ struct Cli {
     #[arg(long, default_value = "buckets.json")]
     bucket_out: String,
 
-    // ---- Scheduling policy ------------------------------------------------
-    /// Refuse chunked prefill. The artifact decides otherwise.
-    #[arg(long)]
-    no_enable_chunked_prefill: bool,
-
     // ---- GPU features ------------------------------------------------------
     /// Require CUDA graph capture for decode batches: a config that cannot
     /// capture fails the boot instead of decoding eagerly.
@@ -199,10 +194,6 @@ struct Cli {
     /// Disable CUDA graph capture.
     #[arg(long)]
     no_device_graph_capture: bool,
-
-    /// Disable prefix caching. The artifact decides otherwise.
-    #[arg(long)]
-    no_enable_prefix_caching: bool,
 
     /// dKV control-plane endpoint (e.g. `ipc:///tmp/dkv.sock`), passed to
     /// the boot as `engine-cli --dkv-endpoint`. Empty leaves the tier off;
@@ -1623,8 +1614,6 @@ fn artifact_boot_flags(cli: &Cli) -> Vec<String> {
     }
     for (refused, flag) in [
         (cli.no_overlap, "--no-overlap"),
-        (cli.no_enable_chunked_prefill, "--no-enable-chunked-prefill"),
-        (cli.no_enable_prefix_caching, "--no-enable-prefix-caching"),
         (cli.no_device_graph_capture, "--no-device-graph-capture"),
     ] {
         if refused {
@@ -1637,20 +1626,6 @@ fn artifact_boot_flags(cli: &Cli) -> Vec<String> {
         flags.push("--device-graph-capture".into());
     }
     flags
-}
-
-/// Whether engine-cli serves the artifact with prefix caching: on unless
-/// refused, where the export records it, as MAX Serve turns it off for some
-/// architectures.
-fn artifact_prefix_caching(cli: &Cli) -> bool {
-    let exported = std::fs::read(
-        std::path::Path::new(&resolve_path(&cli.model))
-            .join(engine_core::pipeline_artifact::ARTIFACT_FILE),
-    )
-    .ok()
-    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-    .and_then(|artifact| artifact["engine_config"]["prefix_caching"].as_bool());
-    !cli.no_enable_prefix_caching && exported.unwrap_or(false)
 }
 
 /// Whether any speculative gate is set, which makes the run require
@@ -1713,11 +1688,7 @@ fn benchmark_from_artifact(
             }
         };
     }
-    // What engine-cli resolved, not the harness's own defaults: a
-    // block-diffusion artifact refuses a boot that does not turn chunked
-    // prefill off by name.
-    let chunked_prefill = !cli.no_enable_chunked_prefill;
-    let prefix_caching = artifact_prefix_caching(cli);
+    let prefix_caching = engine.prefix_caching_active();
     let graph_capture = engine.graph_captured_count() > 0;
     let overlap = engine.overlap_active();
     let mut json_run_config = JsonRunConfig {
@@ -1738,7 +1709,7 @@ fn benchmark_from_artifact(
         skip_first_n_requests: cli.skip_first_n_requests,
         skip_last_n_requests: cli.skip_last_n_requests,
         scheduling: JsonSchedulingConfig {
-            enable_chunked_prefill: chunked_prefill,
+            enable_chunked_prefill: true,
             overlap,
         },
         spec: JsonSpecConfig {
@@ -1775,7 +1746,7 @@ fn benchmark_from_artifact(
         flags: engine_telemetry::digest::schema::RunFlags {
             device_graph_capture: graph_capture,
             overlap,
-            chunked_prefill,
+            chunked_prefill: true,
             prefix_caching,
             ..engine_telemetry::digest::schema::RunFlags::default()
         },
@@ -2048,16 +2019,14 @@ mod tests {
         assert_eq!(at.map(|i| flags[i + 1].as_str()), Some("0.8"), "{flags:?}");
     }
 
-    /// Chunked prefill, prefix caching and capture follow the artifact, as
-    /// when Mach serves it: a windowed-cache artifact needs chunked prefill
-    /// to boot at all. Only a refusal by name reaches the boot.
+    /// Prefix caching and capture follow the artifact, as when Mach serves
+    /// it. Only a refusal by name reaches the boot, and prefix caching has
+    /// none.
     #[test]
     fn an_artifact_boot_passes_the_schedulers_refusals_through() {
         let policy = [
             "--enable-chunked-prefill",
-            "--no-enable-chunked-prefill",
             "--enable-prefix-caching",
-            "--no-enable-prefix-caching",
             "--no-device-graph-capture",
         ];
         let plain = artifact_boot_flags(&artifact_cli(&[]));
@@ -2065,52 +2034,11 @@ mod tests {
             !plain.iter().any(|f| policy.contains(&f.as_str())),
             "{plain:?}"
         );
-        let refused = artifact_boot_flags(&artifact_cli(&[
-            "--no-enable-chunked-prefill",
-            "--no-enable-prefix-caching",
-            "--no-device-graph-capture",
-        ]));
-        for flag in [
-            "--no-enable-chunked-prefill",
-            "--no-enable-prefix-caching",
-            "--no-device-graph-capture",
-        ] {
-            assert!(refused.iter().any(|f| f == flag), "{flag}: {refused:?}");
-        }
-    }
-
-    /// The run reports prefix caching as engine-cli serves it: where the
-    /// export records it, and not refused.
-    #[test]
-    fn an_artifact_run_reports_the_exports_prefix_caching() {
-        let dir = std::env::temp_dir().join(format!(
-            "engine-benchmark-artifact-{}-{}.m",
-            std::process::id(),
-            line!(),
-        ));
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        let write = |on: bool| {
-            std::fs::write(
-                dir.join(engine_core::pipeline_artifact::ARTIFACT_FILE),
-                serde_json::json!({"engine_config": {"prefix_caching": on}}).to_string(),
-            )
-            .expect("write");
-        };
-        let model = dir.to_str().expect("utf-8");
-        let cli = |extra: &[&str]| {
-            let mut cli = artifact_cli(extra);
-            cli.model = model.to_owned();
-            cli
-        };
-
-        write(true);
-        assert!(artifact_prefix_caching(&cli(&[])));
-        assert!(!artifact_prefix_caching(&cli(&[
-            "--no-enable-prefix-caching"
-        ])));
-        write(false);
-        assert!(!artifact_prefix_caching(&cli(&[])));
-        std::fs::remove_dir_all(&dir).ok();
+        let refused = artifact_boot_flags(&artifact_cli(&["--no-device-graph-capture"]));
+        assert!(
+            refused.iter().any(|f| f == "--no-device-graph-capture"),
+            "{refused:?}"
+        );
     }
 
     #[test]

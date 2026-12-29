@@ -10,8 +10,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Folds in what Qwen3.5 used of LlamaModelBase and Llama3Inputs, from
-# max/python/max/pipelines/architectures/llama3/model.py at main d52eeafac2a.
+# Folds in what Qwen3.5 used of LlamaModelBase and Llama3CommonInputs, from
+# max/python/max/pipelines/architectures/llama3_common/model.py.
 """The Qwen3.5 pipeline model."""
 
 from __future__ import annotations

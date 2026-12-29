@@ -15,9 +15,11 @@
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from max.benchmark.benchmark_shared import single_turn
 from max.benchmark.benchmark_shared.config import SamplingConfig
 from max.benchmark.benchmark_shared.datasets import SampledRequest
 from max.benchmark.benchmark_shared.datasets.types import (
@@ -33,6 +35,33 @@ from max.benchmark.benchmark_shared.single_turn import (
     get_request,
 )
 from tests.benchmark.benchmark_fakes import make_sampled_request
+
+
+class _VirtualClock:
+    """A clock that only sleeping and reading it move forward."""
+
+    def __init__(self) -> None:
+        self._now_s = 0.0
+
+    def perf_counter(self) -> float:
+        # Two reads of a real clock differ, and ``get_request`` relies on it.
+        self._now_s += 1e-6
+        return self._now_s
+
+    async def sleep(self, seconds: float) -> None:
+        self._now_s += seconds
+
+
+@pytest.fixture
+def virtual_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Runs ``get_request`` on a virtual clock, free of scheduler delays."""
+    clock = _VirtualClock()
+    monkeypatch.setattr(
+        single_turn, "time", SimpleNamespace(perf_counter=clock.perf_counter)
+    )
+    monkeypatch.setattr(
+        single_turn, "asyncio", SimpleNamespace(sleep=clock.sleep)
+    )
 
 
 async def generate_test_intervals(
@@ -126,6 +155,7 @@ async def test_get_request_stops_when_sleep_would_exceed_deadline() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("virtual_clock")
 async def test_request_intervals_burstiness_variations() -> None:
     """Test different burstiness values produce expected behavior."""
     request_rate = 5.0
@@ -155,8 +185,10 @@ async def test_request_intervals_burstiness_variations() -> None:
     std_10 = results[1.0]["std_dev"]
     std_20 = results[2.0]["std_dev"]
 
-    assert std_05 != std_10
-    assert std_10 != std_20
+    # The spread scales with 1 / sqrt(burstiness), so each step should shrink it
+    # by about 1.4. The margin keeps rounding from passing for a difference.
+    assert std_05 > 1.2 * std_10
+    assert std_10 > 1.2 * std_20
 
 
 @pytest.mark.parametrize("lora_id", ["adapter-a", None])

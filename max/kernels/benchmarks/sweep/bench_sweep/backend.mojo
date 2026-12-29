@@ -135,10 +135,9 @@ def _visible_index(ctx: DeviceContext, env: StaticString) raises -> String:
     var visible = getenv(String(env), "")
     if visible.byte_length() == 0:
         return String(ordinal)
-    var entries = List(visible.split(","))
-    if ordinal >= len(entries):
+    guard case .some(entry) = visible.split(",").nth(ordinal) else:
         raise Error(env, "=", visible, " has no entry ", ordinal)
-    return String(entries[ordinal].strip())
+    return String(entry.strip())
 
 
 def throttle_state[

@@ -515,12 +515,11 @@ def _launch_fatal[message: StaticString]():
 comptime _FA_PAGED_MAX_BATCH: Int = 32
 comptime _FA_PAGED_MAX_LUT_PAGES_PER_SEQ: Int = 1024
 
-# The caps of the paged bodies that the DMA-KV (AI200) ops launch on their
-# own, outside a fused launch: 128 rows, and 2056 pages per row, which hold a
-# 262144-token request at page size 128 plus up to 1024 positions of
-# speculative-decode slack (a 3-token draft needs 10). The table copy is then
-# 128 x 2056 x 4 bytes, about 1 MiB of the 16 MiB VTCM. The fused bodies keep
-# their own caps (`_FA_PAGED_DEC_*`), and the other modes the shared caps.
+# The caps of the paged bodies in DMA-KV (AI200) mode, alone or inside a fused
+# launch: 128 rows, and 2056 pages per row, which hold a 262144-token request
+# at page size 128 plus up to 1024 positions of speculative-decode slack (a
+# 3-token draft needs 10). The table copy is then 128 x 2056 x 4 bytes, about
+# 1 MiB of the 16 MiB VTCM. The other modes take the shared caps.
 comptime _FA_PAGED_DMA_MAX_BATCH: Int = 128
 comptime _FA_PAGED_DMA_MAX_LUT_PAGES_PER_SEQ: Int = 2056
 comptime fa_paged_max_batch[dma_kv: Bool]: Int = (

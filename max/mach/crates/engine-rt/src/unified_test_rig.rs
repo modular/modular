@@ -32,13 +32,7 @@ use engine_core::{
 };
 use smallvec::SmallVec;
 
-use crate::kv_leaves::{
-    UnifiedKv,
-    test_models::{Shape, unified},
-};
-
-/// Pool bytes the rigs default to: more than any fixture needs.
-pub(crate) const POOL: u64 = 256 << 20;
+use crate::kv_leaves::UnifiedKv;
 
 /// One row of a hand-built batch.
 #[derive(Debug, Clone, Copy)]
@@ -113,12 +107,6 @@ pub(crate) struct Rig {
 }
 
 impl Rig {
-    /// A rig over [`crate::kv_leaves::test_models::layout`] of `shape`.
-    pub(crate) fn of_shape(shape: Shape) -> Self {
-        let (kv, rt) = unified(shape, POOL);
-        Self::over(kv, rt)
-    }
-
     pub(crate) fn over(kv: UnifiedKv, rt: FakeBridge) -> Self {
         Self {
             kv,
@@ -208,26 +196,6 @@ impl Rig {
     /// [`Self::batch_padded`] with no padding.
     pub(crate) fn batch(&mut self, rows: &[Row]) -> ReadyBatch {
         self.batch_padded(rows, rows.len())
-    }
-
-    /// A data-parallel batch: `per_replica[r]` are the rows of replica `r`,
-    /// concatenated in replica order, one step per replica.
-    pub(crate) fn batch_dp(&mut self, per_replica: &[&[Row]]) -> ReadyBatch {
-        let steps: Vec<KvStepInputs> = per_replica
-            .iter()
-            .enumerate()
-            .map(|(r, rows)| self.step_for(r as u32, rows, rows.len()))
-            .collect();
-        let all: Vec<Row> = per_replica.iter().flat_map(|r| r.iter().copied()).collect();
-        let mut b = Self::shell(&all);
-        let mut at = 0usize;
-        b.data_parallel_splits.push(0);
-        for r in per_replica {
-            at += r.len();
-            b.data_parallel_splits.push(at);
-        }
-        b.attach_kv_steps(steps, self.kv.bindings());
-        b
     }
 
     /// The batch around `rows`, without KV inputs.

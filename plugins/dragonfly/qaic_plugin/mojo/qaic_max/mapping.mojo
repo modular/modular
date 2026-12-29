@@ -107,6 +107,26 @@ struct DeferredBuffer[dtype: DType](
         self._count_lo = UInt32(n)
         self._count_hi = UInt32(n >> 32)
 
+    @staticmethod
+    def with_count64(
+        unsafe_device_ptr: Pointer[Scalar[Self.dtype], _], count: UInt64
+    ) -> Self:
+        """Wraps a region whose element count may pass 2^31.
+
+        The `count` argument of `__init__` is a device `Int`, 32 bits wide.
+
+        Args:
+            unsafe_device_ptr: A pointer into a device allocation.
+            count: Number of elements the kernel may map.
+
+        Returns:
+            The deferred buffer.
+        """
+        var buf = Self(unsafe_device_ptr=unsafe_device_ptr, count=0)
+        buf._count_lo = UInt32(count)
+        buf._count_hi = UInt32(count >> 32)
+        return buf
+
     def __len__(self) -> Int:
         """Returns the number of mappable elements.
 

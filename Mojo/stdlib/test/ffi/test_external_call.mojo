@@ -15,7 +15,7 @@ import std.os
 from std.ffi import CStringSpan, c_char, c_int, external_call
 from std.memory import alloc
 from std.os import remove
-from std.pathlib import Path
+from std.path import Path
 from std.sys._libc import FcntlCommands, FcntlFDFlags, fcntl
 from std.tempfile import gettempdir
 from std.testing import TestSuite, assert_equal, assert_false, assert_true

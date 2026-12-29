@@ -1485,7 +1485,15 @@ class TestSamplingConfig:
     ),
     [
         ("LlamaForCausalLM", True, True, 16, False, True, True),
-        ("DeepseekV2ForCausalLM", False, False, 16, False, True, False),
+        (
+            "DeepseekV2ForCausalLM_ModuleV3",
+            False,
+            False,
+            16,
+            False,
+            True,
+            False,
+        ),
         ("DeepseekV3ForCausalLM", True, True, 16, False, True, True),
         ("DeepseekV32ForCausalLM", True, True, 16, False, True, True),
         ("KimiK25ForConditionalGeneration", True, True, 16, False, True, True),
@@ -1624,7 +1632,7 @@ def test_validate_and_resolve_overlap_scheduler__auto_override(
 
     # Architectures that opt out of overlap scheduler are not auto-enabled.
     deepseek_v2 = _serve_optimization_arch(
-        "DeepseekV2ForCausalLM",
+        "DeepseekV2ForCausalLM_ModuleV3",
         supports_overlap_scheduler=False,
         supports_device_graph_capture=False,
     )

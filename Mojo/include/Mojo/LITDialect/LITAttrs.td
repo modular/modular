@@ -118,14 +118,14 @@ def LIT_FnOriginMetadataAttr : LITAttr<"FnOriginMetadata",
     "size_t":$numImplicitOriginDecls,
     "TypedAttr":$captureOrigins,
     OptionalParameter<"bool">:$definesInteriorOrigins,
-    OptionalParameter<"TypedAttr">:$nestedOriginAccessExpr,
+    OptionalParameter<"NestedOriginAccess">:$nestedOriginAccess,
     OptionalArrayRefParameter<"OriginAccessSetAttr">:$accessSets
   );
   let assemblyFormat = [{
     `<` $numImplicitOriginDecls
     `` custom<CaptureOrigins>($captureOrigins)
-    (`,` $definesInteriorOrigins^)?
-    (`nested_origin_access` `=` $nestedOriginAccessExpr^)?
+    (`,` $definesInteriorOrigins^
+      (`,` $nestedOriginAccess^)? )?
     (`:` `accesses` `=` `[` $accessSets^ `]`)?
     `>`
   }];
@@ -136,33 +136,15 @@ def LIT_FnOriginMetadataAttr : LITAttr<"FnOriginMetadata",
     AttrBuilder<(ins "size_t":$numImplicitOriginDecls,
                      "TypedAttr":$captureOrigins,
                      "bool":$definesInteriorOrigins,
-                     "TypedAttr":$nestedOriginAccessExpr,
-                     CArg<"ArrayRef<OriginAccessSetAttr>", "{}">:$accessSets)>,
-    AttrBuilder<(ins "size_t":$numImplicitOriginDecls,
-                     "TypedAttr":$captureOrigins,
-                     "bool":$definesInteriorOrigins,
                      "NestedOriginAccess":$nestedOriginAccess,
                      CArg<"ArrayRef<OriginAccessSetAttr>", "{}">:$accessSets)>,
   ];
 
   let extraClassDeclaration = [{
-    /// Return the concrete mode, including unchecked promises, or Unrestricted
-    /// if the mode is not yet known.
-    NestedOriginAccess getNestedOriginAccessMode() const;
-
-    /// Return the access permission seen by callers, regardless of whether the
-    /// body must prove it. An unknown mode is treated as Unrestricted.
-    /// Do not use this accessor when rebuilding metadata.
-    NestedOriginAccess getNestedOriginAccess() const;
-
-    /// Replace the nested-origin mode without changing any other metadata.
-    FnOriginMetadataAttr getWithNestedOriginAccess(NestedOriginAccess mode) const;
-
     /// Reconstruct the metadata with the union of the current capture origins
     /// with the new capture origins.
     FnOriginMetadataAttr addCaptureOrigins(TypedAttr origins);
   }];
-  let genVerifyDecl = 1;
 }
 
 //===----------------------------------------------------------------------===//

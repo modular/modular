@@ -31,6 +31,7 @@ from builtin_kernels.qaic.kv_cache.deferred import (
     granule_window,
     granules_spanned,
 )
+from builtin_kernels.qaic.kv_cache.row_map import RowRunMap
 
 
 # A 1.5 MiB block: the tenth of them crosses the first 16 MiB boundary.
@@ -44,8 +45,9 @@ comptime _SMALL_SKEW = 2048
 comptime _SCATTERED = 128
 comptime _N = _SCATTERED + 8
 comptime _CAP = 6
+comptime _ROW = 64
 # Out words per block id, and the trailing piece count.
-comptime _WORDS = 7
+comptime _WORDS = 9
 comptime _OUT = _N * _WORDS + 1
 
 comptime _Map = KVPageMap[DType.uint32, 64, KV_MAP_GRANULE_BYTES // 64, _CAP]
@@ -105,6 +107,15 @@ def granule_kernel(
         out_p.unsafe_offset(i * _WORDS + 5)[] = p[]
         out_p.unsafe_offset(i * _WORDS + 6)[] = p.unsafe_offset(_BLOCK - 1)[]
     _ = block_map^
+
+    var row_map = RowRunMap[DType.uint32](buf)
+    for i in range(_N):
+        var first = UInt64(Int(ids.unsafe_offset(i)[])) * UInt64(_BLOCK)
+        var va = row_map.address(first, _ROW, _ROW)
+        var p = Pointer[UInt32, MutUnsafeAnyOrigin](unsafe_from_address=va)
+        out_p.unsafe_offset(i * _WORDS + 7)[] = p[]
+        out_p.unsafe_offset(i * _WORDS + 8)[] = p.unsafe_offset(_ROW - 1)[]
+    row_map.release()
 
 
 def check_windows() raises:
@@ -197,12 +208,14 @@ def run_case(ctx: DeviceContext, skew: Int, label: String) raises:
         var first = skew + Int(ids_host[i]) * _BLOCK
         var row = i * _WORDS
         most = max(most, Int(out_host[row + 2]))
-        for w in [0, 3, 5]:
+        for w in [0, 3, 5, 7]:
             if Int(out_host[row + w]) != first:
                 mismatches += 1
         for w in [1, 4, 6]:
             if Int(out_host[row + w]) != first + _BLOCK - 1:
                 mismatches += 1
+        if Int(out_host[row + 8]) != first + _ROW - 1:
+            mismatches += 1
     var pieces = Int(out_host[_N * _WORDS])
     print(label, "mismatches", mismatches, "held", most, "pieces", pieces)
     assert_equal(mismatches, 0)

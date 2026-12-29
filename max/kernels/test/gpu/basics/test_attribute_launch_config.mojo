@@ -100,13 +100,6 @@ def apply_closure[
     dst.unsafe_offset(i)[] = f(Int32(i))
 
 
-def test_execution_config_type() raises:
-    comptime assert (
-        DeviceContext[].ContextExecutionConfigType
-        == ClusterAttributeLaunchConfig
-    ), "an sm_90+ target must resolve to ClusterAttributeLaunchConfig"
-
-
 def test_pdl_chain(ctx: DeviceContext) raises:
     comptime iterations = 8
     var a = ctx.enqueue_create_buffer[.int32](N)
@@ -228,7 +221,6 @@ def test_cluster_large_smem_pdl(ctx: DeviceContext) raises:
 
 
 def main() raises:
-    test_execution_config_type()
     with DeviceContext() as ctx:
         test_pdl_chain(ctx)
         test_host_args(ctx)

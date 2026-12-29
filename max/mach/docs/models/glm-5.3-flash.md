@@ -88,8 +88,7 @@ checkpoint's weights.
 The engine logs `engine-cli: serving the pipeline artifact through
 engine-executor`. It reads the devices, the expert-parallel size, the batch
 and length bounds and the speculative method from the artifact. It runs
-`ep_init` before it sizes the KV pool. For MTP, add
-`--enable-prefix-caching`.
+`ep_init` before it sizes the KV pool.
 
 With `--enable-in-flight-batching`, the MTP verify takes prefill rows at
 every B200 layout: the split KDA prefill runs them at 16 and 8 heads (TP4 and
@@ -170,7 +169,7 @@ sampling:
 ```
 
 Export it as [above](#export) and serve it as [above](#serve) with
-`--device-memory-utilization 0.80` and `--enable-prefix-caching`.
+`--device-memory-utilization 0.80`.
 
 ## DFly2 drafter
 
@@ -180,10 +179,11 @@ and writes the target's own MLA cache and taps the paired sparse layers'
 top-k selections, so it adds weights but no pool. It drafts a block of 6,
 so K = 5. The drafter ships in its own checkpoint, so the export names it
 under `draft_model` and the serve names its snapshot under
-`--spec-model-path`. The export records prefix caching off for the pairing,
-and `--enable-prefix-caching` cannot turn it back on: the KDA state
-checkpoints only at a page boundary, which a step's accepted drafts move
-past.
+`--spec-model-path`. Mach serves the pairing with prefix caching on. It
+keeps its own KDA state checkpoints and publishes none at a speculative row's
+depth, so a step's accepted drafts never leave one mid-page (see
+[recurrent state](../recurrent-state.md#rungs-checkpoints-as-cached-pages)).
+MAX Serve, whose checkpoints sit only at page boundaries, turns it off.
 
 Measured on 4x B200 at TP4 attention and EP4 experts, serving the FP8
 `zai-org/GLM-5.3-Flash` artifact with device graph capture on: on
@@ -354,10 +354,9 @@ On 4xB200, the TP4/EP4 MTP lane's config with these two changes exports
 (`max_length: 393216`, `ep_use_allreduce: true`, `num_speculative_tokens: 5`,
 `kv_cache_format: float8_e4m3fn`) and routes to `engine-executor`. Serve it as
 [above](#serve) with `--model-id nvidia/GLM-5.3-Flash-NVFP4`, the NVFP4
-snapshot as `--weights`, `--max-new-tokens 393216` and
-`--enable-prefix-caching`. At `--device-memory-utilization 0.80` the KV pool
-is 66 GiB per device (72 huge pages), and the engine captures 32 spec-decode
-graphs at boot.
+snapshot as `--weights` and `--max-new-tokens 393216`. At
+`--device-memory-utilization 0.80` the KV pool is 66 GiB per device (72 huge
+pages), and the engine captures 32 spec-decode graphs at boot.
 
 ## Pipeline stages for disaggregated prefill
 

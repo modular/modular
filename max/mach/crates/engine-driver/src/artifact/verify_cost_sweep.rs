@@ -882,8 +882,8 @@ mod tests {
         let mut runner = ladder_runner(&artifact, &kv, Some(5));
         let plan = runner.decode_plan();
         // The decoder the served step's SpecForward holds: the fake's three
-        // outputs plus a real store kept from `next_draft_probs`.
-        let spec = crate::artifact::spec_decode::SpecDecoder::fake_sampled(7, 4);
+        // outputs.
+        let spec = crate::artifact::spec_decode::SpecDecoder::fake(7);
         let mut target = ReadbackCaptor { readbacks: 0, spec };
         runner.warmup(&mut rt, &mut target, &kv, &plan);
         // The outputs the readback reads, as `serve_spec` installs them:
@@ -899,16 +899,6 @@ mod tests {
                 },
             );
         }
-        // The store's output: one row per batch row, 4 bytes each.
-        rt.set_map_lookup("next_draft_probs", 9_103);
-        rt.set_tensor_meta(
-            9_103,
-            FakeTensorMeta {
-                dtype: Dtype::Float32,
-                num_elements: 4,
-                data: vec![0u8; 16],
-            },
-        );
 
         let sweep = VerifyCostSweep {
             adaptive: true,
@@ -940,13 +930,6 @@ mod tests {
             96,
             "three spec reads and three blocking reads per readback"
         );
-        // One distribution keep per replay, warmup and timed both.
-        let keeps = rt
-            .alloc_calls()
-            .into_iter()
-            .filter(|alloc| alloc.name == "_draft_probs")
-            .count();
-        assert_eq!(keeps, 16, "one distribution keep per replay");
         // Each readback pays 50 ms after the end event, so no recorded
         // median reaches it.
         for cost in &costs {

@@ -377,9 +377,9 @@ fn bundle_conflicting_flags_names_each_family() {
         probe(&["--device-graph-capture"]),
         vec!["--device-graph-capture"]
     );
-    assert_eq!(
-        probe(&["--enable-prefix-caching"]),
-        vec!["--enable-prefix-caching"]
+    assert!(
+        probe(&["--enable-prefix-caching"]).is_empty(),
+        "the ignored prefix-caching flag never conflicts"
     );
     // Multiple offenders are all reported, not just the first.
     assert_eq!(
@@ -412,9 +412,9 @@ fn block_diffusion_conflicting_flags_names_each_family() {
         probe(&["--device-graph-capture"]),
         vec!["--device-graph-capture"]
     );
-    assert_eq!(
-        probe(&["--enable-prefix-caching"]),
-        vec!["--enable-prefix-caching"]
+    assert!(
+        probe(&["--enable-prefix-caching"]).is_empty(),
+        "the ignored prefix-caching flag never conflicts"
     );
     // Multiple offenders are all reported, not just the first.
     assert_eq!(
@@ -539,12 +539,12 @@ fn diffusion_device_apis_must_match_every_export_ordinal() {
 /// Capture and prefix caching are on unless refused, so a bare invocation
 /// gets neither eager decode nor a cold prefix cache.
 #[test]
-fn capture_and_prefix_caching_are_on_unless_refused() {
+fn capture_is_on_unless_refused() {
     let cli = parse(&[]);
-    assert!(!cli.no_device_graph_capture && !cli.no_enable_prefix_caching);
+    assert!(!cli.no_device_graph_capture);
 
-    let off = parse(&["--no-device-graph-capture", "--no-enable-prefix-caching"]);
-    assert!(off.no_device_graph_capture && off.no_enable_prefix_caching);
+    let off = parse(&["--no-device-graph-capture"]);
+    assert!(off.no_device_graph_capture);
 }
 
 /// A 0 threshold reads as "breaker off" but opens it on the first degraded

@@ -164,7 +164,6 @@ modular_py_test(
 # it builds a module, so the tests that route a target need its package.
 _SPEC_TARGET_ARCHITECTURES = [
     "//max/python/max/pipelines/architectures/gemma4",
-    "//max/python/max/pipelines/architectures/llama3",
     "//max/python/max/pipelines/architectures/llama3_modulev3",
     "//max/python/max/pipelines/architectures/mimo_v2_modulev3",
     "//max/python/max/pipelines/architectures/nemotron_h_modulev3",
@@ -641,33 +640,6 @@ modular_py_test(
         "test.resources:gpu-memory": "2",
     },
     gpu_constraints = _SAMPLING_GPU_CONSTRAINTS,
-    precompile_mefs = True,
-    tags = [
-        "gpu",
-        "no-sandbox",
-    ],
-    deps = _SAMPLING_BASE_DEPS + [
-        "//max/python/max/nn/_graph_ops",
-        "//max/python/max/pipelines/lib",
-    ],
-)
-
-# Does the fused DSpark draft sampler match a float64 oracle at ragged rows?
-modular_py_test(
-    name = "test-dspark-draft-sample",
-    size = "medium",
-    srcs = [
-        "conftest.py",
-        "sampling/test_dspark_draft_sample_gpu.py",
-    ],
-    env = {
-        "MODULAR_PATH": ".",
-    },
-    exec_properties = {
-        "test.resources:gpu-memory": "2",
-    },
-    # The oracle replays the SM100 kernel's own noise.
-    gpu_constraints = ["//:b200_gpu"],
     precompile_mefs = True,
     tags = [
         "gpu",

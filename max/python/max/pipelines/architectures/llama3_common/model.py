@@ -11,8 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 # Folds in what the graph-API Llama3 and its subclasses used of LlamaModelBase
-# and Llama3Inputs, from
-# max/python/max/pipelines/architectures/llama3/model.py at main 3fbdb108a6d.
+# and Llama3Inputs.
 """The shared pipeline-model base for the graph-API Llama3 family."""
 
 from __future__ import annotations

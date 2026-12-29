@@ -162,7 +162,6 @@ from std.origin import (
     ImmOrigin,
     MutAnyOrigin,
     MutOrigin,
-    NestedOriginAccess,
     Origin,
     OriginSet,
     ImmStaticOrigin,

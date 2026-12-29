@@ -68,6 +68,9 @@ from max.gpu.host._driver_common import (
     _check_dim_in_range,
 )
 from std.builtin.device_passable import DeviceTypeEncoder
+from max._driver.max_license.hal.execution_config import (
+    GPUExecutionConfiguration,
+)
 from ._legacy.dim import Dim
 from .launch_config import (
     BlockExecutionConfig,

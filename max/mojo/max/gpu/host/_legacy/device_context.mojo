@@ -29,6 +29,9 @@ from . import (
 )
 from .launch_attribute import LaunchAttributeID
 
+from max._driver.max_license.hal.execution_config import (
+    GPUExecutionConfiguration,
+)
 from max._driver.max_license.hal.plugins import (
     M_driver_queue_execute_config_gpu,
 )
@@ -36,7 +39,7 @@ from max._driver.max_license.hal.plugins import (
 from std.collections.optional import OptionalReg
 from std.math import align_up
 from std.os import abort
-from std.pathlib import Path
+from std.path import Path
 from std.ffi import (
     c_int,
     c_uint,
@@ -2649,8 +2652,11 @@ struct LegacyDeviceFunction[
         ctx: Some[_FunctionEnqueuer],
         *args: *Ts,
         host_args: Tuple[*HostArgs] = (),
-        config: M_driver_queue_execute_config_gpu[_],
-        var constant_memory: List[ConstantMemoryMapping] = [],
+        config: GPUExecutionConfiguration[
+            has_cluster_dim=True,
+            has_launch_attributes=True,
+            has_constant_memory=True,
+        ],
         location: Optional[SourceLocation] = None,
     ) raises:
         """Encodes `DevicePassable` args, then passes `host_args` by host
@@ -2660,9 +2666,14 @@ struct LegacyDeviceFunction[
         closure compiled as the host callable. Encoding that closure would
         rewrite it to a synthesized `device_type` the kernel cannot read.
         """
-        if case .some(attributes) = config.attributes:
+        var launch, constant_memory = config.into_driver_gpu_launch_config()
+        var driver_config = launch.driver_config_gpu()
+        if case .some(attributes) = driver_config.attributes:
             self._check_pdl_wait(
-                Span(unsafe_ptr=attributes, length=Int(config.num_attributes))
+                Span(
+                    unsafe_ptr=attributes,
+                    length=Int(driver_config.num_attributes),
+                )
             )
         comptime for idx in range(HostArgs.length):
             Self._check_trailing_host[HostArgs[idx], Ts.length + idx]()
@@ -2729,7 +2740,7 @@ struct LegacyDeviceFunction[
                 translated_arg_offsets=translated_arg_offsets,
                 extra_align=extra_align,
                 translated_args_ptr=translated_args.unsafe_ptr(),
-                config=config,
+                config=driver_config,
                 location=location.or_else(call_location()),
             )
 
@@ -2799,7 +2810,7 @@ struct LegacyDeviceFunction[
                     Pointer[UInt64, MutUnsafeUntrackedOrigin]
                 ](),
                 num_args=num_translated_args,
-                config=config,
+                config=driver_config,
                 location=location.or_else(call_location()),
             )
 
@@ -3048,8 +3059,11 @@ struct LegacyDeviceExternalFunction[
         imm self,
         ctx: Some[_FunctionEnqueuer],
         *args: *Ts,
-        config: M_driver_queue_execute_config_gpu[_],
-        var constant_memory: List[ConstantMemoryMapping] = [],
+        config: GPUExecutionConfiguration[
+            has_cluster_dim=True,
+            has_launch_attributes=True,
+            has_constant_memory=True,
+        ],
         location: Optional[SourceLocation] = None,
     ) raises:
         """Launches the device function with the specified arguments and configuration.
@@ -3060,9 +3074,7 @@ struct LegacyDeviceExternalFunction[
         Args:
             ctx: The enqueuer to launch the function on.
             args: Arguments to pass to the device function.
-            config: The grid and block dimensions, the dynamic shared memory
-                size in bytes, and the launch attributes.
-            constant_memory: Optional list of constant memory mappings.
+            config: The launch configuration.
             location: Source location for the function call.
 
         Raises:
@@ -3075,6 +3087,8 @@ struct LegacyDeviceExternalFunction[
             " use compile_function"
         )
 
+        var launch, constant_memory = config.into_driver_gpu_launch_config()
+        var driver_config = launch.driver_config_gpu()
         comptime num_args = Ts.length
 
         var dense_args = DenseArgs[ImmAnyOrigin, num_args]()
@@ -3129,7 +3143,7 @@ struct LegacyDeviceExternalFunction[
                 dense_args_addrs=metal_args_addrs.ptr(),
                 dense_args_sizes=no_arg_sizes,
                 num_args=num_args,
-                config=config,
+                config=driver_config,
                 location=location.or_else(call_location()),
             )
             return
@@ -3142,7 +3156,7 @@ struct LegacyDeviceExternalFunction[
             dense_args_addrs=dense_args.addrs.unsafe_ptr(),
             dense_args_sizes=no_arg_sizes,
             num_args=num_args,
-            config=config,
+            config=driver_config,
             location=location.or_else(call_location()),
         )
 

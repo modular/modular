@@ -478,32 +478,6 @@ and ``return_n_logits`` as direct leaves, which the engine reads as
 ``ragged_batch`` fields (``input_tree`` in ``engine-batch``)."""
 
 
-def serves_prefix_caching(arch: SupportedArchitecture | None) -> bool:
-    """Whether an engine may serve ``arch`` with prefix caching.
-
-    False only where the architecture itself requires prefix caching off,
-    unless it serves prefix caching in artifacts anyway
-    (``prefix_caching_in_artifacts``). A
-    speculative pairing of a recurrent target turns it off for MAX Serve,
-    whose pipeline checkpoints the recurrent state at page boundaries only;
-    a serving engine that keeps its own checkpoints under speculation serves
-    the prefix cache the checkpoint's architecture allows, so the pairing's
-    requirement is not recorded.
-
-    Args:
-        arch: The checkpoint's architecture, or ``None`` when it is not
-            registered.
-
-    Returns:
-        Whether the exported artifact records prefix caching as served.
-    """
-    return (
-        arch is None
-        or arch.prefix_caching_in_artifacts
-        or arch.required_arguments.get("enable_prefix_caching") is not False
-    )
-
-
 def captured_host_inputs(
     graphs: Iterable[CompiledCallable[..., Any]],
 ) -> dict[str, CapturedHostInput]:
@@ -955,7 +929,6 @@ def pipeline_engine_config(
     memory_plan: MemoryPlan,
     *,
     verify_facts: SpecGraphFacts | None = None,
-    prefix_caching: bool = True,
     prefill_token_budget: int | None = None,
     prefill_capture_tokens: int = 0,
     context_parallel: ContextParallel | None = None,
@@ -983,8 +956,6 @@ def pipeline_engine_config(
         memory_plan: The memory plan the pipeline is built with.
         verify_facts: The fused graph's verify facts, read off the built
             spec-decode pipeline model; ``None`` for a pipeline without one.
-        prefix_caching: Whether the architecture serves prefix caching;
-            ``False`` where its ``required_arguments`` turn it off.
         prefill_token_budget: The scheduler's prefill tokens per replica,
             excluding draft rows; ``None`` derives them from the compiled
             input capacity: all of it, or for a speculative expert-parallel
@@ -1073,7 +1044,7 @@ def pipeline_engine_config(
             host_inputs=dict(host_inputs or {}),
         ),
         sampling=_engine_sampling(pipeline_config, label_scores),
-        prefix_caching=prefix_caching,
+        prefix_caching=True,
         speculative=pipeline_speculative_config(
             pipeline_config, max_batch_size, verify_facts
         ),
@@ -2416,7 +2387,6 @@ def _assemble(
         last.config,
         last.memory_plan,
         verify_facts=last.verify_facts,
-        prefix_caching=serves_prefix_caching(last.checkpoint_arch),
         prefill_token_budget=prefill_token_budget,
         prefill_capture_tokens=prefill_capture_tokens,
         context_parallel=_position_split(last.kv_cache),

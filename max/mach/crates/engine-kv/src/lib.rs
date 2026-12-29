@@ -87,7 +87,7 @@ pub use pool::RungSaves;
 #[cfg(feature = "device")]
 pub use queued::{PrefixAsk, PrefixView, PrefixViews, QueuedHitStats};
 #[cfg(feature = "device")]
-pub use step::RowRecords;
+pub use step::{RowRecords, engine_stats};
 #[cfg(feature = "device")]
 pub use tier::{TierCompletion, TouchSources, WritebackHolds};
 #[cfg(feature = "device")]

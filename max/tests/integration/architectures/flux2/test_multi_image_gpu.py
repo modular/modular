@@ -14,14 +14,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Literal
 
 import huggingface_hub
 import numpy as np
 import numpy.typing as npt
 import pytest
-from max.driver import accelerator_api
+from max.driver import Buffer, accelerator_api
 from max.pipelines import AutoModel
+from max.pipelines.diffusion.cache import TaylorSeerBufferState, TaylorSeerCache
 from PIL import Image
 
 KLEIN = "black-forest-labs/FLUX.2-klein-4B"
@@ -58,17 +60,38 @@ def _load(
         except huggingface_hub.errors.LocalEntryNotFoundError:
             pytest.skip(f"{model_path} is not in this runner's cache.")
     if cache == "taylorseer":
-        # Steps 0 and 1 run the transformer, step 2 skips it and step 3 runs
-        # it again.
+        # The gates' schedule: steps 0 and 2 run the transformer, steps 1 and
+        # 3 skip it. The default warmup of 9 would never skip in 4 steps.
         return AutoModel(
             model_path,
+            prefer_module_v3=prefer_module_v3,
             taylorseer=True,
-            taylorseer_warmup_steps=2,
+            taylorseer_warmup_steps=1,
             taylorseer_cache_interval=2,
         )
     if cache == "first_block":
-        return AutoModel(model_path, first_block_caching=True)
+        return AutoModel(
+            model_path,
+            prefer_module_v3=prefer_module_v3,
+            first_block_caching=True,
+        )
     return AutoModel(model_path, prefer_module_v3=prefer_module_v3)
+
+
+@pytest.fixture
+def predicted_steps(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[int]]:
+    """Records each step whose ``noise_pred`` TaylorSeer predicts."""
+    steps: list[int] = []
+    predict = TaylorSeerCache.predict
+
+    def recording_predict(
+        cache: TaylorSeerCache, state: TaylorSeerBufferState, step: int
+    ) -> Buffer:
+        steps.append(step)
+        return predict(cache, state, step)
+
+    monkeypatch.setattr(TaylorSeerCache, "predict", recording_predict)
+    yield steps
 
 
 def _generate(
@@ -136,6 +159,15 @@ def test_klein_taylorseer_generates_two_images() -> None:
         _check_two_images(model, PROMPT)
 
 
+@nvidia_only
+def test_klein_module_v3_taylorseer_generates_two_images(
+    predicted_steps: list[int],
+) -> None:
+    with _load(KLEIN, prefer_module_v3=True, cache="taylorseer") as model:
+        _check_two_images(model, PROMPT)
+    assert set(predicted_steps) == {1, 3}
+
+
 def test_dev_generates_two_images() -> None:
     with _load(DEV) as model:
         [source, _] = _check_two_images(model, PROMPT)
@@ -151,6 +183,19 @@ def test_dev_taylorseer_generates_two_images() -> None:
 
 def test_dev_first_block_cache_generates_two_images() -> None:
     with _load(DEV, cache="first_block") as model:
+        _check_two_images(model, PROMPT)
+
+
+def test_dev_module_v3_taylorseer_generates_two_images(
+    predicted_steps: list[int],
+) -> None:
+    with _load(DEV, prefer_module_v3=True, cache="taylorseer") as model:
+        _check_two_images(model, PROMPT)
+    assert set(predicted_steps) == {1, 3}
+
+
+def test_dev_module_v3_first_block_cache_generates_two_images() -> None:
+    with _load(DEV, prefer_module_v3=True, cache="first_block") as model:
         _check_two_images(model, PROMPT)
 
 

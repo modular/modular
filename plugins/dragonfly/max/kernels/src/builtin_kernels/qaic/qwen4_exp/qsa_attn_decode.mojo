@@ -13,6 +13,7 @@
 """Selected-token attention for the Qwen3.8 QSA layer at decode, on HVX."""
 
 from std.math import align_up, ceildiv, iota
+from std.os import abort
 
 from qaic_max.sync import _syncht, sync_hvx_and_dma_threads
 from qaic_max.target import (
@@ -43,9 +44,17 @@ from ..glm53.layer_trace import (
     ST_QL_ATTN_MERGE,
     glm53_stamp,
 )
+from ..kv_cache.deferred import (
+    KV_MAP_GRANULE_BUDGET,
+    KV_MAP_GRANULE_BYTES,
+    KVPageMap,
+    NoPageMap,
+    PageMap,
+)
 from ..softmax.exp import exp_approx, exp_approx_fp32, rcp_approx_fp32
 from ..softmax.reduce import reduce_max
 from qaic_max.dma import DMAOps
+from ..state_space.deferred_state import deferred_pool
 from .vtcm_map import RESIDENT_BASE
 from ..utils import DRAGONFLY_NUM_CORES
 
@@ -66,9 +75,21 @@ comptime _LUT_WORDS = 8208
 comptime _MAX_CORES = 16
 """Partials per head in the m / l tables."""
 comptime _GATHER_KEYS = 64 if DRAGONFLY_NUM_CORES < 16 else (1 << 20)
-"""Keys one K/V gather submits before it waits: at most 2 * 64 descriptors in
-flight (a K and a V run per key) on AI200's 515-key slice; AI100 submits its
-whole slice at once."""
+"""Keys one thread's K/V share submits before it waits: at most 2 * 64
+descriptors in flight per thread (a K and a V run per key) on AI200; AI100
+submits its whole share at once."""
+# AI200 check: nine gathering threads per core can hold 9 * 128 descriptors in
+# flight; the per-thread queues bound it, unmeasured on the 4-core part.
+comptime _SHARES = _NT + 1
+"""Threads (the HVX threads and the DMA thread) that each submit a share of a
+row's K/V gather: one thread's descriptor submits, not DDR, bound it."""
+comptime QSA_KV_MAP_GRANULES: Int = 64
+"""The QSA attention page map's share of `KV_MAP_GRANULE_BUDGET`. A selection
+scatters its pages, so each page can pin a granule of its own."""
+comptime QSA_KV_MAP_BUDGET: Int = QSA_KV_MAP_GRANULES * KV_MAP_GRANULE_BYTES
+"""`QSA_KV_MAP_GRANULES` as the bytes `kv_map_budget_bytes` takes."""
+comptime _SHARE_GRANULES = QSA_KV_MAP_GRANULES // _SHARES
+"""One gathering thread's page map: its part of `QSA_KV_MAP_GRANULES`."""
 
 comptime _MERGE_UNITS = 8
 """Row slices one pass of the merge stage loads, merges and stores together."""
@@ -235,57 +256,101 @@ def _attn_combine[
 
 
 @always_inline
-def _gather_row[
-    D: Int, KV_I8: Bool = False
-](
-    thread_id: UInt32,
+def _share_range(n: Int, share: Int, mut lo: Int) -> Int:
+    """The first key `lo` and key count of thread `share`'s part of a core's
+    `n` keys, in whole 4-key pools over `_SHARES` threads; the owner of the
+    last whole pool also takes the tail."""
+    var pooled = 4 * (n // 4)
+    var per = 4 * ceildiv(n // 4, _SHARES)
+    lo = share * per
+    if per == 0:
+        lo = 0
+        return n if share == 0 else 0
+    if lo >= pooled:
+        return 0
+    var hi = n if (share + 1) * per >= pooled else (share + 1) * per
+    return hi - lo
+
+
+@always_inline
+def _burst(tid: Int, dst: Int, src: Int, size: Int, last: Bool) -> UInt32:
+    """One copy of a burst: only the `last` takes a handle and orders after
+    the earlier ones, so its wait covers the whole burst."""
+    return DMAOps.submit_linear_burst(
+        UInt32(tid),
+        Pointer[UInt8, MutUnsafeAnyOrigin](unsafe_from_address=src),
+        size,
+        Pointer[UInt8, MutUnsafeAnyOrigin](unsafe_from_address=dst),
+        last,
+    )
+
+
+@always_inline
+def _live_pages(cl: Int, page_size: Int) -> Int:
+    """Pages of a row's table that hold its `cl` cached tokens and the new
+    one."""
+    return min(cl // page_size + 1, _LUT_WORDS)
+
+
+@always_inline
+def _load_ids_lut(
+    tid: Int,
     t: Int,
     n: Int,
     lo: Int,
     cl: Int,
     o_ids: Int,
     o_lut: Int,
-    o_q: Int,
-    o_k: Int,
-    o_v: Int,
     selection: _I32P,
     kv_lut: _U32P,
-    q: _F16P,
-    kv_blocks: _F16P,
     width: Int,
     lut_stride: Int,
-    qbytes: Int,
+    page_size: Int,
+    last: Bool,
+) -> UInt32:
+    """DMA thread: submits row `t`'s `n` selected ids from `lo` and its page
+    table into the VTCM at `o_ids`, `o_lut`, the table copy closing the burst
+    when `last`."""
+    var pages = _live_pages(cl, page_size)
+    _ = _burst(tid, o_ids, Int(selection) + (t * width + lo) * 4, n * 4, False)
+    return _burst(tid, o_lut, Int(kv_lut) + t * lut_stride * 4, pages * 4, last)
+
+
+@always_inline
+def _submit_share[
+    D: Int, KV_I8: Bool = False, MapT: PageMap = NoPageMap
+](
+    mut page_map: MapT,
+    thread_id: UInt32,
+    n: Int,
+    share: Int,
+    live_pages: Int,
+    o_ids: Int,
+    o_lut: Int,
+    o_k: Int,
+    o_v: Int,
+    kv_blocks: _F16P,
     page_size: Int,
     num_layers: Int,
     layer_idx: Int,
-):
-    """DMA thread only: row `t`'s selected ids, page table and q into the VTCM
-    at `o_ids`, `o_lut`, `o_q`, then its `n` K and V rows into `o_k`, `o_v`,
-    waiting for every copy it issues. With `KV_I8` the rows are fused MXINT8
-    rows, `mxint8_row_pitch` apart."""
-    var tid = Int(thread_id)
-    var pages = min(cl // page_size + 1, _LUT_WORDS)
-    var h_ids = _dma(tid, o_ids, Int(selection) + (t * width + lo) * 4, n * 4)
-    var h_lut = _dma(tid, o_lut, Int(kv_lut) + t * lut_stride * 4, pages * 4)
-    var h_q = _dma(tid, o_q, Int(q) + t * qbytes, qbytes)
-    _ = DMAOps.wait(h_ids)
-    _ = DMAOps.wait(h_lut)
-    _ = DMAOps.wait(h_q)
-    # In `_GATHER_KEYS`-key chunks, each waited: a whole 4-core slice (515
-    # keys) could put up to 1030 K/V descriptors in flight at once.
+    mut handle: UInt32,
+) -> Bool:
+    """Submits this thread's share of a core's `n` selected K/V rows into
+    `o_k`, `o_v` in `_GATHER_KEYS`-key chunks, all but the last waited here;
+    returns whether `handle` is pending. A deferred `MapT` maps its blocks."""
+    var lo = 0
+    var cnt = _share_range(n, share, lo)
     comptime ROW = mxint8_row_pitch[D]() if KV_I8 else D * 2
     comptime kv_dtype = DType.int8 if KV_I8 else DType.float16
-    for c in range(0, n, _GATHER_KEYS):
-        var ids = ImmPointer[Int32, ImmUnsafeUntrackedOrigin](
-            unsafe_from_address=o_ids + c * 4
-        )
-        var k_dst = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
-            unsafe_from_address=o_k + c * ROW
-        )
-        var v_dst = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
-            unsafe_from_address=o_v + c * ROW
-        )
-        var h_kv = _msa_submit_selected_tile[D, 1, KV_I8](
+    var pending = False
+    for c in range(0, cnt, _GATHER_KEYS):
+        # The deferred map fences at each chunk: the previous one is done.
+        if pending:
+            _ = DMAOps.wait(handle)
+        var at = lo + c
+        handle = _msa_submit_selected_tile[
+            D, 1, KV_I8, MapT != NoPageMap, MapT
+        ](
             thread_id,
             ImmPointer[Scalar[kv_dtype], ImmUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(kv_blocks)
@@ -293,20 +358,29 @@ def _gather_row[
             ImmPointer[UInt32, ImmUnsafeUntrackedOrigin](
                 unsafe_from_address=o_lut
             ),
-            ids,
+            ImmPointer[Int32, ImmUnsafeUntrackedOrigin](
+                unsafe_from_address=o_ids + at * 4
+            ),
             page_size,
             0,
             layer_idx,
             num_layers,
-            min(_GATHER_KEYS, n - c),
-            k_dst,
-            v_dst,
+            min(_GATHER_KEYS, cnt - c),
+            MutPointer[UInt8, MutUnsafeUntrackedOrigin](
+                unsafe_from_address=o_k + at * ROW
+            ),
+            MutPointer[UInt8, MutUnsafeUntrackedOrigin](
+                unsafe_from_address=o_v + at * ROW
+            ),
             ImmPointer[Float16, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
             ImmPointer[UInt32, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
             MutPointer[Float16, MutUnsafeUntrackedOrigin].unsafe_dangling(),
             MutPointer[Float16, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+            Pointer(to=page_map).as_unsafe_any_origin(),
+            live_pages,
         )
-        _ = DMAOps.wait(h_kv)
+        pending = True
+    return pending
 
 
 @inline(.never)
@@ -316,6 +390,7 @@ def qsa_attn_decode_partial_stage[
     head_dim: Int,
     width: Int,
     KV_I8: Bool = False,
+    deferred_kv: Bool = False,
 ](
     q: _F16P,
     kv_blocks: _F16P,
@@ -330,10 +405,11 @@ def qsa_attn_decode_partial_stage[
     layer_idx: Int,
     scale: Float32,
     page_size: Int,
+    kv_elems: Int = 0,
 ):
-    """Each core's partial of every decode row's selected attention (row `t` is
-    sequence `t`): gathers its slice of the selection's K and V into VTCM. With
-    `KV_I8` the rows are fused int8 and each HVX thread widens its parts."""
+    """Each core's partial of every decode row's selected attention. Row
+    `r + 1`'s K/V gather, split over the HVX and DMA threads, hides behind row
+    `r`'s compute. Deferred: `kv_elems` is in 64-element units."""
     comptime D = head_dim
     comptime assert D % 64 == 0 and n_q <= 4 and num_cores <= _MAX_CORES
     comptime assert not KV_I8 or D % 128 == 0, "int8 KV needs head_dim % 128"
@@ -348,14 +424,16 @@ def qsa_attn_decode_partial_stage[
     comptime O_META = _BASE
     comptime O_IDS = O_META + 2048
     # A core's ids: up to `KEYS_MAX` (515 with 4 cores at a full selection,
-    # past the 2048 bytes of 512).
-    comptime O_Q = O_IDS + align_up(KEYS_MAX * 4, 2048)
+    # past the 2048 bytes of 512), double-buffered like the page tables.
+    comptime IDS_BYTES = align_up(KEYS_MAX * 4, 2048)
+    comptime O_Q = O_IDS + 2 * IDS_BYTES
     comptime O_SP = O_Q + 2 * QSTRIDE
     comptime O_PM = O_SP + SP_BYTES
     comptime O_PL = O_PM + 2 * 512
     comptime O_PV = O_PL + 2 * 512
     comptime O_LUT = O_PV + 2 * PV_BYTES
-    comptime O_K = (O_LUT + _LUT_WORDS * 4 + 2047) // 2048 * 2048
+    comptime LUT_BYTES = align_up(_LUT_WORDS * 4, 2048)
+    comptime O_K = O_LUT + 2 * LUT_BYTES
     comptime KT_BYTES = TILE * D * 2
     comptime O_V = O_K + 2 * KT_BYTES
     # The int8 raw tiles: fused rows (codes, scales) at their aligned pitch.
@@ -379,6 +457,7 @@ def qsa_attn_decode_partial_stage[
         return
     var tid = Int(thread_id)
     var core = Int(npu_core_idx())
+    var share = tid if hvx else _SHARES - 1
 
     var meta = _I32P(unsafe_from_address=_vt(O_META))
     var k_vt = _F16P(unsafe_from_address=_vt(O_K))
@@ -391,81 +470,163 @@ def qsa_attn_decode_partial_stage[
     var pl = _F32P(unsafe_from_address=_vt(O_PL))
     var pv = _F32P(unsafe_from_address=_vt(O_PV))
     var row_floats = qsa_attn_partial_row_floats(n_q, D)
+    # Every gathering thread maps its own blocks, within its granule share;
+    # a share whose pages exceed it is waited in pieces.
+    comptime assert (
+        _SHARE_GRANULES * _SHARES <= QSA_KV_MAP_GRANULES
+        and QSA_KV_MAP_GRANULES <= KV_MAP_GRANULE_BUDGET
+    ), "QSA decode: the page maps exceed the core's granule budget"
+    comptime assert not (deferred_kv and KV_I8), "deferred KV is fp16 only"
+    comptime map_slots = min(_GATHER_KEYS, KEYS_MAX) + 1
+    comptime map_run_bytes = (
+        _SHARE_GRANULES * KV_MAP_GRANULE_BYTES // map_slots
+    )
+    comptime MapT = KVPageMap[
+        DType.float16, map_slots, map_run_bytes, _SHARE_GRANULES
+    ] if deferred_kv else NoPageMap
+    var page_map: MapT
+    comptime if deferred_kv:
+        var page_elems = 2 * num_layers * page_size * D
+        if page_elems * 2 // KV_MAP_GRANULE_BYTES + 2 > _SHARE_GRANULES:
+            abort("QSA decode: one cache page exceeds the map budget")
+        page_map = KVPageMap[
+            DType.float16, map_slots, map_run_bytes, _SHARE_GRANULES
+        ](
+            deferred_pool[DType.float16](kv_blocks, kv_elems),
+            page_elems,
+        )
+    else:
+        page_map = NoPageMap()
 
+    var o_kraw = _vt(O_KR) if KV_I8 else _vt(O_K)
+    var o_vraw = _vt(O_VR) if KV_I8 else _vt(O_V)
+    comptime RAW_BYTES = KR_BYTES if KV_I8 else KT_BYTES
     for base in range(0, rows, _META_ROWS):
         var m = min(_META_ROWS, rows - base)
         if dma:
-            var h0 = _dma(tid, _vt(O_META), Int(counts) + base * 4, m * 4)
-            var h1 = _dma(
+            _ = _burst(tid, _vt(O_META), Int(counts) + base * 4, m * 4, False)
+            var h_meta = _burst(
                 tid,
                 _vt(O_META) + _META_ROWS * 4,
                 Int(cache_lengths) + base * 4,
                 m * 4,
+                True,
             )
-            _ = DMAOps.wait(h0)
-            _ = DMAOps.wait(h1)
+            _ = DMAOps.wait(h_meta)
         sync_hvx_and_dma_threads(thread_id)
+        # Prologue: rows 0 and 1's ids and tables (buffers 0 and 1) and row
+        # 0's q, then every thread's share of row 0's K and V.
         if dma:
-            var lo = 0
-            var n = _core_range[num_cores](Int(meta[]), core, lo)
-            if n > 0:
-                _gather_row[D, KV_I8](
-                    thread_id,
-                    base,
-                    n,
-                    lo,
-                    Int(meta.unsafe_offset(_META_ROWS)[]),
-                    _vt(O_IDS),
-                    _vt(O_LUT),
-                    _vt(O_Q),
-                    _vt(O_KR if KV_I8 else O_K),
-                    _vt(O_VR if KV_I8 else O_V),
-                    selection,
-                    kv_lut,
-                    q,
-                    kv_blocks,
-                    width,
-                    lut_stride,
-                    QB,
-                    page_size,
-                    num_layers,
-                    layer_idx,
+            for x in range(min(2, m)):
+                var lo = 0
+                var n = _core_range[num_cores](
+                    Int(meta.unsafe_offset(x)[]), core, lo
                 )
+                if n > 0:
+                    _ = _load_ids_lut(
+                        tid,
+                        base + x,
+                        n,
+                        lo,
+                        Int(meta.unsafe_offset(_META_ROWS + x)[]),
+                        _vt(O_IDS) + x * IDS_BYTES,
+                        _vt(O_LUT) + x * LUT_BYTES,
+                        selection,
+                        kv_lut,
+                        width,
+                        lut_stride,
+                        page_size,
+                        False,
+                    )
+            _ = DMAOps.wait(_burst(tid, _vt(O_Q), Int(q) + base * QB, QB, True))
+        sync_hvx_and_dma_threads(thread_id)
+        var h_kv = UInt32(0)
+        var lo0 = 0
+        var n0 = _core_range[num_cores](Int(meta[]), core, lo0)
+        if n0 > 0:
+            if _submit_share[D, KV_I8, MapT](
+                page_map,
+                thread_id,
+                n0,
+                share,
+                _live_pages(Int(meta.unsafe_offset(_META_ROWS)[]), page_size),
+                _vt(O_IDS),
+                _vt(O_LUT),
+                o_kraw,
+                o_vraw,
+                kv_blocks,
+                page_size,
+                num_layers,
+                layer_idx,
+                h_kv,
+            ):
+                _ = DMAOps.wait(h_kv)
         sync_hvx_and_dma_threads(thread_id)
         for r in range(m):
             var cur = r & 1
             var nxt = cur ^ 1
-            if dma and r + 1 < m:
+            var pending = False
+            var meta_pending = False
+            var h_meta = UInt32(0)
+            if r + 1 < m:
                 var lo = 0
                 var n = _core_range[num_cores](
                     Int(meta.unsafe_offset(r + 1)[]), core, lo
                 )
+                if dma:
+                    # Buffer `cur`'s ids and table are dead: row r's gather
+                    # was waited before the last barrier.
+                    var n2 = 0
+                    var lo2 = 0
+                    if r + 2 < m:
+                        n2 = _core_range[num_cores](
+                            Int(meta.unsafe_offset(r + 2)[]), core, lo2
+                        )
+                    if n2 > 0:
+                        h_meta = _load_ids_lut(
+                            tid,
+                            base + r + 2,
+                            n2,
+                            lo2,
+                            Int(meta.unsafe_offset(_META_ROWS + r + 2)[]),
+                            _vt(O_IDS) + cur * IDS_BYTES,
+                            _vt(O_LUT) + cur * LUT_BYTES,
+                            selection,
+                            kv_lut,
+                            width,
+                            lut_stride,
+                            page_size,
+                            n == 0,
+                        )
+                        meta_pending = True
+                    if n > 0:
+                        h_meta = _burst(
+                            tid,
+                            _vt(O_Q) + nxt * QSTRIDE,
+                            Int(q) + (base + r + 1) * QB,
+                            QB,
+                            True,
+                        )
+                        meta_pending = True
                 if n > 0:
-                    _gather_row[D, KV_I8](
+                    pending = _submit_share[D, KV_I8, MapT](
+                        page_map,
                         thread_id,
-                        base + r + 1,
                         n,
-                        lo,
-                        Int(meta.unsafe_offset(_META_ROWS + r + 1)[]),
-                        _vt(O_IDS),
-                        _vt(O_LUT),
-                        _vt(O_Q) + nxt * QSTRIDE,
-                        (_vt(O_KR) + nxt * KR_BYTES) if KV_I8 else (
-                            _vt(O_K) + nxt * KT_BYTES
+                        share,
+                        _live_pages(
+                            Int(meta.unsafe_offset(_META_ROWS + r + 1)[]),
+                            page_size,
                         ),
-                        (_vt(O_VR) + nxt * KR_BYTES) if KV_I8 else (
-                            _vt(O_V) + nxt * KT_BYTES
-                        ),
-                        selection,
-                        kv_lut,
-                        q,
+                        _vt(O_IDS) + nxt * IDS_BYTES,
+                        _vt(O_LUT) + nxt * LUT_BYTES,
+                        o_kraw + nxt * RAW_BYTES,
+                        o_vraw + nxt * RAW_BYTES,
                         kv_blocks,
-                        width,
-                        lut_stride,
-                        QB,
                         page_size,
                         num_layers,
                         layer_idx,
+                        h_kv,
                     )
             if hvx:
                 var lo = 0
@@ -501,6 +662,10 @@ def qsa_attn_decode_partial_stage[
                         core,
                         tid,
                     )
+            if pending:
+                _ = DMAOps.wait(h_kv)
+            if meta_pending:
+                _ = DMAOps.wait(h_meta)
             sync_hvx_and_dma_threads(thread_id)
         if hvx:
             var last = (m - 1) & 1
@@ -515,6 +680,9 @@ def qsa_attn_decode_partial_stage[
                 core,
                 tid,
             )
+    # Every share was waited before its barrier, so the mapped runs can go.
+    comptime if deferred_kv:
+        page_map.release()
     # The partials are HVX stores to DDR, read by DMA behind the layer's
     # global barrier, which fences only its last arriver: each thread drains
     # its own stores.
@@ -616,7 +784,6 @@ def qsa_attn_decode_merge_gate_stage[
     comptime O_GB = O_WB + 512
     comptime O_OUT = O_GB + 256
     comptime assert O_OUT + 128 <= SLOT
-    comptime HANDLES = 6
     var thread_id = UInt32(npu_thread_idx())
     var hvx = is_hvx(Int(thread_id))
     var dma = thread_id == QSA_SCORE_DMA_THREAD
@@ -632,7 +799,8 @@ def qsa_attn_decode_merge_gate_stage[
     for u0 in range(0, units, _MERGE_UNITS):
         var cn = min(_MERGE_UNITS, units - u0)
         if dma:
-            var hs = Array[UInt32, _MERGE_UNITS * HANDLES](fill=UInt32(0))
+            # One burst per pass: only the last copy keeps a handle.
+            var h_last = UInt32(0)
             for j in range(cn):
                 var t = (u0 + j) // RATIO
                 var base = (core * RATIO + (u0 + j) % RATIO) * SL
@@ -641,7 +809,7 @@ def qsa_attn_decode_merge_gate_stage[
                 var seg1 = SL - seg0
                 var slot = _vt(_BASE + j * SLOT)
                 var prow = Int(partials) + t * row_floats * 4
-                hs[j * HANDLES] = DMAOps.submit_2d_region(
+                _ = DMAOps.submit_2d_region(
                     thread_id,
                     _U8P(unsafe_from_address=prow + (base) * 4),
                     _U8P(unsafe_from_address=slot + O_OSTG),
@@ -649,12 +817,12 @@ def qsa_attn_decode_merge_gate_stage[
                     UInt32(seg0 * 4),
                     UInt32(256),
                     UInt32(Q * 4),
-                    True,
                     False,
+                    True,
                     0,
                 )
                 if seg1 > 0:
-                    hs[j * HANDLES + 1] = DMAOps.submit_2d_region(
+                    _ = DMAOps.submit_2d_region(
                         thread_id,
                         _U8P(unsafe_from_address=prow + (base + seg0) * 4),
                         _U8P(unsafe_from_address=slot + O_OSTG + seg0 * 4),
@@ -662,12 +830,12 @@ def qsa_attn_decode_merge_gate_stage[
                         UInt32(seg1 * 4),
                         UInt32(256),
                         UInt32(Q * 4),
-                        True,
                         False,
+                        True,
                         0,
                     )
                 var ml = prow + _MAX_CORES * Q * 4
-                hs[j * HANDLES + 2] = DMAOps.submit_2d_region(
+                _ = DMAOps.submit_2d_region(
                     thread_id,
                     _U8P(unsafe_from_address=ml),
                     _U8P(unsafe_from_address=slot + O_MB),
@@ -675,11 +843,11 @@ def qsa_attn_decode_merge_gate_stage[
                     UInt32(_MAX_CORES * 4),
                     UInt32(128),
                     UInt32(_MAX_CORES * 4),
-                    True,
                     False,
+                    True,
                     0,
                 )
-                hs[j * HANDLES + 3] = DMAOps.submit_2d_region(
+                _ = DMAOps.submit_2d_region(
                     thread_id,
                     _U8P(unsafe_from_address=ml + 256),
                     _U8P(unsafe_from_address=slot + O_LB),
@@ -687,32 +855,26 @@ def qsa_attn_decode_merge_gate_stage[
                     UInt32(_MAX_CORES * 4),
                     UInt32(128),
                     UInt32(_MAX_CORES * 4),
-                    True,
                     False,
+                    True,
                     0,
                 )
                 var gsrc = (
                     Int(qg) + (t * IN + (2 * h0 + 1) * D + (base - h0 * D)) * 2
                 )
-                hs[j * HANDLES + 4] = _dma(tid, slot + O_GB, gsrc, seg0 * 2)
+                var last = j == cn - 1
+                h_last = _burst(
+                    tid, slot + O_GB, gsrc, seg0 * 2, last and seg1 == 0
+                )
                 if seg1 > 0:
-                    hs[j * HANDLES + 5] = _dma(
+                    h_last = _burst(
                         tid,
                         slot + O_GB + seg0 * 2,
                         Int(qg) + (t * IN + (2 * (h0 + 1) + 1) * D) * 2,
                         seg1 * 2,
+                        last,
                     )
-            for j in range(cn):
-                var base = (core * RATIO + (u0 + j) % RATIO) * SL
-                var h0 = base // D
-                var seg1 = SL - (min(base + SL, (h0 + 1) * D) - base)
-                _ = DMAOps.wait(hs[j * HANDLES])
-                if seg1 > 0:
-                    _ = DMAOps.wait(hs[j * HANDLES + 1])
-                    _ = DMAOps.wait(hs[j * HANDLES + 5])
-                _ = DMAOps.wait(hs[j * HANDLES + 2])
-                _ = DMAOps.wait(hs[j * HANDLES + 3])
-                _ = DMAOps.wait(hs[j * HANDLES + 4])
+            _ = DMAOps.wait(h_last)
         sync_hvx_and_dma_threads(thread_id)
         if hvx:
             for j in range(tid, cn, _NT):
@@ -729,16 +891,16 @@ def qsa_attn_decode_merge_gate_stage[
                 )
         sync_hvx_and_dma_threads(thread_id)
         if dma:
-            var hs = Array[UInt32, _MERGE_UNITS](fill=UInt32(0))
+            var h_st = UInt32(0)
             for j in range(cn):
                 var t = (u0 + j) // RATIO
                 var base = (core * RATIO + (u0 + j) % RATIO) * SL
-                hs[j] = _dma(
+                h_st = _burst(
                     tid,
                     Int(gated) + (t * Q + base) * 2,
                     _vt(_BASE + j * SLOT + O_OUT),
                     SL * 2,
+                    j == cn - 1,
                 )
-            for j in range(cn):
-                _ = DMAOps.wait(hs[j])
+            _ = DMAOps.wait(h_st)
     glm53_stamp(ST_QL_ATTN_MERGE)

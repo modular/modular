@@ -30,6 +30,7 @@ from max.graph import (
     TensorValue,
     Value,
 )
+from max.nn._request_pools import RequestPool, RequestPools, RequestRow
 from max.nn.kv_cache import (
     KVCacheInputs,
     KVCacheInputsPerDevice,
@@ -46,7 +47,6 @@ from max.nn.legacy.graph_groups import (
     TokenBitmask,
     TPSignals,
     VisionMerge,
-    Watermark,
 )
 from max.tensor import Tensor
 from typing_extensions import TypeVar
@@ -54,6 +54,8 @@ from typing_extensions import TypeVar
 from ._tensor_compat import as_graph_values, as_tensors
 
 __all__ = [
+    "DRAFT_PROBS",
+    "WATERMARK_STATE",
     "SpecDecodeGraphInputs",
     "SpecDecodeGraphSignature",
     "SpecDecodeInputTypeSpec",
@@ -64,8 +66,18 @@ __all__ = [
     "spec_decode_input_tree",
     "spec_decode_outputs",
     "spec_decode_tail_groups",
+    "with_request_pool",
+    "with_sampled_draft",
     "without_mixed_step_split",
 ]
+
+DRAFT_PROBS = "draft_probs"
+"""The request state that holds a sampled draft's distributions: one over the
+vocabulary for each of the request's ``K`` drafts, which its next step verifies
+against."""
+
+WATERMARK_STATE = "watermark"
+"""The request state that holds all a text watermark needs of a request."""
 
 
 @dataclass(frozen=True)
@@ -106,7 +118,8 @@ class SpecDecodeInputTypeSpec:
     Only a draft that declares ``supports_zero_draft_rows`` reads them. The
     sequential driver skips on one device, tensor-parallel or data-parallel,
     and the block driver on one device, for argmax and sampled proposals
-    alike. A sampled step pads the skipped rows' distributions with zeros."""
+    alike. A sampled step pads the skipped rows' distributions with zeros.
+    An export cannot declare them, since no serving engine feeds them."""
     include_per_row_verify: bool = False
     """Declare the ``draft_scores`` and ``draft_score_coeffs`` inputs, which
     a per-row verify chooses each row's verified prefix from. Set by the
@@ -148,6 +161,13 @@ class SpecDecodeInputTypeSpec:
     each on the replica's leader device and holding that replica's rows, in
     place of the single device-0 tensor. Requires
     ``enable_sampled_draft_proposal`` and a distributed spec."""
+    request_pools: Mapping[str, RequestRow] | None = None
+    """The states a request carries from step to step, by name, which the
+    graph keeps in the serving engine's pools. An export starts with none, and
+    each driver adds its own with :func:`with_request_pool`. ``None``, not an
+    empty mapping, is a pipeline that carries them itself: the graph then takes
+    a sampled draft's distributions as ``draft_probs_full`` and returns the next
+    step's."""
     ep_tail: bool = False
     """Declare the target's expert-parallel collective buffers after the KV
     tree, on a signature that is *not* distributed.
@@ -179,9 +199,45 @@ class SpecDecodeInputTypeSpec:
     draft_query_len: int = 1
     """Query rows per request in a draft forward, unused block slots
     included."""
-    watermark: Watermark[TensorType | BufferType] | None = None
-    """The ``watermark`` group the graph declares, from the driver's
-    watermark; ``None`` for a graph without one."""
+
+
+def with_request_pool(
+    spec: SpecDecodeInputTypeSpec, name: str, row: RequestRow
+) -> SpecDecodeInputTypeSpec:
+    """Returns ``spec`` with one more state kept in the engine's pools.
+
+    Raises:
+        ValueError: If ``spec`` is not an export's.
+    """
+    if spec.request_pools is None:
+        raise ValueError(
+            f"only an export's graph can keep a {name} state: the serving"
+            " engine that runs it owns the pools"
+        )
+    return replace(spec, request_pools={**spec.request_pools, name: row})
+
+
+def with_sampled_draft(
+    spec: SpecDecodeInputTypeSpec, num_drafts: int, vocab_size: int
+) -> SpecDecodeInputTypeSpec:
+    """Returns ``spec`` for a draft that samples its proposals.
+
+    An export's graph keeps the distributions they came from in the engine's
+    pools. Every other graph takes them as an input.
+
+    Args:
+        spec: The spec to add the distributions to.
+        num_drafts: ``K``, the most drafts a step proposes for a request.
+        vocab_size: The target's vocabulary, which a distribution spans.
+    """
+    spec = replace(
+        spec, enable_sampled_draft_proposal=True, vocab_size=vocab_size
+    )
+    if spec.request_pools is None:
+        return spec
+    return with_request_pool(
+        spec, DRAFT_PROBS, RequestRow(DType.float32, (num_drafts, vocab_size))
+    )
 
 
 def draft_probs_rows_name(replica: int) -> str:
@@ -280,8 +336,10 @@ class SpecDecodeGraphInputs(Generic[_T, _B, _V]):
     pinned_bitmask: _T | None = None
     wait_payload: _T | None = None
     device_bitmask_scratch: _B | None = None
-    watermark: Watermark[_V] | None = None
-    """The watermark's inputs, ``None`` unless the spec declared them."""
+    request_pools: RequestPools[_V] | None = None
+    """The pools of the spec's ``request_pools`` and the step's rows in them,
+    ``None`` when it names no state. A driver takes them back from the decode,
+    so a model passes none along."""
 
     vision_embeddings: list[_T] = field(default_factory=list)
     vision_scatter_indices: list[_T] = field(default_factory=list)
@@ -376,8 +434,14 @@ def declared_spec_decode_inputs(
     Raises:
         ValueError: If ``spec`` declares inputs whose static size it
             lacks: sampled drafts with no ``vocab_size``, or
-            ``include_per_row_verify`` with no ``num_draft_positions``.
+            ``include_per_row_verify`` with no ``num_draft_positions``. Also
+            if an export's ``spec`` declares the skippable draft inputs.
     """
+    if spec.request_pools is not None and spec.include_skippable_draft:
+        raise ValueError(
+            "an export's verify_width_schedule must not reach width 0: the"
+            " serving engine feeds no draft row inputs, so every step drafts"
+        )
     devices = spec.devices
     device = devices[0]
     cpu = DeviceRef.CPU()
@@ -402,7 +466,7 @@ def declared_spec_decode_inputs(
         )
     draft_probs_full: TensorType | None = None
     draft_probs_replicas: list[TensorType] | None = None
-    if spec.enable_sampled_draft_proposal:
+    if spec.enable_sampled_draft_proposal and spec.request_pools is None:
         if spec.vocab_size is None:
             raise ValueError(
                 "vocab_size is required when enable_sampled_draft_proposal is"
@@ -522,7 +586,7 @@ def declared_spec_decode_inputs(
         ),
         draft_scores=draft_scores,
         draft_score_coeffs=draft_score_coeffs,
-        watermark=spec.watermark,
+        request_pools=_declared_request_pools(spec),
         merged_rows=(
             TensorType(DType.uint8, shape=["merged_seq_len"], device=device)
             if spec.include_merged_rows_marker
@@ -557,6 +621,23 @@ def declared_spec_decode_inputs(
         hisparse=list(hisparse_input_types),
         scratch=list(scratch_types),
         trailing=list(trailing_input_types),
+    )
+
+
+def _declared_request_pools(
+    spec: SpecDecodeInputTypeSpec,
+) -> RequestPools[TensorType | BufferType] | None:
+    """The group that takes the pools of ``spec``'s request states, if any."""
+    if not spec.request_pools:
+        return None
+    degree = spec.data_parallel_degree
+    size = len(spec.devices) // degree
+    return RequestPools.declare(
+        spec.request_pools,
+        [spec.devices[r * size : (r + 1) * size] for r in range(degree)],
+        ["batch_size"]
+        if degree == 1
+        else [draft_probs_rows_name(replica) for replica in range(degree)],
     )
 
 
@@ -703,12 +784,12 @@ def spec_decode_input_tree(
     leaves. The groups are [scratch], tokens, [vision], input_row_offsets,
     [host_input_row_offsets], return_n_logits, [data_parallel_splits],
     [signals], kv, [batch_context_lengths, ep], spec, [bitmask],
-    [watermark], [batch_context_merged_rows], [ep] and [trailing], a
+    [request_pools], [batch_context_merged_rows], [ep] and [trailing], a
     bracketed group gated by ``spec`` or, for ``scratch``, by a model that
-    declares workspace buffers. The expert-parallel inputs
-    sit beside the distributed group, beside the KV tree when the spec sets
-    ``ep_tail``, or after the tail for a target whose attention isn't
-    data-parallel. ``inputs.leading`` stays outside the tree, ahead of it.
+    declares workspace buffers. The expert-parallel inputs sit beside the
+    distributed group, beside the KV tree when the spec sets ``ep_tail``, or
+    after the tail for a target whose attention isn't data-parallel.
+    ``inputs.leading`` stays outside the tree, ahead of it.
 
     The fields a decoder also takes keep a decoder's names and groups, so a
     serving engine feeds them as it feeds a decoder's; ``spec`` and
@@ -769,13 +850,8 @@ def spec_decode_input_tree(
     named["spec"] = tail
     if bitmask:
         named["bitmask"] = bitmask[0]
-    if spec.watermark is not None:
-        if inputs.watermark is None:
-            raise ValueError(
-                "the spec-decode signature takes a watermark, which these"
-                " inputs lack"
-            )
-        named["watermark"] = inputs.watermark
+    if inputs.request_pools is not None:
+        named["request_pools"] = inputs.request_pools
     if spec.include_merged_rows_marker:
         # The graph reads only the marker's extent, not its bytes.
         named["batch_context_merged_rows"] = BatchContext(
@@ -881,8 +957,9 @@ def decode_spec_decode_input_values(
     tail = named["spec"]
     bitmask = named.get("bitmask")
     vision = named.get("vision")
+    # One tensor, one per replica, or none in an export, whose pools keep them.
     probs = tail.get("draft_probs_full")
-    replicas = bool(spec.draft_probs_replicas)
+    replicas = isinstance(probs, tuple)
     return SpecDecodeGraphInputs(
         tokens=named["tokens"].tensor,
         input_row_offsets=named["input_row_offsets"].tensor,
@@ -912,7 +989,7 @@ def decode_spec_decode_input_values(
             else None
         ),
         pinned_bitmask=(bitmask["pinned_bitmask"].tensor if bitmask else None),
-        watermark=named.get("watermark"),
+        request_pools=named.get("request_pools"),
         wait_payload=bitmask["wait_payload"].tensor if bitmask else None,
         device_bitmask_scratch=(
             bitmask["device_bitmask_scratch"].buffer if bitmask else None
@@ -951,26 +1028,24 @@ def spec_decode_outputs(
     *,
     scores: bool = False,
     verify_lengths: bool = False,
-    watermark_states: int = 0,
 ) -> OrderedDict[str, SpecDecodeOutputs[_T]]:
     """Names a spec-decode driver's outputs, as a decoder names its groups.
 
     Args:
         outputs: ``(num_accepted, next_tokens, next_draft_tokens)``, then
             under a sampled draft proposal the draft's distributions, one
-            per data-parallel replica when it holds them per replica.
+            per data-parallel replica when it holds them per replica. An
+            export's graph keeps them in the engine's pools and returns none.
         scores: The fourth output is the drafts' per-position head-free
             scores, not distributions.
         verify_lengths: The last output before the distributions is each
             row's verified draft count, from a per-row verify.
-        watermark_states: How many outputs at the end are a watermark's
-            state for the next step, one per replica that verifies.
 
     Returns:
         The outputs in one ``spec`` group, in the same order.
     """
     num_accepted, next_tokens, next_draft_tokens = outputs[:3]
-    extra = outputs[3 : len(outputs) - watermark_states]
+    extra = outputs[3:]
     named: SpecDecodeOutputs[_T] = SpecDecodeOutputs(
         num_accepted=num_accepted,
         next_tokens=next_tokens,
@@ -986,8 +1061,6 @@ def spec_decode_outputs(
         named["next_draft_probs"] = (
             extra[0] if len(extra) == 1 else tuple(extra)
         )
-    if watermark_states:
-        named["next_watermark_state"] = tuple(outputs[-watermark_states:])
     return OrderedDict(spec=named)
 
 
@@ -1167,7 +1240,7 @@ class SpecDecodeGraphSignature:
             decoded.draft_scores,
             decoded.draft_score_coeffs,
         )
-        self._decoded_watermark = decoded.watermark
+        self._decoded_request_pools = decoded.request_pools
         return as_tensors(decoded) if takes_tensors else decoded
 
     def input_tree(
@@ -1208,6 +1281,18 @@ class SpecDecodeGraphSignature:
         return spec_decode_input_tree(
             self.input_spec, declared, ep=ep, trailing=trailing
         )
+
+    def _request_pools(self, name: str) -> list[RequestPool] | None:
+        """The decoded graph's pools of request state ``name``, if it keeps it."""
+        if name not in (self.input_spec.request_pools or {}):
+            return None
+        state = getattr(self, "_decoded_request_pools", None)
+        if state is None:
+            raise ValueError(
+                f"{type(self).__name__} keeps its {name} state in the serving"
+                " engine's pools, so build its graph through decode_inputs()"
+            )
+        return state.pools(name)
 
     def _draft_rows(
         self,

@@ -548,7 +548,6 @@
               },
               "items": [
                 "api/python/pipelines.architectures.d1",
-                "api/python/pipelines.architectures.deepseekV2",
                 "api/python/pipelines.architectures.deepseekV41",
                 "api/python/pipelines.architectures.deepseekV41.dfly_arch",
                 "api/python/pipelines.architectures.dflash2_qwen3_5",
@@ -573,7 +572,6 @@
                 "api/python/pipelines.architectures.lfm3_audio",
                 "api/python/pipelines.architectures.lfm3_omni",
                 "api/python/pipelines.architectures.lfm3_vl",
-                "api/python/pipelines.architectures.llama3",
                 "api/python/pipelines.architectures.mamba",
                 "api/python/pipelines.architectures.minimax_m2",
                 "api/python/pipelines.architectures.minimax_music3",

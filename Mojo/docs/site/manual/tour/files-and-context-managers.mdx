@@ -26,7 +26,7 @@ A `Path` represents a location in the file system. You can build a path from
 several segments and inspect its parts:
 
 ```mojo
-from std.pathlib import Path
+from std.path import Path
 
 def main():
     var notes_dir = Path("notes")
@@ -48,15 +48,15 @@ False
 
 :::note Takeaways
 
-- The standard library's [`Path`](/docs/std/pathlib/path/Path/)
+- The standard library's [`Path`](/docs/std/path/path/Path/)
   represents a location in the file system.
 - Creating a `Path` doesn't create anything on disk.
 - The `/` operator joins two path segments. You can chain it to go deeper, as
   in `notes_dir / "archive" / "todo.txt"`.
 - Try adding "/" after `"notes"`. The `/` operator still joins the segments
   correctly.
-- [`name()`](/docs/std/pathlib/path/Path/#name) returns the final segment, and
-  [`suffix()`](/docs/std/pathlib/path/Path/#suffix) returns its extension,
+- [`name()`](/docs/std/path/path/Path/#name) returns the final segment, and
+  [`suffix()`](/docs/std/path/path/Path/#suffix) returns its extension,
   starting at the last dot.
 
 :::
@@ -67,7 +67,7 @@ When you want to read or write an entire file, you can use the convenient
 `read_text()` and `write_text()` functions:
 
 ```mojo
-from std.pathlib import Path
+from std.path import Path
 
 def main() raises:
     var path = Path("notes") / "todo.txt"
@@ -84,9 +84,9 @@ Write some code
 
 :::note Takeaways
 
-- [`write_text()`](/docs/std/pathlib/path/Path/#write_text) creates a file or
+- [`write_text()`](/docs/std/path/path/Path/#write_text) creates a file or
   replaces its contents. It also creates any missing parent directories.
-- [`read_text()`](/docs/std/pathlib/path/Path/#read_text) returns the whole file
+- [`read_text()`](/docs/std/path/path/Path/#read_text) returns the whole file
   as a `String`.
 - Both operations can raise an error, so `main()` declares `raises`.
 - The file already ends with a newline. Passing `end=""` prevents
@@ -113,7 +113,7 @@ even if an error occurs.
 For example, this appends a new line to an existing file:
 
 ```mojo
-from std.pathlib import Path
+from std.path import Path
 
 def main() raises:
     var path = Path("scores.txt")
@@ -152,7 +152,7 @@ To read the whole file as one `String`, call `read()` on the `FileHandle`.
 You can then split the string into lines and fields:
 
 ```mojo
-from std.pathlib import Path
+from std.path import Path
 
 def main() raises:
     var path = Path("scores.txt")
@@ -190,7 +190,7 @@ the `rmdir()` function. For example:
 
 ```mojo
 from std.os import remove, rmdir
-from std.pathlib import Path
+from std.path import Path
 
 def main() raises:
     var notes_dir = Path("notes")
@@ -224,7 +224,7 @@ contents when the block ends:
 
 ```mojo
 from std.os import listdir
-from std.pathlib import Path
+from std.path import Path
 from std.tempfile import TemporaryDirectory
 
 def main() raises:
@@ -248,7 +248,7 @@ directory, and then the error continues to the caller. To handle the error
 while the directory still exists, put a `try` statement inside the block:
 
 ```mojo
-from std.pathlib import Path
+from std.path import Path
 from std.tempfile import TemporaryDirectory
 
 def main() raises:
@@ -283,7 +283,7 @@ def main() raises:
   scope
 - **Text**: `split_lines()`, `split()`, and parsing with `Int()`
 - **Cleanup**: `remove()`, `rmdir()`, and `TemporaryDirectory`
-- **Standard library**: `pathlib`, [`io`](/docs/std/io/),
+- **Standard library**: [`path`](/docs/std/path/), [`io`](/docs/std/io/),
   [`os`](/docs/std/os/), and [`tempfile`](/docs/std/tempfile/)
 
 ## Test yourself
@@ -295,7 +295,7 @@ Predict the output or solve the problem in each of these examples.
 What does this print?
 
 ```mojo
-from std.pathlib import Path
+from std.path import Path
 
 def main():
     var backup = Path("notes") / "archive" / "todo.txt.bak"
@@ -318,7 +318,7 @@ todo.txt.bak
 What's wrong with this code?
 
 ```mojo
-from std.pathlib import Path
+from std.path import Path
 
 def main() raises:
     var path = Path("notes.txt")
@@ -351,7 +351,7 @@ assign it inside:
 What does this print?
 
 ```mojo
-from std.pathlib import Path
+from std.path import Path
 
 def main() raises:
     var path = Path("scores.txt")
@@ -377,7 +377,7 @@ The file ends with a newline, so `split("\n")` yields an empty third element.
 What does this print?
 
 ```mojo
-from std.pathlib import Path
+from std.path import Path
 
 def main() raises:
     var path = Path("colors.txt")
@@ -409,7 +409,7 @@ before the loop. (Remember to delete `colors.txt` between runs.)
 What does this print?
 
 ```mojo
-from std.pathlib import Path
+from std.path import Path
 from std.tempfile import TemporaryDirectory
 
 def main() raises:

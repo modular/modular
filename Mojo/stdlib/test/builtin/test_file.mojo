@@ -15,7 +15,7 @@ from std.collections.string import UTF8Error
 from std.ffi import c_int
 from std.io import IOError, IOErrorKind
 from std.os import remove
-from std.pathlib import Path, _dir_of_current_file
+from std.path import Path, _dir_of_current_file
 from std.subprocess import run
 from std.sys import size_of
 from std.sys._libc import FcntlCommands, fcntl

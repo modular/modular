@@ -37,8 +37,9 @@ forward may read them and the prefix cache may share them. The denoiser's
 canvas writes are staged into claimed-but-uncommitted slots instead —
 each denoise step overwrites them, and only the next step's encoder
 forward commits the accepted canvas. This staged-write discipline is the
-design's central invariant: it is why chunked prefill, prefix caching,
-and speculative decoding are all refused for block diffusion (§Engine-cli).
+design's central invariant: it is why prefix caching is turned off and
+speculative decoding refused for block diffusion (§Engine-cli), and why
+only the chunk that ends a prompt denoises.
 
 The serving loop (Python's `_denoise_canvas`, which the engine matches):
 
@@ -219,15 +220,16 @@ extends it at its existing seams, adding no model-specific code:
 - `advance_block_diffusion_sequence`: the accepted canvas is appended in
   one `append_canvas` call (EOS/max/capacity cut the window first), and
   stays the uncomputed tail.
+- A prompt longer than the per-step budget prefills in chunks. A chunk
+  that leaves prompt tokens commits them and denoises nothing: its row
+  gets no canvas width and an empty window. The chunk that ends the
+  prompt denoises the first canvas.
 
 **engine-cli**: `--model <artifact>.m` boots block diffusion when the
-artifact carries the role. The boot refuses, by flag name, everything the
-staged-write discipline cannot honor: chunked prefill (a row's commit must
-land in one encoder forward), prefix caching (canvas K/V reuse across
-requests is not audited against the uncommitted writes), and the
-spec/sampler/overlap/capture flag families. It also refuses an artifact
-whose per-step token budget cannot cover `--max-length` — whole-prompt
-prefills need the budget to span the longest prompt — and an export with
+artifact carries the role. The boot turns prefix caching off (canvas K/V
+reuse across requests is not audited against the uncommitted writes), and
+refuses, by flag name, the spec/sampler/overlap/capture flag families,
+which the staged-write discipline cannot honor. It also refuses an export with
 more than one attention replica or device, which the v1 dispatch does not
 slice. A block-diffusion request's stream ring is sized at two canvases,
 so a client still reading one canvas is not failed when the next lands.
@@ -258,8 +260,6 @@ so a client still reading one canvas is not failed when the next lands.
   dominant cost of v1's throughput: a 64-concurrent eval that ran 64
   seconds at 16-row batches runs ~44x slower serialized.
 - Grammar/structured output does not apply.
-- Whole-prompt prefills: the artifact's per-step token budget must cover
-  `--max-length`, and a windowed-KV model's ring must too.
 - Seed parity with the Python pipeline's RNG is explicitly not claimed
   (same contract as the image path); same seed + artifact + device
   reproduces through Mach.

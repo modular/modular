@@ -62,7 +62,6 @@ from ..attention._mha_per_tile import (
 )
 from ..fused_attn_mxfp6 import (
     _check_attn_operands,
-    _fused_decode_table_fits,
     _tensor_desc,
     attn_mxfp6_decode,
     fused_attn_mxfp6_batch_body,
@@ -105,7 +104,7 @@ from ..qshmem_allreduce import (
     qshmem_allreduce_put_body,
 )
 from ..rms_norm import rms_norm, rms_norm_impl
-from ..tile.batch_crouton import BATCH_CROUTON_ROWS
+from ..tile.batch_crouton import batch_crouton_grid_rows
 from ..utils import DRAGONFLY_NUM_CORES, global_barrier
 from .ffn_layer_gemv import (
     _combine_expert_partials,
@@ -346,8 +345,9 @@ def _layer_body[
     long runs (`_layer_phase2_spans`) and the combine after it, and the
     tail runs on every core. None of the early transfers run, so no phase
     relies on VTCM another one left behind. With `mega_ffn` too it takes
-    up to `BATCH_CROUTON_ROWS` rows (`_layer_rows_mega_fusable`): the route
-    stops at the gather, and the feed-forward is the HMX shared MLP over
+    every row count the op's host check admits, up to the KV mode's
+    `fa_paged_max_batch` (`_layer_rows_mega_fusable`): the route stops at
+    the gather, and the feed-forward is the HMX shared MLP over
     `attn_ws`, then the HMX expert kernel with the combine over the
     partials ahead of it.
 
@@ -578,18 +578,21 @@ def _layer_body[
         # GEMV pays one weight pass per row. The Crouton tiles reuse the
         # attention's workspace, which is dead by now.
         var leg_s = (inter + 31) // 32 * 32
+        var grid_rows = batch_crouton_grid_rows(num_rows)
         var a = attn_ws_
-        var gu = a.unsafe_offset(BATCH_CROUTON_ROWS * max(hidden, leg_s))
-        var cs = gu.unsafe_offset(BATCH_CROUTON_ROWS * max(2 * leg_s, hidden))
+        var gu = a.unsafe_offset(grid_rows * max(hidden, leg_s))
+        var cs = gu.unsafe_offset(grid_rows * max(2 * leg_s, hidden))
         batch_crouton_pack[num_cores](a, mlp_in, num_rows, hidden)
         global_barrier[num_cores]()
-        batch_crouton_matmul[num_cores](gu, a, W_sgu, hidden, 2 * leg_s)
-        global_barrier[num_cores]()
-        batch_crouton_activate[num_cores, gelu_scale_s, act_s](
-            a, gu, leg_s, inter
+        batch_crouton_matmul[num_cores](
+            gu, a, W_sgu, num_rows, hidden, 2 * leg_s
         )
         global_barrier[num_cores]()
-        batch_crouton_matmul[num_cores](cs, a, W_sdn, leg_s, hidden)
+        batch_crouton_activate[num_cores, gelu_scale_s, act_s](
+            a, gu, num_rows, leg_s, inter
+        )
+        global_barrier[num_cores]()
+        batch_crouton_matmul[num_cores](cs, a, W_sdn, num_rows, leg_s, hidden)
         global_barrier[num_cores]()
         batch_crouton_unpack[num_cores](cs, c, num_rows, hidden)
         global_barrier[num_cores]()
@@ -1407,13 +1410,11 @@ def _layer_rows_fusable(
     hidden: Int,
     inter: Int,
     moe_dim: Int,
-    max_pages_per_seq: Int,
 ) -> Bool:
     """Whether a decode step of 2 to 8 rows runs `_layer_body[multi_row=True]`
     as one launch: one row per sequence, the route and feed-forward within
-    their multi-row GEMV bounds, the attention within the HMX batch body's
-    bounds, the collectives within one slot. `max_pages_per_seq` is the
-    widest page-table row of the layers the launch runs."""
+    their multi-row GEMV bounds, the collectives within one slot. The op's
+    host check holds the page tables to the attention's caps."""
     return (
         2 <= num_rows <= _LAYER_ROWS_MAX
         and num_rows == batch_size
@@ -1424,7 +1425,6 @@ def _layer_rows_fusable(
         and ffn_layer_spans_rows_fit(
             FFN_NUM_CORES, num_experts, num_rows, top_k, hidden, inter, moe_dim
         )
-        and max_pages_per_seq <= 1024
         and hidden % 64 == 0
         and num_rows * 2 * hidden <= QSHMEM_ALLREDUCE_MAX_ELEMS
     )
@@ -1457,19 +1457,17 @@ def _layer_rows_mega_fusable[
     num_experts: Int,
     hidden: Int,
     moe_dim: Int,
-    max_pages_per_seq: Int,
 ) -> Bool:
     """Whether a decode step of 2 or more rows can run
     `_layer_body[multi_row=True, mega_ffn=True]` as one launch: one row
-    per sequence within the HMX Crouton tile, and the experts at a tile
-    point the HMX kernel fits. Above `ROUTE_GEMV_MAX_ROWS` rows the launch
-    still scores the router with the GEMV, where the unfused graph uses the
-    HMX matmul, so a near-tie can route a row to a different expert than
-    the unfused graph does."""
+    per sequence, and the experts at a tile point the HMX kernel fits. The
+    op's host check holds the rows and page tables to the attention's caps.
+    Above `ROUTE_GEMV_MAX_ROWS` rows the launch still scores the router with
+    the GEMV, where the unfused graph uses the HMX matmul, so a near-tie can
+    route a row to a different expert than the unfused graph does."""
     return (
-        2 <= num_rows <= BATCH_CROUTON_ROWS
+        num_rows >= 2
         and num_rows == batch_size
-        and max_pages_per_seq <= 1024
         and hidden % 64 == 0
         and ffn_mega_combine_body_fits[TOP_K](
             FFN_NUM_CORES, num_experts, num_rows, hidden, moe_dim
@@ -2167,8 +2165,6 @@ def _layer_execute[
     var f16s = StaticTuple[Float16, 2](scale_h, Float16(root))
     var fused = _layer_fusable(
         num_rows, num_experts, top_k, hidden, inter, moe_dim
-    ) and (
-        not dma_kv or _fused_decode_table_fits(batch_size, max_pages_per_seq)
     )
     if fused:
         comptime if deferred_kv:

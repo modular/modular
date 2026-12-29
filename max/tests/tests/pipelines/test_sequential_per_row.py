@@ -23,11 +23,16 @@ from max.dtype import DType
 from max.engine import InferenceSession, Model
 from max.graph import (
     BufferType,
+    DeviceRef,
+    Dim,
+    DimLike,
     Graph,
     TensorType,
     TensorValue,
     ops,
 )
+from max.nn._request_pools import PoolRows, RequestPool
+from max.nn.kv_cache import MHAKVCacheParams
 from max.nn.legacy.identity import Identity
 from max.pipelines.speculative.config import (
     MAGIC_DRAFT_TOKEN_ID,
@@ -35,12 +40,15 @@ from max.pipelines.speculative.config import (
     VerifyWidthRange,
 )
 from max.pipelines.speculative.driver import (
+    CarryDimNames,
+    DraftStepInput,
     Proposed,
     SequentialBatch,
     SequentialDriver,
 )
 from max.pipelines.speculative.spec_input_types import (
     SpecDecodeInputTypeSpec,
+    draft_probs_rows_name,
 )
 from max.pipelines.speculative.spec_target import Verified
 from max.pipelines.speculative.verify_budget import SCORE_LIMIT
@@ -431,6 +439,129 @@ def test_sequential_driver_rechecks_acceptance(
             ),
             speculative_config=config,
         )
+
+
+class _ReplicaProposer(RecordingProposer):
+    """Returns each data-parallel replica's own rows, on its device."""
+
+    carry_dim_names = CarryDimNames(prefix="stub_", per_device=True)
+
+    def _proposed(self, batch: SequentialBatch, slots: DimLike) -> Proposed:
+        return Proposed(
+            logits=None,
+            hidden=_replica_rows(batch, slots, HIDDEN),
+            replica_logits=_replica_rows(batch, slots, VOCAB),
+        )
+
+    def prefill(
+        self,
+        batch: SequentialBatch,
+        tokens: TensorValue,
+        target_hidden: object,
+    ) -> Proposed:
+        return self._proposed(batch, batch.num_draft_tokens + 1)
+
+    def step(
+        self, batch: SequentialBatch, draft_input: DraftStepInput, index: int
+    ) -> Proposed:
+        return self._proposed(batch, 1)
+
+
+def _replica_rows(
+    batch: SequentialBatch, slots: DimLike, width: int
+) -> list[TensorValue]:
+    """Zeros for ``slots`` positions of each replica's rows, on its device."""
+    return [
+        ops.constant(0, DType.float32, kv.cache_lengths.device).broadcast_to(
+            [Dim(draft_probs_rows_name(replica)) * Dim(slots), width]
+        )
+        for replica, kv in enumerate(batch.draft_kv_collections)
+    ]
+
+
+@pytest.mark.parametrize("replicas", [1, 2])
+def test_an_export_draws_each_pass_into_its_pool_entry(
+    monkeypatch: pytest.MonkeyPatch, replicas: int
+) -> None:
+    """An export's sampled draft leaves its distributions in the engine's
+    pool, where the verdict reads them, so the step returns none. Each
+    data-parallel replica has a pool of its own."""
+    devices = [DeviceRef.GPU(i) for i in range(replicas)]
+    proposer = RecordingProposer() if replicas == 1 else _ReplicaProposer()
+    proposer.device = devices[0]
+
+    def verify(batch: SequentialBatch) -> Verified[object]:
+        logits = batch.extra["logits"]
+        if replicas == 1:
+            return Verified(logits=logits, hidden=[logits])
+        rows = _replica_rows(batch, batch.num_draft_tokens + 1, VOCAB)
+        return Verified(logits=logits, hidden=[logits], replica_logits=rows)
+
+    driver = SequentialDriver(
+        verify,
+        proposer,
+        target_model=Identity(),
+        draft_model=Identity(),
+        input_spec=SpecDecodeInputTypeSpec(
+            devices=devices,
+            distributed=replicas > 1,
+            data_parallel_degree=replicas,
+            request_pools={},
+        ),
+        speculative_config=SpeculativeConfig(
+            speculative_method="mtp",
+            num_speculative_tokens=K,
+            draft_proposal="sampled",
+        ),
+        vocab_size=VOCAB,
+    )
+    kv = MHAKVCacheParams(
+        dtype=DType.bfloat16,
+        head_dim=64,
+        num_layers=1,
+        devices=devices,
+        n_kv_heads=8,
+        data_parallel_degree=replicas,
+    )
+    logits = TensorType(DType.float32, ["logits_rows", VOCAB], devices[0])
+    drawn_into: list[tuple[DeviceRef, int]] = []
+    entry = RequestPool.entry
+
+    def recorded(pool: RequestPool, index: int) -> PoolRows:
+        drawn_into.append((pool.buffer.device, index))
+        return entry(pool, index)
+
+    monkeypatch.setattr(RequestPool, "entry", recorded)
+    with Graph(
+        "pooled_step", input_types=[*driver.input_types(kv), logits]
+    ) as graph:
+        inputs = driver.decode_inputs(graph.inputs[:-1], kv)
+        outputs = driver._run(
+            inputs.tokens,
+            inputs.input_row_offsets,
+            inputs.draft_tokens,
+            kv_collections=inputs.kv(),
+            draft_kv_collections=inputs.kv(),
+            passthrough_kv={},
+            return_n_logits=inputs.return_n_logits,
+            seed=inputs.seed,
+            temperature=inputs.temperature,
+            top_k=inputs.top_k,
+            max_k=inputs.max_k,
+            top_p=inputs.top_p,
+            min_top_p=inputs.min_top_p,
+            signal_buffers=inputs.signal_buffers,
+            host_input_row_offsets=inputs.host_input_row_offsets,
+            data_parallel_splits=inputs.data_parallel_splits,
+            batch_context_lengths=inputs.batch_context_lengths,
+            extra={"logits": graph.inputs[-1].tensor},
+        )
+        graph.output(*outputs)
+        ir = str(graph)
+    assert len(outputs) == 3, "the counts, the tokens and the drafts"
+    assert drawn_into == [(device, i) for i in range(K) for device in devices]
+    assert ir.count("sampler.fused_token_sampling_into_pool") == K * replicas
+    assert ir.count("sampler.accept_pair_rows") == replicas
 
 
 def test_sequential_driver_rechecks_the_score_source_rule() -> None:

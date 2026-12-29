@@ -30,7 +30,7 @@ from max.graph.shape import Shape
 from max.graph.weights import WeightData
 from max.nn import Module
 from max.nn.common_layers.quant_linear import QuantizedLinear
-from max.nn.common_layers.quant_tensor import NVFP4Tensor
+from max.nn.common_layers.quant_tensor import Int8Quantizer, NVFP4Tensor
 from max.nn.linear import Linear
 from max.nn.quant_config import QuantConfig
 from max.pipelines.architectures.flux2.nvfp4_weight_adapter import (
@@ -40,10 +40,14 @@ from max.pipelines.architectures.flux2.weight_adapters import (
     _split_stacked_qkv as _split_stacked_qkv_v2,
 )
 from max.pipelines.architectures.flux2_modulev3.layers.attention import _linear
+from max.pipelines.architectures.flux2_modulev3.model_config import (
+    _make_int8_w8a8_config,
+)
 from max.pipelines.architectures.flux2_modulev3.weight_adapters import (
     _deinterleave_scales,
     _split_stacked_qkv,
     _swap_fp4_nibbles,
+    adapt_transformer_state_dict,
     convert_bfl_nvfp4,
     rename_bfl_state_dict,
 )
@@ -139,6 +143,88 @@ def test_qkv_split_produces_q_k_v() -> None:
         assert f"transformer_blocks.0.attn.{infix}.weight_scale_2" in split
 
 
+def test_qkv_split_gives_each_part_a_third_of_the_rows() -> None:
+    """Q, K and V each take a third of the weight and its block scales."""
+    split = _split_stacked_qkv(
+        rename_bfl_state_dict(_synthetic_bfl_nvfp4_state_dict())
+    )
+    for infix in ("to_q", "to_k", "to_v"):
+        part = f"transformer_blocks.0.attn.{infix}"
+        assert list(split[f"{part}.weight"].shape) == [8, 32]
+        assert list(split[f"{part}.weight_scale"].shape) == [8, 2]
+        assert list(split[f"{part}.weight_scale_2"].shape) == []
+    assert not any(".qkv_proj." in key for key in split)
+
+
+_ATTN = 32
+_MLP = 64
+_FUSED_SHAPES = {
+    "transformer_blocks.0.ff.linear_in": (2 * _MLP, _ATTN),
+    "single_transformer_blocks.0.attn.to_qkv_mlp_proj": (
+        3 * _ATTN + 2 * _MLP,
+        _ATTN,
+    ),
+    "single_transformer_blocks.0.attn.to_out": (_ATTN, _ATTN + _MLP),
+}
+"""Each fused projection's ``(out, in)`` features: one dual-stream
+feed-forward and one single-stream block, whose attention is as wide as
+the block."""
+
+_BFL_NAMES = {
+    "double_blocks.0.img_mlp.0": "transformer_blocks.0.ff.linear_in",
+    "single_blocks.0.linear1": (
+        "single_transformer_blocks.0.attn.to_qkv_mlp_proj"
+    ),
+    "single_blocks.0.linear2": "single_transformer_blocks.0.attn.to_out",
+}
+"""The BFL names of the fused projections in ``_FUSED_SHAPES``."""
+
+
+def test_adapter_keeps_bfloat16_fused_projections_as_stored() -> None:
+    state = {
+        f"{name}.weight": _wd(
+            f"{name}.weight", np.zeros(shape, np.uint16), DType.bfloat16
+        )
+        for name, shape in _FUSED_SHAPES.items()
+    }
+    out = adapt_transformer_state_dict(dict(state))
+    assert out.keys() == state.keys()
+    for key, value in state.items():
+        assert out[key] is value
+
+
+def test_adapter_renames_nvfp4_fused_projections_and_keeps_them_whole() -> None:
+    """A BFL NVFP4 fused projection is renamed, never split or rewritten."""
+    state: dict[str, WeightData] = {}
+    for bfl, name in _BFL_NAMES.items():
+        rows, columns = _FUSED_SHAPES[name]
+        # Two FP4 values a byte, one block scale per 16 input features.
+        state[f"{bfl}.weight"] = _wd(
+            f"{bfl}.weight",
+            np.zeros((rows, columns // 2), np.uint8),
+            DType.uint8,
+        )
+        state[f"{bfl}.weight_scale"] = _wd(
+            f"{bfl}.weight_scale",
+            np.zeros((rows, columns // 16), np.uint8),
+            DType.float8_e4m3fn,
+        )
+        for scale in ("weight_scale_2", "input_scale"):
+            state[f"{bfl}.{scale}"] = _wd(
+                f"{bfl}.{scale}", np.float32(1.0), DType.float32
+            )
+    out = adapt_transformer_state_dict(state)
+
+    expected = {
+        f"{name}.{leaf}": state[f"{bfl}.{leaf}"]
+        for bfl, name in _BFL_NAMES.items()
+        for leaf in ("weight", "weight_scale", "weight_scale_2", "input_scale")
+    }
+    assert out.keys() == expected.keys()
+    for key, before in expected.items():
+        assert out[key] is before, key
+
+
 def _nvfp4_linear(in_dim: int, out_dim: int) -> QuantizedLinear:
     quant_config = QuantConfig.nvfp4(
         mlp_quantized_layers=[0],
@@ -193,6 +279,23 @@ def test_convert_bfl_nvfp4_converts_only_nvfp4_weights() -> None:
     assert weight.block_size == stored.block_size
     assert converted.dense.weight is model.dense.weight
     assert converted.dense.bias is model.dense.bias
+
+
+def test_convert_bfl_nvfp4_reaches_the_int8_quantizer_source() -> None:
+    """An int8 layer built from an NVFP4 checkpoint decodes converted bytes."""
+    quant_config = _make_int8_w8a8_config(1, 1, source_format="nvfp4")
+    with F.lazy():
+        linear = _linear(256, 128, bias=False, quant_config=quant_config)
+        converted = convert_bfl_nvfp4(linear)
+
+    stored = linear.weight
+    weight = converted.weight
+    assert isinstance(stored, Int8Quantizer)
+    assert isinstance(weight, Int8Quantizer)
+    assert isinstance(stored._tensor, NVFP4Tensor)
+    assert isinstance(weight._tensor, NVFP4Tensor)
+    assert weight._tensor.weight is not stored._tensor.weight
+    assert weight._tensor.weight_scale is not stored._tensor.weight_scale
 
 
 def test_bfl_layout_fixes_emit_the_expected_ops() -> None:

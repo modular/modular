@@ -70,6 +70,11 @@ def _expected(
 @pytest.mark.parametrize(
     "shape",
     [
+        # No rows: every rank gets an empty output.
+        (0, 64),
+        # Fewer rows than ranks: the last ranks get empty outputs.
+        (1, 64),
+        (3, 64),
         # Fewer than two rows per rank at four ranks.
         (5, 64),
         # Splits evenly over two ranks and unevenly over four.
@@ -79,11 +84,17 @@ def _expected(
         (129, 2048),
     ],
 )
-def test_qaic_reducescatter_sum(shape: tuple[int, int]) -> None:
+@pytest.mark.parametrize(
+    "static_rows", [True, False], ids=["static", "symbolic"]
+)
+def test_qaic_reducescatter_sum(
+    shape: tuple[int, int], static_rows: bool
+) -> None:
     """Checks each device's rows of a reduce-scatter sum against a host sum.
 
     Each case sums one ``[rows, hidden]`` tensor per device and compares every
     device's rows bit for bit, over several executes of one compiled graph.
+    The row count is either part of the graph or known only at execute time.
     """
     num_devices = int(os.environ.get("QAIC_DEVICE_COUNT", "2"))
     if accelerator_count() < num_devices:
@@ -92,10 +103,12 @@ def test_qaic_reducescatter_sum(shape: tuple[int, int]) -> None:
     devs = [Accelerator(i) for i in range(num_devices)]
     dev_refs = [DeviceRef.from_device(d) for d in devs]
 
+    rows, hidden = shape
+    graph_shape = [rows if static_rows else "rows", hidden]
     with Graph(
         "qaic_reducescatter",
         input_types=[
-            *(TensorType(DType.float16, shape, d) for d in dev_refs),
+            *(TensorType(DType.float16, graph_shape, d) for d in dev_refs),
             *(BufferType(DType.uint8, (_SIG_BYTES,), d) for d in dev_refs),
         ],
     ) as graph:
@@ -125,3 +138,114 @@ def test_qaic_reducescatter_sum(shape: tuple[int, int]) -> None:
         for result, want in zip(results, expected, strict=True):
             assert isinstance(result, Buffer)
             np.testing.assert_array_equal(result.to_numpy(), want)
+
+
+@pytest.mark.parametrize(
+    "static_rows", [True, False], ids=["static", "symbolic"]
+)
+@pytest.mark.parametrize("rows", [3, 0])
+def test_qaic_reducescatter_allgather_round_trip(
+    rows: int, static_rows: bool
+) -> None:
+    """Checks that an allgather of a reduce-scatter's outputs gives every
+    device the whole sum.
+
+    Three rows give some ranks none at four ranks, so the allgather receives
+    inputs of different lengths, some of them empty. Zero rows give every
+    rank an empty share.
+    """
+    num_devices = int(os.environ.get("QAIC_DEVICE_COUNT", "2"))
+    if accelerator_count() < num_devices:
+        pytest.skip(f"requires >={num_devices} dragonfly devices")
+
+    devs = [Accelerator(i) for i in range(num_devices)]
+    dev_refs = [DeviceRef.from_device(d) for d in devs]
+
+    shape = (rows, 64)
+    graph_shape = [shape[0] if static_rows else "rows", shape[1]]
+    with Graph(
+        "qaic_reducescatter_allgather",
+        input_types=[
+            *(TensorType(DType.float16, graph_shape, d) for d in dev_refs),
+            *(BufferType(DType.uint8, (_SIG_BYTES,), d) for d in dev_refs),
+        ],
+    ) as graph:
+        tensors = [value.tensor for value in graph.inputs[:num_devices]]
+        signal_buffers = [value.buffer for value in graph.inputs[num_devices:]]
+        shares = ops.reducescatter.sum(tensors, signal_buffers)
+        graph.output(*ops.allgather(shares, signal_buffers, axis=0))
+
+    session = InferenceSession(devices=devs)
+    model = session.load(graph)
+
+    sig_bufs = [
+        Buffer.zeros((_SIG_BYTES,), dtype=DType.uint8).to(d) for d in devs
+    ]
+    inputs_np = _inputs(shape, num_devices, 0)
+    in_bufs = [
+        Buffer.from_numpy(x).to(d) for x, d in zip(inputs_np, devs, strict=True)
+    ]
+    for d in devs:
+        d.synchronize()
+
+    results = model.execute(*in_bufs, *sig_bufs)
+
+    total = np.concatenate(_expected(inputs_np), axis=0)
+    assert len(results) == num_devices
+    for result in results:
+        assert isinstance(result, Buffer)
+        np.testing.assert_array_equal(result.to_numpy(), total)
+
+
+def test_qaic_reducescatter_allgather_row_counts_change() -> None:
+    """Checks that one compiled round trip stays correct when the row count
+    changes between executes, to and from zero.
+
+    An empty execute returns before any copy or collective, so it must not
+    leave state that breaks the next non-empty one. Nine rows give the ranks
+    unequal shares at two and four ranks, three rows leave some empty at four.
+    """
+    num_devices = int(os.environ.get("QAIC_DEVICE_COUNT", "2"))
+    if accelerator_count() < num_devices:
+        pytest.skip(f"requires >={num_devices} dragonfly devices")
+
+    devs = [Accelerator(i) for i in range(num_devices)]
+    dev_refs = [DeviceRef.from_device(d) for d in devs]
+
+    cols = 64
+    with Graph(
+        "qaic_reducescatter_allgather_rows",
+        input_types=[
+            *(TensorType(DType.float16, ["rows", cols], d) for d in dev_refs),
+            *(BufferType(DType.uint8, (_SIG_BYTES,), d) for d in dev_refs),
+        ],
+    ) as graph:
+        tensors = [value.tensor for value in graph.inputs[:num_devices]]
+        signal_buffers = [value.buffer for value in graph.inputs[num_devices:]]
+        shares = ops.reducescatter.sum(tensors, signal_buffers)
+        graph.output(*ops.allgather(shares, signal_buffers, axis=0))
+
+    session = InferenceSession(devices=devs)
+    model = session.load(graph)
+
+    sig_bufs = [
+        Buffer.zeros((_SIG_BYTES,), dtype=DType.uint8).to(d) for d in devs
+    ]
+    for execute, rows in enumerate([0, 3, 0, 9, 0, 3]):
+        inputs_np = _inputs((rows, cols), num_devices, execute)
+        in_bufs = [
+            Buffer.from_numpy(x).to(d)
+            for x, d in zip(inputs_np, devs, strict=True)
+        ]
+        for d in devs:
+            d.synchronize()
+
+        results = model.execute(*in_bufs, *sig_bufs)
+
+        total = np.concatenate(_expected(inputs_np), axis=0)
+        assert len(results) == num_devices
+        for result in results:
+            assert isinstance(result, Buffer)
+            np.testing.assert_array_equal(
+                result.to_numpy(), total, err_msg=f"{rows} rows"
+            )

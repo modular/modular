@@ -21,7 +21,7 @@ package serves as the foundation for system programming in Mojo.
 Use this package for system-level operations, filesystem management,
 environment configuration, or platform abstraction. For file I/O operations,
 use the built-in `open()` function. For path manipulation, see the `os.path`
-package for path functions or the `pathlib` package for the object-oriented
+package for path functions or the `std.path` package for the object-oriented
 `Path` type.
 """
 

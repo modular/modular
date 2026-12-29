@@ -17,7 +17,7 @@ or to `DUMP_ACCEL_PATH`, and that `%` names each kernel's files. The targets
 are named, so no GPU is needed."""
 
 from std.os import getenv, listdir, makedirs
-from std.pathlib import Path
+from std.path import Path
 from std.reflection import get_function_name
 from std.sys import get_defined_string
 from std.testing import (

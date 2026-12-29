@@ -81,7 +81,7 @@ struct _ArrayIter[
     length: Int,
     origin: Origin[mut=mut],
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, IterableOwned, Iterator):
+](Copyable, Iterable, IterableOwned, Iterator):
     """Iterator for `Array`.
 
     Parameters:
@@ -179,6 +179,10 @@ struct _ArrayIterOwned[T: Movable & Deinitable, length: Int](
             src=move._array.unsafe_ptr().unsafe_offset(move._index),
             count=Self.length - move._index,
         )
+
+        # SAFETY: Every element was either consumed or moved out above, so
+        # `Array.__deinit__` must not run on the source.
+        unsafe_forget_deinit(move._array^)
 
     @inline(.always)
     def __deinit__(deinit self):

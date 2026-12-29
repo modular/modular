@@ -19,16 +19,14 @@ from typing import TYPE_CHECKING
 
 from max import functional as F
 from max.nn import Linear, Module
-from max.nn._graph_ops import flash_attention_gpu as _flash_attention_gpu
 from max.nn.attention_mask import MHAMaskVariant
+from max.nn.kernels import flash_attention_gpu
 from max.tensor import Tensor
 
 if TYPE_CHECKING:
     from max.nn.common_layers.rotary_embedding import (
         RotaryEmbedding,
     )
-
-flash_attention_gpu = F.functional(_flash_attention_gpu)
 
 
 class EncoderAttention(Module[..., Tensor]):
@@ -71,9 +69,8 @@ class EncoderAttention(Module[..., Tensor]):
         head_dim = x.shape[2]
         half_dim = head_dim // 2
 
-        # ``rope.freqs_cis`` is precomputed on CPU (see the encoder's
-        # ``__init__``) to match the legacy graph API's ``max.nn.legacy``
-        # RotaryEmbedding precision; transfer the slice to ``x.device``
+        # ``rope.freqs_cis`` is precomputed on CPU for precision (see the
+        # encoder's ``__init__``); transfer the slice to ``x.device``
         # so the bf16 multiplication below stays on-device.
         freqs_cis = rope.freqs_cis.to(x.device)
         freqs = freqs_cis[:seq_len, :]

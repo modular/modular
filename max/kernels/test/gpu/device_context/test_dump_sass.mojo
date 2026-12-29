@@ -14,7 +14,7 @@
 import std.subprocess
 import std.tempfile
 from std.os import setenv, unsetenv
-from std.pathlib import Path
+from std.path import Path
 from std.sys._assembly import inlined_assembly
 from std.testing import assert_raises, assert_true
 

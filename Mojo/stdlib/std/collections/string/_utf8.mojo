@@ -414,7 +414,7 @@ struct UTF8Chunk[origin: ImmOrigin](ImplicitlyCopyable):
 # This is an implementation of Rust's `UTF8Chunk` iterator.
 # https://doc.rust-lang.org/src/core/str/lossy.rs.html#194
 struct UTF8Chunks[origin: ImmOrigin](
-    ImplicitlyCopyable, Iterable, IterableOwned, Iterator
+    Copyable, Iterable, IterableOwned, Iterator
 ):
     """An iterator over valid and invalid UTF-8 chunks."""
 
@@ -431,7 +431,7 @@ struct UTF8Chunks[origin: ImmOrigin](
         self._bytes = bytes
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        return self
+        return self.copy()
 
     def __iter__(var self) -> Self.IteratorOwnedType:
         return self^

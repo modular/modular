@@ -63,6 +63,7 @@ class PrefillReached(Exception):
 class RecordingProposer:
     """Exposes prefill inputs and returns fixed logits."""
 
+    device: DeviceRef = CPU_DEVICE
     reads_verify_lengths: bool = True
     hidden_dim: DimLike = HIDDEN
     reuse: ReuseSpec | None = None
@@ -113,12 +114,12 @@ class RecordingProposer:
         for r in range(rows):
             logits[r, r % slots] = 10.0 + 2.0 * (r % slots)
         return Proposed(
-            logits=ops.constant(logits, DType.float32, CPU_DEVICE),
+            logits=ops.constant(logits, DType.float32, self.device),
             hidden=[
                 ops.constant(
                     np.zeros((rows, HIDDEN), dtype=np.float32),
                     DType.float32,
-                    CPU_DEVICE,
+                    self.device,
                 )
             ],
         )
@@ -134,12 +135,12 @@ class RecordingProposer:
         for r in range(rows):
             logits[r, (r + index) % VOCAB] = 10.0 + 2.0 * index
         return Proposed(
-            logits=ops.constant(logits, DType.float32, CPU_DEVICE),
+            logits=ops.constant(logits, DType.float32, self.device),
             hidden=[
                 ops.constant(
                     np.zeros((rows, HIDDEN), dtype=np.float32),
                     DType.float32,
-                    CPU_DEVICE,
+                    self.device,
                 )
             ],
         )

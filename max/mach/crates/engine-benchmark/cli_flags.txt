@@ -19,8 +19,6 @@ min-spec-engagement-rate
 model
 model-id
 no-device-graph-capture
-no-enable-chunked-prefill
-no-enable-prefix-caching
 no-overlap
 num-prompts
 num-requests

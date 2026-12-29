@@ -62,6 +62,7 @@ from max.nn._graph_ops.sampling import (
     _draft_step_seed,
     _reshape_target_logits,
 )
+from max.nn._request_pools import RequestPool
 from max.nn.common_layers.mesh_axis import replica_size
 from max.nn.kv_cache import KVCacheInputsPerDevice, PagedCacheValues
 from max.nn.legacy.layer import Module
@@ -89,10 +90,12 @@ from .ragged_token_merger import (
     compute_host_merged_offsets,
 )
 from .spec_input_types import (
+    DRAFT_PROBS,
     SpecDecodeGraphSignature,
     SpecDecodeInputTypeSpec,
     draft_probs_rows_name,
     replica_leader_devices,
+    with_sampled_draft,
     without_mixed_step_split,
 )
 from .spec_target import Verified
@@ -165,7 +168,7 @@ class _DraftPass(NamedTuple):
     step_dists: list[TensorValue] | None
     """The sampled proposal's distribution, one per device that keeps it,
     as :meth:`SequentialDriver._propose` returns them; argmax proposals
-    carry none."""
+    and draws into the engine's pools carry none."""
     step_score: TensorValue | None
     """The pass's head-free score, set only under a per-row verify."""
     carry_hidden: list[TensorValue]
@@ -843,13 +846,6 @@ class SequentialDriver(
                     " drafts head-free"
                 )
         self._skips_draft_rows = proposer.supports_zero_draft_rows
-        if draft_proposal == "sampled":
-            # Declares the draft_probs_full input, which only this mode reads.
-            self._input_spec = replace(
-                self._input_spec,
-                enable_sampled_draft_proposal=True,
-                vocab_size=vocab_size,
-            )
         # Both come off the spec, so signature and loop share one device set.
         self.devices = self._input_spec.devices
         self.data_parallel_degree = self._input_spec.data_parallel_degree
@@ -962,6 +958,9 @@ class SequentialDriver(
                         "draft_proposal='sampled' is incompatible with "
                         "use_relaxed_acceptance_for_thinking"
                     )
+            self._input_spec = with_sampled_draft(
+                self._input_spec, self.num_draft_steps, vocab_size
+            )
 
         # Relaxed acceptance is the in-thinking-phase feature; a proposer that
         # does not bind that flag cannot use it.
@@ -1091,12 +1090,13 @@ class SequentialDriver(
             draft_probs_full: ``[batch, K, vocab_size]`` distributions the
                 previous iteration's draft drew its proposals from. Required
                 iff the driver was built with ``draft_proposal="sampled"``
-                and judges the whole batch on device 0.
+                and judges the whole batch on device 0, except in an export,
+                which keeps them in the engine's pools.
             draft_probs_replicas: The same distributions as one
                 ``[replica rows, K, vocab_size]`` tensor per replica, on that
                 replica's first device. Required iff the driver was built
                 with ``draft_proposal="sampled"`` and judges each replica's
-                drafts on its first device.
+                drafts on its first device, with the same exception.
             penalties: Presence/frequency penalties applied to the verified
                 logits before acceptance, or None.
             draft_slot_ids: Which step-0 rows seed the draft loop, as the
@@ -1117,7 +1117,8 @@ class SequentialDriver(
             drafts' head-free scores and each row's ``verify_lengths``
             under a per-row verify (before the distributions), and
             ``next_draft_probs_full``, or one such tensor per replica, under
-            ``draft_proposal="sampled"``.
+            ``draft_proposal="sampled"``. An export draws those into the
+            engine's pools and returns none.
         """
         takes_tensors = isinstance(tokens, Tensor)
         signals: Sequence[BufferLike | BufferValue] | None = signal_buffers
@@ -1225,22 +1226,26 @@ class SequentialDriver(
             # skip, whatever the draft. This graph cannot run it on fewer
             # rows, so it leaves them unread and drafts every row.
             draft_slot_ids = draft_block_offsets = None
-        sampled = self._draft_proposal == "sampled"
+        pools = self._request_pools(DRAFT_PROBS)
+        takes_probs = self._draft_proposal == "sampled" and pools is None
         if (draft_probs_full is not None) != (
-            sampled and not self._replica_probs
+            takes_probs and not self._replica_probs
         ):
             raise ValueError(
                 "draft_probs_full is required iff the driver was built with"
                 " draft_proposal='sampled' and judges the whole batch on"
-                f" device 0 (got draft_proposal='{self._draft_proposal}',"
+                " device 0, and not for an export"
+                f" (got draft_proposal='{self._draft_proposal}',"
                 " draft_probs_full="
                 f"{'a tensor' if draft_probs_full is not None else 'None'})"
             )
-        if (draft_probs_replicas is not None) != self._replica_probs:
+        if (draft_probs_replicas is not None) != (
+            takes_probs and self._replica_probs
+        ):
             raise ValueError(
                 "draft_probs_replicas is required iff the driver was built"
                 " with draft_proposal='sampled' and judges each replica's"
-                " drafts on its first device"
+                " drafts on its first device, and not for an export"
             )
         if penalties is not None and self._replica_heads:
             raise ValueError(
@@ -1479,7 +1484,7 @@ class SequentialDriver(
                     self.acceptance_sampler,
                     draft_tokens,
                     verified.replica_logits,
-                    draft_probs_replicas,
+                    draft_probs_replicas if pools is None else pools,
                     devices=self.devices,
                     signal_buffers=signals,
                     data_parallel_splits=data_parallel_splits,
@@ -1510,7 +1515,9 @@ class SequentialDriver(
                     min_top_p=min_top_p,
                     in_thinking_phase=in_thinking_phase,
                     token_bitmasks=effective_bitmasks,
-                    draft_probs_full=draft_probs_full,
+                    draft_probs_full=(
+                        draft_probs_full if pools is None else pools[0]
+                    ),
                     penalties=penalties,
                     verify_lengths=verify_lengths,
                 )
@@ -1547,6 +1554,7 @@ class SequentialDriver(
                 temperature=temperature,
                 top_k=top_k,
                 top_p=top_p,
+                pools=pools,
             )
 
             if len(all_draft_tokens) > 1:
@@ -1650,6 +1658,7 @@ class SequentialDriver(
         temperature: TensorValue,
         top_k: TensorValue,
         top_p: TensorValue,
+        pools: Sequence[RequestPool] | None = None,
     ) -> tuple[
         list[TensorValue],
         list[list[TensorValue]] | None,
@@ -1679,15 +1688,18 @@ class SequentialDriver(
             temperature: Per-row temperature the draw is taken at.
             top_k: Per-row top-k cutoff the draw is truncated to.
             top_p: Per-row nucleus cutoff the draw is truncated to.
+            pools: The engine's pools of the distributions, one per device
+                that keeps them. Each step draws its own into them.
 
         Returns:
             One ``[batch_size]`` token tensor per draft step, in step order,
             the matching distributions under ``draft_proposal="sampled"``
-            (``None`` otherwise), and the matching ``[batch_size]`` scores
-            under a per-row verify (``None`` otherwise). The distributions
-            hold one list of steps per device that keeps them: device 0's
-            ``[batch_size, vocab_size]``, or each replica's ``[replica rows,
-            vocab_size]`` on its first device when it draws per replica.
+            (``None`` otherwise, or when ``pools`` took them), and the
+            matching ``[batch_size]`` scores under a per-row verify
+            (``None`` otherwise). The distributions hold one list of steps
+            per device that keeps them: device 0's ``[batch_size,
+            vocab_size]``, or each replica's ``[replica rows, vocab_size]``
+            on its first device when it draws per replica.
         """
         # The split record describes the verify rows, not the draft's.
         batch = without_mixed_step_split(
@@ -1784,6 +1796,7 @@ class SequentialDriver(
                     replica_parameters,
                     index=0,
                     scored=all_draft_scores is not None,
+                    pools=pools,
                 )
                 if dists is not None:
                     all_draft_dists = [[dist] for dist in dists]
@@ -1854,17 +1867,21 @@ class SequentialDriver(
                             temperature=temperature,
                             top_p=top_p,
                             seed=seed,
+                            into=(
+                                pools[0].entry(0) if pools is not None else None
+                            ),
                         )
                     )
                     next_draft_tokens = next_draft_tokens.reshape([-1])
-                    all_draft_dists = [
-                        [
-                            ops.rebind(
-                                next_draft_dist,
-                                [batch.batch_size, self._vocab_size],
-                            )
+                    if next_draft_dist is not None:
+                        all_draft_dists = [
+                            [
+                                ops.rebind(
+                                    next_draft_dist,
+                                    [batch.batch_size, self._vocab_size],
+                                )
+                            ]
                         ]
-                    ]
                 else:
                     draft_argmax = ops.squeeze(
                         ops.argmax(draft_logits_3d, axis=-1), axis=-1
@@ -2149,6 +2166,7 @@ class SequentialDriver(
                     temperature=temperature,
                     top_k=top_k,
                     top_p=top_p,
+                    pools=pools,
                 )
                 if results.step_dists is not None:
                     assert all_draft_dists is not None
@@ -2187,6 +2205,7 @@ class SequentialDriver(
         temperature: TensorValue,
         top_k: TensorValue,
         top_p: TensorValue,
+        pools: Sequence[RequestPool] | None = None,
     ) -> _DraftPass:
         """Runs one draft pass and returns its loop-carried values.
 
@@ -2194,6 +2213,7 @@ class SequentialDriver(
         data parallelism it reads ``replica_parameters``, each replica's
         rows on its first device. Otherwise it reads ``seed``,
         ``temperature``, ``top_k`` and ``top_p``, the drafting rows' own.
+        ``pools`` take its distributions, when given.
         """
         draft_input = self._rebind_draft_input(draft_input, index, rows)
         step_kv: list[PagedCacheValues] = (
@@ -2237,6 +2257,7 @@ class SequentialDriver(
                 replica_parameters,
                 index=index,
                 scored=all_draft_scores is not None,
+                pools=pools,
             )
             if dists is not None:
                 step_dists = self._pad_skipped_replica_rows(
@@ -2262,18 +2283,20 @@ class SequentialDriver(
                 temperature=temperature,
                 top_p=top_p,
                 seed=_draft_step_seed(seed, index),
+                into=pools[0].entry(index) if pools is not None else None,
             )
             step_token_ids = step_tokens.reshape([-1])
-            # A skipped row proposes the invalid-draft sentinel, so it
-            # carries no distribution: the verdict reads ``q == 0`` as
-            # none and never divides by it.
-            step_dists = [
-                self._pad_skipped_rows(
-                    batch,
-                    ops.rebind(dist, [rows, self._vocab_size]),
-                    fill=0,
-                )
-            ]
+            if dist is not None:
+                # A skipped row proposes the invalid-draft sentinel, so it
+                # carries no distribution: the verdict reads ``q == 0`` as
+                # none and never divides by it.
+                step_dists = [
+                    self._pad_skipped_rows(
+                        batch,
+                        ops.rebind(dist, [rows, self._vocab_size]),
+                        fill=0,
+                    )
+                ]
         else:
             assert proposed.logits is not None, (
                 "a draft step must return logits or its token"
@@ -2329,6 +2352,7 @@ class SequentialDriver(
         *,
         index: int,
         scored: bool,
+        pools: Sequence[RequestPool] | None = None,
     ) -> tuple[TensorValue, list[TensorValue] | None, TensorValue | None]:
         """Draws each replica's tokens from its own rows' logits.
 
@@ -2340,8 +2364,9 @@ class SequentialDriver(
 
         Returns:
             The tokens, joined on device 0, each replica's distributions
-            under ``draft_proposal="sampled"``, and the tokens' head-free
-            scores, joined on device 0, when ``scored``.
+            under ``draft_proposal="sampled"`` unless its pool of ``pools``
+            took them, and the tokens' head-free scores, joined on device 0,
+            when ``scored``.
         """
         signals = batch.signal_buffers
         logits = [
@@ -2358,6 +2383,11 @@ class SequentialDriver(
                     temperature=own.temperature,
                     top_p=own.top_p,
                     seed=_draft_step_seed(own.seed, index),
+                    into=(
+                        pools[replica].entry(index)
+                        if pools is not None
+                        else None
+                    ),
                 )
                 for replica, (value, own) in enumerate(
                     zip(logits, parameters, strict=True)
@@ -2370,7 +2400,8 @@ class SequentialDriver(
             dists = [
                 ops.rebind(dist, [rows[replica], self._vocab_size])
                 for replica, (_, dist) in enumerate(drawn)
-            ]
+                if dist is not None
+            ] or None
         else:
             tokens = [
                 ops.rebind(

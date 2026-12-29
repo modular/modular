@@ -159,6 +159,4 @@ pub use vision_embedding_cache::{
     CachedEmbedding, EmbeddingBytes, PinnedOutput, PinnedRows, VisionCacheLease,
     VisionEmbeddingCache,
 };
-pub use watermark::{
-    RowWatermark, WatermarkConfig, WatermarkProfile, WatermarkProfileId, WatermarkSession,
-};
+pub use watermark::{WatermarkConfig, WatermarkProfile, WatermarkProfileId, WatermarkSession};

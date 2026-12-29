@@ -33,7 +33,7 @@ import sys
 
 # The module register_all_models() loads when the Llama architecture is
 # resolved. Importing it is the behavior under test.
-_ARCH_MODULE = "max.pipelines.architectures.llama3.arch"
+_ARCH_MODULE = "max.pipelines.architectures.llama3_modulev3.arch"
 
 # The serving layer sits above the architecture registry; importing an
 # architecture must never drag it in.

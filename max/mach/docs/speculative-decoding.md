@@ -180,22 +180,16 @@ Hy4-flash with its DFly drafter at TP4 ([Hy4-flash](models/hy4-flash.md#dfly)).
   stages the replayed batch on the chain, as the synchronous step does. A
   decoder that takes M-RoPE position ids refuses the replay,
   since it does not rebuild them.
-- **Sampled proposals.** As MAX Serve carries them: the graph's own input
-  holds a row of distributions per batch row, filled each step from the
-  distributions of the step that drafted for that row. Each step copies its
-  distributions out of its output into a buffer of their own, kept until no
-  row reads it, so a step in flight and the one behind it never share one.
-  The step never holds the output itself: an eager output can share one
-  allocation with the step's other buffers, several GiB at a large
-  vocabulary, and a replay writes over a captured one. A step whose rows are
-  exactly a copy's, in order, reads it in place. Captured steps copy into
-  their recorded input addresses. Per-replica padding is excluded when
-  mapping proposals back to requests. The boot reserves the input, and one
-  widest step's copy held past the forward, before it sizes the KV pool. A
-  row that no kept copy drafted for gets zeros. The acceptance judges its
-  drafts as point masses: it accepts a draft with the target's
-  probability of it and otherwise samples the target without it, which keeps
-  the target's distribution and only accepts less often for that step.
+- **Sampled proposals.** Each request keeps the distributions its drafts came
+  from, `[K, vocab]`, as the [request state](batch-processor.md#request-state)
+  `draft_probs`. The acceptance kernels read a row's distributions in its pool
+  row, and the draft's sampler writes the next ones to the same row. Nothing is
+  copied, within a step or between steps. A row with no proposal, such as a
+  prompt row, carries `K` MAGIC drafts (token 42), and its pool row can still
+  hold an earlier step's distributions. The graph finds such a row by its MAGIC
+  drafts and gives the kernels a negative pool row for it. The kernels then
+  reject its first draft and sample the next token from the whole target, which
+  keeps the target's distribution exact.
 - **Weights.** The `target` entry from `--weights-path`, and a `draft` entry
   from `--spec-model-path`, or from the target's checkpoint, which then ships
   the draft, as MAX does.
@@ -250,10 +244,6 @@ Hy4-flash with its DFly drafter at TP4 ([Hy4-flash](models/hy4-flash.md#dfly)).
   [the pipeline artifact
   boot](overlap-scheduling.md#the-pipeline-artifact-boot)).
 
-- **Per-replica distributions.** A graph that keeps its draft distributions
-  per data-parallel replica takes one input and returns one output per
-  replica, in replica order; the executor keeps a store per replica, sized to
-  its rows, synchronously and on the overlap chain alike.
 - **Against MAX Serve.** Each row's seed advances by every token it
   committed, and Qwen3.5's merged-window positions start at the row's cached
   length. MAX Serve leaves the previous step's accepted drafts out of both, so
@@ -297,32 +287,32 @@ does.
 ### Sampled draft proposals
 
 Sampled-draft exports verify each draft against the distribution that produced
-it. Mach copies each step's distributions out of its output and keeps them on
-the device the graph declares, one store per distribution input. The next step
-restores each row from the newest kept copy that drafted for its request. A row
-that no kept copy drafted for, such as a prompt or a padding row, gets zeros.
-The acceptance reads a zero row as no distribution and judges its drafts as
-point masses, so the target's distribution stays exact and only that step
-accepts less often. See the
+it. Each request keeps its distributions as
+[request state](batch-processor.md#request-state), from the step that drafted
+them to the step that verifies them, whether or not it runs between them (see
+[serving from a pipeline artifact](#serving-from-a-pipeline-artifact)). A row
+with no drafts to verify, such as a prompt row, reads no distribution. See the
 [DeepSeek-V4.1 model page](models/deepseek-v4.1-flash.md) for its
 sampled-drafting route.
 
 ### Text watermark
 
 At load time, Mach reads the profile from the artifact's
-`engine_config.watermark` record and plans the decoder's `watermark` group for
-it. The profile checks the inputs on every replica and declares which tensors
-hold constants, the carried state or per-step data. The driver uploads the
-constants before sizing the KV cache and stages per-step data with the other
-decoder inputs.
+`engine_config.watermark` record. To the graph and the engine, a watermark is
+one [request state](batch-processor.md#request-state), `watermark`. A request's
+row holds everything the kernels need: its parameters, the keys and its history.
+Thus no graph input carries a watermark. The only host work is to build and
+write the row, on the step that starts it.
 
-The scheduler signals restarts. The profile decides which requests qualify,
-what to restore on restart and how to pack each row. See
+The profile decides which requests qualify. It builds a request's row from the
+committed tokens when the request starts, or restarts after preemption or a
+discarded grammar step. A row that is all zeros has no watermark, and the
+kernels leave it alone. See
 [the profile interface](../crates/engine-core/src/watermark.rs) and
 [the dual-key implementation](../crates/engine-core/src/watermark/dual_key.rs).
 
-The two profiles differ in where keys come from and how a restart restores
-state, so each has its own section.
+The two profiles differ in where keys come from and what a row holds, so each
+has its own section.
 
 #### Dual-key profile
 
@@ -338,20 +328,14 @@ boot with a missing key, a key shorter than 129 bits, or two equal keys and
 never logs a key. This profile accepts the deployment switch only. It rejects
 the per-request `watermark` object.
 
-- **Per-request state.** The state goes from step to step as the
-  [draft distributions](#sampled-draft-proposals) do. The graph takes each
-  row's state as an input and returns the next as `next_watermark_state`, on
-  each data-parallel replica's first device, where the replica drafts and
-  verifies its rows. The executor keeps a copy of each step's output and fills
-  the next step's input by request. Unlike the distributions, a copy stays
-  while a seated request reads it, so a request that sits out a step keeps
-  its state. Each batch lists the seated requests that hold state, and the
-  executor drops the rows of the others. The memory ledger claims one full
-  step copy per seated request, the worst case. A request starts its state
-  on its first sample.
-  Intermediate prefill chunks skip watermarking. On a restart after
-  preemption or a discarded grammar step, the profile restores the segment
-  length and the suffix of committed tokens that fits the exported preset.
+- **Per-request state.** A row holds the two keys, the token that opens the
+  watermarked segment, the segment's length and newest tokens, and a record of
+  discarded drafts. The profile's kernels read and update it in place, on the
+  first device of the request's data-parallel replica, where the replica drafts
+  and verifies its rows. The state starts on the request's first sample, so the
+  earlier chunks of a long prompt skip watermarking. A restart restores the
+  segment's length and as many of its newest tokens as the artifact's
+  `watermark_history` dim gives.
 - **Reasoning span.** Unless `--watermark-thinking-enabled`, a request that may
   reason is watermarked from the token after its first reasoning span close. A
   prompt that ends with the span close starts at once. The artifact names the
@@ -360,18 +344,16 @@ the per-request `watermark` object.
   the request waiting unless the replacement token also closes the span.
 - **Greedy rows** (temperature 0 or top-k 1) are never watermarked.
 - **Overlap.** The device stream runs steps in order. A second step can read
-  the state the first step returns before the first step commits on the host.
+  the state the first step wrote before the first step commits on the host.
 - **Disaggregated inference.** Set the keys on the decoder
   (`--disagg-role import` or `both`). An export-only engine samples no text,
-  so it loads no keys, binds the watermark inputs with every row inactive,
-  and claims no memory for the state.
+  so it loads no keys and leaves every row zero.
   The prefill leg exports only KV. The decoder checks the last prompt token
   for the reasoning delimiter and starts the state on its first decode
   step. Only generated tokens enter the watermark history. The keys and
   history stay on the decoder.
-- **Startup checks.** Mach refuses an artifact whose `watermark` group and
-  `engine_config.watermark` record disagree, and
-  `--watermark-thinking-enabled` on a diffusion bundle.
+- **Startup checks.** Mach refuses an artifact that names a profile but not the
+  sizes of its row, and `--watermark-thinking-enabled` on a diffusion bundle.
 
 #### Binomial profile
 
@@ -401,29 +383,18 @@ whose message never quotes a key or payload:
 - **Greedy rows** (temperature 0 or top-k 1) pass the checks and are not
   watermarked.
 
-An artifact that records the `binomial` profile binds two inputs:
+A request's state row is `18 + W + B + 2C` 32-bit words: a header, the count of
+recorded contexts, the eight configuration words of 64 bits, a `W`-token ring,
+`B` chain heads, then a hash and a link per context. The context window `W` and
+the capacity `C` are the artifact's `watermark_window` and `watermark_capacity`
+dims. A request keeps every context it marks, up to `C`, which an export sets to
+its max length. `B` is about `C / 4`, a power of two. At a 262,144-token
+capacity a row is about 2.4 MB, held once per seat.
 
-| Input            | Shape                   | Binding  |
-|------------------|-------------------------|----------|
-| `binomial_words` | `[rows, 8]` `uint64`    | Per step |
-| `state`          | `[rows, S]` int32       | Carried  |
-
-A request's state row is `S = 2 + W + B + 2C` 32-bit words: a header, the
-count of recorded contexts, a `W`-token ring, `B` chain heads, then a hash and
-a link per context. A request keeps every context it marks, up to `C`, the
-artifact's `watermark_capacity` dim, which an export sets to its max length.
-`B` is about `C / 4`, a power of two. Mach reads the context window `W` from
-`S` and refuses a width that leaves `W` outside 1 to 255. At a 262,144-token
-capacity a row is about 2.4 MB, held once per seated request and once per
-batch row of a step. A row without a watermark stages zero words.
-
-- **Carried state.** The state goes from step to step with its request, as
-  the dual-key profile's does. A row that starts its state over takes the
-  non-zero parts of the row its profile built on the host: the header and
-  token ring on a first sample, plus the chain heads and the recorded hashes
-  and links on a restart. The executor queues those copies on the input's
-  stream after the zero fill and before the step reads it. Every other row
-  continues its kept copy and costs no host transfer.
+- **State from the host.** A request that starts takes the non-zero parts of
+  the row its profile built on the host: the header, configuration and token
+  ring on a first sample, plus the chain heads and the recorded hashes and links
+  on a restart. Every other request continues its own row and costs no transfer.
 - **Start.** The first sample, including a disaggregated import, fills the
   ring with the last `W` prompt tokens and records whether the prompt ends
   inside a reasoning span. The index starts empty.
@@ -489,10 +460,9 @@ unified graphs do. The fused graph also writes the drafter's own context,
 which no other forward can. The scheduler and executor share a startup
 capability snapshot of the artifact's sampling and acceptance facts.
 
-A spec-only load turns chunked prefill on unless `--no-enable-chunked-prefill`
-is passed. Every prefill then runs through the fused graph, whose transient
-grows with the tokens in a step. The boot runs the widest context step on its
-stand-in cache, and the memory ledger claims what it
+Chunked prefill is always on. Every prefill runs through the fused graph,
+whose transient grows with the tokens in a step. The boot runs the widest
+context step on its stand-in cache, and the memory ledger claims what it
 allocates ([GPU memory](gpu-memory.md#the-memory-ledger)), so chunking keeps
 that claim at the prefill budget rather than at a whole prompt.
 
@@ -572,9 +542,9 @@ export allows it (see **Mixed verify** under [serving from a pipeline
 artifact](#serving-from-a-pipeline-artifact)), so a mixed batch also verifies
 its decode rows' drafts:
 
-- Each prompt row carries `k` MAGIC drafts (token 42) and restores no saved
-  draft distribution, so it commits one token on its final chunk, chosen by
-  the target alone, and none before.
+- Each prompt row carries `k` MAGIC drafts (token 42) and reads no draft
+  distribution, so it commits one token on its final chunk, chosen by the target
+  alone, and none before.
 - A prompt row reserves `chunk + block + max(k, draft reach)` KV positions:
   `block` is a trained block's reach, and the draft reach is `K - 1` for a
   draft loop, `K + 1` for a block tied to K, and 0 for a drafter that writes

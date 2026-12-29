@@ -60,12 +60,11 @@ through `engine_cli::boot_engine`, the serving binary's own artifact boot, so
 the artifact carries the graphs, the KV layout, the sampler and the tokenizer.
 The boot runs greedy and passes `--model-id`, `--weights`,
 `--device-memory-utilization` (which sizes the KV pool), `--spec-model-path`,
-and `--dkv-endpoint` (on a build with the `dkv` feature). Overlap, chunked
-prefill, prefix caching and decode graph capture follow the artifact unless
-refused with `--no-overlap`, `--no-enable-chunked-prefill`,
-`--no-enable-prefix-caching` or `--no-device-graph-capture`;
-`--device-graph-capture` fails the boot when the artifact cannot capture
-instead of decoding eagerly.
+and `--dkv-endpoint` (on a build with the `dkv` feature). Prefix caching
+follows the artifact, and chunked prefill is always on. Overlap and decode
+graph capture follow the artifact too unless refused with `--no-overlap` or
+`--no-device-graph-capture`; `--device-graph-capture` fails the boot when the
+artifact cannot capture instead of decoding eagerly.
 
 The engine loop runs on its own thread. This process submits on an arrival
 schedule and drains each request's token stream, so it measures end-to-end

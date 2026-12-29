@@ -1,5 +1,4 @@
-load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("//bazel:api.bzl", "mojo_library")
+load("//bazel:api.bzl", "modular_cc_library", "mojo_library")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -19,7 +18,7 @@ mojo_library(
 
 # The C++ headers, included as `qaic_sdk/<name>`. They are textual because
 # they only compile when included inside namespace M::Driver.
-cc_library(
+modular_cc_library(
     name = "headers",
     includes = ["include"],
     textual_hdrs = glob(["include/qaic_sdk/*"]),

@@ -757,6 +757,43 @@ struct UMMAInsDescriptor[
 # ===----------------------------------------------------------------------=== #
 
 
+@inline(.always)
+def _smem_desc_addr_bits() -> Int:
+    """Returns the width of the descriptor's start-address and LBO fields.
+
+    Rubin (SM107) has 327 KiB of shared memory, which a 14-bit field of
+    16-byte units (256 KiB) cannot address, so SM107 widens both fields to
+    15 bits using the previously reserved bits 14 and 30. Other tcgen05
+    targets keep 14 bits, where bits 14 and 30 must stay zero. The SBO
+    field is 14 bits on every target.
+    """
+    return 15 if default_accelerator_or_unknown()._is_sm_107x() else 14
+
+
+@inline(.always)
+def _check_smem_desc_offsets[
+    stride_byte_offset: Int, leading_byte_offset: Int
+]():
+    """Compile-time check that LBO and SBO fit their descriptor fields."""
+    comptime addr_bits = _smem_desc_addr_bits()
+    comptime assert leading_byte_offset >= 0 and (leading_byte_offset >> 4) < (
+        1 << addr_bits
+    ), String(
+        "leading_byte_offset ",
+        leading_byte_offset,
+        " does not fit the ",
+        addr_bits,
+        "-bit LBO field of the tcgen05 smem descriptor",
+    )
+    comptime assert stride_byte_offset >= 0 and (stride_byte_offset >> 4) < (
+        1 << 14
+    ), String(
+        "stride_byte_offset ",
+        stride_byte_offset,
+        " does not fit the 14-bit SBO field of the tcgen05 smem descriptor",
+    )
+
+
 struct MMASmemDescriptor(MMAOperandDescriptor, TrivialRegisterPassable):
     """Descriptor for shared memory operands tcgen05 mma instructions.
 
@@ -766,8 +803,8 @@ struct MMASmemDescriptor(MMAOperandDescriptor, TrivialRegisterPassable):
 
     | Bit field | Size | Description |
     |-----------|------|-------------|
-    | 0-13   |  14  | Base address in shared memory |
-    | 16-29   |  14  | LBO: leading dim byte offset |
+    | 0-13   |  14  | Base address in shared memory (0-14, 15 bits, on SM107) |
+    | 16-29   |  14  | LBO: leading dim byte offset (16-30, 15 bits, on SM107) |
     | 32-45   |  14  | SBO: stride dim byte offset |
     | 46-48   |   3  | Fixed constant value: 0b001 |
     | 49-51   |   3  | Matrix base offset, 0 for canonical layouts |
@@ -859,22 +896,26 @@ struct MMASmemDescriptor(MMAOperandDescriptor, TrivialRegisterPassable):
 
         comptime swizzle = _convert_swizzle_enum[swizzle_mode._value]()
 
-        # Extract 18 bits and ignore 4 LSB.
+        _check_smem_desc_offsets[stride_byte_offset, leading_byte_offset]()
+        comptime addr_mask = (1 << _smem_desc_addr_bits()) - 1
+
+        # Ignore 4 LSB. The address field is 14 bits (256 KiB), or 15 bits
+        # (512 KiB) on SM107.
         var base_ptr = UInt32(Int(smem_ptr))
-        var start_address = UInt64((base_ptr >> 4) & UInt32(Self.mask_14_bits))
+        var start_address = UInt64((base_ptr >> 4) & UInt32(addr_mask))
 
         # Ignore 4 LSB.
         var sbo = UInt64((stride_byte_offset >> 4) & Self.mask_14_bits)
-        var lbo = UInt64((leading_byte_offset >> 4) & Self.mask_14_bits)
+        var lbo = UInt64((leading_byte_offset >> 4) & addr_mask)
 
         # Start from LSB. Mask out higher bits to avoid overwriting.
         var desc = Self(0)
-        # bits  0-13 address in share memory
+        # bits  0-13 address in share memory (0-14 on SM107)
         desc = desc._insert_bit[0](start_address)
-        # bits 14-16 unused
-        # bits 16-29 leading dim byte offset
+        # bits 14-15 unused (bit 14 is the address MSB on SM107)
+        # bits 16-29 leading dim byte offset (16-30 on SM107)
         desc = desc._insert_bit[16](lbo)
-        # bits 30-32 unused
+        # bits 30-31 unused (bit 30 is the LBO MSB on SM107)
         # bits 32-45 stride dim byte offset
         desc = desc._insert_bit[32](sbo)
         # bits 46-48 001
@@ -906,7 +947,8 @@ struct MMASmemDescriptor(MMAOperandDescriptor, TrivialRegisterPassable):
         Returns:
             New descriptor with updated base address.
         """
-        return Self(self.desc + UInt64((offset >> 4) & Self.mask_14_bits))
+        comptime addr_mask = (1 << _smem_desc_addr_bits()) - 1
+        return Self(self.desc + UInt64((offset >> 4) & addr_mask))
 
 
 struct MMASmemDescriptorPair(TrivialRegisterPassable):
@@ -918,8 +960,8 @@ struct MMASmemDescriptorPair(TrivialRegisterPassable):
 
     | Bit field | Size | Description |
     |-----------|------|-------------|
-    | 0-13   |  14  | Base address in shared memory |
-    | 16-29   |  14  | LBO: leading dim byte offset |
+    | 0-13   |  14  | Base address in shared memory (0-14, 15 bits, on SM107) |
+    | 16-29   |  14  | LBO: leading dim byte offset (16-30, 15 bits, on SM107) |
     | 32-45   |  14  | SBO: stride dim byte offset |
     | 46-48   |   3  | Fixed constant value: 0b001 |
     | 49-51   |   3  | Matrix base offset, 0 for canonical layouts |
@@ -1019,22 +1061,26 @@ struct MMASmemDescriptorPair(TrivialRegisterPassable):
 
         comptime swizzle = _convert_swizzle_enum[swizzle_mode._value]()
 
-        # Extract 18 bits and ignore 4 LSB.
+        _check_smem_desc_offsets[stride_byte_offset, leading_byte_offset]()
+        comptime addr_mask = UInt32((1 << _smem_desc_addr_bits()) - 1)
+
+        # Ignore 4 LSB. The address field is 14 bits (256 KiB), or 15 bits
+        # (512 KiB) on SM107.
         var base_ptr = UInt32(Int(smem_ptr))
-        var start_address = (base_ptr >> 4) & Self.mask_14_bits
+        var start_address = (base_ptr >> 4) & addr_mask
 
         # Ignore 4 LSB.
         var sbo: UInt32 = UInt32(stride_byte_offset >> 4) & Self.mask_14_bits
-        var lbo: UInt32 = UInt32(leading_byte_offset >> 4) & Self.mask_14_bits
+        var lbo: UInt32 = UInt32(leading_byte_offset >> 4) & addr_mask
 
         # Start from LSB. Mask out higher bits to avoid overwriting.
         var desc = Self(0, 0)
-        # bits  0-13 address in share memory
+        # bits  0-13 address in share memory (0-14 on SM107)
         desc = desc._insert_bit[0](start_address)
-        # bits 14-16 unused
-        # bits 16-29 leading dim byte offset
+        # bits 14-15 unused (bit 14 is the address MSB on SM107)
+        # bits 16-29 leading dim byte offset (16-30 on SM107)
         desc = desc._insert_bit[16](lbo)
-        # bits 30-32 unused
+        # bits 30-31 unused (bit 30 is the LBO MSB on SM107)
         # bits 32-45 stride dim byte offset
         desc = desc._insert_bit[32](sbo)
         # bits 46-48 001
@@ -1066,7 +1112,8 @@ struct MMASmemDescriptorPair(TrivialRegisterPassable):
         Returns:
             New descriptor with updated base address.
         """
-        return Self(self.hi, self.lo + ((offset >> 4) & Self.mask_14_bits))
+        comptime addr_mask = UInt32((1 << _smem_desc_addr_bits()) - 1)
+        return Self(self.hi, self.lo + ((offset >> 4) & addr_mask))
 
     @inline(.always)
     def descriptor(self) -> MMASmemDescriptor:

@@ -147,6 +147,49 @@ TEST_F(ParamTypePrintDedupTest, MetaTypeOfStructKeepsDedupLabels) {
       << printed.size() << " chars";
 }
 
+TEST_F(ParamTypePrintDedupTest, LITStructWitnessKeepsDedupLabels) {
+  auto operandType = LIT::StructType::get(SymbolRefAttr::get(&ctx, "Operand"),
+                                          {buildSharedAddDag(12)});
+  auto operand = ParamIndexRefAttr::get(0, LIT::MetaType::get(operandType));
+  auto trait = TraitSymbolAttr::get(SymbolRefAttr::get(&ctx, "MyTrait"));
+  auto witness =
+      GetWitnessAttr::get(operand, trait, StringAttr::get(&ctx, "my_witness"),
+                          IndexType::get(&ctx));
+  auto structType =
+      LIT::StructType::get(SymbolRefAttr::get(&ctx, "Wrapper"), {witness});
+  auto value = ParamIndexRefAttr::get(0, structType);
+
+  // Both the struct's parameters and the witness operand must use the active
+  // printer. Losing it at either boundary expands the operand's shared DAG.
+  std::string printed = getParamTypeAsString(value).str();
+  EXPECT_LT(printed.size(), 1200u)
+      << "the witness operand was re-expanded: " << printed.size() << " chars";
+  EXPECT_NE(std::string::npos, printed.find("#kgen.get_witness<"));
+  EXPECT_NE(std::string::npos, printed.find("e0"));
+}
+
+TEST_F(ParamTypePrintDedupTest, LITStructTypeValuesShareParameterLists) {
+  auto meta = TypeType::get(&ctx);
+  auto listType = ParamListType::get(meta);
+  auto left = SymbolRefAttr::get(&ctx, "Left");
+  auto right = SymbolRefAttr::get(&ctx, "Right");
+  TypedAttr level =
+      ParamListAttr::get({ParamIndexRefAttr::get(0, meta)}, listType);
+  for (int i = 0; i < 12; ++i) {
+    auto makeTypeValue = [&](SymbolRefAttr symbol) {
+      return TypeParamAttr::get(LIT::StructType::get(symbol, {level}), meta);
+    };
+    level = ParamListAttr::get({makeTypeValue(left), makeTypeValue(right)},
+                               listType);
+  }
+
+  // The parents are different type values, but they share their parameter list.
+  std::string printed = getParamTypeAsString(level).str();
+  EXPECT_LT(printed.size(), 1200u)
+      << "a shared parameter list was re-expanded: " << printed.size();
+  EXPECT_NE(std::string::npos, printed.find("e0"));
+}
+
 // `!lit.trait` holds trait symbol references, each with its own parameter
 // values, plus an optional per-symbol constraint whose proposition is itself a
 // parameter expression. Both must keep the active printer.

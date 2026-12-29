@@ -314,11 +314,6 @@ pub(crate) mod tests {
                     .action(ArgAction::SetTrue),
             )
             .arg(
-                Arg::new("no_enable_prefix_caching")
-                    .long("no-enable-prefix-caching")
-                    .action(ArgAction::SetTrue),
-            )
-            .arg(
                 Arg::new("prefix_aware_prefill")
                     .long("prefix-aware-prefill")
                     .action(ArgAction::SetTrue)
@@ -437,16 +432,16 @@ pub(crate) mod tests {
         assert!(
             added(
                 &cmd,
-                "enable-prefix-caching: true\n",
-                &["--no-enable-prefix-caching"]
+                "prefix-aware-prefill: true\n",
+                &["--no-prefix-aware-prefill"]
             )
             .is_empty()
         );
         assert!(
             added(
                 &cmd,
-                "no-enable-prefix-caching: true\n",
-                &["--enable-prefix-caching"]
+                "no-prefix-aware-prefill: true\n",
+                &["--prefix-aware-prefill"]
             )
             .is_empty()
         );

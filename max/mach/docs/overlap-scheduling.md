@@ -400,15 +400,11 @@ with overlap off.
     host task device 0's stream runs behind that step
     (`PlannedInputSet::update`). The launch never waits for the step in
     flight.
-  - A draft that samples its proposals overlaps too. Each step keeps a copy
-    of its distributions, enqueued on the stream when it launches, and the
-    step behind it fills its input from that copy on the stream, or points
-    the input at it when the rows match. A context step behind a verify step
-    adds its copy beside the verify step's, so the verify step's rows still
-    read theirs. The feed routes no distributions. The KV pool
-    reserves one widest step's copy, which a step holds past its forward.
-    Once decode captures, a step always copies into its input: a replay
-    reads the input buffer its capture recorded.
+  - A draft that samples its proposals overlaps too. A step writes its
+    distributions to its requests' rows of a
+    [request state](batch-processor.md#request-state) pool. The step behind it
+    reads them there, because both run in order on the device's stream. The feed
+    routes no distributions, and a captured step replays over the same pool.
   - Under `--device-graph-capture` its verify steps
     [capture](speculative-decoding.md#serving-from-a-pipeline-artifact). A
     verify step replays its captured graph over the inputs the feed wrote in

@@ -208,34 +208,6 @@ fn paged_kv(cache: &KVCache, dp: usize) -> Item {
     group(&format!("kv.{}", cache.name), "paged_kv", devices)
 }
 
-/// A sampled proposal's `spec_decode` group: the drafts, their
-/// distributions, and each row's sampling inputs.
-fn spec_decode() -> Item {
-    let rows =
-        |name: &str, dtype: &str| tensor(name, dtype, vec![sym("batch_size")], "gpu:0", false);
-    let drafts = |name: &str, dtype: &str, shape: &[i64]| {
-        let shape = [sym("batch_size")]
-            .into_iter()
-            .chain(shape.iter().map(|&d| Dim::Static(d)));
-        tensor(name, dtype, shape.collect(), "gpu:0", false)
-    };
-    let bound = |name: &str, dtype: &str| tensor(name, dtype, Vec::new(), "cpu:0", false);
-    group(
-        "spec",
-        "spec_decode",
-        vec![
-            drafts("draft_probs_full", "float32", &[7, 1]),
-            drafts("draft_tokens", "int64", &[7]),
-            rows("seed", "uint64"),
-            rows("temperature", "float32"),
-            rows("top_k", "int64"),
-            bound("max_k", "int64"),
-            rows("top_p", "float32"),
-            bound("min_top_p", "float32"),
-        ],
-    )
-}
-
 /// The `vision_merge` group: image embeddings and the tokens they replace.
 fn vision_merge() -> Item {
     let rows = || sym("image_rows");
@@ -256,8 +228,8 @@ fn vision_merge() -> Item {
 }
 
 /// The decoder plan of `artifact`'s speculative graph: each cache's
-/// `paged_kv` inputs on every device, the sampling inputs of a sampled
-/// proposal, and, with `vision`, the image merge inputs.
+/// `paged_kv` inputs on every device and, with `vision`, the image merge
+/// inputs.
 pub(crate) fn capture_plan_with(artifact: &PipelineArtifact, vision: bool) -> DecoderPlan {
     capture_plan_with_groups(artifact, vision, Vec::new())
 }
@@ -273,11 +245,6 @@ pub(crate) fn capture_plan_with_groups(
     let mut groups: Node = (artifact.kv_cache.caches.iter())
         .map(|cache| paged_kv(cache, dp))
         .collect();
-    let sampled = (artifact.engine_config.speculative.as_ref())
-        .is_some_and(|spec| spec.draft_proposal == DraftProposal::Sampled);
-    if sampled {
-        groups.push(spec_decode());
-    }
     if vision {
         groups.push(vision_merge());
     }

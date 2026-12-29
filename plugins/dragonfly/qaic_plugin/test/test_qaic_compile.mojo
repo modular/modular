@@ -25,7 +25,7 @@ This will:
 """
 
 from std.testing import TestSuite, assert_not_equal
-from std.pathlib import Path
+from std.path import Path
 from std.sys import argv
 
 from qaic_max.target import compile_info_npu

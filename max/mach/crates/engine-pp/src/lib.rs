@@ -34,4 +34,6 @@ pub mod worker;
 /// 11: static export descriptors and transport notices replace per-request exports.
 /// 12: Initialize carries the stage's optional KV export descriptor.
 /// 13: Derive export geometry from the handle template and pipeline contract.
-pub const PROTOCOL_VERSION: u32 = 13;
+/// 14: a row names the seat its request holds, and a stage refuses one that
+///     names none.
+pub const PROTOCOL_VERSION: u32 = 14;

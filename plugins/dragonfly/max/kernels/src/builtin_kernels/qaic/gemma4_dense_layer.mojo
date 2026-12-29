@@ -18,12 +18,12 @@ the top of VTCM, and the projection consumes its DMA handle. A layer group can
 carry the returned QKV handle directly into the next layer's attention body.
 
 Limits: `dense.gemma4_dense_layer` takes one decode row and
-`dense.gemma4_dense_layer_group` 1 to `BATCH_CROUTON_ROWS` rows, one per
-sequence, in groups of three layers. Both need an fp16 KV cache, lookup
-tables of at most 1024 pages, MXFP6 weights and a hidden size whose early
-weight window fits in VTCM; several rows also need at least two ranks and
-`hidden` and `head_dim` multiples of 64. The host checks raise outside these
-limits.
+`dense.gemma4_dense_layer_group` one or more rows, one per sequence, in groups
+of three layers. Both need an fp16 KV cache, a batch and lookup tables within
+the caps of the KV mode (`fa_paged_max_batch`), MXFP6 weights and a hidden
+size whose early weight window fits in VTCM; several rows also need at least
+two ranks and `hidden` and `head_dim` multiples of 64. The host checks raise
+outside these limits.
 """
 
 from max.gpu.host import DeviceContext, Dim
@@ -81,7 +81,12 @@ from .rms_norm import (
     rms_norm_fused_residual_scale_norm_kernel,
     rms_norm_impl,
 )
-from .tile.batch_crouton import BATCH_CROUTON_ROWS
+from .attention._mha_per_tile import (
+    check_fa_paged_table,
+    fa_paged_max_batch,
+    fa_paged_max_lut_pages_per_seq,
+)
+from .tile.batch_crouton import batch_crouton_grid_rows
 from .utils import DRAGONFLY_NUM_CORES, global_barrier
 
 comptime _DENSE_NPTR = 30
@@ -825,10 +830,6 @@ def _gemma4_dense_layer_group_kernel[
     )
 
     if batch_size > 1:
-        debug_assert(
-            batch_size <= BATCH_CROUTON_ROWS,
-            "Gemma4 dense layer group batch exceeds one Crouton tile",
-        )
         comptime for j in range(_DENSE_LAYER_GROUP):
             comptime glob = ((kinds >> j) & 1) == 1
             var layer_normed = normed if j == 0 else normed_next
@@ -1112,7 +1113,7 @@ def _launch_dense_layer_group[
             hidden, global_combined
         )
         var ffn = max(hidden, inter) + max(2 * inter, hidden) + hidden
-        workspace_elems = BATCH_CROUTON_ROWS * max(
+        workspace_elems = batch_crouton_grid_rows(ints[0][1]) * max(
             max(local_attn, global_attn), ffn
         )
     var workspace = ctx.enqueue_create_buffer[.float16](workspace_elems)
@@ -1473,8 +1474,13 @@ def _execute_dense_layer[
         or Int(lookup_table.dim[0]()) != batch_size
     ):
         raise Error(op, ": KV batch shapes must match row_offsets")
-    if max_pages > 1024:
-        raise Error(op, ": lookup table supports at most 1024 pages")
+    check_fa_paged_table(
+        op,
+        batch_size,
+        max_pages,
+        fa_paged_max_batch[dma_kv],
+        fa_paged_max_lut_pages_per_seq[dma_kv],
+    )
     _check_attn_operands[
         n_heads=n_heads,
         head_dim=head_dim,
@@ -1911,9 +1917,10 @@ struct Gemma4DenseLayerGroup:
     operands of each layer in order. Bit `j` of `kinds` is set when layer `j`
     is a global-attention layer.
 
-    One row runs the single-row bodies with next-projection prefetch; 2 to
-    `BATCH_CROUTON_ROWS` rows (one per sequence) run the batched Crouton
-    attention and FFN kernels, which need at least two ranks.
+    One row runs the single-row bodies with next-projection prefetch; more
+    rows (one per sequence, up to the KV mode's `fa_paged_max_batch`) run the
+    batched Crouton attention and FFN kernels, which need at least two
+    ranks.
 
     `deferred_kv` passes both caches as `DeferredBuffer`s the launch maps
     none of, and `dma_kv` as `DMAPointer`s (see `KVCacheArg`).
@@ -2083,10 +2090,8 @@ struct Gemma4DenseLayerGroup:
         var batch_size = (
             Int(row_offsets.to_tile_tensor[DType.uint32]().dim[0]()) - 1
         )
-        if rows < 1 or rows > BATCH_CROUTON_ROWS:
-            raise Error(
-                op, ": supports 1 to ", BATCH_CROUTON_ROWS, " rows, got ", rows
-            )
+        if rows < 1:
+            raise Error(op, ": needs at least one row")
         if batch_size != rows:
             raise Error(op, ": row_offsets must describe one row per sequence")
         _ar_require_ranks[op](num_ranks)
@@ -2174,11 +2179,13 @@ struct Gemma4DenseLayerGroup:
                 != batch_size
             ):
                 raise Error(op, ": local KV batch shapes must match rows")
-            if (
-                Int(lookup_table_l.to_tile_tensor[DType.uint32]().dim[1]())
-                > 1024
-            ):
-                raise Error(op, ": lookup table supports at most 1024 pages")
+            check_fa_paged_table(
+                op,
+                batch_size,
+                Int(lookup_table_l.to_tile_tensor[DType.uint32]().dim[1]()),
+                fa_paged_max_batch[dma_kv],
+                fa_paged_max_lut_pages_per_seq[dma_kv],
+            )
         comptime if has_global:
             if (
                 Int(cache_lengths_g.to_tile_tensor[DType.uint32]().dim[0]())
@@ -2187,11 +2194,13 @@ struct Gemma4DenseLayerGroup:
                 != batch_size
             ):
                 raise Error(op, ": global KV batch shapes must match rows")
-            if (
-                Int(lookup_table_g.to_tile_tensor[DType.uint32]().dim[1]())
-                > 1024
-            ):
-                raise Error(op, ": lookup table supports at most 1024 pages")
+            check_fa_paged_table(
+                op,
+                batch_size,
+                Int(lookup_table_g.to_tile_tensor[DType.uint32]().dim[1]()),
+                fa_paged_max_batch[dma_kv],
+                fa_paged_max_lut_pages_per_seq[dma_kv],
+            )
         var kv_l_t = kv_blocks_l.to_tile_tensor[DType.float16]()
         var kv_g_t = kv_blocks_g.to_tile_tensor[DType.float16]()
         var kv_geom_l = StaticTuple[Int, 3](

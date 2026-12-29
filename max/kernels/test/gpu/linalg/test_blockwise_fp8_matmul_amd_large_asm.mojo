@@ -26,7 +26,7 @@ correctness test notices the dispatch losing it.
 
 from std.compile import compile_info
 from std.os import getenv
-from std.pathlib import Path
+from std.path import Path
 
 from max.gpu.host import DeviceContext
 from max.gpu.host.info import MI355X

@@ -204,6 +204,9 @@ struct DistributedAllReduceSum:
             # Single-rank allreduce is identity: copy input -> output.
             comptime assert conforms_to(type_of(inputs[0]), TileTensorable)
             comptime assert conforms_to(type_of(outputs[0]), TileTensorable)
+            # An empty tensor has no device memory to copy.
+            if Int(inputs[0].shape().product()) == 0:
+                return
             memcopy(
                 inputs[0]
                 .to_tile_tensor[dtype]()
@@ -699,6 +702,13 @@ def allreduce_sum[
             order.
     """
     comptime assert num_devices >= 2, "allreduce_sum needs at least two ranks"
+    # An empty buffer has no device memory for the collective to use, and
+    # there is nothing to sum.
+    var empty = True
+    comptime for i in range(num_devices):
+        empty = empty and counts[i] == 0
+    if empty:
+        return
     comptime qccl_dt: UInt32 = (
         QCCL_DTYPE_FLOAT16 if dtype == .float16 else QCCL_DTYPE_BFLOAT16
     )

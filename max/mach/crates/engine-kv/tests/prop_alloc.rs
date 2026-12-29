@@ -103,7 +103,7 @@ fn zoo_spec(i: u8) -> TestSpec {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: cases(), failure_persistence: Some(Box::new(FileFailurePersistence::Direct("tests/prop_alloc.proptest-regressions"))), ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: cases(), failure_persistence: Some(Box::new(FileFailurePersistence::Direct(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/prop_alloc.proptest-regressions")))), ..ProptestConfig::default() })]
 
     /// `can_satisfy` yes implies the allocation succeeds, in spec order, in
     /// reverse order and in a random interleaving, on random pool states.
@@ -196,7 +196,7 @@ fn brute(
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: cases(), failure_persistence: Some(Box::new(FileFailurePersistence::Direct("tests/prop_alloc.proptest-regressions"))), ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: cases(), failure_persistence: Some(Box::new(FileFailurePersistence::Direct(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/prop_alloc.proptest-regressions")))), ..ProptestConfig::default() })]
 
     /// On tiny pools `can_satisfy` equals a brute-force search over every
     /// physical way of obtaining the pages.

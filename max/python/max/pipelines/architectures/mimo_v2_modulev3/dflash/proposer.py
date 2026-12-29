@@ -258,13 +258,7 @@ class DFlashMiMoV2Proposer(TensorAdapter):
             else:
                 tokens.append(drawn)
         if isinstance(sampler, SampledDraftSampler):
-            sampler.adopt_replica_distributions(
-                [
-                    local.distributions()
-                    for local in samplers
-                    if isinstance(local, SampledDraftSampler)
-                ]
-            )
+            sampler.adopt_replicas(samplers)
         drafted = F.rebind(joined(tokens), ["batch_size", drafts])
         if not scores:
             return drafted

@@ -511,8 +511,9 @@ class SpeculativeConfig(ConfigModel):
         description=(
             "Builds the fused graph with the architecture's text watermark. "
             "Requires a block draft with ``draft_proposal='sampled'``, an "
-            "architecture that provides a watermark and an engine that "
-            "supplies its inputs. MAX Serve does not supply these inputs."
+            "architecture that provides a watermark, and an export: the "
+            "serving engine keeps each request's watermark state, which MAX "
+            "Serve does not."
         ),
     )
 

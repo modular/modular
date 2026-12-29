@@ -18,7 +18,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import random
 import statistics
 import warnings
 from array import array
@@ -482,12 +481,12 @@ def test_failed_requests_excluded() -> None:
     # Only successful request's TPOT should be used
     assert metrics.text_data.completed == 1
     assert metrics.text_data.failures == 1
-    # Per-request tpot_ms uses only the successful request, not [999.0].
+    # Per-request tpot_ms: (1.0 - 0.1) s over the 2 tokens after the first.
     assert metrics.text_data.tpot_ms is not None
-    assert metrics.text_data.tpot_ms.p50 < 500.0
+    assert metrics.text_data.tpot_ms.mean == pytest.approx(450.0)
     # Per-step step_tpot_ms uses only [0.1, 0.2] from the successful request.
     assert metrics.text_data.step_tpot_ms is not None
-    assert metrics.text_data.step_tpot_ms.p50 < 500.0
+    assert metrics.text_data.step_tpot_ms.mean == pytest.approx(150.0)
 
 
 def test_skip_last_n_requests() -> None:
@@ -550,57 +549,6 @@ def test_skip_last_n_requests() -> None:
         metrics_skip_last.text_data.ttft_ms.mean
         < metrics_all.text_data.ttft_ms.mean
     )
-
-
-def test_skip_first_and_last_n_requests() -> None:
-    """Skipping both first and last N requests works together."""
-    outputs = [
-        RequestFuncOutput(
-            success=True,
-            latency=1.0,
-            ttft=0.5,
-            prompt_len=10,
-            generated_text="first",
-            itl=[0.1],
-            tpot=[0.1],
-        ),
-        RequestFuncOutput(
-            success=True,
-            latency=1.0,
-            ttft=0.1,
-            prompt_len=10,
-            generated_text="middle",
-            itl=[0.1],
-            tpot=[0.1],
-        ),
-        RequestFuncOutput(
-            success=True,
-            latency=1.0,
-            ttft=0.5,
-            prompt_len=10,
-            generated_text="last",
-            itl=[0.1],
-            tpot=[0.1],
-        ),
-    ]
-
-    tokenizer = _make_mock_tokenizer({"first": 2, "middle": 2, "last": 2})
-
-    metrics = _calculate(
-        outputs=outputs,
-        dur_s=3.0,
-        tokenizer=tokenizer,
-        skip_first_n_requests=1,
-        skip_last_n_requests=1,
-    )
-
-    assert metrics.text_data is not None
-
-    # Only the middle request is measured.
-    assert metrics.text_data.completed == 1
-    # Only the middle request's TTFT (0.1s = 100ms) should be measured
-    assert metrics.text_data.ttft_ms is not None
-    assert math.isclose(metrics.text_data.ttft_ms.mean, 100.0, rel_tol=1e-3)
 
 
 def test_skip_last_with_cancelled_requests() -> None:
@@ -960,7 +908,7 @@ def test_skip_distinguishes_dispatch_order_from_timing() -> None:
             success=True,
             latency=1.0,
             ttft=0.1,
-            prompt_len=10,
+            prompt_len=30,
             generated_text="middle",
             itl=[0.1],
             tpot=[0.1],
@@ -986,13 +934,9 @@ def test_skip_distinguishes_dispatch_order_from_timing() -> None:
     # Tail trim drops outputs[0] (block_late_complete, complete=12.0).
     # Both removed → only outputs[2] (middle) is measured.
     assert metrics.text_data.completed == 1
-    # If the old dispatch-order slice were still in effect it would have
-    # kept outputs[1] (the index-1 middle slot) and dropped outputs[0] and
-    # outputs[2]. The "middle" generated_text being the sole measured
-    # output proves the timing-based selection is what's running.
-    # tail_drop on a request with latency=10.0 that we kept would have
-    # inflated total_input. Verify only middle's prompt_len (10) is counted.
-    assert metrics.text_data.total_input == 10
+    # A dispatch-order slice would keep outputs[1] instead. Only the middle
+    # request has 30 prompt tokens, so the total names the one measured.
+    assert metrics.text_data.total_input == 30
 
 
 def test_skip_first_overlaps_with_skip_last_drops_both() -> None:
@@ -1578,76 +1522,6 @@ def test_build_text_generation_result_all_failed_still_counts_failures() -> (
     assert result.text_data.completed == 0
 
 
-def test_build_text_generation_result_with_outlier_inputs() -> None:
-    """Synthetic run: stable-phase requests with realistic spread + extreme TTFT outliers.
-
-    Validates two properties end-to-end:
-    (a) detection selects a steady window and keeps the slow requests in it,
-    (b) the not-detected fallback path handles concurrency=1.
-    """
-    random.seed(42)
-
-    # 110 stable-phase requests with small natural spread so MAD > 0.
-    # TTFT alternates ≈ 0.04-0.06 s → median 0.05 s, MAD ≈ 0.01 s.
-    stable = [
-        RequestFuncOutput(
-            success=True,
-            latency=1.0,
-            ttft=0.04 + (i % 2) * 0.02,  # alternates 0.04 / 0.06
-            prompt_len=10,
-            generated_text="hello world",
-            itl=[0.02, 0.02, 0.02],
-            tpot=[0.02, 0.02, 0.02],
-            request_submit_time=float(i),
-        )
-        for i in range(110)
-    ]
-    # Inject 3 extreme TTFT outliers mixed into the stable range.
-    extreme_outliers = [
-        RequestFuncOutput(
-            success=True,
-            latency=51.0,
-            ttft=50.0,  # extreme: 50 s
-            prompt_len=10,
-            generated_text="hello world",
-            itl=[0.02],
-            tpot=[0.02],
-            request_submit_time=float(50 + i * 20),  # scattered in the middle
-        )
-        for i in range(3)
-    ]
-    all_outputs = stable + extreme_outliers
-    tokenizer = _make_tokenizer_mock(tokens_per_output=5)
-
-    # (a) With concurrency > 1, detection may find a window; the slow
-    # requests inside it still count toward the reported TTFT.
-    result_high = _build_text_result(
-        all_outputs,
-        benchmark_duration=120.0,
-        tokenizer=tokenizer,
-        max_concurrency=32,
-    )
-    assert result_high.text_data is not None
-    assert result_high.steady_state_detected is not None
-    assert result_high.text_data.ttft_ms is not None
-    if result_high.steady_state_detected:
-        assert result_high.text_data.ttft_ms.mean > 60.0
-
-    # (b) At concurrency=1, detection is skipped and the fallback path trims
-    # the head and tail instead.
-    result_one = _build_text_result(
-        all_outputs,
-        benchmark_duration=120.0,
-        tokenizer=tokenizer,
-        max_concurrency=1,
-    )
-    assert result_one.steady_state_detected is False
-    assert result_one.steady_state_warning is None  # skipped, not failed
-    assert result_one.text_data is not None
-    assert result_one.text_data.ttft_ms is not None
-    assert not math.isnan(result_one.text_data.ttft_ms.mean)
-
-
 def _turn(
     session_id: str,
     turn_index: int,
@@ -1875,31 +1749,22 @@ def test_steady_state_records_keep_dispatch_indices() -> None:
     Indexing that slice would renumber the requests and destroy the key two
     runs pair on, so records are built over the full dispatch list.
     """
-    outputs = [
-        RequestFuncOutput(
-            success=True,
-            latency=1.0,
-            ttft=0.1 + 0.001 * i,
-            prompt_len=10,
-            generated_text="alpha",
-            itl=[0.1] * 4,
-            request_submit_time=float(i),
-        )
-        for i in range(12)
-    ]
-    tokenizer = _make_mock_tokenizer({"alpha": 5})
+    outputs = [_make_stable_request_func_output(float(i)) for i in range(200)]
+    # A reply with no TPOT is left out of the window but still recorded.
+    outputs[50].itl = []
+    outputs[50].tpot = []
 
     result = _build_text_result(
         outputs,
-        benchmark_duration=12.0,
-        tokenizer=tokenizer,
-        cpu_metrics=_EMPTY_CPU_METRICS,
-        max_concurrency=4,
+        benchmark_duration=200.0,
+        tokenizer=_make_tokenizer_mock(tokens_per_output=5),
     )
 
+    assert result.steady_state_detected is True
     assert result.text_data is not None
     records = result.text_data.request_records
-    assert [r.index for r in records] == list(range(12))
+    assert [r.index for r in records] == list(range(200))
+    assert records[50].measured is False
 
 
 def _constrained_split_outputs(
@@ -2005,15 +1870,12 @@ def test_constrained_rate_counts_over_the_measured_window() -> None:
     Skip counts are auto-derived from ``--max-concurrency``, so most runs
     measure fewer requests than they completed.
     """
-    outputs = _constrained_split_outputs(pairs=10)
-    for o in outputs:
-        o.response_format_constrained = True
-
     text = _calculate_for(  # type: ignore[attr-defined]
-        outputs, skip_first=3, skip_last=2
+        _constrained_split_outputs(pairs=10), skip_first=3, skip_last=2
     ).text_data
     assert text is not None
-    assert text.constrained_request_rate == 1.0
+    # Requests 3 to 17 are measured, and the even ones are constrained.
+    assert text.constrained_request_rate == pytest.approx(7 / 15)
 
 
 def test_tpot_split_is_gated_on_its_own_population() -> None:

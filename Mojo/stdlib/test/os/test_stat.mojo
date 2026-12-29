@@ -13,7 +13,7 @@
 
 from std.io import IOError
 from std.os import lstat, remove, stat
-from std.pathlib import Path
+from std.path import Path
 from std.stat import S_IFMT, S_IFREG, S_ISREG
 
 from std.reflection import source_location

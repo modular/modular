@@ -30,7 +30,7 @@ from max.nn.norm import RMSNorm
 from max.nn.sequential import ModuleList
 from max.tensor import Tensor
 
-from .layers import EncoderAttention
+from .attention import EncoderAttention
 
 if TYPE_CHECKING:
     from .model_config import Qwen3TextEncoderConfig

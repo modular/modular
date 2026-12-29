@@ -19,6 +19,8 @@ from std.utils import StaticTuple
 from max.gpu.host import DeviceContext
 
 from qaic_max.host.qaic import (
+    QAIC_DEV_BUF_AUTO_MAP,
+    QAIC_DEV_BUF_DEFERRED_MAP,
     QAIC_DEV_BUF_RESIDENT_CMD_BUF,
     QAicBufferDescriptor,
     QAicJitScalarArg,
@@ -29,6 +31,7 @@ from qaic_max.host.qaic import (
 from qaic_max.target import NPU_ALL_THREADS
 
 from ..glm53.layer_common import LAYER_PTR_DIRECT, MAX_LAUNCH_ARGS
+from ..kv_cache.deferred import KV_MAP_GRANULE_BYTES
 from ..qshmem_allreduce import (
     _AR_DATA_BUF_BYTES,
     _AR_TCM_BUF_BYTES,
@@ -60,6 +63,64 @@ comptime _MAX_MAP_BYTES: Int = 3584 << 20
 """The window one command buffer maps in (`kMaxMappableAllocBytes`)."""
 comptime _BIG_SLOT_BYTES: Int = 16 << 20
 """A slot over this size is named in the overflow error."""
+
+
+def _map_window_flush():
+    """Runs nothing: its launch maps the deferred pools, so the firmware
+    evicts the cached executables that do not fit beside them."""
+    pass
+
+
+def _flush_map_window(
+    ctx: DeviceContext, pools: List[QAicBufferDescriptor]
+) raises:
+    """Launches `_map_window_flush` on every core with up to `_MAX_MAP_BYTES`
+    of the deferred `pools` mapped, whole granules from each pool's start."""
+    comptime G = KV_MAP_GRANULE_BYTES
+    var args = List[QAicBufferDescriptor]()
+    var left = _MAX_MAP_BYTES // G
+    for p in pools:
+        var take = min(left, Int(p.length) // G)
+        if take > 0:
+            var d = p
+            d.length = UInt64(take * G)
+            d.map_rule = QAIC_DEV_BUF_AUTO_MAP
+            args.append(d)
+            left -= take
+    if not args:
+        return
+    var nargs = len(args)
+    var descs = List[QAicBufferDescriptor](capacity=nargs * _CORES)
+    for _ in range(_CORES):
+        for i in range(nargs):
+            descs.append(args[i])
+    var inline = List(length=nargs, fill=QAicJitScalarArg(0, 0))
+    qaic_launch[_map_window_flush](
+        ctx, descs.unsafe_ptr(), nargs, _CORES, 1, scalar_args=inline
+    )
+
+
+def flush_map_window[
+    num_ptrs: Int
+](
+    ctx: DeviceContext,
+    ptrs: StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], num_ptrs],
+    deferred: StaticTuple[Bool, num_ptrs],
+) raises:
+    """Evicts the cached executables from each core's mapping window with one
+    launch that maps the `deferred` slots' buffers, so the kernels after it
+    find room for their own maps of those buffers."""
+    var pools = List[QAicBufferDescriptor]()
+    for i in range(num_ptrs):
+        if not deferred[i]:
+            continue
+        var d = _slot_desc(ctx, ptrs[i], 0, 0)
+        var seen = False
+        for p in pools:
+            seen = seen or Int(p.buffer) == Int(d.buffer)
+        if not seen:
+            pools.append(d)
+    _flush_map_window(ctx, pools)
 
 
 def _slot_desc(
@@ -98,7 +159,7 @@ def page_window(
     view_pages: Int,
 ) raises -> Tuple[Int, Int]:
     """`(first page, count)` over each row's `ceil((cache + new) / page_size)`
-    lookup entries, as `kv_map_window.py` counts them; `(0, 0)` for none.
+    lookup entries; `(0, 0)` for none.
     Raises on a row past `lut_stride` or a page past the view."""
     var found = False
     var lo = 0
@@ -248,7 +309,8 @@ def _mapped_bytes(descs: ImmPointer[QAicBufferDescriptor, _], n: Int) -> Int:
     var total = 0
     for i in range(n):
         var d = descs.unsafe_offset(i)[]
-        if d.length == 0:
+        # A deferred slot maps nothing at launch: the kernel maps its own runs.
+        if d.length == 0 or d.map_rule == QAIC_DEV_BUF_DEFERRED_MAP:
             continue
         var seen = False
         for j in range(i):
@@ -257,6 +319,7 @@ def _mapped_bytes(descs: ImmPointer[QAicBufferDescriptor, _], n: Int) -> Int:
                 Int(e.buffer) == Int(d.buffer)
                 and e.offset == d.offset
                 and e.length == d.length
+                and e.map_rule != QAIC_DEV_BUF_DEFERRED_MAP
             ):
                 seen = True
                 break
@@ -304,11 +367,13 @@ def enqueue_layer_extents[
     n_ranks: UInt32,
     deltas: StaticTuple[UInt64, num_ptrs],
     lengths: StaticTuple[UInt64, num_ptrs],
+    deferred: StaticTuple[Bool, num_ptrs] = StaticTuple[Bool, num_ptrs](
+        fill=False
+    ),
 ) raises:
-    """`enqueue_layer` with per-slot extents: `num_ptrs` pointers, then
-    `num_ints` `Int`s, then the three qshmem regions, on every core. With
-    `packed`, a `layer_ptr` kernel gets an all-direct rebase table: windows
-    stay per slot."""
+    """`enqueue_layer` with per-slot extents (pointers, ints, then the qshmem
+    regions). `packed` gives a `layer_ptr` kernel an all-direct rebase table; a
+    `deferred` slot is not mapped at launch and does not count as mapped."""
     comptime nfix = 1 if packed else 0
     comptime nargs = num_ptrs + num_ints + nfix + 3
     comptime assert (
@@ -323,6 +388,10 @@ def enqueue_layer_extents[
     )
     for i in range(1, num_ptrs):
         one[i] = _slot_desc(ctx, ptrs[i], deltas[i], lengths[i])
+    for i in range(num_ptrs):
+        if deferred[i]:
+            one[i] = _slot_desc(ctx, ptrs[i], 0, 0)
+            one[i].map_rule = QAIC_DEV_BUF_DEFERRED_MAP
     var ints_h = List(
         length=num_ints, fill_with=lambda (i: Int) {imm ints} -> Int: ints[i]
     )

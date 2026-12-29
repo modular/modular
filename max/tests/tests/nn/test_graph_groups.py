@@ -39,6 +39,7 @@ from max.nn.legacy.graph_groups import (
     Logits,
     MRoPEPositions,
     RaggedBatch,
+    RequestPools,
     SparseIndices,
     SpecDecode,
     SpecDecodeOutputs,
@@ -53,7 +54,6 @@ from max.nn.legacy.graph_groups import (
     VisionRows,
     VisionSegments,
     VisionSelfIndex,
-    Watermark,
 )
 from max.nn.legacy.outputs import ReturnHiddenStates
 from max.nn.legacy.transformer import logits_outputs
@@ -102,7 +102,7 @@ def _examples() -> list[GraphGroup[Any, Any]]:
         ),
         SpecDecodeOutputs(num_accepted=a, next_tokens=b, next_draft_tokens=a),
         DebugOutputs(trace=(a, b)),
-        Watermark(keys=(t,), state=(buf,), rows=(t,), preset=(t,)),
+        RequestPools(rows=(t,), draft_probs=(buf,)),
     ]
 
 

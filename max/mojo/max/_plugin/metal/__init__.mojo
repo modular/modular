@@ -14,7 +14,7 @@
 from std.collections import OptionalReg
 from std.collections.string.string_span import _get_kgen_string
 from std.memory import bitcast
-from std.pathlib import Path
+from std.path import Path
 from std.sys import bit_width_of, llvm_intrinsic
 from std.sys.info import CompilationTarget
 

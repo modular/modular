@@ -19,7 +19,6 @@ family.
    :hidden:
 
    pipelines.architectures.d1
-   pipelines.architectures.deepseekV2
    pipelines.architectures.deepseekV41
    pipelines.architectures.deepseekV41.dfly_arch
    pipelines.architectures.dflash2_qwen3_5
@@ -44,7 +43,6 @@ family.
    pipelines.architectures.lfm3_audio
    pipelines.architectures.lfm3_omni
    pipelines.architectures.lfm3_vl
-   pipelines.architectures.llama3
    pipelines.architectures.mamba
    pipelines.architectures.minimax_m2
    pipelines.architectures.minimax_music3
@@ -64,7 +62,6 @@ Text generation
    :nosignatures:
 
    ~max.pipelines.architectures.d1
-   ~max.pipelines.architectures.deepseekV2
    ~max.pipelines.architectures.deepseekV41
    ~max.pipelines.architectures.deepseekV41.dfly_arch
    ~max.pipelines.architectures.dflash2_qwen3_5
@@ -87,7 +84,6 @@ Text generation
    ~max.pipelines.architectures.lfm3_audio
    ~max.pipelines.architectures.lfm3_omni
    ~max.pipelines.architectures.lfm3_vl
-   ~max.pipelines.architectures.llama3
    ~max.pipelines.architectures.mamba
    ~max.pipelines.architectures.minimax_m2
    ~max.pipelines.architectures.mtp_glm5_next

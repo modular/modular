@@ -605,18 +605,26 @@ The unified pool's own series, exported once per constructed batch from one
 | `max.kv.evictions`                          | `max_kv_evictions_total`                  | counter |
 | `max.kv.retypes`                            | `max_kv_retypes_total`                    | counter |
 | `max.kv.prefix_hit_tokens`                  | `max_kv_prefix_hit_tokens_total`          | counter |
+| `max.kv.prefix_hit_tokens_lost`             | `max_kv_prefix_hit_tokens_lost_total`     | counter |
 | `max.kv.events`                             | `max_kv_events_total`                     | counter |
 | `max.kv.tier_bytes` (bytes)                 | `max_kv_tier_bytes_total`                 | counter |
 | `max.kv.cross_replica_pages_copied` (pages) | `max_kv_cross_replica_pages_copied_total` | counter |
 | `max.kv.cross_replica_bytes_copied` (bytes) | `max_kv_cross_replica_bytes_copied_total` | counter |
 
-- `pool_bytes`: Bytes of the unified pool, all replicas.
+- `pool_bytes`: Bytes of the unified pool, all replicas. A pipeline prefill
+  engine's coordinator exports every `max.kv.*` series below from the pool
+  that hands out every stage's page ids, once a second; its `pool_bytes` reads
+  0, because the coordinator holds no bytes.
 - `huge_pages` (label `state`): `pristine` (untyped), `evictable` (typed,
   nothing held, something cached), `active` (typed, at least one page held),
   `typed` (evictable plus active), `typed_not_full`.
 - `leaf_pages` (labels `leaf`, `state`): little pages per leaf: `pristine`,
   `active`, `evictable`. Scratch pages count as `active` only.
 - `leaf_huge_pages` (label `leaf`): huge pages typed to the leaf.
+- `leaf_evictable_huge_blocks` (label `leaf`): huge pages reclaimable
+  after dropping checkpoint holds, included in `huge_pages{state="evictable"}`.
+- `leaf_active_density` (label `leaf`): active little pages divided by the
+  slots in active huge pages, or zero when no huge page is active.
 - `fragmentation`: typed huge pages that are not full, over typed huge pages.
   High values with `Oom` refusals mean the pool is typed but stranded; see
   [KV cache](kv-cache.md#page-pool).
@@ -629,6 +637,12 @@ The unified pool's own series, exported once per constructed batch from one
 - `prefix_hit_tokens` (label `source`): prompt tokens served from the prefix
   cache: `local` (this replica's own pages), `peer` (copied from another DP
   replica; device hits, like `local`) or `tier` (external).
+- `prefix_hit_tokens_lost` (label `leaf`): prompt tokens an admission's joint
+  hit stopped short of what the full-attention leaves held, because one other
+  leaf (a window, a drafter's prompt-end window or a recurrent leaf) lacked
+  pages there, charged to that leaf. It counts what the leaf cost the hit, over
+  the device, a peer and the tier, not the misses: a cold prompt adds nothing.
+  Two leaves that both lack the same pages charge neither.
 - `events` (label `event`): `admits`, `refusals`, `preempts`,
   `dead_sweep_pages`, `rungs_published`, `rungs_restored`, `rungs_evicted`,
   `images_evicted`, `tier_load_failures`, `tier_loads_short`,
@@ -1291,7 +1305,7 @@ with no `--disagg-role` reports none. See [disaggregation](disaggregation.md).
 | `max.disagg.import_tokens` (tokens)         | `max_disagg_import_tokens_total`                    | counter   | Prompt tokens transferred on landed imports; combine with `import_reused_tokens` for the reuse rate.                                                                                                                                                                   |
 | `max.disagg.import_reused_tokens` (tokens)  | `max_disagg_import_reused_tokens_total`             | counter   | Prompt tokens of landed imports not read from the exporter: held by the decoder's device cache, copied from a peer replica, or loaded from its host/disk tier. Failed imports and local fallback do not count.                                                         |
 | `max.disagg.import_reuse_decision`          | `max_disagg_import_reuse_decision_total`            | counter   | Started imports by `reason`: `reused`, `tier_hit` (part of the prefix loads from the host/disk tier), `flag_off`, `connector_no_suffix`, `bypass_policy` (caching disabled or non-shared policy), or `no_hit`.                                                         |
-| `max.disagg.import_refusals`                | `max_disagg_import_refusals_total`                  | counter   | Import start attempts refused, counted each scheduler pass, by `replica` and `check`: `can_admit_import` (page gate with the decode reserve), `admit_import_reserving` (page claim), `missing_request`; `replica="none"` for a skip: `head_of_line`, `no_decode_seat`. |
+| `max.disagg.import_refusals`                | `max_disagg_import_refusals_total`                  | counter   | Import starts refused, counted each pass, by `replica` and `check`: `no_decode_seat`, `can_admit_import` (page gate with the decode reserve), `admit_import_reserving` (page claim), `missing_request`; `replica="none"` for a skip: `head_of_line`, `no_decode_seat`. |
 | `max.disagg.import_expiries`                | `max_disagg_import_expiries_total`                  | counter   | Imports that waited out the admission wait, by `cause`: the last `check` that refused them, `head_of_line`, `no_decode_seat`, or `never_held`.                                                                                                                         |
 | `max.disagg.import_read_duration` (ms)      | `max_disagg_import_read_duration_milliseconds`      | histogram | From queueing an import's reads to their landing; `import_bytes` over its sum is the achieved rate.                                                                                                                                                                    |
 | `max.disagg.import_queue_wait` (ms)         | `max_disagg_import_queue_wait_milliseconds`         | histogram | From an import's arrival to queueing its reads: validation, pages and a decode seat.                                                                                                                                                                                   |

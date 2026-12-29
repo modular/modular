@@ -750,11 +750,14 @@ dragonfly_py_test(
     srcs = ["test_qaic_allreduce.py"],
     env = {"QAIC_DEVICE_COUNT": "2"},
     mojo_deps = [":ops"],
+    precompile_device_count = 2,
+    precompile_mefs = True,
     tags = [
         "manual",
         "no-mypy",  # FIXME (SDLC-4326)
     ],
     deps = [
+        "//max/python/max:_core",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",
@@ -812,11 +815,14 @@ dragonfly_py_test(
         "QAIC_HIER_COLLECTIVES": "1",
     },
     mojo_deps = [":ops"],
+    precompile_device_count = 4,
+    precompile_mefs = True,
     tags = [
         "manual",
         "no-mypy",  # FIXME (SDLC-4326)
     ],
     deps = [
+        "//max/python/max:_core",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",
@@ -835,11 +841,14 @@ dragonfly_py_test(
         "QAIC_HIER_COLLECTIVES": "2",
     },
     mojo_deps = [":ops"],
+    precompile_device_count = 6,
+    precompile_mefs = True,
     tags = [
         "manual",
         "no-mypy",  # FIXME (SDLC-4326)
     ],
     deps = [
+        "//max/python/max:_core",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",
@@ -856,11 +865,14 @@ dragonfly_py_test(
         "QAIC_HIER_COLLECTIVES": "1",
     },
     mojo_deps = [":ops"],
+    precompile_device_count = 16,
+    precompile_mefs = True,
     tags = [
         "manual",
         "no-mypy",  # FIXME (SDLC-4326)
     ],
     deps = [
+        "//max/python/max:_core",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",
@@ -877,11 +889,14 @@ dragonfly_py_test(
         "QAIC_HIER_COLLECTIVES": "2",
     },
     mojo_deps = [":ops"],
+    precompile_device_count = 16,
+    precompile_mefs = True,
     tags = [
         "manual",
         "no-mypy",  # FIXME (SDLC-4326)
     ],
     deps = [
+        "//max/python/max:_core",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",
@@ -929,11 +944,14 @@ dragonfly_py_test(
     srcs = ["test_qaic_allreduce.py"],
     env = {"QAIC_DEVICE_COUNT": "3"},
     mojo_deps = [":ops"],
+    precompile_device_count = 3,
+    precompile_mefs = True,
     tags = [
         "manual",
         "no-mypy",  # FIXME (SDLC-4326)
     ],
     deps = [
+        "//max/python/max:_core",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",
@@ -947,11 +965,14 @@ dragonfly_py_test(
     srcs = ["test_qaic_allreduce.py"],
     env = {"QAIC_DEVICE_COUNT": "6"},
     mojo_deps = [":ops"],
+    precompile_device_count = 6,
+    precompile_mefs = True,
     tags = [
         "manual",
         "no-mypy",  # FIXME (SDLC-4326)
     ],
     deps = [
+        "//max/python/max:_core",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",
@@ -969,11 +990,14 @@ dragonfly_py_test(
     srcs = ["test_qaic_allreduce.py"],
     env = {"QAIC_DEVICE_COUNT": "16"},
     mojo_deps = [":ops"],
+    precompile_device_count = 16,
+    precompile_mefs = True,
     tags = [
         "manual",
         "no-mypy",  # FIXME (SDLC-4326)
     ],
     deps = [
+        "//max/python/max:_core",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",
@@ -1029,11 +1053,14 @@ dragonfly_py_test(
         "QAIC_DEVICE_COUNT": "24",
     },
     mojo_deps = [":ops"],
+    precompile_device_count = 24,
+    precompile_mefs = True,
     tags = [
         "manual",
         "no-mypy",  # FIXME (SDLC-4326)
     ],
     deps = [
+        "//max/python/max:_core",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",

@@ -45,7 +45,7 @@ import httpx
 import pytest
 from python.runfiles import runfiles
 
-MODEL_DIR = "max/tests/integration/architectures/llama3/testdata"
+MODEL_DIR = "max/tests/integration/architectures/llama3_modulev3/testdata"
 WEIGHT_FILE = f"{MODEL_DIR}/tiny_llama.gguf"
 WEIGHT_FILE_BF16 = f"{MODEL_DIR}/tiny_llama_bf16.gguf"
 # A Hugging Face repo and revision to serve in place of the GGUF fixture. The
@@ -1004,42 +1004,6 @@ def test_max_serve_picks_the_engine_without_a_flag(
     """With no flag, ``max serve`` serves the default ModuleV3 Llama on
     cascade."""
     _assert_picked_the_engine(servers[1])
-
-
-@_boots_its_own_servers
-def test_the_graph_api_llama_picks_the_engine_too() -> None:
-    """The graph-API Llama architecture serves on the Python engine on
-    cascade, and answers a request.
-
-    It names no checkpoint weights for its decoder graph, which the Mach
-    engine loads by name.
-    """
-    server = _serve(
-        True,
-        _free_port(),
-        extra_args=["--no-prefer-module-v3"],
-    )
-    try:
-        server.wait_ready()
-        pick = _engine_pick(server)
-        assert "Python engine on cascade" in pick, pick
-        if DEVICES != "cpu":
-            assert "names no checkpoint weights" in pick, pick
-        status, text = _post(
-            server,
-            "/v1/chat/completions",
-            {
-                "model": _served_model(server),
-                "messages": [{"role": "user", "content": "Hi"}],
-                "max_tokens": 4,
-                "temperature": 0,
-            },
-            {},
-        )
-        assert status == 200, text
-        assert json.loads(text)["choices"][0]["message"] is not None
-    finally:
-        server.stop()
 
 
 def test_cli_surface() -> None:

@@ -87,6 +87,11 @@ from .fused_attn_mxfp6 import rope_norm_split_store_decode_kernel
 from .gather import gather_slices
 from .layer_norm import layer_norm_gated_residual_impl, layer_norm_impl
 from .matmul.adapter import matmul_device, matmul_device_workspace_size
+from .matmul.matmul_f32 import (
+    f32_lanes,
+    matmul_f32_device,
+    matmul_f32_supports_k,
+)
 from .resize import _MAX_OUT_ELEMENTS
 from .rms_norm import (
     rms_norm_fused_residual_add_kernel,
@@ -1081,7 +1086,8 @@ struct SwigluOp:
 @extensibility.register("mo.matmul", DRAGONFLY)
 struct MatmulOp:
     """Computes `mo.matmul`: `c = a @ b`, or `a @ b^T` with `transpose_b`, in
-    fp16, for an unpacked `b`.
+    fp16, for an unpacked `b`. In fp32 it computes only `a @ b^T`, for the
+    few-output projections models keep in fp32 (`matmul_f32.mojo`).
 
     When the graph gives `a` and `b` static dims, such as a decode bucket's
     shape or the weights' K and N, the kernel holds only the bodies that those
@@ -1108,7 +1114,8 @@ struct MatmulOp:
         splits the output among them.
 
         Raises:
-            If `c`, `a` and `b` don't have the shapes of a matmul.
+            If `c`, `a` and `b` don't have the shapes of a matmul, or in fp32
+            if `K` isn't a positive multiple of 32 that fits VTCM.
         """
         comptime assert not packed_b, "mo.matmul: packed_b not supported"
         var m, k = _rows_and_length(a)
@@ -1122,13 +1129,28 @@ struct MatmulOp:
                 "[N, K]" if transpose_b else "[K, N]",
                 " b",
             )
+        comptime if type_of(c).dtype == .float32:
+            if k <= 0:
+                raise Error("mo.matmul: fp32 needs K > 0")
+            if k % f32_lanes != 0:
+                raise Error(
+                    "mo.matmul: fp32 needs K to be a multiple of ", f32_lanes
+                )
+            if not matmul_f32_supports_k(k):
+                raise Error(
+                    "mo.matmul: fp32 K is too long for a row of a and b to"
+                    " fit VTCM"
+                )
         return LaunchConfig(num_cores=DRAGONFLY_NUM_CORES)
 
     @staticmethod
     def workspace_size[
         transpose_b: Bool
     ](a: Some[Tensor], b: Some[Tensor]) -> Int:
-        """Returns the bytes of the packed-B grid for this shape."""
+        """Returns the bytes of the packed-B grid for this shape; none in
+        fp32."""
+        comptime if type_of(a).dtype == .float32:
+            return 0
         var m, k = _rows_and_length(a)
         var b_rows, b_length = _rows_and_length(b)
         return matmul_device_workspace_size[DType.float16, DRAGONFLY_NUM_CORES](
@@ -1149,41 +1171,61 @@ struct MatmulOp:
         comptime assert (
             type_of(a).dtype == dtype and type_of(b).dtype == dtype
         ), "mo.matmul: dtype mismatch"
-        comptime assert dtype == .float16, "mo.matmul: fp16 only"
         comptime assert (
             type_of(c).rank == 2
             and type_of(a).rank == 2
             and type_of(b).rank == 2
         ), "mo.matmul: rank 2 only"
-        # A static dim of the graph reaches `matmul_device` as a `ComptimeInt`.
-        # With all three static the body is chosen at compile time; otherwise
-        # the constants only let the compiler prune the bodies it holds.
-        var a_shape = a.shape()
-        comptime n_axis = 0 if transpose_b else 1
-        var shape = Coord(a_shape[0], a_shape[1], b.shape()[n_axis])
-        comptime T = Pointer[Scalar[dtype], MutUnsafeAnyOrigin]
-        # TODO(HWB-505): Drop the mutable casts of `a` and `b` and the unsafe
-        # origins once `matmul_device` takes untracked-origin pointers,
-        # immutable for its inputs and mutable for `workspace`.
-        matmul_device[num_cores=DRAGONFLY_NUM_CORES, b_transposed=transpose_b](
-            c,
-            rebind[T](
-                a.to_tile_tensor()
+        comptime if dtype == .float32:
+            comptime assert transpose_b, "mo.matmul: fp32 needs transpose_b"
+            var m, k = _rows_and_length(a)
+            var n, _ = _rows_and_length(b)
+            var a_t = a.to_tile_tensor()
+            var b_t = b.to_tile_tensor()
+            matmul_f32_device[DRAGONFLY_NUM_CORES](
+                c,
+                a_t.unsafe_ptr().unsafe_bitcast[Float32](),
+                b_t.unsafe_ptr().unsafe_bitcast[Float32](),
+                m,
+                k,
+                n,
+            )
+        else:
+            comptime assert dtype == .float16, "mo.matmul: fp16 or fp32 only"
+            # A static dim of the graph reaches `matmul_device` as a
+            # `ComptimeInt`. With all three static the body is chosen at
+            # compile time; otherwise the constants only let the compiler
+            # prune the bodies it holds.
+            var a_shape = a.shape()
+            comptime n_axis = 0 if transpose_b else 1
+            var shape = Coord(a_shape[0], a_shape[1], b.shape()[n_axis])
+            comptime T = Pointer[Scalar[dtype], MutUnsafeAnyOrigin]
+            # TODO(HWB-505): Drop the mutable casts of `a` and `b` and the
+            # unsafe origins once `matmul_device` takes untracked-origin
+            # pointers, immutable for its inputs and mutable for `workspace`.
+            matmul_device[
+                num_cores=DRAGONFLY_NUM_CORES, b_transposed=transpose_b
+            ](
+                c,
+                rebind[T](
+                    a.to_tile_tensor()
+                    .unsafe_ptr()
+                    .unsafe_mut_cast[True]()
+                    .as_unsafe_any_origin()
+                ),
+                rebind[T](
+                    b.to_tile_tensor()
+                    .unsafe_ptr()
+                    .unsafe_mut_cast[True]()
+                    .as_unsafe_any_origin()
+                ),
+                shape,
+                workspace_to_tile_tensor[DType.uint8](
+                    workspace, workspace.size()
+                )
                 .unsafe_ptr()
-                .unsafe_mut_cast[True]()
-                .as_unsafe_any_origin()
-            ),
-            rebind[T](
-                b.to_tile_tensor()
-                .unsafe_ptr()
-                .unsafe_mut_cast[True]()
-                .as_unsafe_any_origin()
-            ),
-            shape,
-            workspace_to_tile_tensor[DType.uint8](workspace, workspace.size())
-            .unsafe_ptr()
-            .as_unsafe_any_origin(),
-        )
+                .as_unsafe_any_origin(),
+            )
 
 
 @always_inline

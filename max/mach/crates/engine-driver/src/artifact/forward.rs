@@ -51,22 +51,17 @@ pub(crate) fn align(
 }
 
 /// Stages `batch` into `inputs`: under `successor_replay`, with each cached
-/// prompt row's boundary token replayed for a successor-reading drafter, and
-/// under `spec`, with the draft distributions the fused graph verifies.
+/// prompt row's boundary token replayed for a successor-reading drafter.
 pub(crate) fn stage(
     rt: &mut dyn RuntimeBridge,
     inputs: &mut PlannedInputSet,
     batch: &ReadyBatch,
     successor_replay: bool,
-    spec: Option<&mut SpecDecoder>,
 ) {
     phase!(Phase::ExecBuildInputs);
     match forward_batch(successor_replay, batch) {
         std::borrow::Cow::Borrowed(batch) => inputs.update(rt, batch),
         std::borrow::Cow::Owned(replayed) => inputs.update_replayed(rt, &replayed),
-    }
-    if let Some(spec) = spec {
-        spec.prepare(rt, batch, inputs);
     }
 }
 
@@ -145,8 +140,8 @@ pub(crate) fn launch<'a>(
 }
 
 /// Runs `run` over the capture target of the decoder's planned forward over
-/// `inputs`: under `spec`, one whose staging also fills each probe's draft
-/// distributions, as the fused graph's steps do.
+/// `inputs`: under `spec`, one that reads each probe's outputs back, as the
+/// fused graph's steps do.
 pub(crate) fn with_capture_target<R>(
     inputs: &mut PlannedInputSet,
     decoder: &ModelHandle,
@@ -242,10 +237,8 @@ pub(crate) fn claim_device_headroom_chunked(
     }
 }
 
-/// The planned forward of a fused speculative graph, whose staging also fills
-/// the draft distributions its rows verify from the outputs of the steps that
-/// drafted them, the step in flight's included, before the forward reads
-/// them.
+/// The planned forward of a fused speculative graph, whose steps read back
+/// the outputs its decoder names.
 pub(crate) struct SpecForward<'a> {
     pub(crate) forward: PlannedForward<'a>,
     pub(crate) spec: &'a mut SpecDecoder,
@@ -261,7 +254,6 @@ impl CaptureTarget for SpecForward<'_> {
             Some(forward) => self.forward.inputs.update_replayed(rt, forward),
             None => self.forward.stage(rt, batch),
         }
-        self.spec.prepare(rt, batch, self.forward.inputs);
     }
 
     fn capture(&mut self, rt: &mut dyn RuntimeBridge, batch_id: u64, key: u64) -> TensorMapHandle {

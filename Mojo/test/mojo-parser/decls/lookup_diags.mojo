@@ -107,3 +107,16 @@ struct UnqualifiedStructParameterAccess[
         comptime my_other_alias = my_param
         # expected-error @+1 {{unqualified access to struct parameter 'my_param'; use 'Self.my_param' instead}}
         return my_param
+
+
+struct UnqualifiedAccessOrigin[
+    origin: MutOrigin,  # expected-note {{parameter 'origin' declared here}}
+]:
+    var ptr: Pointer[Int, Self.origin]
+
+    # expected-error @+1 {{unqualified access to struct parameter 'origin'; use 'Self.origin' instead}}
+    def unqualified(self) __accesses(none origin):
+        pass
+
+    def qualified(self) __accesses(none Self.origin):
+        pass

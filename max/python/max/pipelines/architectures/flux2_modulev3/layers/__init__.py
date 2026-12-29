@@ -18,6 +18,7 @@ from .attention import (
     Flux2Modulation,
     Flux2ParallelSelfAttention,
     Flux2SwiGLU,
+    flux2_rope_freqs_cis,
 )
 from .embeddings import (
     Flux2PosEmbed,
@@ -42,6 +43,7 @@ __all__ = [
     "TimestepEmbedding",
     "Timesteps",
     "apply_rotary_emb",
+    "flux2_rope_freqs_cis",
     "get_1d_rotary_pos_embed",
     "get_timestep_embedding",
 ]

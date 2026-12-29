@@ -273,7 +273,8 @@ M_driver_memory::dropQshmem(M_driver_context_t ctx,
   std::lock_guard<std::shared_mutex> lock(reg.mu);
   auto &allocations = reg.allocations;
   for (auto it = allocations.begin(); it != allocations.end();) {
-    if (it->second.qshmem != comm) {
+    // `eraseViewsLocked` drops the views.
+    if (it->second.qshmem != comm || it->second.rootBase != 0) {
       ++it;
       continue;
     }
@@ -449,9 +450,7 @@ DriverResult<M_driver_memory_t> M_driver_memory::wrap(M_driver_context_t ctx,
     return tl::unexpected(M_DRIVER_STATUS_OUT_OF_MEMORY);
   mem->address = address;
   mem->bufOffset = bufOffset;
-  auto root =
-      allocation.rootBase != 0 ? reg.allocations.find(allocation.rootBase) : it;
-  mem->qshmem = root != reg.allocations.end() && root->second.qshmem != nullptr;
+  mem->qshmem = allocation.qshmem != nullptr;
   // A launch maps an argument from its address to the end of the range that
   // holds it. A view that stops short of that end gets its own address range,
   // so a launch maps only the view's bytes.
@@ -463,8 +462,9 @@ DriverResult<M_driver_memory_t> M_driver_memory::wrap(M_driver_context_t ctx,
     if (auto view = views.find(key); view != views.end()) {
       mem->address = view->second;
     } else {
-      DriverResult<uint64_t> viewAddress = registerLocked(
-          reg, {buf, size, /*owner=*/nullptr, bufOffset, rootBase});
+      DriverResult<uint64_t> viewAddress =
+          registerLocked(reg, {buf, size, /*owner=*/nullptr, bufOffset,
+                               rootBase, allocation.qshmem});
       if (!viewAddress) {
         delete mem;
         return tl::unexpected(viewAddress.error());
@@ -514,7 +514,8 @@ M_driver_memory::resolve(M_driver_context_t ctx, uint64_t address) {
     return tl::unexpected(M_DRIVER_STATUS_BAD_MEMORY);
   return Resolved{allocation.buf, allocation.bufOffset + offset,
                   allocation.byteSize - offset,
-                  allocation.rootBase != 0 ? allocation.rootBase : it->first};
+                  allocation.rootBase != 0 ? allocation.rootBase : it->first,
+                  allocation.qshmem != nullptr};
 }
 
 void M_driver_memory::freeFinishedPinned(M_driver_queue *destroyed,

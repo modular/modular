@@ -997,11 +997,11 @@ LogicalResult FnSigDecorators::applyOne(ExprNode *decorator) {
         << "' closures are no longer supported; remove the decorator and "
            "declare the captures in a capture list like '{var}' or '{mut x}'";
   } else if (spelling == "__unsafe_nested_origins_read_only") {
-    applyUnsafeNestedOriginAccess(NestedOriginAccess::UncheckedReadOnly,
-                                  decorator, callNode);
+    applyUnsafeNestedOriginAccess(NestedOriginAccess::ReadOnly, decorator,
+                                  callNode);
   } else if (spelling == "__unsafe_nested_origins_read_none") {
-    applyUnsafeNestedOriginAccess(NestedOriginAccess::UncheckedReadNone,
-                                  decorator, callNode);
+    applyUnsafeNestedOriginAccess(NestedOriginAccess::ReadNone, decorator,
+                                  callNode);
   } else if (spelling == "__allow_legacy_custom_self_type") {
     applyArgumentless(spelling, callNode,
                       [&]() { tcSignature.allowCustomSelfType = true; });
@@ -1427,28 +1427,18 @@ void FnSigDecorators::applyArgumentless(StringRef spelling,
                                 << FixIt::remove(callNode->getRange());
 }
 
-/// Record an unsafe nested-origin promise in the signature. The unchecked
-/// mode distinguishes a trusted promise from one the body must prove.
+// Handle the unsafe nested-origin access decorators.
 void FnSigDecorators::applyUnsafeNestedOriginAccess(NestedOriginAccess access,
                                                     ExprNode *decorator,
                                                     const CallNode *callNode) {
-  assert((access == NestedOriginAccess::UncheckedReadOnly ||
-          access == NestedOriginAccess::UncheckedReadNone) &&
-         "expected an unchecked nested-origin access promise");
-  StringRef spelling = access == NestedOriginAccess::UncheckedReadOnly
+  assert(access != NestedOriginAccess::Unrestricted &&
+         "expected a nested-origin access promise");
+  StringRef spelling = access == NestedOriginAccess::ReadOnly
                            ? "__unsafe_nested_origins_read_only"
                            : "__unsafe_nested_origins_read_none";
   applyArgumentless(spelling, callNode, [&]() {
-    if (tcSignature.nestedOriginAccessExpr) {
-      shared.emitError(decorator->getLoc(),
-                       "nested-origin access mode was already specified");
-      return;
-    }
-    // Keep the stricter promise if both legacy annotations appear. Their
-    // unchecked enum values do not encode that ordering.
-    if (static_cast<unsigned>(getEffectiveNestedOriginAccess(access)) >
-        static_cast<unsigned>(
-            getEffectiveNestedOriginAccess(tcSignature.nestedOriginAccess)))
+    if (static_cast<unsigned>(access) >
+        static_cast<unsigned>(tcSignature.nestedOriginAccess))
       tcSignature.nestedOriginAccess = access;
 
     // Traits do not expose a concrete Self layout, so a conforming type may
@@ -1489,7 +1479,7 @@ void FnSigDecorators::applyUnsafeNestedOriginAccess(NestedOriginAccess access,
       return;
 
     auto diag = emitWarning(decorator->getLoc())
-                << (access == NestedOriginAccess::UncheckedReadOnly
+                << (access == NestedOriginAccess::ReadOnly
                         ? "nested-origins read-only decorator"
                         : "nested-origins no-access decorator")
                 << " has no effect because this method has no nested origins; "
@@ -4447,26 +4437,28 @@ LogicalResult StructASTDecl::resolveSignature(Lexer &lexer) {
   return success();
 }
 
-FnOp TypeASTDecl::lookupLifecycleMember(SpecialFunctionKind kind) {
-  bool isDtor = kind == SpecialFunctionKind::kDeinit;
-  assert((isDtor || kind == SpecialFunctionKind::kCopyCtor ||
-          kind == SpecialFunctionKind::kMoveCtor) &&
-         "expected a lifecycle member kind");
-
-  // Resolving a signature can change the lookup table.
-  auto candidates =
-      llvm::to_vector(lookupInCurrentScope(isDtor ? "__deinit__" : "__init__"));
-  auto &resolver = getShared().getDeclResolver();
-  for (ASTDecl *candidate : candidates) {
+/// Find the copy or move initializer, resolving only plausible overloads.
+///
+/// Struct body resolution calls this when deciding whether to synthesize copy
+/// and move initializers. Leave unrelated member signatures unresolved so the
+/// struct body does not force work that only a later use needs.
+static FnOp lookupSpecialInit(StructASTDecl &structDecl,
+                              SpecialFunctionKind specialKind) {
+  auto &shared = structDecl.getShared();
+  for (ASTDecl *candidate : structDecl.lookupInCurrentScope("__init__")) {
     auto *defDecl = dyn_cast<DefASTDecl>(candidate);
+    if (!defDecl || !defDecl->mayBeSpecialInitializer())
+      continue;
+
     // Resolving an unrelated overload here can trigger a false cycle if its
     // signature depends on a member of the struct whose body is being resolved.
-    if (!defDecl || (!isDtor && !defDecl->mayBeSpecialInitializer()))
-      continue;
-    if (failed(resolver.resolveSignature(*defDecl, defDecl->getLoc())))
+    if (failed(shared.getDeclResolver().resolveSignature(*defDecl,
+                                                         defDecl->getLoc())))
       continue;
     FnOp func = defDecl->getOp();
-    if (func.getSpecialFunctionKind() == kind)
+
+    // Found it.
+    if (func.getSpecialFunctionKind() == specialKind)
       return func;
   }
   return {};
@@ -4759,9 +4751,9 @@ getTraitsRequiredOfUnionPayloads(StructASTDecl &unionDecl) {
   SharedState &shared = unionDecl.getShared();
   if (!shared.typeHasMember(unionDecl, "__deinit__", unionDecl.getLoc()))
     traits.push_back("Deinitable");
-  if (!unionDecl.lookupLifecycleMember(SpecialFunctionKind::kMoveCtor))
+  if (!lookupSpecialInit(unionDecl, SpecialFunctionKind::kMoveCtor))
     traits.push_back("Movable");
-  if (!unionDecl.lookupLifecycleMember(SpecialFunctionKind::kCopyCtor))
+  if (!lookupSpecialInit(unionDecl, SpecialFunctionKind::kCopyCtor))
     traits.append({"Copyable", "ImplicitlyCopyable"});
   return traits;
 }
@@ -4913,18 +4905,12 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
   // If the struct conforms to well-known traits but doesn't have explicit
   // implementations of the corresponding methods, add signatures for them.
   // These can all be synthesized without resolving the members.
-  SmallVector<FnOp, 3> synthesizedSpecialFns;
-  if (synthesizedDtorDecl)
-    synthesizedSpecialFns.push_back(synthesizedDtorDecl->getOp());
-
   if (std::optional<ConstraintAttr> movableConstraint =
           getOp().getConformanceCondition("Movable")) {
-    FnOp moveFn = lookupLifecycleMember(SpecialFunctionKind::kMoveCtor);
-    if (!moveFn) {
+    FnOp moveFn = lookupSpecialInit(*this, SpecialFunctionKind::kMoveCtor);
+    if (!moveFn)
       moveFn = StructEmitter(*this).synthesizeEmptyMoveOrCopyInit(
           /*isMove=*/true, *movableConstraint);
-      synthesizedSpecialFns.push_back(moveFn);
-    }
     if (moveFn) {
       synthesizeTrivialFlagIfNeeded(SpecialFunctionKind::kMoveCtor);
       structOp.setMoveInitAttr(
@@ -4933,12 +4919,10 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
   }
   if (std::optional<ConstraintAttr> copyableConstraint =
           getOp().getConformanceCondition("Copyable")) {
-    FnOp copyFn = lookupLifecycleMember(SpecialFunctionKind::kCopyCtor);
-    if (!copyFn) {
+    FnOp copyFn = lookupSpecialInit(*this, SpecialFunctionKind::kCopyCtor);
+    if (!copyFn)
       copyFn = StructEmitter(*this).synthesizeEmptyMoveOrCopyInit(
           /*isMove=*/false, *copyableConstraint);
-      synthesizedSpecialFns.push_back(copyFn);
-    }
     if (copyFn) {
       synthesizeTrivialFlagIfNeeded(SpecialFunctionKind::kCopyCtor);
       structOp.setCopyInitAttr(
@@ -5114,24 +5098,6 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
           return failure();
       }
     }
-  }
-
-  // We inject synthesized copy/move ctors and destructor before resolving the
-  // fields within the struct (because doing so can refer back to them).
-  // However, we can't know the accesses() effects of those methods until after
-  // we know the types of the fields.  In particular, if all the fields have no
-  // nested origin access, then we can infer that for the synthesized member as
-  // well.  This is similar to the "is trivial" bits but more limited, and part
-  // of the function signature, not a lazily resolved property of an alias.
-  //
-  // At this point we know the types of the fields, so we can refine the
-  // signatures using the access contracts of the fields' lifecycle methods.
-  if (!hasBadMember) {
-    StructEmitter emitter(*this);
-    for (FnOp fn : synthesizedSpecialFns)
-      if (fn)
-        emitter.refineSynthesizedLifecycleAccess(
-            *resolver.getDeclForFuncSymbol(getFullyResolvedSymbolRef(fn)));
   }
 
   // Decorator expressions can look up the fieldwise initializer, whose typed

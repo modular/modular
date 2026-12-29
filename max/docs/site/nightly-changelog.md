@@ -10,6 +10,12 @@ This version is still a work in progress.
 
 ## Models
 
+- Removed the legacy `DeepseekV2ForCausalLM` architecture. DeepSeek-V2 keeps
+  serving through its `deepseekV2_modulev3` implementation, which runs on one
+  GPU. The legacy architecture could serve on several GPUs, so a custom
+  multi-GPU DeepSeek-V2 deployment now fails config validation and must move
+  to a different implementation. No bundled recipe used more than one GPU.
+
 - DeepSeek-V4.1 now accepts every `reasoning_effort` name, mapped onto its
   three levels the way DeepSeek's API maps them: `minimal` to `low`, `medium`
   and `xhigh` to `high`, and `ultra` to `max`. Before, `medium` and `minimal`
@@ -147,6 +153,11 @@ This version is still a work in progress.
   (`M_loadSafetensors` with an accelerator device.)
 
 ## Kernels and GPU programming
+
+- **Breaking change.** Removed `DeviceContext.ContextExecutionConfigType`.
+  Launch with the configuration you need, such as `GridBlockLaunchConfig` or
+  `ClusterLaunchConfig`. A setting the target does not support fails to
+  compile.
 
 - Removed the trailing coordinate argument from custom `elementwise()`
   methods. These methods now accept only SIMD operands. Use `execute()` with

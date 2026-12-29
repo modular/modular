@@ -38,7 +38,7 @@ use engine_core::{
     traits::CapturedVerifyCost,
     verify_width::VerifyWidthSchedule,
     vision_plan::VisionPlan,
-    watermark::WatermarkLayout,
+    watermark::{WatermarkProfile, WatermarkProfileId},
 };
 use engine_kv::{LayoutBounds, UnifiedKvCache};
 use engine_rt::{
@@ -65,7 +65,7 @@ use crate::{
         ep_ready,
         model::{Load, Model, sampler_placement},
         planned_input_set::PlannedInputSet,
-        spec_decode::{CarriedLayout, Carry, carried_layouts},
+        request_pools::RequestPools,
         vision::Vision,
     },
     memory_probe,
@@ -365,25 +365,20 @@ pub fn boot(artifact: &PipelineArtifact, settings: &Settings) -> Result<Engine, 
             engine.step_limits.as_ref(),
         )
         .map_err(refuse)?,
-        artifact.block_diffusion.is_some(),
-        max_seq_len,
         engine.step_limits.as_ref(),
     )
     .map_err(refuse)?;
 
     let plan = plan_decoder(decoder, &scheduling).map_err(refuse)?;
-    check_watermark_flags(&settings.watermark, plan.watermark.as_ref()).map_err(refuse)?;
+    let profile = engine.watermark.map(|record| record.profile);
+    check_watermark_flags(&settings.watermark, profile).map_err(refuse)?;
     // An export-only engine discards the token it samples: it watermarks
-    // nothing, holds no keys and binds its graph's watermark inputs empty.
+    // nothing and holds no keys.
     let exports_only = settings.disagg.role.is_some_and(|role| !role.imports());
-    let watermark = match &plan.watermark {
-        Some(layout) if !exports_only => Some(
-            layout
-                .activate(settings.watermark)
-                .map_err(|why| refuse(format!("watermark: {why}")))?,
-        ),
-        _ => None,
-    };
+    let watermark = (profile.filter(|_| !exports_only))
+        .map(|profile| WatermarkProfile::load(profile, &artifact.dims, settings.watermark))
+        .transpose()
+        .map_err(|why| refuse(format!("watermark: {why}")))?;
     let hisparse = hisparse_shape(artifact, &plan, settings).map_err(refuse)?;
     // Overlap on, by name or by default, runs every step on its chain, so
     // an artifact that cannot run it is a boot refusal, not a quiet
@@ -521,6 +516,12 @@ pub fn boot(artifact: &PipelineArtifact, settings: &Settings) -> Result<Engine, 
     // resident.
     let ep = ep_handshake(&mut rt, decoder, &plan, devices).map_err(refuse)?;
     let collective = collective_regions(&mut rt, artifact, &plan, devices).map_err(refuse)?;
+    let pools = RequestPools::allocate(
+        &mut rt,
+        &plan,
+        max_batch_size.div_ceil(replicas),
+        devices / replicas,
+    );
 
     // A graph that pins every KV dim fixes the pool's size, so nothing is
     // measured and the arena is statically sized. Otherwise the pool is sized
@@ -540,29 +541,13 @@ pub fn boot(artifact: &PipelineArtifact, settings: &Settings) -> Result<Engine, 
     } else {
         0
     };
-    // A step keeps what the steps before it carried to its rows past its own
-    // forward's output (the draft distributions of the step that drafted for
-    // them, the watermark state of the step that last ran them), whether that
-    // step is in flight or its input points at them, which the measured
-    // forwards never hold. An engine that watermarks nothing keeps no state.
-    let held_carried = decoder
-        .speculative()
-        .map(|spec| carried_layouts(&plan, spec.num_speculative_tokens))
-        .transpose()
-        .map_err(refuse)?
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|layout| layout.carry != Carry::Watermark || watermark.is_some())
-        .collect();
     let static_host_bytes = (static_buffers.as_ref()).map_or(0, |buffers| {
         buffers.lock().expect("static buffers lock").bytes()
     });
     let mut claims = Claims {
-        denoiser_weight_bytes,
-        held_carried,
-        seats: engine.total_max_batch_size() / engine.replicas().max(1),
-        static_host_bytes,
-        hisparse_host_bytes: 0,
+        denoiser_weights: denoiser_weight_bytes,
+        static_host: static_host_bytes,
+        hisparse_host: 0,
     };
     let (kv, at_arena, mark, fallback_eager_peak, backing, unmeasured_peak) = if let Some(fixed) =
         &fixed
@@ -599,7 +584,7 @@ pub fn boot(artifact: &PipelineArtifact, settings: &Settings) -> Result<Engine, 
             StandIn {
                 backing,
                 fallback_eager_peak: unmeasured_peak.unwrap_or(0),
-                claims: claims.clone(),
+                claims,
             },
             kernel_dispatch,
         )
@@ -623,7 +608,7 @@ pub fn boot(artifact: &PipelineArtifact, settings: &Settings) -> Result<Engine, 
         .transpose()
         .map_err(|e| refuse(format!("cannot serve its HiSparse cache: {e}")))?;
     if let Some(mirror) = &hisparse {
-        claims.hisparse_host_bytes = mirror.mirror().1 as u64;
+        claims.hisparse_host = mirror.mirror().1 as u64;
     }
     let measurable = fixed.is_none() && unmeasured_peak.is_none();
     let inputs = PlannedInputSet::new(
@@ -636,6 +621,7 @@ pub fn boot(artifact: &PipelineArtifact, settings: &Settings) -> Result<Engine, 
         vision.is_some(),
     )
     .map_err(|e| refuse(format!("cannot bind its decoder's inputs: {e}")))?
+    .with_request_pools(&mut rt, pools)
     .with_token_bound(checkpoint.vocab_size)
     .with_cache_window(cache_window(decoder.kv_cache()))
     .map_err(|e| refuse(format!("cannot bind its decoder's inputs: {e}")))?;
@@ -656,11 +642,6 @@ pub fn boot(artifact: &PipelineArtifact, settings: &Settings) -> Result<Engine, 
             .with_collective_regions(&mut rt, &plan, regions)
             .map_err(|e| refuse(format!("cannot bind its collective regions: {e}")))?,
         None => inputs,
-    };
-    let inputs = if let Some(layout) = &plan.watermark {
-        inputs.with_watermark(&mut rt, &plan, layout.bindings(watermark.as_ref()))
-    } else {
-        inputs
     };
     let media = vision.is_some();
     let mut executor = ModelExecutor::new(model, vision, inputs, ep, kv.clone(), successor_replay)
@@ -1725,8 +1706,6 @@ fn scheduling(
     layout: &KVCacheLayout,
     input_tokens: usize,
     replicas: Replicas,
-    block_diffusion: bool,
-    max_seq_len: usize,
     limits: Option<&StepLimits>,
 ) -> Result<DefaultSchedulingConfig, String> {
     let Replicas {
@@ -1764,7 +1743,7 @@ fn scheduling(
     // parallel replicas, but the engine bounds every forward over a windowed
     // cache at the prefill budget, and splits that budget across replicas.
     if !scheduling.enable_chunked_prefill {
-        if windowed && !block_diffusion {
+        if windowed {
             return Err(
                 "it has a sliding-window cache, which the engine serves only with chunked \
                  prefill"
@@ -1776,17 +1755,6 @@ fn scheduling(
                 "it is data parallel, which the engine serves only with chunked prefill".into(),
             );
         }
-    }
-    // A block-diffusion row commits its whole prompt in one encoder forward
-    // (the denoise loop's uncommitted canvas writes assume it), so the
-    // artifact's per-step token budget must cover the longest prompt the
-    // engine admits.
-    if block_diffusion && input_tokens < max_seq_len {
-        return Err(format!(
-            "it serves block diffusion, whose whole-prompt prefills need the \
-             per-step token budget to cover --max-length: the artifact's \
-             max_batch_input_tokens is {input_tokens}, below {max_seq_len}"
-        ));
     }
     // The budget bounds every row's chunk, so no row needs a cap of its own.
     scheduling.ring_prefill_width = usize::MAX;
@@ -3061,8 +3029,6 @@ pub fn simulated_scheduler(
             &settings,
             engine_config.step_limits.as_ref(),
         )?,
-        false,
-        max_seq_len,
         engine_config.step_limits.as_ref(),
     )?;
     let bounds = LayoutBounds {
@@ -3173,12 +3139,12 @@ pub(crate) fn cache_window(layout: &KVCacheLayout) -> Option<usize> {
 }
 
 /// `settings` as an artifact of `engine` serves them: prefix caching off
-/// when the architecture does not serve it, which MAX Serve turns off for it
-/// too. A host tier, dKV or P/D role that needs it is then refused by name.
+/// when the architecture does not serve it. A host tier, dKV or P/D role
+/// that needs it is then refused by name.
 fn served_settings(engine: &EngineConfig, settings: &Settings) -> Settings {
     let mut served = settings.clone();
     if served.enable_prefix_caching && !engine.prefix_caching {
-        info!("the architecture does not serve prefix caching, as on MAX Serve; it is off");
+        info!("the architecture does not serve prefix caching; it is off");
         served.enable_prefix_caching = false;
     }
     served
@@ -3201,18 +3167,16 @@ fn decoder(plan: &DecoderPlan, checkpoint: &Checkpoint, successor_replay: bool) 
 /// rather than serving every request unmarked.
 fn check_watermark_flags(
     config: &WatermarkConfig,
-    layout: Option<&WatermarkLayout>,
+    profile: Option<WatermarkProfileId>,
 ) -> Result<(), String> {
-    if config.thinking_enabled && layout.is_none() {
+    if config.thinking_enabled && profile.is_none() {
         return Err(
             "--watermark-thinking-enabled needs an artifact that records a watermark profile, \
              and this one records none. Drop --watermark-thinking-enabled"
                 .into(),
         );
     }
-    if config.binomial.sets_request_defaults()
-        && !matches!(layout, Some(WatermarkLayout::Binomial(_)))
-    {
+    if config.binomial.sets_request_defaults() && profile != Some(WatermarkProfileId::Binomial) {
         return Err(
             "--watermark-mode and --watermark-delta apply to the binomial watermark profile, \
              and this artifact does not record it. Drop them"
@@ -3241,7 +3205,7 @@ pub(crate) fn decoder_plan(decoder: ArtifactDecoder<'_>) -> Result<DecoderPlan, 
             decoder.role().as_str()
         )
     })?;
-    let plan = DecoderPlan::plan(
+    let plan = DecoderPlan::gathering(
         &inputs,
         graph.output_tree()?.as_ref(),
         &decoder.artifact().dims,
@@ -3251,7 +3215,6 @@ pub(crate) fn decoder_plan(decoder: ArtifactDecoder<'_>) -> Result<DecoderPlan, 
             compute: engine.compute(),
         },
         decoder.artifact().logit_row_kind,
-        engine.watermark.map(|record| record.profile),
     )?;
     // Without a verify-width input the graph returns one row per request,
     // so the verify would read the wrong rows instead of failing here.
@@ -3399,6 +3362,7 @@ fn unmeasured_eager_peak(
 }
 
 /// How [`stand_in`] backs the arena it allocates.
+#[derive(Clone, Copy)]
 struct StandIn {
     backing: KvArenaBacking,
     /// The eager peak a `statically_sized` boot claims in place of a
@@ -3686,22 +3650,16 @@ fn measure(
     Ok(Measurement::new(&shapes, share.map(Vec::as_slice)))
 }
 
-/// What the pool leaves room for beyond the measured forwards.
-#[derive(Clone, Default)]
+/// What the pool leaves room for beyond the measured forwards, in bytes.
+#[derive(Clone, Copy, Default)]
 struct Claims {
     /// The text weights the block-diffusion denoiser uploads again.
-    denoiser_weight_bytes: usize,
-    /// What a speculative step holds beside its own output: the draft
-    /// distributions of a graph that samples its proposals and a watermark's
-    /// state, one per input, a per-replica graph's on each replica's device.
-    held_carried: Vec<CarriedLayout>,
-    /// The most requests one replica seats at once.
-    seats: usize,
+    denoiser_weights: usize,
     /// The pinned host buffers `static_init` filled, which the ledger
     /// reports apart from every device's claims.
-    static_host_bytes: u64,
+    static_host: u64,
     /// The pinned Hybrid `HiSparse` host mirror, reported apart too.
-    hisparse_host_bytes: u64,
+    hisparse_host: u64,
 }
 
 /// Sizes the pool from `measurement` against `at_arena`, the devices' memory
@@ -3781,11 +3739,9 @@ fn sizing_ledger(
     claims: Claims,
 ) -> Ledger {
     let Claims {
-        denoiser_weight_bytes,
-        held_carried,
-        seats,
-        static_host_bytes,
-        hisparse_host_bytes,
+        denoiser_weights: denoiser_weight_bytes,
+        static_host: static_host_bytes,
+        hisparse_host: hisparse_host_bytes,
     } = claims;
     let mut ledger = match fallback_eager_peak {
         Some(eager_peak) => memory_probe::fallback_ledger(devices, eager_peak),
@@ -3806,7 +3762,6 @@ fn sizing_ledger(
             engine_core::memory_ledger::ClaimSource::Engine,
         );
     }
-    claim_held_carried(&mut ledger, &held_carried, seats);
     // The block-diffusion denoiser loads after the stand-in's memory is read
     // (its input map wires views into the arena), uploading the text weights
     // a second time: claim them so the pool leaves the denoiser room.
@@ -3819,31 +3774,6 @@ fn sizing_ledger(
         );
     }
     ledger
-}
-
-/// Claims in `ledger` what a speculative step keeps past its forward, for
-/// each input in `held`: one widest step's draft distributions, and `seats`
-/// widest copies of a watermark's state, since each seated request can hold
-/// the copy of a different step, the last one that ran it.
-pub(crate) fn claim_held_carried(ledger: &mut Ledger, held: &[CarriedLayout], seats: usize) {
-    for layout in held {
-        let (what, bytes) = match layout.carry {
-            Carry::DraftProbs => (
-                "draft distributions held past the forward (one widest step's)",
-                layout.max_bytes(),
-            ),
-            Carry::Watermark => (
-                "watermark state held past the forward (each seated request's last step)",
-                layout.max_bytes().saturating_mul(seats),
-            ),
-        };
-        ledger.claim(
-            what,
-            Some(layout.device),
-            bytes as u64,
-            engine_core::memory_ledger::ClaimSource::Engine,
-        );
-    }
 }
 
 /// Sizes a `vmm_grow` boot's pool from `measurement` (graph capture's
@@ -4359,19 +4289,6 @@ mod acceptance_tests {
         std::fs::remove_dir_all(&dir).expect("remove artifact");
     }
 
-    #[test]
-    fn a_sampled_proposal_without_its_distributions_is_refused() {
-        let (dir, artifact) = artifact("stochastic", "sampled");
-        let refusal = SpecDecoder::new(artifact.decoder(), &plan(&artifact))
-            .err()
-            .expect("a sampled proposal without distributions refuses");
-        assert!(
-            refusal.contains("takes no draft distributions"),
-            "{refusal}"
-        );
-        std::fs::remove_dir_all(&dir).expect("remove artifact");
-    }
-
     /// A drafter the artifact does not carry cannot read the target's
     /// checkpoint; in-checkpoint drafters keep the target fallback.
     #[test]
@@ -4681,8 +4598,6 @@ mod acceptance_tests {
                 engine.step_limits.as_ref(),
             )
             .expect("replicas"),
-            false,
-            engine.max_length,
             engine.step_limits.as_ref(),
         )
         .expect("scheduling");
@@ -5202,8 +5117,6 @@ mod acceptance_tests {
                 engine.step_limits.as_ref(),
             )
             .expect("replicas"),
-            false,
-            engine.max_length,
             engine.step_limits.as_ref(),
         )
         .expect("scheduling");
@@ -5797,7 +5710,7 @@ mod memory_tests {
         };
         assert_pool(&pool(Claims::default()), offer_less(2 * GIB + margin));
         let denoiser = Claims {
-            denoiser_weight_bytes: usize::try_from(4 * GIB).unwrap(),
+            denoiser_weights: usize::try_from(4 * GIB).unwrap(),
             ..Claims::default()
         };
         assert_pool(&pool(denoiser), offer_less(6 * GIB + margin));

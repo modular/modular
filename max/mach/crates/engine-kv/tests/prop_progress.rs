@@ -13,7 +13,8 @@
 //! Property: the head completes. A model of the
 //! scheduler's three rules (victim = youngest seated request other than the
 //! head, strict head-of-line admission barrier, a sole stuck head waits for
-//! pins and leases to drain before self-preempting) drives the pool under
+//! pins and leases to drain before self-preempting and is then admitted
+//! again alone, behind its barrier) drives the pool under
 //! adversarial arrivals, with and without a forward in flight, and every
 //! request must finish: no deadlock, no livelock, and the head is never
 //! preempted while a younger request is seated.
@@ -234,7 +235,10 @@ fn simulate(
                                 sim.release(id, Release::Error);
                                 job.seated = false;
                                 job.done = true;
+                                barrier = None; // the head left: nothing is blocked on it
                             } else {
+                                // The barrier stays up: the head is admitted
+                                // again alone, until it grows past this point.
                                 sim.retire_all(id);
                                 let (_, tokens) = sim.preempt(id).expect("seated");
                                 job.seated = false;
@@ -242,7 +246,6 @@ fn simulate(
                                 out.preemptions += 1;
                                 sim.drop_all_leases();
                             }
-                            barrier = None; // the head left its seat: nothing is blocked on it
                             progressed = true;
                         }
                         break; // the head is blocked: nothing newer advances this tick
@@ -266,11 +269,13 @@ fn simulate(
             }
         }
         // Admission: strict head-of-line. Nothing newer (and no preempted request)
-        // is admitted while the head is blocked.
-        if barrier.is_none() {
+        // is admitted while the head is blocked; a head that preempted itself
+        // is admitted alone, through its own barrier.
+        let barred = barrier.map(|(b, _, _)| b.0);
+        if barred.is_none_or(|b| !all[&b].seated) {
             let mut waiting: Vec<u64> = all
                 .values()
-                .filter(|j| !j.seated && !j.done)
+                .filter(|j| !j.seated && !j.done && barred.is_none_or(|b| b == j.id.0))
                 .map(|j| j.id.0)
                 .collect();
             waiting.sort_by_key(|id| all[id].arrival);
@@ -381,7 +386,7 @@ fn job() -> impl Strategy<Value = JobSpec> {
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: cases(),
-        failure_persistence: Some(Box::new(FileFailurePersistence::Direct("tests/prop_progress.proptest-regressions"))),
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/prop_progress.proptest-regressions")))),
         ..ProptestConfig::default()
     })]
 

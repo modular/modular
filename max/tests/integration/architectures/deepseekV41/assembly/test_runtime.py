@@ -26,7 +26,6 @@ import numpy as np
 import pytest
 from max import functional as F
 from max import tree
-from max._artifact.export import serves_prefix_caching
 from max.driver import (
     CPU,
     Accelerator,
@@ -617,8 +616,6 @@ def test_registration_disables_prefix_caching() -> None:
     KV cache config's default (on) off for MAX Serve, while the artifact's
     engine rebuilds the request-private window and serves it.
     """
-    assert deepseekV41_arch.prefix_caching_in_artifacts
-    assert serves_prefix_caching(deepseekV41_arch)
     assert deepseekV41_arch.required_arguments == {
         "enable_prefix_caching": False
     }
@@ -906,6 +903,7 @@ def test_real_fused_dspark_named_history_virtual_sm100(
             draft_model=None,
             speculative=speculative,
             needs_bitmask_constraints=False,
+            artifact_export=False,
             runtime=SimpleNamespace(
                 prefer_module_v3=True,
                 reasoning_parser=None,

@@ -25,7 +25,8 @@ from qaic_max.target import (
     npu_thread_idx,
 )
 
-from ..glm53.layer_common import F16Ptr, U8Ptr, gemm_mxfp8_stage
+from ..glm53.layer_common import F16Ptr, U8Ptr, gemm_mxfp8_stage, region
+from ..glm53.layer_trace import glm53_stamp
 from ..matmul.device_adapter import matmul_hmx_geometry
 from ..matmul.epilogue import plain_store
 from ..matmul.matmul_multi import MultiSegs, matmul_hmx_multi_stage
@@ -33,6 +34,12 @@ from ..matmul.matmul_hmx import get_matmul_params_generic, spread_tiling
 from ..matmul.matmul_smem_alloc import generic_batch_size
 from ..matmul.matmul_universal import DragonflyMatmulUniversal
 from ..utils import global_barrier
+from .hc_site import (
+    HcSiteScratch,
+    _hc_mix_rows,
+    _hc_norm_inject_rows,
+    _hc_silu_stage,
+)
 from .vtcm_map import assert_below_resident
 
 comptime STAGE_QKVZ: Int = 0
@@ -41,6 +48,8 @@ comptime STAGE_OUT_PROJ: Int = 1
 """The GDN decode layer's `out_proj` (MXFP8)."""
 comptime STAGE_ROUTER: Int = 2
 """The MoE half's fp16 router."""
+comptime STAGE_HC: Int = 3
+"""The decode layer's two HC site reads (MXFP8 `W_down` and `W_up`)."""
 comptime STAGE_QSA_PROJ: Int = 4
 """The QSA decode layer's q|gate, k, v and indexer projections (MXFP8)."""
 
@@ -56,6 +65,10 @@ comptime _HVX_MAX_ROWS_AIC100_ROUTER: Int = 9
 # TODO(HWONB-1518): measure the QSA four-projection crossover.
 comptime _HVX_MAX_ROWS_AIC100_QSA_PROJ: Int = _HVX_MAX_ROWS_AIC100_QKVZ
 """Unmeasured: the nearest measured stage's crossover (qkvz)."""
+# AI200 check: the HC read keeps the streamed GEMV arm (`_NO_HMX`) until its
+# crossover is measured on the 4-core part.
+comptime _HVX_MAX_ROWS_AIC100_HC: Int = 6
+"""The streamed read re-streams the HC weights every 4 rows; HMX wins from 7."""
 
 comptime HVX_GROUP_ROWS: Int = 8
 """Rows of one HVX GEMV call (`RESIDENT_MAX_ROWS`); a longer GEMV run is
@@ -74,6 +87,8 @@ def hvx_max_rows(stage: Int) -> Int:
             return _HVX_MAX_ROWS_AIC100_OUT
         elif stage == STAGE_QSA_PROJ:
             return _HVX_MAX_ROWS_AIC100_QSA_PROJ
+        elif stage == STAGE_HC:
+            return _HVX_MAX_ROWS_AIC100_HC
         return _HVX_MAX_ROWS_AIC100_ROUTER
 
 
@@ -91,6 +106,7 @@ def any_hmx_arm(rows: Int) -> Bool:
         or dense_arm(STAGE_QSA_PROJ, rows) == ARM_HMX
         or dense_arm(STAGE_OUT_PROJ, rows) == ARM_HMX
         or dense_arm(STAGE_ROUTER, rows) == ARM_HMX
+        or dense_arm(STAGE_HC, rows) == ARM_HMX
     )
 
 
@@ -319,4 +335,49 @@ def decode_hmx_qsa_proj[
         rows,
         K,
     )
+    global_barrier[num_cores]()
+
+
+@always_inline
+def hc_read_decode_hmx[
+    num_cores: Int, eps: Float32, stamp_base: Int = -1
+](
+    x: F16Ptr,
+    inject: F16Ptr,
+    hs: F16Ptr,
+    norm_w: F16Ptr,
+    w_down: U8Ptr,
+    w_up: U8Ptr,
+    w_inject: F16Ptr,
+    arena: U8Ptr,
+    s: HcSiteScratch,
+    rows: Int,
+    hidden: Int,
+    hc: Int,
+    lowrank: Int,
+):
+    """`hc_read_decode_body`'s MXFP8 read on the HMX arm: `s` holds 32 rows or
+    more (padded HMX stores), `inject` whole 8-token blocks. Ends with a global
+    barrier; every thread of every core calls it."""
+    var width = hc * hidden
+    var normed = region[Float16](arena, s.normed)
+    var low = region[Float16](arena, s.lowrank)
+    var up = region[Float16](arena, s.up)
+    _hc_norm_inject_rows[num_cores](
+        normed, inject, hs, norm_w, w_inject, rows, hidden, hc, eps, False
+    )
+    global_barrier[num_cores]()
+    comptime if stamp_base >= 0:
+        glm53_stamp(stamp_base)
+    decode_hmx_mx8[num_cores](low, normed, w_down, rows, width, lowrank)
+    _hc_silu_stage[num_cores](
+        low, rows * lowrank, Float16(1.0) / Float16(hc), False
+    )
+    global_barrier[num_cores]()
+    comptime if stamp_base >= 0:
+        glm53_stamp(stamp_base + 1)
+    decode_hmx_mx8[num_cores](up, low, w_up, rows, lowrank, width)
+    comptime if stamp_base >= 0:
+        glm53_stamp(stamp_base + 2)
+    _hc_mix_rows[num_cores](x, up, normed, rows, hidden, hc, False)
     global_barrier[num_cores]()

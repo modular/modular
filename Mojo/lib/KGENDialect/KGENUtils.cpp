@@ -1901,11 +1901,16 @@ void KGENParamPrinter::printParamValue(AsmPrinter &p, TypedAttr value,
   // Attributes are uniqued, so a shared subexpression is a shared pointer.
   // Labeling repeats keeps printing linear in the number of distinct
   // subexpressions rather than exponential in DAG depth.
-  if (dedup && isNonTrivialParamAttr(value)) {
-    bool isRepeat = false;
-    p << dedup->mark(value.getAsOpaquePointer(), isRepeat);
-    if (isRepeat)
-      return;
+  // Unlike the Mojo printer, this printer delimits parameter lists, so a
+  // label can stand for the whole list, including any nested type values.
+  if (dedup) {
+    auto list = dyn_cast<ParamListAttr>(value);
+    if ((list && !list.getValues().empty()) || isNonTrivialParamAttr(value)) {
+      bool isRepeat = false;
+      p << dedup->mark(value.getAsOpaquePointer(), isRepeat);
+      if (isRepeat)
+        return;
+    }
   }
 
   printParamValueImpl(p, value, type);

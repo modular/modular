@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.os.path import join
-from std.pathlib import Path
+from std.path import Path
 
 from std.testing import TestSuite, assert_equal
 

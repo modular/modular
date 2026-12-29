@@ -58,7 +58,7 @@ from max.pipelines.architectures.deepseekV3_2_modulev3.layers.sparse_mla import 
     QuantizedSparseLatentAttentionWithRope,
     tensor_parallel_sparse_latent_attention_with_rope,
 )
-from max.pipelines.architectures.deepseekV3_common.model_config import (
+from max.pipelines.architectures.deepseekV3_modulev3.model_config import (
     mla_kv_cache_quant_config,
 )
 from max.tensor import Tensor, default_device, default_dtype

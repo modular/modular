@@ -36,6 +36,7 @@ from max.engine import InferenceSession
 from max.graph import DeviceRef
 from max.graph.weights import load_weights
 from max.pipelines.context import PixelContext
+from max.pipelines.diffusion.cache import TaylorSeerCache
 from max.pipelines.diffusion.vae import Vae
 from max.pipelines.lib import float32_array_to_buffer
 from max.pipelines.lib.config.model_config import (
@@ -49,10 +50,13 @@ from max.pipelines.lib.weight_loader import (
     dict_loader,
 )
 from max.pipelines.modeling.config_enums import supported_encoding_dtype
+from max.pipelines.modeling.dataprocessing.causal_attention_mask import (
+    causal_attention_mask_with_token_mask,
+)
 from max.pipelines.weights.weight_loading import auto_cast_weights_from_env
 from max.profiler import traced
-from max.tensor import Tensor
 
+from .buffers import as_buffer, repeat_per_image
 from .components.klein_modules import (
     CfgCombineModule,
     DenoiseComputeModule,
@@ -61,59 +65,23 @@ from .components.klein_modules import (
     KleinTextEncodeModule,
     VaeDecodeModule,
 )
+from .flux2_executor import NoisePredictor, TaylorSeerSteps
 from .flux2_klein_inputs import Flux2KleinExecutorInputs
 from .flux2_outputs import Flux2ExecutorOutputs
 from .model_config import Flux2Config
-from .text_encoder.qwen3.model import Qwen3TextEncoderKleinModel
 from .text_encoder.qwen3.model_config import Qwen3TextEncoderConfig
 from .text_encoder.qwen3.qwen3 import Qwen3TextEncoderTransformer
 from .text_encoder.qwen3.weight_adapters import (
     QWEN3_TEXT_ENCODER_SAFETENSOR_MAP,
 )
 from .transformer import Flux2Transformer2DModel
-from .weight_adapters import _split_stacked_qkv, rename_bfl_state_dict
+from .weight_adapters import adapt_transformer_state_dict
 
 logger = logging.getLogger("max.pipelines")
 
-
-def _repeat_per_image(buffer: Buffer, num_images: int) -> Buffer:
-    """Repeat a one-row buffer to ``num_images`` rows on its device."""
-    if num_images == 1:
-        return buffer
-    if buffer.shape[0] != 1:
-        raise ValueError(
-            f"Expected a buffer with one row, got shape {buffer.shape}."
-        )
-    repeated = Buffer(
-        shape=(num_images, *buffer.shape[1:]),
-        dtype=buffer.dtype,
-        device=buffer.device,
-    )
-    if buffer.num_elements == 0:
-        return repeated
-    # MAX takes one index per axis.
-    rest = (slice(None),) * (buffer.rank - 1)
-    for row in range(num_images):
-        repeated[(slice(row, row + 1), *rest)].inplace_copy_from(buffer)
-    return repeated
-
-
-def _as_buffer(out: object) -> Buffer:
-    """Unwrap a compiled callable's output into a driver ``Buffer``.
-
-    ``Module.compile`` returns a ``CompiledCallable`` whose outputs are
-    experimental ``Tensor``s; the executor's host loop (and V2 parity)
-    works in ``Buffer``s, so unwrap the single output here.  A 1-tuple
-    return (single-output Modules) is flattened; a raw ``Buffer``
-    passes through.
-    """
-    if isinstance(out, tuple) and len(out) == 1:
-        out = out[0]
-    if isinstance(out, Tensor):
-        return out.driver_tensor
-    if isinstance(out, Buffer):
-        return out
-    raise TypeError(f"Unexpected compiled output type: {type(out)!r}")
+KLEIN_HIDDEN_STATE_LAYERS: tuple[int, ...] = (9, 18, 27)
+"""Qwen3 hidden states Klein concatenates into its prompt embeddings, in
+Hugging Face ``output.hidden_states`` indexing (0 is the token embeddings)."""
 
 
 class Flux2KleinExecutor(
@@ -124,7 +92,7 @@ class Flux2KleinExecutor(
     """FLUX.2-Klein pipeline executor with classifier-free guidance.
 
     Compiles six standalone component graphs (one ``Module`` each) and
-    drives them from the host, mirroring V2's executor structure:
+    drives them from the host:
 
     +---------+-------------------------------------------+------------------------+
     | Graph   | Purpose                                   | Called                 |
@@ -142,16 +110,18 @@ class Flux2KleinExecutor(
 
     CFG-off takes the single-forward path (one transformer launch per
     step); distilled checkpoints disable CFG regardless of request
-    inputs, exactly as V2 does.
+    inputs.
 
-    TaylorSeer cache gap: the legacy executor honors
-    ``runtime_config.denoising_cache`` (TaylorSeer skip/predict/update
-    around the denoising loop); this executor does not yet
-    wire the cache, so a request that enables it silently runs every
-    step.  The component-graph shape supports it (``denoise_compute``
-    already returns the raw ``noise_pred`` the cache wraps), so adding
-    it is a host-loop change in ``_run_denoising_loop``; tracked for a
-    follow-up commit.
+    The compiled graphs of the text-to-image stages (1, 3a, 3b and 4) are
+    public, as ``*_compiled``: the Mach bundle exporter
+    (``max/mach/tools/gen-mef/gen_mef_diffusion.py``) exports them and runs
+    them for its reference image.
+
+    With ``runtime_config.denoising_cache.taylorseer`` set, each CFG
+    stream keeps its own TaylorSeer factors: on a step the schedule
+    skips, the stream's ``noise_pred`` is the Taylor prediction instead
+    of a transformer launch. Klein has no first-block cache, so
+    ``denoising_cache.first_block_caching`` raises.
     """
 
     default_num_inference_steps: int = 28
@@ -166,6 +136,11 @@ class Flux2KleinExecutor(
         session: InferenceSession,
         runtime_config: PipelineRuntimeConfig,
     ) -> None:
+        if runtime_config.denoising_cache.first_block_caching:
+            raise ValueError(
+                "FLUX.2-Klein does not support first-block caching; its only "
+                "denoising cache is TaylorSeer (--taylorseer)."
+            )
         self._manifest = manifest
         self._session = session
         self._runtime_config = runtime_config
@@ -221,9 +196,7 @@ class Flux2KleinExecutor(
         qwen3_config = Qwen3TextEncoderConfig.initialize_from_config(
             te_config_dict, te_encoding, text_encoder_devices
         )
-        qwen3_config.hidden_state_layers = list(
-            Qwen3TextEncoderKleinModel.default_hidden_state_layers
-        )
+        qwen3_config.hidden_state_layers = list(KLEIN_HIDDEN_STATE_LAYERS)
         with F.lazy():
             qwen3_encoder = Qwen3TextEncoderTransformer(qwen3_config)
             qwen3_encoder.to(text_encoder_devices[0])
@@ -250,7 +223,7 @@ class Flux2KleinExecutor(
         te_resolved = {
             name: te_loader(name) for name, _ in self.text_encode.parameters
         }
-        self._text_encode_compiled = self.text_encode.compile(
+        self.text_encode_compiled = self.text_encode.compile(
             *self.text_encode.input_types(),
             weights=te_resolved,
             auto_cast=auto_cast_weights_from_env(),
@@ -309,25 +282,18 @@ class Flux2KleinExecutor(
             transformer_config_dict, encoding, model_devices
         )
 
-        # Load weights and adapt for NVFP4 / stacked-QKV checkpoints,
-        # mirroring V2's DenoiseCompute.__init__.
+        # Load weights and map them onto the transformer's.
         paths = transformer_config.resolved_weight_paths(
             resolved_transformer_weight_path
         )
         weights = load_weights(paths)
-        raw_state_dict = {key: value.data() for key, value in weights.items()}
+        raw_state_dict = adapt_transformer_state_dict(
+            {key: value.data() for key, value in weights.items()}
+        )
         del weights
-        if any(k.endswith(".weight_scale") for k in raw_state_dict):
-            raw_state_dict = rename_bfl_state_dict(raw_state_dict)
-        if any(
-            ".attn.qkv_proj." in k or ".attn.add_qkv_proj." in k
-            for k in raw_state_dict
-        ):
-            raw_state_dict = _split_stacked_qkv(raw_state_dict)
 
         # Detect the per-Linear NVFP4 plan from the checkpoint's
-        # ``_quantization_metadata`` safetensors header, exactly like V2's
-        # ``parse_nvfp4_quantization_metadata``: the metadata names BFL
+        # ``_quantization_metadata`` safetensors header: the metadata names BFL
         # submodules (``double_blocks.<i>.img_attn.qkv``), which is what
         # ``Flux2BlockQuant.resolve`` matches against. Inferring from the
         # converted state dict instead would require inverting both
@@ -339,8 +305,7 @@ class Flux2KleinExecutor(
             )
 
         # Klein checkpoints carry no guidance embedder; honor the
-        # config's ``guidance_embeds`` flag against the state dict like
-        # V2 does (denoise_compute.py:238-245).
+        # config's ``guidance_embeds`` flag against the state dict.
         has_guidance_embedder = any(
             "time_guidance_embed.guidance_embedder." in k
             for k in raw_state_dict
@@ -359,7 +324,7 @@ class Flux2KleinExecutor(
         denoiser_state_dict = {
             f"transformer.{k}": v for k, v in raw_state_dict.items()
         }
-        self._denoise_compute_compiled = self.denoise_compute.compile(
+        self.denoise_compute_compiled = self.denoise_compute.compile(
             *self.denoise_compute.input_types(),
             weights=denoiser_state_dict,
             auto_cast=auto_cast_weights_from_env(),
@@ -372,7 +337,7 @@ class Flux2KleinExecutor(
             self.denoise_predict = DenoisePredictModule(
                 self._model_dtype, self._model_device_ref
             )
-        self._denoise_predict_compiled = self.denoise_predict.compile(
+        self.denoise_predict_compiled = self.denoise_predict.compile(
             *self.denoise_predict.input_types(),
             session=session,
         )
@@ -388,13 +353,30 @@ class Flux2KleinExecutor(
             session=session,
         )
 
+        # -- TaylorSeer predict and update graphs ------------------------------
+
+        cache_config = runtime_config.denoising_cache
+        self._taylorseer: TaylorSeerSteps | None = (
+            TaylorSeerSteps(
+                self._denoise_compute,
+                TaylorSeerCache(
+                    config=cache_config,
+                    dtype=self._model_dtype,
+                    device=self._model_device,
+                    session=session,
+                ),
+            )
+            if cache_config.taylorseer
+            else None
+        )
+
         # -- Graph 4: vae decode ------------------------------------------------
 
         with F.lazy():
             self.vae_decode = VaeDecodeModule(
                 self.vae, latents_in_dtype=self._model_dtype
             )
-        self._vae_decode_compiled = self.vae_decode.compile(
+        self.vae_decode_compiled = self.vae_decode.compile(
             *self.vae_decode.input_types(),
             weights=vae_weights_for_wrappers,
             auto_cast=auto_cast_weights_from_env(),
@@ -557,7 +539,7 @@ class Flux2KleinExecutor(
         do_cfg = inputs.guidance_scale is not None
         num_images = inputs.latents.shape[0]
 
-        prompt_embeds = _repeat_per_image(
+        prompt_embeds = repeat_per_image(
             self._encode_prompt(inputs.tokens, inputs.attention_bias),
             num_images,
         )
@@ -566,7 +548,7 @@ class Flux2KleinExecutor(
         if do_cfg:
             assert inputs.negative_tokens is not None
             assert inputs.negative_attention_bias is not None
-            negative_prompt_embeds = _repeat_per_image(
+            negative_prompt_embeds = repeat_per_image(
                 self._encode_prompt(
                     inputs.negative_tokens, inputs.negative_attention_bias
                 ),
@@ -575,7 +557,7 @@ class Flux2KleinExecutor(
 
         if inputs.input_image is not None:
             image_buf = inputs.input_image.to(self._vae_device)
-            image_latents = _as_buffer(self._image_encode_compiled(image_buf))
+            image_latents = as_buffer(self._image_encode_compiled(image_buf))
             image_latent_ids = self._build_image_ids(
                 inputs.input_image.shape[0] // (self._vae_scale_factor * 2),
                 inputs.input_image.shape[1] // (self._vae_scale_factor * 2),
@@ -583,8 +565,8 @@ class Flux2KleinExecutor(
         else:
             image_latents = self._empty_image_latents()
             image_latent_ids = self._empty_image_latent_ids()
-        image_latents = _repeat_per_image(image_latents, num_images)
-        image_latent_ids = _repeat_per_image(image_latent_ids, num_images)
+        image_latents = repeat_per_image(image_latents, num_images)
+        image_latent_ids = repeat_per_image(image_latent_ids, num_images)
 
         latents = self._run_denoising_loop(
             latents=inputs.latents,
@@ -603,8 +585,8 @@ class Flux2KleinExecutor(
             do_cfg=do_cfg,
         )
 
-        images = _as_buffer(
-            self._vae_decode_compiled(
+        images = as_buffer(
+            self.vae_decode_compiled(
                 latents, inputs.h_carrier, inputs.w_carrier
             )
         )
@@ -614,7 +596,7 @@ class Flux2KleinExecutor(
 
     def _encode_prompt(self, tokens: Buffer, attention_bias: Buffer) -> Buffer:
         """Execute the compiled Qwen3 text encoder with a pre-built bias."""
-        return _as_buffer(self._text_encode_compiled(tokens, attention_bias))
+        return as_buffer(self.text_encode_compiled(tokens, attention_bias))
 
     @traced(message="Flux2KleinExecutor.run_denoising_loop")
     def _run_denoising_loop(
@@ -634,53 +616,74 @@ class Flux2KleinExecutor(
         num_inference_steps: Buffer,
         do_cfg: bool,
     ) -> Buffer:
-        """Host-driven step loop, mirroring V2's ``_run_denoising_loop``."""
+        """Host-driven denoising step loop."""
         num_steps: int = np.from_dlpack(num_inference_steps).item()  # type: ignore[assignment]
+
+        noise_pred_pos = self._start_stream(latents)
+        noise_pred_neg = self._start_stream(latents) if do_cfg else None
 
         for i in range(num_steps):
             timestep_i = timesteps[i : i + 1]
             dt_i = dts[i : i + 1]
 
-            noise_pred = self._stream_noise_pred(
-                latents=latents,
-                image_latents=image_latents,
-                prompt_embeds=prompt_embeds,
-                timestep=timestep_i,
-                guidance=guidance,
-                latent_image_ids=latent_image_ids,
-                image_latent_ids=image_latent_ids,
-                text_ids=text_ids,
+            noise_pred = noise_pred_pos(
+                i,
+                latents,
+                image_latents,
+                prompt_embeds,
+                timestep_i,
+                guidance,
+                latent_image_ids,
+                image_latent_ids,
+                text_ids,
             )
 
             if do_cfg:
+                assert noise_pred_neg is not None
                 assert negative_prompt_embeds is not None
                 assert negative_text_ids is not None
                 assert guidance_scale is not None
-                neg_noise_pred = self._stream_noise_pred(
-                    latents=latents,
-                    image_latents=image_latents,
-                    prompt_embeds=negative_prompt_embeds,
-                    timestep=timestep_i,
-                    guidance=guidance,
-                    latent_image_ids=latent_image_ids,
-                    image_latent_ids=image_latent_ids,
-                    text_ids=negative_text_ids,
+                neg_noise_pred = noise_pred_neg(
+                    i,
+                    latents,
+                    image_latents,
+                    negative_prompt_embeds,
+                    timestep_i,
+                    guidance,
+                    latent_image_ids,
+                    image_latent_ids,
+                    negative_text_ids,
                 )
-                noise_pred = _as_buffer(
+                noise_pred = as_buffer(
                     self._cfg_combine_compiled(
                         noise_pred, neg_noise_pred, guidance_scale
                     )
                 )
 
-            latents = _as_buffer(
-                self._denoise_predict_compiled(latents, noise_pred, dt_i)
+            latents = as_buffer(
+                self.denoise_predict_compiled(latents, noise_pred, dt_i)
             )
 
         return latents
 
-    def _stream_noise_pred(
+    def _start_stream(self, latents: Buffer) -> NoisePredictor:
+        """One CFG stream's ``noise_pred``, honoring TaylorSeer.
+
+        With TaylorSeer on, the stream keeps its own factors: on a step the
+        schedule skips they predict ``noise_pred``, and otherwise the
+        transformer runs and its output updates them.
+        """
+        if self._taylorseer is not None:
+            return self._taylorseer.start(latents)
+
+        def noise_pred(step: int, *compute_args: Buffer) -> Buffer:
+            del step
+            return self._denoise_compute(*compute_args)
+
+        return noise_pred
+
+    def _denoise_compute(
         self,
-        *,
         latents: Buffer,
         image_latents: Buffer,
         prompt_embeds: Buffer,
@@ -690,13 +693,13 @@ class Flux2KleinExecutor(
         image_latent_ids: Buffer,
         text_ids: Buffer,
     ) -> Buffer:
-        """Return ``noise_pred`` for one CFG stream."""
-        return _as_buffer(
-            self._denoise_compute_compiled(
+        """Runs the transformer on one CFG stream's step."""
+        return as_buffer(
+            self.denoise_compute_compiled(
                 latents,
                 image_latents,
                 prompt_embeds,
-                _repeat_per_image(timestep, latents.shape[0]),
+                repeat_per_image(timestep, latents.shape[0]),
                 guidance,
                 latent_image_ids,
                 image_latent_ids,
@@ -704,24 +707,30 @@ class Flux2KleinExecutor(
             )
         )
 
-    # -- Static helpers (V2 parity) ---------------------------------------------
+    # -- Static helpers -----------------------------------------------------------
 
     @staticmethod
     def _build_attention_bias(
         mask: npt.NDArray[np.bool_] | None,
         tokens_np: npt.NDArray[np.int64],
     ) -> Buffer:
-        """Build a causal + padding additive bias Buffer from a mask."""
+        """Build the ``(1, 1, S, S)`` causal + padding additive bias."""
         seq_len = int(tokens_np.shape[0])
         attention_mask_np = (
             np.asarray(mask)
             if mask is not None
             else np.ones((seq_len,), dtype=np.bool_)
         )
-        bias_np = (
-            Qwen3TextEncoderKleinModel.attention_bias_from_attention_mask_array(
-                attention_mask_np, expected_seq_len=seq_len
+        additive_mask = causal_attention_mask_with_token_mask(
+            [0], attention_mask_np
+        )
+        if additive_mask.shape[:2] != (1, seq_len):
+            raise ValueError(
+                "Klein prompt mask must be one row of the token length "
+                f"{seq_len}, got additive mask shape {additive_mask.shape}."
             )
+        bias_np = additive_mask[:, np.newaxis, :, :].astype(
+            np.float32, copy=False
         )
         return Buffer.from_dlpack(np.ascontiguousarray(bias_np))
 

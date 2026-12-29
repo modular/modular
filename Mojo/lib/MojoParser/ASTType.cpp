@@ -809,11 +809,25 @@ TriBool ASTType::isSpecialFunctionTrivial(llvm::SMLoc loc,
                                    assumptions))
     return TriBool::yes();
 
+  StringRef traitName;
+  switch (kind) {
+  default:
+    llvm_unreachable("Invalid special function kind");
+  case SpecialFunctionKind::kDeinit:
+    traitName = "Deinitable";
+    break;
+  case SpecialFunctionKind::kCopyCtor:
+    traitName = "Copyable";
+    break;
+  case SpecialFunctionKind::kMoveCtor:
+    traitName = "Movable";
+    break;
+  }
+
   // If it doesn't conform to the corresponding trait. Only return `no`
   // (provably non-trivial) when we can definitively prove non-conformance.
   auto [conformanceResult, traitDecl] =
-      conformsToBuiltinTrait(SpecialFunctionInfo::getLifecycleTraitName(kind),
-                             loc, shared, assumptions);
+      conformsToBuiltinTrait(traitName, loc, shared, assumptions);
   if (conformanceResult.isFalse())
     return TriBool::no();
 

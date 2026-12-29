@@ -294,7 +294,7 @@ modular_py_test(
     # The architecture module is imported dynamically (importlib, inside the
     # test) so the static scanner can't see the dependency.
     ignore_extra_deps = [
-        "//max/python/max/pipelines/architectures/llama3",
+        "//max/python/max/pipelines/architectures/llama3_modulev3",
     ],
     # Importing the Llama architecture pulls max.pipelines.lib, which alone can
     # blow the 300s budget on the shared BuildBuddy macOS workers (times out in
@@ -303,7 +303,7 @@ modular_py_test(
     # developer platform for this code.
     # TODO - find a different way to make the BB macOS runner pretend to be green.
     deps = [
-        "//max/python/max/pipelines/architectures/llama3",
+        "//max/python/max/pipelines/architectures/llama3_modulev3",
     ],
 )
 

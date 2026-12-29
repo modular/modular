@@ -15,6 +15,7 @@ mojo_library(
         "//max:algorithm",
         "//max:builtin_kernels.logprobs",
         "//max:extensibility",
+        "//max:internal_utils",
         "//max:layout",
         "//max:linalg",
         "//max:max_mojo",

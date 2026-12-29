@@ -156,6 +156,7 @@ def _build(
         if watermark is not None:
             step = watermark.step
             assert step is not None and step.selected is not None
+            assert isinstance(step.proposal, TensorValue)
             graph.output(
                 num_accepted,
                 next_tokens,

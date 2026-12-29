@@ -16,7 +16,7 @@ from std.builtin.device_passable import DevicePassable
 from std.collections import OptionalReg
 from std.collections.string.string_span import _get_kgen_string
 from std.builtin.rebind import downcast
-from std.pathlib import Path
+from std.path import Path
 from std.reflection import SourceLocation
 from std.utils.coord import Coord
 from std._gpu import lane_id
@@ -26,13 +26,11 @@ from std.sys.info import CompilationTarget, _accelerator_arch
 from max.gpu import PDLLevel
 from max.gpu.globals import WARP_SIZE
 from max.gpu.host import (
-    ConstantMemoryMapping,
     DeviceContext,
     DeviceFunction,
     Dim,
     ExecutionConfig,
     GridBlockLaunchConfig,
-    LaunchAttribute,
 )
 
 from max.gpu.host._launch_args import DeviceFunctionWrapper, _IdentityWrapper
@@ -57,6 +55,9 @@ from max._driver.max_license.hal.kernel_args import (
 from max._driver.max_license.hal.plugins import FunctionHandle
 from max._driver.max_license.hal.queue import Queue
 from max._driver.max_license.hal.status import HALError
+from max._driver.max_license.hal.execution_config import (
+    GPUExecutionConfiguration,
+)
 from max._driver.max_license.hal.execution_config.cpu_execution_config import (
     CPUExecutionConfiguration,
 )
@@ -261,12 +262,11 @@ trait MaxPluginHooks:
         ctx: DeviceContext[ctx_target],
         f: DeviceFunction[target=ctx_target, ...],
         *args: *Ts,
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: Optional[Dim],
-        shared_mem_bytes: OptionalReg[Int],
-        var attributes: List[LaunchAttribute],
-        var constant_memory: List[ConstantMemoryMapping],
+        config: GPUExecutionConfiguration[
+            has_cluster_dim=True,
+            has_launch_attributes=True,
+            has_constant_memory=True,
+        ],
         location: SourceLocation,
     ) raises:
         """Per-target plugin hook for launching a compiled `DeviceFunction`.
@@ -279,12 +279,7 @@ trait MaxPluginHooks:
             ctx: The device context to launch on.
             f: The compiled function, whose target selects this plugin.
             args: The arguments to pass to `f`.
-            grid_dim: The grid dimensions.
-            block_dim: The block dimensions.
-            cluster_dim: The cluster dimensions.
-            shared_mem_bytes: Per-block memory shared between blocks.
-            attributes: Launch attributes.
-            constant_memory: Constant memory mappings.
+            config: The launch configuration.
             location: Source location of the launch.
 
         Only invoked when `_handles_enqueue_function` is `True`. The default

@@ -96,6 +96,8 @@ struct M_driver_memory {
     uint64_t offset;
     uint64_t length;
     uint64_t root;
+    // Whether qshmem allocated the buffer, which may then be on-chip.
+    bool qshmem;
   };
   [[nodiscard]] static DriverResult<Resolved> resolve(M_driver_context_t ctx,
                                                       uint64_t address);

@@ -50,7 +50,7 @@ from std.collections.string.string_span import (
     get_static_string,
 )
 from std.os import PathLike as stdPathLike, abort
-from std.pathlib import Path
+from std.path import Path
 from std.sys._libc import dlclose, dlerror, dlopen, dlsym
 from std.sys._libc_errno import ErrNo, get_errno, set_errno
 

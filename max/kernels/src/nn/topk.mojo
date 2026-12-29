@@ -3195,6 +3195,7 @@ def _gumbel_argmax_fused_kernel[
     counters: Optional[MutPointer[Int32, MutAnyOrigin]] = None,
     sub: Optional[ImmPointer[Scalar[dtype], ImmAnyOrigin]] = None,
     fallback: Optional[ImmPointer[Scalar[DType.int64], ImmAnyOrigin]] = None,
+    sub_rows: Optional[ImmPointer[Int64, ImmUnsafeUntrackedOrigin]] = None,
 ):
     """Fused Gumbel-noise + argmax.
 
@@ -3246,6 +3247,9 @@ def _gumbel_argmax_fused_kernel[
         fallback: Optional per-row drafted token ids `[batch]`; a row whose
             entry is non-negative subtracts a one-hot at that token instead
             of `sub`. Ignored unless `subtract` is set.
+        sub_rows: Optional row of `sub` per row `[batch]`, for a `sub` that
+            is a pool with more rows than the batch; a negative entry
+            subtracts nothing. Ignored unless `subtract` is set.
     """
     # `_block_reduce_topk` caps its shared storage at WARP_SIZE on Apple while
     # this kernel launches `max_thread_block_size` threads, so the reduction
@@ -3292,8 +3296,9 @@ def _gumbel_argmax_fused_kernel[
     # Per-thread running argmax over the (noised) logits.
     var partial = TopK_2[dtype, True]()
 
-    # The proposal row of the residual is laid out exactly like `input`: both
-    # are `[batch, vocab]` row-major, so this row's base is `batch_id * N`.
+    # Without `sub_rows`, the proposal row of the residual is laid out exactly
+    # like `input`: both are `[batch, vocab]` row-major, so this row's base is
+    # `batch_id * N`. `sub_rows` names the row in its place.
     # A non-negative `fallback` entry marks a row with no proposal
     # distribution, which subtracts a one-hot at that token instead.
     # Only the pointer arithmetic happens here; the row is read below.
@@ -3317,6 +3322,15 @@ def _gumbel_argmax_fused_kernel[
         comptime if subtract:
             if case .some(fallback_ptr) = fallback:
                 fallback_id = Int(fallback_ptr.unsafe_offset(batch_id)[])
+            # A row table points the row at its proposal's row of a pool that
+            # holds more rows than the batch; a negative entry has none, and
+            # the row subtracts nothing.
+            if case .some(rows) = sub_rows:
+                sub_row = None
+                var row = Int(rows.unsafe_offset(batch_id)[])
+                if row >= 0:
+                    if case .some(sub_ptr) = sub:
+                        sub_row = sub_ptr.unsafe_offset(row * N)
 
         # Main region: process vocab in `simd_width`-sized chunks. The RNG is
         # seeded per chunk index `i` exactly as `apply_gumbel_noise_kernel`, so
@@ -3498,6 +3512,9 @@ def gumbel_sampling_fused_gpu[
     FallbackEngine: TensorEngine = DefaultEngine[element_width=1],
     TemperatureEngine: TensorEngine = DefaultEngine[element_width=1],
     SeedEngine: TensorEngine = DefaultEngine[element_width=1],
+    SubRowsLayoutType: TensorLayout = RowMajorLayout[Int64],
+    SubRowsEngine: TensorEngine = DefaultEngine[element_width=1],
+    sub_rows_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
 ](
     ctx: DeviceContext,
     input: TileTensor[mut=False, dtype, ...],
@@ -3524,6 +3541,11 @@ def gumbel_sampling_fused_gpu[
             Engine=FallbackEngine,
         ]
     ] = None,
+    sub_rows: Optional[
+        TileTensor[
+            .int64, SubRowsLayoutType, sub_rows_origin, Engine=SubRowsEngine
+        ]
+    ] = {},
 ) raises:
     """
     Fused Gumbel sampling: applies Gumbel(0,1) noise and selects the argmax in a
@@ -3550,6 +3572,9 @@ def gumbel_sampling_fused_gpu[
             `subtract`, which also requires `q` to be contiguous.
         fallback: Optional drafted token ids [batch]; a non-negative entry
             makes that row subtract a one-hot at the token instead of `sub`.
+        sub_rows: Optional [batch] rows of `sub` each row subtracts, in place
+            of its own: rows of a pool `[rows, vocab_size]` that holds more
+            rows than the batch. A negative entry subtracts nothing.
     """
     # Mirrors the kernel's guard so a host caller fails at its own call site.
     comptime assert (
@@ -3590,11 +3615,25 @@ def gumbel_sampling_fused_gpu[
         var fallback_ptr: Optional[
             ImmPointer[Scalar[DType.int64], ImmAnyOrigin]
         ] = None
+        var sub_rows_ptr: Optional[
+            ImmPointer[Int64, ImmUnsafeUntrackedOrigin]
+        ] = None
         comptime if subtract:
             guard case .some(sub) = sub else:
                 raise Error("sub is required when subtract is set")
-            if Int(sub.num_elements()) < batch_size * Int(input.dim(1)):
-                raise Error("sub must be a contiguous [batch, vocab] tensor")
+            if case .some(rows) = sub_rows:
+                if Int(rows.num_elements()) != batch_size:
+                    raise Error("sub_rows must carry one entry per row")
+                if Int(sub.dim(1)) != Int(input.dim(1)):
+                    raise Error("sub rows must match the input width")
+                sub_rows_ptr = rows.unsafe_ptr().unsafe_origin_cast[
+                    ImmUnsafeUntrackedOrigin
+                ]()
+            else:
+                if Int(sub.num_elements()) < batch_size * Int(input.dim(1)):
+                    raise Error(
+                        "sub must be a contiguous [batch, vocab] tensor"
+                    )
             sub_ptr = (
                 sub.unsafe_ptr().as_imm().unsafe_origin_cast[ImmAnyOrigin]()
             )
@@ -3647,6 +3686,7 @@ def gumbel_sampling_fused_gpu[
                     counters_ptr,
                     sub_ptr,
                     fallback_ptr,
+                    sub_rows_ptr,
                     execution_config=pdl_launch_config(
                         grid_dim=batch_size * blocks_per_row,
                         block_dim=block_size,
@@ -3678,6 +3718,7 @@ def gumbel_sampling_fused_gpu[
             Optional[MutPointer[Int32, MutAnyOrigin]](None),
             sub_ptr,
             fallback_ptr,
+            sub_rows_ptr,
             execution_config=pdl_launch_config(
                 grid_dim=batch_size,
                 block_dim=block_size,

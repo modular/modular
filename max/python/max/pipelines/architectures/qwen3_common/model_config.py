@@ -119,9 +119,9 @@ def create_qwen3_rope_embedding(
 class _Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     """The Llama 3 fields and checkpoint handling the Qwen3 config builds on.
 
-    Mirrors the legacy ``llama3.model_config.Llama3Config`` the Qwen3 config
-    previously extended, plus the decoder-facing ``finalize`` of the legacy
-    ``Llama3DecoderConfig``. It is private: only :class:`Qwen3Config`
+    Mirrors ``llama3_common.model_config.Llama3CommonConfig``, the shared
+    graph-API Llama 3 config the Qwen3 config previously extended, plus the
+    decoder-facing ``finalize``. It is private: only :class:`Qwen3Config`
     consumes it.
     """
 

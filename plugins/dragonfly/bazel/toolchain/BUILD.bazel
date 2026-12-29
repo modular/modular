@@ -1,11 +1,14 @@
 load("@rules_mojo//mojo:toolchain.bzl", "mojo_copts_toolchain")
 load("//bazel:api.bzl", "DEFAULT_MOJO_COPTS", "DEFAULT_MOJO_PRECOMPILE_COPTS", "mojo_toolchain")
+load("//bazel:config.bzl", "TOP_LEVEL_TAG")
 load("//plugins/dragonfly/bazel/toolchain:gpu_toolchain_stub.bzl", "no_gpu_toolchain")
 
 package(default_visibility = ["//visibility:public"])
 
 no_gpu_toolchain(
     name = "current_gpu_toolchain",
+    # TODO: Investigate if this is the right abstraction
+    tags = ["maybe-unused"],
 )
 
 mojo_toolchain(
@@ -25,6 +28,7 @@ mojo_toolchain(
     }),
     lld = "@llvm-project//lld",
     mojo = "//Mojo/tools/mojo",
+    tags = [TOP_LEVEL_TAG],  # Used in MODULE.bazel
 )
 
 mojo_copts_toolchain(
@@ -35,6 +39,7 @@ mojo_copts_toolchain(
         "//conditions:default": ["--target-accelerator=qaic:aic100"],
     }),
     precompile_copts = DEFAULT_MOJO_PRECOMPILE_COPTS,
+    tags = [TOP_LEVEL_TAG],  # Used in MODULE.bazel
 )
 
 toolchain(
@@ -44,6 +49,7 @@ toolchain(
         "@platforms//os:linux",
         "@platforms//cpu:x86_64",
     ],
+    tags = [TOP_LEVEL_TAG],  # Used in MODULE.bazel
     target_compatible_with = ["//plugins/dragonfly:has_dragonfly"],
     toolchain = ":dragonfly_toolchain_impl",
     toolchain_type = "@rules_mojo//:toolchain_type",
@@ -55,6 +61,7 @@ toolchain(
         "@platforms//os:linux",
         "@platforms//cpu:x86_64",
     ],
+    tags = [TOP_LEVEL_TAG],  # Used in MODULE.bazel
     target_compatible_with = ["//plugins/dragonfly:has_dragonfly"],
     toolchain = ":dragonfly_copts_toolchain_impl",
     toolchain_type = "@rules_mojo//:copts_toolchain_type",

@@ -31,6 +31,8 @@ to `report`.
 
 from __future__ import annotations
 
+from typing import TypedDict
+
 import numpy as np
 
 CONV_KERNEL = 4
@@ -374,6 +376,36 @@ def kda_decode_core_named(name: str) -> dict[str, np.ndarray]:
 # ===----------------------------------------------------------------------=== #
 
 
+def mhc_gates(
+    mix: np.ndarray,
+    base: np.ndarray,
+    scale: np.ndarray,
+    hc_eps: float = HC_EPS,
+    sinkhorn_iters: int = SINKHORN_ITERS,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """`pre`, `post`, and `comb [tokens, 4, 4]` of a `mix [tokens, 24]`,
+    in float64: the sigmoid and softmax gates and the Sinkhorn projection."""
+    hc = HC_MULT
+    tokens = mix.shape[0]
+    mix = mix.astype(np.float64)
+    pre_w, post_w, comb_w = mix[:, :hc], mix[:, hc : 2 * hc], mix[:, 2 * hc :]
+    b = base.astype(np.float64)
+    pre_b, post_b, comb_b = b[:hc], b[hc : 2 * hc], b[2 * hc :]
+    pre_s, post_s, comb_s = scale.astype(np.float64)
+
+    pre = _sigmoid(pre_w * pre_s + pre_b) + hc_eps
+    post = 2 * _sigmoid(post_w * post_s + post_b)
+    logits = comb_w.reshape(tokens, hc, hc) * comb_s + comb_b.reshape(hc, hc)
+    logits = logits - logits.max(axis=-1, keepdims=True)
+    comb = np.exp(logits)
+    comb = comb / comb.sum(axis=-1, keepdims=True) + hc_eps
+    comb = comb / (comb.sum(axis=-2, keepdims=True) + hc_eps)
+    for _ in range(sinkhorn_iters - 1):
+        comb = comb / (comb.sum(axis=-1, keepdims=True) + hc_eps)
+        comb = comb / (comb.sum(axis=-2, keepdims=True) + hc_eps)
+    return pre, post, comb
+
+
 def mhc_mapping(
     streams: np.ndarray, fn: np.ndarray, base: np.ndarray, scale: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -382,26 +414,11 @@ def mhc_mapping(
     Returns `(post, comb, collapsed)`; `collapsed` is left unrounded so the
     test sees the kernel's single fp16 rounding against the exact value.
     """
-    hc = HC_MULT
     tokens = streams.shape[0]
     flat = streams.reshape(tokens, -1).astype(np.float64)
     flat = flat / np.sqrt((flat * flat).mean(-1, keepdims=True) + RMS_NORM_EPS)
     mix = flat @ fn.astype(np.float64).T
-    pre_w, post_w, comb_w = mix[:, :hc], mix[:, hc : 2 * hc], mix[:, 2 * hc :]
-    b = base.astype(np.float64)
-    pre_b, post_b, comb_b = b[:hc], b[hc : 2 * hc], b[2 * hc :]
-    pre_s, post_s, comb_s = scale.astype(np.float64)
-
-    pre = _sigmoid(pre_w * pre_s + pre_b) + HC_EPS
-    post = 2 * _sigmoid(post_w * post_s + post_b)
-    logits = comb_w.reshape(tokens, hc, hc) * comb_s + comb_b.reshape(hc, hc)
-    logits = logits - logits.max(axis=-1, keepdims=True)
-    comb = np.exp(logits)
-    comb = comb / comb.sum(axis=-1, keepdims=True) + HC_EPS
-    comb = comb / (comb.sum(axis=-2, keepdims=True) + HC_EPS)
-    for _ in range(SINKHORN_ITERS - 1):
-        comb = comb / (comb.sum(axis=-1, keepdims=True) + HC_EPS)
-        comb = comb / (comb.sum(axis=-2, keepdims=True) + HC_EPS)
+    pre, post, comb = mhc_gates(mix, base, scale)
 
     collapsed = (pre[..., None] * streams.astype(np.float64)).sum(axis=-2)
     return post, comb, collapsed
@@ -491,6 +508,106 @@ def mhc_write_back_case(tokens: int, seed: int) -> dict[str, np.ndarray]:
         # Half an fp16 subnormal step, plus one ulp of the rounded mixed term
         # (a flipped rounding there survives the final add unchanged).
         "out_atol": 6e-8 + 2.0**-10 * np.abs(mixed.astype(np.float64)),
+    }
+
+
+class MhcGatesCase(TypedDict):
+    """Inputs, scalars, and goldens of one `hyper_connection.gates` case."""
+
+    mix: np.ndarray
+    base: np.ndarray
+    scale: np.ndarray
+    hc_eps: float
+    sinkhorn_iters: int
+    pre_ref: np.ndarray
+    post_ref: np.ndarray
+    comb_ref: np.ndarray
+
+
+def mhc_gates_case(
+    tokens: int,
+    seed: int,
+    random_gates: bool,
+    hc_eps: float,
+    sinkhorn_iters: int,
+) -> MhcGatesCase:
+    """Inputs and goldens for the stock `hyper_connection.gates`.
+
+    `mix` is fp32 with the spread of an RMS-normalized projection onto `fn`
+    (about 4 per element), so the gates reach their saturated ranges.
+    """
+    rng = np.random.default_rng(seed)
+    hc = HC_MULT
+    width = (2 + hc) * hc
+    mix = (4.0 * rng.standard_normal((tokens, width))).astype(np.float32)
+    if random_gates:
+        base = (2.0 * rng.standard_normal(width)).astype(np.float32)
+        scale = np.ones(3, dtype=np.float32)
+    else:
+        base = CHECKPOINT_HC_BASE.copy()
+        scale = CHECKPOINT_HC_SCALE.copy()
+    pre, post, comb = mhc_gates(mix, base, scale, hc_eps, sinkhorn_iters)
+    return {
+        "mix": mix,
+        "base": base,
+        "scale": scale,
+        "hc_eps": hc_eps,
+        "sinkhorn_iters": sinkhorn_iters,
+        "pre_ref": pre,
+        "post_ref": post,
+        "comb_ref": comb.reshape(tokens, hc * hc),
+    }
+
+
+def mhc_post(
+    streams: np.ndarray, y: np.ndarray, post: np.ndarray, comb: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """The stock `hyper_connection.mhc.post`:
+    `post * y + comb^T @ streams` in float64,
+    rounded once to the dtype of the streams.
+
+    Returns the result and, per element,
+    the magnitude of the terms the fp32 sum of the kernel adds.
+    """
+    placed = post.astype(np.float64)[..., None] * y.astype(np.float64)[:, None]
+    comb64 = np.swapaxes(comb.astype(np.float64), -1, -2)
+    streams64 = streams.astype(np.float64)
+    mixed = np.matmul(comb64, streams64)
+    terms = np.abs(placed) + np.matmul(np.abs(comb64), np.abs(streams64))
+    return (placed + mixed).astype(streams.dtype), terms
+
+
+def mhc_post_atol(out: np.ndarray, terms: np.ndarray) -> np.ndarray:
+    """The per-element tolerance of `hyper_connection.mhc.post`,
+    from the two results of `mhc_post`."""
+    # One fp16 step at the golden, for a rounding the fp32 sum flips,
+    # plus the fp32 rounding of its five terms (2^-24 each, with room).
+    return np.spacing(np.abs(out)).astype(np.float64) + 2.0**-21 * terms
+
+
+class MhcPostCase(TypedDict):
+    """Inputs and goldens of one `hyper_connection.mhc.post` case."""
+
+    streams: np.ndarray
+    y: np.ndarray
+    post: np.ndarray
+    comb: np.ndarray
+    out_ref: np.ndarray
+    out_atol: np.ndarray
+
+
+def mhc_post_case(tokens: int, seed: int) -> MhcPostCase:
+    """Inputs and goldens for the stock `hyper_connection.mhc.post`,
+    on the inputs of the write-back."""
+    c = mhc_write_back_case(tokens, seed)
+    out, terms = mhc_post(c["streams"], c["y"], c["post"], c["comb"])
+    return {
+        "streams": c["streams"],
+        "y": c["y"],
+        "post": c["post"],
+        "comb": c["comb"],
+        "out_ref": out,
+        "out_atol": mhc_post_atol(out, terms),
     }
 
 
@@ -845,6 +962,452 @@ def mla_sparse_named(name: str) -> dict[str, np.ndarray]:
 
 def mla_sparse_is_all(name: str) -> bool:
     return MLA_SPARSE_CASES[name][3]
+
+
+# ===----------------------------------------------------------------------=== #
+# The whole stock op `attention.mla.graph.decode.paged.sparse`, as the stock
+# `glm5_next` layer calls it in fp16.
+# ===----------------------------------------------------------------------=== #
+
+STOCK_MLA_ROPE = 64
+"""Columns the stock layer adds to the 512-wide latent and each query head,
+`mla_latent_pad_to - kv_lora_rank`."""
+STOCK_MLA_ROW = MLA_DIM + STOCK_MLA_ROPE
+STOCK_MLA_QK = 256
+STOCK_MLA_V = 256
+STOCK_MLA_TARGET_SCORE = 9.0
+"""The score a query gives the key it is aimed at,
+against a spread of about 0.6 for the others.
+It holds most of the softmax over 2051 keys.
+From about 10 on, the fp16 `exp` of the attention flushes the others to 0."""
+
+
+class StockMlaRef(TypedDict):
+    out: np.ndarray
+    pool: np.ndarray
+    latent: np.ndarray
+    q_latent: np.ndarray
+    attn_latent: np.ndarray
+
+
+class StockMlaCase(TypedDict):
+    q: np.ndarray
+    kv: np.ndarray
+    gamma: np.ndarray
+    freqs: np.ndarray
+    w_uk: np.ndarray
+    w_uv: np.ndarray
+    pool: np.ndarray
+    lut: np.ndarray
+    row_offsets: np.ndarray
+    cache_lengths: np.ndarray
+    max_prompt_length: np.ndarray
+    max_cache_length: np.ndarray
+    selection: np.ndarray
+    topk_lengths: np.ndarray
+    out_ref: np.ndarray
+    pool_ref: np.ndarray
+    pool_atol: np.ndarray
+
+
+def stock_mla_freqs(positions: int) -> np.ndarray:
+    """`RotaryEmbedding.freqs_cis` of the stock model, cast to fp16:
+    `[positions, 64]` interleaved `(cos, sin)` pairs, theta 10000."""
+    inv = 1.0 / 10000.0 ** (
+        np.arange(0, STOCK_MLA_ROPE, 2, dtype=np.float32) / STOCK_MLA_ROPE
+    )
+    angle = np.arange(positions, dtype=np.float32)[:, None] * inv[None]
+    pairs = np.stack([np.cos(angle), np.sin(angle)], axis=-1)
+    return pairs.reshape(positions, STOCK_MLA_ROPE).astype(np.float16)
+
+
+def stock_rope(x: np.ndarray, freqs: np.ndarray) -> np.ndarray:
+    """`rope_value` in float64: the complex product of interleaved pairs."""
+    x, freqs = x.astype(np.float64), freqs.astype(np.float64)
+    re, im = x[..., 0::2], x[..., 1::2]
+    cos, sin = freqs[..., 0::2], freqs[..., 1::2]
+    out = np.empty(np.broadcast_shapes(x.shape, freqs.shape))
+    out[..., 0::2] = re * cos - im * sin
+    out[..., 1::2] = re * sin + im * cos
+    return out
+
+
+def stock_mla_positions(
+    lengths: list[int], cache_lens: list[int]
+) -> list[tuple[int, int]]:
+    """`(sequence, position)` of every row of a ragged step."""
+    return [
+        (b, c + i)
+        for b, (n, c) in enumerate(zip(lengths, cache_lens, strict=True))
+        for i in range(n)
+    ]
+
+
+def stock_selection_length(visible: int) -> int:
+    """`SparseRowLayout.valid_len` of the k-pooled row: at most 512 pools of 4,
+    then the keys no complete pool covers."""
+    pools, tail = divmod(visible, MLA_KPOOL)
+    return MLA_KPOOL * min(pools, MLA_POOL_TOPK) + tail
+
+
+def stock_mla_store(
+    kv: np.ndarray, gamma: np.ndarray, freqs: np.ndarray
+) -> np.ndarray:
+    """The fp16 cache rows of `kv [T, 576]`, `freqs` being each row's own.
+
+    The RMS norm covers the 512 latent columns only,
+    and the last 64 columns are rotated instead.
+    """
+    latent = mla_store_latent(kv[:, :MLA_DIM], gamma)
+    rope = stock_rope(kv[:, MLA_DIM:], freqs).astype(np.float16)
+    return np.concatenate([latent, rope], axis=-1)
+
+
+def stock_mla_ref(
+    q: np.ndarray,
+    kv: np.ndarray,
+    gamma: np.ndarray,
+    freqs: np.ndarray,
+    w_uk: np.ndarray,
+    w_uv: np.ndarray,
+    pool: np.ndarray,
+    lut: np.ndarray,
+    lengths: list[int],
+    cache_lens: list[int],
+    selection: np.ndarray,
+) -> StockMlaRef:
+    """The stock op in float64, from `mla_decode_branch_bf16`.
+
+    Only the cache rows are rounded to fp16, since the op stores them so.
+    `latent` holds the rows this step writes,
+    `q_latent [T, H, 576]` the absorbed query,
+    and `attn_latent [T, H, 512]` the attention output before `w_uv`.
+    """
+    rows = stock_mla_positions(lengths, cache_lens)
+    positions = np.asarray([p for _, p in rows], dtype=np.int64)
+    row_freqs = freqs[positions]
+    latent = stock_mla_store(kv, gamma, row_freqs)
+    pool = pool.copy()
+    for t, (b, pos) in enumerate(rows):
+        block, slot = _mla_row(lut, b, pos)
+        pool[block, 0, MLA_LAYER, slot, 0] = latent[t]
+
+    absorbed = np.einsum(
+        "thk,hlk->thl",
+        q[..., :STOCK_MLA_QK].astype(np.float64),
+        w_uk.astype(np.float64),
+        optimize=True,
+    )
+    q_latent = np.concatenate(
+        [absorbed, stock_rope(q[..., STOCK_MLA_QK:], row_freqs[:, None])],
+        axis=-1,
+    )
+    attn = np.zeros((*q.shape[:2], MLA_DIM), dtype=np.float64)
+    for t, (b, pos) in enumerate(rows):
+        # The softmax takes the packed entries before the first -1,
+        # up to the row's closed-form length, at or before the query.
+        ids = selection[t, : stock_selection_length(pos + 1)]
+        pads = np.flatnonzero(ids < 0)
+        ids = ids[: pads[0]] if pads.size else ids
+        ids = ids[ids <= pos].astype(np.int64)
+        keys = pool[
+            lut[b, ids // MLA_PAGE], 0, MLA_LAYER, ids % MLA_PAGE, 0
+        ].astype(np.float64)
+        # The key is the whole row, the value its latent columns.
+        s = MLA_SCALE * (q_latent[t] @ keys.T)
+        p = np.exp(s - s.max(-1, keepdims=True))
+        p = p / p.sum(-1, keepdims=True)
+        attn[t] = p @ keys[:, :MLA_DIM]
+    out = np.einsum(
+        "thl,hvl->thv", attn, w_uv.astype(np.float64), optimize=True
+    )
+    return {
+        "out": out,
+        "pool": pool,
+        "latent": latent,
+        "q_latent": q_latent,
+        "attn_latent": attn,
+    }
+
+
+def _stock_mla_target(
+    t: int, h: int, pos: int, chunk_start: int, ids: np.ndarray
+) -> int | None:
+    """The position head `h` of row `t` aims its query at, or `None`.
+
+    The targets cycle over the entries
+    a wrong gather, mask, or length would lose,
+    and over positions the row must not read.
+    """
+    if h % 2 == 0:
+        return None
+    chosen = set(ids.tolist())
+    unread = next((p for p in range(pos, -1, -1) if p not in chosen), None)
+    targets = [
+        pos,  # The row this very token stores.
+        int(ids[0]),
+        int(ids[-1]),
+        unread,  # Visible but not selected.
+        chunk_start if chunk_start in chosen else pos,
+        pos + 1,  # A later row of the same chunk, if there is one.
+        int(ids[min(63, ids.size - 1)]),
+        int(ids[min(64, ids.size - 1)]),
+        int(ids[min(2047, ids.size - 1)]),
+    ]
+    return targets[(t + h // 2) % len(targets)]
+
+
+def stock_mla_case(
+    heads: int,
+    lengths: list[int],
+    cache_lens: list[int],
+    seed: int,
+    rope_tail: bool = False,
+    physical_pages: int | None = None,
+    selection: np.ndarray | None = None,
+) -> StockMlaCase:
+    """Inputs and goldens for one step of the stock op.
+
+    Even heads draw random queries.
+    Odd heads aim at one key each (`_stock_mla_target`),
+    so a wrong position changes the output by its own size,
+    where the mean of 2051 random keys would hide it.
+    `rope_tail` fills the columns the NoPE model leaves zero.
+    `physical_pages` caches the old tokens in that many pages,
+    which the lookup table repeats, to keep a long context small.
+    `selection` replaces the random pools.
+    """
+    rng = np.random.default_rng([seed, heads])
+    total = int(sum(lengths))
+    rows = stock_mla_positions(lengths, cache_lens)
+    offsets = _ragged(lengths)
+    pad = STOCK_MLA_ROPE
+
+    def normal(*shape: int) -> np.ndarray:
+        return rng.standard_normal(shape, dtype=np.float32)
+
+    pages = [
+        -(-(c + n) // MLA_PAGE)
+        for c, n in zip(cache_lens, lengths, strict=True)
+    ]
+    lut = np.zeros((len(lengths), max(max(pages), 1)), dtype=np.uint32)
+    if physical_pages is None:
+        blocks = max(sum(pages), 1)
+        ids = rng.permutation(blocks)
+        ends = np.cumsum(pages)
+        for b, p in enumerate(pages):
+            lut[b, :p] = ids[ends[b] - p : ends[b]]
+    else:
+        assert len(lengths) == 1
+        written = pages[0] - cache_lens[0] // MLA_PAGE
+        blocks = physical_pages + written
+        old = pages[0] - written
+        lut[0, :old] = rng.integers(0, physical_pages, old)
+        lut[0, old : pages[0]] = physical_pages + np.arange(written)
+    gamma = rng.uniform(0.5, 1.5, MLA_DIM).astype(np.float16)
+    pool = np.zeros(
+        (blocks, 1, MLA_LAYERS, MLA_PAGE, 1, STOCK_MLA_ROW), dtype=np.float16
+    )
+    pool[..., :MLA_DIM] = normal(*pool.shape[:-1], MLA_DIM)
+    # Row magnitudes from 0.14 to 20, which the norm must remove.
+    kv = np.zeros((total, STOCK_MLA_ROW), dtype=np.float16)
+    kv[:, :MLA_DIM] = normal(total, MLA_DIM) * np.exp(
+        rng.uniform(-2.0, 3.0, (total, 1))
+    )
+    w_uk = (normal(heads, MLA_DIM, STOCK_MLA_QK) / 16.0).astype(np.float16)
+    w_uv = (normal(heads, STOCK_MLA_V, MLA_DIM) / MLA_DIM**0.5).astype(
+        np.float16
+    )
+    q = np.zeros((total, heads, STOCK_MLA_QK + pad), dtype=np.float16)
+    q[..., :STOCK_MLA_QK] = normal(total, heads, STOCK_MLA_QK)
+    if rope_tail:
+        pool[..., MLA_DIM:] = normal(*pool.shape[:-1], pad)
+        kv[:, MLA_DIM:] = normal(total, pad)
+        q[..., STOCK_MLA_QK:] = normal(total, heads, pad)
+    last = max(c + n for c, n in zip(cache_lens, lengths, strict=True))
+    freqs = stock_mla_freqs(last + 1)
+
+    if selection is None:
+        selection = np.full((total, MLA_SELECTION_WIDTH), -1, dtype=np.int32)
+        for t, (_, pos) in enumerate(rows):
+            selection[t] = mla_selection_row(rng, pos + 1, select_all=False)
+    latent = stock_mla_store(
+        kv, gamma, freqs[np.asarray([p for _, p in rows], dtype=np.int64)]
+    )
+    for t, (b, pos) in enumerate(rows):
+        chunk_start = cache_lens[b]
+        ids = selection[t][selection[t] >= 0]
+        for h in range(heads):
+            target = _stock_mla_target(t, h, pos, chunk_start, ids)
+            if target is None or target >= chunk_start + lengths[b]:
+                continue
+            if target >= chunk_start:
+                key = latent[offsets[b] + target - chunk_start]
+            else:
+                block, slot = _mla_row(lut, b, target)
+                key = pool[block, 0, MLA_LAYER, slot, 0]
+            aim = key[:MLA_DIM].astype(np.float64) @ w_uk[h].astype(np.float64)
+            score = MLA_SCALE * float(aim @ aim)
+            # The rope columns are drawn already, and add their own score.
+            rope = stock_rope(q[t, h, STOCK_MLA_QK:], freqs[pos])
+            rest = MLA_SCALE * float(rope @ key[MLA_DIM:].astype(np.float64))
+            q[t, h, :STOCK_MLA_QK] = aim * (
+                (STOCK_MLA_TARGET_SCORE - rest) / score
+            )
+
+    ref = stock_mla_ref(
+        q,
+        kv,
+        gamma,
+        freqs,
+        w_uk,
+        w_uv,
+        pool,
+        lut,
+        lengths,
+        cache_lens,
+        selection,
+    )
+    pool_atol = np.zeros(pool.shape, dtype=np.float32)
+    for t, (b, pos) in enumerate(rows):
+        block, slot = _mla_row(lut, b, pos)
+        row = np.abs(latent[t].astype(np.float32))
+        # The norm rounds to fp16 before and after gamma, so an fp32 error
+        # that flips the first rounding can move the result by two ulps.
+        row[:MLA_DIM] = 6e-8 + 2.0**-9 * row[:MLA_DIM]
+        # Two fp16 roundings of terms no larger than the pair,
+        # and exactly zero for the zero columns.
+        pairs = np.abs(kv[t, MLA_DIM:].astype(np.float32)).reshape(-1, 2)
+        row[MLA_DIM:] = 2.0**-9 * np.repeat(pairs.sum(-1), 2)
+        pool_atol[block, 0, MLA_LAYER, slot, 0] = row
+    return {
+        "q": q,
+        "kv": kv,
+        "gamma": gamma,
+        "freqs": freqs,
+        "w_uk": w_uk,
+        "w_uv": w_uv,
+        "pool": pool,
+        "lut": lut,
+        "row_offsets": offsets.astype(np.uint32),
+        "cache_lengths": np.asarray(cache_lens, dtype=np.uint32),
+        "max_prompt_length": np.asarray([max(lengths)], dtype=np.uint32),
+        "max_cache_length": np.asarray([last], dtype=np.uint32),
+        "selection": selection,
+        # The stock layer passes the width, not the count of valid entries.
+        "topk_lengths": np.full(total, MLA_SELECTION_WIDTH, dtype=np.int32),
+        "out_ref": ref["out"],
+        "pool_ref": ref["pool"],
+        "pool_atol": pool_atol,
+    }
+
+
+# (sequence lengths, cache lengths before the step, seed).
+# A query sees its cache length plus one:
+# 2051 is the first to rank its pools, 2050 fills all 2051 entries,
+# and 2047 leaves the tail empty.
+STOCK_MLA_CASES: dict[str, tuple[list[int], list[int], int]] = {
+    "decode_first": ([1], [0], 701),
+    "decode_1": ([1], [8192], 702),
+    "decode_8": ([1] * 8, [0, 1, 2, 2047, 2048, 2050, 2051, 8191], 703),
+    "decode_32": (
+        [1] * 32,
+        [*range(2044, 2054), *range(8), *range(60, 68), 127, 128, 129, 255]
+        + [8191, 8192],
+        704,
+    ),
+    "prefill_3": ([3], [0], 711),
+    "prefill_4": ([4], [2046], 712),
+    "prefill_5": ([5], [8189], 713),
+    "prefill_128": ([128], [0], 714),
+    "prefill_128_ctx2000": ([128], [2000], 715),
+    "ragged": ([5, 1, 3, 1, 128, 4], [0, 2047, 2048, 8191, 2052, 3], 721),
+    "empty_sequence": ([1, 0, 2], [7, 5, 2047], 722),
+    # The 2048 rows of a full prefill step, split over three sequences.
+    "ragged_2048": ([2045, 1, 2], [2052, 8191, 0], 723),
+    # Positions past 16 bits.
+    "decode_ctx65540": ([1], [65540], 731),
+    # Outside the NoPE model: the op also takes nonzero rope columns.
+    # 34 rows take the weight products to HMX,
+    # which must not read or write the rope columns.
+    "rope_tail": ([33, 1], [2046, 131], 732),
+    "no_rows": ([0, 0], [5, 0], 741),
+}
+
+
+def stock_mla_case_names(heads: int, selected: str = "") -> list[str]:
+    """The cases a head count runs, or the comma-separated `selected`."""
+    if selected:
+        return str(selected).split(",")
+    if heads == 16:
+        return list(STOCK_MLA_CASES)
+    return ["decode_8", "prefill_5", "prefill_128_ctx2000", "ragged", "no_rows"]
+
+
+def stock_mla_named(name: str, heads: int) -> StockMlaCase:
+    lengths, cache_lens, seed = STOCK_MLA_CASES[name]
+    return stock_mla_case(
+        heads,
+        lengths,
+        cache_lens,
+        seed,
+        rope_tail=name == "rope_tail",
+        physical_pages=16 if name == "decode_ctx65540" else None,
+    )
+
+
+STOCK_MLA_ROW_TOL = 1e-2
+"""The relative RMS error an output row may have.
+
+The attention's fp16 `exp` sets the error, up to 6e-3 over the cases:
+it is a quadratic, and flushes keys that score about 10 below the running
+maximum, which is what a row with a peak of 9 loses most to."""
+
+
+def stock_mla_out_report(
+    name: str, got: np.ndarray, ref: np.ndarray
+) -> tuple[bool, str]:
+    """Grades each `(token, head)` row on its own, by `||err|| / ||ref||`,
+    so one wrong row can't hide among thousands of right ones."""
+    got64 = got.astype(np.float64)
+    finite = bool(np.isfinite(got64).all())
+    if not ref.size:
+        return got.shape == ref.shape, f"{name}: no rows, shape {got.shape}"
+    err = np.linalg.norm(got64 - ref, axis=-1) / np.linalg.norm(ref, axis=-1)
+    worst = np.unravel_index(int(np.argmax(err)), err.shape)
+    ok = finite and bool((err <= STOCK_MLA_ROW_TOL).all())
+    return ok, (
+        f"{name}: worst row (token, head)=({worst[0]}, {worst[1]}) "
+        f"rel_rms={float(err[worst]):.3e} median={float(np.median(err)):.3e} "
+        f"over={int((err > STOCK_MLA_ROW_TOL).sum())}/{err.size} "
+        f"finite={finite} tol={STOCK_MLA_ROW_TOL:g} "
+        f"-> {'PASS' if ok else 'FAIL'}"
+    )
+
+
+def stock_mla_pool_report(
+    name: str, got: np.ndarray, c: StockMlaCase
+) -> tuple[bool, str]:
+    """Whether the rows the step writes are within `pool_atol`,
+    and every other element, the other layer's included, is unchanged."""
+    ref, atol = c["pool_ref"], c["pool_atol"]
+    err = np.abs(got.astype(np.float32) - ref.astype(np.float32))
+    # A NaN fails this comparison too.
+    bad = ~(err <= atol)
+    written = np.zeros(got.shape[:-1], dtype=bool)
+    batch = zip(c["row_offsets"], c["row_offsets"][1:], strict=False)
+    lengths = [int(hi) - int(lo) for lo, hi in batch]
+    cache_lens = [int(n) for n in c["cache_lengths"]]
+    for b, pos in stock_mla_positions(lengths, cache_lens):
+        block, slot = _mla_row(c["lut"], b, pos)
+        written[block, 0, MLA_LAYER, slot, 0] = True
+    stray = int(bad[~written].sum())
+    wrong = int(bad[written].sum())
+    ok = not stray and not wrong
+    return ok, (
+        f"{name}: rows written={int(written.sum())} elements wrong={wrong} "
+        f"changed elsewhere={stray} -> {'PASS' if ok else 'FAIL'}"
+    )
 
 
 # ===----------------------------------------------------------------------=== #
@@ -1323,6 +1886,38 @@ def mhc_mapping_named(name: str) -> dict[str, np.ndarray]:
 def mhc_write_back_named(name: str) -> dict[str, np.ndarray]:
     tokens, seed, _ = MHC_CASES[name]
     return mhc_write_back_case(tokens, seed + 1000)
+
+
+# The stock `hyper_connection.gates` (tokens, seed, random gates, `hc_eps`,
+# Sinkhorn iterations).
+# `T4100` gives the first NSPs 257 tokens, so a second tile of one token.
+# `T64_eps` moves `hc_eps` off the model's value,
+# which arrives as a runtime scalar,
+# and `T64_iters1` stops after the first row and column normalization.
+# Its checkpoint gates give a `comb` close to the identity,
+# where one pass and twenty agree within the tolerance.
+# `T64_eps_iters1` has random gates, where they differ,
+# so the graph test sees whether `hc_sinkhorn_iters` reaches the kernel.
+MHC_GATES_CASES = {
+    "T1": (1, 211, False, HC_EPS, SINKHORN_ITERS),
+    "T17": (17, 212, False, HC_EPS, SINKHORN_ITERS),
+    "T64": (64, 213, False, HC_EPS, SINKHORN_ITERS),
+    "T1031": (1031, 214, False, HC_EPS, SINKHORN_ITERS),
+    "T4100": (4100, 218, False, HC_EPS, SINKHORN_ITERS),
+    "T64_random_gates": (64, 215, True, HC_EPS, SINKHORN_ITERS),
+    "T64_eps": (64, 216, False, 1e-3, SINKHORN_ITERS),
+    "T64_iters1": (64, 217, False, HC_EPS, 1),
+    "T64_eps_iters1": (64, 219, True, 1e-3, 1),
+}
+
+
+def mhc_gates_named(name: str) -> MhcGatesCase:
+    return mhc_gates_case(*MHC_GATES_CASES[name])
+
+
+def mhc_post_named(name: str) -> MhcPostCase:
+    tokens, seed, _ = MHC_CASES[name]
+    return mhc_post_case(tokens, seed + 1000)
 
 
 # `attention.glm53.kda.chunk`: (sequence lengths, pool rows, pool rows total, seed,

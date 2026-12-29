@@ -39,7 +39,7 @@ and ignore it, fencing completion with a JIT semaphore instead.
 """
 
 import extensibility
-from max.gpu.host import DeviceContextArray
+from max.gpu.host import DeviceBuffer, DeviceContextArray
 from max._driver.max_license.device_context_dispatch.backend_selection import (
     HAL_DEVICE_CONTEXT,
 )
@@ -91,6 +91,7 @@ from .qccl_comms import (
     _group_slice,
     _hier_forced,
     _hier_group_size,
+    _launch_per_device,
     _launch_per_rank,
     _qccl_comm_for_rank,
 )
@@ -160,6 +161,19 @@ struct DistributedAllGather:
             "mo.distributed.allgather on QAIC: only float16/bfloat16 are"
             " supported (qccl FLOAT32 bricks the device)"
         )
+        # Every path below moves one count from every rank. Only the concat
+        # form pads inputs of different lengths.
+        comptime for i in range(1, num_devices):
+            if Int(inputs[i].shape().product()) != Int(
+                inputs[0].shape().product()
+            ):
+                raise Error(
+                    "mo.distributed.allgather on QAIC: every input must have"
+                    " the same number of elements"
+                )
+        # An empty buffer has no device memory for the copies to use.
+        if Int(inputs[0].shape().product()) == 0:
+            return
         comptime if num_devices == 1:
             # Single-rank all-gather is identity: copy input -> output.
             comptime assert conforms_to(type_of(inputs[0]), TileTensorable)
@@ -339,7 +353,9 @@ struct DistributedAllGatherConcat:
 
         Args:
             outputs: One concatenation per device.
-            inputs: One input per device, all the same shape.
+            inputs: One input per device, all the same shape within a group.
+                A gather over every device also takes inputs of different
+                lengths along axis 0.
             signal_buffers: GPU-P2P scratch, unused on QAIC.
             dev_ctxs_input: Device contexts for the participating devices.
         """
@@ -385,38 +401,77 @@ struct DistributedAllGatherConcat:
             0 <= gather_axis and gather_axis < rank
         ), "mo.distributed.allgather.concat on QAIC: axis out of range"
 
-        comptime RawPtr = Pointer[NoneType, MutUnsafeAnyOrigin]
-
-        def make_in_ptr[i: Int]() {imm inputs} -> RawPtr:
+        # The tensors are device memory that the graph keeps allocated for
+        # the whole call, so the gather holds untracked pointers into them.
+        def make_in_ptr[i: Int]() {imm inputs} -> _InPtr:
             comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
             return (
                 inputs[i]
                 .to_tile_tensor[dtype]()
-                .as_unsafe_any_origin()
                 .unsafe_ptr()
-                .unsafe_mut_cast[True]()
+                .as_imm()
+                .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
                 .unsafe_bitcast[NoneType]()
             )
 
-        def make_out_ptr[i: Int]() {imm outputs} -> RawPtr:
+        def make_out_ptr[i: Int]() {imm outputs} -> _OutPtr:
             comptime assert conforms_to(type_of(outputs[i]), TileTensorable)
             return (
                 outputs[i]
                 .to_tile_tensor[dtype]()
-                .as_unsafe_any_origin()
                 .unsafe_ptr()
                 .unsafe_mut_cast[True]()
+                .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
                 .unsafe_bitcast[NoneType]()
             )
 
-        var in_ptrs = Array[RawPtr, num_devices](fill_with_unrolled=make_in_ptr)
-        var out_ptrs = Array[RawPtr, num_devices](
+        var in_ptrs = Array[_InPtr, num_devices](fill_with_unrolled=make_in_ptr)
+        var out_ptrs = Array[_OutPtr, num_devices](
             fill_with_unrolled=make_out_ptr
         )
 
+        comptime num_groups = num_devices // ranks
+        comptime if not grouped:
+            # The collectives move the same count from every rank, so inputs
+            # of different lengths along axis 0 take a padded gather.
+            var elems = Int(inputs[0].shape().product())
+            var counts = Array[Int, num_devices](
+                fill_with_unrolled=lambda [i](): Int(
+                    inputs[i].shape().product()
+                )
+            )
+            var even = True
+            var total = 0
+            comptime for i in range(num_devices):
+                even = even and counts[i] == elems
+                total += counts[i]
+            if not even:
+                comptime if gather_axis != 0:
+                    raise Error(
+                        "mo.distributed.allgather.concat on QAIC: inputs of"
+                        " different shapes are supported only along axis 0"
+                    )
+                comptime for i in range(num_devices):
+                    comptime for d in range(1, rank):
+                        if Int(inputs[i].shape()[d]) != Int(
+                            inputs[0].shape()[d]
+                        ):
+                            raise Error(
+                                "mo.distributed.allgather.concat on QAIC: the"
+                                " inputs may differ only along the gather axis"
+                            )
+                    if Int(outputs[i].shape().product()) != total:
+                        raise Error(
+                            "mo.distributed.allgather.concat on QAIC: an output"
+                            " does not hold every input"
+                        )
+                _allgather_concat_uneven[dtype](
+                    in_ptrs, out_ptrs, counts, dev_ctxs_input
+                )
+                return
+
         # Every group is checked before the first launch, so a bad shape
         # leaves nothing enqueued.
-        comptime num_groups = num_devices // ranks
         var group_rows = Array[Int, num_groups](fill=0)
         var group_piece_row = Array[Int, num_groups](fill=0)
         comptime for g in range(num_groups):
@@ -425,6 +480,7 @@ struct DistributedAllGatherConcat:
             )
 
         comptime if grouped:
+            comptime RawPtr = Pointer[NoneType, MutUnsafeAnyOrigin]
             # Each group launches on its own devices' queues, so groups run
             # concurrently. A group is a data-parallel replica with its own
             # shape; an idle one is empty and gathers nothing.
@@ -441,14 +497,18 @@ struct DistributedAllGatherConcat:
                                 MutPointer[NoneType, MutAnyOrigin], group_size
                             ](
                                 fill_with=lambda i: (
-                                    g_in[i].unsafe_origin_cast[MutAnyOrigin]()
+                                    _legacy_ptr(g_in[i]).unsafe_origin_cast[
+                                        MutAnyOrigin
+                                    ]()
                                 )
                             ),
                             Array[
                                 MutPointer[NoneType, MutAnyOrigin], group_size
                             ](
                                 fill_with=lambda i: (
-                                    g_out[i].unsafe_origin_cast[MutAnyOrigin]()
+                                    _legacy_ptr(g_out[i]).unsafe_origin_cast[
+                                        MutAnyOrigin
+                                    ]()
                                 )
                             ),
                             g_rows,
@@ -457,74 +517,133 @@ struct DistributedAllGatherConcat:
                         )
                     else:
                         _allgather_concat_discrete[dtype](
-                            g_in, g_out, g_rows, g_piece_row, g_ctxs
+                            Array[RawPtr, group_size](
+                                fill_with=lambda i: _legacy_ptr(g_in[i])
+                            ),
+                            Array[RawPtr, group_size](
+                                fill_with=lambda i: _legacy_ptr(g_out[i])
+                            ),
+                            g_rows,
+                            g_piece_row,
+                            g_ctxs,
                         )
             return
 
         var rows = group_rows[0]
         var piece_row = group_piece_row[0]
 
-        comptime if num_devices == 1:
-            memcopy(
-                in_ptrs[0].unsafe_bitcast[Scalar[dtype]](),
-                out_ptrs[0].unsafe_bitcast[Scalar[dtype]](),
-                rows * piece_row,
-                dev_ctxs_input[0],
-            )
-            return
-
-        if qshmem_enabled(dev_ctxs_input[0]):
-            comptime QsPtr = MutPointer[NoneType, MutAnyOrigin]
-            var qs_in = Array[QsPtr, num_devices](
-                fill_with=lambda i: (
-                    in_ptrs[i].unsafe_origin_cast[MutAnyOrigin]()
-                )
-            )
-            var qs_out = Array[QsPtr, num_devices](
-                fill_with=lambda i: (
-                    out_ptrs[i].unsafe_origin_cast[MutAnyOrigin]()
-                )
-            )
-            comptime group = _hier_group_size(num_devices, mode=0)
-            comptime few_groups = _hier_group_size(num_devices, mode=1)
-            comptime many_groups = _hier_group_size(num_devices, mode=2)
-            comptime if num_devices > _HIER_MAX_GROUP:
-                comptime if group < 2:
-                    raise Error(
-                        "qshmem allgather over ",
-                        num_devices,
-                        " ranks needs a group size of at most ",
-                        _HIER_MAX_GROUP,
-                        (
-                            " that divides the rank count into at most as many"
-                            " groups"
-                        ),
-                    )
-                else:
-                    _qshmem_allgather_concat_hier[dtype, group](
-                        qs_in, qs_out, rows, piece_row, dev_ctxs_input
-                    )
-                    return
-            comptime if few_groups >= 2:
-                var forced = _hier_forced()
-                if forced == 1:
-                    _qshmem_allgather_concat_hier[dtype, few_groups](
-                        qs_in, qs_out, rows, piece_row, dev_ctxs_input
-                    )
-                    return
-                if forced == 2:
-                    _qshmem_allgather_concat_hier[dtype, many_groups](
-                        qs_in, qs_out, rows, piece_row, dev_ctxs_input
-                    )
-                    return
-            qshmem_allgather_concat[dtype](
-                qs_in, qs_out, rows, piece_row, dev_ctxs_input
-            )
-            return
-
-        _allgather_concat_discrete[dtype](
+        _allgather_concat_even[dtype](
             in_ptrs, out_ptrs, rows, piece_row, dev_ctxs_input
         )
+
+
+comptime _InPtr = ImmPointer[NoneType, ImmUnsafeUntrackedOrigin]
+comptime _OutPtr = MutPointer[NoneType, MutUnsafeUntrackedOrigin]
+
+
+# TODO(HWB-505): Delete this once `memcopy`, `qshmem_allgather_concat`, and
+# `_allgather_concat_discrete` take `ImmPointer` sources and `MutPointer` outputs.
+@inline(.always)
+@__allow_legacy_any_origin_fields
+def _legacy_ptr(
+    p: ImmPointer[NoneType, _]
+) -> Pointer[NoneType, MutUnsafeAnyOrigin]:
+    """Converts a pointer for the collectives and `memcopy`, which take
+    any-origin pointers.
+
+    The copy kernels take mutable pointers but only read their sources, so
+    making an input mutable here doesn't let anything write to it.
+    """
+    return p.unsafe_mut_cast[True]().unsafe_origin_cast[MutUnsafeAnyOrigin]()
+
+
+@__allow_legacy_any_origin_fields
+def _allgather_concat_even[
+    num_devices: Int,
+    in_origin: ImmOrigin,
+    out_origin: MutOrigin,
+    //,
+    dtype: DType,
+](
+    in_ptrs: Array[ImmPointer[NoneType, in_origin], num_devices],
+    out_ptrs: Array[MutPointer[NoneType, out_origin], num_devices],
+    rows: Int,
+    piece_row: Int,
+    dev_ctxs_input: DeviceContextArray,
+) raises:
+    """Gathers equal pieces into one concatenation per device.
+
+    Each of the `rows` rows of an output holds one `piece_row`-element piece
+    from every rank, in rank order.
+    """
+    comptime RawPtr = Pointer[NoneType, MutUnsafeAnyOrigin]
+    # An empty buffer has no device memory for the copies to use.
+    if rows * piece_row == 0:
+        return
+    comptime if num_devices == 1:
+        memcopy(
+            _legacy_ptr(in_ptrs[0]).unsafe_bitcast[Scalar[dtype]](),
+            _legacy_ptr(out_ptrs[0]).unsafe_bitcast[Scalar[dtype]](),
+            rows * piece_row,
+            dev_ctxs_input[0],
+        )
+        return
+
+    if qshmem_enabled(dev_ctxs_input[0]):
+        comptime QsPtr = MutPointer[NoneType, MutAnyOrigin]
+        var qs_in = Array[QsPtr, num_devices](
+            fill_with=lambda i: (
+                _legacy_ptr(in_ptrs[i]).unsafe_origin_cast[MutAnyOrigin]()
+            )
+        )
+        var qs_out = Array[QsPtr, num_devices](
+            fill_with=lambda i: (
+                _legacy_ptr(out_ptrs[i]).unsafe_origin_cast[MutAnyOrigin]()
+            )
+        )
+        comptime group = _hier_group_size(num_devices, mode=0)
+        comptime few_groups = _hier_group_size(num_devices, mode=1)
+        comptime many_groups = _hier_group_size(num_devices, mode=2)
+        comptime if num_devices > _HIER_MAX_GROUP:
+            comptime if group < 2:
+                raise Error(
+                    "qshmem allgather over ",
+                    num_devices,
+                    " ranks needs a group size of at most ",
+                    _HIER_MAX_GROUP,
+                    " that divides the rank count into at most as many groups",
+                )
+            else:
+                _qshmem_allgather_concat_hier[dtype, group](
+                    qs_in, qs_out, rows, piece_row, dev_ctxs_input
+                )
+                return
+        comptime if few_groups >= 2:
+            var forced = _hier_forced()
+            if forced == 1:
+                _qshmem_allgather_concat_hier[dtype, few_groups](
+                    qs_in, qs_out, rows, piece_row, dev_ctxs_input
+                )
+                return
+            if forced == 2:
+                _qshmem_allgather_concat_hier[dtype, many_groups](
+                    qs_in, qs_out, rows, piece_row, dev_ctxs_input
+                )
+                return
+        qshmem_allgather_concat[dtype](
+            qs_in, qs_out, rows, piece_row, dev_ctxs_input
+        )
+        return
+
+    _allgather_concat_discrete[dtype](
+        Array[RawPtr, num_devices](fill_with=lambda i: _legacy_ptr(in_ptrs[i])),
+        Array[RawPtr, num_devices](
+            fill_with=lambda i: _legacy_ptr(out_ptrs[i])
+        ),
+        rows,
+        piece_row,
+        dev_ctxs_input,
+    )
 
 
 def _group_gather_layout[
@@ -602,6 +721,134 @@ def _allgather_concat_discrete[
             fill_with=make_row_out
         )
         _allgather_discrete[dtype](row_in, row_out, counts, dev_ctxs_input)
+
+
+@__allow_legacy_any_origin_fields
+def _allgather_concat_uneven[
+    num_devices: Int,
+    in_origin: ImmOrigin,
+    out_origin: MutOrigin,
+    //,
+    dtype: DType,
+](
+    in_ptrs: Array[ImmPointer[NoneType, in_origin], num_devices],
+    out_ptrs: Array[MutPointer[NoneType, out_origin], num_devices],
+    counts: Array[Int, num_devices],
+    dev_ctxs: DeviceContextArray,
+) raises:
+    """Gathers inputs of different lengths into one concatenation per device.
+
+    Each input is padded to the longest one, the padded pieces are gathered,
+    and then each device copies every rank's piece into place in its output.
+
+    This moves the padding too and launches up to `num_devices` copies to pad
+    and `num_devices * num_devices` to unpad, which costs more than an even
+    gather of the same size.
+    """
+    var padded = 0
+    comptime for i in range(num_devices):
+        padded = max(padded, counts[i])
+    # An empty input's buffer has no device memory, and every input is empty.
+    if padded == 0:
+        return
+
+    var padded_in = List[DeviceBuffer[dtype]](capacity=num_devices)
+    var padded_out = List[DeviceBuffer[dtype]](capacity=num_devices)
+    comptime for i in range(num_devices):
+        padded_in.append(dev_ctxs[i].enqueue_create_buffer[dtype](padded))
+        padded_out.append(
+            dev_ctxs[i].enqueue_create_buffer[dtype](num_devices * padded)
+        )
+    # SAFETY: the buffers are freed only at the end of this function, after
+    # every launch that uses these pointers is enqueued. The device queues
+    # keep them alive until those launches run.
+    var in_scratch = Array[_OutPtr, num_devices](
+        fill_with_unrolled=lambda [i]() {ref}: (
+            padded_in[i]
+            .unsafe_ptr()
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+            .unsafe_bitcast[NoneType]()
+        )
+    )
+    var out_scratch = Array[_OutPtr, num_devices](
+        fill_with_unrolled=lambda [i]() {ref}: (
+            padded_out[i]
+            .unsafe_ptr()
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+            .unsafe_bitcast[NoneType]()
+        )
+    )
+
+    @inline(.always)
+    @__allow_legacy_any_origin_fields
+    def launch_pad[
+        index: Int
+    ]() raises {imm in_ptrs, imm in_scratch, imm counts, imm dev_ctxs}:
+        # An empty input has no device memory to copy from.
+        if counts[index] == 0:
+            return
+        # SAFETY: both pointers address `dtype` elements, and the input's
+        # `counts[index]` elements fit the `padded >= counts[index]` scratch.
+        memcopy(
+            _legacy_ptr(in_ptrs[index]).unsafe_bitcast[Scalar[dtype]](),
+            _legacy_ptr(in_scratch[index]).unsafe_bitcast[Scalar[dtype]](),
+            counts[index],
+            dev_ctxs[index],
+        )
+
+    _launch_per_device[num_devices](launch_pad, dev_ctxs, "allgather_pad")
+
+    # SAFETY: every rank's scratch holds `padded` elements in and
+    # `num_devices * padded` out, which is what an even gather of one
+    # `padded`-element piece per rank reads and writes.
+    _allgather_concat_even[dtype](
+        Array[_InPtr, num_devices](
+            fill_with=lambda i: in_scratch[i]
+            .as_imm()
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
+        ),
+        out_scratch,
+        1,
+        padded,
+        dev_ctxs,
+    )
+
+    @inline(.always)
+    @__allow_legacy_any_origin_fields
+    def launch_unpad[
+        index: Int
+    ]() raises {
+        imm out_scratch,
+        imm out_ptrs,
+        imm counts,
+        imm padded,
+        imm dev_ctxs,
+    }:
+        var offset = 0
+        comptime for r in range(num_devices):
+            # An empty piece has nothing to copy.
+            if counts[r] > 0:
+                # SAFETY: rank `r`'s piece is the first `counts[r] <= padded`
+                # elements of its `padded` slot in the scratch, and `offset`
+                # is the sum of the earlier counts, so the piece ends at or
+                # before the output's `sum(counts)` elements.
+                memcopy(
+                    _legacy_ptr(out_scratch[index])
+                    .unsafe_bitcast[Scalar[dtype]]()
+                    .unsafe_offset(r * padded),
+                    _legacy_ptr(out_ptrs[index])
+                    .unsafe_bitcast[Scalar[dtype]]()
+                    .unsafe_offset(offset),
+                    counts[r],
+                    dev_ctxs[index],
+                )
+            offset += counts[r]
+
+    _launch_per_device[num_devices](launch_unpad, dev_ctxs, "allgather_unpad")
+    # The collective and the copies use the padded buffers through untracked
+    # pointers, so they must stay allocated until every copy is enqueued.
+    _ = padded_in^
+    _ = padded_out^
 
 
 def _qshmem_allgather_concat_hier[

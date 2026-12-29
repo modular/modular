@@ -1282,16 +1282,16 @@ fn spec_token_domain_inputs_and_outputs_may_live_on_the_host() {
     assert!(slots.iter().all(|s| s.device == Device::Cpu));
     assert!(slots.iter().all(|s| s.binding == Binding::Read));
 
-    let host_probs = tree(serde_json::json!([
+    let host_scores = tree(serde_json::json!([
         {"name": "spec", "kind": "spec_decode_outputs", "children": [
             {"name": "num_accepted", "dtype": "int32", "shape": ["rows"], "device": "cpu:0"},
             {"name": "next_tokens", "dtype": "int64", "shape": ["rows"], "device": "cpu:0"},
             {"name": "next_draft_tokens", "dtype": "int64", "shape": ["rows", "k"], "device": "cpu:0"},
-            {"name": "next_draft_probs", "dtype": "float32", "shape": ["rows", "k", 16], "device": "cpu:0"}
+            {"name": "next_draft_scores", "dtype": "float32", "shape": ["rows", "k"], "device": "cpu:0"}
         ]}
     ]));
-    let err = engine_batch::plan_outputs(&host_probs)
-        .expect_err("host draft distributions")
+    let err = engine_batch::plan_outputs(&host_scores)
+        .expect_err("host draft scores")
         .to_string();
     assert!(err.contains("must not live on cpu:0"), "{err}");
 }

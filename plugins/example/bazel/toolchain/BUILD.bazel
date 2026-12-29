@@ -1,5 +1,6 @@
 load("@rules_mojo//mojo:toolchain.bzl", "mojo_copts_toolchain")
 load("//bazel:api.bzl", "mojo_toolchain")
+load("//bazel:config.bzl", "TOP_LEVEL_TAG")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -14,6 +15,7 @@ mojo_toolchain(
     },
     lld = "@llvm-project//lld",
     mojo = "//Mojo/tools/mojo",
+    tags = [TOP_LEVEL_TAG],  # Used in MODULE.bazel
 )
 
 # Platform-gated: resolves only when the target platform carries the plugin's
@@ -25,6 +27,7 @@ mojo_toolchain(
 # breaks the tie.
 toolchain(
     name = "example_toolchain",
+    tags = [TOP_LEVEL_TAG],  # Used in MODULE.bazel
     target_compatible_with = ["//plugins/example:template_accelerator"],
     toolchain = ":example_toolchain_impl",
     toolchain_type = "@rules_mojo//:toolchain_type",
@@ -65,10 +68,12 @@ mojo_copts_toolchain(
     name = "example_copts_toolchain_impl",
     copts = ["--target-accelerator=template:templateisa"],
     precompile_copts = [],
+    tags = [TOP_LEVEL_TAG],  # Used in MODULE.bazel
 )
 
 toolchain(
     name = "example_copts_toolchain",
+    tags = [TOP_LEVEL_TAG],  # Used in MODULE.bazel
     target_compatible_with = ["//plugins/example:template_accelerator"],
     toolchain = ":example_copts_toolchain_impl",
     toolchain_type = "@rules_mojo//:copts_toolchain_type",

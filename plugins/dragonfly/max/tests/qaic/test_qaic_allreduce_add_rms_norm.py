@@ -21,6 +21,8 @@ A separate target for the same reason as `test_qaic_allreduce.py`.
 """
 
 import os
+from collections.abc import Sequence
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -47,8 +49,20 @@ def _reference(
     return summed, normed
 
 
-@pytest.mark.parametrize("rows", [1, 64])
-def test_qaic_allreduce_add_rms_norm(rows: int) -> None:
+@pytest.mark.parametrize(
+    ("rows", "static_rows"),
+    [
+        # A step with no tokens on this rank, with the row count in the graph
+        # and known only at execute time.
+        (0, True),
+        (0, False),
+        (1, True),
+        (64, True),
+    ],
+)
+def test_qaic_allreduce_add_rms_norm(
+    rows: int, static_rows: bool, tmp_path: Path
+) -> None:
     if accelerator_count() < _NUM_DEVICES:
         pytest.skip(f"requires >={_NUM_DEVICES} dragonfly devices")
 
@@ -65,12 +79,13 @@ def test_qaic_allreduce_add_rms_norm(rows: int) -> None:
     gamma = rng.uniform(0.5, 1.5, size=(_HIDDEN,)).astype(np.float16)
     want_summed, want_normed = _reference(partials, residual, gamma)
 
-    def tensor(dims: tuple[int, ...], i: int) -> TensorType:
+    def tensor(dims: Sequence[int | str], i: int) -> TensorType:
         return TensorType(DType.float16, dims, device=dev_refs[i])
 
+    graph_shape = [rows if static_rows else "rows", _HIDDEN]
     input_types = [
-        *[tensor(shape, i) for i in range(_NUM_DEVICES)],
-        *[tensor(shape, i) for i in range(_NUM_DEVICES)],
+        *[tensor(graph_shape, i) for i in range(_NUM_DEVICES)],
+        *[tensor(graph_shape, i) for i in range(_NUM_DEVICES)],
         *[tensor((_HIDDEN,), i) for i in range(_NUM_DEVICES)],
         *[
             BufferType(DType.uint8, (_SIG_BYTES,), device=dev_refs[i])
@@ -94,7 +109,14 @@ def test_qaic_allreduce_add_rms_norm(rows: int) -> None:
         ]
         graph.output(*summed, *normed)
 
-    model = InferenceSession(devices=devs).load(graph)
+    ir_output_dir = InferenceSession.debug.ir_output_dir
+    InferenceSession.debug.ir_output_dir = str(tmp_path)
+    try:
+        model = InferenceSession(devices=devs).load(graph)
+    finally:
+        InferenceSession.debug.ir_output_dir = ir_output_dir
+    emitted = "\n".join(p.read_text() for p in tmp_path.rglob("*.mojo"))
+    assert "DistributedAllReduceAddRMSNormQuantFP8" in emitted
     args = [
         *[Buffer.from_numpy(partials[i]).to(devs[i]) for i in range(n)],
         *[Buffer.from_numpy(residual).to(devs[i]) for i in range(n)],

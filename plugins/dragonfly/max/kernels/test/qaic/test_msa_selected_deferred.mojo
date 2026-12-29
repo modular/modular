@@ -29,10 +29,18 @@ from qaic_max.mapping import DeferredBuffer
 from builtin_kernels.qaic.attention.msa_prefill import (
     msa_selected_attention_dispatch,
 )
+from builtin_kernels.qaic.kv_cache.deferred import (
+    KV_MAP_GRANULE_BYTES,
+    KV_PAGE_MAP_WINDOW_BYTES,
+)
 
 
 comptime LUT_CONTIGUOUS: Int = 0
 comptime LUT_SCATTERED: Int = 1
+# One block every `SPREAD_STRIDE` (16.5 MiB of 512 KiB blocks), so each page
+# sits in a granule of its own.
+comptime LUT_SPREAD: Int = 2
+comptime SPREAD_STRIDE: Int = 33
 
 
 struct Rng:
@@ -59,6 +67,7 @@ def run_selected_deferred_vs_ptr[
     num_layers: Int,
     layer_idx: Int,
     lut_kind: Int,
+    map_budget: Int = KV_PAGE_MAP_WINDOW_BYTES,
 ](
     ctx: DeviceContext,
     q_lens: Array[Int, batch_size],
@@ -80,7 +89,11 @@ def run_selected_deferred_vs_ptr[
         max_pages = max(
             max_pages, ceildiv(cache_lens[b] + q_lens[b], page_size)
         )
-    var num_blocks = batch_size * max_pages * 2
+    var num_blocks = (
+        batch_size
+        * max_pages
+        * (SPREAD_STRIDE if lut_kind == LUT_SPREAD else 2)
+    )
 
     var q_offsets_host = List(length=batch_size + 1, fill=UInt32(0))
     for b in range(batch_size):
@@ -95,6 +108,8 @@ def run_selected_deferred_vs_ptr[
             var block: Int
             comptime if lut_kind == LUT_CONTIGUOUS:
                 block = b * max_pages + p
+            elif lut_kind == LUT_SPREAD:
+                block = (b * max_pages + p) * SPREAD_STRIDE
             else:
                 block = b * 2 * max_pages + 2 * p
             lut_host[b * max_pages + p] = UInt32(block)
@@ -170,6 +185,7 @@ def run_selected_deferred_vs_ptr[
         group=group,
         max_selection_width=sel_width,
         deferred_kv=True,
+        kv_map_budget_bytes=map_budget,
     ](
         o_def_d.unsafe_ptr().as_unsafe_any_origin(),
         q_d.unsafe_ptr().as_unsafe_any_origin(),
@@ -265,6 +281,24 @@ def main() raises:
         all_ok = all_ok and run_selected_deferred_vs_ptr[
             8, 2, 256, 1, 64, 128, 128, 2, 1, LUT_SCATTERED
         ](ctx, q_e, cache_e, UInt32(0x5EED4005), String("scattered items"))
+
+        # A granule cap of 8 under tiles that touch 16 granules: the tile is
+        # waited in pieces.
+        var q_f = Array[Int, 1](fill=16)
+        var cache_f = Array[Int, 1](fill=2048)
+        all_ok = all_ok and run_selected_deferred_vs_ptr[
+            8,
+            2,
+            256,
+            1,
+            16,
+            128,
+            128,
+            2,
+            1,
+            LUT_SPREAD,
+            8 * KV_MAP_GRANULE_BYTES,
+        ](ctx, q_f, cache_f, UInt32(0x5EED4006), String("granule pieces"))
     if not all_ok:
         print("FAIL")
         exit(1)

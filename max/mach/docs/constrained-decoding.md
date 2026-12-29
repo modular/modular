@@ -582,14 +582,13 @@ come after 100 ms (`GRAMMAR_MASK_GATE_TIMEOUT`) abandons them, logs a warning
 and counts toward `mask_gate_timeouts()`; slow host work before publication can
 cause it without a bug. A failed
 retire abandons pending masks before synchronizing the devices; a failed launch
-exits the engine. The launch checks proposal-save memory before queuing the
-gate, for the adapters that save proposal distributions; a blocking readback
-fallback abandons the masks before waiting for its outputs. A step that runs
-without masks keeps none of its grammar rows' sampled tokens, and those rows sit
-out until it retires. The scheduler retains its next drafts with the proposal
-probabilities the runtime saves at launch, so resumed verification uses matching
-tokens and distributions. An abandoned step costs its grammar rows a step, never
-a committed token.
+exits the engine. A blocking readback fallback abandons the masks before waiting
+for its outputs. A step that runs without masks keeps none of its grammar rows'
+sampled tokens, and those rows sit out until it retires. The scheduler retains
+its next drafts, and each request keeps the distributions they came from as
+[request state](batch-processor.md#request-state), so resumed verification uses
+matching tokens and distributions. An abandoned step costs its grammar rows a
+step, never a committed token.
 
 A rolled-back launch clears its discard markers because that step never
 retires. The published masks stay on the step's gate until its commit reads

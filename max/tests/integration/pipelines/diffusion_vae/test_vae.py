@@ -405,3 +405,43 @@ def test_vae_wrapper_compile(vae: Vae, device_spec: DeviceSpec) -> None:
         weights=weights,
     )
     assert compiled is not None
+
+
+# ---------------------------------------------------------------------------
+# 14. decode takes latents in the denoiser's dtype
+# ---------------------------------------------------------------------------
+
+
+@module_dataclass
+class _VaeDecode(Module[..., Tensor]):
+    """Test-only Module that runs :meth:`Vae.decode` alone."""
+
+    vae: Vae
+
+    def forward(
+        self, latents: Tensor, h_carrier: Tensor, w_carrier: Tensor
+    ) -> Tensor:
+        return self.vae.decode(latents, h_carrier, w_carrier)
+
+
+def test_vae_decode_casts_latents_to_its_dtype(device_spec: DeviceSpec) -> None:
+    """A float32 VAE decodes the bfloat16 latents a quantized denoiser makes.
+
+    Tracing is enough: a decode that mixed the two dtypes would fail to
+    build its graph.
+    """
+    with F.lazy():
+        vae = Vae(
+            huggingface_config=_tiny_flux2_vae_config(),
+            quantization_encoding="float32",
+            device_specs=[device_spec],
+        )
+    device_ref = vae._device_ref
+    latents_type = TensorType(
+        DType.bfloat16, shape=[1, 4 * 4, vae.num_channels], device=device_ref
+    )
+    carrier_type = TensorType(DType.float32, shape=[4], device=DeviceRef.CPU())
+    staged = _VaeDecode(vae=vae).trace(latents_type, carrier_type, carrier_type)
+    [image_type] = staged.graph.output_types
+    assert isinstance(image_type, TensorType)
+    assert image_type.dtype == DType.uint8

@@ -34,6 +34,7 @@ mod executor;
 mod forward;
 mod model;
 mod planned_input_set;
+mod request_pools;
 mod spec_decode;
 pub mod stage;
 mod static_buffers;

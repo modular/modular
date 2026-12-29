@@ -1559,7 +1559,7 @@ impl Scheduler {
         policy: Option<DefaultSchedulingPolicy>,
         clock: Arc<dyn Clock>,
     ) -> Self {
-        let unified = unified::UnifiedKv::new(kv, Arc::clone(&clock));
+        let unified = unified::UnifiedKv::new(kv, config.max_batch_size, Arc::clone(&clock));
         let replicas = unified.replicas;
         let serves_imports = config
             .disagg
@@ -5114,8 +5114,8 @@ impl Scheduler {
             if self.requests.get_importing(id).is_none() {
                 continue;
             }
-            // The manager's seat cap and page check decide; a replica that
-            // cannot take it may leave room on another.
+            // Each replica's free seats and pages decide; one that cannot take
+            // it may leave room on another.
             let start_began = Instant::now();
             let started = self.unified_start_import(id, state.tokens);
             Self::note_slow_import("start", id, state.tokens, start_began);
@@ -5895,6 +5895,12 @@ impl Scheduler {
         self.unmasked_discard.contains_key(&id)
     }
 
+    /// Whether request `id` has a watermark: state that only its committed
+    /// tokens can rebuild, once a step whose tokens are dropped advanced it.
+    fn is_watermarked(&self, id: RequestId) -> bool {
+        (self.requests.get(id)).is_some_and(|req| req.watermark.is_some())
+    }
+
     /// A dropped plain decode step was fed the row's last committed token,
     /// which stands. Its KV and any recurrent state it advanced are kept:
     /// feeding that token again would advance a recurrent state over it
@@ -5978,13 +5984,13 @@ impl Scheduler {
         let mut overrun_rows: SmallVec<[usize; 4]> = SmallVec::new();
         for (i, seq) in result.batch.sequences.iter().enumerate() {
             if self.takes_discarded_step(seq.id, result.batch.batch_id) {
-                if seq.is_prefilling || seq.watermark.is_some() {
+                if seq.is_prefilling || self.is_watermarked(seq.id) {
                     // Replay the prompt to resample its first token or rebuild
                     // a watermark the device advanced past discarded tokens.
                     self.unified_preempt_for_recompute(seq.id);
                 } else if self.config.speculation.enabled {
-                    // The runtime saved this step's next proposal probabilities
-                    // at launch; its matching drafts must survive the discard.
+                    // The step wrote its next proposal's distributions over the
+                    // last one's; its matching drafts must survive the discard.
                     if self.requests.get(seq.id).is_some() {
                         self.refresh_spec_state_after_advance(result, i, seq);
                     }
@@ -6033,10 +6039,11 @@ impl Scheduler {
             }
             let tokens = &result.sampled_tokens[i];
             // A label-scoring step samples no token: its retire published the
-            // scores of each row whose prompt it ends.
+            // scores of each row whose prompt it ends. A block-diffusion
+            // prompt chunk that leaves prompt tokens denoises no canvas.
             if tokens.is_empty() {
                 if matches!(
-                    self.advance_scored_prompt(seq, &lifecycle),
+                    self.advance_unsampled_prompt(seq, &lifecycle),
                     AdvanceOutcome::Terminated
                 ) {
                     terminated_this_step += 1;
@@ -6756,7 +6763,7 @@ impl Scheduler {
         // response token that activates the grammar.
         let &tok = tokens
             .first()
-            .expect("an empty window is committed by advance_scored_prompt");
+            .expect("an empty window is committed by advance_unsampled_prompt");
         if let Some(detail) = self.advance_grammar_state(seq.id, tok) {
             return AdvanceOutcome::GrammarFailed {
                 detail: format!("window position 0 (prefill output): {detail}"),
@@ -6774,25 +6781,33 @@ impl Scheduler {
         }
     }
 
-    /// A prompt row of a label-scoring step, which samples no token: a chunk
-    /// that leaves prompt tokens recycles, and the chunk that ends the prompt
-    /// ends the request, whose answer is the scores the step published.
-    fn advance_scored_prompt(
+    /// A prompt row that samples no token: a label-scoring row, or a
+    /// block-diffusion chunk that leaves prompt tokens. A chunk that leaves
+    /// prompt tokens recycles, and the chunk that ends a scored prompt ends
+    /// the request, whose answer is the scores the step published.
+    fn advance_unsampled_prompt(
         &mut self,
         seq: &SequenceInfo,
         lifecycle: &AdvanceLifecycle,
     ) -> AdvanceOutcome {
-        // Only a label-scoring request's prompt rows sample no token: an empty
-        // window anywhere else is an executor bug, not the request's end.
+        // An empty window anywhere else is an executor bug, not the request's
+        // end.
+        let block_diffusion = self.config.block_diffusion.is_some();
         assert!(
             seq.is_prefilling
-                && (self.requests.get(seq.id)).is_some_and(|req| req.label_scoring.is_some()),
+                && (block_diffusion
+                    || (self.requests.get(seq.id)).is_some_and(|req| req.label_scoring.is_some())),
             "no tokens sampled for sequence {}",
             seq.id.0
         );
         if let Some(outcome) = self.advance_prompt_chunk(seq, lifecycle) {
             return outcome;
         }
+        assert!(
+            !block_diffusion,
+            "the chunk that ends sequence {}'s prompt denoised no canvas",
+            seq.id.0
+        );
         if let Some(tracker) = (self.requests.get(seq.id)).and_then(|req| req.tracker.as_ref()) {
             tracker.record_finish_reason(RequestFinishReason::Stop);
         }
@@ -6899,7 +6914,7 @@ impl Scheduler {
                     // dropped here, so none of it stands.
                     self.discard_unmasked_step_in_flight(seq.id);
                     // A step in flight triggers replay when it retires.
-                    if seq.watermark.is_some() && !self.awaits_discarded_step(seq.id) {
+                    if self.is_watermarked(seq.id) && !self.awaits_discarded_step(seq.id) {
                         return AdvanceOutcome::Recompute;
                     }
                     break;
@@ -6923,12 +6938,19 @@ impl Scheduler {
         lifecycle: &AdvanceLifecycle,
     ) -> AdvanceOutcome {
         use engine_core::async_token_stream::PushTokenError;
-        // The row's forward committed the prompt (a prefill row) or the
-        // previous canvas (a decode row) before it denoised; both are done
-        // now. A prefill row's chunked-progress bookkeeping does not apply:
-        // a block-diffusion engine refuses chunked prefill at boot.
+        // The row's forward committed the prompt's last chunk (a prefill row)
+        // or the previous canvas (a decode row) before it denoised; both are
+        // done now. Only the chunk that ends the prompt denoises.
         if seq.is_prefilling {
-            self.requests.mark_prefill_complete(seq.id);
+            let chunk = self.advance_prompt_chunk(seq, lifecycle);
+            debug_assert!(
+                chunk.is_none(),
+                "a prompt chunk of sequence {} that leaves prompt tokens denoised a canvas",
+                seq.id.0
+            );
+            if let Some(outcome) = chunk {
+                return outcome;
+            }
         }
         // The whole accepted canvas becomes the row's uncomputed tail in one
         // append, so the next step's encoder forward commits exactly it.
@@ -7194,17 +7216,14 @@ impl Scheduler {
         batch.row_offsets.push(0);
 
         for seq in &mut batch.sequences {
-            seq.watermark = self
-                .requests
-                .get(seq.id)
-                .and_then(|req| self.unified.watermark_row(req, seq));
+            self.unified.stamp_seat(seq);
+            seq.initial_state =
+                (self.requests.get(seq.id)).and_then(|req| unified::initial_state(req, seq));
             batch.tokens.extend_from_slice(&seq.active_tokens);
             batch
                 .row_offsets
                 .push(u32::try_from(batch.tokens.len()).expect("token count fits in u32"));
         }
-        // After the rows, which can start a request's watermark state.
-        batch.watermarked = Some(self.unified.watermarked());
 
         // M-RoPE positions, only for a model whose graph declares the input —
         // every other model's batches keep the field empty (byte-identical).
@@ -7382,6 +7401,7 @@ fn make_sequence_info(
         replays_boundary: prefilling && replays_boundary && req.cached_token_count() > 0,
         page_ids: SmallVec::new(),
         is_prefilling: prefilling,
+        ends_prompt: false,
         token_mask: None,
         is_padding: false,
         images: SmallVec::new(),
@@ -7400,19 +7420,22 @@ fn make_sequence_info(
         // `Arc` bump; `None` for text-only requests and non-M-RoPE models.
         mrope: req.mrope.clone(),
         label_scoring: None,
-        watermark: None,
+        // `prepare_batch_inputs` fills these on the batch's final rows.
+        seat: 0,
+        first_in_seat: false,
+        initial_state: None,
     };
     let active = req.active_tokens();
     if prefilling {
         let count = token_count.min(active.len());
         seq.active_tokens.extend_from_slice(&active[..count]);
+        let ends_prompt = cached_token_count + count >= req.prefill_target_len();
+        seq.ends_prompt = ends_prompt;
         // A scorer reads the row that ends the prompt, once: an earlier chunk
         // has no last-position logits worth scoring, and a resume that
         // replays generated tokens ends on one of them, not on the prompt.
-        seq.label_scoring = req.label_scoring.clone().filter(|_| {
-            req.generated_tokens.is_empty()
-                && cached_token_count + count >= req.prefill_target_len()
-        });
+        seq.label_scoring =
+            (req.label_scoring.clone()).filter(|_| ends_prompt && req.generated_tokens.is_empty());
         // Copy only the images whose placeholder run intersects this step's
         // vision window: an image entirely ahead of it belongs to a later
         // chunk (that chunk encodes it), one entirely behind is already in KV.

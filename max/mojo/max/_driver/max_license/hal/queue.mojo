@@ -24,7 +24,7 @@ from .buffer import Buffer, BufferView
 from .context import Context
 from .memory import _enqueue_copy
 from .event import Event, EventFlags, EVENT_FLAG_NONE, Waitable, _EventInner
-from .status import HALError
+from .status import HALError, STATUS_UNSUPPORTED
 from std.collections import Array, OptionalReg
 from std.memory import (
     ArcPointer,
@@ -35,13 +35,9 @@ from std.reflection import SourceLocation, call_location, reflect
 from max.gpu.host import (
     ExecutionConfig,
 )
-from max.gpu.host import LaunchAttribute
 from max.gpu.host._dump import _dump_launch
 from max.gpu.host._launch_args import DeviceFunctionWrapper
 from .execution_config.gpu_execution_config import GPUExecutionConfiguration
-from max._driver.max_license.device_context_dispatch.device_function import (
-    _convert_to_driver_config,
-)
 from .kernel_args import _is_kernel_arg, UntypedKernelArgsSpan
 
 
@@ -339,9 +335,22 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         Totally ordered with respect to other operations within this queue
         if backed by a stream.
         """
-        var attributes = List[LaunchAttribute]()
-        var gpu_config = _convert_to_driver_config(execution_config, attributes)
-        self._raw[].execute_function(self._handle, func, gpu_config, args)
+        var launch, constant_memory = (
+            execution_config.into_driver_gpu_launch_config()
+        )
+        # The legacy backend copies these mappings before a launch, and the
+        # HAL does not yet. The check is at run time so that the same user
+        # code compiles on both backends, which we need to unify them.
+        if constant_memory:
+            raise HALError(
+                STATUS_UNSUPPORTED,
+                message=String(
+                    "the HAL backend does not support constant memory mappings"
+                ),
+            )
+        self._raw[].execute_function(
+            self._handle, func, launch.driver_config_gpu(), args
+        )
 
     # Direction-specific transports. Callable directly for fine-grained
     # control, and the raw-host path (a bare pointer, not a `Buffer`) that

@@ -24,6 +24,7 @@ from max.gpu.primitives.grid_controls import (
 from max.gpu.host import (
     DeviceContext,
     FuncAttribute,
+    GPUExecutionConfiguration,
     GridBlockLaunchConfig,
     default_accelerator,
 )
@@ -572,10 +573,12 @@ def ep_dispatch_async_kernel_api[
             ep_counters,
             my_rank,
             host_args=(input_scales_fn,),
-            grid_dim=hw_info.sm_count,
-            block_dim=hw_info.max_thread_block_size,
-            attributes=pdl_launch_attributes(
-                PDLLevel.ON if n_ranks <= EP_PDL_MAX_RANKS else PDLLevel.OFF
+            config=GPUExecutionConfiguration(
+                grid_dim=hw_info.sm_count,
+                block_dim=hw_info.max_thread_block_size,
+                attributes=pdl_launch_attributes(
+                    PDLLevel.ON if n_ranks <= EP_PDL_MAX_RANKS else PDLLevel.OFF
+                ),
             ),
         )
 
@@ -1113,8 +1116,9 @@ def ep_fused_dispatch_kernel_api[
                 expert_load,
                 trace_buf,
                 host_args=(input_scales_fn,),
-                grid_dim=hw_info.sm_count,
-                block_dim=small_nv_threads,
+                config=GPUExecutionConfiguration(
+                    grid_dim=hw_info.sm_count, block_dim=small_nv_threads
+                ),
             )
             return
 
@@ -1188,8 +1192,9 @@ def ep_fused_dispatch_kernel_api[
             my_rank,
             expert_load,
             host_args=(input_scales_fn,),
-            grid_dim=small_grid,
-            block_dim=small_threads,
+            config=GPUExecutionConfiguration(
+                grid_dim=small_grid, block_dim=small_threads
+            ),
         )
         if n_mine < p2p_small_max_tokens:
             return
@@ -1231,8 +1236,10 @@ def ep_fused_dispatch_kernel_api[
             pf_words,
             my_rank,
             host_args=(input_scales_fn,),
-            grid_dim=max(min(n_gpus_per_node * n_tok // 4, 2048), 1),
-            block_dim=warp_size,
+            config=GPUExecutionConfiguration(
+                grid_dim=max(min(n_gpus_per_node * n_tok // 4, 2048), 1),
+                block_dim=warp_size,
+            ),
         )
         comptime count = p2p_prefill_dispatch_count_kernel[
             256,
@@ -1248,8 +1255,7 @@ def ep_fused_dispatch_kernel_api[
             pf_recv,
             pf_words,
             my_rank,
-            grid_dim=64,
-            block_dim=256,
+            config=GPUExecutionConfiguration(grid_dim=64, block_dim=256),
         )
         comptime place = p2p_prefill_dispatch_place_kernel[
             EP_P2P_PREFILL_PLACE_THREADS,
@@ -1277,8 +1283,10 @@ def ep_fused_dispatch_kernel_api[
             pf_words,
             my_rank,
             expert_load,
-            grid_dim=max(min(n_gpus_per_node * n_tok // 2, 2048), 1),
-            block_dim=EP_P2P_PREFILL_PLACE_THREADS,
+            config=GPUExecutionConfiguration(
+                grid_dim=max(min(n_gpus_per_node * n_tok // 2, 2048), 1),
+                block_dim=EP_P2P_PREFILL_PLACE_THREADS,
+            ),
         )
         return
 
@@ -1521,10 +1529,12 @@ def _ep_fused_dispatch_protocol[
             my_rank,
             expert_load,
             host_args=(input_scales_fn,),
-            grid_dim=grid_dim_x,
-            block_dim=hw_info.max_thread_block_size,
-            shared_mem_bytes=Int(smem_size),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            config=GPUExecutionConfiguration(
+                grid_dim=grid_dim_x,
+                block_dim=hw_info.max_thread_block_size,
+                shared_mem_bytes=Int(smem_size),
+                attributes=pdl_launch_attributes(PDLLevel.ON),
+            ),
         )
 
 
@@ -2299,8 +2309,9 @@ def ep_fused_combine_kernel_api[
                 small_counters.get_p2p_small_ptr[counter_words](),
                 my_rank,
                 host_args=(store_fn, router_weights_fn),
-                grid_dim=128,
-                block_dim=small_threads,
+                config=GPUExecutionConfiguration(
+                    grid_dim=128, block_dim=small_threads
+                ),
             )
             if num_tokens < p2p_small_max_tokens:
                 return
@@ -2341,8 +2352,9 @@ def ep_fused_combine_kernel_api[
             prefill_counters.get_p2p_small_ptr[counter_words](),
             my_rank,
             host_args=(router_weights_fn,),
-            grid_dim=128,
-            block_dim=prefill_threads,
+            config=GPUExecutionConfiguration(
+                grid_dim=128, block_dim=prefill_threads
+            ),
         )
         comptime for phase in range(2):
             comptime reduce = p2p_prefill_combine_kernel[
@@ -2365,8 +2377,9 @@ def ep_fused_combine_kernel_api[
                 prefill_counters.get_p2p_small_ptr[counter_words](),
                 my_rank,
                 host_args=(store_fn,),
-                grid_dim=256,
-                block_dim=prefill_threads,
+                config=GPUExecutionConfiguration(
+                    grid_dim=256, block_dim=prefill_threads
+                ),
             )
         return
 
@@ -2613,7 +2626,9 @@ def _ep_fused_combine_protocol[
             topk_ids_p,
             my_rank,
             host_args=(store_fn, router_weights_fn),
-            grid_dim=grid_dim_x,
-            block_dim=hw_info.max_thread_block_size,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            config=GPUExecutionConfiguration(
+                grid_dim=grid_dim_x,
+                block_dim=hw_info.max_thread_block_size,
+                attributes=pdl_launch_attributes(PDLLevel.ON),
+            ),
         )

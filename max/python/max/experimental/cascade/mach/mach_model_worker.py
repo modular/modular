@@ -29,8 +29,7 @@ from max.experimental.cascade.workers.model_worker import (
     ModelWorker,
     TokenStreamItem,
 )
-from max.pipelines.lib import PIPELINE_REGISTRY, MAXModelConfig, PipelineConfig
-from max.pipelines.lib.serve_engine import prefix_caching_turned_off
+from max.pipelines.lib import MAXModelConfig, PipelineConfig
 from max.serve.config import Settings
 from max.serve.telemetry._tracing import engine_traces
 from max.serve.telemetry.common import (
@@ -146,10 +145,6 @@ def _kv_cache_args(config: PipelineConfig) -> list[str]:
     """
     kv_cache = config.model.kv_cache
     args: list[str] = []
-    if not kv_cache.enable_prefix_caching:
-        arch = PIPELINE_REGISTRY.architecture_for_config(config)
-        if arch is not None and prefix_caching_turned_off(config, arch):
-            args.append("--no-enable-prefix-caching")
     if kv_cache.device_memory_utilization != 0.95:
         args += [
             "--device-memory-utilization",

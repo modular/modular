@@ -13,6 +13,8 @@
 
 include!("pipeline/support.rs");
 
+use std::collections::BTreeMap;
+
 use engine_core::{
     EngineError, GrammarSpec, PrefillRefusal, PrefillRefusalReason, Submission, SubmitKind,
     TextSubmit,
@@ -1477,6 +1479,68 @@ async fn two_prompts_split_the_window_between_them() {
         assert_eq!(tokens(stream).await.len(), 1);
         assert!(stream.error().is_none(), "{:?}", stream.error());
     }
+    harness.shutdown().await;
+}
+
+/// Every row names the seat its request holds until it retires. A seat has one
+/// request at a time, so six requests take turns on two.
+#[tokio::test(flavor = "current_thread")]
+async fn each_running_request_holds_a_seat_of_its_own() {
+    let seats = 2;
+    let harness = Harness::start_with_geometry(
+        4,
+        false,
+        false,
+        false,
+        64,
+        vec![9],
+        BatchGeometry {
+            max_rows: seats,
+            microbatch_rows: seats,
+            seats,
+            admission_queue: 8,
+            ..BatchGeometry::default()
+        },
+    )
+    .await;
+    let streams: Vec<_> = (1..=6)
+        .map(|i| {
+            let prompt = [i, i + 1, i + 2];
+            let max_new_tokens = 1 + usize::try_from(i % 3 * 4).unwrap();
+            harness
+                .engine
+                .submit(Submission::text(&prompt, max_new_tokens, true))
+                .unwrap()
+        })
+        .collect();
+    for stream in &streams {
+        assert!(!tokens(stream).await.is_empty());
+        assert!(stream.error().is_none(), "{:?}", stream.error());
+    }
+    // Each request's seat, and the first and last ticket that carried it.
+    let mut runs: BTreeMap<u64, (u32, usize, usize)> = BTreeMap::new();
+    for (ticket, plan) in harness.plans[0].lock().unwrap().iter().enumerate() {
+        for row in &plan.rows {
+            let run = runs
+                .entry(row.request_id)
+                .or_insert((row.seat, ticket, ticket));
+            assert_eq!(run.0, row.seat, "a request keeps its seat");
+            run.2 = ticket;
+        }
+    }
+    assert_eq!(runs.len(), streams.len());
+    let runs: Vec<_> = runs.into_values().collect();
+    let mut together = 0;
+    for (i, a) in runs.iter().enumerate() {
+        assert!((1..=seats).contains(&(a.0 as usize)), "{runs:?}");
+        for b in &runs[i + 1..] {
+            if a.1 <= b.2 && b.1 <= a.2 {
+                together += 1;
+                assert_ne!(a.0, b.0, "{runs:?}");
+            }
+        }
+    }
+    assert!(together > 0, "two requests ran at once: {runs:?}");
     harness.shutdown().await;
 }
 
@@ -3675,47 +3739,36 @@ fn a_leaf_only_some_stages_hold_comes_after_the_shared_ones() {
 
 #[test]
 fn the_pipeline_handshake_and_hand_off_schema_versions_are_bumped() {
-    assert_eq!(engine_pp::PROTOCOL_VERSION, 13);
+    assert_eq!(engine_pp::PROTOCOL_VERSION, 14);
     assert_eq!(engine_disagg::pipeline::PIPELINE_SCHEMA_VERSION, 3);
 }
 
 #[test]
-fn a_dkv_tier_without_prefix_caching_is_refused_and_both_need_a_dkv_build() {
+fn a_dkv_tier_and_the_export_need_a_dkv_build() {
     use engine_driver::pipeline::tier_and_export_refusal;
 
-    assert_eq!(tier_and_export_refusal(false, None, false, false), Ok(()));
-    let export = tier_and_export_refusal(true, None, true, false);
+    assert_eq!(tier_and_export_refusal(false, None, false), Ok(()));
+    let export = tier_and_export_refusal(true, None, false);
+    let tier = tier_and_export_refusal(false, Some("ipc:///dkv"), false);
     if cfg!(feature = "dkv") {
         assert_eq!(export, Ok(()));
-    } else {
-        assert!(export.unwrap_err().contains("--disagg-export"));
-    }
-    let tier = tier_and_export_refusal(false, Some("ipc:///dkv"), false, false).unwrap_err();
-    assert!(tier.contains("--dkv-endpoint"), "{tier}");
-    let tier = tier_and_export_refusal(false, Some("ipc:///dkv"), true, false);
-    if cfg!(feature = "dkv") {
         assert_eq!(tier, Ok(()));
     } else {
+        assert!(export.unwrap_err().contains("--disagg-export"));
         assert!(tier.unwrap_err().contains("`dkv` feature"));
     }
-    assert!(tier_and_export_refusal(true, Some("ipc:///dkv"), false, false).is_err());
 }
 
 #[test]
 fn a_host_tier_is_served_under_pipeline_parallelism() {
     use engine_driver::pipeline::tier_and_export_refusal;
 
-    // The tier keys on the prefix hash chain.
-    assert_eq!(tier_and_export_refusal(false, None, true, true), Ok(()));
-    let refusal = tier_and_export_refusal(false, None, false, true).unwrap_err();
-    assert!(refusal.contains("--enable-prefix-caching"), "{refusal}");
+    assert_eq!(tier_and_export_refusal(false, None, true), Ok(()));
     // One tier serves a cache.
-    let refusal =
-        tier_and_export_refusal(false, Some("ipc:///tmp/dkv.sock"), true, true).unwrap_err();
+    let refusal = tier_and_export_refusal(false, Some("ipc:///tmp/dkv.sock"), true).unwrap_err();
     assert!(refusal.contains("one tier serves a cache"), "{refusal}");
-    assert_eq!(tier_and_export_refusal(false, None, true, false), Ok(()));
     if cfg!(feature = "dkv") {
-        assert_eq!(tier_and_export_refusal(true, None, true, true), Ok(()));
+        assert_eq!(tier_and_export_refusal(true, None, true), Ok(()));
     }
 }
 

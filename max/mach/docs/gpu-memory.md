@@ -186,7 +186,7 @@ first launch. The widest prefill fills every data-parallel
 replica's share of the forward budget at once, as a served step does, so an
 expert-parallel model's experts run every replica's tokens. From an empty cache
 it spreads that share over the most rows a step holds, because per-row work
-(each row's draft distributions on a spec model) grows with the rows. At the
+(each row's draft logits on a spec model) grows with the rows. At the
 tail it measures one row, and the most rows sharing that tail. An export with
 prefill context parallelism adds one prefill whose rows' page-aligned
 context sums to MAX's 262,144-token PCP cap, because PCP's whole-context
@@ -352,8 +352,9 @@ caching host allocator, which holds each buffer until its copies have run, so
 it costs no device memory.
 
 "Resident" covers the decoder and its weights, the fused speculative graph
-included, and the vision encoder MEF and weights on every family. The artifact
-boot loads them before the pool, so they are in `free` when it is read.
+included, the vision encoder MEF and weights on every family, and the pools of
+[request state](batch-processor.md#request-state). The artifact boot loads or
+allocates them before the KV pool, so they are in `free` when it is read.
 
 Every boot runs the eager prefill and decode warmups on the stand-in cache
 before sizing, as above. Graph capture, the sampler warmup and spec capture run

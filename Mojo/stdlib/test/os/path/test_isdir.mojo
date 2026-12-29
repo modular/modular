@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.os.path import isdir
-from std.pathlib import Path, cwd
+from std.path import Path, cwd
 
 from std.reflection import source_location
 from std.testing import TestSuite, assert_false, assert_true

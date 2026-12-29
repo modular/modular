@@ -17,7 +17,10 @@ package(default_visibility = ["//max:consumers"])
     )
     for src in glob(
         ["*.mojo"],
-        exclude = ["test_rubin_sparsity.mojo"],
+        exclude = [
+            "test_rubin_smem_desc.mojo",
+            "test_rubin_sparsity.mojo",
+        ],
     )
 ]
 
@@ -28,6 +31,24 @@ mojo_test(
     name = "test_rubin_sparsity.mojo.test",
     size = "large",
     srcs = ["test_rubin_sparsity.mojo"],
+    tags = ["gpu"],
+    target_compatible_with = [
+        "//:has_gpu",
+        "//:rubin_gpu",
+    ],
+    deps = [
+        "//max:max_mojo",
+        "@mojo//:std",
+        "@mojo//:test_utils",
+    ],
+)
+
+# Rubin-only: checks the 15-bit SM107 smem-descriptor address field with an
+# operand placed above 256 KiB of dynamic shared memory.
+mojo_test(
+    name = "test_rubin_smem_desc.mojo.test",
+    size = "large",
+    srcs = ["test_rubin_smem_desc.mojo"],
     tags = ["gpu"],
     target_compatible_with = [
         "//:has_gpu",

@@ -49,8 +49,8 @@ launched.
 """
 
 from std.ffi import OwnedDLHandle
-from std.os import getenv
-from std.pathlib import Path
+from std.os import abort, getenv
+from std.path import Path
 from std.subprocess import run
 from std.tempfile import TemporaryDirectory
 from std.testing import TestSuite, assert_equal, assert_false, assert_true
@@ -342,7 +342,11 @@ def _runfile(env_var: StaticString, basename: StaticString) raises -> Path:
 
 def _sass(ptx: String) raises -> String:
     """Compiles PTX as the runtime does and disassembles it."""
-    var arch = String(List(List(ptx.split(".target"))[1].split())[0])
+    guard case .some(after_target) = ptx.split(".target").nth(1) else:
+        raise Error("the PTX has no .target directive")
+    guard case .some(target) = after_target.split().nth(0) else:
+        raise Error("the PTX has an empty .target directive")
+    var arch = String(target)
     var lib = OwnedDLHandle(_runfile("NVPTX_LIBRARY", "libNVPTX.so"))
     var handle = 0
     assert_equal(
@@ -415,7 +419,9 @@ def _kernels(sass: String) -> List[Kernel]:
     for raw in sass.split_lines():
         var line = String(raw)
         if ".section" in line and ".text." in line:
-            var name = String(List(List(line.split(".text."))[1].split(","))[0])
+            guard case .some(section) = line.split(".text.").nth(1) else:
+                abort(t"no section name in: {line}")
+            var name = String(section.split(",").nth(0).or_else(section))
             kernels.append(Kernel(name, [], [], [], [], {}))
             continue
         if len(kernels) == 0:
@@ -433,13 +439,13 @@ def _kernels(sass: String) -> List[Kernel]:
             var predicated = tokens[0].startswith("@")
             var op = String(tokens[1] if predicated else tokens[0])
             var target = String()
-            if "`(" in instruction:
-                target = String(
-                    List(List(instruction.split("`("))[1].split(")"))[0]
-                )
+            if case .some(operands) = instruction.split("`(").nth(1):
+                target = String(operands.split(")").nth(0).or_else(operands))
             kernel.ops.append(String(op.removesuffix(";").strip()))
             kernel.predicates.append(String(tokens[0]) if predicated else "")
-            kernel.offsets.append(String(List(comment.split("/*"))[1]))
+            guard case .some(offset) = comment.split("/*").nth(1) else:
+                abort(t"no instruction offset in: {line}")
+            kernel.offsets.append(String(offset))
             kernel.call_targets.append(target)
     return kernels^
 
@@ -470,7 +476,7 @@ def _callee_reads(kernel: Kernel, label: String) -> String:
 
 def _root(op: String) -> String:
     """Returns the mnemonic without its modifiers: `LD.E` gives `LD`."""
-    return String(List(op.split("."))[0])
+    return String(op.split(".").nth(0).or_else(op))
 
 
 def _is_global_read(op: String) -> Bool:
@@ -633,9 +639,14 @@ def gate(ptx: String, strict: Bool = False) raises -> String:
 
 def inline_wait(ptx: String) raises -> String:
     """Replaces every call to the wait function with the wait itself."""
-    for piece in List(ptx.split(".func "))[1:]:
-        if "griddepcontrol.wait;" in List(piece.split("}"))[0]:
-            var call = String("call.uni ", List(piece.split("("))[0], ", ();")
+    var functions = ptx.split(".func ")
+    # The first piece is the text before any function.
+    _ = next(functions)
+    for piece in functions:
+        if "griddepcontrol.wait;" in piece.split("}").nth(0).or_else(piece):
+            var call = String(
+                "call.uni ", piece.split("(").nth(0).or_else(piece), ", ();"
+            )
             assert_true(call in ptx, "the wait function is never called")
             return ptx.replace(call, "griddepcontrol.wait;")
     raise Error("no function in the PTX issues griddepcontrol.wait")

@@ -123,67 +123,10 @@ FnOriginMetadataAttr::get(MLIRContext *ctx, size_t numImplicitOriginDecls,
                           TypedAttr captureOrigins, bool definesInteriorOrigins,
                           NestedOriginAccess nestedOriginAccess,
                           ArrayRef<OriginAccessSetAttr> accessSets) {
-  return get(
-      ctx, numImplicitOriginDecls, captureOrigins, definesInteriorOrigins,
-      getNestedOriginAccessConstant(ctx, nestedOriginAccess), accessSets);
-}
-
-FnOriginMetadataAttr
-FnOriginMetadataAttr::get(MLIRContext *ctx, size_t numImplicitOriginDecls,
-                          TypedAttr captureOrigins, bool definesInteriorOrigins,
-                          TypedAttr nestedOriginAccessExpr,
-                          ArrayRef<OriginAccessSetAttr> accessSets) {
   if (!captureOrigins)
     captureOrigins = OriginSetAttr::get(ctx, {});
   return Base::get(ctx, numImplicitOriginDecls, captureOrigins,
-                   definesInteriorOrigins, nestedOriginAccessExpr, accessSets);
-}
-
-FnOriginMetadataAttr FnOriginMetadataAttr::getChecked(
-    function_ref<InFlightDiagnostic()> emitError, MLIRContext *ctx,
-    size_t numImplicitOriginDecls, TypedAttr captureOrigins,
-    bool definesInteriorOrigins, TypedAttr nestedOriginAccessExpr,
-    ArrayRef<OriginAccessSetAttr> accessSets) {
-  if (!captureOrigins)
-    captureOrigins = OriginSetAttr::get(ctx, {});
-  return Base::getChecked(emitError, ctx, numImplicitOriginDecls,
-                          captureOrigins, definesInteriorOrigins,
-                          nestedOriginAccessExpr, accessSets);
-}
-
-LogicalResult FnOriginMetadataAttr::verify(
-    function_ref<InFlightDiagnostic()> emitError, size_t, TypedAttr, bool,
-    TypedAttr nestedOriginAccessExpr, ArrayRef<OriginAccessSetAttr>) {
-  if (!nestedOriginAccessExpr)
-    return success();
-  if (!nestedOriginAccessExpr.getType().isSignlessInteger(32))
-    return emitError() << "nested-origin access expression must have type i32";
-  if (auto constant =
-          dyn_cast<IntegerAttr>(getCanonicalAttr(nestedOriginAccessExpr)))
-    if (!symbolizeNestedOriginAccess(constant.getValue().getZExtValue()))
-      return emitError() << "invalid nested-origin access mode";
-  return success();
-}
-
-/// Decode a concrete mode without discarding whether it is unchecked.
-/// A symbolic mode cannot yet grant a caller a narrower permission.
-NestedOriginAccess FnOriginMetadataAttr::getNestedOriginAccessMode() const {
-  if (auto expression = getNestedOriginAccessExpr())
-    if (auto constant = dyn_cast<IntegerAttr>(getCanonicalAttr(expression)))
-      return symbolizeNestedOriginAccess(constant.getValue().getZExtValue())
-          .value_or(NestedOriginAccess::Unrestricted);
-  return NestedOriginAccess::Unrestricted;
-}
-
-/// Return the permission used for call effects and function conversion.
-NestedOriginAccess FnOriginMetadataAttr::getNestedOriginAccess() const {
-  return getEffectiveNestedOriginAccess(getNestedOriginAccessMode());
-}
-
-FnOriginMetadataAttr
-FnOriginMetadataAttr::getWithNestedOriginAccess(NestedOriginAccess mode) const {
-  return get(getContext(), getNumImplicitOriginDecls(), getCaptureOrigins(),
-             getDefinesInteriorOrigins(), mode, getAccessSets());
+                   definesInteriorOrigins, nestedOriginAccess, accessSets);
 }
 
 SmallVector<VariadicKind>
@@ -266,7 +209,7 @@ FnOriginMetadataAttr::addCaptureOrigins(TypedAttr origins) {
       OriginSetUnionAttr::get(origins, type)};
   return get(getContext(), getNumImplicitOriginDecls(),
              OriginSetAttr::get(getContext(), originUnion),
-             getDefinesInteriorOrigins(), getNestedOriginAccessExpr(),
+             getDefinesInteriorOrigins(), getNestedOriginAccess(),
              getAccessSets());
 }
 
@@ -293,18 +236,9 @@ bool FnOriginMetadataAttr::equals(FnMetadataAttrInterface otherMetadata) const {
   if (!other)
     return false;
 
-  // Matching declarations must agree on effects, not on how a definition
-  // establishes them. Preserve symbolic expressions for comparison.
-  auto getComparableAccess = [](FnOriginMetadataAttr metadata) {
-    auto mode = metadata.getNestedOriginAccessMode();
-    auto effectiveMode = getEffectiveNestedOriginAccess(mode);
-    if (mode == effectiveMode)
-      return metadata.getNestedOriginAccessExpr();
-    return getNestedOriginAccessConstant(metadata.getContext(), effectiveMode);
-  };
   return getNumImplicitOriginDecls() == other.getNumImplicitOriginDecls() &&
          getCaptureOrigins() == other.getCaptureOrigins() &&
-         getComparableAccess(*this) == getComparableAccess(other) &&
+         getNestedOriginAccess() == other.getNestedOriginAccess() &&
          getDefinesInteriorOrigins() == other.getDefinesInteriorOrigins() &&
          getAccessSets() == other.getAccessSets();
 }

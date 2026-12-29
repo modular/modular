@@ -23,7 +23,15 @@ from types import ModuleType
 import numpy as np
 import pytest
 from _kernel_launches import launches_for_one_execute
-from max.driver import CPU, Accelerator, Buffer, accelerator_count
+from max.driver import (
+    CPU,
+    Accelerator,
+    Buffer,
+    accelerator_count,
+    bfloat16_as_uint16_to_float32,
+    float32_array_to_buffer,
+    float32_to_bfloat16_as_uint16,
+)
 from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import (
@@ -3423,6 +3431,120 @@ def test_qaic_reduce_sum_router_graph_blob(
     np.testing.assert_allclose(weights_np, expected, rtol=2e-2, atol=1e-3)
 
 
+def test_qaic_graph_blob_without_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A graph blob launches when every buffer it takes is empty."""
+    dev = Accelerator(0)
+    dev_ref = DeviceRef.from_device(dev)
+    cols = 32
+    with Graph(
+        "qaic_graph_blob_without_rows",
+        input_types=[
+            TensorType(DType.float32, ["rows", cols], device=dev_ref),
+            TensorType(DType.float16, [1, "padded"], device=dev_ref),
+        ],
+    ) as graph:
+        x, scales = (v.tensor for v in graph.inputs)
+        # The slice puts more than one call in the blob.
+        size = x.shape[0] * cols
+        kept = scales[:, (slice(0, TensorValue(size)), size)]
+        kept = kept.reshape((x.shape[0], cols)).cast(DType.float32)
+        graph.output(x * kept * 0.5)
+
+    monkeypatch.setenv("MODULAR_MAX_DEBUG_GRAPH_BLOB_MAX_CALLS", "8")
+    model = InferenceSession(devices=[dev]).load(graph)
+    for rows in (2, 0):
+        x_np = np.arange(rows * cols, dtype=np.float32).reshape(rows, cols)
+        scales_np = np.full((1, rows * cols), 3.0, dtype=np.float16)
+        args = [Buffer.from_numpy(a).to(dev) for a in (x_np, scales_np)]
+        (result,) = model.execute(*args)
+        np.testing.assert_array_equal(result.to_numpy(), x_np * 1.5)
+        assert launches_for_one_execute(model.execute, args, [dev]) == 1
+
+
+# Each graph op, and its numpy reference.
+_ZERO_ROW_OPS: dict[
+    str,
+    tuple[
+        Callable[[TensorValue], list[TensorValue]],
+        Callable[[np.ndarray], list[np.ndarray]],
+    ],
+] = {
+    "softmax": (
+        lambda x: [ops.softmax(x)],
+        lambda a: [np.exp(a) / np.exp(a).sum(-1, keepdims=True)],
+    ),
+    "top_k": (
+        lambda x: list(ops.top_k(x, 3)),
+        lambda a: [-np.sort(-a)[:, :3], np.argsort(-a)[:, :3]],
+    ),
+    "sum": (lambda x: [ops.sum(x)], lambda a: [a.sum(-1, keepdims=True)]),
+    "mean": (lambda x: [ops.mean(x)], lambda a: [a.mean(-1, keepdims=True)]),
+    "max": (lambda x: [ops.max(x)], lambda a: [a.max(-1, keepdims=True)]),
+    "min": (lambda x: [ops.min(x)], lambda a: [a.min(-1, keepdims=True)]),
+    "prod": (lambda x: [ops.prod(x)], lambda a: [a.prod(-1, keepdims=True)]),
+    "split": (
+        lambda x: ops.split(x, [16, 48], axis=1),
+        lambda a: [a[:, :16], a[:, 16:]],
+    ),
+    "concat": (
+        lambda x: [ops.concat([x, x], axis=0)],
+        lambda a: [np.concatenate([a, a])],
+    ),
+    "argmax": (
+        lambda x: [ops.argmax(x)],
+        lambda a: [a.argmax(-1, keepdims=True)],
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        [name for name in _ZERO_ROW_OPS if name != "argmax"],
+        # Has a non-empty buffer,
+        # which the empty tensors of other ops in its graph can be views of.
+        ["argmax"],
+    ],
+    ids=["all_empty", "argmax"],
+)
+@pytest.mark.parametrize("static", [True, False], ids=["static", "symbolic"])
+def test_qaic_ops_without_rows(
+    static: bool, names: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ops on zero rows return empty results,
+    and a graph with symbolic rows still matches numpy on two."""
+    # Each op gets its own launch, instead of sharing a graph blob.
+    monkeypatch.setenv("MODULAR_MAX_DEBUG_GRAPH_BLOB_MAX_CALLS", "0")
+    dev = Accelerator(0)
+    cols = 64
+    x_type = TensorType(
+        DType.float16,
+        [0 if static else "rows", cols],
+        device=DeviceRef.from_device(dev),
+    )
+    with Graph("qaic_ops_without_rows", input_types=[x_type]) as graph:
+        x = graph.inputs[0].tensor
+        graph.output(*(y for name in names for y in _ZERO_ROW_OPS[name][0](x)))
+    model = InferenceSession(devices=[dev]).load(graph)
+
+    rng = np.random.default_rng(seed=127)
+    # Distinct values whose product stays in the fp16 range.
+    values = np.linspace(0.55, 1.55, cols, dtype=np.float16)
+    for rows in (0,) if static else (2, 0, 2):
+        x_np = rng.permuted(np.tile(values, (rows, 1)), axis=1)
+        results = iter(model.execute(Buffer.from_numpy(x_np).to(dev)))
+        for name in names:
+            for expected in _ZERO_ROW_OPS[name][1](x_np.astype(np.float32)):
+                np.testing.assert_allclose(
+                    next(results).to_numpy(),
+                    expected,
+                    # Indices match exactly.
+                    rtol=5e-2 if expected.dtype.kind == "f" else 0,
+                    err_msg=f"{name} on {rows} rows",
+                )
+        assert next(results, None) is None
+
+
 def _moe_create_indices_numpy(
     topk_ids: np.ndarray, num_experts: int
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -4244,8 +4366,8 @@ def test_qaic_vocab_shard_argmax(vocab: int) -> None:
     would keep that run's key.
 
     A key's low word is the inverted vocab index, which the test checks
-    exactly. Its high word orders the values but isn't their IEEE bits on
-    every path, so the test checks only that the high words increase.
+    exactly. Its high word orders the values but isn't their IEEE bits, so
+    the test checks only that the high words increase.
     """
     dev = Accelerator(0)
     dev_ref = DeviceRef.from_device(dev)
@@ -4286,8 +4408,8 @@ def test_qaic_vocab_shard_argmax(vocab: int) -> None:
 
     # Rows 0 and 1 tie, at the same offset into slices that the same kind of
     # loop scans: row 0 inside one thread's slice, row 1 in the first thread
-    # of core 0 and of core 1 (16 cores). A tie between the vector loop and a
-    # scalar tail picks the wrong index (see `_monotone_bits_vec`).
+    # of core 0 and of core 1 (16 cores). `test_greedy_tail.mojo` covers a tie
+    # between a vector loop and a scalar tail.
     core_cols = -(-vocab // 16)
     tie_columns = [(1, 2), (1, core_cols + 1)]
     sentinel = np.float16(-7.0)
@@ -4459,8 +4581,8 @@ def test_qaic_greedy_tail_one_blob(monkeypatch: pytest.MonkeyPatch) -> None:
     session = InferenceSession(devices=[dev])
     model = session.load(graph)
 
-    # Each row's max is unique, so the argmax's tie-break (HWB-1294) can't
-    # decide the token.
+    # Each row's max is unique, so the argmax's tie-break can't decide the
+    # token.
     for batch in (5, 1):
         logits = np.clip(
             rng.normal(scale=4.0, size=(batch, vocab)), -15.0, 15.0
@@ -4674,7 +4796,12 @@ def test_dragonfly_moe_topk_router(scoring: str, operands: str) -> None:
     )
 
 
-def test_dragonfly_compute_log_probabilities_ragged() -> None:
+@pytest.mark.parametrize(
+    "logits_dtype", [DType.float32, DType.float16, DType.bfloat16]
+)
+def test_dragonfly_compute_log_probabilities_ragged(
+    logits_dtype: DType,
+) -> None:
     """`compute_log_probabilities_ragged` matches a numpy log-softmax.
 
     It covers the echo path, with logits for every token,
@@ -4682,6 +4809,8 @@ def test_dragonfly_compute_log_probabilities_ragged() -> None:
     The long echo case has 65 outputs, one more than the 16 cores
     times 4 compute threads take in one pass,
     so one thread computes a second output.
+    The kernel widens each logit to float32,
+    so the reference is the log-softmax of the values `logits_dtype` holds.
     """
     levels = 3
     num_top = 2**levels - 1
@@ -4695,6 +4824,12 @@ def test_dragonfly_compute_log_probabilities_ragged() -> None:
     num_tokens = int(token_row_offsets[-1])
     logits = rng.normal(scale=4.0, size=(num_tokens, vocab_size))
     logits = logits.astype(np.float32)
+    if logits_dtype == DType.bfloat16:
+        logits = bfloat16_as_uint16_to_float32(
+            float32_to_bfloat16_as_uint16(logits)
+        )
+    else:
+        logits = logits.astype(logits_dtype.to_numpy()).astype(np.float32)
     tokens = rng.integers(0, vocab_size, size=num_tokens).astype(np.uint32)
     sampled = rng.integers(0, vocab_size, size=batch_size).astype(np.uint32)
     cases = [
@@ -4713,7 +4848,7 @@ def test_dragonfly_compute_log_probabilities_ragged() -> None:
     with Graph(
         "dragonfly_log_probabilities",
         input_types=[
-            TensorType(DType.float32, ("logit_rows", "vocab"), dev_ref),
+            TensorType(logits_dtype, ("logit_rows", "vocab"), dev_ref),
             TensorType(DType.uint32, ("num_tokens",), dev_ref),
             TensorType(DType.uint32, ("batch",), dev_ref),
             TensorType(DType.uint32, ("batch_p1",), dev_ref),
@@ -4747,7 +4882,9 @@ def test_dragonfly_compute_log_probabilities_ragged() -> None:
         output_offsets = np.concatenate([[0], np.cumsum(counts)])
         output_offsets = output_offsets.astype(np.uint32)
         lp_logits, lp_tokens = model.execute(
-            Buffer.from_numpy(case_logits).to(dev),
+            float32_array_to_buffer(
+                case_logits, dtype=logits_dtype, device=dev
+            ),
             Buffer.from_numpy(tokens).to(dev),
             Buffer.from_numpy(sampled).to(dev),
             Buffer.from_numpy(logit_row_offsets).to(dev),
@@ -4766,7 +4903,8 @@ def test_dragonfly_compute_log_probabilities_ragged() -> None:
             for output_index in range(int(output_offsets[batch]), end):
                 reverse = end - output_index - 1
                 row_index = int(logit_row_offsets[batch + 1]) - reverse - 1
-                shifted = case_logits[row_index] - case_logits[row_index].max()
+                row = case_logits[row_index]
+                shifted = row - row.max()
                 log_softmax = shifted - np.log(np.exp(shifted).sum())
                 want_sampled = (
                     sampled[batch]
@@ -4777,7 +4915,14 @@ def test_dragonfly_compute_log_probabilities_ragged() -> None:
                 msg = f"{label} output {output_index}"
 
                 top_tokens = got_tokens[output_index, :num_top]
-                assert sorted(top_tokens) == sorted(want_top), msg
+                # Narrow logits can tie at the cutoff,
+                # so the top tokens are compared by their logits.
+                assert len(set(top_tokens)) == num_top, msg
+                np.testing.assert_array_equal(
+                    np.sort(row[top_tokens]),
+                    np.sort(row[want_top]),
+                    err_msg=msg,
+                )
                 np.testing.assert_allclose(
                     got_logits[output_index, :num_top],
                     log_softmax[top_tokens],

@@ -10,9 +10,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Copied from
-# max/python/max/pipelines/architectures/qwen3vl_moe/nn/vision_attention.py
-# at main 4df8111afba.
 """The attention layer of the Qwen3.5 vision tower."""
 
 from __future__ import annotations

@@ -58,8 +58,9 @@ pub enum Kind {
     /// Tensors a debug export returns for a tool to read from a dump. The
     /// engine knows nothing else about them.
     DebugOutputs,
-    /// Graph inputs declared by a text watermark profile.
-    Watermark,
+    /// What a request keeps from one step to its next beside its KV cache: a
+    /// pool per state, and each step row's row in them.
+    RequestPools,
     VisionSelfIndex,
     VisionHostMax,
     VisionEmbeddings,
@@ -108,7 +109,7 @@ impl Kind {
         Self::TokenBitmask,
         Self::SpecDecodeOutputs,
         Self::DebugOutputs,
-        Self::Watermark,
+        Self::RequestPools,
         Self::BlockDiffusionInputs,
         Self::StageBoundary,
     ];
@@ -144,7 +145,7 @@ impl Kind {
             Self::TokenBitmask => "token_bitmask",
             Self::SpecDecodeOutputs => "spec_decode_outputs",
             Self::DebugOutputs => "debug_outputs",
-            Self::Watermark => "watermark",
+            Self::RequestPools => "request_pools",
             Self::BlockDiffusionInputs => "block_diffusion_inputs",
             Self::StageBoundary => "stage_boundary",
         }
@@ -166,23 +167,13 @@ impl Kind {
     }
 
     /// Whether the kind takes fields of any name. A vision encoder's inputs
-    /// come from its own preprocessing, and a static buffer is whatever the
-    /// `static_init` graph wrote under that name, so the engine knows only
-    /// how to bind each group, not what its fields are.
+    /// come from its own preprocessing, a static buffer is whatever the
+    /// `static_init` graph wrote under that name, and a request state is
+    /// whatever its graph keeps there, so the engine knows only how to bind
+    /// each group, not what its fields are.
     #[must_use]
     pub fn is_open(self) -> bool {
-        matches!(
-            self,
-            Self::StaticBuffers
-                | Self::DebugOutputs
-                | Self::Watermark
-                | Self::VisionRows
-                | Self::VisionSegments
-                | Self::VisionRowIndex
-                | Self::VisionSelfIndex
-                | Self::VisionHostMax
-                | Self::StageBoundary
-        )
+        self.fields().any(|field| field.as_str() == OPEN)
     }
 
     #[must_use]
@@ -366,8 +357,6 @@ pub enum Field {
     PositionAdvance,
     /// Each row's drafts to verify, `[rows, drafts]`.
     DraftTokens,
-    /// The distributions a sampled draft proposal drew its drafts from.
-    DraftProbs,
     Seed,
     Temperature,
     TopK,
@@ -397,14 +386,15 @@ pub enum Field {
     /// The next step's drafts' per-position head-free scores, the per-row
     /// verify's confidence output.
     NextDraftScores,
-    /// The artifact's watermark profile defines the field and its binding.
-    WatermarkInput,
+    /// Each step row's row in the pools of its data-parallel replica: its
+    /// request's seat, or 0 for a padding row.
+    RequestPoolRows,
+    /// A request state's pool, `[seats + 1, ...]`: a row per seat of its
+    /// data-parallel replica, after row 0 for padding rows. A step reads and
+    /// writes the rows its requests hold in place.
+    RequestPool,
     /// Each row's verified draft count, from a per-row verify.
     VerifyLengths,
-    NextDraftProbs,
-    /// Each row's watermark state after the step, which the executor feeds
-    /// back as the request's state on its next step.
-    NextWatermarkState,
     /// A tensor of a debug export, which only the debug dump reads.
     DebugOutput,
     /// The canvases' token ids a block-diffusion denoiser step reads.
@@ -459,7 +449,8 @@ const fn row(
     }
 }
 
-/// The name of an open kind's one field, which matches a leaf of any name.
+/// The name of an open kind's field, which takes a leaf of any name that no
+/// other field of the kind has.
 const OPEN: &str = "*";
 
 // One row per line keeps the table scannable.
@@ -546,7 +537,6 @@ const FIELDS: &[Row] = {
         row(K::ItemPositions, F::ItemPositionIds, "position_ids", Host, false, true),
         row(K::ItemPositions, F::PositionAdvance, "position_advance", Host, false, true),
         row(K::SpecDecode, F::DraftTokens, "draft_tokens", Either, false, true),
-        row(K::SpecDecode, F::DraftProbs, "draft_probs_full", Device, false, false),
         row(K::SpecDecode, F::Seed, "seed", Either, false, true),
         row(K::SpecDecode, F::Temperature, "temperature", Either, false, true),
         row(K::SpecDecode, F::TopK, "top_k", Either, false, true),
@@ -559,18 +549,13 @@ const FIELDS: &[Row] = {
         row(K::TokenBitmask, F::PinnedBitmask, "pinned_bitmask", Host, false, true),
         row(K::TokenBitmask, F::WaitPayload, "wait_payload", Host, true, true),
         row(K::TokenBitmask, F::DeviceBitmaskScratch, "device_bitmask_scratch", Device, false, true),
-        // The selected profile promotes its per-step inputs to device views.
-        row(K::Watermark, F::WatermarkInput, OPEN, Device, true, true),
+        row(K::RequestPools, F::RequestPoolRows, "rows", Device, false, true),
+        row(K::RequestPools, F::RequestPool, OPEN, Device, true, true),
         row(K::SpecDecodeOutputs, F::NumAccepted, "num_accepted", Either, false, true),
         row(K::SpecDecodeOutputs, F::NextTokens, "next_tokens", Either, false, true),
         row(K::SpecDecodeOutputs, F::NextDraftTokens, "next_draft_tokens", Either, false, true),
         row(K::SpecDecodeOutputs, F::NextDraftScores, "next_draft_scores", Device, false, false),
         row(K::SpecDecodeOutputs, F::VerifyLengths, "verify_lengths", Device, false, false),
-        // Device only, as the carry copies it into accelerator storage and the
-        // C API copy path reads device sources only.
-        row(K::SpecDecodeOutputs, F::NextDraftProbs, "next_draft_probs", Device, false, false),
-        // Device only, carried as the draft distributions are.
-        row(K::SpecDecodeOutputs, F::NextWatermarkState, "next_watermark_state", Device, false, false),
         row(K::DebugOutputs, F::DebugOutput, OPEN, Either, false, true),
         row(K::BlockDiffusionInputs, F::BlockDiffusionTokens, "tokens", Device, false, true),
         row(K::BlockDiffusionInputs, F::BlockDiffusionRowOffsets, "input_row_offsets", Device, false, true),
@@ -639,7 +624,7 @@ impl Field {
         FIELDS
             .iter()
             .filter(|row| row.field != Self::HiddenStateTap)
-            .find(|row| row.kind == kind && (row.name == name || kind.is_open()))
+            .find(|row| row.kind == kind && (row.name == name || row.name == OPEN))
             .map(|row| row.field)
             .or_else(|| {
                 ALIASES

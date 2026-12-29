@@ -122,7 +122,7 @@ struct _LinkedListIter[
     ElementType: Copyable,
     origin: Origin[mut=mut],
     forward: Bool = True,
-](ImplicitlyCopyable, Iterable, IterableOwned, Iterator):
+](Copyable, Iterable, IterableOwned, Iterator):
     var src: Pointer[LinkedList[Self.ElementType], Self.origin]
     var curr: Optional[
         Pointer[Node[Self.ElementType], MutUnsafeUntrackedOrigin]

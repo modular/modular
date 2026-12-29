@@ -72,6 +72,7 @@ from ..mxfp4 import MXFP4_NUM_BYTES_PER_CHUNK
 from ..mxfp8 import MXFP8_NUM_BYTES_PER_CHUNK
 from ..matmul.matmul_smem_alloc import GENERIC_VTCM_SLACK, GENERIC_VTCM_TOTAL
 from ..gemma4_moe_route import (
+    _burst_copy,
     _counting_sort_distinct,
     _route_softmax_row,
     _route_topk_sum,
@@ -118,6 +119,14 @@ comptime _w_win_chunks[w_s: Int, w_e: Int]: Int = (
 """Chunks per weight window when the shared grid is `w_s` and the experts'
 `w_e`: the MXFP6 window's bytes in the wider format's chunks, so both streams
 cut a tile into the same windows."""
+
+
+comptime _w_win_chunks_scaled[w_s: Int, w_e: Int, win_scale: Int]: Int = (
+    _WIN_BYTES * win_scale
+) // max(_w_chunk_bytes[w_s], _w_chunk_bytes[w_e])
+"""`_w_win_chunks` for a window `win_scale` times the default window's bytes
+(the same count at `win_scale = 1` for every pair but the MXFP6 pair's
+`_WIN_CHUNKS`). Only the non-default grids take it."""
 
 
 comptime _last_chunk_k[K: Int]: Int = (
@@ -384,15 +393,104 @@ def _round_up(x: Int, m: Int) -> Int:
     return (x + m - 1) // m * m
 
 
+# AI200 check: decode/MAC weights (4:1) and the scaled first window were tuned
+# on AI100; AI200 runs win_scale 1, so re-bench phase 1 at rows 1/24 there.
+@inline(.always)
+def _p1_expert_tile_cost(rows: Int) -> Int:
+    """Relative cost of one expert tile over `rows` routed rows: a chunk is
+    decoded once per row pair, and every row adds its own multiply-adds."""
+    return 4 * ((rows + 1) // 2) + rows
+
+
+# AI200 check: the shared tile's weight was stamped on one AI100 SoC only.
+@inline(.always)
+def _p1_shared_tile_cost(rows: Int) -> Int:
+    """Relative cost (`_p1_expert_tile_cost`'s scale) of one shared tile over
+    the token rows: an expert tile's decode per row pair, half its
+    multiply-adds (a 24-row stamp put it near 12 one-row expert tiles)."""
+    return 4 * ((rows + 1) // 2) + rows // 2
+
+
+def _p1_cost_prefix(
+    act_rows: Pointer[Int32, MutUnsafeAnyOrigin],
+    act_cost: Pointer[Int32, MutUnsafeAnyOrigin],
+    num_active: Int,
+):
+    """`act_cost[k]`: the summed `_p1_expert_tile_cost` of the first `k` active
+    experts' tiles (one tile each)."""
+    var sum = 0
+    act_cost[] = 0
+    for k in range(num_active):
+        sum += _p1_expert_tile_cost(Int(act_rows.unsafe_offset(k)[]))
+        act_cost.unsafe_offset(k + 1)[] = Int32(sum)
+
+
+@inline(.always)
+def _p1_shared_tile_of(worker: Int, shared_tiles: Int, num_cores: Int) -> Int:
+    """The shared tile a worker takes in the cost-balanced deal, or -1: the
+    tiles go to the last workers, each on its own core (tile `t` is on core
+    `t % num_cores`) when the offset allows."""
+    var workers = num_cores * _NUM_COMPUTE_THREADS
+    var base = workers - shared_tiles
+    if base % num_cores != 0:
+        base = 0
+    if worker >= base and worker < base + shared_tiles:
+        return worker - base
+    return -1
+
+
+@inline(.always)
+def _p1_shared_before(worker: Int, shared_tiles: Int, num_cores: Int) -> Int:
+    """Workers below `worker` that take a shared tile (`_p1_shared_tile_of`)."""
+    var base = num_cores * _NUM_COMPUTE_THREADS - shared_tiles
+    if base % num_cores != 0:
+        base = 0
+    return min(max(worker - base, 0), shared_tiles)
+
+
+@inline(.always)
+def _p1_expert_unit_at(
+    act_cost: Pointer[Int32, MutUnsafeAnyOrigin],
+    num_active: Int,
+    expert_tiles: Int,
+    cost: Int,
+) -> Int:
+    """The number of expert tile units whose start (the cost of the units
+    before them, `expert_tiles` units per expert) is below `cost`."""
+    if cost <= 0:
+        return 0
+    if cost >= Int(act_cost.unsafe_offset(num_active)[]) * expert_tiles:
+        return num_active * expert_tiles
+    # Binary search: the last expert whose cost before it is below `cost`.
+    var lo = 0
+    var hi = num_active - 1
+    while lo < hi:
+        var mid = (lo + hi + 1) // 2
+        if Int(act_cost.unsafe_offset(mid)[]) * expert_tiles < cost:
+            lo = mid
+        else:
+            hi = mid - 1
+    var before = Int(act_cost.unsafe_offset(lo)[]) * expert_tiles
+    var tile_cost = Int(act_cost.unsafe_offset(lo + 1)[]) - Int(
+        act_cost.unsafe_offset(lo)[]
+    )
+    return lo * expert_tiles + ceildiv(cost - before, tile_cost)
+
+
 @inline(.always)
 def _phase1_vtcm_bytes(
-    hidden: Int, num_total_experts: Int, rows: Int, listed: Bool = False
+    hidden: Int,
+    num_total_experts: Int,
+    rows: Int,
+    listed: Bool = False,
+    win_scale: Int = 1,
+    list_rows: Bool = False,
 ) -> Int:
     var a_row_bytes = align_up(
         ceildiv(hidden, _CHUNK_K) * _CHUNK_K * 2, HVX_VECTOR_SIZE
     )
     return (
-        _NUM_COMPUTE_THREADS * 2 * _WIN_BYTES
+        _NUM_COMPUTE_THREADS * 2 * _WIN_BYTES * win_scale
         + rows * a_row_bytes
         + _NUM_COMPUTE_THREADS * rows * _ACC_BYTES
         + align_up((num_total_experts + 1) * 4, HVX_VECTOR_SIZE)
@@ -400,6 +498,12 @@ def _phase1_vtcm_bytes(
         + (
             align_up((num_total_experts + 1) * 4, HVX_VECTOR_SIZE)
             + _NUM_COMPUTE_THREADS * 2 * rows * _P1_STAGE_ROW if listed else 0
+        )
+        + (
+            3
+            * align_up((num_total_experts + 1) * 4, HVX_VECTOR_SIZE) if (
+                listed and list_rows
+            ) else 0
         )
     )
 
@@ -868,6 +972,9 @@ def _phase1_tiles[
     w_s: Int = FFN_W_MXFP6,
     w_e: Int = FFN_W_MXFP6,
     split_gu: Bool = False,
+    win_scale: Int = 1,
+    list_rows: Bool = False,
+    shared_vtcm: Bool = False,
 ](
     thread_id: Int,
     nsp_id: Int,
@@ -895,32 +1002,49 @@ def _phase1_tiles[
     one_routed_row: Bool = False,
     first_in_slot: Bool = False,
     core0_skips_first_round: Bool = False,
+    shared_vtcm_off: Int = 0,
+    shared_vtcm_stride: Int = 0,
     stage: Int = 0,
     stage_rows: Int = 0,
+    active_row0: Pointer[Int32, MutUnsafeAnyOrigin] = Pointer[
+        Int32, MutUnsafeAnyOrigin
+    ].unsafe_dangling(),
+    active_rows: Pointer[Int32, MutUnsafeAnyOrigin] = Pointer[
+        Int32, MutUnsafeAnyOrigin
+    ].unsafe_dangling(),
+    active_cost: Pointer[Int32, MutUnsafeAnyOrigin] = Pointer[
+        Int32, MutUnsafeAnyOrigin
+    ].unsafe_dangling(),
 ):
     """Phase 1's tile stream, once a core has staged the rows in `a_vtcm`
     (the token rows, then the routed rows in expert order) and the routing
     in `esi_vtcm`/`eid_vtcm`. A valid `first_handle` is the caller's
     transfer of this worker's first window, already in `bufs`, or in its
     `_p1_early_slot` with `first_in_slot`. A positive `num_active` says
-    every active expert holds one routed row and `active_wid` lists their
-    weight indices in expert order, so units resolve without scanning the
-    routing in `esi_vtcm`. With `one_routed_row` every routed slot is the same
-    row, staged once after the token rows, and expert units read that one row.
+    `active_wid` lists the active experts' weight indices in expert order,
+    so units resolve without scanning the routing in `esi_vtcm`; each holds
+    one routed row, or with `list_rows` `active_row0`/`active_rows` give its
+    rows. With `one_routed_row` every routed slot is the same row, staged
+    once after the token rows, and expert units read that one row.
 
     Units go to workers cores-first, a round of one unit per worker at a
-    time. With `core0_skips_first_round` the first round goes to cores 1 and
-    up only: their first windows arrive early, while core 0 runs the
+    time. With `list_rows` the expert tiles are cut into runs of equal cost
+    (`active_cost`), net of the worker's shared tile (`_p1_shared_tile_of`).
+    With `core0_skips_first_round` the first round goes to cores 1 and up
+    only: their first windows arrive early, while core 0 runs the
     collective, so core 0 takes a round fewer.
 
     `w_s` and `w_e` are the shared and expert grids' weight formats. With
     `split_gu` gate and up are two grids each, `W_sgu`/`W_egu` holding the
     gate rows and `W_su`/`W_eu` the up rows of the same tile geometry;
-    otherwise `W_su`/`W_eu` are not read. With `stage_rows` (the other grids
-    only) a tile's output is packed into this thread's staging rows (two
-    buffers of `stage_rows` rows at `stage`) and sent without waiting, the
-    wait deferred to the buffer's next use and the end, so the store's DMA
-    round trip is not on the window pipeline's path."""
+    otherwise `W_su`/`W_eu` are not read. `win_scale` scales the weight
+    window (other grids only, not with `first_in_slot`). With `shared_vtcm`
+    the shared gate|up tiles are resident (`moe_shared_prefetch_begin`). With
+    `stage_rows` (the other grids only) a tile's output is packed into this
+    thread's staging rows (two buffers of `stage_rows` rows at `stage`) and
+    sent without waiting, the wait deferred to the buffer's next use and the
+    end, so the store's DMA round trip is not on the window pipeline's path."""
+    comptime assert win_scale >= 1, "win_scale is a window multiplier"
     # Gemma4's grids take the original code at every site below, verbatim
     # under `comptime if default_grid`, so their build is unchanged.
     comptime default_grid = (
@@ -928,7 +1052,22 @@ def _phase1_tiles[
     )
     comptime CB_S = _w_chunk_bytes[w_s]
     comptime CB_E = _w_chunk_bytes[w_e]
-    comptime WIN = _w_win_chunks[w_s, w_e]
+    comptime WIN = (
+        _w_win_chunks[w_s, w_e] if win_scale
+        == 1 else _w_win_chunks_scaled[w_s, w_e, win_scale]
+    )
+    comptime WINB = _WIN_BYTES * win_scale
+    comptime assert (
+        not default_grid or win_scale == 1
+    ), "win_scale needs a non-default grid"
+    comptime assert not shared_vtcm or (
+        not default_grid and not split_gu
+    ), "shared_vtcm needs a non-default single-grid layout"
+    comptime if shared_vtcm:
+        debug_assert(
+            not core0_skips_first_round,
+            "shared slots are dealt cores-first from core 0",
+        )
     var chunks_per_tile = ceildiv(hidden, _CHUNK_K)
     var tile_bytes = chunks_per_tile * _CHUNK_BYTES
     var wins_per_tile = ceildiv(chunks_per_tile, WIN)
@@ -946,6 +1085,52 @@ def _phase1_tiles[
     var num_units = shared_tiles + num_active_tiles
 
     var unit_stride = effective_num_cores * _NUM_COMPUTE_THREADS
+    var worker = nsp_id + effective_num_cores * thread_id
+    var weighted = False
+    var e_lo = 0
+    var e_hi = 0
+    var has_shared = 0
+    comptime if list_rows:
+        weighted = (
+            num_active > 0
+            and num_tokens >= 2
+            and not core0_skips_first_round
+            and shared_tiles <= unit_stride
+        )
+        if weighted:
+            # Each worker's expert run costs `share` less its shared tile.
+            var sh_tile_cost = _p1_shared_tile_cost(num_tokens)
+            var e_total = Int(active_cost.unsafe_offset(num_active)[]) * (
+                expert_tiles
+            )
+            var share = ceildiv(
+                shared_tiles * sh_tile_cost + e_total, unit_stride
+            )
+            var sh_cost = min(sh_tile_cost, share)
+            var my_sh = _p1_shared_tile_of(
+                worker, shared_tiles, effective_num_cores
+            )
+            has_shared = 1 if my_sh >= 0 else 0
+            e_lo = _p1_expert_unit_at(
+                active_cost,
+                num_active,
+                expert_tiles,
+                worker * share
+                - sh_cost
+                * _p1_shared_before(worker, shared_tiles, effective_num_cores),
+            )
+            e_hi = num_active * expert_tiles
+            if worker + 1 < unit_stride:
+                e_hi = _p1_expert_unit_at(
+                    active_cost,
+                    num_active,
+                    expert_tiles,
+                    (worker + 1) * share
+                    - sh_cost
+                    * _p1_shared_before(
+                        worker + 1, shared_tiles, effective_num_cores
+                    ),
+                )
     var lead = 0
     if core0_skips_first_round and nsp_id != 0:
         var lead_unit = _p1_first_unit(
@@ -967,263 +1152,312 @@ def _phase1_tiles[
         ceildiv(num_units - rest_first, unit_stride) if rest_first
         < num_units else 0
     )
+    if weighted:
+        my_units = has_shared + e_hi - e_lo
     if my_units == 0:
         return
 
-    # Resolve each unit once, up front, so the window pipeline stays flat.
-    # A shared unit is (expert -1, tile) over the token rows; an expert unit
-    # is (weight index, tile) over that expert's rows.
-    var u_wid = StaticTuple[Int32, _MAX_TILES_PER_WORKER]()
-    var u_tile = StaticTuple[Int32, _MAX_TILES_PER_WORKER]()
-    var u_row0 = StaticTuple[Int32, _MAX_TILES_PER_WORKER]()
-    var u_rows = StaticTuple[Int32, _MAX_TILES_PER_WORKER]()
+    # Units are resolved up front in chunks of `_MAX_TILES_PER_WORKER`, so the
+    # window pipeline stays flat. A shared unit is (expert -1, tile) over the
+    # token rows; an expert unit is (weight index, tile) over its rows.
     var group_idx = 0
     var cumulative = shared_tiles
-    for i in range(my_units):
-        var unit = (
-            first_unit if i < lead else rest_first + (i - lead) * unit_stride
-        )
-        if unit < shared_tiles:
-            u_wid[i] = -1
-            u_tile[i] = Int32(unit)
-            u_row0[i] = 0
-            u_rows[i] = Int32(num_tokens)
-            continue
-        if num_active > 0:
-            var k = (unit - shared_tiles) // expert_tiles
-            u_wid[i] = active_wid.unsafe_offset(k)[]
-            u_tile[i] = Int32(unit - shared_tiles - k * expert_tiles)
-            u_row0[i] = Int32(num_tokens + k)
-            u_rows[i] = 1
-            continue
-        while True:
-            var M_e = Int(
+    var h_st0 = INVALID_UDMA_HANDLE
+    var h_st1 = INVALID_UDMA_HANDLE
+    var st_i = 0
+    for chunk0 in range(0, my_units, _MAX_TILES_PER_WORKER):
+        var n_chunk = min(_MAX_TILES_PER_WORKER, my_units - chunk0)
+        var u_wid = StaticTuple[Int32, _MAX_TILES_PER_WORKER]()
+        var u_tile = StaticTuple[Int32, _MAX_TILES_PER_WORKER]()
+        var u_row0 = StaticTuple[Int32, _MAX_TILES_PER_WORKER]()
+        var u_rows = StaticTuple[Int32, _MAX_TILES_PER_WORKER]()
+        for i in range(n_chunk):
+            var ig = chunk0 + i
+            var unit = (
+                first_unit if ig
+                < lead else rest_first + (ig - lead) * unit_stride
+            )
+            if weighted:
+                if ig < has_shared:
+                    unit = _p1_shared_tile_of(
+                        worker, shared_tiles, effective_num_cores
+                    )
+                else:
+                    unit = shared_tiles + e_lo + ig - has_shared
+            if unit < shared_tiles:
+                u_wid[i] = -1
+                u_tile[i] = Int32(unit)
+                u_row0[i] = 0
+                u_rows[i] = Int32(num_tokens)
+                continue
+            if num_active > 0:
+                var k = (unit - shared_tiles) // expert_tiles
+                u_wid[i] = active_wid.unsafe_offset(k)[]
+                u_tile[i] = Int32(unit - shared_tiles - k * expert_tiles)
+                comptime if list_rows:
+                    u_row0[i] = (
+                        Int32(num_tokens) + active_row0.unsafe_offset(k)[]
+                    )
+                    u_rows[i] = active_rows.unsafe_offset(k)[]
+                else:
+                    u_row0[i] = Int32(num_tokens + k)
+                    u_rows[i] = 1
+                continue
+            while True:
+                var M_e = Int(
+                    esi_vtcm.unsafe_offset(group_idx + 1)[]
+                    - esi_vtcm.unsafe_offset(group_idx)[]
+                )
+                var next_cumsum = cumulative + (expert_tiles if M_e > 0 else 0)
+                if unit < next_cumsum:
+                    break
+                group_idx += 1
+                cumulative = next_cumsum
+            u_wid[i] = eid_vtcm.unsafe_offset(group_idx)[]
+            u_tile[i] = Int32(unit - cumulative)
+            u_row0[i] = Int32(
+                num_tokens + Int(esi_vtcm.unsafe_offset(group_idx)[])
+            )
+            u_rows[i] = Int32(
                 esi_vtcm.unsafe_offset(group_idx + 1)[]
                 - esi_vtcm.unsafe_offset(group_idx)[]
             )
-            var next_cumsum = cumulative + (expert_tiles if M_e > 0 else 0)
-            if unit < next_cumsum:
-                break
-            group_idx += 1
-            cumulative = next_cumsum
-        u_wid[i] = eid_vtcm.unsafe_offset(group_idx)[]
-        u_tile[i] = Int32(unit - cumulative)
-        u_row0[i] = Int32(num_tokens + Int(esi_vtcm.unsafe_offset(group_idx)[]))
-        u_rows[i] = Int32(
-            esi_vtcm.unsafe_offset(group_idx + 1)[]
-            - esi_vtcm.unsafe_offset(group_idx)[]
-        )
 
-    @__allow_legacy_any_origin_fields
-    def tile_addr(
-        i: Int,
-    ) {
-        imm W_sgu,
-        imm W_egu,
-        imm u_wid,
-        imm u_tile,
-        imm e_expert_stride,
-        imm tile_bytes,
-    } -> DMAPointer[UInt8, S]:
-        var wid = Int(u_wid[i])
-        if wid < 0:
-            return W_sgu.unsafe_offset(Int(u_tile[i]) * tile_bytes)
-        return W_egu.unsafe_offset(wid * e_expert_stride).unsafe_offset(
-            Int(u_tile[i]) * tile_bytes
-        )
+        @__allow_legacy_any_origin_fields
+        def tile_addr(
+            i: Int,
+        ) {
+            imm W_sgu,
+            imm W_egu,
+            imm u_wid,
+            imm u_tile,
+            imm e_expert_stride,
+            imm tile_bytes,
+        } -> DMAPointer[UInt8, S]:
+            var wid = Int(u_wid[i])
+            if wid < 0:
+                return W_sgu.unsafe_offset(Int(u_tile[i]) * tile_bytes)
+            return W_egu.unsafe_offset(wid * e_expert_stride).unsafe_offset(
+                Int(u_tile[i]) * tile_bytes
+            )
 
-    @__allow_legacy_any_origin_fields
-    def grid_submit(
-        i: Int, w: Int, dst: Pointer[UInt8, MutUnsafeAnyOrigin]
-    ) {
-        imm thread_id,
-        imm W_sgu,
-        imm W_egu,
-        imm W_su,
-        imm W_eu,
-        imm u_wid,
-        imm u_tile,
-        imm chunks_per_tile,
-        imm shared_tiles,
-        imm expert_tiles,
-    } -> UInt32:
-        """Window `w` of unit `i` for the other grids: the unit's format
-        sets the tile stride, and with `split_gu` the second half of a
-        unit's tiles lives in the up grid."""
-        var wid = Int(u_wid[i])
-        var tile = Int(u_tile[i])
-        if wid < 0:
-            var src = W_sgu
+        @__allow_legacy_any_origin_fields
+        def grid_submit(
+            i: Int, w: Int, dst: Pointer[UInt8, MutUnsafeAnyOrigin]
+        ) {
+            imm thread_id,
+            imm W_sgu,
+            imm W_egu,
+            imm W_su,
+            imm W_eu,
+            imm u_wid,
+            imm u_tile,
+            imm chunks_per_tile,
+            imm shared_tiles,
+            imm expert_tiles,
+        } -> UInt32:
+            """Window `w` of unit `i` for the other grids: the unit's format
+            sets the tile stride, and with `split_gu` the second half of a
+            unit's tiles lives in the up grid."""
+            var wid = Int(u_wid[i])
+            var tile = Int(u_tile[i])
+            if wid < 0:
+                comptime if shared_vtcm:
+                    return INVALID_UDMA_HANDLE
+                var src = W_sgu
+                comptime if split_gu:
+                    if tile >= shared_tiles // 2:
+                        src = W_su
+                        tile -= shared_tiles // 2
+                return _w_submit_window[WIN, CB_S](
+                    thread_id,
+                    src.unsafe_offset(tile * chunks_per_tile * CB_S),
+                    w,
+                    chunks_per_tile,
+                    dst,
+                )
+            var src = W_egu
+            var tiles_per_grid = expert_tiles
             comptime if split_gu:
-                if tile >= shared_tiles // 2:
-                    src = W_su
-                    tile -= shared_tiles // 2
-            return _w_submit_window[WIN, CB_S](
+                tiles_per_grid = expert_tiles // 2
+                if tile >= tiles_per_grid:
+                    src = W_eu
+                    tile -= tiles_per_grid
+            return _w_submit_window[WIN, CB_E](
                 thread_id,
-                src.unsafe_offset(tile * chunks_per_tile * CB_S),
+                src.unsafe_offset(
+                    (wid * tiles_per_grid + tile) * chunks_per_tile * CB_E
+                ),
                 w,
                 chunks_per_tile,
                 dst,
             )
-        var src = W_egu
-        var tiles_per_grid = expert_tiles
-        comptime if split_gu:
-            tiles_per_grid = expert_tiles // 2
-            if tile >= tiles_per_grid:
-                src = W_eu
-                tile -= tiles_per_grid
-        return _w_submit_window[WIN, CB_E](
-            thread_id,
-            src.unsafe_offset(
-                (wid * tiles_per_grid + tile) * chunks_per_tile * CB_E
-            ),
-            w,
-            chunks_per_tile,
-            dst,
-        )
 
-    var total_wins = my_units * wins_per_tile
-    var h_st0 = INVALID_UDMA_HANDLE
-    var h_st1 = INVALID_UDMA_HANDLE
-    var st_i = 0
-    var handle = first_handle
-    if handle == INVALID_UDMA_HANDLE:
-        comptime if default_grid:
-            handle = _submit_window[_WIN_CHUNKS](
-                thread_id, tile_addr(0), 0, chunks_per_tile, bufs
-            )
-        else:
-            handle = grid_submit(0, 0, bufs)
-    for wi in range(total_wins):
-        var ti = wi // wins_per_tile
-        var w = wi - ti * wins_per_tile
-        var cur = bufs.unsafe_offset((wi & 1) * _WIN_BYTES)
-        if wi == 0 and first_in_slot:
-            cur = _p1_early_slot(thread_id)
-        var row0 = Int(u_row0[ti])
-        var m_count = Int(u_rows[ti])
-
-        var next_handle: UInt32 = 0
-        if wi + 1 < total_wins:
-            var ti_n = (wi + 1) // wins_per_tile
+        var total_wins = n_chunk * wins_per_tile
+        var handle = first_handle if chunk0 == 0 else INVALID_UDMA_HANDLE
+        if handle == INVALID_UDMA_HANDLE:
             comptime if default_grid:
-                next_handle = _submit_window[_WIN_CHUNKS](
-                    thread_id,
-                    tile_addr(ti_n),
-                    (wi + 1) - ti_n * wins_per_tile,
-                    chunks_per_tile,
-                    bufs.unsafe_offset((1 - (wi & 1)) * _WIN_BYTES),
+                handle = _submit_window[_WIN_CHUNKS](
+                    thread_id, tile_addr(0), 0, chunks_per_tile, bufs
                 )
             else:
-                next_handle = grid_submit(
-                    ti_n,
-                    (wi + 1) - ti_n * wins_per_tile,
-                    bufs.unsafe_offset((1 - (wi & 1)) * _WIN_BYTES),
-                )
-        _ = DMAOps.wait(handle)
-        handle = next_handle
+                handle = grid_submit(0, 0, bufs)
+        for wi in range(total_wins):
+            var ti = wi // wins_per_tile
+            var w = wi - ti * wins_per_tile
+            var cur = bufs.unsafe_offset((wi & 1) * WINB)
+            comptime if shared_vtcm:
+                if Int(u_wid[ti]) < 0:
+                    cur = (
+                        VTCMAllocator()
+                        .base.unsafe_offset(
+                            shared_vtcm_off
+                            + (Int(u_tile[ti]) // effective_num_cores)
+                            * shared_vtcm_stride
+                            + w * WIN * CB_S
+                        )
+                        .unsafe_origin_cast[MutUnsafeAnyOrigin]()
+                    )
+            if wi == 0 and chunk0 == 0 and first_in_slot:
+                cur = _p1_early_slot(thread_id)
+            var row0 = Int(u_row0[ti])
+            var m_count = Int(u_rows[ti])
 
-        if w == 0:
-            for m in range(m_count):
-                acc_thread_base.unsafe_offset(m * _ACC_BYTES).unsafe_bitcast[
-                    Float32
-                ]().unsafe_store[width=_LANES](0, SIMD[.float32, _LANES](0))
-        var nch = _window_chunks[WIN](w, chunks_per_tile)
-        var one_row = one_routed_row and Int(u_wid[ti]) >= 0
-        comptime if default_grid:
-            for m in range(m_count):
-                var a_row = num_tokens if one_row else row0 + m
-                _gemv_accumulate(
+            var next_handle: UInt32 = 0
+            if wi + 1 < total_wins:
+                var ti_n = (wi + 1) // wins_per_tile
+                comptime if default_grid:
+                    next_handle = _submit_window[_WIN_CHUNKS](
+                        thread_id,
+                        tile_addr(ti_n),
+                        (wi + 1) - ti_n * wins_per_tile,
+                        chunks_per_tile,
+                        bufs.unsafe_offset((1 - (wi & 1)) * WINB),
+                    )
+                else:
+                    next_handle = grid_submit(
+                        ti_n,
+                        (wi + 1) - ti_n * wins_per_tile,
+                        bufs.unsafe_offset((1 - (wi & 1)) * WINB),
+                    )
+            comptime if shared_vtcm:
+                # A resident shared window has no transfer to wait on.
+                if handle != INVALID_UDMA_HANDLE:
+                    _ = DMAOps.wait(handle)
+            else:
+                _ = DMAOps.wait(handle)
+            handle = next_handle
+
+            if w == 0:
+                for m in range(m_count):
                     acc_thread_base.unsafe_offset(
                         m * _ACC_BYTES
-                    ).unsafe_bitcast[Float32](),
-                    cur,
-                    a_pairs.unsafe_offset(a_row * a_row_pairs).unsafe_offset(
-                        w * _WIN_CHUNKS * (_CHUNK_K // 2)
-                    ),
-                    nch,
-                )
-        else:
-            # With `one_row` every row reads the one staged routed row.
-            var a_first = a_pairs.unsafe_offset(
-                (num_tokens if one_row else row0) * a_row_pairs
-            ).unsafe_offset(w * WIN * (_CHUNK_K // 2))
-            var row_step = 0 if one_row else a_row_pairs
-            if Int(u_wid[ti]) < 0:
-                _w_accumulate_rows[w_s](
-                    acc_thread_base, cur, a_first, row_step, m_count, nch
-                )
-            else:
-                _w_accumulate_rows[w_e](
-                    acc_thread_base, cur, a_first, row_step, m_count, nch
-                )
-
-        if w + 1 == wins_per_tile:
-            var col0 = Int(u_tile[ti]) * _TILE_ROWS
-            var shared = Int(u_wid[ti]) < 0
-            var N = n_shared if shared else n_expert
+                    ).unsafe_bitcast[Float32]().unsafe_store[width=_LANES](
+                        0, SIMD[.float32, _LANES](0)
+                    )
+            var nch = _window_chunks[WIN](w, chunks_per_tile)
+            var one_row = one_routed_row and Int(u_wid[ti]) >= 0
             comptime if default_grid:
                 for m in range(m_count):
-                    var acc_slot = acc_thread_base.unsafe_offset(
-                        m * _ACC_BYTES
-                    ).unsafe_bitcast[Float32]()
-                    var halves = acc_slot.unsafe_load[width=_LANES](0).split()
-                    var rows_v = rebind[SIMD[.float32, _HALF_LANES]](
-                        halves[0]
-                    ) + rebind[SIMD[.float32, _HALF_LANES]](halves[1])
-                    var c_row: Pointer[Float16, MutUnsafeAnyOrigin]
-                    if shared:
-                        c_row = gu_s.unsafe_offset(m * N + col0)
-                    else:
-                        c_row = gu_e.unsafe_offset(
-                            (row0 - num_tokens + m) * N
-                        ).unsafe_offset(col0)
-                    if col0 + _TILE_ROWS <= N:
-                        c_row.unsafe_store[width=_HALF_LANES](
-                            0, rows_v.cast[.float16]()
-                        )
-                    else:
-                        for r in range(N - col0):
-                            c_row.unsafe_offset(r)[] = rows_v[r].cast[
-                                .float16
-                            ]()
+                    var a_row = num_tokens if one_row else row0 + m
+                    _gemv_accumulate(
+                        acc_thread_base.unsafe_offset(
+                            m * _ACC_BYTES
+                        ).unsafe_bitcast[Float32](),
+                        cur,
+                        a_pairs.unsafe_offset(
+                            a_row * a_row_pairs
+                        ).unsafe_offset(w * _WIN_CHUNKS * (_CHUNK_K // 2)),
+                        nch,
+                    )
             else:
-                var dst = gu_s.unsafe_offset(
-                    col0
-                ) if shared else gu_e.unsafe_offset(
-                    (row0 - num_tokens) * N + col0
-                )
-                if stage_rows > 0:
-                    var sbuf = Pointer[UInt8, MutUnsafeAnyOrigin](
-                        unsafe_from_address=stage
-                        + st_i * stage_rows * _P1_STAGE_ROW
+                # With `one_row` every row reads the one staged routed row.
+                var a_first = a_pairs.unsafe_offset(
+                    (num_tokens if one_row else row0) * a_row_pairs
+                ).unsafe_offset(w * WIN * (_CHUNK_K // 2))
+                var row_step = 0 if one_row else a_row_pairs
+                if Int(u_wid[ti]) < 0:
+                    _w_accumulate_rows[w_s](
+                        acc_thread_base, cur, a_first, row_step, m_count, nch
                     )
-                    if st_i == 0:
-                        if h_st0 != INVALID_UDMA_HANDLE:
-                            _ = DMAOps.wait(h_st0)
-                    elif h_st1 != INVALID_UDMA_HANDLE:
-                        _ = DMAOps.wait(h_st1)
-                    _pack_tile_rows(
-                        acc_thread_base, sbuf, m_count, _P1_STAGE_ROW, 0
-                    )
-                    var h = _submit_stage_store(
-                        thread_id,
-                        dst,
-                        sbuf,
-                        m_count,
-                        _P1_STAGE_ROW,
-                        N,
-                        min(N - col0, _TILE_ROWS),
-                    )
-                    if st_i == 0:
-                        h_st0 = h
-                    else:
-                        h_st1 = h
-                    st_i = 1 - st_i
                 else:
-                    _store_tile_rows(
-                        thread_id, dst, acc_thread_base, m_count, N, N - col0
+                    _w_accumulate_rows[w_e](
+                        acc_thread_base, cur, a_first, row_step, m_count, nch
                     )
+
+            if w + 1 == wins_per_tile:
+                var col0 = Int(u_tile[ti]) * _TILE_ROWS
+                var shared = Int(u_wid[ti]) < 0
+                var N = n_shared if shared else n_expert
+                comptime if default_grid:
+                    for m in range(m_count):
+                        var acc_slot = acc_thread_base.unsafe_offset(
+                            m * _ACC_BYTES
+                        ).unsafe_bitcast[Float32]()
+                        var halves = acc_slot.unsafe_load[width=_LANES](
+                            0
+                        ).split()
+                        var rows_v = rebind[SIMD[.float32, _HALF_LANES]](
+                            halves[0]
+                        ) + rebind[SIMD[.float32, _HALF_LANES]](halves[1])
+                        var c_row: Pointer[Float16, MutUnsafeAnyOrigin]
+                        if shared:
+                            c_row = gu_s.unsafe_offset(m * N + col0)
+                        else:
+                            c_row = gu_e.unsafe_offset(
+                                (row0 - num_tokens + m) * N
+                            ).unsafe_offset(col0)
+                        if col0 + _TILE_ROWS <= N:
+                            c_row.unsafe_store[width=_HALF_LANES](
+                                0, rows_v.cast[.float16]()
+                            )
+                        else:
+                            for r in range(N - col0):
+                                c_row.unsafe_offset(r)[] = rows_v[r].cast[
+                                    .float16
+                                ]()
+                else:
+                    var dst = gu_s.unsafe_offset(
+                        col0
+                    ) if shared else gu_e.unsafe_offset(
+                        (row0 - num_tokens) * N + col0
+                    )
+                    if stage_rows > 0:
+                        var sbuf = Pointer[UInt8, MutUnsafeAnyOrigin](
+                            unsafe_from_address=stage
+                            + st_i * stage_rows * _P1_STAGE_ROW
+                        )
+                        if st_i == 0:
+                            if h_st0 != INVALID_UDMA_HANDLE:
+                                _ = DMAOps.wait(h_st0)
+                        elif h_st1 != INVALID_UDMA_HANDLE:
+                            _ = DMAOps.wait(h_st1)
+                        _pack_tile_rows(
+                            acc_thread_base, sbuf, m_count, _P1_STAGE_ROW, 0
+                        )
+                        var h = _submit_stage_store(
+                            thread_id,
+                            dst,
+                            sbuf,
+                            m_count,
+                            _P1_STAGE_ROW,
+                            N,
+                            min(N - col0, _TILE_ROWS),
+                        )
+                        if st_i == 0:
+                            h_st0 = h
+                        else:
+                            h_st1 = h
+                        st_i = 1 - st_i
+                    else:
+                        _store_tile_rows(
+                            thread_id,
+                            dst,
+                            acc_thread_base,
+                            m_count,
+                            N,
+                            N - col0,
+                        )
     comptime if not default_grid:
         if h_st0 != INVALID_UDMA_HANDLE:
             _ = DMAOps.wait(h_st0)
@@ -1241,7 +1475,11 @@ def _layer_phase1[
     split_gu: Bool = False,
     vtcm_tables: Bool = False,
     x_routed_at_t1: Bool = False,
+    win_scale: Int = 1,
+    list_rows: Bool = False,
+    routed_from_x: Bool = False,
     stage_first: Bool = False,
+    shared_vtcm: Bool = False,
 ](
     gu_s: Pointer[Float16, MutUnsafeAnyOrigin],
     gu_e: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -1259,6 +1497,12 @@ def _layer_phase1[
     n_expert: Int,
     num_tokens: Int,
     total_tokens: Int,
+    x_restore: Pointer[UInt32, MutUnsafeAnyOrigin] = Pointer[
+        UInt32, MutUnsafeAnyOrigin
+    ].unsafe_dangling(),
+    top_k: Int = 1,
+    shared_vtcm_off: Int = 0,
+    shared_vtcm_stride: Int = 0,
 ):
     """Phase 1: shared and active-expert gate|up tiles over one worker space.
     `vtcm_tables`: routing tables already in VTCM. `x_routed_at_t1`: the routed
@@ -1266,7 +1510,19 @@ def _layer_phase1[
     only) thread 0 queues its first window behind the staging transfers
     instead of ahead of them, and the last thread stages `A`, which needs no
     routing, on its own engine: a thread's transfers land in order, and a
-    window takes far longer than the staging."""
+    window takes far longer than the staging. `win_scale`, `list_rows` and
+    `shared_vtcm*` are `_phase1_tiles`'s. With `routed_from_x` (needs
+    `vtcm_tables`) routed row `x_restore[i]` is copied from token row
+    `i // top_k` in VTCM."""
+    comptime assert not (
+        list_rows and stage_first
+    ), "stage_first's first window assumes the round-robin deal"
+    comptime assert not (
+        shared_vtcm and stage_first
+    ), "stage_first fetches a shared first window from DDR"
+    comptime assert (
+        not routed_from_x or vtcm_tables
+    ), "routed_from_x reads the routing's VTCM tables"
     var thread_id = Int(npu_thread_idx())
     if thread_id >= _NUM_COMPUTE_THREADS:
         return
@@ -1283,8 +1539,13 @@ def _layer_phase1[
     var rows = num_tokens + total_tokens
 
     var vtcm = VTCMAllocator()
-    var win_ring = vtcm.alloc(_NUM_COMPUTE_THREADS * 2 * _WIN_BYTES)
-    var bufs = win_ring.unsafe_offset(thread_id * 2 * _WIN_BYTES)
+    comptime ring_bytes = 2 * _WIN_BYTES * win_scale
+    comptime P1_WIN = (
+        _w_win_chunks[w_s, w_e] if win_scale
+        == 1 else _w_win_chunks_scaled[w_s, w_e, win_scale]
+    )
+    var win_ring = vtcm.alloc(_NUM_COMPUTE_THREADS * ring_bytes)
+    var bufs = win_ring.unsafe_offset(thread_id * ring_bytes)
     var a_row_bytes = align_up(k_padded * 2, HVX_VECTOR_SIZE)
     var a_vtcm = vtcm.alloc(rows * a_row_bytes)
     var acc_base = vtcm.alloc(_NUM_COMPUTE_THREADS * rows * _ACC_BYTES)
@@ -1306,6 +1567,13 @@ def _layer_phase1[
     var act_list = vtcm.alloc(
         align_up((num_total_experts + 1) * 4, HVX_VECTOR_SIZE) if listed else 0
     ).unsafe_bitcast[Int32]()
+    comptime with_rows = listed and list_rows
+    var rows_bytes = align_up(
+        (num_total_experts + 1) * 4, HVX_VECTOR_SIZE
+    ) if with_rows else 0
+    var act_row0 = vtcm.alloc(rows_bytes).unsafe_bitcast[Int32]()
+    var act_rows = vtcm.alloc(rows_bytes).unsafe_bitcast[Int32]()
+    var act_cost = vtcm.alloc(rows_bytes).unsafe_bitcast[Int32]()
     # The other grids defer their tile stores (`_phase1_tiles`).
     var stage_bytes = 2 * rows * _P1_STAGE_ROW if listed else 0
     var stage_all = vtcm.alloc(_NUM_COMPUTE_THREADS * stage_bytes)
@@ -1336,9 +1604,7 @@ def _layer_phase1[
                 if tile >= shared_tiles // 2:
                     src = W_su
                     tile -= shared_tiles // 2
-            return _w_submit_window[
-                _w_win_chunks[w_s, w_e], _w_chunk_bytes[w_s]
-            ](
+            return _w_submit_window[P1_WIN, _w_chunk_bytes[w_s]](
                 thread_id,
                 src.unsafe_offset(tile * chunks_per_tile * _w_chunk_bytes[w_s]),
                 0,
@@ -1400,7 +1666,9 @@ def _layer_phase1[
                     act_list,
                 )
             )
-        elif thread_id == _NUM_COMPUTE_THREADS - 1:
+        elif thread_id == _NUM_COMPUTE_THREADS - 1 and (
+            one_row or not routed_from_x
+        ):
             var h_a: UInt32
             if one_row:
                 h_a = DMAOps.submit_linear(
@@ -1435,16 +1703,25 @@ def _layer_phase1[
         # to arrive.
         comptime if listed:
             var first_unit = nsp_id + effective_num_cores * thread_id
-            if first_unit < shared_tiles:
+            var tile = first_unit if first_unit < shared_tiles else -1
+            comptime if list_rows:
+                # `_phase1_tiles`'s cost-balanced deal: its own shared tile.
+                if (
+                    num_tokens >= 2
+                    and shared_tiles
+                    <= effective_num_cores * _NUM_COMPUTE_THREADS
+                ):
+                    tile = _p1_shared_tile_of(
+                        first_unit, shared_tiles, effective_num_cores
+                    )
+            # A resident shared tile needs no window.
+            if tile >= 0 and not shared_vtcm:
                 var src = W_sgu
-                var tile = first_unit
                 comptime if split_gu:
                     if tile >= shared_tiles // 2:
                         src = W_su
                         tile -= shared_tiles // 2
-                first_handle = _w_submit_window[
-                    _w_win_chunks[w_s, w_e], _w_chunk_bytes[w_s]
-                ](
+                first_handle = _w_submit_window[P1_WIN, _w_chunk_bytes[w_s]](
                     thread_id,
                     src.unsafe_offset(
                         tile * chunks_per_tile * _w_chunk_bytes[w_s]
@@ -1488,7 +1765,7 @@ def _layer_phase1[
                 True,
                 0,
             )
-            var h_a: UInt32
+            var h_a = INVALID_UDMA_HANDLE
             if one_row:
                 h_a = DMAOps.submit_linear(
                     UInt32(0),
@@ -1498,7 +1775,7 @@ def _layer_phase1[
                     True,
                     0,
                 )
-            else:
+            elif not routed_from_x:
                 h_a = DMAOps.submit_2d_unsafe(
                     UInt32(0),
                     A.unsafe_bitcast[UInt8](),
@@ -1514,31 +1791,56 @@ def _layer_phase1[
                 _ = DMAOps.wait(h_esi)
                 _ = DMAOps.wait(h_eid)
             _ = DMAOps.wait(h_x)
-            _ = DMAOps.wait(h_a)
+            comptime if routed_from_x:
+                if h_a != INVALID_UDMA_HANDLE:
+                    _ = DMAOps.wait(h_a)
+            else:
+                _ = DMAOps.wait(h_a)
             var a_f16 = a_vtcm.unsafe_bitcast[Float16]()
             var a_row_elems = a_row_bytes // 2
-            for m in range(2 if one_row else rows):
+            # With `routed_from_x` the routed rows copy the padded token rows.
+            var pad_rows = num_tokens if routed_from_x else rows
+            for m in range(2 if one_row else pad_rows):
                 for k in range(hidden, k_padded):
                     a_f16.unsafe_offset(m * a_row_elems + k)[] = 0
             comptime if listed:
                 act_list[] = Int32(
-                    _scan_active_experts[False](
+                    _scan_active_experts[with_rows](
                         esi_vtcm,
                         eid_vtcm,
                         num_total_experts,
                         act_list.unsafe_offset(1),
-                        act_list,
-                        act_list,
+                        act_row0 if with_rows else act_list,
+                        act_rows if with_rows else act_list,
                     )
                 )
+                comptime if with_rows:
+                    _p1_cost_prefix(act_rows, act_cost, Int(act_list[]))
     sync_hvx_threads(UInt32(thread_id))
+    comptime if routed_from_x:
+        if not one_row:
+            var a_f16 = a_vtcm.unsafe_bitcast[Float16]()
+            var a_row_elems = a_row_bytes // 2
+            for i in range(thread_id, total_tokens, _NUM_COMPUTE_THREADS):
+                _copy_vtcm_row(
+                    a_f16.unsafe_offset(
+                        (num_tokens + Int(x_restore.unsafe_offset(i)[]))
+                        * a_row_elems
+                    ),
+                    a_f16.unsafe_offset((i // top_k) * a_row_elems),
+                    k_padded,
+                )
+            sync_hvx_threads(UInt32(thread_id))
     var listed_active = 0
     comptime if listed:
-        # Every active expert holds one routed row (one token, distinct
-        # experts), which is what a listed unit assumes.
-        if Int(act_list[]) == total_tokens:
-            listed_active = total_tokens
-    _phase1_tiles[w_s, w_e, split_gu](
+        # Without `list_rows` a listed unit assumes every active expert holds
+        # one routed row (one token, distinct experts).
+        comptime if with_rows:
+            listed_active = Int(act_list[])
+        else:
+            if Int(act_list[]) == total_tokens:
+                listed_active = total_tokens
+    _phase1_tiles[w_s, w_e, split_gu, win_scale, with_rows, shared_vtcm](
         thread_id,
         nsp_id,
         effective_num_cores,
@@ -1563,8 +1865,13 @@ def _layer_phase1[
         listed_active,
         first_handle,
         one_routed_row=one_row,
+        shared_vtcm_off=shared_vtcm_off,
+        shared_vtcm_stride=shared_vtcm_stride,
         stage=Int(stage_thread),
         stage_rows=rows if listed else 0,
+        active_row0=act_row0,
+        active_rows=act_rows,
+        active_cost=act_cost,
     )
 
 
@@ -2675,6 +2982,43 @@ the rest stream in. aic200's DMA wants larger transfers (see
 `MXFP8_GEMV_WIN_CHUNKS`), so it has fewer. Untuned on aic200."""
 
 
+@always_inline
+def _count_and_nth_active_wid(
+    esi: Pointer[UInt32, MutUnsafeAnyOrigin],
+    eid: Pointer[Int32, MutUnsafeAnyOrigin],
+    num_total_experts: Int,
+    k: Int,
+) -> Tuple[Int, Int]:
+    """`(active experts, weight index of the kth in expert order or 0)`, by
+    vector compares; only the vector holding the kth is walked lane by lane.
+    """
+    comptime W = HVX_VECTOR_SIZE // 4
+    var lane_ids = iota[DType.int32, W]()
+    var lane_end = SIMD[DType.int32, W](W)
+    var esi_i32 = esi.unsafe_bitcast[Int32]()
+    var seen = 0
+    var wid = 0
+    for e0 in range(0, num_total_experts, W):
+        var here = esi_i32.unsafe_load[width=W](e0)
+        var next = esi_i32.unsafe_load[width=W](e0 + 1)
+        var live = next.gt(here) & lane_ids.lt(
+            SIMD[DType.int32, W](Int32(num_total_experts - e0))
+        )
+        var n_live = Int(
+            live.select(
+                SIMD[DType.int32, W](1), SIMD[DType.int32, W](0)
+            ).reduce_add()
+        )
+        if k >= seen and k < seen + n_live:
+            for _ in range(k - seen):
+                var lane = Int(live.select(lane_ids, lane_end).reduce_min())
+                live = live & lane_ids.ne(SIMD[DType.int32, W](Int32(lane)))
+            var lane = Int(live.select(lane_ids, lane_end).reduce_min())
+            wid = max(Int(eid.unsafe_offset(e0 + lane)[]), 0)
+        seen += n_live
+    return (seen, wid)
+
+
 def _phase2_experts_vtcm_bytes[
     w_s: Int, w_e: Int
 ](
@@ -2730,6 +3074,9 @@ def _layer_phase2_experts[
     stage_first: Bool = False,
     static_inter: Int = 0,
     static_moe_dim: Int = 0,
+    span_windows: Int = _SPAN_WINDOWS,
+    shared_vtcm: Bool = False,
+    early_spans: Bool = False,
 ](
     S: Pointer[Float16, MutUnsafeAnyOrigin],
     P: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -2745,6 +3092,7 @@ def _layer_phase2_experts[
     moe_dim: Int,
     num_tokens: Int,
     total_tokens: Int,
+    shared_vtcm_off: Int = 0,
 ):
     """Phase 2 dealt by expert, for several rows per expert.
 
@@ -2765,9 +3113,18 @@ def _layer_phase2_experts[
     order. `static_inter` and `static_moe_dim` are `inter` and `moe_dim` when
     the caller knows them at compile time (0: not known; the caller checks
     they match); a width that is not a whole number of chunks then folds
-    only the real K values of the down grid's padded last chunk. HVX threads
-    only."""
+    only the real K values of the down grid's padded last chunk.
+    `span_windows` is the transfers a unit's tiles arrive in; with
+    `shared_vtcm` each thread's shared run is resident in VTCM, and
+    `early_spans` issues each first span before staging so they overlap.
+    HVX threads only."""
     comptime assert _NUM_COMPUTE_THREADS >= 3, "staging takes three threads"
+    comptime assert (
+        not early_spans or vtcm_tables
+    ), "early_spans needs vtcm_tables"
+    comptime assert not (
+        early_spans and stage_first
+    ), "stage_first excludes early_spans"
     var thread_id = Int(npu_thread_idx())
     if thread_id >= _NUM_COMPUTE_THREADS:
         return
@@ -2843,6 +3200,15 @@ def _layer_phase2_experts[
     var act_rows = lists.unsafe_offset(3 * list_bytes).unsafe_bitcast[Int32]()
 
     var h_sh = INVALID_UDMA_HANDLE
+    comptime if shared_vtcm:
+        my_sh = (
+            VTCMAllocator()
+            .base.unsafe_offset(shared_vtcm_off + thread_id * sh_bytes)
+            .unsafe_origin_cast[MutUnsafeAnyOrigin]()
+        )
+    var h_early = StaticTuple[UInt32, span_windows]()
+    comptime for w in range(span_windows):
+        h_early[w] = INVALID_UDMA_HANDLE
     comptime if stage_first:
         var h_stage = INVALID_UDMA_HANDLE
         var h_stage2 = INVALID_UDMA_HANDLE
@@ -2886,7 +3252,7 @@ def _layer_phase2_experts[
                 True,
                 0,
             )
-        if sh_count > 0:
+        if sh_count > 0 and not shared_vtcm:
             h_sh = DMAOps.submit_linear_copy(
                 UInt32(thread_id),
                 W_sdn.unsafe_offset(sh_first * s_tile_bytes),
@@ -2901,7 +3267,7 @@ def _layer_phase2_experts[
     else:
         # The shared run's address needs no routing, so it streams in while
         # the threads stage and activate.
-        if sh_count > 0:
+        if sh_count > 0 and not shared_vtcm:
             h_sh = DMAOps.submit_linear_copy(
                 UInt32(thread_id),
                 W_sdn.unsafe_offset(sh_first * s_tile_bytes),
@@ -2909,6 +3275,32 @@ def _layer_phase2_experts[
                 my_sh,
                 0,
             )
+        comptime if early_spans:
+            # This worker's first unit is `worker` (`span_of(0)` below): its
+            # expert is the `worker // n_spans`th active one, read in place.
+            var early = _count_and_nth_active_wid(
+                expert_start_indices,
+                expert_ids,
+                num_total_experts,
+                worker // n_spans,
+            )
+            if worker // n_spans < early[0]:
+                var t0 = (worker % n_spans) * _EXPERT_SPAN_TILES
+                var wid0 = early[1]
+                var n_tiles = min(_EXPERT_SPAN_TILES, row_tiles - t0)
+                var per_w = ceildiv(n_tiles, span_windows)
+                comptime for w in range(span_windows):
+                    var first = w * per_w
+                    if first < n_tiles:
+                        h_early[w] = DMAOps.submit_linear_copy(
+                            UInt32(thread_id),
+                            W_edn.unsafe_offset(
+                                (wid0 * row_tiles + t0 + first) * e_tile_bytes
+                            ),
+                            min(per_w, n_tiles - first) * e_tile_bytes,
+                            my_spans.unsafe_offset(first * e_tile_bytes),
+                            0,
+                        )
         if thread_id == 0:
             comptime if not vtcm_tables:
                 var h_esi = DMAOps.submit_linear_copy(
@@ -3033,10 +3425,10 @@ def _layer_phase2_experts[
         """The transfer of window `w` of unit `i`'s tiles, or an invalid
         handle for a window past its last tile."""
         var unit = span_of(i)
-        var first = w * ceildiv(unit[2], _SPAN_WINDOWS)
+        var first = w * ceildiv(unit[2], span_windows)
         if first >= unit[2]:
             return INVALID_UDMA_HANDLE
-        var count = min(ceildiv(unit[2], _SPAN_WINDOWS), unit[2] - first)
+        var count = min(ceildiv(unit[2], span_windows), unit[2] - first)
         var wid = Int(act_wid.unsafe_offset(unit[0])[])
         return DMAOps.submit_linear_copy(
             UInt32(thread_id),
@@ -3048,14 +3440,17 @@ def _layer_phase2_experts[
             0,
         )
 
-    var cur = StaticTuple[UInt32, _SPAN_WINDOWS]()
-    var nxt = StaticTuple[UInt32, _SPAN_WINDOWS]()
-    comptime for w in range(_SPAN_WINDOWS):
+    var cur = StaticTuple[UInt32, span_windows]()
+    var nxt = StaticTuple[UInt32, span_windows]()
+    comptime for w in range(span_windows):
         cur[w] = INVALID_UDMA_HANDLE
         nxt[w] = INVALID_UDMA_HANDLE
     if my_units > 0:
-        comptime for w in range(_SPAN_WINDOWS):
-            cur[w] = submit_window(0, w)
+        comptime for w in range(span_windows):
+            comptime if early_spans:
+                cur[w] = h_early[w]
+            else:
+                cur[w] = submit_window(0, w)
 
     # Arm the rows of the experts of this thread's units while the first span
     # streams in. Threads sharing an expert write the same values.
@@ -3073,7 +3468,8 @@ def _layer_phase2_experts[
 
     var h_sh_store = INVALID_UDMA_HANDLE
     if sh_count > 0:
-        _ = DMAOps.wait(h_sh)
+        comptime if not shared_vtcm:
+            _ = DMAOps.wait(h_sh)
         for j in range(sh_count):
             for m in range(num_tokens):
                 my_acc.unsafe_offset(m * _ACC_BYTES).unsafe_bitcast[
@@ -3102,13 +3498,13 @@ def _layer_phase2_experts[
     var h_sp_store = INVALID_UDMA_HANDLE
     for i in range(my_units):
         if i + 1 < my_units:
-            comptime for w in range(_SPAN_WINDOWS):
+            comptime for w in range(span_windows):
                 nxt[w] = submit_window(i + 1, w)
         var unit = span_of(i)
         var row0 = Int(act_row0.unsafe_offset(unit[0])[])
         var expert_rows = Int(act_rows.unsafe_offset(unit[0])[])
         var buf = my_spans.unsafe_offset((i & 1) * span_bytes)
-        var per_window = ceildiv(unit[2], _SPAN_WINDOWS)
+        var per_window = ceildiv(unit[2], span_windows)
         if i > 0:
             _ = DMAOps.wait(h_sp_store)
         for j in range(unit[2]):
@@ -3137,7 +3533,7 @@ def _layer_phase2_experts[
             hidden,
             min(unit[2] * _TILE_ROWS, hidden - col0),
         )
-        comptime for w in range(_SPAN_WINDOWS):
+        comptime for w in range(span_windows):
             cur[w] = nxt[w]
     if my_units > 0:
         _ = DMAOps.wait(h_sp_store)
@@ -3228,33 +3624,23 @@ def _copy_halves_kernel[
     hidden: Int,
 ):
     """Prefill's gather of the two stand-alone outputs into `C`'s halves:
-    rows dealt across cores, one DMA per half per row from thread 0, each
-    waited (see `_route_phase_gather` for why one trailing wait is not
-    enough)."""
+    rows dealt across the HVX threads of every core, each copying its rows'
+    halves as one burst (`_burst_copy`)."""
     var thread_id = Int(npu_thread_idx())
-    if thread_id != 0:
+    if thread_id >= _NUM_COMPUTE_THREADS:
         return
-    var nsp_id = Int(npu_core_idx())
-    var effective_num_cores = min(Int(num_cores), Int(npu_num_cores()))
-    for m in range(nsp_id, num_tokens, effective_num_cores):
-        var h_lo = DMAOps.submit_linear(
-            UInt32(0),
-            lo.unsafe_offset(m * hidden).unsafe_bitcast[UInt8](),
-            UInt32(hidden * 2),
-            C.unsafe_offset(m * 2 * hidden).unsafe_bitcast[UInt8](),
-            True,
-            0,
+    var lanes = min(num_cores, Int(npu_num_cores())) * _NUM_COMPUTE_THREADS
+    var lane = Int(npu_core_idx()) * _NUM_COMPUTE_THREADS + thread_id
+    for m in range(lane, num_tokens, lanes):
+        var row = C.unsafe_offset(m * 2 * hidden)
+        _burst_copy(thread_id, row, lo.unsafe_offset(m * hidden), hidden, False)
+        _burst_copy(
+            thread_id,
+            row.unsafe_offset(hidden),
+            hi.unsafe_offset(m * hidden),
+            hidden,
+            m + lanes >= num_tokens,
         )
-        var h_hi = DMAOps.submit_linear(
-            UInt32(0),
-            hi.unsafe_offset(m * hidden).unsafe_bitcast[UInt8](),
-            UInt32(hidden * 2),
-            C.unsafe_offset(m * 2 * hidden + hidden).unsafe_bitcast[UInt8](),
-            True,
-            0,
-        )
-        _ = DMAOps.wait(h_lo)
-        _ = DMAOps.wait(h_hi)
 
 
 def ffn_layer_gemv_dispatch[

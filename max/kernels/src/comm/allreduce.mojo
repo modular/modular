@@ -483,10 +483,8 @@ comptime allreduce_tuning_table = Table(
             num_blocks=512,
             algorithm=AllReduceAlgorithm.ONE_STAGE,
         ),
-        # 8xB200 bf16 2-stage: the plain allreduce at 384 blocks beats 512 by
-        # 10-20% from 16MB to 1GB (426 vs 511 us at 128MB) and ties it at
-        # 4-8MB. The fused allreduce + RMSNorm keeps 512: at 384 its bf16
-        # output runs 2-11% slower from 64MB to 256MB.
+        # The plain allreduce reads `plain_allreduce_tuning_table` for 8xB200;
+        # multimem falls back here and keeps the 384-block override.
         AllReduceTuningConfig(
             ngpus=8,
             num_bytes=(2 * GB),
@@ -599,6 +597,97 @@ comptime allreduce_tuning_table = Table(
     ],
     "allreduce_table",
 )
+
+# Plain allreduce only: the fused collectives keep reading
+# `allreduce_tuning_table` (8xB200 Lamport up to 1 MiB). A (sm_version, ngpus)
+# pair listed here replaces that table for the plain allreduce; every other
+# pair keeps reading `allreduce_tuning_table`.
+#
+# 8xB200, bf16, device graph over a producer kernel
+# (bench_allreduce_graph.yaml), us per call, 1-stage / 2-stage / Lamport:
+#   16 KiB     7.0 / 11.7 /  8.9
+#   0.25 MiB   9.3 / 15.1 / 12.4
+#   0.75 MiB  14.8 / 16.0 / 23.0
+#   0.875 MiB 16.5 / 16.4 / 24.6
+#   1 MiB     17.9 / 17.1 / 26.0
+#   1.5 MiB   23.4 / 18.0 / n/a
+#   2 MiB     29.6 / 19.0 / n/a
+# 1-stage is fastest up to the 0.875 MiB crossover and 2-stage above it.
+# Lamport is within 0.3 us of 1-stage only at 1-2 KiB.
+#
+# At 384 blocks the 2-stage kernel beats 512 by 10-20% from 16MB to 1GB (426
+# vs 511 us at 128MB) and ties it at 4-8MB. The fused allreduce + RMSNorm keeps
+# 512: at 384 its bf16 output runs 2-11% slower from 64MB to 256MB.
+comptime plain_allreduce_tuning_table = Table(
+    [
+        AllReduceTuningConfig(
+            ngpus=-1,
+            num_bytes=-1,
+            sm_version="sm_100a",
+            num_blocks=512,
+            algorithm=AllReduceAlgorithm.ONE_STAGE,
+        ),
+        AllReduceTuningConfig(
+            ngpus=8,
+            num_bytes=(896 * KB),
+            sm_version="sm_100a",
+            num_blocks=512,
+            algorithm=AllReduceAlgorithm.ONE_STAGE,
+        ),
+        AllReduceTuningConfig(
+            ngpus=8,
+            num_bytes=(2 * MB),
+            sm_version="sm_100a",
+            num_blocks=512,
+            algorithm=AllReduceAlgorithm.TWO_STAGE,
+        ),
+        AllReduceTuningConfig(
+            ngpus=8,
+            num_bytes=(2 * GB),
+            sm_version="sm_100a",
+            num_blocks=384,
+            algorithm=AllReduceAlgorithm.TWO_STAGE,
+        ),
+    ],
+    "plain_allreduce_table",
+)
+
+
+@always_inline
+def _plain_allreduce_config[
+    ngpus: Int, sm_version: StaticString, use_multimem: Bool
+](num_bytes: Int) -> AllReduceTuningConfig:
+    """Selects the plain allreduce's tuning config.
+
+    Parameters:
+        ngpus: Number of ranks in the collective.
+        sm_version: Target SM version string.
+        use_multimem: Whether the input is multimem. Multimem keeps
+            `allreduce_tuning_table`, which the plain table was not measured
+            with.
+
+    Args:
+        num_bytes: Per-rank message size in bytes.
+
+    Returns:
+        The config for `num_bytes` from `plain_allreduce_tuning_table` if it
+        lists this `(sm_version, ngpus)`, else from `allreduce_tuning_table`.
+    """
+
+    def _lists_pair(x: AllReduceTuningConfig) {} -> Bool:
+        return x.get_sm_version() == sm_version and x.get_ngpus() == ngpus
+
+    comptime plain_entries = plain_allreduce_tuning_table.query_index(
+        rule=_lists_pair
+    )
+    comptime if use_multimem or len(plain_entries) == 0:
+        return dispatch_select_comm_config[
+            ngpus, sm_version, allreduce_tuning_table
+        ](num_bytes)
+    else:
+        return dispatch_select_comm_config[
+            ngpus, sm_version, plain_allreduce_tuning_table
+        ](num_bytes)
 
 
 @__name(t"naive_reduce_{dtype}")
@@ -2701,8 +2790,8 @@ def allreduce[
     # TODO: check all devices have the same GPU sm_version
     comptime sm_version = ctx.default_device_info.version
     var num_bytes = num_elements * size_of[dtype]()
-    var dispatch_config = dispatch_select_comm_config[
-        group_size, sm_version, allreduce_tuning_table
+    var dispatch_config = _plain_allreduce_config[
+        group_size, sm_version, use_multimem
     ](num_bytes)
     comptime if sm_version != "CDNA4":
         if case .some(

@@ -293,9 +293,9 @@ struct Mode(TrivialRegisterPassable, Writable):
     comptime SEP = "+"
 
     def __init__(out self, handle: String = "run+benchmark+verify") raises:
-        var handle_lower = List(handle.lower().split(Self.SEP))
+        var handle_lower = handle.lower()
         self = Self.NONE
-        for h in handle_lower:
+        for h in handle_lower.split(Self.SEP):
             match h:
                 case == (String(Self.RUN.handle)):
                     self.append(Self.RUN)

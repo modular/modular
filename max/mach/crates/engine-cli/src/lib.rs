@@ -261,14 +261,9 @@ struct Cli {
     sjf_prefill_head_share: f64,
 
     /// Accepted and ignored: chunked prefill (split over-budget prefills) is
-    /// on unless `--no-enable-chunked-prefill` is passed.
+    /// always on.
     #[arg(long, default_value = "false")]
     enable_chunked_prefill: bool,
-
-    /// Disables chunked prefill. A block-diffusion artifact boots only with
-    /// this flag.
-    #[arg(long, hide = true)]
-    no_enable_chunked_prefill: bool,
 
     /// Maximum requests waiting for admission to a batch (accepted, or in the
     /// prefill queue, but not yet running). A request arriving at the cap is
@@ -356,13 +351,14 @@ struct Cli {
     #[arg(long)]
     no_device_graph_capture: bool,
 
-    /// Enable KV page prefix caching (on by default; kept for explicitness).
-    #[arg(long, default_value = "false")]
-    enable_prefix_caching: bool,
-
-    /// Disable KV page prefix caching.
-    #[arg(long)]
-    no_enable_prefix_caching: bool,
+    /// Accepted and ignored, so deployments that pass it still boot: prefix
+    /// caching is on unless the artifact cannot use it.
+    #[arg(
+        id = "enable_prefix_caching",
+        long = "enable-prefix-caching",
+        hide = true
+    )]
+    _enable_prefix_caching: bool,
 
     /// Keep the checkpoint's pages resident after initialization instead of
     /// dropping them; the mappings stay either way. For measuring what the
@@ -730,54 +726,8 @@ struct Cli {
     dkv_stage_shares: bool,
 
     // ---- In-process host/disk KV tier ---------------------------------------
-    /// GiB of pinned host memory for the in-process host/disk KV tier, which
-    /// offloads and reloads cache pages — a hybrid's recurrent state included
-    /// — without an external dKV store. Unset leaves the tier off. Needs
-    /// prefix caching and never `--dkv-endpoint`: one tier serves a cache.
-    /// Rounds down to whole huge blocks, so the tier keeps what fits.
-    #[arg(long, value_parser = parse_gigabytes)]
-    host_offload_max_gb: Option<f64>,
-
-    /// Directory of the host tier's disk last level, deleted at shutdown.
-    /// Unset auto-creates one under the system temp dir.
-    #[arg(long)]
-    disk_offload_dir: Option<String>,
-
-    /// GiB cap of the host tier's disk last level. Unset is twice the device
-    /// page pool; 0 turns the disk level off.
-    #[arg(long, value_parser = parse_disk_gigabytes)]
-    disk_offload_max_gb: Option<f64>,
-
-    /// Open the disk level with `O_DIRECT`, padding each leaf's host row and
-    /// disk slot to a multiple of 4096 bytes. No buffered fallback: the boot
-    /// fails if direct I/O does not work. Needs a disk level; refused with
-    /// `--dkv-endpoint`.
-    #[arg(long)]
-    disk_offload_direct_io: bool,
-
-    /// Encrypt every block the disk level writes with AES-256-GCM under a
-    /// per-process key held only in memory. Needs a disk level.
-    #[arg(long)]
-    disk_offload_encryption: bool,
-
-    /// `mlock` the host tier's registered staging. Only protects it from
-    /// compaction when the node sets `vm.compact_unevictable_allowed=0`.
-    #[arg(long)]
-    host_staging_mlock: bool,
-
-    /// How the host tier allocates its pinned staging: `registered` (default)
-    /// or `driver`, which compaction cannot migrate. On AMD, `driver` needs
-    /// `HSA_USERPTR_FOR_PAGED_MEM=0` and refuses `O_DIRECT`.
-    #[arg(long, value_parser = parse_host_staging_alloc)]
-    host_staging_alloc: Option<engine_core::HostStagingAlloc>,
-
-    /// Concurrent host-to-device onload copies for the host tier. Unset is 1.
-    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
-    num_h2d_onload_lanes: Option<u32>,
-
-    /// Disk I/O worker threads for the host tier's disk level. Unset is 32.
-    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
-    num_disk_workers: Option<u32>,
+    #[command(flatten)]
+    host_tier: host_tier::HostTierArgs,
 
     // ---- Prefill/decode disaggregation --------------------------------------
     /// Prefill/decode disaggregation role. `export` serves prefill legs: it
@@ -908,15 +858,6 @@ struct Cli {
     runtime_state_dir: Option<std::path::PathBuf>,
 }
 
-fn parse_host_staging_alloc(value: &str) -> Result<engine_core::HostStagingAlloc, String> {
-    use engine_core::HostStagingAlloc;
-    match value {
-        "registered" => Ok(HostStagingAlloc::Registered),
-        "driver" => Ok(HostStagingAlloc::Driver),
-        other => Err(format!("expected registered or driver, got {other:?}")),
-    }
-}
-
 fn parse_disagg_role(value: &str) -> Result<engine_core::disagg::DisaggRole, String> {
     use engine_core::disagg::DisaggRole;
     match value {
@@ -925,19 +866,6 @@ fn parse_disagg_role(value: &str) -> Result<engine_core::disagg::DisaggRole, Str
         "both" => Ok(DisaggRole::Both),
         other => Err(format!("expected export, import or both, got {other:?}")),
     }
-}
-
-/// `--disk-offload-max-gb`: a finite GiB count; 0 turns the disk level off.
-fn parse_disk_gigabytes(value: &str) -> Result<f64, String> {
-    let gb: f64 = value
-        .parse()
-        .map_err(|_| format!("expected a GiB count, got {value:?}"))?;
-    if !gb.is_finite() || gb < 0.0 {
-        return Err(format!(
-            "expected a positive or zero GiB count, got {value:?}"
-        ));
-    }
-    Ok(gb)
 }
 
 /// A boolean switch as a values file writes it: `BoolishValueParser`'s
@@ -974,7 +902,7 @@ pub(crate) fn parse_model_version(value: &str) -> Result<MetadataValue<Ascii>, S
 
 /// A `--*-gb` byte budget: a finite positive GiB count. Leaving the flag out
 /// is how a tier is turned off, so 0 is a bad value, not an empty tier.
-fn parse_gigabytes(value: &str) -> Result<f64, String> {
+pub(crate) fn parse_gigabytes(value: &str) -> Result<f64, String> {
     let gb: f64 = value
         .parse()
         .map_err(|_| format!("expected a GiB count, got {value:?}"))?;
@@ -1075,65 +1003,14 @@ fn dkv_settings_from_cli(cli: &Cli) -> Option<engine_driver::DkvSettings> {
 /// each other or the dKV tier.
 fn host_tier_from_cli(cli: &Cli) -> Result<Option<engine_core::HostTierConfig>, String> {
     // dKV's disk tier is out of process; the flag would do nothing there.
-    if cli.disk_offload_direct_io && !cli.dkv_endpoint.is_empty() {
+    if cli.host_tier.disk_offload_direct_io && !cli.dkv_endpoint.is_empty() {
         return Err(
             "--disk-offload-direct-io and --dkv-endpoint are mutually exclusive: direct \
              I/O applies to the in-process host tier's disk level, not to dKV"
                 .to_owned(),
         );
     }
-    let Some(host_gb) = cli.host_offload_max_gb else {
-        let tuned = [
-            ("--disk-offload-dir", cli.disk_offload_dir.is_some()),
-            ("--disk-offload-max-gb", cli.disk_offload_max_gb.is_some()),
-            ("--disk-offload-direct-io", cli.disk_offload_direct_io),
-            ("--disk-offload-encryption", cli.disk_offload_encryption),
-            ("--host-staging-mlock", cli.host_staging_mlock),
-            ("--host-staging-alloc", cli.host_staging_alloc.is_some()),
-            ("--num-h2d-onload-lanes", cli.num_h2d_onload_lanes.is_some()),
-            ("--num-disk-workers", cli.num_disk_workers.is_some()),
-        ];
-        return match tuned.iter().find(|(_, set)| *set) {
-            Some((flag, _)) => Err(format!(
-                "{flag} belongs to the host tier: set --host-offload-max-gb to serve one"
-            )),
-            None => Ok(None),
-        };
-    };
-    let to_bytes = |gb: f64| (gb * 1024.0 * 1024.0 * 1024.0).round() as usize;
-    let tier = engine_core::HostTierConfig {
-        host_bytes: to_bytes(host_gb),
-        disk_dir: cli.disk_offload_dir.clone(),
-        disk_max_bytes: cli.disk_offload_max_gb.map(to_bytes),
-        disk_direct_io: cli.disk_offload_direct_io,
-        disk_encryption: cli.disk_offload_encryption,
-        staging_mlock: cli.host_staging_mlock,
-        staging_alloc: cli.host_staging_alloc.unwrap_or_default(),
-        onload_lanes: cli.num_h2d_onload_lanes.map(|n| n as usize),
-        disk_workers: cli.num_disk_workers.map(|n| n as usize),
-    };
-    if tier.staging_mlock && tier.staging_alloc == engine_core::HostStagingAlloc::Driver {
-        return Err(
-            "--host-staging-mlock applies to --host-staging-alloc=registered; \
-             driver-allocated staging is already owned by the driver"
-                .to_owned(),
-        );
-    }
-    if tier.disk_max_bytes == Some(0) {
-        if tier.disk_workers.is_some() {
-            return Err("--num-disk-workers sets the disk level's I/O threads, and \
-                 --disk-offload-max-gb 0 turns the disk level off"
-                .to_owned());
-        }
-        if tier.disk_direct_io {
-            return Err(
-                "--disk-offload-direct-io needs a disk level, and --disk-offload-max-gb 0 \
-                 turns it off"
-                    .to_owned(),
-            );
-        }
-    }
-    Ok(Some(tier))
+    cli.host_tier.config()
 }
 
 /// The `--disagg-*` flags as the engine's disaggregation config.
@@ -1233,18 +1110,9 @@ fn prefill_strategy(cli: &Cli) -> PrefillStrategy {
     }
 }
 
-/// Warns that `--scheduling-strategy sjf` changes nothing on a boot that
-/// prefills whole prompts.
-fn warn_inert_shortest_first(cli: &Cli, enable_chunked_prefill: bool) {
-    if prefill_strategy(cli) == PrefillStrategy::Sjf && !enable_chunked_prefill {
-        warn!("engine-cli: --scheduling-strategy sjf has no effect: it needs chunked prefill");
-    }
-}
-
 /// The scheduling policy's settings the flags set, over its defaults.
-fn scheduling_flags(cli: &Cli, enable_chunked_prefill: bool) -> DefaultSchedulingConfig {
+fn scheduling_flags(cli: &Cli) -> DefaultSchedulingConfig {
     DefaultSchedulingConfig {
-        enable_chunked_prefill,
         prefill_strategy: prefill_strategy(cli),
         prefill_head_share: cli.sjf_prefill_head_share,
         decode_priority_kv_pct: cli.decode_priority_kv_pct,
@@ -1329,6 +1197,7 @@ async fn begin_drain(health: &HealthHandle, drain_tx: &tokio::sync::watch::Sende
 mod artifact;
 mod config_file;
 mod config_origin;
+mod host_tier;
 mod pipeline_main;
 
 #[must_use]
@@ -1827,9 +1696,10 @@ fn detect_model_artifact(path: &Path) -> Result<ModelArtifact, String> {
 
 /// Token-serving flags explicitly set alongside a block-diffusion denoiser.
 /// The denoiser replaces the sampler (its argmax IS the output), writes
-/// canvas K/V into uncommitted slots (so prefix caching and capture cannot
-/// apply), and runs its whole denoise loop inside one engine iteration (so
-/// overlap and speculative decoding cannot interleave with it).
+/// canvas K/V into uncommitted slots (so capture cannot apply), and runs its
+/// whole denoise loop inside one engine iteration (so overlap and speculative
+/// decoding cannot interleave with it). Prefix caching is turned off, not
+/// refused.
 fn block_diffusion_conflicting_flags(cli: &Cli) -> Vec<&'static str> {
     let mut flags = Vec::new();
     if !cli.spec_model_path.is_empty() {
@@ -1837,9 +1707,6 @@ fn block_diffusion_conflicting_flags(cli: &Cli) -> Vec<&'static str> {
     }
     if cli.device_graph_capture {
         flags.push("--device-graph-capture");
-    }
-    if cli.enable_prefix_caching {
-        flags.push("--enable-prefix-caching");
     }
     flags
 }
@@ -1864,9 +1731,6 @@ fn bundle_conflicting_flags(cli: &Cli) -> Vec<&'static str> {
     }
     if cli.device_graph_capture {
         flags.push("--device-graph-capture");
-    }
-    if cli.enable_prefix_caching {
-        flags.push("--enable-prefix-caching");
     }
     flags
 }

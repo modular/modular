@@ -115,9 +115,8 @@ class Flux2TransformerBlock(Module[..., tuple[Tensor, Tensor]]):
                 :func:`~.layers.attention.flux2_rope_freqs_cis` returns.
 
         Returns:
-            Tuple ``(encoder_hidden_states, hidden_states)``, matching
-            the legacy block's return order so the top-level transformer
-            can keep the same outer-loop wiring.
+            Tuple ``(encoder_hidden_states, hidden_states)``, the order
+            the top-level transformer's block loop takes.
         """
         (
             (shift_msa, scale_msa, gate_msa),
@@ -185,8 +184,7 @@ class Flux2SingleTransformerBlock(Module[..., Tensor]):
     """Single-stream parallel-attention+MLP transformer block.
 
     The block expects the caller to have concatenated text and image
-    tokens along the sequence axis ahead of time (matching the legacy
-    top-level transformer's ``hidden_states_d`` construction); the
+    tokens along the sequence axis ahead of time; the
     split-back-into-streams handling stays at the transformer level.
     """
 

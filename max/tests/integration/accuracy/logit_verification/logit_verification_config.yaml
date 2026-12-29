@@ -114,21 +114,6 @@ logit_verification_pipelines:
   # Likely as cosine distance and kl divergence drop below ~1e-5, they should
   # be migrated to being a robust pipelines.
 
-  bartowski/Meta-Llama-3.1-8B-Instruct-GGUF-q4_k:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "meta-llama/Llama-3.1-8B-Instruct"
-    compatible_with: [cpu]
-    encoding: q4_k
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/torch_llama3.1-8b_q4_k_golden/1/13c75e9e445ecf05c1fbc0f2f9e73361062c2efbc62c01575278cfa4d0a64b2e/torch_llama3.1-8b_q4_k_golden.tar.gz"
-      json_file: "torch_llama3.1-8b_q4_k_golden.json"
-    # TODO(AIPIPE-135): Something is wildly wrong about our Q4_K
-    # pipeline.  We only pass with these sky-high tolerances --
-    # something is very wrong but at least we will be able to detect
-    # further regressions with this.
-    cos_dist_threshold: 0.62
-    kl_div_threshold: 2.6e-02
 
   meta-llama/Llama-3.1-8B-Instruct-bfloat16:
     config_params_override: {"prefer_module_v3": false}
@@ -156,92 +141,13 @@ logit_verification_pipelines:
     kl_div_threshold: 7.4e-3
     timeout: 1200
 
-  RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-float8-static:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-float8-static"
-    compatible_with: [gpu]
-    encoding: float8_e4m3fn
-    tags: [float8-support]
-    # This model does not run with torch and transformers.
-    # It only runs with vllm.
-    # For now compare to the bfloat16 goldens cause we have them.
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/torch_llama_golden/6/03d7f428e3fdd43f6436ff19c5c5f7245e7cb71deacd17e8b0d0bd8f35701daa/torch_llama_golden.tar.gz"
-      json_file: "torch_llama3_1_bfloat16_golden.json"
-    cos_dist_threshold: 9.7e-03
-    kl_div_threshold: 8.6e-2
 
-  RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-dynamic-float8-dynamic:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-dynamic"
-    compatible_with: [gpu]
-    encoding: float8_e4m3fn
-    tags: [float8-support]
-    # This model does not run with torch and transformers.
-    # It only runs with vllm.
-    # For now compare to the bfloat16 goldens cause we have them.
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/torch_llama_golden/6/03d7f428e3fdd43f6436ff19c5c5f7245e7cb71deacd17e8b0d0bd8f35701daa/torch_llama_golden.tar.gz"
-      json_file: "torch_llama3_1_bfloat16_golden.json"
-    cos_dist_threshold: 1.4e-02
-    kl_div_threshold: 1.2e-01
 
-  nvidia/Llama-3.1-8B-Instruct-NVFP4:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "nvidia/Llama-3.1-8B-Instruct-NVFP4"
-    compatible_with: [gpu]
-    encoding: float4_e2m1fnx2
-    tags: [nvidia-only, no-h100]
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/vllm_llama_3_1_8B_nvfp4/20260205_180241_nvidia-Llama-3.1-8B-Instruct-NVFP4_vllm.json.tar.gz"
-      json_file: "tmp/20260205_180241_nvidia-Llama-3.1-8B-Instruct-NVFP4_vllm.json"
-    cos_dist_threshold: 5.8e-04
-    kl_div_threshold: 3.0e-01
 
-  nvidia/Llama-3.1-405B-Instruct-NVFP4:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "nvidia/Llama-3.1-405B-Instruct-NVFP4"
-    compatible_with: [gpu]
-    encoding: float4_e2m1fnx2
-    tags: [nvidia-only, nvidia-multi, no-h100]
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/vllm_llama_3_1_405B_nvfp4/20260210_031603_nvidia-Llama-3.1-405B-Instruct-NVFP4_vllm.json.tar.gz"
-      json_file: "tmp/20260210_031603_nvidia-Llama-3.1-405B-Instruct-NVFP4_vllm.json"
-    cos_dist_threshold: 4.5e-04
-    kl_div_threshold: 1.4e-1
 
-  RedHatAI/Meta-Llama-3.1-405B-Instruct-FP8-dynamic:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "RedHatAI/Meta-Llama-3.1-405B-Instruct-FP8-dynamic"
-    compatible_with: [gpu]
-    encoding: float8_e4m3fn
-    tags: [nvidia-multi, 8xb200]
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/RedHatAI_Meta-Llama-3.1-405B-Instruct-FP8-dynamic_golden/1/58bcc105671be4a0fb59070924a231ab4fefd02879dd6e826d4d8f99ddfb962f/RedHatAI_Meta-Llama-3.1-405B-Instruct-FP8-dynamic_golden.tar.gz"
-      json_file: "vllm_RedHatAI_Meta-Llama-3.1-405B-Instruct-FP8-dynamic_float8_e4m3fn_golden.json"
-    cos_dist_threshold: 2.0e-05
-    kl_div_threshold: 1.0e-02
 
   # TODO: Unusually high KL divergence (~19) observed locally vs vLLM — investigate
   # whether autofp8 quantization differences between MAX and vLLM cause this drift.
-  modularai/Llama-3.1-405B-Instruct-autofp8:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "modularai/Llama-3.1-405B-Instruct-autofp8"
-    compatible_with: [gpu]
-    encoding: float8_e4m3fn
-    tags: [nvidia-multi, 8xb200, float8-support]
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/modularai_Llama-3.1-405B-Instruct-autofp8_golden/1/4ff2923bf69375f3d62f9386a75ea63bbd71ebf3b7d6f5376759d3b5e3c650a5/modularai_Llama-3.1-405B-Instruct-autofp8_golden.tar.gz"
-      json_file: "vllm_modularai_Llama-3.1-405B-Instruct-autofp8_float8_e4m3fn_golden.json"
-    timeout: 3600
-    cos_dist_threshold: 3.8e-04
-    kl_div_threshold: 1.6e-01
 
   Qwen/Qwen3-VL-30B-A3B-Instruct:
     pre_submit_agents: []
@@ -446,33 +352,7 @@ logit_verification_pipelines:
     tags: [nvidia-only]
     cos_dist_threshold: .6 # FIXME: Reduce to ~.0015 after MODELS-1490 is closed
 
-  hugging-quants/Meta-Llama-3.1-8B-Instruct-GPTQ-INT4-gptq:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "hugging-quants/Meta-Llama-3.1-8B-Instruct-GPTQ-INT4"
-    compatible_with: [gpu]
-    encoding: gptq
-    tags: [nvidia-only]
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/torch_llama-gptq_golden/0/7e5b7b4d1764033be69e85e0badc9dca82c94c8d2def1216d317b149a621daef/torch_llama-gptq_golden.tar.gz"
-      json_file: "torch_llama-gptq_golden.json"
-    cos_dist_threshold: 1e-3
-    kl_div_threshold: 2.7e-3
 
-  hugging-quants/Meta-Llama-3.1-8B-Instruct-GPTQ-INT4-gptq-no-perm-idx:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "kaitchup/DeepSeek-R1-Distill-Llama-8B-AutoRound-GPTQ-4bit"
-    compatible_with: [gpu]
-    encoding: gptq
-    tags: [nvidia-only, manual]  # pending huggingface/transformers#45488
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/torch_llama-gptq_golden/0/7e5b7b4d1764033be69e85e0badc9dca82c94c8d2def1216d317b149a621daef/torch_llama-gptq_golden.tar.gz"
-      json_file: "torch_llama-gptq-no-perm-idx_golden.json"
-    absolute_tolerance: 1.0e-04
-    relative_tolerance: 2.0e00
-    cos_dist_threshold: 6.4e-04
-    kl_div_threshold: 5.5e-03
 
   # TODO(MODELS-812): Investigate deepseek timeout
   kathywu95/deepseek-v3-small-random-bfloat16:
@@ -677,18 +557,6 @@ logit_verification_pipelines:
     cos_dist_threshold: 1e3
     kl_div_threshold: 5.0e-01
 
-  RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-dynamic-BF16-LoRA:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-dynamic-BF16-LoRA"
-    compatible_with: [gpu]
-    encoding: float8_e4m3fn
-    tags: [nvidia-only, no-h100, float8-support, manual]
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/vllm_llama_3_1_8B_fp8_bf16_lora/1/6db6cad8339db70f2975e9a610d79a8a57ba9b8c43a949d8008b95a0faf22f28/vllm_llama_3_1_8B_fp8_bf16_lora.tar.gz"
-      json_file: "vllm_llama3_1_8B_float8_dyanmic_bf16_lora_golden.json" # spellchecker:disable-line
-    cos_dist_threshold: 1.41e-01
-    kl_div_threshold: 7.1e-01
 
   # ========== Pixel Generation Pipelines ==========
 

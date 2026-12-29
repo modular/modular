@@ -210,6 +210,7 @@ fn plan(coordinator: &mut Coordinator, request: u64, sample: bool) -> PipelinePl
                 draft_tokens: 0,
                 write_floor: 0,
                 window_start: 0,
+                seat: 1,
                 sampling: None,
                 request_id: request,
                 step_id: 0,

@@ -637,7 +637,7 @@ The flags the tests cover, by engine-cli name:
 | `--scheduling-strategy`                                           | `cached_followups_beside_long_prompts`              |                                                                           |
 | `--enable-in-flight-batching` (`--no-`)                           | `in_flight_batching`, `dp_in_flight_batching`       | every workload                                                            |
 | the artifact's `prefill_token_budget`                             | `dp_prefill_hold_kv_pressure`                       |                                                                           |
-| `--enable-prefix-caching` (`--no-`)                               | `prefix_aware_prefill`, `multi_turn_prefix_reuse`   | on in every run                                                           |
+| prefix caching (the artifact's `prefix_caching`)                  | `prefix_aware_prefill`, `multi_turn_prefix_reuse`   | on in every run                                                           |
 | `--dp-prefill-max-hold-us`                                        | `dp_prefill_hold`, `dp_in_flight_batching`          | `dp-hold`: DP4, DP8; `long_chat_m31_*` at DP2                             |
 | the artifact's `max_batch_size`                                   | `batch_size_cap`                                    |                                                                           |
 | the artifact's `parallel.dp` (replica placement, prefix affinity) | `dp_placement`, `dp_prefix_affinity`                | DP4, DP8                                                                  |

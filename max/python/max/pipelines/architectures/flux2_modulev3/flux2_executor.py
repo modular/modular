@@ -10,11 +10,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Flux2 single-``Module`` model."""
+"""FLUX.2-dev: the single-``Module`` model and its executor."""
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable, Mapping
+from typing import Any, Protocol
 
 import numpy as np
 import numpy.typing as npt
@@ -22,21 +24,46 @@ from max import functional
 from max import functional as F
 from max.driver import CPU, Buffer, Device, load_devices
 from max.dtype import DType
+from max.engine import InferenceSession
 from max.graph import DeviceRef, TensorType
 from max.nn import Module
 from max.pipelines.context import PixelContext
+from max.pipelines.diffusion.cache import TaylorSeerCache
+from max.pipelines.diffusion.config import DenoisingCacheConfig
+from max.pipelines.diffusion.first_block_cache import FirstBlockCache
 from max.pipelines.diffusion.vae import Vae
 from max.pipelines.lib import float32_array_to_buffer
 from max.pipelines.lib.config.model_config import (
     _resolve_component_encoding_and_weights,
 )
+from max.pipelines.lib.interfaces.pipeline_model import (
+    _cast_to_parameter_dtypes,
+)
 from max.pipelines.lib.model_manifest import ModelManifest
-from max.pipelines.lib.weight_loader import WeightLoader, swap_prefix
+from max.pipelines.lib.pipeline_executor import PipelineExecutor
+from max.pipelines.lib.pipeline_runtime_config import PipelineRuntimeConfig
+from max.pipelines.lib.weight_loader import (
+    WeightLoader,
+    adapt_module_loader,
+    dict_loader,
+    rename,
+    swap_prefix,
+)
 from max.pipelines.modeling.config_enums import supported_encoding_dtype
+from max.pipelines.weights.weight_loading import auto_cast_weights_from_env
 from max.profiler import traced
 from max.tensor import Tensor
 
-from .components import Denoiser, TextEncoder
+from .buffers import as_buffer, repeat_per_image
+from .components import (
+    DenoiseComputeFirstBlockCacheModule,
+    DenoiseComputeModule,
+    DenoisePredictModule,
+    Denoiser,
+    ImageEncodeModule,
+    TextEncoder,
+    VaeDecodeModule,
+)
 from .flux2_inputs import Flux2ModelInputs
 from .flux2_outputs import Flux2ExecutorOutputs
 from .weight_adapters import convert_bfl_nvfp4
@@ -55,24 +82,12 @@ class FLUXModule(Module[..., Tensor]):
     ``manifest["text_encoder"].device_specs[0]``).
 
     No graph construction, weight binding, or session compilation lives
-    on this class.  The caller (typically
-    :class:`~max.pipelines.diffusion.pipeline.PixelGenerationPipeline`)
-    is responsible for:
-
-    1. Wrapping construction in :func:`max.functional.lazy`.
-    2. Composing ``manifest.loader()`` through
-       :func:`~max.pipelines.lib.weight_loader.adapt_module_loader` and
-       materialising the Module's declared parameters into a
-       compile-ready ``weights`` mapping (the walker descends into every
-       ``HasLoaderAdapter`` sub-Module automatically).
-    3. Calling :meth:`~max.nn.Module.compile` with
-       :meth:`input_types` and the materialised weights.
-    4. Driving the resulting ``CompiledCallable`` against
-       :meth:`prepare_inputs` and :meth:`from_outputs` for each batch.
+    on this class.  :class:`Flux2Executor` wraps construction in
+    :func:`max.functional.lazy`, binds the weights through
+    :func:`~max.pipelines.lib.weight_loader.adapt_module_loader` (which
+    descends into every ``HasLoaderAdapter`` sub-Module), and compiles
+    its stages as separate graphs.
     """
-
-    default_num_inference_steps: int = 28
-    """Default number of denoising steps when the user does not specify one."""
 
     # Fallback VAE scale factor when not derivable from the manifest.
     _DEFAULT_VAE_SCALE_FACTOR: int = 8
@@ -170,7 +185,11 @@ class FLUXModule(Module[..., Tensor]):
         latent_image_ids: Tensor,
         image_latent_ids: Tensor,
     ) -> Tensor:
-        """Forward pass through the Module tree.
+        """The whole pipeline as one graph, the denoising loop inside it.
+
+        :class:`Flux2Executor` doesn't call this: it compiles the
+        sub-Modules as separate graphs and loops on the host. This is for
+        a caller that compiles the pipeline as one graph.
 
         Runs the text encoder and VAE image encoder unconditionally,
         threads the caller-supplied ``latents`` through the denoising
@@ -178,11 +197,11 @@ class FLUXModule(Module[..., Tensor]):
         ``num_inference_steps`` iterations.
 
         Initial noise is pre-generated on CPU by :meth:`prepare_inputs`
-        using ``np.random.RandomState(seed).standard_normal()``,
-        matching the legacy executor.  Sampling in the graph (via
-        ``ops.random``) would diverge from the legacy executor because MAX's in-graph
-        RNG produces different values than numpy's ``RandomState`` for
-        the same seed, breaking accuracy parity.
+        using ``np.random.RandomState(seed).standard_normal()``, the
+        noise the FLUX.2 tokenizer samples for the same seed.  Sampling
+        in the graph (via ``ops.random``) would give other noise: MAX's
+        in-graph RNG produces different values than numpy's
+        ``RandomState`` for the same seed.
 
         ``h_carrier`` and ``w_carrier`` carry the latent grid shape:
         ``packed_h = h_carrier.shape[0]``,
@@ -236,8 +255,7 @@ class FLUXModule(Module[..., Tensor]):
         # Use the caller-supplied initial latents.  Pre-generated on
         # CPU by :meth:`prepare_inputs` using
         # ``np.random.RandomState(seed).standard_normal()`` and then
-        # patchified + packed to match the V2 executor's noise shape
-        # and distribution.  The ``rebind`` pins the batch dim to the
+        # patchified + packed.  The ``rebind`` pins the batch dim to the
         # canonical ``batch`` (from ``guidance``) and the sequence dim
         # to the symbolic ``image_seq`` declared in :meth:`input_types`
         # so MOGG's Mojo-kernel lowering pass can resolve dynamic dims
@@ -348,7 +366,7 @@ class FLUXModule(Module[..., Tensor]):
         return self.vae.decode(final_latents, h_carrier, w_carrier)
 
     def input_types(self) -> tuple[TensorType, ...]:
-        """Input tensor types for compilation, sourced from sub-Modules."""
+        """:meth:`forward`'s input types, sourced from sub-Modules."""
         transformer_ref = DeviceRef.from_device(self._transformer_device)
         return (
             *self.text_encoder.input_types(),
@@ -356,8 +374,7 @@ class FLUXModule(Module[..., Tensor]):
             # latents: pre-generated initial noise, shape
             # ``(batch, image_seq, num_channels)`` in the model dtype.
             # Pre-generated on CPU by :meth:`prepare_inputs` using
-            # ``np.random.RandomState(seed).standard_normal()`` to match
-            # the V2 executor's noise distribution.
+            # ``np.random.RandomState(seed).standard_normal()``.
             TensorType(
                 self._model_dtype,
                 ["batch", "image_seq", self.denoiser.transformer.in_channels],
@@ -416,12 +433,6 @@ class FLUXModule(Module[..., Tensor]):
             raise ValueError(
                 "FLUXModule requires non-empty sigmas in PixelContext"
             )
-        if context.seed is None:
-            raise ValueError(
-                "FLUXModule requires a seed on PixelContext; "
-                "pass `seed` on the request body so the graph can sample "
-                "initial noise deterministically."
-            )
 
         latent_h = context.height // self._vae_scale_factor
         latent_w = context.width // self._vae_scale_factor
@@ -438,12 +449,10 @@ class FLUXModule(Module[..., Tensor]):
         text_ids = Buffer.from_dlpack(context.text_ids).to(
             self._transformer_device
         )
-        # Generate initial noise on CPU matching V2's executor:
-        # ``np.random.RandomState(seed).standard_normal()`` produces
-        # the bit-identical noise the legacy path uses (and matches the
-        # legacy tokenizer's ``_randn_tensor``).  The MAX in-graph RNG
-        # produces different values for the same seed, which is why
-        # the previous ``random.gaussian`` path broke parity.
+        # Generate initial noise on CPU:
+        # ``np.random.RandomState(seed).standard_normal()`` matches the
+        # FLUX.2 tokenizer's ``_randn_tensor`` for the same seed.  The
+        # MAX in-graph RNG produces different values for the same seed.
         latents = self._patchify_and_pack(
             self._sample_latents(context),
         )
@@ -495,9 +504,9 @@ class FLUXModule(Module[..., Tensor]):
             input_image_array = np.empty((0, 0, 3), dtype=np.uint8)
         input_image = Buffer.from_dlpack(input_image_array).to(self._vae_device)
 
-        # Image-latent position IDs, matching the V2 executor: a real
-        # ID grid for image-to-image, ``(1, 0, 4)`` for text-to-image
-        # so the denoiser's ID concat is a no-op.
+        # Image-latent position IDs, one row per image like the other
+        # conditioning: a real ID grid for image-to-image, ``(B, 0, 4)``
+        # for text-to-image so the denoiser's ID concat is a no-op.
         if context.input_image is not None:
             img_packed_h = context.input_image.shape[0] // (
                 self._vae_scale_factor * 2
@@ -512,6 +521,9 @@ class FLUXModule(Module[..., Tensor]):
             image_latent_ids = Buffer.from_dlpack(
                 np.zeros((1, 0, 4), dtype=np.int64)
             ).to(self._transformer_device)
+        image_latent_ids = repeat_per_image(
+            image_latent_ids, context.num_images_per_prompt
+        )
 
         return Flux2ModelInputs(
             tokens=tokens,
@@ -532,14 +544,6 @@ class FLUXModule(Module[..., Tensor]):
             input_image=input_image,
         )
 
-    def from_outputs(self, buffers: list[Buffer]) -> Flux2ExecutorOutputs:
-        """Translate compiled-call output buffers into pipeline-facing outputs.
-
-        The compiled :class:`~max.nn.Module` returns the decoded
-        ``(B, H, W, 3)`` uint8 image buffer on CPU.
-        """
-        return Flux2ExecutorOutputs(images=buffers[0])
-
     @staticmethod
     def _build_image_ids(
         packed_h: int,
@@ -548,7 +552,6 @@ class FLUXModule(Module[..., Tensor]):
     ) -> Buffer:
         """Create 4D image position IDs in ``(T, H, W, L)`` format.
 
-        Matches the V2 executor's ``ImageEncoder._build_image_ids``:
         ``T=scale``, ``H=arange(packed_h)``, ``W=arange(packed_w)``,
         ``L=0``.
 
@@ -585,7 +588,7 @@ class FLUXModule(Module[..., Tensor]):
 
         The ``vae.*`` role lands directly on :attr:`FLUXModule.vae`
         without alias surgery: a single
-        :class:`~max.pipelines.architectures.flux_modulev3.vae.Vae`
+        :class:`~max.pipelines.diffusion.vae.Vae`
         Module owns both encoder and decoder, with the shared BN
         parameters shared by construction rather than duplicated across
         sibling Modules.
@@ -613,8 +616,8 @@ class FLUXModule(Module[..., Tensor]):
         """Sample initial Gaussian noise on CPU using the request seed.
 
         Prefers the latents already cooked by the FLUX.2 tokenizer
-        (``context.latents``) so the noise is bit-identical to the
-        legacy :class:`Flux2Tokenizer` path.  Falls back to seeding a
+        (``context.latents``), the noise :class:`Flux2Tokenizer` samples
+        for the request seed.  Falls back to seeding a
         ``np.random.RandomState`` locally when the tokenizer hasn't
         populated the field (defensive: every production call site
         currently sets it).
@@ -636,8 +639,7 @@ class FLUXModule(Module[..., Tensor]):
     def _patchify_and_pack(self, latents: npt.NDArray[np.float32]) -> Buffer:
         """Patchify and pack raw latents for the transformer.
 
-        Mirrors :meth:`Flux2Executor._patchify_and_pack`: reshapes
-        ``(B, C, H, W)`` -> ``(B, H//2 * W//2, C*4)`` via 2x2
+        Reshapes ``(B, C, H, W)`` -> ``(B, H//2 * W//2, C*4)`` via 2x2
         patchification followed by sequence packing, then casts to
         the model dtype and uploads to the transformer device.
         """
@@ -652,4 +654,351 @@ class FLUXModule(Module[..., Tensor]):
             arr,
             dtype=self._model_dtype,
             device=self._transformer_device,
+        )
+
+
+class Flux2Executor(
+    PipelineExecutor[PixelContext, Flux2ModelInputs, Flux2ExecutorOutputs]
+):
+    """FLUX.2-dev pipeline executor.
+
+    :class:`FLUXModule`'s sub-Modules compile as separate graphs (text
+    encode, image encode, denoise compute, the Euler step and VAE decode),
+    the component graphs :class:`Flux2KleinExecutor` also drives, and the
+    denoising loop runs on the host. With TaylorSeer or the First-Block
+    Cache, each step's ``noise_pred`` depends on state the previous steps
+    left behind; without one, the transformer runs on every step.
+
+    The loop stays out of the graph because the graph compiler moves the
+    work a layer derives from its weights alone, such as interleaving the
+    NVFP4 block scales, to initialization only outside a ``while_loop``.
+    Inside :class:`FLUXModule`'s loop that work ran on every step.
+    """
+
+    default_num_inference_steps: int = 28
+    """Denoising steps when the request does not set them."""
+
+    default_residual_threshold: float = 0.05
+    """First-Block Cache threshold on block 0's relative residual change."""
+
+    def __init__(
+        self,
+        manifest: ModelManifest,
+        session: InferenceSession,
+        runtime_config: PipelineRuntimeConfig,
+    ) -> None:
+        with F.lazy():
+            self._module = FLUXModule(manifest)
+        weights = _checkpoint_weights(
+            self._module, adapt_module_loader(self._module, manifest.loader())
+        )
+        self._run = _HostLoop(
+            self._module, weights, session, runtime_config.denoising_cache
+        )
+
+    @traced(message="Flux2Executor.prepare_inputs")
+    def prepare_inputs(self, contexts: list[PixelContext]) -> Flux2ModelInputs:
+        """Builds the executor's inputs from the request contexts."""
+        return self._module.prepare_inputs(contexts)
+
+    @traced(message="Flux2Executor.execute")
+    def execute(self, inputs: Flux2ModelInputs) -> Flux2ExecutorOutputs:
+        """Generates the request's images."""
+        return Flux2ExecutorOutputs(images=self._run(inputs))
+
+
+def _checkpoint_weights(
+    module: Module[..., Any], loader: WeightLoader
+) -> dict[str, Any]:
+    """Resolves ``module``'s weights from ``loader`` at its parameter dtypes.
+
+    FLUX.2-dev's VAE checkpoint is float32 and the pipeline runs it in
+    bfloat16. The cast runs here, in this process: ``compile(auto_cast=True)``
+    would cast eagerly, and an eager graph compiles in a child process that
+    MAX Serve's daemonic model worker can't start.
+    """
+    return _cast_to_parameter_dtypes(
+        module, {name: loader(name) for name, _ in module.parameters}
+    )
+
+
+def _compile_stage(
+    stage: Module[..., Any],
+    input_types: tuple[TensorType, ...],
+    weights: Mapping[str, Any],
+    session: InferenceSession,
+    outer: str = "",
+    inner: str = "",
+) -> Callable[..., Any]:
+    """Compiles ``stage`` on the weights named ``outer*``, renamed ``inner*``.
+
+    The stages share :class:`FLUXModule`'s sub-Modules, so they bind the
+    weights its loader resolved, under each stage's own names.
+    """
+    # swap_prefix needs a prefix on both sides, and the text encoder's
+    # stage has none, so this renames with the primitive it wraps.
+    loader = rename(
+        dict_loader(dict(weights)),
+        lambda name: outer + name.removeprefix(inner),
+    )
+    return stage.compile(
+        *input_types,
+        weights={name: loader(name) for name, _ in stage.parameters},
+        auto_cast=auto_cast_weights_from_env(),
+        session=session,
+    )
+
+
+class NoisePredictor(Protocol):
+    """One denoising step's ``noise_pred``, given the transformer's inputs."""
+
+    def __call__(self, step: int, *compute_args: Buffer) -> Buffer:
+        """Returns ``noise_pred`` for step ``step``."""
+        ...
+
+
+class TaylorSeerSteps:
+    """Runs the transformer on the steps TaylorSeer keeps, predicts the rest.
+
+    ``denoise_compute`` runs the transformer on one step's inputs. Each
+    :meth:`start` keeps its own factors, so FLUX.2-klein starts one per
+    CFG stream.
+    """
+
+    def __init__(
+        self, denoise_compute: Callable[..., Any], cache: TaylorSeerCache
+    ) -> None:
+        self._denoise_compute = denoise_compute
+        self._cache = cache
+
+    def start(self, latents: Buffer) -> NoisePredictor:
+        """Fresh TaylorSeer factors for one request or CFG stream."""
+        cache = self._cache
+        state = cache.create_state(*latents.shape)
+
+        def noise_pred(step: int, *compute_args: Buffer) -> Buffer:
+            if cache.should_skip(step):
+                return cache.predict(state, step)
+            computed = as_buffer(self._denoise_compute(*compute_args))
+            cache.update(state, computed, step)
+            return computed
+
+        return noise_pred
+
+
+class _EverySteps:
+    """Runs the transformer on every step: no denoising cache."""
+
+    def __init__(self, denoise_compute: Callable[..., Any]) -> None:
+        self._denoise_compute = denoise_compute
+
+    def start(self, latents: Buffer) -> NoisePredictor:
+        """The noise predictor for one request, which keeps no state."""
+        del latents
+
+        def noise_pred(step: int, *compute_args: Buffer) -> Buffer:
+            del step
+            return as_buffer(self._denoise_compute(*compute_args))
+
+        return noise_pred
+
+
+def _denoise_compute(
+    module: FLUXModule, weights: Mapping[str, Any], session: InferenceSession
+) -> Callable[..., Any]:
+    """:class:`FLUXModule`'s transformer, compiled for one step's inputs."""
+    with F.lazy():
+        denoise_compute = DenoiseComputeModule(
+            module.denoiser.transformer,
+            module._model_dtype,
+            DeviceRef.from_device(module._transformer_device),
+        )
+    return _compile_stage(
+        denoise_compute,
+        denoise_compute.input_types(),
+        weights,
+        session,
+        "denoiser.transformer.",
+        "transformer.",
+    )
+
+
+def _taylorseer_steps(
+    module: FLUXModule,
+    weights: Mapping[str, Any],
+    session: InferenceSession,
+    cache_config: DenoisingCacheConfig,
+) -> TaylorSeerSteps:
+    """TaylorSeer steps over :class:`FLUXModule`'s transformer."""
+    return TaylorSeerSteps(
+        _denoise_compute(module, weights, session),
+        TaylorSeerCache(
+            config=cache_config,
+            dtype=module._model_dtype,
+            device=module._transformer_device,
+            session=session,
+        ),
+    )
+
+
+class _FirstBlockCacheSteps:
+    """Runs the transformer behind a First-Block Cache.
+
+    Each step compares its first dual-stream block's residual with the
+    previous step's; when it barely moved, the previous ``noise_pred`` is
+    reused and the transformer's remaining blocks do not run.
+    """
+
+    def __init__(
+        self,
+        module: FLUXModule,
+        weights: Mapping[str, Any],
+        session: InferenceSession,
+        cache_config: DenoisingCacheConfig,
+    ) -> None:
+        del cache_config
+        dtype = module._model_dtype
+        device = module._transformer_device
+        transformer = module.denoiser.transformer
+        self._inner_dim = transformer.inner_dim
+        self._cache = FirstBlockCache(dtype, device)
+        with F.lazy():
+            denoise_compute = DenoiseComputeFirstBlockCacheModule(
+                transformer, dtype, DeviceRef.from_device(device)
+            )
+        self._denoise_compute = _compile_stage(
+            denoise_compute,
+            denoise_compute.input_types(),
+            weights,
+            session,
+            "denoiser.transformer.",
+            "transformer.",
+        )
+        self._residual_threshold = Buffer.from_dlpack(
+            np.array(Flux2Executor.default_residual_threshold, dtype=np.float32)
+        ).to(device)
+
+    def start(self, latents: Buffer) -> NoisePredictor:
+        """An empty cache for one request.
+
+        The first step's previous residual is all zeros, so its relative
+        change is large and the step runs every block.
+        """
+        batch_size, seq_len, channels = latents.shape
+        state = self._cache.create_state(
+            batch_size, seq_len, self._inner_dim, channels
+        )
+        previous = [
+            as_buffer(state.prev_residual),
+            as_buffer(state.prev_output),
+        ]
+
+        def noise_pred(step: int, *compute_args: Buffer) -> Buffer:
+            del step
+            previous[:] = [
+                as_buffer(out)
+                for out in self._denoise_compute(
+                    *compute_args, *previous, self._residual_threshold
+                )
+            ]
+            return previous[1]
+
+        return noise_pred
+
+
+class _HostLoop:
+    """:class:`FLUXModule`'s stages as separate graphs, looped on the host."""
+
+    def __init__(
+        self,
+        module: FLUXModule,
+        weights: Mapping[str, Any],
+        session: InferenceSession,
+        cache_config: DenoisingCacheConfig,
+    ) -> None:
+        dtype = module._model_dtype
+        self._device = module._transformer_device
+        device_ref = DeviceRef.from_device(self._device)
+        with F.lazy():
+            image_encode = ImageEncodeModule(module.vae)
+            denoise_predict = DenoisePredictModule(dtype, device_ref)
+            vae_decode = VaeDecodeModule(module.vae, latents_in_dtype=dtype)
+
+        text_encoder = module.text_encoder
+        self._text_encode = _compile_stage(
+            text_encoder,
+            text_encoder.input_types(),
+            weights,
+            session,
+            "text_encoder.",
+        )
+        self._image_encode = _compile_stage(
+            image_encode,
+            image_encode.input_types(),
+            weights,
+            session,
+            "vae.",
+            "vae.",
+        )
+        self._denoise_predict = _compile_stage(
+            denoise_predict, denoise_predict.input_types(), weights, session
+        )
+        self._vae_decode = _compile_stage(
+            vae_decode,
+            vae_decode.input_types(),
+            weights,
+            session,
+            "vae.",
+            "vae.",
+        )
+        self._steps: _FirstBlockCacheSteps | TaylorSeerSteps | _EverySteps = (
+            _FirstBlockCacheSteps(module, weights, session, cache_config)
+            if cache_config.first_block_caching
+            else _taylorseer_steps(module, weights, session, cache_config)
+            if cache_config.taylorseer
+            else _EverySteps(_denoise_compute(module, weights, session))
+        )
+
+    def __call__(self, inputs: Flux2ModelInputs) -> Buffer:
+        num_images = inputs.latents.shape[0]
+        prompt_embeds = repeat_per_image(
+            as_buffer(self._text_encode(inputs.tokens)).to(self._device),
+            num_images,
+        )
+        # A text-to-image request carries a ``(0, 0, 3)`` image, which
+        # encodes to zero image tokens.
+        image_latents = repeat_per_image(
+            as_buffer(self._image_encode(inputs.input_image)).to(self._device),
+            num_images,
+        )
+
+        num_steps = int(np.from_dlpack(inputs.num_inference_steps)[0])
+        latents = inputs.latents
+        noise_pred = self._steps.start(latents)
+        for step in range(num_steps):
+            timestep = repeat_per_image(
+                inputs.timesteps[step : step + 1], num_images
+            )
+            step_noise = noise_pred(
+                step,
+                latents,
+                image_latents,
+                prompt_embeds,
+                timestep,
+                inputs.guidance,
+                inputs.latent_image_ids,
+                inputs.image_latent_ids,
+                inputs.text_ids,
+            )
+            latents = as_buffer(
+                self._denoise_predict(
+                    latents, step_noise, inputs.dts[step : step + 1]
+                )
+            )
+
+        # The decode graph takes its shape carriers on the host.
+        return as_buffer(
+            self._vae_decode(
+                latents, inputs.h_carrier.to(CPU()), inputs.w_carrier.to(CPU())
+            )
         )

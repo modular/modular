@@ -752,12 +752,6 @@ def test_split_iterators_iterable_owned() raises:
     check(StringSpan("a\nb\n").split_lines())
 
 
-def test_splitlines_returns_list() raises:
-    var s = StaticString("a\r\nb\n")
-    assert_equal(s.splitlines(), [StaticString("a"), "b"])
-    assert_equal(s.splitlines(keepends=True), [StaticString("a\r\n"), "b\n"])
-
-
 def test_split_lines() raises:
     comptime S = StaticString
 

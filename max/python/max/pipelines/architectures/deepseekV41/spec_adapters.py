@@ -96,7 +96,6 @@ from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
     always_takes_prefill_rows,
 )
-from max.pipelines.speculative.spec_input_types import draft_probs_rows_name
 from max.pipelines.speculative.spec_target import (
     TapBlockTarget,
     TrunkRun,
@@ -960,19 +959,7 @@ class DSparkDeepseekV41Proposer:
             if self.head_free_scores:
                 scored.append(as_graph_values(top_token_logit(biased)))
         if isinstance(sampler, SampledDraftSampler):
-            distributions = [
-                local.distributions()
-                for local in samplers
-                if isinstance(local, SampledDraftSampler)
-            ]
-            sampler.adopt_replica_distributions(
-                [
-                    value.rebind(
-                        [draft_probs_rows_name(rank), *value.shape[1:]]
-                    )
-                    for rank, value in enumerate(distributions)
-                ]
-            )
+            sampler.adopt_replicas(samplers)
         block: list[Dim | int] = [
             accepted.next_tokens.shape[0],
             self.block_size,

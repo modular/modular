@@ -56,9 +56,9 @@ pub struct EngineConfig {
     /// [`ParallelConfig::pcp`] is above 1.
     #[serde(default)]
     pub prefill_context_parallel: Option<PrefillContextParallel>,
-    /// Whether the architecture serves prefix caching. `false` where MAX
-    /// Serve turns it off for the architecture, and an engine then serves
-    /// without it whatever its flags ask.
+    /// Whether the engine may serve prefix caching. `max export` now always
+    /// records `true`; an older artifact may record `false`, and an engine
+    /// then serves without it whatever its flags ask.
     pub prefix_caching: bool,
     /// The steps the graphs run; `None` for graphs that run any step within
     /// the batch limits.
