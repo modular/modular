@@ -230,7 +230,7 @@ phases! {
     // device time still left in the step when the host gets to it.
     ExecTokenReadbackWait => "exec.gpu_wait.token_readback",     c"exec.gpu_wait.token_readback",       Kind::Detail, hue::OVERLAP;
     // A full device synchronize, which polls deferred frees: making room for a
-    // map or a capture, saving proposal distributions, a context step.
+    // map or a capture, a context step.
     ExecDeviceSync => "exec.gpu_wait.device_sync", c"exec.gpu_wait.device_sync", Kind::Detail, hue::OVERLAP;
     // The captured spec overlap launch's parts: staging host state into the
     // captured map, the device feed from the in-flight step (submission
@@ -239,12 +239,11 @@ phases! {
     ExecSpecFeed     => "exec.launch.spec_feed",     c"exec.launch.spec_feed",     Kind::Detail, hue::OVERLAP;
     ExecSpecCapture  => "exec.launch.spec_capture",  c"exec.launch.spec_capture",  Kind::Detail, hue::SPEC_EXEC;
     ExecSpecReadback => "exec.launch.spec_readback", c"exec.launch.spec_readback", Kind::Detail, hue::OVERLAP;
-    // Room and map break down spec_stage; proposal saving sits outside it and
-    // readback. Details group under the nearest leaf, so these are siblings
-    // of spec_stage under exec.launch in the digest.
+    // Room and map break down spec_stage. Details group under the nearest
+    // leaf, so these are siblings of spec_stage under exec.launch in the
+    // digest.
     ExecSpecStageMap    => "exec.launch.spec_stage_map",    c"exec.launch.spec_stage_map",    Kind::Detail, hue::SPEC_BUILD;
     ExecSpecStageRoom   => "exec.launch.spec_stage_room",   c"exec.launch.spec_stage_room",   Kind::Detail, hue::SPEC_BUILD;
-    ExecSpecStageStore  => "exec.launch.spec_stage_store",  c"exec.launch.spec_stage_store",  Kind::Detail, hue::SPEC_BUILD;
 
     // ---- Speculative decode ------------------------------------------------
     // Replaces the executor's build/launch/sample leaves on the spec path: the

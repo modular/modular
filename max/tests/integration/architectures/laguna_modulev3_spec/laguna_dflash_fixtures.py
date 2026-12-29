@@ -99,6 +99,7 @@ def pipeline_config() -> PipelineConfig:
             ),
             speculative=speculative,
             needs_bitmask_constraints=False,
+            artifact_export=False,
             # Laguna serves with its reasoning parser, which must not add a
             # relaxed-acceptance input: the pairing accepts strictly.
             runtime=SimpleNamespace(

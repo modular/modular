@@ -20,13 +20,19 @@ must be the index the sentinel-concat/multiply/argmax chain produced, and the
 accept pair must be the rejection bit and the fallback token the gather /
 compare / select / multiply chain produced -- including the arm where the row
 carried no proposal and the residual subtracts a one-hot at the drafted token.
+
+The proposals can sit in a pool, which `state_space_copy_rows` fills where no
+draw writes them in place.
 """
 
-from max.gpu.host import DeviceContext
-from layout import TileTensor, row_major
+from builtin_kernels.kernels import StateSpaceCopyRows
+from extensibility import Input, MutableInput, TileTensorable
+from layout import TensorLayout, TileTensor, row_major
+from max.gpu.host import DeviceBuffer, DeviceContext
 from nn.sampling.spec_glue import accept_pair, first_rejected_index
 from std.testing import assert_equal
 from std.utils import StaticTuple
+from std.utils.coord import Coord
 
 
 def _reference_first_rejected(row: List[Bool]) -> Int:
@@ -216,16 +222,27 @@ comptime _PA_WANT_REJECTED = StaticTuple[Bool, 6](
 comptime _PA_WANT_FALLBACK = StaticTuple[Int64, 6](-1, -1, 3, 0, -1, -1)
 
 
-def test_accept_pair_arms(ctx: DeviceContext) raises:
+def test_accept_pair_arms(
+    ctx: DeviceContext, pool_rows: Optional[List[Int64]] = None
+) raises:
     """Both accept outcomes, both residual fallbacks, one launch.
 
     Row 0's last position and row 1's first carry no proposal (`q == 0`), so
     those must take q = 1 in the test and fall back to a one-hot at the drafted
     token in the residual. Every other vocabulary entry holds 9.0, so reading
     the distributions at the wrong index flips the expected verdict.
+
+    With `pool_rows`, the proposals sit in a pool of one row more than the
+    batch, each position's at the row it names. A negative entry has none, so
+    the position rejects and its residual subtracts nothing.
     """
+    var dist_rows = _PA_ROWS + 1 if pool_rows else _PA_ROWS
+    var dists_len = dist_rows * _PA_STEPS * _PA_VOCAB
     var probs_host = ctx.enqueue_create_host_buffer[DType.float32](_PA_FLAT)
-    var dists_host = ctx.enqueue_create_host_buffer[DType.float32](_PA_FLAT)
+    var dists_host = ctx.enqueue_create_host_buffer[DType.float32](dists_len)
+    var rows_host = ctx.enqueue_create_host_buffer[DType.int64](
+        _PA_ROWS * _PA_STEPS
+    )
     var tokens_host = ctx.enqueue_create_host_buffer[DType.int64](
         _PA_ROWS * _PA_STEPS
     )
@@ -242,13 +259,23 @@ def test_accept_pair_arms(ctx: DeviceContext) raises:
 
     for k in range(_PA_FLAT):
         probs_host[k] = _PA_PROBS[k]
-        dists_host[k] = _PA_DISTS[k]
+    for k in range(dists_len):
+        dists_host[k] = 9.0
     for k in range(_PA_ROWS * _PA_STEPS):
         tokens_host[k] = _PA_TOKENS[k]
         coins_host[k] = _PA_COINS[k]
+        rows_host[k] = Int64(k)
+        if case .some(rows) = pool_rows:
+            rows_host[k] = rows[k]
+        if rows_host[k] >= 0:
+            for v in range(_PA_VOCAB):
+                dists_host[Int(rows_host[k]) * _PA_VOCAB + v] = _PA_DISTS[
+                    k * _PA_VOCAB + v
+                ]
 
     var probs_dev = ctx.enqueue_create_buffer[DType.float32](_PA_FLAT)
-    var dists_dev = ctx.enqueue_create_buffer[DType.float32](_PA_FLAT)
+    var dists_dev = ctx.enqueue_create_buffer[DType.float32](dists_len)
+    var rows_dev = ctx.enqueue_create_buffer[DType.int64](_PA_ROWS * _PA_STEPS)
     var tokens_dev = ctx.enqueue_create_buffer[DType.int64](
         _PA_ROWS * _PA_STEPS
     )
@@ -263,6 +290,7 @@ def test_accept_pair_arms(ctx: DeviceContext) raises:
     )
     ctx.enqueue_copy(probs_dev, probs_host)
     ctx.enqueue_copy(dists_dev, dists_host)
+    ctx.enqueue_copy(rows_dev, rows_host)
     ctx.enqueue_copy(tokens_dev, tokens_host)
     ctx.enqueue_copy(coins_dev, coins_host)
 
@@ -270,10 +298,15 @@ def test_accept_pair_arms(ctx: DeviceContext) raises:
         probs_dev, row_major(_PA_ROWS, _PA_STEPS, _PA_VOCAB)
     )
     var dists_view = TileTensor(
-        dists_dev, row_major(_PA_ROWS, _PA_STEPS, _PA_VOCAB)
+        dists_dev, row_major(dist_rows, _PA_STEPS, _PA_VOCAB)
     )
     var tokens_view = TileTensor(tokens_dev, row_major(_PA_ROWS, _PA_STEPS))
     var coins_view = TileTensor(coins_dev, row_major(_PA_ROWS, _PA_STEPS))
+    var rows_view = Optional(
+        TileTensor(rows_dev, row_major(_PA_ROWS, _PA_STEPS)).as_imm()
+    )
+    if not pool_rows:
+        rows_view = None
     accept_pair(
         probs_view.as_imm(),
         dists_view.as_imm(),
@@ -282,28 +315,133 @@ def test_accept_pair_arms(ctx: DeviceContext) raises:
         TileTensor(rejected_dev, row_major(_PA_ROWS, _PA_STEPS)),
         TileTensor(fallback_dev, row_major(_PA_ROWS, _PA_STEPS)),
         ctx,
+        dist_rows=rows_view,
     )
     ctx.enqueue_copy(rejected_host, rejected_dev)
     ctx.enqueue_copy(fallback_host, fallback_dev)
     ctx.synchronize()
 
     for k in range(_PA_ROWS * _PA_STEPS):
+        var no_proposal = rows_host[k] < 0
         assert_equal(
             Bool(rejected_host[k]),
-            _PA_WANT_REJECTED[k],
+            no_proposal or _PA_WANT_REJECTED[k],
             msg=String(t"accept_pair rejection bit at position {k}"),
         )
         assert_equal(
             Int(fallback_host[k]),
-            Int(_PA_WANT_FALLBACK[k]),
+            -1 if no_proposal else Int(_PA_WANT_FALLBACK[k]),
             msg=String(t"accept_pair fallback token at position {k}"),
         )
     _ = probs_dev^
     _ = dists_dev^
+    _ = rows_dev^
     _ = tokens_dev^
     _ = coins_dev^
     _ = rejected_dev^
     _ = fallback_dev^
+
+
+@fieldwise_init
+struct _Operand[dtype_: DType, LT: TensorLayout](
+    ImplicitlyCopyable, Input, MutableInput, RegisterPassable, TileTensorable
+):
+    """A device buffer as a registered op's tensor argument."""
+
+    comptime dtype: DType = Self.dtype_
+    comptime rank: Int = Self.LT.rank
+    comptime __shape_types = Self.LT.__shape_types
+    comptime _shape_types = Self.LT._shape_types
+    comptime LayoutType: TensorLayout = Self.LT
+    comptime alignment: Int = 4
+    comptime mut: Bool = True
+
+    var tile: TileTensor[Self.dtype_, Self.LT, MutUnsafeUntrackedOrigin]
+
+    def shape(self) -> Coord[*Self._shape_types]:
+        return self.tile.layout.shape_coord()
+
+    def layout(self) -> Self.LayoutType:
+        return self.tile.layout
+
+    def _to_tile_tensor(
+        self,
+    ) -> TileTensor[
+        Self.dtype,
+        LayoutType=Self.LayoutType,
+        origin=MutUnsafeUntrackedOrigin,
+        Engine=Self.Engine,
+    ]:
+        # The same type, spelled through the trait's aliases.
+        return rebind[
+            TileTensor[
+                Self.dtype,
+                LayoutType=Self.LayoutType,
+                origin=MutUnsafeUntrackedOrigin,
+                Engine=Self.Engine,
+            ]
+        ](self.tile)
+
+
+def _operand[
+    dtype: DType, LT: TensorLayout
+](buffer: DeviceBuffer[dtype], layout: LT) -> _Operand[dtype, LT]:
+    return {
+        TileTensor(
+            buffer.unsafe_ptr()
+            .unsafe_mut_cast[True]()
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+            layout,
+        )
+    }
+
+
+def test_copy_rows_fills_pool_entries(ctx: DeviceContext) raises:
+    """A row of values fills the entry of a pool row it names, and no other."""
+    comptime rows = 2
+    comptime pool_rows = 4
+    comptime entries = 3
+    # 2 * 300 elements make 3 blocks of 256: row 1 starts inside block 1, and
+    # the last block is partial.
+    comptime width = 300
+    var values = ctx.enqueue_create_buffer[DType.float32](rows * width)
+    var pool = ctx.enqueue_create_buffer[DType.float32](
+        pool_rows * entries * width
+    )
+    var at = ctx.enqueue_create_buffer[DType.uint32](rows)
+    var source = ctx.enqueue_create_buffer[DType.uint32](rows)
+    pool.enqueue_fill(-1)
+    with values.map_to_host() as h:
+        for i in range(rows * width):
+            h[i] = Float32(i)
+    # Entry 1 of pool row 3, then entry 2 of pool row 1.
+    var named: List[Int] = [3 * entries + 1, 1 * entries + 2]
+    with at.map_to_host() as h, source.map_to_host() as s:
+        for r in range(rows):
+            h[r] = UInt32(named[r])
+            s[r] = UInt32(r)
+    StateSpaceCopyRows.execute(
+        _operand(pool, row_major(pool_rows, entries, width)),
+        _operand(values, row_major(rows, width)),
+        _operand(at, row_major(1, rows)),
+        _operand(source, row_major(1, rows)),
+        ctx,
+    )
+    with pool.map_to_host() as h:
+        for entry in range(pool_rows * entries):
+            for col in range(width):
+                var want = Float32(-1)
+                for r in range(rows):
+                    if named[r] == entry:
+                        want = Float32(r * width + col)
+                assert_equal(
+                    h[entry * width + col],
+                    want,
+                    msg=String(t"entry {entry}, column {col}"),
+                )
+    _ = values^
+    _ = at^
+    _ = source^
 
 
 def main() raises:
@@ -311,3 +449,8 @@ def main() raises:
         test_first_rejected_cases(ctx)
         test_first_rejected_odd_shapes(ctx)
         test_accept_pair_arms(ctx)
+        # In reverse order. Of the two positions whose proposal has no mass at
+        # the drafted token, one has no proposal at all.
+        var pool_rows: List[Int64] = [8, 7, 6, -1, 4, 3]
+        test_accept_pair_arms(ctx, pool_rows^)
+        test_copy_rows_fills_pool_entries(ctx)

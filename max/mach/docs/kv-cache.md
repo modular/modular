@@ -343,11 +343,10 @@ cache state. `PlannedInputSet` allocates them after the arena. A measured
 boot counts them in its eager peak (see [GPU memory](gpu-memory.md)), and every
 boot measures.
 
-A speculative step's carried inputs, the draft distributions and a text
-watermark's state, are not cache state either. Each step's graph returns them,
-and the executor fills the next step's inputs from kept copies of those
-outputs. The memory ledger claims the copies before the pool is sized (see
-[speculative decoding](speculative-decoding.md#text-watermark)).
+[Request state](batch-processor.md#request-state), such as a sampled draft's
+distributions and a text watermark's history, is not cache state either. The
+engine allocates its pools before it sizes the arena, so every boot counts them
+as resident.
 
 ### Null page
 
@@ -430,12 +429,12 @@ split, no seat price, no checkpoint slot count and no windowed reserve.
 [GPU memory](gpu-memory.md) has the ledger's claims and the boot log line.
 
 **Concurrency is bounded by `--max-batch-size`, not by memory price.** The
-number of seated requests (admitted and not yet released or preempted,
-including `Loading`) never exceeds `--max-batch-size`; `admit` refuses with
-`KvRefusal::Seats` beyond it. The indexer scratch and the capture batch are
-sized by it. Whether a request fits is decided per step by
-demand against the pool, so a large `--max-length` no longer reduces the number
-of sequences a pool "seats".
+number of seated requests on a replica (admitted and not yet released or
+preempted, including `Loading`) never exceeds `--max-batch-size`, which counts
+one replica's rows: the scheduler leaves a request queued while its replica has
+no free seat. The indexer scratch and the capture batch are sized by it. Whether
+a request fits is decided per step by demand against the pool, so a large
+`--max-length` no longer reduces the number of sequences a pool "seats".
 
 ## Page pool
 
@@ -778,8 +777,8 @@ The engine refuses to start, with the reason named, for:
 - Prefix-cache hits are the joint fixed point of every leaf's rule and are
   contiguous from page 0.
 - The final page of a prefill is never committed to the prefix cache.
-- A request is seated until `release` or `preempt`; seated requests never exceed
-  `--max-batch-size`.
+- A request is seated until `release` or `preempt`; a replica's seated requests
+  never exceed `--max-batch-size`.
 - Spec draft width `K` and spec KV reserve width `K + 1` are intentionally
   different; see
   [batching](batching.md#speculative-decoding-adds-a-third-axis).

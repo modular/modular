@@ -2068,9 +2068,8 @@ class SpecDecodePipelineModel(
     def watermark_dims(self) -> Mapping[str, int]:
         """The artifact dims the fused graph's watermark records, if any.
 
-        A watermark whose state layout depends on an export-time size names
-        it here, through an optional ``artifact_dims()``, so the engine can
-        lay the state out; the export adds it to the per-step dims.
+        The serving engine lays a request's watermark state out from them. The
+        export adds them to the per-step dims.
         """
         speculative = self.pipeline_config.speculative
         if speculative is None or not speculative.watermark:
@@ -2079,8 +2078,8 @@ class SpecDecodePipelineModel(
         watermark = spec_adapters.watermark(
             self.pairing.adapter_arch, speculative.speculative_method
         )
-        artifact_dims = getattr(watermark, "artifact_dims", None)
-        return dict(artifact_dims()) if callable(artifact_dims) else {}
+        assert watermark is not None, "the block driver refuses this export"
+        return watermark.artifact_dims()
 
     @cached_property
     def takes_signal_buffers(self) -> bool:
@@ -2673,21 +2672,16 @@ class _DriverCall:
     ) -> OrderedDict[
         str, SpecDecodeOutputs[TensorValue] | DebugOutputs[TensorValue]
     ]:
-        """Names the driver's outputs in a ``spec`` group.
+        """Names the outputs the call returns in a ``spec`` group.
 
         A per-row verify's driver emits the drafts' scores and each row's
-        verify length after the drafts, and a watermark its state last. The
-        drivers emit the drafts as int32. A ``debug`` group follows when debug
-        outputs were added while the graph was built.
+        verify length after the drafts. The drivers emit the drafts as int32.
+        A ``debug`` group follows when debug outputs were added while the
+        graph was built.
         """
         per_row = self.driver.input_spec.include_per_row_verify
         named = spec_decode_outputs(
-            outputs,
-            scores=per_row,
-            verify_lengths=per_row,
-            watermark_states=self.driver.watermark_states
-            if isinstance(self.driver, BlockDriver)
-            else 0,
+            outputs, scores=per_row, verify_lengths=per_row
         )
         debug = debug_outputs()
         return OrderedDict(
@@ -2936,6 +2930,9 @@ def _input_type_spec(
         total_context_length=getattr(
             type(target), "takes_total_context_length", False
         ),
+        # The serving engine of an export owns the pools of what a request
+        # carries. The driver names the states.
+        request_pools={} if pipeline_config.artifact_export else None,
     )
 
 

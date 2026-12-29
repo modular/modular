@@ -1528,6 +1528,8 @@ def TopKTopPSamplingFromProbKernel[
         out_idx_type, OutputLayoutType, output_origin, Engine=OutputEngine
     ],
     out_dist: Optional[MutPointer[Scalar[dist_dtype], MutAnyOrigin]],
+    dist_rows: Optional[ImmPointer[Int64, ImmUnsafeUntrackedOrigin]],
+    dist_stride: Int32,
     indices: Optional[ImmPointer[Scalar[out_idx_type], ImmAnyOrigin]],
     top_k_arr: Optional[ImmPointer[Scalar[out_idx_type], ImmAnyOrigin]],
     top_k_val: Int32,
@@ -1600,6 +1602,11 @@ def TopKTopPSamplingFromProbKernel[
         output: Output sampled indices [batch_size].
         out_dist: Output masked distribution [batch_size, _d]; required when
             `emit_dist` is set.
+        dist_rows: Optional [batch_size] rows of `out_dist` each row writes
+            its distribution to, in place of its own row: a row of a pool
+            that holds more rows than the batch.
+        dist_stride: The elements between rows of `out_dist`: `_d`, or a
+            pool row's width, which can exceed `_d`.
         indices: Optional row indices for batch indexing [batch_size].
         top_k_arr: Optional per-row top_k values [batch_size].
         top_k_val: Default top_k value if top_k_arr is null.
@@ -1662,6 +1669,11 @@ def TopKTopPSamplingFromProbKernel[
     var seed_val = UInt64(0)
 
     with PDL():
+        # An earlier kernel may write the row table, so it is read here.
+        var dist_start = bx * Int(dist_stride)
+        if case .some(dist_rows) = dist_rows:
+            dist_start = Int(dist_rows.unsafe_load(bx)) * Int(dist_stride)
+
         if case .some(rng_seed) = rng_seed:
             seed_val = rng_seed.unsafe_offset(row_idx)[]
 
@@ -1824,7 +1836,7 @@ def TopKTopPSamplingFromProbKernel[
                     var e = exp((v - row_max) * inv_temp)
                     comptime if cache_dist:
                         var dist_row = TileTensor(
-                            out_dist.unsafe_value().unsafe_offset(bx * _d),
+                            out_dist.unsafe_value().unsafe_offset(dist_start),
                             row_major(Idx[1], _d),
                         )
                         dist_row.store(
@@ -1872,7 +1884,7 @@ def TopKTopPSamplingFromProbKernel[
                         # Each thread rereads its own slice. Block reductions
                         # order the only cross-thread scalar read.
                         var dist_row = TileTensor(
-                            out_dist.unsafe_value().unsafe_offset(bx * _d),
+                            out_dist.unsafe_value().unsafe_offset(dist_start),
                             row_major(Idx[1], _d),
                         )
                         dist_row.store(
@@ -1922,7 +1934,7 @@ def TopKTopPSamplingFromProbKernel[
                 var e: SIMD[.float32, width]
                 comptime if cache_dist:
                     var dist_row = TileTensor(
-                        out_dist.unsafe_value().unsafe_offset(bx * _d),
+                        out_dist.unsafe_value().unsafe_offset(dist_start),
                         row_major(Idx[1], _d),
                     )
                     e = dist_row.load[width=width]((Idx[0], offset)).cast[
@@ -2124,7 +2136,7 @@ def TopKTopPSamplingFromProbKernel[
 
                 var live = has_dist and kept_mass > 0 and isfinite(kept_mass)
                 var dist_row = TileTensor(
-                    out_dist.unsafe_value().unsafe_offset(bx * _d),
+                    out_dist.unsafe_value().unsafe_offset(dist_start),
                     row_major(Idx[1], _d),
                 )
                 @__address_space(.shared)
@@ -2589,6 +2601,12 @@ def topk_topp_sampling_from_prob[
     # Defaulted because `out_dist` is optional: when it is None there is no
     # tile argument for the engine to be inferred from.
     OutDistEngine: TensorEngine = DefaultEngine[element_width=1],
+    DistRowsLayoutType: TensorLayout = Layout[
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
+    ],
+    DistRowsEngine: TensorEngine = DefaultEngine[element_width=1],
+    dist_rows_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
 ](
     ctx: DeviceContext,
     probs: TileTensor[mut=False, dtype, ...],
@@ -2640,6 +2658,11 @@ def topk_topp_sampling_from_prob[
             dist_dtype, DistLayoutType, MutAnyOrigin, Engine=OutDistEngine
         ]
     ] = None,
+    dist_rows: Optional[
+        TileTensor[
+            .int64, DistRowsLayoutType, dist_rows_origin, Engine=DistRowsEngine
+        ]
+    ] = {},
     num_coop_blocks: Int = 0,
 ) raises:
     """Joint top-k + top-p sampling from probability distribution.
@@ -2682,6 +2705,9 @@ def topk_topp_sampling_from_prob[
             tensor.
         MinPEngine: Engine of the optional `min_p` tensor.
         OutDistEngine: Engine of the optional `out_dist` tensor.
+        DistRowsLayoutType: Memory layout of the optional `dist_rows` tensor.
+        DistRowsEngine: Engine of the optional `dist_rows` tensor.
+        dist_rows_origin: Origin of the optional `dist_rows` tensor.
 
     Args:
         ctx: Device context for kernel execution.
@@ -2704,6 +2730,13 @@ def topk_topp_sampling_from_prob[
             when `from_logits` is True.
         out_dist: Output masked distribution [batch_size, d]. Required when
             `emit_dist` is set.
+        dist_rows: Optional [batch_size] rows of `out_dist` that each row
+            writes its distribution to: rows of a pool that holds more rows
+            than the batch, at least `d` wide. Without it, row `i` writes
+            row `i`. A row reads back what it writes to find its token, so
+            rows that share an entry must be ones whose token and
+            distribution the caller ignores, such as padding rows. Only used
+            with `emit_dist`.
         num_coop_blocks: Blocks per row to split the fused softmax and the
             search across, for tests and profiles that want a group size other
             than the one the device picks. Only used with `from_logits`;
@@ -2778,14 +2811,34 @@ def topk_topp_sampling_from_prob[
         var dist_ptr: Optional[
             MutPointer[Scalar[dist_dtype], MutAnyOrigin]
         ] = None
+        var dist_rows_ptr: Optional[
+            ImmPointer[Int64, ImmUnsafeUntrackedOrigin]
+        ] = None
+        var dist_stride = d
 
         comptime if emit_dist:
             guard case .some(dist) = out_dist else:
                 raise Error("out_dist is required when emit_dist is set")
             var dist_shape = dist.layout.shape_coord()
-            if Int(dist_shape[0]) != batch_size or Int(dist_shape[1]) != d:
-                raise Error("out_dist shape must match probs shape")
+            # A pool's rows can be wider than the probs: the tail stays as
+            # the pool's owner left it.
+            if Int(dist_shape[1]) != d and (
+                not dist_rows or Int(dist_shape[1]) < d
+            ):
+                raise Error("out_dist rows must match the probs width")
+            if case .some(rows) = dist_rows:
+                if Int(rows.layout.shape_coord()[0]) != batch_size:
+                    raise Error("dist_rows must hold one row per probs row")
+                dist_rows_ptr = rows.unsafe_ptr().unsafe_origin_cast[
+                    ImmUnsafeUntrackedOrigin
+                ]()
+            else:
+                if Int(dist_shape[0]) != batch_size:
+                    raise Error("out_dist shape must match probs shape")
             dist_ptr = dist.unsafe_ptr()
+            dist_stride = Int(dist_shape[1])
+            # The vector stores start each row at `row * dist_stride`.
+            vec_size = gcd(vec_size, dist_stride)
 
         # A speculative-decoding step that skips its drafter samples zero
         # draft rows, and a zero grid is rejected by `enqueue_function`.
@@ -2849,6 +2902,8 @@ def topk_topp_sampling_from_prob[
                 probs.as_imm(),
                 output,
                 dist_ptr,
+                dist_rows_ptr,
+                Int32(dist_stride),
                 indices_ptr,
                 top_k_ptr,
                 Int32(top_k_val),

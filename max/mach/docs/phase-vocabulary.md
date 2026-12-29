@@ -72,7 +72,7 @@ which issues every copy the step staged at once (about one per destination list
 and device).
 
 The engine books no `spec.build_input`. A speculative decoder runs one fused
-graph, and its drafts, bitmasks and draft distributions are
+graph, and its drafts, bitmasks and request-pool rows are
 inputs of the same input set as the tokens. So a spec step stages them under
 `exec.build_inputs` and its `h2d_*` details, and replays under
 `exec.launch.graph_replay`, like any decode step.
@@ -166,16 +166,13 @@ and making room for a map; it closes before `exec.launch.spec_stage_map`
 stages or restages the map. These details are disjoint. Their enclosing
 `spec_stage` includes both, so do not add it to their totals.
 
-`exec.launch.spec_stage_store` covers saving proposal distributions. It is
-outside `spec_stage` and `spec_readback`. `spec_readback` opens twice per
-launch: once for output lookup and once for readback submission and its
-completion event. Its total excludes the save; its occurrence count is a
-count of those regions, rather than launches.
+`spec_readback` opens twice per launch: once for output lookup and once for
+readback submission and its completion event. Its occurrence count is a count
+of those regions, rather than launches.
 
 Its device waits are `exec.gpu_wait` leaves, carved out of those details, with
 one detail of their own. `exec.gpu_wait.device_sync` is a full device
-synchronize: making room for a map or a capture, saving proposal distributions,
-or a context step.
+synchronize: making room for a map or a capture, or a context step.
 
 `sched.idle.dkv_poll` is the same shape for `sched.idle`: the dKV offload poll
 the driver runs before it parks. A detail, not a leaf, for the same reason —

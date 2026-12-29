@@ -161,15 +161,14 @@ deployment that serves client traffic passes `--temperature 1.0 --top-k
 and truncates nothing, the value an unlimited `top_k` resolves to
 (`max/kernels/src/nn/topk.mojo:2948`).
 
-`--draft-proposal sampled` exports sampled drafts and carries each row's prior
-proposal distributions into verification. See
+`--draft-proposal sampled` exports sampled drafts and keeps each request's
+proposal distributions for the step that verifies them. See
 [sampled draft proposals](../speculative-decoding.md#sampled-draft-proposals).
 
 On a DEP4 export, each replica drafts and verifies its own rows on its own
-device. With `--draft-proposal sampled`, each row's proposal distribution
-stays on its replica's device too, and the graph takes and returns one
-distribution tensor per replica. The engine reads the layout off the graph's
-inputs; there is no engine flag.
+device. With `--draft-proposal sampled`, its requests' proposal distributions
+stay on that device too, in a pool of
+[request state](../batch-processor.md#request-state). There is no engine flag.
 
 The LM head stays split by vocabulary. One all-to-all hands each replica only
 its own rows of the logits, for the verify and for the draft head.

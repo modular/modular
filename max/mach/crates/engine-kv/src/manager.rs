@@ -3270,16 +3270,6 @@ impl UnifiedKvCache {
         }
     }
 
-    /// Whether `replica` has a free seat: an admission there would not be
-    /// refused [`KvRefusal::Seats`]. Lets the scheduler skip an admission
-    /// attempt (its prefix hash and fit checks) that can only be refused.
-    #[must_use]
-    pub fn seat_free(&self, replica: u32) -> bool {
-        let core = self.core();
-        let e = &core.engines[replica as usize];
-        e.seated() < e.plan().max_batch_size as usize
-    }
-
     /// Sparse offload (Hybrid `HiSparse`): lease a hot region to every decoding
     /// request of `replica` that can hold one, longest request first. Called
     /// once per step before the grow loop, so a lease may evict cached prefix

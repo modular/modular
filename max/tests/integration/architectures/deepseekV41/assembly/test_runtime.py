@@ -903,6 +903,7 @@ def test_real_fused_dspark_named_history_virtual_sm100(
             draft_model=None,
             speculative=speculative,
             needs_bitmask_constraints=False,
+            artifact_export=False,
             runtime=SimpleNamespace(
                 prefer_module_v3=True,
                 reasoning_parser=None,

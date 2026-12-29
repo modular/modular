@@ -477,6 +477,7 @@ def pipeline_config(
     structured_output: bool,
     data_parallel_degree: int = 1,
     speculative: SpeculativeConfig | None = None,
+    artifact_export: bool = False,
 ) -> PipelineConfig:
     """What the pairing reads of a served config that prefers ModuleV3."""
     return cast(
@@ -494,6 +495,7 @@ def pipeline_config(
                 speculative_method="dflash", num_speculative_tokens=DRAFTS
             ),
             needs_bitmask_constraints=structured_output,
+            artifact_export=artifact_export,
             runtime=SimpleNamespace(
                 reasoning_parser=None, prefer_module_v3=True
             ),
@@ -523,6 +525,7 @@ def build_module(
     *,
     structured_output: bool,
     speculative: SpeculativeConfig | None = None,
+    artifact_export: bool = False,
 ) -> _SpecDecodeModule:
     """The fused module the pairing compiles, traced on ``config``'s devices.
 
@@ -553,6 +556,7 @@ def build_module(
                 structured_output=structured_output,
                 data_parallel_degree=dp_degree,
                 speculative=speculative,
+                artifact_export=artifact_export,
             ),
             kv_tree,
             list(config.devices),

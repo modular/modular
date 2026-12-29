@@ -38,6 +38,7 @@ from max.nn._graph_ops.sampling import (
     AcceptanceWatermark,
     LogitPenalties,
 )
+from max.nn._request_pools import PoolRows, RequestPool
 
 from .draft_prefix import merge_draft_prefixes
 from .ragged_token_merger import (
@@ -46,7 +47,7 @@ from .ragged_token_merger import (
     compute_host_merged_offsets,
 )
 from .spec_input_types import draft_probs_rows_name
-from .verify_budget import unverified_draft_placeholders
+from .verify_budget import rows_without_proposals, unverified_draft_placeholders
 
 __all__ = [
     "TOPK_CANDIDATES_MAX",
@@ -505,7 +506,7 @@ def acceptance_verdict(
     min_top_p: TensorValue,
     in_thinking_phase: TensorValue | None = None,
     token_bitmasks: TensorValue | None = None,
-    draft_probs_full: TensorValue | None = None,
+    draft_probs_full: TensorValue | RequestPool | None = None,
     penalties: LogitPenalties | None = None,
     verify_lengths: TensorValue | None = None,
     rows: DimLike = "batch_size",
@@ -517,6 +518,10 @@ def acceptance_verdict(
     ``verify_lengths``. The argmax verdicts reject a masked draft id
     instead, so they take each row's drafts past its length as
     placeholders; a synthetic rate refuses the pair.
+
+    A row without proposals, such as a prompt row in a verify step, reads none
+    from the engine's pool. Its pool row still holds the proposals of the
+    request's last drafting step.
 
     Returns:
         ``(first_rejected_idx, recovered_tokens, bonus_tokens)``, as
@@ -530,6 +535,21 @@ def acceptance_verdict(
             draft_tokens, verify_lengths
         )
         verify_lengths = None
+    proposal: TensorValue | PoolRows | None
+    if isinstance(draft_probs_full, RequestPool):
+        proposal = draft_probs_full.entries(draft_tokens.shape[1])
+        no_proposals = rows_without_proposals(
+            draft_tokens,
+            draft_tokens.shape[1],
+            draft_tokens.device,
+            padded=True,
+        )
+        proposal = PoolRows(
+            proposal.pool,
+            ops.where(ops.unsqueeze(no_proposals, 1), -1, proposal.rows),
+        )
+    else:
+        proposal = draft_probs_full
     return acceptance_sampler(
         draft_tokens,
         logits,
@@ -541,7 +561,7 @@ def acceptance_verdict(
         min_top_p=min_top_p,
         in_thinking_phase=in_thinking_phase,
         token_bitmasks=token_bitmasks,
-        draft_probs_full=draft_probs_full,
+        draft_probs_full=proposal,
         penalties=penalties,
         rows=rows,
         verify_lengths=verify_lengths,
@@ -722,7 +742,7 @@ def replica_verdict(
     acceptance_sampler: AcceptanceSampler,
     draft_tokens: TensorValue,
     replica_logits: Sequence[TensorValue],
-    draft_probs: Sequence[TensorValue] | None,
+    draft_probs: Sequence[TensorValue | RequestPool] | None,
     *,
     devices: Sequence[DeviceRef],
     signal_buffers: Sequence[BufferValue],

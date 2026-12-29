@@ -271,12 +271,10 @@ artifact with no acceptance mode, warms only `1:1.0`. Stochastic acceptance
 uses the configured sampling buckets. Parallel capture refuses overlap and
 split-V draft caches, and checks dispatch schemas before capture.
 
-A sampled draft's distributions are copied out of each step's output into a
-buffer of their own, because the next replay of a captured graph writes over
-its own output. Once decode replays captured graphs, each step copies its rows'
-distributions into its own input, because a replay reads the input it was
-captured with. See
-[sampled draft proposals](speculative-decoding.md#sampled-draft-proposals).
+A graph keeps [request state](batch-processor.md#request-state), such as a
+sampled draft's distributions, in pools that hold their address for the life of
+the engine. So a replay reads and writes the rows an eager step would, and
+nothing is copied into its inputs or out of its outputs.
 
 ## Related docs
 

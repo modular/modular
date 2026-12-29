@@ -243,7 +243,10 @@ def test_the_tail_width_a_non_ep_spec_records_is_zero() -> None:
     spec = spec_decode_pipeline_model._input_type_spec(
         cast(
             Any,
-            SimpleNamespace(model=SimpleNamespace(data_parallel_degree=1)),
+            SimpleNamespace(
+                model=SimpleNamespace(data_parallel_degree=1),
+                artifact_export=False,
+            ),
         ),
         [DeviceRef.CPU()],
         ARCH,

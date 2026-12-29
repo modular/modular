@@ -14,126 +14,23 @@
 
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
-use engine_batch::{Dim, Slot};
 use engine_telemetry::timing::WatermarkAdmission;
-use smallvec::SmallVec;
 
 use super::{
-    RowWatermark, StepInput, WatermarkBinding, WatermarkDecision, WatermarkRequest,
-    WatermarkSession, check_replica, is_greedy, unsupported_parameters,
+    STATE, WatermarkDecision, WatermarkRequest, WatermarkSession, is_greedy, size,
+    unsupported_parameters,
 };
-use crate::{Dtype, EngineError, Request, SamplerConfig, SequenceInfo};
+use crate::{EngineError, SamplerConfig, ready_batch::StateSegment};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Layout {
-    inputs: Vec<(usize, Input)>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Input {
-    Keys,
-    State,
-    Step(Step),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step {
-    Rows,
-    Preset(usize),
-}
-
-impl Layout {
-    pub(super) fn plan<'a>(
-        fields: &mut impl Iterator<Item = (usize, (&'a mut Slot, &'a [Dim]))>,
-        dims: &BTreeMap<String, i64>,
-        replicas: usize,
-        replica_devices: usize,
-    ) -> Result<Self, String> {
-        let mut inputs = Vec::new();
-        let mut row_dims = Vec::new();
-        let mut state_dims = Vec::new();
-        for (name, dtype) in [
-            ("keys", Dtype::Uint8),
-            ("state", Dtype::Int32),
-            ("rows", Dtype::Int32),
-            ("preset", Dtype::Int32),
-        ] {
-            let mut common_width = None;
-            for replica in 0..replicas {
-                let (at, (slot, shape)) = fields
-                    .next()
-                    .ok_or_else(|| format!("missing watermark {name} for replica {replica}"))?;
-                check_replica(slot, name, dtype, replica, replica * replica_devices)?;
-                let invalid = || format!("{}: invalid watermark {name} shape {shape:?}", slot.path);
-                let [leading, Dim::Static(width)] = shape else {
-                    return Err(invalid());
-                };
-                if *width <= 0 || *common_width.get_or_insert(*width) != *width {
-                    return Err(invalid());
-                }
-                let input = match name {
-                    "keys"
-                        if *leading == Dim::Static(key_shape()[0]) && *width == key_shape()[1] =>
-                    {
-                        Input::Keys
-                    }
-                    // The step's rows, as `rows` declares them below.
-                    "state" => {
-                        state_dims.push((slot.path.clone(), leading));
-                        Input::State
-                    }
-                    "rows" if usize::try_from(*width) == Ok(Row::CONTROL_WORDS) => {
-                        row_dims.push(leading);
-                        Input::Step(Step::Rows)
-                    }
-                    "preset" if leading == row_dims[replica] => Input::Step(Step::Preset(
-                        usize::try_from(*width).map_err(|_| invalid())?,
-                    )),
-                    _ => return Err(invalid()),
-                };
-                if matches!(input, Input::State | Input::Step(_)) {
-                    slot.bind_device_view(shape, dims)
-                        .map_err(|e| e.to_string())?;
-                }
-                inputs.push((at, input));
-            }
-        }
-        for ((path, leading), rows) in state_dims.into_iter().zip(&row_dims) {
-            if leading != *rows {
-                return Err(format!(
-                    "{path}: watermark state is not over the step's rows"
-                ));
-            }
-        }
-        Ok(Self { inputs })
-    }
-
-    pub(super) fn bindings<'a>(
-        &self,
-        config: Option<&'a Config>,
-    ) -> Vec<(usize, WatermarkBinding<'a>)> {
-        self.inputs
-            .iter()
-            .map(|&(at, input)| {
-                let binding = match input {
-                    Input::Keys => WatermarkBinding::Constant {
-                        shape: key_shape(),
-                        bytes: Config::key_input(config),
-                    },
-                    Input::State => WatermarkBinding::Carried,
-                    Input::Step(step) => WatermarkBinding::PerStep(StepInput::DualKey(step)),
-                };
-                (at, binding)
-            })
-            .collect()
-    }
-}
+/// The artifact dim of the tokens of history a state row keeps.
+const HISTORY_DIM: &str = "watermark_history";
 
 /// The dual-key profile, which an artifact records as `synthid_dual_key`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
-    /// The draft key, then the target key.
-    keys: WatermarkKeys,
+    keys: Arc<WatermarkKeys>,
+    /// The tokens of history a state row keeps.
+    history: usize,
     /// Whether a reasoning span is watermarked too. Otherwise a request whose
     /// prompt leaves it reasoning is watermarked from the token after the
     /// first span close it generates.
@@ -141,13 +38,18 @@ pub struct Config {
 }
 
 impl Config {
-    /// Loads the draft and target keys for a dual-key artifact.
+    /// Loads the draft and target keys for a dual-key artifact of `dims`.
     ///
     /// # Errors
-    /// Returns an error if either key is missing, invalid, or reused.
-    pub(super) fn from_env(thinking_enabled: bool) -> Result<Self, WatermarkKeyError> {
+    /// Returns an error if the history has no size, or if either key is
+    /// missing, invalid, or reused.
+    pub(super) fn from_env(
+        dims: &BTreeMap<String, i64>,
+        thinking_enabled: bool,
+    ) -> Result<Self, String> {
         Ok(Self {
-            keys: WatermarkKeys::from_env()?,
+            keys: Arc::new(WatermarkKeys::from_env().map_err(|e| e.to_string())?),
+            history: size(dims, HISTORY_DIM)?,
             thinking_enabled,
         })
     }
@@ -161,15 +63,6 @@ impl Config {
             .filter(|_| !self.thinking_enabled)
             .map(|[_, close]| close)
             .filter(|&close| prompt.last() != Some(&close))
-    }
-
-    /// Shape and payload for the graph's key input. An engine with no active
-    /// profile, such as an export-only one, still binds a zeroed key tensor to
-    /// the captured graph.
-    #[must_use]
-    fn key_input(config: Option<&Self>) -> &[u8] {
-        let keys = config.map_or(&[[0; KEY_BYTES]; KEY_COUNT], |config| &config.keys.0);
-        keys.as_flattened()
     }
 
     /// Resolves the request switch and sampling mode before the request runs.
@@ -193,7 +86,11 @@ impl Config {
             let marker = self.marker(reasoning, prompt);
             return Ok(WatermarkDecision {
                 status: WatermarkAdmission::Applied { marker },
-                session: Some(WatermarkSession::DualKey(Session { marker })),
+                session: Some(WatermarkSession::DualKey(Session {
+                    marker,
+                    keys: Arc::clone(&self.keys),
+                    history: self.history,
+                })),
             });
         };
         Ok(WatermarkDecision {
@@ -204,19 +101,35 @@ impl Config {
 }
 
 /// A watermarked request's part in the deployment's watermark.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Session {
     /// The token that opens the request's watermarked segment; `None`
     /// watermarks from its first generated token.
     pub marker: Option<i64>,
+    pub keys: Arc<WatermarkKeys>,
+    /// The tokens of history the request's state row keeps.
+    pub history: usize,
 }
 
 impl Session {
+    /// A session that waits for `marker`, under keys that no deployment has.
+    #[cfg(feature = "test-util")]
+    #[must_use]
+    pub fn for_test(marker: Option<i64>) -> Self {
+        let key = |digit: &str| format!("0x{}", digit.repeat(64));
+        let keys = WatermarkKeys::parse(&key("1"), &key("2")).expect("two full-length keys");
+        Self {
+            marker,
+            keys: Arc::new(keys),
+            history: 8,
+        }
+    }
+
     /// The segment's history after `generated`: everything from the first
     /// generated token, or what follows the first marker; `None` while no
     /// marker has been generated. A later marker does not restart it.
     #[must_use]
-    fn history<'a>(&self, generated: &'a [i64]) -> Option<&'a [i64]> {
+    fn segment<'a>(&self, generated: &'a [i64]) -> Option<&'a [i64]> {
         match self.marker {
             None => Some(generated),
             Some(marker) => generated
@@ -226,125 +139,44 @@ impl Session {
         }
     }
 
-    /// Starts a fresh request or a replayed prompt from the generated
-    /// history.
-    #[must_use]
-    pub(super) fn row(&self, request: &Request, restart: bool) -> Row {
-        self.row_from_generated(&request.generated_tokens, restart)
-    }
-
-    fn row_from_generated(&self, generated: &[i64], restart: bool) -> Row {
-        Row {
-            marker: self.marker,
-            start: restart.then(|| match self.history(generated) {
-                None => Start::Waiting,
-                Some(history) => Start::History(Arc::from(history)),
-            }),
+    /// The state row after `generated`, as `watermark.mojo` lays it out: the
+    /// segment's length, or -1 while no marker has been generated, an empty
+    /// draft-used record, the active flag, the marker, the keys, and the ring
+    /// with the segment's token `i` at `i % history`.
+    pub(super) fn start(&self, generated: &[i64]) -> Vec<StateSegment> {
+        let int = |n: i64| i32::try_from(n).expect("a token id or a length fits i32");
+        let segment = self.segment(generated);
+        let length = segment.map_or(-1, |tokens| {
+            i32::try_from(tokens.len()).expect("a sequence length fits i32")
+        });
+        let header = [length, 0, 1, int(self.marker.unwrap_or(-1))];
+        let tokens = segment.unwrap_or_default();
+        let kept = tokens.len().min(self.history);
+        let mut ring = vec![0; kept];
+        for (i, &token) in tokens.iter().enumerate().skip(tokens.len() - kept) {
+            ring[i % self.history] = int(token);
         }
-    }
-}
-
-/// A watermarked row's controls for one step.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Row {
-    /// The token that opens the request's segment, if it waits for one.
-    pub marker: Option<i64>,
-    /// How the row starts its state; `None` continues the state its request
-    /// carried from its last step.
-    pub start: Option<Start>,
-}
-
-/// How the row starts its request's state.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Start {
-    /// Before the segment: the state waits for the marker.
-    Waiting,
-    /// Inside the segment, with these generated tokens of history, oldest
-    /// first.
-    History(Arc<[i64]>),
-}
-
-impl Row {
-    const CONTROL_WORDS: usize = 3;
-
-    /// One row of the dual-key graph's controls. The first word is the row's
-    /// slot in the step's state, its index; a negative slot disables the row.
-    /// The third word keeps the state (-2), waits for the segment (-1), or
-    /// restores the full length even when only a suffix fits the preset.
-    #[must_use]
-    fn controls(row: Option<&Self>, index: usize) -> [i32; Self::CONTROL_WORDS] {
-        let Some(row) = row else { return [-1, -1, -2] };
-        [
-            i32::try_from(index).expect("a row index fits i32"),
-            row.marker
-                .map_or(-1, |id| i32::try_from(id).expect("a token id fits i32")),
-            match &row.start {
-                None => -2,
-                Some(Start::Waiting) => -1,
-                Some(Start::History(tokens)) => {
-                    i32::try_from(tokens.len()).expect("sequence length fits i32")
-                }
-            },
-        ]
-    }
-}
-
-impl Step {
-    pub(super) fn stage(self, rows: &[SequenceInfo]) -> ([i64; 2], SmallVec<[u8; 32]>) {
-        let width = match self {
-            Self::Rows => Row::CONTROL_WORDS,
-            Self::Preset(width) => width,
+        let words = |words: &[i32]| {
+            let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            bytes
         };
-        // Keep the capture shape fixed even when no row restarts. Write the
-        // suffix directly into the staging bytes to avoid a second history copy.
-        let mut bytes = SmallVec::from_elem(0, rows.len() * width * size_of::<i32>());
-        for (index, (seq, dst)) in rows
-            .iter()
-            .zip(bytes.chunks_exact_mut(width * size_of::<i32>()))
-            .enumerate()
-        {
-            let row = seq
-                .watermark
-                .as_deref()
-                .filter(|_| !seq.is_padding)
-                .and_then(|row| match row {
-                    RowWatermark::DualKey(row) => Some(row),
-                    RowWatermark::Binomial(_) => None,
-                });
-            let words = dst.as_chunks_mut::<4>().0;
-            match self {
-                Self::Rows => {
-                    for (word, value) in words.iter_mut().zip(Row::controls(row, index)) {
-                        *word = value.to_le_bytes();
-                    }
-                }
-                Self::Preset(_) => {
-                    if let Some(Start::History(tokens)) = row.and_then(|row| row.start.as_ref()) {
-                        let tail = &tokens[tokens.len().saturating_sub(width)..];
-                        for (word, &token) in words.iter_mut().zip(tail) {
-                            let id = i32::try_from(token).expect("a token id fits i32");
-                            *word = id.to_le_bytes();
-                        }
-                    }
-                }
-            }
-        }
-        let shape =
-            [rows.len(), width].map(|n| i64::try_from(n).expect("graph dimensions fit i64"));
-        (shape, bytes)
+        vec![StateSegment {
+            state: STATE,
+            offset: 0,
+            bytes: [&words(&header), self.keys.0.as_flattened(), &words(&ring)]
+                .concat()
+                .into(),
+        }]
     }
 }
 
 const KEY_BYTES: usize = 32;
 const KEY_COUNT: usize = 2;
-fn key_shape() -> [i64; 2] {
-    [KEY_COUNT, KEY_BYTES].map(|n| i64::try_from(n).expect("key dimensions fit i64"))
-}
 
-/// The watermark's two keys, each its 32 big-endian bytes. Neither `Debug`
-/// nor an error ever prints them.
+/// The draft key, then the target key, each its 32 big-endian bytes. Neither
+/// `Debug` nor an error ever prints them.
 #[derive(Clone, PartialEq, Eq)]
-struct WatermarkKeys([[u8; KEY_BYTES]; KEY_COUNT]);
+pub struct WatermarkKeys([[u8; KEY_BYTES]; KEY_COUNT]);
 
 impl WatermarkKeys {
     /// The variable the draft key is read from: a decimal or `0x`-prefixed
@@ -459,100 +291,24 @@ fn parse_key(text: &str, name: &'static str) -> Result<[u8; KEY_BYTES], Watermar
 
 #[cfg(test)]
 mod tests {
-    use engine_batch::{Binding, Field, Kind};
-
     use super::*;
-    use crate::watermark::{WatermarkLayout, WatermarkProfile, WatermarkProfileId, admit};
+    use crate::watermark::{WatermarkProfile, admit};
 
     const DRAFT: &str = "0x2B7E151628AED2A6ABF7158809CF4F3C762E7160F38B4DA56A784D9045190CFE";
     const TARGET: &str = "0x51A3C09D7E24F6B8D1F0E9C7B5A3928103F4A5B6C7D8E9FA0B1C2D3E4F506172";
 
-    #[test]
-    fn every_replica_needs_the_same_profile_on_its_first_device() {
-        let mut slots = Vec::new();
-        let mut shapes = Vec::new();
-        for (field, dtype, leading, width) in [
-            ("keys", "uint8", Dim::Static(2), 32),
-            ("state", "int32", Dim::Symbolic("rows".into()), 5128),
-            ("rows", "int32", Dim::Symbolic("rows".into()), 3),
-            ("preset", "int32", Dim::Symbolic("rows".into()), 1028),
-        ] {
-            for replica in 0..2 {
-                slots.push(Slot {
-                    path: format!("watermark.{field}.{replica}"),
-                    group: "watermark".into(),
-                    group_path: "watermark".into(),
-                    kind: Kind::Watermark,
-                    field: Field::WatermarkInput,
-                    name: field.into(),
-                    index: vec![replica],
-                    device: engine_batch::Device::Gpu(if replica == 0 { 0 } else { 2 }),
-                    dtype: dtype.into(),
-                    binding: Binding::Persistent,
-                    max_shape: None,
-                });
-                shapes.push(vec![leading.clone(), Dim::Static(width)]);
-            }
+    fn config(thinking_enabled: bool) -> Config {
+        Config {
+            keys: Arc::new(WatermarkKeys::parse(DRAFT, TARGET).expect("valid keys")),
+            history: 4,
+            thinking_enabled,
         }
-        let dims = BTreeMap::from([("rows".into(), 16), ("other_rows".into(), 16)]);
-        let plan = |slots: &mut [Slot], shapes: &[Vec<Dim>], devices| {
-            WatermarkLayout::from_inputs(
-                slots,
-                shapes,
-                &dims,
-                2,
-                devices,
-                Some(WatermarkProfileId::DualKey),
-            )
-        };
-        let layout = plan(&mut slots, &shapes, 4).unwrap().unwrap();
-        let bindings = layout.bindings(None);
-        for replica in 0..2 {
-            let WatermarkBinding::Constant { shape, bytes } = bindings[replica].1 else {
-                panic!("expected constant keys");
-            };
-            assert_eq!(shape, [2, 32]);
-            assert_eq!(bytes, &[0; 64]);
-            assert!(matches!(bindings[replica + 2].1, WatermarkBinding::Carried));
-            assert_eq!(slots[replica + 2].binding, Binding::DeviceView);
-            assert_eq!(slots[replica + 2].max_shape, Some(vec![16, 5128]));
-            assert_eq!(slots[replica + 4].binding, Binding::DeviceView);
-            assert_eq!(slots[replica + 4].max_shape, Some(vec![16, 3]));
-            assert_eq!(slots[replica + 6].max_shape, Some(vec![16, 1028]));
-        }
-        assert!(plan(&mut slots[2..], &shapes[2..], 4).is_err());
-        assert!(plan(&mut slots, &shapes, 2).is_err());
-        // The artifact's record and the graph's inputs must agree.
-        let err = WatermarkLayout::from_inputs(&mut slots, &shapes, &dims, 2, 4, None).unwrap_err();
-        assert!(err.contains("records no watermark profile"), "{err}");
-        let err = WatermarkLayout::from_inputs(
-            &mut [],
-            &[],
-            &dims,
-            2,
-            4,
-            Some(WatermarkProfileId::DualKey),
-        )
-        .unwrap_err();
-        assert!(err.contains("takes no watermark inputs"), "{err}");
-        assert!(plan(&mut slots[..7], &shapes[..7], 4).is_err());
-        shapes[7][0] = Dim::Static(16);
-        assert!(plan(&mut slots, &shapes, 4).is_err());
-        shapes[7][0] = shapes[5][0].clone();
-        shapes[3][1] = Dim::Static(5127);
-        assert!(plan(&mut slots, &shapes, 4).is_err());
-        shapes[3][1] = Dim::Static(5128);
-        shapes[3][0] = Dim::Symbolic("other_rows".into());
-        let err = plan(&mut slots, &shapes, 4).unwrap_err();
-        assert!(err.contains("not over the step's rows"), "{err}");
     }
 
     #[test]
     fn dual_key_admits_only_requested_non_greedy_deployment_rows() {
-        let profile = WatermarkProfile::DualKey(Config {
-            keys: WatermarkKeys::parse(DRAFT, TARGET).unwrap(),
-            thinking_enabled: false,
-        });
+        let config = config(false);
+        let profile = WatermarkProfile::DualKey(config.clone());
         let sampling = SamplerConfig {
             temperature: 1.0,
             top_k: 8,
@@ -565,7 +321,11 @@ mod tests {
         let applied = decide(Some(&on), &sampling).unwrap().unwrap();
         assert_eq!(
             applied.session,
-            Some(WatermarkSession::DualKey(Session { marker: Some(9) }))
+            Some(WatermarkSession::DualKey(Session {
+                marker: Some(9),
+                keys: config.keys,
+                history: 4,
+            }))
         );
         let skipped = decide(None, &sampling).unwrap().unwrap();
         assert_eq!(skipped.status, WatermarkAdmission::NotRequested);
@@ -591,11 +351,7 @@ mod tests {
     #[test]
     fn keys_parse_hex_and_decimal_to_big_endian_bytes() {
         let keys = WatermarkKeys::parse(DRAFT, TARGET).expect("valid keys");
-        let config = Config {
-            keys,
-            thinking_enabled: false,
-        };
-        let bytes = Config::key_input(Some(&config));
+        let bytes = keys.0.as_flattened();
         assert_eq!(bytes[0], 0x2B);
         assert_eq!(bytes[31], 0xFE);
         assert_eq!(bytes[32], 0x51);
@@ -636,10 +392,7 @@ mod tests {
 
     #[test]
     fn only_a_final_close_skips_the_wait_for_reasoning() {
-        let mut config = Config {
-            keys: WatermarkKeys::parse(DRAFT, TARGET).unwrap(),
-            thinking_enabled: false,
-        };
+        let mut config = config(false);
         let delimiters = Some([8, 9]);
         assert_eq!(config.marker(None, &[8]), None);
         assert_eq!(config.marker(delimiters, &[1, 9]), None);
@@ -649,51 +402,55 @@ mod tests {
         assert_eq!(config.marker(delimiters, &[8]), None);
     }
 
-    #[test]
-    fn history_starts_after_the_first_marker() {
-        let open = Session { marker: None };
-        assert_eq!(open.history(&[5, 6, 7]), Some(&[5, 6, 7][..]));
-        let waits = Session { marker: Some(9) };
-        assert_eq!(waits.history(&[5, 6, 7]), None);
-        assert_eq!(waits.history(&[5, 6, 9]), Some(&[][..]));
-        assert_eq!(waits.history(&[5, 9, 6, 9, 7]), Some(&[6, 9, 7][..]));
-        let row = waits.row_from_generated(&[5, 9, 6], true);
-        assert_eq!(row.start, Some(Start::History(Arc::from([6_i64]))));
-        assert_eq!(waits.row_from_generated(&[5, 9, 6], false).start, None);
-        assert_eq!(
-            waits.row_from_generated(&[5], true).start,
-            Some(Start::Waiting)
-        );
+    fn session(marker: Option<i64>) -> Session {
+        Session {
+            marker,
+            keys: config(false).keys,
+            history: 4,
+        }
     }
 
     #[test]
-    fn preset_is_bounded_but_controls_keep_the_segment_length() {
-        let session = Session { marker: Some(9) };
-        let row = session.row_from_generated(&[7, 9, 10, 11, 12], true);
-        let active = SequenceInfo {
-            watermark: Some(Arc::new(RowWatermark::DualKey(row))),
-            ..Default::default()
-        };
-        let padding = SequenceInfo {
-            is_padding: true,
-            ..active.clone()
-        };
-        // A row's slot in the step's state is its index.
-        let rows = [padding, active, SequenceInfo::default()];
-        let stage = |step| {
-            let (shape, bytes) = StepInput::DualKey(step).stage(&rows);
-            let words: Vec<_> = bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
+    fn a_segment_starts_after_the_first_marker() {
+        let open = session(None);
+        assert_eq!(open.segment(&[5, 6, 7]), Some(&[5, 6, 7][..]));
+        let waits = session(Some(9));
+        assert_eq!(waits.segment(&[5, 6, 7]), None);
+        assert_eq!(waits.segment(&[5, 6, 9]), Some(&[][..]));
+        assert_eq!(waits.segment(&[5, 9, 6, 9, 7]), Some(&[6, 9, 7][..]));
+    }
+
+    /// The row is laid out as `watermark.mojo` reads it: the header, the keys,
+    /// then the ring, which keeps a long segment's newest tokens where the
+    /// kernels look for them.
+    #[test]
+    fn the_row_holds_the_header_the_keys_and_the_ring() {
+        let session = session(Some(9));
+        let row = |generated: &[i64]| {
+            let segments = session.start(generated);
+            let [part] = segments.as_slice() else {
+                panic!("one part");
+            };
+            assert_eq!((part.state, part.offset), (STATE, 0));
+            assert_eq!(part.bytes[16..80], *session.keys.0.as_flattened());
+            let words: Vec<i32> = (part.bytes.as_chunks::<4>().0.iter())
                 .map(|&word| i32::from_le_bytes(word))
                 .collect();
-            (shape, words)
+            (words[..4].to_vec(), words[20..].to_vec())
         };
-        assert_eq!(stage(Step::Preset(2)), ([3, 2], vec![0, 0, 11, 12, 0, 0]));
+        // The length, an empty record, the active flag and the marker.
+        assert_eq!(row(&[7]), (vec![-1, 0, 1, 9], vec![]));
+        assert_eq!(row(&[7, 9]), (vec![0, 0, 1, 9], vec![]));
+        assert_eq!(row(&[7, 9, 10, 11]), (vec![2, 0, 1, 9], vec![10, 11]));
+        // Six tokens in a ring of four: tokens 4 and 5 are at 0 and 1.
         assert_eq!(
-            stage(Step::Rows),
-            ([3, 3], vec![-1, -1, -2, 1, 9, 3, -1, -1, -2])
+            row(&[9, 10, 11, 12, 13, 14, 15]),
+            (vec![6, 0, 1, 9], vec![14, 15, 12, 13])
+        );
+        // A log can show how long a part is, but not the keys in it.
+        assert_eq!(
+            format!("{:?}", session.start(&[7])),
+            r#"[StateSegment { state: "watermark", offset: 0, len: 80, .. }]"#
         );
     }
 }

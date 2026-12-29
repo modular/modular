@@ -662,8 +662,8 @@ fn engine() -> EngineConfig {
 }
 
 /// A decoder that takes one token input, plus the `spec_decode` group a
-/// fused speculative-decoding graph takes; with `sampled`, the
-/// distributions of a draft that samples its proposals.
+/// fused speculative-decoding graph takes; with `sampled`, the distributions
+/// a draft that samples its proposals keeps for each request.
 fn spec_plan(sampled: bool) -> DecoderPlan {
     plan_of(sampled, false)
 }
@@ -680,21 +680,25 @@ fn plan_with_outputs(
     length: bool,
     outputs: Option<&engine_batch::Node>,
 ) -> DecoderPlan {
-    let mut spec = spec_leaves();
-    if sampled {
-        spec.push(
-            serde_json::json!({"name": "draft_probs_full", "dtype": "float32",
-            "shape": ["batch_size", "k", 32], "device": "gpu:0"}),
-        );
-    }
     let mut nodes = serde_json::json!([
         {"name": "batch", "kind": "ragged_batch", "children": [
             {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
             {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
             {"name": "return_n_logits", "dtype": "int64", "shape": ["return_n_logits"], "device": "cpu:0"}
         ]},
-        {"name": "spec", "kind": "spec_decode", "children": spec}
+        {"name": "spec", "kind": "spec_decode", "children": spec_leaves()}
     ]);
+    if sampled {
+        nodes
+            .as_array_mut()
+            .expect("a list")
+            .push(serde_json::json!(
+            {"name": "request_pools", "kind": "request_pools", "children": [
+                {"name": "rows", "dtype": "uint32", "shape": ["batch_size"], "device": "gpu:0"},
+                {"name": "draft_probs", "dtype": "float32",
+                 "shape": ["request_pool_rows", 3, 32], "device": "gpu:0"}
+            ]}));
+    }
     if length {
         nodes
             .as_array_mut()
@@ -965,50 +969,6 @@ fn overlap_serves_a_speculative_artifact_whose_draft_samples() {
     assert_eq!(
         overlap_blocker(Some(&speculative(DraftProposal::Sampled)), &spec_plan(true)),
         None
-    );
-}
-
-/// The KV memory plan counts one widest step of a sampled draft's
-/// distributions, on the device they live on, beside the forward's own:
-/// the step in flight's, which the step behind it reads. It counts a
-/// watermark's state once per seat, since each seated request can hold the
-/// copy of a different step, the last one that ran it.
-#[test]
-fn the_memory_plan_counts_draft_distributions_once_and_watermark_state_per_seat() {
-    assert_eq!(carried_layouts(&spec_plan(false), 3), Ok(Vec::new()));
-    let plan = spec_plan(true);
-    let layouts = carried_layouts(&plan, 3).expect("a layout this path carries");
-    let [layout] = layouts.as_slice() else {
-        panic!("one store of a sampled draft's distributions: {layouts:?}");
-    };
-    let layout = *layout;
-    // `spec_plan` declares [batch_size, k, 32] float32, batch_size at most 64.
-    assert_eq!(
-        layout,
-        CarriedLayout {
-            carry: Carry::DraftProbs,
-            slot: (plan.inputs.iter())
-                .position(|slot| slot.field == Field::DraftProbs)
-                .expect("the draft distributions input"),
-            row_bytes: 3 * 32 * 4,
-            max_rows: 64,
-            device: 0,
-        }
-    );
-    assert_eq!(layout.max_bytes(), 64 * 3 * 32 * 4);
-    let state = CarriedLayout {
-        carry: Carry::Watermark,
-        row_bytes: 8 * 4,
-        ..layout
-    };
-    let mut ledger = Ledger::new(1);
-    claim_held_carried(&mut ledger, &[layout, state], 5);
-    let claimed: Vec<_> = (ledger.claims().iter())
-        .map(|claim| (claim.device, claim.bytes))
-        .collect();
-    assert_eq!(
-        claimed,
-        [(Some(0), 64 * 3 * 32 * 4), (Some(0), 5 * 64 * 8 * 4)]
     );
 }
 
@@ -3471,61 +3431,16 @@ fn hisparse_hot_pages_come_from_the_hot_table() {
 /// would otherwise boot and serve every request unmarked.
 #[test]
 fn binomial_flags_need_the_binomial_profile() {
-    use engine_batch::{Binding, Device, Dim, Field, Kind, Slot};
-    use engine_core::watermark::{
-        WatermarkProfileId,
-        binomial::{CAPACITY_DIM, Dims, Mode, Settings},
-    };
+    use engine_core::watermark::binomial::{Mode, Settings};
 
     let config = |mode, delta, thinking_enabled| WatermarkConfig {
         thinking_enabled,
         binomial: Settings::new(mode, delta, !thinking_enabled).unwrap(),
     };
-    // A binomial layout: per-step words and the carried state, one replica.
-    let width = i64::try_from(
-        Dims {
-            window: 4,
-            capacity: 4096,
-        }
-        .slot_words(),
-    )
-    .unwrap();
-    let mut slots: Vec<Slot> = [("binomial_words", "uint64"), ("state", "int32")]
-        .into_iter()
-        .map(|(name, dtype)| Slot {
-            path: format!("watermark.{name}.0"),
-            group: "watermark".into(),
-            group_path: "watermark".into(),
-            kind: Kind::Watermark,
-            field: Field::WatermarkInput,
-            name: name.into(),
-            index: vec![0],
-            device: Device::Gpu(0),
-            dtype: dtype.into(),
-            binding: Binding::Persistent,
-            max_shape: None,
-        })
-        .collect();
-    let shapes = vec![
-        vec![Dim::Symbolic("rows".into()), Dim::Static(8)],
-        vec![Dim::Symbolic("rows".into()), Dim::Static(width)],
-    ];
-    let dims = [("rows".to_owned(), 4), (CAPACITY_DIM.to_owned(), 4096)].into();
-    let binomial = WatermarkLayout::from_inputs(
-        &mut slots,
-        &shapes,
-        &dims,
-        1,
-        1,
-        Some(WatermarkProfileId::Binomial),
-    )
-    .unwrap()
-    .unwrap();
-
     let defaults = config(Mode::PerRequest, 0.0, false);
     assert!(check_watermark_flags(&defaults, None).is_ok());
     let enforced = config(Mode::EnforceAll, 2.0, true);
-    assert!(check_watermark_flags(&enforced, Some(&binomial)).is_ok());
+    assert!(check_watermark_flags(&enforced, Some(WatermarkProfileId::Binomial)).is_ok());
     let why = check_watermark_flags(&config(Mode::EnforceAll, 2.0, false), None).unwrap_err();
     assert!(why.contains("--watermark-mode"), "{why}");
     let why = check_watermark_flags(&config(Mode::PerRequest, 0.5, false), None).unwrap_err();

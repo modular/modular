@@ -1559,7 +1559,7 @@ impl Scheduler {
         policy: Option<DefaultSchedulingPolicy>,
         clock: Arc<dyn Clock>,
     ) -> Self {
-        let unified = unified::UnifiedKv::new(kv, Arc::clone(&clock));
+        let unified = unified::UnifiedKv::new(kv, config.max_batch_size, Arc::clone(&clock));
         let replicas = unified.replicas;
         let serves_imports = config
             .disagg
@@ -5114,8 +5114,8 @@ impl Scheduler {
             if self.requests.get_importing(id).is_none() {
                 continue;
             }
-            // The manager's seat cap and page check decide; a replica that
-            // cannot take it may leave room on another.
+            // Each replica's free seats and pages decide; one that cannot take
+            // it may leave room on another.
             let start_began = Instant::now();
             let started = self.unified_start_import(id, state.tokens);
             Self::note_slow_import("start", id, state.tokens, start_began);
@@ -5895,6 +5895,12 @@ impl Scheduler {
         self.unmasked_discard.contains_key(&id)
     }
 
+    /// Whether request `id` has a watermark: state that only its committed
+    /// tokens can rebuild, once a step whose tokens are dropped advanced it.
+    fn is_watermarked(&self, id: RequestId) -> bool {
+        (self.requests.get(id)).is_some_and(|req| req.watermark.is_some())
+    }
+
     /// A dropped plain decode step was fed the row's last committed token,
     /// which stands. Its KV and any recurrent state it advanced are kept:
     /// feeding that token again would advance a recurrent state over it
@@ -5978,13 +5984,13 @@ impl Scheduler {
         let mut overrun_rows: SmallVec<[usize; 4]> = SmallVec::new();
         for (i, seq) in result.batch.sequences.iter().enumerate() {
             if self.takes_discarded_step(seq.id, result.batch.batch_id) {
-                if seq.is_prefilling || seq.watermark.is_some() {
+                if seq.is_prefilling || self.is_watermarked(seq.id) {
                     // Replay the prompt to resample its first token or rebuild
                     // a watermark the device advanced past discarded tokens.
                     self.unified_preempt_for_recompute(seq.id);
                 } else if self.config.speculation.enabled {
-                    // The runtime saved this step's next proposal probabilities
-                    // at launch; its matching drafts must survive the discard.
+                    // The step wrote its next proposal's distributions over the
+                    // last one's; its matching drafts must survive the discard.
                     if self.requests.get(seq.id).is_some() {
                         self.refresh_spec_state_after_advance(result, i, seq);
                     }
@@ -6908,7 +6914,7 @@ impl Scheduler {
                     // dropped here, so none of it stands.
                     self.discard_unmasked_step_in_flight(seq.id);
                     // A step in flight triggers replay when it retires.
-                    if seq.watermark.is_some() && !self.awaits_discarded_step(seq.id) {
+                    if self.is_watermarked(seq.id) && !self.awaits_discarded_step(seq.id) {
                         return AdvanceOutcome::Recompute;
                     }
                     break;
@@ -7210,17 +7216,14 @@ impl Scheduler {
         batch.row_offsets.push(0);
 
         for seq in &mut batch.sequences {
-            seq.watermark = self
-                .requests
-                .get(seq.id)
-                .and_then(|req| self.unified.watermark_row(req, seq));
+            self.unified.stamp_seat(seq);
+            seq.initial_state =
+                (self.requests.get(seq.id)).and_then(|req| unified::initial_state(req, seq));
             batch.tokens.extend_from_slice(&seq.active_tokens);
             batch
                 .row_offsets
                 .push(u32::try_from(batch.tokens.len()).expect("token count fits in u32"));
         }
-        // After the rows, which can start a request's watermark state.
-        batch.watermarked = Some(self.unified.watermarked());
 
         // M-RoPE positions, only for a model whose graph declares the input —
         // every other model's batches keep the field empty (byte-identical).
@@ -7417,7 +7420,10 @@ fn make_sequence_info(
         // `Arc` bump; `None` for text-only requests and non-M-RoPE models.
         mrope: req.mrope.clone(),
         label_scoring: None,
-        watermark: None,
+        // `prepare_batch_inputs` fills these on the batch's final rows.
+        seat: 0,
+        first_in_seat: false,
+        initial_state: None,
     };
     let active = req.active_tokens();
     if prefilling {

@@ -57,16 +57,16 @@ use crate::{
     artifact::{
         Images,
         boot::{
-            cache_window, capture_asked, capture_refusal, capture_runner, claim_held_carried,
-            decoder_graph, decoder_plan, device_memory, ep_handshake, kernel_dispatch,
-            unserved_rows, unserved_sampling,
+            cache_window, capture_asked, capture_refusal, capture_runner, decoder_graph,
+            decoder_plan, device_memory, ep_handshake, kernel_dispatch, unserved_rows,
+            unserved_sampling,
         },
         capture::{CaptureRunner, Prepared},
         decoder_plan::DecoderPlan,
         forward::{self, Output},
         model::{Load, Model, Tokens},
         planned_input_set::{PlannedInputSet, boundary_rows},
-        spec_decode::carried_layouts,
+        request_pools::RequestPools,
         vision::Vision,
     },
     memory_probe,
@@ -234,11 +234,7 @@ impl ArtifactStage {
     /// it, its outputs dropped unread, for the memory ledger. The boundary
     /// inputs hold whatever their buffers hold: nothing reads the outputs.
     fn warmup_forward(&mut self, rt: &mut dyn engine_core::RuntimeBridge, batch: &ReadyBatch) {
-        let spec = match &mut self.tail {
-            Some(Tokens::Speculative(spec)) => Some(spec.as_mut()),
-            _ => None,
-        };
-        forward::stage(rt, &mut self.inputs, batch, false, spec);
+        forward::stage(rt, &mut self.inputs, batch, false);
         let output = forward::launch(
             rt,
             None,
@@ -337,10 +333,7 @@ impl ArtifactStage {
         floor: &[usize],
     ) -> Result<Vec<usize>, String> {
         let spec = match &mut self.tail {
-            Some(Tokens::Speculative(spec)) => {
-                spec.decode_replays();
-                Some(spec.as_mut())
-            }
+            Some(Tokens::Speculative(spec)) => Some(spec.as_mut()),
             _ => None,
         };
         let floor =
@@ -411,13 +404,9 @@ impl StageForward for ArtifactStage {
             },
         };
         let run = staged.padded.as_ref().map_or(batch, |padded| &padded.batch);
-        let spec = match &mut self.tail {
-            Some(Tokens::Speculative(spec)) => Some(spec.as_mut()),
-            _ => None,
-        };
         // The coordinator plans any replayed position; the stage stages the
         // rows as planned.
-        forward::stage(rt, &mut self.inputs, run, false, spec);
+        forward::stage(rt, &mut self.inputs, run, false);
         self.staged = Some(staged);
         Ok(())
     }
@@ -1138,16 +1127,10 @@ pub fn load_stage(
         .and_then(|(received, handed)| received.checked_add(handed))
         .and_then(|bytes| u64::try_from(bytes).ok())
         .ok_or("activation reservation overflow")?;
-    // A speculating stage keeps what the steps before it carried to its rows
-    // past its own forward, which the measured forwards never hold.
-    let held_carried = (stage.speculative())
-        .map(|spec| carried_layouts(&plan, spec.num_speculative_tokens))
-        .transpose()
-        .map_err(refuse)?
-        .unwrap_or_default();
     // Before the pool is sized, so the buffers it allocates count as
     // resident.
     let ep = ep_handshake(&mut rt, stage, &plan, devices).map_err(refuse)?;
+    let pools = RequestPools::allocate(&mut rt, &plan, max_rows, devices);
     if let Some(why) = memory_probe::unmeasurable(&rt, devices) {
         return Err(format!("stage {stage_id}: {why}"));
     }
@@ -1179,6 +1162,7 @@ pub fn load_stage(
         vision.is_some(),
     )
     .map_err(|e| refuse(format!("cannot bind its decoder's inputs: {e}")))?
+    .with_request_pools(&mut rt, pools)
     .with_token_bound(tokenizer.vocab_size)
     .with_cache_window(cache_window(stage.kv_cache()))
     .map_err(|e| refuse(format!("cannot bind its decoder's inputs: {e}")))?;
@@ -1223,9 +1207,7 @@ pub fn load_stage(
     // The stage captures after it sizes its pool, so its captured graphs keep
     // the widest decode's transients.
     let measurement = Measurement::new(&shapes, decode_transients.as_deref().filter(|_| capture));
-    let mut ledger = stage_ledger(Some(&measurement), activation_bytes, devices);
-    let seats = engine.total_max_batch_size() / engine.replicas().max(1);
-    claim_held_carried(&mut ledger, &held_carried, seats);
+    let ledger = stage_ledger(Some(&measurement), activation_bytes, devices);
     let pool_bytes = ledger
         .budget(&at_arena, bootstrap.device_memory_utilization)
         .map_err(|e| e.to_string())?

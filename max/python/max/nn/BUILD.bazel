@@ -8,6 +8,7 @@ package(default_visibility = ["//max:consumers"])
 _CORE_SRCS = [
     "_graph_group.py",
     "_identity.py",
+    "_request_pools.py",
     "activation.py",
     "attention_mask.py",
     "ep_config.py",

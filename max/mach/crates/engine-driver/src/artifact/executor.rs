@@ -303,10 +303,7 @@ impl ModelExecutor {
             ..
         } = Parts::live(&mut self.parts);
         let spec = match sampler {
-            Tokens::Speculative(spec) => {
-                spec.decode_replays();
-                Some(spec.as_mut())
-            }
+            Tokens::Speculative(spec) => Some(spec.as_mut()),
             Tokens::Sampled(_) | Tokens::BlockDiffusion(_) | Tokens::LabelScores(_) => None,
         };
         let floor = forward::with_capture_target(inputs, &model.decoder, spec, |target| {
@@ -647,12 +644,11 @@ impl ModelExecutor {
                         return Err(e);
                     }
                 };
-                // A finished step's draft distributions, kept for the step
-                // that verifies them; a step that waits for its masks keeps
-                // them once it finishes.
+                // A step that waits for its masks dumps once it finishes.
                 if launched.finished() {
-                    let probs = launched.take_carried();
-                    forward.spec.keep_launched(rt, &batch, probs);
+                    forward
+                        .spec
+                        .dump_launched(rt, &batch, &launched.take_debug());
                 }
                 launched
             }
@@ -1112,11 +1108,7 @@ impl engine_core::Executor for ModelExecutor {
             Some(Prepared::InPlace) | None => (None, None),
         };
         let run = padded.as_deref().unwrap_or(&batch);
-        let spec = match sampler {
-            Tokens::Speculative(spec) => Some(spec.as_mut()),
-            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) | Tokens::LabelScores(_) => None,
-        };
-        forward::stage(rt, inputs, run, self.successor_replay, spec);
+        forward::stage(rt, inputs, run, self.successor_replay);
         // Only a sampled decode verify step opens a new bracket.
         let armed = self.step_timing.is_armed();
         let bracket = armed
@@ -1389,8 +1381,7 @@ impl engine_core::Executor for ModelExecutor {
     /// before its sampler ran ([`StepChain::finish`]). A sampled step's
     /// sampler dispatches with the published masks; a speculative step
     /// samples and accepts in its graph, which waits on the bitmask its gated
-    /// fill writes from the same masks, and keeps its draft distributions for
-    /// the step that verifies them. A no-op for any other step.
+    /// fill writes from the same masks. A no-op for any other step.
     fn sample_after_masks(
         &mut self,
         rt: &mut dyn RuntimeBridge,
@@ -1418,10 +1409,10 @@ impl engine_core::Executor for ModelExecutor {
             }
             (Tokens::Speculative(spec), Some(steps)) => {
                 (chained.chain).finish(rt, launched, Outputs::Fused(&steps.outputs), None)?;
-                let probs = (ChainStep::of_mut(launched))
-                    .map(ChainStep::take_carried)
+                let debug = (ChainStep::of_mut(launched))
+                    .map(ChainStep::take_debug)
                     .unwrap_or_default();
-                spec.keep_launched(rt, &launched.batch, probs);
+                spec.dump_launched(rt, &launched.batch, &debug);
                 Ok(())
             }
             _ => Err(OverlapError(
@@ -4607,9 +4598,9 @@ pub(crate) mod tests {
 
     /// The executor's own dispatch serves a per-row step's carrier: the
     /// scheduler's batch reaches the staged score inputs through
-    /// `ModelExecutor::execute` — the `inputs.update` and `spec.prepare`
-    /// inside it — and the confidence outputs a per-row graph returns flow
-    /// back through its commit.
+    /// `ModelExecutor::execute` — the `inputs.update` inside it — and the
+    /// confidence outputs a per-row graph returns flow back through its
+    /// commit.
     #[test]
     fn the_executor_dispatch_serves_a_per_row_step_s_carrier() {
         let (mut executor, mut rt) = per_row_speculative("spec-per-row-serve");

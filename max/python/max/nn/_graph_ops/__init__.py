@@ -58,6 +58,7 @@ from max.graph.ops import assert_same_device
 from max.graph.ops.quantized import repack_gguf_quantized_weights
 from max.graph.ops.rms_norm import _float32_attr
 from max.graph.quantization import QuantizationConfig, QuantizationEncoding
+from max.nn._request_pools import PoolRows
 from max.nn.activation import GatedActivation
 from max.nn.attention_mask import AttentionMaskVariant, MHAMaskVariant
 from max.nn.kv_cache import (
@@ -21795,6 +21796,7 @@ def topk_fused_sampling(
     )[0].tensor
 
 
+@overload
 def topk_fused_sampling_with_dist(
     logits: TensorValue,
     *,
@@ -21803,7 +21805,33 @@ def topk_fused_sampling_with_dist(
     top_p: TensorValue,
     seed: TensorValue,
     deterministic: bool = True,
-) -> tuple[TensorValue, TensorValue]:
+    into: None = None,
+) -> tuple[TensorValue, TensorValue]: ...
+
+
+@overload
+def topk_fused_sampling_with_dist(
+    logits: TensorValue,
+    *,
+    top_k: TensorValue,
+    temperature: TensorValue,
+    top_p: TensorValue,
+    seed: TensorValue,
+    deterministic: bool = True,
+    into: PoolRows | None,
+) -> tuple[TensorValue, TensorValue | None]: ...
+
+
+def topk_fused_sampling_with_dist(
+    logits: TensorValue,
+    *,
+    top_k: TensorValue,
+    temperature: TensorValue,
+    top_p: TensorValue,
+    seed: TensorValue,
+    deterministic: bool = True,
+    into: PoolRows | None = None,
+) -> tuple[TensorValue, TensorValue | None]:
     """Samples a token per row and returns the distribution it came from.
 
     Applies per-row temperature, top-k and top-p to ``logits``, samples one
@@ -21828,10 +21856,14 @@ def topk_fused_sampling_with_dist(
         seed: Per-row RNG seed ``[rows]``, uint64.
         deterministic: Whether the sampler takes its deterministic path, as
             for :func:`topk_fused_sampling`. Defaults to ``True``.
+        into: The pool row, ``[rows]``, that each row's distribution goes to,
+            in place of being returned. Two rows may name the same pool row
+            only if the caller ignores what they draw. A pool row wider than
+            ``logits`` keeps its tail.
 
     Returns:
         ``(token_ids, distribution)``: int64 ``[rows]`` and float32
-        ``[rows, vocab_size]``.
+        ``[rows, vocab_size]``, or ``None`` when ``into`` takes it.
 
     Raises:
         ValueError: If the logits are not rank-2 on GPU, or a per-row
@@ -21867,6 +21899,25 @@ def topk_fused_sampling_with_dist(
     # keeps every token for the rows that asked for no top-k. Passing the
     # vocabulary size instead would work but requires a static dimension.
     max_k = ops.constant(-1, DType.int64, DeviceRef.CPU())
+
+    if into is not None:
+        tokens = ops.inplace_custom(
+            "sampler.fused_token_sampling_into_pool",
+            device=device,
+            values=[
+                into.pool,
+                into.rows,
+                top_k,
+                max_k,
+                temperature,
+                top_p,
+                seed,
+                logits,
+            ],
+            out_types=[TensorType(DType.int64, [rows], device=device)],
+            parameters=_sampler_parameters(deterministic),
+        )[0].tensor
+        return tokens, None
 
     results = ops.custom(
         "sampler.fused_token_sampling_with_dist",
@@ -21933,76 +21984,6 @@ def topk_topp_masked_probs(
             ),
         ],
     )[0].tensor
-
-
-def _dspark_draft_sample(
-    logits: TensorValue,
-    bias: TensorValue,
-    *,
-    temperature: TensorValue,
-    seed: TensorValue,
-) -> tuple[TensorValue, TensorValue]:
-    """Draws one draft token per row from the tempered softmax of logits+bias.
-
-    Adds the bias to the raw head logits, scales by the per-row temperature,
-    draws the token by Gumbel-max over the resulting full softmax, and
-    returns that softmax as the distribution the token was drawn from. The
-    draft proposal carries no top-k/top-p truncation: the request's sampling
-    parameters shape the target distribution the verifier builds, and the
-    verifier's rejection test is exact for any distribution the draft really
-    samples from.
-
-    SM100-only: each row combines over a thread-block cluster.
-
-    Args:
-        logits: Raw head logits ``[rows, vocab_size]``, bfloat16 or float32.
-        bias: The Markov bias ``[rows, vocab_size]``, float32.
-        temperature: Per-row temperature ``[rows]``, float32; non-positive
-            clamps to a small positive value.
-        seed: Per-row RNG seed ``[rows]``, uint64. The noise is keyed by the
-            seed and the element index, so a row draws the same token under
-            any batch or row split.
-
-    Returns:
-        ``(token_ids, distribution)``: int64 ``[rows]`` and float32
-        ``[rows, vocab_size]``.
-
-    Raises:
-        ValueError: If the logits or bias are not rank-2 on an SM100 GPU, or
-            a per-row parameter does not carry exactly one entry per row.
-    """
-    if logits.rank != 2 or bias.rank != 2:
-        raise ValueError(
-            "dspark_draft_sample requires rank-2 logits and bias, got "
-            f"{logits.rank} and {bias.rank}"
-        )
-    if logits.device == DeviceRef.CPU() or not _is_sm10x_gpu():
-        raise ValueError("dspark_draft_sample requires an SM100 GPU")
-
-    rows = logits.shape[0]
-    device = logits.device
-    if bias.shape[0] != rows or bias.shape[1] != logits.shape[1]:
-        raise ValueError(
-            "dspark_draft_sample requires bias to match the logits shape, "
-            f"got {bias.shape} and {logits.shape}"
-        )
-    for name, param in (("temperature", temperature), ("seed", seed)):
-        if param.rank != 1 or param.shape[0] != rows:
-            raise ValueError(
-                f"{name} must be rank-1 with shape [{rows}] to match the"
-                f" logits rows, got {param.shape}"
-            )
-
-    results = ops.custom(
-        "sampler.dspark_draft_sample",
-        device=device,
-        values=[logits, bias, temperature, seed],
-        out_types=[
-            TensorType(dtype=DType.int64, shape=[rows], device=device),
-            TensorType(dtype=DType.float32, shape=logits.shape, device=device),
-        ],
-    )
-    return results[0].tensor, results[1].tensor
 
 
 def keyed_uniform(seed: TensorValue) -> TensorValue:
@@ -22150,6 +22131,47 @@ def gumbel_argmax_from_residual(
         out_types=[
             TensorType(dtype=DType.int64, shape=[rows], device=probs.device)
         ],
+    )[0].tensor
+
+
+def gumbel_argmax_from_pool_residual(
+    probs: TensorValue,
+    *,
+    proposal: PoolRows,
+    fallback: TensorValue,
+    seed: TensorValue,
+) -> TensorValue:
+    """:func:`gumbel_argmax_from_residual` with proposals kept in a pool.
+
+    Row ``r`` subtracts the pool row ``proposal`` names for it; a negative
+    entry subtracts nothing. GPU-only.
+
+    Args:
+        probs: Target probabilities ``[rows, vocab_size]``, float32.
+        proposal: Each row's proposal row, ``[rows]``.
+        fallback: Per-row drafted token ids ``[rows]``, int64; ``-1`` for a
+            row that subtracts its proposal row.
+        seed: Per-row RNG seed ``[rows]``, uint64.
+
+    Returns:
+        The drawn token id per row, ``int64 [rows]``.
+
+    Raises:
+        ValueError: If the shapes or the device do not match the contract.
+    """
+    rows = probs.shape[0]
+    if proposal.rows.rank != 1 or fallback.rank != 1:
+        raise ValueError(
+            "gumbel_argmax_from_pool_residual takes rank-1 proposal rows and"
+            " fallback"
+        )
+    if probs.device == DeviceRef.CPU():
+        raise ValueError("gumbel_argmax_from_pool_residual is GPU-only")
+    return ops.inplace_custom(
+        "sampler.gumbel_argmax_from_pool_residual",
+        device=probs.device,
+        values=[proposal.pool, seed, probs, proposal.rows, fallback],
+        out_types=[TensorType(DType.int64, [rows], device=probs.device)],
     )[0].tensor
 
 

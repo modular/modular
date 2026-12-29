@@ -431,6 +431,9 @@ fn finish_stream(
 #[allow(clippy::struct_excessive_bools, reason = "independent request phases")]
 struct RequestState {
     submission: Submission,
+    /// The seat it holds until it retires, which names its row in the state
+    /// the last stage's graph keeps (`PipelineRow.seat`).
+    seat: u32,
     /// Held until the request's export is published (or abandoned) and only
     /// its pages remain, or until it retires.
     active: Option<ActiveSeat>,
@@ -2096,9 +2099,17 @@ fn admit(
         replay_start(config, hit, replays),
     );
     submission.queued = None;
+    // The lowest seat no request holds is one of the compiled seats, which
+    // outnumber the requests.
+    let held: BTreeSet<u32> = requests.values().map(|request| request.seat).collect();
+    let mut seat = 1;
+    while held.contains(&seat) {
+        seat += 1;
+    }
     requests.insert(
         key,
         RequestState {
+            seat,
             admitted_at: Instant::now(),
             first_dispatch: None,
             prefill_ready_at: None,
@@ -2535,6 +2546,7 @@ fn dispatch(
             },
             write_floor: u32::try_from(write_floor).map_err(|e| e.to_string())?,
             window_start: u32::try_from(window_start).map_err(|e| e.to_string())?,
+            seat: request.seat,
         });
         if verify {
             tokens.push(i64::from(request.submission.tokens[request.cached]));
@@ -2875,6 +2887,7 @@ mod prefill_timing_tests {
                 media: Vec::new(),
                 images: None,
             },
+            seat: 1,
             active: None,
             hit_pages: 0,
             cached: 0,

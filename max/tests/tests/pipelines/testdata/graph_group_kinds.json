@@ -14,6 +14,7 @@
   "logits",
   "mrope_positions",
   "ragged_batch",
+  "request_pools",
   "sparse_indices",
   "spec_decode",
   "spec_decode_outputs",
@@ -27,6 +28,5 @@
   "vision_row_index",
   "vision_rows",
   "vision_segments",
-  "vision_self_index",
-  "watermark"
+  "vision_self_index"
 ]

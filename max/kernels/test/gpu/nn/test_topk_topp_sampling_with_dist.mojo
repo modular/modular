@@ -22,7 +22,7 @@ The reference evaluates the accept predicate directly: a token survives iff
 so the exact cases stay at moderate widths.
 """
 
-from std.math import exp, sqrt
+from std.math import exp, gcd, sqrt
 from std.utils.numerics import inf, isfinite, nan, neg_inf
 from max.gpu.host import DeviceContext, HostBuffer
 from layout import TileTensor, row_major
@@ -148,35 +148,50 @@ def run_sampling[
     min_p: Float64 = 0.0,
     pass_min_p: Bool = True,
     single_block: Bool = False,
+    pool_pad: Optional[Int] = None,
 ) raises -> SamplingRun:
+    """Runs one launch and returns its tokens and distributions.
+
+    With `pool_pad`, the distributions go to a pool of -1 instead, its rows
+    that many columns wider than `d`: row `r` names pool row `rows - r`, and
+    no row names row 0.
+    """
     var logits_dev = ctx.enqueue_create_buffer[dtype](rows * d)
     ctx.enqueue_copy(logits_dev, logits_host)
 
     var tokens_dev = ctx.enqueue_create_buffer[.int64](rows)
-    var dist_len = rows * d if emit_dist else 1
+    var dist_layout = row_major(rows, d) if emit_dist else row_major(1, 1)
+    if case .some(pad) = pool_pad:
+        dist_layout = row_major(rows + 1, d + pad)
+    var dist_len = Int(dist_layout.shape_coord().product())
     var dist_dev = ctx.enqueue_create_buffer[.float32](dist_len)
+    dist_dev.enqueue_fill(-1)
 
     var temp_host = ctx.enqueue_create_host_buffer[.float32](rows)
     var top_p_host = ctx.enqueue_create_host_buffer[.float32](rows)
     var top_k_host = ctx.enqueue_create_host_buffer[.int64](rows)
     var seed_host = ctx.enqueue_create_host_buffer[.uint64](rows)
     var min_p_host = ctx.enqueue_create_host_buffer[.float32](rows)
+    var dist_rows_host = ctx.enqueue_create_host_buffer[.int64](rows)
     for row in range(rows):
         temp_host[row] = Float32(temperature)
         top_p_host[row] = Float32(top_p)
         top_k_host[row] = Int64(k)
         seed_host[row] = seed_base + UInt64(row)
         min_p_host[row] = Float32(min_p)
+        dist_rows_host[row] = Int64(rows - row)
     var temp_dev = ctx.enqueue_create_buffer[.float32](rows)
     var top_p_dev = ctx.enqueue_create_buffer[.float32](rows)
     var top_k_dev = ctx.enqueue_create_buffer[.int64](rows)
     var seed_dev = ctx.enqueue_create_buffer[.uint64](rows)
     var min_p_dev = ctx.enqueue_create_buffer[.float32](rows)
+    var dist_rows_dev = ctx.enqueue_create_buffer[.int64](rows)
     ctx.enqueue_copy(temp_dev, temp_host)
     ctx.enqueue_copy(top_p_dev, top_p_host)
     ctx.enqueue_copy(top_k_dev, top_k_host)
     ctx.enqueue_copy(seed_dev, seed_host)
     ctx.enqueue_copy(min_p_dev, min_p_host)
+    ctx.enqueue_copy(dist_rows_dev, dist_rows_host)
 
     # Production reaches this kernel through
     # `sampler.fused_token_sampling_with_dist`, which forwards no min-p array,
@@ -188,6 +203,11 @@ def run_sampling[
     var min_p_arg = Optional(min_p_t)
     if not pass_min_p:
         min_p_arg = None
+    var dist_rows_arg = Optional(
+        TileTensor(dist_rows_dev, row_major(rows)).as_imm()
+    )
+    if not pool_pad:
+        dist_rows_arg = None
 
     # `d` is the top_k default, so a per-row -1 means keep every token. The
     # single-block entry is reachable through the dispatcher only past the
@@ -214,9 +234,8 @@ def run_sampling[
             .as_unsafe_any_origin()
             .as_imm(),
             min_p=min_p_arg,
-            out_dist=TileTensor(
-                dist_dev, row_major(rows, d) if emit_dist else row_major(1, 1)
-            ).as_unsafe_any_origin(),
+            out_dist=TileTensor(dist_dev, dist_layout).as_unsafe_any_origin(),
+            dist_rows=dist_rows_arg,
         )
     else:
         topk_topp_sampling_from_prob[
@@ -239,9 +258,8 @@ def run_sampling[
             .as_unsafe_any_origin()
             .as_imm(),
             min_p=min_p_arg,
-            out_dist=TileTensor(
-                dist_dev, row_major(rows, d) if emit_dist else row_major(1, 1)
-            ).as_unsafe_any_origin(),
+            out_dist=TileTensor(dist_dev, dist_layout).as_unsafe_any_origin(),
+            dist_rows=dist_rows_arg,
         )
 
     var tokens_out = ctx.enqueue_create_host_buffer[.int64](rows)
@@ -265,6 +283,7 @@ def run_sampling[
     _ = top_k_dev^
     _ = seed_dev^
     _ = min_p_dev^
+    _ = dist_rows_dev^
 
     return SamplingRun(tokens^, dist^)
 
@@ -345,6 +364,63 @@ def test_dist_matches_reference[
                 t" mass in the emitted distribution"
             ),
         )
+
+
+def test_dist_rows_write_their_pool_rows(
+    ctx: DeviceContext,
+    rows: Int,
+    d: Int,
+    *,
+    pad: Int,
+    single_block: Bool = False,
+) raises:
+    """With `dist_rows`, each row's distribution goes to the pool row it
+    names, and only to its first `d` columns.
+
+    The tokens match a dense run's, and so do the values: exactly when the
+    row stride keeps the dense run's vector width, and to rounding when a
+    narrower vector reorders the row sums.
+    """
+    var logits_host = fill_logits[.float32](ctx, rows, d)
+
+    def run(pool_pad: Optional[Int]) raises {imm} -> SamplingRun:
+        return run_sampling(
+            ctx,
+            logits_host,
+            rows,
+            d,
+            k=40,
+            top_p=0.9,
+            temperature=0.7,
+            seed_base=77,
+            pass_min_p=False,
+            single_block=single_block,
+            pool_pad=pool_pad,
+        )
+
+    var dense = run(None)
+    var pooled = run(pad)
+
+    var width = d + pad
+    for col in range(width):
+        assert_equal(pooled.dist[col], -1.0, msg="the unnamed pool row is kept")
+    for row in range(rows):
+        assert_equal(
+            pooled.tokens[row],
+            dense.tokens[row],
+            msg=String(t"row={row} d={d}: token differs from the dense run"),
+        )
+        for col in range(width):
+            var got = pooled.dist[(rows - row) * width + col]
+            var msg = String(t"row={row} d={d} col={col}: pooled dist")
+            if col >= d:
+                assert_equal(got, -1.0, msg=msg)
+            elif gcd(8, width) == gcd(8, d):
+                assert_equal(got, dense.dist[row * d + col], msg=msg)
+            else:
+                assert_almost_equal(
+                    got, dense.dist[row * d + col], rtol=1e-5, msg=msg
+                )
 
 
 def test_degenerate_rows_emit_zero_dist[
@@ -864,6 +940,15 @@ def main() raises:
         # divides by it. Both launch shapes own that contract.
         test_degenerate_rows_emit_zero_dist(ctx)
         test_degenerate_rows_emit_zero_dist(ctx, single_block=True)
+
+        # A pool row per request, at a stride wider than the vocabulary; an
+        # odd stride narrows the vector stores to keep them aligned.
+        test_dist_rows_write_their_pool_rows(ctx, rows=4, d=1000, pad=8)
+        test_dist_rows_write_their_pool_rows(ctx, rows=4, d=1000, pad=3)
+        test_dist_rows_write_their_pool_rows(ctx, rows=2, d=128256, pad=8)
+        test_dist_rows_write_their_pool_rows(
+            ctx, rows=4, d=1000, pad=3, single_block=True
+        )
 
         test_token_in_its_distribution(ctx, rows=8, d=1024, k=32, top_p=0.9)
         # Real Llama-3.1-8B vocabulary width.

@@ -29,7 +29,6 @@
 //!   to the batch after its rows are final.
 
 use std::{
-    collections::BTreeSet,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -45,7 +44,7 @@ use engine_core::{
     disagg::{ImportOutcome, KvTransferError},
     phase,
     phase::Phase,
-    ready_batch::{ReadyBatch, SequenceInfo, SpecStepPlan},
+    ready_batch::{ReadyBatch, SequenceInfo, SpecStepPlan, StateSegment},
     request::{PrefixCachePolicy, Request, RequestId},
 };
 use engine_kv::{PrefixAsk, PrefixViews, UnifiedKvCache};
@@ -74,6 +73,8 @@ pub(super) const STALL_WARN_TICKS: u64 = 1_000;
 /// One seated request: admitted, not yet released or preempted.
 struct Seat {
     replica: u32,
+    /// Its number on `replica` ([`SequenceInfo::seat`]).
+    number: u32,
     /// A request that opted out of the prefix cache: its chain is salted so it
     /// hits nothing, and nothing it computes is published.
     bypass: bool,
@@ -93,81 +94,44 @@ struct Seat {
     /// commit would change nothing, as of the last commit: a retired row
     /// short of it skips the manager.
     commit_reach: u32,
-    /// Whether a watermarked request's state has started: its later rows
-    /// continue the state the executor carries for it.
-    watermark_started: bool,
+    /// Whether a step has been built for the request in this seat.
+    started: bool,
 }
 
-/// The seated requests that hold watermark state, and the snapshot each batch
-/// carries ([`ReadyBatch::watermarked`]): O(1) while the set is unchanged,
-/// and rebuilt in O(watermarked seats) after a change.
-#[derive(Default)]
-struct Watermarked {
-    seated: BTreeSet<RequestId>,
-    snapshot: Option<Arc<[RequestId]>>,
-}
-
-impl Watermarked {
-    fn insert(&mut self, id: RequestId) {
-        if self.seated.insert(id) {
-            self.snapshot = None;
-        }
-    }
-
-    fn remove(&mut self, id: RequestId) {
-        if self.seated.remove(&id) {
-            self.snapshot = None;
-        }
-    }
-
-    fn snapshot(&mut self) -> Arc<[RequestId]> {
-        Arc::clone((self.snapshot).get_or_insert_with(|| self.seated.iter().copied().collect()))
-    }
+/// What the host builds of `req`'s state, if its step `seq`, whose seat is
+/// stamped, starts it. That is the first step that samples: the prompt's last
+/// chunk, or an import's first step, which decodes. Until then the state is
+/// zeros.
+pub(super) fn initial_state(req: &Request, seq: &SequenceInfo) -> Option<Arc<[StateSegment]>> {
+    let watermark = req.watermark.as_ref()?;
+    let starts = if seq.is_prefilling {
+        seq.cached_token_count + seq.active_tokens.len() >= req.prefill_target_len()
+    } else {
+        seq.first_in_seat
+    };
+    starts.then(|| watermark.start(req).into())
 }
 
 impl UnifiedKv {
-    /// Starts the state only when the row will run. An import starts in
-    /// decode, and its next step can be built before the first token commits.
-    pub(super) fn watermark_row(
-        &mut self,
-        req: &Request,
-        seq: &SequenceInfo,
-    ) -> Option<Arc<engine_core::RowWatermark>> {
-        let watermark = req.watermark.as_ref()?;
-        // Intermediate prefill chunks have no sample to commit.
-        if seq.is_padding
-            || (seq.is_prefilling
-                && seq.cached_token_count + seq.active_tokens.len() < req.prefill_target_len())
-        {
-            return None;
-        }
-        // A row stays in the batch only while it holds a seat: preemption and
-        // release remove the row with its seat. Skipping the row instead would
-        // serve unmarked text that its status calls watermarked.
-        let seat = self
-            .seats
-            .get_mut(&req.id)
-            .expect("a watermarked row holds a seat");
-        let restart = seq.is_prefilling || !seat.watermark_started;
-        if !seat.watermark_started {
-            seat.watermark_started = true;
-            self.watermarked.insert(req.id);
-        }
-        Some(Arc::new(watermark.row(req, restart)))
+    /// Stamps `seq` with the seat its request holds, for a step about to run.
+    /// A row stays in the batch only while its request is seated: preemption
+    /// and release remove the row with the seat.
+    pub(super) fn stamp_seat(&mut self, seq: &mut SequenceInfo) {
+        let seat = (self.seats.get_mut(&seq.id)).expect("a row that runs holds a seat");
+        seq.seat = seat.number;
+        seq.first_in_seat = !std::mem::replace(&mut seat.started, true);
     }
 
-    /// The seated requests that hold watermark state, for the batch.
-    pub(super) fn watermarked(&mut self) -> Arc<[RequestId]> {
-        self.watermarked.snapshot()
+    /// Takes a free seat of `replica`, which the caller checked has one.
+    fn take_seat(&mut self, replica: u32) -> u32 {
+        (self.free_seats[replica as usize].pop()).expect("an admission checks for a free seat")
     }
 
-    /// Releases what departing seat `id` holds besides its pages (its place
-    /// among the watermarked requests) and returns its token mirror.
-    fn unseat(&mut self, id: RequestId, seat: Seat) -> Vec<u32> {
-        if seat.watermark_started {
-            self.watermarked.remove(id);
-        }
-        seat.tokens
+    /// Ends `id`'s seat, whose number the replica's next admission may take.
+    fn unseat(&mut self, id: RequestId) -> Option<Seat> {
+        let seat = self.seats.remove(&id)?;
+        self.free_seats[seat.replica as usize].push(seat.number);
+        Some(seat)
     }
 }
 
@@ -255,6 +219,9 @@ pub(super) struct UnifiedKv {
     /// timeline with the rest of the scheduler.
     clock: Arc<dyn Clock>,
     seats: HashMap<RequestId, Seat>,
+    /// Per replica, the numbers of its free seats: a replica has its share of
+    /// the batch's rows, numbered from 1.
+    free_seats: Vec<Vec<u32>>,
     /// Arrival order of every request that was ever seated and still lives; a
     /// preempted request keeps its entry (3.13 "keeps its arrival order").
     arrivals: HashMap<RequestId, (Instant, u64)>,
@@ -306,8 +273,6 @@ pub(super) struct UnifiedKv {
     /// The most telling check that refused the import
     /// [`Scheduler::unified_start_import`] last tried, `None` when it started.
     pub(super) import_refusal: Option<ImportCheck>,
-    /// The seated requests that hold watermark state.
-    watermarked: Watermarked,
 }
 
 /// The import [`Scheduler::unified_start_import`] was asked to start, for the
@@ -327,6 +292,7 @@ struct ImportAsk<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum ImportCheck {
     MissingRequest,
+    NoDecodeSeat,
     CanAdmitImport,
     AdmitImportReserving,
 }
@@ -335,6 +301,7 @@ impl ImportCheck {
     pub(super) const fn label(self) -> &'static str {
         match self {
             Self::MissingRequest => "missing_request",
+            Self::NoDecodeSeat => "no_decode_seat",
             Self::CanAdmitImport => "can_admit_import",
             Self::AdmitImportReserving => "admit_import_reserving",
         }
@@ -342,10 +309,15 @@ impl ImportCheck {
 }
 
 impl UnifiedKv {
-    pub(super) fn new(kv: Arc<UnifiedKvCache>, clock: Arc<dyn Clock>) -> Self {
+    pub(super) fn new(
+        kv: Arc<UnifiedKvCache>,
+        max_batch_size: usize,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
         let bindings = kv.leaf_bindings().to_vec();
         let replicas = kv.replicas().max(1);
         let page_size = kv.page_size();
+        let seats = u32::try_from(max_batch_size.div_ceil(replicas)).expect("rows fit u32");
         Self {
             kv,
             bindings,
@@ -353,6 +325,7 @@ impl UnifiedKv {
             page_size,
             clock,
             seats: HashMap::new(),
+            free_seats: vec![(1..=seats).rev().collect(); replicas],
             arrivals: HashMap::new(),
             barriers: vec![None; replicas],
             loading: HashMap::new(),
@@ -372,7 +345,6 @@ impl UnifiedKv {
             last_stats: Mutex::new(None),
             views: PrefixViews::default(),
             import_refusal: None,
-            watermarked: Watermarked::default(),
         }
     }
 
@@ -1313,9 +1285,9 @@ impl Scheduler {
         let caching = self.config.enable_prefix_caching;
         let id = entry.id;
         // Every seat taken (a seated prefill between chunks or a tier load
-        // still landing holds one): the manager can only refuse, so skip the
-        // prefix hash and fit checks. The request waits as before.
-        if !self.u().kv.seat_free(replica) {
+        // still landing holds one): skip the prefix hash and fit checks. The
+        // request waits as before.
+        if self.u().free_seats[replica as usize].is_empty() {
             debug!(
                 target: "engine::kv",
                 request_id = id.0,
@@ -1431,7 +1403,8 @@ impl Scheduler {
                 return Admission::Wait;
             }
             Err(KvRefusal::Seats) => {
-                // `seat_free` said otherwise; kept for a manager without it.
+                // Only a manager with fewer seats than the scheduler gets here:
+                // the replica's own free seats are checked above.
                 debug!(
                     target: "engine::kv",
                     request_id = id.0,
@@ -1500,16 +1473,18 @@ impl Scheduler {
         self.dp_replicas.entry(id).or_insert(replica as usize);
         let u = self.um();
         u.arrivals.entry(id).or_insert((received_at, id.0));
+        let number = u.take_seat(replica);
         u.seats.insert(
             id,
             Seat {
                 replica,
+                number,
                 bypass,
                 tokens: if bypass { Vec::new() } else { tokens },
                 importing: false,
                 reach: KvGrowReach::NONE,
                 commit_reach: 0,
-                watermark_started: false,
+                started: false,
             },
         );
         if let Some(req) = self.requests.get_mut(id) {
@@ -2272,9 +2247,7 @@ impl Scheduler {
             let u = self.um();
             u.loading.remove(&id);
             let kv = Arc::clone(&u.kv);
-            let tokens = (u.seats.remove(&id))
-                .map(|seat| u.unseat(id, seat))
-                .unwrap_or_default();
+            let tokens = (u.unseat(id)).map(|seat| seat.tokens).unwrap_or_default();
             let lease = kv.preempt(id, &tokens, computed);
             if let Some(b) = u
                 .barriers
@@ -2320,9 +2293,7 @@ impl Scheduler {
         }
         let lease = {
             let u = self.um();
-            if let Some(seat) = u.seats.remove(&id) {
-                u.unseat(id, seat);
-            }
+            u.unseat(id);
             u.loading.remove(&id);
             u.arrivals.remove(&id);
             for b in &mut u.barriers {
@@ -2785,6 +2756,11 @@ impl Scheduler {
         let mut peer_reserves: Vec<Option<Vec<KvDemand>>> = vec![None; self.u().replicas];
         let mut turned_away: SmallVec<[(u32, ImportCheck); 8]> = SmallVec::new();
         for replica in order {
+            if self.u().free_seats[replica as usize].is_empty() {
+                self.note_import_refusal(Some(replica), ImportCheck::NoDecodeSeat);
+                turned_away.push((replica, ImportCheck::NoDecodeSeat));
+                continue;
+            }
             // The landing pages must leave the running rows' decode reserve
             // alone, as an admission's chunk does. They are priced as the
             // claim below takes them: a local prefill of the same tokens
@@ -2827,16 +2803,18 @@ impl Scheduler {
                     let tier = self.u().kv.import_loads_from_tier(id);
                     let u = self.um();
                     u.arrivals.entry(id).or_insert((received_at, id.0));
+                    let number = u.take_seat(replica);
                     u.seats.insert(
                         id,
                         Seat {
                             replica,
+                            number,
                             bypass: false,
                             tokens,
                             importing: true,
                             reach: KvGrowReach::NONE,
                             commit_reach: 0,
-                            watermark_started: false,
+                            started: false,
                         },
                     );
                     let reason = if !self.config.disagg.import_reuse {

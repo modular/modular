@@ -373,8 +373,9 @@ import skips this cost. It goes last to a replica at its share of the batch
 seats, and next to last to a replica past the fair-share cap of
 `max(ceil((total rows + 1) / replicas), most rows)` rows: EP makes every step
 wait for the replica with the most rows.
-A replica past a cap stays a fallback. Among the replicas within both caps, it
-lands on the replica with the most free huge pages that takes it
+A replica past a cap stays a fallback while it has a free seat. Among the
+replicas within both caps, it lands on the replica with the most free huge pages
+that takes it
 (`UnifiedKvCache::replica_free_huge_pages`); with copies on its hit counts the
 pages a peer would copy (`ImportPlacement::hit_pages`), the replica holding
 more of them itself wins a tie (`local_hit_pages`, as the binder's

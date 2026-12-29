@@ -148,7 +148,7 @@ fn named() -> ContextOutputs {
         num_accepted: "num_accepted".to_owned(),
         next_tokens: "next_tokens".to_owned(),
         next_draft_tokens: "next_draft_tokens".to_owned(),
-        carried: Vec::new(),
+        debug: Vec::new(),
         draft_scores: None,
         verify_lengths: None,
     }
@@ -281,11 +281,11 @@ fn a_context_step_reads_its_named_outputs_back_behind_its_event() {
 fn an_eager_step_copies_out_what_it_holds_and_drops_its_forward_map() {
     let mut rt = bridge();
     let names = ContextOutputs {
-        carried: vec!["next_draft_probs".to_owned()],
+        debug: vec!["trace".to_owned()],
         ..named()
     };
     serve(&rt, &names, 2, 3);
-    rt.set_map_lookup("next_draft_probs", 8803);
+    rt.set_map_lookup("trace", 8803);
     let mut chain = StepChain::new();
     let mut forward = FakeForward::new();
     let launched = chain
@@ -299,7 +299,7 @@ fn an_eager_step_copies_out_what_it_holds_and_drops_its_forward_map() {
     assert_eq!(
         rt.copy_tensor_owned_calls(),
         4,
-        "its accepted counts, next tokens, drafts and distributions"
+        "its accepted counts, next tokens, drafts and debug output"
     );
     assert!(
         matches!(&launched.state, State::Fused(step) if step.outputs.is_none()),
@@ -1003,18 +1003,14 @@ fn a_data_parallel_feed_refuses_bounds_for_another_replica_split() {
     assert!(rt.wire_slot_calls().is_empty(), "no feed was wired");
 }
 
-/// A step of a graph that samples its proposals hands over its draft
-/// distributions on the device, one per replica in replica order, read back
-/// to no pad, so the step behind it reads them while it is in flight; a
-/// graph that names them and does not return each fails the launch.
+/// A step hands over the debug outputs its graph names on the device, read
+/// back to no pad; a graph that names them and does not return each fails
+/// the launch.
 #[test]
-fn a_step_hands_over_its_draft_distributions_without_reading_them_back() {
+fn a_step_hands_over_its_debug_outputs_without_reading_them_back() {
     let mut rt = bridge();
     let names = ContextOutputs {
-        carried: vec![
-            "next_draft_probs".to_owned(),
-            "next_draft_probs_1".to_owned(),
-        ],
+        debug: vec!["trace_0".to_owned(), "trace_1".to_owned()],
         ..named()
     };
     serve(&rt, &names, 2, 3);
@@ -1028,29 +1024,29 @@ fn a_step_hands_over_its_draft_distributions_without_reading_them_back() {
         "a named output the forward did not return"
     );
 
-    rt.set_map_lookup("next_draft_probs", 8803);
+    rt.set_map_lookup("trace_0", 8803);
     assert!(
         chain
             .launch(&mut rt, &batch, None, fused(&mut forward, &names, None))
             .is_err(),
-        "one replica's distributions missing"
+        "one debug output missing"
     );
-    rt.set_map_lookup("next_draft_probs_1", 8804);
+    rt.set_map_lookup("trace_1", 8804);
     let mut launched = chain
         .launch(&mut rt, &batch, None, fused(&mut forward, &names, None))
         .expect("every named output returned");
-    assert_eq!(rt.host_pad_addrs().len(), 2, "no pad for the distributions");
-    let probs = launched.take_carried();
-    assert_eq!(probs.len(), 2, "one per replica");
-    assert!(probs.iter().all(|probs| !probs.is_null()));
-    assert!(launched.take_carried().is_empty(), "handed over once");
+    assert_eq!(rt.host_pad_addrs().len(), 2, "no pad for the debug outputs");
+    let debug = launched.take_debug();
+    assert_eq!(debug.len(), 2);
+    assert!(debug.iter().all(|tensor| !tensor.is_null()));
+    assert!(launched.take_debug().is_empty(), "handed over once");
     chain.retire_spec(&mut rt, launched, 2, 3).expect("parses");
 
-    let mut argmax = chain
+    let mut plain = chain
         .launch(&mut rt, &batch, None, fused(&mut forward, &named(), None))
         .expect("launches");
-    assert!(argmax.take_carried().is_empty());
-    chain.retire_spec(&mut rt, argmax, 2, 3).expect("parses");
+    assert!(plain.take_debug().is_empty());
+    chain.retire_spec(&mut rt, plain, 2, 3).expect("parses");
 }
 
 /// Scripts a score-on graph's confidence outputs beside `serve_verify`'s

@@ -112,6 +112,7 @@ def _fused_graph() -> object:
             num_speculative_tokens=NUM_DRAFTS,
         ),
         needs_bitmask_constraints=False,
+        artifact_export=False,
         runtime=SimpleNamespace(reasoning_parser=None, prefer_module_v3=True),
         model=SimpleNamespace(
             data_parallel_degree=1,

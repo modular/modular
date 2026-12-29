@@ -805,8 +805,12 @@ class SpecDecodeState:
         )
         persistent_draft_probs_full: Buffer | None = None
         draft_probs_full_zero_row: Buffer | None = None
-        draft_vocab_size = _sampled_draft_vocab_size(
-            model, pipeline_config.speculative
+        # An export's graph returns no distributions: it keeps them in the
+        # serving engine's pools.
+        draft_vocab_size = (
+            None
+            if pipeline_config.artifact_export
+            else _sampled_draft_vocab_size(model, pipeline_config.speculative)
         )
         replica_draft_probs: list[Buffer] | None = None
         replica_draft_probs_zero_rows: list[Buffer] | None = None

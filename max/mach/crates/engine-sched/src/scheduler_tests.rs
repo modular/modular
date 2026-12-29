@@ -25,7 +25,7 @@ use engine_core::{
     pipeline_artifact::{KVCacheLayout, test_support::kv_layout},
     ready_batch::{ExecutionResult, ReadyBatch, SpecStepPlan},
     request::{PrefixCachePolicy, Request, RequestId},
-    watermark::{RowWatermark, WatermarkSession, dual_key},
+    watermark::{WatermarkSession, dual_key},
 };
 use engine_kv::{
     LayoutBounds, UnifiedKvCache,
@@ -9135,9 +9135,8 @@ fn a_mask_timeout_cannot_open_a_watermark_with_a_discarded_delimiter() {
     let mut sched = make_sched(spec_config_with_mef(2, true));
     sched.set_overlap_active(true);
     let mut req = make_req(1, &[10, 11]);
-    req.watermark = Some(WatermarkSession::DualKey(dual_key::Session {
-        marker: Some(999),
-    }));
+    let session = WatermarkSession::DualKey(dual_key::Session::for_test(Some(999)));
+    req.watermark = Some(session.clone());
     sched.enqueue(req);
     advance_to_decode(&mut sched, 1);
     sched
@@ -9153,14 +9152,11 @@ fn a_mask_timeout_cannot_open_a_watermark_with_a_discarded_delimiter() {
     let replay = sched
         .construct_batch()
         .expect("retry without the delimiter");
-    let row = &replay.sequences[0];
-    assert!(matches!(
-        row.watermark.as_deref(),
-        Some(RowWatermark::DualKey(dual_key::Row {
-            start: Some(dual_key::Start::Waiting),
-            ..
-        }))
-    ));
+    assert_eq!(
+        replay.sequences[0].initial_state.as_deref(),
+        Some(&session.start(&Request::default())[..]),
+        "the state waits for the marker again"
+    );
 }
 
 #[test]
@@ -9169,7 +9165,8 @@ fn a_discarded_grammar_step_restores_only_committed_watermark_history() {
         let mut sched = make_sched(spec_config_with_mef(2, true));
         sched.set_overlap_active(overlap);
         let mut req = make_req(1, &[10, 11]);
-        req.watermark = Some(WatermarkSession::DualKey(dual_key::Session::default()));
+        let session = WatermarkSession::DualKey(dual_key::Session::for_test(None));
+        req.watermark = Some(session.clone());
         sched.enqueue(req);
         advance_to_decode(&mut sched, 1);
         let mut constraint = seq_constraint(&[50, 51, 52]);
@@ -9191,12 +9188,13 @@ fn a_discarded_grammar_step_restores_only_committed_watermark_history() {
         assert!(row.is_prefilling);
         let history = generated_of(&sched);
         assert!(history.ends_with(&[40, 50]));
-        let Some(RowWatermark::DualKey(watermark)) = row.watermark.as_deref() else {
-            panic!("expected a dual-key row");
+        let committed = Request {
+            generated_tokens: history.into_iter().collect(),
+            ..Request::default()
         };
         assert_eq!(
-            watermark.start,
-            Some(dual_key::Start::History(Arc::from(history)))
+            row.initial_state.as_deref(),
+            Some(&session.start(&committed)[..])
         );
     }
 }
