@@ -2273,6 +2273,27 @@ impl Engine {
         self.settings.overlap
     }
 
+    /// Whether the scheduler reuses KV pages across requests that share a
+    /// prefix: on unless the artifact cannot use it. Read before `run`, which
+    /// moves the scheduler onto the loop thread; `false` once it has.
+    #[must_use]
+    pub fn prefix_caching_active(&self) -> bool {
+        debug_assert!(
+            self.scheduler.is_some(),
+            "prefix_caching_active answers only before run"
+        );
+        self.scheduler
+            .as_ref()
+            .is_some_and(|sched| sched.config().enable_prefix_caching)
+    }
+
+    /// Whether the engine serves block diffusion, which prefills each prompt
+    /// whole.
+    #[must_use]
+    pub fn block_diffusion(&self) -> bool {
+        self.settings.block_diffusion
+    }
+
     /// Start the engine loop on its own `std::thread` and return immediately.
     /// Call [`shutdown`](Self::shutdown) to stop and join it. The loop consumes
     /// the scheduler, so after [`shutdown`](Self::shutdown) you must construct a

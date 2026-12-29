@@ -319,8 +319,6 @@ fn an_artifact_that_records_a_context_cap_keeps_mixed_batches() {
             count: engine.replicas(),
             in_flight: true,
         },
-        false,
-        engine.max_length,
         None,
     )
     .expect("scheduling");
@@ -3091,7 +3089,7 @@ fn step_limits_shape_the_scheduling() {
     let run = |replicas, limits: Option<&StepLimits>| {
         let replicas =
             Replicas::new(replicas, None, &layout, &settings, limits).expect("replicas resolve");
-        scheduling(flags, &layout, 2048, replicas, false, 4096, limits)
+        scheduling(flags, &layout, 2048, replicas, limits)
     };
     let free = run(1, None).expect("no limits");
     assert_eq!(free.max_prefill_rows, None);

@@ -82,7 +82,7 @@ MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT=90 ./bazelw run --config=rele
 MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT=90 ./bazelw run --config=release //max/mach:run -- release \
   --model-id RadixArk/GLM-5.3-NVFP4 --weights <RadixArk/GLM-5.3-NVFP4 snapshot> \
   --model ~/artifacts/glm53-nvfp4-mtp.m \
-  --device-memory-utilization 0.85 --enable-chunked-prefill --enable-prefix-caching \
+  --device-memory-utilization 0.85 --enable-chunked-prefill \
   --address 0.0.0.0:50051
 ```
 
@@ -588,7 +588,7 @@ MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT=90 MODULAR_DEVICE_CONTEXT_MEM
 MODULAR_OVERLAP_SHARED_EXPERT=0 ./bazelw run --config=release //max/mach:run -- release \
   --model-id RadixArk/GLM-5.3-NVFP4 --weights <RadixArk/GLM-5.3-NVFP4 snapshot> \
   --model ~/artifacts/glm53-nvfp4-dp8-mtp.m \
-  --device-memory-utilization 0.85 --enable-chunked-prefill --enable-prefix-caching \
+  --device-memory-utilization 0.85 --enable-chunked-prefill \
   --enable-in-flight-batching \
   --address 0.0.0.0:50051
 ```
@@ -697,7 +697,7 @@ replays its boundary token on every stage
 ./bazelw run --config=release //max/mach:run -- release \
   --model ~/artifacts/glm53-pp4-mtp.m --weights-path <RadixArk/GLM-5.3-NVFP4 snapshot> \
   --served-model-name RadixArk/GLM-5.3-NVFP4 --devices 0,1,2,3 --window 2 \
-  --token-budget 256 --enable-prefix-caching
+  --token-budget 256
 ```
 
 Checked 2026-12-15 on 4 B200s with these commands, the stages verifying their

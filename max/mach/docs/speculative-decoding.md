@@ -489,10 +489,9 @@ unified graphs do. The fused graph also writes the drafter's own context,
 which no other forward can. The scheduler and executor share a startup
 capability snapshot of the artifact's sampling and acceptance facts.
 
-A spec-only load turns chunked prefill on unless `--no-enable-chunked-prefill`
-is passed. Every prefill then runs through the fused graph, whose transient
-grows with the tokens in a step. The boot runs the widest context step on its
-stand-in cache, and the memory ledger claims what it
+Chunked prefill is always on. Every prefill runs through the fused graph,
+whose transient grows with the tokens in a step. The boot runs the widest
+context step on its stand-in cache, and the memory ledger claims what it
 allocates ([GPU memory](gpu-memory.md#the-memory-ledger)), so chunking keeps
 that claim at the prefill budget rather than at a whole prompt.
 

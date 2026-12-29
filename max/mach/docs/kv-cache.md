@@ -400,10 +400,14 @@ Every registered KV group becomes one leaf, with its kind taken from the group:
   leaves set, whole rows of it inside its row cap, so it never pushes that
   page up. It is declared last, only for a vision run that keeps its
   embedding cache on the GPU; a pipeline stage never declares it.
-- Prefix reuse follows the artifact: MAX Serve turns prefix caching off for
-  some architectures, the export records it
-  (`engine_config.prefix_caching`), and `--enable-prefix-caching` cannot turn
-  it back on.
+- Prefix reuse is always on, with no flag to turn it off, except for a
+  block-diffusion artifact, whose denoiser writes uncommitted canvas K/V.
+  `max export` records `engine_config.prefix_caching: true` whatever MAX
+  Serve's `required_arguments` say; the regular engine serves an older
+  artifact that records `false` without it, and the pipeline-parallel server
+  refuses one. To measure from a cold cache, reset it with
+  `POST /reset_prefix_cache` (see
+  [overlap scheduling](overlap-scheduling.md#prefix-cache-reset)).
 - `KvStorage::Full`'s `sparse_offload` marks the one full-attention paged
   leaf Hybrid HiSparse may move pages out of (see
   [Sparse offload](kv-tiers.md#sparse-offload)). A window, ring, compressed or

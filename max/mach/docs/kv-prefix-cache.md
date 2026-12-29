@@ -8,7 +8,7 @@ the data-parallel prefix path.
 
 ## Prefix cache
 
-With `--enable-prefix-caching`, pages are content-addressed by chained aHash
+Pages are content-addressed by chained aHash
 page hashes (`page-hash`). A per-replica **prefix index** records, for each
 page-aligned prefix depth, which leaves hold a little page for it. The index
 holds local pages only: a page dKV alone holds is found through the tier's

@@ -104,8 +104,7 @@ pub struct RunConfig {
 #[serde(default, deny_unknown_fields)]
 #[allow(clippy::struct_excessive_bools)] // one field per engine flag
 pub struct Engine {
-    /// `--no-enable-prefix-caching` turns it off; on unless the artifact
-    /// records it off.
+    /// On unless the artifact records it off or serves block diffusion.
     pub enable_prefix_caching: bool,
     /// `--max-queue-size`; 0 is unbounded.
     pub max_queue_size: usize,

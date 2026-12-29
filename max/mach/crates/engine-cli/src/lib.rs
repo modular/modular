@@ -261,14 +261,9 @@ struct Cli {
     sjf_prefill_head_share: f64,
 
     /// Accepted and ignored: chunked prefill (split over-budget prefills) is
-    /// on unless `--no-enable-chunked-prefill` is passed.
+    /// always on.
     #[arg(long, default_value = "false")]
     enable_chunked_prefill: bool,
-
-    /// Disables chunked prefill. A block-diffusion artifact boots only with
-    /// this flag.
-    #[arg(long, hide = true)]
-    no_enable_chunked_prefill: bool,
 
     /// Maximum requests waiting for admission to a batch (accepted, or in the
     /// prefill queue, but not yet running). A request arriving at the cap is
@@ -356,13 +351,14 @@ struct Cli {
     #[arg(long)]
     no_device_graph_capture: bool,
 
-    /// Enable KV page prefix caching (on by default; kept for explicitness).
-    #[arg(long, default_value = "false")]
-    enable_prefix_caching: bool,
-
-    /// Disable KV page prefix caching.
-    #[arg(long)]
-    no_enable_prefix_caching: bool,
+    /// Accepted and ignored, so deployments that pass it still boot: prefix
+    /// caching is on unless the artifact cannot use it.
+    #[arg(
+        id = "enable_prefix_caching",
+        long = "enable-prefix-caching",
+        hide = true
+    )]
+    _enable_prefix_caching: bool,
 
     /// Keep the checkpoint's pages resident after initialization instead of
     /// dropping them; the mappings stay either way. For measuring what the
@@ -1114,18 +1110,9 @@ fn prefill_strategy(cli: &Cli) -> PrefillStrategy {
     }
 }
 
-/// Warns that `--scheduling-strategy sjf` changes nothing on a boot that
-/// prefills whole prompts.
-fn warn_inert_shortest_first(cli: &Cli, enable_chunked_prefill: bool) {
-    if prefill_strategy(cli) == PrefillStrategy::Sjf && !enable_chunked_prefill {
-        warn!("engine-cli: --scheduling-strategy sjf has no effect: it needs chunked prefill");
-    }
-}
-
 /// The scheduling policy's settings the flags set, over its defaults.
-fn scheduling_flags(cli: &Cli, enable_chunked_prefill: bool) -> DefaultSchedulingConfig {
+fn scheduling_flags(cli: &Cli) -> DefaultSchedulingConfig {
     DefaultSchedulingConfig {
-        enable_chunked_prefill,
         prefill_strategy: prefill_strategy(cli),
         prefill_head_share: cli.sjf_prefill_head_share,
         decode_priority_kv_pct: cli.decode_priority_kv_pct,
@@ -1709,9 +1696,10 @@ fn detect_model_artifact(path: &Path) -> Result<ModelArtifact, String> {
 
 /// Token-serving flags explicitly set alongside a block-diffusion denoiser.
 /// The denoiser replaces the sampler (its argmax IS the output), writes
-/// canvas K/V into uncommitted slots (so prefix caching and capture cannot
-/// apply), and runs its whole denoise loop inside one engine iteration (so
-/// overlap and speculative decoding cannot interleave with it).
+/// canvas K/V into uncommitted slots (so capture cannot apply), and runs its
+/// whole denoise loop inside one engine iteration (so overlap and speculative
+/// decoding cannot interleave with it). Prefix caching is turned off, not
+/// refused.
 fn block_diffusion_conflicting_flags(cli: &Cli) -> Vec<&'static str> {
     let mut flags = Vec::new();
     if !cli.spec_model_path.is_empty() {
@@ -1719,9 +1707,6 @@ fn block_diffusion_conflicting_flags(cli: &Cli) -> Vec<&'static str> {
     }
     if cli.device_graph_capture {
         flags.push("--device-graph-capture");
-    }
-    if cli.enable_prefix_caching {
-        flags.push("--enable-prefix-caching");
     }
     flags
 }
@@ -1746,9 +1731,6 @@ fn bundle_conflicting_flags(cli: &Cli) -> Vec<&'static str> {
     }
     if cli.device_graph_capture {
         flags.push("--device-graph-capture");
-    }
-    if cli.enable_prefix_caching {
-        flags.push("--enable-prefix-caching");
     }
     flags
 }

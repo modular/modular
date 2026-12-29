@@ -225,7 +225,7 @@ pub(crate) struct Args {
     disagg_export: bool,
     /// dKV endpoint each stage's tier stores its layers of completed pages
     /// in and loads matching prefixes from (the PP-only tier path). Needs
-    /// `--enable-prefix-caching` and `MODULAR_DKV_TENANT_ID`.
+    /// `MODULAR_DKV_TENANT_ID`.
     #[arg(long)]
     dkv_endpoint: Option<String>,
     /// The `tcp://` address other nodes dial to reach this pipeline's dKV,
@@ -299,11 +299,14 @@ pub(crate) struct Args {
     /// for it, and with `--dkv-endpoint` stores its prompt for later turns.
     #[arg(long, conflicts_with = "disagg_export")]
     prefill_only: bool,
-    /// Keeps completed prompts' KV pages in the pool, evicting the least
-    /// recently used, so a prompt extending one reads its prefix in place
-    /// (window leaves included).
-    #[arg(long)]
-    enable_prefix_caching: bool,
+    /// Accepted and ignored, so deployments that pass it still boot: the
+    /// stages always keep completed prompts' pages for prefix reuse.
+    #[arg(
+        id = "enable_prefix_caching",
+        long = "enable-prefix-caching",
+        hide = true
+    )]
+    _enable_prefix_caching: bool,
     /// Sampling temperature (0.0 = greedy) of a request that sets none.
     /// Defaults to the pipeline artifact's `sampling_defaults`.
     #[arg(long)]
@@ -362,8 +365,6 @@ pub(crate) struct Args {
     /// logs the ones given; each may repeat.
     #[arg(long, hide = true, overrides_with = "enable_chunked_prefill")]
     enable_chunked_prefill: bool,
-    #[arg(long, hide = true, overrides_with = "no_enable_prefix_caching")]
-    no_enable_prefix_caching: bool,
     #[arg(long, hide = true, overrides_with = "no_sampler")]
     no_sampler: bool,
     #[arg(long, hide = true, overrides_with = "device_graph_capture")]
@@ -415,7 +416,6 @@ impl Args {
     fn ignored(&self) -> Vec<&'static str> {
         [
             ("--enable-chunked-prefill", self.enable_chunked_prefill),
-            ("--no-enable-prefix-caching", self.no_enable_prefix_caching),
             ("--no-sampler", self.no_sampler),
             ("--device-graph-capture", self.device_graph_capture),
         ]
@@ -525,7 +525,6 @@ fn validate_args(args: &Args) -> Result<(), String> {
     engine_driver::pipeline::tier_and_export_refusal(
         args.disagg_export,
         args.dkv_endpoint.as_deref(),
-        args.enable_prefix_caching || args.pp_node_rank > 0,
         args.host_tier.config()?.is_some(),
     )
 }
@@ -891,11 +890,27 @@ impl Pipeline {
     }
 }
 
+/// Refuses an artifact that records prefix caching off. The stages always
+/// cache prefixes, and their tiers, export and cache reset assume it. Every
+/// current export records it on; an older one that records it off is
+/// re-exported rather than served uncached.
+fn recorded_caching_refusal(prefix_caching: bool) -> Result<(), String> {
+    if prefix_caching {
+        return Ok(());
+    }
+    Err(
+        "the pipeline artifact records prefix caching off, and pipeline parallelism always \
+         caches prefixes: re-export it with a current max export"
+            .into(),
+    )
+}
+
 /// Boots this node's stages and serves until a shutdown request or a failure.
 /// The stage processes, the in-process stage and the public listener are all
 /// released on return, so the caller may run it again.
 async fn serve_replica(args: &Args) -> Result<(), ReplicaExit> {
     let pipeline = Pipeline::resolve(args)?;
+    recorded_caching_refusal(pipeline.artifact.engine_config.prefix_caching)?;
     let sampler = engine_driver::artifact::stage::pipeline_sampler(
         &pipeline.artifact,
         args.temperature,
@@ -1087,7 +1102,7 @@ async fn serve_replica(args: &Args) -> Result<(), ReplicaExit> {
             page_size: u32::try_from(shape.page_size).map_err(|e| e.to_string())?,
             max_seq_len: u32::try_from(shape.max_context).map_err(|e| e.to_string())?,
             max_batch_size: u32::try_from(shape.max_rows).map_err(|e| e.to_string())?,
-            prefix_caching: args.enable_prefix_caching,
+            prefix_caching: true,
         },
     )?;
     write_json(&run_directory.join(AGREED_PLAN_FILE), &agreed)?;
@@ -1261,7 +1276,7 @@ async fn serve_replica(args: &Args) -> Result<(), ReplicaExit> {
         .address
         .parse()
         .map_err(|e: std::net::AddrParseError| e.to_string())?;
-    tracing::info!(%addr,nodes=args.pp_nodes,stages=num_stages,huge_pages=agreed.huge_pages,?leaf_ratios,window=bootstrap.window,prefill_only=args.prefill_only,prefix_caching=args.enable_prefix_caching,"pipeline replica ready after end-to-end probe");
+    tracing::info!(%addr,nodes=args.pp_nodes,stages=num_stages,huge_pages=agreed.huge_pages,?leaf_ratios,window=bootstrap.window,prefill_only=args.prefill_only,"pipeline replica ready after end-to-end probe");
     let alive = engine.clone();
     let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let shutdown_failed = failed.clone();
@@ -1861,8 +1876,7 @@ mod tests {
             )
         };
         let (first, second) = (share("tcp://10.0.0.1:5555"), share("tcp://10.0.0.2:5555"));
-        let tier = ["--dkv-endpoint=ipc:///d", "--enable-prefix-caching"];
-        let named = parse(&[tier[0], tier[1], &first, &second]);
+        let named = parse(&["--dkv-endpoint=ipc:///d", &first, &second]);
         // Without `dkv`, the tier itself is refused.
         #[cfg(feature = "dkv")]
         assert_eq!(validate_args(&named), Ok(()));
@@ -1885,7 +1899,12 @@ mod tests {
             ])
             .is_err()
         );
-        let twice = validate_args(&parse(&[tier[0], tier[1], &first, &second, &first]));
+        let twice = validate_args(&parse(&[
+            "--dkv-endpoint=ipc:///d",
+            &first,
+            &second,
+            &first,
+        ]));
         assert!(
             twice.is_err_and(|refusal| refusal.contains("twice")),
             "the same share twice"
@@ -1970,7 +1989,7 @@ mod tests {
     }
 
     #[test]
-    fn a_follower_serves_a_dkv_tier_without_its_own_prefix_caching_flag() {
+    fn a_follower_serves_a_dkv_tier() {
         let follower = validate_args(&parse(&[
             "--pp-nodes=2",
             "--pp-node-rank=1",
@@ -1991,29 +2010,19 @@ mod tests {
     }
 
     #[test]
-    fn a_dkv_tier_needs_prefix_caching_and_both_need_a_dkv_build() {
+    fn a_dkv_tier_and_the_export_need_a_dkv_build() {
         assert_eq!(validate_args(&parse(&[])), Ok(()));
         assert_eq!(validate_args(&parse(&["--prefill-only"])), Ok(()));
         // Allowed in a `dkv` build of engine-driver, which features unify.
-        if let Err(error) = validate_args(&parse(&["--disagg-export"])) {
-            assert!(error.contains("`dkv` feature"), "{error}");
+        for flags in [
+            &["--disagg-export"][..],
+            &["--dkv-endpoint=ipc:///d"],
+            &["--disagg-export", "--dkv-endpoint=ipc:///d"],
+        ] {
+            if let Err(error) = validate_args(&parse(flags)) {
+                assert!(error.contains("`dkv` feature"), "{error}");
+            }
         }
-        let error = validate_args(&parse(&["--dkv-endpoint=ipc:///d"])).unwrap_err();
-        assert!(error.contains("--dkv-endpoint"), "{error}");
-        let tier = validate_args(&parse(&[
-            "--enable-prefix-caching",
-            "--dkv-endpoint=ipc:///d",
-        ]));
-        // Allowed in a `dkv` build of engine-driver, which features unify.
-        if let Err(error) = tier {
-            assert!(error.contains("`dkv` feature"), "{error}");
-        }
-        let error =
-            validate_args(&parse(&["--disagg-export", "--dkv-endpoint=ipc:///d"])).unwrap_err();
-        assert!(
-            error.contains("--enable-prefix-caching") || error.contains("`dkv` feature"),
-            "{error}"
-        );
     }
 
     /// The stages' dKV striping is opt-in, by flag or by the environment
@@ -2284,18 +2293,10 @@ mod tests {
         assert_eq!(tier.onload_lanes, Some(2));
         assert_eq!(tier.disk_workers, Some(8));
         assert_eq!(parse(&[]).host_tier.config(), Ok(None));
-        // The tier needs prefix caching, which the pipeline keys the tier on.
-        let error = validate_args(&parse(&["--host-offload-max-gb=2"])).unwrap_err();
-        assert!(error.contains("--enable-prefix-caching"), "{error}");
-        validate_args(&parse(&[
-            "--host-offload-max-gb=2",
-            "--enable-prefix-caching",
-        ]))
-        .expect("the host tier is served");
+        validate_args(&parse(&["--host-offload-max-gb=2"])).expect("the host tier is served");
         // One tier serves a cache.
         let error = validate_args(&parse(&[
             "--host-offload-max-gb=2",
-            "--enable-prefix-caching",
             "--dkv-endpoint=ipc:///tmp/dkv.sock",
         ]))
         .unwrap_err();
@@ -2493,7 +2494,6 @@ mod tests {
             "--model=/pp.m",
             "--weights-path=/w",
             "--disagg-export",
-            "--enable-prefix-caching",
             "--dkv-endpoint=ipc:///var/run/dkv/api.sock",
             "--dkv-retry-shed-presence",
             "--dkv-load-timeout-ms=1000",
@@ -2507,7 +2507,14 @@ mod tests {
     }
 
     #[test]
-    fn an_exporting_replica_may_keep_prefix_caching_but_not_prefill_only() {
+    fn an_artifact_that_records_caching_off_is_refused() {
+        assert!(recorded_caching_refusal(true).is_ok());
+        let refusal = recorded_caching_refusal(false).expect_err("caching off is refused");
+        assert!(refusal.contains("re-export"), "{refusal}");
+    }
+
+    #[test]
+    fn an_exporting_replica_accepts_the_ignored_prefix_caching_flag_but_not_prefill_only() {
         let parse = |flags: &[&str]| {
             Args::try_parse_from(
                 [
@@ -2521,7 +2528,7 @@ mod tests {
             )
         };
         let args = parse(&["--disagg-export", "--enable-prefix-caching"]).unwrap();
-        assert!(args.disagg_export && args.enable_prefix_caching);
+        assert!(args.disagg_export);
         assert!(parse(&["--disagg-export", "--prefill-only"]).is_err());
     }
 

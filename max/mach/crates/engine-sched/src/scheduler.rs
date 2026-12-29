@@ -6033,10 +6033,11 @@ impl Scheduler {
             }
             let tokens = &result.sampled_tokens[i];
             // A label-scoring step samples no token: its retire published the
-            // scores of each row whose prompt it ends.
+            // scores of each row whose prompt it ends. A block-diffusion
+            // prompt chunk that leaves prompt tokens denoises no canvas.
             if tokens.is_empty() {
                 if matches!(
-                    self.advance_scored_prompt(seq, &lifecycle),
+                    self.advance_unsampled_prompt(seq, &lifecycle),
                     AdvanceOutcome::Terminated
                 ) {
                     terminated_this_step += 1;
@@ -6756,7 +6757,7 @@ impl Scheduler {
         // response token that activates the grammar.
         let &tok = tokens
             .first()
-            .expect("an empty window is committed by advance_scored_prompt");
+            .expect("an empty window is committed by advance_unsampled_prompt");
         if let Some(detail) = self.advance_grammar_state(seq.id, tok) {
             return AdvanceOutcome::GrammarFailed {
                 detail: format!("window position 0 (prefill output): {detail}"),
@@ -6774,25 +6775,33 @@ impl Scheduler {
         }
     }
 
-    /// A prompt row of a label-scoring step, which samples no token: a chunk
-    /// that leaves prompt tokens recycles, and the chunk that ends the prompt
-    /// ends the request, whose answer is the scores the step published.
-    fn advance_scored_prompt(
+    /// A prompt row that samples no token: a label-scoring row, or a
+    /// block-diffusion chunk that leaves prompt tokens. A chunk that leaves
+    /// prompt tokens recycles, and the chunk that ends a scored prompt ends
+    /// the request, whose answer is the scores the step published.
+    fn advance_unsampled_prompt(
         &mut self,
         seq: &SequenceInfo,
         lifecycle: &AdvanceLifecycle,
     ) -> AdvanceOutcome {
-        // Only a label-scoring request's prompt rows sample no token: an empty
-        // window anywhere else is an executor bug, not the request's end.
+        // An empty window anywhere else is an executor bug, not the request's
+        // end.
+        let block_diffusion = self.config.block_diffusion.is_some();
         assert!(
             seq.is_prefilling
-                && (self.requests.get(seq.id)).is_some_and(|req| req.label_scoring.is_some()),
+                && (block_diffusion
+                    || (self.requests.get(seq.id)).is_some_and(|req| req.label_scoring.is_some())),
             "no tokens sampled for sequence {}",
             seq.id.0
         );
         if let Some(outcome) = self.advance_prompt_chunk(seq, lifecycle) {
             return outcome;
         }
+        assert!(
+            !block_diffusion,
+            "the chunk that ends sequence {}'s prompt denoised no canvas",
+            seq.id.0
+        );
         if let Some(tracker) = (self.requests.get(seq.id)).and_then(|req| req.tracker.as_ref()) {
             tracker.record_finish_reason(RequestFinishReason::Stop);
         }
@@ -6923,12 +6932,19 @@ impl Scheduler {
         lifecycle: &AdvanceLifecycle,
     ) -> AdvanceOutcome {
         use engine_core::async_token_stream::PushTokenError;
-        // The row's forward committed the prompt (a prefill row) or the
-        // previous canvas (a decode row) before it denoised; both are done
-        // now. A prefill row's chunked-progress bookkeeping does not apply:
-        // a block-diffusion engine refuses chunked prefill at boot.
+        // The row's forward committed the prompt's last chunk (a prefill row)
+        // or the previous canvas (a decode row) before it denoised; both are
+        // done now. Only the chunk that ends the prompt denoises.
         if seq.is_prefilling {
-            self.requests.mark_prefill_complete(seq.id);
+            let chunk = self.advance_prompt_chunk(seq, lifecycle);
+            debug_assert!(
+                chunk.is_none(),
+                "a prompt chunk of sequence {} that leaves prompt tokens denoised a canvas",
+                seq.id.0
+            );
+            if let Some(outcome) = chunk {
+                return outcome;
+            }
         }
         // The whole accepted canvas becomes the row's uncomputed tail in one
         // append, so the next step's encoder forward commits exactly it.
@@ -7382,6 +7398,7 @@ fn make_sequence_info(
         replays_boundary: prefilling && replays_boundary && req.cached_token_count() > 0,
         page_ids: SmallVec::new(),
         is_prefilling: prefilling,
+        ends_prompt: false,
         token_mask: None,
         is_padding: false,
         images: SmallVec::new(),
@@ -7406,13 +7423,13 @@ fn make_sequence_info(
     if prefilling {
         let count = token_count.min(active.len());
         seq.active_tokens.extend_from_slice(&active[..count]);
+        let ends_prompt = cached_token_count + count >= req.prefill_target_len();
+        seq.ends_prompt = ends_prompt;
         // A scorer reads the row that ends the prompt, once: an earlier chunk
         // has no last-position logits worth scoring, and a resume that
         // replays generated tokens ends on one of them, not on the prompt.
-        seq.label_scoring = req.label_scoring.clone().filter(|_| {
-            req.generated_tokens.is_empty()
-                && cached_token_count + count >= req.prefill_target_len()
-        });
+        seq.label_scoring =
+            (req.label_scoring.clone()).filter(|_| ends_prompt && req.generated_tokens.is_empty());
         // Copy only the images whose placeholder run intersects this step's
         // vision window: an image entirely ahead of it belongs to a later
         // chunk (that chunk encodes it), one entirely behind is already in KV.

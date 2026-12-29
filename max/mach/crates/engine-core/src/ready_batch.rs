@@ -388,6 +388,9 @@ pub struct SequenceInfo {
     pub replays_boundary: bool,
     pub page_ids: SmallVec<[usize; 16]>,
     pub is_prefilling: bool,
+    /// A prompt row whose chunk is the last of its prompt. False on a decode
+    /// row and on every earlier chunk.
+    pub ends_prompt: bool,
     /// Packed allowlist for grammar-constrained sampling, one bit per vocab
     /// token, LSB-first: token `t`'s bit is word `t >> 5`, bit `t & 31`. A set
     /// bit means token `t` may be sampled next. This is
@@ -485,6 +488,7 @@ impl Default for SequenceInfo {
             replays_boundary: false,
             page_ids: SmallVec::new(),
             is_prefilling: false,
+            ends_prompt: false,
             token_mask: None,
             is_padding: false,
             images: SmallVec::new(),

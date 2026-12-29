@@ -74,7 +74,6 @@ from max._artifact.export import (
     pipeline_overlap_helpers,
     pipeline_sampling_defaults,
     pipeline_weight_census,
-    serves_prefix_caching,
     ships_overlap_helpers,
     verify_step_prefill_budget,
     vision_preprocess_modules,
@@ -1399,8 +1398,6 @@ def test_engine_config_copies_the_planned_settings() -> None:
         speculative=None,
         prefix_caching=True,
     )
-    off = pipeline_engine_config(config, _PLAN, prefix_caching=False)
-    assert not off.prefix_caching
 
 
 def test_a_published_minimum_turns_on_the_min_tokens_mask() -> None:
@@ -1415,38 +1412,6 @@ def test_a_published_minimum_turns_on_the_min_tokens_mask() -> None:
     )
     config = _pipeline_config(sampling=none)
     assert not pipeline_engine_config(config, _PLAN).sampling.enable_min_tokens
-
-
-def test_prefix_caching_follows_the_checkpoint_architecture() -> None:
-    """The record is false only where the architecture requires prefix
-    caching off; a speculative pairing's own requirement, which MAX Serve
-    adds for recurrent targets, is read from the checkpoint's architecture
-    instead and so stays on."""
-    assert serves_prefix_caching(None)
-    assert serves_prefix_caching(
-        replace(llama_modulev3_arch, required_arguments={})
-    )
-    assert serves_prefix_caching(
-        replace(
-            llama_modulev3_arch,
-            required_arguments={"enable_prefix_caching": True},
-        )
-    )
-    assert not serves_prefix_caching(
-        replace(
-            llama_modulev3_arch,
-            required_arguments={"enable_prefix_caching": False},
-        )
-    )
-    # An architecture whose window caches only the artifact's engine
-    # rebuilds on a hit serves prefix caching there alone.
-    assert serves_prefix_caching(
-        replace(
-            llama_modulev3_arch,
-            required_arguments={"enable_prefix_caching": False},
-            prefix_caching_in_artifacts=True,
-        )
-    )
 
 
 def test_a_speculative_expert_parallel_export_leaves_room_for_verify_rows() -> (

@@ -365,8 +365,6 @@ pub fn boot(artifact: &PipelineArtifact, settings: &Settings) -> Result<Engine, 
             engine.step_limits.as_ref(),
         )
         .map_err(refuse)?,
-        artifact.block_diffusion.is_some(),
-        max_seq_len,
         engine.step_limits.as_ref(),
     )
     .map_err(refuse)?;
@@ -1725,8 +1723,6 @@ fn scheduling(
     layout: &KVCacheLayout,
     input_tokens: usize,
     replicas: Replicas,
-    block_diffusion: bool,
-    max_seq_len: usize,
     limits: Option<&StepLimits>,
 ) -> Result<DefaultSchedulingConfig, String> {
     let Replicas {
@@ -1764,7 +1760,7 @@ fn scheduling(
     // parallel replicas, but the engine bounds every forward over a windowed
     // cache at the prefill budget, and splits that budget across replicas.
     if !scheduling.enable_chunked_prefill {
-        if windowed && !block_diffusion {
+        if windowed {
             return Err(
                 "it has a sliding-window cache, which the engine serves only with chunked \
                  prefill"
@@ -1776,17 +1772,6 @@ fn scheduling(
                 "it is data parallel, which the engine serves only with chunked prefill".into(),
             );
         }
-    }
-    // A block-diffusion row commits its whole prompt in one encoder forward
-    // (the denoise loop's uncommitted canvas writes assume it), so the
-    // artifact's per-step token budget must cover the longest prompt the
-    // engine admits.
-    if block_diffusion && input_tokens < max_seq_len {
-        return Err(format!(
-            "it serves block diffusion, whose whole-prompt prefills need the \
-             per-step token budget to cover --max-length: the artifact's \
-             max_batch_input_tokens is {input_tokens}, below {max_seq_len}"
-        ));
     }
     // The budget bounds every row's chunk, so no row needs a cap of its own.
     scheduling.ring_prefill_width = usize::MAX;
@@ -3061,8 +3046,6 @@ pub fn simulated_scheduler(
             &settings,
             engine_config.step_limits.as_ref(),
         )?,
-        false,
-        max_seq_len,
         engine_config.step_limits.as_ref(),
     )?;
     let bounds = LayoutBounds {
@@ -3173,12 +3156,12 @@ pub(crate) fn cache_window(layout: &KVCacheLayout) -> Option<usize> {
 }
 
 /// `settings` as an artifact of `engine` serves them: prefix caching off
-/// when the architecture does not serve it, which MAX Serve turns off for it
-/// too. A host tier, dKV or P/D role that needs it is then refused by name.
+/// when the architecture does not serve it. A host tier, dKV or P/D role
+/// that needs it is then refused by name.
 fn served_settings(engine: &EngineConfig, settings: &Settings) -> Settings {
     let mut served = settings.clone();
     if served.enable_prefix_caching && !engine.prefix_caching {
-        info!("the architecture does not serve prefix caching, as on MAX Serve; it is off");
+        info!("the architecture does not serve prefix caching; it is off");
         served.enable_prefix_caching = false;
     }
     served
@@ -4681,8 +4664,6 @@ mod acceptance_tests {
                 engine.step_limits.as_ref(),
             )
             .expect("replicas"),
-            false,
-            engine.max_length,
             engine.step_limits.as_ref(),
         )
         .expect("scheduling");
@@ -5202,8 +5183,6 @@ mod acceptance_tests {
                 engine.step_limits.as_ref(),
             )
             .expect("replicas"),
-            false,
-            engine.max_length,
             engine.step_limits.as_ref(),
         )
         .expect("scheduling");

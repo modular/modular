@@ -90,8 +90,7 @@ use tier::{CoordinatorTier, TierEvent};
 
 /// A stage tier ([`tier`], [`stage_tier`]) and a disaggregation export
 /// ([`export`]) are PP-only paths over the unified pool. The export and a dKV
-/// tier need the `dkv` build; either tier needs prefix caching, since it keys
-/// on the prefix hash chain. The in-process host/disk tier
+/// tier need the `dkv` build. The in-process host/disk tier
 /// (`--host-offload-max-gb`) is served by each stage over its own arena, driven
 /// through the same calls as a dKV tier, and the two exclude each other: one
 /// tier serves a cache. Refused at boot so no run silently serves without what
@@ -102,41 +101,20 @@ use tier::{CoordinatorTier, TierEvent};
 pub fn tier_and_export_refusal(
     disagg_export: bool,
     dkv_endpoint: Option<&str>,
-    prefix_caching: bool,
     host_tier: bool,
 ) -> Result<(), String> {
     if disagg_export && !cfg!(feature = "dkv") {
         return Err("--disagg-export needs a pipeline binary built with the `dkv` feature".into());
     }
-    if host_tier {
-        if dkv_endpoint.is_some() {
-            return Err(
-                "--host-offload-max-gb and --dkv-endpoint are mutually exclusive: one tier \
-                 serves a cache"
-                    .into(),
-            );
-        }
-        if !prefix_caching {
-            return Err(
-                "pipeline parallelism with the host tier (--host-offload-max-gb) needs \
-                 --enable-prefix-caching: the tier keys on the prefix hash chain"
-                    .into(),
-            );
-        }
+    if host_tier && dkv_endpoint.is_some() {
+        return Err(
+            "--host-offload-max-gb and --dkv-endpoint are mutually exclusive: one tier serves a \
+             cache"
+                .into(),
+        );
     }
-    if dkv_endpoint.is_some() {
-        if !cfg!(feature = "dkv") {
-            return Err(
-                "--dkv-endpoint needs a pipeline binary built with the `dkv` feature".into(),
-            );
-        }
-        if !prefix_caching {
-            return Err(
-                "pipeline parallelism with a dKV tier (--dkv-endpoint) needs \
-                 --enable-prefix-caching: the tier keys on the prefix hash chain"
-                    .into(),
-            );
-        }
+    if dkv_endpoint.is_some() && !cfg!(feature = "dkv") {
+        return Err("--dkv-endpoint needs a pipeline binary built with the `dkv` feature".into());
     }
     Ok(())
 }

@@ -1010,7 +1010,6 @@ def _gap_arch(**overrides: Any) -> Any:
         "modules": {"decoder": object},
         "pipeline_model": _Decoder,
         "config": object,
-        "prefix_caching_in_artifacts": False,
         "required_arguments": {},
     }
     fields.update(overrides)
@@ -1193,6 +1192,18 @@ def test_a_spec_decode_pairing_serves_its_targets_expert_parallelism(
     )
 
 
+def test_mach_worker_gap_refuses_prefix_caching_turned_off() -> None:
+    gap = serve_engine.mach_worker_gap
+    off = _gap_config(prefix_caching=False)
+    # The serve flag asks for something Mach can't do, so max serve falls
+    # back to the Python engine.
+    assert "--no-enable-prefix-caching" in str(gap(off, _gap_arch()))
+    # Caching off that the architecture requires of the Python engine still
+    # serves on Mach.
+    required = _gap_arch(required_arguments={"enable_prefix_caching": False})
+    assert gap(off, required) is None
+
+
 def test_mach_worker_gap_serves_the_engine_kv_tiers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1203,21 +1214,6 @@ def test_mach_worker_gap_serves_the_engine_kv_tiers(
     assert "needs host_offload_max_gb" in str(
         gap(_gap_config(connector={"type": "rust_tiered"}), arch)
     )
-    no_prefix = _gap_arch(required_arguments={"enable_prefix_caching": False})
-    assert "needs prefix caching" in str(
-        gap(_gap_config(connector=tiered), no_prefix)
-    )
-    in_artifacts = _gap_arch(
-        required_arguments={"enable_prefix_caching": False},
-        prefix_caching_in_artifacts=True,
-    )
-    assert (
-        gap(_gap_config(connector=tiered, prefix_caching=False), in_artifacts)
-        is None
-    )
-    assert "needs prefix caching" in str(
-        gap(_gap_config(connector=tiered, prefix_caching=False), arch)
-    )
     assert "local KV connector" in str(
         gap(_gap_config(connector={"type": "local"}), arch)
     )
@@ -1226,9 +1222,6 @@ def test_mach_worker_gap_serves_the_engine_kv_tiers(
     monkeypatch.setattr(serve_engine.sys, "platform", "linux")
     monkeypatch.setattr(serve_engine.platform, "machine", lambda: "x86_64")
     assert gap(_gap_config(connector=dkv), arch) is None
-    assert "needs prefix caching" in str(
-        gap(_gap_config(connector=dkv, prefix_caching=False), arch)
-    )
     assert "block_store_endpoint" in str(
         gap(_gap_config(connector={"type": "dkv"}), arch)
     )

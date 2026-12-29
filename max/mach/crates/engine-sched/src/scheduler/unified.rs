@@ -2374,8 +2374,12 @@ impl Scheduler {
     /// The canvas width a block-diffusion row's query extends past its
     /// active tokens: the denoiser writes the canvas's keys and values into
     /// the slots after the row's commit, so the step's KV inputs must cover
-    /// them. Zero for every row of a token engine.
-    fn canvas_width(&self, _seq: &engine_core::ready_batch::SequenceInfo) -> usize {
+    /// them. Zero for a prompt chunk that leaves prompt tokens, which does
+    /// not denoise, and for every row of a token engine.
+    pub(super) fn canvas_width(&self, seq: &engine_core::ready_batch::SequenceInfo) -> usize {
+        if seq.is_prefilling && !seq.ends_prompt {
+            return 0;
+        }
         self.config
             .block_diffusion
             .as_ref()

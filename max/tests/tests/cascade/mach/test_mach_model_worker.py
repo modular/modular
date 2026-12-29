@@ -471,20 +471,12 @@ def test_the_decode_stream_rebuilds_the_metadata_packet() -> None:
     ) == GenAIStreamMetadata(cached_prompt_tokens=9)
 
 
-def test_kv_cache_args_forward_only_settings_off_the_engine_default(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    arch = SimpleNamespace(required_arguments={})
-    monkeypatch.setattr(
-        mach_model_worker,
-        "PIPELINE_REGISTRY",
-        SimpleNamespace(architecture_for_config=lambda config: arch),
-    )
+def test_kv_cache_args_forward_only_settings_off_the_engine_default() -> None:
     kv_cache_args = mach_model_worker._kv_cache_args
     assert kv_cache_args(_config()) == []
-    assert kv_cache_args(_config(prefix_caching=False)) == [
-        "--no-enable-prefix-caching"
-    ]
+    # No engine flag turns prefix caching off: mach_worker_gap keeps a
+    # config that asks for it off the worker.
+    assert kv_cache_args(_config(prefix_caching=False)) == []
     assert kv_cache_args(_config(utilization=0.85)) == [
         "--device-memory-utilization",
         "0.85",
@@ -493,10 +485,6 @@ def test_kv_cache_args_forward_only_settings_off_the_engine_default(
         "--hisparse-host-gb",
         "64",
     ]
-    # The export records the prefix cache of an architecture that turns it
-    # off, so the worker leaves that to the artifact.
-    arch.required_arguments = {"enable_prefix_caching": False}
-    assert kv_cache_args(_config(prefix_caching=False)) == []
 
 
 def test_in_flight_batching_forwarded_for_non_spec_and_not_duplicated() -> None:

@@ -3680,42 +3680,31 @@ fn the_pipeline_handshake_and_hand_off_schema_versions_are_bumped() {
 }
 
 #[test]
-fn a_dkv_tier_without_prefix_caching_is_refused_and_both_need_a_dkv_build() {
+fn a_dkv_tier_and_the_export_need_a_dkv_build() {
     use engine_driver::pipeline::tier_and_export_refusal;
 
-    assert_eq!(tier_and_export_refusal(false, None, false, false), Ok(()));
-    let export = tier_and_export_refusal(true, None, true, false);
+    assert_eq!(tier_and_export_refusal(false, None, false), Ok(()));
+    let export = tier_and_export_refusal(true, None, false);
+    let tier = tier_and_export_refusal(false, Some("ipc:///dkv"), false);
     if cfg!(feature = "dkv") {
         assert_eq!(export, Ok(()));
-    } else {
-        assert!(export.unwrap_err().contains("--disagg-export"));
-    }
-    let tier = tier_and_export_refusal(false, Some("ipc:///dkv"), false, false).unwrap_err();
-    assert!(tier.contains("--dkv-endpoint"), "{tier}");
-    let tier = tier_and_export_refusal(false, Some("ipc:///dkv"), true, false);
-    if cfg!(feature = "dkv") {
         assert_eq!(tier, Ok(()));
     } else {
+        assert!(export.unwrap_err().contains("--disagg-export"));
         assert!(tier.unwrap_err().contains("`dkv` feature"));
     }
-    assert!(tier_and_export_refusal(true, Some("ipc:///dkv"), false, false).is_err());
 }
 
 #[test]
 fn a_host_tier_is_served_under_pipeline_parallelism() {
     use engine_driver::pipeline::tier_and_export_refusal;
 
-    // The tier keys on the prefix hash chain.
-    assert_eq!(tier_and_export_refusal(false, None, true, true), Ok(()));
-    let refusal = tier_and_export_refusal(false, None, false, true).unwrap_err();
-    assert!(refusal.contains("--enable-prefix-caching"), "{refusal}");
+    assert_eq!(tier_and_export_refusal(false, None, true), Ok(()));
     // One tier serves a cache.
-    let refusal =
-        tier_and_export_refusal(false, Some("ipc:///tmp/dkv.sock"), true, true).unwrap_err();
+    let refusal = tier_and_export_refusal(false, Some("ipc:///tmp/dkv.sock"), true).unwrap_err();
     assert!(refusal.contains("one tier serves a cache"), "{refusal}");
-    assert_eq!(tier_and_export_refusal(false, None, true, false), Ok(()));
     if cfg!(feature = "dkv") {
-        assert_eq!(tier_and_export_refusal(true, None, true, true), Ok(()));
+        assert_eq!(tier_and_export_refusal(true, None, true), Ok(()));
     }
 }
 

@@ -1467,7 +1467,8 @@ impl engine_core::Executor for ModelExecutor {
 /// Runs the denoise loop for each block-diffusion row of `batch` and
 /// returns the accepted canvases as the rows' multi-token windows. The
 /// encoder forward already committed each row's pending tokens; its logits
-/// are discarded.
+/// are discarded. A prompt chunk that leaves prompt tokens has no context to
+/// denoise from yet, so its window is empty.
 ///
 /// Serves one canvas per row per step, looping the rows sequentially; a step
 /// takes at most the denoiser's canvas batch rows.
@@ -1487,6 +1488,10 @@ fn bd_finish(
     );
     let mut windows: SmallVec<[SmallVec<[SampledToken; 4]>; 32]> = SmallVec::new();
     for (row, seq) in batch.sequences.iter().enumerate() {
+        if seq.is_prefilling && !seq.ends_prompt {
+            windows.push(SmallVec::new());
+            continue;
+        }
         // The canvas draws from the row's resolved sampling seed — the
         // client's `seed` when it passed one — mixed with the row's
         // committed context length, so each canvas of a request starts from
