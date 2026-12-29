@@ -2120,19 +2120,21 @@ fn a_host_boot_never_captures() {
     assert!(!capture_serves_on(true, &[]));
 }
 
-/// Idle stepping joins cross-node EP collectives, so an artifact
-/// exported without expert parallelism refuses it.
+/// The EP idle step follows where the artifact's expert-parallel group runs:
+/// on for a node of a group over two or three 8-device nodes, off for a group
+/// on one node's devices and without expert parallelism.
 #[test]
-fn idle_stepping_needs_an_expert_parallel_artifact() {
-    let idle = Settings {
-        ep_idle_step: true,
-        ..settings()
+fn the_idle_step_is_on_where_the_ep_group_spans_nodes() {
+    let at = |ep| {
+        let mut engine = engine();
+        engine.parallel.ep = ep;
+        ep_spans_nodes(&engine, 8)
     };
-    let refused = refusal(&engine(), &idle, false, None).expect("ep 1");
-    assert!(refused.contains("--ep-idle-step"), "{refused}");
-    let mut expert_parallel = engine();
-    expert_parallel.parallel.ep = 2;
-    assert_eq!(refusal(&expert_parallel, &idle, false, None), None);
+    assert!(at(16), "EP16 over two nodes");
+    assert!(at(24), "EP24 over three nodes");
+    assert!(!at(8), "EP8 on one node");
+    assert!(!at(4), "EP4 on part of one node");
+    assert!(!at(1), "no expert parallelism");
 }
 
 /// A P/D role keys its hand-off on the artifact's transfer records and

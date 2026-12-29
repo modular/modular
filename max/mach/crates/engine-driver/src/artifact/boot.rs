@@ -101,9 +101,6 @@ pub struct Settings {
     /// The sampling a request gets for each parameter it leaves unset.
     pub sampler: SamplerConfig,
     pub max_queue_size: usize,
-    /// `--ep-idle-step`: an idle engine runs an inert forward so it joins
-    /// the cross-node expert-parallel collectives another node's work starts.
-    pub ep_idle_step: bool,
     /// `--dp-prefill-max-hold-us`: the data-parallel prefill hold's ceiling,
     /// `0` off.
     pub dp_prefill_max_hold_us: u64,
@@ -194,7 +191,6 @@ pub(crate) fn default_test_settings() -> Settings {
         enable_prefix_caching: true,
         max_queue_size: 0,
         sampler: SamplerConfig::default(),
-        ep_idle_step: false,
         dp_prefill_max_hold_us: 0,
         dp_prefill_balance_threshold: engine_core::config::DEFAULT_DP_PREFILL_BALANCE_THRESHOLD,
         enable_dp_cross_replica_prefix_copy: false,
@@ -938,7 +934,7 @@ pub fn boot(artifact: &PipelineArtifact, settings: &Settings) -> Result<Engine, 
             min_new_tokens: artifact.sampling_defaults.min_new_tokens as usize,
             media,
             overlap: overlap.is_some(),
-            ep_idle_step: settings.ep_idle_step,
+            ep_idle_step: ep_spans_nodes(engine, devices),
             // The artifact carries the block-diffusion denoiser as a
             // `block_diffusion` graph; the executor's denoise loop serves
             // every token request's canvas inside the step.
@@ -976,10 +972,20 @@ pub fn boot(artifact: &PipelineArtifact, settings: &Settings) -> Result<Engine, 
     })?;
     // Last, after every part a node boots on its own: the first step runs
     // the experts' collectives, which abort on a node that is still booting.
-    if engine.parallel.ep > devices {
+    if ep_spans_nodes(engine, devices) {
         ep_ready::wait_for_ep_nodes(engine.parallel.ep / devices).map_err(refuse)?;
     }
     Ok(served)
+}
+
+/// Whether the artifact's expert-parallel group spans nodes. Each node's
+/// artifact records the degree of the whole group over its own `devices`, so
+/// a degree above them means other engine processes drive the other ranks.
+/// Every EP dispatch and combine waits for all ranks, so there an idle engine
+/// must still run an inert forward to join the ones another node starts. On
+/// one node, one engine steps all of its ranks together.
+fn ep_spans_nodes(engine: &EngineConfig, devices: usize) -> bool {
+    engine.parallel.ep > devices
 }
 
 /// The KV arena backing this boot gets (`engine_core::kv_arena`): what every
@@ -2652,9 +2658,6 @@ fn refusal(
              data_parallel_degree 1 on a single device"
                 .into(),
         );
-    }
-    if settings.ep_idle_step && engine.parallel.ep <= 1 {
-        return Some("--ep-idle-step needs an artifact exported with expert parallelism".into());
     }
     if let Some(why) = adaptive_refusal(
         engine

@@ -625,7 +625,6 @@ impl RunConfig {
             enable_prefix_caching: engine.enable_prefix_caching,
             sampler: SamplerConfig::default(),
             max_queue_size: engine.max_queue_size,
-            ep_idle_step: false,
             dp_prefill_max_hold_us: engine.dp_prefill_max_hold_us,
             dp_prefill_balance_threshold: engine
                 .dp_prefill_balance_threshold

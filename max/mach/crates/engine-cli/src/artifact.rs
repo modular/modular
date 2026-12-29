@@ -57,7 +57,6 @@ const HONORED: &[&str] = &[
     "scheduling_strategy",
     "sjf_prefill_head_share",
     "max_queue_size",
-    "ep_idle_step",
     "dp_prefill_max_hold_us",
     "dp_prefill_balance_threshold",
     "decode_priority_kv_pct",
@@ -377,7 +376,6 @@ fn artifact_settings(
             sampler
         },
         max_queue_size: cli.max_queue_size,
-        ep_idle_step: cli.ep_idle_step,
         dp_prefill_max_hold_us: cli.dp_prefill_max_hold_us,
         dp_prefill_balance_threshold: crate::dp_prefill_balance_threshold(cli),
         enable_dp_cross_replica_prefix_copy: dp_cross_replica_prefix_copy(cli),

@@ -352,12 +352,6 @@ struct Cli {
     #[arg(long)]
     keep_weight_pages: bool,
 
-    /// Keep an idle engine stepping for cross-node expert parallelism. Each
-    /// node must join every EP forward, including forwards triggered by work
-    /// on another node. Needs an artifact exported with expert parallelism.
-    #[arg(long, default_value = "false")]
-    ep_idle_step: bool,
-
     /// Byte budget of the vision embedding cache (total host bytes of
     /// resident encoder output, so a repeated image encodes once). A byte
     /// budget rather than an entry count because entries vary ~4x in size

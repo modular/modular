@@ -53,12 +53,14 @@ Three contracts, mirroring the TP2 machinery:
    - A decoder that takes the EP counters when the artifact records no
      `ep_init` graph, or whose counters are not a static int32 buffer.
    - A failed `ep_init` handshake.
-   - `--ep-idle-step` on an artifact exported without expert parallelism.
 
-   `--ep-idle-step` is for an EP graph whose experts span several nodes: a
-   node with no request work still runs an inert forward so every node joins
-   the same EP dispatch and combine rendezvous. It needs an artifact exported
-   with expert parallelism and is off by default.
+   When the EP group spans several nodes, the engine turns on the EP idle
+   step: a node with no request work still runs an inert forward, so every
+   node joins the same EP dispatch and combine. The group spans nodes when
+   the artifact's EP degree is larger than its device count, because each
+   node's artifact records the whole group's degree over its own devices. On
+   one node, one engine steps all of its ranks together, so the idle step
+   stays off.
 
    Overlap is allowed. The overlap feed writes the decoder's one token
    input, so a decoder that takes a copy per device or replica is refused at
@@ -112,8 +114,8 @@ across two 8-GPU nodes.
    Repeat with `--ep-node-id 1` for node 1. Each artifact holds only its
    node's experts.
 
-2. Boot each node on its own artifact with `--ep-idle-step` and the same
-   `MOCCL_LEADER` and `MOCCL_PORT`. `MOCCL_LEADER` is node 0's address, and
+2. Boot each node on its own artifact with the same `MOCCL_LEADER` and
+   `MOCCL_PORT`. `MOCCL_LEADER` is node 0's address, and
    every node must reach it over TCP at `MOCCL_PORT`. The artifact records the
    EP layout, so the engine needs no `--ep` flag.
 
@@ -121,7 +123,7 @@ across two 8-GPU nodes.
    MOCCL_LEADER=<node 0 address> MOCCL_PORT=29620 \
      ./bazelw run --config=release //max/mach:run -- release \
      --model-id <model id> --model node0.m --weights <hf-dir> \
-     --ep-idle-step --address '[::]:50051'
+     --address '[::]:50051'
    ```
 
    Each engine ends its boot at `MOCCL_LEADER` and `MOCCL_PORT`, where it
@@ -129,7 +131,7 @@ across two 8-GPU nodes.
    the KV tier), and only then starts its loop. Every EP step, an idle step
    included, spins on the other nodes and aborts after moccl's 120 s
    timeout, so a node that served before the others booted could abort. A
-   node still missing after 600 s fails the boot. `--ep-idle-step` keeps a
+   node still missing after 600 s fails the boot. The EP idle step keeps a
    node without requests in step with the other nodes' dispatch and combine.
    On a single node, leave `MOCCL_LEADER` unset and the engine uses
    127.0.0.1.
