@@ -437,7 +437,7 @@ def calculate_metrics(
         total_input_client_calculated += o.prompt_len
         total_output += output_len
         nonempty_response_chunks += 1 if o.ttft != 0 else 0
-        nonempty_response_chunks += len(o.itl)
+        nonempty_response_chunks += len(o.itl) + o.itl_unresolved
         max_input = max(max_input, o.prompt_len)
         max_output = max(max_output, output_len)
         max_total = max(max_total, o.prompt_len + output_len)
