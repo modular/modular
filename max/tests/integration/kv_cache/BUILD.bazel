@@ -717,7 +717,7 @@ modular_py_test(
     name = "test_jenga_arch_geometry",
     srcs = ["test_jenga_arch_geometry.py"],
     data = [
-        "//max/tests/integration/architectures/deepseekV2/testdata",
+        "//max/tests/integration/architectures/deepseekV2_modulev3/testdata",
         "//max/tests/integration/architectures/deepseekV41/testdata",
         "//max/tests/integration/architectures/gemma3/testdata",
         "//max/tests/integration/architectures/gemma4_modulev3/testdata",
@@ -731,7 +731,7 @@ modular_py_test(
         "//max/python/max/graph",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/pipelines/architectures",
-        "//max/python/max/pipelines/architectures/deepseekV2",
+        "//max/python/max/pipelines/architectures/deepseekV2_modulev3",
         "//max/python/max/pipelines/architectures/deepseekV41",
         "//max/python/max/pipelines/architectures/gemma4_modulev3",
         "//max/python/max/pipelines/architectures/gemma_common",

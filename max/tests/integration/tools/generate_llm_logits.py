@@ -25,9 +25,7 @@ from typing import Any, get_args
 # transformers.utils.import_utils, but some `trust_remote_code` modeling
 # files (e.g. deepseek-ai/DeepSeek-V2-Lite-Chat's modeling_deepseek.py)
 # still import it. torch.fx is unconditionally available in our deps
-# (torch >= 2.9), so always return True. Mirrors the inline patch in
-# max/tests/integration/architectures/deepseekV2/torch_reference/
-# modeling_deepseek.py.
+# (torch >= 2.9), so always return True.
 import transformers.utils.import_utils as _tui
 
 if not hasattr(_tui, "is_torch_fx_available"):

@@ -19,7 +19,6 @@ family.
    :hidden:
 
    pipelines.architectures.d1
-   pipelines.architectures.deepseekV2
    pipelines.architectures.deepseekV41
    pipelines.architectures.deepseekV41.dfly_arch
    pipelines.architectures.dflash2_qwen3_5
@@ -63,7 +62,6 @@ Text generation
    :nosignatures:
 
    ~max.pipelines.architectures.d1
-   ~max.pipelines.architectures.deepseekV2
    ~max.pipelines.architectures.deepseekV41
    ~max.pipelines.architectures.deepseekV41.dfly_arch
    ~max.pipelines.architectures.dflash2_qwen3_5

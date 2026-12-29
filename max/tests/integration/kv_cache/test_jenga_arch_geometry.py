@@ -27,7 +27,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParamInterface
 from max.pipelines.architectures import hf_config_shims  # noqa: F401
-from max.pipelines.architectures.deepseekV2.model_config import (
+from max.pipelines.architectures.deepseekV2_modulev3.model_config import (
     DeepseekV2Config,
 )
 from max.pipelines.architectures.deepseekV41.model_config import (
@@ -86,7 +86,7 @@ CASES = [
     ),
     (
         DeepseekV2Config.construct_kv_params,
-        "deepseekV2",
+        "deepseekV2_modulev3",
         False,
         3_981_312,
         6848,
