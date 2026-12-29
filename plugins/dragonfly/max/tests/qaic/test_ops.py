@@ -4366,8 +4366,8 @@ def test_qaic_vocab_shard_argmax(vocab: int) -> None:
     would keep that run's key.
 
     A key's low word is the inverted vocab index, which the test checks
-    exactly. Its high word orders the values but isn't their IEEE bits on
-    every path, so the test checks only that the high words increase.
+    exactly. Its high word orders the values but isn't their IEEE bits, so
+    the test checks only that the high words increase.
     """
     dev = Accelerator(0)
     dev_ref = DeviceRef.from_device(dev)
@@ -4408,8 +4408,8 @@ def test_qaic_vocab_shard_argmax(vocab: int) -> None:
 
     # Rows 0 and 1 tie, at the same offset into slices that the same kind of
     # loop scans: row 0 inside one thread's slice, row 1 in the first thread
-    # of core 0 and of core 1 (16 cores). A tie between the vector loop and a
-    # scalar tail picks the wrong index (see `_monotone_bits_vec`).
+    # of core 0 and of core 1 (16 cores). `test_greedy_tail.mojo` covers a tie
+    # between a vector loop and a scalar tail.
     core_cols = -(-vocab // 16)
     tie_columns = [(1, 2), (1, core_cols + 1)]
     sentinel = np.float16(-7.0)
@@ -4581,8 +4581,8 @@ def test_qaic_greedy_tail_one_blob(monkeypatch: pytest.MonkeyPatch) -> None:
     session = InferenceSession(devices=[dev])
     model = session.load(graph)
 
-    # Each row's max is unique, so the argmax's tie-break (HWB-1294) can't
-    # decide the token.
+    # Each row's max is unique, so the argmax's tie-break can't decide the
+    # token.
     for batch in (5, 1):
         logits = np.clip(
             rng.normal(scale=4.0, size=(batch, vocab)), -15.0, 15.0
