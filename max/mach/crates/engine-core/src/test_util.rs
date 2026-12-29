@@ -579,8 +579,6 @@ struct State {
 pub struct FakeAllocStats {
     /// Per device, `(live, peak since the last reset)`.
     devices: Mutex<Vec<(u64, u64)>>,
-    /// Per device, the bytes served past the budget by the device driver.
-    driver_fallback_bytes: Mutex<HashMap<usize, u64>>,
 }
 
 impl FakeAllocStats {
@@ -589,7 +587,6 @@ impl FakeAllocStats {
     pub fn new(live: &[u64]) -> Arc<Self> {
         Arc::new(Self {
             devices: Mutex::new(live.iter().map(|&l| (l, l)).collect()),
-            driver_fallback_bytes: Mutex::default(),
         })
     }
 
@@ -611,13 +608,6 @@ impl FakeAllocStats {
             .map(|&(live, peak)| crate::memory_ledger::AllocStats {
                 live_bytes: live,
                 peak_live_bytes: peak,
-                driver_fallback_bytes: self
-                    .driver_fallback_bytes
-                    .lock()
-                    .expect("alloc stats")
-                    .get(&device)
-                    .copied()
-                    .unwrap_or(0),
                 ..crate::memory_ledger::AllocStats::default()
             })
     }
