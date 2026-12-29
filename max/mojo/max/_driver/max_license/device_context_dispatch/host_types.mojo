@@ -550,10 +550,10 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         var config = execution_config.normalize_to[
             DeviceContext[Self.target].MaxPlugin.ExecutionConfigType
         ]()
-        gpu_f._do_call_with_pack_checked(
+        gpu_f._call_with_pack_checked_hal(
             self._impl._stream[],
-            config,
             *args,
+            execution_config=config,
             location=location.or_else(call_location()),
         )
 
@@ -593,10 +593,10 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         var config = execution_config.normalize_to[
             DeviceContext[Self.target].MaxPlugin.ExecutionConfigType
         ]()
-        f._do_call_with_pack_checked(
+        f._call_with_pack_checked_hal(
             self._impl._stream[],
-            config,
             *args,
+            execution_config=config,
             location=location.or_else(call_location()),
         )
 

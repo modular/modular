@@ -2839,10 +2839,10 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         var config = execution_config.normalize_to[
             Self.MaxPlugin.ExecutionConfigType
         ]()
-        f._do_call_with_pack_checked(
+        f._call_with_pack_checked_hal(
             self._impl._stream[],
-            config,
             *args,
+            execution_config=config,
             location=location.or_else(call_location()),
         )
 

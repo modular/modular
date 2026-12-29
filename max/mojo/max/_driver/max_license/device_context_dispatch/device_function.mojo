@@ -399,13 +399,29 @@ struct DeviceFunction[
         comptime for idx in range(HostArgs.length):
             Self._check_trailing_host[HostArgs[idx], Ts.length + idx]()
 
-        self._do_call_with_pack_checked[*Ts](
-            stream,
-            execution_config,
-            *args,
-            host_args=host_args,
-            location=location,
-        )
+        # Every launch of a compiled function, from a DeviceContext or a
+        # DeviceStream, ends up here and goes to the stream's queue, where the
+        # `ArgPacker` and `enqueue` of the context's own target take it.
+        # External functions and plugin-only launch APIs skip it.
+        comptime if conforms_to(
+            Self._MaxPlugin.ExecutionConfigType,
+            LaunchAttributeHolderExecutionConfig,
+        ):
+            self._check_pdl_wait(execution_config.get_launch_attributes())
+
+        try:
+            stream._pack_and_launch_chained[
+                Self.Wrapper, Self.declared_arg_types
+            ](
+                self._impl._inner[]._func_handle,
+                execution_config,
+                *args,
+                host_args=host_args,
+            )
+        except e:
+            if location:
+                raise Error(location.value().prefix(String(e)))
+            raise e
 
     # ===-------------------------------------------------------------------===#
     # HAL launch
@@ -479,42 +495,6 @@ struct DeviceFunction[
                             ),
                         )
                     return
-
-    @inline(.always)
-    def _do_call_with_pack_checked[
-        HostArgs: TypeList[Trait=RegisterPassable, ...],
-        //,
-        *Ts: DevicePassable,
-    ](
-        self,
-        mut stream: Stream[Self.target],
-        execution_config: Self._MaxPlugin.ExecutionConfigType,
-        *args: *Ts,
-        host_args: Tuple[*HostArgs] = (),
-        location: Optional[SourceLocation] = None,
-    ) raises where not use_legacy_backend():
-        # Every launch of a compiled function, from a DeviceContext or a
-        # DeviceStream, ends up here and goes to the stream's queue, where the
-        # `ArgPacker` and `enqueue` of the context's own target take it.
-        # External functions and plugin-only launch APIs skip it.
-        comptime if conforms_to(
-            Self._MaxPlugin.ExecutionConfigType,
-            LaunchAttributeHolderExecutionConfig,
-        ):
-            self._check_pdl_wait(execution_config.get_launch_attributes())
-        try:
-            stream._pack_and_launch_chained[
-                Self.Wrapper, Self.declared_arg_types
-            ](
-                self._impl._inner[]._func_handle,
-                execution_config,
-                *args,
-                host_args=host_args,
-            )
-        except e:
-            if location:
-                raise Error(location.value().prefix(String(e)))
-            raise e
 
     # ===-------------------------------------------------------------------===#
     # Escape hatches
