@@ -2559,33 +2559,32 @@ def ascii(value: StringSpan) -> String:
     ```
     """
     var use_dquote = "'" in value and '"' not in value
-    var quote = Codepoint(UInt8(ord('"') if use_dquote else ord("'")))
+    var quote = '"' if use_dquote else "'"
     var result = String(quote)
 
     for char in value.codepoints():
-        var code = char.to_u32()
-        if char == quote or code == UInt32(ord("\\")):
-            result += "\\"
-            result.append(char)
-        elif char.is_ascii_printable():
-            result.append(char)
-        elif code == UInt32(ord("\t")):
-            result += r"\t"
-        elif code == UInt32(ord("\n")):
-            result += r"\n"
-        elif code == UInt32(ord("\r")):
-            result += r"\r"
-        elif code <= 0xFF:
-            result += r"\x"
-            result += hex(code, prefix="").ascii_rjust(2, "0")
-        elif code <= 0xFFFF:
-            result += r"\u"
-            result += hex(code, prefix="").ascii_rjust(4, "0")
-        else:
-            result += r"\U"
-            result += hex(code, prefix="").ascii_rjust(8, "0")
+        var code = Int(char)
+        match char:
+            case == Codepoint("\\"):
+                result += r"\\"
+            case == Codepoint("\t"):
+                result += r"\t"
+            case == Codepoint("\n"):
+                result += r"\n"
+            case == Codepoint("\r"):
+                result += r"\r"
+            case == Codepoint("'") if not use_dquote:
+                result += r"\'"
+            case _ if char.is_ascii_printable():
+                result.append(char)
+            case _ if code <= 0xFF:
+                result += r"\x" + hex(code, prefix="").ascii_rjust(2, "0")
+            case _ if code <= 0xFFFF:
+                result += r"\u" + hex(code, prefix="").ascii_rjust(4, "0")
+            case _:
+                result += r"\U" + hex(code, prefix="").ascii_rjust(8, "0")
 
-    result.append(quote)
+    result += quote
     return result^
 
 
