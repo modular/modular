@@ -19,7 +19,9 @@ GLM-5.3-Flash computes its router logits in fp32: `glm5_next` builds the gate
 as DeepSeek-V3.2's `DeepseekV3_2TopKRouter`, whose `FloatCastingLinear` casts
 the hidden state and the stored gate weight to float32 and multiplies them,
 `x.cast(f32) @ W.cast(f32).T`, with the weight in its stored `[num_experts,
-hidden]` layout. QAIC's `mo.matmul` is fp16 only, so this op is that product:
+hidden]` layout. This op is that product. The fp32 path of QAIC's `mo.matmul`
+computes it too; this op differs in staging the whole weight slice at once
+and storing its output by DMA. The product is:
 
 ```text
 logits[t, e] = sum_k x[t, k] * W[e, k]      x [T, K], W [E, K], all fp32

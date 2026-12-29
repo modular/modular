@@ -416,8 +416,7 @@ def _probes() -> list[_Probe]:
                     np.float32
                 ),
             ],
-            # `mo.matmul` is fp16 only on Dragonfly; kernel K5 is the router's
-            # fp32 product, the op the model calls.
+            # Kernel K5 is the router's fp32 product, the op the model calls.
             build=lambda x: [_router_matmul(x[0], x[1])],
             reference=lambda x: [_f64(x[0]) @ _f64(x[1]).T],
             comparison="gemv",

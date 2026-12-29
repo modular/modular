@@ -17,6 +17,16 @@ mojo_dragonfly_binary(
     ],
 )
 
+# fp32 `mo.matmul` (`a @ b^T`) at the stock `glm5_next`'s fp32 projections.
+mojo_dragonfly_binary(
+    name = "bench_matmul_f32",
+    srcs = ["bench_matmul_f32.mojo"],
+    deps = [
+        "//max:max_mojo",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
 # matmul.packed's kernel against the unpacked fp16 matmul at FLUX.2's shapes.
 mojo_dragonfly_binary(
     name = "bench_matmul_packed",

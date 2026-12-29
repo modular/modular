@@ -1380,6 +1380,32 @@ dragonfly_py_test(
     ],
 )
 
+# fp32 `mo.matmul` (`x @ W^T`) on one SoC, at the stock `glm5_next`'s fp32
+# projections.
+dragonfly_py_test(
+    name = "test_qaic_matmul_f32_graph",
+    timeout = "long",
+    srcs = ["test_qaic_matmul_f32_graph.py"],
+    mojo_deps = [
+        "//max:extensibility",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+    ],
+    precompile_mefs = True,
+    tags = [
+        "no-mypy",
+        "postsubmit",
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
 # `ops.argmax` through `mo.reduce.arg_max` on one SoC,
 # at the speculative decoder's shapes.
 dragonfly_py_test(
