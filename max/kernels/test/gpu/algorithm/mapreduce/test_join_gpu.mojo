@@ -81,7 +81,8 @@ def _value(thread: Int, lane: Int) -> Int:
     return (thread * 5 + lane * 3) % 13
 
 
-def kernel[origin: MutOrigin](results: MutPointer[Float64, origin]):
+# Metal has no f64, so the kernel reports in the f32 it accumulates in.
+def kernel[origin: MutOrigin](results: MutPointer[Float32, origin]):
     var thread = Int(thread_idx.x)
     var values = SIMD[DType.float32, WIDTH]()
     comptime for j in range(WIDTH):
@@ -126,20 +127,20 @@ def kernel[origin: MutOrigin](results: MutPointer[Float64, origin]):
     var softmax_by_block = softmax.join_all(BlockReducer[THREADS]())
 
     var row = results.unsafe_offset(thread * COLUMNS)
-    row.unsafe_offset(0).unsafe_write(Float64(by_warp.acc_values[0]))
-    row.unsafe_offset(1).unsafe_write(Float64(by_warp.acc_indices[0]))
-    row.unsafe_offset(2).unsafe_write(Float64(by_group.acc_indices[0]))
-    row.unsafe_offset(3).unsafe_write(Float64(by_block.mean[0]))
-    row.unsafe_offset(4).unsafe_write(Float64(by_block.M2[0]))
-    row.unsafe_offset(5).unsafe_write(Float64(five_by_block.e[0]))
-    row.unsafe_offset(6).unsafe_write(Float64(five_by_group.c[0]))
-    row.unsafe_offset(7).unsafe_write(Float64(Int(any)))
-    row.unsafe_offset(8).unsafe_write(Float64(Int(small_sum)))
-    row.unsafe_offset(9).unsafe_write(Float64(narrow_by_group.acc_indices[0]))
-    row.unsafe_offset(10).unsafe_write(Float64(narrow_by_block.acc_indices[0]))
-    row.unsafe_offset(11).unsafe_write(Float64(Int(bits_by_group.acc[0])))
-    row.unsafe_offset(12).unsafe_write(Float64(softmax_by_block.m[0]))
-    row.unsafe_offset(13).unsafe_write(Float64(softmax_by_block.l[0]))
+    row.unsafe_offset(0).unsafe_write(Float32(by_warp.acc_values[0]))
+    row.unsafe_offset(1).unsafe_write(Float32(by_warp.acc_indices[0]))
+    row.unsafe_offset(2).unsafe_write(Float32(by_group.acc_indices[0]))
+    row.unsafe_offset(3).unsafe_write(Float32(by_block.mean[0]))
+    row.unsafe_offset(4).unsafe_write(Float32(by_block.M2[0]))
+    row.unsafe_offset(5).unsafe_write(Float32(five_by_block.e[0]))
+    row.unsafe_offset(6).unsafe_write(Float32(five_by_group.c[0]))
+    row.unsafe_offset(7).unsafe_write(Float32(Int(any)))
+    row.unsafe_offset(8).unsafe_write(Float32(Int(small_sum)))
+    row.unsafe_offset(9).unsafe_write(Float32(narrow_by_group.acc_indices[0]))
+    row.unsafe_offset(10).unsafe_write(Float32(narrow_by_block.acc_indices[0]))
+    row.unsafe_offset(11).unsafe_write(Float32(Int(bits_by_group.acc[0])))
+    row.unsafe_offset(12).unsafe_write(Float32(softmax_by_block.m[0]))
+    row.unsafe_offset(13).unsafe_write(Float32(softmax_by_block.l[0]))
 
 
 def _arg_max(first: Int, last: Int) -> Tuple[Int, Int]:
@@ -158,11 +159,11 @@ def _arg_max(first: Int, last: Int) -> Tuple[Int, Int]:
 def main() raises:
     with DeviceContext() as ctx:
         comptime warp = ctx.default_device_info.warp_size
-        var out = ctx.enqueue_create_buffer[DType.float64](THREADS * COLUMNS)
+        var out = ctx.enqueue_create_buffer[DType.float32](THREADS * COLUMNS)
         ctx.enqueue_function[kernel[origin_of(out)]](
             out, grid_dim=1, block_dim=THREADS
         )
-        var host = ctx.enqueue_create_host_buffer[DType.float64](
+        var host = ctx.enqueue_create_host_buffer[DType.float32](
             THREADS * COLUMNS
         )
         ctx.enqueue_copy(host, out)
@@ -192,27 +193,31 @@ def main() raises:
             var group_first = thread // GROUP * GROUP
             var by_warp = _arg_max(warp_first, warp_first + warp)
             var by_group = _arg_max(group_first, group_first + GROUP)
-            assert_equal(host[row + 0], Float64(by_warp[0]))
-            assert_equal(host[row + 1], Float64(by_warp[1]))
-            assert_equal(host[row + 2], Float64(by_group[1]))
-            assert_almost_equal(host[row + 3], mean, rtol=1e-4)
-            assert_almost_equal(host[row + 4], m2, rtol=1e-3)
-            assert_almost_equal(host[row + 5], 5 * total, rtol=1e-5)
+            assert_equal(Float64(host[row + 0]), Float64(by_warp[0]))
+            assert_equal(Float64(host[row + 1]), Float64(by_warp[1]))
+            assert_equal(Float64(host[row + 2]), Float64(by_group[1]))
+            assert_almost_equal(Float64(host[row + 3]), mean, rtol=1e-4)
+            assert_almost_equal(Float64(host[row + 4]), m2, rtol=1e-3)
+            assert_almost_equal(Float64(host[row + 5]), 5 * total, rtol=1e-5)
             var group_total = Float64(0)
             for t in range(group_first, group_first + GROUP):
                 for j in range(WIDTH):
                     group_total += Float64(_value(t, j))
-            assert_almost_equal(host[row + 6], 3 * group_total, rtol=1e-5)
+            assert_almost_equal(
+                Float64(host[row + 6]), 3 * group_total, rtol=1e-5
+            )
             var any = False
             for t in range(warp_first, warp_first + warp):
                 any = any or t % 37 == 0
-            assert_equal(host[row + 7], Float64(Int(any)))
-            assert_equal(host[row + 8], Float64(small_total))
-            assert_equal(host[row + 9], Float64(by_group[1]))
-            assert_equal(host[row + 10], Float64(_arg_max(0, THREADS)[1]))
+            assert_equal(Float64(host[row + 7]), Float64(Int(any)))
+            assert_equal(Float64(host[row + 8]), Float64(small_total))
+            assert_equal(Float64(host[row + 9]), Float64(by_group[1]))
+            assert_equal(
+                Float64(host[row + 10]), Float64(_arg_max(0, THREADS)[1])
+            )
             var group_any = False
             for t in range(group_first, group_first + GROUP):
                 group_any = group_any or t % 11 == 0
-            assert_equal(host[row + 11], Float64(Int(group_any)))
-            assert_equal(host[row + 12], 12)
-            assert_almost_equal(host[row + 13], exp_total, rtol=1e-4)
+            assert_equal(Float64(host[row + 11]), Float64(Int(group_any)))
+            assert_equal(Float64(host[row + 12]), 12)
+            assert_almost_equal(Float64(host[row + 13]), exp_total, rtol=1e-4)
