@@ -1,11 +1,11 @@
-load("@rules_python//python:defs.bzl", "py_library")
+load("//bazel:api.bzl", "modular_py_library", "requirement")
 
 package(default_visibility = ["//visibility:public"])
 
 # Dragonfly GPT-2 text-generation architecture. Registered out-of-tree via
 # ``--custom-architectures`` (the module exposes ``ARCHITECTURES``); built on
 # ModuleV3 from stock ops so the QAIC kernel overlays satisfy every op.
-py_library(
+modular_py_library(
     name = "gpt2",
     srcs = glob(["**/*.py"]),
     imports = [".."],  # exposes the parent so `import gpt2` resolves
@@ -14,6 +14,9 @@ py_library(
         "no-mypy",
     ],
     deps = [
+        requirement("numpy"),
+        requirement("transformers"),
+        requirement("typing-extensions"),
         "//max/python/max:tensor",
         "//max/python/max:tree",
         "//max/python/max/driver",

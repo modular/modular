@@ -96,6 +96,7 @@ dependencies = [
   "threadpoolctl",
   "tiktoken",
   "tokenicer",
+  "tokenizers",
   "tomli",
   "tqdm",
   "types-aioboto3[essential]",
