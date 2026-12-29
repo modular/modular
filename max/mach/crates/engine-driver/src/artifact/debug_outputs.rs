@@ -26,8 +26,8 @@
 //! padding row. `splits` holds each data-parallel replica's first row, then
 //! the row count.
 //!
-//! The host copies the tensors when it launches the step, so it waits for
-//! every step while the dump is on.
+//! The host copies the tensors once it has launched the step and the step's
+//! grammar masks are final, so it waits for every step while the dump is on.
 
 use std::{fs::File, io::Write as _, path::Path};
 

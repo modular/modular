@@ -576,11 +576,13 @@ for the submission at launch could wait on the gate itself: a kernel the runtime
 loads mid-submission (`cuModuleLoadDataEx`) waits for the device to drain, and
 the device is parked at the gate. The loop finishes that launch in
 `Executor::sample_after_masks`, after it publishes; a retire that comes first
-abandons the masks before finishing it. A launch behind a step whose gate is
-still closed fails: that is a loop bug. A bitmask fill whose masks have not
-come after 100 ms (`GRAMMAR_MASK_GATE_TIMEOUT`) abandons them, logs a warning
-and counts toward `mask_gate_timeouts()`; slow host work before publication can
-cause it without a bug. A failed
+abandons the masks before finishing it. The `MACH_DEBUG_OUTPUTS` dump waits for
+the device, so it runs there too, even for a replayed step, whose launch
+finishes before its masks come. A launch behind a step whose gate is still
+closed fails: that is a loop bug. A bitmask fill whose masks have not come after
+100 ms (`GRAMMAR_MASK_GATE_TIMEOUT`) abandons them, logs a warning and counts
+toward `mask_gate_timeouts()`; slow host work before publication can cause it
+without a bug. A failed
 retire abandons pending masks before synchronizing the devices; a failed launch
 exits the engine. A blocking readback fallback abandons the masks before waiting
 for its outputs. A step that runs without masks keeps none of its grammar rows'

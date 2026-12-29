@@ -836,8 +836,6 @@ impl StepChain {
         outputs: Outputs<'_>,
         capture: Option<&mut dyn DecodeReplay>,
     ) -> Result<(), OverlapError> {
-        // The masks are final, so the step's gate is open.
-        self.release_retired();
         let LaunchedBatch {
             batch,
             pinned_result,
@@ -851,6 +849,8 @@ impl StepChain {
         if !matches!(step.state, State::Pending { .. } | State::Unsampled(_)) {
             return Ok(());
         }
+        // The masks are final, so the step's gate is open.
+        self.release_retired();
         let logits = match std::mem::replace(&mut step.state, State::Finishing) {
             State::Pending { forward } => {
                 if let Outputs::Fused(names) = outputs {

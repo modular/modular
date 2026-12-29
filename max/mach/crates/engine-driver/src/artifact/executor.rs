@@ -633,7 +633,7 @@ impl ModelExecutor {
                     },
                 );
                 forward.forward.inputs.set_rows_in_flight(Vec::new());
-                let mut launched = match launched {
+                match launched {
                     Ok(launched) => launched,
                     Err(e) => {
                         // Uncounts the step's launch; the replay brackets
@@ -643,14 +643,7 @@ impl ModelExecutor {
                         }
                         return Err(e);
                     }
-                };
-                // A step that waits for its masks dumps once it finishes.
-                if launched.finished() {
-                    forward
-                        .spec
-                        .dump_launched(rt, &batch, &launched.take_debug());
                 }
-                launched
             }
             _ => unreachable!("a chain of the decoder's own kind"),
         };
@@ -1381,13 +1374,17 @@ impl engine_core::Executor for ModelExecutor {
     /// before its sampler ran ([`StepChain::finish`]). A sampled step's
     /// sampler dispatches with the published masks; a speculative step
     /// samples and accepts in its graph, which waits on the bitmask its gated
-    /// fill writes from the same masks. A no-op for any other step.
+    /// fill writes from the same masks. Any other step's launch has finished.
+    ///
+    /// Then dump the step's debug outputs, if any. The dump waits for the
+    /// device, and the device waits at a gated step's gate for these masks, so
+    /// no launch dumps, not even a replay's, which finishes without them.
     fn sample_after_masks(
         &mut self,
         rt: &mut dyn RuntimeBridge,
         launched: &mut LaunchedBatch,
     ) -> Result<(), OverlapError> {
-        if ChainStep::of(launched).is_none_or(ChainStep::finished) {
+        if ChainStep::of(launched).is_none() {
             return Ok(());
         }
         let (Some(chained), Some(parts)) = (self.overlap.as_deref_mut(), self.parts.as_mut())
@@ -1551,6 +1548,7 @@ pub(crate) mod tests {
         });
     }
     use crate::artifact::{
+        debug_outputs::DebugOutputs,
         decoder_plan::{DecoderPlan, Resources},
         spec_decode::SpecDecoder,
     };
@@ -6776,6 +6774,67 @@ pub(crate) mod tests {
             committed(&mut executor, &mut rt, b).0,
             vec![vec![11, 12, 13, 20], vec![21]]
         );
+    }
+
+    /// A replayed step finishes its launch before its late masks come, while
+    /// the device still waits at its gate. The dump of its debug outputs waits
+    /// for the device, so it follows the masks: at launch it would wait on
+    /// the step's own gate, which opens only after the launch returns.
+    #[test]
+    fn a_late_masked_replayed_step_dumps_after_its_masks() {
+        let rt = FakeBridge::new()
+            .with_completion_flags()
+            .with_gated_host_tasks()
+            .with_graph_recording();
+        let (mut executor, mut rt) = grammar_speculative_on("spec-late-dump", rt);
+        let path = std::env::temp_dir().join(format!("spec-late-dump-{}", std::process::id()));
+        let file = std::fs::File::create(&path).expect("create the dump");
+        let Some(Tokens::Speculative(spec)) = executor.parts.as_mut().map(|p| &mut p.sampler)
+        else {
+            panic!("a speculative graph")
+        };
+        spec.dump_to(DebugOutputs::fake(file, &[("debug.x.0", "output3")]));
+        let feed = packed_feed(&mut rt, 1, false);
+        executor.overlap_speculative(&mut rt, feed, 16, false);
+        executor
+            .capture_decode(
+                &mut rt,
+                verify_capture_runner("spec-late-dump-geometry", &executor.kv),
+                &[],
+                false,
+                true,
+            )
+            .expect("every verify step captures");
+        script(&mut rt, "output3", 9_103, Dtype::Uint8, vec![2], vec![5, 6]);
+
+        serve_spec(&rt, &[2, 1], &[9, 10], &[11, 12, 13, 14, 15, 16]);
+        let first = verify_step(&executor.kv, 1, &[1, 2], &[[1, 2, 3], [4, 5, 6]]);
+        let mut a = executor
+            .launch(&mut rt, first.clone(), None)
+            .expect("launches");
+        executor.sample_after_masks(&mut rt, &mut a).expect("dumps");
+
+        serve_spec(&rt, &[3, 0], &[20, 21], &[31, 32, 33, 34, 35, 36]);
+        let late = Arc::new(engine_core::GrammarMaskGate::default());
+        let gate = Arc::clone(&late);
+        rt.set_device_wait_hook(move |_| {
+            assert!(gate.decided(), "waited for the device behind a closed gate");
+        });
+        let mut second = again(&first, 2, &[[0; WIDTH]; 2]);
+        second.grammar_mask_gate = Some(Arc::clone(&late));
+        let mut b = executor
+            .launch(&mut rt, second, Some(&a))
+            .expect("launches");
+        assert!(ChainStep::of(&b).is_some_and(ChainStep::replayed));
+        committed(&mut executor, &mut rt, a);
+        assert!(late.publish(vec![vec![Some(vec![1]); WIDTH + 1], vec![None; WIDTH + 1]]));
+        executor.sample_after_masks(&mut rt, &mut b).expect("dumps");
+        committed(&mut executor, &mut rt, b);
+
+        let dump = std::fs::read_to_string(&path).expect("read the dump");
+        let headers = dump.matches(r#"{"batch":"#).count();
+        assert_eq!(headers, 2, "each step, once");
+        std::fs::remove_file(&path).expect("remove the dump");
     }
 
     /// A late-masked step retired before its launch finished (an error or a

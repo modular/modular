@@ -289,6 +289,12 @@ impl SpecDecoder {
         }
     }
 
+    /// Turns the dump on, into `debug`.
+    #[cfg(test)]
+    pub(crate) fn dump_to(&mut self, debug: DebugOutputs) {
+        self.debug = Some(debug);
+    }
+
     /// The grammar masks and per-row sampling the fused graph serves.
     pub(crate) fn capabilities(&self) -> SamplerCapabilities {
         SamplerCapabilities {
