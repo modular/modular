@@ -56,6 +56,15 @@ pub enum ReqState {
     Loading,
 }
 
+/// The shared huge pages a grow may open to keep cached pages.
+enum Slack<'a> {
+    /// Whatever the grow's own plan leaves over.
+    Any,
+    /// Only what the seated requests' outstanding demand leaves over, and
+    /// none when that demand is not given.
+    Unpromised(Option<&'a mut Demand>),
+}
+
 /// How far a request reaches before a grow would change anything; see
 /// [`Engine::grow_reach`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1775,11 +1784,19 @@ impl Engine {
     /// `min_q`. Reclaims out-of-window pages first, then allocates missing
     /// slots, all or nothing.
     pub fn grow(&mut self, id: ReqId, through_token: u32, min_q: u32) -> Result<(), GrowError> {
-        self.grow_inner(id, through_token, min_q, false)
+        self.grow_inner(id, through_token, min_q, Slack::Any)
     }
 
     /// Grows a pipeline row without spending shared pages reserved for
-    /// later chunks. Only the pages this chunk needs are priced here.
+    /// later chunks. `outstanding` is what every seated request may still
+    /// take, this row included. The grow keeps a cached page by opening a
+    /// huge page only while the pool holds more than `outstanding` needs.
+    /// Without it, the grow opens only the huge pages its leaves lack.
+    ///
+    /// The grow leaves `outstanding` no lower than what the seated requests
+    /// may take after it: less the pages it allocated, plus the window pages
+    /// it gave up, which the row may allocate again. A caller can so price
+    /// its requests once and grow several rows against the same demand.
     ///
     /// # Errors
     /// Returns the same errors as [`Self::grow`].
@@ -1788,8 +1805,9 @@ impl Engine {
         id: ReqId,
         through_token: u32,
         min_q: u32,
+        outstanding: Option<&mut Demand>,
     ) -> Result<(), GrowError> {
-        self.grow_inner(id, through_token, min_q, true)
+        self.grow_inner(id, through_token, min_q, Slack::Unpromised(outstanding))
     }
 
     fn grow_inner(
@@ -1797,7 +1815,7 @@ impl Engine {
         id: ReqId,
         through_token: u32,
         min_q: u32,
-        reserved: bool,
+        slack: Slack<'_>,
     ) -> Result<(), GrowError> {
         let Some(mut req) = self.reqs.remove(&id) else {
             return Err(GrowError::Unknown(id));
@@ -1806,7 +1824,7 @@ impl Engine {
             self.reqs.insert(id, req);
             return Err(GrowError::Loading(id));
         }
-        let out = self.grow_req(&mut req, through_token, min_q, reserved);
+        let out = self.grow_req(&mut req, through_token, min_q, slack);
         self.reqs.insert(id, req);
         out.map_err(GrowError::Oom)
     }
@@ -1858,10 +1876,23 @@ impl Engine {
         req: &mut RequestKv,
         through_token: u32,
         min_q: u32,
-        reserved: bool,
+        mut slack: Slack<'_>,
     ) -> Result<(), Oom> {
         let page = self.plan.page_size;
+        // The outstanding demand was priced before this grow slides the row's
+        // windows. A page a window gives up it may allocate again, so each
+        // one counts as still promised to the row. One that another request
+        // reads frees nothing, and the demand never credited it to the row.
+        let before = match slack {
+            Slack::Unpromised(Some(_)) => self.sole_window_pages(req),
+            _ => SmallVec::new(),
+        };
         self.reclaim_windows(req, min_q);
+        if let Slack::Unpromised(Some(outstanding)) = &mut slack {
+            for ((leaf, was), (_, held)) in before.iter().zip(self.sole_window_pages(req)) {
+                outstanding.add(*leaf, was.saturating_sub(held));
+            }
+        }
         let tp = through_token.min(self.plan.max_seq_len).div_ceil(page);
         let need = self.grow_holes(req, through_token, min_q);
         let mut demand = Demand::zeros(self.plan.leaves.len());
@@ -1905,15 +1936,18 @@ impl Engine {
                     });
                 }
             };
-            if reserved {
-                // The ordinary grant can spend slack to preserve cached pages.
-                // A later chunk may need that slack for a different leaf.
-                for (leaf, _) in &need {
-                    let missing =
-                        u64::from(demand.get(*leaf)).saturating_sub(self.pool.active_supply(*leaf));
-                    let units = missing.div_ceil(u64::from(self.pool.ratio(*leaf)));
-                    grant.budget[leaf.index()] = u32::try_from(units).expect("bounded by demand");
-                }
+            if let Slack::Unpromised(outstanding) = &slack {
+                // The ordinary grant spends slack to keep cached pages. A
+                // later chunk may need that slack for a different leaf.
+                let promised = outstanding.as_deref().map(|outstanding| {
+                    let mut promised = outstanding.clone();
+                    for (leaf, _) in &need {
+                        let short = demand.get(*leaf).saturating_sub(promised.get(*leaf));
+                        promised.add(*leaf, short);
+                    }
+                    promised
+                });
+                accounting::keep_promised(&self.pool, &demand, promised.as_ref(), &mut grant);
             }
             let out = self.alloc_holes(&need, &mut grant, req.prompt_len, req.branch_pages);
             debug_assert!(out.is_ok(), "the exact plan promised this allocation");
@@ -1926,11 +1960,33 @@ impl Engine {
                 self.queue_op(Op::Zero { leaf, id });
             }
         }
+        if let Slack::Unpromised(Some(outstanding)) = slack {
+            for (leaf, holes) in &need {
+                outstanding.take(*leaf, u32::try_from(holes.len()).expect("hole count"));
+            }
+        }
         for (leaf, _) in need {
             let slots = &mut req.slots[leaf.index()];
             slots.lo = slots.lo.max(tp);
         }
         Ok(())
+    }
+
+    /// The pages of each window leaf that only `req` holds.
+    fn sole_window_pages(&self, req: &RequestKv) -> SmallVec<[(LeafId, u32); 8]> {
+        self.plan
+            .leaves
+            .iter()
+            .filter(|l| matches!(l.class.kind(), LeafKind::Window { .. }))
+            .map(|l| {
+                let slots = &req.slots[l.id.index()];
+                // Slots below `reclaimed` are null.
+                let live = slots.pages.iter().skip(slots.reclaimed as usize);
+                let sole = |id: &&LittleId| !id.is_null() && self.pool.meta(l.id, **id).refcnt == 1;
+                let pages = live.filter(sole).count();
+                (l.id, u32::try_from(pages).expect("page count"))
+            })
+            .collect()
     }
 
     /// Allocate one page per hole of `need` under `grant`, all or nothing: on

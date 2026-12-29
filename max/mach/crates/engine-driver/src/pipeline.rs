@@ -485,7 +485,17 @@ struct PrefillTiming {
 
 impl RequestState {
     /// Returns false if this row failed and dispatch should skip it.
-    fn grow(&mut self, pool: &mut KvPool, end: usize, oldest_query: usize) -> Result<bool, String> {
+    ///
+    /// `outstanding` is [`KvPool::outstanding`] over every seated request,
+    /// this one included, no lower than the pool stands. The grow keeps it
+    /// so. It may be `None` for a grow that takes no page.
+    fn grow(
+        &mut self,
+        pool: &mut KvPool,
+        end: usize,
+        oldest_query: usize,
+        outstanding: Option<&mut Demand>,
+    ) -> Result<bool, String> {
         #[cfg(any(test, feature = "test-util"))]
         let forced_short = self.submission.short_grow_at == Some(self.next_start());
         #[cfg(not(any(test, feature = "test-util")))]
@@ -500,6 +510,7 @@ impl RequestState {
                 ReqId(self.submission.key),
                 u32::try_from(end).map_err(|e| e.to_string())?,
                 u32::try_from(oldest_query).map_err(|e| e.to_string())?,
+                outstanding,
             )
         };
         match grown {
@@ -773,6 +784,34 @@ impl KvPool {
             }
         }
         out
+    }
+
+    /// The demand to grow request `key` through `end` against, or `None` for a
+    /// grow inside its reach, which takes no page.
+    ///
+    /// `ticket` holds [`Self::outstanding`] for the rows of one ticket.
+    /// Pricing walks every seated request's window pages, so a ticket does it
+    /// once, for its first row that takes a page. Each grow then keeps the
+    /// demand no lower than what its own row may still take, and another row's
+    /// grow never raises what a request may take.
+    fn price_grow<'a>(
+        &self,
+        requests: &BTreeMap<u64, RequestState>,
+        key: u64,
+        end: usize,
+        oldest_query: usize,
+        ticket: &'a mut Option<Demand>,
+    ) -> Option<&'a mut Demand> {
+        let within_reach = self.engine.grow_reach(ReqId(key)).is_some_and(|reach| {
+            reach.covers(
+                u32::try_from(end).unwrap_or(u32::MAX),
+                u32::try_from(oldest_query).unwrap_or(u32::MAX),
+            )
+        });
+        if within_reach {
+            return None;
+        }
+        Some(ticket.get_or_insert_with(|| self.outstanding(requests)))
     }
 
     /// Evicts every cached page no request holds and returns how many. Pages
@@ -2430,6 +2469,7 @@ fn dispatch(
     // as its first row decides: decoders with drafts wait for a verify ticket
     // rather than lose them to a prompt chunk's.
     let mut verifies = None;
+    let mut outstanding: Option<Demand> = None;
     for _ in 0..candidates {
         let key = ready.pop_front().expect("candidate count");
         let request = requests
@@ -2486,7 +2526,11 @@ fn dispatch(
         } else {
             start
         };
-        if !request.grow(pool, end, oldest_query)? {
+        let priced = pool.price_grow(requests, key, end, oldest_query, &mut outstanding);
+        let request = requests
+            .get_mut(&key)
+            .ok_or("ready queue references missing request")?;
+        if !request.grow(pool, end, oldest_query, priced)? {
             continue;
         }
         verifies = Some(verify);
@@ -3061,7 +3105,7 @@ mod kv_pool_tests {
             pool.engine.try_admit(&adm, AdmitCtx::default()).unwrap();
         }
         request.in_flight = 1;
-        assert!(!request.grow(&mut pool, 128, 0).unwrap());
+        assert!(!request.grow(&mut pool, 128, 0, None).unwrap());
         assert!(request.done);
         assert!(matches!(
             request.submission.stream.error(),
@@ -3199,17 +3243,45 @@ mod reservation_pressure_tests {
         lost: usize,
         /// Grows that came up short.
         short: usize,
+        /// Grows that left the ticket's demand below a fresh walk's for a
+        /// window leaf, or off it for any other.
+        stale: usize,
+        /// Grows that left the ticket's demand too high to fit.
+        high: usize,
+        /// Grows priced against a demand an earlier row of the ticket spent.
+        repriced: usize,
+        /// Grows inside the row's reach, which are not priced.
+        unpriced: usize,
     }
 
-    #[derive(Clone, Copy)]
+    #[derive(Debug, Clone, Copy)]
     enum Window {
         Shared,
         Replayed,
         Private,
     }
 
-    fn pool(window: Window, window_tokens: u32, huge_pages: u32) -> KvPool {
-        let leaves: Vec<_> = [5, 80, 640, 40, 2560, 1]
+    #[derive(Debug, Clone, Copy)]
+    struct Case {
+        window: Window,
+        window_tokens: u32,
+        /// Window pages in a huge page.
+        window_ratio: u32,
+        huge_pages: u32,
+        chunk: usize,
+        /// Rows a ticket grows before any of them commits.
+        rows: usize,
+    }
+
+    fn pool(case: Case) -> KvPool {
+        let Case {
+            window,
+            window_tokens,
+            window_ratio,
+            huge_pages,
+            ..
+        } = case;
+        let leaves: Vec<_> = [5, 80, 640, 40, 2560, window_ratio]
             .into_iter()
             .enumerate()
             .map(|(i, ratio)| ProposalLeaf {
@@ -3244,8 +3316,7 @@ mod reservation_pressure_tests {
         )
     }
 
-    /// Admits prompts from 12 shared-prefix families while seats and pages
-    /// allow, and grows a random seated request by one chunk each tick.
+    /// [`run_tickets`] with one row a ticket and one window page a huge page.
     fn run(
         window: Window,
         seed: u64,
@@ -3254,7 +3325,23 @@ mod reservation_pressure_tests {
         huge_pages: u32,
         ticks: u64,
     ) -> Outcome {
-        let mut pool = pool(window, window_tokens, huge_pages);
+        let case = Case {
+            window,
+            window_tokens,
+            window_ratio: 1,
+            huge_pages,
+            chunk,
+            rows: 1,
+        };
+        run_tickets(case, seed, ticks)
+    }
+
+    /// Admits prompts from 12 shared-prefix families while seats and pages
+    /// allow, and each tick grows `rows` seated requests from a random one on
+    /// by one chunk, against one demand as a ticket does, then commits them.
+    fn run_tickets(case: Case, seed: u64, ticks: u64) -> Outcome {
+        let Case { chunk, rows, .. } = case;
+        let mut pool = pool(case);
         let mut rng = seed;
         let mut rand = || {
             rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
@@ -3316,34 +3403,80 @@ mod reservation_pressure_tests {
             if live.is_empty() {
                 continue;
             }
-            let key = *live.keys().nth(rand() % live.len()).unwrap();
-            let request = live.get_mut(&key).unwrap();
-            let end = (request.cached + chunk).min(request.submission.tokens.len());
-            match pool.engine.grow_reserved(
-                ReqId(key),
-                u32::try_from(end).unwrap(),
-                u32::try_from(request.cached).unwrap(),
-            ) {
-                Ok(()) => {
-                    pool.engine.commit(
-                        ReqId(key),
-                        &request.submission.tokens,
-                        u32::try_from(end).unwrap(),
-                    );
-                    request.cached = end;
-                    if end < request.submission.tokens.len() {
-                        if !pool.engine.can_satisfy(&pool.outstanding(&live)) {
-                            out.lost += 1;
-                        }
+            let first = rand() % live.len();
+            let keys: Vec<u64> = live.keys().copied().collect();
+            let mut ticket = None;
+            let mut spent = false;
+            let mut ended = vec![];
+            let mut grown = vec![];
+            for key in keys.iter().cycle().skip(first).take(rows.min(keys.len())) {
+                let request = &live[key];
+                let start = request.cached;
+                let end = (start + chunk).min(request.submission.tokens.len());
+                let before = pool.engine.usage();
+                let priced = pool.price_grow(&live, *key, end, start, &mut ticket);
+                let unpriced = priced.is_none();
+                let result = pool.engine.grow_reserved(
+                    ReqId(*key),
+                    u32::try_from(end).unwrap(),
+                    u32::try_from(start).unwrap(),
+                    priced,
+                );
+                match result {
+                    Ok(()) => {
+                        let request = live.get_mut(key).unwrap();
+                        request.in_flight = 1;
+                        request.dispatched = end;
+                        grown.push((*key, end));
+                    }
+                    Err(GrowError::Oom(_)) => {
+                        out.short += 1;
+                        ended.push(*key);
                         continue;
                     }
+                    Err(error) => panic!("{error:?}"),
                 }
-                Err(GrowError::Oom(_)) => out.short += 1,
-                Err(error) => panic!("{error:?}"),
+                let fresh = pool.outstanding(&live);
+                if !pool.engine.can_satisfy(&fresh) {
+                    out.lost += 1;
+                }
+                if unpriced {
+                    out.unpriced += 1;
+                    assert_eq!(pool.engine.usage(), before, "an unpriced grow took a page");
+                    continue;
+                }
+                out.repriced += usize::from(std::mem::replace(&mut spent, true));
+                let kept = ticket.as_ref().unwrap();
+                out.high += usize::from(!pool.engine.can_satisfy(kept));
+                out.stale += usize::from(pool.plan().leaves.iter().any(|leaf| {
+                    let (kept, fresh) = (kept.get(leaf.id), fresh.get(leaf.id));
+                    match leaf.class.kind() {
+                        LeafKind::Window { .. } => kept < fresh,
+                        _ => kept != fresh,
+                    }
+                }));
             }
-            live.remove(&key);
-            if let Some(lease) = pool.engine.release(ReqId(key), Release::Finish) {
-                pool.engine.drop_lease(lease);
+            for (key, end) in grown {
+                let request = live.get_mut(&key).unwrap();
+                pool.engine.commit(
+                    ReqId(key),
+                    &request.submission.tokens,
+                    u32::try_from(end).unwrap(),
+                );
+                request.cached = end;
+                request.in_flight = 0;
+                if end == request.submission.tokens.len() {
+                    ended.push(key);
+                }
+            }
+            for key in ended {
+                live.remove(&key);
+                if let Some(lease) = pool.engine.release(ReqId(key), Release::Finish) {
+                    pool.engine.drop_lease(lease);
+                }
+            }
+            if !pool.engine.can_satisfy(&pool.outstanding(&live)) {
+                out.lost += 1;
             }
             pool.engine.take_ops();
         }
@@ -3387,6 +3520,59 @@ mod reservation_pressure_tests {
                 (out.broken, out.lost, out.short),
                 (0, 0, 0),
                 "seed {seed}: {out:?}"
+            );
+        }
+    }
+
+    /// A ticket prices the seated requests once, and each row's grow keeps
+    /// that demand at or above a fresh walk's, for the pages it took and the
+    /// window pages it slid out.
+    #[test]
+    fn a_ticket_keeps_its_demand_current_across_rows() {
+        for window in [Window::Private, Window::Replayed, Window::Shared] {
+            for (window_tokens, huge_pages, chunk) in [(8192, 145, 511), (2048, 120, 300)] {
+                let case = Case {
+                    window,
+                    window_tokens,
+                    window_ratio: 1,
+                    huge_pages,
+                    chunk,
+                    rows: 4,
+                };
+                let out = run_tickets(case, 8, 200);
+                assert!(out.repriced > 0 && out.unpriced > 0, "{case:?}: {out:?}");
+                assert_eq!(
+                    (out.broken, out.lost, out.short, out.stale, out.high),
+                    (0, 0, 0, 0, 0),
+                    "{case:?}: {out:?}"
+                );
+            }
+        }
+    }
+
+    /// A page a row slides past while another request reads it frees nothing,
+    /// so the ticket's demand does not add it back. These seeds left the
+    /// demand too high to fit when it did, and then broke the reservation.
+    #[test]
+    fn a_slid_page_another_request_reads_is_not_promised_again() {
+        for (seed, window_ratio, window_tokens, huge_pages, chunk, rows) in [
+            (54, 2, 4096, 180, 1024, 4),
+            (26, 4, 2048, 100, 511, 4),
+            (40, 16, 8192, 145, 511, 1),
+        ] {
+            let case = Case {
+                window: Window::Shared,
+                window_tokens,
+                window_ratio,
+                huge_pages,
+                chunk,
+                rows,
+            };
+            let out = run_tickets(case, seed, 200);
+            assert_eq!(
+                (out.broken, out.lost, out.short, out.stale, out.high),
+                (0, 0, 0, 0, 0),
+                "seed {seed}, {case:?}: {out:?}"
             );
         }
     }

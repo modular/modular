@@ -66,6 +66,13 @@ impl Demand {
         self.pages[leaf.index()] += n;
     }
 
+    /// Takes `n` pages of `leaf` off the demand, down to zero.
+    pub fn take(&mut self, leaf: LeafId, n: u32) {
+        if let Some(pages) = self.pages.get_mut(leaf.index()) {
+            *pages = pages.saturating_sub(n);
+        }
+    }
+
     pub fn merge(&mut self, other: &Demand) {
         for (i, n) in other.pages.iter().enumerate() {
             self.add(LeafId(u16::try_from(i).expect("leaf index")), *n);
@@ -294,6 +301,32 @@ pub fn plan(
         .map(|i| demand.get(LeafId(u16::try_from(i).expect("leaf index"))))
         .collect();
     Ok(Grant { budget, remaining })
+}
+
+/// Trims `grant`, [`plan`]'s grant for `demand`, so that allocating under it
+/// leaves the rest of `promised` allocatable. `promised` is at least what
+/// every seated request may still take, `demand` included. `None`, or more
+/// than the pool can hold, promises every shared unit, so each leaf keeps
+/// only the units it lacks.
+///
+/// A unit beyond a leaf's minimum keeps one of the leaf's cached pages. The
+/// leaf may take such a unit early when `promised` needs it for that leaf
+/// anyway. Any other costs a huge page no later allocation gets back, so all
+/// leaves together take at most the shared units `promised` leaves over.
+pub fn keep_promised(pool: &Pool, demand: &Demand, promised: Option<&Demand>, grant: &mut Grant) {
+    let s = supply(pool, &HashMap::new(), &Held::new());
+    let (own, _, _) = needs(pool, demand, &s.pristine_open, &s.evictable);
+    let fits = promised.and_then(|promised| {
+        let (all, total, _) = needs(pool, promised, &s.pristine_open, &s.evictable);
+        Some((all, s.shared.checked_sub(total)?))
+    });
+    let (all, mut spare) = fits.unwrap_or_else(|| (own.clone(), 0));
+    for (i, budget) in grant.budget.iter_mut().enumerate() {
+        let early = all[i].saturating_sub(own[i]);
+        let extra = u64::from(*budget).saturating_sub(own[i]).min(early + spare);
+        spare -= extra.saturating_sub(early);
+        *budget = u32::try_from(own[i] + extra).expect("bounded by the grant");
+    }
 }
 
 /// The shared huge pages (pristine or evictable) left once `demand` is

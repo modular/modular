@@ -2726,3 +2726,80 @@ fn presence_log_workload(name: &'static str, spec: &TestSpec) {
     );
     s.check().expect("invariants");
 }
+
+/// One request live beside the two cached pages of a finished one, which fill
+/// its kv huge page (four pages each; pad has one). Nine huge pages are
+/// pristine and two more hold only cached pad pages.
+fn live_beside_cached() -> Sim {
+    let ts = TestSpec::new()
+        .full("kv", 1)
+        .full("pad", 4)
+        .max_seq_len(112);
+    let mut s = Sim::new(&ts, 12);
+    s.admit(r(2), &prompt(141, 4, 0), &[], 16).unwrap();
+    run_and_finish(&mut s, r(1), &prompt(140, 2, 0), 32);
+    assert_eq!(cached_in(&s.eng, LeafId(0)), 2);
+    assert_eq!(s.eng.pool().active_free(LeafId(0)), 0);
+    let usage = s.eng.usage();
+    assert_eq!((usage.pristine, usage.evictable), (9, 2));
+    s
+}
+
+fn demand_of(kv: u32, pad: u32) -> Demand {
+    let mut d = Demand::zeros(2);
+    d.add(LeafId(0), kv);
+    d.add(LeafId(1), pad);
+    d
+}
+
+/// The row's two new kv pages fit in the cached slots of its huge page. With
+/// huge pages nobody is promised, the grow opens one and the cached prefix
+/// still serves a hit.
+#[test]
+fn a_reserved_grow_keeps_cached_pages_while_spare_huge_pages_remain() {
+    let mut s = live_beside_cached();
+    let mut outstanding = demand_of(2, 3);
+    s.eng
+        .grow_reserved(r(2), 48, 0, Some(&mut outstanding))
+        .unwrap();
+    assert_eq!(cached_in(&s.eng, LeafId(0)), 2, "{:?}", s.eng.usage());
+    assert_eq!(outstanding, demand_of(0, 1), "less the pages it took");
+    let hit = s.admit(r(3), &prompt(140, 3, 0), &[], 48).unwrap();
+    assert_eq!(hit.cached_tokens, 32);
+    s.check().unwrap();
+}
+
+/// The same grow when the seated requests are promised every shared huge
+/// page or more, or when nothing prices the promise: it takes the cached
+/// slots, and what is left of the promise still fits. A plain grow opens a
+/// huge page for kv and breaks it.
+#[test]
+fn a_reserved_grow_evicts_when_every_shared_huge_page_is_promised() {
+    let mut s = live_beside_cached();
+    let mut promised = demand_of(2, 11);
+    assert!(s.eng.can_satisfy(&promised));
+    assert!(!s.eng.can_satisfy(&demand_of(2, 12)));
+    let mut plain = s.eng.clone();
+    plain.grow(r(2), 48, 0).unwrap();
+    assert!(!plain.can_satisfy(&demand_of(0, 9)));
+
+    let mut unpriced = s.eng.clone();
+    unpriced.grow_reserved(r(2), 48, 0, None).unwrap();
+    assert_eq!(cached_in(&unpriced, LeafId(0)), 0);
+
+    // A demand that runs high until it no longer fits spares nothing, not
+    // even the huge page it needs for kv.
+    let mut high = s.eng.clone();
+    let mut over = demand_of(4, 11);
+    assert!(!high.can_satisfy(&over));
+    high.grow_reserved(r(2), 48, 0, Some(&mut over)).unwrap();
+    assert_eq!(cached_in(&high, LeafId(0)), 0);
+
+    s.eng
+        .grow_reserved(r(2), 48, 0, Some(&mut promised))
+        .unwrap();
+    assert_eq!(cached_in(&s.eng, LeafId(0)), 0);
+    assert_eq!(promised, demand_of(0, 9));
+    assert!(s.eng.can_satisfy(&promised));
+    s.check().unwrap();
+}
