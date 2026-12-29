@@ -2832,17 +2832,10 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the operation fails.
         """
-        comptime assert not use_legacy_backend(), (
-            "enqueue_function with an execution config is only available on a"
-            " HAL DeviceContext"
-        )
-        var config = execution_config.normalize_to[
-            Self.MaxPlugin.ExecutionConfigType
-        ]()
-        f._call_with_pack_checked_hal(
-            self._impl._stream[],
+        self.stream().enqueue_function(
+            execution_config,
+            f,
             *args,
-            execution_config=config,
             location=location.or_else(call_location()),
         )
 
