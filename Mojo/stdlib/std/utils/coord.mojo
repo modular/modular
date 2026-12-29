@@ -23,7 +23,12 @@ from std.memory import MutOpaquePointer
 
 
 trait CoordLike(
-    Defaultable, ImplicitlyCopyable, Intable, TrivialRegisterPassable, Writable
+    Defaultable,
+    Deinitable,
+    ImplicitlyCopyable,
+    Intable,
+    RegisterPassable,
+    Writable,
 ):
     """Trait for unified layout handling of compile-time and runtime indices."""
 
@@ -184,8 +189,9 @@ Parameters:
 """
 
 
-@fieldwise_init("implicit")
-struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
+struct Coord[*Ts: CoordLike](
+    CoordLike, DevicePassable, RegisterPassable, Sized, Writable
+):
     """A struct representing tuple-like data with compile-time and runtime elements.
 
     Parameters:
@@ -231,8 +237,8 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
     comptime is_flat = Self.rank == Self.flat_rank
     """If the `Coord` contains nested items."""
 
-    var _storage: _RegTuple[*Self.Ts]
-    """The underlying MLIR storage for the tuple elements."""
+    var _storage: Tuple[*Self.Ts]
+    """The `Tuple` that stores the elements."""
 
     def __init__(out self):
         """
@@ -241,7 +247,7 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
         __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(self))
 
         comptime for i in range(self.rank):
-            self[i] = Self.Ts[i]()
+            Pointer(to=self[i]).unsafe_write(Self.Ts[i]())
 
     def __init__[
         rank: Int, dtype: DType
@@ -263,9 +269,7 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
         self = type_of(self)()
 
         comptime for i in range(rank):
-            Pointer(to=self[i]).write(
-                rebind[type_of(self[i])](Scalar[dtype](index_list[i]))
-            )
+            self[i] = rebind[type_of(self[i])](Scalar[dtype](index_list[i]))
 
     def __init__[
         rank: Int, dtype: DType
@@ -287,7 +291,7 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
         self = type_of(self)()
 
         comptime for i in range(rank):
-            Pointer(to=self[i]).write(rebind[type_of(self[i])](array[i]))
+            self[i] = rebind[type_of(self[i])](array[i])
 
     @staticmethod
     @inline(.nodebug)
@@ -337,7 +341,12 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
         Args:
             args: Values for each element.
         """
-        self._storage = _RegTuple[*Self.Ts](*args^)
+        __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(self))
+
+        def init_elt[idx: Int](var elt: Self.Ts[idx]) {mut self}:
+            Pointer(to=self[idx]).unsafe_write(elt^)
+
+        args^.consume_elements(init_elt)
 
     @implicit
     @inline(.nodebug)
@@ -347,10 +356,7 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
         Args:
             tuple: The Tuple to construct from.
         """
-        self = Self()
-
-        comptime for i in range(Self.rank):
-            self._storage[i] = tuple[i]
+        self._storage = tuple^
 
     @inline(.nodebug)
     def __getitem_param__[
@@ -486,7 +492,18 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
         Returns:
             A new `Coord` with elements in reverse order.
         """
-        return {self._storage.reverse()}
+        comptime ResultTypes = Self.Ts.Reverse()
+        var result: Coord[*ResultTypes]
+        __mlir_op.`lit.ownership.mark_initialized`(
+            __get_mvalue_as_litref(result)
+        )
+
+        comptime for i in range(Self.rank):
+            Pointer(to=result[i]).unsafe_write(
+                rebind[ResultTypes[i]](self[Self.rank - 1 - i])
+            )
+
+        return result
 
     @inline(.nodebug)
     def concat[
@@ -505,16 +522,23 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
         Returns:
             A new `Coord` containing elements from both `Coord`s.
         """
-        return {
-            rebind[
-                _RegTuple[
-                    *TypeList._Concat[
-                        Self.Ts.values,
-                        OtherTypes.values,
-                    ](),
-                ]
-            ](self._storage.concat(other._storage))
-        }
+        comptime ResultTypes = TypeList._Concat[
+            Self.Ts.values, OtherTypes.values
+        ]()
+        var result: Coord[*ResultTypes]
+        __mlir_op.`lit.ownership.mark_initialized`(
+            __get_mvalue_as_litref(result)
+        )
+
+        comptime for i in range(Self.rank):
+            Pointer(to=result[i]).unsafe_write(rebind[ResultTypes[i]](self[i]))
+
+        comptime for i in range(Coord[*OtherTypes].rank):
+            Pointer(to=result[Self.rank + i]).unsafe_write(
+                rebind[ResultTypes[Self.rank + i]](other[i])
+            )
+
+        return result
 
     @inline(.nodebug)
     def flatten(
@@ -541,11 +565,9 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
         comptime FlatTypes = _Flattened[*Self.Ts]
         comptime flat_size = FlatTypes.length
 
-        var flat_tuple: _RegTuple[*FlatTypes]
-
-        # Mark the tuple as initialized so we can work on it
+        var result: Coord[*FlatTypes]
         __mlir_op.`lit.ownership.mark_initialized`(
-            __get_mvalue_as_litref(flat_tuple)
+            __get_mvalue_as_litref(result)
         )
 
         # Use _get_flattened to access each element by flat index
@@ -554,20 +576,20 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
 
             comptime if FlatType.is_static_value:
                 # Compile-time known value
-                Pointer(to=flat_tuple[i]).write(
+                Pointer(to=result[i]).unsafe_write(
                     rebind[FlatType](ComptimeInt[FlatType.static_value]())
                 )
             else:
                 # Runtime value - use _get_flattened to get the value
                 var val = _get_flattened[i](self)
                 comptime if FlatType == Int:
-                    Pointer(to=flat_tuple[i]).write(rebind[FlatType](val))
+                    Pointer(to=result[i]).unsafe_write(rebind[FlatType](val))
                 else:
-                    Pointer(to=flat_tuple[i]).write(
+                    Pointer(to=result[i]).unsafe_write(
                         rebind[FlatType](Scalar[FlatType.DTYPE](val))
                     )
 
-        return Coord(flat_tuple)
+        return result
 
     @inline(.nodebug)
     def make_dynamic[
@@ -597,7 +619,7 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
 
         comptime for i in range(Self.__len__()):
             # Convert all elements to Scalar[dtype]
-            Pointer(to=result[i]).write(
+            Pointer(to=result[i]).unsafe_write(
                 rebind[ResultTypes[i]](Scalar[dtype](self[i].value()))
             )
 
@@ -643,9 +665,13 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
 
         comptime for i in range(Self.__len__()):
             comptime if i != at:
-                Pointer(to=result[i]).write(rebind[ResultTypes[i]](self[i]))
+                Pointer(to=result[i]).unsafe_write(
+                    rebind[ResultTypes[i]](self[i])
+                )
             else:
-                Pointer(to=result[i]).write(rebind[ResultTypes[i]](value))
+                Pointer(to=result[i]).unsafe_write(
+                    rebind[ResultTypes[i]](value)
+                )
 
         return result
 
@@ -741,9 +767,9 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
         comptime for i in range(Self.__len__()):
             comptime ResultType = ResultTypes[i]
             comptime if ResultType.is_static_value:
-                Pointer(to=result[i]).write(rebind[ResultType](self[i]))
+                Pointer(to=result[i]).unsafe_write(rebind[ResultType](self[i]))
             else:
-                Pointer(to=result[i]).write(
+                Pointer(to=result[i]).unsafe_write(
                     rebind[ResultType](Scalar[dtype](self[i].value()))
                 )
 
@@ -1026,12 +1052,14 @@ def idx2crd[
                 var nested = idx2crd[out_dtype=out_dtype](
                     idx, shape_t[i], stride_t[i]
                 )
-                Pointer(to=result[i]).write(rebind[ResultTypes[i]](nested))
+                Pointer(to=result[i]).unsafe_write(
+                    rebind[ResultTypes[i]](nested)
+                )
             elif (
                 Shape.ParamListType[i].is_static_value
                 and Shape.ParamListType[i].static_value == 1
             ):
-                Pointer(to=result[i]).write(
+                Pointer(to=result[i]).unsafe_write(
                     rebind[ResultTypes[i]](ComptimeInt[0]())
                 )
             else:
@@ -1039,19 +1067,19 @@ def idx2crd[
                 var shape_val = Int(shape_t[i])
                 var coord_val = _linear_idx_to_coord(idx, stride_val, shape_val)
 
-                Pointer(to=result[i]).write(
+                Pointer(to=result[i]).unsafe_write(
                     rebind[ResultTypes[i]](Scalar[out_dtype](coord_val))
                 )
     else:
         comptime if Shape.is_static_value and Shape.static_value == 1:
-            Pointer(to=result[0]).write(
+            Pointer(to=result[0]).unsafe_write(
                 rebind[ResultTypes[0]](ComptimeInt[0]())
             )
         else:
             var coord_val = _linear_idx_to_coord(idx, Int(stride), Int(shape))
 
             comptime for i in range(shape_len):
-                Pointer(to=result[i]).write(
+                Pointer(to=result[i]).unsafe_write(
                     rebind[ResultTypes[i]](Scalar[out_dtype](coord_val))
                 )
 
@@ -1120,12 +1148,14 @@ def idx2crd[
                 var nested = idx2crd[out_dtype=out_dtype](
                     Int(idx), shape_t[i], stride_t[i]
                 )
-                Pointer(to=result[i]).write(rebind[ResultTypes[i]](nested))
+                Pointer(to=result[i]).unsafe_write(
+                    rebind[ResultTypes[i]](nested)
+                )
             elif (
                 Shape.ParamListType[i].is_static_value
                 and Shape.ParamListType[i].static_value == 1
             ):
-                Pointer(to=result[i]).write(
+                Pointer(to=result[i]).unsafe_write(
                     rebind[ResultTypes[i]](ComptimeInt[0]())
                 )
             elif (
@@ -1141,12 +1171,12 @@ def idx2crd[
                 var coord_val = _linear_idx_to_coord(
                     Int(idx), stride_val, shape_val
                 )
-                Pointer(to=result[i]).write(
+                Pointer(to=result[i]).unsafe_write(
                     rebind[ResultTypes[i]](Scalar[out_dtype](coord_val))
                 )
     else:
         comptime if Shape.is_static_value and Shape.static_value == 1:
-            Pointer(to=result[0]).write(
+            Pointer(to=result[0]).unsafe_write(
                 rebind[ResultTypes[0]](ComptimeInt[0]())
             )
         elif (
@@ -1162,7 +1192,7 @@ def idx2crd[
             )
 
             comptime for i in range(shape_len):
-                Pointer(to=result[i]).write(
+                Pointer(to=result[i]).unsafe_write(
                     rebind[ResultTypes[i]](Scalar[out_dtype](coord_val))
                 )
 
@@ -1218,7 +1248,7 @@ def dyn_coord[
     result = {}
 
     comptime for i in range(type_of(values).__len__()):
-        Pointer(to=result[i]).write(
+        Pointer(to=result[i]).unsafe_write(
             rebind[type_of(result[i])](Scalar[dtype](rebind[Int](values[i])))
         )
 
@@ -1365,11 +1395,11 @@ def _unflatten[
         comptime offset = base + _Flattened[*ResultTypes.Slice[0, i]()].length
 
         comptime if T.is_tuple:
-            Pointer(to=result[i]).write(
+            Pointer(to=result[i]).unsafe_write(
                 rebind[T](_unflatten[T.ParamListType, offset](flat))
             )
         else:
-            Pointer(to=result[i]).write(rebind[T](flat[offset]))
+            Pointer(to=result[i]).unsafe_write(rebind[T](flat[offset]))
 
     return result
 
@@ -1636,204 +1666,6 @@ Example:
     comptime types = _Idx2CrdResultTypes[.int64, Int64, stride_t, shape_t]
     ```
 """
-
-
-@__transparent_wrapper
-struct _RegTuple[*Ts: CoordLike](
-    ImplicitlyCopyable, Sized, TrivialRegisterPassable
-):
-    """
-    A temporary internal type to represent a Tuple where
-    all elements are register passable. This should
-    be removed once we have conditional conformance.
-    """
-
-    comptime _mlir_type = __mlir_type[
-        `!kgen.struct<:`,
-        type_of(Self.Ts.values),
-        Self.Ts.values,
-        `>`,
-    ]
-
-    var _mlir_value: Self._mlir_type
-    """The underlying storage for the tuple."""
-
-    # Overload that crushes down IR generated on the caller side.
-    @inline(.nodebug)
-    def __init__(out self: _RegTuple[]):
-        """Constructs an empty tuple."""
-        __mlir_op.`lit.ownership.mark_initialized`(
-            __get_mvalue_as_litref(self._mlir_value)
-        )
-
-    @inline(.nodebug)
-    def __init__(out self, var *args: *Self.Ts):
-        """Constructs the tuple.
-
-        Args:
-            args: Initial values.
-        """
-        # Mark 'self._mlir_value' as being initialized so we can work on it.
-        __mlir_op.`lit.ownership.mark_initialized`(
-            __get_mvalue_as_litref(self._mlir_value)
-        )
-
-        # Move each element into the tuple storage.
-        def init_elt[idx: Int](var elt: Self.Ts[idx]) {mut self}:
-            Pointer(to=self[idx]).write(elt)
-
-        args^.consume_elements(init_elt)
-
-    @always_inline("builtin")
-    @staticmethod
-    def __len__() -> Int:
-        """Returns the number of elements in the tuple.
-
-        Returns:
-            The tuple length.
-        """
-
-        comptime result = Self.Ts.length
-        return result
-
-    @inline(.nodebug)
-    def __len__(self) -> Int:
-        """Gets the number of elements in the tuple.
-
-        Returns:
-            The tuple length.
-        """
-        return Self.__len__()
-
-    @inline(.nodebug)
-    def __getitem_param__[idx: Int](ref self) -> ref[self] Self.Ts[idx]:
-        """Gets a reference to an element in the tuple.
-
-        Parameters:
-            idx: The element to return.
-
-        Returns:
-            A reference to the specified element.
-        """
-        return rebind[Self.Ts[idx]](__struct_field_ref(idx, self._mlir_value))
-
-    @inline(.nodebug)
-    def __init__[*ElementTypes: CoordLike](out self: _RegTuple[*ElementTypes]):
-        """Constructs a tuple with default-initialized elements.
-
-        Parameters:
-            ElementTypes: The types of the elements contained in the Tuple.
-        """
-
-        # Mark 'self._mlir_value' as being initialized so we can work on it.
-        __mlir_op.`lit.ownership.mark_initialized`(
-            __get_mvalue_as_litref(self._mlir_value)
-        )
-
-        comptime for i in range(type_of(self).__len__()):
-            Pointer(to=self[i]).write(ElementTypes[i]())
-
-    @inline(.nodebug)
-    def reverse(
-        self,
-        out result: _RegTuple[*Self.Ts.Reverse()],
-    ):
-        """Returns a new tuple with the elements in reverse order.
-
-        Returns:
-            A new tuple with the elements in reverse order.
-
-        Usage:
-
-        ```mojo
-        from std.utils.coord import _RegTuple, ComptimeInt, Idx
-        var image_coords = _RegTuple[ComptimeInt[100], ComptimeInt[200]](Idx[100], Idx[200])
-        var screen_coords = image_coords.reverse()
-        print(screen_coords[0].value(), screen_coords[1].value())  # output: 200, 100
-        ```
-        """
-        # Mark 'result' as being initialized so we can work on it.
-        __mlir_op.`lit.ownership.mark_initialized`(
-            __get_mvalue_as_litref(result)
-        )
-
-        comptime for i in range(type_of(result).__len__()):
-            Pointer(to=result[i]).write(
-                rebind[type_of(result[i])](self[Self.Ts.length - 1 - i])
-            )
-
-    @inline(.nodebug)
-    def concat[
-        *OtherTypes: CoordLike
-    ](
-        self,
-        other: _RegTuple[*OtherTypes],
-        out result: _RegTuple[
-            *TypeList._Concat[Self.Ts.values, OtherTypes.values]()
-        ],
-    ):
-        """Returns a new tuple that concatenates this tuple with another.
-
-        Args:
-            other: The other tuple to concatenate.
-
-        Parameters:
-            OtherTypes: The types of the elements contained in the other _RegTuple.
-
-        Returns:
-            A new tuple with the concatenated elements.
-
-        Usage:
-
-        ```
-        var rgb = _RegTuple[Int, Int, Int](0xFF, 0xF0, 0x0)
-        var rgba = rgb.concat(_RegTuple[Int](0xFF)) # Adds alpha channel
-        print(rgba[0], rgba[1], rgba[2], rgba[3]) # 255 240 0 255
-        ```
-        """
-        # Mark 'result' as being initialized so we can work on it.
-        __mlir_op.`lit.ownership.mark_initialized`(
-            __get_mvalue_as_litref(result)
-        )
-
-        comptime self_len = Self.__len__()
-
-        comptime for i in range(self_len):
-            Pointer(to=result[i]).write(rebind[type_of(result[i])](self[i]))
-
-        comptime for i in range(type_of(other).__len__()):
-            Pointer(to=result[self_len + i]).write(
-                rebind[type_of(result[self_len + i])](other[i])
-            )
-
-    @inline(.nodebug)
-    def __contains__[T: Equatable](self, value: T) -> Bool:
-        """Returns whether the tuple contains the specified value.
-
-        For example:
-
-        ```mojo
-        var t = Tuple(True, 1, 2.5)
-        if 1 in t:
-            print("t contains 1")
-        ```
-
-        Args:
-            value: The value to search for.
-
-        Parameters:
-            T: The type of the value.
-
-        Returns:
-            True if the value is in the tuple, False otherwise.
-        """
-
-        comptime for i in range(type_of(self).__len__()):
-            comptime if Self.Ts[i] == T:
-                if rebind[T](self[i]) == value:
-                    return True
-
-        return False
 
 
 comptime _MultiplyTabulator[

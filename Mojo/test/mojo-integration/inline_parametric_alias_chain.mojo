@@ -79,7 +79,7 @@ comptime Proj31[A: CoordLike]: CoordLike = Coord[Proj30[A.ParamListType[0]]]
 comptime Proj32[A: CoordLike]: CoordLike = Coord[Proj31[A.ParamListType[0]]]
 
 
-struct H[T: CoordLike](TrivialRegisterPassable):
+struct H[T: CoordLike](RegisterPassable):
     var c: Self.T
 
     @inline(.always)
