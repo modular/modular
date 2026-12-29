@@ -1279,6 +1279,31 @@ fn graph_captured_count_zero_before_run() {
 }
 
 #[test]
+fn prefix_caching_active_holds_after_run() {
+    for prefix_caching in [false, true] {
+        let (fake, _) = FakeExecutor::new();
+        let settings = parts::settings(4, 32);
+        let schedule = engine_sched::SchedulerConfig {
+            enable_prefix_caching: prefix_caching,
+            ..parts::schedule(&settings)
+        };
+        let mut engine = engine_with(parts::parts(
+            settings,
+            schedule,
+            &parts::no_kv(),
+            &parts::LLAMA3_EOS,
+            None,
+            Box::new(FakeBridge::new()),
+            Box::new(fake),
+        ));
+        assert_eq!(engine.prefix_caching_active(), prefix_caching);
+        engine.run();
+        assert_eq!(engine.prefix_caching_active(), prefix_caching);
+        engine.shutdown();
+    }
+}
+
+#[test]
 fn shutdown_after_run_releases_executor_subcomponents() {
     // FakeExecutor records `shutdown` calls so we can assert that
     // `Engine::shutdown` reaches `Executor::shutdown` even after

@@ -601,6 +601,9 @@ pub struct Engine {
     // Scheduler is consumed by `run()` (moved into the loop thread) so
     // it's `Option`. Re-instated to `None` after `shutdown`.
     scheduler: Option<Scheduler>,
+    /// Whether the scheduler reuses KV pages across requests that share a
+    /// prefix, kept here because `run` moves the scheduler onto the loop.
+    prefix_caching: bool,
 
     /// What the adopted executor serves. Read once at adoption: the request
     /// path and the loop read it without the executor lock, which a forward
@@ -724,6 +727,7 @@ impl Engine {
         engine.unified_kv = Some(kv.clone());
         engine.adopt_executor(executor);
         engine.wire_scheduler(&mut scheduler);
+        engine.prefix_caching = scheduler.config().enable_prefix_caching;
         engine.scheduler = Some(scheduler);
         // Initialized first, so a tier that fails drops the engine through
         // the full shutdown, executor before runtime.
@@ -798,6 +802,7 @@ impl Engine {
             host_tier_offload_dir: Mutex::new(None),
             executor: Arc::new(Mutex::new(None)),
             scheduler: None,
+            prefix_caching: false,
             facts: engine_core::ExecutorFacts::default(),
             request_mgr: None,
             loop_wake: Arc::new(Notify::new()),
@@ -2274,17 +2279,11 @@ impl Engine {
     }
 
     /// Whether the scheduler reuses KV pages across requests that share a
-    /// prefix: on unless the artifact cannot use it. Read before `run`, which
-    /// moves the scheduler onto the loop thread; `false` once it has.
+    /// prefix: on unless the artifact cannot use it. The answer holds after
+    /// `run`, which `boot_engine` has already called.
     #[must_use]
     pub fn prefix_caching_active(&self) -> bool {
-        debug_assert!(
-            self.scheduler.is_some(),
-            "prefix_caching_active answers only before run"
-        );
-        self.scheduler
-            .as_ref()
-            .is_some_and(|sched| sched.config().enable_prefix_caching)
+        self.prefix_caching
     }
 
     /// Whether the engine serves block diffusion, which prefills each prompt
