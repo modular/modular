@@ -435,16 +435,6 @@ pub struct DkvGroupBlockOps {
     pub blocks_in_window: Option<usize>,
 }
 
-/// One KV cache group's ordered content keys to refresh recency for on an
-/// explicit touch. Carries only the keys a touch needs (no device page id).
-#[derive(Debug, Clone, Default)]
-pub struct DkvGroupTouchKeys {
-    /// KV cache group index; selects the per-group connector.
-    pub group_index: usize,
-    /// Content keys in sequence order, oldest first.
-    pub keys: Vec<u64>,
-}
-
 /// Control-plane inputs for a dKV connector that mach's KV geometry
 /// ([`DkvDeviceBuffers`]) does not itself carry.
 #[derive(Debug, Clone, Default)]

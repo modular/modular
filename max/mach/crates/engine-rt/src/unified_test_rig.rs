@@ -271,12 +271,3 @@ pub(crate) fn script_confidence_values(
         ],
     );
 }
-
-/// One recorded `HtoD` copy: the bridge call kind, the byte count, and the
-/// destination root's allocation name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RecordedCopy {
-    pub kind: &'static str,
-    pub bytes: usize,
-    pub destination: String,
-}

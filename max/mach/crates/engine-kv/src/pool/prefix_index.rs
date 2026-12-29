@@ -578,26 +578,6 @@ impl PrefixIndex {
             nodes: RefCell::new(Vec::new()),
         }
     }
-    /// [`Self::path`] read a page at a time: each read looks up that page's
-    /// own key, so reading a few deep pages costs those lookups alone.
-    #[must_use]
-    pub fn keyed_path<'a>(&'a self, keys: &'a [PageKey]) -> KeyedPath<'a> {
-        KeyedPath { index: self, keys }
-    }
-}
-
-/// A [`PrefixIndex::keyed_path`].
-pub struct KeyedPath<'a> {
-    index: &'a PrefixIndex,
-    keys: &'a [PageKey],
-}
-
-impl ChainPath for KeyedPath<'_> {
-    fn node(&self, p: u32) -> Option<NodeIdx> {
-        self.keys
-            .get(p as usize)
-            .and_then(|key| self.index.lookup(*key))
-    }
 }
 
 /// The entries of a run of chained page keys, by page.

@@ -44,9 +44,9 @@ mod config;
 pub use config::ArenaMemory;
 pub use config::{
     DkvArena, DkvBlockOp, DkvBufferUnit, DkvByteRun, DkvControlPlane, DkvDeviceBuffers,
-    DkvGroupBlockOps, DkvGroupBuffers, DkvGroupMirrors, DkvGroupTouchKeys, DkvLeafKind,
-    DkvLeafUnit, DkvMirrorUnit, DkvShardBuffers, DkvShareGroup, DkvSlicedRead,
-    RECENCY_FULL_SEQUENCE, RECENCY_RECURRENT, RECENCY_SLIDING_WINDOW,
+    DkvGroupBlockOps, DkvGroupBuffers, DkvGroupMirrors, DkvLeafKind, DkvLeafUnit, DkvMirrorUnit,
+    DkvShardBuffers, DkvShareGroup, DkvSlicedRead, RECENCY_FULL_SEQUENCE, RECENCY_RECURRENT,
+    RECENCY_SLIDING_WINDOW,
 };
 
 mod kv_hash;
