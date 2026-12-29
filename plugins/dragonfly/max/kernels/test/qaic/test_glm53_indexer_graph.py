@@ -55,10 +55,13 @@ from max.graph import (
     ops,
 )
 from max.nn._graph_ops import (
+    mla_fp8_index_top_k,
     mla_kpool_append,
+    mla_kpool_expand_topk,
     mla_kpool_seed_tail,
     quantize_dynamic_scaled_float8,
 )
+from max.nn.attention_mask import MHAMaskVariant
 from max.nn.kv_cache import PagedCacheValues
 from max.nn.quant_config import (
     InputScaleSpec,
@@ -328,6 +331,8 @@ def _input_types(
     *,
     kpool: int = golden.KPOOL,
     dim: int = golden.DIM,
+    heads: int = golden.HEADS,
+    pool_topk: int = golden.POOL_TOPK,
     key_dtype: DType = DType.float16,
     ring_dtype: DType = DType.float16,
     codes_dtype: DType = DType.float8_e4m3fn,
@@ -345,7 +350,12 @@ def _input_types(
     types: dict[str, TensorType | BufferType] = {
         "k": TensorType(key_dtype, ["T", dim], dev),
         "gate": TensorType(key_dtype, ["T", dim], dev),
+        "q": TensorType(DType.float16, ["T", heads, dim], dev),
+        "q_codes": TensorType(DType.float8_e4m3fn, ["T", heads, dim], dev),
+        "w": TensorType(f32, ["T", heads], dev),
+        "qs": TensorType(f32, ["T", heads], dev),
         "ape": TensorType(f32, [kpool, dim], dev),
+        "pool_ids": TensorType(DType.int32, ["T", pool_topk], dev),
         "row_offsets": TensorType(u32, ["batch_plus_one"], dev),
         "cache_lengths": TensorType(u32, ["batch"], dev),
         "slots": TensorType(u32, ["batch"], dev),
@@ -375,6 +385,9 @@ _CACHE = [
 ]
 _APPEND = ["tail", "k", "gate", "ape", "row_offsets", "slots", *_CACHE]
 _SEED = ["tail", "k", "gate", "row_offsets", "cache_lengths", "slots"]
+_SCORE = ["q_codes", "qs", "row_offsets", *_CACHE]
+_EXPAND = ["pool_ids", "row_offsets", "cache_lengths"]
+_CHAIN = ["q", "w", *_APPEND]
 
 _Inputs = dict[str, Any]
 
@@ -457,12 +470,58 @@ def _seed_tail(x: _Inputs, kpool: int = golden.KPOOL) -> list[Value[Any]]:
     return []
 
 
+def _score(
+    x: _Inputs,
+    top_k: int = golden.POOL_TOPK,
+    mask: MHAMaskVariant = MHAMaskVariant.CAUSAL_MASK,
+    kpool: int = golden.KPOOL,
+    granularity: int = golden.DIM,
+    **options: bool,
+) -> list[Value[Any]]:
+    return [
+        mla_fp8_index_top_k(
+            x["q_codes"],
+            x["qs"],
+            x["row_offsets"],
+            _collection(x),
+            _layer(),
+            top_k,
+            granularity,
+            mask,
+            kpool=kpool,
+            **options,
+        )
+    ]
+
+
+def _expand(
+    x: _Inputs, kpool: int = golden.KPOOL, **options: bool
+) -> list[Value[Any]]:
+    return [
+        mla_kpool_expand_topk(
+            x["pool_ids"],
+            x["row_offsets"],
+            x["cache_lengths"],
+            kpool,
+            **options,
+        )
+    ]
+
+
 def _chain(x: _Inputs) -> list[Value[Any]]:
-    """The append and the tail seed, in the order of the stock layer."""
+    """`PooledIndexer.forward` after its projections, and `select_pooled`."""
+    q = x["q"]
+    q_codes, q_scales = _quantize(q)
+    rows = q_codes.shape[0]
+    q_scales = q_scales[:, (slice(0, TensorValue(rows)), rows)]
+    q_scales = q_scales.reshape((q.shape[0], q.shape[1]))
+    x["q_codes"] = q_codes.reshape(q.shape)
+    x["qs"] = x["w"] * q_scales.cast(DType.float32) * golden.SOFTMAX_SCALE
     # The append reads the ring before the seed reuses its slots.
     _append(x)
     _seed_tail(x)
-    return []
+    [x["pool_ids"]] = _score(x)
+    return [x["pool_ids"], *_expand(x)]
 
 
 _STOCK_GRAPHS: dict[str, Callable[[], Graph]] = {
@@ -471,7 +530,14 @@ _STOCK_GRAPHS: dict[str, Callable[[], Graph]] = {
         "stock_append", _APPEND, lambda x: _append(x, scale_ub=_LOW_SCALE_UB)
     ),
     "seed_tail": lambda: _stock_graph("stock_seed_tail", _SEED, _seed_tail),
-    "chain": lambda: _stock_graph("stock_chain", _APPEND, _chain),
+    # The stock model turns `deterministic` off with a pipeline option,
+    # so the op has to take it.
+    # The chain covers the default.
+    "score": lambda: _stock_graph(
+        "stock_score", _SCORE, lambda x: _score(x, deterministic=False)
+    ),
+    "expand": lambda: _stock_graph("stock_expand", _EXPAND, _expand),
+    "chain": lambda: _stock_graph("stock_chain", _CHAIN, _chain),
 }
 
 
@@ -480,7 +546,7 @@ def _stock_model(name: str) -> Model:
     return _session()[0].load(_STOCK_GRAPHS[name]())
 
 
-_FP8_INPUTS = ("codes",)
+_FP8_INPUTS = ("q_codes", "codes")
 
 
 def _execute(
@@ -553,7 +619,43 @@ def test_stock_ops_alone(case: str) -> None:
         # The next step starts from the reference, so stop at an error.
         assert c.ok
         c.store_reference(s)
+        x = _stock_inputs(c, s)
+        (pool_ids,), out = _execute("score", _SCORE, x)
+        np.testing.assert_array_equal(out["codes"], c.codes)
+        c.check_pool_ids(s, pool_ids)
+        (selection,), _ = _execute(
+            "expand", _EXPAND, {**x, "pool_ids": pool_ids}
+        )
+        c.check_selection(s, selection, pool_ids)
         c.finish_step(s)
+    assert c.finish()
+
+
+def test_stock_expand_packs_holes() -> None:
+    """The expansion keeps the slot order and skips a -1 between pools."""
+    rng = np.random.default_rng(801)
+    lengths, cached = [3, 0, 2], [4096, 9, 8191]
+    pool_ids = np.stack([rng.permutation(1024)[:512] for _ in range(5)])
+    pool_ids = pool_ids.astype(np.int32)
+    pool_ids[1, rng.permutation(512)[:200]] = -1
+    pool_ids[2] = -1
+    (selection,), _ = _execute(
+        "expand",
+        _EXPAND,
+        {
+            "pool_ids": pool_ids,
+            "row_offsets": np.asarray([0, 3, 3, 5], dtype=np.uint32),
+            "cache_lengths": np.asarray(cached, dtype=np.uint32),
+        },
+    )
+    visible = [
+        c + i + 1
+        for c, n in zip(cached, lengths, strict=True)
+        for i in range(n)
+    ]
+    np.testing.assert_array_equal(
+        selection, golden.expand_topk(pool_ids, visible)
+    )
 
 
 def test_stock_seed_of_no_rows() -> None:
@@ -591,22 +693,27 @@ def test_stock_chain(case: str) -> None:
     """The ops in one graph, step by step on one cache and ring."""
     c = golden.stock_case(case)
     for s in range(c.nsteps):
-        _, out = _execute("chain", _APPEND, _stock_inputs(c, s))
+        (pool_ids, selection), out = _execute(
+            "chain", _CHAIN, _stock_inputs(c, s)
+        )
         c.check_append(s, out["codes"], out["scales"])
         c.check_tail(s, out["tail"])
+        c.check_pool_ids(s, pool_ids)
+        c.check_selection(s, selection, pool_ids)
         c.finish_step(s)
-    assert c.ok
+    assert c.finish()
 
 
+@pytest.mark.parametrize("op", ["append", "score"])
 @pytest.mark.parametrize("stride", ["page_stride", "scales_page_stride"])
-def test_stock_page_stride_raises(stride: str) -> None:
+def test_stock_page_stride_raises(op: str, stride: str) -> None:
     """Pages with a gap between them are refused, not misread.
     The message names the cache."""
     x = _stock_inputs(golden.stock_case("no_pool"), 0)
     x[stride] = np.asarray([1 << 14], dtype=np.int64)
     cache = r"paged \(scales\)" if stride == "scales_page_stride" else "paged"
     with pytest.raises(Exception, match=f"{cache} on QAIC.*page_stride"):
-        _execute("append", _APPEND, x)
+        _execute(op, _APPEND if op == "append" else _SCORE, x)
 
 
 _UNSUPPORTED: dict[str, tuple[Callable[[], Graph], str]] = {
@@ -619,6 +726,72 @@ _UNSUPPORTED: dict[str, tuple[Callable[[], Graph], str]] = {
     "append_head_dim_64": (
         lambda: _stock_graph("append_head_dim_64", _APPEND, _append, dim=64),
         "only head_dim 128 is compiled",
+    ),
+    "score_heads_16": (
+        lambda: _stock_graph("score_heads_16", _SCORE, _score, heads=16),
+        "only 32 heads are compiled",
+    ),
+    "score_depth_64": (
+        lambda: _stock_graph("score_depth_64", _SCORE, _score, dim=64),
+        "only depth 128 is compiled",
+    ),
+    "score_kpool_2": (
+        lambda: _stock_graph(
+            "score_kpool_2", _SCORE, lambda x: _score(x, kpool=2), kpool=2
+        ),
+        "only kpool 4 is compiled",
+    ),
+    "score_granularity_64": (
+        lambda: _stock_graph(
+            "score_granularity_64", _SCORE, lambda x: _score(x, granularity=64)
+        ),
+        "only one scale per pooled key",
+    ),
+    "score_k_256": (
+        lambda: _stock_graph(
+            "score_k_256", _SCORE, lambda x: _score(x, top_k=256)
+        ),
+        "only k 512 is compiled",
+    ),
+    "score_null_mask": (
+        lambda: _stock_graph(
+            "score_null_mask",
+            _SCORE,
+            lambda x: _score(x, mask=MHAMaskVariant.NULL_MASK),
+        ),
+        "only the causal mask is compiled",
+    ),
+    "score_own_group": (
+        lambda: _stock_graph(
+            "score_own_group", _SCORE, lambda x: _score(x, own_group=True)
+        ),
+        "own_group is not compiled",
+    ),
+    "expand_own_group": (
+        lambda: _stock_graph(
+            "expand_own_group", _EXPAND, lambda x: _expand(x, own_group=True)
+        ),
+        "own_group is not compiled",
+    ),
+    "expand_kpool_2": (
+        lambda: _stock_graph(
+            "expand_kpool_2", _EXPAND, lambda x: _expand(x, kpool=2)
+        ),
+        "only kpool 4 is compiled",
+    ),
+    "expand_topk_256": (
+        lambda: _stock_graph(
+            "expand_topk_256", _EXPAND, _expand, pool_topk=256
+        ),
+        "only pool_topk 512 is compiled",
+    ),
+    "expand_no_tail": (
+        lambda: _stock_graph(
+            "expand_no_tail",
+            _EXPAND,
+            lambda x: _expand(x, always_select_tail=False),
+        ),
+        "the tail is always selected",
     ),
     "append_bf16_keys": (
         lambda: _stock_graph(

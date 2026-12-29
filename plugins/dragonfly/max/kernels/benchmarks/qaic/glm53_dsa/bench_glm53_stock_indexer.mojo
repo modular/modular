@@ -25,6 +25,7 @@ Decode steps also time the append one token earlier, where it stores nothing.
 The caches hold one layer, so their pages are closer together than the model's.
 
 `stock_*` rows time one op.
+`ab_*` rows time two kernels in alternating windows of one run.
 Each row is `RUNS` timed windows after an untimed one.
 A window enqueues `launches` calls and synchronizes once.
 
@@ -44,9 +45,17 @@ from qaic_max import DeviceContext as _QaicDeviceContext
 from builtin_kernels.qaic.glm53.dsa_prefill import glm53_kpool_append
 from builtin_kernels.qaic.glm53.indexer import (
     GLM53_INDEX_DIM,
+    GLM53_INDEX_HEADS,
     GLM53_INDEX_KPOOL,
     GLM53_INDEX_PAGE,
+    GLM53_INDEX_POOL_TOPK,
     GLM53_INDEX_ROW,
+    GLM53_INDEX_SELECTION_WIDTH,
+    glm53_index_mnp,
+    glm53_index_score_topk_fp8,
+    glm53_index_scores,
+    glm53_index_scores_fp8,
+    glm53_kpool_expand_topk,
     glm53_kpool_seed_tail,
 )
 
@@ -134,7 +143,11 @@ struct StockStep:
     var context: Int
     var total: Int
     var max_pages: Int
+    var mnp: Int
     var shape: String
+    # The queries of the scorer.
+    var q: DeviceBuffer[.float16]
+    var q_codes: DeviceBuffer[.uint8]
     # The key pool and its tail ring.
     var k: DeviceBuffer[.float16]
     var gate: DeviceBuffer[.float16]
@@ -146,10 +159,18 @@ struct StockStep:
     var cache_lengths: DeviceBuffer[.uint32]
     var lut: DeviceBuffer[.uint32]
     var slots: DeviceBuffer[.uint32]
+    # The scorer, with int8 keys for the fused layers' kernel.
+    var qs: DeviceBuffer[.float32]
+    var int8_codes: DeviceBuffer[.int8]
+    var int8_scales: DeviceBuffer[.float16]
+    var scores: DeviceBuffer[.float32]
+    var pool_ids: DeviceBuffer[.int32]
+    var selection: DeviceBuffer[.int32]
 
     def __init__(
         out self, ctx: DeviceContext, batch: Int, rows: Int, context: Int
     ) raises:
+        comptime H = GLM53_INDEX_HEADS
         comptime D = GLM53_INDEX_DIM
         self.batch = batch
         self.rows = rows
@@ -157,6 +178,12 @@ struct StockStep:
         self.total = batch * rows
         self.shape = String("b", batch, "_rows", rows, "_ctx", context)
         var seed = UInt32(20261222 + batch * 131 + rows * 7 + context)
+        self.q = _random_buffer[.float16](ctx, self.total * H * D, seed, -1, 1)
+        # E4M3 codes below 0x40 are values below 2, so no score overflows.
+        self.q_codes = _random_buffer[.uint8](
+            ctx, self.total * H * D, seed, 0, 64
+        )
+
         comptime KP = GLM53_INDEX_KPOOL
         self.max_pages = ceildiv(context, GLM53_INDEX_PAGE)
         var keys = batch * self.max_pages * GLM53_INDEX_PAGE
@@ -166,8 +193,10 @@ struct StockStep:
         self.tail = _random_buffer[.float16](
             ctx, (batch + 1) * 2 * KP * D, seed, -1, 1
         )
-        self.codes = ctx.enqueue_create_buffer[.uint8](keys * GLM53_INDEX_ROW)
-        self.scales = ctx.enqueue_create_buffer[.float32](keys)
+        self.codes = _random_buffer[.uint8](
+            ctx, keys * GLM53_INDEX_ROW, seed, 0, 64
+        )
+        self.scales = _random_buffer[.float32](ctx, keys, seed, 0.005, 0.02)
         var offsets = List[Int]()
         var lengths = List[Int]()
         var slots = List[Int]()
@@ -184,6 +213,22 @@ struct StockStep:
         self.cache_lengths = _index_buffer(ctx, lengths)
         self.lut = _index_buffer(ctx, table)
         self.slots = _index_buffer(ctx, slots)
+
+        self.mnp = glm53_index_mnp(context // KP)
+        self.qs = _random_buffer[.float32](ctx, self.total * H, seed, -0.2, 0.2)
+        self.int8_codes = _random_buffer[.int8](
+            ctx, keys * GLM53_INDEX_ROW, seed, -127, 128
+        )
+        self.int8_scales = _random_buffer[.float16](
+            ctx, keys, seed, 0.005, 0.02
+        )
+        self.scores = ctx.enqueue_create_buffer[.float32](self.total * self.mnp)
+        self.pool_ids = ctx.enqueue_create_buffer[.int32](
+            self.total * GLM53_INDEX_POOL_TOPK
+        )
+        self.selection = ctx.enqueue_create_buffer[.int32](
+            self.total * GLM53_INDEX_SELECTION_WIDTH
+        )
 
     def append(mut self, ctx: DeviceContext) raises:
         # SAFETY: the step owns every buffer, sized for its rows and pages,
@@ -224,6 +269,81 @@ struct StockStep:
             self.batch,
         )
 
+    def score_topk(mut self, ctx: DeviceContext) raises:
+        glm53_index_score_topk_fp8(
+            ctx,
+            self.pool_ids.unsafe_ptr().as_unsafe_any_origin(),
+            self.q_codes.unsafe_ptr().as_unsafe_any_origin(),
+            self.qs.unsafe_ptr().as_unsafe_any_origin(),
+            self.codes.unsafe_ptr().as_unsafe_any_origin(),
+            self.scales.unsafe_ptr().as_unsafe_any_origin(),
+            self.lut.unsafe_ptr().as_unsafe_any_origin(),
+            self.lut.unsafe_ptr().as_unsafe_any_origin(),
+            self.row_offsets.unsafe_ptr().as_unsafe_any_origin(),
+            self.cache_lengths.unsafe_ptr().as_unsafe_any_origin(),
+            batch=self.batch,
+            total_q=self.total,
+            max_seqlen_q=self.rows,
+            max_cache_length=self.context - self.rows,
+            max_pages=self.max_pages,
+            scales_max_pages=self.max_pages,
+            num_layers=1,
+            layer_idx=0,
+        )
+
+    def expand(mut self, ctx: DeviceContext) raises:
+        glm53_kpool_expand_topk(
+            ctx,
+            self.selection.unsafe_ptr().as_unsafe_any_origin(),
+            self.pool_ids.unsafe_ptr().as_unsafe_any_origin(),
+            self.row_offsets.unsafe_ptr().as_unsafe_any_origin(),
+            self.cache_lengths.unsafe_ptr().as_unsafe_any_origin(),
+            self.batch,
+            self.total,
+        )
+
+    def scores_int8[N: Int](mut self, ctx: DeviceContext) raises:
+        glm53_index_scores[N](
+            ctx,
+            self.scores.unsafe_ptr().as_unsafe_any_origin(),
+            self.mnp,
+            self.q.unsafe_ptr().as_unsafe_any_origin(),
+            self.qs.unsafe_ptr().as_unsafe_any_origin(),
+            self.int8_codes.unsafe_ptr().as_unsafe_any_origin(),
+            self.int8_scales.unsafe_ptr().as_unsafe_any_origin(),
+            self.lut.unsafe_ptr().as_unsafe_any_origin(),
+            self.row_offsets.unsafe_ptr().as_unsafe_any_origin(),
+            self.cache_lengths.unsafe_ptr().as_unsafe_any_origin(),
+            batch=self.batch,
+            max_seqlen_q=self.rows,
+            max_pages=self.max_pages,
+            num_layers=1,
+            layer_idx=0,
+            max_pools=self.context // GLM53_INDEX_KPOOL,
+        )
+
+    def scores_e4m3[N: Int](mut self, ctx: DeviceContext) raises:
+        glm53_index_scores_fp8[N](
+            ctx,
+            self.scores.unsafe_ptr().as_unsafe_any_origin(),
+            self.mnp,
+            self.q_codes.unsafe_ptr().as_unsafe_any_origin(),
+            self.qs.unsafe_ptr().as_unsafe_any_origin(),
+            self.codes.unsafe_ptr().as_unsafe_any_origin(),
+            self.scales.unsafe_ptr().as_unsafe_any_origin(),
+            self.lut.unsafe_ptr().as_unsafe_any_origin(),
+            self.lut.unsafe_ptr().as_unsafe_any_origin(),
+            self.row_offsets.unsafe_ptr().as_unsafe_any_origin(),
+            self.cache_lengths.unsafe_ptr().as_unsafe_any_origin(),
+            batch=self.batch,
+            max_seqlen_q=self.rows,
+            max_pages=self.max_pages,
+            scales_max_pages=self.max_pages,
+            num_layers=1,
+            layer_idx=0,
+            max_pools=self.context // GLM53_INDEX_KPOOL,
+        )
+
 
 comptime _Launch = def(mut StockStep, DeviceContext) raises thin -> None
 
@@ -251,6 +371,27 @@ def _time[
     _report(row, step.shape, times_us, launches)
 
 
+def _ab[
+    a: _Launch, b: _Launch
+](
+    row_a: String,
+    row_b: String,
+    mut step: StockStep,
+    ctx: DeviceContext,
+    launches: Int,
+) raises:
+    var a_us = List[Float64]()
+    var b_us = List[Float64]()
+    for run in range(RUNS + 1):
+        var a_time = _window[a](step, ctx, launches)
+        var b_time = _window[b](step, ctx, launches)
+        if run > 0:
+            a_us.append(a_time)
+            b_us.append(b_time)
+    _report(row_a, step.shape, a_us, launches)
+    _report(row_b, step.shape, b_us, launches)
+
+
 def _bench_step(ctx: DeviceContext, batch: Int, rows: Int, context: Int) raises:
     var step = StockStep(ctx, batch, rows, context)
     var launches = 10 if rows == 1 else 2
@@ -262,6 +403,17 @@ def _bench_step(ctx: DeviceContext, batch: Int, rows: Int, context: Int) raises:
             # No pool closes, but the model still launches the append.
             _time[StockStep.append]("stock_append", open_step, ctx, launches)
         _time[StockStep.seed_tail]("stock_seed_tail", open_step, ctx, launches)
+    _time[StockStep.score_topk]("stock_score_topk", step, ctx, launches)
+    _time[StockStep.expand]("stock_expand_topk", step, ctx, launches)
+    # The scorer's unit width follows the rows, as in the op.
+    if rows >= 16:
+        _ab[StockStep.scores_int8[512], StockStep.scores_e4m3[512]](
+            "ab_scores_int8", "ab_scores_e4m3", step, ctx, launches
+        )
+    else:
+        _ab[StockStep.scores_int8[32], StockStep.scores_e4m3[32]](
+            "ab_scores_int8", "ab_scores_e4m3", step, ctx, launches
+        )
 
 
 def main() raises:

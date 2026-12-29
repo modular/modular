@@ -32,7 +32,7 @@ store, compress, seed, store, score and select, expand.
 
 `QuantizeCase` and `StockCase`, at the end of the file, hold the references
 of the stock indexer ops, whose queries and keys are FP8 E4M3.
-They follow the stock GPU kernels (`mla_index_kpool.mojo`,
+They follow the stock GPU kernels (`mla_index_kpool.mojo`, `index_fp8.mojo`,
 `fp8_quantization.mojo`).
 The FP8 quantization is separate from the int8 references,
 and the float64 pooling is shared with them.
@@ -40,9 +40,9 @@ and the float64 pooling is shared with them.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 import numpy as np
 
@@ -672,6 +672,11 @@ SCALE_UB = 1200.0
 # The scale row is padded to 16 bytes, one byte a scale.
 SCALE_PAD = 16
 POOLS_PER_PAGE = PAGE // KPOOL
+# The bar of the stock layer's test, `test_pooled_indexer.py`.
+JACCARD_BAR = 0.98
+# The scorer against exact scores of the same stored keys.
+# It measured 0.9995 or more on AI100.
+KERNEL_JACCARD_BAR = 0.999
 
 # The values of codes 0x00 to 0x7E.
 # Exponent field 0 holds the subnormals, steps of 2^-9, and 0x7F is NaN.
@@ -696,6 +701,13 @@ def e4m3_encode(x: np.ndarray) -> np.ndarray:
     up = (a > middle) | ((a == middle) & (above % 2 == 0))
     code = np.where(up, above, below).astype(np.uint8)
     return code | (np.signbit(x).astype(np.uint8) << 7)
+
+
+def e4m3_decode(code: np.ndarray) -> np.ndarray:
+    """The float64 values of E4M3 codes, NaN for 0x7F and 0xFF."""
+    code = np.asarray(code, dtype=np.uint8)
+    magnitude = np.append(_E4M3_VALUES, np.nan)[code & 0x7F]
+    return np.where(code & 0x80, -magnitude, magnitude)
 
 
 def _e4m3_order(code: np.ndarray) -> np.ndarray:
@@ -733,6 +745,11 @@ def quantize_fp8_rows(x16: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     codes = e4m3_encode(x * recip.astype(np.float32)[..., None])
     codes[nan | inf[..., None]] = 0x7E
     return codes, np.where(inf, 0xFF, log2_scale + 127).astype(np.uint8)
+
+
+def e8m0_value(scale: np.ndarray) -> np.ndarray:
+    """E8M0 bytes as float32."""
+    return np.ldexp(np.float32(1), scale.astype(np.int32) - 127)
 
 
 def quantize_fp8_keys(
@@ -905,23 +922,71 @@ def _pool_bounds(k: np.ndarray, gate: np.ndarray, ape: np.ndarray) -> _Pools:
     return _Pools(exact, _f16(exact - slack), _f16(exact + slack))
 
 
+class _Activations(NamedTuple):
+    k: np.ndarray
+    gate: np.ndarray
+    q: np.ndarray
+    w: np.ndarray
+
+
 def _checkpoint_activations(
-    rng: np.random.Generator, tokens: int
-) -> tuple[np.ndarray, np.ndarray]:
-    """k and gate of `tokens` tokens, with the statistics of the checkpoint's
-    layer 3."""
+    rng: np.random.Generator, tokens: int, new: int
+) -> _Activations:
+    """k and gate of `tokens` tokens, q and head weights of the last `new`,
+    with the statistics of the checkpoint's layer 3."""
     mean = rng.standard_normal(DIM) * _K_MEAN_STD
     k = mean + rng.standard_normal((tokens, DIM)) * _K_STD
     gate = _GATE_MEAN + rng.standard_normal((tokens, DIM)) * _GATE_STD
-    return _f16(k), _f16(np.clip(gate, -80, 80))
+    q = rng.standard_normal((new, HEADS, DIM)) * _Q_STD
+    w = rng.standard_normal((new, HEADS)) * _W_STD * HEADS**-0.5
+    return _Activations(
+        _f16(k), _f16(np.clip(gate, -80, 80)), _f16(q), w.astype(np.float32)
+    )
 
 
-def _extreme_values(k: list[np.ndarray], rng: np.random.Generator) -> None:
-    """Rewrites the sequences of the `extremes` case in place."""
+def _bf16(x: np.ndarray) -> np.ndarray:
+    """float32 values rounded to bfloat16, ties to even."""
+    bits = np.asarray(x, dtype=np.float32).view(np.uint32)
+    bits = bits + 0x7FFF + ((bits >> 16) & 1)
+    return (bits & 0xFFFF0000).view(np.float32)
+
+
+def stock_test_activations(
+    rng: np.random.Generator, tokens: int, new: int
+) -> _Activations:
+    """Like `_checkpoint_activations`, with the random weights and hidden
+    states of the stock `test_pooled_indexer.py`, projected in fp32."""
+    hidden, rank = 4096, 1536
+
+    def normal(*shape: int, scale: float) -> np.ndarray:
+        return _bf16(rng.standard_normal(shape, dtype=np.float32) * scale)
+
+    x = normal(tokens, hidden, scale=hidden**-0.5)
+    qr = normal(new, rank, scale=rank**-0.5)
+    k = x @ normal(DIM, hidden, scale=hidden**-0.5).T
+    k = k - k.mean(-1, keepdims=True)
+    k = k / np.sqrt((k * k).mean(-1, keepdims=True) + 1e-5)
+    k = k * (normal(DIM, scale=0.1) + 1) + normal(DIM, scale=0.05)
+    gate = x @ normal(DIM, hidden, scale=hidden**-0.5).T
+    q = qr @ normal(HEADS * DIM, rank, scale=rank**-0.5).T
+    w = x[tokens - new :] @ normal(HEADS, hidden, scale=hidden**-0.5).T
+    w = (w * np.float32(HEADS**-0.5)).astype(np.float32)
+    return _Activations(
+        _f16(k), _f16(gate), _f16(q).reshape(new, HEADS, DIM), w
+    )
+
+
+def _extreme_values(
+    k: list[np.ndarray], q: list[np.ndarray], rng: np.random.Generator
+) -> None:
+    """Rewrites the four sequences of the `extremes` case in place."""
     # Every code of the keys at 448.
     # Pools differ only by their scale.
     level = 1 + rng.permutation(len(k[0]) // KPOOL + 1) * 2.0**-9
     k[0][:] = _f16(np.repeat(level, KPOOL)[: len(k[0]), None])
+    # So are the codes of the queries, in both signs of the dot.
+    q[0][:, : HEADS // 2] = 5
+    q[0][:, HEADS // 2 :] = -5
     # Zero pools, every other cached one and all the new ones.
     k[1].reshape(-1)[: len(k[1]) // 8 * 8 * DIM].reshape(-1, 8, DIM)[:, :4] = 0
     k[1][-8:] = 0
@@ -932,6 +997,11 @@ def _extreme_values(k: list[np.ndarray], rng: np.random.Generator) -> None:
     middle = (_E4M3_VALUES[:-1] + _E4M3_VALUES[1:]) / 2
     signs = (-1.0) ** np.arange(len(middle))
     k[3][-8:] = _f16(np.concatenate([[448, -448], middle * signs]))
+    # Scores that come only from subnormal query codes:
+    # the query's one normal channel meets a zero in every key.
+    q[3][:, :, 0] = 448
+    q[3][:, :, 1:] = _f16(rng.integers(-7, 8, q[3][:, :, 1:].shape) * 2.0**-9)
+    k[3][:, 0] = 0
 
 
 def _subnormal_values(k: list[np.ndarray], rng: np.random.Generator) -> None:
@@ -950,10 +1020,19 @@ class _StockSpec:
     steps: list[list[int]]
     """New tokens per step, then per sequence."""
     seed: int
+    activations: Callable[[np.random.Generator, int, int], _Activations] = (
+        _checkpoint_activations
+    )
+    ape_std: float = _APE_STD
+    jaccard: float | None = None
+    """The least mean Jaccard of the case's rows, checked by `finish`."""
+    kernel_jaccard: float | None = None
+    """The same for each sequence, against exact scores of the stored keys."""
 
 
 STOCK_CASES = {
     # One row around 2048 visible tokens.
+    # Below that every pool is kept.
     "decode_1": _StockSpec([2047], [[1], [1], [1], [1], [1]], 701),
     # Every offset in a pool, in an empty cache and around 2048 and 8192 tokens.
     "decode_8": _StockSpec(
@@ -961,11 +1040,21 @@ STOCK_CASES = {
     ),
     "decode_32": _StockSpec(list(range(2040, 2072)), [[1] * 32], 703),
     # The first pools past 65536 tokens.
+    # 16384 pools fill one select chunk, and one more needs the merge.
     "past_65536": _StockSpec([65535, 65540], [[1, 3], [4, 1]], 704),
     "prefill_short": _StockSpec(
         [0, 0, 0, 0, 1, 2, 3, 2049],
         [[3, 4, 5, 128, 3, 4, 5, 128], [5, 3, 4, 1, 1, 5, 3, 2]],
         705,
+    ),
+    # Every row ranks, at three context lengths.
+    # Just the FP8 format costs more here than with fewer pools to rank,
+    # so the bar is on the scorer.
+    "long_context": _StockSpec(
+        [2400, 16384, 65536],
+        [[32, 32, 32]],
+        713,
+        kernel_jaccard=KERNEL_JACCARD_BAR,
     ),
     # A long chunk in one batch with decode rows and an idle sequence.
     "ragged": _StockSpec(
@@ -981,12 +1070,19 @@ STOCK_CASES = {
     # Pages the append skips: ids past the cache,
     # and for the third sequence columns past the tables.
     # Its first pool is past the keys' table only, and its second past both.
+    # A scorer's reads there are undefined, so only the append runs.
     "unmapped": _StockSpec([126, 254, 638, 62], [[6, 6, 6, 6]], 712),
     # Two long prefill chunks.
+    # The second has up to twice as many pools as are kept,
+    # which is the ratio of the stock test,
+    # whose mean also counts the rows that keep every pool.
     "prefill_2048": _StockSpec(
         [0],
         [[2048], [2048]],
         711,
+        stock_test_activations,
+        ape_std=0.5,  # As in the stock `test_pooled_indexer.py`.
+        jaccard=JACCARD_BAR,
     ),
 }
 
@@ -996,10 +1092,15 @@ class StockStep(TypedDict):
 
     k: np.ndarray
     gate: np.ndarray
+    q: np.ndarray
+    w: np.ndarray
+    q_codes: np.ndarray
+    qs: np.ndarray
     row_offsets: np.ndarray
     cache_lengths: np.ndarray
     max_seqlen_q: int
     max_cache_length: int
+    total: int
 
 
 class StockCase:
@@ -1026,14 +1127,19 @@ class StockCase:
             c + sum(step[b] for step in spec.steps)
             for b, c in enumerate(spec.cached)
         ]
-        self.ape = (rng.standard_normal((KPOOL, DIM)) * _APE_STD).astype(
+        self.ape = (rng.standard_normal((KPOOL, DIM)) * spec.ape_std).astype(
             np.float32
         )
-        rows = [_checkpoint_activations(rng, end) for end in ends]
-        self.k = [r[0] for r in rows]
-        self.gate = [r[1] for r in rows]
+        rows = [
+            spec.activations(rng, end, end - c)
+            for c, end in zip(spec.cached, ends, strict=True)
+        ]
+        self.k = [r.k for r in rows]
+        self.gate = [r.gate for r in rows]
+        self.q = [r.q for r in rows]
+        self.w = [r.w for r in rows]
         if name == "extremes":
-            _extreme_values(self.k, rng)
+            _extreme_values(self.k, self.q, rng)
         if name == "subnormals":
             _subnormal_values(self.k, rng)
         if name == "unmapped":
@@ -1052,6 +1158,9 @@ class StockCase:
         self.scale_ub = SCALE_UB
         self._layout(rng, ends)
         self.ok = True
+        self.jaccards: list[float] = []
+        self.kernel_jaccards: list[list[float]] = [[] for _ in spec.cached]
+        self._scored: list[tuple[np.ndarray, np.ndarray]] | None = None
 
     def _layout(self, rng: np.random.Generator, ends: list[int]) -> None:
         """Page tables, ring slots, and the buffers before the first step."""
@@ -1084,6 +1193,7 @@ class StockCase:
             np.uint32
         )
         # Entries no pool was stored in hold random codes and large scales.
+        # A scorer that reads past the stored pools selects them.
         self.codes = rng.integers(
             0, 256, (count, 1, LAYERS, PAGE, 1, ROW), dtype=np.uint8
         )
@@ -1125,26 +1235,42 @@ class StockCase:
     def step(self, s: int) -> StockStep:
         lengths = self.spec.steps[s]
 
-        def rows(per_seq: list[np.ndarray]) -> np.ndarray:
+        def rows(
+            per_seq: list[np.ndarray], start: list[int], tail: tuple[int, ...]
+        ) -> np.ndarray:
             parts = [
-                per_seq[b][self.done[b] : self.done[b] + n]
+                per_seq[b][start[b] : start[b] + n]
                 for b, n in enumerate(lengths)
             ]
-            return np.concatenate([np.zeros((0, DIM), np.float16), *parts])
+            dtype = np.float32 if len(tail) == 1 else np.float16
+            return np.concatenate([np.zeros((0, *tail), dtype), *parts])
 
+        new = [d - c for d, c in zip(self.done, self.first, strict=True)]
+        q = rows(self.q, new, (HEADS, DIM))
+        w = rows(self.w, new, (HEADS,))
+        q_codes, q_scales = quantize_fp8_rows(q.reshape(-1, DIM))
+        qs = w * e8m0_value(q_scales).reshape(-1, HEADS)
         ends = [d + n for d, n in zip(self.done, lengths, strict=True)]
+        k = [x.reshape(-1, 1, DIM) for x in self.k]
+        gate = [x.reshape(-1, 1, DIM) for x in self.gate]
         return {
-            "k": rows(self.k),
-            "gate": rows(self.gate),
+            "k": rows(k, self.done, (1, DIM)).reshape(-1, DIM),
+            "gate": rows(gate, self.done, (1, DIM)).reshape(-1, DIM),
+            "q": q,
+            "w": w,
+            "q_codes": q_codes.reshape(-1, HEADS, DIM),
+            "qs": (qs * np.float32(SOFTMAX_SCALE)).astype(np.float32),
             "row_offsets": _ragged(lengths),
             "cache_lengths": np.asarray(self.done, dtype=np.uint32),
             "max_seqlen_q": max(lengths, default=0),
             # The op takes any bound on the lengths.
             # This one counts the new tokens too, as the stock test's does.
             "max_cache_length": max(ends, default=0),
+            "total": sum(lengths),
         }
 
     def finish_step(self, s: int) -> None:
+        self._scored = None
         for b, n in enumerate(self.spec.steps[s]):
             self.done[b] += n
 
@@ -1161,6 +1287,31 @@ class StockCase:
         self._keys(self.codes)[self._at(self.lut, b, pool)] = codes
         at = self._at(self.scales_lut, b, pool)
         self._key_scales(self.scales)[at] = scales[:, None]
+
+    def finish(self) -> bool:
+        """Checks the case's accuracy bar, and returns whether all passed."""
+        bar = self.spec.jaccard
+        if bar is not None:
+            mean = float(np.mean(self.jaccards))
+            self._line(
+                self.nsteps - 1,
+                f"mean Jaccard of all {len(self.jaccards)} rows {mean:.4f}, "
+                f"bar {bar}",
+                mean >= bar,
+            )
+        bar = self.spec.kernel_jaccard
+        if bar is not None:
+            for cached, rows in zip(
+                self.first, self.kernel_jaccards, strict=True
+            ):
+                mean = float(np.mean(rows))
+                self._line(
+                    self.nsteps - 1,
+                    f"scorer's mean Jaccard at {cached} cached tokens "
+                    f"{mean:.4f}, bar {bar}",
+                    mean >= bar,
+                )
+        return self.ok
 
     # Checks ----------------------------------------------------------------
 
@@ -1237,6 +1388,131 @@ class StockCase:
         self.tail = got.copy()
         self._line(s, f"tail: wrong values {bad}", bad == 0)
 
+    def _rows(self, s: int) -> Iterable[tuple[int, int, int]]:
+        """The step's rows as (row, sequence, position)."""
+        row = 0
+        for b, n in enumerate(self.spec.steps[s]):
+            for i in range(n):
+                yield row, b, self.done[b] + i
+                row += 1
+
+    def stored_scores(self, s: int) -> list[tuple[np.ndarray, np.ndarray]]:
+        """Each row's float64 scores of its complete pools,
+        from the stored codes and scales,
+        and the error a scorer may have on them.
+
+        Kept until the step finishes, since two checks read them."""
+        if self._scored is not None:
+            return self._scored
+        st = self.step(s)
+        q = e4m3_decode(st["q_codes"])
+        qs = st["qs"].astype(np.float64)
+        keys, scales = [], []
+        for b, n in enumerate(self.spec.steps[s]):
+            pool = np.arange((self.done[b] + n) // KPOOL)
+            keys.append(
+                e4m3_decode(self._keys(self.codes)[self._at(self.lut, b, pool)])
+            )
+            at = self._at(self.scales_lut, b, pool)
+            scales.append(self._key_scales(self.scales)[at][:, 0])
+        out = []
+        for row, b, pos in self._rows(s):
+            n = (pos + 1) // KPOOL
+            dots = q[row] @ keys[b][:n].T
+            scale = scales[b][:n].astype(np.float64)
+            weight = np.abs(qs[row])[:, None]
+            score = (np.maximum(dots, 0) * qs[row][:, None]).sum(0) * scale
+            # A head's dot, entered times 2^-16, rounds once to fp16:
+            # half an ulp, 2^-11 relative, or 2^-25 below the normal range.
+            # The 32 fp32 products and sums and the scale add 2^-19.
+            error = np.abs(dots) * (2.0**-11 + 2.0**-19) + 2.0**-9
+            out.append((score, (weight * error).sum(0) * scale))
+        self._scored = out
+        return out
+
+    def check_scores(self, s: int, scores: np.ndarray, stride: int) -> None:
+        """Device scores `[rows, stride]` against the stored keys' scores."""
+        worst, outside = 0.0, 0
+        for row, (want, error) in enumerate(self.stored_scores(s)):
+            got = scores.reshape(-1, stride)[row, : want.size]
+            off = np.abs(got.astype(np.float64) - want)
+            # Not `off > error`, which a NaN would pass.
+            outside += int((~(off <= error)).sum())
+            safe = np.maximum(error, np.finfo(np.float64).tiny)
+            worst = max(worst, float((off / safe).max(initial=0)))
+        self._line(
+            s,
+            f"scores: out of bounds {outside}, max error / bound {worst:.2f}",
+            outside == 0,
+        )
+
+    def check_pool_ids(self, s: int, pool_ids: np.ndarray) -> None:
+        """The selection against the exact scores of the stored keys,
+        and its overlap with that of the float reference.
+
+        A kept pool may score below a dropped one
+        only by the scorer's error on the two, so ties may go either way.
+        The slot order is reported,
+        since the stock wrapper promises only that it repeats.
+        """
+        pool_ids = pool_ids.reshape(-1, POOL_TOPK)
+        malformed = wrong = unordered = 0
+        jaccards = []
+        rows = zip(self._rows(s), self.stored_scores(s), strict=True)
+        for (row, b, pos), (score, error) in rows:
+            n = score.size
+            kept = min(n, POOL_TOPK)
+            ids = pool_ids[row, :kept]
+            if (
+                (pool_ids[row, kept:] != -1).any()
+                or ((ids < 0) | (ids >= n)).any()
+                or np.unique(ids).size != kept
+            ):
+                malformed += 1
+                continue
+            unordered += int((np.diff(ids) < 0).any())
+            dropped = np.ones(n, dtype=bool)
+            dropped[ids] = False
+            if dropped.any():
+                floor = (score[ids] + error[ids]).min()
+                wrong += int(floor < (score - error)[dropped].max())
+            jaccards.append(
+                token_jaccard(ids, self.float_selection(b, pos), pos + 1)
+            )
+            exact = np.lexsort((np.arange(n), -score))[:kept]
+            self.kernel_jaccards[b].append(token_jaccard(ids, exact, pos + 1))
+        self.jaccards += jaccards
+        mean = float(np.mean(jaccards)) if jaccards else 1.0
+        self._line(
+            s,
+            f"pool ids: malformed rows {malformed}, rows that keep the wrong "
+            f"pool {wrong}, rows out of column order {unordered}, mean Jaccard "
+            f"with the float reference {mean:.4f}",
+            malformed == 0 and wrong == 0,
+        )
+
+    def float_selection(self, b: int, pos: int) -> np.ndarray:
+        """The pools of the float64 reference for the query at `pos`,
+        from unquantized queries and keys over the same fp16 activations."""
+        n = (pos + 1) // KPOOL
+        if n <= POOL_TOPK:
+            return np.arange(n)
+        i = pos - self.first[b]
+        dots = self.q[b][i].astype(np.float64) @ self.pools[b].exact[:n].T
+        relu = np.maximum(dots * SOFTMAX_SCALE, 0)
+        score = (relu * self.w[b][i].astype(np.float64)[:, None]).sum(0)
+        return np.lexsort((np.arange(n), -score))[:POOL_TOPK]
+
+    def check_selection(
+        self, s: int, selection: np.ndarray, pool_ids: np.ndarray
+    ) -> None:
+        """The expanded rows, exactly."""
+        visible = [pos + 1 for _, _, pos in self._rows(s)]
+        want = expand_topk(pool_ids.reshape(-1, POOL_TOPK), visible)
+        got = selection.reshape(-1, WIDTH)[: len(want)]
+        bad = int((got != want).any(1).sum())
+        self._line(s, f"selection: wrong rows {bad}", bad == 0)
+
 
 def _scales_in_bounds(
     rows: np.ndarray, low: np.ndarray, high: np.ndarray, scale_ub: float
@@ -1283,6 +1559,31 @@ def _codes_in_bounds(
         & (_e4m3_order(e4m3_encode(lo)) <= order)
         & (order <= _e4m3_order(e4m3_encode(hi)))
     )
+
+
+def token_jaccard(a: np.ndarray, b: np.ndarray, visible: int) -> float:
+    """Jaccard index of two pool selections as sets of token positions,
+    with the `visible % 4` tail positions of the query, as in the stock test."""
+    both = np.intersect1d(a, b).size
+    either = len(a) + len(b) - both
+    tail = visible % KPOOL
+    if not either + tail:
+        return 1.0
+    return (both * KPOOL + tail) / (either * KPOOL + tail)
+
+
+def expand_topk(pool_ids: np.ndarray, visible: Iterable[int]) -> np.ndarray:
+    """`attention.mla.kpool.expand_topk`:
+    each row's non-negative pools in slot order,
+    then the visible tokens past the last complete pool, then -1."""
+    out = np.full((len(pool_ids), WIDTH), -1, dtype=np.int32)
+    for row, (ids, seen) in enumerate(zip(pool_ids, visible, strict=True)):
+        ids = ids[ids >= 0]
+        body = (ids[:, None] * KPOOL + np.arange(KPOOL)).reshape(-1)
+        tail = np.arange(seen // KPOOL * KPOOL, seen)
+        out[row, : body.size] = body
+        out[row, body.size : body.size + tail.size] = tail
+    return out
 
 
 def host_copy(array: np.ndarray) -> np.ndarray:

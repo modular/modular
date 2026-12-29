@@ -525,11 +525,12 @@ def _row_f16[DT: Int, D: Int](src: UPtr, blk: Int, exact: Bool) -> I32x32:
 @inline(.never)
 @__llvm_metadata(`llvm.hexagon_hvx`)
 def q_cvt[
-    DT: Int, H: Int, D: Int, N: Int
+    DT: Int, H: Int, D: Int, N: Int, EXACT: Bool = True
 ](wq: UPtr, q: UPtr, rows: Int, lane: Int, lanes: Int):
     """`Wq[d, c] = q[c, d]` for this lane's (group, 64-dim block) pairs:
     the vector of a dim pair holds word `c` = (q[c, 2j], q[c, 2j + 1]), a
-    32 x 32 word transpose of 32 rows. Rows at or past `rows` are zero."""
+    32 x 32 word transpose of 32 rows. Rows at or past `rows` are zero.
+    An e4m3 Q enters scaled by 2^-8 unless `EXACT`."""
     comptime KB = D // 32
     comptime ESZ = msa_esz(DT)
     comptime NBLK = D // 64
@@ -552,7 +553,7 @@ def q_cvt[
             var row = g * 32 + j
             if row < rows:
                 r[j] = _row_f16[DT, D](
-                    q.unsafe_offset(row * D * ESZ), blk, True
+                    q.unsafe_offset(row * D * ESZ), blk, EXACT
                 )
             else:
                 r[j] = I32x32(0)

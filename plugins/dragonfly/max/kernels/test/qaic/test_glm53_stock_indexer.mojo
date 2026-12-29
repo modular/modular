@@ -26,7 +26,16 @@ from max.gpu.host import DeviceBuffer
 from qaic_max import DeviceContext  # extend DeviceContext
 
 from builtin_kernels.qaic.glm53.dsa_prefill import glm53_kpool_append
-from builtin_kernels.qaic.glm53.indexer import glm53_kpool_seed_tail
+from builtin_kernels.qaic.glm53.indexer import (
+    F32Ptr,
+    GLM53_INDEX_POOL_TOPK,
+    GLM53_INDEX_SELECTION_WIDTH,
+    GLM53_INDEX_SEL_MAXC,
+    glm53_index_mnp,
+    glm53_index_score_topk_fp8,
+    glm53_kpool_expand_topk,
+    glm53_kpool_seed_tail,
+)
 
 comptime _GOLDEN_DIR = "plugins/dragonfly/max/kernels/test/qaic"
 
@@ -92,6 +101,45 @@ def _append_fp8(
     )
 
 
+def _score_topk_fp8(
+    ctx: DeviceContext,
+    golden: PythonObject,
+    c: PythonObject,
+    st: PythonObject,
+    mut pool_ids: DeviceBuffer[.int32],
+    mut q_codes: DeviceBuffer[.uint8],
+    mut qs: DeviceBuffer[.float32],
+    mut codes: DeviceBuffer[.uint8],
+    mut scales: DeviceBuffer[.float32],
+    mut lut: DeviceBuffer[.uint32],
+    mut scales_lut: DeviceBuffer[.uint32],
+    mut row_offsets: DeviceBuffer[.uint32],
+    mut cache_lengths: DeviceBuffer[.uint32],
+    mut scores: DeviceBuffer[.float32],
+) raises:
+    glm53_index_score_topk_fp8[GLM53_INDEX_SEL_MAXC](
+        ctx,
+        pool_ids.unsafe_ptr().as_unsafe_any_origin(),
+        q_codes.unsafe_ptr().as_unsafe_any_origin(),
+        qs.unsafe_ptr().as_unsafe_any_origin(),
+        codes.unsafe_ptr().as_unsafe_any_origin(),
+        scales.unsafe_ptr().as_unsafe_any_origin(),
+        lut.unsafe_ptr().as_unsafe_any_origin(),
+        scales_lut.unsafe_ptr().as_unsafe_any_origin(),
+        row_offsets.unsafe_ptr().as_unsafe_any_origin(),
+        cache_lengths.unsafe_ptr().as_unsafe_any_origin(),
+        Int(py=c.batch),
+        Int(py=st["total"]),
+        Int(py=st["max_seqlen_q"]),
+        Int(py=st["max_cache_length"]),
+        Int(py=c.lut.shape[1]),
+        Int(py=c.scales_lut.shape[1]),
+        Int(py=golden.LAYERS),
+        Int(py=golden.LAYER),
+        Optional[F32Ptr](scores.unsafe_ptr().as_unsafe_any_origin()),
+    )
+
+
 def _run_stock_case(
     ctx: DeviceContext, golden: PythonObject, name: String
 ) raises -> Bool:
@@ -111,6 +159,7 @@ def _run_stock_case(
     var ape_d = _to_device[.float32](ctx, c.ape)
     for s in range(Int(py=c.nsteps)):
         var st = c.step(s)
+        var total = Int(py=st["total"])
         var k_d = _to_device[.float16](ctx, st["k"])
         var gate_d = _to_device[.float16](ctx, st["gate"])
         var iro_d = _to_device[.uint32](ctx, st["row_offsets"])
@@ -151,8 +200,56 @@ def _run_stock_case(
 
         _to_host(ctx, tail_d, tail)
         c.check_tail(s, tail)
+        if name == "unmapped":
+            # The scorer has no bound on the page ids it reads.
+            break
+
+        var q_d = _to_device[.uint8](ctx, st["q_codes"])
+        var qs_d = _to_device[.float32](ctx, st["qs"])
+        var mnp = glm53_index_mnp(
+            (Int(py=st["max_cache_length"]) + Int(py=st["max_seqlen_q"])) // 4
+        )
+        var scores = golden.buf(total, mnp, "float32")
+        var pool_ids = golden.buf(total, GLM53_INDEX_POOL_TOPK, "int32")
+        var selection = golden.buf(total, GLM53_INDEX_SELECTION_WIDTH, "int32")
+        var scores_d = _to_device[.float32](ctx, scores)
+        var pool_ids_d = _to_device[.int32](ctx, pool_ids)
+        var selection_d = _to_device[.int32](ctx, selection)
+        _score_topk_fp8(
+            ctx,
+            golden,
+            c,
+            st,
+            pool_ids_d,
+            q_d,
+            qs_d,
+            codes_d,
+            scales_d,
+            lut_d,
+            scales_lut_d,
+            iro_d,
+            cl_d,
+            scores_d,
+        )
+        glm53_kpool_expand_topk(
+            ctx,
+            selection_d.unsafe_ptr().as_unsafe_any_origin(),
+            pool_ids_d.unsafe_ptr().as_unsafe_any_origin(),
+            iro_d.unsafe_ptr().as_unsafe_any_origin(),
+            cl_d.unsafe_ptr().as_unsafe_any_origin(),
+            batch,
+            total,
+        )
+        ctx.synchronize()
+
+        _to_host(ctx, scores_d, scores)
+        _to_host(ctx, pool_ids_d, pool_ids)
+        _to_host(ctx, selection_d, selection)
+        c.check_scores(s, scores, mnp)
+        c.check_pool_ids(s, pool_ids)
+        c.check_selection(s, selection, pool_ids)
         c.finish_step(s)
-    return c.ok.__bool__()
+    return c.finish().__bool__()
 
 
 def main() raises:
