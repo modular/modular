@@ -340,3 +340,7 @@ This version is still a work in progress.
 - Fixed a double-free when the owning iterator of an `Array` is moved, for
   example by `enumerate(arr^)` or `zip(arr^, ...)`. Each move destroyed the
   array's elements, which were then used and destroyed again.
+
+- `b64encode()`, and `repr()` of a string with characters that it escapes as
+  `\xNN`, now work at compile time on CPUs with SSE4 or NEON. Before,
+  `comptime x = repr("\x01")` failed to compile.

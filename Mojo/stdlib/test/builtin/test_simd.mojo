@@ -1289,6 +1289,24 @@ def test_shuffle_dynamic_size_64_uint8() raises:
     assert_equal(result, expected_result.join(expected_result))
 
 
+def test_shuffle_dynamic_comptime() raises:
+    comptime table = SIMD[.uint8, 16](
+        0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150
+    )
+
+    comptime narrow = table._dynamic_shuffle(SIMD[.uint8, 4](3, 0, 15, 7))
+    assert_equal(narrow, SIMD[.uint8, 4](30, 0, 150, 70))
+
+    comptime indices = SIMD[.uint8, 16](
+        3, 3, 5, 5, 7, 7, 9, 9, 11, 11, 13, 13, 15, 15, 0, 1
+    )
+    comptime wide = table._dynamic_shuffle(indices.join(SIMD[.uint8, 16](2)))
+    var expected = SIMD[.uint8, 16](
+        30, 30, 50, 50, 70, 70, 90, 90, 110, 110, 130, 130, 150, 150, 0, 10
+    )
+    assert_equal(wide, expected.join(SIMD[.uint8, 16](20)))
+
+
 def test_shuffle_dynamic_size_32_float() raises:
     # fmt: off
     var table_lookup = SIMD[.float64, 16](
