@@ -610,6 +610,10 @@ struct _Enumerate[InnerIteratorType: Iterator](
     def __iter__(var self) -> Self.IteratorOwnedType:
         return self^
 
+    # Inlined so an `enumerate` loop compiles like an index loop. Otherwise the
+    # loop can call `__next__` per element or keep testing a `StopIteration`
+    # flag. `.nodebug` because `.always` keeps that flag with debug info.
+    @inline(.nodebug)
     def __next__(mut self) raises StopIteration -> Self.Element:
         # This raises on error.
         var elt = next(self._inner)
