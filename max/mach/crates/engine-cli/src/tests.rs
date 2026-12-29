@@ -20,22 +20,6 @@ use super::{
     named_device_ordinals, resolve_max_image_embedding_rows, resolve_served_model_name,
 };
 
-/// Encoder handles are on unless turned off, and only an explicit
-/// `--encoder-handles` asks for them, which is what the inert-flag warning
-/// keys on.
-#[test]
-fn encoder_handles_default_on_and_the_flag_is_explicit() {
-    let parse = |extra: &[&str]| {
-        let mut args = MIN_REQUIRED_ARGS.to_vec();
-        args.extend(extra);
-        Cli::parse_from(args).encoder_handles
-    };
-    assert_eq!(parse(&[]), None);
-    assert_eq!(parse(&["--encoder-handles"]), Some(true));
-    assert_eq!(parse(&["--encoder-handles=true"]), Some(true));
-    assert_eq!(parse(&["--encoder-handles=false"]), Some(false));
-}
-
 /// Both shutdown signals reach tokio and not the handler MAX's runtime init
 /// leaves behind. Goes through `shutdown_signals`, the function
 /// `serve_until_shutdown` registers with. The stand-in handler only counts,
@@ -789,13 +773,6 @@ fn unlimited_prefill_keeps_legacy_capacity_even_with_chunking_enabled() {
 }
 
 // ---- spec flags ----
-
-#[test]
-fn reserve_fast_refusal_is_on_by_default_and_off_by_flag() {
-    assert!(parse(&[]).disagg_reserve_fast_refusal);
-    assert!(parse(&["--disagg-reserve-fast-refusal"]).disagg_reserve_fast_refusal);
-    assert!(!parse(&["--disagg-reserve-fast-refusal=false"]).disagg_reserve_fast_refusal);
-}
 
 /// Every tier flag tunes a tier `--host-offload-max-gb` asks for, so one
 /// without it is refused by name rather than ignored.

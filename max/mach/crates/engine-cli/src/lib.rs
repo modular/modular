@@ -429,13 +429,13 @@ struct Cli {
     #[arg(long, default_value_t = 8)]
     encoder_pull_stripes: usize,
 
-    /// Registered host memory that media handle reads land in over NIXL; `0`,
-    /// or `--encoder-handles=false`, keeps every pull on TCP. A read's rows
-    /// are copied out as it completes, so it holds the landing only while in
-    /// flight: size it for `--encoder-pull-concurrency` of the largest image
-    /// rows, plus a chunk per encoder warming up and room for failed and
-    /// stuck reads, whose spans are never reused. A pull that finds no free
-    /// run long enough goes over TCP. Needs a `dkv` build and
+    /// Registered host memory that media handle reads land in over NIXL; `0`
+    /// keeps every pull on TCP. A read's rows are copied out as it completes,
+    /// so it holds the landing only while in flight: size it for
+    /// `--encoder-pull-concurrency` of the largest image rows, plus a chunk
+    /// per encoder warming up and room for failed and stuck reads, whose
+    /// spans are never reused. A pull that finds no free run long enough goes
+    /// over TCP. Needs a `dkv` build and
     /// `MODULAR_NIXL_TRANSFER_BACKEND`; without them pulls stay on TCP.
     #[arg(long, default_value_t = ENCODER_PULL_RDMA_LANDING_BYTES)]
     encoder_pull_rdma_landing_bytes: usize,
@@ -446,21 +446,6 @@ struct Cli {
     /// `dkv` build.
     #[arg(long, default_value_t = 0)]
     encoder_pull_gpu_landing_bytes: usize,
-
-    /// Read an image's rows through the media handle the router puts beside
-    /// its encoder endpoint, with a one-sided NIXL read under the encoder's
-    /// lease, instead of pulling them; anything wrong with the handle pulls
-    /// by endpoint. Advertised as `encoder_import` once encoder pulls READ
-    /// through the engine's transport. Needs a `dkv` build. On by default;
-    /// `--encoder-handles=false` turns it off.
-    #[arg(
-        long,
-        action = clap::ArgAction::Set,
-        num_args = 0..=1,
-        require_equals = true,
-        default_missing_value = "true"
-    )]
-    encoder_handles: Option<bool>,
 
     /// `preferred` encodes an image locally when its pull fails. `required`
     /// never runs the vision tower: an image the engine cannot pull is
@@ -799,20 +784,6 @@ struct Cli {
     /// default) leaves it unbounded.
     #[arg(long, default_value_t = 0)]
     disagg_whole_prefill_budget_tokens: usize,
-
-    /// Refuse a decoder reservation `no_seat` on the RPC thread when the seat
-    /// count the scheduler published is full, before the prompt is validated
-    /// or queued. On by default; `--disagg-reserve-fast-refusal=false` sends
-    /// every ask to the scheduler, which refuses it there instead. See
-    /// docs/disaggregation.md.
-    #[arg(
-        long,
-        action = clap::ArgAction::Set,
-        num_args = 0..=1,
-        default_value_t = true,
-        default_missing_value = "true"
-    )]
-    disagg_reserve_fast_refusal: bool,
 
     /// How long a failed read that never settles keeps its pages out of the
     /// pool before they are leaked for good, in milliseconds.
@@ -1574,10 +1545,6 @@ async fn run() -> std::process::ExitCode {
     if let Some(media_preprocessor) = media_preprocessor {
         service = service.with_media_preprocessor(media_preprocessor);
     }
-    if !cli.disagg_reserve_fast_refusal {
-        info!("engine-cli: decoder reservations refuse no_seat only in the scheduler");
-    }
-    service = service.with_reserve_fast_refusal(cli.disagg_reserve_fast_refusal);
     info!(
         model_version = cli.model_version.as_ref().and_then(|v| v.to_str().ok()),
         weights_path = cli.weights_path.as_deref(),

@@ -4411,31 +4411,6 @@ async fn a_full_decoder_refuses_no_seat_before_validating_or_queueing() {
     assert_eq!(engine.asked.load(Ordering::Relaxed), 0);
 }
 
-/// With the fast refusal off, a full decoder's ask reaches its scheduler,
-/// whose refusal carries the same metadata.
-#[tokio::test]
-async fn a_full_decoder_without_fast_refusal_asks_its_scheduler() {
-    let occupancy = DecodeOccupancy { busy: 4, seats: 4 };
-    let mut engine = ReservingEngine::new(Some(occupancy));
-    engine.full = true;
-    *engine.answer.lock().unwrap() = Err(EngineError::ImportCapacityExhausted(
-        engine_core::disagg::ImportRefusal::NoSeat,
-    ));
-    let engine = Arc::new(engine);
-    let svc = disagg_service(engine.clone(), ModelInfo::default()).with_reserve_fast_refusal(false);
-    let refused = svc.reserve_kv_import(reserve_ask()).await.unwrap_err();
-    assert_eq!(engine.asked.load(Ordering::Relaxed), 1);
-    assert_eq!(refused.code(), Code::ResourceExhausted);
-    assert_eq!(
-        metadata(refused.metadata(), "mach-refusal"),
-        Some("no_seat")
-    );
-    assert_eq!(
-        metadata(refused.metadata(), "mach-decode-occupancy"),
-        Some("busy=4 seats=4")
-    );
-}
-
 /// An engine that publishes no seats sends no occupancy.
 #[tokio::test]
 async fn a_decoder_without_published_seats_sends_no_occupancy() {

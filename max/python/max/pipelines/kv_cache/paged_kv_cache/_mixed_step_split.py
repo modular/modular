@@ -52,8 +52,7 @@ from max.nn.kv_cache.input_types import (
 )
 
 MIXED_STEP_SPLIT_SWITCH = "MODULAR_MIXED_STEP_SPLIT"
-"""Set to ``0`` to fill zeros on the same graph, for A/B runs. Mach reads the
-same switch."""
+"""Set to ``0`` to fill zeros on the same graph, for A/B runs."""
 
 
 def mixed_step_decode_width(num_draft_tokens: int) -> int:

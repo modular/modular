@@ -32,26 +32,6 @@ const MIXED_STEP_SPLIT_DECODE_CAP: usize = 8;
 /// One replica's record.
 pub type MixedStepSplitRecord = [u32; MIXED_STEP_SPLIT_SIZE];
 
-/// On unless `MODULAR_MIXED_STEP_SPLIT=0`, which stages zeros on the same MEF
-/// for A/B runs.
-#[must_use]
-pub fn enabled_by_env() -> bool {
-    enabled_by(std::env::var("MODULAR_MIXED_STEP_SPLIT").ok().as_deref())
-}
-
-/// [`enabled_by_env`] for the switch's value, `None` when unset.
-#[must_use]
-pub fn enabled_by(switch: Option<&str>) -> bool {
-    switch.is_none_or(|v| v.trim() != "0")
-}
-
-/// [`enabled_by_env`], read once per process: the KV manager asks every step.
-#[must_use]
-pub fn enabled() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(enabled_by_env)
-}
-
 /// The widest row the split puts in the decode view: a verify row's
 /// `1 + k`. A wider bound would also take short prefill rows, which the
 /// persistent indexer scratch (`max_batch * (1 + k)` rows) does not cover.
@@ -376,14 +356,6 @@ mod tests {
             }),
             None
         );
-    }
-
-    #[test]
-    fn only_a_zero_switch_turns_the_split_off() {
-        assert!(enabled_by(None));
-        assert!(enabled_by(Some("1")));
-        assert!(!enabled_by(Some("0")));
-        assert!(!enabled_by(Some(" 0 ")));
     }
 
     #[test]

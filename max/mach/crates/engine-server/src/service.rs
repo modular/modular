@@ -1004,9 +1004,6 @@ pub struct InferenceServiceImpl {
     /// path (media-bearing requests are then rejected by the
     /// `supports_multimodal` guard, or `FAILED_PRECONDITION` as a backstop).
     media: Option<Arc<MediaPreprocessor>>,
-    /// Whether a full decoder refuses a reservation from its published seats
-    /// before the scheduler sees it (`--disagg-reserve-fast-refusal`).
-    reserve_fast_refusal: bool,
     /// `--model-version`, already checked as metadata. `None` sends nothing.
     model_version: Option<MetadataValue<Ascii>>,
 }
@@ -1037,18 +1034,8 @@ impl InferenceServiceImpl {
             request_limits,
             request_counter: AtomicU64::new(0),
             media: None,
-            reserve_fast_refusal: true,
             model_version: None,
         }
-    }
-
-    /// Whether a full decoder refuses a reservation `no_seat` on the RPC
-    /// thread, from the seats its scheduler published (on by default). Off,
-    /// every ask goes to the scheduler, which refuses it there.
-    #[must_use]
-    pub fn with_reserve_fast_refusal(mut self, on: bool) -> Self {
-        self.reserve_fast_refusal = on;
-        self
     }
 
     /// Tags every `Generate` answer, its refusals included, with
@@ -1358,9 +1345,7 @@ impl InferenceEngine for InferenceServiceImpl {
         // room, so it refuses here, before the prompt is validated or queued to
         // the engine loop. The scheduler counts the same seats and would
         // refuse it too; `engine_sched::decode_seats` says how far that holds.
-        if self.reserve_fast_refusal
-            && let Some(occupancy) = import.refuse_kv_import_for_seats()
-        {
+        if let Some(occupancy) = import.refuse_kv_import_for_seats() {
             return Err(reservation_refusal_status(
                 &EngineError::ImportCapacityExhausted(ImportRefusal::NoSeat),
                 Some(occupancy),

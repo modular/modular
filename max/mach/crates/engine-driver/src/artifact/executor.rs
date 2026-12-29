@@ -6249,8 +6249,7 @@ pub(crate) mod tests {
     /// row of `verify` with its `drafts`, the batch a DCP layout serves.
     /// The prompt row's query runs past the split's decode cap, so the
     /// record the cache builds for the step splits; without `split` the
-    /// step carries the zeros `MODULAR_MIXED_STEP_SPLIT=0` stages on the
-    /// same MEF.
+    /// step carries zeros, the record of a step the ops serve unsplit.
     fn mixed_step(
         kv: &UnifiedKv,
         forward: u64,

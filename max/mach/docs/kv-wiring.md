@@ -133,9 +133,6 @@ head view and a tail view so the op runs each view on its own route:
   other fields, and each replica's devices read that replica's record. An
   older export has no such slot; the engine binds `max_prompt_length` and
   `max_cache_length` only and nothing splits.
-- `MODULAR_MIXED_STEP_SPLIT=0` makes every record stager stage zeros on the
-  same MEF, for A/B runs: the KV manager and each adapter that builds its
-  own record read the switch. MAX Serve's KV managers read the same switch.
 
 ## Runtime input wiring
 

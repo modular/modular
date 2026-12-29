@@ -166,12 +166,12 @@ Hy4-flash with its DFly drafter at TP4 ([Hy4-flash](models/hy4-flash.md#dfly)).
   prompt row on their whole-batch route, so the fused graph takes a prompt row
   at every decode context parallel degree for correctness on both routes. The
   ops split a mixed step's rows into a decode and a prefill view up to K = 7,
-  which makes the mixed step fast; past that cap, under
-  `MODULAR_MIXED_STEP_SPLIT=0`, and with prompt rows at both ends of the batch,
-  the split stages zeros and the ops take the whole-batch route with the prompt
-  row. A mixed step verifies `--num-speculative-tokens-mixed-batch` drafts,
-  capped to `num_speculative_tokens`, or, unset, the decode width at its batch
-  size. A grammar row mixes on a graph that takes the grammar bitmask, and the
+  which makes the mixed step fast. Past that cap, or with prompt rows at both
+  ends of the batch, the split stages zeros and the ops take the whole-batch
+  route with the prompt row. A mixed step verifies
+  `--num-speculative-tokens-mixed-batch` drafts, capped to
+  `num_speculative_tokens`, or, unset, the decode width at its batch size. A
+  grammar row mixes on a graph that takes the grammar bitmask, and the
   acceptance metrics count decode rows only, with `mixed_verify_batches`
   counting the steps.
 - **Boundary replay.** With mixed verify on, an export that records

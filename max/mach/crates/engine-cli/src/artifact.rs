@@ -81,7 +81,6 @@ const HONORED: &[&str] = &[
     "encoder_pull_stripes",
     "encoder_pull_rdma_landing_bytes",
     "encoder_pull_gpu_landing_bytes",
-    "encoder_handles",
     "encoder_pull_mode",
     "host_offload_max_gb",
     "disk_offload_dir",
@@ -132,7 +131,6 @@ const HONORED: &[&str] = &[
     "disagg_import_shed",
     "disagg_import_reuse",
     "disagg_whole_prefill_budget_tokens",
-    "disagg_reserve_fast_refusal",
     "disagg_quarantine_ms",
     "disagg_shutdown_drain_ms",
     "disagg_pipeline_artifact",
@@ -556,7 +554,7 @@ fn images(
             stripes: cli.encoder_pull_stripes,
             rdma_landing_bytes: cli.encoder_pull_rdma_landing_bytes,
             mode: cli.encoder_pull_mode.into(),
-            handles: cli.encoder_handles.unwrap_or(true),
+            handles: true,
         },
     )
     .map_err(|e| format!("engine-cli: {e}"))?;
@@ -1078,7 +1076,6 @@ mod tests {
                 "import",
                 "--disagg-admission-wait-ms",
                 "1500",
-                "--disagg-reserve-fast-refusal=false",
             ]))
             .is_empty(),
             "a P/D role is served"
@@ -1128,7 +1125,6 @@ mod tests {
         "--disagg-import-reuse",
         "--disagg-whole-prefill-budget-tokens",
         "65536",
-        "--disagg-reserve-fast-refusal=false",
         "--disagg-quarantine-ms",
         "45000",
         "--disagg-shutdown-drain-ms",

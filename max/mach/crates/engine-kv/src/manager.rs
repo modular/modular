@@ -961,7 +961,7 @@ impl UnifiedKvCache {
             decode_width,
             &self.shared.plan,
             self.shared.attention.as_ref(),
-            engine_core::mixed_step_split::enabled(),
+            true,
             self.fed_margin(),
         )
     }
@@ -1951,7 +1951,7 @@ impl UnifiedKvCache {
             batch.decode_width,
             &self.shared.plan,
             self.shared.attention.as_ref(),
-            engine_core::mixed_step_split::enabled(),
+            true,
             self.fed_margin(),
         )
     }
