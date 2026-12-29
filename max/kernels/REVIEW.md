@@ -2,10 +2,10 @@
 
 ## New kernels
 
-- Write new kernels in Moka. If a new kernel ships as a hand-written
-  TileTensor port, include its Moka component, tests, and build targets
-  in the same PR. If a new kernel has no Moka implementation, flag it
-  and ask what prevents using Moka.
+- Write new kernels in Moka, and ship the Moka kernel itself with its
+  tests and build targets. If a PR adds a hand-written kernel, whether
+  new or ported from a Moka kernel, flag it and ask what prevents using
+  Moka.
 
 ## Moka checks
 
@@ -57,11 +57,11 @@
   and for the affected configurations. When a dispatch threshold
   changes, look for measurements on both sides of the boundary.
 
-## Hand-written kernels and ports
+## Hand-written kernels
 
 - When waits, barriers, or scratch storage change, identify the
   affected producer and consumer paths and ask for evidence that
   exercises the changed synchronization or lifetime on the target.
-- For a hand-written Moka port, ask for a direct comparison of its
-  results against the Moka implementation and for synchronization
-  evidence for the port itself.
+- When a change edits an existing hand-written port of a Moka kernel,
+  ask for a direct comparison of its results against the Moka kernel and
+  whether the call can switch to the Moka kernel instead.
