@@ -66,7 +66,7 @@ The KV cache is BF16 only: attention sinks need the KV dtype to match Q.
 ./bazelw run --config=release //max/mach:run -- release \
   --model-id XiaomiMiMo/MiMo-V2.6-Pro-MOPD \
   --weights <checkpoint snapshot> --model ~/artifacts/mimo-v2.6-pro-tp8-256k.m \
-  --device-graph-capture --enable-chunked-prefill --address 0.0.0.0:50051
+  --device-graph-capture --address 0.0.0.0:50051
 ```
 
 The engine reads the devices, sizing and KV format from the artifact. Front

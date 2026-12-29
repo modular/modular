@@ -55,7 +55,7 @@ drops `logit_rows`. Mach's generic planner reads the same contract.
 ./bazelw run --config=release //max/mach:run -- release \
   --model-id LiquidAI/LFM3-1.7B --weights <checkpoint snapshot> \
   --model ~/artifacts/lfm3.m --device-memory-utilization 0.6 \
-  --max-new-tokens 8192 --enable-chunked-prefill \
+  --max-new-tokens 8192 \
   --address 0.0.0.0:50051
 ```
 

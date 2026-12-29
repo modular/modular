@@ -377,26 +377,21 @@ Past the count caps, the first bound a many-image request meets is the
 engine's inject capacity (`max_image_embedding_rows`, see
 [inject-buffer sizing](#inject-buffer-sizing)), then `--max-length`. Both
 refuse the whole request with `INVALID_ARGUMENT` and leave the engine
-serving. How far a raised cap reaches depends on chunked prefill. Without
-`--enable-chunked-prefill` the engine prefills a request in one chunk, so a
-request whose image rows exceed the inject capacity is refused whatever the
-count caps allow. Measured on 2 x B200 with the production Qwen3.8-27B-NVFP4 TP2
-launch (`--max-length 262144`, `--max-batch-input-tokens 2048`, MTP speculation
-and graph capture on, inject capacity 51200 rows), one request at a time:
+serving. Chunked prefill is always on, so a request is bounded by
+`--max-length` rather than by its image count. Measured on 2 x B200 with the
+production Qwen3.8-27B-NVFP4 TP2 launch (`--max-length 262144`,
+`--max-batch-input-tokens 2048`, MTP speculation and graph capture on, inject
+capacity 51200 rows), one request at a time:
 
-| Images per request | Without chunked prefill (fits 51200 rows) | With chunked prefill (prompt tokens, TTFT) |
-|--------------------|-------------------------------------------|--------------------------------------------|
-| 1024x1024 JPEG     | 50                                        | 192 served (197,061, 13 s)                 |
-| 2048x1536 JPEG     | 16                                        | 80 served (245,988, 16 s)                  |
-| Half of each       | 25                                        | 96 served (196,868, 15 s)                  |
+| Images per request | Served (prompt tokens, TTFT) |
+|--------------------|------------------------------|
+| 1024x1024 JPEG     | 192 (197,061, 13 s)          |
+| 2048x1536 JPEG     | 80 (245,988, 16 s)           |
+| Half of each       | 96 (196,868, 15 s)           |
 
-With chunked prefill a request is bounded by `--max-length` rather than by its
-image count, and eight concurrent 48-image requests of the mixed shape served
-at a TTFT near 5 s each. Without `--enable-chunked-prefill` on that launch,
-expect a request of more than 16 large images to be refused by the inject
-capacity, whatever the count caps allow. A larger image, a smaller
-`--max-length`, or a different model moves these numbers, so re-measure before
-raising a cap with the override.
+Eight concurrent 48-image requests of the mixed shape served at a TTFT near
+5 s each. A larger image, a smaller `--max-length`, or a different model moves
+these numbers, so re-measure before raising a cap with the override.
 
 When the orchestrator refuses a media item with a message that covers more
 than one cause, it logs an `info` event, `refused media item: ...`, beside the

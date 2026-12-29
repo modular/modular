@@ -82,7 +82,7 @@ checkpoint's weights.
 ./bazelw run --config=release //max/mach:run -- release \
   --model-id zai-org/GLM-5.3-Flash --weights <zai-org/GLM-5.3-Flash snapshot> \
   --model $PWD/flash-tp4.m --device-memory-utilization 0.80 \
-  --enable-chunked-prefill --address 0.0.0.0:50051
+  --address 0.0.0.0:50051
 ```
 
 The engine logs `engine-cli: serving the pipeline artifact through
@@ -274,7 +274,7 @@ snapshot beside the target's:
   --model-id zai-org/GLM-5.3-Flash --weights <zai-org/GLM-5.3-Flash snapshot> \
   --model $PWD/flash-dfly-fp8-2xmi355.m \
   --spec-model-path <AngelSlim/GLM-5.3-Flash-DFly2-B6 snapshot> \
-  --device-memory-utilization 0.82 --enable-chunked-prefill \
+  --device-memory-utilization 0.82 \
   --address 0.0.0.0:50051
 ```
 

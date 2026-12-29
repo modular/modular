@@ -72,10 +72,9 @@ prompt, and with the hint on, thinking-on `json_schema` requests reason until
 The smoke and nightly benchmark rows serve a KV pool as large as MAX's, which
 takes `MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT=95`,
 `MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_VMM_PAGE_MB=32` and
-`--device-memory-utilization 0.97`, add `--device-graph-capture
---enable-chunked-prefill`, and keep a host KV tier
-without a disk level (`--host-offload-max-gb 80 --disk-offload-max-gb 0`), as
-MAX's recipe does.
+`--device-memory-utilization 0.97`, add `--device-graph-capture`, and keep a
+host KV tier without a disk level
+(`--host-offload-max-gb 80 --disk-offload-max-gb 0`), as MAX's recipe does.
 
 ## Capture
 

@@ -60,7 +60,7 @@ Pass `--devices gpu:0` for TP1.
 MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT=85 ./bazelw run --config=release //max/mach:run -- release \
   --model-id nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4 \
   --weights <checkpoint snapshot> --model ~/artifacts/nemo-nvfp4-tp2.m \
-  --device-graph-capture --enable-chunked-prefill --address 0.0.0.0:50051
+  --device-graph-capture --address 0.0.0.0:50051
 ```
 
 The engine reads the devices, sizing and KV format from the artifact.

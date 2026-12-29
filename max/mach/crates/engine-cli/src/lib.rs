@@ -260,11 +260,6 @@ struct Cli {
     #[arg(long, default_value_t = 0.25, value_parser = parse_share)]
     sjf_prefill_head_share: f64,
 
-    /// Accepted and ignored: chunked prefill (split over-budget prefills) is
-    /// always on.
-    #[arg(long, default_value = "false")]
-    enable_chunked_prefill: bool,
-
     /// Maximum requests waiting for admission to a batch (accepted, or in the
     /// prefill queue, but not yet running). A request arriving at the cap is
     /// refused with `RESOURCE_EXHAUSTED`, which the orchestrator answers with
@@ -350,15 +345,6 @@ struct Cli {
     /// Disable CUDA graph capture.
     #[arg(long)]
     no_device_graph_capture: bool,
-
-    /// Accepted and ignored, so deployments that pass it still boot: prefix
-    /// caching is on unless the artifact cannot use it.
-    #[arg(
-        id = "enable_prefix_caching",
-        long = "enable-prefix-caching",
-        hide = true
-    )]
-    _enable_prefix_caching: bool,
 
     /// Keep the checkpoint's pages resident after initialization instead of
     /// dropping them; the mappings stay either way. For measuring what the

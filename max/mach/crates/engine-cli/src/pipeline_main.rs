@@ -299,14 +299,6 @@ pub(crate) struct Args {
     /// for it, and with `--dkv-endpoint` stores its prompt for later turns.
     #[arg(long, conflicts_with = "disagg_export")]
     prefill_only: bool,
-    /// Accepted and ignored, so deployments that pass it still boot: the
-    /// stages always keep completed prompts' pages for prefix reuse.
-    #[arg(
-        id = "enable_prefix_caching",
-        long = "enable-prefix-caching",
-        hide = true
-    )]
-    _enable_prefix_caching: bool,
     /// Sampling temperature (0.0 = greedy) of a request that sets none.
     /// Defaults to the pipeline artifact's `sampling_defaults`.
     #[arg(long)]
@@ -361,10 +353,8 @@ pub(crate) struct Args {
     /// Regular engine switches with no pipeline meaning, accepted so that a
     /// launcher with only the regular flag set (the Mammoth operator, which
     /// renders no launch without a sampler flag) can start a pipeline: the
-    /// artifact decides how its stages capture, chunk and sample. Startup
-    /// logs the ones given; each may repeat.
-    #[arg(long, hide = true, overrides_with = "enable_chunked_prefill")]
-    enable_chunked_prefill: bool,
+    /// artifact decides how its stages capture and sample. Startup logs the
+    /// ones given; each may repeat.
     #[arg(long, hide = true, overrides_with = "no_sampler")]
     no_sampler: bool,
     #[arg(long, hide = true, overrides_with = "device_graph_capture")]
@@ -415,7 +405,6 @@ impl Args {
     /// The accepted regular switches with no pipeline meaning that were given.
     fn ignored(&self) -> Vec<&'static str> {
         [
-            ("--enable-chunked-prefill", self.enable_chunked_prefill),
             ("--no-sampler", self.no_sampler),
             ("--device-graph-capture", self.device_graph_capture),
         ]
@@ -2375,7 +2364,6 @@ mod tests {
             "--devices=2,3",
             "--window=2",
             "--disagg-export",
-            "--enable-chunked-prefill",
             "--no-sampler",
             "--device-graph-capture",
             "--no-sampler",
@@ -2392,14 +2380,7 @@ mod tests {
         assert_eq!(args.window, 2);
         assert_eq!(args.shutdown_timeout, Some(160));
         assert!(args.disagg_export);
-        assert_eq!(
-            args.ignored(),
-            [
-                "--enable-chunked-prefill",
-                "--no-sampler",
-                "--device-graph-capture"
-            ]
-        );
+        assert_eq!(args.ignored(), ["--no-sampler", "--device-graph-capture"]);
         assert!(parse(&[]).ignored().is_empty());
     }
 
@@ -2514,7 +2495,7 @@ mod tests {
     }
 
     #[test]
-    fn an_exporting_replica_accepts_the_ignored_prefix_caching_flag_but_not_prefill_only() {
+    fn caching_and_chunking_flags_are_gone_and_an_exporting_replica_refuses_prefill_only() {
         let parse = |flags: &[&str]| {
             Args::try_parse_from(
                 [
@@ -2527,9 +2508,10 @@ mod tests {
                 .chain(flags),
             )
         };
-        let args = parse(&["--disagg-export", "--enable-prefix-caching"]).unwrap();
-        assert!(args.disagg_export);
+        assert!(parse(&["--disagg-export"]).unwrap().disagg_export);
         assert!(parse(&["--disagg-export", "--prefill-only"]).is_err());
+        assert!(parse(&["--enable-prefix-caching"]).is_err());
+        assert!(parse(&["--enable-chunked-prefill"]).is_err());
     }
 
     #[test]

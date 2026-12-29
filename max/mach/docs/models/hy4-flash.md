@@ -172,7 +172,7 @@ vocabulary is read from it.
 ./bazelw run --config=release //max/mach:run -- release \
   --model-id modular/Hy4-flash-6L-64E --weights ~/fixtures/Hy4-flash-6L-64E \
   --model ~/artifacts/hy4-flash-6l.m --address 0.0.0.0:50051 \
-  --no-overlap --device-graph-capture --enable-chunked-prefill
+  --no-overlap --device-graph-capture
 ```
 
 This export stops at 8,192 tokens, where the pooled indexer still takes one
@@ -193,7 +193,7 @@ The checkpoint at TP4 on four B200s, as the serve smoke test runs it.
 ./bazelw run --config=release //max/mach:run -- release \
   --model-id tencent/Hy4-flash --weights $SNAPSHOT \
   --model ~/artifacts/hy4-flash-tp4.m --address 0.0.0.0:50051 \
-  --no-overlap --device-graph-capture --enable-chunked-prefill
+  --no-overlap --device-graph-capture
 ```
 
 The FP8 checkpoint at TP4 on four B200s, as its smoke run served it.
@@ -211,7 +211,7 @@ on one.
 ./bazelw run --config=release //max/mach:run -- release \
   --model-id tencent/Hy4-flash-FP8 --weights $SNAPSHOT \
   --model ~/artifacts/hy4-flash-fp8-tp4.m --address 0.0.0.0:50051 \
-  --no-overlap --device-graph-capture --enable-chunked-prefill
+  --no-overlap --device-graph-capture
 ```
 
 Front any of them with the orchestrator:

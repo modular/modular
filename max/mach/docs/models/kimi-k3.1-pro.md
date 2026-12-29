@@ -76,8 +76,7 @@ MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT=85 ./bazelw run --config=rele
 
 Device graph capture stays off until the grouped expert matmul is capture-safe
 on CDNA4: every smoke row and the weekly cell serve this checkpoint with
-`--no-device-graph-capture`. The DCP8 build also serves with
-`--enable-chunked-prefill`, as its smoke row does.
+`--no-device-graph-capture`.
 
 The artifact takes the place of the device, sizing, KV and speculative flags
 (`--devices`, `--max-batch-size`, `--kv-cache-dtype`, `--num-speculative-tokens`

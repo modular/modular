@@ -368,7 +368,7 @@ mod tests {
         let (origins, matches, path) = parse(
             &cmd,
             Some("max-batch-size: 8\ndevices: [0, 1]\n"),
-            &["--enable-prefix-caching"],
+            &["--keep-weight-pages"],
         );
         let table = origins.table(&matches.unwrap());
         let path = path.unwrap();
@@ -379,7 +379,7 @@ mod tests {
         for row in [
             format!("--max-batch-size = 8 (set in {path} (key `max-batch-size`))"),
             format!("--devices = 0,1 (set in {path} (key `devices`))"),
-            "--enable-prefix-caching = true (set on the command line)".to_string(),
+            "--keep-weight-pages = true (set on the command line)".to_string(),
             "--prefix-aware-prefill = true (the default)".to_string(),
             "--metrics-address (not set)".to_string(),
         ] {

@@ -186,6 +186,14 @@ fn try_parse(extra: &[&str]) -> Result<Cli, clap::Error> {
     Cli::try_parse_from(argv)
 }
 
+/// Mach always caches prefixes and always chunks prefills, so neither
+/// switch is accepted.
+#[test]
+fn the_removed_caching_and_chunking_flags_are_refused() {
+    assert!(try_parse(&["--enable-prefix-caching"]).is_err());
+    assert!(try_parse(&["--enable-chunked-prefill"]).is_err());
+}
+
 #[test]
 fn a_head_share_of_zero_is_refused() {
     for share in ["0", "-0.1", "1.5"] {
@@ -361,10 +369,6 @@ fn bundle_conflicting_flags_names_each_family() {
         probe(&["--device-graph-capture"]),
         vec!["--device-graph-capture"]
     );
-    assert!(
-        probe(&["--enable-prefix-caching"]).is_empty(),
-        "the ignored prefix-caching flag never conflicts"
-    );
     // Multiple offenders are all reported, not just the first.
     assert_eq!(
         probe(&["--weights-path", "/w", "--spec-model-path", "/d"]),
@@ -395,10 +399,6 @@ fn block_diffusion_conflicting_flags_names_each_family() {
     assert_eq!(
         probe(&["--device-graph-capture"]),
         vec!["--device-graph-capture"]
-    );
-    assert!(
-        probe(&["--enable-prefix-caching"]).is_empty(),
-        "the ignored prefix-caching flag never conflicts"
     );
     // Multiple offenders are all reported, not just the first.
     assert_eq!(

@@ -309,8 +309,8 @@ pub(crate) mod tests {
                     .conflicts_with("device"),
             )
             .arg(
-                Arg::new("enable_prefix_caching")
-                    .long("enable-prefix-caching")
+                Arg::new("keep_weight_pages")
+                    .long("keep-weight-pages")
                     .action(ArgAction::SetTrue),
             )
             .arg(
@@ -481,13 +481,13 @@ pub(crate) mod tests {
     fn switches_take_bools() {
         let cmd = command();
         assert_eq!(
-            added(&cmd, "enable-prefix-caching: true\n", &[]),
-            ["--enable-prefix-caching"]
+            added(&cmd, "keep-weight-pages: true\n", &[]),
+            ["--keep-weight-pages"]
         );
-        assert!(added(&cmd, "enable-prefix-caching: false\n", &[]).is_empty());
+        assert!(added(&cmd, "keep-weight-pages: false\n", &[]).is_empty());
         let error = expand(&cmd, "prefix-aware-prefill: false\n", &[]).unwrap_err();
         assert!(error.contains("no-prefix-aware-prefill: true"), "{error}");
-        let error = expand(&cmd, "enable-prefix-caching: yes please\n", &[]).unwrap_err();
+        let error = expand(&cmd, "keep-weight-pages: yes please\n", &[]).unwrap_err();
         assert!(error.contains("true or false"), "{error}");
     }
 

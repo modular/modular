@@ -82,7 +82,7 @@ MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT=90 ./bazelw run --config=rele
 MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT=90 ./bazelw run --config=release //max/mach:run -- release \
   --model-id RadixArk/GLM-5.3-NVFP4 --weights <RadixArk/GLM-5.3-NVFP4 snapshot> \
   --model ~/artifacts/glm53-nvfp4-mtp.m \
-  --device-memory-utilization 0.85 --enable-chunked-prefill \
+  --device-memory-utilization 0.85 \
   --address 0.0.0.0:50051
 ```
 
@@ -588,7 +588,7 @@ MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT=90 MODULAR_DEVICE_CONTEXT_MEM
 MODULAR_OVERLAP_SHARED_EXPERT=0 ./bazelw run --config=release //max/mach:run -- release \
   --model-id RadixArk/GLM-5.3-NVFP4 --weights <RadixArk/GLM-5.3-NVFP4 snapshot> \
   --model ~/artifacts/glm53-nvfp4-dp8-mtp.m \
-  --device-memory-utilization 0.85 --enable-chunked-prefill \
+  --device-memory-utilization 0.85 \
   --enable-in-flight-batching \
   --address 0.0.0.0:50051
 ```
@@ -625,7 +625,7 @@ MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT=85 ./bazelw run --config=rele
 MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT=90 ./bazelw run --config=release //max/mach:run -- release \
   --model-id zai-org/GLM-5.3 --weights <zai-org/GLM-5.3 snapshot> \
   --model ~/artifacts/glm53-fp8-mtp.m \
-  --device-memory-utilization 0.75 --enable-chunked-prefill --device-graph-capture \
+  --device-memory-utilization 0.75 --device-graph-capture \
   --address 0.0.0.0:50051
 ```
 

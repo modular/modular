@@ -2019,19 +2019,13 @@ mod tests {
         assert_eq!(at.map(|i| flags[i + 1].as_str()), Some("0.8"), "{flags:?}");
     }
 
-    /// Prefix caching and capture follow the artifact, as when Mach serves
-    /// it. Only a refusal by name reaches the boot, and prefix caching has
-    /// none.
+    /// Capture follows the artifact, as when Mach serves it. Only a refusal
+    /// by name reaches the boot.
     #[test]
     fn an_artifact_boot_passes_the_schedulers_refusals_through() {
-        let policy = [
-            "--enable-chunked-prefill",
-            "--enable-prefix-caching",
-            "--no-device-graph-capture",
-        ];
         let plain = artifact_boot_flags(&artifact_cli(&[]));
         assert!(
-            !plain.iter().any(|f| policy.contains(&f.as_str())),
+            !plain.iter().any(|f| f == "--no-device-graph-capture"),
             "{plain:?}"
         );
         let refused = artifact_boot_flags(&artifact_cli(&["--no-device-graph-capture"]));

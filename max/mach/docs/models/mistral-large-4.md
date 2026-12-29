@@ -110,7 +110,7 @@ MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT=90 \
   --model-id mistralai/Mistral-Large-4-1T-A52B-NVFP4 \
   --weights <checkpoint snapshot> \
   --model ~/artifacts/mistral-large-4-tp8.m \
-  --device-memory-utilization 0.85 --enable-chunked-prefill \
+  --device-memory-utilization 0.85 \
   --device-graph-capture --address 0.0.0.0:50051
 ```
 

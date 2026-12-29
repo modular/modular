@@ -320,7 +320,7 @@ the target's:
   --weights <nvidia/DeepSeek-V4.1-Flash-NVFP4 snapshot> \
   --model $PWD/dsv41-flash-nvfp4-dfly-dep4.m \
   --spec-model-path <AngelSlim/DS-V4.1-Flash-DFly2-B6 snapshot> \
-  --device-memory-utilization 0.9 --enable-chunked-prefill \
+  --device-memory-utilization 0.9 \
   --address 0.0.0.0:50051
 ```
 
