@@ -2817,6 +2817,120 @@ def test_is_power_of_two() raises:
     assert_equal(Int64.min.is_power_of_two(), False)
 
 
+def test_remainder() raises:
+    assert_equal(Int(7).remainder(3), 1)
+    assert_equal(Int(-7).remainder(3), -1)
+    assert_equal(Int(7).remainder(-3), 1)
+    assert_equal(Int(-7).remainder(-3), -1)
+    assert_equal(Int(6).remainder(3), 0)
+    assert_equal(Int(-6).remainder(3), 0)
+    assert_equal(Int(2).remainder(5), 2)
+    assert_equal(Int(-2).remainder(5), -2)
+
+    assert_equal(Int(5).remainder(0), 0)
+    assert_equal(Int(-5).remainder(0), 0)
+    assert_equal(Int(0).remainder(0), 0)
+
+    assert_equal(Int64.min.remainder(-1), 0)
+    assert_equal(Int64.min.remainder(Int64.min), 0)
+    assert_equal(Int64.min.remainder(Int64.max), -1)
+    assert_equal(Int64.max.remainder(Int64.min), Int64.max)
+    assert_equal(Int64.max.remainder(-1), 0)
+
+    assert_equal(UInt8.max.remainder(UInt8.max), 0)
+    assert_equal(UInt8.max.remainder(7), 3)
+    assert_equal(UInt8(254).remainder(UInt8.max), 254)
+    assert_equal(UInt64.max.remainder(10), 5)
+
+    var values = SIMD[.int32, 4](7, -7, 7, -7)
+    assert_equal(
+        values.remainder(SIMD[.int32, 4](3, 3, -3, -3)),
+        SIMD[.int32, 4](1, -1, 1, -1),
+    )
+    assert_equal(
+        values.remainder(SIMD[.int32, 4](0, 7, 1, 4)),
+        SIMD[.int32, 4](0, 0, 0, -3),
+    )
+
+    comptime remainder = Int(-17).remainder(5)
+    assert_equal(remainder, -2)
+
+
+def test_remainder_every_8_bit_pair() raises:
+    for a, b in product(range(-128, 128), range(-128, 128)):
+        var magnitude = abs(a) % abs(b) if b != 0 else 0
+        assert_equal(
+            Int8(a).remainder(Int8(b)),
+            Int8(-magnitude if a < 0 else magnitude),
+            msg=String(a, ".remainder(", b, ")"),
+        )
+    for a, b in product(range(256), range(256)):
+        assert_equal(
+            UInt8(a).remainder(UInt8(b)),
+            UInt8(a % b if b != 0 else 0),
+            msg=String(a, ".remainder(", b, ")"),
+        )
+
+
+def test_is_multiple_of() raises:
+    assert_true(Int(12).is_multiple_of(4))
+    assert_false(Int(12).is_multiple_of(5))
+    assert_true(Int(-12).is_multiple_of(4))
+    assert_true(Int(12).is_multiple_of(-4))
+    assert_true(Int(-12).is_multiple_of(-4))
+    assert_false(Int(-12).is_multiple_of(-5))
+
+    assert_true(Int(0).is_multiple_of(0))
+    assert_false(Int(5).is_multiple_of(0))
+    assert_false(Int(-5).is_multiple_of(0))
+    assert_true(Int(0).is_multiple_of(7))
+
+    assert_true(Int64.min.is_multiple_of(-1))
+    assert_true(Int64.min.is_multiple_of(Int64.min))
+    assert_true(Int64.min.is_multiple_of(2))
+    assert_false(Int64.min.is_multiple_of(3))
+    assert_false(Int64.max.is_multiple_of(Int64.min))
+    assert_true(Int64.max.is_multiple_of(-1))
+
+    assert_true(UInt8.max.is_multiple_of(UInt8.max))
+    assert_true(UInt8.max.is_multiple_of(5))
+    assert_false(UInt8(254).is_multiple_of(UInt8.max))
+    assert_false(UInt64(1).is_multiple_of(UInt64.max))
+
+    var values = SIMD[.int32, 4](0, 6, -9, 12)
+    assert_equal(values.is_multiple_of(3), SIMD[.bool, 4](fill=True))
+    assert_equal(
+        values.is_multiple_of(SIMD[.int32, 4](0, -4, 9, 5)),
+        SIMD[.bool, 4](True, False, True, False),
+    )
+    assert_equal(
+        SIMD[.int32, 4](0, 5, 0, 7).is_multiple_of(
+            SIMD[.int32, 4](0, 0, 7, -7)
+        ),
+        SIMD[.bool, 4](True, False, True, True),
+    )
+
+    comptime is_multiple = Int(24).is_multiple_of(8)
+    assert_true(is_multiple)
+
+
+def test_is_multiple_of_every_8_bit_pair() raises:
+    for a, b in product(range(-128, 128), range(-128, 128)):
+        var expected = a == 0 if b == 0 else a % b == 0
+        assert_equal(
+            Int8(a).is_multiple_of(Int8(b)),
+            expected,
+            msg=String(a, ".is_multiple_of(", b, ")"),
+        )
+    for a, b in product(range(256), range(256)):
+        var expected = a == 0 if b == 0 else a % b == 0
+        assert_equal(
+            UInt8(a).is_multiple_of(UInt8(b)),
+            expected,
+            msg=String(a, ".is_multiple_of(", b, ")"),
+        )
+
+
 def test_comptime() raises:
     comptime v = Int32(0b1111_1111)
     comptime n = count_leading_zeros(v)

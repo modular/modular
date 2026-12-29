@@ -2623,6 +2623,75 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
         return self.gt(0) & (self & (self - 1)).eq(0)
 
+    @inline(.nodebug)
+    def remainder(self, other: Self, /) -> Self where Self.dtype.is_integral():
+        """Returns the remainder of dividing each element by the matching
+        element of `other`, with the quotient rounded toward zero.
+
+        Constraints:
+            The element type must be integral.
+
+        Args:
+            other: The values to divide by, one for each element.
+
+        Returns:
+            A vector whose element at position `i` is the remainder of
+            `self[i]` divided by `other[i]`.
+
+        Examples:
+
+        ```mojo
+        var values = SIMD[DType.int32, 4](7, -7, 7, -7)
+        var divisors = SIMD[DType.int32, 4](3, 3, -3, -3)
+        print(values.remainder(divisors))  # [1, -1, 1, -1]
+        print(values % divisors)  # [1, 2, -2, -1]
+        print(Int(5).remainder(0))  # 0
+        ```
+        """
+        # The sign of the divisor doesn't change the remainder, and with `abs`
+        # the divisor is never `-1`, so `MIN` can't overflow `pop.rem`. A
+        # remainder by `1` is `0`, the result for a zero divisor.
+        var divisor = other.eq(0).select(Self(1), abs(other))
+        return Self(
+            mlir_value=__mlir_op.`pop.rem`(
+                self._mlir_value, divisor._mlir_value
+            )
+        )
+
+    @inline(.nodebug)
+    def is_multiple_of(
+        self, other: Self, /
+    ) -> SIMD[.bool, Self.length] where Self.dtype.is_integral():
+        """Returns whether each element is a multiple of the matching element
+        of `other`.
+
+        A value `a` is a multiple of `b` when `a == n * b` for some integer
+        `n`. So `0` is a multiple of every value, and `0` is the only multiple
+        of `0`. Every pair of values gives a result: `other` can be `0`, and
+        an element can be the minimum value while `other` is `-1`.
+
+        Constraints:
+            The element type must be integral.
+
+        Args:
+            other: The values to divide by, one for each element.
+
+        Returns:
+            A vector whose element at position `i` is `True` if `self[i]` is a
+            multiple of `other[i]`, otherwise `False`.
+
+        Examples:
+
+        ```mojo
+        var values = SIMD[DType.int32, 4](0, 6, -9, 12)
+        var divisors = SIMD[DType.int32, 4](0, 2, 3, 5)
+        print(values.is_multiple_of(divisors))  # [True, True, True, False]
+        print(values.is_multiple_of(3).reduce_and())  # True
+        print(Int(5).is_multiple_of(0))  # False
+        ```
+        """
+        return other.eq(0).select(self.eq(0), self.remainder(other).eq(0))
+
     @inline(.never)
     def write_to(self, mut writer: Some[Writer]):
         """

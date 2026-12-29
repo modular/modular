@@ -223,6 +223,13 @@ This version is still a work in progress.
   `.of_bytes[64]()`. It replaces hand-written checks like
   `Int(ptr) % align_of[T]() == 0`.
 
+- `SIMD.remainder()` returns the remainder of an integer division with the
+  quotient rounded toward zero.
+
+- `SIMD.is_multiple_of()` returns whether each element of an integer vector is a
+  multiple of the matching element of another, as in
+  `Int(12).is_multiple_of(4)`.
+
 ## GPU programming
 
 ## Tooling changes
