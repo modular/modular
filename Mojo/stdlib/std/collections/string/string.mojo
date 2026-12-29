@@ -2560,7 +2560,9 @@ def ascii(value: StringSpan) -> String:
     """
     var use_dquote = "'" in value and '"' not in value
     var quote = '"' if use_dquote else "'"
-    var result = String(quote)
+    # Enough for the quotes and a string that needs no escapes.
+    var result = String(capacity_bytes=value.byte_length() + 2)
+    result += quote
 
     for char in value.codepoints():
         var code = Int(char)
