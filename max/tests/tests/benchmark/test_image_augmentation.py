@@ -441,7 +441,8 @@ def test_augment_chat_samples_excludes_warmup_session_over_budget(
             samples,
             fraction=1.0,
             image_count=1,
-            image_long_side=512,
+            # One token, so the prefix and not the image exceeds the budget.
+            image_long_side=32,
             image_aspect_ratio=1.0,
             turn="first",
             max_chat_len=40,
@@ -454,31 +455,9 @@ def test_augment_chat_samples_excludes_warmup_session_over_budget(
     assert samples.chat_sessions[0].messages[0].images == []
 
 
-def test_augment_request_samples_skips_prompt_with_no_user_message() -> None:
+def test_a_request_with_no_user_message_is_skipped() -> None:
     """The driver attaches images to the first user message; with none, they
     are dropped at send time, so their tokens must never be counted."""
-    system_only = make_sampled_request(
-        [ChatMessage(role="system", content="be terse")],
-        prompt_len=5,
-        output_len=8,
-        ignore_eos=False,
-    )
-    samples = RequestSamples(requests=[system_only])
-
-    augment_samples_with_images(
-        samples,
-        fraction=1.0,
-        image_count=1,
-        image_long_side=512,
-        image_aspect_ratio=1.0,
-        seeds=Seeds(0),
-    )
-
-    assert system_only.encoded_images == []
-    assert system_only.prompt_len == 5
-
-
-def test_a_request_with_no_user_message_is_skipped() -> None:
     # Every request is picked; only those with a user message get images.
     system_only = [
         make_sampled_request(
@@ -503,6 +482,7 @@ def test_a_request_with_no_user_message_is_skipped() -> None:
     )
 
     assert all(not r.encoded_images for r in system_only)
+    assert all(r.prompt_len == 5 for r in system_only)
     with_images = sum(1 for r in samples.requests if r.encoded_images)
     assert with_images == 4
 
@@ -587,6 +567,22 @@ def test_augment_samples_skips_chat_judge() -> None:
     assert after == before
 
 
+def _picked_sessions(seed: int) -> list[int | None]:
+    samples = ChatSamples(chat_sessions=[make_session(i) for i in range(40)])
+    augment_samples_with_images(
+        samples,
+        fraction=0.3,
+        image_count=1,
+        image_long_side=512,
+        image_aspect_ratio=1.0,
+        turn="every",
+        seeds=Seeds(seed),
+    )
+    return [
+        s.id for s in samples.chat_sessions if any(m.images for m in s.messages)
+    ]
+
+
 def test_selection_is_seeded_independently_of_the_global_stream() -> None:
     """The same seed must pick the same sessions however the global stream
     sits, so adding an augmentation ahead of this one changes nothing."""
@@ -595,52 +591,13 @@ def test_selection_is_seeded_independently_of_the_global_stream() -> None:
         random.seed(1234)
         for _ in range(global_draws):
             random.random()
-        samples = ChatSamples(
-            chat_sessions=[make_session(i) for i in range(40)]
-        )
-        augment_samples_with_images(
-            samples,
-            fraction=0.3,
-            image_count=1,
-            image_long_side=512,
-            image_aspect_ratio=1.0,
-            turn="every",
-            seeds=Seeds(7),
-        )
-        picked.append(
-            [
-                s.id
-                for s in samples.chat_sessions
-                if any(m.images for m in s.messages)
-            ]
-        )
+        picked.append(_picked_sessions(seed=7))
     assert picked[0] == picked[1]
     assert picked[0], "expected a non-empty selection at fraction=0.3"
 
 
 def test_distinct_seeds_pick_distinct_sessions() -> None:
-    picked: list[list[int | None]] = []
-    for seed in (7, 8):
-        samples = ChatSamples(
-            chat_sessions=[make_session(i) for i in range(40)]
-        )
-        augment_samples_with_images(
-            samples,
-            fraction=0.3,
-            image_count=1,
-            image_long_side=512,
-            image_aspect_ratio=1.0,
-            turn="every",
-            seeds=Seeds(seed),
-        )
-        picked.append(
-            [
-                s.id
-                for s in samples.chat_sessions
-                if any(m.images for m in s.messages)
-            ]
-        )
-    assert picked[0] != picked[1]
+    assert _picked_sessions(seed=7) != _picked_sessions(seed=8)
 
 
 def test_logs_the_sampled_per_request_shares(

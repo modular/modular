@@ -94,6 +94,7 @@ modular_py_test(
         requirement("msgspec"),
         requirement("numpy"),
         requirement("pillow"),
+        requirement("pytest-mock"),
         requirement("transformers"),
     ],
 )

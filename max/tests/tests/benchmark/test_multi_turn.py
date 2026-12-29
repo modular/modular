@@ -779,14 +779,14 @@ def test_chat_session_driver_run_prefix_prepends_first_turn() -> None:
     assert isinstance(driver.calls[0].prompt, list)
     first_user_content_block = driver.calls[0].prompt[0].content[0]
     assert isinstance(first_user_content_block, TextContentBlock)
-    first_user_text = first_user_content_block.text
-    assert first_user_text.endswith("Hi")
-    assert first_user_text != "Hi"
+    assert first_user_content_block.text == "RUN-UUID: Hi"
     assert isinstance(driver.calls[1].prompt, list)
     second_user_content_block = driver.calls[1].prompt[2].content[0]
     assert isinstance(second_user_content_block, TextContentBlock)
     second_user_text = second_user_content_block.text
     assert second_user_text == "Again"
+    # 15 drawn tokens plus the 4 of the prefix, charged once.
+    assert driver.calls[1].prompt_len == 19
 
 
 def test_chat_session_driver_attaches_turn_images() -> None:
@@ -862,22 +862,6 @@ def test_chat_session_driver_marks_a_history_that_carries_an_image() -> None:
         driver,
     )
     assert driver.sent == [False, True, True]
-
-
-@pytest.mark.parametrize(
-    ("prefix_turns", "expected_outputs"),
-    [
-        pytest.param(2, 2, id="excluded_from_results"),
-        pytest.param(0, 4, id="zero_is_noop"),
-    ],
-)
-def test_prefix_turns_results(prefix_turns: int, expected_outputs: int) -> None:
-    """Prefix turns of a 4-turn session are left out of the results."""
-
-    outputs = _run_session(
-        _make_4turn_session(prefix_turns=prefix_turns), CapturingDriver()
-    )
-    assert len(outputs) == expected_outputs
 
 
 def test_prefix_turns_dont_count_against_max_requests() -> None:
@@ -1756,6 +1740,13 @@ def test_prerun_preserves_measured_tools_and_history(with_tools: bool) -> None:
     assert warmup.calls[0].tools == measured.calls[0].tools
     assert warmup.calls[0].tools == (tools if with_tools else None)
     assert warmup.calls[0].prompt == measured.calls[0].prompt[:3]
+    # An empty prefix reply is stood in for by one word per drawn token.
+    placeholder = ChatMessage(
+        role="assistant",
+        content=[TextContentBlock(text="token token token token token")],
+    )
+    assert measured.calls[0].prompt[1] == placeholder
+    assert measured.calls[0].prompt[3] == placeholder
 
 
 @pytest.mark.parametrize("mixed", [False, True])

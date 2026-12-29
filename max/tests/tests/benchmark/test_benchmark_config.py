@@ -84,38 +84,26 @@ class TestServingSweepFields:
         assert list(config.max_concurrency) == [None]
         assert list(config.request_rate) == [float("inf")]
 
-    def test_sweep_config_field_metadata(self) -> None:
+    @pytest.mark.parametrize(
+        ("field", "group"),
+        [
+            ("workload_config", "Workload Configuration"),
+            ("upload_results", "Result Upload Configuration"),
+            ("benchmark_sha", "Result Upload Configuration"),
+            ("cluster_information_path", "Result Upload Configuration"),
+            ("benchmark_config_name", "Result Upload Configuration"),
+            ("num_iters", "Sweep Configuration"),
+            ("flush_prefix_cache", "Sweep Configuration"),
+            ("num_prompts_multiplier", "Sweep Configuration"),
+            ("max_concurrency", "Request Configuration"),
+            ("request_rate", "Traffic Control"),
+        ],
+    )
+    def test_sweep_config_field_metadata(self, field: str, group: str) -> None:
         """Test that sweep-related fields have proper json_schema_extra metadata."""
-        model_fields = ServingBenchmarkConfig.model_fields
-
-        for name, field_info in model_fields.items():
-            extra = field_info.json_schema_extra
-            if extra is None or not isinstance(extra, dict):
-                continue
-            if name == "workload_config":
-                assert "group" in extra
-                assert extra["group"] == "Workload Configuration"
-            elif name in [
-                "upload_results",
-                "benchmark_sha",
-                "cluster_information_path",
-                "benchmark_config_name",
-            ]:
-                assert "group" in extra
-                assert extra["group"] == "Result Upload Configuration"
-            elif name in [
-                "num_iters",
-                "flush_prefix_cache",
-                "num_prompts_multiplier",
-            ]:
-                assert "group" in extra
-                assert extra["group"] == "Sweep Configuration"
-            elif name == "max_concurrency":
-                assert "group" in extra
-                assert extra["group"] == "Request Configuration"
-            elif name == "request_rate":
-                assert "group" in extra
-                assert extra["group"] == "Traffic Control"
+        extra = ServingBenchmarkConfig.model_fields[field].json_schema_extra
+        assert isinstance(extra, dict)
+        assert extra["group"] == group
 
 
 # ===----------------------------------------------------------------------=== #
@@ -158,23 +146,22 @@ class TestServingConfigFileLoading:
     # Flat YAML (no section wrapper)
     # ------------------------------------------------------------------
 
-    def test_flat_yaml_loads_model_and_host(self, tmp_path: Path) -> None:
-        """Flat YAML values are applied to ServingBenchmarkConfig."""
+    def test_flat_yaml_applies_its_values(self, tmp_path: Path) -> None:
+        """Numeric and string fields from flat YAML are applied correctly."""
         cfg_path = tmp_path / "serving.yaml"
-        _write_yaml(cfg_path, {"model": "myorg/llama", "host": "10.0.0.1"})
+        _write_yaml(
+            cfg_path,
+            {
+                "model": "myorg/llama",
+                "host": "10.0.0.1",
+                "port": 9000,
+                "backend": "vllm",
+            },
+        )
 
         config = ServingBenchmarkConfig(config_file=str(cfg_path))
         assert config.model == "myorg/llama"
         assert config.host == "10.0.0.1"
-
-    def test_flat_yaml_applies_port_and_backend(self, tmp_path: Path) -> None:
-        """Numeric and string fields from flat YAML are applied correctly."""
-        cfg_path = tmp_path / "serving.yaml"
-        _write_yaml(
-            cfg_path, {"model": "myorg/llama", "port": 9000, "backend": "vllm"}
-        )
-
-        config = ServingBenchmarkConfig(config_file=str(cfg_path))
         assert config.port == 9000
         assert config.backend == "vllm"
 

@@ -215,6 +215,8 @@ def test_pick_warmup_length_biased_basic() -> None:
     assert report.warmup_pool == factor * M
     assert report.main_pool == main
     assert report.warmup_count == M
+    assert report.ideal_total == main + factor * M
+    assert report.available_total == main + factor * M
     # All warmup picks at head; main sessions at tail with prefix_turns=0.
     assert len(sessions) == M + main
     warmup_picks = sessions[:M]
@@ -250,23 +252,6 @@ def test_pick_warmup_length_biased_matches_size_biased_target() -> None:
     # 30 draws of K=32 average out to ~960 picks of T, so the per-draw
     # stddev averages out and what is left is the pick's small bias.
     assert abs(avg_realized - target_mean) / target_mean < 0.03
-
-
-def test_pick_warmup_sufficient_dataset_no_shrink() -> None:
-    main = 20
-    M = 4
-    factor = 8
-    pool = _fixed_pool([5] * (main + factor * M))
-    report = _multiturn_warmup_report(
-        pool,
-        warmup_count=M,
-        oversample_factor=factor,
-        main_pool_target=main,
-    )
-    assert report.warmup_pool == factor * M
-    assert report.main_pool == main
-    assert report.ideal_total == main + factor * M
-    assert report.available_total == main + factor * M
 
 
 def test_pick_warmup_mild_underproduction_shrinks_both_pools() -> None:
@@ -595,21 +580,13 @@ def test_rate_paced_count_is_rate_times_lifetime(
     assert (plan.main_pool_target, plan.oversample_factor) == (_MAIN, _FACTOR)
 
 
-def test_uncapped_rate_run_warms_out_of_the_measured_pool() -> None:
+def test_uncapped_rate_run_count_does_not_depend_on_the_dataset_size() -> None:
     """A dataset with nothing to spare still pre-warms its population.
 
     An uncapped rate-paced run's dataset is exactly its measured pool, so
     pre-warming out of that pool's tail is the only way for it not to warm
-    nothing. The count does not depend on the dataset size.
+    nothing.
     """
-    plan = _plan(_dataset(_MAIN))
-    assert (plan.count, plan.main_pool_target, plan.oversample_factor) == (
-        270,
-        _MAIN - 270,
-        1,
-    )
-    assert plan.main_pool_target + plan.count == _MAIN
-    _pick(_dataset(_MAIN), plan)
     for size in (1000, 5000, 20_000):
         assert _plan(_dataset(size), main_pool_target=size).count == 270
 

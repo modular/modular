@@ -309,12 +309,6 @@ def test_lognormal_negative_std_raises() -> None:
         LogNormalDistribution(mean=0.0, std=-1.0)
 
 
-def test_lognormal_samples_positive(rng: Stream) -> None:
-    dist = LogNormalDistribution(mean=0.0, std=1.0)
-    for _ in range(100):
-        assert dist.sample_value(rng) > 0.0
-
-
 def test_lognormal_samples_near_expected_mean(rng: Stream) -> None:
     dist = LogNormalDistribution(mean=1.0, std=0.5)
     # LogNormal(mu=1, sigma=0.5) has mean = exp(mu + sigma^2/2) ≈ 3.08

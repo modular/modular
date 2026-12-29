@@ -21,6 +21,7 @@ import logging
 import multiprocessing as mp
 import os
 import re
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TypedDict
 from unittest.mock import Mock, mock_open, patch
@@ -101,6 +102,7 @@ from max.benchmark.benchmark_shared.datasets.types import (
 )
 from max.benchmark.benchmark_shared.seeds import Seeds
 from PIL import Image
+from pytest_mock import MockerFixture
 from tests.benchmark.benchmark_fakes import FakeTokenizer, fake_loader
 from transformers import PreTrainedTokenizerFast
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
@@ -161,6 +163,69 @@ def _raising_loader(
     revision: str | None,
 ) -> FakeTokenizer:
     raise OSError("simulated Hub-offline tokenizer load failure")
+
+
+# Starting a pool's workers imports `transformers` in each one, which takes
+# seconds, so tests share one set of workers per tokenizer.
+_SizedPool = Callable[[int], TokenizerPool]
+
+
+@pytest.fixture(scope="module")
+def _fake_workers() -> Iterator[TokenizerPool]:
+    with TokenizerPool(FakeTokenizer(), loader=fake_loader) as pool:
+        yield pool
+
+
+@pytest.fixture(scope="module")
+def _round_trip_workers() -> Iterator[TokenizerPool]:
+    with TokenizerPool(
+        _RoundTripTokenizer(), loader=_round_trip_loader
+    ) as pool:
+        yield pool
+
+
+@pytest.fixture(scope="module")
+def placeholder_pool() -> Iterator[TokenizerPool]:
+    """The shared pool whose tokenizer has placeholder IDs."""
+    with TokenizerPool(
+        _PlaceholderTokenizer(), loader=_placeholder_loader
+    ) as pool:
+        yield pool
+
+
+@pytest.fixture
+def fake_pool(
+    _fake_workers: TokenizerPool, mocker: MockerFixture
+) -> _SizedPool:
+    """Gives the shared `FakeTokenizer` pool a model max length."""
+
+    def sized(model_max_length: int) -> TokenizerPool:
+        # Only the parent process reads the model max length.
+        mocker.patch.object(
+            _fake_workers,
+            "tokenizer",
+            FakeTokenizer(model_max_length=model_max_length),
+        )
+        return _fake_workers
+
+    return sized
+
+
+@pytest.fixture
+def round_trip_pool(
+    _round_trip_workers: TokenizerPool, mocker: MockerFixture
+) -> _SizedPool:
+    """Gives the shared `_RoundTripTokenizer` pool a model max length."""
+
+    def sized(model_max_length: int) -> TokenizerPool:
+        mocker.patch.object(
+            _round_trip_workers,
+            "tokenizer",
+            _RoundTripTokenizer(model_max_length=model_max_length),
+        )
+        return _round_trip_workers
+
+    return sized
 
 
 def test_init_encoder_exits_quietly_on_loader_failure() -> None:
@@ -460,8 +525,8 @@ class _RandomSampleOptions(TypedDict, total=False):
 
 
 def _sample_random_requests(
+    pool: TokenizerPool,
     *,
-    model_max_length: int = 4096,
     num_requests: int,
     input_len: str,
     output_len: str,
@@ -471,7 +536,7 @@ def _sample_random_requests(
     image_size: str | None = None,
     image_count: int | None = None,
 ) -> RequestSamples:
-    """Samples from the random dataset with a fake tokenizer and its pool."""
+    """Samples from the random dataset with the pool's tokenizer."""
     # Options left as None are not passed, so the library defaults stay tested.
     optional_options: _RandomSampleOptions = {}
     if min_input_len is not None:
@@ -480,25 +545,23 @@ def _sample_random_requests(
         optional_options["image_size"] = image_size
     if image_count is not None:
         optional_options["image_count"] = image_count
-    tok = FakeTokenizer(model_max_length=model_max_length)
-    with TokenizerPool(tok, loader=fake_loader) as pool:
-        return random_dataset.sample_requests(
-            num_requests=num_requests,
-            tokenizer=tok,
-            pool=pool,
-            input_len=input_len,
-            output_len=output_len,
-            sys_prompt_ratio=sys_prompt_ratio,
-            max_num_unique_sys_prompt=max_num_unique_sys_prompt,
-            **optional_options,
-            seeds=Seeds(0),
-        )
+    return random_dataset.sample_requests(
+        num_requests=num_requests,
+        tokenizer=pool.tokenizer,
+        pool=pool,
+        input_len=input_len,
+        output_len=output_len,
+        sys_prompt_ratio=sys_prompt_ratio,
+        max_num_unique_sys_prompt=max_num_unique_sys_prompt,
+        **optional_options,
+        seeds=Seeds(0),
+    )
 
 
-def test_random_sample_requests() -> None:
+def test_random_sample_requests(fake_pool: _SizedPool) -> None:
     """Test sampling random requests."""
     samples = _sample_random_requests(
-        model_max_length=50,
+        fake_pool(50),
         num_requests=2,
         input_len="N(50, 5)",
         output_len="N(20, 2)",
@@ -510,22 +573,23 @@ def test_random_sample_requests() -> None:
         assert isinstance(request, SampledRequest)
 
 
-def test_random_requests_do_not_depend_on_the_request_count() -> None:
+def test_random_requests_do_not_depend_on_the_request_count(
+    fake_pool: _SizedPool,
+) -> None:
     """Request i is the same whether 4 or 12 requests are sampled."""
-    tok = FakeTokenizer()
+    pool = fake_pool(4096)
 
     def sample(num_requests: int) -> list[tuple[int, int | None]]:
-        with TokenizerPool(tok, loader=fake_loader) as pool:
-            samples = random_dataset.sample_requests(
-                num_requests=num_requests,
-                tokenizer=tok,
-                pool=pool,
-                input_len="N(64, 16)",
-                output_len="N(16, 4)",
-                sys_prompt_ratio=0.25,
-                max_num_unique_sys_prompt=3,
-                seeds=Seeds(0),
-            )
+        samples = random_dataset.sample_requests(
+            num_requests=num_requests,
+            tokenizer=pool.tokenizer,
+            pool=pool,
+            input_len="N(64, 16)",
+            output_len="N(16, 4)",
+            sys_prompt_ratio=0.25,
+            max_num_unique_sys_prompt=3,
+            seeds=Seeds(0),
+        )
         return [(r.prompt_len, r.output_len) for r in samples.requests]
 
     first = sample(12)
@@ -533,25 +597,26 @@ def test_random_requests_do_not_depend_on_the_request_count() -> None:
     assert len(set(first)) > 1
 
 
-def test_random_sessions_do_not_depend_on_the_session_count() -> None:
+def test_random_sessions_do_not_depend_on_the_session_count(
+    fake_pool: _SizedPool,
+) -> None:
     """Session i is the same whether 4 or 12 sessions are sampled."""
-    tok = FakeTokenizer()
+    pool = fake_pool(4096)
 
     def sample(
         num_sessions: int,
     ) -> list[list[tuple[str, int, float | None]]]:
-        with TokenizerPool(tok, loader=fake_loader) as pool:
-            samples = random_dataset.gen_multiturn_random_requests(
-                input_len="N(64, 16)",
-                output_len="N(16, 4)",
-                num_chat_sessions=num_sessions,
-                num_turns="N(3, 1)",
-                delay_between_chat_turns="N(500, 100)",
-                pool=pool,
-                sys_prompt_ratio=0.25,
-                max_num_unique_sys_prompt=3,
-                seeds=Seeds(0),
-            )
+        samples = random_dataset.gen_multiturn_random_requests(
+            input_len="N(64, 16)",
+            output_len="N(16, 4)",
+            num_chat_sessions=num_sessions,
+            num_turns="N(3, 1)",
+            delay_between_chat_turns="N(500, 100)",
+            pool=pool,
+            sys_prompt_ratio=0.25,
+            max_num_unique_sys_prompt=3,
+            seeds=Seeds(0),
+        )
         return [
             [
                 (m.source, m.num_tokens, m.delay_until_next_message)
@@ -567,7 +632,9 @@ def test_random_sessions_do_not_depend_on_the_session_count() -> None:
 
 @pytest.mark.parametrize("sys_prompt_ratio", [0.0, 0.9])
 def test_random_sample_requests_caps_prompts_with_one_warning(
-    caplog: pytest.LogCaptureFixture, sys_prompt_ratio: float
+    fake_pool: _SizedPool,
+    caplog: pytest.LogCaptureFixture,
+    sys_prompt_ratio: float,
 ) -> None:
     """Over-length requests are shortened to fit, reported in one warning."""
     # 0.95 * 100 = 95 usable tokens, so an 80-token prompt with 40 output
@@ -577,7 +644,7 @@ def test_random_sample_requests_caps_prompts_with_one_warning(
     module = "max.benchmark.benchmark_shared.datasets.random"
     with caplog.at_level(logging.INFO, logger=module):
         samples = _sample_random_requests(
-            model_max_length=100,
+            fake_pool(100),
             num_requests=num_requests,
             input_len="80",
             output_len="40",
@@ -599,14 +666,12 @@ def test_random_sample_requests_caps_prompts_with_one_warning(
     assert expected_count in capping_logs[0].getMessage()
 
 
-def test_random_vocab_skips_ids_that_re_encode_to_many_tokens() -> None:
+def test_random_vocab_skips_ids_that_re_encode_to_many_tokens(
+    placeholder_pool: TokenizerPool, round_trip_pool: _SizedPool
+) -> None:
     """The scan drops placeholder IDs and keeps every other ID, special too."""
-    placeholder_tok = _PlaceholderTokenizer()
-    with TokenizerPool(placeholder_tok, loader=_placeholder_loader) as pool:
-        placeholder_vocab = random_dataset._random_vocab(pool)
-    round_trip_tok = _RoundTripTokenizer()
-    with TokenizerPool(round_trip_tok, loader=_round_trip_loader) as pool:
-        round_trip_vocab = random_dataset._random_vocab(pool)
+    placeholder_vocab = random_dataset._random_vocab(placeholder_pool)
+    round_trip_vocab = random_dataset._random_vocab(round_trip_pool(4096))
 
     assert placeholder_vocab.size == 1000
     assert placeholder_vocab.ids.tolist() == list(range(900))
@@ -644,7 +709,9 @@ def test_random_vocab_window_walks_past_skipped_ids() -> None:
     assert gapped.window(9, 2) == [5, 6]
 
 
-def test_random_session_shapes_do_not_depend_on_skipped_ids() -> None:
+def test_random_session_shapes_do_not_depend_on_skipped_ids(
+    placeholder_pool: TokenizerPool, round_trip_pool: _SizedPool
+) -> None:
     """Skipped IDs take no extra draws from a conversation's stream, so
     every turn keeps the lengths and delays it draws without them."""
 
@@ -670,35 +737,24 @@ def test_random_session_shapes_do_not_depend_on_skipped_ids() -> None:
             for session in samples.chat_sessions
         ]
 
-    with TokenizerPool(
-        _PlaceholderTokenizer(), loader=_placeholder_loader
-    ) as pool:
-        with_skipped_ids = shapes(pool)
-    with TokenizerPool(
-        _RoundTripTokenizer(), loader=_round_trip_loader
-    ) as pool:
-        without_skipped_ids = shapes(pool)
-
-    assert with_skipped_ids == without_skipped_ids
+    assert shapes(placeholder_pool) == shapes(round_trip_pool(4096))
 
 
 @pytest.mark.parametrize("sys_prompt_ratio", [0.0, 0.9])
 def test_random_requests_skip_ids_that_re_encode_to_many_tokens(
-    caplog: pytest.LogCaptureFixture, sys_prompt_ratio: float
+    placeholder_pool: TokenizerPool,
+    caplog: pytest.LogCaptureFixture,
+    sys_prompt_ratio: float,
 ) -> None:
     """Prompts keep their exact length and marker when the vocabulary has
     placeholder IDs, and nothing is cut."""
     input_len = 256
-    tok = _PlaceholderTokenizer()
     module = "max.benchmark.benchmark_shared.datasets.random"
-    with (
-        caplog.at_level(logging.INFO, logger=module),
-        TokenizerPool(tok, loader=_placeholder_loader) as pool,
-    ):
+    with caplog.at_level(logging.INFO, logger=module):
         samples = random_dataset.sample_requests(
             num_requests=40,
-            tokenizer=tok,
-            pool=pool,
+            tokenizer=placeholder_pool.tokenizer,
+            pool=placeholder_pool,
             input_len=str(input_len),
             output_len="8",
             sys_prompt_ratio=sys_prompt_ratio,
@@ -713,23 +769,23 @@ def test_random_requests_skip_ids_that_re_encode_to_many_tokens(
     assert not any("Cut " in r.getMessage() for r in caplog.records)
 
 
-def test_random_sessions_skip_ids_that_re_encode_to_many_tokens() -> None:
+def test_random_sessions_skip_ids_that_re_encode_to_many_tokens(
+    placeholder_pool: TokenizerPool,
+) -> None:
     """Every turn of a session keeps its exact length, and every first
     turn its marker, when the vocabulary has placeholder IDs."""
     input_len = 256
-    tok = _PlaceholderTokenizer()
-    with TokenizerPool(tok, loader=_placeholder_loader) as pool:
-        samples = random_dataset.gen_multiturn_random_requests(
-            input_len=str(input_len),
-            output_len="8",
-            num_chat_sessions=8,
-            num_turns="3",
-            delay_between_chat_turns=None,
-            pool=pool,
-            sys_prompt_ratio=0.9,
-            max_num_unique_sys_prompt=1,
-            seeds=Seeds(0),
-        )
+    samples = random_dataset.gen_multiturn_random_requests(
+        input_len=str(input_len),
+        output_len="8",
+        num_chat_sessions=8,
+        num_turns="3",
+        delay_between_chat_turns=None,
+        pool=placeholder_pool,
+        sys_prompt_ratio=0.9,
+        max_num_unique_sys_prompt=1,
+        seeds=Seeds(0),
+    )
 
     for session_id, session in enumerate(samples.chat_sessions):
         users = session.messages[0::2]
@@ -741,6 +797,7 @@ def test_random_sessions_skip_ids_that_re_encode_to_many_tokens() -> None:
 
 
 def test_random_prompts_that_grow_past_the_limit_are_cut(
+    placeholder_pool: TokenizerPool,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A prompt that re-encodes past its limit is cut to its ID count, with
@@ -753,14 +810,11 @@ def test_random_prompts_that_grow_past_the_limit_are_cut(
         _PendingRequest(prompt_ids=ids, output_len=8, capped=False)
         for ids in (plain_ids, at_limit_ids, over_limit_ids)
     ]
-    tok = _PlaceholderTokenizer()
+    tok = placeholder_pool.tokenizer
 
     module = "max.benchmark.benchmark_shared.datasets.random"
-    with (
-        caplog.at_level(logging.INFO, logger=module),
-        TokenizerPool(tok, loader=_placeholder_loader) as pool,
-    ):
-        samples = random_dataset._finish_requests(pending, pool, 0)
+    with caplog.at_level(logging.INFO, logger=module):
+        samples = random_dataset._finish_requests(pending, placeholder_pool, 0)
 
     plain, at_limit, cut = samples.requests
     assert plain.prompt_formatted == tok.decode(plain_ids)
@@ -779,7 +833,9 @@ def test_random_prompts_that_grow_past_the_limit_are_cut(
 
 
 def test_synthetic_prompts_that_grow_past_the_limit_are_cut(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    placeholder_pool: TokenizerPool,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The cut also bounds ShareGPT prompts whose IDs decode to text that
     re-encodes to many more tokens."""
@@ -793,17 +849,13 @@ def test_synthetic_prompts_that_grow_past_the_limit_are_cut(
     ]
     sharegpt_path = tmp_path / "sharegpt.json"
     sharegpt_path.write_text(json.dumps(rows))
-    tok = _PlaceholderTokenizer()
 
     module = "max.benchmark.benchmark_shared.datasets.random"
-    with (
-        caplog.at_level(logging.INFO, logger=module),
-        TokenizerPool(tok, loader=_placeholder_loader) as pool,
-    ):
+    with caplog.at_level(logging.INFO, logger=module):
         samples = random_dataset.sample_requests(
             num_requests=2,
-            tokenizer=tok,
-            pool=pool,
+            tokenizer=placeholder_pool.tokenizer,
+            pool=placeholder_pool,
             sharegpt_path=str(sharegpt_path),
             input_len="32",
             output_len="8",
@@ -819,7 +871,9 @@ def test_synthetic_prompts_that_grow_past_the_limit_are_cut(
     assert len(cut_logs) == 1
 
 
-def test_random_sample_requests_rejects_output_that_fills_context() -> None:
+def test_random_sample_requests_rejects_output_that_fills_context(
+    fake_pool: _SizedPool,
+) -> None:
     """An output length that leaves no room for a prompt fails fast."""
     with pytest.raises(
         ValueError,
@@ -831,7 +885,7 @@ def test_random_sample_requests_rejects_output_that_fills_context() -> None:
         ),
     ):
         _sample_random_requests(
-            model_max_length=100,
+            fake_pool(100),
             num_requests=2,
             input_len="80",
             output_len="92",
@@ -841,6 +895,7 @@ def test_random_sample_requests_rejects_output_that_fills_context() -> None:
 
 @pytest.mark.parametrize("sys_prompt_ratio", [-0.1, 1.5])
 def test_random_sample_requests_rejects_sys_prompt_ratio_out_of_range(
+    fake_pool: _SizedPool,
     sys_prompt_ratio: float,
 ) -> None:
     """A system-prompt ratio outside [0, 1] fails fast."""
@@ -852,7 +907,7 @@ def test_random_sample_requests_rejects_sys_prompt_ratio_out_of_range(
         ),
     ):
         _sample_random_requests(
-            model_max_length=100,
+            fake_pool(100),
             num_requests=2,
             input_len="20",
             output_len="10",
@@ -860,12 +915,14 @@ def test_random_sample_requests_rejects_sys_prompt_ratio_out_of_range(
         )
 
 
-def test_random_sample_requests_accepts_output_that_leaves_min_input() -> None:
+def test_random_sample_requests_accepts_output_that_leaves_min_input(
+    fake_pool: _SizedPool,
+) -> None:
     """An output length that leaves exactly min_input_len tokens is allowed."""
     # min_input_len is above FakeTokenizer's 4-token encode floor, so an
     # empty prompt cannot pass as a full-length one.
     samples = _sample_random_requests(
-        model_max_length=100,
+        fake_pool(100),
         num_requests=2,
         input_len="80",
         output_len="89",
@@ -876,11 +933,11 @@ def test_random_sample_requests_accepts_output_that_leaves_min_input() -> None:
     assert [request.prompt_len for request in samples.requests] == [6, 6]
 
 
-def test_random_sample_requests_with_images() -> None:
+def test_random_sample_requests_with_images(fake_pool: _SizedPool) -> None:
     """--random-image-count/--random-image-size still work after the
     _generate_random_image extraction into image_augmentation.py."""
     samples = _sample_random_requests(
-        model_max_length=200,
+        fake_pool(200),
         num_requests=3,
         input_len="50",
         output_len="10",
@@ -899,12 +956,14 @@ def test_random_sample_requests_with_images() -> None:
             )
 
 
-def test_random_sample_requests_counts_image_tokens_when_capping() -> None:
+def test_random_sample_requests_counts_image_tokens_when_capping(
+    fake_pool: _SizedPool,
+) -> None:
     """Image tokens count toward the context budget when prompts are capped."""
     # 0.95 * 1000 = 950 usable tokens. Two 512x512 images cost 2 * 256 = 512,
     # so a 400-token prompt with 100 output tokens is cut to 338 text tokens.
     samples = _sample_random_requests(
-        model_max_length=1000,
+        fake_pool(1000),
         num_requests=2,
         input_len="400",
         output_len="100",
@@ -919,12 +978,14 @@ def test_random_sample_requests_counts_image_tokens_when_capping() -> None:
     assert lengths == [(338 + 512, 100)] * 2
 
 
-def test_random_sample_requests_prices_images_by_area() -> None:
+def test_random_sample_requests_prices_images_by_area(
+    fake_pool: _SizedPool,
+) -> None:
     """Each image's token cost scales with its pixel area."""
     # A 256x128 image is 1/8 of the 512x512 reference area: 256 / 8 = 32
     # tokens, so two of them add 64 tokens to each request's prompt length.
     samples = _sample_random_requests(
-        model_max_length=1000,
+        fake_pool(1000),
         num_requests=2,
         input_len="50",
         output_len="10",
@@ -936,7 +997,9 @@ def test_random_sample_requests_prices_images_by_area() -> None:
     assert [request.prompt_len for request in samples.requests] == [50 + 64] * 2
 
 
-def test_random_sample_requests_rejects_images_that_fill_context() -> None:
+def test_random_sample_requests_rejects_images_that_fill_context(
+    fake_pool: _SizedPool,
+) -> None:
     """Images that leave no room for a prompt fail fast."""
     with pytest.raises(
         ValueError,
@@ -949,7 +1012,7 @@ def test_random_sample_requests_rejects_images_that_fill_context() -> None:
         ),
     ):
         _sample_random_requests(
-            model_max_length=1000,
+            fake_pool(1000),
             num_requests=2,
             input_len="50",
             output_len="10",
@@ -959,13 +1022,15 @@ def test_random_sample_requests_rejects_images_that_fill_context() -> None:
         )
 
 
-def test_random_sample_requests_rejects_negative_image_count() -> None:
+def test_random_sample_requests_rejects_negative_image_count(
+    fake_pool: _SizedPool,
+) -> None:
     """A negative image count fails fast instead of shrinking the budget."""
     with pytest.raises(
         ValueError, match=r"image_count must be non-negative, got -1"
     ):
         _sample_random_requests(
-            model_max_length=1000,
+            fake_pool(1000),
             num_requests=2,
             input_len="50",
             output_len="10",
@@ -975,9 +1040,12 @@ def test_random_sample_requests_rejects_negative_image_count() -> None:
         )
 
 
-def test_shared_contexts_empty_when_no_sys_prompt() -> None:
+def test_shared_contexts_empty_when_no_sys_prompt(
+    fake_pool: _SizedPool,
+) -> None:
     """shared_contexts is empty when sys_prompt_ratio is 0."""
     samples = _sample_random_requests(
+        fake_pool(4096),
         num_requests=5,
         input_len="50",
         output_len="10",
@@ -987,9 +1055,12 @@ def test_shared_contexts_empty_when_no_sys_prompt() -> None:
     assert samples.shared_contexts == []
 
 
-def test_shared_contexts_one_entry_per_unique_idx() -> None:
+def test_shared_contexts_one_entry_per_unique_idx(
+    fake_pool: _SizedPool,
+) -> None:
     """shared_contexts has exactly one SharedContext per unique sys_prompt_idx."""
     samples = _sample_random_requests(
+        fake_pool(4096),
         num_requests=10,
         input_len="50",
         output_len="10",
@@ -1000,10 +1071,11 @@ def test_shared_contexts_one_entry_per_unique_idx() -> None:
     assert isinstance(samples.shared_contexts[0], SharedContext)
 
 
-def test_shared_contexts_at_most_max_unique() -> None:
+def test_shared_contexts_at_most_max_unique(fake_pool: _SizedPool) -> None:
     """shared_contexts has at most max_num_unique_sys_prompt entries."""
     max_unique = 3
     samples = _sample_random_requests(
+        fake_pool(4096),
         num_requests=30,
         input_len="50",
         output_len="10",
@@ -1243,27 +1315,29 @@ def test_synthetic_pixel_dataset_sample_requests_for_image_to_video() -> None:
         assert request.image_options.num_frames == 81
 
 
-def test_random_multiturn_emits_zero_prefix_turns() -> None:
+def test_random_multiturn_emits_zero_prefix_turns(
+    fake_pool: _SizedPool,
+) -> None:
     """gen_multiturn_random_requests always emits prefix_turns=0; the runner
     owns warmup prefix-turn assignment via _pick_warmup_population."""
-    tok = FakeTokenizer()
-    with TokenizerPool(tok, loader=fake_loader) as pool:
-        samples = random_dataset.gen_multiturn_random_requests(
-            input_len=32,
-            output_len=16,
-            num_chat_sessions=20,
-            num_turns=3,
-            delay_between_chat_turns=500,
-            pool=pool,
-            sys_prompt_ratio=0.0,
-            max_num_unique_sys_prompt=1,
-            seeds=Seeds(0),
-        )
+    pool = fake_pool(4096)
+    samples = random_dataset.gen_multiturn_random_requests(
+        input_len=32,
+        output_len=16,
+        num_chat_sessions=20,
+        num_turns=3,
+        delay_between_chat_turns=500,
+        pool=pool,
+        sys_prompt_ratio=0.0,
+        max_num_unique_sys_prompt=1,
+        seeds=Seeds(0),
+    )
 
     assert all(s.prefix_turns == 0 for s in samples.chat_sessions)
 
 
 def test_random_multiturn_truncation_logged_once_as_warning(
+    fake_pool: _SizedPool,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Sessions stopped early at the context limit are reported in one
@@ -1271,23 +1345,22 @@ def test_random_multiturn_truncation_logged_once_as_warning(
     # 0.95 * 200 = 190 usable tokens and each turn takes 32 + 16 = 48, so a
     # session fits 3 turns. Sessions planned at 2 turns fit; sessions planned
     # at 5 keep 3 and drop 2.
-    tok = FakeTokenizer(model_max_length=200)
+    pool = fake_pool(200)
     num_sessions = 20
 
     module = "max.benchmark.benchmark_shared.datasets.random"
     with caplog.at_level(logging.DEBUG, logger=module):
-        with TokenizerPool(tok, loader=fake_loader) as pool:
-            samples = random_dataset.gen_multiturn_random_requests(
-                input_len=32,
-                output_len=16,
-                num_chat_sessions=num_sessions,
-                num_turns="Cat(2:1,5:1)",
-                delay_between_chat_turns=None,
-                pool=pool,
-                sys_prompt_ratio=0.0,
-                max_num_unique_sys_prompt=1,
-                seeds=Seeds(0),
-            )
+        samples = random_dataset.gen_multiturn_random_requests(
+            input_len=32,
+            output_len=16,
+            num_chat_sessions=num_sessions,
+            num_turns="Cat(2:1,5:1)",
+            delay_between_chat_turns=None,
+            pool=pool,
+            sys_prompt_ratio=0.0,
+            max_num_unique_sys_prompt=1,
+            seeds=Seeds(0),
+        )
 
     kept_turns = [len(s.messages) // 2 for s in samples.chat_sessions]
     assert set(kept_turns) == {2, 3}
@@ -1327,29 +1400,29 @@ def test_resolve_constant_delay_ms() -> None:
 @patch("max.benchmark.benchmark_shared.datasets.instruct_coder._load_pairs")
 def test_instruct_coder_multiturn_fit_distributions(
     mock_load_pairs: Mock,
+    fake_pool: _SizedPool,
     max_output_len: int | None,
 ) -> None:
     """``fit_length_distributions`` honors turn count, lengths, and delay."""
     body = "hello world " * 80
     mock_load_pairs.return_value = [(body, "line\n" * 60)] * 400
 
-    tok = FakeTokenizer(model_max_length=50_000)
-    with TokenizerPool(tok, loader=fake_loader) as pool:
-        samples = instruct_coder.gen_multiturn_sessions(
-            "/tmp/instruct_coder_mock.json",
-            num_sessions=4,
-            tokenizer=tok,
-            pool=pool,
-            shuffle=False,
-            fit_length_distributions=True,
-            num_turns="DU(3,3)",
-            input_len="80",
-            output_len="20",
-            max_output_len=max_output_len,
-            delay_between_turns_dist="100",
-            sys_prompt_ratio=0.0,
-            seeds=Seeds(0),
-        )
+    pool = fake_pool(50_000)
+    samples = instruct_coder.gen_multiturn_sessions(
+        "/tmp/instruct_coder_mock.json",
+        num_sessions=4,
+        tokenizer=pool.tokenizer,
+        pool=pool,
+        shuffle=False,
+        fit_length_distributions=True,
+        num_turns="DU(3,3)",
+        input_len="80",
+        output_len="20",
+        max_output_len=max_output_len,
+        delay_between_turns_dist="100",
+        sys_prompt_ratio=0.0,
+        seeds=Seeds(0),
+    )
 
     assert len(samples.chat_sessions) == 4
     for session in samples.chat_sessions:
@@ -1375,6 +1448,7 @@ def test_instruct_coder_multiturn_fit_distributions(
 @patch("max.benchmark.benchmark_shared.datasets.instruct_coder._load_pairs")
 def test_instruct_coder_multiturn_compatible_with_image_augmentation(
     mock_load_pairs: Mock,
+    fake_pool: _SizedPool,
 ) -> None:
     """MXTOOLS-398: instruct-coder's --fit-distributions sessions can have
     the general, dataset-agnostic image augmentation mixed in on top,
@@ -1382,22 +1456,21 @@ def test_instruct_coder_multiturn_compatible_with_image_augmentation(
     body = "hello world " * 80
     mock_load_pairs.return_value = [(body, "line\n" * 60)] * 400
 
-    tok = FakeTokenizer(model_max_length=50_000)
-    with TokenizerPool(tok, loader=fake_loader) as pool:
-        samples = instruct_coder.gen_multiturn_sessions(
-            "/tmp/instruct_coder_mock.json",
-            num_sessions=4,
-            tokenizer=tok,
-            pool=pool,
-            shuffle=False,
-            fit_length_distributions=True,
-            num_turns="DU(3,3)",
-            input_len="80",
-            output_len="20",
-            delay_between_turns_dist="100",
-            sys_prompt_ratio=0.0,
-            seeds=Seeds(0),
-        )
+    pool = fake_pool(50_000)
+    samples = instruct_coder.gen_multiturn_sessions(
+        "/tmp/instruct_coder_mock.json",
+        num_sessions=4,
+        tokenizer=pool.tokenizer,
+        pool=pool,
+        shuffle=False,
+        fit_length_distributions=True,
+        num_turns="DU(3,3)",
+        input_len="80",
+        output_len="20",
+        delay_between_turns_dist="100",
+        sys_prompt_ratio=0.0,
+        seeds=Seeds(0),
+    )
 
     augment_samples_with_images(
         samples,
@@ -1483,27 +1556,26 @@ def test_chat_judge_gen_chat_sessions_no_delay_by_default(
     assert all(m.delay_until_next_message is None for m in session.messages)
 
 
-def test_every_user_body_is_marked_distinct() -> None:
+def test_every_user_body_is_marked_distinct(fake_pool: _SizedPool) -> None:
     """Every body carries its own ``[N] `` marker, wrap or no wrap."""
-    tok = FakeTokenizer(model_max_length=50_000)
+    pool = fake_pool(50_000)
     pool_texts = ["alpha body text", "beta body text", "gamma body text"]
     num_sessions = 5
     turns_per_session = 2  # 10 total turns, pool only has 3 -> wraps
 
-    with TokenizerPool(tok, loader=fake_loader) as pool:
-        samples = build_fitted_chat_samples(
-            pool=pool,
-            user_text_pool=pool_texts,
-            num_sessions=num_sessions,
-            num_turns=str(turns_per_session),
-            input_len="80",
-            output_len="20",
-            delay_between_turns_dist=None,
-            sys_prompt_ratio=0.0,
-            max_num_unique_sys_prompt=1,
-            seeds=Seeds(0),
-            log_prefix="test-wrap",
-        )
+    samples = build_fitted_chat_samples(
+        pool=pool,
+        user_text_pool=pool_texts,
+        num_sessions=num_sessions,
+        num_turns=str(turns_per_session),
+        input_len="80",
+        output_len="20",
+        delay_between_turns_dist=None,
+        sys_prompt_ratio=0.0,
+        max_num_unique_sys_prompt=1,
+        seeds=Seeds(0),
+        log_prefix="test-wrap",
+    )
 
     assert len(samples.chat_sessions) == num_sessions
     user_contents: list[str] = []
@@ -1530,29 +1602,30 @@ def test_every_user_body_is_marked_distinct() -> None:
         assert abs(user.num_tokens - target_in) <= 4
 
 
-def test_a_session_does_not_depend_on_the_session_count() -> None:
+def test_a_session_does_not_depend_on_the_session_count(
+    fake_pool: _SizedPool,
+) -> None:
     """Session ``i`` is the same however many sessions follow it.
 
     The warmup pool grows with concurrency, so the session count changes
     across a sweep while the sessions must not.
     """
-    tok = FakeTokenizer(model_max_length=50_000)
+    pool = fake_pool(50_000)
 
     def sessions(num_sessions: int) -> list[list[tuple[str, int]]]:
-        with TokenizerPool(tok, loader=fake_loader) as pool:
-            samples = build_fitted_chat_samples(
-                pool=pool,
-                user_text_pool=["alpha body text", "beta body text"],
-                num_sessions=num_sessions,
-                num_turns="DU(1, 6)",
-                input_len="LN(4.0, 0.5)",
-                output_len="LN(3.0, 0.5)",
-                delay_between_turns_dist="U(0, 1000)",
-                sys_prompt_ratio=0.0,
-                max_num_unique_sys_prompt=1,
-                seeds=Seeds(0),
-                log_prefix="test-invariant",
-            )
+        samples = build_fitted_chat_samples(
+            pool=pool,
+            user_text_pool=["alpha body text", "beta body text"],
+            num_sessions=num_sessions,
+            num_turns="DU(1, 6)",
+            input_len="LN(4.0, 0.5)",
+            output_len="LN(3.0, 0.5)",
+            delay_between_turns_dist="U(0, 1000)",
+            sys_prompt_ratio=0.0,
+            max_num_unique_sys_prompt=1,
+            seeds=Seeds(0),
+            log_prefix="test-invariant",
+        )
         return [
             [(m.content, m.num_tokens) for m in session.messages]
             for session in samples.chat_sessions
@@ -1561,27 +1634,28 @@ def test_a_session_does_not_depend_on_the_session_count() -> None:
     assert sessions(4) == sessions(12)[:4]
 
 
-def test_a_truncated_session_still_ends_without_a_delay() -> None:
+def test_a_truncated_session_still_ends_without_a_delay(
+    fake_pool: _SizedPool,
+) -> None:
     """A truncated session's last reply carries no delay.
 
     Truncation cuts the plan short, so the emitted last reply is not the
     planned last one.
     """
-    tok = FakeTokenizer(model_max_length=200)
-    with TokenizerPool(tok, loader=fake_loader) as pool:
-        samples = build_fitted_chat_samples(
-            pool=pool,
-            user_text_pool=["alpha body text", "beta body text"],
-            num_sessions=2,
-            num_turns="3",  # only turn 0 fits the context budget
-            input_len="80",
-            output_len="20",
-            delay_between_turns_dist="30000",
-            sys_prompt_ratio=0.0,
-            max_num_unique_sys_prompt=1,
-            seeds=Seeds(0),
-            log_prefix="test",
-        )
+    pool = fake_pool(200)
+    samples = build_fitted_chat_samples(
+        pool=pool,
+        user_text_pool=["alpha body text", "beta body text"],
+        num_sessions=2,
+        num_turns="3",  # only turn 0 fits the context budget
+        input_len="80",
+        output_len="20",
+        delay_between_turns_dist="30000",
+        sys_prompt_ratio=0.0,
+        max_num_unique_sys_prompt=1,
+        seeds=Seeds(0),
+        log_prefix="test",
+    )
     assert samples.chat_sessions, "expected truncated-but-usable sessions"
     for session in samples.chat_sessions:
         assert session.messages[-1].source == "assistant"
@@ -1589,13 +1663,14 @@ def test_a_truncated_session_still_ends_without_a_delay() -> None:
 
 
 def test_truncated_sessions_logged_once_in_aggregate(
+    fake_pool: _SizedPool,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Context overflow is reported as one aggregate line, not one log line
     per truncated session."""
     # model_max_length is small enough that a second turn always overflows the
     # 0.95 * max_context budget, so every session is truncated after turn 0.
-    tok = FakeTokenizer(model_max_length=200)
+    pool = fake_pool(200)
     pool_texts = ["alpha body text", "beta body text", "gamma body text"]
     num_sessions = 5
 
@@ -1603,20 +1678,19 @@ def test_truncated_sessions_logged_once_in_aggregate(
         "max.benchmark.benchmark_shared.datasets.multiturn_distribution_fit"
     )
     with caplog.at_level(logging.INFO, logger=module):
-        with TokenizerPool(tok, loader=fake_loader) as pool:
-            samples = build_fitted_chat_samples(
-                pool=pool,
-                user_text_pool=pool_texts,
-                num_sessions=num_sessions,
-                num_turns="3",  # planned turns > 1, but only turn 0 fits
-                input_len="80",
-                output_len="20",
-                delay_between_turns_dist=None,
-                sys_prompt_ratio=0.0,
-                max_num_unique_sys_prompt=1,
-                seeds=Seeds(0),
-                log_prefix="test-truncate",
-            )
+        samples = build_fitted_chat_samples(
+            pool=pool,
+            user_text_pool=pool_texts,
+            num_sessions=num_sessions,
+            num_turns="3",  # planned turns > 1, but only turn 0 fits
+            input_len="80",
+            output_len="20",
+            delay_between_turns_dist=None,
+            sys_prompt_ratio=0.0,
+            max_num_unique_sys_prompt=1,
+            seeds=Seeds(0),
+            log_prefix="test-truncate",
+        )
 
     # Each session kept exactly its first turn (one user + one assistant).
     assert len(samples.chat_sessions) == num_sessions
@@ -2131,24 +2205,25 @@ def _has_system_block(content: str) -> bool:
     return "\n\n" in content
 
 
-def test_system_prefix_lands_on_the_first_turn_only() -> None:
+def test_system_prefix_lands_on_the_first_turn_only(
+    fake_pool: _SizedPool,
+) -> None:
     """A session resends its history, so a later system block is a duplicate."""
-    tok = FakeTokenizer(model_max_length=50_000)
+    pool = fake_pool(50_000)
 
-    with TokenizerPool(tok, loader=fake_loader) as pool:
-        samples = build_fitted_chat_samples(
-            pool=pool,
-            user_text_pool=[f"body-{i} " * 40 for i in range(20)],
-            num_sessions=3,
-            num_turns="4",
-            input_len="400",
-            output_len="20",
-            delay_between_turns_dist=None,
-            sys_prompt_ratio=0.5,
-            max_num_unique_sys_prompt=1,
-            seeds=Seeds(0),
-            log_prefix="test-sys",
-        )
+    samples = build_fitted_chat_samples(
+        pool=pool,
+        user_text_pool=[f"body-{i} " * 40 for i in range(20)],
+        num_sessions=3,
+        num_turns="4",
+        input_len="400",
+        output_len="20",
+        delay_between_turns_dist=None,
+        sys_prompt_ratio=0.5,
+        max_num_unique_sys_prompt=1,
+        seeds=Seeds(0),
+        log_prefix="test-sys",
+    )
 
     assert samples.chat_sessions
     for session in samples.chat_sessions:
@@ -2556,6 +2631,7 @@ def test_a_first_turn_marker_keeps_the_prompt_length(
 
 
 def test_random_samplers_number_every_first_turn_and_no_follow_up(
+    fake_pool: _SizedPool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Both samplers pass each conversation's number to its first turn only."""
@@ -2582,31 +2658,30 @@ def test_random_samplers_number_every_first_turn_and_no_follow_up(
         )
 
     monkeypatch.setattr(_PromptBuilder, "build", record)
-    tok = FakeTokenizer()
-    with TokenizerPool(tok, loader=fake_loader) as pool:
-        random_dataset.sample_requests(
-            num_requests=3,
-            tokenizer=tok,
-            pool=pool,
-            input_len="32",
-            output_len="8",
-            sys_prompt_ratio=0.5,
-            max_num_unique_sys_prompt=1,
-            seeds=Seeds(0),
-        )
-        assert numbers == [0, 1, 2]
-        numbers.clear()
-        random_dataset.gen_multiturn_random_requests(
-            input_len=32,
-            output_len=8,
-            num_chat_sessions=3,
-            num_turns=2,
-            delay_between_chat_turns=0,
-            pool=pool,
-            sys_prompt_ratio=0.5,
-            max_num_unique_sys_prompt=1,
-            seeds=Seeds(0),
-        )
+    pool = fake_pool(4096)
+    random_dataset.sample_requests(
+        num_requests=3,
+        tokenizer=pool.tokenizer,
+        pool=pool,
+        input_len="32",
+        output_len="8",
+        sys_prompt_ratio=0.5,
+        max_num_unique_sys_prompt=1,
+        seeds=Seeds(0),
+    )
+    assert numbers == [0, 1, 2]
+    numbers.clear()
+    random_dataset.gen_multiturn_random_requests(
+        input_len=32,
+        output_len=8,
+        num_chat_sessions=3,
+        num_turns=2,
+        delay_between_chat_turns=0,
+        pool=pool,
+        sys_prompt_ratio=0.5,
+        max_num_unique_sys_prompt=1,
+        seeds=Seeds(0),
+    )
     assert numbers == [0, 1, 2, None, None, None]
 
 
@@ -2622,8 +2697,7 @@ def _tools(input_len: str = "40") -> list[ToolConfig]:
 
 
 def _build(
-    tok: object,
-    loader: object,
+    pool: TokenizerPool,
     *,
     user_pool: list[str],
     tool_pool: list[str] | None = None,
@@ -2631,37 +2705,36 @@ def _build(
     rounds: str | None = "3",
     sessions: int = 3,
 ) -> ChatSamples:
-    with TokenizerPool(tok, loader=loader) as pool:  # type: ignore[arg-type]
-        return build_fitted_chat_samples(
-            pool=pool,
-            user_text_pool=user_pool,
-            num_sessions=sessions,
-            num_turns=num_turns,
-            input_len="40",
-            output_len="10",
-            delay_between_turns_dist=None,
-            sys_prompt_ratio=0.0,
-            max_num_unique_sys_prompt=1,
-            min_input_len=4,
-            tools=_tools() if rounds is not None else None,
-            agentic_rounds_per_turn=rounds,
-            tool_text_pool=tool_pool,
-            log_prefix="test",
-            seeds=Seeds(0),
-        )
+    return build_fitted_chat_samples(
+        pool=pool,
+        user_text_pool=user_pool,
+        num_sessions=sessions,
+        num_turns=num_turns,
+        input_len="40",
+        output_len="10",
+        delay_between_turns_dist=None,
+        sys_prompt_ratio=0.0,
+        max_num_unique_sys_prompt=1,
+        min_input_len=4,
+        tools=_tools() if rounds is not None else None,
+        agentic_rounds_per_turn=rounds,
+        tool_text_pool=tool_pool,
+        log_prefix="test",
+        seeds=Seeds(0),
+    )
 
 
-def test_agent_rounds_draw_from_the_tool_pool() -> None:
+def test_agent_rounds_draw_from_the_tool_pool(
+    round_trip_pool: _SizedPool,
+) -> None:
     """Rounds take their bodies from the tool pool, human turns from theirs.
 
     The tool entries are all under ``min_input_len``: a real result can be one
     or two tokens, so the pool filter that guards the human pool must not run
     here. If it did, these would be dropped and the human pool silently reused.
     """
-    tok = _RoundTripTokenizer(model_max_length=100_000)
     samples = _build(
-        tok,
-        _round_trip_loader,
+        round_trip_pool(100_000),
         user_pool=[f"HUMAN-{i} " * 20 for i in range(8)],
         tool_pool=["ok", "0", "ab", "xy"],
     )
@@ -2680,12 +2753,12 @@ def test_agent_rounds_draw_from_the_tool_pool() -> None:
         )
 
 
-def test_tool_cycle_is_independent_of_the_human_cycle() -> None:
+def test_tool_cycle_is_independent_of_the_human_cycle(
+    round_trip_pool: _SizedPool,
+) -> None:
     """A shared cycle would perturb the tool pool as the human pool wraps."""
-    tok = _RoundTripTokenizer(model_max_length=100_000)
     samples = _build(
-        tok,
-        _round_trip_loader,
+        round_trip_pool(100_000),
         user_pool=[f"HUMAN-{i} " * 20 for i in range(2)],  # wraps at once
         tool_pool=[f"TOOL-{i} " * 20 for i in range(500)],  # never wraps
         sessions=6,
@@ -2703,7 +2776,9 @@ def test_tool_cycle_is_independent_of_the_human_cycle() -> None:
     assert len(set(drawn)) == len(drawn)
 
 
-def test_full_flag_path_builds_the_documented_shape() -> None:
+def test_full_flag_path_builds_the_documented_shape(
+    round_trip_pool: _SizedPool,
+) -> None:
     """S U A (U* A* ...) U A (U* A* ...), driven the way the CLI drives it."""
     args = ServingBenchmarkConfig(
         model="m",
@@ -2718,25 +2793,24 @@ def test_full_flag_path_builds_the_documented_shape() -> None:
     tools = _resolve_agentic_tool_profiles(args)
     assert tools is not None
 
-    tok = _RoundTripTokenizer(model_max_length=100_000)
-    with TokenizerPool(tok, loader=_round_trip_loader) as pool:
-        samples = build_fitted_chat_samples(
-            pool=pool,
-            user_text_pool=[f"HUMAN-{i} " * 20 for i in range(8)],
-            num_sessions=2,
-            num_turns="2",
-            input_len="40",
-            output_len="10",
-            delay_between_turns_dist="30000",
-            sys_prompt_ratio=0.0,
-            max_num_unique_sys_prompt=1,
-            min_input_len=4,
-            tools=tools,
-            agentic_rounds_per_turn=args.agentic_rounds_per_turn,
-            tool_text_pool=[f"TOOL-{i} " * 20 for i in range(60)],
-            log_prefix="test",
-            seeds=Seeds(0),
-        )
+    pool = round_trip_pool(100_000)
+    samples = build_fitted_chat_samples(
+        pool=pool,
+        user_text_pool=[f"HUMAN-{i} " * 20 for i in range(8)],
+        num_sessions=2,
+        num_turns="2",
+        input_len="40",
+        output_len="10",
+        delay_between_turns_dist="30000",
+        sys_prompt_ratio=0.0,
+        max_num_unique_sys_prompt=1,
+        min_input_len=4,
+        tools=tools,
+        agentic_rounds_per_turn=args.agentic_rounds_per_turn,
+        tool_text_pool=[f"TOOL-{i} " * 20 for i in range(60)],
+        log_prefix="test",
+        seeds=Seeds(0),
+    )
 
     for session in samples.chat_sessions:
         kinds = [
@@ -2787,7 +2861,9 @@ def _weighted_tools() -> list[ToolConfig]:
     ]
 
 
-def test_block_output_lengths_rotate_onto_the_calls() -> None:
+def test_block_output_lengths_rotate_onto_the_calls(
+    round_trip_pool: _SizedPool,
+) -> None:
     """The block's decodes are tool calls; its answer to the human is last.
 
     An assistant message inside the loop is the call to the *next* tool, so it
@@ -2799,25 +2875,24 @@ def test_block_output_lengths_rotate_onto_the_calls() -> None:
             {"input-len": "40", "output-len": "11", "delay": "200"}
         )
     ]
-    tok = _RoundTripTokenizer(model_max_length=1_000_000)
-    with TokenizerPool(tok, loader=_round_trip_loader) as pool:
-        samples = build_fitted_chat_samples(
-            pool=pool,
-            user_text_pool=[f"HUMAN-{i} " * 30 for i in range(12)],
-            num_sessions=1,
-            num_turns="1",
-            input_len="50",
-            output_len="333",
-            delay_between_turns_dist="4000",
-            sys_prompt_ratio=0.0,
-            max_num_unique_sys_prompt=1,
-            min_input_len=4,
-            tools=tools,
-            agentic_rounds_per_turn="2",
-            tool_text_pool=[f"TOOL-{i} " * 25 for i in range(12)],
-            log_prefix="test",
-            seeds=Seeds(0),
-        )
+    pool = round_trip_pool(1_000_000)
+    samples = build_fitted_chat_samples(
+        pool=pool,
+        user_text_pool=[f"HUMAN-{i} " * 30 for i in range(12)],
+        num_sessions=1,
+        num_turns="1",
+        input_len="50",
+        output_len="333",
+        delay_between_turns_dist="4000",
+        sys_prompt_ratio=0.0,
+        max_num_unique_sys_prompt=1,
+        min_input_len=4,
+        tools=tools,
+        agentic_rounds_per_turn="2",
+        tool_text_pool=[f"TOOL-{i} " * 25 for i in range(12)],
+        log_prefix="test",
+        seeds=Seeds(0),
+    )
     decodes = [
         m.num_tokens
         for m in samples.chat_sessions[0].messages
@@ -2829,24 +2904,25 @@ def test_block_output_lengths_rotate_onto_the_calls() -> None:
     )
 
 
-def test_a_block_without_rounds_keeps_its_own_output_len() -> None:
+def test_a_block_without_rounds_keeps_its_own_output_len(
+    round_trip_pool: _SizedPool,
+) -> None:
     """The rotation is the identity with no rounds, so S U A U A is intact."""
-    tok = _RoundTripTokenizer(model_max_length=1_000_000)
-    with TokenizerPool(tok, loader=_round_trip_loader) as pool:
-        samples = build_fitted_chat_samples(
-            pool=pool,
-            user_text_pool=[f"HUMAN-{i} " * 30 for i in range(12)],
-            num_sessions=1,
-            num_turns="3",
-            input_len="50",
-            output_len="333",
-            delay_between_turns_dist="4000",
-            sys_prompt_ratio=0.0,
-            max_num_unique_sys_prompt=1,
-            min_input_len=4,
-            log_prefix="test",
-            seeds=Seeds(0),
-        )
+    pool = round_trip_pool(1_000_000)
+    samples = build_fitted_chat_samples(
+        pool=pool,
+        user_text_pool=[f"HUMAN-{i} " * 30 for i in range(12)],
+        num_sessions=1,
+        num_turns="3",
+        input_len="50",
+        output_len="333",
+        delay_between_turns_dist="4000",
+        sys_prompt_ratio=0.0,
+        max_num_unique_sys_prompt=1,
+        min_input_len=4,
+        log_prefix="test",
+        seeds=Seeds(0),
+    )
     decodes = [
         m.num_tokens
         for m in samples.chat_sessions[0].messages
@@ -2861,47 +2937,49 @@ def test_a_block_without_rounds_keeps_its_own_output_len() -> None:
     ids=["rounds-without-tools", "tools-without-rounds"],
 )
 def test_agentic_arguments_are_required_together(
-    tools: list[ToolConfig] | None, rounds: str | None
+    round_trip_pool: _SizedPool,
+    tools: list[ToolConfig] | None,
+    rounds: str | None,
 ) -> None:
     """Half a pair used to parse and then build a plain multiturn workload."""
-    tok = _RoundTripTokenizer(model_max_length=100_000)
-    with TokenizerPool(tok, loader=_round_trip_loader) as pool:
-        with pytest.raises(ValueError, match="must be given together"):
-            build_fitted_chat_samples(
-                pool=pool,
-                user_text_pool=["BODY " * 20],
-                num_sessions=1,
-                num_turns="1",
-                input_len="40",
-                output_len="10",
-                delay_between_turns_dist=None,
-                sys_prompt_ratio=0.0,
-                max_num_unique_sys_prompt=1,
-                tools=tools,
-                agentic_rounds_per_turn=rounds,
-                seeds=Seeds(0),
-            )
-
-
-def test_round_tool_mix_follows_the_weights() -> None:
-    tok = _RoundTripTokenizer(model_max_length=1_000_000)
-    with TokenizerPool(tok, loader=_round_trip_loader) as pool:
-        samples = build_fitted_chat_samples(
+    pool = round_trip_pool(100_000)
+    with pytest.raises(ValueError, match="must be given together"):
+        build_fitted_chat_samples(
             pool=pool,
-            user_text_pool=[f"BODY-{i} " * 40 for i in range(50)],
-            num_sessions=40,
-            num_turns="2",
+            user_text_pool=["BODY " * 20],
+            num_sessions=1,
+            num_turns="1",
             input_len="40",
             output_len="10",
             delay_between_turns_dist=None,
             sys_prompt_ratio=0.0,
             max_num_unique_sys_prompt=1,
-            min_input_len=4,
-            tools=_weighted_tools(),
-            agentic_rounds_per_turn="25",
-            log_prefix="test",
+            tools=tools,
+            agentic_rounds_per_turn=rounds,
             seeds=Seeds(0),
         )
+
+
+def test_round_tool_mix_follows_the_weights(
+    round_trip_pool: _SizedPool,
+) -> None:
+    pool = round_trip_pool(1_000_000)
+    samples = build_fitted_chat_samples(
+        pool=pool,
+        user_text_pool=[f"BODY-{i} " * 40 for i in range(50)],
+        num_sessions=40,
+        num_turns="2",
+        input_len="40",
+        output_len="10",
+        delay_between_turns_dist=None,
+        sys_prompt_ratio=0.0,
+        max_num_unique_sys_prompt=1,
+        min_input_len=4,
+        tools=_weighted_tools(),
+        agentic_rounds_per_turn="25",
+        log_prefix="test",
+        seeds=Seeds(0),
+    )
 
     lens = _round_input_lens(samples)
     assert len(lens) == 40 * 2 * 25
@@ -2912,23 +2990,23 @@ def test_round_tool_mix_follows_the_weights() -> None:
 
 @pytest.mark.parametrize("max_output_len", [None, 64])
 def test_fitted_output_ceiling_precedes_context_budget(
+    fake_pool: _SizedPool,
     max_output_len: int | None,
 ) -> None:
-    tok = FakeTokenizer(model_max_length=1000)
-    with TokenizerPool(tok, loader=fake_loader) as pool:
-        samples = build_fitted_chat_samples(
-            pool=pool,
-            user_text_pool=["body " * 40],
-            num_sessions=1,
-            num_turns="3",
-            input_len="50",
-            output_len="2000",
-            delay_between_turns_dist=None,
-            sys_prompt_ratio=0,
-            max_num_unique_sys_prompt=1,
-            max_output_len=max_output_len,
-            seeds=Seeds(0),
-        )
+    pool = fake_pool(1000)
+    samples = build_fitted_chat_samples(
+        pool=pool,
+        user_text_pool=["body " * 40],
+        num_sessions=1,
+        num_turns="3",
+        input_len="50",
+        output_len="2000",
+        delay_between_turns_dist=None,
+        sys_prompt_ratio=0,
+        max_num_unique_sys_prompt=1,
+        max_output_len=max_output_len,
+        seeds=Seeds(0),
+    )
     if max_output_len is None:
         assert not samples.chat_sessions
     else:

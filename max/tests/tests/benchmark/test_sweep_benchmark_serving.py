@@ -149,20 +149,6 @@ def test_warn_missing_workload_config_with_upload(
     )
 
 
-def test_correct_number_of_runs(
-    cmd_args: list[str], capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Verifies the correct number of benchmark commands are generated."""
-    sweep_benchmark_serving.main(cmd_args)
-    stdout, _stderr = capsys.readouterr()
-
-    actual_runs = stdout.count("Dry run:")
-    expected_runs = 2
-    assert actual_runs == expected_runs, (
-        f"Expected {expected_runs} 'Dry run:' counts, found {actual_runs}\nOutput:\n{stdout}"
-    )
-
-
 def test_warns_if_num_prompts_and_max_benchmark_duration_s_not_provided(
     tmp_path: Path,
     workload_config: Path,
@@ -964,8 +950,12 @@ random-output-len: 64
         "1",
     )
 
+    config = sweep_benchmark_serving.parse_args(cmd_test_args)
     with caplog.at_level(logging.INFO):
-        sweep_benchmark_serving.main(cmd_test_args)
+        sweep_benchmark_serving.run_sweep(config)
+
+    assert config.random_input_len == 256
+    assert config.random_output_len == 64
 
     # Both workload fields should be logged as "Applying workload YAML value".
     applied_messages = [

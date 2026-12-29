@@ -186,10 +186,11 @@ def test_parse_metrics_success(sample_metrics: str) -> None:
     """Test parse_metrics extracts all metric types."""
     result = parse_metrics(sample_metrics)
 
-    # Should parse all three metric types
-    assert len(result.counters) > 0
-    assert len(result.gauges) > 0
-    assert len(result.histograms) > 0
+    assert result.counters == {"requests": 100.0}
+    assert result.gauges == {"memory_bytes": 1024.0}
+    assert result.histograms["latency"] == HistogramData(
+        buckets=[("0.1", 50.0), ("+Inf", 100.0)], sum=25.0, count=100.0
+    )
     assert result.raw_text == sample_metrics
 
 
@@ -966,39 +967,8 @@ def test_prefill_decode_stats_all_none_is_all_none() -> None:
 
     Every histogram absent -> every derived field None (the validator leaves a
     histogram unset when an endpoint never emitted that CE/TG metric)."""
-    stats = PrefillDecodeStats()
+    d = PrefillDecodeStats().to_result_dict()
 
-    assert stats == PrefillDecodeStats()
-    assert all(value is None for value in stats.to_result_dict().values())
-
-
-def test_prefill_decode_stats_partial_presence() -> None:
-    """Only the histograms that exist are derived; the rest stay None."""
-    stats = PrefillDecodeStats(
-        context_tokens=_hist(300.0, 3.0),
-        input_tokens=_hist(600.0, 3.0),
-    )
-
-    d = stats.to_result_dict()
-    assert d["maxserve_batch_context_tokens_mean"] == 100.0
-    assert d["maxserve_batch_input_tokens_mean"] == 200.0
-    assert d["maxserve_batch_creation_time_milliseconds_mean"] is None
-    assert d["maxserve_batch_prompt_throughput_tokens_per_second_mean"] is None
-    assert (
-        d["maxserve_batch_generation_throughput_tokens_per_second_mean"] is None
-    )
-
-
-def test_prefill_decode_stats_to_result_dict_keys_and_values() -> None:
-    """``to_result_dict`` emits the flat 15-key layout consumers expect."""
-    stats = PrefillDecodeStats(
-        context_tokens=_hist(300.0, 3.0),
-    )
-
-    d = stats.to_result_dict()
-    assert d["maxserve_batch_context_tokens_mean"] == 100.0
-    assert d["maxserve_batch_context_tokens_count"] == 3.0
-    assert d["maxserve_batch_context_tokens_sum"] == 300.0
     assert set(d.keys()) == {
         "maxserve_batch_context_tokens_mean",
         "maxserve_batch_context_tokens_count",
@@ -1016,6 +986,24 @@ def test_prefill_decode_stats_to_result_dict_keys_and_values() -> None:
         "maxserve_batch_prompt_throughput_tokens_per_second_count",
         "maxserve_batch_prompt_throughput_tokens_per_second_sum",
     }
+    assert all(value is None for value in d.values())
+
+
+def test_prefill_decode_stats_partial_presence() -> None:
+    """Only the histograms that exist are derived; the rest stay None."""
+    stats = PrefillDecodeStats(
+        context_tokens=_hist(300.0, 3.0),
+        input_tokens=_hist(600.0, 3.0),
+    )
+
+    d = stats.to_result_dict()
+    assert d["maxserve_batch_context_tokens_mean"] == 100.0
+    assert d["maxserve_batch_input_tokens_mean"] == 200.0
+    assert d["maxserve_batch_creation_time_milliseconds_mean"] is None
+    assert d["maxserve_batch_prompt_throughput_tokens_per_second_mean"] is None
+    assert (
+        d["maxserve_batch_generation_throughput_tokens_per_second_mean"] is None
+    )
 
 
 def test_derive_prefill_decode_stats_attributes_ce_to_prefill_tg_to_decode() -> (
@@ -1081,14 +1069,6 @@ def test_derive_prefill_decode_stats_scans_past_first_endpoint() -> None:
         ]
         == 10.0
     )
-
-
-def test_derive_prefill_decode_stats_none_without_endpoints() -> None:
-    """No ``metrics_by_endpoint`` -> stats stay None (nothing to derive)."""
-    result = _make_metrics({})
-
-    assert result.prefill_stats is None
-    assert result.decode_stats is None
 
 
 def test_to_result_dict_includes_prefill_decode_stats_when_present() -> None:
