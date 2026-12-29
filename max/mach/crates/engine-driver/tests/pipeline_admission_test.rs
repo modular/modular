@@ -500,6 +500,13 @@ async fn a_load_delay_budget_refuses_at_submission_and_after_the_lookup(
     );
     harness.tail_hold.store(3, Ordering::Release);
     assert_eq!(tokens(&blocker).await, vec![32]);
+    // Until every stage retires the blocker, it still holds its seat and its
+    // work counts against the next request's budget.
+    until(
+        || harness.engine.capacity_snapshot().unwrap().active == 0,
+        "the blocker to retire",
+    )
+    .await;
 
     harness.tail_hold_step.store(1, Ordering::Release);
     harness.tail_hold.store(1, Ordering::Release);

@@ -2059,6 +2059,16 @@ async fn until(mut ready: impl FnMut() -> bool, what: &str) {
     .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
 }
 
+/// Waits until no request holds a seat. A request keeps its seat and pages
+/// after its stream ends, until all stages retire it.
+async fn all_retired(harness: &Harness) {
+    until(
+        || harness.engine.capacity_snapshot().unwrap().active == 0,
+        "the finished requests to leave their seats",
+    )
+    .await;
+}
+
 /// `--pp-active-seats` caps the requests that compute at once below the
 /// compiled seats: with the tail holding the first request, a second waits
 /// unseated (nothing of it reaches stage 0 although the window has room) and
@@ -2397,6 +2407,7 @@ async fn queued_requests_wait_for_a_seat_instead_of_failing() {
         assert_eq!(tokens(stream).await, vec![11 + i, 12 + i]);
         assert!(stream.error().is_none());
     }
+    all_retired(&harness).await;
     // Past the seat and the queue, a request is refused at submission. These
     // submissions all land before the coordinator next runs.
     let burst: Vec<_> = (0..5)
@@ -2484,14 +2495,8 @@ async fn a_prompt_extending_a_cached_one_reads_its_pages_in_place() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_reset_drops_the_cached_pages_no_request_holds() {
     let harness = caching_harness(64, true).await;
-    // A request holds its pages after its stream ends, until all stages
-    // retire it.
     let reset = async || {
-        until(
-            || harness.engine.capacity_snapshot().unwrap().active == 0,
-            "the finished requests to leave their seats",
-        )
-        .await;
+        all_retired(&harness).await;
         harness
             .engine
             .reset_prefix_cache()
@@ -4246,6 +4251,8 @@ async fn a_prefix_hit_leaves_seated_reservations_whole() {
             let stream = submit(&[id; 16]);
             assert_eq!(tokens(&stream).await, vec![id + 1]);
         }
+        // So the three seats awaited below are this request and the two after.
+        all_retired(&harness).await;
         harness.tail_hold.store(1, Ordering::Release);
         let first = submit(&[10; 48]);
         until(
