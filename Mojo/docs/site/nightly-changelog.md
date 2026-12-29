@@ -301,3 +301,6 @@ This version is still a work in progress.
 
 - `reduce_max` and `reduce_min` now correctly work for `SIMD[DType.bool, N]`
   vectors on non-x86 targets.
+
+- `atol()` with base 0 now accepts whitespace after a zero, as it already did
+  after any other number. `atol("0 ", 0)` used to raise an error.

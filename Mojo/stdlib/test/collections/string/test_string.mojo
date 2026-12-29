@@ -538,6 +538,9 @@ def test_atol_base_0() raises:
 
     assert_equal(0, atol(" 0000", base=0))
     assert_equal(0, atol(" 000_000", base=0))
+    assert_equal(0, atol("0 ", base=0))
+    assert_equal(0, atol("-0\n", base=0))
+    assert_equal(0, atol(" 0_0  ", base=0))
 
     assert_equal(3, atol("0b11", base=0))
     assert_equal(3, atol("0B1_1", base=0))
@@ -587,6 +590,17 @@ def test_atol_base_0() raises:
         contains="String is not convertible to integer with base 0: '0of_'"
     ):
         _ = atol("0of_", base=0)
+
+    # Only whitespace may follow the zeros.
+    for invalid in ["0 0", "00 x", "0_ "]:
+        with assert_raises(
+            contains=String(
+                "String is not convertible to integer with base 0: '",
+                invalid,
+                "'",
+            )
+        ):
+            _ = atol(invalid, base=0)
 
     # A non-ASCII byte after the `0` is not a prefix letter.
     with assert_raises():
