@@ -1,5 +1,4 @@
-load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
-load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//bazel:api.bzl", "modular_cc_binary", "modular_cc_test")
 load("//plugins/dragonfly/bazel:dragonfly_image.bzl", "DRAGONFLY_CONTAINER_IMAGE")
 load("//plugins/dragonfly/bazel:qaic_device.bzl", "qaic_device_exec_properties")
 
@@ -7,7 +6,7 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files(["lib/Dragonfly/M_driver_dragonfly_symbols.inc"])
 
-cc_binary(
+modular_cc_binary(
     name = "DragonflyPlugin.so",
     srcs = glob([
         "lib/Dragonfly/*.cpp",
@@ -38,7 +37,7 @@ cc_binary(
 
 # The MAX profiler's Dragonfly seam for the plugin, alone in a library the plugin
 # can open RTLD_GLOBAL; see lib/Dragonfly/Profiling.cpp.
-cc_binary(
+modular_cc_binary(
     name = "DragonflyProfilerSeam.so",
     srcs = [
         "lib/Dragonfly/ProfilerSeam.h",
@@ -95,7 +94,7 @@ _DRAGONFLY_PLUGIN_TEST_ENV = {
 }
 
 # Runs the shared `//Target` conformance suite plus the Dragonfly-only cases.
-cc_test(
+modular_cc_test(
     name = "DragonflyPluginTest",
     # Each case's fixture creates and releases a hardware context and JIT
     # device per device, which takes seconds, so the suite runs for minutes.
@@ -132,9 +131,6 @@ cc_test(
         "Contract/DriverPluginArgumentTest.Rejects/function_property_null_function",
         "DriverPluginDeviceTest.DeviceGetReturnsOneHandlePerId",
     ])],
-    copts = [
-        "-Wno-global-constructors",
-    ],
     data = [
         ":DragonflyPlugin.so",
         ":DragonflyProfilerSeam.so",
@@ -148,7 +144,5 @@ cc_test(
     deps = [
         "//Target:DriverPluginTests",
         "//plugins/dragonfly/runtime/lib/QAICDriver:QAICHardware",
-        "@llvm-project//third-party/unittest:gtest",
-        "@llvm-project//third-party/unittest:gtest_main",
     ],
 )
