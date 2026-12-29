@@ -277,9 +277,10 @@ comptime ST_QL_BAR_PROJ: Int = 119
 comptime ST_QL_QK_PREP: Int = 120
 """End of `qsa_qk_prep_stage` (q/k head norms, lane permute, `[q|k|v]`)."""
 comptime ST_QL_INDEX_Q_NORM: Int = 121
-"""End of `qsa_index_q_norm_stage`."""
+"""End of `qsa_index_q_norm_rope_stage` (the indexer's query norm and rope;
+slow path only)."""
 comptime ST_QL_INDEX_ROPE_STORE: Int = 122
-"""End of `qsa_index_rope_stage` (the indexer's query rope) followed by
+"""End of the indexer's query rope followed by
 `qsa_store_index_key_stage` (the raw key into the index cache): one stamp
 for both, since nothing reads between them."""
 comptime ST_QL_COMPRESS_KEYS: Int = 123

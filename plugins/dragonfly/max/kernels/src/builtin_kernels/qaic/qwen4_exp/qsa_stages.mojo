@@ -56,7 +56,7 @@ comptime _BASE = 4096
 comptime _QK_PREP_SLOT_MAX = 16384
 """Bytes per thread `qsa_qk_prep_stage` may use."""
 comptime _INDEX_Q_BASE = _BASE + HVX_BESIDE_HMX * _QK_PREP_SLOT_MAX
-"""Where `qsa_index_q_norm_stage`'s slots start: past every thread's
+"""Where `qsa_index_q_norm_rope_stage`'s slots start: past every thread's
 `qsa_qk_prep_stage` slot. One thread may still be in the q/k prep while
 another of its core runs the indexer norm."""
 comptime _ROPE_STORE_BASE = (QSA_SELECT_VTCM_END + 2047) // 2048 * 2048
@@ -79,7 +79,8 @@ comptime _PRE_BASE = (
 ) // 2048 * 2048
 """Prefetch area: `row_offsets` at +0, `cache_lengths` at +256, the positions
 at +512, then per row 512 bytes: the rope-table row at +0 and the page word at
-+256. Past every q/k prep and index norm slot, which run while it fills."""
++256. Past every q/k prep slot, which runs while it fills, and the larger-batch
+path's index norm slots."""
 comptime _PRE_OFFS = 0
 comptime _PRE_LENS = 256
 comptime _PRE_POS = 512
@@ -208,18 +209,31 @@ def qsa_qk_prep_stage[
 
 @inline(.never)
 @__llvm_metadata(`llvm.hexagon_hvx`)
-def qsa_index_q_norm_stage[
+def qsa_index_q_norm_rope_stage[
     num_cores: Int,
     n_heads: Int,
     HD: Int,
     row_len: Int,
+    rot: Int,
     eps: Float32,
-](idx_qk: F16Ptr, idx_q: F16Ptr, gain: F16Ptr, rows: Int):
+](
+    idx_qk: F16Ptr,
+    roped: F16Ptr,
+    gain: F16Ptr,
+    table: F16Ptr,
+    positions: I32Ptr,
+    rows: Int,
+    row_offsets: U32Ptr = U32Ptr.unsafe_dangling(),
+    batch: Int = 0,
+    rope_base: I32Ptr = I32Ptr.unsafe_dangling(),
+):
     """The indexer's `q_layernorm` (`RMSNorm`, weight offset 1, multiply
-    before cast) on the first `n_heads` heads of each `idx_qk` row
-    (`row_len` wide, the raw key after them) into `idx_q [rows, n_heads*HD]`."""
+    before cast) and query rope (HF `rotate_half` on the leading `rot`
+    channels) on the first `n_heads` heads of each `idx_qk` row (`row_len`
+    wide), into `roped [rows, n_heads*HD]`; the row stays in VTCM between."""
     comptime IN = n_heads * HD
-    comptime SLOT = IN * 4 + HD * 2
+    comptime SLOT = IN * 4 + HD * 2 + rot * 2
+    comptime assert SLOT <= 8192, "fits the index norm slot"
     var first = 0
     var step = 0
     if not _row_range(rows, num_cores, first, step):
@@ -229,14 +243,25 @@ def qsa_index_q_norm_stage[
     var xin = F16Ptr(unsafe_from_address=slot)
     var xout = F16Ptr(unsafe_from_address=slot + IN * 2)
     var w = F16Ptr(unsafe_from_address=slot + IN * 4)
+    var cs = F16Ptr(unsafe_from_address=slot + IN * 4 + HD * 2)
     _copy(tid, Int(w), Int(gain), HD * 2)
     for t in range(first, rows, step):
+        var pos = Int(positions.unsafe_load(t))
+        if Int(rope_base) >= 4096:
+            pos += Int(
+                rope_base.unsafe_load(_qsa_batch_of(row_offsets, batch, t))
+            )
+        var h_cs = _dma(tid, Int(cs), Int(table) + pos * rot * 2, rot * 2)
         _copy(tid, Int(xin), Int(idx_qk) + t * row_len * 2, IN * 2)
+        _ = DMAOps.wait(h_cs)
         comptime for h in range(n_heads):
             _rms_head[HD, eps, True, 0, 0, False](
                 xin.unsafe_offset(h * HD), w, xout.unsafe_offset(h * HD)
             )
-        _copy(tid, Int(idx_q) + t * IN * 2, Int(xout), IN * 2)
+            _rope_one_head[interleaved=False, W=VW](
+                xout, h * HD, xin, h * HD, cs, 0, rot, HD
+            )
+        _copy(tid, Int(roped) + t * IN * 2, Int(xin), IN * 2)
 
 
 @inline(.never)
@@ -279,47 +304,6 @@ def qsa_gate_stage[
                 i, (av * s.cast[.float16]().cast[.float32]()).cast[.float16]()
             )
         _copy(tid, Int(gated) + t * Q * 2, Int(o), Q * 2)
-
-
-@inline(.never)
-@__llvm_metadata(`llvm.hexagon_hvx`)
-def qsa_index_rope_stage[
-    num_cores: Int, n_heads: Int, HD: Int, rot: Int
-](
-    idx_q: F16Ptr,
-    roped: F16Ptr,
-    table: F16Ptr,
-    positions: I32Ptr,
-    rows: Int,
-    row_offsets: U32Ptr = U32Ptr.unsafe_dangling(),
-    batch: Int = 0,
-    rope_base: I32Ptr = I32Ptr.unsafe_dangling(),
-):
-    """`rope_with_position_ids_npu` over `[rows, n_heads, HD]`: HF `rotate_half`
-    on the leading `rot` channels with the row of `table` (`[max_pos, rot]`
-    interleaved cos/sin) the query's position selects."""
-    var first = 0
-    var step = 0
-    if not _row_range(rows, num_cores, first, step):
-        return
-    for t in range(first, rows, step):
-        var pos = Int(positions.unsafe_load(t))
-        if Int(rope_base) >= 4096:
-            pos += Int(
-                rope_base.unsafe_load(_qsa_batch_of(row_offsets, batch, t))
-            )
-        comptime for h in range(n_heads):
-            _rope_one_head[interleaved=False, W=VW](
-                idx_q,
-                t * n_heads * HD + h * HD,
-                roped,
-                t * n_heads * HD + h * HD,
-                table,
-                pos * rot,
-                rot,
-                HD,
-            )
-    _syncht()
 
 
 @always_inline
@@ -709,9 +693,9 @@ def qsa_index_prefetch_stage[
     lut_stride: Int,
     rope_base: I32Ptr = I32Ptr.unsafe_dangling(),
 ):
-    """On the DMA/HMX thread only (idle during the HVX q/k prep and index norm):
-    brings `row_offsets`, `cache_lengths` and the positions into VTCM, then
-    for each row its rope-table row and its index-cache page word."""
+    """On the DMA/HMX thread only (idle during the HVX q/k prep): brings
+    `row_offsets`, `cache_lengths` and the positions into VTCM, then for each
+    row its rope-table row and its index-cache page word."""
     comptime assert rot * 2 <= 256
     var tid = Int(npu_thread_idx())
     if tid != Int(hmx_thread_id()):
@@ -760,9 +744,14 @@ def qsa_index_prefetch_stage[
 @inline(.never)
 @__llvm_metadata(`llvm.hexagon_hvx`)
 def qsa_index_rope_store_stage[
-    num_cores: Int, n_heads: Int, HD: Int, rot: Int, deferred: Bool = False
+    num_cores: Int,
+    n_heads: Int,
+    HD: Int,
+    rot: Int,
+    eps: Float32,
+    deferred: Bool = False,
 ](
-    idx_q: F16Ptr,
+    gain: F16Ptr,
     roped: F16Ptr,
     idx_qk: F16Ptr,
     key_col: Int,
@@ -778,15 +767,17 @@ def qsa_index_rope_store_stage[
     idx_bytes: Int = 0,
     scales_elems: Int = 0,
 ):
-    """The index-query rope and the raw-key store as `rows * (n_heads + 1)`
-    units over every HVX thread. With `deferred` the codes and scales pools are
+    """The index-query norm and rope and the raw-key store as
+    `rows * (n_heads + 1)` units over every HVX thread. Each head unit norms
+    its own `idx_qk` head (as `qsa_index_q_norm_rope_stage`), so no other
+    thread's output is read. With `deferred` the codes and scales pools are
     handles (`idx_bytes`, `scales_elems`); each thread maps its blocks."""
     var cores = min(num_cores, Int(npu_num_cores()))
     var core = Int(npu_core_idx())
     var tid = Int(npu_thread_idx())
     if core >= cores or tid >= HVX_BESIDE_HMX or tid == Int(hmx_thread_id()):
         return
-    comptime SLOT = 2 * HD * 2
+    comptime SLOT = 3 * HD * 2
     comptime assert (
         _PRE_BASE + _PRE_END + HVX_BESIDE_HMX * SLOT
         <= DRAGONFLY_VTCM_BYTES - (256 << 10)
@@ -794,6 +785,8 @@ def qsa_index_rope_store_stage[
     var slot = _vt(_PRE_BASE + _PRE_END + tid * SLOT)
     var xin = F16Ptr(unsafe_from_address=slot)
     var xout = F16Ptr(unsafe_from_address=slot + HD * 2)
+    var w = F16Ptr(unsafe_from_address=slot + 2 * HD * 2)
+    _copy(tid, Int(w), Int(gain), HD * 2)
     var offs = U32Ptr(unsafe_from_address=_vt(_PRE_BASE + _PRE_OFFS))
     var lens = U32Ptr(unsafe_from_address=_vt(_PRE_BASE + _PRE_LENS))
     comptime NBLK = HD // mxint8_block[HD]()
@@ -820,12 +813,13 @@ def qsa_index_rope_store_stage[
             has_pending_s = False
         if k < n_heads:
             _copy(
-                tid, Int(xin), Int(idx_q) + (t * n_heads + k) * HD * 2, HD * 2
+                tid, Int(xin), Int(idx_qk) + (t * row_len + k * HD) * 2, HD * 2
             )
+            _rms_head[HD, eps, True, 0, 0, False](xin, w, xout)
             _rope_one_head[interleaved=False, W=VW](
-                xin,
-                0,
                 xout,
+                0,
+                xin,
                 0,
                 F16Ptr(unsafe_from_address=at),
                 0,
@@ -833,7 +827,7 @@ def qsa_index_rope_store_stage[
                 HD,
             )
             pending = _dma(
-                tid, Int(roped) + (t * n_heads + k) * HD * 2, Int(xout), HD * 2
+                tid, Int(roped) + (t * n_heads + k) * HD * 2, Int(xin), HD * 2
             )
         else:
             _copy(

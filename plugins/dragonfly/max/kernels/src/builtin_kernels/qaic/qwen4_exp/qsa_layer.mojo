@@ -241,8 +241,7 @@ from .qsa_stages import (
     qsa_gate_stage,
     qsa_index_fast,
     qsa_index_prefetch_stage,
-    qsa_index_q_norm_stage,
-    qsa_index_rope_stage,
+    qsa_index_q_norm_rope_stage,
     qsa_index_rope_store_stage,
     qsa_qk_prep_stage,
     qsa_rope_store_stage,
@@ -374,7 +373,6 @@ struct QsaRegions:
     var vp: Int
     var qkv_k: Int
     var idx_qk: Int
-    var idx_q: Int
     var idx_roped: Int
     var scores: Int
     var selection: Int
@@ -416,7 +414,6 @@ struct QsaRegions:
         self.vp = s.take(w * head_dim, 2)
         self.qkv_k = s.take(m * (n_q + 2) * head_dim, 2)
         self.idx_qk = s.take(w * (idx_heads + 1) * idx_dim, 2)
-        self.idx_q = s.take(m * idx_heads * idx_dim, 2)
         self.idx_roped = s.take(m * idx_heads * idx_dim, 2)
         self.scores = s.take(m * ncols, 4)
         self.selection = s.take(m * _WIDTH, 4)
@@ -1286,7 +1283,6 @@ def _qsa_mixer[
     var vp = region[Float16](arena, r.vp)
     var qkv_k = region[Float16](arena, r.qkv_k)
     var idx_qk = region[Float16](arena, r.idx_qk)
-    var idx_q = region[Float16](arena, r.idx_q)
     var idx_roped = region[Float16](arena, r.idx_roped)
     var scores = region[Float32](arena, r.scores)
     var selection = region[Int32](arena, r.selection)
@@ -1451,8 +1447,8 @@ def _qsa_mixer[
                     )
                 glm53_stamp(ST_QL_GEMV_O)
             return
-    # q/k head norms with the lane permute; the indexer's query norm, then the
-    # indexer's query rope.
+    # q/k head norms with the lane permute, then the indexer's query norm and
+    # rope (fused per head unit, or per row on the larger-batch path).
     var run_s2b = False
     comptime if PREFILL:
         run_s2b = pf_rows
@@ -1502,9 +1498,9 @@ def _qsa_mixer[
     else:
         var index_fast = qsa_index_fast(rows, a.batch)
         if index_fast:
-            # The DMA thread (idle in the q/k prep and the index norm)
-            # fills the position-only operands of the index rope and key
-            # store; the core barrier below publishes them.
+            # The DMA thread (idle in the q/k prep) fills the position-only
+            # operands of the index rope and key store; the core barrier
+            # below publishes them.
             qsa_index_prefetch_stage[idx_rotary](
                 _i32(a.positions),
                 _f16(a.idx_rotary),
@@ -1526,17 +1522,14 @@ def _qsa_mixer[
             norm_eps,
         ](qg, kp, vp, qkv_k, _f16(a.q_norm), _f16(a.k_norm), rows)
         glm53_stamp(ST_QL_QK_PREP)
-        qsa_index_q_norm_stage[
-            num_cores, idx_heads, idx_dim, IDX_ROW, norm_eps
-        ](idx_qk, idx_q, _f16(a.idx_q_norm), rows)
-        glm53_stamp(ST_QL_INDEX_Q_NORM)
         if index_fast:
+            # Publishes the prefetched rows; each rope unit norms its own head.
             core_barrier()
             glm53_stamp(ST_QL_INDEX_ROPE)
             qsa_index_rope_store_stage[
-                num_cores, idx_heads, idx_dim, idx_rotary, kv_deferred
+                num_cores, idx_heads, idx_dim, idx_rotary, norm_eps, kv_deferred
             ](
-                idx_q,
+                _f16(a.idx_q_norm),
                 idx_roped,
                 idx_qk,
                 idx_heads * idx_dim,
@@ -1553,9 +1546,12 @@ def _qsa_mixer[
                 a.scales_elems,
             )
         else:
-            qsa_index_rope_stage[num_cores, idx_heads, idx_dim, idx_rotary](
-                idx_q,
+            qsa_index_q_norm_rope_stage[
+                num_cores, idx_heads, idx_dim, IDX_ROW, idx_rotary, norm_eps
+            ](
+                idx_qk,
                 idx_roped,
+                _f16(a.idx_q_norm),
                 _f16(a.idx_rotary),
                 _i32(a.positions),
                 rows,
@@ -1563,6 +1559,7 @@ def _qsa_mixer[
                 a.batch,
                 _i32(a.rope_base),
             )
+            glm53_stamp(ST_QL_INDEX_Q_NORM)
             glm53_stamp(ST_QL_INDEX_ROPE)
             # Indexer: the raw-key store, then compression and score.
             core_barrier()
