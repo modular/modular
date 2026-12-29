@@ -3,8 +3,8 @@ load("//bazel:api.bzl", "modular_py_library", "requirement")
 package(default_visibility = ["//max:consumers"])
 
 # Building blocks shared by the graph-API Llama3 family: the config, inputs,
-# model base and batch processors the legacy ``llama3`` package, MiniMax-M2
-# and other subclass models all subclass. They live here so a family member
+# model base and batch processors the legacy ``llama3`` package and other
+# subclass models all subclass. They live here so a family member
 # can be imported without pulling in the ``llama3`` package's own model.
 modular_py_library(
     name = "llama3_common",

@@ -12,8 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 """Building blocks shared by the graph-API Llama3-family models.
 
-The graph-API Llama3 family (the legacy ``llama3`` package, MiniMax-M2 and
-other subclass models) all subclass the Llama3 config and batch processors
+The graph-API Llama3 family (the legacy ``llama3`` package and other
+subclass models) all subclass the Llama3 config and batch processors
 and derive their model base. The shared config, inputs, model base and batch
 processors live here so a family member can be imported without pulling in
 the ``llama3`` package's own model.

@@ -35,7 +35,7 @@ class ReasoningPipelineTokenizer(
     """:class:`PipelineTokenizer` that exposes its reasoning-delimiter token ids.
 
     Implemented by architecture-specific tokenizers that drive a reasoning
-    parser (Gemma 4, Kimi K2.5, MiniMax M2). The tokenizer resolves the
+    parser (Gemma 4, Kimi K2.5, Muse Glimmer). The tokenizer resolves the
     delimiter ids once at construction and exposes them as instance
     attributes so callers — for example
     :class:`~max.pipelines.lib.pipeline_variants.overlap_text_generation.OverlapTextGenerationPipeline`'s

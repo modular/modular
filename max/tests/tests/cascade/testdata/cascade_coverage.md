@@ -79,7 +79,6 @@ it. `--legacy` serves every model on the legacy server.
 | MTPQwen3_5DraftModel_ModuleV3                  | text_generation       | python | standard server handling | MTPQwen3_5DraftModel_ModuleV3 registers no decoder graph by role, which max export needs          |
 | MambaForCausalLM                               | text_generation       | python | standard server handling | MambaForCausalLM registers no decoder graph by role, which max export needs                       |
 | MiMoV2ForCausalLM                              | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
-| MiniMaxM2ForCausalLM                           | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | MiniMaxMusic3ModularPipeline                   | audio_generation      | python | standard server handling | the Mach worker serves text generation, not audio_generation                                      |
 | MistralLarge4ForConditionalGeneration_ModuleV3 | text_generation       | mach   | CommonTextGenPipeline    | runs only on Mach                                                                                 |
 | MuseGlimmerForConditionalGeneration_ModuleV3   | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |

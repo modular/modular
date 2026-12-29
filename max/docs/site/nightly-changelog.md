@@ -10,6 +10,9 @@ This version is still a work in progress.
 
 ## Models
 
+- Removed the legacy `MiniMaxM2ForCausalLM` architecture. MiniMax-M2
+  checkpoints are no longer served by MAX.
+
 - Removed the legacy `DeepseekV2ForCausalLM` architecture. DeepSeek-V2 keeps
   serving through its `deepseekV2_modulev3` implementation, which runs on one
   GPU. The legacy architecture could serve on several GPUs, so a custom

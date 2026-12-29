@@ -565,7 +565,7 @@ def _resolve_thinking_token_ids(
     Architecture-specific tokenizers that drive a reasoning parser declare
     their delimiter ids by implementing
     :class:`~max.pipelines.modeling.types.ReasoningPipelineTokenizer` (Gemma 4's
-    ``<|channel>``/``<channel|>``, Kimi K2.5's and MiniMax M2's
+    ``<|channel>``/``<channel|>``, Kimi K2.5's
     ``<think>``/``</think>`` and so on) and resolving the ids once at
     construction.
     """

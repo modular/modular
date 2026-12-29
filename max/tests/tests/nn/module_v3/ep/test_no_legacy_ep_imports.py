@@ -34,7 +34,6 @@ from legacy_ep_scan import legacy_ep_imports, scan
 _MODULEV2_ARCHITECTURES = frozenset(
     {
         "llama3_common",
-        "minimax_m2",
     }
 )
 """The architecture packages that build ModuleV2 models, which stay on the

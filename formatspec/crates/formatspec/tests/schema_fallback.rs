@@ -1132,7 +1132,7 @@ fn a_spellable_enum_of_property_names_stays_enforced() {
 }
 
 /// The `propertyNames` values every XML style's key can spell, and values
-/// one of them cannot: a quote ends DSML's and MiniMax-M2's `name="KEY"`, a
+/// one of them cannot: a quote ends DSML's and MiniMax-M3's `name="KEY"`, a
 /// slash or the `invoke name="` start is MiniMax-M3 markup, and the DSML bar
 /// cuts a DSML parameter.
 const KEYS_EVERY_STYLE_SPELLS: [&str; 4] = ["備考", "Offset (°C)", "a-b.c", "a/b"];

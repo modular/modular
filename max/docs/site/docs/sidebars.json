@@ -573,7 +573,6 @@
                 "api/python/pipelines.architectures.lfm3_omni",
                 "api/python/pipelines.architectures.lfm3_vl",
                 "api/python/pipelines.architectures.mamba",
-                "api/python/pipelines.architectures.minimax_m2",
                 "api/python/pipelines.architectures.minimax_music3",
                 "api/python/pipelines.architectures.mtp_glm5_next",
                 "api/python/pipelines.architectures.mtp_inkling",

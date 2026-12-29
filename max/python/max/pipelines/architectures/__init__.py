@@ -379,7 +379,6 @@ def register_all_models() -> None:
             ".mimo_v2_modulev3",
             "mimo_v2_modulev3_arch",
         ),
-        _LazyArch("MiniMaxM2ForCausalLM", ".minimax_m2", "minimax_m2_arch"),
         _LazyArch(
             "MiniMaxMusic3ModularPipeline",
             ".minimax_music3",

@@ -126,8 +126,8 @@ class LlamaModelBase(
 ):
     """Base graph-API Llama pipeline model implementation.
 
-    The shared base of the graph-API Llama3 family: MiniMax-M2 and the
-    other subclass models build on it directly, and the legacy
+    The shared base of the graph-API Llama3 family: the subclass models
+    build on it directly, and the legacy
     ``llama3`` package registers its model through the decoder path.
     """
 

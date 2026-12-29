@@ -26,8 +26,7 @@ Value encoding mirrors the chat template
 (``{{ v | tojson(ensure_ascii=False) if v is not string else v }}``): string
 arguments are emitted *bare* (no surrounding quotes), while numbers, booleans,
 arrays, and objects are emitted as JSON. Decoding therefore tries ``json.loads``
-first and falls back to the raw string, exactly as the MiniMax M2 / Qwen 3.5
-parsers do.
+first and falls back to the raw string, exactly as the Qwen 3.5 parser does.
 
 Constraint level for tool calls (see ``generate_tool_call_grammar``): a
 serialized xgrammar ``StructuralTag`` (xgrammar's builtin ``glm_4_7`` format,

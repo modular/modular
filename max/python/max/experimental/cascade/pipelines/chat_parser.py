@@ -145,7 +145,8 @@ _Transitions = Mapping[_Span, list[tuple[str, _Span]]]
 def _tool_region(parser: ToolParser) -> tuple[str | None, str | None]:
     """Return the markers bounding one tool-call region, as ``parser`` declares.
 
-    Section-wrapped grammars (Kimi K2.5, MiniMax M2) declare an outer pair that
+    Section-wrapped grammars (Kimi K2.5, DeepSeek V3) declare an outer pair
+    that
     brackets every call in a region. Flat grammars (Gemma 4, GLM) declare only
     per-call markers, and a per-call closer is not a region boundary because
     calls repeat back to back, so those regions run to the end of the turn.

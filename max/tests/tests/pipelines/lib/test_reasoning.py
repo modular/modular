@@ -21,9 +21,6 @@ import pytest
 from max.pipelines.architectures.kimik2_5_modulev3.reasoning import (
     KimiK2_5ReasoningParser,
 )
-from max.pipelines.architectures.minimax_m2.reasoning import (
-    MiniMaxM2ReasoningParser,
-)
 from max.pipelines.lib.pipeline_variants.overlap_text_generation import (
     _resolve_thinking_token_ids,
 )
@@ -122,22 +119,6 @@ async def test_create_unknown_parser_raises() -> None:
     mock = Mock()
     with pytest.raises(ValueError, match="Unknown reasoning parser"):
         await create("nonexistent", mock)
-
-
-@pytest.mark.asyncio
-async def test_minimax_m2_register_and_create() -> None:
-    mock = _mock_tokenizer(
-        {
-            "<think>": 100,
-            "</think>": 200,
-            "<minimax:tool_call>": 300,
-        }
-    )
-    parser = await create("minimax_m2", mock)
-    assert isinstance(parser, MiniMaxM2ReasoningParser)
-    assert parser.think_start_token_id == 100
-    assert parser.think_end_token_id == 200
-    assert parser.tool_call_start_token_id == 300
 
 
 # ---------------------------------------------------------------------------

@@ -87,7 +87,7 @@ def test_hf_repos_for_model_prefers_recipe_casing() -> None:
 
 def test_recipe_gpu_overrides_scale_matching_parallelism() -> None:
     recipe = smoke_test._load_recipe(
-        "max/pipelines/architectures/minimax_m2/recipes/minimax_m2_nvfp4_8x_b200.yaml"
+        "max/pipelines/architectures/kimik2_5_modulev3/recipes/nvfp4_kimi_k2_6_dpep_8x_b200.yaml"
     )
 
     args = smoke_test._recipe_gpu_overrides(recipe, gpu_count=4)
@@ -172,8 +172,11 @@ def test_vllm_translates_recipe_parallelism(monkeypatch: MonkeyPatch) -> None:
 
     cmd, _ = smoke_test.get_server_cmd(
         "vllm",
-        "MiniMaxAI/MiniMax-M2.7",
-        recipe_path="max/pipelines/architectures/minimax_m2/recipes/minimax_m2_8x_b200.yaml",
+        "nvidia/Kimi-K2.5-NVFP4",
+        recipe_path=(
+            "max/pipelines/architectures/kimik2_5_modulev3/"
+            "recipes/nvfp4_with_vision_8x_b200.yaml"
+        ),
         serve_image="vllm/vllm-openai:v0.27.1",
         gpu_spec=("NVIDIA B200", 8),
     )

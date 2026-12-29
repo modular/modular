@@ -83,7 +83,6 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/inkling",
         "//max/python/max/pipelines/architectures/kimik2_5_modulev3",
         "//max/python/max/pipelines/architectures/llama3_modulev3",
-        "//max/python/max/pipelines/architectures/minimax_m2",
         "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",
@@ -516,7 +515,6 @@ modular_py_test(
     }),  # FIXME: MOCO-2411
     deps = [
         "//max/python/max/pipelines/architectures/kimik2_5_modulev3",
-        "//max/python/max/pipelines/architectures/minimax_m2",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
         requirement("numpy"),

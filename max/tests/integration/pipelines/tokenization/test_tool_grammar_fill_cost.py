@@ -60,9 +60,6 @@ from max.pipelines.architectures.inkling.tool_parser import (
 from max.pipelines.architectures.kimik2_5_modulev3.tool_parser import (
     KimiToolParser,
 )
-from max.pipelines.architectures.minimax_m2.tool_parser import (
-    MinimaxM2ToolParser,
-)
 from max.pipelines.architectures.muse_glimmer.tool_parser import (
     MuseGlimmerToolParser,
 )
@@ -116,21 +113,6 @@ _GLM_ARG_MARKERS = ("<arg_key>", "</arg_key>", "<arg_value>", "</arg_value>")
 _THINK = ("<think>", "</think>")
 
 _CASES = [
-    _Case(
-        parser="minimax_m2",
-        generate_grammar=MinimaxM2ToolParser.generate_tool_call_grammar,
-        # The grammar opens with the empty think block MAX emits when
-        # reasoning is off.
-        call=(
-            "\n</think>\n\n\n\n<minimax:tool_call>\n"
-            '<invoke name="bash">\n'
-            f'<parameter name="command">{_COMMAND}</parameter>\n'
-            '<parameter name="timeout">30</parameter>\n'
-            "</invoke>\n</minimax:tool_call>"
-        ),
-        markers=("<minimax:tool_call>", "</minimax:tool_call>", *_THINK),
-        hf_repo="MiniMaxAI/MiniMax-M2.7",
-    ),
     _Case(
         parser="kimik2_5",
         generate_grammar=KimiToolParser.generate_tool_call_grammar,

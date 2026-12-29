@@ -14,7 +14,7 @@
 
 Cascade selects a tool parser by its registry name, the same way the MAX Serve
 route does, and drives it over decoded text via ``parse_delta``. This test wires
-the *real* Kimi K2.5 and MiniMax M2 parsers (not the echo dummy) through
+the *real* Kimi K2.5 and Laguna parsers (not the echo dummy) through
 :class:`ChatChunkParser` on those models' actual wire formats, so the framework
 is proven to compose with production parsers.
 
@@ -50,9 +50,6 @@ from max.pipelines.architectures.kimik2_5_modulev3.tool_parser import (  # noqa:
 from max.pipelines.architectures.laguna_modulev3.tool_parser import (  # noqa: F401
     LagunaToolParser,
 )
-from max.pipelines.architectures.minimax_m2.tool_parser import (  # noqa: F401
-    MinimaxM2ToolParser,
-)
 
 
 def _kimi_section(*calls: tuple[str, str]) -> str:
@@ -73,15 +70,6 @@ KIMI_RESPONSE = _kimi_section(
 # Kimi's section markers are 26 and 28 characters, so every size below one
 # splits them across feeds, and each case also exercises marker holdback.
 CHUNK_SIZES = [1000, 13, 5, 1]
-
-MINIMAX_RESPONSE = (
-    "<minimax:tool_call>\n"
-    '<invoke name="get_weather">\n'
-    '<parameter name="location">New York</parameter>\n'
-    '<parameter name="unit">fahrenheit</parameter>\n'
-    "</invoke>\n"
-    "</minimax:tool_call>"
-)
 
 KIMI_CONFIG = ChatParserConfig(
     reasoning_start="<think>",
@@ -171,23 +159,6 @@ def test_kimi_parser(chunk_size: int) -> None:
         "unit": "fahrenheit",
     }
     assert json.loads(calls[1]["arguments"]) == {"timezone": "EST"}
-
-
-@pytest.mark.parametrize("chunk_size", CHUNK_SIZES)
-def test_minimax_parser(chunk_size: int) -> None:
-    calls = _tool_calls(
-        _parse(
-            MINIMAX_RESPONSE,
-            ChatParserConfig(tool_parser="minimax_m2"),
-            chunk_size,
-        )
-    )
-    assert len(calls) == 1
-    assert calls[0]["name"] == "get_weather"
-    assert json.loads(calls[0]["arguments"]) == {
-        "location": "New York",
-        "unit": "fahrenheit",
-    }
 
 
 @pytest.mark.parametrize("chunk_size", CHUNK_SIZES)

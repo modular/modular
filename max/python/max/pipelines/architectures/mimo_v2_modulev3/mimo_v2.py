@@ -452,8 +452,8 @@ class _MiMoV2(Module[..., TailOutputs]):
         assert host_row_offsets is not None
         assert data_parallel_splits is not None
         batch = DataParallelBatch(
-            # The split slices bounds in int64, so the host offsets cross
-            # as int64, as MiniMax-M2's graph passes them.
+            # The split slices bounds in int64, so the host offsets
+            # cross as int64.
             host_input_row_offsets=host_row_offsets.cast(DType.int64),
             splits=data_parallel_splits,
         )

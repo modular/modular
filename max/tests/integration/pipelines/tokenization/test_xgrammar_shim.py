@@ -4313,7 +4313,7 @@ _KEY_STYLES: list[_XmlStyle] = [
 def test_xml_any_key_object_takes_any_key_the_template_writes(
     style: _XmlStyle,
 ) -> None:
-    # MAX Serve builds these styles for Qwen 3.5, GLM, MiniMax-M2 and
+    # MAX Serve builds these styles for Qwen 3.5, GLM, MiniMax and
     # DeepSeek, and Hy4's tool parser builds `hy_v4_xml` for a strict keyed
     # tool. Each template writes an undeclared key verbatim, so the key
     # is any name its reader takes back, not only an identifier (AGENT-920):

@@ -108,7 +108,7 @@ modular_py_test(
     name = "test_real_tool_parsers",
     size = "medium",
     srcs = ["test_real_tool_parsers.py"],
-    # Importing the Kimi/MiniMax tool parsers pulls max.pipelines.lib, which
+    # Importing the architecture tool parsers pulls max.pipelines.lib, which
     # alone can blow the 300s budget on shared BuildBuddy macOS workers (times
     # out in pytest collection)
     # However we can't disable this on mac-os because mac-os is our primary developer platform for this code.
@@ -118,7 +118,6 @@ modular_py_test(
         "//max/python/max/experimental/cascade/pipelines",
         "//max/python/max/pipelines/architectures/kimik2_5_modulev3",
         "//max/python/max/pipelines/architectures/laguna_modulev3",
-        "//max/python/max/pipelines/architectures/minimax_m2",
     ],
 )
 
