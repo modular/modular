@@ -743,7 +743,10 @@
     - `--flush-prefix-cache` / `--no-flush-prefix-cache`: Reset the server's
       prefix cache before each run. Enabled by default. The `trtllm`,
       `trtllm-chat`, and `mcloud` backends have no reset endpoint, so pass
-      `--no-flush-prefix-cache` with them.
+      `--no-flush-prefix-cache` with them. With `modular`, `modular-chat` and
+      `mach`, the run fails if the server doesn't expose the reset endpoint.
+      The Rust orchestrator exposes it only with
+      `--enable-prefix-cache-reset-endpoint`.
 
     - `--server-ready-timeout-s`: Seconds to wait for the server's health
       endpoint to respond before the benchmark starts. Default: `0` (check

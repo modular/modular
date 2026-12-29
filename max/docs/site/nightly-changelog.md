@@ -120,6 +120,12 @@ This version is still a work in progress.
   The steady-state window itself is unchanged. The `num_outliers_rejected`
   result field is removed.
 
+- `max benchmark` now fails when it can't flush the prefix cache of a
+  `modular`, `modular-chat` or `mach` server because the reset endpoint isn't
+  exposed. Before, it warned and measured a warm cache. Start the orchestrator
+  with `--enable-prefix-cache-reset-endpoint`, or pass
+  `--no-flush-prefix-cache`.
+
 ## Python API
 
 - `PipelineModel` takes `logit_row_kind` and `taps` in place of

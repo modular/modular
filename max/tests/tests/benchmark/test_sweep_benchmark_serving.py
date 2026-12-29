@@ -35,7 +35,10 @@ from max.benchmark.benchmark_serving import (
     BenchmarkRunResult,
     flush_prefix_cache,
 )
-from max.benchmark.benchmark_shared.config import ServingBenchmarkConfig
+from max.benchmark.benchmark_shared.config import (
+    Backend,
+    ServingBenchmarkConfig,
+)
 from max.benchmark.benchmark_shared.metrics import BenchmarkResult
 from max.benchmark.benchmark_shared.serving_result_output import (
     BenchmarkRunResultLabels,
@@ -509,28 +512,52 @@ max-concurrency: 100
 
 
 @pytest.mark.parametrize(
-    ("status_code", "response_text"),
+    ("backend", "status_code", "response_text"),
     [
-        (400, "Prefix caching is not enabled"),
-        (404, "404 page not found"),
+        ("modular", 400, "Prefix caching is not enabled"),
+        ("vllm", 404, "404 page not found"),
     ],
 )
 def test_flush_prefix_cache_soft_status_logs_warning_not_raises(
     caplog: pytest.LogCaptureFixture,
+    backend: Backend,
     status_code: int,
     response_text: str,
 ) -> None:
-    """HTTP 400 (prefix caching disabled) and 404 (route not exposed) should warn, not raise."""
+    """A disabled cache, or a stock server without the route, only warns."""
     mock_response = MagicMock()
     mock_response.status_code = status_code
     mock_response.text = response_text
 
     with patch("requests.post", return_value=mock_response):
-        flush_prefix_cache("modular", "localhost", 8000, dry_run=False)
+        flush_prefix_cache(backend, "localhost", 8000, dry_run=False)
 
     assert any(
         "skipping cache flush" in record.message for record in caplog.records
     ), f"Expected warning in logs, got: {[r.message for r in caplog.records]}"
+
+
+@pytest.mark.parametrize("backend", ["mach", "modular", "modular-chat"])
+@pytest.mark.parametrize(
+    ("status_code", "body"),
+    [
+        (404, None),
+        (502, {"results": [{"statusCode": 404, "success": False}]}),
+    ],
+)
+def test_flush_prefix_cache_missing_route_raises_on_modular_backends(
+    backend: Backend,
+    status_code: int,
+    body: dict[str, object] | None,
+) -> None:
+    """A run that cannot flush must not continue with a warm cache."""
+    mock_response = MagicMock()
+    mock_response.status_code = status_code
+    mock_response.json.return_value = body
+
+    with patch("requests.post", return_value=mock_response):
+        with pytest.raises(RuntimeError, match="reset route is not exposed"):
+            flush_prefix_cache(backend, "localhost", 8000, dry_run=False)
 
 
 def test_flush_prefix_cache_other_errors_raise() -> None:

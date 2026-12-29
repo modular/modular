@@ -1021,6 +1021,31 @@ def validate_task_and_endpoint(
             )
 
 
+# mach talks to the Rust orchestrator, and modular and modular-chat talk to MAX
+# Serve or to the orchestrator. Both servers have the reset route. A 404 means
+# that this deployment does not expose it, and a run that continued would measure
+# a warm cache.
+_RESET_REQUIRED_BACKENDS: frozenset[Backend] = frozenset(
+    {"mach", "modular", "modular-chat"}
+)
+
+
+def _handle_missing_reset_route(
+    backend: Backend, api_url: str, detail: str
+) -> None:
+    if backend in _RESET_REQUIRED_BACKENDS:
+        raise RuntimeError(
+            f"Failed to flush prefix cache for backend {backend} at {api_url}:"
+            f" the reset route is not exposed ({detail}). Start the Rust"
+            " orchestrator with --enable-prefix-cache-reset-endpoint, or pass"
+            " --no-flush-prefix-cache to measure with a warm cache."
+        )
+    logger.warning(
+        f"Prefix cache reset is not supported at {api_url} ({detail});"
+        " skipping cache flush."
+    )
+
+
 def flush_prefix_cache(
     backend: Backend,
     host: str,
@@ -1034,6 +1059,11 @@ def flush_prefix_cache(
     replaces the ``http://<host>:<port>`` prefix and the request carries an
     ``Authorization: Bearer $OPENAI_API_KEY`` header, matching the auth the
     benchmark requests themselves send.
+
+    Raises:
+        ValueError: ``backend`` has no prefix cache flush.
+        RuntimeError: The flush failed, or a ``mach`` or ``modular`` server
+            does not expose the reset route.
     """
     if backend not in CACHE_RESET_ENDPOINT_MAP:
         raise ValueError(
@@ -1052,17 +1082,16 @@ def flush_prefix_cache(
         logger.info(f"Dry-run flush: POST {api_url}")
         return
     response = _http_requests.post(api_url, headers=headers)
-    if response.status_code == 400:
+    if response.status_code == 200:
+        logger.info(f"Flushed prefix cache: POST {api_url}")
+    elif response.status_code == 400:
         logger.warning(
             f"Prefix caching is not enabled on backend {backend} at {api_url};"
             " skipping cache flush."
         )
     elif response.status_code == 404:
-        logger.warning(
-            f"Prefix cache reset is not supported at {api_url} (HTTP 404);"
-            " skipping cache flush."
-        )
-    elif response.status_code != 200:
+        _handle_missing_reset_route(backend, api_url, "HTTP 404")
+    else:
         # Mammoth's proxy wraps engine 404s in a 502 with per-endpoint statuses
         # in the JSON body; treat unanimous 404s the same as a direct 404 above
         # (e.g. vLLM builds without /reset_prefix_cache exposed).
@@ -1079,10 +1108,8 @@ def flush_prefix_cache(
                 for r in results
             )
         ):
-            logger.warning(
-                f"Prefix cache reset is not supported at {api_url} "
-                "(proxy reported 404 from all engine endpoints);"
-                " skipping cache flush."
+            _handle_missing_reset_route(
+                backend, api_url, "proxy reported 404 from all engine endpoints"
             )
             return
         raise RuntimeError(
