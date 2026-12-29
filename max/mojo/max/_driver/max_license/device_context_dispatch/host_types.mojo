@@ -483,27 +483,17 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             attributes=attributes^,
             constant_memory=constant_memory^,
         )
-        comptime guard not use_legacy_backend() else:
+        comptime if use_legacy_backend():
             _ = M_driver_dim.checked[
                 "DeviceStream.enqueue_function", "grid_dim"
             ](grid_dim, location=call_location())
             _ = M_driver_dim.checked[
                 "DeviceStream.enqueue_function", "block_dim"
             ](block_dim, location=call_location())
-            f._impl._legacy_call_with_pack_checked(
-                self._impl,
-                *args,
-                config=config,
-                location=call_location(),
-            )
-            return
-
-        f._call_with_pack_checked_hal(
-            self._impl._stream[],
+        f._call_with_pack_checked_stream(
+            self,
             *args,
-            execution_config=config._normalize_to[
-                f._MaxPlugin.ExecutionConfigType, strict=False
-            ](),
+            config=config,
             location=call_location(),
         )
 
