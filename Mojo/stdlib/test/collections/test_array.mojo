@@ -947,18 +947,70 @@ def test_array_iter_owned_move_only() raises:
     assert_equal(total, 3)
 
 
+def _make_del_recorder_array[
+    origin: ImmOrigin
+](ptr: Pointer[List[Int], origin]) -> Array[DelRecorder[origin], 3]:
+    return [DelRecorder(0, ptr), DelRecorder(1, ptr), DelRecorder(2, ptr)]
+
+
 def test_array_iter_owned_destroys_elements_if_not_consumed() raises:
-    # Verify that creating and immediately dropping the iterator doesn't crash.
-    var arr: Array[Int, 3] = [1, 2, 3]
-    var _ = arr^.__iter__()
+    var dels = List[Int]()
+    var ptr = Pointer(to=dels)
+    var arr = _make_del_recorder_array(ptr)
+    var it = arr^.__iter__()
+    assert_equal(dels, [])
+    _ = it^
+    assert_equal(dels, [0, 1, 2])
 
 
 def test_array_iter_owned_destroys_elements_if_partially_consumed() raises:
-    # Verify partial consumption followed by dropping doesn't crash.
-    var arr: Array[Int, 3] = [1, 2, 3]
+    var dels = List[Int]()
+    var ptr = Pointer(to=dels)
+    var arr = _make_del_recorder_array(ptr)
     var it = arr^.__iter__()
-    _ = it.__next__()  # consume one element
-    _ = it^  # drop iterator with remaining elements
+    _ = it.__next__()
+    assert_equal(dels, [0])
+    _ = it^
+    assert_equal(dels, [0, 1, 2])
+
+
+def test_array_iter_owned_move_does_not_destroy_elements() raises:
+    var dels = List[Int]()
+    var ptr = Pointer(to=dels)
+    var arr = _make_del_recorder_array(ptr)
+    var it = arr^.__iter__()
+    var moved = it^
+    assert_equal(dels, [])
+    _ = moved.__next__()
+    assert_equal(dels, [0])
+    var moved_again = moved^
+    assert_equal(dels, [0])
+    _ = moved_again^
+    assert_equal(dels, [0, 1, 2])
+
+
+def test_array_iter_owned_enumerate() raises:
+    # `enumerate` moves the iterator into its adapter.
+    var dels = List[Int]()
+    var ptr = Pointer(to=dels)
+    var arr = _make_del_recorder_array(ptr)
+    var count = 0
+    for i, elem in enumerate(arr^):
+        assert_equal(elem.value, i)
+        count += 1
+    assert_equal(count, 3)
+    assert_equal(dels, [0, 1, 2])
+
+
+def test_array_iter_owned_zip_drops_leftover_elements() raises:
+    # `zip` moves the iterator and stops at the shorter input.
+    var dels = List[Int]()
+    var ptr = Pointer(to=dels)
+    var arr = _make_del_recorder_array(ptr)
+    var other: List[Int] = [0]
+    for elem, i in zip(arr^, other^):
+        assert_equal(elem.value, i)
+    assert_equal(dels, [0, 1, 2])
 
 
 def test_array_iter_owned_bounds() raises:
