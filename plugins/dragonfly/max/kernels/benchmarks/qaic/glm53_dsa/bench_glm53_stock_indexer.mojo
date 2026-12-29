@@ -10,7 +10,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Wall-clock per-call time of the stock indexer ops of GLM-5.3-Flash.
+"""Wall-clock per-call time of the stock indexer ops of GLM-5.3-Flash,
+the sparse attention over their selection, and the whole layer.
 
 Target: AI100 (aic100), on the launchers of the registered ops,
 at the per-device shape of four devices.
@@ -42,6 +43,7 @@ from max.gpu.host import DeviceBuffer, DeviceContext
 
 from qaic_max import DeviceContext as _QaicDeviceContext
 
+from builtin_kernels.qaic.glm53.absorb import glm53_absorb_rows
 from builtin_kernels.qaic.glm53.dsa_prefill import glm53_kpool_append
 from builtin_kernels.qaic.glm53.indexer import (
     GLM53_INDEX_DIM,
@@ -58,10 +60,23 @@ from builtin_kernels.qaic.glm53.indexer import (
     glm53_kpool_expand_topk,
     glm53_kpool_seed_tail,
 )
+from builtin_kernels.qaic.glm53.mla import (
+    GLM53_MLA_LATENT_DIM,
+    GLM53_MLA_PAGE,
+)
+from builtin_kernels.qaic.glm53.stock_mla import (
+    GLM53_MLA_STOCK_ROPE_DIM,
+    glm53_mla_sparse_stock,
+)
+from builtin_kernels.qaic.quantize_fp8 import quantize_fp8_rows
 
 comptime RUNS: Int = 10
 comptime MAX_ROWS: Int = 2048
 """New tokens of the longest prefill step."""
+comptime MLA_HEADS: Int = 16
+"""MLA heads of one of four devices (64 / 4)."""
+comptime MLA_QK: Int = 256
+comptime MLA_V: Int = 256
 
 
 def _report(row: String, shape: String, times_us: List[Float64], launches: Int):
@@ -148,6 +163,7 @@ struct StockStep:
     # The queries of the scorer.
     var q: DeviceBuffer[.float16]
     var q_codes: DeviceBuffer[.uint8]
+    var q_scales: DeviceBuffer[.uint8]
     # The key pool and its tail ring.
     var k: DeviceBuffer[.float16]
     var gate: DeviceBuffer[.float16]
@@ -166,6 +182,17 @@ struct StockStep:
     var scores: DeviceBuffer[.float32]
     var pool_ids: DeviceBuffer[.int32]
     var selection: DeviceBuffer[.int32]
+    # The sparse attention.
+    var mla_q: DeviceBuffer[.float16]
+    var kv: DeviceBuffer[.float16]
+    var gamma: DeviceBuffer[.float16]
+    var freqs: DeviceBuffer[.float16]
+    var w_uk: DeviceBuffer[.float16]
+    var w_uv: DeviceBuffer[.float16]
+    var latent_cache: DeviceBuffer[.float16]
+    var latent: DeviceBuffer[.float16]
+    var attended: DeviceBuffer[.float16]
+    var output: DeviceBuffer[.float16]
 
     def __init__(
         out self, ctx: DeviceContext, batch: Int, rows: Int, context: Int
@@ -183,6 +210,7 @@ struct StockStep:
         self.q_codes = _random_buffer[.uint8](
             ctx, self.total * H * D, seed, 0, 64
         )
+        self.q_scales = ctx.enqueue_create_buffer[.uint8](self.total * H)
 
         comptime KP = GLM53_INDEX_KPOOL
         self.max_pages = ceildiv(context, GLM53_INDEX_PAGE)
@@ -228,6 +256,51 @@ struct StockStep:
         )
         self.selection = ctx.enqueue_create_buffer[.int32](
             self.total * GLM53_INDEX_SELECTION_WIDTH
+        )
+
+        comptime L = GLM53_MLA_LATENT_DIM
+        comptime R = GLM53_MLA_STOCK_ROPE_DIM
+        self.mla_q = _random_buffer[.float16](
+            ctx, self.total * MLA_HEADS * (MLA_QK + R), seed, -1, 1
+        )
+        self.kv = _random_buffer[.float16](
+            ctx, self.total * (L + R), seed, -2, 2
+        )
+        self.gamma = _random_buffer[.float16](ctx, L, seed, 0.5, 1.5)
+        self.freqs = _random_buffer[.float16](
+            ctx, (context + 1) * R, seed, -1, 1
+        )
+        self.w_uk = _random_buffer[.float16](
+            ctx, MLA_HEADS * L * MLA_QK, seed, -0.1, 0.1
+        )
+        self.w_uv = _random_buffer[.float16](
+            ctx, MLA_HEADS * MLA_V * L, seed, -0.1, 0.1
+        )
+        self.latent_cache = _random_buffer[.float16](
+            ctx,
+            batch * self.max_pages * GLM53_MLA_PAGE * (L + R),
+            seed,
+            -1,
+            1,
+        )
+        self.latent = ctx.enqueue_create_buffer[.float16](
+            self.total * MLA_HEADS * (L + R)
+        )
+        self.attended = _random_buffer[.float16](
+            ctx, self.total * MLA_HEADS * L, seed, -1, 1
+        )
+        self.output = ctx.enqueue_create_buffer[.float16](
+            self.total * MLA_HEADS * MLA_V
+        )
+
+    def quantize(mut self, ctx: DeviceContext) raises:
+        quantize_fp8_rows(
+            ctx,
+            self.q.unsafe_ptr(),
+            self.q_codes.unsafe_ptr(),
+            self.q_scales.unsafe_ptr(),
+            self.total * GLM53_INDEX_HEADS,
+            self.total * GLM53_INDEX_HEADS,
         )
 
     def append(mut self, ctx: DeviceContext) raises:
@@ -344,6 +417,67 @@ struct StockStep:
             max_pools=self.context // GLM53_INDEX_KPOOL,
         )
 
+    def sparse_mla(mut self, ctx: DeviceContext) raises:
+        glm53_mla_sparse_stock[MLA_HEADS](
+            ctx,
+            output=self.output.unsafe_ptr().as_unsafe_any_origin(),
+            q=self.mla_q.unsafe_ptr().as_unsafe_any_origin(),
+            kv=self.kv.unsafe_ptr().as_unsafe_any_origin(),
+            row_offsets=self.row_offsets.unsafe_ptr().as_unsafe_any_origin(),
+            freqs=self.freqs.unsafe_ptr().as_unsafe_any_origin(),
+            gamma=self.gamma.unsafe_ptr().as_unsafe_any_origin(),
+            w_uk=self.w_uk.unsafe_ptr().as_unsafe_any_origin(),
+            w_uv=self.w_uv.unsafe_ptr().as_unsafe_any_origin(),
+            kv_blocks=self.latent_cache.unsafe_ptr().as_unsafe_any_origin(),
+            cache_lengths=self.cache_lengths.unsafe_ptr().as_unsafe_any_origin(),
+            lookup_table=self.lut.unsafe_ptr().as_unsafe_any_origin(),
+            selection=self.selection.unsafe_ptr().as_unsafe_any_origin(),
+            max_pages_per_seq=self.max_pages,
+            num_layers=1,
+            layer_idx=0,
+            batch=self.batch,
+            total_rows=self.total,
+            qk=MLA_QK,
+            v=MLA_V,
+            scale=0.0625,
+            epsilon=1e-6,
+        )
+
+    def layer(mut self, ctx: DeviceContext) raises:
+        """The six ops back to back, in the order of the layer."""
+        self.quantize(ctx)
+        self.append(ctx)
+        self.seed_tail(ctx)
+        self.score_topk(ctx)
+        self.expand(ctx)
+        self.sparse_mla(ctx)
+
+    def absorb[hmx_min_rows: Int](mut self, ctx: DeviceContext) raises:
+        """The two weight products of the sparse attention,
+        on HMX from `hmx_min_rows` rows."""
+        comptime L = GLM53_MLA_LATENT_DIM
+        comptime R = GLM53_MLA_STOCK_ROPE_DIM
+        glm53_absorb_rows[x_pad=R, out_pad=R, hmx_min_rows=hmx_min_rows](
+            ctx,
+            self.mla_q.unsafe_ptr(),
+            self.w_uk.unsafe_ptr(),
+            self.latent.unsafe_ptr(),
+            self.total,
+            MLA_HEADS,
+            MLA_QK,
+            L,
+        )
+        glm53_absorb_rows[hmx_min_rows=hmx_min_rows](
+            ctx,
+            self.attended.unsafe_ptr(),
+            self.w_uv.unsafe_ptr(),
+            self.output.unsafe_ptr(),
+            self.total,
+            MLA_HEADS,
+            L,
+            MLA_V,
+        )
+
 
 comptime _Launch = def(mut StockStep, DeviceContext) raises thin -> None
 
@@ -414,6 +548,18 @@ def _bench_step(ctx: DeviceContext, batch: Int, rows: Int, context: Int) raises:
         _ab[StockStep.scores_int8[32], StockStep.scores_e4m3[32]](
             "ab_scores_int8", "ab_scores_e4m3", step, ctx, launches
         )
+    _time[StockStep.sparse_mla]("stock_sparse_mla", step, ctx, launches)
+    _time[StockStep.layer]("stock_layer", step, ctx, launches)
+
+
+def _bench_absorb(ctx: DeviceContext) raises:
+    """Both paths of the weight products around the row count that switches
+    between them."""
+    for rows in [8, 16, 24, 32, 64, 128, 2048]:
+        var step = StockStep(ctx, 1, rows, 4096)
+        _ab[StockStep.absorb[1 << 30], StockStep.absorb[1]](
+            "ab_absorb_hvx", "ab_absorb_hmx", step, ctx, 2
+        )
 
 
 def main() raises:
@@ -432,3 +578,4 @@ def main() raises:
             _bench_step(ctx, 8, 1, context)
             _bench_step(ctx, 1, 128, context)
             _bench_step(ctx, 1, MAX_ROWS, context)
+        _bench_absorb(ctx)

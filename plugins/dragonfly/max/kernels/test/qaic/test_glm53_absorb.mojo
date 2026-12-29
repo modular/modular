@@ -19,8 +19,14 @@
 # the error is the kernel's fp32 accumulation and its single fp16 rounding:
 # pass when every element is within 2^-9 relative plus 1e-3 of the peak.
 #
-# Each case then times the stage: a launch that repeats the body `_REPS`
-# times, so the launch's own control cost is divided away.
+# `glm53_absorb_rows`, the products of the stock graph op over any number of
+# tokens, runs at 64 heads, where the row strides exceed the 16-bit field
+# of a 2-D DMA.
+# Its pad columns hold NaN on the way in and must not change on the way out.
+#
+# Each of the two bodies' cases then times the stage:
+# a launch that repeats the body `_REPS` times,
+# so the launch's own control cost is divided away.
 #
 # Run:
 #   ./bazelw test --config=local-ai100 \
@@ -39,6 +45,7 @@ from builtin_kernels.qaic.glm53.absorb import (
     absorb_o_body,
     absorb_q_body,
     check_absorb_dims,
+    glm53_absorb_rows,
 )
 from builtin_kernels.qaic.glm53.mla import GLM53_MLA_LATENT_DIM
 from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES
@@ -244,6 +251,66 @@ def _run_case(
     return ok
 
 
+def _run_rows_case[
+    pad: Int
+](
+    ctx: DeviceContext,
+    np: PythonObject,
+    golden: PythonObject,
+    tokens: Int,
+    heads: Int,
+    inner: Int,
+    outer: Int,
+) raises -> Bool:
+    var rng = np.random.default_rng(tokens)
+    var x = rng.standard_normal(Python.tuple(tokens, heads, inner)).astype(
+        np.float16
+    )
+    var w = (
+        rng.standard_normal(Python.tuple(heads, outer, inner)) * 0.05
+    ).astype(np.float16)
+    var expected = np.einsum(
+        "thi,hoi->tho",
+        x.astype(np.float64),
+        w.astype(np.float64),
+        optimize=True,
+    )
+    var peak = Float64(py=np.abs(expected).max())
+    var pad_shape = Python.tuple(tokens, heads, pad)
+    var padded_x = np.concatenate(
+        Python.list(x, np.full(pad_shape, np.nan, np.float16)), axis=2
+    )
+    expected = np.concatenate(Python.list(expected, np.ones(pad_shape)), axis=2)
+    var got = np.ones(
+        Python.tuple(tokens, heads, outer + pad), dtype=np.float16
+    )
+
+    var x_d = _to_device[.float16](ctx, padded_x)
+    var w_d = _to_device[.float16](ctx, w)
+    var got_d = _to_device[.float16](ctx, got)
+    glm53_absorb_rows[x_pad=pad, out_pad=pad](
+        ctx,
+        x_d.unsafe_ptr(),
+        w_d.unsafe_ptr(),
+        got_d.unsafe_ptr(),
+        tokens,
+        heads,
+        inner,
+        outer,
+    )
+    ctx.synchronize()
+    _to_host(ctx, got_d, got)
+    var r = golden.report(
+        String("absorb_rows ", tokens, " tokens heads ", heads, " pad ", pad),
+        got,
+        expected,
+        _ATOL_PEAK * peak,
+        _RTOL,
+    )
+    print(r[1])
+    return r[0].__bool__()
+
+
 def main() raises:
     Python.add_to_path(_GOLDEN_DIR)
     var golden = Python.import_module("glm53_golden")
@@ -253,6 +320,17 @@ def main() raises:
         var heads: List[Int] = [8, 16]
         for i in range(len(heads)):
             if not _run_case(ctx, np, golden, heads[i], 601 + i):
+                all_ok = False
+        # One row, a tail after a whole chunk of 32, and three chunks.
+        var tokens: List[Int] = [1, 33, 70]
+        for i in range(len(tokens)):
+            if not _run_rows_case[64](
+                ctx, np, golden, tokens[i], 64, _QK, _LATENT
+            ):
+                all_ok = False
+            if not _run_rows_case[0](
+                ctx, np, golden, tokens[i], 64, _LATENT, _V
+            ):
                 all_ok = False
     print("glm53 absorb:", "PASS" if all_ok else "FAIL")
     if not all_ok:
