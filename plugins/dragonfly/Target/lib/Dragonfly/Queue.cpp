@@ -28,8 +28,9 @@
 
 namespace {
 
-// The scratch buffers `fenceAfter` copies between.
-constexpr uint64_t kFenceScratchBytes = 128;
+// A fence between SoCs copies this many bytes between their scratch buffers.
+// A launch with only empty arguments reads none, so any nonzero size works.
+constexpr uint64_t kScratchBytes = 128;
 
 // Process-wide, as in the legacy runtime: a TP forward spans several queues.
 // Relaxed, because a reader differences two reads taken around its own
@@ -105,14 +106,16 @@ uint8_t argKind(const M_driver_dragonfly_launch_t &launch, uint32_t arg) {
 
 // Fills `descs` with every argument's descriptor on each enabled core, at
 // `descs[i * numArgs + arg]`. Placeholders get a zero-length view of any buffer
-// the launch maps, since a descriptor needs a non-null buffer.
+// an argument resolves to, since a descriptor needs a non-null buffer.
+// When no argument resolves to one, they view the one `scratchBuffer` returns.
 // `dramBuf` becomes the first buffer with a length that qshmem didn't allocate,
 // so it is in DRAM, or null when there is none.
 M_driver_status_t buildArgDescriptors(
     M_driver_context_t ctx, const M_driver_dragonfly_launch_t &launch,
     void **args, const uint64_t *argSizes, uint32_t numArgs,
-    uint32_t numEnabledCores, std::vector<QAicBufferDescriptor_t> &descs,
-    QAicBuf *&dramBuf) {
+    uint32_t numEnabledCores,
+    llvm::function_ref<DriverResult<QAicBuf *>()> scratchBuffer,
+    std::vector<QAicBufferDescriptor_t> &descs, QAicBuf *&dramBuf) {
 
   dramBuf = nullptr;
   auto noteBuf = [&](QAicBuf *buf, uint64_t length, bool qshmem) {
@@ -234,8 +237,12 @@ M_driver_status_t buildArgDescriptors(
   for (size_t d = 0; d < descs.size(); ++d) {
     if (!isPlaceholder[d])
       continue;
-    if (placeholderBuf == nullptr)
-      return M_DRIVER_STATUS_INVALID_ARG;
+    if (placeholderBuf == nullptr) {
+      DriverResult<QAicBuf *> scratch = scratchBuffer();
+      if (!scratch)
+        return scratch.error();
+      placeholderBuf = *scratch;
+    }
     descs[d] = placeholderDescriptor(placeholderBuf);
   }
   return M_DRIVER_STATUS_SUCCESS;
@@ -323,8 +330,8 @@ M_driver_status_t M_driver_queue::destroy(M_driver_context_t ctx,
     qaic.qaicJitStreamFree(queue->collStream);
   ctx->releaseQueue(queue);
   // `releaseBuffer` pools it. With no live queue that happens at once.
-  if (queue->fenceScratch != nullptr)
-    ctx->releaseBuffer(queue->fenceScratch, kFenceScratchBytes);
+  if (queue->scratch != nullptr)
+    ctx->releaseBuffer(queue->scratch, kScratchBytes);
   delete queue;
   return status;
 }
@@ -494,9 +501,9 @@ M_driver_queue::execute(M_driver_function_t function,
     return M_DRIVER_STATUS_INVALID_ARG;
   std::vector<QAicBufferDescriptor_t> descs;
   QAicBuf *dramBuf = nullptr;
-  if (M_driver_status_t status =
-          buildArgDescriptors(ctx, launch, args, argSizes, numArgs,
-                              numEnabledCores, descs, dramBuf);
+  if (M_driver_status_t status = buildArgDescriptors(
+          ctx, launch, args, argSizes, numArgs, numEnabledCores,
+          [&] { return scratchBuffer(); }, descs, dramBuf);
       status != M_DRIVER_STATUS_SUCCESS)
     return status;
   for (uint32_t i = 0; i < numEnabledCores; ++i) {
@@ -1173,37 +1180,34 @@ M_driver_queue::submitCollective(const std::vector<QAicBuf *> &read,
   return M_DRIVER_STATUS_SUCCESS;
 }
 
-DriverResult<QAicBuf *> M_driver_queue::fenceBufferLocked() {
-  if (fenceScratch != nullptr)
-    return fenceScratch;
+DriverResult<QAicBuf *> M_driver_queue::scratchBuffer() {
+  std::lock_guard<std::mutex> lock(scratchMutex);
+  if (scratch != nullptr)
+    return scratch;
   // Its buffer goes back to the context's pool when the queue is destroyed.
-  if ((fenceScratch = ctx->takePooledBuffer(kFenceScratchBytes)) != nullptr)
-    return fenceScratch;
+  if ((scratch = ctx->takePooledBuffer(kScratchBytes)) != nullptr)
+    return scratch;
   DriverResult<QAicDevice *> dev = ctx->ensureJitDevice();
   if (!dev)
     return tl::unexpected(dev.error());
   QAicBufSpec_t spec = {};
   spec.type = QAIC_BUFFER_TYPE_DEV_DDR;
   spec.ioType = QAIC_DEV_BUF_IO_RW;
-  spec.size = M_driver_context::sizeClass(kFenceScratchBytes);
+  spec.size = M_driver_context::sizeClass(kScratchBytes);
   spec.align = kDeviceBufferAlign;
   spec.computeUnitBitMap = ~0ULL;
   if (ctx->device.driver.qaic().qaicJitDeviceBufferAlloc(
-          *dev, &spec, &fenceScratch) != QS_SUCCESS) {
-    fenceScratch = nullptr;
+          *dev, &spec, &scratch) != QS_SUCCESS) {
+    scratch = nullptr;
     return tl::unexpected(M_DRIVER_STATUS_OUT_OF_MEMORY);
   }
-  return fenceScratch;
+  return scratch;
 }
 
 M_driver_status_t M_driver_queue::fenceAfter(M_driver_queue *other) {
   // Queues on one SoC share its stream, which already orders them.
   if (other == this || other->ctx->device.qaicId() == ctx->device.qaicId())
     return M_DRIVER_STATUS_SUCCESS;
-  // A small copy between the two SoCs' scratch buffers is ordered on both
-  // streams.
-  QAicBuf *srcScratch = nullptr;
-  QAicBuf *dstScratch = nullptr;
   {
     std::scoped_lock<std::mutex, std::mutex> lock(other->submitMutex,
                                                   submitMutex);
@@ -1212,20 +1216,20 @@ M_driver_status_t M_driver_queue::fenceAfter(M_driver_queue *other) {
     if (other->numSubmitted == 0 ||
         (it != fencedFrom.end() && it->second == other->numSubmitted))
       return M_DRIVER_STATUS_SUCCESS;
-    DriverResult<QAicBuf *> srcOr = other->fenceBufferLocked();
-    if (!srcOr)
-      return srcOr.error();
-    DriverResult<QAicBuf *> dstOr = fenceBufferLocked();
-    if (!dstOr)
-      return dstOr.error();
-    srcScratch = *srcOr;
-    dstScratch = *dstOr;
   }
+  // A small copy between the two SoCs' scratch buffers
+  // is ordered on both streams.
+  DriverResult<QAicBuf *> srcScratch = other->scratchBuffer();
+  if (!srcScratch)
+    return srcScratch.error();
+  DriverResult<QAicBuf *> dstScratch = scratchBuffer();
+  if (!dstScratch)
+    return dstScratch.error();
   // The count at the fence, since `other` may submit more before the lock
   // below.
   uint64_t fenced = 0;
-  if (M_driver_status_t status = copyFromQueue(other, srcScratch, 0, dstScratch,
-                                               0, kFenceScratchBytes, &fenced);
+  if (M_driver_status_t status = copyFromQueue(
+          other, *srcScratch, 0, *dstScratch, 0, kScratchBytes, &fenced);
       status != M_DRIVER_STATUS_SUCCESS)
     return status;
   std::lock_guard<std::mutex> lock(submitMutex);

@@ -54,6 +54,12 @@ extern "C" CACHE_ALIGN uint32_t increment_by(
   return JIT_DEV_STATUS_SUCCESS;
 }
 
+// Reads and writes none of its arguments, so all of them may be empty buffers.
+extern "C" CACHE_ALIGN uint32_t ignore_args(const AicJitEntryPointConfig *,
+                                            const AicJitPointerArray *) {
+  return JIT_DEV_STATUS_SUCCESS;
+}
+
 // Busy-loops for `*trips` iterations, passed inline, then does what
 // `increment` does.
 extern "C" CACHE_ALIGN uint32_t spin_increment(

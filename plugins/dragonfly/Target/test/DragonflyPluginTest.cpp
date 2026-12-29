@@ -935,6 +935,31 @@ TEST_F(DriverPluginExecuteTest, LargeBufferReusedBeforeItsLaunchFinishes) {
     EXPECT_SUCCESS(memory_free_sync(contexts[0], mem));
 }
 
+// The first launch with only empty arguments takes a buffer from the pool,
+// which can evict one that a recorded launch maps.
+TEST_F(DriverPluginExecuteTest, EmptyLaunchEvictsRecordedBuffer) {
+  // Two of these pass the pool's cap.
+  constexpr uint64_t kLargeSize = uint64_t{300} << 20;
+  M_driver_function_t ignoreArgs = nullptr;
+  std::string funcName("ignore_args");
+  ASSERT_SUCCESS(function_load(contexts[0], bundle, funcName.c_str(),
+                               funcName.size(), &ignoreArgs));
+  M_driver_memory_t first = nullptr, second = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], kLargeSize, &first));
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], kLargeSize, &second));
+  uint64_t firstAddr = address(first), secondAddr = address(second);
+  EXPECT_SUCCESS(
+      execute(q, ignoreArgs, npuConfig(), {&firstAddr, &secondAddr}, {8, 8}));
+  EXPECT_SUCCESS(queue_synchronize(q));
+  for (M_driver_memory_t mem : {first, second})
+    EXPECT_SUCCESS(memory_free_sync(contexts[0], mem));
+
+  uint64_t dangling = 1;
+  EXPECT_SUCCESS(execute(q, ignoreArgs, npuConfig(), {&dangling}, {8}));
+  EXPECT_SUCCESS(queue_synchronize(q));
+  EXPECT_SUCCESS(function_unload(contexts[0], ignoreArgs));
+}
+
 // An event recorded after a dispatch covers it, so another queue waiting on the
 // event reads the dispatch's output.
 TEST_F(DriverPluginExecuteTest, EventCoversQueuedDispatch) {
@@ -1229,9 +1254,16 @@ TEST_F(DriverPluginExecuteTest, ArgumentKinds) {
               execute(q, function, npuConfig(), {&wideAddr, &beyond}, {8, 8}));
   }
   EXPECT_SUCCESS(memory_free_sync(contexts[0], head));
-  // Nothing mapped for the placeholders to borrow.
-  EXPECT_EQ(M_DRIVER_STATUS_INVALID_ARG,
-            execute(q, function, npuConfig(), {&dangling, &dangling}, {8, 8}));
+  // A launch may map nothing: every argument dangling, or past a range's end.
+  M_driver_function_t ignoreArgs = nullptr;
+  std::string ignoreArgsName("ignore_args");
+  ASSERT_SUCCESS(function_load(contexts[0], bundle, ignoreArgsName.c_str(),
+                               ignoreArgsName.size(), &ignoreArgs));
+  uint64_t inEnd = inAddr + kSize;
+  for (uint64_t *empty : {&dangling, &inEnd})
+    EXPECT_SUCCESS(execute(q, ignoreArgs, npuConfig(), {empty, empty}, {8, 8}));
+  EXPECT_SUCCESS(queue_synchronize(q));
+  EXPECT_SUCCESS(function_unload(contexts[0], ignoreArgs));
   EXPECT_EQ(M_DRIVER_STATUS_INVALID_ARG,
             execute(q, function, npuConfig(kCoreMask, perCoreKinds),
                     {outViews, &inAddr}, {sizeof(outViews[0]), 8}));

@@ -3431,6 +3431,120 @@ def test_qaic_reduce_sum_router_graph_blob(
     np.testing.assert_allclose(weights_np, expected, rtol=2e-2, atol=1e-3)
 
 
+def test_qaic_graph_blob_without_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A graph blob launches when every buffer it takes is empty."""
+    dev = Accelerator(0)
+    dev_ref = DeviceRef.from_device(dev)
+    cols = 32
+    with Graph(
+        "qaic_graph_blob_without_rows",
+        input_types=[
+            TensorType(DType.float32, ["rows", cols], device=dev_ref),
+            TensorType(DType.float16, [1, "padded"], device=dev_ref),
+        ],
+    ) as graph:
+        x, scales = (v.tensor for v in graph.inputs)
+        # The slice puts more than one call in the blob.
+        size = x.shape[0] * cols
+        kept = scales[:, (slice(0, TensorValue(size)), size)]
+        kept = kept.reshape((x.shape[0], cols)).cast(DType.float32)
+        graph.output(x * kept * 0.5)
+
+    monkeypatch.setenv("MODULAR_MAX_DEBUG_GRAPH_BLOB_MAX_CALLS", "8")
+    model = InferenceSession(devices=[dev]).load(graph)
+    for rows in (2, 0):
+        x_np = np.arange(rows * cols, dtype=np.float32).reshape(rows, cols)
+        scales_np = np.full((1, rows * cols), 3.0, dtype=np.float16)
+        args = [Buffer.from_numpy(a).to(dev) for a in (x_np, scales_np)]
+        (result,) = model.execute(*args)
+        np.testing.assert_array_equal(result.to_numpy(), x_np * 1.5)
+        assert launches_for_one_execute(model.execute, args, [dev]) == 1
+
+
+# Each graph op, and its numpy reference.
+_ZERO_ROW_OPS: dict[
+    str,
+    tuple[
+        Callable[[TensorValue], list[TensorValue]],
+        Callable[[np.ndarray], list[np.ndarray]],
+    ],
+] = {
+    "softmax": (
+        lambda x: [ops.softmax(x)],
+        lambda a: [np.exp(a) / np.exp(a).sum(-1, keepdims=True)],
+    ),
+    "top_k": (
+        lambda x: list(ops.top_k(x, 3)),
+        lambda a: [-np.sort(-a)[:, :3], np.argsort(-a)[:, :3]],
+    ),
+    "sum": (lambda x: [ops.sum(x)], lambda a: [a.sum(-1, keepdims=True)]),
+    "mean": (lambda x: [ops.mean(x)], lambda a: [a.mean(-1, keepdims=True)]),
+    "max": (lambda x: [ops.max(x)], lambda a: [a.max(-1, keepdims=True)]),
+    "min": (lambda x: [ops.min(x)], lambda a: [a.min(-1, keepdims=True)]),
+    "prod": (lambda x: [ops.prod(x)], lambda a: [a.prod(-1, keepdims=True)]),
+    "split": (
+        lambda x: ops.split(x, [16, 48], axis=1),
+        lambda a: [a[:, :16], a[:, 16:]],
+    ),
+    "concat": (
+        lambda x: [ops.concat([x, x], axis=0)],
+        lambda a: [np.concatenate([a, a])],
+    ),
+    "argmax": (
+        lambda x: [ops.argmax(x)],
+        lambda a: [a.argmax(-1, keepdims=True)],
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        [name for name in _ZERO_ROW_OPS if name != "argmax"],
+        # Has a non-empty buffer,
+        # which the empty tensors of other ops in its graph can be views of.
+        ["argmax"],
+    ],
+    ids=["all_empty", "argmax"],
+)
+@pytest.mark.parametrize("static", [True, False], ids=["static", "symbolic"])
+def test_qaic_ops_without_rows(
+    static: bool, names: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ops on zero rows return empty results,
+    and a graph with symbolic rows still matches numpy on two."""
+    # Each op gets its own launch, instead of sharing a graph blob.
+    monkeypatch.setenv("MODULAR_MAX_DEBUG_GRAPH_BLOB_MAX_CALLS", "0")
+    dev = Accelerator(0)
+    cols = 64
+    x_type = TensorType(
+        DType.float16,
+        [0 if static else "rows", cols],
+        device=DeviceRef.from_device(dev),
+    )
+    with Graph("qaic_ops_without_rows", input_types=[x_type]) as graph:
+        x = graph.inputs[0].tensor
+        graph.output(*(y for name in names for y in _ZERO_ROW_OPS[name][0](x)))
+    model = InferenceSession(devices=[dev]).load(graph)
+
+    rng = np.random.default_rng(seed=127)
+    # Distinct values whose product stays in the fp16 range.
+    values = np.linspace(0.55, 1.55, cols, dtype=np.float16)
+    for rows in (0,) if static else (2, 0, 2):
+        x_np = rng.permuted(np.tile(values, (rows, 1)), axis=1)
+        results = iter(model.execute(Buffer.from_numpy(x_np).to(dev)))
+        for name in names:
+            for expected in _ZERO_ROW_OPS[name][1](x_np.astype(np.float32)):
+                np.testing.assert_allclose(
+                    next(results).to_numpy(),
+                    expected,
+                    # Indices match exactly.
+                    rtol=5e-2 if expected.dtype.kind == "f" else 0,
+                    err_msg=f"{name} on {rows} rows",
+                )
+        assert next(results, None) is None
+
+
 def _moe_create_indices_numpy(
     topk_ids: np.ndarray, num_experts: int
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
