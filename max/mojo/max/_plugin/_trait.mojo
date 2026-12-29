@@ -12,7 +12,6 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.bit import count_trailing_zeros
-from std.builtin.device_passable import DevicePassable
 from std.collections import OptionalReg
 from std.collections.string.string_span import _get_kgen_string
 from std.builtin.rebind import downcast
@@ -27,7 +26,6 @@ from max.gpu import PDLLevel
 from max.gpu.globals import WARP_SIZE
 from max.gpu.host import (
     DeviceContext,
-    DeviceFunction,
     Dim,
     ExecutionConfig,
     GridBlockLaunchConfig,
@@ -55,9 +53,6 @@ from max._driver.max_license.hal.kernel_args import (
 from max._driver.max_license.hal.plugins import FunctionHandle
 from max._driver.max_license.hal.queue import Queue
 from max._driver.max_license.hal.status import HALError
-from max._driver.max_license.hal.execution_config import (
-    GPUExecutionConfiguration,
-)
 from max._driver.max_license.hal.execution_config.cpu_execution_config import (
     CPUExecutionConfiguration,
 )
@@ -252,49 +247,6 @@ trait MaxPluginHooks:
         comptime assert (
             False
         ), "this plugin's `MaxPluginHooks` doesn't implement `enqueue`"
-
-    @staticmethod
-    def enqueue_function_fn[
-        ctx_target: CompilationTarget,
-        //,
-        *Ts: DevicePassable,
-    ](
-        ctx: DeviceContext[ctx_target],
-        f: DeviceFunction[target=ctx_target, ...],
-        *args: *Ts,
-        config: GPUExecutionConfiguration[
-            has_cluster_dim=True,
-            has_launch_attributes=True,
-            has_constant_memory=True,
-        ],
-        location: SourceLocation,
-    ) raises:
-        """Per-target plugin hook for launching a compiled `DeviceFunction`.
-
-        Parameters:
-            ctx_target: The target of the device context.
-            Ts: The argument types.
-
-        Args:
-            ctx: The device context to launch on.
-            f: The compiled function, whose target selects this plugin.
-            args: The arguments to pass to `f`.
-            config: The launch configuration.
-            location: Source location of the launch.
-
-        Only invoked when `_handles_enqueue_function` is `True`. The default
-        fails to compile, so a plugin that sets the flag overrides this.
-
-        Raises:
-            If the launch fails.
-        """
-        comptime assert False, (
-            "this plugin's `MaxPluginHooks` doesn't implement"
-            " `enqueue_function_fn`"
-        )
-
-    comptime _handles_enqueue_function: Bool = False
-    """Whether this plugin overrides launching a compiled `DeviceFunction`."""
 
     @staticmethod
     def enqueue_closure_fn[

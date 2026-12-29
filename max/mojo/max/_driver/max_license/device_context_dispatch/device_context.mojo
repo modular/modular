@@ -2711,9 +2711,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
 
         The function must have been compiled with type checking enabled (via
         `compile_function`), which verifies at compile time that the argument
-        types match the declared types. When the MAX plugin for `f`'s target
-        handles launches, the plugin's `enqueue_function_fn` launches it
-        instead.
+        types match the declared types.
 
         ```mojo
         from max.gpu.host import DeviceContext
@@ -2753,27 +2751,18 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             constant_memory=constant_memory^,
         )
         comptime guard not use_legacy_backend() else:
-            comptime if Self.MaxPlugin._handles_enqueue_function:
-                Self.MaxPlugin.enqueue_function_fn(
-                    self,
-                    f,
-                    *args,
-                    config=config,
-                    location=location.or_else(call_location()),
-                )
-            else:
-                _ = M_driver_dim.checked[
-                    "DeviceContext.enqueue_function", "grid_dim"
-                ](grid_dim, location=call_location())
-                _ = M_driver_dim.checked[
-                    "DeviceContext.enqueue_function", "block_dim"
-                ](block_dim, location=call_location())
-                f._impl._legacy_call_with_pack_checked(
-                    self._impl,
-                    *args,
-                    config=config,
-                    location=location.or_else(call_location()),
-                )
+            _ = M_driver_dim.checked[
+                "DeviceContext.enqueue_function", "grid_dim"
+            ](grid_dim, location=call_location())
+            _ = M_driver_dim.checked[
+                "DeviceContext.enqueue_function", "block_dim"
+            ](block_dim, location=call_location())
+            f._impl._legacy_call_with_pack_checked(
+                self._impl,
+                *args,
+                config=config,
+                location=location.or_else(call_location()),
+            )
             return
 
         f._call_with_pack_checked_hal(
@@ -2918,27 +2907,13 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         var gpu_kernel = self.compile_function[func, link_options=link_options](
             func_attribute=func_attribute
         )
-        comptime if (
-            use_legacy_backend() and Self.MaxPlugin._handles_enqueue_function
-        ):
-            comptime assert (
-                HostArgs.length == 0
-            ), "host_args is not supported on this target"
-            Self.MaxPlugin.enqueue_function_fn(
-                self,
-                gpu_kernel,
-                *encoded_args,
-                config=config,
-                location=location.or_else(call_location()),
-            )
-        else:
-            gpu_kernel._call_with_pack_checked(
-                self,
-                *encoded_args,
-                host_args=host_args,
-                config=config,
-                location=location.or_else(call_location()),
-            )
+        gpu_kernel._call_with_pack_checked(
+            self,
+            *encoded_args,
+            host_args=host_args,
+            config=config,
+            location=location.or_else(call_location()),
+        )
 
     @inline(.always)
     def enqueue_function[

@@ -754,4 +754,3 @@ isn't, and what to use instead.
 | Legacy `DeviceContext` (`max/gpu/host/_legacy/`)               | The MAX driver's `DeviceContext` in `device_context_dispatch/`                          |
 | `Target/lib/DriverPlugin/`, `Target/test/LegacyStubPlugin.cpp` | `Target/lib/CPU/`, then `Target/lib/CUDA/`                                              |
 | `is_<vendor>_gpu()` branches in kernels                        | Hooks and `CompilationTarget` queries                                                   |
-| `MaxPluginHooks.enqueue_function_fn`                           | A MAX hooks `enqueue` and `ArgPacker`; only the legacy path reads `enqueue_function_fn` |
