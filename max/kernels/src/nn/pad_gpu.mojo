@@ -87,8 +87,8 @@ def _vectorized_copy_row[
     )
 
     comptime alignment = align_of[SIMD[dtype, simd_width]]()
-    var src_aligned = Int(input_ptr) % alignment == 0
-    var dst_aligned = Int(output_ptr) % alignment == 0
+    var src_aligned = input_ptr.is_aligned_to[.of_bytes[alignment]()]()
+    var dst_aligned = output_ptr.is_aligned_to[.of_bytes[alignment]()]()
 
     if src_aligned and dst_aligned:
 

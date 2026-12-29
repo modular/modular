@@ -2120,7 +2120,7 @@ def _is_vec_ok(t: TileTensor) -> Bool:
     """Returns whether `t` has a unit inner stride and 16-byte aligned rows."""
     comptime rank = t.flat_rank
     var ok = (
-        Int(t.unsafe_ptr()) % 16 == 0
+        t.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
         and Int(t.layout.stride[rank - 1]().value()) == 1
     )
     comptime for i in range(rank - 1):

@@ -33,6 +33,7 @@ from std.collections import Array
 from std.collections.optional import Optional
 from std.math.uutils import ualign_down
 from std.math import ceildiv
+from std.memory import Alignment
 from std.sys import simd_width_of, align_of, size_of
 
 from max.gpu import (
@@ -330,16 +331,16 @@ def all_to_all[
     # Vectorize when no vector straddles a run and every run starts
     # aligned; graph buffers are allocated aligned.
     comptime simd_width = simd_width_of[dtype, target=ctx.target]()
-    comptime vector_bytes = align_of[SIMD[dtype, simd_width]]()
+    comptime vector_alignment = Alignment.of[SIMD[dtype, simd_width]]()
     var aligned = (
         in_inner % simd_width == 0
         and in_offset % simd_width == 0
         and in_row % simd_width == 0
         and out_inner % simd_width == 0
     )
-    aligned = aligned and Int(output) % vector_bytes == 0
+    aligned = aligned and output.is_aligned_to[vector_alignment]()
     comptime for i in range(group_size):
-        aligned = aligned and Int(group_srcs[i]) % vector_bytes == 0
+        aligned = aligned and group_srcs[i].is_aligned_to[vector_alignment]()
     # The barriers pair blocks by id, so every rank of the group launches the
     # same grid, sized for the largest chunk. Equal chunks take one path on
     # every rank, so the scalar path counts elements; uneven chunks may mix

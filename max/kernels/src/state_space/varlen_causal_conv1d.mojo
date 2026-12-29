@@ -1152,14 +1152,15 @@ def causal_conv1d_varlen_fwd_gpu[
             x_addr % 8 == 0 and x_row_stride % V == 0 and x_col_stride == 1
         )
         var bias_ok = Int(bias.dim[0]()) == 0 or (
-            Int(bias.unsafe_ptr()) % 8 == 0 and Int(bias.dynamic_stride(0)) == 1
+            bias.unsafe_ptr().is_aligned_to[.of_bytes[8]()]()
+            and Int(bias.dynamic_stride(0)) == 1
         )
         if (
             dim % V == 0
             and x_ok
             and bias_ok
-            and Int(output.unsafe_ptr()) % 8 == 0
-            and Int(weight.unsafe_ptr()) % 8 == 0
+            and output.unsafe_ptr().is_aligned_to[.of_bytes[8]()]()
+            and weight.unsafe_ptr().is_aligned_to[.of_bytes[8]()]()
             and Int(output.dynamic_stride(0)) % V == 0
             and Int(output.dynamic_stride(1)) == 1
         ):

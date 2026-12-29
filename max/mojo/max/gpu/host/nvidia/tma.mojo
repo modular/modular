@@ -423,7 +423,9 @@ def create_tma_descriptor[
     # PACKED_FP4_ALIGN16B and 16 bytes otherwise.
     comptime required_addr_align = 32 if unpack_fp4 else 16
     debug_assert(
-        Int(global_buf.unsafe_ptr()) % required_addr_align == 0,
+        global_buf.unsafe_ptr().is_aligned_to[
+            .of_bytes[required_addr_align]()
+        ](),
         "TMA globalAddress must be ",
         required_addr_align,
         "-byte aligned, but is: ",

@@ -986,13 +986,13 @@ def conv2d_k1x5_dispatch[
         # The TMA descriptors need 16-byte aligned bases, and the register
         # epilogue moves 16-byte vectors of the output and the residual.
         comptime if not filter_is_fcrs:
-            if Int(filter.unsafe_ptr()) % 16 != 0:
+            if not filter.unsafe_ptr().is_aligned_to[.of_bytes[16]()]():
                 return False
         comptime if has_epilogue_fn or has_compute_fn or has_residual:
-            if Int(output.unsafe_ptr()) % 16 != 0:
+            if not output.unsafe_ptr().is_aligned_to[.of_bytes[16]()]():
                 return False
         comptime if has_residual:
-            if Int(source_ptr.unsafe_value()) % 16 != 0:
+            if not source_ptr.unsafe_value().is_aligned_to[.of_bytes[16]()]():
                 return False
 
         var out_tt = output.reshape(

@@ -798,10 +798,10 @@ def argmax_with_bias_gpu[
         )
         var aligned = (
             num_elements % simd_width == 0
-            and Int(logits_ptr) % align_of[SIMD[dtype, simd_width]]() == 0
-            and Int(bias.unsafe_ptr())
-            % align_of[SIMD[bias_dtype, simd_width]]()
-            == 0
+            and logits_ptr.is_aligned_to[.of[SIMD[dtype, simd_width]]()]()
+            and bias.unsafe_ptr().is_aligned_to[
+                .of[SIMD[bias_dtype, simd_width]]()
+            ]()
         )
 
         comptime warp_size = ctx.default_device_info.warp_size

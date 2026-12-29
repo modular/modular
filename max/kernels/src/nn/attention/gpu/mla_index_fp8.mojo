@@ -380,7 +380,9 @@ def _enqueue_fill_pattern(
     """
     if bytes <= 0:
         return
-    var width = 16 if Int(dst) % 16 == 0 else (4 if Int(dst) % 4 == 0 else 1)
+    var width = 16 if dst.is_aligned_to[.of_bytes[16]()]() else (
+        4 if dst.is_aligned_to[.of_bytes[4]()]() else 1
+    )
     ctx.enqueue_function[_fill_pattern_kernel](
         dst,
         Int64(bytes),

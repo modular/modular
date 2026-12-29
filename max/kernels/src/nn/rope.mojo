@@ -218,13 +218,14 @@ def rope_ragged[
     # vector. Views into a larger buffer need not.
     var aligned_loads = (
         head_size % kernel_simd_width == 0
-        and Int(x.unsafe_ptr()) % align_of[SIMD[dtype, kernel_simd_width]]()
-        == 0
+        and x.unsafe_ptr().is_aligned_to[
+            .of[SIMD[dtype, kernel_simd_width]]()
+        ]()
         and Int(x.dynamic_stride(0)) % kernel_simd_width == 0
         and Int(x.dynamic_stride(1)) % kernel_simd_width == 0
-        and Int(freqs_cis.unsafe_ptr())
-        % align_of[SIMD[freq_dtype, kernel_simd_width]]()
-        == 0
+        and freqs_cis.unsafe_ptr().is_aligned_to[
+            .of[SIMD[freq_dtype, kernel_simd_width]]()
+        ]()
         and Int(freqs_cis.dynamic_stride(0)) % kernel_simd_width == 0
     )
 

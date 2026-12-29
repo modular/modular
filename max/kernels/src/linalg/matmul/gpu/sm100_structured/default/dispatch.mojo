@@ -659,10 +659,10 @@ def _matmul_dispatch_sm100_impl[
     # Vendor BLAS takes any address, but it rounds fp32 to TF32 and its compute
     # pass needs an aligned `c`, so those cases keep the paths below.
     comptime if use_tf32 or a_type != .float32:
-        var c_aligned = Int(c.unsafe_ptr()) % 16 == 0
+        var c_aligned = c.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
         if (
-            Int(a.unsafe_ptr()) % 16 != 0
-            or Int(b.unsafe_ptr()) % 16 != 0
+            not a.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
+            or not b.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
             or not c_aligned
         ) and (c_aligned or not has_compute_fn):
             return _vendor_blas_matmul_sm100[

@@ -1567,8 +1567,8 @@ def grouped_matmul_rowwise_scaled_fp8_kernel[
         # uniform over the grid, so this branch is not divergent.
         comptime k_tile = simd_width_of[a_type, target=default_accelerator()]()
         var base_aligned = (
-            Int(a_flat.unsafe_ptr()) % k_tile == 0
-            and Int(b_flat.unsafe_ptr()) % k_tile == 0
+            a_flat.unsafe_ptr().is_aligned_to[.of[SIMD[a_type, k_tile]]()]()
+            and b_flat.unsafe_ptr().is_aligned_to[.of[SIMD[b_type, k_tile]]()]()
         )
         if K % k_tile == 0 and base_aligned:
             var acc00 = SIMD[accum_type, k_tile](0.0)

@@ -77,7 +77,10 @@ def _is_dense_aligned[dtype: DType](tensor: TileTensor[dtype, ...]) -> Bool:
     The 32 bytes cover the widest access of the fused epilogue (eight fp32
     channels).
     """
-    if not tensor.is_row_major or Int(tensor.unsafe_ptr()) % 32 != 0:
+    if (
+        not tensor.is_row_major
+        or not tensor.unsafe_ptr().is_aligned_to[.of_bytes[32]()]()
+    ):
         return False
     var expected = 1
     comptime for k in range(tensor.flat_rank):

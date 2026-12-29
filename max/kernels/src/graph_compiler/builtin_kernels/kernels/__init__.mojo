@@ -7336,7 +7336,10 @@ def _mamba2_checkpoints(
         or Int(rows_tt.layout.stride[0]().value()) != batch * slots
     ):
         raise Error(op, ": the checkpoint tables must be dense")
-    if slots == 2 and Int(tokens_tt.unsafe_ptr()) % 8 != 0:
+    if (
+        slots == 2
+        and not tokens_tt.unsafe_ptr().is_aligned_to[.of_bytes[8]()]()
+    ):
         # A two-slot row's tokens are one 8-byte load (`Checkpoints.pair`).
         raise Error(op, ": checkpoint_tokens must be 8-byte aligned at C = 2")
     return Checkpoints(

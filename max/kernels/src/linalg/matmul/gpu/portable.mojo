@@ -860,7 +860,7 @@ def _rows_aligned[width: Int](t: TileTensor) -> Bool:
         comptime vector_bytes = width * size_of[Scalar[t.dtype]]()
         var stride_bytes = Int(t.dynamic_stride(0)) * size_of[Scalar[t.dtype]]()
         return (
-            Int(t.unsafe_ptr()) % vector_bytes == 0
+            t.unsafe_ptr().is_aligned_to[.of_bytes[vector_bytes]()]()
             and stride_bytes % vector_bytes == 0
         )
 

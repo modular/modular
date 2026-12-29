@@ -14,7 +14,8 @@
 
 from std.algorithm import vectorize
 from std.math import align_up, ceildiv
-from std.sys import align_of, bit_width_of
+from std.memory import Alignment
+from std.sys import bit_width_of
 from std.sys.info import simd_width_of
 from std.utils.static_tuple import StaticTuple
 
@@ -303,12 +304,12 @@ def _row_scan_body[
     # starts are multiples of `items` elements, but a view into a larger buffer
     # need not start at one, so require it of both operands and fold element by
     # element otherwise.
-    comptime wide_align = align_of[SIMD[dtype, items]]()
+    comptime wide_align = Alignment.of[SIMD[dtype, items]]()
     var wide_ok = (
         (row * axis_len) % items == 0
         and begin % items == 0
-        and Int(input.unsafe_ptr()) % wide_align == 0
-        and Int(output.unsafe_ptr()) % wide_align == 0
+        and input.unsafe_ptr().is_aligned_to[wide_align]()
+        and output.unsafe_ptr().is_aligned_to[wide_align]()
     )
     @__address_space(.shared)
     var tile_total_storage = Array[Scalar[accum_type], 1](uninitialized=True)
@@ -510,12 +511,12 @@ def _row_chain_body[
     var begin = chunk * chunk_len
     var end = min(begin + chunk_len, axis_len)
     var tid = thread_idx.x
-    comptime wide_align = align_of[SIMD[dtype, items]]()
+    comptime wide_align = Alignment.of[SIMD[dtype, items]]()
     var wide_ok = (
         (row * axis_len) % items == 0
         and begin % items == 0
-        and Int(input.unsafe_ptr()) % wide_align == 0
-        and Int(output.unsafe_ptr()) % wide_align == 0
+        and input.unsafe_ptr().is_aligned_to[wide_align]()
+        and output.unsafe_ptr().is_aligned_to[wide_align]()
     )
     @__address_space(.shared)
     var carry_box_storage = Array[Scalar[accum_type], 1](uninitialized=True)

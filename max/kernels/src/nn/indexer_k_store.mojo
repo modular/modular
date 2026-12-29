@@ -205,7 +205,7 @@ def indexer_k_norm_rope_store[
     debug_assert(slots.num_elements() >= count)
     debug_assert(
         weight.num_elements() >= INDEX_KEY_CHANNELS
-        and Int(weight.unsafe_ptr()) % 16 == 0
+        and weight.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
     )
     debug_assert(page_size > 0)
     debug_assert(Int(cache.dim[1]()) >= page_size * record_bytes)

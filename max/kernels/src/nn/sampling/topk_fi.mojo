@@ -54,7 +54,7 @@ from std.math.uutils import ufloordiv
 from std.memory import bitcast, unsafe_stack_allocation
 from std.atomic import Atomic, Ordering
 from std.random import Random
-from std.sys import align_of, simd_width_of, size_of
+from std.sys import simd_width_of, size_of
 from max.runtime.tracing import Trace, TraceLevel, trace_arg
 from std.utils.static_tuple import StaticTuple
 from ..argmaxmin_gpu import _argmax_block_partial
@@ -1748,7 +1748,6 @@ def TopKTopPSamplingFromProbKernel[
             # `k`. Rows with k > 1 run the code below unchanged. `emit_dist`
             # still needs the distribution.
             if k == 1:
-                comptime vec_bytes = align_of[SIMD[dtype, vec_size]]()
                 # A split row only reaches this point when its row is greedy,
                 # and then every peer has already returned, so the surviving
                 # block scans the whole row rather than a slice and needs no
@@ -1765,7 +1764,9 @@ def TopKTopPSamplingFromProbKernel[
                         scan_begin * vec_size,
                         (scan_end - scan_begin) * vec_size,
                         _d % vec_size == 0
-                        and Int(probs.unsafe_ptr()) % vec_bytes == 0,
+                        and probs.unsafe_ptr().is_aligned_to[
+                            .of[SIMD[dtype, vec_size]]()
+                        ](),
                         Int(tx),
                         block_size,
                     )

@@ -291,7 +291,7 @@ def _is_vec_ok(t: TileTensor) -> Bool:
     comptime if rank > 1:
         row_ok = Int(t.dynamic_stride(0)) * size_of[t.dtype]() % 16 == 0
     return (
-        Int(t.unsafe_ptr()) % 16 == 0
+        t.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
         and Int(t.dynamic_stride(rank - 1)) == 1
         and row_ok
     )

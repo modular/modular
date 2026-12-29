@@ -324,10 +324,11 @@ def dispatch_conv3d_pointwise_sm100[
             ):
                 return False
             if (
-                Int(input.unsafe_ptr()) % 16 != 0
-                or Int(output.unsafe_ptr()) % 16 != 0
-                or Int(filter.unsafe_ptr()) % align_of[Scalar[filter_type]]()
-                != 0
+                not input.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
+                or not output.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
+                or not filter.unsafe_ptr().is_aligned_to[
+                    .of[Scalar[filter_type]]()
+                ]()
             ):
                 return False
 

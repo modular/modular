@@ -5024,7 +5024,9 @@ def _assert_scores_16b_aligned[
     # `N == 0` is reachable -- a `kpool` batch of empty caches sizes the score
     # matrix at zero columns -- and a zero-byte allocation has no alignment.
     debug_assert(
-        N == 0 or total_seq_len == 0 or Int(in_scores) % 16 == 0,
+        N == 0
+        or total_seq_len == 0
+        or in_scores.is_aligned_to[.of_bytes[16]()](),
         (
             "topk_bitonic reads scores as 16 B vectors from a row base; the"
             " buffer must be 16 B aligned. Device allocations are, an offset"

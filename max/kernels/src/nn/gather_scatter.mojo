@@ -38,7 +38,7 @@ from std.atomic import Atomic, Ordering
 from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 
 from layout.coord import CoordLike, DynamicCoord
-from std.memory import unsafe_memcpy
+from std.memory import Alignment, unsafe_memcpy
 from max.runtime.asyncrt import parallelism_level
 from max.runtime.tracing import Trace, TraceLevel, get_safe_task_id
 
@@ -1521,14 +1521,14 @@ def scatter_nd_generator[
             # width — slice_elems, every stride feeding a base offset, and
             # the raw pointers all have to be pack-divisible.
             comptime pack = simd_width_of[output_type, target=context.target]()
-            comptime vector_alignment = align_of[
-                SIMD[output_type, pack], target=context.target
+            comptime vector_alignment = Alignment.of_bytes[
+                align_of[SIMD[output_type, pack], target=context.target]()
             ]()
 
             var vector_safe = (
                 slice_elems % pack == 0
-                and Int(output.unsafe_ptr()) % vector_alignment == 0
-                and Int(updates.unsafe_ptr()) % vector_alignment == 0
+                and output.unsafe_ptr().is_aligned_to[vector_alignment]()
+                and updates.unsafe_ptr().is_aligned_to[vector_alignment]()
             )
             for dim in range(last_shape_of_indices):
                 vector_safe = vector_safe and (

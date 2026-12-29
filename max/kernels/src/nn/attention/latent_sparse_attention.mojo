@@ -787,10 +787,10 @@ def latent_sparse_attention_ragged_paged_sm100[
         )
         # TMA descriptors need 16-byte-aligned bases.
         var aligned = (
-            Int(q_ptr) % 16 == 0
-            and Int(out_ptr) % 16 == 0
-            and Int(swa_cache.blocks.unsafe_ptr()) % 16 == 0
-            and Int(comp_cache.blocks.unsafe_ptr()) % 16 == 0
+            q_ptr.is_aligned_to[.of_bytes[16]()]()
+            and out_ptr.is_aligned_to[.of_bytes[16]()]()
+            and swa_cache.blocks.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
+            and comp_cache.blocks.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
         )
         if dense and aligned and num_rows * max_splits <= 65535:
             _latent_sparse_attention_sm100[

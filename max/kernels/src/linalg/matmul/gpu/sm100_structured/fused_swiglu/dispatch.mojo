@@ -233,9 +233,9 @@ def matmul_swiglu_dispatch_sm100_bf16[
     # TMA needs aligned, dense tensors. The fallback avoids transient scratch
     # that could be reused while a captured device graph still references it.
     var requires_fallback = (
-        Int(a.unsafe_ptr()) % 16 != 0
-        or Int(b.unsafe_ptr()) % 16 != 0
-        or Int(c_out.unsafe_ptr()) % 16 != 0
+        not a.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
+        or not b.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
+        or not c_out.unsafe_ptr().is_aligned_to[.of_bytes[16]()]()
         or static_K % 8 != 0
         or h % 8 != 0
         or a_row_stride != static_K
@@ -246,7 +246,9 @@ def matmul_swiglu_dispatch_sm100_bf16[
         or out_col_stride != 1
     )
     comptime if has_bias:
-        requires_fallback = requires_fallback or Int(bias_base) % 16 != 0
+        requires_fallback = (
+            requires_fallback or not bias_base.is_aligned_to[.of_bytes[16]()]()
+        )
     if requires_fallback:
         comptime threads = 128
         comptime warps_per_block = threads // WARP_SIZE
