@@ -20,7 +20,8 @@ doesn't run on dragonfly. Here it is two steps per rank:
 2. Copy the rank's rows of the sum from the scratch buffer into its output.
 
 The rows split the way the op's verifier requires: rank `r` of `N` keeps
-`S // N` of the `S` rows, and one more when `r < S % N`, in rank order.
+`S // N` of the `S` rows, and one more when `r < S % N`, in rank order. With
+fewer rows than ranks, the last ranks get zero rows.
 
 Only the whole device set as one group and a scatter along axis 0 are
 supported.
@@ -102,8 +103,8 @@ struct DistributedReduceScatterSum:
             dev_ctxs_input: Device contexts for the participating devices.
 
         Raises:
-            If the inputs differ in shape, hold fewer rows than there are
-            ranks, or an output is not its rank's share of the rows.
+            If the inputs differ in shape, or an output is not its rank's
+            share of the rows.
         """
         comptime dtype = Ins[0].dtype
         comptime rank = Ins[0].rank
@@ -151,15 +152,7 @@ struct DistributedReduceScatterSum:
 
         var total_rows = Int(inputs[0].shape()[0].value())
         var count = Int(inputs[0].shape().product())
-        # A rank with no rows would get a zero-row output. An empty tensor's
-        # buffer can be null, which a kernel launch rejects, and not every
-        # kernel guards against that.
-        if total_rows < num_devices:
-            raise Error(
-                t"mo.distributed.reducescatter.sum on dragonfly: {total_rows}"
-                t" rows do not give each of {num_devices} ranks a row"
-            )
-        var row_elems = count // total_rows
+        var row_elems = count // total_rows if total_rows > 0 else 0
 
         var counts = Array[Int, num_devices](fill=count)
         var scratch = List[DeviceBuffer[dtype]](capacity=num_devices)
@@ -188,6 +181,10 @@ struct DistributedReduceScatterSum:
             # runs sequence-parallel on dragonfly.
             var buffer = dev_ctxs_input[i].enqueue_create_buffer[dtype](count)
             scratch.append(buffer)
+        # An empty tensor's buffer has no device memory for the collective to
+        # use, and there is nothing to sum.
+        if count == 0:
+            return
 
         comptime RawPtr = Pointer[NoneType, MutAnyOrigin]
 
@@ -243,6 +240,9 @@ struct DistributedReduceScatterSum:
             var start, rows = _reducescatter_rows(
                 index, total_rows, num_devices
             )
+            # A rank's empty output has no device memory to copy into.
+            if rows == 0:
+                return
             memcopy(
                 scratch_ptrs[index].unsafe_offset(start * row_elems),
                 out_ptrs[index],

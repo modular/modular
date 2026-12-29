@@ -610,6 +610,11 @@ def _execute[
                 )
             scale_ptrs[i] = _elem_ptr[dtype](scales[i])
 
+    # An empty tensor has no device memory for the kernels to use, and no row
+    # to normalize.
+    if rows == 0:
+        return
+
     _allreduce_norm_chain[
         dtype,
         has_scale=has_scale,
