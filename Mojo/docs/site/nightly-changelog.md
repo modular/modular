@@ -301,3 +301,8 @@ This version is still a work in progress.
 
 - `reduce_max` and `reduce_min` now correctly work for `SIMD[DType.bool, N]`
   vectors on non-x86 targets.
+
+- `ascii()` now returns a valid string literal, as Python does. It escapes
+  non-ASCII characters by codepoint instead of by UTF-8 byte, so `ascii("é")` is
+  `'\xe9'` and not `'\xc3\xa9'`, and it escapes the quote when the string has both
+  kinds: `ascii("it's \"x\"")` used to return `"it's "x""`.
