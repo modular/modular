@@ -168,6 +168,28 @@ TEST_F(ParamTypePrintDedupTest, LITStructWitnessKeepsDedupLabels) {
   EXPECT_NE(std::string::npos, printed.find("e0"));
 }
 
+TEST_F(ParamTypePrintDedupTest, LITStructTypeValuesShareParameterLists) {
+  auto meta = TypeType::get(&ctx);
+  auto listType = ParamListType::get(meta);
+  auto left = SymbolRefAttr::get(&ctx, "Left");
+  auto right = SymbolRefAttr::get(&ctx, "Right");
+  TypedAttr level =
+      ParamListAttr::get({ParamIndexRefAttr::get(0, meta)}, listType);
+  for (int i = 0; i < 12; ++i) {
+    auto makeTypeValue = [&](SymbolRefAttr symbol) {
+      return TypeParamAttr::get(LIT::StructType::get(symbol, {level}), meta);
+    };
+    level = ParamListAttr::get({makeTypeValue(left), makeTypeValue(right)},
+                               listType);
+  }
+
+  // The parents are different type values, but they share their parameter list.
+  std::string printed = getParamTypeAsString(level).str();
+  EXPECT_LT(printed.size(), 1200u)
+      << "a shared parameter list was re-expanded: " << printed.size();
+  EXPECT_NE(std::string::npos, printed.find("e0"));
+}
+
 // `!lit.trait` holds trait symbol references, each with its own parameter
 // values, plus an optional per-symbol constraint whose proposition is itself a
 // parameter expression. Both must keep the active printer.
