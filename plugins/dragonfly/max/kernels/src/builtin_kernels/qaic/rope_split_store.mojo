@@ -151,6 +151,14 @@ def mxint8_block(head_dim: Int) -> Int:
 
 
 @inline(.always)
+def has_rope_base(rope_base: Pointer[Int32, MutUnsafeAnyOrigin]) -> Bool:
+    """Returns whether `rope_base` holds each sequence's first table row rather
+    than the dangling default. Unsigned: a device address past 2 GiB is a
+    negative `Int`, which would read as the default and drop the table bases."""
+    return UInt(Int(rope_base)) >= 4096
+
+
+@inline(.always)
 def mxint8_row_bytes[head_dim: Int]() -> Int:
     """Returns the bytes of one fused MXINT8 K or V row: the `head_dim` int8
     codes, then their `head_dim / mxint8_block` fp16 scales."""
@@ -895,7 +903,7 @@ def rope_split_store_paged_ragged_rows_device[
             - Int(row_offsets.unsafe_offset(bi)[])
         )
         var freq_row = pos * head_size
-        if Int(rope_base) >= 4096:
+        if has_rope_base(rope_base):
             freq_row += Int(rope_base.unsafe_offset(bi)[]) * head_size
 
         _rope_one_head[interleaved=interleaved, W=VW](

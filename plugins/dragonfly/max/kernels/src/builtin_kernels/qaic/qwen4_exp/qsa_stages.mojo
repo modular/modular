@@ -39,6 +39,7 @@ from ..rope_split_store import (
     _copy_vec,
     _quant_store_i8_mxblock,
     _rope_one_head,
+    has_rope_base,
     mxint8_block,
     mxint8_row_bytes,
     mxint8_row_pitch,
@@ -176,7 +177,8 @@ def qsa_qk_prep_stage[
     comptime assert SLOT <= _QK_PREP_SLOT_MAX
     var first = 0
     var step = 0
-    if not _row_range(rows, num_cores, first, step):
+    # A thread with no rows issues no copies, so none is left unwaited.
+    if not _row_range(rows, num_cores, first, step) or first >= rows:
         return
     var tid = Int(npu_thread_idx())
     var slot = _vt(_BASE + tid * SLOT)
@@ -184,14 +186,32 @@ def qsa_qk_prep_stage[
     var xout = F16Ptr(unsafe_from_address=slot + IN * 2)
     var wq = F16Ptr(unsafe_from_address=slot + IN * 2 + OUT * 2)
     var wk = F16Ptr(unsafe_from_address=slot + IN * 2 + OUT * 2 + HD * 2)
-    _copy(tid, Int(wq), Int(q_gain), HD * 2)
-    _copy(tid, Int(wk), Int(k_gain), HD * 2)
+    # The gains land with the first row's reads.
+    var h_wq = _dma(tid, Int(wq), Int(q_gain), HD * 2)
+    var h_wk = _dma(tid, Int(wk), Int(k_gain), HD * 2)
+    var gains_pending = True
+    var h_out = UInt32(0)
+    var out_pending = False
     for t in range(first, rows, step):
-        _copy(tid, Int(xin), Int(qg) + t * 2 * n_q * HD * 2, 2 * n_q * HD * 2)
-        _copy(tid, Int(xin) + 2 * n_q * HD * 2, Int(kp) + t * HD * 2, HD * 2)
-        _copy(
+        var h_q = _dma(
+            tid, Int(xin), Int(qg) + t * 2 * n_q * HD * 2, 2 * n_q * HD * 2
+        )
+        var h_k = _dma(
+            tid, Int(xin) + 2 * n_q * HD * 2, Int(kp) + t * HD * 2, HD * 2
+        )
+        var h_v = _dma(
             tid, Int(xin) + (2 * n_q + 1) * HD * 2, Int(vp) + t * HD * 2, HD * 2
         )
+        if gains_pending:
+            _ = DMAOps.wait(h_wq)
+            _ = DMAOps.wait(h_wk)
+            gains_pending = False
+        _ = DMAOps.wait(h_q)
+        _ = DMAOps.wait(h_k)
+        _ = DMAOps.wait(h_v)
+        # The previous row's store still reads `xout`.
+        if out_pending:
+            _ = DMAOps.wait(h_out)
         comptime for h in range(n_q):
             _rms_head[HD, eps, False, ROT_HALF, NOPE_HALF, True](
                 xin.unsafe_offset(2 * h * HD), wq, xout.unsafe_offset(h * HD)
@@ -204,7 +224,10 @@ def qsa_qk_prep_stage[
                 (n_q + 1) * HD + i,
                 xin.unsafe_load[width=_W, alignment=64]((2 * n_q + 1) * HD + i),
             )
-        _copy(tid, Int(qkv_k) + t * OUT * 2, Int(xout), OUT * 2)
+        h_out = _dma(tid, Int(qkv_k) + t * OUT * 2, Int(xout), OUT * 2)
+        out_pending = True
+    if out_pending:
+        _ = DMAOps.wait(h_out)
 
 
 @inline(.never)
@@ -247,7 +270,7 @@ def qsa_index_q_norm_rope_stage[
     _copy(tid, Int(w), Int(gain), HD * 2)
     for t in range(first, rows, step):
         var pos = Int(positions.unsafe_load(t))
-        if Int(rope_base) >= 4096:
+        if has_rope_base(rope_base):
             pos += Int(
                 rope_base.unsafe_load(_qsa_batch_of(row_offsets, batch, t))
             )
@@ -595,7 +618,7 @@ def qsa_rope_store_stage[
             - Int(row_offsets.unsafe_load(b))
         )
         var freq_row = pos
-        if Int(rope_base) >= 4096:
+        if has_rope_base(rope_base):
             freq_row += Int(rope_base.unsafe_load(b))
         var hf = _dma(
             tid, Int(f), Int(freqs) + freq_row * HEAD_BYTES, HEAD_BYTES
@@ -717,7 +740,7 @@ def qsa_index_prefetch_stage[
         var abs_pos = Int(lens.unsafe_load(b)) + t - Int(offs.unsafe_load(b))
         var page = abs_pos // page_size
         var table_row = Int(posw.unsafe_load(t))
-        if Int(rope_base) >= 4096:
+        if has_rope_base(rope_base):
             table_row += Int(rope_base.unsafe_load(b))
         _ = DMAOps.submit_linear_burst(
             UInt32(tid),

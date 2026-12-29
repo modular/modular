@@ -55,6 +55,7 @@ from ..glm53.dsa_decode_core import _vt
 from ..glm53.indexer import F16Ptr, I32Ptr, I8Ptr, U32Ptr
 from ..rope_split_store import (
     VW,
+    has_rope_base,
     _quant_store_i8_mxblock,
     _rope_one_head,
     mxint8_block,
@@ -1395,7 +1396,7 @@ def _row_stage_body[
     _ = DMAOps.wait(h)
     # With stacked tables a row's table row is its sequence's first row plus
     # its position: fold the first row into the staged positions.
-    if Int(rope_base) >= 4096:
+    if has_rope_base(rope_base):
         var last_b = -1
         var last_base = 0
         for n in range(nt):

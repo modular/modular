@@ -44,7 +44,7 @@ from std.memory import bitcast
 from std.os import abort
 from std.sys import simd_width_of, size_of
 
-from ...rope_split_store import mxint8_block
+from ...rope_split_store import has_rope_base, mxint8_block
 from ..fa_decode_hvx_ragged_paged_quantised import _int8_to_f16_mxblock
 from ...glm53.layer_trace import (
     ST_QL_CK_COMPUTE,
@@ -569,7 +569,7 @@ def _qsa_submit_wave[
             )
 
         var position = first_token
-        if Int(rope_base) >= 4096:
+        if has_rope_base(rope_base):
             position += Int(rope_base.unsafe_load(batch))
         var freq_src = freqs_cis.unsafe_offset(position * rotary_dim)
         freq_handles[handle_idx] = DMAOps.submit_linear(
