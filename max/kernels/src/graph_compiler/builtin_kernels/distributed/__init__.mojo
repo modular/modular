@@ -864,6 +864,10 @@ struct DistributedAllGather:
         var out_tensors = Array[OutputTensorType, num_devices * group_size](
             fill_with_unrolled=output_tile
         )
+        # TODO(GEX-4629): a slice fused into an input can add the host context
+        # of its bounds to `dev_ctxs_input`. Remove once the graph compiler
+        # stops counting host operands as a device of the fused kernel.
+        var dev_ctxs = dev_ctxs_input.filter_gpu_contexts[num_devices]()
 
         @inline(.always)
         @__allow_legacy_any_origin_fields
@@ -873,18 +877,18 @@ struct DistributedAllGather:
             imm in_tensors,
             imm out_tensors,
             imm rank_sigs,
-            imm dev_ctxs_input,
+            imm dev_ctxs,
         }:
             allgather[ngpus=num_devices, group_size=group_size](
                 in_tensors,
                 out_tensors,
                 rank_sigs,
-                dev_ctxs_input[index],
+                dev_ctxs[index],
                 index,
             )
 
         _launch_device_collective[num_devices](
-            launch_allgather, dev_ctxs_input.copy()
+            launch_allgather, dev_ctxs.copy()
         )
 
 

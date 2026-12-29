@@ -123,3 +123,47 @@ def test_broadcast_input_is_slice() -> None:
         np.testing.assert_array_equal(
             output.to(CPU()).to_numpy(), source_np[:, DIM : 2 * DIM]
         )
+
+
+def test_allgather_input_is_slice() -> None:
+    """Gathers a slice of a tensor on each GPU."""
+    if accelerator_count() < NUM_GPUS:
+        pytest.skip(f"Test requires {NUM_GPUS} GPUs")
+
+    gpus = [DeviceRef.GPU(i) for i in range(NUM_GPUS)]
+    signals = Signals(devices=gpus)
+    tensor_types = [
+        TensorType(DType.float32, [1, 3 * DIM], device=d) for d in gpus
+    ]
+    input_types = tensor_types + list(signals.input_types())
+    with Graph("allgather_slice_input", input_types=input_types) as graph:
+        sources = [inp.tensor for inp in graph.inputs[:NUM_GPUS]]
+        signal_buffers = [inp.buffer for inp in graph.inputs[NUM_GPUS:]]
+        graph.output(
+            *ops.allgather(
+                [source[:, DIM : 2 * DIM] for source in sources],
+                signal_buffers,
+            )
+        )
+
+    session, devices = _session()
+    compiled = session.load(graph)
+
+    sources_np = (
+        np.random.default_rng(0)
+        .standard_normal((NUM_GPUS, 1, 3 * DIM))
+        .astype(np.float32)
+    )
+    outputs = compiled.execute(
+        *(
+            Buffer.from_numpy(sources_np[i]).to(d)
+            for i, d in enumerate(devices)
+        ),
+        *signals.buffers(),
+    )
+
+    expected = np.concatenate(sources_np[:, :, DIM : 2 * DIM])
+    for output, device in zip(outputs, devices, strict=True):
+        assert isinstance(output, Buffer)
+        assert output.device == device
+        np.testing.assert_array_equal(output.to(CPU()).to_numpy(), expected)
